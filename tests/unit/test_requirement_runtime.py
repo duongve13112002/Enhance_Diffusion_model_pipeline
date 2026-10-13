@@ -543,9 +543,14 @@ def test_non_default_language_neutral_planner_settings_reach_runtime(project_tmp
     )
     correction = resolved.settings.correction
     assert correction is not None
-    # Automatic ADD needs enabled placement planning, so it goes off with the planning.
+    # Automatic ADD needs enabled placement planning, so it goes off with the planning;
+    # automatic REMOVE-k needs the observation-first audit (decision 295 F2).
     manual = correction.model_copy(
-        update={"review": correction.review.model_copy(update={"automatic_add": None})}
+        update={
+            "review": correction.review.model_copy(
+                update={"automatic_add": None, "automatic_count_removal": None}
+            )
+        }
     )
     resolved = replace(
         resolved,

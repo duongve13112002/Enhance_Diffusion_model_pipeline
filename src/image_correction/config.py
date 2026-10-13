@@ -5339,6 +5339,21 @@ class AutomaticAddSettings(FrozenConfigModel):
         return self.enabled and self.placement_mode == "editor_placed"
 
 
+class AutomaticCountRemovalSettings(FrozenConfigModel):
+    """Decision 295 F2 (R-073, R-195): REMOVE-k of a typed exact counted surplus.
+
+    When enabled, the observation-first audit may offer ``remove_count`` and the automatic
+    authorizer asks the configured VLM to pick exactly k of the frozen SAM instances
+    (``support_preview.max_plural_candidates`` bounds them). Every value is explicit.
+    """
+
+    enabled: StrictBool
+    # One selection call; also capped by the remaining job deadline.
+    request_timeout_seconds: StrictFloat = Field(gt=0.0, le=600.0, allow_inf_nan=False)
+    # The client spends at most one structural repair (``request_validated``).
+    max_schema_repairs: StrictInt = Field(ge=0, le=1)
+
+
 class CorrectionReviewSettings(FrozenConfigModel):
     mode: Literal["always_review", "policy_selectable", "automatic"]
     # Frozen before the human sees an F4 proposal; null explicitly delegates seed
@@ -5368,11 +5383,19 @@ class CorrectionReviewSettings(FrozenConfigModel):
     automatic_add: AutomaticAddSettings | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # Decision 295 F2: null keeps every count region terminal (G29) unchanged.
+    automatic_count_removal: AutomaticCountRemovalSettings | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def validate_automatic_keys(self) -> CorrectionReviewSettings:
         if self.automatic_add is not None and self.mode != "automatic":
             raise ValueError("automatic_add review settings require review mode automatic")
+        if self.automatic_count_removal is not None and self.mode != "automatic":
+            raise ValueError(
+                "automatic_count_removal review settings require review mode automatic"
+            )
         automatic_keys = (self.automatic_protected_evidence, self.automatic_global_pass)
         if self.mode == "automatic":
             if any(value is None for value in automatic_keys):
@@ -7396,6 +7419,19 @@ class RuntimeSettings(FrozenConfigModel):
                     raise ValueError(
                         "loopback test CA bundle cannot be private credential material"
                     )
+        return self
+
+    @model_validator(mode="after")
+    def validate_count_removal(self) -> RuntimeSettings:
+        count = None if self.correction is None else self.correction.review.automatic_count_removal
+        if count is None or not count.enabled:
+            return self
+        planner = self.requirement_planner
+        if planner is None or planner.audit_protocol != "observation_first_v1":
+            # F2 offers ``remove_count`` and selects instances only in the observation-first audit.
+            raise ValueError("automatic_count_removal requires the observation_first_v1 audit")
+        if self.claude is not None and self.claude.enabled and self.claude.roles.audit.enabled:
+            raise ValueError("automatic_count_removal requires the configured Qwen audit service")
         return self
 
     @model_validator(mode="after")

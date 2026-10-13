@@ -20,6 +20,7 @@ from pydantic import (
     model_validator,
 )
 
+from image_correction.add_counts import COUNT_VALUE_MAX
 from image_correction.contracts import CorrectionPolicy, RegistryId
 from image_correction.immutables import deep_freeze, deep_thaw
 
@@ -101,10 +102,23 @@ class RegionKind(StrEnum):
 EDITOR_PLACED_SCHEMA_VERSION: Literal["0.6"] = "0.6"
 
 
+# Protocol-bound: the wire version that admits a ``count`` selection (F2, decision 295).
+COUNT_SELECTION_SCHEMA_VERSION: Literal["0.7"] = "0.7"
+
+
 class RegionSelection(StrEnum):
     ONE = "one"
     ALL = "all"
     ROI = "roi"
+    # Schema 0.7 (F2): remove exactly ``selection_count`` of the segmented instances.
+    # Application-assembled only; the instances are chosen at automatic authorization.
+    COUNT = "count"
+
+
+# Selections that retrieve every SAM instance of the query (preview, limits, frozen set).
+PLURAL_SELECTIONS: frozenset[RegionSelection] = frozenset(
+    {RegionSelection.ALL, RegionSelection.COUNT}
+)
 
 
 class EditOperationKind(StrEnum):
@@ -268,6 +282,11 @@ class RegionProposal(AuditModel):
     parent_region_id: RegistryId | None
     box_xyxy_norm: NormalizedBox | None
     purpose: BoundedText
+    # Schema 0.7 only, required exactly for a ``count`` selection. Left out of dumps when
+    # None so every pre-0.7 plan keeps its canonical bytes and digest.
+    selection_count: Annotated[int, Field(strict=True, ge=1, le=COUNT_VALUE_MAX)] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @field_validator("sam_text", "purpose")
     @classmethod
@@ -283,6 +302,9 @@ class RegionProposal(AuditModel):
 
     @model_validator(mode="after")
     def validate_kind_shape(self) -> Self:
+        # Non-existing kinds forbid ``selection``, so this also confines the count field.
+        if (self.selection is RegionSelection.COUNT) != (self.selection_count is not None):
+            raise ValueError("selection_count is required exactly for a count selection")
         if self.kind is RegionKind.EXISTING:
             if not self.target_entity_ids:
                 raise ValueError("existing regions require at least one target entity")
@@ -290,6 +312,10 @@ class RegionProposal(AuditModel):
                 raise ValueError("existing regions require sam_text and selection")
             if self.parent_region_id is not None or self.box_xyxy_norm is not None:
                 raise ValueError("existing regions forbid parent_region_id and box_xyxy_norm")
+            if self.selection is RegionSelection.COUNT and (
+                len(self.target_entity_ids) != 1 or self.selector_box_xyxy_norm is not None
+            ):
+                raise ValueError("a count selection targets one entity without a selector box")
         elif self.kind is RegionKind.HOST_SUBREGION:
             if not self.target_entity_ids:
                 raise ValueError("host_subregion regions require at least one target entity")
@@ -488,8 +514,9 @@ def _require_acyclic(graph: Mapping[str, tuple[str, ...]], label: str) -> None:
 
 
 class _PlanData(AuditModel):
-    # ``0.6`` exists only for an application-assembled editor-placed plan.
-    schema_version: Literal["0.5", "0.6"]
+    # ``0.6`` exists only for an application-assembled editor-placed plan, ``0.7`` only for
+    # an application-assembled count-removal plan.
+    schema_version: Literal["0.5", "0.6", "0.7"]
     stage: Literal["audit_plan"]
     requirements: Annotated[tuple[Requirement, ...], Field(min_length=1, max_length=MAX_PLAN_ITEMS)]
     entities: Annotated[tuple[Entity, ...], Field(max_length=MAX_PLAN_ITEMS)]
@@ -717,6 +744,7 @@ class _PlanData(AuditModel):
                     raise ValueError("global operations and global regions must be used together")
 
         _validate_editor_placed(self, context, entity_by_id)
+        _validate_count_regions(self)
 
         from image_correction.global_edits import approved_global_regions
 
@@ -810,6 +838,45 @@ def _validate_editor_placed(
         raise ValueError("every editor_placed region belongs to exactly one edit")
 
 
+def _validate_count_regions(plan: _PlanData) -> None:
+    """Fail-closed allowlist for ``count`` selections (F2, decision 295).
+
+    Admitted only on schema 0.7, only in an executable AuditPlan, at most one per plan,
+    owned by exactly one REMOVE edit whose only region it is and which addresses one
+    non-negative requirement. The plan grants no instance: the automatic authorization
+    selects and binds them, and every other path refuses the selection.
+    """
+
+    count_regions = [region for region in plan.regions if region.selection is RegionSelection.COUNT]
+    if not count_regions:
+        if plan.schema_version == COUNT_SELECTION_SCHEMA_VERSION:
+            raise ValueError("schema 0.7 requires a count selection")
+        return
+    if plan.schema_version != COUNT_SELECTION_SCHEMA_VERSION:
+        raise ValueError("a count selection requires schema 0.7")
+    if type(plan) is not AuditPlan:
+        raise ValueError("a count selection belongs only to an executable AuditPlan")
+    if len(count_regions) != 1:
+        raise ValueError("a plan carries at most one count selection")
+    region = count_regions[0]
+    owners = [edit for edit in plan.edits if region.id in edit.region_ids]
+    if len(owners) != 1:
+        raise ValueError("a count selection belongs to exactly one edit")
+    edit = owners[0]
+    if (
+        edit.operation is not EditOperationKind.REMOVE
+        or edit.region_ids != (region.id,)
+        or edit.target_entity_ids != region.target_entity_ids
+        or edit.reference_ids
+    ):
+        raise ValueError("a count selection is the only region of its own REMOVE edit")
+    requirement_by_id = {item.id: item for item in plan.requirements}
+    if len(edit.requirement_ids) != 1 or (
+        requirement_by_id[edit.requirement_ids[0]].kind is RequirementKind.NEGATIVE
+    ):
+        raise ValueError("a count removal addresses exactly one non-negative requirement")
+
+
 class AuditPlan(_PlanData):
     """An executable plan whose contextual placement permission was checked."""
 
@@ -817,14 +884,18 @@ class AuditPlan(_PlanData):
     def model_json_schema(cls, *args: Any, **kwargs: Any) -> dict[str, Any]:
         """The model-facing schema: the 0.5 plan a VLM may emit.
 
-        ``editor_placed`` regions and schema 0.6 are assembled by the application only
-        (decision 289a); a model reply carrying them is refused by the trusted context.
-        Dropping them keeps the rendered audit prompts byte-identical to schema 0.5.
+        ``editor_placed`` regions and schema 0.6 (decision 289a), like ``count`` selections
+        and schema 0.7 (F2), are assembled by the application only; a model reply carrying
+        them is refused by the trusted context or the authorization. Dropping them keeps the
+        rendered audit prompts byte-identical to schema 0.5.
         """
 
         schema = super().model_json_schema(*args, **kwargs)
         kinds = schema["$defs"]["RegionKind"]
         kinds["enum"] = [item for item in kinds["enum"] if item != RegionKind.EDITOR_PLACED]
+        selections = schema["$defs"]["RegionSelection"]
+        selections["enum"] = [item for item in selections["enum"] if item != RegionSelection.COUNT]
+        schema["$defs"]["RegionProposal"]["properties"].pop("selection_count")
         version = schema["properties"]["schema_version"]
         title = version["title"]
         version.clear()

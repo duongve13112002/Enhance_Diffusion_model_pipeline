@@ -256,6 +256,8 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "add_counts.py",
     # R3-COUNT-FIX: the verifier count observation and comparison.
     "count_observation.py",
+    # R3-COUNT-REMOVE: the automatic REMOVE-k selection task and binding (decision 295 F2).
+    "count_removal.py",
     "automatic_placement.py",
     # R3-AUTO-MODE: the automatic-mode gate allowlist, ranking and disposition record.
     "automatic_review.py",

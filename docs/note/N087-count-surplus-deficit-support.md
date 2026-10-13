@@ -7,7 +7,7 @@ Head `4766b65b`, branch `r3-batch-20261011`. Research only (brief R3-COUNT-SUPPO
 The user asked: if the prompt (or enhanced prompt) asks for 5 objects and the image has more or fewer, is that supported?
 
 - **Too few (deficit):** partly supported. The count is checked as a yes/no judgement by the VLM. A generated image with the wrong count is never reported as passed. Recovery is only "add the missing ones" (automatic ADD, up to any number, placed by VLM boxes). That result always ends `completed_unverified` because the final count is not attested.
-- **Too many (surplus):** detected at most as a failure, not fixed. There is no step "remove k extras to reach N". The ADD path refuses a surplus (`placement_count_inconsistent` / `nothing_to_add`). The generic remove edit targets every instance of the noun and needs a human plural approval that automatic mode refuses.
+- **Too many (surplus):** (pre-F2 state; F2 now removes a typed exact surplus, see [the F2 section](#surplus-remove-k-of-f2-decision-295-r3-count-remove-code-and-cpu-test)) detected at most as a failure, not fixed. There is no step "remove k extras to reach N". The ADD path refuses a surplus (`placement_count_inconsistent` / `nothing_to_add`). The generic remove edit targets every instance of the noun and needs a human plural approval that automatic mode refuses.
 - **Nothing is retried with a new seed** after a wrong count. Generation relies on best-of-n ranking; otherwise the job ends `not_completed` (count judged wrong) or `needs_review` (count not judgeable).
 - The verifier never reports a number or a direction ("saw 7, wanted 5"). It gives one generic answer for any count, so surplus and deficit are treated the same until the ADD planner counts boxes.
 - Enhancement cannot change a count: a rewrite whose COUNT items differ from the original is dropped and the plain prompt is used. Counts always come from the original prompt's ledger.
@@ -58,6 +58,17 @@ The application, not the verifier, reads N from the requirement text (`count_obs
 - **I1 (F4 attestation):** the form and N of an attestation come from the closed decision-278 exact count grammar (`observation_audit.exact_count_total`, location tail only on a ledger entity), never from the reply; the reply can only refuse. Comparators, negation and other languages ("fewer than 2", "not two", "höchstens 2") never attest.
 - **I3 (F4 allowlist):** the counted noun phrase must be the whole certified nominal of the recorded text of an ENTITY the COUNT item is bound to by id (`depends_on`; `trusted_count`). An unbound count or any other noun ("2 apples removed", "missing", "short", "apiece") never attests.
 - **Limit:** word numerals of other languages ("drei", "ba", "пять") are not read: the count stays untyped (no F3 reseed, no F4 attestation, a comparable form without N is unverifiable). "One" as a pronoun ("two cups and the red one") reads as a second numeral, so the text is untyped and a stated number is contradicted: stricter, never a false pass (residual G3).
+
+## Surplus REMOVE-k of F2 (decision 295, R3-COUNT-REMOVE; code and CPU test)
+
+The "too many" gap above is now fixed in automatic mode when `correction.review.automatic_count_removal.enabled` (on in every shipped automatic profile). Nothing here is `live` evidence.
+
+- **Trigger (fail closed):** T1: a COUNT item whose exact total N the application reads (I1) on a bound entity (I3), with SAM finding M > N instances: `observe_count` typed SURPLUS, k = M - N. T2 (edit flow, for example "remove one of the cups"): only the closed English form `<remove|delete|erase|take away|take out|get rid of> <numeral> [of [the]] <SAM noun>` with 1 <= k < M. Any other wording, a total-like phrase ("keep 1 cup", "make it 5 apples", "all but one"), lenient, relative, untyped or negative count never removes. "Make it 5 apples" removes only through T1.
+- **Plan:** the edit call (`OBSERVATION_AUDIT_EDIT_V02`) asks `remove_count`; the application assembles a schema-0.7 `count` region ([contract](../../contracts/AUDIT_PLAN.md)).
+- **Selection:** SAM instances (bounded by `support_preview.max_plural_candidates`) go to `COUNT_REMOVAL_SELECT_V01`; the VLM must report `visible_count == M` and exactly k unique labels avoiding keep requirements. Unknown, ambiguous, overlapping with a kept instance or wrong-size answers refuse at G29 `automatic_count_removal_*`.
+- **Authorization:** the plural approval carries `count_selection` (k sorted ids, their mask digests, union digest, request digest, requirement id, selection-evidence digest), a proper subset with no envelope, accepted only from the automatic reviewer. Support assembly re-derives every digest from the frozen SAM response and unions only the k masks. A route without `native_mask` transport (`count_removal_mask_unsupported`) or with mask dilation (`count_removal_dilation_forbidden`) refuses by name. G29 is unchanged for every other plural case and for human review.
+- **Re-verify:** the F1 count reading checks the candidate; no source pixels are reinserted.
+- **Limits:** the T2 grammar is English only (PM decision pending user review). Each route's mint re-runs SAM and the selection, so routes may remove different k-subsets, each checked by F1. A primary route whose mask is only a hint refuses (G34) instead of being skipped.
 
 ## Not run
 

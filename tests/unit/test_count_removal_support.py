@@ -1,0 +1,608 @@
+"""CPU tests of the decision-295 F2 counted removal past selection: assembly, operator, config.
+
+SAM responses and VLM selections are labelled doubles; no model, GPU or provider runs.
+"""
+
+from __future__ import annotations
+
+import base64
+import copy
+import hashlib
+from dataclasses import replace
+from datetime import UTC, datetime
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, cast
+
+import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
+
+import image_correction.correction_review_operator as operator_module
+from image_correction.audit_plan import AuditPlan, RegionSelection
+from image_correction.automatic_review import (
+    AUTOMATIC_PLURAL_APPROVAL_UNAVAILABLE,
+    AUTOMATIC_REVIEWER_ID,
+    AUTOMATIC_SAM_REVIEW_REQUIRED,
+    AutomaticRefusal,
+)
+from image_correction.config import (
+    AutomaticCountRemovalSettings,
+    RuntimeSettings,
+    load_runtime_settings,
+)
+from image_correction.correction_pipeline import SupportStatus
+from image_correction.correction_review_operator import _count_selection_approval
+from image_correction.count_removal import (
+    CountSelectionOutcome,
+    bind_selection,
+    removal_task,
+)
+from image_correction.deterministic_composite import NATIVE_ONLY_PRESERVATION
+from image_correction.editor_contracts import MaskTransport
+from image_correction.evaluation_replay import canonical_plan_sha256
+from image_correction.masking import combine_masks
+from image_correction.reviewed_authorizations import (
+    ReviewedAuthorizationError,
+    ReviewedExecutionRegistry,
+)
+from image_correction.support_assembly import assemble_correction_pipeline_input
+from image_correction.support_preview import (
+    CountSelectionApproval,
+    FrozenSupportPreview,
+    PluralCandidateApproval,
+    create_support_preview,
+)
+from tests.unit.test_count_removal import (
+    COUNT_REGION,
+    SIDE,
+    T1_PROMPT,
+    column_masks,
+    count_plan,
+    make_ledger,
+    sam_candidates,
+    t1_ledger,
+)
+from tests.unit.test_support_assembly import SamExecutor, _capabilities, _mask, _request
+from tests.unit.test_support_preview import settings as preview_settings
+
+ROOT = Path(__file__).resolve().parents[2]
+EVIDENCE = "e" * 64
+
+
+def count_request(
+    *,
+    masks: tuple[bytes, ...] | None = None,
+    selected: tuple[str, ...] = ("candidate-2",),
+    plan: AuditPlan | None = None,
+    capabilities: Any = None,
+    approval_update: dict[str, Any] | None = None,
+) -> tuple[Any, SamExecutor, FrozenSupportPreview]:
+    """A frozen-preview support request whose count region carries a bound k-selection."""
+
+    base = _request(selection="all", capabilities=capabilities)
+    plan = plan or count_plan(t1_ledger(), T1_PROMPT)
+    replay = base.reviewed_plan.model_copy(
+        update={
+            "plan": plan,
+            "provenance": base.reviewed_plan.provenance.model_copy(
+                update={"plan_sha256": canonical_plan_sha256(plan)}
+            ),
+        }
+    )
+    request = replace(
+        base,
+        reviewed_plan=replay,
+        support_preview_settings=preview_settings(),
+        evidence=replace(base.evidence, plan_sha256=canonical_plan_sha256(plan)),
+    )
+    executor = SamExecutor(masks if masks is not None else column_masks(3))
+    payload = create_support_preview(request, executor, max_bytes=1_000_000)
+    preview = FrozenSupportPreview.model_validate_json(payload, strict=True)
+    assert preview.response is not None
+    candidates = preview.response.results[0].candidates
+    task = removal_task(plan, COUNT_REGION, candidates, width=SIDE, height=SIDE)
+    binding = bind_selection(
+        task, selected, candidates, width=SIDE, height=SIDE, selection_evidence_sha256=EVIDENCE
+    )
+    selection = CountSelectionApproval.model_validate(
+        {
+            "requirement_id": binding.requirement_id,
+            "selection_count": binding.selection_count,
+            "selected_candidate_ids": binding.selected_candidate_ids,
+            "selected_mask_sha256s": binding.selected_mask_sha256s,
+            "union_mask_sha256": binding.union_mask_sha256,
+            "request_sha256": binding.request_sha256,
+            "selection_evidence_sha256": binding.selection_evidence_sha256,
+        }
+        | (approval_update or {})
+    )
+    approval = PluralCandidateApproval(
+        region_id=COUNT_REGION,
+        candidate_ids=preview.regions[0].candidate_ids,
+        sam_response_sha256=preview.sam_response_sha256,
+        approve_envelope=False,
+        count_selection=selection,
+    )
+    evidence = replace(
+        request.evidence,
+        preview_artifact_id="preview-1",
+        preview_sha256=hashlib.sha256(payload).hexdigest(),
+        plural_candidates={COUNT_REGION: approval},
+    )
+    return replace(request, evidence=evidence, frozen_support_preview=payload), executor, preview
+
+
+def assemble(request: Any, strategy: Any = NATIVE_ONLY_PRESERVATION) -> Any:
+    return assemble_correction_pipeline_input(request, preservation_strategy=strategy)
+
+
+def test_import_origin_is_the_worktree() -> None:
+    import image_correction
+
+    assert Path(image_correction.__file__).resolve().parent == ROOT / "src" / "image_correction"
+
+
+def test_assembly_edits_exactly_the_selected_union_from_the_frozen_response() -> None:
+    request, executor, preview = count_request()
+    work = assemble(request)
+    assert work.support_status is SupportStatus.READY, work.support_reason_code
+    # No live SAM call: the frozen response is the only instance source.
+    assert executor.calls == 1
+    assert preview.response is not None
+    masks = {
+        item.candidate_id: base64.b64decode(item.mask_png_base64)
+        for item in preview.response.results[0].candidates
+    }
+    selected = combine_masks((masks["candidate-2"],), width=SIDE, height=SIDE).sha256
+    everything = combine_masks(tuple(masks.values()), width=SIDE, height=SIDE).sha256
+    assert work.edit_request.native_mask.image.descriptor.sha256 == selected != everything
+
+
+@pytest.mark.parametrize(
+    "update,code",
+    [
+        ({"request_sha256": "f" * 64}, "count_selection_request_mismatch"),
+        ({"union_mask_sha256": "f" * 64}, "count_selection_union_mismatch"),
+        ({"selected_mask_sha256s": ("f" * 64,)}, "count_selection_mask_mismatch"),
+        ({"requirement_id": "q-other"}, "count_selection_requirement_mismatch"),
+        # Another real instance id: its recomputed mask digest differs from the approved one.
+        ({"selected_candidate_ids": ("candidate-1",)}, "count_selection_mask_mismatch"),
+    ],
+)
+def test_a_tampered_selection_never_edits(update: dict[str, Any], code: str) -> None:
+    request, _, _ = count_request(approval_update=update)
+    work = assemble(request)
+    assert (work.support_status, work.support_reason_code) == (SupportStatus.NEEDS_REVIEW, code)
+
+
+def test_a_selection_naming_no_frozen_instance_is_refused_at_construction() -> None:
+    with pytest.raises(ValueError, match="proper subset"):
+        count_request(approval_update={"selected_candidate_ids": ("candidate-9",)})
+
+
+def test_a_selection_bound_to_another_plan_never_edits() -> None:
+    # Same k, ids and masks; only the keep requirement differs, so the request digest does.
+    prompt = "two cups, the red cup on the shelf"
+    ledger = make_ledger(
+        prompt,
+        [("count", "two cups"), ("entity", "cups"), ("relation", "the red cup on the shelf")],
+        max_excerpt_units=8,
+    )
+    other, _, _ = count_request(plan=count_plan(ledger, prompt))
+    request, _, _ = count_request()
+    stolen = request.evidence.plural_candidates[COUNT_REGION].model_copy(
+        update={"count_selection": other.evidence.plural_candidates[COUNT_REGION].count_selection}
+    )
+    request = replace(
+        request, evidence=replace(request.evidence, plural_candidates={COUNT_REGION: stolen})
+    )
+    work = assemble(request)
+    assert (work.support_status, work.support_reason_code) == (
+        SupportStatus.NEEDS_REVIEW,
+        "count_selection_request_mismatch",
+    )
+
+
+def test_a_count_region_without_its_selection_or_a_plain_region_with_one_refuses() -> None:
+    request, _, _ = count_request()
+    bare = request.evidence.plural_candidates[COUNT_REGION].model_copy(
+        update={"count_selection": None}
+    )
+    missing = replace(
+        request, evidence=replace(request.evidence, plural_candidates={COUNT_REGION: bare})
+    )
+    assert assemble(missing).support_reason_code == "count_selection_approval_mismatch"
+    # The same approval on an ``all`` region (G29 plural) is never a count selection.
+    plan = request.reviewed_plan.plan
+    regions = tuple(
+        item.model_copy(update={"selection": RegionSelection.ALL}) for item in plan.regions
+    )
+    altered = plan.model_copy(update={"regions": regions})
+    replay = request.reviewed_plan.model_copy(
+        update={
+            "plan": altered,
+            "provenance": request.reviewed_plan.provenance.model_copy(
+                update={"plan_sha256": canonical_plan_sha256(altered)}
+            ),
+        }
+    )
+    plural = replace(request, reviewed_plan=replay)
+    assert assemble(plural).support_status is not SupportStatus.READY
+
+
+@pytest.mark.parametrize("transport", [MaskTransport.VISUAL_HINT, MaskTransport.NONE])
+def test_a_route_without_a_native_mask_refuses_by_name(transport: MaskTransport) -> None:
+    request, _, _ = count_request(capabilities=_capabilities(transport))
+    work = assemble(request)
+    assert work.support_status is SupportStatus.UNSUPPORTED
+    assert work.support_reason_code in {
+        "count_removal_mask_unsupported",
+        "mask_transport_unavailable",
+    }
+    if transport is MaskTransport.VISUAL_HINT:
+        assert work.support_reason_code == "count_removal_mask_unsupported"
+
+
+def test_a_dilated_composite_mask_refuses() -> None:
+    from tests.unit.test_deterministic_composite import _strategy
+
+    request, _, _ = count_request()
+    work = assemble(request, replace(_strategy(), mask_dilation_px=1))
+    assert (work.support_status, work.support_reason_code) == (
+        SupportStatus.UNSUPPORTED,
+        "count_removal_dilation_forbidden",
+    )
+
+
+def test_the_approval_is_a_proper_subset_without_an_envelope() -> None:
+    request, _, _ = count_request()
+    approval = request.evidence.plural_candidates[COUNT_REGION]
+    assert approval.count_selection is not None
+    data = dict(approval)
+    with pytest.raises(ValueError, match="proper subset"):
+        PluralCandidateApproval(**(data | {"approve_envelope": True}))
+    everything = data | {"candidate_ids": approval.count_selection.selected_candidate_ids}
+    with pytest.raises(ValueError, match="proper subset"):
+        PluralCandidateApproval(**everything)
+    selection = dict(approval.count_selection)
+    with pytest.raises(ValueError, match="k sorted unique"):
+        CountSelectionApproval(**(selection | {"selection_count": 2}))
+    # An approval without a count selection keeps its pre-F2 canonical bytes.
+    plain = approval.model_copy(update={"count_selection": None})
+    assert "count_selection" not in plain.model_dump(mode="json")
+
+
+@settings(max_examples=40, deadline=None)
+@given(
+    total=st.integers(min_value=1, max_value=3),
+    surplus=st.integers(min_value=1, max_value=3),
+    data=st.data(),
+)
+def test_assembly_edits_only_the_approved_k_property(total: int, surplus: int, data: Any) -> None:
+    # Decision 130 invariant: the edit mask is exactly the union of the approved k instances.
+    words = {1: "one", 2: "two", 3: "three"}
+    prompt = f"{words[total]} cups, the red cup on the table"
+    observed = total + surplus
+    ids = tuple(f"candidate-{index + 1}" for index in range(observed))
+    selected = tuple(
+        sorted(
+            data.draw(
+                st.lists(st.sampled_from(ids), min_size=surplus, max_size=surplus, unique=True)
+            )
+        )
+    )
+    request, _, preview = count_request(
+        plan=count_plan(t1_ledger(prompt, f"{words[total]} cups"), prompt, k=surplus),
+        masks=column_masks(observed),
+        selected=selected,
+    )
+    work = assemble(request)
+    assert work.support_status is SupportStatus.READY
+    assert preview.response is not None
+    chosen = tuple(
+        base64.b64decode(item.mask_png_base64)
+        for item in preview.response.results[0].candidates
+        if item.candidate_id in selected
+    )
+    expected = combine_masks(chosen, width=SIDE, height=SIDE).sha256
+    assert work.edit_request.native_mask.image.descriptor.sha256 == expected
+
+
+def _preview_double(candidates: Any, region_id: str = COUNT_REGION) -> Any:
+    # Labelled double: ``_count_selection_approval`` reads only ``response.results``.
+    result = SimpleNamespace(query_id=region_id, candidates=candidates)
+    return SimpleNamespace(response=SimpleNamespace(results=(result,)))
+
+
+def _approve(selector: Any, *, candidates: Any = None, region_id: str = COUNT_REGION) -> Any:
+    candidates = candidates if candidates is not None else sam_candidates(column_masks(3))
+    return _count_selection_approval(
+        count_plan(t1_ledger(), T1_PROMPT),
+        cast(Any, "ledger"),
+        COUNT_REGION,
+        _preview_double(candidates, region_id),
+        selector,
+        width=SIDE,
+        height=SIDE,
+        deadline_seconds=37.5,
+    )
+
+
+def test_operator_binds_the_vlm_selection_to_ids_masks_and_request() -> None:
+    seen: list[tuple[Any, Any, float]] = []
+
+    def selector(task: Any, ledger: Any, deadline: float) -> Any:
+        seen.append((task, ledger, deadline))
+        return CountSelectionOutcome(("cand-03",), None), EVIDENCE
+
+    approval = _approve(selector)
+    task, ledger, deadline = seen[0]
+    assert (ledger, deadline, task.selection_count) == ("ledger", 37.5, 1)
+    assert approval.selected_candidate_ids == ("cand-03",)
+    assert approval.selected_mask_sha256s == (task.mask_sha256s[2],)
+    assert approval.request_sha256 == task.request_sha256
+    assert approval.selection_evidence_sha256 == EVIDENCE
+    assert (
+        approval.union_mask_sha256
+        == combine_masks((_mask((2, 0, 3, SIDE)),), width=SIDE, height=SIDE).sha256
+    )
+
+
+@pytest.mark.parametrize(
+    "reply,reason",
+    [
+        (
+            (CountSelectionOutcome(None, "count_removal_selection_ambiguous"), EVIDENCE),
+            "automatic_count_removal_selection_ambiguous",
+        ),
+        (
+            (CountSelectionOutcome(None, "count_removal_visible_unknown"), EVIDENCE),
+            "automatic_count_removal_visible_unknown",
+        ),
+        (
+            (CountSelectionOutcome(None, "Not A Safe Code!"), EVIDENCE),
+            AUTOMATIC_PLURAL_APPROVAL_UNAVAILABLE,
+        ),
+        ((CountSelectionOutcome(None, None), EVIDENCE), "automatic_count_removal_selection_failed"),
+        (
+            (CountSelectionOutcome(("cand-01",), None), None),
+            "automatic_count_removal_selection_failed",
+        ),
+        (
+            (CountSelectionOutcome(("cand-01", "cand-02"), None), EVIDENCE),
+            "automatic_count_removal_selection_invalid",
+        ),
+        (
+            (CountSelectionOutcome(("cand-09",), None), EVIDENCE),
+            "automatic_count_removal_selection_invalid",
+        ),
+    ],
+)
+def test_operator_refuses_every_unbound_selection_at_g29(reply: Any, reason: str) -> None:
+    with pytest.raises(AutomaticRefusal) as caught:
+        _approve(lambda *_args: reply)
+    assert (caught.value.gate_id, caught.value.reason_code) == ("G29", reason)
+
+
+def test_operator_refuses_overlap_untyped_trigger_and_a_missing_result() -> None:
+    def never(*_args: Any) -> Any:
+        raise AssertionError("the VLM must not be asked")
+
+    # Two instances share a pixel: removing one would edit the kept one too.
+    merged = sam_candidates(
+        (_mask((0, 0, 2, SIDE)), _mask((1, 0, 3, SIDE)), _mask((5, 0, 6, SIDE)))
+    )
+    with pytest.raises(AutomaticRefusal) as caught:
+        _approve(
+            lambda *_args: (CountSelectionOutcome(("cand-01",), None), EVIDENCE), candidates=merged
+        )
+    assert caught.value.reason_code == "automatic_count_removal_kept_instance_overlap"
+    # Two visible for "two cups" is no surplus: no selection call is spent.
+    with pytest.raises(AutomaticRefusal) as exact:
+        _approve(never, candidates=sam_candidates(column_masks(2)))
+    assert exact.value.gate_id == "G29"
+    with pytest.raises(AutomaticRefusal) as absent:
+        _approve(never, region_id="region-other")
+    assert (absent.value.gate_id, absent.value.reason_code) == (
+        "G30",
+        AUTOMATIC_SAM_REVIEW_REQUIRED,
+    )
+
+
+def _authorization(request: Any) -> Any:
+    return SimpleNamespace(support_request=request)
+
+
+@pytest.mark.parametrize("reviewer", ["reviewer-1", "automatic-mode-not"])
+def test_a_counted_removal_is_authorized_only_by_the_automatic_reviewer(
+    reviewer: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import image_correction.reviewed_authorizations as authorizations
+
+    def stored_preview(*_args: Any) -> bytes:
+        raise ValueError("labelled double: no store in this unit test")
+
+    monkeypatch.setattr(authorizations, "load_stored_preview", stored_preview)
+    request, _, _ = count_request()
+    human = replace(request, evidence=replace(request.evidence, reviewed_by=reviewer))
+    registry = object.__new__(ReviewedExecutionRegistry)
+    registry._store = None  # type: ignore[assignment]  # labelled double: the read is patched
+    with pytest.raises(ReviewedAuthorizationError, match="count selection is automatic only"):
+        registry._validate_support_evidence(_authorization(human), {})
+    automatic = replace(
+        request, evidence=replace(request.evidence, reviewed_by=AUTOMATIC_REVIEWER_ID)
+    )
+    # Past the count rule the frozen-preview store check runs (the labelled double refuses).
+    with pytest.raises(ReviewedAuthorizationError, match="frozen support changed"):
+        registry._validate_support_evidence(_authorization(automatic), {})
+
+
+def _dev_review() -> dict[str, Any]:
+    return load_runtime_settings("configs/dev.yaml", ROOT).settings.model_dump(mode="python")
+
+
+def test_the_committed_default_is_on_with_explicit_values() -> None:
+    settings_ = load_runtime_settings("configs/dev.yaml", ROOT).settings
+    assert settings_.correction is not None
+    count = settings_.correction.review.automatic_count_removal
+    assert count is not None and count.enabled
+    assert (count.request_timeout_seconds, count.max_schema_repairs) == (120.0, 1)
+    assert {"enabled", "request_timeout_seconds", "max_schema_repairs"} <= count.model_fields_set
+
+
+def test_a_non_default_override_reaches_the_settings() -> None:
+    payload = _dev_review()
+    payload["correction"]["review"]["automatic_count_removal"] = {
+        "enabled": False,
+        "request_timeout_seconds": 45.5,
+        "max_schema_repairs": 0,
+    }
+    loaded = RuntimeSettings.model_validate(payload)
+    assert loaded.correction is not None
+    count = loaded.correction.review.automatic_count_removal
+    assert count is not None
+    assert (count.enabled, count.request_timeout_seconds, count.max_schema_repairs) == (
+        False,
+        45.5,
+        0,
+    )
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("request_timeout_seconds", 0.0),
+        ("request_timeout_seconds", 600.5),
+        ("request_timeout_seconds", float("nan")),
+        ("request_timeout_seconds", "30"),
+        ("max_schema_repairs", 2),
+        ("max_schema_repairs", -1),
+        ("max_schema_repairs", True),
+        ("enabled", "yes"),
+        ("unknown_key", 1),
+    ],
+)
+def test_invalid_values_are_refused(field: str, value: object) -> None:
+    payload = _dev_review()
+    payload["correction"]["review"]["automatic_count_removal"][field] = value
+    with pytest.raises(ValueError):
+        RuntimeSettings.model_validate(payload)
+
+
+def test_missing_values_are_refused_never_defaulted() -> None:
+    for field in ("enabled", "request_timeout_seconds", "max_schema_repairs"):
+        payload = _dev_review()
+        del payload["correction"]["review"]["automatic_count_removal"][field]
+        with pytest.raises(ValueError):
+            RuntimeSettings.model_validate(payload)
+
+
+def test_the_switch_needs_automatic_mode_and_the_observation_first_qwen_audit() -> None:
+    payload = _dev_review()
+    review = payload["correction"]["review"]
+    review["mode"] = "always_review"
+    for key in ("automatic_protected_evidence", "automatic_global_pass", "automatic_add"):
+        review.pop(key)
+    payload["placement_planning"]["max_placements_per_audit"] = 1
+    with pytest.raises(ValueError, match="automatic_count_removal review settings require"):
+        RuntimeSettings.model_validate(payload)
+    protocol = _dev_review()
+    protocol["requirement_planner"]["audit_protocol"] = "full_audit_plan_v06"
+    protocol["placement_planning"] = None
+    protocol["correction"]["review"]["automatic_add"]["enabled"] = False
+    with pytest.raises(ValueError, match="requires the observation_first_v1 audit"):
+        RuntimeSettings.model_validate(protocol)
+    # Switched off, the legacy protocol is accepted again (the gate is the switch).
+    off = copy.deepcopy(protocol)
+    off["correction"]["review"]["automatic_count_removal"]["enabled"] = False
+    RuntimeSettings.model_validate(off)
+
+
+def test_the_switch_refuses_a_claude_audit_role() -> None:
+    # Profile load refuses a Claude audit role globally today; the switch-owned refusal must
+    # hold when that is lifted, so it runs on a validated profile copied with the role on.
+    settings_ = load_runtime_settings("configs/dev.yaml", ROOT).settings
+    assert settings_.claude is not None
+    roles = settings_.claude.roles
+    claude = settings_.claude.model_copy(
+        update={
+            "enabled": True,
+            "roles": roles.model_copy(
+                update={"audit": roles.audit.model_copy(update={"enabled": True})}
+            ),
+        }
+    )
+    changed = settings_.model_copy(update={"claude": claude})
+    with pytest.raises(ValueError, match="requires the configured Qwen audit service"):
+        changed.validate_count_removal()
+
+
+def _with_count_settings(h: Any, count: AutomaticCountRemovalSettings | None) -> None:
+    # Labelled setup: the validated automatic fixture with only the F2 switch replaced.
+    settings_ = h.composition.resolved.settings
+    review = settings_.correction.review.model_copy(update={"automatic_count_removal": count})
+    correction = settings_.correction.model_copy(update={"review": review})
+    h.composition = replace(
+        h.composition,
+        resolved=replace(
+            h.composition.resolved,
+            settings=settings_.model_copy(update={"correction": correction}),
+        ),
+    )
+
+
+def _counted(region: Any) -> Any:
+    return region.model_copy(update={"selection": RegionSelection.COUNT})
+
+
+ON = AutomaticCountRemovalSettings(
+    enabled=True, request_timeout_seconds=120.0, max_schema_repairs=1
+)
+
+
+@pytest.mark.parametrize(
+    "count,with_selector",
+    [
+        (ON, False),
+        (None, True),
+        (ON.model_copy(update={"enabled": False}), True),
+    ],
+)
+@pytest.mark.asyncio
+async def test_the_mint_refuses_a_count_region_unless_switched_on_with_a_selector(
+    project_tmp: Path,
+    project_root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    count: AutomaticCountRemovalSettings | None,
+    with_selector: bool,
+) -> None:
+    from tests.unit import test_automatic_mint as mint_tests
+
+    def never(*_args: Any) -> Any:
+        raise AssertionError("the VLM must not be asked")
+
+    h = await mint_tests.planned(project_tmp, project_root, monkeypatch)
+    _with_count_settings(h, count)
+    sam = mint_tests.SamDouble(count=3)
+    monkeypatch.setattr(
+        operator_module,
+        "_durable_review_bundle",
+        mint_tests._mutated_bundle(operator_module._durable_review_bundle, _counted),
+    )
+    try:
+        with pytest.raises(AutomaticRefusal) as caught:
+            operator_module.register_automatic_plan(
+                h.composition,
+                h.parent_id,
+                evaluated_at=datetime.now(UTC),
+                sam_executor=sam,
+                count_selector=never if with_selector else None,
+            )
+        assert (caught.value.gate_id, caught.value.reason_code) == (
+            "G29",
+            AUTOMATIC_PLURAL_APPROVAL_UNAVAILABLE,
+        )
+        assert sam.calls == 0 and mint_tests.routes_of(h) == []
+    finally:
+        await h.runtime.close()

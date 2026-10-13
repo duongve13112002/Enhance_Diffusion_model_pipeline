@@ -1,0 +1,696 @@
+"""CPU tests of the decision-295 F2 counted removal: trigger, selection reply and binding.
+
+Every VLM reply here is a labelled scripted double (``ScriptedTransport``); no model runs.
+"""
+
+from __future__ import annotations
+
+import base64
+import io
+import json
+import math
+from collections.abc import Sequence
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any
+
+import pytest
+from hypothesis import example, given
+from hypothesis import strategies as st
+from PIL import Image
+from pydantic import ValidationError
+
+from image_correction.audit_plan import AuditPlan, EditOperationKind, RequirementStatus
+from image_correction.audit_service import AuditInvocation, QwenAuditService
+from image_correction.count_removal import (
+    COUNT_REMOVAL_SELECT_REVISION,
+    CountRemovalError,
+    CountRemovalLimits,
+    CountRemovalTask,
+    bind_selection,
+    parse_selection,
+    removal_task,
+    render_selection_prompt,
+    selection_schema,
+)
+from image_correction.masking import combine_masks, validate_mask_png
+from image_correction.observation_audit import (
+    COUNT_REMOVAL_EDIT_REVISION,
+    OBSERVATION_AUDIT_REVISION,
+    EditProposal,
+    assemble_audit_plan,
+    remove_count_offered,
+)
+from image_correction.paths import ProjectPaths
+from image_correction.qwen_client import QwenClient
+from image_correction.requirement_ledger import RequirementLedger
+from image_correction.sam3_contracts import PixelBox, SamCandidate
+from image_correction.vlm_prompts import ImageManifestEntry, VlmPromptRenderer
+from tests.config_factories import TestQwenClientConfig as QwenClientConfig
+from tests.integration.test_qwen_audit_service import request_and_source
+from tests.unit.test_missing_object_placement import (
+    SAT,
+    WRONG,
+    approved,
+    make_ledger,
+    validate_plan,
+    verdicts,
+)
+from tests.unit.test_observation_audit import ScriptedTransport
+from tests.unit.test_support_assembly import _mask
+
+ROOT = Path(__file__).resolve().parents[2]
+SIDE = 8
+T1_PROMPT = "two cups, the red cup on the table"
+T2_PROMPT = "Remove one of the cups, the red cup on the table"
+KEEP = ("relation", "the red cup on the table")
+COUNT_REGION = "region_count_0"
+LIMITS = CountRemovalLimits(request_timeout_seconds=30.0, max_schema_repairs=1)
+SOURCE = ImageManifestEntry(label="SOURCE", image_id="source-1", sha256="a" * 64, width=8, height=8)
+
+
+def column_masks(count: int) -> tuple[bytes, ...]:
+    # One disjoint one-pixel column per instance on the 8 x 8 synthetic source.
+    return tuple(_mask((index, 0, index + 1, SIDE)) for index in range(count))
+
+
+def sam_candidates(
+    masks: Sequence[bytes], query_id: str = COUNT_REGION
+) -> tuple[SamCandidate, ...]:
+    result = []
+    for index, mask in enumerate(masks):
+        validated = validate_mask_png(mask, width=SIDE, height=SIDE)
+        result.append(
+            SamCandidate(
+                candidate_id=f"cand-{index + 1:02d}",
+                query_id=query_id,
+                score=0.9,
+                box=PixelBox(**validated.box.model_dump()),
+                area_pixels=validated.area_pixels,
+                mask_png_base64=base64.b64encode(mask).decode(),
+                mask_sha256=validated.sha256,
+            )
+        )
+    return tuple(result)
+
+
+def t1_ledger(prompt: str = T1_PROMPT, count: str = "two cups") -> RequirementLedger:
+    return make_ledger(prompt, [("count", count), ("entity", "cups"), KEEP], max_excerpt_units=8)
+
+
+def t2_ledger(prompt: str = T2_PROMPT, text: str = "Remove one of the cups") -> RequirementLedger:
+    return make_ledger(prompt, [("attribute", text), KEEP], max_excerpt_units=8)
+
+
+def count_plan(
+    ledger: RequirementLedger,
+    prompt: str,
+    *,
+    k: int = 1,
+    target: str = "cups",
+) -> AuditPlan:
+    states = (WRONG, *([SAT] * (len(ledger.requirements) - 1)))
+    proposal = EditProposal(
+        "existing_object", target, EditOperationKind.REMOVE, "Remove the extra cup.", k
+    )
+    payload = assemble_audit_plan(
+        ledger=ledger, verdicts=verdicts(*states), proposals={0: proposal}
+    )
+    return validate_plan(payload, prompt)
+
+
+def task_for(plan: AuditPlan, instances: int = 3) -> CountRemovalTask:
+    return removal_task(
+        plan, COUNT_REGION, sam_candidates(column_masks(instances)), width=SIDE, height=SIDE
+    )
+
+
+def refusal(plan: AuditPlan, instances: int = 3) -> str:
+    with pytest.raises(CountRemovalError) as caught:
+        task_for(plan, instances)
+    return caught.value.code
+
+
+def test_t1_exact_surplus_derives_k_labels_and_a_stable_request_digest() -> None:
+    plan = count_plan(t1_ledger(), T1_PROMPT)
+    assert plan.schema_version == "0.7"
+    task = task_for(plan)
+    assert (task.selection_count, task.labels) == (1, ("c1", "c2", "c3"))
+    assert task.candidate_ids == ("cand-01", "cand-02", "cand-03")
+    assert task.payload["protocol_revision"] == COUNT_REMOVAL_SELECT_REVISION
+    assert task.payload["remove_exactly"] == 1
+    assert task.payload["candidates"][0]["box_xyxy"] == [0, 0, 125, 1000]
+    assert task_for(plan).request_sha256 == task.request_sha256
+    # Any change to a bound mask digest changes the request digest.
+    shifted = sam_candidates((_mask((0, 0, 2, SIDE)), *column_masks(3)[1:]))
+    other = removal_task(plan, COUNT_REGION, shifted, width=SIDE, height=SIDE)
+    assert other.request_sha256 != task.request_sha256
+
+
+def test_t1_digit_total_and_a_larger_surplus_are_typed() -> None:
+    prompt = "3 cups, the red cup on the table"
+    plan = count_plan(t1_ledger(prompt, "3 cups"), prompt, k=2)
+    assert task_for(plan, 5).selection_count == 2
+
+
+def test_selection_prompt_lists_keep_requirements() -> None:
+    # Pre-mortem 2.1 / risk 2: every attribute, relation, identity and event requirement
+    # other than the removal's own is a keep requirement of the selection call.
+    task = task_for(count_plan(t1_ledger(), T1_PROMPT))
+    assert task.payload["keep_requirements"] == ["the red cup on the table"]
+    prompt, schema = render_selection_prompt(task, SOURCE)
+    assert prompt.stage == "audit_plan" and prompt.images == (SOURCE,)
+    assert "Never remove an object that a keep requirement" in prompt.system_text
+    user = json.loads(prompt.user_text)
+    assert user["keep_requirements"] == ["the red cup on the table"]
+    assert user["output_schema"] == schema == selection_schema(task)
+    assert schema["properties"]["remove"]["maxItems"] == 1
+    assert schema["properties"]["remove"]["items"]["enum"] == ["c1", "c2", "c3"]
+
+
+def test_trigger_reads_ledger_text_only() -> None:
+    # Pre-mortem 2.6 / risk 6: the task carries only trusted ledger texts and SAM geometry;
+    # the plan has no enhanced prompt, and the same plan gives the same digest.
+    plan = count_plan(t1_ledger(), T1_PROMPT)
+    task = task_for(plan)
+    texts = {item.text for item in plan.requirements}
+    assert task.payload["requirement"] in texts
+    assert set(task.payload["keep_requirements"]) <= texts
+    assert all(item.source.ref == "original_prompt" for item in plan.requirements)
+    assert set(task.payload) == {
+        "protocol_revision",
+        "requirement",
+        "target",
+        "remove_exactly",
+        "candidates",
+        "keep_requirements",
+    }
+
+
+@pytest.mark.parametrize(
+    "prompt,count,k,target,instances,code",
+    [
+        (T1_PROMPT, "two cups", 2, "cups", 3, "count_removal_count_mismatch"),
+        (T1_PROMPT, "two cups", 1, "cups", 2, "count_removal_not_surplus"),
+        (T1_PROMPT, "two cups", 1, "cups", 1, "count_removal_not_surplus"),
+        (T1_PROMPT, "two cups", 1, "cups", 0, "count_removal_not_surplus"),
+        (T1_PROMPT, "two cups", 1, "mugs", 3, "count_removal_count_mismatch"),
+        (
+            "at least two cups, the red cup on the table",
+            "at least two cups",
+            1,
+            "cups",
+            3,
+            "count_removal_count_untyped",
+        ),
+        (
+            "two or three cups, the red cup on the table",
+            "two or three cups",
+            1,
+            "cups",
+            4,
+            "count_removal_count_untyped",
+        ),
+    ],
+)
+def test_trigger_refuses_unquantified_negative_lenient(
+    prompt: str, count: str, k: int, target: str, instances: int, code: str
+) -> None:
+    # Pre-mortem 2.7: only an exact, application-read surplus of exactly k triggers.
+    plan = count_plan(t1_ledger(prompt, count), prompt, k=k, target=target)
+    assert refusal(plan, instances) == code
+
+
+def test_t1_without_a_bound_entity_is_untyped() -> None:
+    # I3: a COUNT item the ledger binds to no entity has no attested total.
+    prompt = "two cups, the red cup on the table"
+    ledger = make_ledger(prompt, [("count", "two cups"), KEEP], max_excerpt_units=8)
+    assert refusal(count_plan(ledger, prompt)) == "count_removal_count_untyped"
+
+
+def test_t2_edit_form_removes_the_named_number_of_a_larger_set() -> None:
+    plan = count_plan(t2_ledger(), T2_PROMPT)
+    assert task_for(plan).selection_count == 1
+    # k == M is every instance: the ALL selection and G29, never a counted removal.
+    assert refusal(plan, 1) == "count_removal_not_surplus"
+    assert refusal(count_plan(t2_ledger(), T2_PROMPT, k=2)) == "count_removal_count_mismatch"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "delete 1 cups",
+        "Take away one of cups",
+        "get rid of one of the cups",
+        "ERASE 1 OF THE CUPS.",
+    ],
+)
+def test_t2_accepts_only_the_closed_removal_form(text: str) -> None:
+    prompt = f"{text}, the red cup on the table"
+    assert task_for(count_plan(t2_ledger(prompt, text), prompt)).selection_count == 1
+
+
+@pytest.mark.parametrize(
+    "text,target",
+    [
+        # Disagreeing, missing and other-language numerals.
+        ("Remove two of the 5 cups", "cups"),
+        ("Remove some of the cups", "cups"),
+        ("Remove zwei of the cups", "cups"),
+        # A numeral that may state a total, not how many go (wrong-authorization class).
+        ("Keep 1 cup only", "cup"),
+        ("make it 1 cups", "cups"),
+        ("leave one of the cups", "cups"),
+        ("remove all but one of the cups", "cups"),
+        # Another target, a wider noun phrase or trailing words.
+        ("remove one of the mugs", "cups"),
+        ("remove one of the two cups", "cups"),
+        ("remove one of the cups on the left", "cups"),
+        ("remove of the 1 cups", "cups"),
+        # One numeral, but the phrase narrows the SAM target: never a subset of "cups".
+        ("remove one of the red cups", "cups"),
+    ],
+)
+def test_t2_refuses_every_other_wording(text: str, target: str) -> None:
+    prompt = f"{text}, the red cup on the table"
+    plan = count_plan(t2_ledger(prompt, text), prompt, target=target)
+    assert refusal(plan) == "count_removal_count_untyped"
+
+
+_WORDS = ("remove", "take", "away", "get", "rid", "of", "the", "one", "1", "cups", "keep", "all")
+
+
+@given(words=st.lists(st.sampled_from(_WORDS), min_size=1, max_size=7))
+# Pinned near-misses: a non-numeral in the numeral slot and words before the target.
+@example(words=["remove", "all", "of", "the", "cups"])
+@example(words=["remove", "the", "cups"])
+@example(words=["remove", "one", "the", "cups"])
+@example(words=["take", "away", "1", "all", "cups"])
+def test_t2_grammar_is_a_closed_allowlist_property(words: list[str]) -> None:
+    # Decision 130: the T2 grammar accepts exactly the enumerated closed forms.
+    from image_correction.count_removal import _removal_phrase
+
+    forms = {
+        (*verb, numeral, *partitive, "cups")
+        for verb in (("remove",), ("take", "away"), ("get", "rid", "of"))
+        for numeral in ("one", "1")
+        for partitive in (("of", "the"), ("of",), ())
+    }
+    assert _removal_phrase(" ".join(words), "cups") is (tuple(words) in forms)
+
+
+def test_task_refuses_invalid_plan_state_and_inputs() -> None:
+    plan = count_plan(t1_ledger(), T1_PROMPT)
+    candidates = sam_candidates(column_masks(3))
+    satisfied = plan.model_copy(
+        update={
+            "requirements": tuple(
+                item.model_copy(update={"status": RequirementStatus.SATISFIED})
+                for item in plan.requirements
+            )
+        }
+    )
+    cases: list[tuple[Any, ...]] = [
+        (satisfied, COUNT_REGION, candidates, SIDE, SIDE),
+        (plan, "region_missing", candidates, SIDE, SIDE),
+        (plan, COUNT_REGION, (*candidates, candidates[0]), SIDE, SIDE),
+        (plan, COUNT_REGION, candidates, 0, SIDE),
+        (plan, COUNT_REGION, candidates, SIDE, True),
+        (plan, COUNT_REGION, ("not-a-candidate",), SIDE, SIDE),
+        (plan.model_dump(mode="json"), COUNT_REGION, candidates, SIDE, SIDE),
+    ]
+    for item, region_id, given_candidates, width, height in cases:
+        with pytest.raises(CountRemovalError) as caught:
+            removal_task(item, region_id, given_candidates, width=width, height=height)
+        assert caught.value.code == "count_removal_plan_invalid"
+
+
+def test_remove_count_is_offered_only_for_a_readable_non_negative_number() -> None:
+    ledger = make_ledger(
+        "two cups, no spoons, some plates",
+        [("count", "two cups"), ("negative", "no spoons"), ("count", "some plates")],
+    )
+    assert remove_count_offered(ledger, 0, count_removal=True)
+    assert not remove_count_offered(ledger, 0, count_removal=False)
+    assert not remove_count_offered(ledger, 1, count_removal=True)
+    assert not remove_count_offered(ledger, 2, count_removal=True)
+
+
+def reply(visible: object = 3, remove: object = ("c2",)) -> dict[str, Any]:
+    return {
+        "visible_count": visible,
+        "remove": list(remove) if isinstance(remove, tuple) else remove,
+    }
+
+
+def test_parse_selection_returns_sorted_candidate_ids() -> None:
+    prompt = "2 cups, the red cup on the table"
+    task = task_for(count_plan(t1_ledger(prompt, "2 cups"), prompt, k=2), 4)
+    outcome = parse_selection(task, reply(4, ("c4", "c1")))
+    assert outcome.selected_candidate_ids == ("cand-01", "cand-04") and outcome.refusal is None
+
+
+def test_selection_unknown_refuses() -> None:
+    task = task_for(count_plan(t1_ledger(), T1_PROMPT))
+    assert parse_selection(task, reply("unknown")).refusal == "count_removal_visible_unknown"
+
+
+def test_visible_count_mismatch_refuses() -> None:
+    # Pre-mortem 2.3 / 2.4 / risk 7: a merged, missed or extra SAM instance.
+    task = task_for(count_plan(t1_ledger(), T1_PROMPT))
+    for visible in (0, 2, 4):
+        assert parse_selection(task, reply(visible)).refusal == "count_removal_visible_mismatch"
+
+
+@pytest.mark.parametrize(
+    "remove,code",
+    [
+        ((), "count_removal_selection_ambiguous"),
+        (("c1", "c1"), "count_removal_selection_invalid"),
+        (("c4",), "count_removal_selection_invalid"),
+        (("C1",), "count_removal_selection_invalid"),
+        (("cand-01",), "count_removal_selection_invalid"),
+    ],
+)
+def test_selection_wrong_count_or_label_refuses(remove: tuple[str, ...], code: str) -> None:
+    task = task_for(count_plan(t1_ledger(), T1_PROMPT))
+    outcome = parse_selection(task, reply(3, remove))
+    assert (outcome.selected_candidate_ids, outcome.refusal) == (None, code)
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"visible_count": 3},
+        {"remove": ["c1"]},
+        {"visible_count": 3, "remove": ["c1"], "reason": "x"},
+        {"visible_count": True, "remove": ["c1"]},
+        {"visible_count": 3.0, "remove": ["c1"]},
+        {"visible_count": "3", "remove": ["c1"]},
+        {"visible_count": "none", "remove": ["c1"]},
+        {"visible_count": 3, "remove": "c1"},
+        {"visible_count": 3, "remove": [1]},
+        {"visible_count": 3, "remove": ["c1"] * 129},
+    ],
+)
+def test_parse_rejects_malformed(payload: dict[str, Any]) -> None:
+    # Risk 10: structural faults raise (repairable once by the client), never pass.
+    task = task_for(count_plan(t1_ledger(), T1_PROMPT))
+    with pytest.raises(ValidationError):
+        parse_selection(task, payload)
+
+
+@given(
+    payload=st.recursive(
+        st.none() | st.booleans() | st.integers(-5, 1005) | st.text(max_size=6),
+        lambda children: (
+            st.lists(children, max_size=4)
+            | st.dictionaries(
+                st.sampled_from(["visible_count", "remove", "x"]), children, max_size=3
+            )
+        ),
+        max_leaves=8,
+    )
+)
+def test_parse_never_accepts_anything_but_k_labels_property(payload: object) -> None:
+    task = task_for(count_plan(t1_ledger(), T1_PROMPT))
+    try:
+        outcome = parse_selection(task, payload)  # type: ignore[arg-type]
+    except (ValidationError, AttributeError, TypeError):
+        return
+    if outcome.selected_candidate_ids is not None:
+        assert isinstance(payload, dict) and payload["visible_count"] == 3
+        assert len(outcome.selected_candidate_ids) == 1
+        assert set(outcome.selected_candidate_ids) <= set(task.candidate_ids)
+
+
+def bind(task: CountRemovalTask, ids: tuple[str, ...], candidates: Sequence[SamCandidate]) -> Any:
+    return bind_selection(
+        task, ids, candidates, width=SIDE, height=SIDE, selection_evidence_sha256="e" * 64
+    )
+
+
+def test_binding_names_the_selected_masks_and_their_union() -> None:
+    masks = column_masks(3)
+    candidates = sam_candidates(masks)
+    task = removal_task(
+        count_plan(t1_ledger(), T1_PROMPT), COUNT_REGION, candidates, width=SIDE, height=SIDE
+    )
+    binding = bind(task, ("cand-02",), candidates)
+    assert binding.selected_mask_sha256s == (candidates[1].mask_sha256,)
+    assert binding.union_mask_sha256 == combine_masks((masks[1],), width=SIDE, height=SIDE).sha256
+    assert (binding.request_sha256, binding.requirement_id) == (
+        task.request_sha256,
+        task.requirement_id,
+    )
+    assert binding.selection_evidence_sha256 == "e" * 64
+
+
+def test_binding_refuses_a_changed_set_selection_or_mask() -> None:
+    candidates = sam_candidates(column_masks(3))
+    task = removal_task(
+        count_plan(t1_ledger(), T1_PROMPT), COUNT_REGION, candidates, width=SIDE, height=SIDE
+    )
+    corrupt = candidates[0].model_copy(update={"mask_png_base64": "not base64!"})
+    forged = candidates[0].model_copy(update={"mask_sha256": "f" * 64})
+    cases = [
+        (("cand-01",), tuple(reversed(candidates)), "count_removal_candidate_set_mismatch"),
+        (("cand-01",), candidates[:2], "count_removal_candidate_set_mismatch"),
+        ((), candidates, "count_removal_selection_invalid"),
+        (("cand-01", "cand-02"), candidates, "count_removal_selection_invalid"),
+        (("cand-09",), candidates, "count_removal_selection_invalid"),
+        (("cand-01",), (corrupt, *candidates[1:]), "count_removal_mask_invalid"),
+        (("cand-02",), (forged, *candidates[1:]), "count_removal_mask_invalid"),
+    ]
+    for ids, given_candidates, code in cases:
+        with pytest.raises(CountRemovalError) as caught:
+            bind(task, ids, given_candidates)
+        assert caught.value.code == code
+
+
+def test_binding_refuses_an_unsorted_selection() -> None:
+    prompt = "2 cups, the red cup on the table"
+    candidates = sam_candidates(column_masks(4))
+    task = removal_task(
+        count_plan(t1_ledger(prompt, "2 cups"), prompt, k=2),
+        COUNT_REGION,
+        candidates,
+        width=SIDE,
+        height=SIDE,
+    )
+    with pytest.raises(CountRemovalError, match="count_removal_selection_invalid"):
+        bind(task, ("cand-03", "cand-01"), candidates)
+    with pytest.raises(CountRemovalError, match="count_removal_selection_invalid"):
+        bind(task, ("cand-01", "cand-01"), candidates)
+
+
+def test_overlap_with_kept_instance_refuses() -> None:
+    # Pre-mortem 2.4: a kept mask sharing a pixel with the union would be edited too.
+    masks = (_mask((0, 0, 3, SIDE)), _mask((2, 0, 5, SIDE)), _mask((6, 0, 8, SIDE)))
+    candidates = sam_candidates(masks)
+    task = removal_task(
+        count_plan(t1_ledger(), T1_PROMPT), COUNT_REGION, candidates, width=SIDE, height=SIDE
+    )
+    with pytest.raises(CountRemovalError, match="count_removal_kept_instance_overlap"):
+        bind(task, ("cand-01",), candidates)
+    assert bind(task, ("cand-03",), candidates).selected_candidate_ids == ("cand-03",)
+
+
+def _pixels(png: bytes) -> set[tuple[int, int]]:
+    image = Image.open(io.BytesIO(png)).convert("L")
+    return {(x, y) for y in range(SIDE) for x in range(SIDE) if image.getpixel((x, y))}
+
+
+@given(
+    total=st.integers(1, 4),
+    surplus=st.integers(1, 3),
+    picked=st.lists(st.integers(1, 7), unique=True, max_size=7),
+)
+def test_approval_is_exactly_k_and_edits_nothing_outside_property(
+    total: int, surplus: int, picked: list[int]
+) -> None:
+    # Hypothesis (decision 130): a selection passes only with exactly k distinct labels of
+    # the SAM set, and the bound union covers the selected masks and no kept pixel.
+    instances = total + surplus
+    prompt = f"{total} cups, the red cup on the table"
+    masks = column_masks(instances)
+    candidates = sam_candidates(masks)
+    task = removal_task(
+        count_plan(t1_ledger(prompt, f"{total} cups"), prompt, k=surplus),
+        COUNT_REGION,
+        candidates,
+        width=SIDE,
+        height=SIDE,
+    )
+    labels = [f"c{item}" for item in picked]
+    outcome = parse_selection(task, {"visible_count": instances, "remove": labels})
+    valid = len(labels) == surplus and all(item <= instances for item in picked)
+    assert (outcome.selected_candidate_ids is not None) is valid
+    if outcome.selected_candidate_ids is None:
+        return
+    binding = bind(task, outcome.selected_candidate_ids, candidates)
+    chosen = {task.candidate_ids.index(item) for item in binding.selected_candidate_ids}
+    assert len(chosen) == surplus and chosen == {item - 1 for item in picked}
+    union = combine_masks(tuple(masks[i] for i in sorted(chosen)), width=SIDE, height=SIDE)
+    assert union.sha256 == binding.union_mask_sha256
+    kept = set().union(*(_pixels(masks[i]) for i in range(instances) if i not in chosen))
+    assert not _pixels(union.png) & kept
+
+
+@pytest.mark.parametrize(
+    "timeout,repairs",
+    [
+        *[(0.0, 1), (-1.0, 1), (600.5, 1), (math.nan, 1), (math.inf, 1), (True, 1), ("1", 1)],
+        *[(30.0, 2), (30.0, -1), (30.0, True), (30.0, 1.0)],
+    ],
+)
+def test_limits_refuse_values_outside_their_bounds(timeout: Any, repairs: Any) -> None:
+    with pytest.raises(ValueError):
+        CountRemovalLimits(request_timeout_seconds=timeout, max_schema_repairs=repairs)
+
+
+def test_limits_accept_the_bounds() -> None:
+    assert CountRemovalLimits(600.0, 0).max_schema_repairs == 0
+    assert CountRemovalLimits(0.5, 1).request_timeout_seconds == 0.5
+
+
+def _service(root: Path, transport: ScriptedTransport, limits: CountRemovalLimits | None) -> Any:
+    @contextmanager
+    def client_context() -> Any:
+        with QwenClient(
+            project_root=root,
+            config=QwenClientConfig(
+                base_url="http://127.0.0.1:8080/v1", expected_model="qwen35-2b"
+            ),
+            transport=transport,
+        ) as client:
+            yield client
+
+    return QwenAuditService(
+        paths=ProjectPaths(root),
+        renderer=VlmPromptRenderer(ROOT),
+        client_context=client_context,
+        protocol="observation_first_v1",
+        count_removal=limits,
+    )
+
+
+def _invocation(root: Path, name: str, extra_calls: int = 1) -> AuditInvocation:
+    request, source = request_and_source(root, name)
+    request = request.model_copy(
+        update={
+            "original_prompt": T1_PROMPT,
+            "policy": approved(max_extra_vlm_calls=extra_calls),
+        }
+    )
+    return AuditInvocation(
+        request=request, source_image=source, trusted_requirement_ledger=t1_ledger()
+    )
+
+
+def _audit_calls(remove_count: object = 1) -> list[str]:
+    observed = {
+        "r0": {
+            "requirement": "two cups",
+            "evidence": "Three cups.",
+            "answer": "no - shown but different",
+        },
+        "r1": {"requirement": "cups", "evidence": "Cups.", "answer": "yes - clearly shown"},
+        "r2": {
+            "requirement": "the red cup on the table",
+            "evidence": "A red cup on the table.",
+            "answer": "yes - clearly shown",
+        },
+    }
+    proposed = {
+        "r0": {
+            "requirement": "two cups",
+            "instruction": "Remove one of the cups.",
+            "scope": "existing_object",
+            "target": "cups",
+            "operation": "remove",
+            "remove_count": remove_count,
+        }
+    }
+    return [json.dumps(observed), json.dumps(proposed)]
+
+
+def test_service_audit_offers_remove_count_and_assembles_a_count_plan(project_tmp: Path) -> None:
+    transport = ScriptedTransport(_audit_calls())
+    execution = _service(project_tmp, transport, LIMITS).audit(_invocation(project_tmp, "f2-audit"))
+    assert len(transport.calls) == 2  # no placement call rides with a counted removal
+    edit_call = json.dumps(transport.calls[1]["messages"])
+    assert COUNT_REMOVAL_EDIT_REVISION in edit_call and "remove_count" in edit_call
+    region = next(item for item in execution.plan.regions if item.id == COUNT_REGION)
+    assert (region.selection.value, region.selection_count) == ("count", 1)
+    assert execution.plan.schema_version == "0.7"
+
+
+def test_service_audit_without_f2_keeps_the_v01_edit_call(project_tmp: Path) -> None:
+    calls = _audit_calls()
+    proposed = json.loads(calls[1])
+    del proposed["r0"]["remove_count"]
+    transport = ScriptedTransport([calls[0], json.dumps(proposed)])
+    execution = _service(project_tmp, transport, None).audit(_invocation(project_tmp, "f2-off"))
+    edit_call = json.dumps(transport.calls[1]["messages"])
+    assert OBSERVATION_AUDIT_REVISION in edit_call and COUNT_REMOVAL_EDIT_REVISION not in edit_call
+    assert "remove_count" not in json.dumps(transport.calls[1]["response_schema"])
+    assert all(
+        item.selection is None or item.selection.value != "count" for item in execution.plan.regions
+    )
+
+
+def test_service_selection_spends_one_bounded_call_and_keeps_the_reply(project_tmp: Path) -> None:
+    task = task_for(count_plan(t1_ledger(), T1_PROMPT))
+    transport = ScriptedTransport([json.dumps(reply(3, ("c3",)))])
+    outcome, evidence = _service(project_tmp, transport, LIMITS).select_count_removal(
+        _invocation(project_tmp, "f2-select"), task, deadline_seconds=40.0
+    )
+    assert outcome.selected_candidate_ids == ("cand-03",) and evidence is not None
+    # The timeout is the configured cap, lowered by the deadline over the repair budget.
+    assert transport.calls[0]["timeout_seconds"] == 20.0
+    stored = list((project_tmp / "runs" / "f2-select" / "vlm").glob("count-removal-*/*"))
+    assert stored, "the raw selection reply is kept as audit evidence"
+
+
+def test_selection_deadline_refuses(project_tmp: Path) -> None:
+    # Pre-mortem 5.2: no call is spent once the job deadline has passed.
+    task = task_for(count_plan(t1_ledger(), T1_PROMPT))
+    transport = ScriptedTransport([])
+    outcome, evidence = _service(project_tmp, transport, LIMITS).select_count_removal(
+        _invocation(project_tmp, "f2-deadline"), task, deadline_seconds=0.0
+    )
+    assert (outcome.refusal, evidence, transport.calls) == (
+        "count_removal_deadline_exceeded",
+        None,
+        [],
+    )
+
+
+def test_selection_broken_reply_without_repair_budget_refuses(project_tmp: Path) -> None:
+    task = task_for(count_plan(t1_ledger(), T1_PROMPT))
+    transport = ScriptedTransport([json.dumps({"visible_count": 3})])
+    outcome, evidence = _service(project_tmp, transport, LIMITS).select_count_removal(
+        _invocation(project_tmp, "f2-broken", extra_calls=0), task, deadline_seconds=40.0
+    )
+    assert (outcome.refusal, evidence) == ("count_removal_reply_invalid", None)
+    assert len(transport.calls) == 1
+
+
+def test_selection_requires_configured_limits(project_tmp: Path) -> None:
+    from image_correction.audit_service import AuditExecutionError
+
+    task = task_for(count_plan(t1_ledger(), T1_PROMPT))
+    with pytest.raises(AuditExecutionError) as caught:
+        _service(project_tmp, ScriptedTransport([]), None).select_count_removal(
+            _invocation(project_tmp, "f2-none"), task, deadline_seconds=40.0
+        )
+    assert caught.value.code == "count-removal-unsupported"
+    with pytest.raises(ValueError, match="observation-first"):
+        QwenAuditService(
+            paths=ProjectPaths(project_tmp),
+            renderer=VlmPromptRenderer(ROOT),
+            client_context=lambda: None,  # type: ignore[arg-type,return-value]
+            protocol="full_audit_plan_v06",
+            count_removal=LIMITS,
+        )

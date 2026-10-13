@@ -469,6 +469,19 @@ correction:
       # editor_placed:
       #   pass_policy: unverified
       #   timeout_seconds: 60.0
+    # Decision 295 F2 (R-073, R-195): automatic REMOVE-k of a typed exact counted
+    # surplus ("make it 5 apples" with 7 visible, "remove one of the cups"). The audit
+    # VLM picks exactly k of the frozen SAM instances (at most
+    # support_preview.max_plural_candidates), keeping identity, relation and
+    # attribute-bound ones; any unknown or ambiguous reading ends G29. Needs the
+    # observation_first_v1 Qwen audit and a native-mask route without mask dilation
+    # (else G34). Absent or enabled: false keeps every count region at G29.
+    # request_timeout_seconds (provisional, uncalibrated) bounds one selection call and
+    # is also capped by the job deadline; max_schema_repairs is 0 or 1.
+    automatic_count_removal:
+      enabled: true
+      request_timeout_seconds: 120.0
+      max_schema_repairs: 1
   candidate_policy:
     mode: ordered
     ordered_service_ids:

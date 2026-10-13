@@ -46,6 +46,7 @@ from image_correction.config import (
     project_service_secret_loader,
 )
 from image_correction.correction_gate import CorrectionGateInvocation, RequirementAuditCoordinator
+from image_correction.count_removal import CountRemovalLimits
 from image_correction.gemini_call_ledger import (
     GEMINI_IMAGE_EDIT_CALL_LIMIT,
     GeminiCallLedger,
@@ -360,6 +361,7 @@ def requirement_audit_runtime_from_settings(
             )
         ),
         editor_placed=editor_placed,
+        count_removal=_count_removal_limits(resolved),
     )
     if (
         claude_client is not None
@@ -487,6 +489,19 @@ def _ordinal_requests_enabled(resolved: ResolvedRuntimeSettings) -> bool:
     correction = resolved.settings.correction
     automatic = None if correction is None else correction.review.automatic_add
     return automatic is not None and automatic.enabled and automatic.ordinal_requests
+
+
+def _count_removal_limits(resolved: ResolvedRuntimeSettings) -> CountRemovalLimits | None:
+    """The F2 selection limits of an enabled automatic count removal (decision 295)."""
+
+    correction = resolved.settings.correction
+    count = None if correction is None else correction.review.automatic_count_removal
+    if count is None or not count.enabled:
+        return None
+    return CountRemovalLimits(
+        request_timeout_seconds=count.request_timeout_seconds,
+        max_schema_repairs=count.max_schema_repairs,
+    )
 
 
 def _editor_placed_enabled(resolved: ResolvedRuntimeSettings) -> bool:

@@ -136,6 +136,7 @@ def test_automatic_keys_are_refused_outside_automatic_mode(mode: str) -> None:
     payload["correction"]["review"].pop("automatic_protected_evidence")
     payload["correction"]["review"].pop("automatic_global_pass")
     payload["correction"]["review"].pop("automatic_add")
+    payload["correction"]["review"].pop("automatic_count_removal")
     # Without automatic count reading one object kind is placed (I1, decision 282b).
     payload["placement_planning"]["max_placements_per_audit"] = 1
     loaded = RuntimeSettings.model_validate(payload)
@@ -150,7 +151,7 @@ def test_overriding_the_default_to_a_human_mode_is_possible_per_profile() -> Non
         review = payload["correction"]["review"]
         review["mode"] = mode
         del review["automatic_protected_evidence"], review["automatic_global_pass"]
-        del review["automatic_add"]
+        del review["automatic_add"], review["automatic_count_removal"]
         # Without automatic count reading one object kind is placed (I1, decision 282b).
         payload["placement_planning"]["max_placements_per_audit"] = 1
         resolved = replace(

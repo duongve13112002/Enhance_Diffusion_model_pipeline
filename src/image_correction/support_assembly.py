@@ -19,6 +19,7 @@ from pydantic import InstanceOf
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, validate_json_bounded
 
 from .audit_plan import (
+    PLURAL_SELECTIONS,
     AuditPlan,
     EditOperationKind,
     Recommendation,
@@ -78,6 +79,7 @@ from .reference_prompt_compiler import reference_subject
 from .references import EDITOR_INPUT_ROLES, BindingDecision, ReferenceBinding
 from .sam3_contracts import (
     NormalizedBox,
+    SamCandidate,
     SamProvenance,
     SamQuery,
     SamRequest,
@@ -693,7 +695,7 @@ def _preflight(
     if relation_problem is not None:
         return relation_problem
     if (
-        any(item.selection is RegionSelection.ALL for item in plan.regions)
+        any(item.selection in PLURAL_SELECTIONS for item in plan.regions)
         and evidence.preview_artifact_id is None
     ):
         return _SupportFailure(SupportStatus.NEEDS_REVIEW, "sam_frozen_preview_missing")
@@ -703,6 +705,14 @@ def _preflight(
         MaskTransport.VISUAL_HINT,
     }:
         return _SupportFailure(SupportStatus.UNSUPPORTED, "mask_transport_unavailable")
+    if any(item.selection is RegionSelection.COUNT for item in plan.regions):
+        # F2, safety-bound: only a hard mask keeps the kept instances out of the edit; a
+        # mask-free or hint route would remove an unapproved instance or none, and a
+        # dilation band could reach a kept instance beside a removed one.
+        if capabilities.mask_transport is not MaskTransport.NATIVE_MASK:
+            return _SupportFailure(SupportStatus.UNSUPPORTED, "count_removal_mask_unsupported")
+        if strategy.mask_dilation_px:
+            return _SupportFailure(SupportStatus.UNSUPPORTED, "count_removal_dilation_forbidden")
     placement_ids = {item.id for item in plan.regions if item.kind is RegionKind.PLACEMENT}
     global_ids = {item.id for item in plan.regions if item.kind is RegionKind.GLOBAL}
     editor_ids = {item.id for item in plan.regions if item.kind is RegionKind.EDITOR_PLACED}
@@ -803,6 +813,54 @@ def _preflight(
     return None
 
 
+def _count_selection_problem(
+    request: SupportAssemblyRequest,
+    region_id: str,
+    candidates: tuple[SamCandidate, ...],
+    *,
+    width: int,
+    height: int,
+) -> _SupportFailure | None:
+    """F2: re-derive the bound counted removal from the plan and the frozen SAM response.
+
+    The task (trigger, k, labels, request digest) and the binding (mask and union digests,
+    kept-instance overlap) are recomputed here, so an approval minted for another plan,
+    request, SAM set or selection never edits.
+    """
+
+    from .count_removal import CountRemovalError, bind_selection, removal_task
+
+    assert request.evidence is not None
+    approval = request.evidence.plural_candidates[region_id].count_selection
+    assert approval is not None
+    try:
+        task = removal_task(
+            request.reviewed_plan.plan, region_id, candidates, width=width, height=height
+        )
+        if task.request_sha256 != approval.request_sha256:
+            return _SupportFailure(SupportStatus.NEEDS_REVIEW, "count_selection_request_mismatch")
+        binding = bind_selection(
+            task,
+            approval.selected_candidate_ids,
+            candidates,
+            width=width,
+            height=height,
+            selection_evidence_sha256=approval.selection_evidence_sha256,
+        )
+    except CountRemovalError as error:
+        return _SupportFailure(SupportStatus.NEEDS_REVIEW, error.code)
+    if (binding.requirement_id, binding.selection_count) != (
+        approval.requirement_id,
+        approval.selection_count,
+    ):
+        return _SupportFailure(SupportStatus.NEEDS_REVIEW, "count_selection_requirement_mismatch")
+    if binding.selected_mask_sha256s != approval.selected_mask_sha256s:
+        return _SupportFailure(SupportStatus.NEEDS_REVIEW, "count_selection_mask_mismatch")
+    if binding.union_mask_sha256 != approval.union_mask_sha256:
+        return _SupportFailure(SupportStatus.NEEDS_REVIEW, "count_selection_union_mismatch")
+    return None
+
+
 def _resolve_regions(
     request: SupportAssemblyRequest,
     source: ImagePayload,
@@ -838,7 +896,7 @@ def _resolve_regions(
     }
     if set(request.evidence.accepted_candidates) != expected_candidate_regions:
         return _SupportFailure(SupportStatus.NEEDS_REVIEW, "candidate_approval_incomplete")
-    plural_regions = {item.id for item in existing if item.selection is RegionSelection.ALL}
+    plural_regions = {item.id for item in existing if item.selection in PLURAL_SELECTIONS}
     preview_bound = request.evidence.preview_artifact_id is not None
     if set(request.evidence.plural_candidates) != (plural_regions if preview_bound else set()):
         return _SupportFailure(SupportStatus.NEEDS_REVIEW, "plural_candidate_approval_incomplete")
@@ -924,7 +982,7 @@ def _resolve_regions(
             if result.status == "resource_limited":
                 return _SupportFailure(SupportStatus.UNSUPPORTED, "sam_resource_limited")
             if result.status == "review_required" and (
-                not preview_bound or region.selection is RegionSelection.ALL
+                not preview_bound or region.selection in PLURAL_SELECTIONS
             ):
                 return _SupportFailure(SupportStatus.NEEDS_REVIEW, "sam_review_required")
             candidates: list[MaskCandidate] = []
@@ -953,8 +1011,25 @@ def _resolve_regions(
                 candidates.append(
                     MaskCandidate(candidate.candidate_id, mask_bytes, trusted=trusted)
                 )
+            if (region.selection is RegionSelection.COUNT) != (
+                plural_approval is not None and plural_approval.count_selection is not None
+            ):
+                # F2: a count region needs its bound selection; no other region carries one.
+                return _SupportFailure(
+                    SupportStatus.NEEDS_REVIEW, "count_selection_approval_mismatch"
+                )
+            if region.selection is RegionSelection.COUNT:
+                count_problem = _count_selection_problem(
+                    request, region.id, result.candidates, width=size.width, height=size.height
+                )
+                if count_problem is not None:
+                    return count_problem
+                assert plural_approval is not None and plural_approval.count_selection is not None
+                # Only the k approved masks are unioned; the kept instances stay unedited.
+                chosen = set(plural_approval.count_selection.selected_candidate_ids)
+                candidates = [item for item in candidates if item.candidate_id in chosen]
             selection: Literal["one", "all"] = (
-                "all" if region.selection is RegionSelection.ALL else "one"
+                "all" if region.selection in PLURAL_SELECTIONS else "one"
             )
             if selection == "all" and len(candidates) > 1 and plural_approval is None:
                 # The audit wire does not carry a source-bound plural authorization.
@@ -1429,7 +1504,9 @@ def _sam_work_item(
     queries: list[SamQuery] = []
     for region in regions:
         retrieval: dict[str, int] = {}
-        if region.selection is RegionSelection.ALL and request.support_preview_settings is not None:
+        # F2: a ``count`` region retrieves every instance like ``all``; the approval narrows it.
+        plural = region.selection in PLURAL_SELECTIONS
+        if plural and request.support_preview_settings is not None:
             # Protocol-bound response ceiling; one extra detection proves cap overflow.
             # At the ceiling the SAM parser's review_required flag proves truncation.
             retrieval["max_candidates"] = min(
@@ -1447,7 +1524,7 @@ def _sam_work_item(
                 text=region.sam_text,
                 boxes=boxes,
                 box_labels=(1,) if boxes else (),
-                selection="all" if region.selection is RegionSelection.ALL else "one",
+                selection="all" if plural else "one",
                 **retrieval,
             )
         )

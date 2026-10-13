@@ -99,6 +99,13 @@ from image_correction.correction_runtime import (
     DurableCorrectionRuntime,
     correction_request_sha256,
 )
+from image_correction.count_removal import (
+    CountRemovalError,
+    CountRemovalTask,
+    CountSelectionOutcome,
+    bind_selection,
+    removal_task,
+)
 from image_correction.deterministic_composite import (
     CANDIDATE_ROUTE_UNSUPPORTED,
     EDITOR_PLACED_ROUTE_MASK_BOUND,
@@ -178,6 +185,7 @@ from image_correction.support_assembly import (
 )
 from image_correction.support_preview import (
     PREVIEW_MEDIA_TYPE,
+    CountSelectionApproval,
     FrozenSupportPreview,
     PluralCandidateApproval,
     PreviewModel,
@@ -1186,6 +1194,12 @@ def register_human_reviewed_plan(
     config_sha256 = runtime_config_sha256(resolved)
     if evidence.config_sha256 != config_sha256:
         raise OperatorReviewError("support evidence is stale for current configuration")
+    if not automatic and (
+        any(item.selection is RegionSelection.COUNT for item in bundle.audit_plan.regions)
+        or any(item.count_selection is not None for item in evidence.plural_candidates.values())
+    ):
+        # F2 (decision 295): a counted removal is bound only by the automatic VLM selection.
+        raise OperatorReviewError("counted removal selection is automatic only")
     _require_affirmative_relation_groups(
         bundle, request, settings.requirement_planner, evidence.relation_envelopes
     )
@@ -1331,6 +1345,74 @@ _SUPPORT_GATES: dict[str, tuple[str, str]] = {
 }
 
 
+# F2 (decision 295): the configured VLM picks exactly k instances of one counted surplus.
+# It reads the task, the reviewed ledger and the remaining seconds, and returns the outcome
+# and the digest of the raw reply that chose it.
+CountSelector = Callable[
+    [CountRemovalTask, RequirementLedger, float], tuple[CountSelectionOutcome, str | None]
+]
+
+
+def _count_refusal(code: str) -> AutomaticRefusal:
+    reason = f"automatic_{code}"
+    return AutomaticRefusal(
+        "G29", reason if _SAFE_REASON.fullmatch(reason) else AUTOMATIC_PLURAL_APPROVAL_UNAVAILABLE
+    )
+
+
+def _count_selection_approval(
+    plan: AuditPlan,
+    ledger: RequirementLedger,
+    region_id: str,
+    preview: FrozenSupportPreview,
+    selector: CountSelector,
+    *,
+    width: int,
+    height: int,
+    deadline_seconds: float,
+) -> CountSelectionApproval:
+    """Select and bind the k instances of one counted region on the frozen SAM response.
+
+    Every failure (untyped count, unread or mismatched visible count, wrong or ambiguous
+    selection, kept-instance overlap) refuses; nothing is approved by default.
+    """
+
+    results = (
+        ()
+        if preview.response is None
+        else tuple(item for item in preview.response.results if item.query_id == region_id)
+    )
+    if len(results) != 1:
+        raise AutomaticRefusal("G30", AUTOMATIC_SAM_REVIEW_REQUIRED)
+    candidates = results[0].candidates
+    try:
+        task = removal_task(plan, region_id, candidates, width=width, height=height)
+        outcome, evidence_sha256 = selector(task, ledger, deadline_seconds)
+        if outcome.refusal is not None:
+            raise _count_refusal(outcome.refusal)
+        if outcome.selected_candidate_ids is None or evidence_sha256 is None:
+            raise _count_refusal("count_removal_selection_failed")
+        binding = bind_selection(
+            task,
+            outcome.selected_candidate_ids,
+            candidates,
+            width=width,
+            height=height,
+            selection_evidence_sha256=evidence_sha256,
+        )
+    except CountRemovalError as error:
+        raise _count_refusal(error.code) from None
+    return CountSelectionApproval(
+        requirement_id=binding.requirement_id,
+        selection_count=binding.selection_count,
+        selected_candidate_ids=binding.selected_candidate_ids,
+        selected_mask_sha256s=binding.selected_mask_sha256s,
+        union_mask_sha256=binding.union_mask_sha256,
+        request_sha256=binding.request_sha256,
+        selection_evidence_sha256=binding.selection_evidence_sha256,
+    )
+
+
 def _automatic_refusal(error: OperatorSupportRefusal) -> AutomaticRefusal:
     """Map a support refusal to its allowlist gate: hard refusals keep their own code."""
     if error.status is SupportStatus.UNSUPPORTED:
@@ -1352,6 +1434,7 @@ def register_automatic_plan(
     *,
     evaluated_at: datetime,
     sam_executor: SamSupportExecutor,
+    count_selector: CountSelector | None = None,
 ) -> AutomaticAuthorizationResult:
     """Mint the per-job route authorization of an automatic job (PM rule 2, D-A1).
 
@@ -1361,6 +1444,9 @@ def register_automatic_plan(
     from the job cursor on, each with its own declared capability, and never anything an
     operator could not grant. Relation, plural, placement and final-count attestations
     are never minted: such plans raise ``AutomaticRefusal`` before any candidate exists.
+    The one exception is F2 (decision 295): a ``count`` region of a typed exact surplus
+    is approved when ``automatic_count_removal`` is enabled and ``count_selector`` binds
+    exactly k of its frozen SAM instances.
     """
 
     if not isinstance(composition, CorrectionProductionComposition):
@@ -1486,6 +1572,15 @@ def register_automatic_plan(
         for item in existing
     ):
         raise AutomaticRefusal("G29", AUTOMATIC_PLURAL_APPROVAL_UNAVAILABLE)
+    counted = tuple(item for item in existing if item.selection is RegionSelection.COUNT)
+    count_settings = review_settings.automatic_count_removal
+    if counted and (
+        placement_job
+        or count_selector is None
+        or count_settings is None
+        or not count_settings.enabled
+    ):
+        raise AutomaticRefusal("G29", AUTOMATIC_PLURAL_APPROVAL_UNAVAILABLE)
     if placement_job and any(
         item.kind is not RegionKind.PLACEMENT and item.id not in host_region_ids
         for item in plan_regions
@@ -1544,6 +1639,26 @@ def register_automatic_plan(
                 raise AutomaticRefusal("G30", AUTOMATIC_SAM_REVIEW_REQUIRED)
             if not entry.candidate_ids:
                 raise AutomaticRefusal("G30", AUTOMATIC_SAM_NO_CANDIDATES)
+            if region.selection is RegionSelection.COUNT:
+                assert count_selector is not None
+                remaining = (job.deadline_at - evaluated_at).total_seconds()
+                plural[region.id] = PluralCandidateApproval(
+                    region_id=region.id,
+                    candidate_ids=entry.candidate_ids,
+                    sam_response_sha256=preview.sam_response_sha256,
+                    approve_envelope=False,
+                    count_selection=_count_selection_approval(
+                        bundle.audit_plan,
+                        bundle.ledger,
+                        region.id,
+                        preview,
+                        count_selector,
+                        width=request.source_size.width,
+                        height=request.source_size.height,
+                        deadline_seconds=remaining,
+                    ),
+                )
+                continue
             if region.selection is RegionSelection.ALL:
                 plural[region.id] = PluralCandidateApproval(
                     region_id=region.id,

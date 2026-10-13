@@ -523,7 +523,7 @@ def test_the_count_pass_is_refused_outside_automatic_mode() -> None:
     review = payload["correction"]["review"]
     review["mode"] = "always_review"
     del review["automatic_protected_evidence"], review["automatic_global_pass"]
-    del review["automatic_add"]
+    del review["automatic_add"], review["automatic_count_removal"]
     # Without automatic count reading one object kind is placed (I1, decision 282b).
     payload["placement_planning"]["max_placements_per_audit"] = 1
     RuntimeSettings.model_validate(payload)
