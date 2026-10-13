@@ -173,7 +173,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # R3-METHOD-METRICS (decision 304): review.relative_count_method (f6aa1c97... is the
     # pre-change digest).
     "configs/services/correction.example.yaml": (
-        "faf30b5ba8f3ccaae831566853114420b871dffce349e4832ff9029eefa7223a"
+        "2f4f5fd5e5923c0dabe09387d140724e1327cd97b8a6af2128650a6338909e37"
     ),
     # R3-FIX-282-A (D5): plural cap 128.
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (d303feca... is the

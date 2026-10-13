@@ -21,6 +21,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from count_qualification_doubles import bound_block
 from PIL import Image
 from test_r3_e2e_generation_driver import FakeClock, FakeCounter, _completed_service, drv
 
@@ -433,7 +434,9 @@ def test_methods_a_and_b_on_one_edit_prompt_set_are_recorded_and_compared(
         "run-a": _profile_labels(relative_count_method="unverified"),
         # Method B: the SAM cross-check, with the count gate that lets it pass (configs/README).
         "run-b": _profile_labels(
-            relative_count_method="sam_cross_check", automatic_count_pass="count_verified"
+            relative_count_method="sam_cross_check",
+            automatic_count_pass="count_verified",
+            count_verifier_qualification=bound_block(),
         ),
     }
     services = {"run-a": MethodEditService(UNVERIFIED), "run-b": MethodEditService(SAM_CROSS_CHECK)}

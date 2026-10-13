@@ -16,6 +16,7 @@ from dataclasses import replace
 from typing import Any
 
 import pytest
+from count_qualification_doubles import qualified_route
 from test_automatic_mode import disposition
 from test_candidate_coordinator import composite_route, job_store, queue_candidate, settings
 from test_count_attestation import REMOVE_ONE, REMOVE_TWO, V06, payload_for, t2_evidence
@@ -156,12 +157,18 @@ async def run(
         candidate_review_mode="automatic",
     )
     store.add_artifact(job.job_id, CorrectionArtifactKind.SOURCE_IMAGE, "image/png", SOURCE)
+    # Test-only: the chain's own verifier route stands qualified (R-073).
+    assert result.visual_report is not None
+    verifier = result.visual_report.provenance
     coordinator = CandidateCoordinator(
         store=store,
         routes=(selected,),
         settings=replace(
             settings("sdxl", review_mode=CandidateReviewMode.AUTOMATIC),
             automatic_count_pass="count_verified",
+            count_qualification=qualified_route(
+                verifier.verifier_provider_id, verifier.verifier_model_id
+            ),
         ),
     )
     return store, await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)

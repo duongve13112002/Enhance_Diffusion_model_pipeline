@@ -828,6 +828,46 @@ def visual_verifier_settings_from_runtime(
     raise ValueError("verification provider is not allowlisted")
 
 
+def qwen_visual_verifier_from_settings(
+    resolved: ResolvedRuntimeSettings,
+    *,
+    managed_clients: ManagedQwenClientPool | None = None,
+    evidence_store: VisualEvidenceStore | None = None,
+) -> tuple[VisualVerifier, QwenVisualVerifierTransport]:
+    """The configured Qwen verifier and its transport; the caller closes the transport.
+
+    A managed-local profile without ``managed_clients`` gets its own pool, which the
+    transport owns and stops on ``close``. The pipeline and the count-verifier
+    qualification runner (R-073) share this one composition.
+    """
+
+    if resolved.settings.verification.provider_id != "qwen":
+        raise ValueError("verification provider is not qwen")
+    qwen_settings = visual_verifier_settings_from_runtime(resolved.settings)
+    vision = resolved.settings.require_vision()
+    owned_clients: ManagedQwenClientPool | None = None
+    if vision.deployment_mode == "managed_local":
+        clients = managed_clients
+        if clients is None:
+            clients = managed_qwen_client_pool_from_settings(resolved, stage="verification")
+            owned_clients = clients
+        client_context: ClientContextFactory = clients.lease_factory("verification")
+    else:
+        if managed_clients is not None:
+            raise ValueError("external Qwen verification cannot use a managed client pool")
+
+        def client_context() -> AbstractContextManager[QwenClient]:
+            return qwen_client_from_settings(resolved, stage="verification")
+
+    transport = QwenVisualVerifierTransport(
+        client_context=client_context,
+        expected_model_id=qwen_settings.verifier_model_id,
+        evidence_store=evidence_store,
+        owned_clients=owned_clients,
+    )
+    return VisualVerifier(resolved.project_paths.root, qwen_settings, transport), transport
+
+
 def visual_pipeline_verifier_from_settings(
     resolved: ResolvedRuntimeSettings,
     *,
@@ -873,29 +913,9 @@ def visual_pipeline_verifier_from_settings(
         )
     if provider_id != "qwen":
         raise ValueError("verification provider is not allowlisted")
-    qwen_settings = visual_verifier_settings_from_runtime(resolved.settings)
-    vision = resolved.settings.require_vision()
-    owned_clients: ManagedQwenClientPool | None = None
-    if vision.deployment_mode == "managed_local":
-        clients = managed_clients
-        if clients is None:
-            clients = managed_qwen_client_pool_from_settings(resolved, stage="verification")
-            owned_clients = clients
-        client_context: ClientContextFactory = clients.lease_factory("verification")
-    else:
-        if managed_clients is not None:
-            raise ValueError("external Qwen verification cannot use a managed client pool")
-
-        def client_context() -> AbstractContextManager[QwenClient]:
-            return qwen_client_from_settings(resolved, stage="verification")
-
-    transport = QwenVisualVerifierTransport(
-        client_context=client_context,
-        expected_model_id=qwen_settings.verifier_model_id,
-        evidence_store=evidence_store,
-        owned_clients=owned_clients,
+    verifier, transport = qwen_visual_verifier_from_settings(
+        resolved, managed_clients=managed_clients, evidence_store=evidence_store
     )
-    verifier = VisualVerifier(resolved.project_paths.root, qwen_settings, transport)
     escalation = (
         _verification_escalation(resolved, transport.evidence_store)
         if allow_cloud is True and escalation_job_id is not None

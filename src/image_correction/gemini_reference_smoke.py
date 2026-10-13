@@ -198,6 +198,10 @@ IMPLEMENTATION_FILES = (
     "count_removal.py",
     # R3-METHOD-METRICS: the relative COUNT SAM source count and cross-check (decision 304).
     "count_source.py",
+    # R3-COUNT-VERIFIER-QUAL: the count_verified qualification gate and its latency rank.
+    "count_qualification.py",
+    "method_comparison.py",
+    "verifier_switch.py",
     "automatic_placement.py",
     # R3-AUTO-MODE: the automatic-mode gate allowlist, ranking and disposition record.
     "automatic_review.py",

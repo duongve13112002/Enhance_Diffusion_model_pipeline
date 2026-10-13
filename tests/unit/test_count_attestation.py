@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from count_qualification_doubles import bound_settings, suite_route
 from test_automatic_config import AUTOMATIC_PROFILES, ROOT
 from test_automatic_coordinator import automatic_settings
 from test_automatic_mode import disposition
@@ -34,7 +35,11 @@ from image_correction.candidate_coordinator import (
     CandidateExecutionContext,
     candidate_settings_from_runtime,
 )
-from image_correction.config import RuntimeSettings, load_runtime_settings
+from image_correction.config import (
+    RuntimeSettings,
+    load_runtime_settings,
+    resolve_runtime_settings,
+)
 from image_correction.correction_jobs import CorrectionArtifactKind, CorrectionJobState
 from image_correction.correction_pipeline import CorrectionPipelineResult
 from image_correction.count_observation import CountBound, CountObservation, observe_count
@@ -166,7 +171,12 @@ async def run(
     automatic: bool = True,
     placement: bool = False,
     evidence: Any = None,
+    qualification: Any = None,
 ) -> tuple[Any, Any]:
+    """``qualification`` replaces the suite's stood-in qualified route (count_verified)."""
+
+    if qualification is None and count_pass == "count_verified":
+        qualification = suite_route()
     store = job_store(project_tmp)
     job = queue_candidate(
         store,
@@ -183,10 +193,10 @@ async def run(
     def execute(ctx: CandidateExecutionContext) -> CorrectionPipelineResult:
         return _with_job(result, ctx.job_id)
 
-    chosen = (
-        automatic_settings(SERVICE, automatic_count_pass=count_pass)
-        if automatic
-        else replace(settings(SERVICE), automatic_count_pass=count_pass)
+    chosen = replace(
+        automatic_settings(SERVICE) if automatic else settings(SERVICE),
+        automatic_count_pass=count_pass,
+        count_qualification=qualification,
     )
     coordinator = CandidateCoordinator(
         store=store,
@@ -819,15 +829,33 @@ def test_committed_profiles_leave_the_count_pass_absent(path: str) -> None:
     assert candidate_settings_from_runtime(resolved).automatic_count_pass is None
 
 
-@pytest.mark.parametrize("value", ["completed_unverified_only", "count_verified"])
-def test_a_count_pass_override_reaches_the_coordinator(value: str) -> None:
+def test_a_count_pass_override_reaches_the_coordinator() -> None:
     payload = _dev_payload()
-    payload["correction"]["review"]["automatic_count_pass"] = value
+    payload["correction"]["review"]["automatic_count_pass"] = "completed_unverified_only"
     resolved = replace(
         load_runtime_settings("configs/dev.yaml", ROOT),
         settings=RuntimeSettings.model_validate(payload),
     )
-    assert candidate_settings_from_runtime(resolved).automatic_count_pass == value
+    chosen = candidate_settings_from_runtime(resolved)
+    assert chosen.automatic_count_pass == "completed_unverified_only"
+    assert chosen.count_qualification is None
+
+
+def test_a_count_verified_override_reaches_the_coordinator_with_its_bound_report(
+    project_tmp: Path,
+) -> None:
+    # R-073: count_verified needs a bound, passing report; test_count_qualification covers
+    # the refusals. The report comes from a run with a labelled double verifier.
+    settings = bound_settings(load_runtime_settings("configs/dev.yaml", ROOT).settings, project_tmp)
+    resolved = resolve_runtime_settings(settings, project_tmp)
+    chosen = candidate_settings_from_runtime(resolved)
+    assert chosen.automatic_count_pass == "count_verified"
+    assert chosen.count_qualification is not None
+    assert chosen.count_qualification.provider_id == settings.verification.provider_id
+    payload = _dev_payload()
+    payload["correction"]["review"]["automatic_count_pass"] = "count_verified"
+    with pytest.raises(ValueError, match=r"count_verifier_qualification\.report_path"):
+        RuntimeSettings.model_validate(payload)
 
 
 @pytest.mark.parametrize("value", ["always", "", "COUNT_VERIFIED", True, 1])

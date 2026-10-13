@@ -618,6 +618,16 @@
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
   },
   {
+    "file": "count_qualification.py",
+    "function": "_read_json",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(data, max_depth=MAX_STORED_JSON_DEPTH, object_pairs_hook=_no_duplicates, parse_constant=_no_constant)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point at MAX_STORED_JSON_DEPTH; the caller reads at most the per-document byte cap + 1 first and refuses duplicate keys and non-finite numbers (count-verifier set and qualification report)."
+  },
+  {
     "file": "count_removal.py",
     "function": "stored_removal_source",
     "parser": "validate_json_bounded",

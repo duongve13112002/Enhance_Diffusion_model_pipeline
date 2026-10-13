@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from count_qualification_doubles import bound_block
 from hypothesis import given
 from hypothesis import strategies as st
 
@@ -200,7 +201,12 @@ def test_a_variant_profile_is_labelled_by_its_own_validated_values() -> None:
     path = "configs/evaluation/r3-gen-8gb-correction.example.yaml"
     base = method_labels(load_runtime_settings(path, ROOT).settings)
     variant = method_labels(
-        _variant(path, relative_count_method="unverified", automatic_count_pass="count_verified")
+        _variant(
+            path,
+            relative_count_method="unverified",
+            automatic_count_pass="count_verified",
+            count_verifier_qualification=bound_block(),
+        )
     )
     assert variant["relative_count_method"] == "unverified"
     assert variant["automatic_count_pass"] == "count_verified"
