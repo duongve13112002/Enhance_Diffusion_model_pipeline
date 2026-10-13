@@ -24,6 +24,8 @@ def composition_for(evidence: bytes) -> Any:
     artifact = SimpleNamespace(kind=CorrectionArtifactKind.PLANNING_EVIDENCE, artifact_id="a1")
     store = SimpleNamespace(
         artifacts_for_job=lambda _job_id: [artifact],
+        # No stored job: route 0, so the bundle's own planning evidence binds (287a).
+        get_job=lambda _job_id: None,
         read_artifact=lambda _artifact_id: evidence,
     )
     return SimpleNamespace(runtime=SimpleNamespace(store=store))

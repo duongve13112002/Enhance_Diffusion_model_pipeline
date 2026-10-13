@@ -764,6 +764,9 @@ def test_cross_artifact_inventory_covers_every_support_evidence_and_reference_fi
         "reference_ids",
         "reference_requirement_allowlist",
         "user_selection_sources",
+        # Decision 289a: a validation permission derived from the deployment's configured
+        # placement mode at each validation; never read from stored authorization bytes.
+        "editor_placed_permitted",
         "approved_standard_sources",
         "system_default_sources",
         "knowledge_candidate_ids",
