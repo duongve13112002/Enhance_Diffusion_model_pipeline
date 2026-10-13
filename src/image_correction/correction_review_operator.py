@@ -2126,8 +2126,7 @@ def _editor_placed_deployment(resolved: ResolvedRuntimeSettings) -> bool:
     """Whether the configured automatic ADD mode lets the editor place objects (289a)."""
 
     correction = resolved.settings.correction
-    automatic = None if correction is None else correction.review.automatic_add
-    return automatic is not None and automatic.editor_placed_mode
+    return correction is not None and correction.editor_placed_mode
 
 
 def _destination_reference_scope(references: BoundReferenceContext) -> dict[str, set[str]]:

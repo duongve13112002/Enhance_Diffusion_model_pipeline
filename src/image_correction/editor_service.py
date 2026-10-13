@@ -1637,6 +1637,13 @@ def create_editor_app(
     # QA P3-2: no generated documentation routes on a service listener.
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     endpoint_admission = _EndpointAdmission(service.config.max_concurrent_requests)
+    # Decision 300: the mask-free projection declares capacity one, so it gets its own
+    # non-blocking admission (same class and 429 contract), never a silent queue.
+    global_admission = (
+        None
+        if service.global_capabilities is None
+        else _EndpointAdmission(service.global_capabilities.max_concurrent_requests)
+    )
 
     @app.get("/health")
     async def health() -> dict[str, str]:
@@ -1881,6 +1888,7 @@ def create_editor_app(
                 return openai_error(401, "unauthorized")
             if not endpoint_admission.acquire():
                 return openai_error(429, "overloaded")
+            global_held = False
             try:
                 async with asyncio.timeout_at(deadline):
                     upload = await read_images_edit_upload(request, limits)
@@ -1908,6 +1916,10 @@ def create_editor_app(
                             check_global_evidence()
                         except (ValueError, GenerationError):
                             return openai_error(503, "global_edit_evidence_invalid")
+                        if global_admission is not None:
+                            if not global_admission.acquire():
+                                return openai_error(429, "overloaded")
+                            global_held = True
                         selected_capability = service.global_capabilities
                         selected_config = ImagesEditEndpointConfig(
                             mask_encoding="none",
@@ -1944,6 +1956,8 @@ def create_editor_app(
             except Exception as error:
                 return openai_error(*_service_failure(error, invalid_status=400))
             finally:
+                if global_held and global_admission is not None:
+                    global_admission.release()
                 endpoint_admission.release()
 
     if images_generations is not None:

@@ -63,6 +63,7 @@ from .config import (
     LocalEditorSettings,
     OpenAIImagesEditorSettings,
     ResolvedRuntimeSettings,
+    binds_flux_global_projection,
     normalize_listener_evidence_projection,
     project_service_secret_loader,
 )
@@ -98,6 +99,10 @@ CAPACITY_ONE_TLS_REPORT_SCHEMA_VERSION: Final = (
     "images_edit_capacity_one_qualification_v5_loopback_tls_v1"
 )
 LOOPBACK_SERVED_SECURITY_SCHEMA: Final = "images_edit_loopback_security_v1"
+# Protocol-bound: the FLUX.2 global-edit driver (decisions 299c, 300) has no TLS/key-aware
+# variant and refuses loopback test security, so it has only this normal schema.
+GLOBAL_EDIT_REPORT_SCHEMA_VERSION: Final = "flux2_global_edit_qualification_v1"
+GLOBAL_EDIT_REPORT_TEST: Final = "managed_flux2_global_edit_endpoint"
 # Protocol-bound: the served report's evidence type and passing flag.
 _REPORT_EVIDENCE_TYPE: Final = "http_gpu_live"
 # The binding fields written after the report (the evidence's own path and digest); every
@@ -416,11 +421,27 @@ CAPACITY_ONE_REPORT_KIND: Final = ServedReportKind(
     test=CAPACITY_ONE_REPORT_TEST,
     implementation_files=CAPACITY_ONE_IMPLEMENTATION_FILES,
 )
-SERVED_REPORT_KINDS: Final = (MICRO_BATCH_REPORT_KIND, CAPACITY_ONE_REPORT_KIND)
+# Decision 300: the mask-free FLUX.2 route is served by the micro-batch listener; its report
+# binds the global-edit driver, the capacity-one driver it reuses and the shared runner.
+GLOBAL_EDIT_IMPLEMENTATION_FILES: Final = tuple(
+    # The driver parses its own report through the shared depth guard, which the
+    # capacity-one files already hash; naming it keeps the scope's static-caller check honest.
+    dict.fromkeys(
+        ("flux2_global_edit_qualification.py", "json_depth.py", *CAPACITY_ONE_IMPLEMENTATION_FILES)
+    )
+)
+GLOBAL_EDIT_REPORT_KIND: Final = ServedReportKind(
+    listener_mode="micro_batch",
+    schema_version=GLOBAL_EDIT_REPORT_SCHEMA_VERSION,
+    test=GLOBAL_EDIT_REPORT_TEST,
+    implementation_files=GLOBAL_EDIT_IMPLEMENTATION_FILES,
+)
+_TLS_CAPABLE_REPORT_KINDS: Final = (MICRO_BATCH_REPORT_KIND, CAPACITY_ONE_REPORT_KIND)
+SERVED_REPORT_KINDS: Final = (*_TLS_CAPABLE_REPORT_KINDS, GLOBAL_EDIT_REPORT_KIND)
 TLS_SERVED_REPORT_KINDS: Final = tuple(
     ServedReportKind(kind.listener_mode, schema, kind.test, kind.implementation_files)
     for kind, schema in zip(
-        SERVED_REPORT_KINDS,
+        _TLS_CAPABLE_REPORT_KINDS,
         (MICRO_BATCH_TLS_REPORT_SCHEMA_VERSION, CAPACITY_ONE_TLS_REPORT_SCHEMA_VERSION),
         strict=True,
     )
@@ -596,7 +617,7 @@ def loopback_served_security_report(
 def tls_report_schema_version(normal_schema: str) -> str:
     """Map only the two owned normal report protocols to their B3 protocols."""
 
-    for normal, tls in zip(SERVED_REPORT_KINDS, TLS_SERVED_REPORT_KINDS, strict=True):
+    for normal, tls in zip(_TLS_CAPABLE_REPORT_KINDS, TLS_SERVED_REPORT_KINDS, strict=True):
         if normal.schema_version == normal_schema:
             return tls.schema_version
     raise ServedReportError("unknown normal served report schema")
@@ -825,6 +846,10 @@ def validate_served_report(
     if kind.listener_mode != listener.concurrency_mode:
         # The hash scope follows the listener this profile runs, not the report's claim.
         raise ServedReportError("its listener mode is not the listener's concurrency mode")
+    if (kind == GLOBAL_EDIT_REPORT_KIND) != binds_flux_global_projection(binding, listener):
+        # The global-edit kind qualifies only the mask-free FLUX projection, and that
+        # projection accepts no other kind: neither report stands in for the other.
+        raise ServedReportError("its report kind does not match the route's mask-free projection")
     _require_current_files(report, kind)
     _require_current_runtime(report)
     _require_route_identity(report, editor, service_id, binding, test_mode=test_mode)
@@ -853,7 +878,7 @@ def validate_served_report(
     served = report.get("served")
     if not isinstance(served, Mapping):
         raise ServedReportError("its served capability differs from the evidence")
-    capabilities = _served_capabilities(served, evidence)
+    capabilities = _served_capabilities(served, evidence, kind)
     _require_served_configuration(served, project_paths, listener, capabilities)
     return report
 
@@ -1007,9 +1032,14 @@ def _require_route_identity(
 
 
 def _served_capabilities(
-    served: Mapping[str, Any], evidence: OpenAIImagesEditCapabilityEvidence
+    served: Mapping[str, Any], evidence: OpenAIImagesEditCapabilityEvidence, kind: ServedReportKind
 ) -> EditorCapabilities:
-    """Parse the served capability strictly and require the evidence's identity."""
+    """Parse the served capability strictly and require the evidence's identity.
+
+    The global-edit kind records the listener's native capability; its evidence names the
+    internal mask-free projection of that capability, which is derived exactly as the
+    listener derives it (decision 300), so the identity is compared on the projection.
+    """
 
     recorded = served.get("capabilities")
     if not isinstance(recorded, Mapping):
@@ -1020,9 +1050,13 @@ def _served_capabilities(
         )
     except ValueError as error:
         raise ServedReportError("its served capability is not a valid capability") from error
-    if any(
-        getattr(capabilities, name) != getattr(evidence, name) for name in _SERVED_IDENTITY_FIELDS
-    ):
+    identity = capabilities
+    if kind == GLOBAL_EDIT_REPORT_KIND:
+        # Imported on use, like the editor service: the projection lives with the adapters.
+        from .flux2_operations import global_edit_capability
+
+        identity = global_edit_capability(capabilities, reference_cap=0)
+    if any(getattr(identity, name) != getattr(evidence, name) for name in _SERVED_IDENTITY_FIELDS):
         raise ServedReportError("its served capability differs from the evidence")
     return capabilities
 
@@ -1128,6 +1162,10 @@ __all__ = [
     "CAPACITY_ONE_REPORT_SCHEMA_VERSION",
     "CAPACITY_ONE_REPORT_TEST",
     "CAPACITY_ONE_TLS_REPORT_SCHEMA_VERSION",
+    "GLOBAL_EDIT_IMPLEMENTATION_FILES",
+    "GLOBAL_EDIT_REPORT_KIND",
+    "GLOBAL_EDIT_REPORT_SCHEMA_VERSION",
+    "GLOBAL_EDIT_REPORT_TEST",
     "LOOPBACK_SERVED_SECURITY_SCHEMA",
     "MAX_REPORT_BYTES",
     "MICRO_BATCH_IMPLEMENTATION_FILES",

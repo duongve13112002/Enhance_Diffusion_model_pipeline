@@ -1445,7 +1445,7 @@ def _openai_images_route_config(
         return openai_images_config_from_settings(resolved, service_id)
     except (ExternalServiceConfigurationError, ValueError) as error:
         raise CorrectionProductionError(
-            "OpenAI Images route evidence is unavailable or invalid"
+            f"OpenAI Images route {service_id!r} evidence is unavailable or invalid"
         ) from error
 
 

@@ -34,7 +34,9 @@ FIELDS = (
     "review_page_enabled",
     "review_page_name",
 )
-OPTIONAL_FIELDS = frozenset({"placement_fallback", "placement_mode", "editor_placed"})
+OPTIONAL_FIELDS = frozenset(
+    {"placement_fallback", "placement_mode", "placement_mode_by_route", "editor_placed"}
+)
 
 
 def payload(path: str = "configs/dev.yaml") -> dict[str, Any]:

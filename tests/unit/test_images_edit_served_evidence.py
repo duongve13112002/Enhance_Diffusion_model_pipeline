@@ -42,10 +42,12 @@ from image_correction.external_openai_services import (
     managed_listener_for,
     openai_images_config_from_settings,
 )
+from image_correction.flux2_operations import global_edit_capability
 from image_correction.gpu_lease import slot_gpu_leases_from_settings
 from image_correction.images_edit_endpoint import ImagesEditEndpointConfig
 from image_correction.images_edit_served_evidence import (
     CAPACITY_ONE_REPORT_KIND,
+    GLOBAL_EDIT_REPORT_KIND,
     MAX_REPORT_BYTES,
     MICRO_BATCH_REPORT_KIND,
     REPORT_NAME,
@@ -66,6 +68,7 @@ from image_correction.paths import ProjectPaths
 from image_correction.qwen_client import validate_base_url
 
 FLUX_ROUTE = "flux2-klein-images-edit"
+GLOBAL_ROUTE = "flux2-klein-global-images-edit"
 CAPACITY_ONE_ROUTE = "qwen-image-2048-images-edit"
 SERVED_FIELDS = ("capability_id", "backend_id", "model_revision")
 pytestmark = pytest.mark.usefixtures("stub_served_runtime_metadata")
@@ -274,6 +277,68 @@ def test_a_capacity_one_report_is_accepted_with_its_own_scope(
     path, bound = _bind(project_tmp, report, evidence)
     with pytest.raises(ServedReportError, match="not the listener's concurrency mode"):
         _validate(project_root, editor, path, bound, route_id=CAPACITY_ONE_ROUTE)
+
+
+def _global_evidence(binding: OpenAIImagesEditorSettings, listener: Any) -> dict[str, Any]:
+    """Evidence of the mask-free route: it names the projection of the served capability."""
+
+    projected = global_edit_capability(flux_capabilities(), reference_cap=0)
+    return {**_evidence_payload(binding, listener), "capability_id": projected.capability_id}
+
+
+def test_a_global_edit_report_is_accepted_only_through_the_same_checks(
+    project_root: Path, project_tmp: Path, editor: EditorSettings
+) -> None:
+    """Decision 300: the new kind is no bypass of identity, configuration or file hashes."""
+
+    binding, listener = _route(editor, GLOBAL_ROUTE)
+    evidence = _global_evidence(binding, listener)
+    report = _report(
+        editor,
+        evidence,
+        route_id=GLOBAL_ROUTE,
+        kind=GLOBAL_EDIT_REPORT_KIND,
+        project_root=project_root,
+    )
+    path, bound = _bind(project_tmp, report, evidence)
+    accepted = _validate(project_root, editor, path, bound, route_id=GLOBAL_ROUTE)
+    assert accepted["test"] == GLOBAL_EDIT_REPORT_KIND.test
+    # A stale driver file: the kind's own scope names it.
+    stale = copy.deepcopy(report)
+    stale["implementation_files"]["flux2_global_edit_qualification.py"] = "0" * 64
+    path, bound = _bind(project_tmp, stale, evidence)
+    with pytest.raises(ServedReportError, match=re.escape("flux2_global_edit_qualification.py")):
+        _validate(project_root, editor, path, bound, route_id=GLOBAL_ROUTE)
+    # Identity: evidence naming the native (unprojected) capability is refused.
+    wrong = {**evidence, "capability_id": flux_capabilities().capability_id}
+    path, bound = _bind(project_tmp, report, wrong)
+    with pytest.raises(ServedReportError, match="served capability differs"):
+        _validate(project_root, editor, path, bound, route_id=GLOBAL_ROUTE)
+    # Configuration: a recorded capacity other than the listener's is refused.
+    other = copy.deepcopy(report)
+    other["served"]["capacity"]["worker_count"] += 1
+    path, bound = _bind(project_tmp, other, evidence)
+    with pytest.raises(ServedReportError, match="served capacity differs"):
+        _validate(project_root, editor, path, bound, route_id=GLOBAL_ROUTE)
+
+
+def test_the_global_edit_kind_and_the_native_kinds_do_not_stand_in_for_each_other(
+    project_root: Path, project_tmp: Path, editor: EditorSettings
+) -> None:
+    native_binding, native_listener = _route(editor, FLUX_ROUTE)
+    native_evidence = _evidence_payload(native_binding, native_listener)
+    wrong_kind = _report(
+        editor, native_evidence, kind=GLOBAL_EDIT_REPORT_KIND, project_root=project_root
+    )
+    path, bound = _bind(project_tmp, wrong_kind, native_evidence)
+    with pytest.raises(ServedReportError, match="does not match the route"):
+        _validate(project_root, editor, path, bound)
+    binding, listener = _route(editor, GLOBAL_ROUTE)
+    evidence = _global_evidence(binding, listener)
+    native_kind = _report(editor, evidence, route_id=GLOBAL_ROUTE, project_root=project_root)
+    path, bound = _bind(project_tmp, native_kind, evidence)
+    with pytest.raises(ServedReportError, match="does not match the route"):
+        _validate(project_root, editor, path, bound, route_id=GLOBAL_ROUTE)
 
 
 def test_a_report_kind_other_than_the_listener_s_mode_is_refused(

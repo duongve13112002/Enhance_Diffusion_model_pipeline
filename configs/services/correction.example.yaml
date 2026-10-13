@@ -466,6 +466,13 @@ correction:
       # (<= correction.service.candidate_timeout_seconds). Box keys above stay required
       # and are unused in this mode.
       # placement_mode: editor_placed
+      # Decision 299c: or choose the mode per editor, by the first ordered route. FLUX.2 and
+      # Qwen-Image-2.1 send the whole image plus the instruction (ADD-only permission);
+      # SDXL and Gemini keep the profile mode. An entry is a preference, not a capability:
+      # the route must still qualify as mask-free. Route IDs must exist under editor.
+      # placement_mode_by_route:
+      #   flux2-klein-4b-images-edit: editor_placed
+      #   qwen-image-2.1-images-edit: editor_placed
       # editor_placed:
       #   pass_policy: unverified
       #   timeout_seconds: 60.0

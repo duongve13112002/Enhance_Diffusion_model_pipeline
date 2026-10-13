@@ -8,7 +8,7 @@ import ipaddress
 import math
 import re
 import unicodedata
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from types import MappingProxyType
@@ -3380,6 +3380,53 @@ def managed_flux_listener_serves(
     )
 
 
+def binds_flux_global_projection(
+    binding: OpenAIImagesEditorSettings, listener: LocalEditorSettings | None
+) -> bool:
+    """Return whether a binding targets the managed FLUX listener's global (mask-free) edit.
+
+    Decision 299c: the listener serves a mask-less upload through its global projection
+    (``flux2_operations.global_edit_capability``): no mask, capacity one, the global
+    reference policy and no ``strength``. Only a ``mask_encoding: none`` binding to a
+    managed FLUX listener that declares ``flux_global_edit`` can mean it; whether the
+    projection is enabled and qualified is decided by the listener and the evidence.
+    """
+
+    return (
+        binding.mask_encoding == "none"
+        and managed_flux_listener_serves(binding, listener)
+        and listener is not None
+        and listener.flux_global_edit is not None
+    )
+
+
+def capacity_one_route_orderable(
+    *,
+    route_id: str,
+    route_chain: Sequence[str],
+    placement_fallback: str,
+    editor_placed: bool,
+    global_projection: bool,
+) -> bool:
+    """Decision 56 with the 299c exception: when may a capacity-one route be ordered?
+
+    A capacity-one endpoint cannot overlap, so ordering it normally lets concurrent
+    correction jobs meet its refusal. The one admitted case is the primary route of an
+    editor-placed placement job on the FLUX listener's global projection: the chain is
+    that route alone (no fallback, no fan-out), the placement fallback is
+    ``primary_only``, and the route executor serializes its own calls through a bounded
+    client-side admission (``openai_images_correction_route``). Everything else stays
+    refused.
+    """
+
+    return (
+        global_projection
+        and editor_placed
+        and placement_fallback == "primary_only"
+        and tuple(route_chain) == (route_id,)
+    )
+
+
 class HttpQualificationSettings(FrozenConfigModel):
     """Finite, project-local HTTP qualification lifecycle settings for a managed FLUX route."""
 
@@ -3662,6 +3709,24 @@ class EditorSettings(FrozenConfigModel):
             return None
         return self.openai_images_routes.get(service_id, self.openai_images)
 
+    def managed_listener_for(
+        self, binding: OpenAIImagesEditorSettings
+    ) -> LocalEditorSettings | None:
+        """Return the managed listener this profile runs at the binding's URL, if any."""
+
+        from image_correction.qwen_client import validate_base_url
+
+        url = validate_base_url(binding.base_url, allow_remote_endpoint=True)
+        for local in (self.local, *self.local_services.values()):
+            if (
+                local is not None
+                and local.deployment_mode == "managed_local"
+                and local.base_url
+                and validate_base_url(local.base_url, allow_remote_endpoint=True) == url
+            ):
+                return local
+        return None
+
     def openai_images_bindings(self) -> tuple[OpenAIImagesEditorSettings, ...]:
         """Return every configured Images Edit binding: the shared one, then per route."""
 
@@ -3795,21 +3860,34 @@ class EditorSettings(FrozenConfigModel):
             served = local.images_edit
             if served is None:
                 raise ValueError("Images Edit binding targets an editor that serves no endpoint")
+            global_projection = binds_flux_global_projection(images, local)
+            global_policy = local.flux_global_edit if global_projection else None
             listener_key = None if local.service is None else local.service.inbound_api_key_file
             if (
                 images.data_boundary != "self_hosted"
                 # A binding to the project's listener names that runtime; the token guard
                 # itself follows the listener backend, not this label (WP12-B2d).
                 or images.runtime_id != PROJECT_EDITOR_RUNTIME_ID
-                or images.mask_encoding != served.mask_encoding
-                or not set(images.extension_fields).issubset(served.extension_fields)
+                or (images.mask_encoding != served.mask_encoding and not global_projection)
+                or not set(images.extension_fields).issubset(
+                    set(served.extension_fields) - {"strength"}
+                    if global_projection
+                    else served.extension_fields
+                )
                 or images.source_size_multiple != local.source_size_multiple
                 or images.reference_max_aspect_error != local.reference_max_aspect_error
             ):
                 raise ValueError("Images Edit binding differs from its managed editor endpoint")
             if (listener_key is None) != (images.service_api_key_file is None):
                 raise ValueError("Images Edit binding key differs from its managed listener")
-            if (images.max_concurrent_requests == 1) != (local.concurrency_mode == "capacity_one"):
+            if global_projection:
+                # Decision 299c: the global projection is capacity one on a micro-batch
+                # listener; a binding that claims overlap on it, or a mask, is refused.
+                if images.max_concurrent_requests != 1 or local.concurrency_mode != "micro_batch":
+                    raise ValueError("Images Edit binding capacity differs from its managed editor")
+            elif (images.max_concurrent_requests == 1) != (
+                local.concurrency_mode == "capacity_one"
+            ):
                 # Decision 56: a capacity-one binding needs a capacity-one listener, and a
                 # capacity-one listener cannot back a binding that claims overlap.
                 raise ValueError("Images Edit binding capacity differs from its managed editor")
@@ -3825,7 +3903,11 @@ class EditorSettings(FrozenConfigModel):
                 # client-side cap must bring every reference under it before transport.
                 raise ValueError("Images Edit binding reference cap exceeds its managed editor")
             served_references = (
-                local.reference_hard_limit if local.reference_evaluation_enabled else 0
+                global_policy.reference_hard_limit
+                if global_policy is not None
+                else local.reference_hard_limit
+                if local.reference_evaluation_enabled
+                else 0
             )
             if (
                 images.max_reference_images > served_references
@@ -5215,7 +5297,10 @@ class CorrectionStoreSettings(SqliteSettings):
     recovery_policy: Literal["pause_incomplete"]
 
 
-_OPTIONAL_AUTOMATIC_ADD_KEYS = frozenset({"placement_fallback", "placement_mode", "editor_placed"})
+_OPTIONAL_AUTOMATIC_ADD_KEYS = frozenset(
+    {"placement_fallback", "placement_mode", "placement_mode_by_route", "editor_placed"}
+)
+AddPlacementMode = Literal["boxes", "editor_placed"]
 
 
 class EditorPlacedSettings(FrozenConfigModel):
@@ -5289,12 +5374,30 @@ class AutomaticAddSettings(FrozenConfigModel):
     # ``ordinal_requests``, ``count_reading``, context bytes, review page) and
     # ``placement_planning`` are not read by the automatic ADD. Optional keys, left out of
     # dumps (and every digest) at their defaults.
-    placement_mode: Literal["boxes", "editor_placed"] = Field(
+    placement_mode: AddPlacementMode = Field(
         default="boxes", exclude_if=lambda value: value == "boxes"
+    )
+    # Decision 299c: the per-editor default. A placement job runs the first ordered route
+    # alone, so that route's entry here, else ``placement_mode``, is the placement mode of
+    # the profile (``CorrectionSettings.editor_placed_mode``). FLUX.2 and Qwen-Image-2.1
+    # name ``editor_placed``; SDXL and Gemini keep ``boxes``. An entry states a preference,
+    # never a capability: a route that sends a mask or is not qualified still refuses an
+    # editor-placed plan by name (G34 ``editor_placed_route_mask_bound``).
+    placement_mode_by_route: dict[str, AddPlacementMode] = Field(
+        default_factory=dict, exclude_if=lambda value: not value
     )
     editor_placed: EditorPlacedSettings | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+
+    @field_validator("placement_mode_by_route")
+    @classmethod
+    def validate_route_ids(cls, value: dict[str, AddPlacementMode]) -> dict[str, AddPlacementMode]:
+        if len(value) > 64 or any(
+            re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,127}", route) is None for route in value
+        ):
+            raise ValueError("automatic ADD placement_mode_by_route route ID is invalid")
+        return value
 
     @model_validator(mode="before")
     @classmethod
@@ -5318,12 +5421,16 @@ class AutomaticAddSettings(FrozenConfigModel):
             )
         if self.multi_kind_mode == "sequential" and self.count_reading != "vlm_reading":
             raise ValueError("automatic ADD sequential multi-kind mode requires vlm_reading")
-        if (self.editor_placed is None) != (self.placement_mode == "boxes"):
+        if (self.editor_placed is None) == self.declares_editor_placed:
             raise ValueError(
                 "automatic ADD editor_placed settings are required exactly for "
-                "placement_mode editor_placed"
+                "placement_mode editor_placed (the profile mode or a placement_mode_by_route "
+                "entry)"
             )
         if self.placement_mode == "editor_placed":
+            # A route entry is inert while its route is not first; ``enabled``, the
+            # fallback and the multi-kind mode are then checked against the resolved
+            # primary route (``RuntimeSettings._validate_editor_placed``).
             if not self.enabled:
                 raise ValueError("automatic ADD placement_mode editor_placed requires enabled")
             if self.placement_fallback == "replan":
@@ -5335,8 +5442,18 @@ class AutomaticAddSettings(FrozenConfigModel):
         return self
 
     @property
-    def editor_placed_mode(self) -> bool:
-        return self.enabled and self.placement_mode == "editor_placed"
+    def declares_editor_placed(self) -> bool:
+        """Whether the profile mode or any route entry names ``editor_placed``."""
+
+        return self.placement_mode == "editor_placed" or (
+            "editor_placed" in self.placement_mode_by_route.values()
+        )
+
+    def editor_placed_for(self, service_id: str) -> bool:
+        """Whether an ADD placed through this primary route is placed by the editor."""
+
+        mode = self.placement_mode_by_route.get(service_id, self.placement_mode)
+        return self.enabled and mode == "editor_placed"
 
 
 class CorrectionReviewSettings(FrozenConfigModel):
@@ -6146,6 +6263,19 @@ class CorrectionSettings(FrozenConfigModel):
     references: CorrectionReferenceSettings | None = Field(
         default=None, exclude_if=_omit_off_references
     )
+
+    @property
+    def editor_placed_mode(self) -> bool:
+        """Decisions 289a, 299c: whether an automatic ADD is placed by the editor.
+
+        The one place that answers it: a placement job runs the first ordered route alone,
+        so that route's entry (else the profile mode) decides for the whole job.
+        """
+
+        automatic_add = self.review.automatic_add
+        return automatic_add is not None and automatic_add.editor_placed_for(
+            self.candidate_policy.ordered_service_ids[0]
+        )
 
     @model_validator(mode="after")
     def validate_multipass_deadlines(self) -> CorrectionSettings:
@@ -7402,7 +7532,25 @@ class RuntimeSettings(FrozenConfigModel):
     def validate_placement_planning(self) -> RuntimeSettings:
         placement = self.placement_planning
         automatic_add = None if self.correction is None else self.correction.review.automatic_add
-        if automatic_add is not None and automatic_add.editor_placed_mode:
+        if automatic_add is not None and self.correction is not None:
+            unknown = set(automatic_add.placement_mode_by_route).difference(self.editor.services)
+            if unknown:
+                raise ValueError(
+                    "automatic ADD placement_mode_by_route names an unknown editor route: "
+                    f"{sorted(unknown)}"
+                )
+            block = automatic_add.editor_placed
+            if (
+                block is not None
+                and block.timeout_seconds > self.correction.service.candidate_timeout_seconds
+            ):
+                # Checked whenever the block exists: a mapped route that is not primary
+                # today becomes primary by reordering, and must not carry an unusable deadline.
+                raise ValueError(
+                    "automatic ADD editor_placed timeout cannot exceed the candidate timeout"
+                )
+        editor_placed_mode = self.correction is not None and self.correction.editor_placed_mode
+        if automatic_add is not None and editor_placed_mode:
             self._validate_editor_placed(automatic_add)
         elif automatic_add is not None and automatic_add.enabled:
             if placement is None or not placement.enabled:
@@ -7482,17 +7630,16 @@ class RuntimeSettings(FrozenConfigModel):
         if self.claude is not None and self.claude.roles.audit.enabled:
             # The Claude auditor never assembles editor-placed edits.
             raise ValueError("automatic ADD editor_placed excludes the Claude audit role")
+        if automatic_add.placement_fallback == "replan":
+            raise ValueError("automatic ADD placement_fallback replan requires boxes")
+        if automatic_add.multi_kind_mode == "sequential":
+            raise ValueError("automatic ADD editor_placed requires multi_kind_mode one_pass")
         for route in correction.candidate_policy.route_chain:
             preservation = correction.preservation.get(route)
             if preservation is not None and preservation.strategy == "deterministic_composite":
                 raise ValueError(
                     "automatic ADD editor_placed cannot use a deterministic_composite route"
                 )
-        timeout = automatic_add.editor_placed.timeout_seconds
-        if timeout > correction.service.candidate_timeout_seconds:
-            raise ValueError(
-                "automatic ADD editor_placed timeout cannot exceed the candidate timeout"
-            )
 
     @model_validator(mode="before")
     @classmethod
@@ -7779,6 +7926,34 @@ class RuntimeSettings(FrozenConfigModel):
             )
         return self
 
+    def capacity_one_ordering_allowed(self, route_id: str) -> bool:
+        """Whether the correction chain may order this capacity-one route (decision 299c).
+
+        The one answer for the composition validator and the route executor, so the
+        configuration and the client-side admission cannot disagree.
+        """
+
+        correction = self.correction
+        images = self.editor.openai_images_for_route(route_id)
+        if correction is None or images is None:
+            return False
+        automatic_add = correction.review.automatic_add
+        listener = self.editor.managed_listener_for(images)
+        return capacity_one_route_orderable(
+            route_id=route_id,
+            route_chain=correction.candidate_policy.route_chain,
+            placement_fallback=(
+                "primary_only" if automatic_add is None else automatic_add.placement_fallback
+            ),
+            editor_placed=correction.editor_placed_mode,
+            # A disabled or qualification-only projection is not served to production
+            # callers, so the route stays unorderable until the listener says qualified.
+            global_projection=binds_flux_global_projection(images, listener)
+            and listener is not None
+            and listener.flux_global_edit is not None
+            and listener.flux_global_edit.mode == "qualified",
+        )
+
     @model_validator(mode="after")
     def validate_correction_composition(self) -> RuntimeSettings:
         correction = self.correction
@@ -7801,10 +7976,12 @@ class RuntimeSettings(FrozenConfigModel):
         if any(
             (images := self.editor.openai_images_for_route(service_id)) is not None
             and images.max_concurrent_requests == 1
+            and not self.capacity_one_ordering_allowed(service_id)
             for service_id in ordered
         ):
             # Decision 56: concurrent correction jobs would receive 429 from a
-            # capacity-one endpoint instead of overlapping, so it is never ordered.
+            # capacity-one endpoint instead of overlapping, so it is never ordered,
+            # except the editor-placed global-projection primary of decision 299c.
             raise ValueError("candidate policy cannot order a capacity-one Images Edit route")
         for route_id, preservation in correction.preservation.items():
             images = self.editor.openai_images_for_route(route_id)

@@ -73,7 +73,10 @@ AdapterFactory = Callable[..., AsyncOpenAIImagesEditorAdapter]
 # Safety-bound (decision 56, WP12-B2b QA P3-4): a capacity-one endpoint answers a second
 # concurrent request with 429, so waiting for its single slot here would silently
 # serialize concurrent correction jobs. Configuration never orders such a route; the
-# executor and its transport gate refuse one as well.
+# executor and its transport gate refuse one as well. The one exception (decision 299c)
+# is the editor-placed primary of a primary-only placement job on the managed global
+# projection (``RuntimeSettings.capacity_one_ordering_allowed``): the wait is then a
+# bounded, typed client-side admission, never a silent queue.
 _MIN_TRANSPORT_CAPACITY = 2
 
 
@@ -81,13 +84,27 @@ class OpenAIImagesCorrectionRouteError(RuntimeError):
     """A reviewed Images Edit route lost an exact safety or lifecycle binding."""
 
 
+class ImagesEditAdmissionTimeoutError(TimeoutError):
+    """The route's bounded client-side admission expired before a slot opened."""
+
+    reason = "images_edit_route_admission_timeout"
+
+    def __init__(self, *, route_id: str, capacity: int) -> None:
+        self.route_id = route_id
+        self.capacity = capacity
+        super().__init__(
+            f"Images Edit transport capacity deadline expired "
+            f"(route {route_id!r}, capacity {capacity})"
+        )
+
+
 class _TransportGate:
     """Share the route's bounded request capacity across request-owned event loops."""
 
-    def __init__(self, capacity: int) -> None:
+    def __init__(self, capacity: int, *, allow_capacity_one: bool = False) -> None:
         if type(capacity) is not int or capacity < 1:
             raise ValueError("Images Edit transport capacity is invalid")
-        if capacity < _MIN_TRANSPORT_CAPACITY:
+        if capacity < _MIN_TRANSPORT_CAPACITY and not allow_capacity_one:
             raise OpenAIImagesCorrectionRouteError(
                 "a capacity-one Images Edit route never gets a waiting transport gate"
             )
@@ -193,9 +210,11 @@ class OpenAIImagesCorrectionRouteExecutor:
         adapter_factory: AdapterFactory = AsyncOpenAIImagesEditorAdapter,
         prompt_token_counter: FluxPromptTokenCounter | QwenPromptCounter | None = None,
     ) -> None:
+        capacity_one_allowed = resolved.settings.capacity_one_ordering_allowed(service_id)
         if (
             isinstance(config, OpenAIImagesEditConfig)
             and config.max_concurrent_requests < _MIN_TRANSPORT_CAPACITY
+            and not capacity_one_allowed
         ):
             raise OpenAIImagesCorrectionRouteError(
                 "a capacity-one Images Edit route has no correction executor"
@@ -322,7 +341,9 @@ class OpenAIImagesCorrectionRouteExecutor:
         self._sam_client_factory = sam_client_factory
         self._credential_provider = credential_provider
         self._adapter_factory = adapter_factory
-        self._transport_slots = _TransportGate(config.max_concurrent_requests)
+        self._transport_slots = _TransportGate(
+            config.max_concurrent_requests, allow_capacity_one=capacity_one_allowed
+        )
         self._lock = threading.Lock()
         self._calls: dict[str, _OwnedImagesCall] = {}
 
@@ -461,7 +482,9 @@ class OpenAIImagesCorrectionRouteExecutor:
                 ):
                     if cancelled():
                         return _cancelled_result(request)
-                    raise TimeoutError("Images Edit transport capacity deadline expired")
+                    raise ImagesEditAdmissionTimeoutError(
+                        route_id=self._service_id, capacity=self._config.max_concurrent_requests
+                    )
                 try:
                     if cancelled():
                         return _cancelled_result(request)

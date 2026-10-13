@@ -91,6 +91,7 @@ from .config import (
     OpenAIImagesEditorSettings,
     ResolvedRuntimeSettings,
     RuntimeSettings,
+    binds_flux_global_projection,
     project_service_secret_loader,
     resolve_runtime_settings,
     validate_weellm_runtime_label,
@@ -604,13 +605,27 @@ def select_served_binding(
             require_loopback_served_transport(binding, local)
         except ServedReportError as error:
             raise ImagesEditQualificationError(str(error)) from None
-    if local.images_edit.mask_encoding != binding.mask_encoding or not set(
-        binding.extension_fields
-    ).issubset(local.images_edit.extension_fields):
+    # Decision 299c: a ``mask_encoding: none`` binding to the managed FLUX listener is its
+    # global projection (no mask, no strength, capacity one, the global reference policy).
+    global_projection = binds_flux_global_projection(binding, local)
+    served_fields = set(local.images_edit.extension_fields)
+    if global_projection:
+        served_fields.discard("strength")
+    if (
+        local.images_edit.mask_encoding != binding.mask_encoding and not global_projection
+    ) or not set(binding.extension_fields).issubset(served_fields):
         raise ImagesEditQualificationError("binding differs from its managed endpoint")
-    if binding.max_concurrent_requests > local.max_concurrent_requests:
+    if binding.max_concurrent_requests > local.max_concurrent_requests or (
+        global_projection and binding.max_concurrent_requests != 1
+    ):
         raise ImagesEditQualificationError("binding concurrency exceeds the managed listener")
-    if binding.max_reference_images > served_reference_limit(local):
+    global_policy = local.flux_global_edit if global_projection else None
+    reference_limit = (
+        served_reference_limit(local)
+        if global_policy is None
+        else global_policy.reference_hard_limit
+    )
+    if binding.max_reference_images > reference_limit:
         raise ImagesEditQualificationError("binding references exceed the managed listener")
     if local.device != "cuda" or not local.gpu_ids:
         raise ImagesEditQualificationError("managed listener has no configured CUDA GPU")

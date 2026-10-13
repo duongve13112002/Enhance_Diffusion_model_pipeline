@@ -200,6 +200,11 @@ def _payload() -> dict[str, Any]:
     # three 1400 s candidate stages exceeds the 4500 s job budget (decision 282b).
     payload["placement_planning"]["max_placements_per_audit"] = 1
     payload["correction"]["service"]["planning_timeout_seconds"] = 240.0
+    # These tests exercise the box-mode chain; dev's per-route editor_placed default
+    # (decision 299c) would refuse a Qwen-first chain that still holds composite routes.
+    automatic = payload["correction"]["review"]["automatic_add"]
+    automatic["placement_mode_by_route"] = {}
+    automatic["editor_placed"] = None
     return payload
 
 

@@ -1093,6 +1093,19 @@ correction:
       max_placement_context_bytes: 4096
       review_page_enabled: true
       review_page_name: add-review.html
+      # Decision 299c (optional keys): FLUX.2 and Qwen-Image-2.1 place an ADD through the
+      # editor (whole image plus instruction, no mask, ADD-only permission); SDXL keeps
+      # the profile mode `boxes`. Inert while sdxl-images-edit is the first ordered route:
+      # the entry applies once a qualified mask-free route is ordered first (decision 283a),
+      # and an unqualified or mask-bound route there ends G34 editor_placed_route_mask_bound.
+      # The pass policy stays `unverified` (decision 291a): these jobs end
+      # completed_unverified unless `pass_policy: visual` is selected.
+      placement_mode_by_route:
+        flux2-klein-4b-images-edit: editor_placed
+        qwen-image-2.1-images-edit: editor_placed
+      editor_placed:
+        pass_policy: unverified
+        timeout_seconds: 120.0
   candidate_policy:
     mode: ordered
     ordered_service_ids: [sdxl-images-edit]
