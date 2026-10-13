@@ -229,14 +229,15 @@ Dependency order; each step needs the previous one. Nothing here is run yet, and
 ```powershell
 $plan = 'configs/evaluation/count-verifier-generation-plan.example.json'
 & $py scripts\r3_e2e\generate_count_sets.py --project-root . --plan $plan --dry-run
-& $py scripts\r3_e2e\generate_count_sets.py --project-root . --plan $plan --config $cfgE --listener-service-id flux2-klein-editor --confirm-live   # rerun after any stop; --regenerate <id>... for unusable images
+& $py scripts\r3_e2e\generate_count_sets.py --project-root . --plan $plan --config $cfgE --listener-service-id flux2-klein-editor --confirm-live   # rerun after any stop; --limit N bounds one session; --regenerate <id>... for unusable images or a file left without a record by a crash
 & $py scripts\r3_e2e\generate_count_sets.py --project-root . --plan $plan --review   # open runs\count-verifier\count-verifier-r3\review.html, count every image, export the CSV to runs\count-verifier\count-verifier-r3\filled.csv
 & $py scripts\r3_e2e\generate_count_sets.py --project-root . --plan $plan --build-set --csv runs/count-verifier/count-verifier-r3/filled.csv
-& $py scripts\r3_e2e\generate_count_sets.py --project-root . --plan $plan --resolve-edit --csv runs/count-verifier/count-verifier-r3/filled.csv   # edit sources; --edit-fallback <case> for a miss
+& $py scripts\r3_e2e\generate_count_sets.py --project-root . --plan $plan --resolve-edit --csv runs/count-verifier/count-verifier-r3/filled.csv   # edit sources; a miss prints the remedy
+# Only for a miss (needs_fallback) or a stale copy: the generate command above with --edit-fallback <case>... (and --regenerate <case> for a stale copy), then tick the source on the review page.
 & $py scripts\count_verifier_qualification.py --project-root . digest --set runs/count-verifier/count-verifier-r3/set.json
 ```
 
-The driver stops only the listener it started (check the section 7 release conditions afterwards). The set is the user's labelling: the user counts what is visible and marks the rest unusable.  Only after a pass, add the key to the round's profiles (E, B, C; newline-agnostic, one anchor each; rerun `doctor` on each):
+The driver stops only the listener it started (check the section 7 release conditions afterwards). The set is the user's labelling: the user counts what is visible and marks the rest unusable. A rerun of `--resolve-edit` re-binds every copied edit source to the current confirmation and reports `stale` (exit 1) when the count image, the copy or its confirmed count changed. An image is written before its manifest record; a crash between the two leaves a file with no record, which the next run reports as a conflict, and `--regenerate <id>` replaces it with a new seed. The manifest also records the generator id and model identity, and a resume with another generator or model is a conflict. Only after a pass, add the key to the round's profiles (E, B, C; newline-agnostic, one anchor each; rerun `doctor` on each):
 
 ```powershell
 $utf8 = New-Object Text.UTF8Encoding($false); $rx = [regex]'(?m)^(    relative_count_method: sam_cross_check)(\r?)$'

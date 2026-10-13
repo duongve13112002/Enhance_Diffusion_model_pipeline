@@ -8,3 +8,20 @@ M7 no cool-down before a chunk: KILLED (exit 2) ['2 failed in 2.46s']
 M8 refusals are retried: KILLED (exit 2) ['1 failed in 2.48s']
 M9 create-only write overwrites: KILLED (exit 2) ['1 failed in 6.05s']
 M10 reply size not checked: KILLED (exit 2) ['1 failed, 2 passed in 2.24s']
+
+Attempt 2 (changed lines only; scratch copy, focused tests, -n 2):
+N1 reuse digest binding dropped: KILLED (1 failed, 3 passed)
+N2 reuse copy binding dropped: KILLED (2 failed)
+N3 reuse count binding dropped: KILLED (2 failed)
+N4 reuse plan binding dropped: KILLED (1 failed, 1 passed)
+N5 --limit lower bound 0: KILLED (3 failed, 5 passed)
+N6 generator never compared: KILLED (1 failed, 1 passed)
+N7 model identity not compared: KILLED (1 failed, 1 passed)
+N8 port check off: KILLED (1 failed)
+N9 alive check after the healthy reply off: KILLED (1 failed)
+N10 bad cool value escapes as exit 3: KILLED (1 failed)
+N11 taskkill timeout does not kill: KILLED (1 failed)
+N12 singular noun used for the wrong numeral: KILLED (1 failed, 2 passed)
+R2 (review) prompt term removed from the resume match: KILLED (1 failed)
+R3 (review) cool-down `>` instead of `>=`: KILLED (1 failed, 3 passed)
+Not run: the `None if qualified is None else bool(qualified)` line in `generate_live` (live path only; the manifest keeps None is tested through run_generation).

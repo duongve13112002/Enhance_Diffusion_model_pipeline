@@ -13,6 +13,7 @@ import html
 import importlib.util
 import io
 import json
+import re
 import socket
 import subprocess
 import sys
@@ -21,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from hypothesis import given
+from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 from PIL import Image
 
@@ -49,6 +50,15 @@ qualification = _load(
 EXAMPLE_PLAN = Path(__file__).resolve().parents[2] / "configs/evaluation"
 EXAMPLE_PLAN = EXAMPLE_PLAN / "count-verifier-generation-plan.example.json"
 TEST_SIZE = "64x64"
+GENERATOR = gen.GeneratorBinding(
+    "flux2-klein",
+    {
+        "provider_id": "test-provider",
+        "model": "test-model",
+        "model_revision": "r1",
+        "runtime_revision": "rt1",
+    },
+)
 PLAN_PATH = "configs/evaluation/plan.json"
 
 
@@ -110,6 +120,7 @@ def generate_everything(project: Path, *, include_edit: tuple[str, ...] = ()) ->
             retries=0,
             cool=no_cool,
             limit=None,
+            generator=GENERATOR,
             log=lambda record: None,
         )
     )
@@ -464,6 +475,7 @@ def test_resume_skips_done_images_and_continues_after_an_interruption(project: P
                 retries=0,
                 cool=no_cool,
                 limit=limit,
+                generator=GENERATOR,
                 log=lambda record: None,
             )
         )
@@ -500,6 +512,7 @@ def test_a_modified_image_is_a_conflict_and_is_never_overwritten(project: Path) 
             retries=0,
             cool=no_cool,
             limit=None,
+            generator=GENERATOR,
             log=lambda record: None,
         )
     )
@@ -535,6 +548,7 @@ def test_regenerate_replaces_one_image_with_a_new_seed(project: Path) -> None:
             retries=0,
             cool=no_cool,
             limit=None,
+            generator=GENERATOR,
             log=lambda record: None,
         )
     )
@@ -598,6 +612,7 @@ def test_chunks_cool_down_before_each_chunk_and_a_failure_stops_resumably(projec
             retries=2,
             cool=cool,
             limit=None,
+            generator=GENERATOR,
             log=lambda record: None,
         )
     )
@@ -637,6 +652,7 @@ def test_a_hot_gpu_stops_the_run_before_the_chunk(project: Path) -> None:
             retries=0,
             cool=cool,
             limit=None,
+            generator=GENERATOR,
             log=lambda record: None,
         )
     )
@@ -857,6 +873,7 @@ def test_review_carries_counts_by_image_hash(reviewed: tuple[Path, Any]) -> None
             retries=0,
             cool=no_cool,
             limit=None,
+            generator=GENERATOR,
             log=lambda record: None,
         )
     )
@@ -1144,6 +1161,9 @@ def test_cli_refuses_conflicts_and_unknown_ids(
     generate_everything(project)
     layout = gen.layout_of(load_plan(project))
     (project / layout.image("cups-01")).write_bytes(make_png(3))
+    # Without a profile the generator cannot be compared, so only the file conflict is reported.
+    code = gen.main(["--project-root", str(project), "--plan", PLAN_PATH, "--confirm-live"])
+    assert code == 2 and "never overwritten" in capsys.readouterr().err
     code = gen.main(
         [
             "--project-root",
@@ -1155,7 +1175,7 @@ def test_cli_refuses_conflicts_and_unknown_ids(
             "x.yaml",
         ]
     )
-    assert code == 2 and "never overwritten" in capsys.readouterr().err
+    assert code == 2 and "profile refused" in capsys.readouterr().err
     code = gen.main(
         ["--project-root", str(project), "--plan", PLAN_PATH, "--dry-run", "--regenerate", "nope"]
     )
@@ -1298,3 +1318,421 @@ def test_the_example_plan_is_json_the_cli_can_dry_run_from_the_repository(
     )
     summary = json.loads(capsys.readouterr().out)
     assert code == 0 and summary["size"] == "1024x1024" and summary["claims"] > 150
+
+
+# Attempt 2: re-bound edit reuse, session limit, generator binding, listener and CLI edges ------
+
+
+def run_jobs(
+    project: Path,
+    *,
+    regenerate: frozenset[str] = frozenset(),
+    generate: Any = fake_generate,
+    generator: Any = GENERATOR,
+    limit: int | None = None,
+) -> Any:
+    plan = load_plan(project)
+    paths = ProjectPaths(project)
+    layout = gen.layout_of(plan)
+    jobs = gen.classify_jobs(
+        plan,
+        layout,
+        paths,
+        gen.jobs_of(plan, layout),
+        size=TEST_SIZE,
+        regenerate=regenerate,
+        generator=generator,
+    )
+    return asyncio.run(
+        gen.run_generation(
+            plan,
+            layout,
+            paths,
+            jobs,
+            generate,
+            size=TEST_SIZE,
+            chunk_size=10,
+            timeout=30,
+            retries=0,
+            cool=no_cool,
+            limit=limit,
+            generator=generator,
+            log=lambda record: None,
+        )
+    )
+
+
+def resolve_with(project: Path, plan: Any, counts: dict[str, int], name: str) -> dict[str, Any]:
+    filled = write_filled_csv(project, plan, counts, name)
+    report, _ = gen.resolve_edit_sources(plan, ProjectPaths(project), project / filled, None)
+    return {item["case_id"]: item for item in report["edit_sources"]}
+
+
+def first_reuse(first: dict[str, Any]) -> dict[str, Any]:
+    return next(item for item in first.values() if item.get("origin") == "reused")
+
+
+def test_a_recount_of_the_reused_image_makes_the_edit_source_stale(
+    reviewed: tuple[Path, Any],
+) -> None:
+    project, plan = reviewed
+    counts = planned_counts(plan)
+    first = resolve_with(project, plan, counts, "v1.csv")
+    reused = first_reuse(first)
+    assert reused["status"] == "resolved"
+    counts[reused["from_image"]] += 1  # the user corrects the count; v2 contradicts the copy
+    second = resolve_with(project, plan, counts, "v2.csv")[reused["case_id"]]
+    assert second["status"] == "stale" and "confirmed count" in second["note"]
+    assert "--edit-fallback" in second["note"] and "--regenerate" in second["note"]
+
+
+def test_a_regenerated_count_image_makes_the_edit_source_stale(
+    reviewed: tuple[Path, Any],
+) -> None:
+    project, plan = reviewed
+    counts = planned_counts(plan)
+    reused = first_reuse(resolve_with(project, plan, counts, "v1.csv"))
+    assert run_jobs(project, regenerate=frozenset({reused["from_image"]})).failure is None
+    gen.command_review(plan, ProjectPaths(project), None)
+    after = resolve_with(project, plan, counts, "v2.csv")[reused["case_id"]]
+    assert after["status"] == "stale" and "changed since the copy" in after["note"]
+
+
+def test_a_tampered_or_missing_copy_makes_the_edit_source_stale(
+    reviewed: tuple[Path, Any],
+) -> None:
+    project, plan = reviewed
+    counts = planned_counts(plan)
+    reused = first_reuse(resolve_with(project, plan, counts, "v1.csv"))
+    copy = project / gen.layout_of(plan).edit_image(reused["case_id"])
+    original = copy.read_bytes()
+    copy.write_bytes(make_png(424242))
+    tampered = resolve_with(project, plan, counts, "v2.csv")[reused["case_id"]]
+    assert tampered["status"] == "stale" and "differs from its record" in tampered["note"]
+    copy.unlink()
+    missing = resolve_with(project, plan, counts, "v3.csv")[reused["case_id"]]
+    assert missing["status"] == "stale"
+    copy.write_bytes(original)
+    assert resolve_with(project, plan, counts, "v4.csv")[reused["case_id"]]["status"] == "resolved"
+
+
+def test_a_plan_that_no_longer_reuses_the_image_makes_the_edit_source_stale(
+    reviewed: tuple[Path, Any],
+) -> None:
+    project, plan = reviewed
+    counts = planned_counts(plan)
+    reused = first_reuse(resolve_with(project, plan, counts, "v1.csv"))
+    edits = tuple(
+        edit.model_copy(update={"reuse": None}) if edit.case_id == reused["case_id"] else edit
+        for edit in plan.edit_sources
+    )
+    changed = plan.model_copy(update={"edit_sources": edits})
+    filled = write_filled_csv(project, plan, counts, "v2.csv")
+    report, done = gen.resolve_edit_sources(changed, ProjectPaths(project), project / filled, None)
+    item = next(item for item in report["edit_sources"] if item["case_id"] == reused["case_id"])
+    assert item["status"] == "stale" and "plan" in item["note"] and not done
+
+
+@settings(
+    max_examples=60,
+    deadline=None,
+    suppress_health_check=[HealthCheck.function_scoped_fixture],
+)
+@given(
+    same_digest=st.booleans(),
+    same_copy=st.booleans(),
+    same_count=st.booleans(),
+    token=st.integers(0, 10**9),
+)
+def test_a_reuse_record_resolves_exactly_when_all_three_bindings_hold(
+    tmp_path: Path, same_digest: bool, same_copy: bool, same_count: bool, token: int
+) -> None:
+    plan = gen.Plan.model_validate(example_document())
+    edit = next(item for item in plan.edit_sources if item.reuse is not None)
+    by_kind = {cycle.entity_kind: cycle for cycle in plan.cycles}
+    image = next(
+        item
+        for item in by_kind[edit.reuse.entity_kind].images
+        if item.tag == edit.reuse.tag and item.planned_count == edit.start_count
+    )
+    data = make_png(token)
+    digest = hashlib.sha256(data).hexdigest()
+    copy = tmp_path / f"copy-{token}-{same_copy}.png"
+    copy.write_bytes(data if same_copy else make_png(token + 1))
+    current = digest if same_digest else hashlib.sha256(b"other").hexdigest()
+    count = edit.start_count if same_count else edit.start_count + 1
+    confirmed = gen.Confirmed({image.image_id: count}, {image.image_id: current})
+    record = {"origin": "reused", "from_image": image.image_id, "sha256": digest}
+    result = gen._rebound_reuse(edit, record, copy, confirmed, by_kind)
+    assert (result["status"] == "resolved") == (same_digest and same_copy and same_count)
+    if result["status"] != "resolved":
+        assert result["status"] == "stale" and "--edit-fallback" in result["note"]
+
+
+# Session limit ----------------------------------------------------------------------------------
+
+
+def test_check_limit_accepts_one_to_the_number_of_jobs() -> None:
+    assert gen.check_limit(1, 62) == 1 and gen.check_limit(62, 62) == 62
+    for bad in (0, -1, -10, 63):
+        with pytest.raises(gen.PlanError, match="--limit must be from 1 to 62"):
+            gen.check_limit(bad, 62)
+
+
+@pytest.mark.parametrize("limit", ["0", "-1", "-10", "63", "1000"])
+def test_cli_refuses_a_limit_outside_one_to_the_number_of_jobs(
+    project: Path, capsys: pytest.CaptureFixture[str], limit: str
+) -> None:
+    code = gen.main(
+        ["--project-root", str(project), "--plan", PLAN_PATH, "--dry-run", "--limit", limit]
+    )
+    assert code == 2 and "--limit must be from 1 to 62" in capsys.readouterr().err
+    assert not (project / "runs").exists()
+
+
+def test_cli_accepts_a_limit_inside_the_range(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for limit in ("1", "62"):
+        base = ["--project-root", str(project), "--plan", PLAN_PATH, "--dry-run", "--limit", limit]
+        assert gen.main(base) == 0
+        assert json.loads(capsys.readouterr().out)["status"] == "valid"
+
+
+def test_run_generation_refuses_a_limit_that_would_slice_from_the_end(project: Path) -> None:
+    with pytest.raises(gen.PlanError, match="--limit must be from 1 to"):
+        run_jobs(project, limit=-10)
+    with pytest.raises(gen.PlanError, match="--limit must be from 1 to"):
+        run_jobs(project, limit=0)
+    assert not (project / "runs").exists()
+    assert len(run_jobs(project, limit=3).written) == 3
+
+
+# Generator binding ------------------------------------------------------------------------------
+
+
+def test_the_manifest_records_the_generator_and_a_mismatch_is_a_conflict(project: Path) -> None:
+    assert run_jobs(project, limit=2).failure is None
+    plan = load_plan(project)
+    layout = gen.layout_of(plan)
+    paths = ProjectPaths(project)
+    record = json.loads((project / layout.manifest).read_text(encoding="utf-8"))["images"][
+        "cups-01"
+    ]
+    assert record["generator_id"] == "flux2-klein"
+    assert record["generator_identity"] == dict(GENERATOR.identity)
+
+    def states(generator: Any) -> dict[str, str]:
+        jobs = gen.classify_jobs(
+            plan, layout, paths, gen.jobs_of(plan, layout), size=TEST_SIZE, generator=generator
+        )
+        return {job.key: job.state for job in jobs}
+
+    assert states(GENERATOR)["cups-01"] == "done"
+    assert states(None)["cups-01"] == "done"  # a dry run without a profile cannot compare
+    other_id = gen.GeneratorBinding("other-generator", GENERATOR.identity)
+    assert states(other_id)["cups-01"] == "conflict"
+    other_model = gen.GeneratorBinding(
+        "flux2-klein", {**GENERATOR.identity, "model_revision": "r2"}
+    )
+    assert states(other_model)["cups-01"] == "conflict"
+    assert states(other_model)["cups-03"] == "pending"  # never generated: nothing to compare
+
+
+def test_a_resume_with_another_generator_does_not_overwrite(project: Path) -> None:
+    assert run_jobs(project, limit=2).failure is None
+    layout = gen.layout_of(load_plan(project))
+    before = (project / layout.image("cups-01")).read_bytes()
+    other = gen.GeneratorBinding("other-generator", GENERATOR.identity)
+    result = run_jobs(project, generator=other)
+    assert result.written[0] == "cups-03" and "cups-01" not in result.written
+    assert (project / layout.image("cups-01")).read_bytes() == before
+
+
+def test_an_unknown_qualification_stays_unknown_in_the_manifest(project: Path) -> None:
+    async def unknown(prompt: str, seed: int, size: str) -> Any:
+        return gen.GeneratedImage(make_png(seed, size), None)
+
+    assert run_jobs(project, generate=unknown, limit=1).written == ["cups-01"]
+    layout = gen.layout_of(load_plan(project))
+    images = json.loads((project / layout.manifest).read_text(encoding="utf-8"))["images"]
+    assert images["cups-01"]["generator_qualified"] is None
+
+
+# Resume integrity: the prompt and the cool-down boundary -----------------------------------------
+
+
+def test_an_edited_prompt_turns_a_finished_image_into_a_conflict(project: Path) -> None:
+    generate_everything(project)
+    plan_file = project / PLAN_PATH
+    document = json.loads(plan_file.read_text(encoding="utf-8"))
+    document["cycles"][0]["images"][0]["prompt"] += " Extra words."
+    plan_file.write_text(json.dumps(document, ensure_ascii=False), encoding="utf-8")
+    plan = load_plan(project)
+    layout = gen.layout_of(plan)
+    jobs = gen.classify_jobs(
+        plan, layout, ProjectPaths(project), gen.jobs_of(plan, layout), size=TEST_SIZE
+    )
+    states = {job.key: job.state for job in jobs}
+    assert states["cups-01"] == "conflict"
+    assert sum(state == "conflict" for state in states.values()) == 1
+
+
+def test_a_gpu_exactly_at_the_threshold_still_waits() -> None:
+    readings = iter([60, 59])
+    slept: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        slept.append(seconds)
+
+    waited = asyncio.run(
+        gen.cool_down(lambda: next(readings), sleep, below=60, max_wait=100, poll=5)
+    )
+    assert waited == 5 and slept == [5]
+
+
+# Claim number agreement --------------------------------------------------------------------------
+
+
+def test_the_singular_noun_is_used_for_the_numeral_one_only() -> None:
+    spec = _spec(singular="cup")
+    texts = [item.text for item in gen.claim_ladder(spec, forms(), 3, 1)]
+    assert texts == ["1 cup", "2 cups", "remove 2 cups", "remove 1 cup"]
+    words = _spec(singular="cup", numerals="words", claim_kinds=["total"])
+    assert [item.text for item in gen.claim_ladder(words, forms(), 1, 2)] == [
+        "one cup",
+        "two cups",
+        "three cups",
+    ]
+    added = _spec(singular="cup", claim_kinds=["relative"])
+    assert [item.text for item in gen.claim_ladder(added, forms(), 2, 3)] == [
+        "add 1 more cup",
+        "add 2 more cups",
+    ]
+    assert gen.claim_ladder(_spec(), forms(), 3, 1)[0].text == "1 cups"  # no singular given
+
+
+def test_a_singular_noun_is_for_english_only() -> None:
+    with pytest.raises(ValueError, match="English only"):
+        _spec(language="de", entity="Tassen", singular="Tasse")
+    with pytest.raises(ValueError):
+        _spec(singular="{cup}")
+
+
+@given(source=st.integers(0, 30), candidate=st.integers(0, 30), words=st.booleans())
+def test_every_english_singular_claim_reads_back_as_the_ladder_intends(
+    source: int, candidate: int, words: bool
+) -> None:
+    spec = _spec(singular="cup", numerals="words" if words else "digits")
+    for item in gen.claim_ladder(spec, forms(), source, candidate):
+        assert read_claim(item.text, spec.entity, source) == (item.kind, item.expected_total)
+
+
+def test_the_example_plan_never_says_one_with_a_plural_noun() -> None:
+    plan = gen.Plan.model_validate(example_document())
+    english = [case for case in gen.plan_cases(plan) if case.spec.language == "en"]
+    assert english and all(case.spec.singular for case in english)
+    for case in english:
+        noun = re.escape(case.spec.entity)
+        for claim in case.spec.claims:
+            assert re.search(rf"(?<!\d)1 {noun}|\bone {noun}", claim) is None
+    assert any(
+        re.search(rf"(?<!\d)1 {re.escape(case.spec.singular)}\b", claim)
+        for case in english
+        for claim in case.spec.claims
+    )
+
+
+# Command line and listener edges -----------------------------------------------------------------
+
+
+def test_cli_refuses_a_bad_cool_down_value_with_exit_two(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    base = ["--project-root", str(project), "--plan", PLAN_PATH, "--dry-run"]
+    for value in ("abc", "6.5", "10", "101"):
+        assert gen.main([*base, "--cool-below-celsius", value]) == 2
+        assert "refused" in capsys.readouterr().err
+    assert gen.main([*base, "--cool-below-celsius", "off"]) == 0
+
+
+def test_managed_listener_refuses_a_port_that_is_already_served(tmp_path: Path) -> None:
+    with socket.socket() as busy:
+        busy.bind(("127.0.0.1", 0))
+        busy.listen()
+        port = int(busy.getsockname()[1])
+        listener = gen.ManagedListener(
+            [sys.executable, "-B", "-c", "import time; time.sleep(60)"],
+            cwd=tmp_path,
+            stdout=tmp_path / "out.log",
+            stderr=tmp_path / "err.log",
+            health_url=f"http://127.0.0.1:{port}/health",
+            start_timeout=5,
+            poll=0.1,
+            stop_timeout=10,
+        )
+        with pytest.raises(gen.PlanError, match="already answers"):
+            asyncio.run(listener.start())
+    assert listener.pid is None and not (tmp_path / "out.log").exists()
+
+
+def test_managed_listener_needs_its_own_child_alive_after_a_healthy_reply(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    listener = gen.ManagedListener(
+        [sys.executable, "-B", "-c", "raise SystemExit(5)"],
+        cwd=tmp_path,
+        stdout=tmp_path / "out.log",
+        stderr=tmp_path / "err.log",
+        health_url=f"http://127.0.0.1:{_free_port()}/health",
+        start_timeout=30,
+        poll=0.1,
+        stop_timeout=10,
+    )
+
+    def foreign_listener_answers() -> bool:
+        # Another process answers /health once the child is gone.
+        process = listener._process
+        assert process is not None
+        process.wait(timeout=30)
+        return True
+
+    monkeypatch.setattr(listener, "_healthy", foreign_listener_answers)
+    with pytest.raises(gen.PlanError, match="exited with code 5"):
+        asyncio.run(listener.start())
+    assert listener.pid is None
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="taskkill is the Windows stop path")
+def test_a_stop_whose_taskkill_times_out_still_kills_the_process(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    port = _free_port()
+    listener = gen.ManagedListener(
+        [sys.executable, "-B", "-c", _SERVER, str(port)],
+        cwd=tmp_path,
+        stdout=tmp_path / "out.log",
+        stderr=tmp_path / "err.log",
+        health_url=f"http://127.0.0.1:{port}/health",
+        start_timeout=60,
+        poll=0.2,
+        stop_timeout=20,
+    )
+    asyncio.run(listener.start())
+    pid = listener.pid
+    assert pid is not None
+
+    def hung(*args: Any, **kwargs: Any) -> Any:
+        raise subprocess.TimeoutExpired("taskkill", 1)
+
+    monkeypatch.setattr(gen.subprocess, "run", hung)
+    try:
+        listener.stop()
+    finally:
+        monkeypatch.undo()
+        if _alive(pid):  # the test must leave nothing running
+            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], check=False)
+    deadline = time.monotonic() + 20
+    while _alive(pid) and time.monotonic() < deadline:
+        time.sleep(0.2)
+    assert not _alive(pid)

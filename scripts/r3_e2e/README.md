@@ -196,7 +196,7 @@ Run it only through [the batch runbook](../../tasks/R3_GPU_BATCH_RUNBOOK.md); it
 
 Generates, reviews and registers the 60-image count-verifier set and the edit sources (R3-COUNT-SET-GEN; commands and options in [scripts/README.md](../README.md)). The plan `configs/evaluation/count-verifier-generation-plan.example.json` (`count-verifier-generation-plan/1`) holds the per-image prompts and seeds, the per-language claim forms and the `defaults` (size, chunk size, timeouts, retries, cool-down, GPU index, listener timing, re-seed stride) that the command line can override. The review page skeleton `count_review_page.template.html` is static and offline; the driver fills in the images (relative paths) and the embedded data.
 
-Plan limits: totals read only for ASCII nouns (production `attested_total`), so Japanese and non-ASCII nouns (cốc, Äpfel) are relative-only cases, and a case whose source count is 0 is total-only. If the user's count leaves a case with no claim (for example a relative-only case whose source is really empty), `--build-set` names the case and asks for a regeneration.
+English cases may carry a `singular` noun used for the numeral 1 ("1 cup", "add 1 more cup"); the production grammar reads those forms, and other languages keep the plan noun. Plan limits: totals read only for ASCII nouns (production `attested_total`), so Japanese and non-ASCII nouns (cốc, Äpfel) are relative-only cases, and a case whose source count is 0 is total-only. If the user's count leaves a case with no claim (for example a relative-only case whose source is really empty), `--build-set` names the case and asks for a regeneration.
 
 ## Method comparison report (`method_comparison_report.py`)
 

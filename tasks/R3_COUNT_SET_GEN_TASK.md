@@ -8,7 +8,7 @@
 - **Reasoning effort and reason:** high, as set by the PM brief.
 - **Preloaded skills:** none.
 - **Objective:** a tracked generation plan, a resumable FLUX.2 generation driver, a review page and CSV, and a `--build-set` step that turns the user's filled CSV into a `CountVerifierSet` (decisions 308a, 309; PM change 2026-10-13: 60 images, cycles, edit-source reuse, chunked generation).
-- **Current status:** in progress (attempt 1).
+- **Current status:** attempt 2 done (see the attempt-2 section at the end).
 - **Scope and affected files:** `configs/evaluation/count-verifier-generation-plan.example.json`, `scripts/r3_e2e/generate_count_sets.py`, `scripts/r3_e2e/count_review_page.template.html`, `tests/unit/test_count_set_generation.py`, `scripts/README.md`, `scripts/r3_e2e/README.md`, `tasks/R3_GPU_BATCH_RUNBOOK.md` (5a(a) commands only).
 - **Constraints:** CPU only; no GPU, network, model or paid call; no `.secrets/`; no Git writes; PM-owned files untouched.
 
@@ -79,3 +79,38 @@ Retained literals in the changed path, all classified above; no `defect`.
 - **What was already done:** plan, driver, review template, 96 CPU tests, docs, checks and 10 killed mutants (see Progress).
 - **What the next agent must do:** the PM runs the runbook 5a(a) commands (dry-run, generate with `--listener-service-id`, review, then the user counts, `--build-set`, `--resolve-edit`, `digest`); confirm the PM-pending decisions above (notably 62 images).
 - **What must not be repeated:** the grammar probe, the full test run, the mutants.
+
+## Attempt 2 (review `csg-a1-opus.md`, RETURN; fixes the full list once, decision 112)
+
+- **Current status:** done, ready for the delta re-review; the live profile load and a GPU run stay `not_run`.
+- **F1 (P2), stale reuse binding:** `_rebound_reuse` re-binds every reuse record on each resolve. It stays `resolved` only while (1) the plan still serves the edit from that count image (entity kind and tag), (2) the confirmed digest of `from_image` equals `record.sha256`, (3) the copy's SHA-256 equals it, and (4) the confirmed count equals `edit.start_count`. Otherwise the status is `stale` with the remedy (`generate --edit-fallback <case> --regenerate <case>`, or delete the copy and its manifest entry). Tests: recount, regenerate, tamper, missing copy, plan change, and a Hypothesis property (resolved iff all bindings hold).
+- **Bug-class sweep (stale binding):** every persisted record trusted on a later run was checked. `classify_jobs` re-hashes the file and compares prompt, size, seed and (new) generator; `finished_hashes` and `edit_cards_of` re-hash against the record; `load_confirmed` rebinds each count to the current digest (R1 killed); the generated-edit branch binds the tick to the current file digest; the reuse branch was the only one trusting a record unchecked, now fixed. The `taken` set still counts stale records, so a stale copy never lets a second edit take the same image.
+- **F2 (P2), `--limit`:** `check_limit` accepts 1..number of jobs of the run, else exit 2; `run_generation` repeats the check so a negative slice cannot happen. Tests: unit, CLI refusals `0 -1 -10 63 1000`, CLI accepts `1` and `62`, `run_generation` refusal and a limit of 3 writing three.
+- **P3-a:** a pending manifest record is not sound (it cannot tell a crashed new file from the previous image of a regeneration without adopting bytes nobody hashed), so the behaviour is documented in the runbook, `scripts/README.md` and the `run_generation` docstring.
+- **P3-b:** the manifest records `generator_id` and `generator_identity` (the profile's `provider_id`, `model`, `model_revision`, `runtime_revision`); `classify_jobs(generator=...)` treats a mismatch, or a record without them, as a conflict. The profile is now loaded before classification when `--config` is given; without a profile (plain dry run) the generator is not compared.
+- **P3-c:** `qualified` stays `None` (test through `run_generation`; the `generate_live` line is `not_run`).
+- **P3-d, P3-e:** the port must be free before `Popen`; the child must be alive after the healthy reply; a `taskkill` timeout falls back to `process.kill()` (Windows-only test).
+- **P3-f:** a bad `--cool-below-celsius` exits 2.
+- **P3-g:** R2 and R3 are killed by new tests (`edited_prompt`, `threshold`).
+- **P3-h:** the example plan carries a `singular` noun for the English cases (optional `CaseSpec.singular`, English only); the ladder uses it for the numeral 1: "1 cup", "one person", "add 1 more cup", "remove 1 cup". The production grammar reads these (probe with the installed source: `read_claim("1 cup", "cups", 3)`, `("add 1 more cup", "cup")` and `("one cup", "cups")` read; "1 Tasse" does not read, so German, French, Spanish, Vietnamese and Japanese keep the plan noun). A Hypothesis test sweeps true counts 0..30 x 0..30 with digit and word numerals, and the example plan test shows no "1 <plural>" or "one <plural>" remains.
+- **P3-i:** the runbook places `--edit-fallback` on the generate command, the double space is gone, and `Defaults` documents which options the CLI overrides and which are plan-only.
+- **Checks, each once on the final bytes:** `test_count_set_generation.py` 122 passed (`-n 2`, through `test_slot.py`); `ruff check` All checks passed; `ruff format --check` "2 files already formatted"; `flake8` exit 0; `mypy --strict` on the script with `MYPYPATH=src` for `--platform win32` and `--platform linux` (Success: no issues found in 1 source file). 14 mutants all KILLED (`tasks/R3_COUNT_SET_GEN_MUTANTS.txt`).
+
+### Configuration audit, attempt 2 additions
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override or failure test | Retained-literal class |
+|---|---|---|---|---|---|
+| Session limit | `--limit` (CLI only; bounds one session, decision 310) | `check_limit`: whole number 1..jobs of the run, else exit 2 | runbook generate line | `test_cli_accepts_a_limit_inside_the_range` (override), `test_cli_refuses_a_limit_outside_one_to_the_number_of_jobs` (`0 -1 -10 63 1000`), `test_check_limit_*`, `test_run_generation_refuses_a_limit_*` | Configurable |
+| Generator id and model identity recorded for resume | `--config`, `--generator` (profile `client.identity`) | `select_profile_generator`; a mismatch is a conflict | dev profile | `test_the_manifest_records_the_generator_and_a_mismatch_is_a_conflict`, `test_a_resume_with_another_generator_does_not_overwrite`; the live profile load is `not_run` | Configurable |
+| English singular noun | plan `cases[].case.singular` | same pattern as `entity`; English only | example plan | `test_the_singular_noun_is_used_for_the_numeral_one_only`, `test_a_singular_noun_is_for_english_only` | Configurable |
+| Reuse record validity | confirmed CSV, plan reuse entry, copy file | digest, copy SHA-256, count, plan binding | n/a | the five reuse tests and the property test | Safety-bound |
+| Port-in-use probe timeout 2 s | inline literal in `ManagedListener._port_in_use` | per-call bound | n/a | `test_managed_listener_refuses_a_port_that_is_already_served` | Safety-bound |
+| `--cool-below-celsius` text | `--cool-below-celsius` | whole degrees or `off`, else exit 2 | n/a | `test_cli_refuses_a_bad_cool_down_value_with_exit_two` | Configurable |
+
+Retained literals added in attempt 2 are classified above; no `defect`.
+
+### Handoff, attempt 2
+
+- **What was already done:** all of F1, F2 and P3-a to P3-i, with tests, 14 killed mutants and docs.
+- **What the next agent must do:** re-review the delta only (the changed lines and each listed finding); the PM runs the runbook 5a(a) commands on the GPU host.
+- **What must not be repeated:** the grammar probe, the full 122-test run and the mutants.

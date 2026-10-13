@@ -64,6 +64,7 @@
             "language": "en",
             "entity": "cups",
             "numerals": "digits",
+            "singular": "cup",
             "claim_kinds": [
               "total",
               "relative"
@@ -74,7 +75,7 @@
               "4 cups",
               "remove 3 cups",
               "remove 2 cups",
-              "remove 1 cups"
+              "remove 1 cup"
             ]
           }
         },
@@ -189,6 +190,7 @@
             "language": "en",
             "entity": "cups",
             "numerals": "digits",
+            "singular": "cup",
             "claim_kinds": [
               "total"
             ],
@@ -274,6 +276,7 @@
             "language": "en",
             "entity": "apples",
             "numerals": "digits",
+            "singular": "apple",
             "claim_kinds": [
               "total",
               "relative"
@@ -401,12 +404,13 @@
             "language": "en",
             "entity": "birds",
             "numerals": "digits",
+            "singular": "bird",
             "claim_kinds": [
               "total",
               "relative"
             ],
             "claims": [
-              "1 birds",
+              "1 bird",
               "2 birds",
               "remove 4 birds",
               "remove 3 birds"
@@ -507,6 +511,7 @@
             "language": "en",
             "entity": "books",
             "numerals": "digits",
+            "singular": "book",
             "claim_kinds": [
               "total"
             ],
@@ -629,6 +634,7 @@
             "language": "en",
             "entity": "books",
             "numerals": "digits",
+            "singular": "book",
             "claim_kinds": [
               "relative"
             ],
@@ -756,6 +762,7 @@
             "language": "en",
             "entity": "chairs",
             "numerals": "digits",
+            "singular": "chair",
             "claim_kinds": [
               "relative"
             ],
@@ -864,6 +871,7 @@
             "language": "en",
             "entity": "candles",
             "numerals": "words",
+            "singular": "candle",
             "claim_kinds": [
               "total"
             ],
@@ -992,6 +1000,7 @@
             "language": "en",
             "entity": "eggs",
             "numerals": "words",
+            "singular": "egg",
             "claim_kinds": [
               "total",
               "relative"
@@ -1119,12 +1128,13 @@
             "language": "en",
             "entity": "people",
             "numerals": "words",
+            "singular": "person",
             "claim_kinds": [
               "total",
               "relative"
             ],
             "claims": [
-              "one people",
+              "one person",
               "two people",
               "three people",
               "remove four people",
@@ -1252,6 +1262,7 @@
             "language": "en",
             "entity": "cars",
             "numerals": "words",
+            "singular": "car",
             "claim_kinds": [
               "total"
             ],

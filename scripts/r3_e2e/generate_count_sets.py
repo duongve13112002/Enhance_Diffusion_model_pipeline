@@ -35,6 +35,7 @@ import json
 import os
 import re
 import signal
+import socket
 import subprocess
 import sys
 import urllib.error
@@ -154,7 +155,13 @@ class _Model(BaseModel):
 
 
 class Defaults(_Model):
-    """Every operational value of a run; the CLI may override each one."""
+    """Every operational value of a run; the plan sets each one.
+
+    The CLI overrides ``size``, ``chunk_size``, ``image_timeout_seconds``, ``image_retries``,
+    ``cool_below_celsius``, ``cool_max_wait_seconds``, ``cool_poll_seconds``, ``gpu_index`` and
+    ``listener_start_timeout_seconds``; ``listener_poll_seconds``, ``listener_stop_seconds``,
+    ``reseed_stride``, ``max_regenerations`` and ``min_candidate_images`` are plan-only.
+    """
 
     size: StrictStr
     chunk_size: Annotated[StrictInt, Field(ge=1, le=1000)]
@@ -198,14 +205,20 @@ class ClaimForm(_Model):
         return self
 
 
+Noun = Annotated[
+    StrictStr, Field(min_length=1, max_length=256, pattern=r"^[^{}\s](?:[^{}]*[^{}\s])?$")
+]
+
+
 class CaseSpec(_Model):
     """The claims of the case whose CANDIDATE is one image (the SOURCE is the previous image)."""
 
     language: StrictStr
-    entity: Annotated[
-        StrictStr, Field(min_length=1, max_length=256, pattern=r"^[^{}\s](?:[^{}]*[^{}\s])?$")
-    ]
+    entity: Noun
     numerals: Literal["digits", "words"]
+    # The noun for the numeral 1 ("1 cup"); English only, the one language whose singular forms
+    # the production grammar reads (source-verified probe). Absent: ``entity`` is used.
+    singular: Noun | None = None
     claim_kinds: Annotated[tuple[Kind, ...], Field(min_length=1, max_length=2)]
     claims: Annotated[tuple[StrictStr, ...], Field(min_length=1, max_length=16)]
 
@@ -215,6 +228,12 @@ class CaseSpec(_Model):
         if value not in CLAIM_LANGUAGES:
             raise ValueError(f"language {value!r} is not a count grammar language")
         return value
+
+    @model_validator(mode="after")
+    def require_english_singular(self) -> Self:
+        if self.singular is not None and self.language != "en":
+            raise ValueError("a singular noun is read in English only")
+        return self
 
     @field_validator("claim_kinds")
     @classmethod
@@ -394,7 +413,8 @@ def claim_ladder(
     claims: list[LadderClaim] = []
 
     def render(template: str, value: int) -> str:
-        return template.replace("{n}", numeral(value, spec.numerals)).replace("{noun}", spec.entity)
+        noun = spec.singular if value == 1 and spec.singular is not None else spec.entity
+        return template.replace("{n}", numeral(value, spec.numerals)).replace("{noun}", noun)
 
     if "total" in spec.claim_kinds and form.total is not None:
         claims.extend(LadderClaim(render(form.total, value), "total", value) for value in totals)
@@ -597,6 +617,17 @@ def write_manifest(
 
 
 @dataclass(frozen=True, slots=True)
+class GeneratorBinding:
+    """The generator a run used: the registry id plus the profile's model identity block."""
+
+    generator_id: str
+    identity: Mapping[str, str]
+
+    def record(self) -> dict[str, Any]:
+        return {"generator_id": self.generator_id, "generator_identity": dict(self.identity)}
+
+
+@dataclass(frozen=True, slots=True)
 class ImageJob:
     """One image to generate: a count image (``kind`` count) or an edit source (``edit``)."""
 
@@ -634,12 +665,15 @@ def classify_jobs(
     *,
     size: str,
     regenerate: frozenset[str] = frozenset(),
+    generator: GeneratorBinding | None = None,
 ) -> list[ImageJob]:
     """Mark each job done, pending or conflict from the files and the two manifests.
 
     ``done`` needs the file's SHA-256, prompt, size and seed (base seed plus attempt times the
-    stride) to equal the manifest record; a file that differs (or has no record) is a conflict and
-    is never overwritten unless the user names it in ``regenerate``.
+    stride) to equal the manifest record, and, when the run knows its ``generator``, the recorded
+    generator id and model identity too (a dry run without a profile cannot compare them); a file
+    that differs (or has no record) is a conflict and is never overwritten unless the user names
+    it in ``regenerate``.
     """
 
     records = {
@@ -671,9 +705,15 @@ def classify_jobs(
             and record.get("prompt_sha256") == sha256_text(job.prompt)
             and record.get("size") == size
             and record.get("seed") == job.base_seed + attempt * stride
+            and (generator is None or _record_names(record, generator))
         )
         result.append(_replaced(job, "done" if matches else "conflict", attempt))
     return result
+
+
+def _record_names(record: Mapping[str, Any], generator: GeneratorBinding) -> bool:
+    bound = generator.record()
+    return all(record.get(name) == value for name, value in bound.items())
 
 
 def _replaced(
@@ -793,6 +833,14 @@ def nvidia_temperature(gpu_index: int) -> Callable[[], int]:
     return read
 
 
+def check_limit(limit: int, jobs: int) -> int:
+    """``--limit`` is a whole number of images, 1..jobs of this run (a slice never wraps)."""
+
+    if not 1 <= limit <= jobs:
+        raise PlanError(f"--limit must be from 1 to {jobs} (the images of this run), not {limit}")
+    return limit
+
+
 @dataclass(slots=True)
 class RunResult:
     written: list[str] = field(default_factory=list)
@@ -814,13 +862,21 @@ async def run_generation(
     retries: int,
     cool: Callable[[], Awaitable[float]],
     limit: int | None,
+    generator: GeneratorBinding,
     log: Callable[[dict[str, Any]], None],
 ) -> RunResult:
-    """Generate the pending jobs in chunks; stop at the first image that cannot be produced."""
+    """Generate the pending jobs in chunks; stop at the first image that cannot be produced.
+
+    An image is written before its manifest record, so a crash between the two leaves a file with
+    no record; the next run reports it as a conflict and ``--regenerate`` replaces it. A pending
+    record could not tell such a file from the previous image of a regeneration without adopting
+    bytes nobody hashed, so none is written.
+    """
 
     result = RunResult(skipped=[job.key for job in jobs if job.state == "done"])
     pending = [job for job in jobs if job.state == "pending"]
     if limit is not None:
+        check_limit(limit, len(jobs))
         pending = pending[:limit]
     manifests = {
         "count": (
@@ -858,6 +914,7 @@ async def run_generation(
                     "size": size,
                     "origin": "generated",
                     "generator_qualified": reply.qualified,
+                    **generator.record(),
                 }
                 path, schema, set_id = manifests[job.kind]
                 write_manifest(path, schema, set_id, tables[job.kind])
@@ -913,7 +970,20 @@ class ManagedListener:
         except (urllib.error.URLError, OSError, ValueError):
             return False
 
+    def _port_in_use(self) -> bool:
+        url = urllib.parse.urlsplit(self._health_url)
+        try:
+            with socket.create_connection((url.hostname or "", url.port or 80), timeout=2):
+                return True
+        except OSError:
+            return False
+
     async def start(self) -> None:
+        if self._port_in_use():
+            raise PlanError(
+                f"{self._health_url} already answers; stop that listener first "
+                "(this run only uses a listener it started)"
+            )
         for path in self._logs:
             path.parent.mkdir(parents=True, exist_ok=True)
         self._handles = [path.open("wb") for path in self._logs]
@@ -937,6 +1007,12 @@ class ManagedListener:
                 self.stop()
                 raise PlanError(f"the listener exited with code {code} during startup")
             if await asyncio.to_thread(self._healthy):
+                if self._process.poll() is not None:
+                    code = self._process.returncode
+                    self.stop()
+                    raise PlanError(
+                        f"the listener exited with code {code}; another process answers health"
+                    )
                 return
             await asyncio.sleep(self._poll)
             waited += self._poll
@@ -950,12 +1026,15 @@ class ManagedListener:
         try:
             if process is not None and process.poll() is None:
                 if sys.platform == "win32":
-                    subprocess.run(
-                        ["taskkill", "/PID", str(process.pid), "/T", "/F"],
-                        capture_output=True,
-                        timeout=self._stop_timeout,
-                        check=False,
-                    )
+                    try:
+                        subprocess.run(
+                            ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                            capture_output=True,
+                            timeout=self._stop_timeout,
+                            check=False,
+                        )
+                    except subprocess.TimeoutExpired:
+                        process.kill()
                 else:
                     os.killpg(process.pid, signal.SIGTERM)
                 try:
@@ -1371,6 +1450,53 @@ def build_set(
     }
 
 
+def _rebound_reuse(
+    edit: EditSource,
+    record: Mapping[str, Any],
+    target: Path,
+    confirmed: Confirmed,
+    by_kind: Mapping[str, Cycle],
+) -> dict[str, Any]:
+    """Re-bind a reuse record to today's confirmation; anything stale names its remedy.
+
+    The record is trusted only while the confirmed digest of its count image, the digest of the
+    copy and the confirmed count all still equal what the edit case states.
+    """
+
+    from_image = str(record.get("from_image"))
+    reported: dict[str, Any] = {"origin": "reused", "from_image": from_image}
+    remedy = (
+        f"; delete {edit.case_id}.png and its sources-manifest entry to match again, or run "
+        f"generate --edit-fallback {edit.case_id} --regenerate {edit.case_id}"
+    )
+    problem: str | None = None
+    served = (
+        {
+            image.image_id
+            for image in by_kind[edit.reuse.entity_kind].images
+            if image.tag == edit.reuse.tag
+        }
+        if edit.reuse is not None and edit.reuse.entity_kind in by_kind
+        else set()
+    )
+    if from_image not in served:
+        problem = "the plan no longer serves this edit source from that count image"
+    elif record.get("sha256") != confirmed.hashes[from_image]:
+        problem = "the count image changed since the copy was made"
+    elif not target.is_file() or (
+        sha256_bytes(_bounded_read(target, MAX_IMAGE_BYTES, edit.case_id)) != record.get("sha256")
+    ):
+        problem = "the copy is missing or differs from its record"
+    elif confirmed.counts.get(from_image) != edit.start_count:
+        problem = (
+            f"the confirmed count of {from_image} is {confirmed.counts.get(from_image)}, "
+            f"not the stated start count {edit.start_count}"
+        )
+    if problem is not None:
+        return {**reported, "status": "stale", "note": problem + remedy}
+    return {**reported, "status": "resolved", "sha256": record["sha256"]}
+
+
 def resolve_edit_sources(
     plan: Plan, paths: ProjectPaths, csv_path: Path, edit_csv: Path | None
 ) -> tuple[dict[str, Any], bool]:
@@ -1408,12 +1534,7 @@ def resolve_edit_sources(
                 sha256=digest,
             )
         elif record is not None and record.get("origin") == "reused":
-            entry.update(
-                status="resolved",
-                origin="reused",
-                from_image=record["from_image"],
-                sha256=record["sha256"],
-            )
+            entry.update(_rebound_reuse(edit, record, target, confirmed, by_kind))
         elif edit.reuse is not None:
             match = next(
                 (
@@ -1504,9 +1625,12 @@ def _override(defaults: Defaults, args: argparse.Namespace) -> Defaults:
         if given is not None:
             values[name] = given
     if args.cool_below_celsius is not None:
-        values["cool_below_celsius"] = (
-            None if args.cool_below_celsius == "off" else int(args.cool_below_celsius)
-        )
+        try:
+            values["cool_below_celsius"] = (
+                None if args.cool_below_celsius == "off" else int(args.cool_below_celsius)
+            )
+        except ValueError:
+            raise PlanError("--cool-below-celsius must be whole degrees or off") from None
     try:
         return Defaults.model_validate(values)
     except ValidationError as error:
@@ -1517,15 +1641,21 @@ def _log(record: dict[str, Any]) -> None:
     print(json.dumps(record, ensure_ascii=False), flush=True)
 
 
-async def generate_live(
-    plan: Plan,
-    paths: ProjectPaths,
-    args: argparse.Namespace,
-    defaults: Defaults,
-    jobs: Sequence[ImageJob],
-) -> RunResult:
+@dataclass(frozen=True, slots=True)
+class Selection:
+    """The profile's generator for this run: nothing falls back to another one."""
+
+    resolved: Any
+    generator_id: str
+    client: Any
+
+    @property
+    def binding(self) -> GeneratorBinding:
+        return GeneratorBinding(self.generator_id, dict(self.client.identity))
+
+
+def select_profile_generator(args: argparse.Namespace) -> Selection:
     from image_correction.config import ConfigurationError, load_runtime_settings
-    from image_correction.image_generation_client import AsyncImageGenerationClient
 
     try:
         resolved = load_runtime_settings(args.config, args.project_root)
@@ -1538,6 +1668,20 @@ async def generate_live(
             raise PlanError(f"generator {generator_id} is not a self-hosted image generator")
     except (ConfigurationError, GenerationError) as error:
         raise PlanError(f"profile refused: {error}") from error
+    return Selection(resolved, generator_id, client_settings)
+
+
+async def generate_live(
+    plan: Plan,
+    paths: ProjectPaths,
+    args: argparse.Namespace,
+    defaults: Defaults,
+    jobs: Sequence[ImageJob],
+    selection: Selection,
+) -> RunResult:
+    from image_correction.image_generation_client import AsyncImageGenerationClient
+
+    client_settings = selection.client
     listener: ManagedListener | None = None
     root = paths.root
     if args.listener_service_id:
@@ -1580,7 +1724,7 @@ async def generate_live(
             await listener.start()
             _log({"event": "listener_started", "pid": listener.pid})
         async with AsyncImageGenerationClient.from_resolved(
-            resolved, generator_id=generator_id, with_enhancer=False
+            selection.resolved, generator_id=selection.generator_id, with_enhancer=False
         ) as client:
 
             async def generate(prompt: str, seed: int, size: str) -> GeneratedImage:
@@ -1590,7 +1734,10 @@ async def generate_live(
                     raise PlanError(
                         "the generator returned a different number of images than asked"
                     )
-                return GeneratedImage(bytes(images[0]), bool(reply["qualified"]))
+                qualified = reply["qualified"]
+                return GeneratedImage(
+                    bytes(images[0]), None if qualified is None else bool(qualified)
+                )
 
             return await run_generation(
                 plan,
@@ -1604,6 +1751,7 @@ async def generate_live(
                 retries=defaults.image_retries,
                 cool=cool,
                 limit=args.limit,
+                generator=selection.binding,
                 log=_log,
             )
     finally:
@@ -1612,21 +1760,12 @@ async def generate_live(
             _log({"event": "listener_stopped"})
 
 
-def profile_check(plan: Plan, args: argparse.Namespace, defaults: Defaults) -> dict[str, Any]:
+def profile_check(plan: Plan, selection: Selection, defaults: Defaults) -> dict[str, Any]:
     """Dry-run check of every prompt, seed and size against the profile's generator limits."""
 
-    from image_correction.config import ConfigurationError, load_runtime_settings
     from image_correction.image_generation import normalize_generation
 
     try:
-        resolved = load_runtime_settings(args.config, args.project_root)
-        pipeline = resolved.settings.generation_pipeline
-        if pipeline is None:
-            raise PlanError("the profile has no generation_pipeline")
-        generator_id, generator = pipeline.select_generator(args.generator)
-        client_settings = getattr(generator, "client", None)
-        if client_settings is None:
-            raise PlanError(f"generator {generator_id} is not a self-hosted image generator")
         prompts = [
             (image.image_id, image.prompt, image.seed)
             for cycle in plan.cycles
@@ -1635,12 +1774,12 @@ def profile_check(plan: Plan, args: argparse.Namespace, defaults: Defaults) -> d
         for _key, prompt, seed in prompts:
             normalize_generation(
                 {"prompt": prompt, "size": defaults.size, "n": 1, "seed": seed},
-                client_settings.request,
+                selection.client.request,
                 request_id="plan-check",
             )
-    except (ConfigurationError, GenerationError) as error:
+    except GenerationError as error:
         raise PlanError(f"profile check refused: {error}") from error
-    return {"generator": generator_id, "prompts_checked": len(prompts)}
+    return {"generator": selection.generator_id, "prompts_checked": len(prompts)}
 
 
 def run(args: argparse.Namespace) -> int:
@@ -1680,6 +1819,7 @@ def run(args: argparse.Namespace) -> int:
     }
     if unknown:
         raise PlanError(f"unknown image or edit case id(s): {', '.join(sorted(unknown))}")
+    selection = select_profile_generator(args) if args.config else None
     jobs = classify_jobs(
         plan,
         layout,
@@ -1687,23 +1827,27 @@ def run(args: argparse.Namespace) -> int:
         jobs_of(plan, layout, include_edit=fallback),
         size=defaults.size,
         regenerate=regenerate,
+        generator=None if selection is None else selection.binding,
     )
+    if args.limit is not None:
+        check_limit(args.limit, len(jobs))
     conflicts = [job.key for job in jobs if job.state == "conflict"]
     if args.dry_run:
         summary = dry_run(plan, paths, defaults.size, jobs)
-        if args.config:
-            summary["profile"] = profile_check(plan, args, defaults)
+        if selection is not None:
+            summary["profile"] = profile_check(plan, selection, defaults)
         _log(summary)
         return 0
     if conflicts:
         raise PlanError(
-            "existing file(s) differ from their generation record or plan (never overwritten "
-            f"unless named in --regenerate): {', '.join(conflicts[:8])}"
+            "existing file(s) differ from their generation record, the plan or the selected "
+            "generator (never overwritten unless named in --regenerate): "
+            f"{', '.join(conflicts[:8])}"
         )
-    if not args.confirm_live or not args.config:
+    if not args.confirm_live or selection is None:
         raise PlanError("generation makes live FLUX.2 calls; pass --config and --confirm-live")
     check_claims_readable(plan)
-    result = asyncio.run(generate_live(plan, paths, args, defaults, jobs))
+    result = asyncio.run(generate_live(plan, paths, args, defaults, jobs, selection))
     _log(
         {
             "status": "complete"
@@ -1748,7 +1892,9 @@ def _parser() -> argparse.ArgumentParser:
         "--listener-service-id", help="start and stop editor-serve for this service id"
     )
     parser.add_argument("--confirm-live", action="store_true")
-    parser.add_argument("--limit", type=int, help="generate at most this many pending images")
+    parser.add_argument(
+        "--limit", type=int, help="generate at most this many pending images (1..images of the run)"
+    )
     parser.add_argument(
         "--regenerate", nargs="+", metavar="ID", help="regenerate these images alone (new seed)"
     )
