@@ -31,10 +31,12 @@ from .audit_plan import (
 )
 from .auto_reference_access import AutomaticReferenceEvidence
 from .auto_reference_evidence import AutoReferenceOverlay
+from .automatic_review import AUTOMATIC_REVIEWER_ID
 from .config import RELATION_ENVELOPE_FRACTION_CEILING, SupportPreviewSettings
 from .contracts import CorrectionPolicy, ImageSize
 from .correction_jobs import AutoReferenceUse
 from .correction_pipeline import CorrectionPipelineInput, SupportStatus
+from .count_source import CountSourceRecord
 from .deterministic_composite import PreservationStrategy, route_ineligibility
 from .editor_contracts import (
     CanvasMode,
@@ -154,9 +156,9 @@ class ReferenceImageEvidence:
             raise ValueError("reference image evidence must contain bytes")
 
 
-def _owned_approval[ApprovalT: (PluralCandidateApproval, RelationEnvelopeApproval)](
-    item: object, kind: type[ApprovalT], message: str
-) -> ApprovalT:
+def _owned_approval[
+    ApprovalT: (PluralCandidateApproval, RelationEnvelopeApproval, CountSourceRecord)
+](item: object, kind: type[ApprovalT], message: str) -> ApprovalT:
     """Return an evidence-owned, strictly revalidated snapshot of one approval.
 
     ``model_copy(update=...)`` and ``model_construct`` build the exact class without
@@ -206,8 +208,26 @@ class SupportAssemblyEvidence:
     preview_sha256: str | None = None
     # N055 v4 relation certificates; empty keeps every earlier meaning unchanged.
     relation_envelopes: tuple[RelationEnvelopeApproval, ...] = ()
+    # Decision 304 method B: the automatic grant's SAM source counts of relative COUNT
+    # requirements, one per requirement; empty keeps the stored bytes unchanged.
+    count_sources: tuple[CountSourceRecord, ...] = ()
 
     def __post_init__(self) -> None:
+        if type(self.count_sources) is not tuple:
+            raise ValueError("count source records are invalid")
+        sources = tuple(
+            _owned_approval(item, CountSourceRecord, "count source records are invalid")
+            for item in self.count_sources
+        )
+        object.__setattr__(self, "count_sources", sources)
+        if len({item.requirement_id for item in sources}) != len(sources):
+            raise ValueError("count source records must name each requirement once")
+        if sources and (
+            self.reviewed_by != AUTOMATIC_REVIEWER_ID
+            or any(item.source_sha256 != self.source_sha256 for item in sources)
+        ):
+            # A person's evidence never carries a count record; each binds this source.
+            raise ValueError("count source records are invalid")
         accepted = dict(self.accepted_candidates)
         images = dict(self.reference_images)
         if type(self.relation_envelopes) is not tuple:

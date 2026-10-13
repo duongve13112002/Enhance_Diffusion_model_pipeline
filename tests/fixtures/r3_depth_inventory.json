@@ -539,6 +539,16 @@
   },
   {
     "file": "correction_review_operator.py",
+    "function": "_relative_count_sources",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(store.read_artifact(granted.payload_artifact_id), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Decision 304: the job's own stored grant payload (prior method B count records for exact-key reuse), read at the stored-artifact ceiling MAX_STORED_JSON_DEPTH like every other stored authorization read."
+  },
+  {
+    "file": "correction_review_operator.py",
     "function": "parse_relation_proposal_request",
     "parser": "validate_json_bounded",
     "ordinal": 1,
@@ -616,6 +626,16 @@
     "bounded": true,
     "class": "BOUNDED",
     "reason": "Re-encoded subtree of the F4 stored authorization artifact, itself read by loads_bounded at MAX_STORED_JSON_DEPTH; the same ceiling bounds the revalidating PluralCandidateApproval parse (F-A4-1)."
+  },
+  {
+    "file": "count_source.py",
+    "function": "stored_records",
+    "parser": "validate_json_bounded",
+    "ordinal": 1,
+    "call": "validate_json_bounded(CountSourceRecord, json.dumps(item, allow_nan=False), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Re-encoded subtree of a stored authorization artifact, itself read by loads_bounded at MAX_STORED_JSON_DEPTH; the same ceiling bounds the revalidating CountSourceRecord parse (decision 304, mirrors count_removal.stored_removal_source)."
   },
   {
     "file": "dino_artifacts.py",
@@ -1538,6 +1558,16 @@
     "bounded": true,
     "class": "BOUNDED",
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "method_comparison.py",
+    "function": "_read_document",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(data, max_depth=MAX_STORED_JSON_DEPTH, object_pairs_hook=_no_duplicates, parse_constant=_no_constant)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Decision 305: run evidence written by the R3-E2E driver and the operator's comparison spec and label files, each read with a protocol byte cap (MAX_SPEC_BYTES, MAX_LABELS_BYTES, MAX_RUN_DOCUMENT_BYTES) at the stored-artifact ceiling MAX_STORED_JSON_DEPTH; duplicate keys and non-finite constants refused."
   },
   {
     "file": "model_artifacts.py",

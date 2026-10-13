@@ -64,6 +64,9 @@ drv = _load_driver()
 
 _PNG = b"\x89PNG\r\n\x1a\n" + b"test-candidate"
 _MOMENT = datetime(2026, 10, 11, 12, 0, tzinfo=UTC)
+# Labelled double for ``method_labels``: the wired settings below are a namespace, not
+# RuntimeSettings (the real labels are tested in test_method_comparison.py).
+METHODS_DOUBLE = {"relative_count_method": "double-method"}
 _State = GenerationJobState
 
 
@@ -972,6 +975,9 @@ def _wire(
     monkeypatch.setattr(drv, "load_runtime_settings", lambda _config, _root: resolved)
     monkeypatch.setattr(drv, "probe_gpu", lambda: None)
     monkeypatch.setattr(
+        drv, "method_labels", lambda settings: dict(METHODS_DOUBLE, read=str(id(settings)))
+    )
+    monkeypatch.setattr(
         "image_correction.requirement_runtime.requirement_audit_runtime_from_settings",
         lambda _resolved: runtime,
     )
@@ -1030,6 +1036,9 @@ def test_run_live_starts_runs_and_closes_everything(
     assert environment["config"] == "configs/profile.yaml"
     assert environment["gpu"] is None
     assert environment["image_correction_origin"].endswith("image_correction/__init__.py")
+    # Decision 305: the methods are read from this run's own resolved settings.
+    resolved = drv.load_runtime_settings(Path("configs/profile.yaml"), tmp_path)
+    assert environment["methods"] == dict(METHODS_DOUBLE, read=str(id(resolved.settings)))
 
 
 def test_run_live_closes_the_service_when_the_run_is_refused(

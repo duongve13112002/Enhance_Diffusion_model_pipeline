@@ -5504,6 +5504,13 @@ class CorrectionReviewSettings(FrozenConfigModel):
     automatic_count_pass: Literal["completed_unverified_only", "count_verified"] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # Decision 304 (R-253): how a relative COUNT ("add two more mugs") is verified; every
+    # profile declares it. ``sam_cross_check`` (B, the production method): an independent
+    # SAM count of the source entity must equal the verifier's SOURCE count M (at least
+    # one) and the candidate count must be M + k; any doubt is unverifiable. It spends one
+    # SAM call at automatic authorization, only under ``count_verified``. ``unverified``
+    # (A, evaluation baseline): no extra call, and the form always ends unverified.
+    relative_count_method: Literal["sam_cross_check", "unverified"]
     # R-193..R-195: null keeps the automatic ADD terminal (G02) unchanged.
     automatic_add: AutomaticAddSettings | None = Field(
         default=None, exclude_if=lambda value: value is None

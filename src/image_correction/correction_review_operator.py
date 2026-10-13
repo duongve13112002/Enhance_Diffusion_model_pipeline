@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -105,6 +106,13 @@ from image_correction.count_removal import (
     CountSelectionOutcome,
     bind_selection,
     removal_task,
+)
+from image_correction.count_source import (
+    SAM_CROSS_CHECK,
+    CountSourceRecord,
+    plan_relative_targets,
+    run_count_sources,
+    stored_records,
 )
 from image_correction.deterministic_composite import (
     CANDIDATE_ROUTE_UNSUPPORTED,
@@ -248,6 +256,75 @@ def _preview_sam_provenance(
     if expected is None:
         raise SupportPreviewError("sam_provenance_unavailable")
     return expected
+
+
+def _relative_count_sources(
+    composition: CorrectionProductionComposition,
+    job: Any,
+    *,
+    plan: AuditPlan,
+    plan_sha256: str,
+    source_sha256: str,
+    source_image_id: str,
+    source_bytes: bytes,
+    width: int,
+    height: int,
+    routes: tuple[str, ...],
+    sam_executor: SamSupportExecutor,
+    evaluated_at: datetime,
+) -> tuple[CountSourceRecord, ...]:
+    """Decision 304 method B: the SAM source count of each relative COUNT of the plan.
+
+    An earlier grant of this job holds the records the key reuse may answer from
+    (decision 305.3); an unreadable earlier grant offers none, so SAM is asked again.
+    """
+
+    targets = plan_relative_targets(plan)
+    if not targets:
+        return ()
+    resolved = composition.resolved
+    if not isinstance(resolved, ResolvedRuntimeSettings) or resolved.settings.correction is None:
+        raise OperatorReviewError("automatic authorization configuration is unavailable")
+    settings = resolved.settings
+    correction = resolved.settings.correction
+    try:
+        expected: SamProvenance | None = _preview_sam_provenance(
+            settings.require_segmentation(), correction.support_preview
+        )
+    except ValueError:
+        # Recorded as ``sam_unavailable``: the form stays unverifiable, the job runs.
+        expected = None
+    store = composition.runtime.store
+    prior: list[CountSourceRecord] = []
+    for service_id in routes:
+        try:
+            granted = store.authorization_for_job_route(job.job_id, service_id)
+            if granted is None:
+                continue
+            raw = loads_bounded(
+                store.read_artifact(granted.payload_artifact_id), max_depth=MAX_STORED_JSON_DEPTH
+            )
+            records = stored_records(raw["support_request"].get("evidence"))
+        except (CorrectionJobStoreError, ValueError, TypeError, KeyError, OSError):
+            continue
+        prior.extend(records or ())
+    remaining = (job.deadline_at - evaluated_at).total_seconds()
+    return run_count_sources(
+        targets=targets,
+        job_id=job.job_id,
+        request_digest=hashlib.sha256(f"{job.job_id}\0{plan_sha256}".encode()).hexdigest(),
+        source_image_id=source_image_id,
+        source_sha256=source_sha256,
+        source_bytes=source_bytes,
+        width=width,
+        height=height,
+        expected_provenance=expected,
+        executor=sam_executor,
+        max_plural_candidates=correction.support_preview.max_plural_candidates,
+        timeout_seconds=float(correction.service.support_timeout_seconds),
+        deadline_monotonic=time.monotonic() + remaining,
+        prior=prior,
+    )
 
 
 def preview_reviewed_support(
@@ -1690,6 +1767,28 @@ def register_automatic_plan(
             )
         # Decision 306b: two removals whose selections overlap another's kept instances are not
         # refused here; each removal's typed M - k check and every must-keep row decide the run.
+    count_sources: tuple[CountSourceRecord, ...] = ()
+    if (
+        not resumed
+        and review_settings.relative_count_method == SAM_CROSS_CHECK
+        and review_settings.automatic_count_pass == "count_verified"
+    ):
+        # Decision 304 method B: only a verifier route qualified to attest a count spends
+        # the SAM source count; every outcome is recorded, none refuses the grant.
+        count_sources = _relative_count_sources(
+            composition,
+            job,
+            plan=bundle.audit_plan,
+            plan_sha256=bundle.audit_plan_sha256,
+            source_sha256=bundle.source_sha256,
+            source_image_id=request.source_image_id,
+            source_bytes=assets.source_bytes,
+            width=request.source_size.width,
+            height=request.source_size.height,
+            routes=routes,
+            sam_executor=sam_executor,
+            evaluated_at=evaluated_at,
+        )
     approved_global: frozenset[str] = frozenset()
     if not resumed and any(item.kind is RegionKind.GLOBAL for item in plan_regions):
         try:
@@ -1742,6 +1841,7 @@ def register_automatic_plan(
         reference_bindings=(),
         reference_images={},
         relation_envelopes=(),
+        count_sources=count_sources,
     )
     authorization_ids: list[str] = []
     service_ids: list[str] = []

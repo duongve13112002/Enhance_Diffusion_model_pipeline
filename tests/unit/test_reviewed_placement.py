@@ -327,7 +327,11 @@ def test_seed_setting_rejects_invalid_values(seed: Any) -> None:
     from image_correction.config import CorrectionReviewSettings
 
     with pytest.raises(ValueError):
-        CorrectionReviewSettings(mode="always_review", placement_editor_seed=seed)
+        CorrectionReviewSettings(
+            mode="always_review",
+            placement_editor_seed=seed,
+            relative_count_method="sam_cross_check",
+        )
 
 
 def test_t13_proposal_metadata_limit_refuses_before_reading_payload(

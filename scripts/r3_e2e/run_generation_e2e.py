@@ -74,6 +74,7 @@ from image_correction.generation_pipeline import (
     GenerationSubmission,
     StageFailureError,
 )
+from image_correction.method_comparison import method_labels
 from image_correction.outbound_tls import OutboundTlsError
 from image_correction.paths import ProjectPathError, ProjectPaths
 from image_correction.planner_attribution import summarize_attributions
@@ -1095,6 +1096,7 @@ def environment_document(
     config_sha256: str,
     runtime_config_sha256: str,
     gpu: Sequence[str] | None,
+    methods: Mapping[str, str],
     generation_service: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     import image_correction
@@ -1114,6 +1116,9 @@ def environment_document(
         "driver_pid": os.getpid(),
         # How the service was reached; HTTP mode binds the endpoint and the server's identity.
         "generation_service": dict(generation_service or {"mode": "in_process"}),
+        # Decision 305: the speed-versus-certainty methods of this profile, read from the same
+        # validated settings that ``runtime_config_sha256`` binds (method_comparison.py).
+        "methods": dict(methods),
     }
 
 
@@ -1236,6 +1241,7 @@ async def _run_http(
     config_path: Path,
     config_sha256: str,
     runtime_sha256: str,
+    methods: Mapping[str, str],
 ) -> tuple[int, dict[str, Any]]:
     """HTTP mode: the service is a running ``correction-serve``; this process loads no model.
 
@@ -1254,6 +1260,7 @@ async def _run_http(
             config_sha256=config_sha256,
             runtime_config_sha256=runtime_sha256,
             gpu=gpu,
+            methods=methods,
             generation_service=mode,
         )
         return await run_plan(
@@ -1306,6 +1313,7 @@ async def run_live(
     )
     config_sha256 = hashlib.sha256(resolved_config.read_bytes()).hexdigest()
     runtime_sha256 = runtime_config_sha256(resolved)
+    methods = method_labels(resolved.settings)
     if service_client is not None:
         return await _run_http(
             resolved,
@@ -1318,6 +1326,7 @@ async def run_live(
             config_path=resolved_config.relative_to(paths.root),
             config_sha256=config_sha256,
             runtime_sha256=runtime_sha256,
+            methods=methods,
         )
     from image_correction.claude_call_ledger import ClaudeCallLedger
     from image_correction.generation_pipeline_runtime import generation_service_from_runtime
@@ -1335,6 +1344,7 @@ async def run_live(
         config_sha256=config_sha256,
         runtime_config_sha256=runtime_sha256,
         gpu=await asyncio.to_thread(probe_gpu),
+        methods=methods,
     )
     runtime = requirement_audit_runtime_from_settings(resolved)
     try:

@@ -36,6 +36,7 @@ from image_correction.correction_composition import (
 )
 from image_correction.correction_pipeline import CorrectionPipelineResult, SourceGeometryBounds
 from image_correction.correction_runtime import DurableCorrectionRuntime
+from image_correction.count_source import request_count_source_references
 from image_correction.deterministic_composite import CAPACITY_ONE_ROUTE_EDITOR_PLACED_ONLY
 from image_correction.edit_compiler import CompiledEditorInstruction
 from image_correction.edit_rounds import run_edit_rounds
@@ -484,6 +485,7 @@ class OpenAIImagesCorrectionRouteExecutor:
         try:
             sam = self._sam_client_factory()
             owned.own_cleanup(sam.close)
+            correction = self._resolved.settings.correction
             visual = visual_pipeline_verifier_from_settings(
                 self._resolved,
                 context=authorization.visual_context,
@@ -491,6 +493,10 @@ class OpenAIImagesCorrectionRouteExecutor:
                 authority=self._registry.resolve_authority(authorization),
                 allow_cloud=authorization.support_request.policy.allow_cloud,
                 escalation_job_id=context.job_id,
+                count_source_references=request_count_source_references(
+                    None if correction is None else correction.review.relative_count_method,
+                    authorization.support_request,
+                ),
             )
             owned.own_cleanup(visual.close)
             pass_source: bytes | None = None

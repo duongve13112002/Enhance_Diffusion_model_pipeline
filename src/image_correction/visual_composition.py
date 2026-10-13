@@ -54,6 +54,7 @@ from image_correction.technical_verifier import (
 )
 from image_correction.verification_contracts import VerificationModel, VerificationReport
 from image_correction.visual_verifier import (
+    VerificationCountSource,
     VerificationPreservationInput,
     VerificationReference,
     VerificationRequirementInput,
@@ -438,9 +439,16 @@ class PipelineVisualVerifier:
         allow_cloud: bool = False,
         escalation: ClaudeVisualEscalation | None = None,
         escalation_job_id: str | None = None,
+        count_source_references: Mapping[str, int] | None = None,
     ) -> None:
         if (escalation is None) != (escalation_job_id is None):
             raise ValueError("Claude verification escalation needs exactly one job id")
+        # Decision 304 method B: the stored SAM count of each relative COUNT, validated
+        # against the request's rows when the request is built.
+        self._count_sources = tuple(
+            VerificationCountSource(requirement_id=requirement_id, count=count)
+            for requirement_id, count in sorted((count_source_references or {}).items())
+        )
         self._context = context
         self._reviewed_plan = reviewed_plan
         self._authority = authority
@@ -508,6 +516,8 @@ class PipelineVisualVerifier:
                 }
                 for region in verification_region_inputs
             }
+        if self._count_sources:
+            updates["count_source_references"] = self._count_sources
         if updates:
             fields = {
                 name: getattr(verification_request, name)
@@ -828,6 +838,7 @@ def visual_pipeline_verifier_from_settings(
     evidence_store: VisualEvidenceStore | None = None,
     allow_cloud: bool = False,
     escalation_job_id: str | None = None,
+    count_source_references: Mapping[str, int] | None = None,
 ) -> PipelineVisualVerifier:
     """Compose the one verifier named by ``verification.provider_id``.
 
@@ -835,6 +846,8 @@ def visual_pipeline_verifier_from_settings(
     selection from the Claude role flags and no fallback to the other provider on any error.
     The only cloud path from ``qwen`` is the explicit, labelled decision-236 escalation,
     composed when the request allows cloud, a job id is given and the profile enables it.
+    ``count_source_references`` (decision 304 method B) is the stored SAM count of each
+    relative COUNT (``count_source.count_source_references``); empty under method A.
     """
 
     provider_id = resolved.settings.verification.provider_id
@@ -856,6 +869,7 @@ def visual_pipeline_verifier_from_settings(
             verifier=verifier,
             transport=cloud_transport,
             allow_cloud=allow_cloud,
+            count_source_references=count_source_references,
         )
     if provider_id != "qwen":
         raise ValueError("verification provider is not allowlisted")
@@ -895,6 +909,7 @@ def visual_pipeline_verifier_from_settings(
         transport=transport,
         escalation=escalation,
         escalation_job_id=None if escalation is None else escalation_job_id,
+        count_source_references=count_source_references,
     )
 
 
