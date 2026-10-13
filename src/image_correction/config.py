@@ -5487,11 +5487,12 @@ class CountVerifierQualificationSettings(FrozenConfigModel):
     """R-073 qualification of the configured count-verifier route (R3-COUNT-VERIFIER-QUAL).
 
     ``set_sha256`` pins the user-registered labelled count set before any run (all zeros:
-    not registered, so the runner refuses). Pass rule (decision 308b): every count kind the
-    report qualifies has at least ``min_cases`` labelled cases (images), and the whole run
-    has at most ``max_false_attestations`` false attestations over all its probes (N, N-1,
-    N+1), an absolute count with no rounding. The one-sided Clopper-Pearson bound at
-    ``confidence`` is reported beside it. ``count_verified`` also needs ``report_path`` and
+    not registered, so the runner refuses). Pass rule (decisions 308b, 309), run-wide over
+    all tested totals: at least ``min_cases`` distinct labelled CANDIDATE images (one per
+    case), at most ``max_false_attestations`` false attestations over all the probes (N,
+    N-1, N+1), an absolute count with no rounding, no failed call and at least one negative
+    probe. The per-kind breakdown and the one-sided Clopper-Pearson bound at ``confidence``
+    are reported beside it, not gated. ``count_verified`` also needs ``report_path`` and
     ``report_sha256``, which load verifies (``count_qualification.verified_route``).
     """
 

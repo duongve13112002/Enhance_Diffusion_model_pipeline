@@ -7,22 +7,28 @@ the user registers, and binds the gate to the measured result.
 Fail-closed allowlist invariant: ``count_verified`` attests a count ONLY when the configured
 verifier route (provider, model, runtime, weights, request parameters and the rendered prompt
 fingerprint) equals the route of a loaded, hash-bound report whose set digest and thresholds
-equal the profile's, whose rows recompute to a passing verdict for the count kind used
-(``total`` read at V04, ``relative`` at V06), and whose qualified maximum covers the attested
-total. Anything else (no report, an unreadable or altered report, any differing route field,
-an escalated or other-revision reading, a larger total) never attests.
+equal the profile's, whose rows recompute to a passing run-wide verdict, which measured the
+count kind used (``total`` read at V04, ``relative`` at V06), and whose qualified maximum of
+that kind covers the attested total. Anything else (no report, an unreadable or altered
+report, any differing route field, an escalated or other-revision reading, a larger total)
+never attests.
 
 - The set (``count-verifier-set/1``) is the user's: per case a SOURCE and a CANDIDATE image
   with their SHA-256 and true counts, the counted entity text, a grammar language and the
   claims. The application reads every claim with the production readers (``attested_total``,
   ``application_change``); an unreadable claim refuses the set, and every case probes the
-  totals N, N-1 and N+1 of each kind it uses wherever that total is valid.
+  totals N, N-1 and N+1 of each kind it uses wherever that total is valid. One CANDIDATE
+  image belongs to one case (its claims hold every probe of it), so cases count images.
 - The runner makes one live call per claim through the configured verifier and decides
   attestation with the F4 functions (``attested_match``; ``relative_attested`` under method B,
   the registered SOURCE count standing in for the SAM count). A false attestation is an
   attested reading of a claim whose total differs from the true count.
 - The report (``count-verifier-qualification/1``) embeds the set, the route identity and the
-  rows; the row flags, the per-kind summaries and the verdict are recomputed on load.
+  rows; the row flags, the summary with its per-kind breakdown and the verdict are recomputed
+  on load.
+- Representativeness limit: each call carries one COUNT row with the claim as the prompt, not
+  the production request (ENTITY rows, preservation goals, region scope, references), so the
+  measured rate is of that simpler request (``QualificationSummary.measured_request``).
 """
 
 from __future__ import annotations
@@ -115,6 +121,13 @@ UNREGISTERED_SHA256: Final = "0" * 64
 MAX_SET_BYTES: Final = 8 * 1024 * 1024
 MAX_REPORT_BYTES: Final = 64 * 1024 * 1024
 MAX_CLAIMS_PER_CASE: Final = 16
+# Protocol-bound report size accounting (a set is refused when its report could exceed
+# MAX_REPORT_BYTES): the bytes of one row without its claim, case id and language (pinned
+# by a test on the longest value of every field), and the room kept for the route, the
+# thresholds and the summary; the route alone is bounded before any call.
+ROW_FIXED_BYTES: Final = 1024
+REPORT_RESERVE_BYTES: Final = 1024 * 1024
+MAX_ROUTE_BYTES: Final = 256 * 1024
 # Protocol-bound: the run's own concurrency bound (the server's slots bound it further).
 MAX_CONCURRENCY: Final = 64
 # Protocol-bound project areas: set images, the set file, and reports.
@@ -132,8 +145,10 @@ CountKind = Literal["total", "relative"]
 KIND_REVISIONS: Final[Mapping[str, EditRevision]] = MappingProxyType(
     {"total": COUNT_VERIFY_REVISION, "relative": SOURCE_COUNT_VERIFY_REVISION}
 )
-# Route identity allowlist: every vision field that changes what the verifier reads. Ports,
-# URLs, timeouts, paths, GPU ids and the gateway are deployment plumbing, not the reading.
+# Route identity allowlist: every vision field that changes what the verifier reads, and the
+# compute path (offload, split, strategy and device selection), since kernels and reduction
+# order may move a reading near the boundary: a report qualified on one compute path does not
+# carry over to another. Ports, URLs, timeouts, paths and the gateway are plumbing.
 ROUTE_VISION_FIELDS: Final = (
     "runtime",
     "deployment_mode",
@@ -163,6 +178,13 @@ ROUTE_VISION_FIELDS: Final = (
     "image_min_tokens",
     "image_max_tokens",
     "mmproj_offload",
+    "server_gpu_layers",
+    "server_split_mode",
+    "server_strategy",
+    "server_tensor_split",
+    "server_device",
+    "server_gpu_devices",
+    "server_main_gpu",
 )
 # Protocol-bound fixed probe of the prompt fingerprint: a change to any rendered text changes
 # the fingerprint, and so the route.
@@ -209,6 +231,8 @@ class Trial:
     expected_total: int
     true_total: int
     source_total: int
+    # The CANDIDATE image read: the summary counts distinct images by this digest.
+    candidate_sha256: str
 
     @property
     def positive(self) -> bool:
@@ -315,6 +339,7 @@ def case_trials(case: CountCase) -> tuple[Trial, ...]:
                 expected_total=expected,
                 true_total=case.candidate_count,
                 source_total=case.source_count,
+                candidate_sha256=case.candidate_sha256,
             )
         )
     for kind in sorted({item.kind for item in trials}):
@@ -344,7 +369,16 @@ class CountVerifierSet(_Model):
             raise ValueError("case ids must be unique")
         digests: dict[str, str] = {}
         spellings: dict[str, str] = {}
+        candidates: dict[str, str] = {}
         for case in self.cases:
+            # Decision 309: one CANDIDATE image per case, by digest (any path, any SOURCE),
+            # so the case count is the image count; more claims of it go in the same case.
+            first = candidates.setdefault(case.candidate_sha256, case.case_id)
+            if first != case.case_id:
+                raise ValueError(
+                    f"cases {first} and {case.case_id} register one CANDIDATE image "
+                    "(one image per case; put every claim of it in one case)"
+                )
             for path, digest in (
                 (case.source_image, case.source_sha256),
                 (case.candidate_image, case.candidate_sha256),
@@ -354,10 +388,48 @@ class CountVerifierSet(_Model):
                 # A case-insensitive file system reads both spellings as one file.
                 if spellings.setdefault(path.casefold(), path) != path:
                     raise ValueError(f"image paths {path} and {spellings[path.casefold()]} collide")
+        document = self.model_dump(mode="json")
+        defect = _json_defect(document)
+        if defect is not None:
+            raise ValueError(f"set text at {defect} is not UTF-8 (a lone surrogate)")
+        bound = report_bytes_bound(document, self.trials())
+        if bound > MAX_REPORT_BYTES:
+            raise ValueError(
+                f"the set's report could reach {bound} bytes, over the {MAX_REPORT_BYTES}-byte "
+                "report bound; split the set or shorten its claims"
+            )
         return self
 
     def trials(self) -> tuple[Trial, ...]:
         return tuple(trial for case in self.cases for trial in case_trials(case))
+
+
+def _report_text(document: Any) -> str:
+    # The report's one serialization (LF, sorted keys, two-space indent, UTF-8 text).
+    return json.dumps(document, ensure_ascii=False, indent=2, sort_keys=True, allow_nan=False)
+
+
+def _text_bytes(value: str) -> int:
+    return len(json.dumps(value, ensure_ascii=False).encode("utf-8"))
+
+
+def report_bytes_bound(set_document: Mapping[str, Any], trials: Iterable[Trial]) -> int:
+    """An upper bound of the report's bytes for this set, before any call.
+
+    The embedded set is measured exactly at its report indentation; each row is at most
+    ``ROW_FIXED_BYTES`` plus its own texts; ``REPORT_RESERVE_BYTES`` holds the rest (the route
+    is refused above ``MAX_ROUTE_BYTES`` before any call).
+    """
+
+    embedded = len(_report_text({"count_set": set_document}).encode("utf-8"))
+    rows = sum(
+        ROW_FIXED_BYTES
+        + _text_bytes(trial.claim)
+        + _text_bytes(trial.case_id)
+        + _text_bytes(trial.language)
+        for trial in trials
+    )
+    return embedded + rows + REPORT_RESERVE_BYTES
 
 
 def set_digest(count_set: CountVerifierSet) -> str:
@@ -379,6 +451,45 @@ def _no_constant(_name: str) -> Any:
     raise ValueError("non-finite number")
 
 
+def _utf8(text: str) -> bool:
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def _dotted(path: tuple[str, ...]) -> str:
+    # Printable on any stream: a lone surrogate in a key shows as its escape.
+    return ".".join(part.encode("utf-8", "backslashreplace").decode() for part in path) or (
+        "document"
+    )
+
+
+def _json_defect(value: Any, path: tuple[str, ...] = ()) -> str | None:
+    """The dotted path of the first non-finite number (``1e999`` parses as infinity) or text
+    that is not UTF-8 (a lone surrogate escape), which the canonical digest cannot encode."""
+
+    if isinstance(value, float):
+        return None if math.isfinite(value) else _dotted(path)
+    if isinstance(value, str):
+        return None if _utf8(value) else _dotted(path)
+    if isinstance(value, Mapping):
+        for key, item in value.items():
+            text = str(key)
+            if not _utf8(text):
+                return _dotted((*path, text))
+            found = _json_defect(item, (*path, text))
+            if found is not None:
+                return found
+    elif isinstance(value, list | tuple):
+        for index, item in enumerate(value):
+            found = _json_defect(item, (*path, str(index)))
+            if found is not None:
+                return found
+    return None
+
+
 def _read_json(path: Path, *, limit: int, label: str) -> Any:
     try:
         with path.open("rb") as handle:
@@ -388,7 +499,7 @@ def _read_json(path: Path, *, limit: int, label: str) -> Any:
     if len(data) > limit:
         raise CountQualificationError(f"{label} exceeds the size bound")
     try:
-        return loads_bounded(
+        document = loads_bounded(
             data,
             max_depth=MAX_STORED_JSON_DEPTH,
             object_pairs_hook=_no_duplicates,
@@ -398,6 +509,13 @@ def _read_json(path: Path, *, limit: int, label: str) -> Any:
         raise CountQualificationError(
             f"{label} is not strict JSON (duplicate key, non-finite number, depth or encoding)"
         ) from error
+    defect = _json_defect(document)
+    if defect is not None:
+        raise CountQualificationError(
+            f"{label} is not strict JSON: a non-finite number or a text that is not UTF-8 "
+            f"(a lone surrogate) at {defect}"
+        )
+    return document
 
 
 def _invalid(label: str, error: ValidationError) -> CountQualificationError:
@@ -435,6 +553,7 @@ class TrialRow(_Model):
     expected_total: StrictInt = Field(ge=1, le=COUNT_VALUE_MAX)
     true_total: StrictInt = Field(ge=0, le=COUNT_VALUE_MAX)
     source_total: StrictInt = Field(ge=0, le=COUNT_VALUE_MAX)
+    candidate_sha256: Sha256Digest
     outcome: Literal["answered", "call_failed"]
     error_code: ErrorCode | None
     prompt_sha256: Sha256Digest | None
@@ -495,10 +614,14 @@ class LanguageTrials(_Model):
 
 
 class KindSummary(_Model):
-    """Per-kind counts recomputed from the rows; the stored copy must equal the recomputed."""
+    """Per-kind counts recomputed from the rows; the stored copy must equal the recomputed.
+
+    Reported only (decision 309): the verdict is run-wide; these show each kind's coverage.
+    """
 
     kind: CountKind
     prompt_revision: StrictStr
+    # Distinct CANDIDATE images with a claim of this kind.
     cases: StrictInt = Field(ge=0)
     trials: StrictInt = Field(ge=1)
     positives: StrictInt = Field(ge=0)
@@ -519,8 +642,6 @@ class KindSummary(_Model):
     latency_p50_seconds: Seconds
     latency_p95_seconds: Seconds
     latency_max_seconds: Seconds
-    # At least ``min_cases`` cases, at least one negative probe and no failed call.
-    passed: StrictBool
 
 
 class Thresholds(_Model):
@@ -530,10 +651,13 @@ class Thresholds(_Model):
 
 
 class QualificationSummary(_Model):
-    """The run's verdict (decision 308b) and its per-kind breakdown, recomputed on load."""
+    """The run's verdict (decisions 308b, 309) and its per-kind breakdown, recomputed on load."""
 
-    # Denominators: distinct labelled cases (images), every probe, and the probes whose
-    # total differs from the true count (the only ones that can attest falsely).
+    # Protocol-bound disclosure: each call carried one COUNT row with the claim as the prompt,
+    # not the production request (ENTITY rows, preservation goals, scope, references).
+    measured_request: Literal["single_count_row"]
+    # Denominators: distinct labelled CANDIDATE images (by digest), every probe, and the
+    # probes whose total differs from the true count (the only ones that can attest falsely).
     images: StrictInt = Field(ge=1)
     trials: StrictInt = Field(ge=1)
     negatives: StrictInt = Field(ge=0)
@@ -547,8 +671,6 @@ class QualificationSummary(_Model):
 def _kind_summary(kind: CountKind, selected: list[TrialRow], thresholds: Thresholds) -> KindSummary:
     positives = [row for row in selected if row.expected_total == row.true_total]
     negatives = len(selected) - len(positives)
-    failed = sum(row.outcome == "call_failed" for row in selected)
-    cases = len({row.case_id for row in selected})
     false = sum(row.false_attestation for row in selected)
     exact = sum(row.exact for row in selected)
     latencies = [row.latency_seconds for row in selected]
@@ -558,7 +680,7 @@ def _kind_summary(kind: CountKind, selected: list[TrialRow], thresholds: Thresho
     return KindSummary(
         kind=kind,
         prompt_revision=KIND_REVISIONS[kind],
-        cases=cases,
+        cases=len({row.candidate_sha256 for row in selected}),
         trials=len(selected),
         positives=len(positives),
         negatives=negatives,
@@ -570,7 +692,7 @@ def _kind_summary(kind: CountKind, selected: list[TrialRow], thresholds: Thresho
         exact=exact,
         exact_accuracy=exact / len(selected),
         unverifiable=sum(row.unverifiable for row in selected),
-        failed_calls=failed,
+        failed_calls=sum(row.outcome == "call_failed" for row in selected),
         max_count=max((row.true_total for row in positives), default=0),
         languages=tuple(
             LanguageTrials(language=language, trials=languages[language])
@@ -579,16 +701,17 @@ def _kind_summary(kind: CountKind, selected: list[TrialRow], thresholds: Thresho
         latency_p50_seconds=nearest_rank(latencies, 50),
         latency_p95_seconds=nearest_rank(latencies, 95),
         latency_max_seconds=max(latencies),
-        passed=cases >= thresholds.min_cases and negatives >= 1 and failed == 0,
     )
 
 
 def summarise(rows: Iterable[TrialRow], thresholds: Thresholds) -> QualificationSummary:
     """The run's counts, bound and verdict, with a breakdown per count kind present.
 
-    Pass (decision 308b): every kind present passes (at least ``min_cases`` cases, a negative
-    probe, no failed call) and the run has at most ``max_false_attestations`` false
-    attestations over all its probes; integer counts, so there is no rounding.
+    Pass (decisions 308b, 309), run-wide over all tested totals: at least ``min_cases``
+    distinct CANDIDATE images, at most ``max_false_attestations`` false attestations, no
+    failed call and at least one negative probe. Integer counts, so there is no rounding.
+    The per-kind cases, negatives, false attestations, bound and ``max_count`` are reported,
+    not gated: a kind with fewer than ``min_cases`` images still qualifies in a passing run.
     """
 
     values = tuple(rows)
@@ -599,19 +722,27 @@ def summarise(rows: Iterable[TrialRow], thresholds: Thresholds) -> Qualification
         for kind in ("total", "relative")
         if (selected := [row for row in values if row.kind == kind])
     )
+    images = len({row.candidate_sha256 for row in values})
     negatives = sum(item.negatives for item in kinds)
     false = sum(item.false_attestations for item in kinds)
+    failed = sum(item.failed_calls for item in kinds)
     return QualificationSummary(
-        images=len({row.case_id for row in values}),
+        measured_request="single_count_row",
+        images=images,
         trials=len(values),
         negatives=negatives,
         false_attestations=false,
         false_attestation_upper_bound=clopper_pearson_upper(
             false, negatives, thresholds.confidence
         ),
-        failed_calls=sum(item.failed_calls for item in kinds),
+        failed_calls=failed,
         kinds=kinds,
-        passed=all(item.passed for item in kinds) and false <= thresholds.max_false_attestations,
+        passed=(
+            images >= thresholds.min_cases
+            and false <= thresholds.max_false_attestations
+            and failed == 0
+            and negatives >= 1
+        ),
     )
 
 
@@ -680,6 +811,7 @@ class CountQualificationReport(_Model):
                 trial.expected_total,
                 trial.true_total,
                 trial.source_total,
+                trial.candidate_sha256,
             ) != (
                 row.case_id,
                 row.index,
@@ -689,6 +821,7 @@ class CountQualificationReport(_Model):
                 row.expected_total,
                 row.true_total,
                 row.source_total,
+                row.candidate_sha256,
             ):
                 raise ValueError(f"row {row.case_id}.{row.index} is not the set's claim")
             if row_flags(trial, row.status, row.count) != (
@@ -728,15 +861,21 @@ def load_report(path: Path, *, expected_sha256: str) -> CountQualificationReport
 
 
 def write_report(report: CountQualificationReport, path: Path) -> str:
-    """Write ``report`` atomically to a new ``path`` (LF, sorted keys); return its digest."""
+    """Write ``report`` atomically to a new ``path`` (LF, sorted keys); return its digest.
+
+    Never writes a report that ``load_report`` would refuse for its size (the set bound
+    makes this unreachable for a valid set; kept so no unloadable evidence is published).
+    """
 
     document = report.model_dump(mode="json")
-    data = json.dumps(document, ensure_ascii=False, indent=2, sort_keys=True, allow_nan=False)
+    encoded = (_report_text(document) + "\n").encode("utf-8")
+    if len(encoded) > MAX_REPORT_BYTES:
+        raise CountQualificationError("count qualification report exceeds the size bound")
     path.parent.mkdir(parents=True, exist_ok=True)
     staging = path.parent / f".{path.name}.{secrets.token_hex(8)}.tmp"
     try:
         with staging.open("xb") as stream:
-            stream.write((data + "\n").encode("utf-8"))
+            stream.write(encoded)
             stream.flush()
             os.fsync(stream.fileno())
         # A hard link publishes the complete file and, unlike os.replace, refuses an existing
@@ -865,6 +1004,11 @@ def _prompt_fingerprint(kind: CountKind, model_id: str) -> dict[str, str]:
     return {"prompt_revision": prompt.prompt_revision, "prompt_sha256": prompt.prompt_sha256}
 
 
+def _json_list(value: Any) -> Any:
+    # A tuple setting (GPU devices, tensor split) as the JSON list the report stores.
+    return list(value) if isinstance(value, tuple) else value
+
+
 def route_identity(settings: RuntimeSettings) -> dict[str, Any]:
     """Every configured value that changes the count reading, plus the prompt fingerprints.
 
@@ -895,7 +1039,7 @@ def route_identity(settings: RuntimeSettings) -> dict[str, Any]:
             "model_id": selection.model_id,
             "protocol": selection.protocol,
         },
-        "vision": {name: getattr(vision, name) for name in ROUTE_VISION_FIELDS},
+        "vision": {name: _json_list(getattr(vision, name)) for name in ROUTE_VISION_FIELDS},
         "request_parameters": parameters,
         "prompts": {
             kind: _prompt_fingerprint(kind, selection.model_id) for kind in ("total", "relative")
@@ -1082,6 +1226,7 @@ def _row(
         expected_total=trial.expected_total,
         true_total=trial.true_total,
         source_total=trial.source_total,
+        candidate_sha256=trial.candidate_sha256,
         outcome=outcome,
         error_code=code,
         prompt_sha256=prompt_sha256,
@@ -1171,7 +1316,8 @@ async def run_qualification(
     """Run every claim of the registered set once through ``verifier``; build the report.
 
     Refused before any call: no thresholds block, an unregistered or different set digest,
-    an unqualifiable route, or an image that does not read, hash or decode. Calls run on a
+    an unqualifiable or oversized route, or an image that does not read, hash or decode
+    (an oversized set is already refused when it is validated). Calls run on a
     dynamic pool of ``concurrency`` workers; a failed call is a failed row (the run cannot
     pass), and any other error aborts the run without a report.
     """
@@ -1184,6 +1330,12 @@ async def run_qualification(
     if set_digest(count_set) != block.set_sha256:
         raise CountQualificationError("the count set digest differs from set_sha256")
     route = route_identity(settings)
+    # The set bound keeps REPORT_RESERVE_BYTES for this; refused here, before any call.
+    if len(_report_text({"route": route}).encode("utf-8")) > MAX_ROUTE_BYTES:
+        raise CountQualificationError(
+            f"the route identity exceeds {MAX_ROUTE_BYTES} bytes, so the report could exceed "
+            "its size bound"
+        )
     correction = settings.correction
     if correction is None:  # qualification_settings already refused; kept for the type checker
         raise CountQualificationError("correction is not configured")
@@ -1266,6 +1418,7 @@ __all__ = [
     "qualification_settings",
     "read_claim",
     "read_image",
+    "report_bytes_bound",
     "report_digest",
     "route_differences",
     "route_identity",

@@ -65,7 +65,7 @@
   - the route identity and `route_sha256`, prompt fingerprints per revision and the thresholds;
   - the rows, and a per-kind summary recomputed on load (cases, trials, negatives, false attestations, rate, Clopper-Pearson bound, exact accuracy, unverifiable, failed calls, latency p50/p95/max by nearest rank, per-language counts, max total);
   - a verdict.
-  - **Pass rule:** every kind present has at least `min_cases` cases, rate ≤ max, zero failed calls, and rows that equal the set's claims exactly (no exclusions).
+  - **Pass rule (attempt 2, decisions 308b, 309):** run-wide: distinct CANDIDATE images ≥ `min_cases`, false attestations ≤ `max_false_attestations`, zero failed calls, ≥1 negative, and rows that equal the set's claims exactly (no exclusions); per-kind values are reported, not gated.
 - **Route identity** (an allowlist of fields that affect the reading):
   - verification: provider, model and protocol (qwen with `observation_first_v1` only; claude-api is refused by name);
   - from vision: runtime, release, revision, OS, architecture, accelerator, distribution, placement, deployment mode, model alias, weight format, bits, quantization variant, weight quantization, artifact repository and revision, gguf and mmproj names and sha256, context size, parallel slots, image min/max tokens, structured output, server reasoning, and `request_parameters("verification")`;
@@ -81,9 +81,9 @@
 |---|---|---|
 | 1 set triviality | per-kind, per-language and magnitude breakdown; N±1 coverage | Diversity (occlusion, decals) is not machine-checkable without labels; the user judges the registered set |
 | 2 identity drift | route identity allowlist plus prompt fingerprint; a mismatch of any one field refuses | none |
-| 3 stale or replay | report refused on a route, prompt, set, threshold or schema mismatch; the route includes OS and accelerator | TTL and git-HEAD binding not adopted: no recorded decision, and HEAD changes on unrelated commits (PM decision pending user review) |
+| 3 stale or replay | report refused on a route, prompt, set, threshold or schema mismatch; the route includes OS and accelerator | TTL and git-HEAD binding not adopted: no recorded decision, and HEAD changes on unrelated commits (decision 309: no TTL or HMAC needed) |
 | 4 tampering | set digest pinned in the profile before the run; every image re-hashed; summary recomputed | HMAC signing not adopted: no key infrastructure; the profile hash pin is the authority, as for preservation calibration |
-| 5 off-by-one, zero, large | N±1 required; true count 0 allowed; attested totals capped at the qualified maximum | Tiers by magnitude reduced to a single per-kind maximum (PM decision pending) |
+| 5 off-by-one, zero, large | N±1 required; true count 0 allowed; attested totals capped at the qualified maximum | Tiers by magnitude reduced to a single per-kind maximum (decision 309) |
 | 6 grammars | unreadable claims refuse the set; the 13-language allowlist | Full-width digits read as cardinals (existing decision 298e, `_count_phrase`) |
 | 7 hedged readings | untyped or unknown readings are counted as unverifiable and never attested | none |
 | 8 method B | the oracle M replaces SAM in qualification; at use the stored SAM M is still required | Relative COUNT attests under method B (decision 304 supersedes the pre-mortem's "never") |
@@ -91,9 +91,9 @@
 | 10 profile without evidence | refused at load, at composition and at use | none |
 | 11 paths and OS | `ProjectPaths` containment; POSIX relative paths in the report; canonical JSON digests; case-folded path collisions refused | Lower-casing paths before hashing not adopted (images are hashed by bytes) |
 | 12 partial or TOCTOU | atomic write; rows must equal the set's claims; the verified in-memory route is the authority | none |
-| 13 statistics | denominator = all negative probes; any failed call fails the run; Clopper-Pearson reported | The gate uses the observed rate ≤ max per the brief (a bound ≤ 0.0 is impossible); no abstention cap (not in the brief; reported) |
+| 13 statistics | denominator = all negative probes; any failed call fails the run; Clopper-Pearson reported | The gate is the absolute run-wide false-attestation count ≤ max (decision 308b; a bound ≤ 0.0 is impossible); no abstention cap (not in the brief; reported) |
 
-PM decisions pending user review are in the table above.
+The table's rulings are approved as decision 309 (2026-10-13).
 
 ## Implementation notes (attempt 1, live)
 
@@ -105,8 +105,8 @@ PM decisions pending user review are in the table above.
 - **Done:** second half of the module (`CountQualificationReport`, `load_report`, `write_report`, `route_identity`, `route_differences`, `QualifiedCountRoute.admits`, `verified_route`, `read_image`, `trial_request`, `run_qualification`). Ruff clean; mypy on the module and config was clean after two annotation fixes.
 - **PM addendum, decision 308 (applied):**
   - 308b: `max_false_attestation_rate` was replaced by `max_false_attestations` (an int ≥ 0, absolute and run-wide over all probes). `summarise` now returns `QualificationSummary`: images, trials, negatives, false_attestations, the Clopper-Pearson bound over negatives, failed_calls, `kinds` (per-kind `passed` = min_cases, ≥1 negative, no failed call), and `passed`. The examples use min_cases 60, max 1 and confidence 0.95.
-  - 308a: the existing review page (`automatic_add_review_page`) is bound to ADD jobs and does not fit. Document the PM confirmation procedure instead (PM decision pending user review); never mark a case confirmed.
-  - Per-kind `min_cases` is a conservative reading of "60 labelled images" (PM decision pending user review).
+  - 308a: the existing review page (`automatic_add_review_page`) is bound to ADD jobs and does not fit. Document the PM confirmation procedure instead (decision 309); never mark a case confirmed.
+  - Per-kind `min_cases` (attempt 1) was replaced in attempt 2 by the run-wide count of distinct CANDIDATE images (decision 309).
 - **Done:**
   - coordinator: the `count_qualification` field, the `__post_init__` rule (count_verified ⇔ qualification), `candidate_settings_from_runtime` re-verifies, and `_count_attested` calls `admits`;
   - the script `scripts/count_verifier_qualification.py` (`digest`, and `run` with `--confirm-live`; exit 0/1/2);
@@ -123,9 +123,9 @@ PM decisions pending user review are in the table above.
 - **Self-review fix (session 2):** `write_report` checked `path.exists()` and then called `os.replace`, which overwrites, so a concurrent writer could replace a report (fail-closed: the digest no longer binds). It now publishes with `os.link` (refuses an existing file atomically). Test `test_a_concurrent_writer_never_overwrites_a_report`. Also explicit `@example`s pin the dotted-key and 1/1.0/true collisions in the route property.
 - **Mutant finding (session 2):** M3 (`admits` ignores an escalation) survived the derandomized allowlist property, which rarely draws an escalated call that is otherwise admitted. Two explicit `@example`s were added (positive control and escalated); replayed, killed.
 - **Runbook impact (for the PM):** `R3_GPU_BATCH_RUNBOOK.md` 5a(a) inserts a bare `automatic_count_pass: count_verified`. That now fails at load unless `count_verifier_qualification.report_path` and `report_sha256` are inserted with it; see the snippet below.
-- **Decision (PM pending):** a mixed V06 call never attests a total (the total kind is qualified at V04); `max_count` = largest true count with a positive probe.
+- **Decision 309:** a mixed V06 call never attests a total (the total kind is qualified at V04); `max_count` = largest true count with a positive probe.
 - **Rows are built like production:** see `visual_composition.py:730` for the request.
-- **Claude-api route:** not qualifiable (the runner is qwen-only). At use an escalated report never attests. Both are PM decisions pending user review.
+- **Claude-api route:** not qualifiable (the runner is qwen-only). At use an escalated report never attests. Both are decision 309.
 
 ## Research evidence
 
@@ -147,7 +147,7 @@ PM decisions pending user review are in the table above.
 | Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override or failure test | Retained-literal class |
 |---|---|---|---|---|---|
 | Registered set | `correction.review.count_verifier_qualification.set_sha256` | `Sha256Digest`; zeros refused at run, load and digest | zeros in both examples | `test_the_run_refuses_before_any_call`, `test_count_verified_is_refused_at_load_by_name`, script refusal | configurable |
-| Cases per kind | `.min_cases` | `StrictInt` 1..10000 | 60 | `test_a_non_default_threshold_override_reaches_the_runner_and_the_report` (2), `test_threshold_settings_are_validated`, `test_min_cases_counts_labelled_images_per_kind_at_the_threshold` | configurable |
+| Distinct CANDIDATE images, run-wide | `.min_cases` | `StrictInt` 1..10000 | 60 | `test_a_non_default_threshold_override_reaches_the_runner_and_the_report` (2), `test_threshold_settings_are_validated`, `test_min_cases_counts_distinct_images_run_wide_at_the_threshold`, `test_a_kind_with_fewer_images_than_min_cases_still_passes_a_run_that_meets_it` | configurable |
 | False attestations allowed | `.max_false_attestations` | `StrictInt` 0..10000, absolute and run-wide | 1 | override (3), `test_the_gate_is_an_absolute_run_wide_false_attestation_count` (max 0, 1, 2) | configurable |
 | Reported bound confidence | `.confidence` | `StrictFloat` in (0, 1) | 0.95 | override (0.99), validation | configurable |
 | Report binding | `.report_path`, `.report_sha256` | together; only with `count_verified`; POSIX under `runs/`; digest, set, thresholds, route, verdict at load and composition | absent in every tracked profile | load refusals, `test_the_report_binding_is_a_posix_path_under_runs_on_windows_and_linux`, `test_composition_reverifies_the_report_after_load`, `test_no_tracked_profile_enables_count_verified` | configurable |
@@ -185,11 +185,11 @@ $set = "runs/count-verifier/<set_id>/set.json"
 
 Only after exit 0, add to the profile's `count_verifier_qualification` block `report_path: runs/count-verifier/<set_id>/report-E.json` and `report_sha256: <printed>`, plus `automatic_count_pass: count_verified` under `review` (all three together; a bare key now fails at load). Then rerun `doctor`, which re-verifies the report.
 
-## Set confirmation procedure (decision 308a; PM decision pending user review)
+## Set confirmation procedure (decisions 308a, 309)
 
 The existing review page (`automatic_add_review_page`) is bound to ADD jobs, so it does not fit. Procedure:
 
-1. The PM generates the SOURCE and CANDIDATE images with FLUX.2 on the dev GPU under `runs/count-verifier/<set_id>/images/` (ignored). At least `min_cases` (60) cases per kind are needed; one case can carry total and relative claims.
+1. The PM generates the SOURCE and CANDIDATE images with FLUX.2 on the dev GPU under `runs/count-verifier/<set_id>/images/` (ignored). At least `min_cases` (60) distinct CANDIDATE images are needed over the whole set; each image is one case (decision 309), and one case can carry total and relative claims.
 2. The PM writes a CSV with these columns: `case_id`, `language`, `entity`, `source_image`, `candidate_image`, `source_count`, `candidate_count`. The count columns are left empty. The PM also writes a static HTML page that shows each image pair and its row.
 3. The user fills in every count. The PM copies the user's numbers verbatim into `set.json` (with the claims N−1, N and N+1, and the relative claims), runs `digest`, and shows the user the `set_sha256`, cases and trials.
 4. Only after the user confirms is the digest pinned in the profiles. A case the user did not confirm is left out. Agents never fill in a count.
@@ -206,6 +206,77 @@ The existing review page (`automatic_add_review_page`) is bound to ADD jobs, so 
 - [x] Checks
 - [x] Mutants
 - [x] Audit
+
+## Attempt 2 (opus-cvq-a2; reviews cvq-a1-opus, cvq-a1-gemini; decision 309)
+
+**Current status:** implemented, self-reviewed and checked; awaits the PM's review and commit. Base `4c77e401`, uncommitted (10 files).
+
+**Fixes (all findings, one attempt):**
+
+| Finding | Change | Tests |
+|---|---|---|
+| F1 / F-01 (P2/P1) | `summarise`: pass = images ≥ `min_cases`, false attestations ≤ cap, failed calls == 0, negatives ≥ 1, all run-wide; `KindSummary.passed` removed; per kind reported only (cases, negatives, false attestations, bound, `max_count`) | `test_min_cases_counts_distinct_images_run_wide_at_the_threshold`, `test_a_kind_with_fewer_images_than_min_cases_still_passes_a_run_that_meets_it`, property `test_the_pass_rule_is_exactly_decisions_308b_and_309` (+ `@example` of a kind under min_cases) |
+| F2 (P2) | `validate_cases` refuses one CANDIDATE digest in two cases (any path, any SOURCE); `Trial`/`TrialRow.candidate_sha256`, bound by `validate_evidence`; images and kind cases = distinct digests | `test_one_candidate_image_belongs_to_one_case` (same path, other path, other source), `test_a_source_image_may_serve_several_cases`, `test_summary_images_are_distinct_candidate_digests_not_case_ids` |
+| F3 | `_json_defect` names the first non-finite number or non-UTF-8 text/key: `_read_json` (`CountQualificationError`; `ConfigurationError` at load), set validation; script `set_digest` inside the try (exit 2) | `test_a_non_finite_number_or_lone_surrogate_is_refused_by_field_at_load`, `test_the_script_refuses_a_set_with_unencodable_text_by_field`, property `test_a_json_defect_is_found_exactly_when_the_canonical_digest_cannot_encode` |
+| F4 | `ROUTE_VISION_FIELDS` += `server_gpu_layers`, `server_split_mode`, `server_strategy`, `server_tensor_split`, `server_device`, `server_gpu_devices`, `server_main_gpu` (tuples as JSON lists) | `test_a_report_of_another_compute_path_is_refused` (7 fields) |
+| F5 | `QualificationSummary.measured_request: "single_count_row"`; module docstring, verification.md, script output | report tests; script output |
+| F6 | `report_bytes_bound` (set text + Σ(`ROW_FIXED_BYTES` + row texts) + `REPORT_RESERVE_BYTES`) refused at set validation; route > `MAX_ROUTE_BYTES` refused before any call; `write_report` checks the encoded size before staging | `test_the_row_byte_bound_covers_the_longest_row`, `test_a_real_report_fits_its_set_bound`, `test_a_set_whose_report_could_exceed_the_bound_is_refused`, `test_an_oversized_route_is_refused_before_any_call`, `test_write_report_never_publishes_an_unloadable_report` |
+| F7 | — | `test_an_under_or_over_claim_lie_of_either_kind_is_a_false_attestation` (N−1, N+1, relative) |
+| F8 | — | admits property `@example`s: V05 and the relative revision on a total reading |
+| Gemini F-02 | shared parent parser, `--project-root` `default=SUPPRESS`; `main` requires it | `test_the_project_root_is_accepted_before_or_after_the_subcommand` |
+
+**Bug-class sweep:**
+- F1 (gate scope): every per-kind term left the gate (min_cases, negatives, failed calls); the verdict reads only run-wide totals. Probed: a kind under min_cases, a kind with no negative in a run with one (M=998, N=999 is the only zero-negative relative case; its bound is reported as 1.0), failed calls in one kind.
+- F2 (image identity): same digest at the same path, at another path, with another SOURCE; images and kind cases count digests, not case ids or paths; a shared SOURCE stays allowed. The existing path/digest and case-fold collision rules are unchanged.
+- F3 (strict JSON): non-finite by overflow (`1e999`), NaN; lone surrogates in values and keys; in the set, the report, the config load and the script digest path. A surrogate in a total claim's entity is already refused by `read_claim`, so the set-level walk is defense in depth, covered by the `_json_defect` property.
+
+**Decision 309** (user, 2026-10-13): rulings 1-6 and one image per case approved; the config-to-report hash binding is kept, with no HMAC or TTL.
+
+**Configuration audit (new and changed rows):**
+
+| Value | Path | Validation | Example | Test | Class |
+|---|---|---|---|---|---|
+| Distinct CANDIDATE images, run-wide | `.min_cases` | `StrictInt` 1..10000 | 60 | see F1 tests and override test | configurable |
+| Route compute path | existing `vision.server_*` fields | existing; now in the route identity | tracked profiles | F4 test | configurable (existing) |
+| `ROW_FIXED_BYTES` 1 KiB, `REPORT_RESERVE_BYTES` 1 MiB, `MAX_ROUTE_BYTES` 256 KiB | module constants | pinned by the row-bound test | n/a | F6 tests | protocol-bound (report size accounting under `MAX_REPORT_BYTES`) |
+| `measured_request` `single_count_row` | report summary | `Literal` | n/a | report tests | protocol-bound (disclosure) |
+
+No other row changed; defect: none.
+
+**Checks (each once, through the limiter, `-n 2`):**
+
+| Check | Result |
+|---|---|
+| import origin | worktree `src`, `no_user_site=1` |
+| `test_count_qualification.py` (final bytes, bt4) | 182 passed |
+| count_attestation, edit_batching_counts, relative_count_method, r3_e2e_edit_driver, method_comparison, automatic_coordinator, golden, evidence_hash_scopes, json_depth, r3_depth_attempt2/3 (bt3) | 802 passed; golden unchanged (comment-only profile edit) |
+| ruff check (4 changed .py) | "All checks passed!" |
+| `ruff format --check` (4 changed .py) | "4 files already formatted" (after formatting 2 of them); test file after its last edit: "1 file already formatted" |
+| flake8 (4 changed .py) | exit 0 |
+| mypy `--platform win32` / `linux` | "Success: no issues found in 282 source files" (each) |
+| repo-wide `ruff check .` / `ruff format --check .` (ruff 0.16.7) | 306 errors / "71 files would be reformatted, 1813 files already formatted": all outside the changed files (tracked `tasks/reports/*.py`, `.md` files); attempt 1's "861 files" predates this ruff behaviour; not fixed (out of scope) |
+
+**Mutants** (scratch copy, `-X faulthandler`, `-x`, baseline 181 passed):
+
+| Mutant | Result |
+|---|---|
+| M1 images counted by case id | survived (equivalent under a valid set); `test_summary_images_are_distinct_candidate_digests_not_case_ids` added; replay killed |
+| M2 repeated CANDIDATE digest accepted | killed |
+| M3 `_read_json` skips the defect walk | killed |
+| M4 `server_main_gpu` dropped from the route | killed |
+| M5 set report bound removed | killed |
+| M6 route bound removed | killed |
+| M7 negative probe not required | killed |
+| M8 failed calls allowed | killed |
+| M9 per-kind `min_cases` gate reintroduced | killed |
+| M10 parent parser default not suppressed | killed |
+
+**not_run:** live qualification (no GPU or live authorization, no registered set); full suite (rule 111, push CI is canonical); other config tests (config.py changed only in a docstring).
+
+**Docs:** verification.md (one image per case, run-wide pass rule, representativeness limit, compute path), configs/README row, correction.example.yaml comment, scripts/README, implementation-notes (decision 309, attempt 2).
+
+**What the next agent must do:** review the delta (F1-F8, F-02); the PM commits and runs CI.
+**What must not be repeated:** the checks and mutants above on the same bytes; reintroducing a per-kind gate.
 
 ## Completion report (attempt 1)
 
@@ -269,9 +340,9 @@ There were 10, on a scratch copy, each run with focused tests (`-X faulthandler`
 - **Full suite:** per rule 111, push CI is canonical.
 - **Hash scopes, json_depth and golden after the last edits:** not rerun. The only changes since were formatting and the body of `write_report`; no import or config changed.
 
-### Open (PM decisions pending user review)
+### Open (attempt 1; settled by decision 309, 2026-10-13)
 
-1. `min_cases` is applied per kind.
+1. `min_cases` is applied per kind (attempt 2: run-wide distinct images).
 2. 308a uses the CSV + static page procedure, not the review page.
 3. The Claude route is not qualifiable, and an escalated call never attests.
 4. A mixed V06 call never attests a total.

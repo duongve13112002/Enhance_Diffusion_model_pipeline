@@ -35,18 +35,15 @@ def command_digest(args: argparse.Namespace) -> int:
 
     try:
         count_set = load_set(ProjectPaths(args.project_root), args.set)
+        summary = {
+            "set_id": count_set.set_id,
+            "set_sha256": set_digest(count_set),
+            "cases": len(count_set.cases),
+            "trials": len(count_set.trials()),
+        }
     except (CountQualificationError, ValueError) as error:
         return _refused(error)
-    print(
-        json.dumps(
-            {
-                "set_id": count_set.set_id,
-                "set_sha256": set_digest(count_set),
-                "cases": len(count_set.cases),
-                "trials": len(count_set.trials()),
-            }
-        )
-    )
+    print(json.dumps(summary))
     return 0
 
 
@@ -100,6 +97,7 @@ def command_run(args: argparse.Namespace) -> int:
                 "report_sha256": digest,
                 "images": report.summary.images,
                 "trials": report.summary.trials,
+                "measured_request": report.summary.measured_request,
                 "false_attestations": report.summary.false_attestations,
                 "false_attestation_upper_bound": report.summary.false_attestation_upper_bound,
             }
@@ -109,13 +107,20 @@ def command_run(args: argparse.Namespace) -> int:
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n", 1)[0])
-    parser.add_argument("--project-root", type=Path, required=True)
+    # --project-root is accepted before or after the subcommand. SUPPRESS keeps a subparser
+    # from overwriting a value given before it with its own default; main requires it.
+    shared = argparse.ArgumentParser(add_help=False)
+    shared.add_argument("--project-root", type=Path, default=argparse.SUPPRESS)
+    parser = argparse.ArgumentParser(
+        description=(__doc__ or "").split("\n", 1)[0], parents=[shared]
+    )
     commands = parser.add_subparsers(dest="command", required=True)
-    digest = commands.add_parser("digest", help="validate a count set and print its digest")
+    digest = commands.add_parser(
+        "digest", parents=[shared], help="validate a count set and print its digest"
+    )
     digest.add_argument("--set", required=True, help="project-relative set file")
     digest.set_defaults(handler=command_digest)
-    run = commands.add_parser("run", help="qualify the configured verifier route")
+    run = commands.add_parser("run", parents=[shared], help="qualify the configured verifier route")
     run.add_argument("--config", required=True, help="project-relative profile under configs/")
     run.add_argument("--set", required=True, help="project-relative registered set file")
     run.add_argument("--output", required=True, help="new report file under runs/")
@@ -126,7 +131,10 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = _parser().parse_args(argv)
+    parser = _parser()
+    args = parser.parse_args(argv)
+    if getattr(args, "project_root", None) is None:
+        parser.error("the following arguments are required: --project-root")
     handler = args.handler
     return int(handler(args))
 

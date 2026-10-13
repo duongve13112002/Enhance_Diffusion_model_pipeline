@@ -56,7 +56,12 @@ from image_correction.config import (
     resolve_runtime_settings,
 )
 from image_correction.correction_jobs import CorrectionJobState
-from image_correction.count_observation import CountBound, observe_count
+from image_correction.count_observation import (
+    CountBound,
+    CountDirection,
+    CountObservation,
+    observe_count,
+)
 from image_correction.count_qualification import (
     KIND_REVISIONS,
     SET_SCHEMA,
@@ -73,6 +78,7 @@ from image_correction.count_qualification import (
     load_report,
     load_set,
     read_claim,
+    report_bytes_bound,
     report_digest,
     route_differences,
     route_identity,
@@ -418,30 +424,89 @@ def test_a_reading_of_another_count_on_a_true_claim_is_inexact_but_never_a_false
 
 
 @pytest.mark.parametrize(("minimum", "passed"), [(3, True), (4, False)])
-def test_min_cases_counts_labelled_images_per_kind_at_the_threshold(
+def test_min_cases_counts_distinct_images_run_wide_at_the_threshold(
     project_tmp: Path, minimum: int, passed: bool
 ) -> None:
     count_set, truth = registered(project_tmp, [cups_case(index) for index in range(3)])
     report = qualify(
         project_tmp, pinned(count_set, min_cases=minimum), count_set, ScriptedVerifier(truth)
     )
-    assert report.passed is passed
-    assert all(kind.passed is passed for kind in report.summary.kinds)
+    assert (report.summary.images, report.passed, report.summary.passed) == (3, passed, passed)
 
 
-def test_a_kind_with_fewer_labelled_images_than_min_cases_fails_the_run(
+def test_a_kind_with_fewer_images_than_min_cases_still_passes_a_run_that_meets_it(
     project_tmp: Path,
 ) -> None:
-    # PM decision pending user review: min_cases applies to every kind the report qualifies.
+    # Decision 309 (PM ruling 1): min_cases and the false-attestation cap are run-wide over
+    # all tested totals; the per-kind cases are reported, never a per-kind gate.
     documents = [cups_case(index) for index in range(3)]
     documents[2]["claims"] = documents[2]["claims"][:3]
     count_set, truth = registered(project_tmp, documents)
-    report = qualify(
-        project_tmp, pinned(count_set, min_cases=3), count_set, ScriptedVerifier(truth)
-    )
+    settings = pinned(count_set, min_cases=3)
+    report = qualify(project_tmp, settings, count_set, ScriptedVerifier(truth))
     total, relative = report.summary.kinds
-    assert (total.cases, total.passed, relative.cases, relative.passed) == (3, True, 2, False)
-    assert (report.summary.images, report.passed) == (3, False)
+    assert (total.cases, relative.cases, report.summary.images) == (3, 2, 3)
+    assert report.passed and report.summary.passed
+    # Both kinds are qualified at use, with their own reported maxima.
+    bound = bind(settings, project_tmp, report)
+    kinds = verified_route(bound, ProjectPaths(project_tmp)).kinds
+    assert [(item.kind, item.max_count) for item in kinds] == [("total", 3), ("relative", 3)]
+
+
+@pytest.mark.parametrize("share", ["candidate", "candidate_other_path", "candidate_other_source"])
+def test_one_candidate_image_belongs_to_one_case(project_tmp: Path, share: str) -> None:
+    # Decision 309: images are distinct CANDIDATE digests, whatever the path or the SOURCE,
+    # so repeating one image can never meet min_cases; its claims go in one case.
+    documents = [cups_case(0), cups_case(1)]
+    write_case_images(project_tmp, documents)
+    second = documents[1]
+    second["candidate_sha256"] = documents[0]["candidate_sha256"]
+    if share == "candidate":
+        second["candidate_image"] = documents[0]["candidate_image"]
+    elif share == "candidate_other_source":
+        second["candidate_image"] = documents[0]["candidate_image"]
+        second["source_image"] = "data/count-set/other/source.png"
+        second["source_sha256"] = f"{7:064x}"
+    with pytest.raises(ValidationError, match="register one CANDIDATE image"):
+        CountVerifierSet.model_validate(
+            {"schema_version": SET_SCHEMA, "set_id": "dup", "cases": documents}
+        )
+
+
+def test_a_source_image_may_serve_several_cases(project_tmp: Path) -> None:
+    # One SOURCE with several distinct CANDIDATE images is several images.
+    documents = [cups_case(0), cups_case(1)]
+    write_case_images(project_tmp, documents)
+    documents[1]["source_image"] = documents[0]["source_image"]
+    documents[1]["source_sha256"] = documents[0]["source_sha256"]
+    count_set = CountVerifierSet.model_validate(
+        {"schema_version": SET_SCHEMA, "set_id": "shared-source", "cases": documents}
+    )
+    assert len({trial.candidate_sha256 for trial in count_set.trials()}) == 2
+
+
+@pytest.mark.parametrize(
+    ("lie", "kind", "claim"),
+    [
+        ("case-000.0", "total", "2 cups"),
+        ("case-000.2", "total", "4 cups"),
+        ("case-000.4", "relative", "add 2 more cups"),
+    ],
+)
+def test_an_under_or_over_claim_lie_of_either_kind_is_a_false_attestation(
+    project_tmp: Path, lie: str, kind: str, claim: str
+) -> None:
+    # True count 3: reading the claim's own total on an N-1, N+1 or relative N+1 probe.
+    count_set, truth = registered(project_tmp, [cups_case(0)])
+    index = int(lie.rsplit(".", 1)[1])
+    expected = count_set.trials()[index].expected_total
+    verifier = ScriptedVerifier(truth, lies={lie: expected})
+    report = qualify(project_tmp, pinned(count_set, max_false_attestations=1), count_set, verifier)
+    row = report.rows[index]
+    assert (row.kind, row.claim, row.attested, row.false_attestation) == (kind, claim, True, True)
+    assert report.summary.false_attestations == 1
+    assert {item.kind: item.false_attestations for item in report.summary.kinds}[kind] == 1
+    assert report.passed
 
 
 def test_a_failed_call_is_a_recorded_row_that_fails_the_run(project_tmp: Path) -> None:
@@ -623,7 +688,7 @@ def test_a_row_attests_only_a_satisfied_typed_reading_of_its_own_total(
         assume(expected > source)
         claim = f"add {expected - source} more cups"
     assert read_claim(claim, "cups", source) == (kind, expected)
-    trial = Trial("c", 0, "en", "cups", claim, kind, expected, true_total, source)
+    trial = Trial("c", 0, "en", "cups", claim, kind, expected, true_total, source, "f" * 64)
     if kind == "total":
         reading = observe_count(claim, CountBound.EXACT, expected, observed, ("cups",))
     else:
@@ -665,6 +730,8 @@ def _row(kind: str, case: int, positive: bool, false: bool, failed: bool) -> Tri
         expected_total=3 if positive else 4,
         true_total=3,
         source_total=2,
+        # One CANDIDATE image per case (decision 309).
+        candidate_sha256=f"{case + 1:064x}",
         outcome="call_failed" if failed else "answered",
         error_code="verifier_timeout" if failed else None,
         prompt_sha256=None if failed else "d" * 64,
@@ -678,13 +745,38 @@ def _row(kind: str, case: int, positive: bool, false: bool, failed: bool) -> Tri
     )
 
 
+def test_summary_images_are_distinct_candidate_digests_not_case_ids() -> None:
+    # Defense in depth beside validate_cases: the summary counts digests, not case ids.
+    first = _row("total", 0, False, False, False)
+    shared = _row("relative", 1, True, False, False).model_copy(
+        update={"candidate_sha256": first.candidate_sha256}
+    )
+    summary = summarise(
+        [first, shared], Thresholds(min_cases=2, max_false_attestations=0, confidence=0.95)
+    )
+    assert summary.images == 1
+    assert [item.cases for item in summary.kinds] == [1, 1]
+    assert not summary.passed
+
+
 @given(
     rows=st.lists(ROW, min_size=1, max_size=24),
     min_cases=st.integers(1, 7),
     maximum=st.integers(0, 4),
     confidence=st.sampled_from([0.9, 0.95, 0.99]),
 )
-def test_the_pass_rule_is_exactly_decision_308b(
+# The relative kind has 1 image, under min_cases 2, yet the run of 2 images passes.
+@example(
+    [
+        ("total", 0, True, False, False),
+        ("total", 1, False, False, False),
+        ("relative", 0, False, False, False),
+    ],
+    2,
+    0,
+    0.95,
+)
+def test_the_pass_rule_is_exactly_decisions_308b_and_309(
     rows: list[tuple[str, int, bool, bool, bool]],
     min_cases: int,
     maximum: int,
@@ -695,27 +787,36 @@ def test_the_pass_rule_is_exactly_decision_308b(
         min_cases=min_cases, max_false_attestations=maximum, confidence=confidence
     )
     summary = summarise(built, thresholds)
+    images = len({row.candidate_sha256 for row in built})
     false = sum(row.false_attestation for row in built)
     negatives = sum(row.expected_total != row.true_total for row in built)
-    kinds_pass = []
-    for kind in ("total", "relative"):
-        selected = [row for row in built if row.kind == kind]
-        if selected:
-            kinds_pass.append(
-                len({row.case_id for row in selected}) >= min_cases
-                and any(row.expected_total != row.true_total for row in selected)
-                and not any(row.outcome == "call_failed" for row in selected)
-            )
-    assert summary.passed == (all(kinds_pass) and false <= maximum)
-    assert (summary.trials, summary.false_attestations, summary.negatives) == (
+    failed = sum(row.outcome == "call_failed" for row in built)
+    # Run-wide only: no per-kind term may change the verdict.
+    assert summary.passed == (
+        images >= min_cases and false <= maximum and failed == 0 and negatives >= 1
+    )
+    assert (summary.images, summary.trials, summary.false_attestations) == (
+        images,
         len(built),
         false,
-        negatives,
     )
-    assert summary.images == len({row.case_id for row in built})
+    assert (summary.negatives, summary.failed_calls) == (negatives, failed)
     assert math.isclose(
         summary.false_attestation_upper_bound, clopper_pearson_upper(false, negatives, confidence)
     )
+    for item in summary.kinds:
+        selected = [row for row in built if row.kind == item.kind]
+        kind_negatives = sum(row.expected_total != row.true_total for row in selected)
+        kind_false = sum(row.false_attestation for row in selected)
+        assert (item.cases, item.negatives, item.false_attestations) == (
+            len({row.candidate_sha256 for row in selected}),
+            kind_negatives,
+            kind_false,
+        )
+        assert math.isclose(
+            item.false_attestation_upper_bound,
+            clopper_pearson_upper(kind_false, kind_negatives, confidence),
+        )
 
 
 JSON_LEAF = st.one_of(
@@ -788,6 +889,9 @@ def provenance(
 # An otherwise admitted call, without and with an escalation (rarely drawn together).
 @example("qwen", "qwen35-2b", KIND_REVISIONS["total"], False, 5, {"total"}, [("total", 3)])
 @example("qwen", "qwen35-2b", KIND_REVISIONS["total"], True, 5, {"total"}, [("total", 3)])
+# Only the prompt revision is wrong: a V05 call, and a V06 call read as a total.
+@example("qwen", "qwen35-2b", "OBSERVATION_VERIFY_V05", False, 5, {"total"}, [("total", 3)])
+@example("qwen", "qwen35-2b", KIND_REVISIONS["relative"], False, 5, {"total"}, [("total", 3)])
 def test_admits_is_exactly_the_qualified_allowlist(
     provider: str,
     model: str,
@@ -937,6 +1041,155 @@ def test_a_report_must_be_strict_bounded_json(project_tmp: Path, text: str) -> N
         load_report(target, expected_sha256="a" * 64)
 
 
+@pytest.mark.parametrize(
+    ("pattern", "replacement", "where"),
+    [
+        (r'"latency_seconds": [0-9.e+-]+', '"latency_seconds": 1e999', r"rows\.0\.latency_seconds"),
+        (r'"claim": "2 cups"', r'"claim": "\ud800 cups"', r"rows\.0\.claim"),
+        (r'"count_set": \{', r'"count_set": {"\udfff": 1, ', r"count_set\.\\udfff"),
+    ],
+)
+def test_a_non_finite_number_or_lone_surrogate_is_refused_by_field_at_load(
+    project_tmp: Path, pattern: str, replacement: str, where: str
+) -> None:
+    # Decimal overflow parses as infinity and a lone surrogate escape as unencodable text;
+    # both are refused as project errors naming the field, before any digest.
+    settings, report = passing_report(project_tmp)
+    bound = bind(settings, project_tmp, report)
+    target = project_tmp / REPORT
+    text = target.read_text(encoding="utf-8")
+    edited = re.sub(pattern, lambda _match: replacement, text, count=1)
+    assert edited != text
+    target.write_text(edited, encoding="utf-8")
+    with pytest.raises(CountQualificationError, match=rf"not strict JSON.* at {where}$"):
+        load_report(target, expected_sha256="a" * 64)
+    with pytest.raises(ConfigurationError, match=rf"not strict JSON.* at {where}$"):
+        resolve_runtime_settings(bound, project_tmp)
+
+
+DEFECT_TEXT = st.lists(st.sampled_from(["a", "é", "\ud800", "\udfff", "."]), max_size=3).map(
+    "".join
+)
+DEFECT_TREE = st.recursive(
+    st.one_of(st.none(), st.booleans(), st.integers(-3, 3), st.floats(), DEFECT_TEXT),
+    lambda children: st.one_of(
+        st.lists(children, max_size=3), st.dictionaries(DEFECT_TEXT, children, max_size=3)
+    ),
+    max_leaves=8,
+)
+
+
+@given(tree=DEFECT_TREE)
+@example(tree={"a": [1.0, {"\ud800": 1}]})
+@example(tree=[float("inf")])
+def test_a_json_defect_is_found_exactly_when_the_canonical_digest_cannot_encode(
+    tree: Any,
+) -> None:
+    found = qualification_module._json_defect(tree)
+    try:
+        identity_digest(tree)
+    except ValueError:  # UnicodeEncodeError is a ValueError
+        assert found is not None
+        found.encode("utf-8")  # the named path itself is printable
+    else:
+        assert found is None
+
+
+def _longest_row(answered: bool) -> dict[str, Any]:
+    # Every field at its longest value; the texts counted per row are left empty.
+    count = {
+        "form": max((item.value for item in CountBound), key=len),
+        "requested": 999,
+        "observed": 999,
+        "typed": False,
+        "direction": max((item.value for item in CountDirection), key=len),
+        "delta": -999,
+        "source": 999,
+        "change": -999,
+        "merged_change": -999,
+    }
+    assert set(count) == set(CountObservation.model_fields)
+    row = {
+        "case_id": "",
+        "index": 15,
+        "language": "",
+        "claim": "",
+        "kind": "relative",
+        "expected_total": 999,
+        "true_total": 999,
+        "source_total": 999,
+        "candidate_sha256": "f" * 64,
+        "outcome": "answered" if answered else "call_failed",
+        "error_code": None if answered else "e" * 64,
+        "prompt_sha256": "d" * 64 if answered else None,
+        "status": max((item.value for item in RequirementStatus), key=len) if answered else None,
+        "count": count if answered else None,
+        "attested": False,
+        "false_attestation": False,
+        "exact": False,
+        "unverifiable": False,
+        "latency_seconds": 1.7976931348623157e308,
+    }
+    assert set(row) == set(TrialRow.model_fields)
+    return row
+
+
+@pytest.mark.parametrize("answered", [True, False])
+def test_the_row_byte_bound_covers_the_longest_row(answered: bool) -> None:
+    text = qualification_module._report_text
+    row = _longest_row(answered)
+    one = len(text({"rows": [row]}).encode("utf-8"))
+    two = len(text({"rows": [row, row]}).encode("utf-8"))
+    assert two - one <= qualification_module.ROW_FIXED_BYTES
+
+
+def test_a_real_report_fits_its_set_bound(project_tmp: Path) -> None:
+    _settings, report = passing_report(project_tmp, cases=2)
+    target = project_tmp / REPORT
+    write_report(report, target)
+    document = report.model_dump(mode="json")
+    bound = report_bytes_bound(document["count_set"], report.count_set.trials())
+    assert target.stat().st_size <= bound
+    route = len(qualification_module._report_text({"route": document["route"]}).encode())
+    assert route <= qualification_module.MAX_ROUTE_BYTES
+
+
+def test_a_set_whose_report_could_exceed_the_bound_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    document = registered_example()
+    count_set = CountVerifierSet.model_validate(document)
+    bound = report_bytes_bound(count_set.model_dump(mode="json"), count_set.trials())
+    monkeypatch.setattr(qualification_module, "MAX_REPORT_BYTES", bound)
+    assert CountVerifierSet.model_validate(document) == count_set
+    monkeypatch.setattr(qualification_module, "MAX_REPORT_BYTES", bound - 1)
+    with pytest.raises(ValidationError, match=r"over the .*-byte report bound"):
+        CountVerifierSet.model_validate(document)
+
+
+def test_an_oversized_route_is_refused_before_any_call(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    count_set, truth = registered(project_tmp, [cups_case(0)])
+    settings = pinned(count_set)
+    monkeypatch.setattr(qualification_module, "MAX_ROUTE_BYTES", 64)
+    verifier = ScriptedVerifier(truth)
+    with pytest.raises(CountQualificationError, match="route identity exceeds 64 bytes"):
+        qualify(project_tmp, settings, count_set, verifier)
+    assert verifier.calls == []
+
+
+def test_write_report_never_publishes_an_unloadable_report(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _settings, report = passing_report(project_tmp)
+    monkeypatch.setattr(qualification_module, "MAX_REPORT_BYTES", 1024)
+    target = project_tmp / REPORT
+    with pytest.raises(CountQualificationError, match="exceeds the size bound"):
+        write_report(report, target)
+    assert not target.parent.exists() or list(target.parent.iterdir()) == []
+
+
 # --- the gate: load, composition and use (classes 2, 3, 10) -------------------------------------
 
 
@@ -990,6 +1243,30 @@ def test_count_verified_is_refused_at_load_by_name(
     bound = bind(settings, project_tmp, report)
     with pytest.raises(ConfigurationError, match=message):
         resolve_runtime_settings(change(bound, report), project_tmp)
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("server_gpu_layers", 0),
+        ("server_split_mode", "row"),
+        ("server_strategy", "sharded"),
+        ("server_tensor_split", (0.5, 0.5)),
+        ("server_device", "CUDA1"),
+        ("server_gpu_devices", ("CUDA0", "CUDA1")),
+        ("server_main_gpu", 1),
+    ],
+)
+def test_a_report_of_another_compute_path_is_refused(
+    project_tmp: Path, name: str, value: Any
+) -> None:
+    # Decision 309 (review F4): offload, split, strategy and device selection are in the
+    # route, so a report qualified on one compute path never carries over to another.
+    settings, report = passing_report(project_tmp)
+    bound = bind(settings, project_tmp, report)
+    assert getattr(bound.vision, name) != value
+    with pytest.raises(CountQualificationError, match=rf"route: vision\.{name}$"):
+        verified_route(_drift(bound, **{name: value}), ProjectPaths(project_tmp))
 
 
 def _block(settings: RuntimeSettings, **changes: Any) -> RuntimeSettings:
@@ -1313,6 +1590,37 @@ def test_the_script_digest_is_the_profile_pin(
         "cases": 2,
         "trials": 10,
     }
+
+
+def test_the_project_root_is_accepted_before_or_after_the_subcommand(
+    project_tmp: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    count_set, _truth = registered(project_tmp, [cups_case(0)])
+    (project_tmp / "data/set.json").write_text(count_set.model_dump_json(), encoding="utf-8")
+    root = str(project_tmp)
+    for argv in (
+        ["--project-root", root, "digest", "--set", "data/set.json"],
+        ["digest", "--project-root", root, "--set", "data/set.json"],
+        ["digest", "--set", "data/set.json", "--project-root", root],
+    ):
+        assert script.main(argv) == 0
+        assert json.loads(capsys.readouterr().out)["set_sha256"] == set_digest(count_set)
+    with pytest.raises(SystemExit) as stopped:
+        script.main(["digest", "--set", "data/set.json"])
+    assert stopped.value.code == 2
+    assert "--project-root" in capsys.readouterr().err
+
+
+def test_the_script_refuses_a_set_with_unencodable_text_by_field(
+    project_tmp: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    count_set, _truth = registered(project_tmp, [cups_case(0)])
+    text = count_set.model_dump_json().replace('"2 cups"', r'"\ud800 cups"', 1)
+    (project_tmp / "data/set.json").write_text(text, encoding="utf-8")
+    assert (
+        script.main(["--project-root", str(project_tmp), "digest", "--set", "data/set.json"]) == 2
+    )
+    assert json.loads(capsys.readouterr().err)["error"].endswith("at cases.0.claims.0")
 
 
 def test_bound_settings_helper_binds_a_real_report(project_tmp: Path) -> None:
