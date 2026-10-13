@@ -20,7 +20,13 @@ Fail-closed rules shared by the readers:
   ("vingt et un", "einundzwanzig").
 - A word that is a numeral here and a common word of another supported language ("elf",
   "once") is never read; it marks the reading incomplete.
-- Multiplier words ("Dutzend", "douzaine", "docena") mark the reading incomplete.
+- Multiplier and scale words ("Dutzend", "douzaine", "docena", "mil", "тысяча", "nghìn", "二打",
+  "다스", "โหล") mark the reading incomplete; a compound with a scale ("zweitausend") is read
+  completely or not at all.
+- Korean "yeol" (10) and the determiners ("han", "du", "se", "ne", "seumu") read only before a
+  counter and never as an ordinal or a multiple ("du beonjjae", "han ssang"). The English
+  reader owns "six" (``ENGLISH_OWNED``); "cent", "Uno", "venti", "Otto", "Lima" and "seize"
+  are read but never typed (``ambiguous``).
 - Only the nominative/standard forms are read. Other case forms (Russian "dvukh") are unread.
 - Thai has no word boundary: a numeral is read only when followed by the end of the text, a
   non-Thai character or a classifier of ``THAI_CLASSIFIERS``, so "chair" and "may" are not
@@ -555,10 +561,14 @@ def _it(number: int) -> Iterable[str]:
     if rest == 0:
         return [head]
     forms: list[str] = []
-    for tail in _it_below_hundred(rest):
+    tails = _it_below_hundred(rest)
+    if rest == 3:
+        tails.append("tré")
+    for tail in tails:
         forms.append(head + tail)
-        # "centottanta", "duecentotto": the hundred may lose its final vowel before "o".
-        if tail.startswith("o"):
+        # "centottanta", "centuno", "duecentotto": the hundred may lose its final vowel
+        # before "o" and "u".
+        if tail.startswith(("o", "u")):
             forms.append(head[:-1] + tail)
     return forms
 
@@ -699,7 +709,6 @@ THAI_CLASSIFIERS: Final = (
     "แผ่น",
     "คัน",
     "ชุด",
-    "คู่",
     "ผืน",
     "ขวด",
     "แก้ว",
@@ -716,6 +725,12 @@ THAI_CLASSIFIERS: Final = (
     "แบบ",
     "ครั้ง",
 )
+
+
+# Protocol-bound Thai scale and multiplier words ("thousand", "ten thousand", "hundred
+# thousand", "million", "dozen"): a numeral next to one is not an instance count, so it is
+# never read. "ร้อย" and "สิบ" are table parts and need no entry.
+THAI_SCALES: Final = ("พัน", "หมื่น", "แสน", "ล้าน", "โหล")
 
 
 def _th(number: int) -> Iterable[str]:
@@ -750,6 +765,9 @@ class _Lexicon:
     silent: frozenset[str] = frozenset()
     # Numeral forms the reader does not read (other cases): seen, the reading is incomplete.
     unread: frozenset[str] = frozenset()
+    # Scale words written as the end of one compound token ("zweitausend", "duemila"): a token
+    # made of a numeral and one of these is a number above 999 or a multiple.
+    compound_scales: frozenset[str] = frozenset()
 
 
 def _lexicon(
@@ -760,6 +778,7 @@ def _lexicon(
     silent: Iterable[str] = (),
     unread: Iterable[str] = (),
     drop: Iterable[tuple[str, ...]] = (),
+    compound_scales: Iterable[str] = (),
 ) -> _Lexicon:
     table = _build(spellings)
     for key in drop:
@@ -777,43 +796,190 @@ def _lexicon(
         frozenset(_fold(word) for word in multipliers),
         silent_words,
         frozenset(_fold(word) for word in unread),
+        frozenset(_fold(word) for word in compound_scales),
     )
 
+
+# Protocol-bound scale and multiplier words per language ("thousand", "million", "dozen",
+# "pair", "tens of", "hundreds of"): a numeral next to one is not the instance total, so the
+# reading is incomplete (as English "two dozen" is) and the numeral is never a plain number.
+# Diacritic-free spellings are listed where the plain form is not another common word.
+_VI_SCALES: Final = ["nghìn", "nghin", "ngàn", "triệu", "trieu", "tỷ", "tỉ", "chục", "chuc", "tá"]
+_ID_SCALES: Final = [
+    "ribu",
+    "ribuan",
+    "juta",
+    "miliar",
+    "lusin",
+    "kodi",
+    "pasang",
+    "puluhan",
+    "ratusan",
+    "belasan",
+]
+_RU_SCALES: Final = [
+    "тысяча",
+    "тысячи",
+    "тысяч",
+    "тысячу",
+    "тысячей",
+    "миллион",
+    "миллиона",
+    "миллионов",
+    "миллионы",
+    "миллиард",
+    "миллиарда",
+    "миллиардов",
+    "дюжина",
+    "дюжины",
+    "дюжин",
+    "дюжину",
+    "пара",
+    "пары",
+    "пар",
+    "пару",
+    "парочка",
+    "сотня",
+    "сотни",
+    "сотен",
+    "сотню",
+    "десяток",
+    "десятки",
+    "десятков",
+]
+_DE_SCALES: Final = [
+    "tausend",
+    "tausende",
+    "tausenden",
+    "million",
+    "millionen",
+    "milliarde",
+    "milliarden",
+    "hunderte",
+    "hunderten",
+    "dutzend",
+    "dutzende",
+    "dutzenden",
+    "paar",
+    "paare",
+    "paaren",
+]
+_ES_SCALES: Final = [
+    "mil",
+    "miles",
+    "millon",
+    "millones",
+    "millón",
+    "millardo",
+    "docena",
+    "docenas",
+    "decena",
+    "decenas",
+    "centenar",
+    "centenares",
+    "cientos",
+    "par",
+    "pares",
+]
+_PT_SCALES: Final = [
+    "mil",
+    "milhar",
+    "milhares",
+    "milhao",
+    "milhão",
+    "milhoes",
+    "milhões",
+    "duzia",
+    "duzias",
+    "dúzia",
+    "dúzias",
+    "dezena",
+    "dezenas",
+    "centena",
+    "centenas",
+    "par",
+    "pares",
+]
+_IT_SCALES: Final = [
+    "mille",
+    "mila",
+    "milione",
+    "milioni",
+    "miliardo",
+    "miliardi",
+    "dozzina",
+    "dozzine",
+    "paio",
+    "paia",
+    "decina",
+    "decine",
+    "centinaio",
+    "centinaia",
+]
+_FR_SCALES: Final = [
+    "mille",
+    "milles",
+    "million",
+    "millions",
+    "milliard",
+    "milliards",
+    "millier",
+    "milliers",
+    "douzaine",
+    "douzaines",
+    "dizaine",
+    "dizaines",
+    "centaine",
+    "centaines",
+    "vingtaine",
+    "trentaine",
+    "quarantaine",
+    "cinquantaine",
+    "soixantaine",
+    "paire",
+    "paires",
+]
+
+# English numeral words that a spaced table also spells with the same value ("six" is French
+# six): the English reader owns them, so the shared word is one reading and not two.
+ENGLISH_OWNED: Final = frozenset({"six"})
 
 # A bare "one" in the Romance and German series is an article: it is dropped as a standalone
 # numeral and kept inside longer ones.
 _LEXICONS: Final[Mapping[str, _Lexicon]] = MappingProxyType(
     {
-        "vi": _lexicon(_vi),
-        "id": _lexicon(_id),
-        "ru": _lexicon(_ru, unread=_RU_OBLIQUE),
+        "vi": _lexicon(_vi, multipliers=_VI_SCALES),
+        "id": _lexicon(_id, multipliers=_ID_SCALES),
+        "ru": _lexicon(_ru, unread=_RU_OBLIQUE, multipliers=_RU_SCALES),
         "de": _lexicon(
             _de,
             ambiguous=_DE_AMBIGUOUS,
-            multipliers=("dutzend", "dutzende", "paar", "paare"),
+            multipliers=_DE_SCALES,
             silent=("ein", "eine", "einen", "einem", "einer", "eines", "und"),
+            compound_scales=("tausend",),
         ),
         "es": _lexicon(
             _es,
             ambiguous=_ES_AMBIGUOUS,
-            multipliers=("docena", "docenas", "par", "pares"),
+            multipliers=_ES_SCALES,
             silent=("y", "un", "una"),
             drop=(("un",), ("una",)),
         ),
         "pt": _lexicon(
             _pt,
-            multipliers=("duzia", "duzias", "dúzia", "dúzias", "par", "pares"),
+            multipliers=_PT_SCALES,
             silent=("e", "um", "uma"),
             drop=(("um",), ("uma",)),
         ),
         "it": _lexicon(
             _it,
-            multipliers=("dozzina", "dozzine", "paio", "paia"),
+            multipliers=_IT_SCALES,
             silent=("un", "una"),
+            compound_scales=("mila",),
         ),
         "fr": _lexicon(
             _fr,
-            multipliers=("douzaine", "douzaines", "paire", "paires"),
+            multipliers=_FR_SCALES,
             silent=("et", "un", "une"),
             drop=(("un",), ("une",)),
         ),
@@ -838,6 +1004,18 @@ class _Scan(NamedTuple):
     soft: tuple[int, ...]
 
 
+def _compound_scale(lexicon: _Lexicon, token: str) -> bool:
+    """Whether ``token`` is one word of a numeral and a scale ("zweitausend", "duemila")."""
+
+    for scale in lexicon.compound_scales:
+        stem = token.removesuffix(scale)
+        if stem != token and (
+            stem in lexicon.parts or stem in lexicon.silent or (stem,) in lexicon.table
+        ):
+            return True
+    return False
+
+
 def _scan(lexicon: _Lexicon, tokens: Sequence[str]) -> _Scan:
     items: list[tuple[int, int, int]] = []
     soft: list[int] = []
@@ -845,7 +1023,12 @@ def _scan(lexicon: _Lexicon, tokens: Sequence[str]) -> _Scan:
     position = 0
     while position < len(tokens):
         token = tokens[position]
-        if token in lexicon.ambiguous or token in lexicon.multipliers or token in lexicon.unread:
+        if (
+            token in lexicon.ambiguous
+            or token in lexicon.multipliers
+            or token in lexicon.unread
+            or _compound_scale(lexicon, token)
+        ):
             hard = True
             position += 1
             continue
@@ -902,12 +1085,22 @@ def _read_spaced_together(text: str) -> WordReading:
             for other_start, other_end in spans
         )
 
+    def owned(start: int, end: int) -> bool:
+        return end - start == 1 and words[start] in ENGLISH_OWNED
+
     values = tuple(
-        value for scan in scans for start, end, value in scan.items if not inside(start, end)
+        value
+        for scan in scans
+        for start, end, value in scan.items
+        if not inside(start, end) and not owned(start, end)
     )
     covered = {index for start, end in spans for index in range(start, end)}
     complete = all(not scan.hard and all(index in covered for index in scan.soft) for scan in scans)
     return WordReading(values, complete)
+
+
+def _thai_boundary(tail: str) -> bool:
+    return not tail or _THAI_LETTER.match(tail) is None or tail.startswith(THAI_CLASSIFIERS)
 
 
 def _read_thai(text: str) -> WordReading:
@@ -916,12 +1109,22 @@ def _read_thai(text: str) -> WordReading:
     complete = True
     position = 0
     while position < len(folded):
+        scale = next((word for word in THAI_SCALES if folded.startswith(word, position)), None)
+        if scale is not None and _thai_boundary(folded[position + len(scale) :]):
+            # "thousand", "dozen": the number is not an instance total.
+            complete = False
+            position += len(scale)
+            continue
         for size in range(min(_THAI_LONGEST, len(folded) - position), 0, -1):
             value = _THAI_TABLE.get(folded[position : position + size])
             if value is None:
                 continue
             tail = folded[position + size :]
-            if not tail or _THAI_LETTER.match(tail) is None or tail.startswith(THAI_CLASSIFIERS):
+            if folded[:position].endswith(THAI_SCALES):
+                # "one thousand five hundred": the hundreds belong to the larger number.
+                complete = False
+                position += size
+            elif _thai_boundary(tail):
                 values.append(value)
                 position += size
             else:
@@ -971,7 +1174,6 @@ KO_COUNTERS: Final = (
     "장",
     "병",
     "잔",
-    "켤레",
     "척",
     "벌",
     "자루",
@@ -979,6 +1181,10 @@ KO_COUNTERS: Final = (
     "번",
 )
 _KO_PARTICLES: Final = ("", "이", "가", "을", "를", "은", "는", "의", "만", "도", "씩", "과", "와")
+# Protocol-bound: a numeral before a multiplier ("dasu" dozen, "ssang" pair, "kyeolle" pairs of
+# shoes) is not an instance total, and "jjae" turns a numeral into an ordinal ("dubeonjjae").
+_KO_MULTIPLIERS: Final = ("다스", "쌍", "켤레")
+_KO_ORDINAL: Final = "째"
 
 
 def _ko_tables() -> tuple[dict[str, int], dict[str, int]]:
@@ -988,7 +1194,11 @@ def _ko_tables() -> tuple[dict[str, int], dict[str, int]]:
         tens, unit = divmod(number, 10)
         stem = _KO_TENS.get(tens, "")
         if unit == 0:
-            standalone[stem] = number
+            # "yeol" (10) is also "fever" and "to open": it is a numeral only before a counter.
+            if tens == 1:
+                determiner[stem] = number
+            else:
+                standalone[stem] = number
             if tens == 2:
                 determiner["스무"] = number
             continue
@@ -1004,39 +1214,63 @@ _KO_STANDALONE, _KO_DETERMINER = _ko_tables()
 _HANGUL_RUN: Final = re.compile(r"[가-힣]+")
 
 
+# (form, value, needs a counter) longest form first: the standalone numerals ("hana", "dul")
+# read alone; the determiners ("han", "du", "se", "ne", "seumu", "yeol") only before a counter.
+_KO_FORMS: Final = tuple(
+    sorted(
+        [(form, number, False) for form, number in _KO_STANDALONE.items()]
+        + [(form, number, True) for form, number in _KO_DETERMINER.items()],
+        key=lambda item: -len(item[0]),
+    )
+)
+
+
+def _ko_blocked(tail: str) -> bool:
+    """Whether what follows a numeral makes it an ordinal or a multiple, never a count."""
+
+    counter = next((item for item in KO_COUNTERS if tail.startswith(item)), "")
+    return tail.startswith(_KO_MULTIPLIERS) or tail[len(counter) :].startswith(_KO_ORDINAL)
+
+
+def korean_numeral(word: str, following: str = "") -> tuple[int, str, bool] | None:
+    """``(value, text after the numeral, blocked)`` of the numeral opening ``word``, else None.
+
+    ``following`` is the text right after ``word`` (the next word of the sentence, or the rest
+    of a squeezed claim). ``blocked`` is True for an ordinal or a multiple ("du beonjjae"):
+    the numeral is then not an instance count. A determiner needs a counter after it.
+    """
+
+    for form, number, needs_counter in _KO_FORMS:
+        if not word.startswith(form):
+            continue
+        rest = word[len(form) :]
+        tail = rest or following
+        if needs_counter:
+            if not (tail.startswith(KO_COUNTERS) or tail.startswith(_KO_MULTIPLIERS)):
+                continue
+        elif rest not in _KO_PARTICLES and not rest.startswith(_KO_ORDINAL):
+            continue
+        return number, tail, _ko_blocked(tail)
+    return None
+
+
 def _read_korean(text: str) -> WordReading:
     folded = unicodedata.normalize("NFKC", text)
     runs = list(_HANGUL_RUN.finditer(folded))
     values: list[int] = []
+    complete = True
     for index, run in enumerate(runs):
-        word = run.group()
-        value = _ko_value(word)
-        if value is None:
-            following = ""
-            if index + 1 < len(runs) and not folded[run.end() : runs[index + 1].start()].strip():
-                following = runs[index + 1].group()
-            value = _ko_determiner_value(word, following)
-        if value is not None:
-            values.append(value)
-    return WordReading(tuple(values), True)
-
-
-def _ko_value(word: str) -> int | None:
-    for particle in _KO_PARTICLES:
-        if word.endswith(particle) and word[: len(word) - len(particle)] in _KO_STANDALONE:
-            return _KO_STANDALONE[word[: len(word) - len(particle)]]
-    return None
-
-
-def _ko_determiner_value(word: str, following: str) -> int | None:
-    # A determiner ("han", "du", "se", "ne", "seumu") is a numeral only before a counter.
-    for form, number in sorted(_KO_DETERMINER.items(), key=lambda item: -len(item[0])):
-        if not word.startswith(form):
+        following = ""
+        if index + 1 < len(runs) and not folded[run.end() : runs[index + 1].start()].strip():
+            following = runs[index + 1].group()
+        found = korean_numeral(run.group(), following)
+        if found is None:
             continue
-        rest = word[len(form) :]
-        if rest.startswith(KO_COUNTERS) or (rest == "" and following.startswith(KO_COUNTERS)):
-            return number
-    return None
+        if found[2]:
+            complete = False
+        else:
+            values.append(found[0])
+    return WordReading(tuple(values), complete)
 
 
 # Japanese (native series; kanji numerals are the Han reader) -----------------------------------
@@ -1057,19 +1291,36 @@ _JA_NATIVE: Final[Mapping[str, int]] = MappingProxyType(
 )
 
 
+_JA_FORMS: Final = tuple(sorted(_JA_NATIVE, key=len, reverse=True))
+# "hitotsu mo" ("not even one", "as many as one") is not a count of the instances.
+_JA_EMPHASIS: Final = "も"
+
+
 def _read_japanese(text: str) -> WordReading:
     folded = unicodedata.normalize("NFKC", text)
     values: list[int] = []
+    complete = True
     position = 0
     while position < len(folded):
-        for spelling in sorted(_JA_NATIVE, key=len, reverse=True):
+        for spelling in _JA_FORMS:
             if folded.startswith(spelling, position):
-                values.append(_JA_NATIVE[spelling])
                 position += len(spelling)
+                if folded.startswith(_JA_EMPHASIS, position):
+                    complete = False
+                else:
+                    values.append(_JA_NATIVE[spelling])
                 break
         else:
             position += 1
-    return WordReading(tuple(values), True)
+    return WordReading(tuple(values), complete)
+
+
+# Numeral characters (digits, Han numerals) directly before a multiplier word of a character
+# script: "two dozen" is "二打", "二ダース", "2 다스", "2 โหล".
+_CHAR_NUMERAL: Final = "[0-9〇零一二三四五六七八九十百千万萬两兩]"  # noqa: RUF001 (Han numeral zero)
+_CHAR_MULTIPLIER: Final = re.compile(
+    rf"{_CHAR_NUMERAL}\s*(?:打|双|雙|对|對|副|ダース|組|対|足|다스|쌍|켤레|โหล)"
+)
 
 
 def _spaced_reader(code: str) -> Callable[[str], WordReading]:
@@ -1125,14 +1376,20 @@ def numeral_prefix(code: str, text: str) -> tuple[int, int] | None:
     """``(end, value)`` of the longest word numeral that opens ``text``, else None.
 
     Korean, Japanese and Thai write numeral and counter without a space, so the claim reader
-    needs the numeral's end. Korean and Japanese read no determiner form here ("han", "du")
-    unless a counter follows; the caller checks the counter. Thai reads any table spelling.
+    needs the numeral's end. Korean reads a determiner form ("han", "du", "yeol") only before a
+    counter and no ordinal or multiple (``korean_numeral``, as the word reader). Japanese
+    reads the native series, Thai any table spelling.
     """
 
+    if code == "ko":
+        for form, number, _ in _KO_FORMS:
+            if text.startswith(form):
+                found = korean_numeral(text[: len(form)], text[len(form) :])
+                if found is not None and not found[2] and found[0] == number:
+                    return len(form), number
+        return None
     if code == "th":
         forms = _THAI_TABLE
-    elif code == "ko":
-        forms = {**_KO_STANDALONE, **_KO_DETERMINER}
     elif code == "ja":
         forms = _JA_NATIVE
     else:
@@ -1189,7 +1446,9 @@ def read_word_numerals(text: str) -> WordReading:
 
     spaced = _read_spaced_together(text)
     values = list(spaced.values)
-    complete = spaced.complete
+    complete = (
+        spaced.complete and _CHAR_MULTIPLIER.search(unicodedata.normalize("NFKC", text)) is None
+    )
     for code, reader in WORD_READERS.items():
         if code in _LEXICONS:
             continue
@@ -1200,12 +1459,15 @@ def read_word_numerals(text: str) -> WordReading:
 
 
 __all__ = [
+    "ENGLISH_OWNED",
     "KO_COUNTERS",
     "SUPPORTED_LANGUAGES",
     "THAI_CLASSIFIERS",
+    "THAI_SCALES",
     "WORD_READERS",
     "WordReading",
     "fold_text",
+    "korean_numeral",
     "mask_foreign_numeral_runs",
     "numeral_prefix",
     "phrase_value",

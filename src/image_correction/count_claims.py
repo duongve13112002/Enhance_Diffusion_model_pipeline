@@ -21,6 +21,10 @@ negation or an unsupported language reads as ``None`` and keeps the strict equal
 marker that is also a common word elsewhere is listed only where the fail-closed outcome is a
 demotion.
 
+A relative or operator lead never joins a range or a neutral reading ("remove 2-4 mugs",
+"至少2到4个杯子" read nothing); ``reads_relative`` and ``reads_digit_range`` let
+``count_check_status`` demote the forms this grammar does not read.
+
 The relative kinds say nothing about the image without the source count, which the verifier
 wire does not carry (residual R-REL); ``CountClaim.target`` computes the final count when a
 caller has it.
@@ -369,7 +373,6 @@ _CHAR: Final[Mapping[str, _Language]] = MappingProxyType(
                 "장",
                 "병",
                 "잔",
-                "켤레",
                 "척",
                 "벌",
                 "자루",
@@ -402,7 +405,6 @@ _CHAR: Final[Mapping[str, _Language]] = MappingProxyType(
                 "ดอก",
                 "คัน",
                 "ชุด",
-                "คู่",
                 "ผืน",
             ),
         ),
@@ -412,12 +414,15 @@ _CHAR: Final[Mapping[str, _Language]] = MappingProxyType(
 CLAIM_LANGUAGES: Final[tuple[str, ...]] = (*_SPACED, *_CHAR)
 
 _PUNCTUATION: Final = " \t\r\n.!。！"  # noqa: RUF001 (CJK full stop and fullwidth mark)
-_DIGIT_RANGE: Final = re.compile(r"(\d+)\s*[-–—~〜]\s*(\d+)")  # noqa: RUF001 (dash forms)
+_DIGIT_RANGE: Final = re.compile(r"(\d+)[-–—~〜](\d+)")  # noqa: RUF001 (dash forms)
+# "2 - 4 mugs": a dash between two digit runs joins them whatever the spaces around it.
+_SPACED_DASH: Final = re.compile(r"(?<=\d)\s*([-–—~〜])\s*(?=\d)")  # noqa: RUF001 (dash forms)
 _MAX_NUMERAL_WORDS: Final = 6
 
 
 def _normal(text: str) -> str:
-    return " ".join(fold_text(text).split()).strip(_PUNCTUATION)
+    joined = _SPACED_DASH.sub(r"\1", " ".join(fold_text(text).split()))
+    return joined.strip(_PUNCTUATION)
 
 
 def _digits(token: str) -> int | None:
@@ -428,15 +433,45 @@ def _digits(token: str) -> int | None:
     return int(token)
 
 
+def _digits_agree(text: str) -> bool:
+    """Whether the 282d reader reads every digit run of the raw ``text`` (one digit definition).
+
+    The claim reader folds the text (NFKC) before it reads, which turns "1²" into 12 and "⑫"
+    into 12; ``add_counts.numeral_values`` refuses both, and so does this gate. A range
+    joiner or a thousands separator splits a token ("2~4"), so each run is read on its own.
+    """
+
+    for start, end in numeral_tokens(text):
+        token = text[start:end]
+        run = ""
+        for character in (*token, ""):
+            if character and numeral_tokens(character):
+                run += character
+                continue
+            if run:
+                try:
+                    numeral_values(run)
+                except CountUnreadableError:
+                    return False
+            run = ""
+    return True
+
+
 def _entity_ok(entity: str) -> bool:
-    """An entity text is a noun phrase: it cites no numeral any reader can see."""
+    """An entity text is a noun phrase: it cites no numeral or scale word any reader sees.
+
+    A reading that is not complete (a scale or multiplier word such as "mil", "Dutzend",
+    "docenas", "chuc") refuses the entity too: "al menos dos mil tazas" must not be the claim
+    "at least 2" of the entity "mil tazas".
+    """
 
     if any(character.isnumeric() for character in unicodedata.normalize("NFKC", entity)):
         return False
     if numeral_tokens(entity):
         return False
-    values, _ = english_numeral_reading(entity)
-    return not values and not read_word_numerals(entity).values
+    values, complete = english_numeral_reading(entity)
+    foreign = read_word_numerals(entity)
+    return not values and complete and not foreign.values and foreign.complete
 
 
 def _entities(bound: Sequence[str]) -> tuple[str, ...]:
@@ -652,20 +687,58 @@ def _parse_chars(
     entity_first: bool,
 ) -> list[CountClaim]:
     claims: list[CountClaim] = []
+    joins = tuple(join for _, join in language.ranges)
     for lead_kind, markers in language.leads.items():
         for marker in markers:
             if marker and not text.startswith(marker):
                 continue
-            rest = text[len(marker) :]
-            first = _char_numeral(code, rest)
-            if first is None:
-                continue
-            end, value = first
-            for after in _skip(rest[end:], language.classifiers):
-                claims.extend(
-                    _chars_after(code, language, after, entities, entity_first, lead_kind, value)
+            claims.extend(
+                _chars_from(
+                    code, language, text[len(marker) :], entities, entity_first, lead_kind, joins
                 )
-                claims.extend(_chars_range(code, language, after, entities, entity_first, value))
+            )
+    for opening, join in language.ranges:
+        if opening and text.startswith(opening):
+            claims.extend(
+                _chars_from(
+                    code,
+                    language,
+                    text[len(opening) :],
+                    entities,
+                    entity_first,
+                    ClaimKind.EXACT,
+                    (join,),
+                    ranged_only=True,
+                )
+            )
+    return claims
+
+
+def _chars_from(
+    code: str,
+    language: _Language,
+    rest: str,
+    entities: Sequence[str],
+    entity_first: bool,
+    lead_kind: ClaimKind,
+    joins: Sequence[str],
+    *,
+    ranged_only: bool = False,
+) -> list[CountClaim]:
+    first = _char_numeral(code, rest)
+    if first is None:
+        return []
+    end, value = first
+    claims: list[CountClaim] = []
+    for after in _skip(rest[end:], language.classifiers):
+        if not ranged_only:
+            claims.extend(
+                _chars_after(code, language, after, entities, entity_first, lead_kind, value)
+            )
+        # A range has no lead of its own: "at least 2 to 4" and "remove 2-4" are not ranges
+        # (the lead would be dropped), so only a neutral lead reads one.
+        if lead_kind is ClaimKind.EXACT:
+            claims.extend(_chars_range(code, language, after, entities, entity_first, value, joins))
     return claims
 
 
@@ -705,9 +778,10 @@ def _chars_range(
     entities: Sequence[str],
     entity_first: bool,
     low: int,
+    joins: Sequence[str],
 ) -> list[CountClaim]:
     claims: list[CountClaim] = []
-    for _, join in language.ranges:
+    for join in joins:
         if not after.startswith(join):
             continue
         second = _char_numeral(code, after[len(join) :])
@@ -737,7 +811,7 @@ def read_claim(text: str, bound_entities: Sequence[str]) -> CountClaim | None:
 
     entities = _entities(bound_entities)
     folded = _normal(text)
-    if not entities or not folded:
+    if not entities or not folded or not _digits_agree(text):
         return None
     claims: list[CountClaim] = []
     for code, language in _SPACED.items():
@@ -752,9 +826,107 @@ def read_claim(text: str, bound_entities: Sequence[str]) -> CountClaim | None:
     return unique[0] if len(unique) == 1 else None
 
 
+_RELATIVE: Final = (ClaimKind.MORE, ClaimKind.FEWER)
+
+
+def _spaced_numerals(code: str, words: Sequence[str]) -> list[tuple[int, int]]:
+    """The ``(start, end)`` word spans of every numeral phrase of ``words``."""
+
+    return [
+        (start, start + size)
+        for start in range(len(words))
+        for size in range(1, min(_MAX_NUMERAL_WORDS, len(words) - start) + 1)
+        if _spaced_value(code, words[start : start + size]) is not None
+    ]
+
+
+def _ends_with(words: Sequence[str], marker: str) -> bool:
+    parts = marker.split()
+    return bool(parts) and list(words[-len(parts) :]) == parts
+
+
+def _relative_spaced(code: str, language: _Language, words: Sequence[str]) -> bool:
+    leads = [m for kind in _RELATIVE for m in language.leads.get(kind, ()) if m]
+    afters = [m for kind in _RELATIVE for m in language.after_numeral.get(kind, ())]
+    ends = [m for kind in _RELATIVE for m in language.at_end.get(kind, ())]
+    # "dos tazas mas": a trailing "more" after the entity, unless a longer lenient marker owns
+    # it ("o mas", "ou plus", "or more").
+    trailing = [*afters, *ends]
+    lenient = [
+        m
+        for kind in (ClaimKind.AT_LEAST, ClaimKind.AT_MOST)
+        for source in (language.after_numeral, language.at_end)
+        for m in source.get(kind, ())
+    ]
+    spans = _spaced_numerals(code, words)
+    for start, end in spans:
+        if any(_ends_with(words[:start], marker) for marker in leads):
+            return True
+        if any(_starts(words[end:], marker) for marker in afters):
+            return True
+    return any(
+        _ends_with(words, marker)
+        and not any(_ends_with(words, other) and len(other) > len(marker) for other in lenient)
+        and any(end <= len(words) - len(marker.split()) for _, end in spans)
+        for marker in trailing
+    )
+
+
+def _relative_chars(code: str, language: _Language, text: str) -> bool:
+    leads = [m for kind in _RELATIVE for m in language.leads.get(kind, ()) if m]
+    afters = [m for kind in _RELATIVE for m in language.after_numeral.get(kind, ())]
+    for position in range(len(text)):
+        if any(
+            text.startswith(marker, position)
+            and _char_numeral(code, text[position + len(marker) :]) is not None
+            for marker in leads
+        ):
+            return True
+        first = _char_numeral(code, text[position:])
+        if first is not None and any(
+            after.startswith(marker)
+            for after in _skip(text[position + first[0] :], language.classifiers)
+            for marker in afters
+        ):
+            return True
+    return False
+
+
+def reads_digit_range(text: str) -> bool:
+    """Whether ``text`` holds digits joined by a range dash or tilde ("2-4", "2 ~ 4").
+
+    The 282d reader refuses such a token, so the strict contradiction rule cannot see its
+    numerals; a range the application did not read as a claim ("at least 2-4 mugs",
+    "remove 2-4 cups") therefore never stands on the reply alone.
+    """
+
+    return _DIGIT_RANGE.search(_normal(text)) is not None
+
+
+def reads_relative(text: str) -> bool:
+    """Whether ``text`` states a relative amount ("add two", "two more", "remove 2-4").
+
+    A marker of the relative vocabulary next to a numeral, in any supported language, makes
+    the amount relative whatever the entity: the verifier wire carries no source count, so
+    a count check on such a text is never a verified total (R-REL). It is a detector, not a
+    claim: it needs no bound entity and it also fires on forms ``read_claim`` rejects.
+    """
+
+    folded = _normal(text)
+    if not folded:
+        return False
+    words = folded.split()
+    squeezed = folded.replace(" ", "")
+    return any(
+        _relative_spaced(code, language, words) for code, language in _SPACED.items()
+    ) or any(_relative_chars(code, language, squeezed) for code, language in _CHAR.items())
+
+
 __all__ = [
     "CLAIM_LANGUAGES",
     "ClaimKind",
     "CountClaim",
     "read_claim",
+    "reads_digit_range",
+    "reads_relative",
 ]

@@ -39,7 +39,9 @@ Invariants (attempt 3):
   claim from the whole text (``count_claims.read_claim``), the counted noun phrase is a bound
   ledger entity (I3), and the reply's form and number agree with the claim; the application
   then compares the observed count itself. The reply can only demote. A relative form needs
-  the source count, which the verifier wire does not carry: it stays unverifiable.
+  the source count, which the verifier wire does not carry: it stays unverifiable on every
+  path, with or without bound entities (``count_claims.reads_relative``), and a digit range
+  that no claim reads ("2-4 mugs") is unverifiable too (``reads_digit_range``).
 """
 
 from __future__ import annotations
@@ -56,7 +58,13 @@ from image_correction.add_counts import (
     numeral_values,
 )
 from image_correction.audit_plan import RequirementStatus
-from image_correction.count_claims import ClaimKind, CountClaim, read_claim
+from image_correction.count_claims import (
+    ClaimKind,
+    CountClaim,
+    read_claim,
+    reads_digit_range,
+    reads_relative,
+)
 from image_correction.count_numerals import mask_foreign_numeral_runs, read_word_numerals
 from image_correction.observation_audit import (
     english_numeral_reading,
@@ -308,9 +316,10 @@ def count_check_status(
     if observation.observed is None:
         return RequirementStatus.UNVERIFIABLE
     claim = read_claim(text, bound_entities)
-    if claim is not None and claim.kind in _RELATIVE_CLAIMS:
-        # "add two more mugs" names an amount, not the total in the image; the verifier wire
-        # carries no source count to compare it with (residual R-REL), so it never stands.
+    if (claim is not None and claim.kind in _RELATIVE_CLAIMS) or reads_relative(text):
+        # "add two more mugs", "dos tazas más", "remove 2-4 cups" name an amount, not the
+        # total in the image; the verifier wire carries no source count to compare it with
+        # (residual R-REL), so it never stands, with or without a bound entity.
         return RequirementStatus.UNVERIFIABLE
     if (
         claim is not None
@@ -322,6 +331,10 @@ def count_check_status(
         # does not apply to the claim's own numerals.
         if observation.direction is CountDirection.MATCH and claim.admits(observation.observed):
             return answer
+        return RequirementStatus.UNVERIFIABLE
+    if claim is None and reads_digit_range(text):
+        # "at least 2-4 mugs": a range the application did not read as a claim is not a total;
+        # the strict rule cannot see its numerals ("2-4" is one unreadable token).
         return RequirementStatus.UNVERIFIABLE
     if contradicts_text(text, observation.requested, observation.observed):
         return RequirementStatus.UNVERIFIABLE

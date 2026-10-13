@@ -94,7 +94,7 @@
 - **R-REL:** relative forms stay `unverifiable` (no source count on the verifier wire). A wire revision would add it.
 - **Edit path:** the edit request carries no `depends_on` binding, so lenient forms keep the strict rule there.
 - **F4 attestation** (`exact_count_total`, `attested_match`) stays English-only (R3-COUNT-REMOVE's area).
-- Ambiguity costs, all demotions: "dos" in Portuguese text reads as Spanish 2; Vietnamese needs diacritics; Korean "열" is ambiguous and Sino-Korean and on'yomi numerals are unread; Thai word-internal matches are possible; Russian genitive/oblique forms ("не менее трех кружек") read nothing; trailing relative markers ("dua cangkir lagi", "еще две кружки", "dos tazas más", "deux tasses de plus") read nothing; ja/ko/th relative forms read nothing.
+- Ambiguity costs, all demotions: "dos" in Portuguese text reads as Spanish 2; Vietnamese needs diacritics; Korean "열" (10) reads only before a counter and Sino-Korean and on'yomi numerals are unread; Thai word-internal matches are possible; Russian genitive/oblique forms ("не менее трех кружек") read nothing; relative forms (leading and trailing markers, every language including ja/ko/th) are read by `reads_relative` and are `unverifiable` on every path since attempt 2.
 - **The linguistic tables are not reviewed by native speakers**; the oracle is written by the same author from the same rules (assumption in Research evidence).
 
 ### Configuration audit
@@ -135,3 +135,58 @@ See the table above (library check, existing readers, binding path, reply path, 
 - **What was already done:** everything in Completion report; docs once (N087, notes index, COUNT-FIX residual rows). `.tmp/r3-count-reading/` removed.
 - **What the next agent must do:** reviewers (Opus, Gemini): single-pass review of `count_numerals.py` collision masks, `count_claims.py` grammar and `is_typed` rule 4, hunting with `--hypothesis-profile=explore`; PM: rule on the residuals, refreeze WP9 manifests, run Ubuntu CI, integrate with R3-COUNT-REMOVE (the F4 attestation stays English-only here).
 - **What must not be repeated:** the focused runs, the 449-test generation sweep and the 11 mutants on these bytes; the per-language oracle probe.
+
+## Attempt 2 (fixes the full deduplicated review list once; decisions 112, 130)
+
+Implementer `sonnet-count-reading`. Inputs: Opus review (F1-F8, R1-R3) and Gemini review (F-01..F-04). Requirements: R-073 family (count reading), I1-I3.
+
+### Class sweep (bug class, root cause, siblings probed)
+
+| Finding | Bug class and root cause | Fix (class level) | Siblings probed and pinned |
+|---|---|---|---|
+| Opus F1 | Range reader ignored the lead: `_chars_range` ran for every lead, dropping "reduce/add/at least" | `_chars_from` reads a range only for a neutral (EXACT) lead; `reads_relative` demotes relative leads, trailing markers and the Thai opener | zh, ja, ko, th, every `_RANGE_LEADS` lead x joiner; Hypothesis property per language |
+| Opus F2 | Scale/multiplier words read as plain numbers, entities swallowed them | per-language `multipliers` tables, `compound_scales` ("tausend", "mila"), `THAI_SCALES`, `_CHAR_MULTIPLIER`; `_entity_ok` requires complete readings | vi, id, ru, de, es, pt, it, fr, en, zh/ja/ko/th characters; `_SCALE_PAIRS`; entity "mil tazas" refused |
+| Opus F3 | Two digit definitions (NFKC fold vs 282d) | `_digits_agree` gates `read_claim` on the raw text, run by run | "1²", "⑫", "1٢", fullwidth, "1,200", "2~4" |
+| Opus F4, Gemini F-03 | Cross-language homographs typed by the wrong reader | `ENGLISH_OWNED={"six"}` dropped from foreign readers; "cent", "Uno", "venti", "Otto", "Lima", "seize" read but never typed (`ambiguous`); "elf", "once" incomplete | exhaustive English 1..999 typed+attested with `count_entities=()`; cross-language property per speller; both explore failures fixed (`_SKIPPED["fr"]` gains "six") |
+| Gemini F-01, F-02, Opus F6 | Korean determiners and "열" read without a counter, in both readers | `korean_numeral` (one gate: value, tail, blocked) used by the word reader and `numeral_prefix`; "열" is determiner-only; ordinal "째" and multiples block | "세모난 컵", "고양이 세 이상", "두 번째", "한 쌍", "열 마리", particle forms |
+| Opus F7 | Table misreads | Italian "tré"/elision ("centuno", "centotré"); "hai chục" multiplier; Japanese "も" emphasis; Thai "ระหว่าง…ถึง" opener; ordinals | each input is a tracked test |
+| Opus F8 | Relative amounts passed `satisfied` on the strict path | `count_check_status`: UNVERIFIABLE when the claim is relative or `reads_relative(text)` | with/without entities, EXACT and AT_LEAST replies, every language's leads and trailing markers |
+| Gemini F-04 | Spaced dash "2 - 4" not one token | `_SPACED_DASH` in `_normal`; a digit range with no claim is UNVERIFIABLE (`reads_digit_range`) | hyphen, en dash, em dash, `~`, `〜`, "at least 2-4" |
+| Opus F5 | Surviving mutants R1-R3 | one targeted test each | killed below |
+
+### Tests
+
+- New `tests/unit/test_count_reading_classes.py` (186 tests, own English `spell` oracle): every finding input, Hypothesis properties per language and one cross-language property, exhaustive English 1..999, R1/R2/R3 tests. `test_count_numerals.py`: `_SKIPPED["fr"]` gains "six".
+- 712 passed (91 s): the five count files + `test_evidence_hash_scopes`. 301 passed: `test_evidence_hash_scopes`, `test_auto_reference_off_golden`, `test_json_depth`, `test_r3_depth_attempt2`, `test_r3_depth_attempt3`.
+- `--hypothesis-profile=explore` once over the five count files: all passed (`test_count_numerals` 83 passed after the "six" fix).
+- `ruff format --check` (5 changed files): `5 files already formatted`; `ruff check`: `All checks passed!`; flake8: no output; mypy: `Success: no issues found in 5 source files`.
+- Commands ran through `tools/agent-workflow/test_slot.py`, project `.venv`, `-n 2`, scratch under `.tmp/r3-count-reading/`.
+
+### Mutants (scratch copy, focused tests, changed lines)
+
+17/17 killed: R1 (`_entity_ok` without foreign/complete), R2 (RANGE at-most `>=`), R3 (first of several claims), range for any lead, digits gate off, `reads_relative` off, `reads_digit_range` off, `ENGLISH_OWNED` empty, Korean blocked off, Korean determiner without counter, compound scale off, Thai scale off, spaced dash off, Japanese emphasis off, character multiplier off, Thai opener off, trailing relative off. No survivors. Attempt-1 mutant replays: `not_run` (target unchanged).
+
+### Planned, not residual
+
+Attempt 3 (the PM schedules it after R3-COUNT-REMOVE merges, before the GPU round): relative forms read against a real source count need the source-count observation COUNT-REMOVE adds. Until then relative forms are `unverifiable` on every path (the residual row above is corrected).
+
+### Configuration audit (attempt 2)
+
+Configuration impact: none. New scale and multiplier words, `ENGLISH_OWNED`, `THAI_SCALES`, `_KO_MULTIPLIERS`, `_KO_ORDINAL`, `_JA_EMPHASIS`, `_CHAR_MULTIPLIER`, `_SPACED_DASH`: **protocol-bound** parser vocabulary (closed grammar, no deployment choice), pinned by the tests above. Test spellings and sentences: **test-only**. No `defect`.
+
+### Stale evidence (updated)
+
+- Hash-scope lists unchanged (`count_claims.py`, `count_numerals.py`, `count_observation.py` already scoped); `test_evidence_hash_scopes` passes on these bytes. The PM refreezes WP9 manifests.
+- Count verdicts from attempt 1 are stale again: more forms are unreadable or `unverifiable` (scale words, relative forms on the strict path, digit ranges, Korean determiners, "six" ownership); no verdict becomes more permissive.
+- Generation requests with `count_entities` keep their digests; golden and depth fixtures unchanged.
+
+### not_run
+
+Live VLM/GPU/network, full suite and CI (PM-owned), native-speaker review of the new tables, replay of attempt-1 mutants.
+
+### Handoff (attempt 2)
+
+- **Current status:** all ten items implemented and tested on CPU; lint, format and mypy clean; 17/17 mutants killed; docs updated (N087, notes index, residual row, module docstrings). Not committed.
+- **What was already done:** class sweep above; tests; mutants; docs once; `.tmp/r3-count-reading/` removed.
+- **What the next agent must do:** the PM commits attempt 2; a fresh delta review of the listed findings only; then attempt 3 (source-count relative reading) after R3-COUNT-REMOVE merges.
+- **What must not be repeated:** the full explore hunt, the exhaustive English test, or the mutants above on unchanged lines; do not resolve homographs by language (it would drop Indonesian "lima", Italian "otto"); do not NFKC-fold digits.

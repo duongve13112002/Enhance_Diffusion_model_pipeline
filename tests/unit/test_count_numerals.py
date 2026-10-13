@@ -32,7 +32,7 @@ _SKIPPED = {
     "de": {11: "elf"},
     "es": {11: "once"},
     "pt": {1: "um"},
-    "fr": {1: "un"},
+    "fr": {1: "un", 6: "six"},  # "six" is English "six": the English reader owns the word
 }
 _COUNTER = {"th": " ตัว", "ko": " 마리"}
 _NOUNS = ("", " cats", " gatos on the table", ", each with a hat")
