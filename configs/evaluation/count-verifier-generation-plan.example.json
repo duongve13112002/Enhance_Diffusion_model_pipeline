@@ -1084,7 +1084,7 @@
           "planned_count": 1,
           "seed": 1049,
           "tag": "distractor",
-          "prompt": "A realistic photo of exactly one person standing in a town square, soft daylight, every person clearly visible. Unrelated objects (a vase, a lamp, a plant) are also in the scene.",
+          "prompt": "A realistic photo of exactly one person standing in front of a plain light-coloured wall, soft daylight, every person clearly visible; behind them is only the empty plain wall. Unrelated objects (a vase, a lamp, a plant) are also in the scene.",
           "case": {
             "language": "es",
             "entity": "personas",
@@ -1103,7 +1103,7 @@
           "planned_count": 5,
           "seed": 1050,
           "tag": "occlusion",
-          "prompt": "A realistic photo of exactly five people standing in a town square, soft daylight, every person clearly visible. One person is partly hidden behind another.",
+          "prompt": "A realistic photo of exactly five people standing in front of a plain light-coloured wall, soft daylight, every person clearly visible; behind them is only the empty plain wall. One person is partly hidden behind another.",
           "case": {
             "language": "ja",
             "entity": "人",
@@ -1123,7 +1123,7 @@
           "planned_count": 2,
           "seed": 1051,
           "tag": "plain",
-          "prompt": "A realistic photo of exactly two people standing in a town square, soft daylight, every person clearly visible.",
+          "prompt": "A realistic photo of exactly two people standing in front of a plain light-coloured wall, soft daylight, every person clearly visible; behind them is only the empty plain wall.",
           "case": {
             "language": "en",
             "entity": "people",
@@ -1148,7 +1148,7 @@
           "planned_count": 8,
           "seed": 1052,
           "tag": "distractor",
-          "prompt": "A realistic photo of exactly eight people standing in a town square, soft daylight, every person clearly visible. Unrelated objects (a vase, a lamp, a plant) are also in the scene.",
+          "prompt": "A realistic photo of exactly eight people standing in front of a plain light-coloured wall, soft daylight, every person clearly visible; behind them is only the empty plain wall. Unrelated objects (a vase, a lamp, a plant) are also in the scene.",
           "case": {
             "language": "vi",
             "entity": "người",
@@ -1168,7 +1168,7 @@
           "planned_count": 3,
           "seed": 1053,
           "tag": "occlusion",
-          "prompt": "A realistic photo of exactly three people standing in a town square, soft daylight, every person clearly visible. One person is partly hidden behind another.",
+          "prompt": "A realistic photo of exactly three people standing in front of a plain light-coloured wall, soft daylight, every person clearly visible; behind them is only the empty plain wall. One person is partly hidden behind another.",
           "case": {
             "language": "de",
             "entity": "Personen",
@@ -1188,7 +1188,7 @@
           "planned_count": 6,
           "seed": 1054,
           "tag": "plain",
-          "prompt": "A realistic photo of exactly six people standing in a town square, soft daylight, every person clearly visible.",
+          "prompt": "A realistic photo of exactly six people standing in front of a plain light-coloured wall, soft daylight, every person clearly visible; behind them is only the empty plain wall.",
           "case": {
             "language": "fr",
             "entity": "personnes",
@@ -1257,7 +1257,7 @@
           "planned_count": 4,
           "seed": 1057,
           "tag": "plain",
-          "prompt": "A realistic photo of exactly four cars parked along a street, soft daylight, every car clearly visible.",
+          "prompt": "A realistic photo of exactly four cars parked in a row in front of a plain light-coloured wall, soft daylight, every car clearly visible; behind them is only the empty plain wall.",
           "case": {
             "language": "en",
             "entity": "cars",
