@@ -37,6 +37,7 @@ from pydantic import (
 )
 
 from image_correction.audit_plan import (
+    PLURAL_SELECTIONS,
     AuditPlan,
     AuditPlanValidationContext,
     KnowledgeApplicability,
@@ -1840,10 +1841,22 @@ class ReviewedExecutionRegistry:
         provenance = support.reviewed_plan.provenance
         plan = support.reviewed_plan.plan
         evidence = support.evidence
-        if any(r.selection is RegionSelection.ALL for r in plan.regions) and (
+        if any(r.selection in PLURAL_SELECTIONS for r in plan.regions) and (
             evidence is None or evidence.preview_artifact_id is None
         ):
             raise ReviewedAuthorizationError("authorization frozen support preview is missing")
+        counted = any(r.selection is RegionSelection.COUNT for r in plan.regions)
+        if (
+            counted
+            or (
+                evidence is not None
+                and any(
+                    item.count_selection is not None for item in evidence.plural_candidates.values()
+                )
+            )
+        ) and (evidence is None or evidence.reviewed_by != AUTOMATIC_REVIEWER_ID):
+            # F2 (decision 295): only the automatic count selection binds a counted removal.
+            raise ReviewedAuthorizationError("authorization count selection is automatic only")
         if evidence is not None and evidence.relation_envelopes:
             self._validate_relation_negative_scope(plan, evidence, binding)
         if evidence is not None and evidence.preview_artifact_id is not None:

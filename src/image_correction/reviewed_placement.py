@@ -1752,14 +1752,35 @@ def published_placement_proposal(
     return proposal, digest
 
 
+def stored_plan_has_uncounted_removal(plan: Any) -> bool:
+    """Whether a stored plan removes a counted subset its own COUNT item does not verify.
+
+    Decision 295 F2: a T2 removal ("remove one of the cups") names how many go, never the
+    total that must remain, so F1 reads no final count for it; only a T1 removal, whose
+    edit names a COUNT requirement, is verified by F1. Raises on structural doubt.
+    """
+
+    counted = {item["id"] for item in plan["regions"] if item.get("selection") == "count"}
+    if not counted:
+        return False
+    requirements = {item["id"]: item["kind"] for item in plan["requirements"]}
+    return any(
+        counted.intersection(edit["region_ids"])
+        and not any(requirements[item] == "count" for item in edit["requirement_ids"])
+        for edit in plan["edits"]
+    )
+
+
 def authorization_requires_final_count(payload: bytes) -> bool:
     """Whether a candidate of stored authorization bytes needs the final count.
 
     R3 invariant I1 (decision 148): the same shared predicate the support and registry
     gates use. Any plan that introduces content (a declared ADD, or an edit touching an
     entity SOURCE does not show) or that the gates would forbid needs the human final
-    count before ACCEPT. Read-only and fail-closed: unreadable bytes, duplicate keys,
-    an empty edit list or any structural doubt answer ``True``.
+    count before ACCEPT. Decision 295 F2: so does a T2 counted removal, which F1 cannot
+    verify (``stored_plan_has_uncounted_removal``); it never passes automatically. Read-only
+    and fail-closed: unreadable bytes, duplicate keys, an empty edit list or any
+    structural doubt answer ``True``.
     """
 
     def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -1774,10 +1795,10 @@ def authorization_requires_final_count(payload: bytes) -> bool:
         raw = loads_bounded(payload, object_pairs_hook=unique, max_depth=MAX_STORED_JSON_DEPTH)
         plan = raw["support_request"]["reviewed_plan"]["plan"]
         facts = payload_edit_facts(plan)
-        if not facts:
+        if not facts or stored_plan_has_uncounted_removal(plan):
             return True
         return plan_content(facts) != "ordinary"
-    except (KeyError, TypeError, ValueError, RecursionError):
+    except (KeyError, TypeError, ValueError, RecursionError, AttributeError):
         return True
 
 

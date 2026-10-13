@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import math
 import os
+import re
 import time
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager, nullcontext
@@ -24,6 +25,13 @@ from image_correction.audit_plan import (
     Recommendation,
 )
 from image_correction.contracts import CorrectionRequest, RegistryId, Sha256Digest
+from image_correction.count_removal import (
+    CountRemovalLimits,
+    CountRemovalTask,
+    CountSelectionOutcome,
+    parse_selection,
+    render_selection_prompt,
+)
 from image_correction.evaluation_replay import canonical_plan_sha256
 from image_correction.immutables import deep_freeze
 from image_correction.observation_audit import (
@@ -223,6 +231,8 @@ _PLACEMENT_REPLY_FAILURES = frozenset(
         "invalid_repair_response",
     }
 )
+# Protocol-bound: the application-generated raw-response namespace of one F2 selection call.
+_NAMESPACE = re.compile(r"^count-removal-[0-9a-f]{32}$")
 
 
 ClientContextFactory = Callable[[], AbstractContextManager[QwenClient]]
@@ -244,11 +254,17 @@ class QwenAuditService:
         artifact_registry: ArtifactRegistry | None = None,
         placement: PlacementLimits | None = None,
         editor_placed: bool = False,
+        count_removal: CountRemovalLimits | None = None,
     ) -> None:
         if protocol not in {"observation_first_v1", "full_audit_plan_v06"}:
             raise ValueError("Qwen audit protocol is unsupported")
         if type(editor_placed) is not bool:
             raise ValueError("editor_placed must be a bool")
+        if count_removal is not None and (
+            protocol != "observation_first_v1" or not isinstance(count_removal, CountRemovalLimits)
+        ):
+            # F2: the counted-removal field lives in the observation-first edit call only.
+            raise ValueError("count removal requires the observation-first protocol")
         if editor_placed and (protocol != "observation_first_v1" or placement is not None):
             # Decision 289a: the editor places the object, so no placement call is spent.
             raise ValueError("editor-placed ADD requires the observation-first protocol only")
@@ -266,6 +282,7 @@ class QwenAuditService:
         self._protocol = protocol
         self._placement = placement
         self._editor_placed = editor_placed
+        self._count_removal = count_removal
         self._paths = paths
         self._renderer = renderer
         self._client_context = client_context
@@ -388,6 +405,7 @@ class QwenAuditService:
                     verdicts = observed.value
                     violated = violated_indices(verdicts)
                     proposals = None
+                    count_removal = self._count_removal is not None
                     if violated:
                         prompt, schema = render_edit_prompt(
                             ledger=ledger,
@@ -396,20 +414,29 @@ class QwenAuditService:
                             original_prompt=request.original_prompt,
                             policy=request.policy,
                             source=source,
+                            count_removal=count_removal,
                         )
                         planned = client.request_validated(
                             prompt=prompt,
                             images=(invocation.source_image,),
                             owner_run_id=request.request_id,
                             validator=lambda payload: parse_edit_proposals(
-                                ledger, payload, violated, request.policy
+                                ledger,
+                                payload,
+                                violated,
+                                request.policy,
+                                count_removal=count_removal,
                             ),
                             expected_schema=schema,
                         )
                         responses.extend(planned.raw_responses)
                         proposals = planned.value
-                        if self._editor_placed:
-                            # Decision 289a: no placement call; the editor places it.
+                        if self._editor_placed or any(
+                            item.remove_count is not None for item in proposals.values()
+                        ):
+                            # Decision 289a: no placement call; the editor places it. F2: a
+                            # counted removal never rides with a placement (the plan routes
+                            # an added object beside it to review), so none is spent or stored.
                             placements, placement_proposal = None, None
                         else:
                             placements, prompt, placement_proposal = self._place_missing_objects(
@@ -565,6 +592,98 @@ class QwenAuditService:
             placement_proposal=placement_proposal,
             route_index=route_index,
         )
+
+    def select_count_removal(
+        self,
+        invocation: AuditInvocation,
+        task: CountRemovalTask,
+        *,
+        deadline_seconds: float,
+    ) -> tuple[CountSelectionOutcome, str | None]:
+        """F2: ask the auditor VLM which k of the SAM instances a counted removal removes.
+
+        Returns the parsed outcome and the digest of the reply it was read from. A reply the
+        client cannot validate is a refusal (``count_removal_reply_invalid``), never a
+        retry beyond the configured repair. Every reply is kept as audit evidence in a
+        per-call namespace (a resumed authorization may repeat the same bytes).
+
+        Budget (review F5): like each placement call, this is one primary call (a count
+        plan has one count region) outside ``max_extra_vlm_calls``, which counts repairs
+        only; its repairs are capped by that policy value, and the call by the configured
+        timeout and the job deadline. A resume holding every route grant skips it.
+        """
+
+        ledger = invocation.trusted_requirement_ledger
+        limits = self._count_removal
+        if (
+            self._protocol != "observation_first_v1"
+            or limits is None
+            or not isinstance(task, CountRemovalTask)
+            or ledger is None
+            or ledger.status is not LedgerStatus.COMPLETE
+            or ledger.coverage_verdict is not CoverageVerdict.TRUSTED
+        ):
+            raise AuditExecutionError("count-removal-unsupported")
+        if (
+            isinstance(deadline_seconds, bool)
+            or not isinstance(deadline_seconds, (int, float))
+            or not math.isfinite(deadline_seconds)
+        ):
+            raise AuditExecutionError("count-removal-unsupported")
+        if deadline_seconds <= 0:
+            return CountSelectionOutcome(None, "count_removal_deadline_exceeded"), None
+        request = invocation.request
+        # The request policy may lower, never raise, the configured repair.
+        repairs = min(limits.max_schema_repairs, request.policy.max_extra_vlm_calls)
+        timeout = min(limits.request_timeout_seconds, deadline_seconds / (1 + repairs))
+        prompt, schema = render_selection_prompt(task, invocation.source_image.manifest)
+        namespace = f"count-removal-{uuid4().hex}"
+        try:
+            with self._service_context(), self._client_context() as client:
+                with self._active_lock:
+                    if request.request_id in self._active_clients:
+                        raise AuditExecutionError("duplicate-active-audit")
+                    self._active_clients[request.request_id] = client
+                try:
+                    selected = client.request_validated(
+                        prompt=prompt,
+                        images=(invocation.source_image,),
+                        owner_run_id=request.request_id,
+                        validator=lambda payload: parse_selection(task, payload),
+                        repair_renderer=self._renderer,
+                        expected_schema=schema,
+                        extra_call_budget=repairs,
+                        timeout_seconds=timeout,
+                    )
+                finally:
+                    with self._active_lock:
+                        self._active_clients.pop(request.request_id, None)
+        except QwenClientError as error:
+            if error.raw_responses:
+                self._persist_raw_responses_redacted(
+                    request, error.raw_responses, namespace=namespace
+                )
+            # A reply that fails validation is judged; an endpoint failure is not, but
+            # either way no instance is chosen, so the authorization refuses by name.
+            code = (
+                "count_removal_reply_invalid"
+                if error.code in _PLACEMENT_REPLY_FAILURES
+                else "count_removal_selection_failed"
+            )
+            return CountSelectionOutcome(None, code), None
+        records = self._persist_raw_responses_redacted(
+            request, selected.raw_responses, namespace=namespace
+        )
+        # Review F7: the bound evidence digest names the persisted reply the selection was
+        # read from, resolved and re-hashed here, the only stage with the run directory.
+        try:
+            stored = (self._paths.root / records[-1].relative_path).read_bytes()
+        except (IndexError, OSError):
+            return CountSelectionOutcome(None, "count_removal_selection_failed"), None
+        digest = selected.raw_responses[-1].sha256
+        if records[-1].sha256 != digest or hashlib.sha256(stored).hexdigest() != digest:
+            return CountSelectionOutcome(None, "count_removal_selection_failed"), None
+        return selected.value, digest
 
     def _place_missing_objects(
         self,
@@ -790,9 +909,12 @@ class QwenAuditService:
         responses: Sequence[OwnedRawResponse],
         *,
         route_index: int | None = None,
+        namespace: str | None = None,
     ) -> tuple[ArtifactRecord, ...]:
         try:
-            return self._persist_raw_responses(request, responses, route_index=route_index)
+            return self._persist_raw_responses(
+                request, responses, route_index=route_index, namespace=namespace
+            )
         except AuditExecutionError:
             raise
         except (ArtifactRegistrationError, OSError, ValueError) as error:
@@ -804,6 +926,7 @@ class QwenAuditService:
         responses: Sequence[OwnedRawResponse],
         *,
         route_index: int | None = None,
+        namespace: str | None = None,
     ) -> tuple[ArtifactRecord, ...]:
         run_directory = self._paths.resolve(
             request.output_dir,
@@ -811,7 +934,14 @@ class QwenAuditService:
         )
         response_directory = run_directory / "vlm"
         id_prefix = "vlm"
-        if route_index is not None:
+        if namespace is not None:
+            # F2: one directory and identifier namespace per selection call
+            # (``count-removal-<uuid hex>``, application-generated, never caller text).
+            if route_index is not None or not _NAMESPACE.fullmatch(namespace):
+                raise AuditExecutionError("raw-response-namespace-invalid")
+            response_directory = response_directory / namespace
+            id_prefix = f"vlm-c{namespace.removeprefix('count-removal-')[:16]}"
+        elif route_index is not None:
             # Decision 287a: a re-plan's replies may repeat route 0's bytes (greedy decoding),
             # so each route keeps its own directory and identifier namespace.
             response_directory = response_directory / f"replan-{route_index:02d}"

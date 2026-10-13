@@ -1095,6 +1095,12 @@ correction:
       max_placement_context_bytes: 4096
       review_page_enabled: true
       review_page_name: add-review.html
+    # Decision 295 F2: automatic REMOVE-k of a typed exact counted surplus; see
+    # configs/services/correction.example.yaml.
+    automatic_count_removal:
+      enabled: true
+      request_timeout_seconds: 120.0
+      max_schema_repairs: 1
   candidate_policy:
     mode: ordered
     ordered_service_ids: [sdxl-images-edit]

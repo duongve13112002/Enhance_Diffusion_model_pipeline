@@ -16,7 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, validate_json_bounded
 
-from .audit_plan import EditOperationKind, RegionKind, RegionSelection
+from .audit_plan import PLURAL_SELECTIONS, EditOperationKind, RegionKind, RegionSelection
 from .config import SupportPreviewSettings
 from .contracts import RegistryId, Sha256Digest
 from .masking import (
@@ -119,17 +119,57 @@ class PreviewModel(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True, allow_inf_nan=False)
 
 
+class CountSelectionApproval(PreviewModel):
+    """F2 (decision 295): the k instances an automatic counted removal may remove.
+
+    Minted only by the automatic authorization of a ``count`` region; support assembly
+    re-derives every field from the plan and the frozen SAM preview (``count_removal``).
+    """
+
+    requirement_id: RegistryId
+    selection_count: int = Field(ge=1, le=128)
+    # Sorted; the masks are listed in the same order.
+    selected_candidate_ids: tuple[RegistryId, ...] = Field(min_length=1, max_length=128)
+    selected_mask_sha256s: tuple[Sha256Digest, ...] = Field(min_length=1, max_length=128)
+    union_mask_sha256: Sha256Digest
+    request_sha256: Sha256Digest
+    selection_evidence_sha256: Sha256Digest
+
+    @model_validator(mode="after")
+    def bound_selection(self) -> CountSelectionApproval:
+        ids = self.selected_candidate_ids
+        if (
+            len(ids) != self.selection_count
+            or len(self.selected_mask_sha256s) != len(ids)
+            or tuple(sorted(set(ids))) != ids
+        ):
+            raise ValueError("count selection must list k sorted unique candidates")
+        return self
+
+
 class PluralCandidateApproval(PreviewModel):
     region_id: RegistryId
     candidate_ids: tuple[RegistryId, ...] = Field(min_length=1, max_length=128)
     sam_response_sha256: Sha256Digest
     approve_envelope: StrictBool
     envelope_sha256: Sha256Digest | None = None
+    # F2: present exactly for a ``count`` region; left out of dumps when None so every
+    # existing approval keeps its canonical bytes and digest.
+    count_selection: CountSelectionApproval | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def unique_ids(self) -> PluralCandidateApproval:
         if len(self.candidate_ids) != len(set(self.candidate_ids)):
             raise ValueError("plural candidate IDs must be unique")
+        if self.count_selection is not None and (
+            self.approve_envelope
+            or self.envelope_sha256 is not None
+            or not set(self.count_selection.selected_candidate_ids) < set(self.candidate_ids)
+        ):
+            # A counted removal keeps at least one instance and never carries an envelope.
+            raise ValueError("count selection must be a proper subset without an envelope")
         return self
 
 
@@ -520,8 +560,7 @@ def create_support_preview(
             elif result.status != "detected":
                 reason = "sam_" + result.status
             elif (
-                region.selection is RegionSelection.ALL
-                and len(ids) > settings.max_plural_candidates
+                region.selection in PLURAL_SELECTIONS and len(ids) > settings.max_plural_candidates
             ):
                 reason = "plural_candidate_limit_exceeded"
             envelope = None

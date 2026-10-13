@@ -470,6 +470,90 @@ async def test_an_editor_placed_pass_is_not_counted_twice(project_tmp: Path) -> 
     assert FINAL_COUNT_VERIFIER_ATTESTED not in record["reason_codes"]
 
 
+def removal_plan(*, named: str, unrelated_count: bool = False) -> dict[str, Any]:
+    """A test-only stored F2 plan: one REMOVE on a ``count`` region of visible cups.
+
+    ``named="q2"`` is a T2 removal ("Remove one of the cups", an ATTRIBUTE item);
+    ``named="q1"`` is a T1 removal owned by the COUNT item q1. ``unrelated_count`` adds
+    the matched COUNT item q1 about apples while the T2 edit still names q2.
+    """
+
+    requirements: list[dict[str, Any]] = [
+        {"id": "q3", "kind": "entity", "text": "cups", "depends_on": []},
+        {"id": "q2", "kind": "attribute", "text": "Remove one of the cups", "depends_on": ["q3"]},
+    ]
+    if named == "q1":
+        requirements.append({"id": "q1", "kind": "count", "text": "2 cups", "depends_on": ["q3"]})
+    elif unrelated_count:
+        requirements += [
+            {"id": "q0", "kind": "entity", "text": "apples", "depends_on": []},
+            {"id": "q1", "kind": "count", "text": "2 apples", "depends_on": ["q0"]},
+        ]
+    return {
+        "requirements": requirements,
+        "entities": [{"id": "e1", "visibility": "visible"}],
+        "regions": [
+            {
+                "id": "r1",
+                "kind": "existing",
+                "target_entity_ids": ["e1"],
+                "selection": "count",
+                "selection_count": 1,
+            }
+        ],
+        "edits": [
+            {
+                "operation": "remove",
+                "target_entity_ids": ["e1"],
+                "region_ids": ["r1"],
+                "requirement_ids": [named],
+            }
+        ],
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("unrelated_count", [False, True])
+async def test_a_t2_counted_removal_never_passes_automatically(
+    project_tmp: Path, unrelated_count: bool
+) -> None:
+    # Review F2: a T2 removal names how many go, not the total F1 must read, so a
+    # candidate that still shows every instance cannot pass; an unrelated matched COUNT
+    # item (apples) never attests it.
+    store, final = await run(
+        project_tmp,
+        f"f2-t2-{unrelated_count}",
+        counted_result("j"),
+        plan=removal_plan(named="q2", unrelated_count=unrelated_count),
+    )
+    assert_g17(store, final)
+
+
+@pytest.mark.asyncio
+async def test_a_t1_counted_removal_keeps_its_ordinary_pass(project_tmp: Path) -> None:
+    # T1 is verified by F1 against its own COUNT item inside the result gate; the
+    # coordinator adds no final count for a removal of visible instances.
+    store, final = await run(
+        project_tmp, "f2-t1", counted_result("j", text="2 cups"), plan=removal_plan(named="q1")
+    )
+    assert final.state is CorrectionJobState.COMPLETED
+    assert disposition(store, final.job_id)["passed_automated_checks"] is True
+
+
+@pytest.mark.parametrize("damage", ["none", "kind_missing", "unknown_requirement"])
+def test_an_unreadable_removal_plan_needs_the_final_count(damage: str) -> None:
+    # The T1 plan needs no final count; structural doubt in the removal check answers True.
+    from image_correction.reviewed_placement import authorization_requires_final_count
+
+    plan = removal_plan(named="q1")
+    if damage == "kind_missing":
+        del plan["requirements"][-1]["kind"]
+    elif damage == "unknown_requirement":
+        plan["edits"][0]["requirement_ids"] = ["q9"]
+    expected = damage != "none"
+    assert authorization_requires_final_count(payload_for(plan)(SERVICE)) is expected
+
+
 def test_the_status_of_the_counted_check_is_satisfied() -> None:
     # Guards the positive fixture: the passing case is a real SATISFIED, typed match.
     visual = counted_result("j").visual_report
@@ -523,7 +607,7 @@ def test_the_count_pass_is_refused_outside_automatic_mode() -> None:
     review = payload["correction"]["review"]
     review["mode"] = "always_review"
     del review["automatic_protected_evidence"], review["automatic_global_pass"]
-    del review["automatic_add"]
+    del review["automatic_add"], review["automatic_count_removal"]
     # Without automatic count reading one object kind is placed (I1, decision 282b).
     payload["placement_planning"]["max_placements_per_audit"] = 1
     RuntimeSettings.model_validate(payload)

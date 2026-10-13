@@ -7,7 +7,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 from urllib.parse import urlsplit
 
 import uvicorn
@@ -131,6 +131,9 @@ from image_correction.support_assembly import (
 from image_correction.vlm_prompts import ImageManifestEntry
 
 from .owned_service_events import run_listener
+
+if TYPE_CHECKING:
+    from image_correction.correction_review_operator import CountSelector
 
 # Protocol-bound: the correction API's liveness route stays reachable without the key.
 CORRECTION_PUBLIC_PATHS = frozenset({"/health/live"})
@@ -447,7 +450,9 @@ def correction_production_from_settings(
         placement_publisher=lambda job, outcome: _publish_pending_placement(
             resolved, runtime, job, outcome, capability_ids
         ),
-        automatic_authorizer=lambda job: _automatic_authorization(composition, job.job_id),
+        automatic_authorizer=lambda job: _automatic_authorization(
+            composition, job.job_id, requirement_runtime
+        ),
         automatic_placement_acceptor=(
             lambda job, outcome: _accept_automatic_placement(
                 resolved,
@@ -619,7 +624,9 @@ def _preview_support_from_packet(
 
 
 def _automatic_authorization(
-    composition: CorrectionProductionComposition, job_id: str
+    composition: CorrectionProductionComposition,
+    job_id: str,
+    requirement_runtime: RequirementAuditRuntime | None = None,
 ) -> AutomaticAuthorizationResult:
     """Production automatic-mode mint, shared with CPU contract tests (PM rule 2)."""
     from .correction_review_operator import register_automatic_plan
@@ -632,7 +639,75 @@ def _automatic_authorization(
         job_id,
         evaluated_at=datetime.now(UTC),
         sam_executor=_support_preview_executor(resolved),
+        count_selector=(
+            None
+            if requirement_runtime is None or not _count_removal_enabled(resolved)
+            else _count_selector(composition.runtime, requirement_runtime, job_id)
+        ),
     )
+
+
+def _count_removal_enabled(resolved: ResolvedRuntimeSettings) -> bool:
+    correction = resolved.settings.correction
+    settings = None if correction is None else correction.review.automatic_count_removal
+    return settings is not None and settings.enabled
+
+
+def _count_selector(
+    runtime: DurableCorrectionRuntime, requirement_runtime: RequirementAuditRuntime, job_id: str
+) -> CountSelector:
+    """F2 (decision 295): the configured Qwen auditor picks k instances on the job SOURCE."""
+    from image_correction.audit_service import AuditExecutionError, QwenAuditService
+    from image_correction.correction_jobs import CorrectionJobStoreError
+    from image_correction.count_removal import (
+        CountRemovalTask,
+        CountSelectionOutcome,
+    )
+    from image_correction.requirement_ledger import RequirementLedger
+
+    def select(
+        task: CountRemovalTask, ledger: RequirementLedger, deadline_seconds: float
+    ) -> tuple[CountSelectionOutcome, str | None]:
+        # Review F6: an unreadable job store or SOURCE is a named selection failure (G29),
+        # never an unmapped exception out of the mint.
+        try:
+            return _select(task, ledger, deadline_seconds)
+        except (AuditExecutionError, CorrectionJobStoreError, CorrectionRuntimeError, OSError):
+            return CountSelectionOutcome(None, "count_removal_selection_failed"), None
+
+    def _select(
+        task: CountRemovalTask, ledger: RequirementLedger, deadline_seconds: float
+    ) -> tuple[CountSelectionOutcome, str | None]:
+        auditor = requirement_runtime.auditor
+        store = runtime.store
+        sources = [
+            item
+            for item in store.artifacts_for_job(job_id)
+            if item.kind is CorrectionArtifactKind.SOURCE_IMAGE
+        ]
+        if type(auditor) is not QwenAuditService or len(sources) != 1:
+            return CountSelectionOutcome(None, "count_removal_selection_failed"), None
+        assets = runtime.load_request_assets(
+            job_id, cloud_editor=False, evaluated_at=datetime.now(UTC)
+        )
+        request = _planning_request(assets.request)
+        invocation = AuditInvocation(
+            request=request,
+            source_image=LocalImageAttachment(
+                ImageManifestEntry(
+                    label="SOURCE",
+                    image_id=request.source_image_id,
+                    sha256=request.source_sha256,
+                    width=request.source_size.width,
+                    height=request.source_size.height,
+                ),
+                store.artifact_path(sources[0].artifact_id),
+            ),
+            trusted_requirement_ledger=ledger,
+        )
+        return auditor.select_count_removal(invocation, task, deadline_seconds=deadline_seconds)
+
+    return select
 
 
 def _automatic_add_enabled(resolved: ResolvedRuntimeSettings) -> bool:

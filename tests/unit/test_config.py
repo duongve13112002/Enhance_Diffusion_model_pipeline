@@ -1646,6 +1646,7 @@ def test_correction_profile_consumes_non_default_service_and_store_overrides(
     review.pop("automatic_protected_evidence", None)
     review.pop("automatic_global_pass", None)
     review.pop("automatic_add", None)
+    review.pop("automatic_count_removal", None)
     placement = payload["placement_planning"]
     assert isinstance(placement, dict)
     # Without automatic count reading one object kind is placed (I1, decision 282b).
@@ -1851,6 +1852,8 @@ def test_language_neutral_planner_settings_are_explicit_and_validated(field: str
         payload["placement_planning"] = None
         # Automatic ADD placement needs placement planning, so it is switched off too.
         payload["correction"]["review"]["automatic_add"]["enabled"] = False
+        # Automatic REMOVE-k needs the observation-first audit too (decision 295 F2).
+        payload["correction"]["review"]["automatic_count_removal"]["enabled"] = False
     configured = RuntimeSettings.model_validate(payload)
     assert configured.requirement_planner is not None
     assert getattr(configured.requirement_planner, field) == overrides[field]

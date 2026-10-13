@@ -250,4 +250,5 @@ def test_standalone_correction_orders_editors_only_through_images_edit(
     review.pop("automatic_protected_evidence", None)
     review.pop("automatic_global_pass", None)
     review.pop("automatic_add", None)
+    review.pop("automatic_count_removal", None)
     RuntimeSettings.model_validate(payload)

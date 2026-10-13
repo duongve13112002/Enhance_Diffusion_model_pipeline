@@ -223,6 +223,7 @@ def test_correction_composition_rejects_missing_or_incompatible_runtime_binding(
     # Placement has its own validators; these cases isolate correction composition.
     payload["placement_planning"] = None
     payload["correction"]["review"]["automatic_add"]["enabled"] = False
+    payload["correction"]["review"]["automatic_count_removal"]["enabled"] = False
     parts = field.split(".")
     parent = payload
     for part in parts[:-1]:

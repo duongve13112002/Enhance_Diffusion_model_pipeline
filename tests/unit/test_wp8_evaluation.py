@@ -201,6 +201,7 @@ def single_route(
     review.pop("automatic_protected_evidence", None)
     review.pop("automatic_global_pass", None)
     review.pop("automatic_add", None)
+    review.pop("automatic_count_removal", None)
     # Without automatic count reading one object kind is placed (I1, decision 282b), so
     # the frozen WP8 deadlines keep the single-kind 240 s planning stage.
     raw["placement_planning"]["max_placements_per_audit"] = 1
