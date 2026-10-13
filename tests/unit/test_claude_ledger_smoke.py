@@ -1,6 +1,5 @@
 """Smoke accounting reads use the selected native driver; never provider calls."""
 
-import hashlib
 from types import SimpleNamespace
 
 import pytest
@@ -8,7 +7,7 @@ import pytest
 from image_correction.claude_call_ledger import ClaudeCallLedger
 from image_correction.sqlite_driver import SqliteDriver
 from scripts.claude_vlm_smoke import dry_run_report
-from tests.unit.claude_fixtures import paths, settings
+from tests.unit.claude_fixtures import paths, reserve_evaluation, settings
 
 
 @pytest.mark.parametrize("driver", ["stdlib", "pysqlite3"])
@@ -23,7 +22,7 @@ def test_dry_run_ledger_read_uses_selected_driver_without_writing(tmp_path, monk
     configured = settings(ledger=raw)
     project_paths = paths(tmp_path)
     store = ClaudeCallLedger(project_paths, configured.ledger)
-    slot = store.reserve("one", hashlib.sha256(b"one").hexdigest(), "planner")
+    slot = reserve_evaluation(store, "one")
     store.dispatch(slot)
     store.settle(slot, "succeeded")
     before = store._path.read_bytes()

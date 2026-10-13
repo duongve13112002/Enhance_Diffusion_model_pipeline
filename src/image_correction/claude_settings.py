@@ -238,7 +238,7 @@ class ClaudeUsdModelPrice(ClaudeConfigModel):
 
 
 class ClaudeUsdBudget(ClaudeConfigModel):
-    """Monthly USD spend guard of the escalation calls (decisions 297c, R-094)."""
+    """Monthly USD spend guard of every Claude call (decisions 297c, 301b, R-094)."""
 
     # IANA zone whose calendar fixes the month and day boundaries.
     time_zone: str = Field(
@@ -246,9 +246,9 @@ class ClaudeUsdBudget(ClaudeConfigModel):
     )
     # ``even_daily`` caps each day at an even share of the credit left; ``off`` keeps the hard cap.
     pacing: Literal["off", "even_daily"]
-    # Calendar month ``YYYY-MM`` -> credit in USD; a month that is absent refuses escalation.
+    # Calendar month ``YYYY-MM`` -> credit in USD; a month that is absent refuses every call.
     monthly_credit_usd: dict[str, float]
-    # Model id -> price row; an escalation model without a row is a setup error.
+    # Model id -> price row; an enabled model without a row is a setup error.
     prices_usd_per_mtok: dict[str, ClaudeUsdModelPrice]
 
     @field_validator("monthly_credit_usd", mode="before")
@@ -418,6 +418,10 @@ class ClaudeSettings(ClaudeConfigModel):
             raise ValueError("Claude verification requires room for SOURCE and CANDIDATE")
         if escalation.enabled and self.model_id != escalation.model_id:
             raise ValueError("Claude escalation requires claude.model_id claude-haiku-5-5")
+        # Every Claude call is priced into the monthly credit (decision 301b), so the enabled
+        # model needs a price row whatever the call's purpose.
+        if self.enabled and self.model_id not in escalation.budget.usd.prices_usd_per_mtok:
+            raise ValueError("Claude model has no USD price row")
         if (
             escalation.enabled
             and escalation.model_id not in escalation.budget.usd.prices_usd_per_mtok

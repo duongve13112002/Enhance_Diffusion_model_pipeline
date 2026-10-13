@@ -657,9 +657,8 @@ class ClaudeStageClient:
             "snapshot_sha256": self.settings.capability_snapshot_sha256,
             "response_identity_verified": False,
         }
-        if escalation:
-            # Worst-case input bound the USD guard prices an un-settled call from.
-            receipt["input_tokens_upper_bound"] = text_upper + image_upper
+        # Worst-case input bound the USD guard prices an un-settled call from (every purpose).
+        receipt["input_tokens_upper_bound"] = text_upper + image_upper
         return kwargs, receipt
 
     async def complete[T](
@@ -716,6 +715,13 @@ class ClaudeStageClient:
         reservation: ClaudeReservation | None = None
         state: ClaudeCallState = "cancelled"
         request_sha256 = hashlib.sha256(_canonical(kwargs)).hexdigest()
+        # Every call, whatever its purpose, is priced at its worst case before any network I/O.
+        usd_call = ClaudeUsdCall(
+            self.settings.model_id,
+            cast(int, receipt["input_tokens_upper_bound"]),
+            self.settings.max_output_tokens,
+            self.settings.inference_geo == "us",
+        )
         reserve_task = asyncio.create_task(
             asyncio.to_thread(
                 self._ledger.reserve_escalation,
@@ -724,16 +730,16 @@ class ClaudeStageClient:
                 request.role,
                 escalation.job_id,
                 self.settings.escalation.budget,
-                ClaudeUsdCall(
-                    self.settings.model_id,
-                    cast(int, receipt["input_tokens_upper_bound"]),
-                    self.settings.max_output_tokens,
-                    self.settings.inference_geo == "us",
-                ),
+                usd_call,
             )
             if escalation is not None
             else asyncio.to_thread(
-                self._ledger.reserve, request.call_id, request_sha256, request.role
+                self._ledger.reserve,
+                request.call_id,
+                request_sha256,
+                request.role,
+                self.settings.escalation.budget.usd,
+                usd_call,
             )
         )
         try:
@@ -804,7 +810,7 @@ class ClaudeStageClient:
             return ClaudeStageCompletion(value, content, digest, receipt)
         except ClaudeUsdBudgetExhaustedError as exhausted:
             # Closed label only: no amount, prompt or credential reaches the log.
-            _LOG.info("claude escalation refused by the USD guard: %s", exhausted.reason)
+            _LOG.info("claude call refused by the USD guard: %s", exhausted.reason)
             raise PlannerProviderError(
                 PlannerAttemptOutcome.RATE_LIMITED,
                 escalation_failure_code=PlannerEscalationFailureCode.USD_BUDGET_EXHAUSTED,
