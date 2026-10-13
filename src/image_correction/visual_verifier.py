@@ -102,6 +102,12 @@ class VerificationRequirementInput(VerificationModel):
     count_text: str | None = Field(
         default=None, min_length=1, max_length=4_096, exclude_if=lambda value: value is None
     )
+    # COUNT only (generation): the recorded texts of the ledger entities the item is bound to
+    # (I3); a count form is read only when its counted noun phrase is one of them. Empty makes
+    # every count unverifiable and is left off the wire, so existing request hashes stay.
+    count_entities: tuple[Annotated[str, Field(min_length=1, max_length=4_096)], ...] = Field(
+        default=(), max_length=512, exclude_if=lambda value: not value
+    )
 
     @field_validator("text")
     @classmethod
@@ -116,6 +122,10 @@ class VerificationRequirementInput(VerificationModel):
             self.kind is not RequirementKind.COUNT or not self.count_text.strip()
         ):
             raise ValueError("count_text belongs to a non-blank COUNT requirement only")
+        if self.count_entities and (
+            self.kind is not RequirementKind.COUNT or self.count_text is None
+        ):
+            raise ValueError("count_entities belong to a COUNT requirement with a count_text")
         return self
 
 
@@ -1249,6 +1259,16 @@ def _count_texts(
     }
 
 
+def _count_entities(
+    requirements: Sequence[VerificationRequirementInput],
+) -> dict[str, tuple[str, ...]]:
+    """Per COUNT requirement id, the bound ledger entity texts (I3)."""
+
+    return {
+        item.requirement_id: item.count_entities for item in requirements if item.count_entities
+    }
+
+
 def _validate_generation_output(
     raw: object,
     *,
@@ -1266,6 +1286,7 @@ def _validate_generation_output(
                 for item in request.requirements
             ),
             count_texts=_count_texts(request.requirements),
+            count_entities=_count_entities(request.requirements),
         )
         return VerificationPayload.validate_payload(assembled, context=request.validation_context())
     except Exception as error:

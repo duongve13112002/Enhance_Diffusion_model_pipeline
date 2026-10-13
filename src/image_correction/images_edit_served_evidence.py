@@ -260,6 +260,8 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "automatic_add_review_page.py",
     "add_counts.py",
     # R3-COUNT-FIX: the verifier count observation and comparison.
+    "count_claims.py",
+    "count_numerals.py",
     "count_observation.py",
     # R3-COUNT-REMOVE: the automatic REMOVE-k selection task and binding (decision 295 F2).
     "count_removal.py",

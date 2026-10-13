@@ -23,6 +23,7 @@ from image_correction.generation_acceptance import (
 from image_correction.observation_verify import (
     GEN_COUNT_SYSTEM_TEXT,
     GEN_COUNT_VERIFY_REVISION,
+    GEN_OBSERVATION_VERIFY_REVISION,
     GEN_VERIFY_SYSTEM_TEXT,
     VERIFY_SYSTEM_TEXT,
     ObservationVerifyError,
@@ -44,6 +45,7 @@ from tests.unit.generation_acceptance_doubles import (
     PROMPT_TAGS,
     UNCLEAR,
     ScriptedTransport,
+    count_ledger,
     generation_candidate,
     image_payload,
     observation_reply,
@@ -157,15 +159,15 @@ def test_generation_call_has_candidate_and_references_but_no_source() -> None:
     call = real_verifier(ScriptedTransport()).build_generation_call(request)
     assert [item.label for item in call.images] == ["CANDIDATE", "REFERENCE:k1"]
     assert [item.order for item in call.images] == [0, 1]
-    # The ledger has a COUNT item ("two horses"), so the call reads counts (decision 295 F1).
-    assert call.prompt_revision == GEN_COUNT_VERIFY_REVISION == "GEN_OBSERVATION_VERIFY_V02"
-    assert call.system_text == GEN_VERIFY_SYSTEM_TEXT + "\n\n" + GEN_COUNT_SYSTEM_TEXT
+    # The default ledger has no COUNT item, so the call does not read counts (decision 295 F1).
+    assert call.prompt_revision == GEN_OBSERVATION_VERIFY_REVISION == "GEN_OBSERVATION_VERIFY_V01"
+    assert call.system_text == GEN_VERIFY_SYSTEM_TEXT
     assert GEN_VERIFY_SYSTEM_TEXT != VERIFY_SYSTEM_TEXT
     assert "SOURCE" in GEN_VERIFY_SYSTEM_TEXT and "no SOURCE image" in GEN_VERIFY_SYSTEM_TEXT
     assert call.request_id == request.request_id == f"{JOB_ID}-c0"
     assert call.evidence_source == "qwen_live"
     body = json.loads(call.user_text)
-    assert body["protocol_revision"] == GEN_COUNT_VERIFY_REVISION
+    assert body["protocol_revision"] == GEN_OBSERVATION_VERIFY_REVISION
     assert body["original_prompt"] == PROMPT
     assert [item["key"] for item in body["requirements"]] == ["r0", "r1", "r2", "r3"]
     assert set(body) == {
@@ -177,6 +179,24 @@ def test_generation_call_has_candidate_and_references_but_no_source() -> None:
     }
     assert all(item.get("preservation_ids", []) == [] for item in body["images"])
     assert "SOURCE" not in call.user_text
+
+
+def test_a_count_ledger_call_reads_counts() -> None:
+    prompt, ledger = count_ledger()
+    request = build_generation_verification_request(
+        job_id=JOB_ID,
+        candidate=generation_candidate(0, "red"),
+        ledger=ledger,
+        original_prompt=prompt,
+        references=(),
+        planner_provider_id="qwen",
+        planner_model_id="qwen-planner",
+    )
+    call = real_verifier(ScriptedTransport()).build_generation_call(request)
+    # The planner-bound ledger has a COUNT item ("Two horses"), so the call reads counts.
+    assert call.prompt_revision == GEN_COUNT_VERIFY_REVISION == "GEN_OBSERVATION_VERIFY_V02"
+    assert call.system_text == GEN_VERIFY_SYSTEM_TEXT + "\n\n" + GEN_COUNT_SYSTEM_TEXT
+    assert json.loads(call.user_text)["protocol_revision"] == GEN_COUNT_VERIFY_REVISION
 
 
 def test_generation_call_images_are_the_exact_unmodified_bytes() -> None:
@@ -279,7 +299,7 @@ async def test_live_report_binds_request_ledger_bytes_and_revision() -> None:
         LEDGER.sha256,
     )
     assert provenance.candidate_sha256 == candidate.image.descriptor.sha256
-    assert provenance.prompt_revision == GEN_COUNT_VERIFY_REVISION
+    assert provenance.prompt_revision == GEN_OBSERVATION_VERIFY_REVISION
     assert provenance.prompt_sha256 == transport.calls[0].prompt_sha256
     assert provenance.verifier_provider_id == "qwen" and provenance.is_trusted_verifier
     assert [item.status.value for item in report.payload.checks] == ["satisfied"] * 4

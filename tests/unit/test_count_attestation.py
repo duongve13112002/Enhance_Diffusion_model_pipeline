@@ -108,10 +108,13 @@ def counted_result(
     count: CountObservation | bool | None = True,
     multipass: bool = False,
     extra_checks: tuple[tuple[str, CountObservation], ...] = (),
+    entities: tuple[str, ...] = ("apples",),
 ) -> CorrectionPipelineResult:
     """The suite's passed result whose q1 check carries a count reading (test-only).
 
-    ``count=True`` records ``observe_count`` of the arguments; any other value is copied
+    ``count=True`` records ``observe_count`` of the arguments with the bound ``entities``,
+    standing for a verifier request that carried the COUNT item's ledger binding (the edit
+    wire carries none yet; R3-COUNT-READING attempt 3 residual). Any other value is copied
     unvalidated (``model_copy``), standing for a forged or corrupted in-memory result.
     ``extra_checks`` adds satisfied copies of the q1 check for other requirement ids.
     """
@@ -119,7 +122,7 @@ def counted_result(
     base = passed_result(job_id)
     visual = base.visual_report
     assert visual is not None
-    reading = observe_count(text, bound, requested, observed) if count is True else count
+    reading = observe_count(text, bound, requested, observed, entities) if count is True else count
     checks = tuple(
         check.model_copy(update={"count": reading}) if check.requirement_id == "q1" else check
         for check in visual.payload.checks
@@ -245,10 +248,14 @@ RESULTS = {
     "relative": lambda: counted_result("j", bound=CountBound.RELATIVE),
     "no_count": lambda: counted_result("j", count=None),
     # RequirementCheck refuses SATISFIED with a surplus or no observed count.
-    "surplus": lambda: counted_result("j", count=observe_count("2 apples", CountBound.EXACT, 2, 4)),
-    "unknown": lambda: counted_result(
-        "j", count=observe_count("2 apples", CountBound.EXACT, 2, None)
+    "surplus": lambda: counted_result(
+        "j", count=observe_count("2 apples", CountBound.EXACT, 2, 4, ("apples",))
     ),
+    "unknown": lambda: counted_result(
+        "j", count=observe_count("2 apples", CountBound.EXACT, 2, None, ("apples",))
+    ),
+    # Attempt 3 (I3): a reading without the bound entity is untyped and never attests.
+    "no_bound_entity": lambda: counted_result("j", entities=()),
     "v02": lambda: counted_result("j", provenance={"prompt_revision": "OBSERVATION_VERIFY_V02"}),
     "v06": lambda: counted_result("j", provenance={"prompt_revision": "V06"}),
     "replay": lambda: counted_result(
@@ -336,25 +343,30 @@ async def test_an_english_word_numeral_attests_like_digits(project_tmp: Path) ->
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("index", "text"),
-    enumerate(
-        [
-            # Finding G1: the reply labels each "exactly 2" and counts 2; the application's
-            # exact count grammar reads no total, so I1 keeps G17.
-            "fewer than 2 apples",
-            "more than two apples",
-            "not two apples",
-            "höchstens 2 Äpfel",
-            "at least 2 apples",
-            "2 apples on the table",
-        ]
+    list(
+        enumerate(
+            [
+                # Finding G1: the reply labels each "exactly 2" and counts 2; the application's
+                # exact count grammar reads no total, so I1 keeps G17.
+                "fewer than 2 apples",
+                "more than two apples",
+                "not two apples",
+                "höchstens 2 Äpfel",
+                "at least 2 apples",
+                "2 apples on the table",
+            ]
+        )
     ),
 )
 async def test_a_text_outside_the_exact_count_grammar_keeps_g17(
     project_tmp: Path, index: int, text: str
 ) -> None:
-    result = counted_result("j", text=text)
-    (check,) = (item for item in result.visual_report.payload.checks if item.requirement_id == "q1")
-    assert check.count is not None and check.count.typed and check.count.form is CountBound.EXACT
+    # Attempt 3: the allowlist grammar already leaves the honest reading untyped ...
+    assert not observe_count(text, CountBound.EXACT, 2, 2, ("apples",)).typed
+    # ... and a forged typed reading still meets the exact count grammar of the attestation.
+    forged = observe_count("2 apples", CountBound.EXACT, 2, 2, ("apples",))
+    assert forged.typed and forged.form is CountBound.EXACT
+    result = counted_result("j", count=forged)
     store, final = await run(project_tmp, f"f4-g1-{index}", result, plan=count_plan(text=text))
     assert_g17(store, final)
 
@@ -379,42 +391,40 @@ async def test_a_text_outside_the_exact_count_grammar_keeps_g17(
 async def test_a_count_of_another_noun_than_the_bound_entity_keeps_g17(
     project_tmp: Path, index: int, text: str
 ) -> None:
-    result = counted_result("j", text=text)
-    (check,) = (item for item in result.visual_report.payload.checks if item.requirement_id == "q1")
-    assert check.count is not None and check.count.typed and check.count.form is CountBound.EXACT
+    # Attempt 3: the allowlist grammar already leaves the honest reading untyped ...
+    assert not observe_count(text, CountBound.EXACT, 2, 2, ("apples",)).typed
+    # ... and a forged typed reading still meets the bound-noun rule of the attestation.
+    forged = observe_count("2 apples", CountBound.EXACT, 2, 2, ("apples",))
+    assert forged.typed and forged.form is CountBound.EXACT
+    result = counted_result("j", count=forged)
     store, final = await run(project_tmp, f"f4-h1-{index}", result, plan=count_plan(text=text))
     assert_g17(store, final)
 
 
 @pytest.mark.asyncio
-async def test_a_count_bound_to_its_noun_and_its_place_attests(project_tmp: Path) -> None:
-    # A count excerpt that holds both entities lists both; the counted noun resolves to one.
+@pytest.mark.parametrize("both", [False, True])
+async def test_a_location_tail_no_longer_attests(project_tmp: Path, both: bool) -> None:
+    # Attempt 3 (PM decision pending user review): the allowlist grammar has no location
+    # tail, so "2 apples on the table" reads no claim and is untyped, with the place bound
+    # too (two subjects) or as a ledger entity only.
     text = "2 apples on the table"
     table = {"id": "q5", "kind": "entity", "text": "a table", "depends_on": []}
-    plan = count_plan(text=text, depends_on=("q5", "q0"), extra_requirements=(table,))
-    store, final = await run(project_tmp, "f4-both", counted_result("j", text=text), plan=plan)
-    assert final.state is CorrectionJobState.COMPLETED
-    assert FINAL_COUNT_VERIFIER_ATTESTED in disposition(store, final.job_id)["reason_codes"]
-
-
-@pytest.mark.asyncio
-async def test_a_location_tail_attests_only_on_a_ledger_entity(project_tmp: Path) -> None:
-    # The grammar's location tail must name a ledger entity of the stored plan.
-    text = "2 apples on the table"
+    entities = ("a table", "apples") if both else ("apples",)
     plan = count_plan(
-        text=text,
-        extra_requirements=({"id": "q5", "kind": "entity", "text": "a table", "depends_on": []},),
+        text=text, depends_on=("q5", "q0") if both else ("q0",), extra_requirements=(table,)
     )
-    store, final = await run(project_tmp, "f4-location", counted_result("j", text=text), plan=plan)
-    assert final.state is CorrectionJobState.COMPLETED
-    assert FINAL_COUNT_VERIFIER_ATTESTED in disposition(store, final.job_id)["reason_codes"]
+    result = counted_result("j", text=text, entities=entities)
+    store, final = await run(project_tmp, f"f4-location-{both}", result, plan=plan)
+    assert_g17(store, final)
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("second_typed", [False, True])
 async def test_every_count_check_must_attest(project_tmp: Path, second_typed: bool) -> None:
     # Finding E: one typed and one untyped COUNT check never attest together.
-    second = observe_count("2 pears" if second_typed else "zwei Birnen", CountBound.EXACT, 2, 2)
+    second = observe_count(
+        "2 pears" if second_typed else "zwei Birnen", CountBound.EXACT, 2, 2, ("pears",)
+    )
     assert second.typed is second_typed
     plan = count_plan(
         extra_requirements=(

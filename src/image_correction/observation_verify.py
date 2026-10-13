@@ -394,6 +394,7 @@ def _counted(
     key: str,
     label: str,
     count_text: str,
+    count_entities: tuple[str, ...],
     *,
     generation: bool,
     canonical_restatement: bool,
@@ -415,8 +416,11 @@ def _counted(
         forms[form],
         _wire_count(item["requested_number"], NO_NUMBER, key),
         _wire_count(item["counted"], UNKNOWN_COUNT, key),
+        count_entities,
     )
-    status = count_check_status(_REQUIREMENT_ANSWERS[answer], count_text, observation)
+    status = count_check_status(
+        _REQUIREMENT_ANSWERS[answer], count_text, observation, count_entities
+    )
     return status, _evidence(item), observation
 
 
@@ -429,6 +433,7 @@ def assemble_verification_payload(
     canonical_restatement: bool = False,
     generation: bool = False,
     count_texts: Mapping[str, str] | None = None,
+    count_entities: Mapping[str, tuple[str, ...]] | None = None,
 ) -> dict[str, Any]:
     """Map one reply to the ``VerificationPayload`` wire shape.
 
@@ -436,7 +441,9 @@ def assemble_verification_payload(
     ``preservation_goals`` holds ``(preservation_id, text, mandatory)``.
     ``canonical_restatement`` (generation only) compares the restated text after NFC.
     ``count_texts`` names, per COUNT requirement id, the text whose numerals type the
-    requested number (default: the judged text).
+    requested number (default: the judged text). ``count_entities`` names, per COUNT
+    requirement id, the recorded texts of the ledger entities the item is bound to (I3); a
+    count form is read only when its counted noun phrase is one of them.
     """
 
     schema = verification_schema(
@@ -445,6 +452,7 @@ def assemble_verification_payload(
         generation=generation,
     )
     count_texts = count_texts or {}
+    count_entities = count_entities or {}
     # Missing structural evidence is unknown, never an implicit pass.
     allowed = set(schema["properties"])
     actual = set(payload) if isinstance(payload, Mapping) else set()
@@ -473,6 +481,7 @@ def assemble_verification_payload(
                 _requirement_key(index),
                 text,
                 count_texts.get(requirement_id, text),
+                count_entities.get(requirement_id, ()),
                 generation=generation,
                 canonical_restatement=canonical_restatement,
             )
@@ -554,6 +563,7 @@ def assemble_generation_verification_payload(
     *,
     requirements: tuple[tuple[str, str, bool, bool, RequirementKind], ...],
     count_texts: Mapping[str, str] | None = None,
+    count_entities: Mapping[str, tuple[str, ...]] | None = None,
 ) -> dict[str, Any]:
     """Map one generation reply (no preservation goals, no structure) to the wire shape."""
 
@@ -565,4 +575,5 @@ def assemble_generation_verification_payload(
         canonical_restatement=True,
         generation=True,
         count_texts=count_texts,
+        count_entities=count_entities,
     )

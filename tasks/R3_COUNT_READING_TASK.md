@@ -1,0 +1,497 @@
+# R3-COUNT-READING: multilingual word numerals and lenient/relative count forms read by the application (decisions 298e, 299d)
+
+## Task brief
+
+- **Task name:** R3-COUNT-READING
+- **Responsible role:** `sonnet-count-reading`, implementer
+- **Task difficulty and assigned model:** high risk (parser, false pass); Claude Code, Claude Sonnet 5.5 (`claude-sonnet-5-5`), `sonnet-implementer-high`
+- **Reasoning effort and reason:** high (set by the brief).
+- **Preloaded skills:** none loaded.
+- **Objective:** (1) word-numeral readers for many languages, each independent (I2); (2) the application reads the lenient forms ("at least / at most N"), the relative forms ("add two more") and the range form of a two-number text, in the supported languages; the VLM can only demote (I1); nouns are bound to the ledger entity (I3); (3) remove the COUNT-FIX residual rows this fixes.
+- **Requirements:** R-050, R-073, R-195, R-246 (also R-218, R-248).
+- **Decisions:** 298e, 299d, 295, 282, 278, 130.
+- **Base:** `65e41963` (worktree `.tmp/worktrees/r3-count-reading`, branch `r3-count-reading-20261013`).
+- **Constraints:** reading modules only; no coordinator, support code or edit plan change (R3-COUNT-REMOVE runs in parallel); CPU only; no installs; no `.git` writes.
+
+## Research evidence
+
+| Question | Source | Read raw or summary | Finding | Class |
+|---|---|---|---|---|
+| Is there a maintained library that reads word numerals? License, languages, version, wheels | PyPI `text2num` 3.1.0 (released 2026-08-21) and github.com/allo-media/text2num | page summary (WebFetch) | MIT; Danish, Dutch, English, French, German, Italian, Portuguese, Spanish; **no** Russian, Vietnamese, Indonesian, Thai, Korean, Japanese or Chinese ("Russian and Catalan not yet ported"); compiled Rust wheels (Windows 32/64, Linux x86_64/aarch64, CPython 3.8-3.15) | documented |
+| Does it fit a fail-closed reader? | same | summary | `text2num(text, lang)` parses one phrase and raises `ValueError`; `alpha2digit` rewrites free text and is greedy ("parsing is relaxed/greedy by default", `threshold` over-converts, e.g. German "erste" to "1..") | documented |
+| Decision | this task | n/a | **Project tables per language, no new dependency.** The library lacks 7 of the 14 required languages, is greedy where I2 needs one closed numeral at a time, adds a compiled dependency to the Windows/Linux locks, and a reader you cannot enumerate cannot be fenced by an allowlist (decision 130). PM approval is therefore not needed. If the PM later wants a cross-check, `text2num` could serve as a test-only oracle for the Latin-script languages; it was **not** installed or run here. | assumption (design) |
+| What readers exist today? | `add_counts.numeral_tokens/numeral_values` (digits of any script, structural Han), `observation_audit.english_numeral_reading` (1..999), `count_observation.read_numerals` | source-verified at `65e41963` | Every non-English word numeral is unread and stays untyped | source-verified |
+| How is a count bound to its noun? | `observation_audit.trusted_count/exact_count_total` (I3), `LedgerRequirement.depends_on` (`requirement_ledger.py:263-290,395-430`), `generation_acceptance._ledger_rows` | source-verified | Edit verification requests carry no `depends_on` (`visual_composition.py:720`); generation ledgers do | source-verified |
+| Where does the reply's form enter? | `observation_verify._counted`, `count_observation.count_check_status` | source-verified | Wire form and number are the VLM's; the app only compares | source-verified |
+| Native-language numeral systems used for the tables | project knowledge of standard orthography (Vietnamese, Indonesian, Russian, German, Spanish, Portuguese, Italian, French, Thai, native Korean, native Japanese) | no primary document fetched | **assumption**: the tables are written from the standard cardinal rules and checked by independent known-answer rows plus an independent test-side spelling generator; no native-speaker review. Reviewers should treat each table as unreviewed linguistics | assumption |
+
+## Configuration impact (written before code)
+
+- **None for deployment values.** No model, provider, path, device, resource, concurrency, timeout or lifecycle setting changes. The supported-language set, the 1..999 range (`COUNT_VALUE_MAX`), the comparator and relative marker words and the classifier lists are **protocol-bound parser vocabulary** of the closed grammar, like the decision-278 English tables; none is a deployment choice. The set is listed in `count_numerals.SUPPORTED_LANGUAGES` and tested.
+- The reading can only make a check stricter or lift the strict equality rule on an application-read, entity-bound lenient form; it adds no switch, because turning it off would only restore the attempt-4 pass-rate cost.
+- Plumbing: `VerificationRequirementInput.count_entities` (optional, excluded from the wire when empty, so existing request hashes stay) and `observation_verify.assemble_*(count_entities=...)`.
+
+## Invariant (fail-closed allowlist, stated before code)
+
+1. **Reading is an allowlist per language.** A language reader returns a value only for a numeral span spelled in its closed table; every other span, case form, ordinal, multiplier, hyphenated compound or ambiguous word is skipped and marks the reading incomplete; a skipped span never hides another (I2). Readers are independent: each reads the text alone, and the union of the values feeds the contradiction check.
+2. **The application reads the form (I1).** A lenient or relative form lifts the strict equality rule only when the app reads `(form, number[s])` from the requirement text with the closed marker tables of the supported languages, the whole text is that one phrase, the counted noun phrase is the recorded text of a bound ledger entity (I3), **and** the reply's form and number equal the app's reading. Anything else keeps the strict rule: every readable numeral must equal the reply's number and the observed count.
+3. **The reply can only demote.** The status is never raised; a missing or disagreeing field demotes.
+4. **`typed` needs the app-read form when the numeral comes only from a new foreign reader**, so a foreign word numeral never types an F2/F4 input from the VLM's form alone.
+5. **Relative forms compare against the source count only when the verifier supplies one.** The current verifier wire has no source count, so a relative form stays `unverifiable` (no false pass) until a wire revision adds it (residual R-REL below).
+
+## Progress log / handoff note (session 1)
+
+- Read: `count_observation.py`, `observation_audit` (278 grammar, `english_numeral_reading`, `trusted_count`), `add_counts.py`, COUNT-FIX task residuals, `observation_verify._counted`, `visual_verifier.VerificationRequirementInput`, `generation_acceptance._ledger_rows`.
+- Decisions: no library (see Research evidence); new modules `count_numerals.py` (per-language cardinal readers, table generated forward and reversed, so parsing is a dict lookup) and `count_claims.py` (lenient/relative/range frames); wiring in `count_observation.py`; generation path plumbs bound entities (`count_entities`); edit path has no `depends_on` in its request, so lenient lift stays strict there (residual).
+- Scope files to add to the five evidence scope lists: `flux2_private_http`, `gemini_reference_smoke`, `images_edit_served_evidence`, `qwen21_qualification`, `scripts/wp9_gemini_diagnostic.py`.
+- **Next:** `count_numerals.py` + tests; `count_claims.py` + tests; wiring; scope lists; lint; mutants; audit; N087 + residual rows.
+
+## Progress log (session 2)
+
+- Written: `src/image_correction/count_numerals.py` (readers vi id ru de es pt it fr th ko ja; `SUPPORTED_LANGUAGES`, `WORD_READERS`, `read_word_numerals`, `phrase_value`, `numeral_prefix`, `fold_text`; tables are generated forward and reversed, `_build` raises on an ambiguous spelling), `src/image_correction/count_claims.py` (`read_claim(text, bound_entities) -> CountClaim | None`; kinds EXACT, AT_LEAST, AT_MOST, RANGE, MORE, FEWER; `CountClaim.admits/target`), and in `observation_audit.py` two small public helpers `english_cardinal_phrase`, `entity_phrase_matches`.
+- Design fixed: `CountObservation` is unchanged (evidence shape and hashes stay); the claim lift lives in `count_check_status(answer, text, observation, bound_entities=())`: lift only when `read_claim` returns a claim of EXACT/AT_LEAST/AT_MOST/RANGE kind, the reply form and number agree with it (RANGE: AT_LEAST low or AT_MOST high), and `claim.admits(observed)`; otherwise the strict rule. Relative claims never lift (no source count, residual R-REL).
+- `typed` rule 4: if foreign-reader values are in the text, `typed` needs an app-read claim of the reply's form and number (`observe_count(..., bound_entities=())`).
+- Remaining: fix CJK layouts (try A and B for every char language; ranges with `~`), wire `count_entities` through `VerificationRequirementInput`, `observation_verify`, `generation_acceptance`; scope lists; tests (per-language Hypothesis); lint; mutants; audit; N087 and residual rows.
+
+
+## Progress log (session 3)
+
+- Wired and import-checked: `count_entities` cap is 512 (the ledger bound); `count_numerals`, `count_claims` added to the five evidence scope lists.
+- **Cross-language collision defect found by the English property test and the independent oracle, fixed:** (a) the French reader read "six" inside "five hundred fifty-six" and "onze"/"quatorze" inside "soixante-et-onze"; Spanish "uno" inside Portuguese/Italian compounds, etc. Fix: `observation_audit.mask_english_numeral_runs` (foreign readers do not see multi-word English numeral runs), `count_numerals.mask_foreign_numeral_runs` (English reader does not see multi-word spaced-script foreign numerals; only NFKC-stable text is masked), and `count_numerals._read_spaced_together` (one shared token list; a numeral read inside a longer numeral of another reader is dropped; a part word one reader cannot place is excused when another reader reads it).
+- Tests written: `tests/unit/spelling_oracles.py` (test-only, independently written spellings for vi id ru de es pt it fr th ko ja), `tests/unit/test_count_numerals.py` (properties per language + exhaustive companion + known answers + fail-closed negatives + collisions, all passing). `test_count_observation.py`: "drei" rows changed to Dutch "drie" (German is now read).
+- Known skipped (read as nothing, never a wrong value): de "elf", es "once" (ambiguous with English), pt "um", fr "un" (articles), ko determiners without a counter.
+- **Next:** claims tests (`tests/unit/test_count_claims.py`), I1/I3 tests for `count_check_status`/`is_typed`, plumbing tests (`count_entities` excluded when empty, validator, generation_acceptance binding), full focused run, ruff/mypy/flake8, mutants, audit, residuals, N087, cleanup `.tmp/r3-count-reading`.
+
+## Progress log (session 4)
+
+- Plumbing tests written (`tests/unit/test_count_entities_plumbing.py`, 10 passing); `generation_acceptance_doubles.report_for_request` passes `count_entities` like the live verifier. The broader generation, verifier and observation suites pass (449). Ruff check and format, flake8 and mypy are clean on the changed files (`# noqa: RUF001` only on the CJK/Cyrillic literals the readers need). 10 of 11 mutants killed; M8 is equivalent (below). N087, the COUNT-FIX residual rows and the notes index are updated (docs once).
+
+## Completion report
+
+### Work completed
+
+- `count_numerals.py`: closed-table readers for vi id ru de es pt it fr th, native Korean (1..99) and native Japanese (1..9); ambiguity and soft-part rules; cross-reader collision masks.
+- `count_claims.py`: `read_claim(text, bound_entities)` reads the whole text as one EXACT, AT_LEAST, AT_MOST, RANGE, MORE or FEWER claim in en vi id ru de es pt it fr zh ja ko th.
+- `count_observation.py`: `claim_agrees`, `is_typed` rule 4, `count_check_status` lenient lift (only entity-bound, only when the reply's form and number equal the application's reading, only when `claim.admits(observed)`), relative claims always `unverifiable`.
+- Generation plumbing: `VerificationRequirementInput.count_entities` (bounded 512, left off the wire when empty), `observation_verify`, `visual_verifier._validate_generation_output`, `generation_acceptance.build_generation_verification_request` (ENTITY texts via `depends_on`).
+- Supported word-numeral languages (truthful list, `SUPPORTED_LANGUAGES`): English (existing), digits of any script, Han (existing), vi, id, ru, de, es, pt, it, fr, th, ko (native), ja (native 1..9). Anything else (for example Dutch "drie", Czech, Polish, Arabic, Hindi, Turkish) stays unread and untyped.
+
+### Result and evidence
+
+- New tests: `test_count_numerals.py` (83), `test_count_claims.py` (197), `test_count_entities_plumbing.py` (10). Per language: a Hypothesis property (every N in the language's range reads back as N from an independently written oracle `spelling_oracles.py`, any other number contradicts) plus an exhaustive companion over the whole range through the combined reading.
+- Focused run on the final bytes (the three new suites, `test_count_observation`, `test_fix282_count_reading`, `test_fix282_numerals`, `test_count_attestation`, `test_generation_count_reseed`, `test_evidence_hash_scopes`, the golden and depth tests): **972 passed** (3 warnings, none from changed code), through the limiter with `-n 2`. Broader generation/verifier suites: 449 passed.
+- Targeted mutants (scratch copy, focused tests only, 2 workers): M1 relative early return off, M2 at-least agreement ignores the form, M3 foreign numerals type without a claim, M4 cross-reader containment off, M5 English reader not masked, M6 any bound entity matches, M7 range high bound exclusive, M9 verifier drops the entities, M10 every entity bound, M11 lift ignores `admits`: **all killed**. M8 (lift ignores `direction is MATCH`) **survived and is equivalent**: `claim_agrees` forces the reply's number to equal the claim's bound, so `MATCH` is implied by `admits` for every kind; the guard stays as defence in depth.
+
+### Important changes and reasons
+
+- Languages share numeral words ("uno", "six", "onze"), so independent readers would read a part of another language's compound as a separate numeral and demote correct counts. Fixed with containment of spans across the spaced-script readers and masks between the English and foreign readers (found by the oracle, now exhaustive tests).
+- A foreign numeral could otherwise be typed from the reply's form alone (I1 hole): `is_typed` needs the application's own claim reading in that case.
+- Relative claims had passed strictly when the observed count equalled the amount ("add two more mugs" counted 2): now always `unverifiable`.
+- Existing "drei" rows in `test_count_observation.py` changed to Dutch "drie" because German is now read.
+
+### Problems, risks and remaining work (residuals; PM decision pending user review)
+
+- **R-REL:** relative forms stay `unverifiable` (no source count on the verifier wire). A wire revision would add it.
+- **Edit path:** the edit request carries no `depends_on` binding, so lenient forms keep the strict rule there.
+- **F4 attestation** (`exact_count_total`, `attested_match`) stays English-only (R3-COUNT-REMOVE's area).
+- Ambiguity costs, all demotions: "dos" in Portuguese text reads as Spanish 2; Vietnamese needs diacritics; Korean "열" (10) reads only before a counter and Sino-Korean and on'yomi numerals are unread; Thai word-internal matches are possible; Russian genitive/oblique forms ("не менее трех кружек") read nothing; relative forms (leading and trailing markers, every language including ja/ko/th) are read by `reads_relative` and are `unverifiable` on every path since attempt 2.
+- **The linguistic tables are not reviewed by native speakers**; the oracle is written by the same author from the same rules (assumption in Research evidence).
+
+### Configuration audit
+
+Configuration impact: none (see above). No setting, default, profile, endpoint, path, device, timeout or lifecycle value is added or changed.
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override or failure test | Retained-literal class |
+|---|---|---|---|---|---|
+| Supported language set, per-language numeral tables, comparator and relative marker words, classifier lists (`THAI_CLASSIFIERS`, `KO_COUNTERS`) | none (closed parser vocabulary, like the decision-278 English grammar) | `_build` raises on an ambiguous spelling; registry test pins `SUPPORTED_LANGUAGES` = readers = oracle | n/a | unsupported languages read nothing (`test_articles_ordinals_and_unsupported_languages_read_nothing`) | protocol-bound |
+| Count range 1..999 (`COUNT_VALUE_MAX`) | existing constant (`add_counts`) | registry test asserts 999; wire fields `le=COUNT_VALUE_MAX` | n/a | out-of-range counted value is `unverifiable` (existing test) | protocol-bound |
+| `count_entities` cap 512 and item length 4096 | `VerificationRequirementInput` field limits (the ledger's requirement bound and text bound) | pydantic `max_length` | n/a | `test_the_entity_list_is_bounded_and_non_blank` (512 passes, 513 and empty fail); `test_entities_belong_to_a_count_row_with_a_count_text` | protocol-bound |
+| Lenient lift on or off | none (no switch; off would restore the attempt-4 pass-rate cost) | bound-entity plumbing | n/a | `test_the_lenient_claim_lifts_only_for_a_bound_entity` (bound lifts, unbound keeps the strict rule) | safety-bound (I3) |
+| Test spellings, nouns and sentences | n/a | n/a | n/a | n/a | test-only |
+
+No literal in the changed path is a `defect`.
+
+### Research evidence
+
+See the table above (library check, existing readers, binding path, reply path, orthography assumption). No external function beyond the standard library was added (`re`, `unicodedata`, `dataclasses`, `enum`).
+
+### Stale evidence (PM refreeze)
+
+- WP9 manifests: the five evidence scope lists gained `count_claims.py` and `count_numerals.py` (`flux2_private_http.py`, `gemini_reference_smoke.py`, `images_edit_served_evidence.py`, `qwen21_qualification.py`, `scripts/wp9_gemini_diagnostic.py`); `tests/unit/test_evidence_hash_scopes.py` passes on these bytes.
+- Count-bearing verifier evidence: the reading changed (more numerals typed, lenient lift, relative demotion), so earlier count verdicts are stale.
+- Generation verification requests whose COUNT items are bound to ENTITY items by `depends_on` carry `count_entities`, so their request digests change; requests without a binding keep their digest (empty tuple excluded from the wire).
+- Golden and depth tests (`test_auto_reference_off_golden`, `test_json_depth`, `test_r3_depth_attempt2/3`): pass in the 972-test run; no golden or depth fixture was staled.
+
+### not_run
+
+- Live verifier/VLM, R-073 qualification, GPU, network, paid calls (barred by the brief).
+- Full suite and Windows/Ubuntu CI (worktree rule; PM-owned).
+- Hypothesis `explore` profile (the reviewer's hunt).
+- Native-speaker review of the tables.
+
+## Handoff
+
+- **Current status:** all three scopes implemented and tested on CPU; lint, format, mypy and flake8 clean; 10/11 mutants killed, 1 equivalent. Nothing committed (PM commits).
+- **What was already done:** everything in Completion report; docs once (N087, notes index, COUNT-FIX residual rows). `.tmp/r3-count-reading/` removed.
+- **What the next agent must do:** reviewers (Opus, Gemini): single-pass review of `count_numerals.py` collision masks, `count_claims.py` grammar and `is_typed` rule 4, hunting with `--hypothesis-profile=explore`; PM: rule on the residuals, refreeze WP9 manifests, run Ubuntu CI, integrate with R3-COUNT-REMOVE (the F4 attestation stays English-only here).
+- **What must not be repeated:** the focused runs, the 449-test generation sweep and the 11 mutants on these bytes; the per-language oracle probe.
+
+## Attempt 2 (fixes the full deduplicated review list once; decisions 112, 130)
+
+Implementer `sonnet-count-reading`. Inputs: Opus review (F1-F8, R1-R3) and Gemini review (F-01..F-04). Requirements: R-073 family (count reading), I1-I3.
+
+### Class sweep (bug class, root cause, siblings probed)
+
+| Finding | Bug class and root cause | Fix (class level) | Siblings probed and pinned |
+|---|---|---|---|
+| Opus F1 | Range reader ignored the lead: `_chars_range` ran for every lead, dropping "reduce/add/at least" | `_chars_from` reads a range only for a neutral (EXACT) lead; `reads_relative` demotes relative leads, trailing markers and the Thai opener | zh, ja, ko, th, every `_RANGE_LEADS` lead x joiner; Hypothesis property per language |
+| Opus F2 | Scale/multiplier words read as plain numbers, entities swallowed them | per-language `multipliers` tables, `compound_scales` ("tausend", "mila"), `THAI_SCALES`, `_CHAR_MULTIPLIER`; `_entity_ok` requires complete readings | vi, id, ru, de, es, pt, it, fr, en, zh/ja/ko/th characters; `_SCALE_PAIRS`; entity "mil tazas" refused |
+| Opus F3 | Two digit definitions (NFKC fold vs 282d) | `_digits_agree` gates `read_claim` on the raw text, run by run | "1²", "⑫", "1٢", fullwidth, "1,200", "2~4" |
+| Opus F4, Gemini F-03 | Cross-language homographs typed by the wrong reader | `ENGLISH_OWNED={"six"}` dropped from foreign readers; "cent", "Uno", "venti", "Otto", "Lima", "seize" read but never typed (`ambiguous`); "elf", "once" incomplete | exhaustive English 1..999 typed+attested with `count_entities=()`; cross-language property per speller; both explore failures fixed (`_SKIPPED["fr"]` gains "six") |
+| Gemini F-01, F-02, Opus F6 | Korean determiners and "열" read without a counter, in both readers | `korean_numeral` (one gate: value, tail, blocked) used by the word reader and `numeral_prefix`; "열" is determiner-only; ordinal "째" and multiples block | "세모난 컵", "고양이 세 이상", "두 번째", "한 쌍", "열 마리", particle forms |
+| Opus F7 | Table misreads | Italian "tré"/elision ("centuno", "centotré"); "hai chục" multiplier; Japanese "も" emphasis; Thai "ระหว่าง…ถึง" opener; ordinals | each input is a tracked test |
+| Opus F8 | Relative amounts passed `satisfied` on the strict path | `count_check_status`: UNVERIFIABLE when the claim is relative or `reads_relative(text)` | with/without entities, EXACT and AT_LEAST replies, every language's leads and trailing markers |
+| Gemini F-04 | Spaced dash "2 - 4" not one token | `_SPACED_DASH` in `_normal`; a digit range with no claim is UNVERIFIABLE (`reads_digit_range`) | hyphen, en dash, em dash, `~`, `〜`, "at least 2-4" |
+| Opus F5 | Surviving mutants R1-R3 | one targeted test each | killed below |
+
+### Tests
+
+- New `tests/unit/test_count_reading_classes.py` (186 tests, own English `spell` oracle): every finding input, Hypothesis properties per language and one cross-language property, exhaustive English 1..999, R1/R2/R3 tests. `test_count_numerals.py`: `_SKIPPED["fr"]` gains "six".
+- 712 passed (91 s): the five count files + `test_evidence_hash_scopes`. 301 passed: `test_evidence_hash_scopes`, `test_auto_reference_off_golden`, `test_json_depth`, `test_r3_depth_attempt2`, `test_r3_depth_attempt3`.
+- `--hypothesis-profile=explore` once over the five count files: all passed (`test_count_numerals` 83 passed after the "six" fix).
+- `ruff format --check` (5 changed files): `5 files already formatted`; `ruff check`: `All checks passed!`; flake8: no output; mypy: `Success: no issues found in 5 source files`.
+- Commands ran through `tools/agent-workflow/test_slot.py`, project `.venv`, `-n 2`, scratch under `.tmp/r3-count-reading/`.
+
+### Mutants (scratch copy, focused tests, changed lines)
+
+17/17 killed: R1 (`_entity_ok` without foreign/complete), R2 (RANGE at-most `>=`), R3 (first of several claims), range for any lead, digits gate off, `reads_relative` off, `reads_digit_range` off, `ENGLISH_OWNED` empty, Korean blocked off, Korean determiner without counter, compound scale off, Thai scale off, spaced dash off, Japanese emphasis off, character multiplier off, Thai opener off, trailing relative off. No survivors. Attempt-1 mutant replays: `not_run` (target unchanged).
+
+### Planned, not residual
+
+Attempt 3 (the PM schedules it after R3-COUNT-REMOVE merges, before the GPU round): relative forms read against a real source count need the source-count observation COUNT-REMOVE adds. Until then relative forms are `unverifiable` on every path (the residual row above is corrected).
+
+### Configuration audit (attempt 2)
+
+Configuration impact: none. New scale and multiplier words, `ENGLISH_OWNED`, `THAI_SCALES`, `_KO_MULTIPLIERS`, `_KO_ORDINAL`, `_JA_EMPHASIS`, `_CHAR_MULTIPLIER`, `_SPACED_DASH`: **protocol-bound** parser vocabulary (closed grammar, no deployment choice), pinned by the tests above. Test spellings and sentences: **test-only**. No `defect`.
+
+### Stale evidence (updated)
+
+- Hash-scope lists unchanged (`count_claims.py`, `count_numerals.py`, `count_observation.py` already scoped); `test_evidence_hash_scopes` passes on these bytes. The PM refreezes WP9 manifests.
+- Count verdicts from attempt 1 are stale again: more forms are unreadable or `unverifiable` (scale words, relative forms on the strict path, digit ranges, Korean determiners, "six" ownership); no verdict becomes more permissive.
+- Generation requests with `count_entities` keep their digests; golden and depth fixtures unchanged.
+
+### not_run
+
+Live VLM/GPU/network, full suite and CI (PM-owned), native-speaker review of the new tables, replay of attempt-1 mutants.
+
+### Handoff (attempt 2)
+
+- **Current status:** all ten items implemented and tested on CPU; lint, format and mypy clean; 17/17 mutants killed; docs updated (N087, notes index, residual row, module docstrings). Not committed.
+- **What was already done:** class sweep above; tests; mutants; docs once; `.tmp/r3-count-reading/` removed.
+- **What the next agent must do:** the PM commits attempt 2; a fresh delta review of the listed findings only; then attempt 3 (source-count relative reading) after R3-COUNT-REMOVE merges.
+- **What must not be repeated:** the full explore hunt, the exhaustive English test, or the mutants above on unchanged lines; do not resolve homographs by language (it would drop Indonesian "lima", Italian "otto"); do not NFKC-fold digits.
+
+## Attempt 3 (redesign: fail-closed allowlist grammar; decision 130)
+
+Implementer `opus-countread-a3` (Claude Opus 5.5, effort xhigh). Inputs: `R3_COUNT_READING_REREVIEW_CLAUDE.md` (RETURN: N1, N2, N3, M3), `R3_COUNT_READING_REREVIEW_GEMINI.md` (ACCEPT).
+
+### Progress log (session 1)
+
+- Read: attempts 1-2 above, both round-2 reviews, `count_claims.py`, `count_numerals.py`, `count_observation.py`, `observation_verify._counted`, `candidate_coordinator` F4 attestation (`:1420-1539`), N087.
+- Callers of the count reading: only `observation_verify._counted` (status, typed) and the F4 attestation (`attested_match`, English grammar `exact_count_total`).
+- **Next:** inventory of real COUNT texts (planner contracts, ledger fixtures, R3-E2E cases), then the grammar redesign.
+
+### Progress log (session 2)
+
+- Inventory so far, gold COUNT texts (`tests/fixtures/planner_heldout_wp13.json`), each with its bound entities:
+  - "Ba chiếc đèn lồng" → ["đèn lồng"]
+  - "两只" → ["猫"]
+  - "two" → ["fox"]
+  - "2" → ["blue fox"] (JSON case)
+  - "2" → ["kites"] (XML case)
+  - "Two cups" → ["cups"]
+- Planner illustrations (`requirement_planner.py:1242-1312`): the COUNT text "three" is bound to the entity "three red tulips".
+- So the grammar needs an empty ENTITY slot (the subject comes from the binding), and it must handle a leading numeral inside the entity that equals the count.
+- Edit path (`visual_composition.py:720`, `visual_verifier._validate_observation_output:1220`): there are no count_entities. Under the invariant every edit COUNT becomes `unverifiable` (PM decision pending user review).
+- Design (decided):
+  - Status: `claim is None` → unverifiable.
+  - The reply must agree with the claim.
+  - The application compares (`admits`).
+  - `typed` = the claim agrees and the I2 readers agree.
+  - F4 needs typed plus the English 278 grammar.
+  - Relative kinds (MORE/FEWER, `target`) and the denylist detectors (`reads_relative`, `reads_digit_range`) are removed; attempt 4 adds relative forms.
+- Allowlisted particles:
+  - ja: が, は, を (entity-first); の (numeral-first).
+  - ko: 이, 가, 은, 는, 을, 를 (entity-first); 의 (numeral-first).
+  - zh: 的 (numeral-first).
+  - Not allowlisted: ko 만 도 씩 과 와; ja も に.
+
+### Progress log (session 3)
+
+- Inventory, more items:
+  - R3-E2E: "…containing exactly three green apples." (`configs/evaluation/r3-e2e-generation-plan.example.json:22`).
+  - sprint4 (edit): "The lakeside house remains two stories tall." (`sprint4-cases.yaml:103`) and "Exactly eight adults remain present and …" (`:438`) become unverifiable. "Exactly three children are present." (`:226`) stays verifiable with "are present" allowlisted as the English existential predicate.
+  - Planner illustration "two" bound to "two potted ferns" (`requirement_planner.py:1266`).
+  - Tag plan "count:2 horses" bound to "horse" (`test_generation_count_reseed.py:52`).
+- Design refinements (decided):
+  - Object particles を/을/를 are NOT allowlisted: they imply a governing verb outside the excerpt.
+  - ko 번, th ชุด are removed from the claim counters.
+  - The character grammar runs only when the text holds a CJK, Hangul or Thai character.
+  - Dashes are folded to "-" and "~" in `_normal`.
+  - The noun refuses multiplier, scale, quantity, relative and absence words in all scripts, plus every comparison marker.
+  - The I2 cross-check in `count_observation`: every reader value must be one of the claim's numbers.
+  - `contradicts_text` is replaced by a claim cross-check.
+- Next: write `count_claims.py` (public `GRAMMARS` for the test oracle), then `count_observation.py`, then the tests.
+
+### Progress log (session 4)
+- Done (code):
+  - `count_claims.py` is rewritten as the allowlist grammar: public `Grammar`, `GRAMMARS`, `NON_TOTAL_WORDS`, `NON_TOTAL_MARKS`; `ClaimKind` is EXACT/AT_LEAST/AT_MOST/RANGE; `CountClaim.numbers()`. Removed: `reads_relative`, `reads_digit_range`, MORE/FEWER, `amount`/`target`.
+  - Subject rule: a bound entity that cites a number ("three red tulips") admits only an EXACT claim of that number. Counter-stripped readings pick the bare noun.
+  - `count_observation.py`: status = `_agreeing_claim` (claim, `claim_agrees`, no `contradicts_claim`) + reply MATCH + `claim.admits`; `is_typed` = agreeing claim + `application_count == requested`. `contradicts_text` is replaced by `contradicts_claim(text, claim)`.
+- Probes (`.tmp/r3-count-reading/probe1.py`, `probe2.py`): every gold, N1, N2 and N3 row behaves as expected; M3 `numeral_prefix("ko", "둘째 고양이")` is None.
+- Coverage limit found: the ru reader reads only nominative numerals, so "не менее трёх кружек" (genitive) is unverifiable.
+- Next: update the tests in test_count_claims, test_count_reading_classes, test_count_observation and test_count_numerals. The decided changes:
+  - ja object-particle rows become が/は;
+  - rows without entities become untyped/U;
+  - `reads_relative` rows become claim-None + U;
+  - the R3 double uses `GRAMMARS`/`Grammar`.
+  Then add the N1/N2/N3/M3 and gold tests and the Hypothesis grammar properties (a new file `test_count_claim_grammar.py`), then run the focused suites.
+
+### Progress log (session 5)
+- Done:
+  - `test_count_claims.py` and `test_count_reading_classes.py` are updated to the new API, and the attempt-3 classes are added: N1 dashes, unlisted dashes and claim-less texts; N2 multipliers in 13 languages; N3 in `_RELATIVE_TEXTS`; M3; P3; the inventory gold and unread rows. 521 tests pass.
+  - Grammar addition: spaced languages en, id, ru, de, es, pt and it now get `at_end` = their after-numeral forms ("dos tazas o más").
+- Inventory sources (file:line):
+  - `planner_heldout_wp13.json:85, 173, 473, 543, 564, 627`;
+  - `requirement_planner.py:1250, 1266`;
+  - `r3-e2e-generation-plan.example.json:22`;
+  - `sprint4-cases.yaml:103, 226, 438`;
+  - `test_generation_count_reseed.py:52`.
+- Next:
+  - `test_count_observation.py` and `test_count_numerals.py` (`contradicts_text` becomes `contradicts_claim`; entities);
+  - then plumbing, attestation, fix282, reseed and the Hypothesis file;
+  - then lint, mutants, the task-file attempt-3 section and cleanup.
+
+### Progress log (session 6)
+- Done:
+  - `test_count_attestation.py`: `counted_result` takes `entities=("apples",)` (test-only, standing for a verifier request that carried the binding). The G1 and H1 texts assert an untyped honest reading and G17 for a forged typed one. "2 apples on the table" now keeps G17 (decision f). A `no_bound_entity` G17 case is added.
+  - `test_count_numerals.py`: `contradicts_text` is replaced by `contradicts_claim` with an exact claim.
+  - `test_count_observation.py`: the typing and status tables gain an entity column and a no-entity U assertion; the properties pass entities; the attestation tests use single-entity readings.
+- Residual (a): the edit wire never carries `count_text`/`count_entities` (`visual_verifier.py:1220`), so every edit COUNT is U and F4 cannot attest in production. Left unchanged as a PM decision.
+- Next:
+  - the remaining `test_count_observation.py` lines 661, 669, 712 and `_assemble` (count_entities), and :902;
+  - then run the count suites, fix the reseed (12 failures) and fix282 suites, write the Hypothesis file, and finish with lint, mutants, the attempt-3 section and cleanup.
+
+### Progress log (session 7)
+- Found: a complete structured-tags ledger is used as-is in production (`requirement_planner.py:639-649`), and its COUNT tag never gets `depends_on` (each tag is its own segment; `requirement_ledger.py:1064-1073`). So every tags-prompt COUNT is U on generation, F2 never reseeds it, and such a job never passes. The session-3 inventory row "count:2 horses bound to horse" was wrong.
+- Blast radius before the fix: 109 downstream failures in 19 suites. All expected the default fixture `PROMPT_TAGS` (with `count:two horses`) to pass.
+- **PM decision pending user review (i).** Conservative and reversible:
+  - Source keeps the brief's invariant: an unbound count is U.
+  - The shared fixture `PROMPT_TAGS` replaces its incidental count tag with `attribute:brown mane`.
+  - Count paths run on `count_ledger()`, a new double in `generation_acceptance_doubles.py`: the real planner-payload binder with a scripted reply, giving "Two horses with black fur." with the COUNT bound to "horses".
+  - Alternative for the PM: a later ledger task binds tags counts, for example with explicit tag syntax.
+- Done: `generation_acceptance_doubles.py` (`PROMPT_TAGS`, `COUNT_PROMPT`, `COUNT_ITEMS`, `count_ledger`). `test_generation_count_reseed.py` pipeline runs now use `plan_override` with `count_ledger()` and the `COUNT_PROMPT` submission.
+- Next:
+  - reseed `_verdict` helpers;
+  - `test_count_observation` live surplus;
+  - the count-specific uses in `test_generation_acceptance.py:195, 1110, 1747` and `test_generation_verification.py:160`;
+  - rerun the 19 failing suites (list: `test_generation_{acceptance,verification_escalation,correction_stage,pipeline_failures,verification,run,pipeline,count_reseed,correction_lifecycle,n_bound,jobs_api,pipeline_gemini,http_client}`, `test_dino_identity_client`, `test_r3_e2e_generation_http`, `test_plural_decision_codec`);
+  - then the Hypothesis file, lint, mutants, the attempt-3 section and cleanup.
+
+### Progress log (session 8)
+- Done: the reseed `_verdict` helpers, the live surplus test, the count uses in `test_generation_acceptance.py` and `test_generation_verification.py` (a default ledger has no COUNT, so the call uses V01; a new `count_ledger()` test asserts V02). The 16 generation suites: 823 passed, 1 pre-existing failure (`test_plural_decision_codec::test_sibling_stored_byte_decoders_refuse_deep_nesting_with_their_error_class`, which fails identically on HEAD). Count and fix282 suites: 1136 passed. All changed files are LF.
+- Next: write `tests/unit/test_count_claim_grammar.py`. Its oracle enumerates the grammar from the public `GRAMMARS` tables with a numeral placeholder; it does not parse. Then fix the `count_claims.py` docstring (the exact char-grammar lines and the kind-agreement rule). Then the hash, golden and depth suites, lint, mutants (including M3), the attempt-3 section and cleanup.
+- Session 8, continued: wrote `tests/unit/test_count_claim_grammar.py` (67 tests pass under `ci`). Finding F-A3-1 (P1, reproduced): a sign glued to a non-English word numeral vanished, because `phrase_value` reads letter runs. "<deux chats" read as EXACT 2, and so did "deux 2 chats" and a bound entity "<deux chats". Class fix: `count_claims._NUMERAL_WORD` (letters, or letter runs joined by hyphens) is now required in `_spaced_value`. It covers the claim side and the subject side. The regression tests are in the new file. Oracle exclusion: Korean "최소한" (its 한 is a numeral before a counter). The `explore` run is in progress. Next: lint, mutants, the attempt-3 section, cleanup.
+
+### Progress log (session 9)
+- Explore profile (six count files, `-n 2`): 906 passed. Lint fixed: `ruff check` and `ruff format --check` clean on src, tests and scripts; flake8 clean; mypy `Success: no issues found in 275 source files`. `NON_TOTAL_*` built by a new `_vocabulary` helper (SIM905); the Thai leads were split for flake8 (it counts code points; ruff measures width). Focused run (20 files: count, fix282, generation acceptance/reseed/verification/n_bound, observation_verify, visual_verifier, hash scopes, golden, depth): 1602 passed. N087 lines 54-61 and the notes index were updated, since they contradicted attempt 3.
+- Mutants 1-10 (`.tmp/r3-count-reading/mutants.py`): six killed (M1 Korean ordinal, M2 minus dash, M5 `_NUMERAL_WORD`, M6 entity number, M9/M10 range order). Four survived. M3 (`_merge` disagreeing kinds) and M4 (`_one_subject` several subjects) are test gaps, so deterministic tests are being added. M7 (`contradicts_claim` off) is equivalent: a probe found no allowlisted marker that any reader reads as a numeral, and `_noun_ok` requires numeral-free nouns. M8 ("dozen" removed) is equivalent because the English reader refuses "dozen". However, 105 words and 55 marks are guarded only by the table, so an independent test-side list is being added.
+- Next: those tests, re-run M3/M4/M8b ("extra"), then the attempt-3 report, then cleanup.
+- Session 9, continued:
+  - Added three groups of tests:
+    - `test_markers_of_two_kinds_make_a_claim_unreadable` (13 languages);
+    - `test_bound_entities_of_two_subjects_read_no_claim` (7 cases) and `test_one_subject_bound_twice_reads`;
+    - `test_a_non_total_word_in_the_bound_entity_reads_no_claim` (an independent test-side list, 13 languages).
+  - The 34 new tests pass.
+  - Re-ran M3, M4, M8b ("extra" removed) and M8c ("ずつ" removed): all four are killed.
+
+### Attempt-3 report
+
+**Invariant (stated before code, decision 130).** A COUNT requirement is compared to an observed count only when `count_claims.read_claim` reads the WHOLE text as one total-count claim in the closed grammar of one language. Only then can it pass or be typed. The grammar (see the module docstring) allows:
+- allowlisted exact, at-least and at-most forms, which must agree;
+- one numeral, or one range: allowlisted dashes or a word pair, with low before high;
+- an optional allowlisted counter;
+- the noun of the one bound ENTITY. An entity citing a number admits only that exact claim. No multiplier, scale, quantity, relative or absence word is allowed;
+- allowlisted neutral tokens only.
+
+Every other text is `unverifiable` on every path: strict, lenient, attestation, generation and edit. The VLM reply can only demote:
+- the claim must agree with the reply's form and number;
+- the application does the comparison (`admits`);
+- any other numeral a reader finds is a contradiction.
+
+**Review findings closed.**
+
+| Finding | Class fix | Pinned by |
+|---|---|---|
+| N1: a text with no claim passed; the dashes U+2212, U+2010 and U+2012 were not read | The status and `typed` require an agreeing claim (`count_observation._agreeing_claim`). After NFKC the dash set is closed (`_DASHES`, `_TILDES`, `_SPACED_DASH`); unlisted dashes read nothing | `test_n1_*`, P1/P2, M2 |
+| N2: multiplier entities | `NON_TOTAL_WORDS`/`NON_TOTAL_MARKS` apply on both the claim side and the subject side. Every reader must also read the noun as numeral-free and complete (`_noun_ok`) | `test_n2_*` (13 languages), `test_a_non_total_word_*`, M8b, M8c |
+| N3: relative forms and their siblings | No relative kind exists. Every relative or additive form is outside the grammar in all 13 languages | `_RELATIVE_TEXTS`, P2 |
+| M3: Korean ordinal mutant | `test_m3_a_korean_ordinal_or_multiple_is_no_numeral_prefix` ("둘째 고양이" and siblings) | M1 killed |
+| F-A3-1 (found in self-review, P1, reproduced): "<deux chats" read as EXACT 2 | `_NUMERAL_WORD`: non-English numeral words must be letters only, on both the claim side and the subject side | glued-sign tests, P3, M5 |
+
+**Inventory of real COUNT texts** (a `read_claim` probe on the attempt-3 bytes):
+
+| Source | Text, bound entity | Path | Result |
+|---|---|---|---|
+| `planner_heldout_wp13.json:85` | "Ba chiếc đèn lồng", "đèn lồng" (vi) | generation | EXACT 3 |
+| `:173` | "两只", "猫" (zh) | generation | EXACT 2 |
+| `:473` | "two", "fox" (tags-portrait) | generation | EXACT 2 when the planner binds it; U on a tags ledger used as-is (decision i) |
+| `:543`, `:564` | "2", "blue fox" / "kites" | generation | EXACT 2 |
+| `:627` | "Two cups", "cups" | generation | EXACT 2 |
+| `requirement_planner.py:1250`, `:1266` | "three", "three red tulips"; "two", "two potted ferns" | generation | EXACT 3; EXACT 2 |
+| `r3-e2e-generation-plan.example.json:22` | "exactly three green apples" | generation | EXACT 3 if the planner binds "green apples"; U if it binds "apples" (the adjective is not a neutral token) |
+| `sprint4-cases.yaml:103`, `:226`, `:438` | "remains two stories tall"; "Exactly three children are present."; "Exactly eight adults remain present and …" | edit | U: the edit wire has no binding (decision a). With a binding, only `:226` would read |
+
+Coverage:
+- Real generation texts: en 6 of 7 always read (the 7th depends on the planner's binding); vi 1/1; zh 1/1.
+- Edit texts: 0/3.
+- The other ten languages have no real COUNT text in the repository; only the tests cover them.
+
+**Tests.**
+- New file `tests/unit/test_count_claim_grammar.py`, with 101 tests. Its oracle enumerates every shape from the public `GRAMMARS` tables (`#` stands for the numeral). It contains:
+  - P1: a random token sequence reads exactly when its shape is enumerated;
+  - P2: inserting a non-allowlisted token makes the text unreadable;
+  - P3: a sign glued to any token makes it unreadable;
+  - regression tests, kind-agreement tests, one-subject tests, the non-total list and an oracle-assumption guard.
+- Updated suites: `test_count_claims`, `test_count_reading_classes`, `test_count_observation`, `test_count_numerals`, `test_count_attestation`, `test_count_entities_plumbing`, `test_generation_acceptance`, `test_generation_count_reseed`, `test_generation_verification`, and the `generation_acceptance_doubles` (`count_ledger`).
+
+**Runs.** All went through `test_slot.py` with the project `.venv`, `-n 2` and scratch under `.tmp/r3-count-reading/`:
+
+| Run | Result |
+|---|---|
+| `explore` profile over six count files | 906 passed |
+| Focused run over 20 files: count, fix282, generation acceptance, acceptance config, reseed, verification and n_bound, `observation_verify`, `visual_verifier`, `test_evidence_hash_scopes`, `test_auto_reference_off_golden`, `test_json_depth`, `test_r3_depth_attempt2`, `test_r3_depth_attempt3` | 1602 passed |
+| The 34 tests added afterwards | 34 passed |
+| The 16 generation suites, earlier in attempt 3 | 823 passed, 1 failed |
+
+The one failure, `test_plural_decision_codec::test_sibling_stored_byte_decoders_refuse_deep_nesting_with_their_error_class`, already existed and fails the same way on HEAD.
+
+**Lint** (ruff 0.16.7, mypy 2.3.1, Python 3.12.10):
+
+| Check | Exact output |
+|---|---|
+| `ruff format --check src tests scripts` | `823 files already formatted` |
+| `ruff check src tests scripts` | `All checks passed!` |
+| `flake8 src tests` | no output, exit 0 |
+| `mypy` | `Success: no issues found in 275 source files` |
+
+mypy ran before the Thai `leads` line was split; that split only changed the formatting.
+
+**Mutants.** They ran on a scratch copy against the focused files only, with `-x -n 2`. Of 12 mutants, 10 were killed and 2 are equivalent.
+
+| Mutant | Result |
+|---|---|
+| M1: Korean ordinal block off (`count_numerals.py:1388`) | killed |
+| M2: U+2212 not a dash | killed |
+| M3: disagreeing kinds merge (`_merge`) | survived; killed after the kind-agreement test was added |
+| M4: several subjects admitted (`_one_subject`) | survived; killed after the one-subject tests were added |
+| M5: `_NUMERAL_WORD` check off | killed |
+| M6: the entity's number admits any kind | killed |
+| M7: `contradicts_claim` off in `_agreeing_claim` | **equivalent** |
+| M8: "dozen" removed from `NON_TOTAL_WORDS` | **equivalent** |
+| M8b: "extra" removed | killed |
+| M8c: "ずつ" removed | killed |
+| M9: spaced range order off | killed |
+| M10: char range order off | killed |
+
+Why the two equivalent mutants are left:
+- M7: a probe found no allowlisted marker, in any grammar, that any reader reads as a numeral, and `_noun_ok` requires numeral-free nouns. The guard stays as defence in depth against future vocabulary.
+- M8: the English reader already refuses "dozen". A probe then found the words guarded only by the table (105 words and 55 marks), which led to M8b and M8c.
+
+Attempt-2 mutant replays: `not_run`, superseded by the rewrite.
+
+### Configuration impact and audit (attempt 3)
+
+Configuration impact: none. No model, provider, path, device, resource, concurrency, timeout or lifecycle value changed. `count_entities` keeps its attempt-1 plumbing. In `generation_acceptance`, `observation_verify` and `visual_verifier` only the comments changed.
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override or failure test | Retained-literal class |
+|---|---|---|---|---|---|
+| `GRAMMARS` vocabulary: leads, after and at-end forms, ranges, counters, existentials, determiners, linkers, subject markers, endings | n/a (closed parser grammar) | P1/P2 properties, oracle guard | n/a | every text outside the grammar is U (P2) | protocol-bound |
+| `NON_TOTAL_WORDS`, `NON_TOTAL_MARKS` | n/a | `test_n2_*`, `test_a_non_total_word_*` | n/a | the same tests | protocol-bound |
+| `_DASHES`, `_TILDES`, `_SPACED_DASH`, `_PUNCTUATION` | n/a | `test_n1_*`, `test_count_reading_classes` dash tests | n/a | unlisted dashes are U | protocol-bound |
+| `_NUMERAL_WORD`, `_CHAR_SCRIPT` (Unicode blocks of th, ko, ja, zh) | n/a | glued-sign tests, P3 | n/a | the same tests | protocol-bound |
+| `_MAX_NUMERAL_WORDS`, `COUNT_VALUE_MAX` (unchanged) | n/a | existing tests | n/a | n/a | protocol-bound (parser limit) |
+| Test vocabularies, fixtures, the `count_ledger` double | n/a | n/a | n/a | n/a | test-only |
+
+No literal is classed `defect`.
+
+### Research evidence (attempt 3)
+
+| Question | Source (URL or file plus version, commit or tag) | Read raw or summary | Finding | Class |
+|---|---|---|---|---|
+| Which dashes does NFKC fold into the listed set? | `unicodedata`, Python 3.12.10 (project `.venv`) | experiment | Folded: U+2011 to U+2010, U+FE58 to U+2014, U+FF0D to "-", U+FF5E to "~". Not folded, so they stay unread: U+2015, U+2043, U+2E3A, U+30FC, U+2053 | experiment, pinned by tests |
+| Does `str.isnumeric` match the I2 definition of a numeral? | same | experiment | `"两".isnumeric()` is False and `"二".isnumeric()` is True, so the oracle uses `add_counts.numeral_tokens` | experiment |
+| Who calls `read_claim`? | `count_observation.py:209` (worktree) | raw | only `_agreeing_claim` | source-verified |
+| How do the linters measure line width for Thai text? | ruff 0.16.7, flake8 (project `.venv`) | experiment | ruff measures display width and flake8 counts code points, so Thai lines are split explicitly | experiment |
+| Grammar vocabularies of 13 languages | project knowledge of standard orthography; no network, no primary document | n/a | not reviewed by native speakers; every table is an unreviewed assumption | assumption |
+
+### Stale evidence
+
+- Hash-scoped bytes changed in `count_claims.py`, `count_observation.py`, `generation_acceptance.py`, `observation_verify.py` and `visual_verifier.py`. `test_evidence_hash_scopes` passes; the PM refreezes the WP9 manifests.
+- The count verdicts from attempts 1-2 are stale. Every text outside the grammar is now U: locative tails, several entities, no entity, edit COUNTs and tags COUNTs. No verdict became more permissive.
+- Golden and depth fixtures are unchanged.
+
+### PM decisions pending user review (conservative, reversible)
+
+- (a) The edit wire carries no count binding, so every edit COUNT is U and F4 never attests on edits.
+- (b) UNQUANTIFIED is U.
+- (c) These neutral tokens are excluded: を/을/를, 만/도/씩, 번, ชุด.
+- (d) Several distinct bound entities give U.
+- (e) Possessive determiners are excluded.
+- (f) Locative tails are U.
+- (g) An entity citing a number admits only that exact claim.
+- (h) The spaced languages accept trailing at-least and at-most forms.
+- (i) Structured-tags ledgers never bind COUNT, so tags counts are U. `PROMPT_TAGS` lost its count tag, and the count tests use `count_ledger()`.
+
+### Residuals
+
+- Relative forms need the source count; that is attempt 4.
+- Numeral homographs (vi "ba lô") demote to U.
+- The ru genitive is not read ("не менее трёх кружек").
+- The grammar oracle knows no ko or th word numerals and leaves out "최소한"; the tracked tests cover them.
+
+### not_run
+
+| Item | Reason |
+|---|---|
+| Full suite and CI | PM-owned |
+| Live VLM, GPU and network | out of scope |
+| The 12 generation suites outside the focused run, after the `_NUMERAL_WORD` change | the change only narrows non-English word numerals, the English branch returns before it, and those suites use "Two horses" or digits |
+| A second mypy run | the only later change was the formatting-only Thai split |
+| Native-speaker review | not available |
+| Attempt-2 mutant replays | superseded by the rewrite |
+
+### Handoff (attempt 3)
+
+- **Current status:**
+  - The allowlist grammar is implemented and tested on CPU.
+  - ruff, flake8 and mypy are clean.
+  - Of 12 mutants, 10 are killed and 2 are equivalent.
+  - N087 and the notes index are updated.
+  - Nothing is committed; the PM commits.
+- **What was already done:**
+  - the redesign;
+  - N1, N2, N3, M3 and F-A3-1;
+  - the inventory and the property file;
+  - the explore run, the focused run, lint and mutants;
+  - the docs. Scratch was removed. The kept cited reports in `.tmp/r3-count-reading/` are the mutant runners and results, `explore.txt`, `focused.txt`, `inventory.py` and `probe_m7.py`/`probe_m8.py`.
+- **What the next agent must do:**
+  - The PM commits.
+  - The PM decides whether a fresh delta review of the attempt-3 grammar takes place (the review rounds are used up).
+  - The PM answers decisions (a) to (i).
+  - Attempt 4 (relative forms against the source count) has not been started.
+- **What must not be repeated:**
+  - the explore run, the focused run and the mutants above on these bytes;
+  - re-adding a denylist, or a "strict rule" fallback for texts that are not read;
+  - resolving homographs by language;
+  - using `str.isnumeric` as the definition of a numeral.

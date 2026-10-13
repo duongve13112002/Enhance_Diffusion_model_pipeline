@@ -30,12 +30,18 @@ from image_correction.generation_acceptance import (
     rank_candidates,
 )
 from image_correction.generation_jobs import GenerationJobState
-from image_correction.generation_pipeline import GenerationSubmission, GeneratorLimits
+from image_correction.generation_pipeline import (
+    GenerationSubmission,
+    GeneratorLimits,
+    PlanOutcome,
+)
+from image_correction.requirement_ledger import RequirementLedger
 from image_correction.visual_verifier import VisualVerifierCall
 from tests.unit.generation_acceptance_doubles import (
     JOB_ID,
     MISSING,
     ScriptedTransport,
+    count_ledger,
     generation_candidate,
     make_report,
     observation_reply,
@@ -49,7 +55,10 @@ from tests.unit.generation_pipeline_doubles import (
 )
 
 ACTOR = "actor-1"
-COUNT_TAGS = "entity:horse, count:2 horses, attribute:black fur"
+# The count job runs on a planner ledger that binds its COUNT to the ENTITY (invariant I3); a
+# structured-tags count is never bound, so its reading is untyped (``UNBOUND_TAGS``).
+FUR = "horses with black fur"
+UNBOUND_TAGS = "entity:horse, count:2 horses"
 RESEED = {
     "enabled": True,
     "max_rounds": 1,
@@ -107,12 +116,13 @@ async def run(
     tmp_path: Path, settings: GenerationPipelineSettings, transport: ScriptedTransport, **kw: Any
 ) -> tuple[Any, ScriptedStages]:
     stages = kw.pop("stages", None) or ScriptedStages(settings, transport=transport)
-    stages.plan_text = COUNT_TAGS
+    prompt, ledger = kw.pop("source", None) or count_ledger()
+    stages.plan_override = PlanOutcome(ledger, None, "qwen", "qwen-planner")
     service, _, _ = make_service(tmp_path, stages, settings=settings, **kw.pop("service", {}))
     job, created = await service.submit(
         actor_id=ACTOR,
         idempotency_key="key-1",
-        submission=GenerationSubmission(prompt=COUNT_TAGS, n=2, seed=0, **kw),
+        submission=GenerationSubmission(prompt=prompt, n=2, seed=0, **kw),
     )
     assert created
     await service.wait_idle()
@@ -171,7 +181,7 @@ async def test_count_only_shortfall_reseeds_and_passes_on_its_own_verdict(
 
 @pytest.mark.asyncio
 async def test_a_non_count_miss_never_reseeds(tmp_path: Path) -> None:
-    transport = ScriptedTransport({"black fur": MISSING})
+    transport = ScriptedTransport({FUR: MISSING})
     job, stages = await run(tmp_path, reseed_settings(), transport)
     assert len(_accepted(stages)) == 1
     assert job.state is not GenerationJobState.COMPLETED
@@ -184,6 +194,19 @@ async def test_a_first_round_pass_never_reseeds(tmp_path: Path) -> None:
     job, stages = await run(tmp_path, reseed_settings(), count_miss(below=0))
     assert len(_accepted(stages)) == 1 and job.state is GenerationJobState.COMPLETED
     assert job.record["count_reseed"]["stopped"] == "automatic_pass"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("below", [99, 0])
+async def test_a_tags_count_never_reseeds_or_passes(tmp_path: Path, below: int) -> None:
+    # PM decision pending user review (i): a structured-tags ledger never binds its COUNT to
+    # an ENTITY, so the count is unverifiable (I3) whether the image misses or shows it.
+    source = tags_ledger(UNBOUND_TAGS)
+    job, stages = await run(tmp_path, reseed_settings(), count_miss(below=below), source=source)
+    assert len(_accepted(stages)) == 1
+    assert job.state is not GenerationJobState.COMPLETED
+    assert job.record["result"]["passed"] is False
+    assert job.record["count_reseed"]["rounds"] == []
 
 
 SHORT = {"generation_seconds": 600, "verification_seconds": 600}
@@ -399,8 +422,13 @@ def test_a_planned_round_is_inside_the_range_and_disjoint(
 # --- count_shortfall_only ----------------------------------------------------------------
 
 
-def _verdict(tags: str, statuses: dict[str, str], *, caps: tuple[str, ...] = ()) -> Any:
-    prompt, ledger = tags_ledger(tags)
+Source = tuple[str, RequirementLedger]
+# A bound count outside the total-count grammar (a location tail): its reading is untyped.
+LOCATED = ("Two horses on grass.", (("entity", "horses"), ("count", "Two horses on grass")))
+
+
+def _verdict(source: Source, statuses: dict[str, str], *, caps: tuple[str, ...] = ()) -> Any:
+    prompt, ledger = source
     candidate = generation_candidate(0, "red")
     report = make_report(ledger, candidate, original_prompt=prompt, statuses=statuses)
     return judge_candidate(
@@ -408,39 +436,42 @@ def _verdict(tags: str, statuses: dict[str, str], *, caps: tuple[str, ...] = ())
     )
 
 
-def _count_key(tags: str) -> str:
-    _prompt, ledger = tags_ledger(tags)
-    index = next(
-        i for i, item in enumerate(ledger.requirements) if item.kind is RequirementKind.COUNT
-    )
+def _key(source: Source, kind: RequirementKind = RequirementKind.COUNT) -> str:
+    index = next(i for i, item in enumerate(source[1].requirements) if item.kind is kind)
     return f"r{index}"
 
 
-def _shortfall(tags: str, statuses: dict[str, str], **kw: Any) -> bool:
-    verdict = _verdict(tags, statuses, **kw)
+def _shortfall(source: Source, statuses: dict[str, str], **kw: Any) -> bool:
+    verdict = _verdict(source, statuses, **kw)
     return count_shortfall_only(rank_candidates([verdict], identity_metric="off"))
 
 
+def _untyped() -> list[Source]:
+    return [tags_ledger(UNBOUND_TAGS), count_ledger(LOCATED[0], LOCATED[1])]
+
+
 def test_a_typed_count_miss_alone_is_a_count_shortfall() -> None:
-    assert _shortfall(COUNT_TAGS, {_count_key(COUNT_TAGS): MISSING})
+    source = count_ledger()
+    assert _shortfall(source, {_key(source): MISSING})
 
 
 def test_a_pass_or_another_miss_is_not_a_count_shortfall() -> None:
-    assert not _shortfall(COUNT_TAGS, {})
-    fur = {_count_key(COUNT_TAGS): MISSING, "r2": MISSING}
-    assert not _shortfall(COUNT_TAGS, fur)
+    source = count_ledger()
+    assert not _shortfall(source, {})
+    fur = {_key(source): MISSING, _key(source, RequirementKind.ATTRIBUTE): MISSING}
+    assert not _shortfall(source, fur)
 
 
 def test_an_untyped_count_miss_is_not_a_count_shortfall() -> None:
-    # A word numeral of another language has no reader, so the reading stays untyped.
-    tags = "entity:horse, count:zwei horses"
-    assert not _shortfall(tags, {_count_key(tags): MISSING})
+    # A tags count is never bound to its entity, and a bound count with a location tail is
+    # outside the total-count grammar: neither reading is typed (I3), so neither reseeds.
+    for source in _untyped():
+        assert not _shortfall(source, {_key(source): MISSING})
 
 
 def test_an_untyped_surplus_is_not_a_count_shortfall(monkeypatch: pytest.MonkeyPatch) -> None:
-    # Labelled double: the reader states "exactly 2, counted 3" for a word-numeral item, so
-    # the application compares a surplus that no numeral in the requirement backs.
-    tags = "entity:horse, count:zwei horses"
+    # Labelled double: the reader states "exactly 2, counted 3" for an untyped item, so the
+    # application records a surplus that no application reading of the requirement backs.
     monkeypatch.setattr(
         acceptance_doubles,
         "count_reading",
@@ -450,15 +481,17 @@ def test_an_untyped_surplus_is_not_a_count_shortfall(monkeypatch: pytest.MonkeyP
             "counted": 3,
         },
     )
-    verdict = _verdict(tags, {_count_key(tags): MISSING})
-    assert verdict.verification is not None
-    counts = [item.count for item in verdict.verification.payload.checks if item.count]
-    assert [(c.typed, c.direction) for c in counts] == [(False, CountDirection.SURPLUS)]
-    assert not count_shortfall_only(rank_candidates([verdict], identity_metric="off"))
+    for source in _untyped():
+        verdict = _verdict(source, {_key(source): MISSING})
+        assert verdict.verification is not None
+        counts = [item.count for item in verdict.verification.payload.checks if item.count]
+        assert [(c.typed, c.direction) for c in counts] == [(False, CountDirection.SURPLUS)]
+        assert not count_shortfall_only(rank_candidates([verdict], identity_metric="off"))
 
 
 def test_a_capped_count_miss_is_not_a_count_shortfall() -> None:
-    assert not _shortfall(COUNT_TAGS, {_count_key(COUNT_TAGS): MISSING}, caps=("n_incomplete",))
+    source = count_ledger()
+    assert not _shortfall(source, {_key(source): MISSING}, caps=("n_incomplete",))
 
 
 def test_count_shortfall_only_refuses_another_type() -> None:
