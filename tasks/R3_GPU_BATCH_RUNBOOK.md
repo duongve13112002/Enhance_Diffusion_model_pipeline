@@ -1,70 +1,66 @@
 # R3 final 8 GB GPU batch runbook
 
-Prepared 2026-10-11 by `sonnet-gpuprep` (R3-GPU-PREP, attempt 3). Owner of execution: the PM. Nothing here was run by the preparer (no GPU, no live call, no credential opened); every `not_run` below says why. Decisions: 175 (GPU runs while the user is away, one heavy model at a time), 250b (measure the enhancement stage), 252 (requalify once after code freeze; Gemini at most 5 successful image calls).
+Prepared 2026-10-11 (R3-GPU-PREP); updated 2026-10-13 by `sonnet-runbook` for batch head `f13a2ad3` and decisions 293-307 (R3-RUNBOOK-UPDATE, docs only). Owner of execution: the PM. Nothing here was run by the preparer (no GPU, no live call, no credential opened) except two read-only CPU probes, named where used; every `not_run` below says why. Decisions: 175 (GPU runs while the user is away, one heavy model at a time), 250b (measure the enhancement stage), 252 (Gemini at most 5 successful image calls), 280 (the dev GPU runs FLUX.2 only), 297b (this FLUX-only round).
 
 All commands are PowerShell 5.1 from the canonical root `D:\Project_github\Enhance_Diffusion_model_pipeline`. Only the final push and the CI run need the user present.
 
 ## 0. PM decisions pending user review
 
-| # | Decision taken here (conservative, reversible) | Alternative for the user |
-|---|---|---|
-| D1 | **Decided by the user (decision 257):** the Gemini generation smoke runs with at most 5 successful image calls (failures not counted); the `gemini-reference` requalification is `not_run: needs a new user budget decision and an allocation path the code does not offer` (the reference role is already spent). Section 6. | None. |
-| D2 | Correction-on e2e runs as **arm C** (section 7) through the real `correction-serve` HTTP service: the driver's `--service-client` mode (R3-CORRECT-HTTP) talks to it over the generation-jobs API and never starts a model itself; correction-on without it is refused (`correction_requires_http_mode`). Arm C is `not_run` until the PM runs it live. SAM 3 and VLM residency beside FLUX on 8 GB is an unverified assumption: the profile unloads each model before the next loads, and the sampler measures the peak for the first time. | Skip arm C; the correction-off arms A/B are unaffected. |
-| D3 | Git layout (section 1): the batch runs on a new local branch `r3-batch-20261011`, never `main`; STATUS and docs commits go through a separate `main` worktree; nothing is pushed until the single R3 push with the user present (decision 166). | None: merging INT into `main` would let the next docs-only `[skip ci]` push publish R3 code without CI. |
+Answered and removed: Gemini budget (257, section 6), arm C (ran in round 3), Git layout (batch branch exists, 260), cloud for the round (293-296: Haiku planner escalation is default, section 4).
 
-## 1. Git layout (PM runs these; no push)
+| # | Open item | Conservative choice taken here | Needs |
+|---|---|---|---|
+| P1 | **Edit prompt set, PENDING USER APPROVAL.** The draft `.tmp/pm-state/edit-prompt-set-proposal.md` (10 relative-count cases, 3 to 6 starting objects) is not registered. It has no prompt with 6 or more edits, which step 5a-c needs. | No edit-flow run starts (steps 5a-c and 5a-d edit arm) before the user registers a set and its real source SHA-256 values replace the zeros in `configs/evaluation/r3-e2e-edit-plan.example.json` (the driver refuses zero digests). Generation-flow steps are unaffected. | User approves or edits the set; adds one or two prompts with 6+ edits. |
+| P2 | **Count-verifier qualification has no runner and no pre-registered set** in the repo (`tasks/R3_COUNT_FIX_TASK.md:155`; no script names it). | Step 5a-a stays `not_run` until the PM supplies both; `automatic_count_pass` stays unset and method B reads `undetermined`. | PM builds or registers the set and runner before the round. |
+| P3 | The tracked dev order is `[flux2-klein-images-edit]` (`configs/dev.yaml:2166`), not the decision-302a chain `[flux2-klein-global-images-edit, flux2-klein-images-edit]`. | Step 7b qualifies the global route; the order change is a separate PM change after it passes. | PM, after 7b. |
+| P4 | SDXL rows 1-3 are not in the round (297b is FLUX-only; decision 280 reads "every other GPU step"; round 3 left them stale). | Not run; the rows stay stale on this host. | PM confirms. |
+| P5 | Profile G3 (Gemini smoke) is a copy of the pre-rebind E: stale evidence lines and a stale header comment (section 6). | Re-derive or edit it after the chain, then `doctor`. | PM. |
+| P6 | Step 7b open points: whether `rebind_evidence.py` accepts the global route's placeholder path; whether `flux_global_edit` must be qualified per profile (D, E, B) or E's report serves B and C; the hand edits of the listener mode (section 5). | Qualify D and E; use B and C only if their composition check accepts E's report (round-3 pattern). | PM, with the R3-MASKFREE-ROUTES author. |
 
-The PM first commits attempt 2 on `r3-gpu-prep-20261011` (it already contains INT `619924fb`; the driver, the rebind helper and this runbook live there, not on `main`).
+## 1. Git layout
+
+The batch runs on `r3-batch-20261011` (head `f13a2ad3`; confirmed an ancestor of INT `619924fb` on 2026-10-13); the `main` worktree for STATUS and docs commits is `.tmp\worktrees\main-docs`. Nothing is pushed until the single R3 push with the user present (decisions 166, 260), after the Ubuntu CI is green.
 
 ```powershell
 Set-Location D:\Project_github\Enhance_Diffusion_model_pipeline
 git status --short                                    # no tracked changes allowed
-git switch -c r3-batch-20261011 r3-gpu-prep-20261011
-git merge-base --is-ancestor 619924fb HEAD; $LASTEXITCODE   # expect 0
-git worktree add .tmp\worktrees\main-docs main        # STATUS/docs commits only, made from there
+git branch --show-current                             # r3-batch-20261011
+git worktree list | Select-String 'main-docs'         # present
 ```
 
-- The rebound `configs/dev.yaml` is tracked: commit it on `r3-batch-20261011`, never on `main`. The e2e profile is ignored; the tracked example keeps its R2 bindings (the files still exist) and zero FLUX digests.
-- At the end, with the user present: one push of `r3-batch-20261011` to the confirmed remote, read the Ubuntu CI once, then merge into `main`.
+- The rebound `configs/dev.yaml` is tracked: commit it on `r3-batch-20261011`, never on `main`. The E, B, C and G3 profiles are ignored locals.
 
 ## 2. Requalification inventory
 
-Every report carries an `implementation_sha256` of its qualifier's import closure; INT `619924fb` changed that closure, so each below is stale (probe: `tasks/R3_GPU_PREP_TASK.md`). The R3-READY `flux-base` (`8e72327f...`) is fresh, but `configs/dev.yaml` binds the stale R2 `flux-base`; the R3-READY `flux-service` report is stale. Wall time and peaks are from the R2 final batch (`tasks/R2_FINAL_GPU_REQUAL_TASK.md`). Free RAM at least 17.5 GB before FLUX or Qwen; 300 s cool-down before every heavy run.
+Decision 280, 297b: the dev GPU runs **FLUX.2 only**. Rows 4-7b run; rows 1-3 and 8-14 do not (below). Every report carries an `implementation_sha256` of its qualifier's import closure, so all of them are stale after today's merges. Probe at head `f13a2ad3` (`check_evidence_composition.py`, CPU, read-only): D and E each report 10 failures, the four listeners (sdxl, flux2-klein, qwen-image, qwen-image-2048) and six routes (sdxl, flux, flux global, three Qwen); `verify_evidence_bindings.py` reports `failures 0` (bindings are consistent, bytes are stale).
 
-D = `configs/dev.yaml`. E = the ignored e2e profile of section 4. Every old path below occurs exactly once in D and in E (probe in the task file), so each rebind uses `=1` per profile.
+Stale families (lists in the task files): R3-METHOD-METRICS (17 hash-scoped files incl. `count_source.py`; `flux2_private_http`, `gemini_reference_smoke`, `images_edit_served_evidence` micro-batch, capacity-one and global-edit, `qwen21_qualification` HTTP; all 12 tracked profile digests re-pinned), [R3_EDIT_BATCHING_TASK](R3_EDIT_BATCHING_TASK.md) (`edit_batching.py`, `config.py`, `correction_pipeline.py`, `candidate_coordinator.py`, `support_assembly.py`, `audit_plan.py`, `observation_audit.py`, `reference_*`; edit-batch digests v2), [R3_COUNT_READING_TASK](R3_COUNT_READING_TASK.md) (`count_claims.py`, `count_numerals.py`; five WP9 scope lists incl. `scripts/wp9_gemini_diagnostic.py`; earlier count verdicts), [R3_COUNT_SAME_TARGET_TASK](R3_COUNT_SAME_TARGET_TASK.md) (new required key `same_instance_min_overlap`; 9 profile digests), R3-MASKFREE-ROUTES (listener global admission in `editor_service.py`: service and HTTP scopes of every backend), plus the earlier ADD-OPTIONS, HAIKU-ESCALATION, HAIKU-USD-BUDGET and TOKEN-CONFIG (context 28672) merges. WP9 manifests are refrozen in this round by the PM.
 
-| # | Scope | Qualifier (`-m image_correction ...`) | Wall s | Peak VRAM MiB | Old evidence (stamp `runs/r2-final/<s>`; r3r = `runs/r3-ready-8gb`) |
+Round 3 (`runs/r3-gpu/20261012-132720`, stamp `s3`; base `20261011-025305`, stamp `s1`) set the pattern: D and E (C shares E) are qualified separately, and B has its own service, HTTP and images-edit reports because it differs from E in `worker_max_frame_bytes` and `reference_generation`. Each profile binds its **own** evidence today; the rebind targets below are those exact paths (probe: grep of `*_evidence_path` in D, E, B, C, 2026-10-13). Free RAM at least 17.5 GB before FLUX; GPU below 60 C (wait up to 300 s) before every heavy run.
+
+| # | Scope | Qualifier (module, run with `-m`) | Wall s (round 3) | Peak VRAM MiB | Bound today (`r3g` = `runs/r3-gpu`) |
 |---|---|---|---|---|---|
-| 1 | SDXL base | `editor-live-smoke-manifest`, `editor-live-smoke` | ~157 | 7,254 | `20261003-191432/sdxl-base/sdxl-editor-qualification.json` |
-| 2 | SDXL service | `sdxl-service-qualification` | ~126-189 | 7,254 | `20261003-191432/sdxl-service/sdxl-editor-service-concurrency.json` |
-| 3 | SDXL images-edit | `images_edit_qualification` | ~400 | 7,254 | `20261006-122105/sdxl-images-edit/images-edit-capability.json` |
-| 4 | FLUX.2 base | `flux2-live-qualification` | ~278 | 6,110 | D `20261003-191432/flux-base/flux2-qualification.json`; E `r3r/flux-base/...` |
-| 5 | FLUX.2 service | `flux2-service-qualification` | ~112 | 6,098 | D `20261003-191432/flux-service/flux2-service-concurrency.json`; E `r3r/flux-service/...` |
-| 6 | FLUX.2 HTTP | `flux2-http-qualification` | ~137 | 6,098 | `20261006-122105/flux-http/flux2-http-qualification.json` (+ `output_directory`) |
-| 7 | FLUX.2 images-edit | `images_edit_qualification` | ~472 | 6,098 | `20261006-122105/flux-images-edit/images-edit-capability.json` |
-| 8 | Qwen 1536 base | `qwen21-live-qualification` | ~730 | 5,238 | `20261005-071500/qwen-base-1536x1024/qwen21-qualification.json` |
-| 9 | Qwen service | `qwen21-service-qualification` | ~473 | 5,432 | `20261005-071500/qwen-service-1536x1024/qwen21-service-concurrency.json` |
-| 10 | Qwen HTTP | `qwen21-http-qualification` | ~934 | 5,400 | `20261006-122105/qwen-http/qwen21-http-qualification.json` (+ `output_directory`) |
-| 11 | Qwen images-edit | `images_edit_qualification` | ~1,580 | 5,620 | `20261006-122105/qwen-images-edit/images-edit-capability.json` |
-| 11b | Qwen base images-edit (optional) | `images_edit_qualification` | not recorded | not recorded | `20261006-122105/qwen-base-images-edit/images-edit-capability.json` |
-| 12 | Qwen 2048 base | `qwen21-live-qualification` | ~625 | 5,366 | `20261005-071500/qwen-base-2048/qwen21-qualification.json` |
-| 13 | Qwen 2048 images-edit | `images_edit_capacity_one_qualification` | ~635 | 5,326 | `20261006-122105/qwen-2048-images-edit/images-edit-capability.json` |
-| 14 | Embedding (Qwen3) | `embedding-live-smoke` | not recorded | not recorded | bound in no profile (evidence only) |
+| 4 | FLUX.2 base | `image_correction flux2-live-qualification` | ~278 (R2) | 6,110 | D `r3g/s1/flux-base-d/flux2-qualification.json`; E, B, C `r3g/s1/flux-base/...` |
+| 5 | FLUX.2 service | `image_correction flux2-service-qualification` | 112-148 | 6,110 | D `s3/flux-service-d/flux2-service-concurrency.json`; E, C `s3/flux-service/...`; B `s3/flux-service-b/...` |
+| 6 | FLUX.2 HTTP | `image_correction flux2-http-qualification` | 137-171 | 6,098 | D `s3/flux-http/flux2-http-qualification.json`; E, C `s3/flux-http-e/...`; B `s3/flux-http-b/...` (each plus its `output_directory`) |
+| 7 | FLUX.2 images-edit | `image_correction.images_edit_qualification` | 522-598 | 6,098-6,110 | D `s3/flux-images-edit/images-edit-capability.json`; E, C `s3/flux-images-edit-e/...`; B `s3/flux-images-edit-b/...` |
+| 7b | FLUX.2 **global** images-edit (new, decision 300) | `image_correction.flux2_global_edit_qualification` | not measured | not measured | D, E, B, C `r3g/pending/flux-global-images-edit/images-edit-capability.json` (placeholder, zero digest) |
+| 14 | Embedding (Qwen3) | `image_correction embedding-live-smoke` | not recorded | not recorded | bound in no profile; run only if the PM lists it (evidence only) |
 
-Total for 1-13: about 2 h 20 min of run plus about 1 h 05 min of cool-downs.
-
-Rows 4 and 5 run under E (the R3-READY precedent) and are bound in D and E. Unverified assumption: D accepts a report qualified under E, because the service config digest does not visibly include the images-generations switch (E differs from D in that switch, the pipeline flag, the client mode and enhancement). If `doctor` or a D consumer rejects it with a config digest mismatch, rerun 4 and 5 under D (about 7 min plus cool-down) and rebind D only.
+Run: base under D and E, then service, HTTP and images-edit under D, E and B, then 7b. Round-3 times give about 50 min of run (rows 4-7: 2 x 278 + 372 + 445 + 1,645 s) plus about 55 min of cool-downs; 7b is unmeasured.
 
 `not_run` (each a PM decision, none silently dropped):
 
 | Scope | Reason |
 |---|---|
-| Gemini reference matrix and Gemini generation smoke | Section 6 (D1). |
-| Row 11c (Qwen WP8-ID route), placement and WP8 whole-package digests | Need the multi-hour `scripts/wp8_editor_comparison.py` operator run with PM gates (`tests/CPU_GPU_TEST_PLAN.md`). |
+| Rows 8-13 (Qwen-Image base, service, HTTP, images-edit incl. 11b, 2048) | Decision 280: no Qwen-Image step on the dev machine; they run on Vast and stay stale here. |
+| Rows 1-3 (SDXL base, service, images-edit) | Not in the FLUX-only round (P4). |
+| Gemini reference matrix | Section 6 (decision 257). |
+| Row 11c (Qwen WP8-ID), placement and WP8 whole-package digests | Multi-hour `scripts/wp8_editor_comparison.py` operator run with PM gates (`tests/CPU_GPU_TEST_PLAN.md`). |
 | WP10 VLM (`scripts/wp10_vlm_live_requalification.py`) | Not in this inventory; run only if the PM lists it. |
-| Correction-on e2e | D2. |
+| Count-verifier qualification, edit-flow steps | P2, P1 (section 5a). |
 | Qwen-Image-2.1 T2I; H200 and Vast profiles; EmbeddingGemma2 | Other hardware or environment. |
-| Embedding VRAM and combined residency | Unmeasured; section 7 samples the combined figure. |
+| Embedding VRAM and combined residency | Section 7 samples the combined figure. |
 
 ## 3. Preconditions (blocking)
 
@@ -81,19 +77,19 @@ $py = ".venv\Scripts\python.exe"
 
    If it names another revision, stop: that is a PM decision, not a batch step.
 3. At least 17.5 GB free RAM; `nvidia-smi` about 0 MiB and no compute apps.
-4. Step runner: the proven R2 `step.ps1`, copied and re-pointed once. It runs one bounded command, samples VRAM and RSS, waits for 17.5 GB RAM and writes `runs\r3-gpu\<stamp>\logs\<name>.log` and `.samples`.
+4. Step runner: the round-3 `step.ps1` (adds a temperature sample and a 90 C abort), copied and re-pointed once. It runs one bounded command, samples VRAM, RSS and temperature, waits for 17.5 GB RAM and writes `runs\r3-gpu\<stamp>\logs\<name>.log` and `.samples`.
 
 ```powershell
 $S = (Get-Date).ToUniversalTime().ToString("yyyyMMdd-HHmmss"); $out = "runs/r3-gpu/$S"
 $Tools = "runs\r3-gpu\$S\tools"
-New-Item -ItemType Directory -Force $Tools, ".tmp\r3-gpu\os-temp", "runs\r3-gpu\$S\logs" | Out-Null
-(Get-Content runs\r2-final\20261003-191432\tools\step.ps1 -Raw).Replace('runs\r2-final\$Stamp', 'runs\r3-gpu\$Stamp').Replace('.tmp\final-gpu-a', '.tmp\r3-gpu') | Set-Content -Encoding utf8 "$Tools\step.ps1"
-Select-String -Path "$Tools\step.ps1" -Pattern 'r2-final|final-gpu-a'   # expect no match
+New-Item -ItemType Directory -Force $Tools, ".tmp\r3-gpu4\os-temp", "runs\r3-gpu\$S\logs" | Out-Null
+(Get-Content runs\r3-gpu\20261012-132720\tools\step.ps1 -Raw).Replace('r3-gpu3', 'r3-gpu4') | Set-Content -Encoding utf8 "$Tools\step.ps1"
+Select-String -Path "$Tools\step.ps1" -Pattern 'r3-gpu3|r2-final'   # expect no match
 ```
 
 ## 4. Profiles E (text-only) and B (reference arm), derived from the tracked INT example
 
-Do not use the older ignored `r3-gen-8gb.local.yaml`; it predates INT. Each flip must match exactly once. `tests/unit/test_r3_gpu_runbook_profiles.py` extracts `$flipsE` and `$flipsB` from this block, applies them as the loop below does, and loads both results with `load_runtime_settings`; keep the array syntax (`@("old", "new")`, backtick-n, no comments inside the arrays) or the test fails.
+The E, B and C locals were regenerated on 2026-10-13 from the current examples (`.tmp/local-profiles/report.md`; originals in `.tmp/local-profiles/backup/` until the PM accepts) and carry per-profile FLUX evidence, B's retrieval block and the measured generator batch. **Do not run the derivation block below over them**: it rewrites each file from the example and drops those lines, so it refuses to overwrite. The block stays as the tested, reproducible definition. Do not use the older ignored `r3-gen-8gb.local.yaml`; it predates INT. Each flip must match exactly once. `tests/unit/test_r3_gpu_runbook_profiles.py` extracts `$flipsE` and `$flipsB` from this block, applies them as the loop below does, and loads both results with `load_runtime_settings`; keep the array syntax (`@("old", "new")`, backtick-n, no comments inside the arrays) or the test fails.
 
 ```powershell
 $cfgD = "configs/dev.yaml"; $cfgE = "configs/evaluation/r3-gen-8gb-e2e.local.yaml"; $cfgB = "configs/evaluation/r3-gen-8gb-e2e-reference.local.yaml"
@@ -118,6 +114,7 @@ function Apply-Flips([string]$Text, $Flips) {
   foreach ($f in $Flips) { $n = ([regex]::Matches($Text, [regex]::Escape($f[0]))).Count; if ($n -ne 1) { throw "flip matched $n times: $($f[0].Substring(0,40))" }; $Text = $Text.Replace($f[0], $f[1]) }
   return $Text
 }
+foreach ($p in $cfgE, $cfgB) { if (Test-Path $p) { throw "$p exists and carries rebound evidence; move it aside deliberately" } }
 $utf8 = New-Object Text.UTF8Encoding($false)
 $tE = Apply-Flips ([IO.File]::ReadAllText("configs/evaluation/r3-gen-8gb.example.yaml")) $flipsE
 [IO.File]::WriteAllText($cfgE, $tE, $utf8)
@@ -126,99 +123,166 @@ $tE = Apply-Flips ([IO.File]::ReadAllText("configs/evaluation/r3-gen-8gb.example
 
 - **E** (text-only, always): the FLUX **listener** `images_generations.mode: qualification`, `generation_pipeline.enabled`, the FLUX **client** `request.mode: qualification`, enhancement `vlm`. The reference switches stay off: the committed listener has `worker_max_frame_bytes: 134217728`, below the 179,485,360 bytes a reference batch frame needs (body 67,108,864, batch 2; `minimum_reference_request_frame_bytes`), so enabling references there fails to load.
 - **B** (reference arm) = E plus the listener `reference_generation.enabled`, the client `reference_generation.enabled`, and `worker_max_frame_bytes: 268435456` (the value the committed Qwen listener uses for the same computation, example profile comment "R2 P4a"; the minimum above is exceeded). Both reference switches and the frame size move together or not at all.
-- Cloud stays off, `claude.enabled: false`, `correction.mode: off` (D2), `retrieval.mode: "off"` in E. Because B differs from E, rows 4-5 qualified under E do not cover B's listener; the D-acceptance assumption of section 2 narrows to the `images_generations` switch.
+- **Cloud (decisions 293-296, 299b, 301b):** E, B and C inherit `policy.allow_cloud: true`, `claude.enabled: true` and the Haiku 5.5 **planner** escalation: per-request trigger, one strict repair, verification, audit and enhancement roles off, `max_calls_per_job: 3`, `max_calls_per_day: 15` (the 8 GB share of 25 per API key; the H200 carries 10), `max_output_tokens: 8192`, and the USD guard (`claude.escalation.budget.usd`, even daily pacing) with `monthly_credit_usd` `'2026-10': 100.0` (one pot for dev and Vast, every request priced). From 2026-11-01 escalation is refused until a November credit row exists. The credential is a project-local file under `.secrets/` (do not open). Haiku calls therefore happen by default: read the ledger (`runs/claude-provider/call-ledger.sqlite3`) after each run and record the USD figures in `run-summary.json` `claude`. Gemini stays off (`gemini` is only in G3, section 6).
+- **Other switches:** `generation_pipeline.correction.mode: "off"` in E and B, `after_generation` in C; `generation_pipeline.retrieval.mode`: `"off"` in E and C, `auto` in B; `correction.review.relative_count_method: sam_cross_check` (method B) with `automatic_count_pass` **absent** until step 5a-a sets it; `correction.support_preview.same_instance_min_overlap: 0.5` (provisional, step 5a-b); `correction.edit_batching` `mode: batched`, 5 edits per request per route, `pass_timeout_seconds: 270.0`; managed VLM `context_size: 28672`, `max_output_tokens: 8192`.
+- D and B are qualified under their own profile and C shares E's reports (round-3 pattern, section 2); B differs from E in the listener frame size and the reference switches, so B cannot reuse E's service, HTTP or images-edit reports.
 
 ## 5. CPU preflight and requalification chain
 
-CPU preflight (console only). Until the chain has rebound the stale bindings, `doctor` and the digest checks are expected to report them:
+CPU preflight (console only). Until the chain has rebound the stale bindings, `doctor` and the composition check are expected to report them (section 2 probe):
 
 ```powershell
-$profiles = $cfgD, $cfgE
-& $py -m image_correction doctor --project-root . --config $cfgE
+$cfgC = "configs/evaluation/r3-gen-8gb-e2e-correction.local.yaml"; $profiles = $cfgD, $cfgE, $cfgB, $cfgC
+foreach ($c in $cfgE, $cfgB, $cfgC) { & $py -m image_correction doctor --project-root . --config $c }
 & $py scripts\verify_evidence_bindings.py --project-root . @profiles
 & $py scripts\check_evidence_composition.py --project-root . @profiles
 & $py -m image_correction.gemini_reference_smoke --host-check   # sole argument, zero cost
 ```
 
-Helpers (paste once, same session). `Step` stops the chain at the first failure; nothing is retried:
+Helpers (paste once, same session; the round-3 `gb3c.ps1` is the proven shape). `Step` stops the chain at the first failure; nothing is retried:
 
 ```powershell
-function Step([string]$Name, [int]$Timeout, [string]$ArgLine, [int]$Pre, [string]$Evidence) {
-  & powershell -NoProfile -File "$Tools\step.ps1" -Stamp $S -Name $Name -TimeoutSeconds $Timeout -ArgLine $ArgLine -PreSleepSeconds $Pre | Out-Null
+function Cool { $w = 0; $t = [int](((& nvidia-smi --query-gpu=temperature.gpu --format=csv,noheader,nounits) | Select-Object -First 1).Trim()); while ($t -ge 60 -and $w -lt 300) { Start-Sleep 10; $w += 10; $t = [int](((& nvidia-smi --query-gpu=temperature.gpu --format=csv,noheader,nounits) | Select-Object -First 1).Trim()) } }
+function Clear-Gpu { foreach ($i in 1..30) { $u = [int](((& nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits) | Select-Object -First 1).Trim()); if ($u -le 5) { break }; Start-Sleep 10 } }
+function Step([string]$Name, [int]$Timeout, [string]$ArgLine, [string]$Evidence) {
+  Cool
+  & powershell -NoProfile -File "$Tools\step.ps1" -Stamp $S -Name $Name -TimeoutSeconds $Timeout -ArgLine $ArgLine -PreSleepSeconds 0 | Out-Null
   $code = $LASTEXITCODE
   if ($code -ne 0 -or -not (Test-Path $Evidence)) { throw "FAILED $Name (exit $code, evidence $Evidence)" }
+  Clear-Gpu
 }
-function Rebind([string]$New, [string]$OldD, [string]$OldE = $OldD) {
-  if ($OldD -eq $OldE) { $groups = ,@($OldD, @("$cfgD=1", "$cfgE=1")) } else { $groups = @(@($OldD, @("$cfgD=1")), @($OldE, @("$cfgE=1"))) }
-  foreach ($g in $groups) {
-    $a = @("scripts\r3_e2e\rebind_evidence.py", "--project-root", ".", "--old", $g[0], "--new", $New)
-    foreach ($t in $g[1]) { $a += @("--target", $t) }
-    & $py @a; if ($LASTEXITCODE -ne 0) { throw "rebind refused for $New" }
-  }
+function RebindTo([string]$New, [string]$Old, [string[]]$Targets) {
+  $a = @("scripts\r3_e2e\rebind_evidence.py", "--project-root", ".", "--old", $Old, "--new", $New)
+  foreach ($t in $Targets) { $a += @("--target", "$t=1") }
+  & $py @a; if ($LASTEXITCODE -ne 0) { throw "rebind refused for $New" }
 }
-function Redirect([string]$OldDir, [string]$NewDir) {
-  & $py scripts\r3_e2e\rebind_evidence.py --project-root . --output-dir $OldDir $NewDir --target "$cfgD=1" --target "$cfgE=1"
-  if ($LASTEXITCODE -ne 0) { throw "redirect refused for $NewDir" }
+function Redirect([string]$OldDir, [string]$NewDir, [string[]]$Targets) {
+  $a = @("scripts\r3_e2e\rebind_evidence.py", "--project-root", ".", "--output-dir", $OldDir, $NewDir)
+  foreach ($t in $Targets) { $a += @("--target", "$t=1") }
+  & $py @a; if ($LASTEXITCODE -ne 0) { throw "redirect refused for $NewDir" }
 }
-$s3 = "runs/r2-final/20261003-191432"; $s5 = "runs/r2-final/20261005-071500"; $s6 = "runs/r2-final/20261006-122105"; $r3r = "runs/r3-ready-8gb"
-$src = "runs/e2e-white-mug-20260923/source.png"
+$s1 = "runs/r3-gpu/20261011-025305"; $s3 = "runs/r3-gpu/20261012-132720"
+$src = "runs/e2e-white-mug-20260923/source.png"; $srcSha = "61188190fad1f43a4ced71ea9bf4f8c7caa63ca916ee90edbfca5f783b171eb9"
+$eLike = @($cfgE, $cfgC)
 ```
 
-`scripts/r3_e2e/rebind_evidence.py` (tracked, tested; replaces R2's `rebind.py`/`setdir.py`, which hardcode `configs/dev.yaml`) rewrites each `*_evidence_path` and the digest line below it in every named profile, all or nothing, and refuses any count other than the expected one.
-
-Rows 1, 2, 4, 5, 14 are spelled out (arguments from the R2 final logs and `tasks/R3_READY_8GB_TASK.md`). For rows 3 and 6-13 take the `ArgLine` of the same-numbered `Step` in `runs/r2-final/20261005-071500/tools/chain.ps1` verbatim (sources, seeds, strengths and the `$ref0`/`$ref1` variables are defined at its top; copy them too), substituting only `$out`; timeout/pre-sleep: row 3 2400/0, 6 2400/300, 7 3000/300, 8 4200/300, 9 3000/300, 10 4200/300, 11 5400/300, 11b 4200/300, 12 3600/300, 13 3600/300.
+`scripts/r3_e2e/rebind_evidence.py` (tracked, tested) rewrites each `*_evidence_path` and the digest line below it in every named profile, all or nothing, and refuses any count other than the expected one (`PROFILE=1`). The old paths in the chain are the ones the profiles bind today (section 2 table); the helper refuses a path that occurs a different number of times. Group the targets by identical old path, as below.
 
 ```powershell
-# 1 SDXL base
-Step "01-sdxl-base-manifest" 600 "-m|image_correction|editor-live-smoke-manifest|--project-root|.|--config|$cfgD|--service-id|sdxl-editor|--source-image|$src|--manifest|$out/sdxl-base-request-manifest.json" 0 "$out/sdxl-base-request-manifest.json"
-Step "01-sdxl-base" 1200 "-m|image_correction|editor-live-smoke|--project-root|.|--config|$cfgD|--request-manifest|$out/sdxl-base-request-manifest.json|--output-dir|$out/sdxl-base|--confirm-live" 300 "$out/sdxl-base/sdxl-editor-qualification.json"
-Rebind "$out/sdxl-base/sdxl-editor-qualification.json" "$s3/sdxl-base/sdxl-editor-qualification.json"
-# 2 SDXL service
-Step "02-sdxl-service" 900 "-m|image_correction|sdxl-service-qualification|--project-root|.|--config|$cfgD|--route-id|sdxl|--base-report|$out/sdxl-base/sdxl-editor-qualification.json|--output-dir|$out/sdxl-service|--confirm-live" 300 "$out/sdxl-service/sdxl-editor-service-concurrency.json"
-Rebind "$out/sdxl-service/sdxl-editor-service-concurrency.json" "$s3/sdxl-service/sdxl-editor-service-concurrency.json"
-# 3 SDXL images-edit: chain.ps1 row 3 -> Rebind "$out/sdxl-images-edit/images-edit-capability.json" "$s6/sdxl-images-edit/images-edit-capability.json"
-# 4 FLUX base, under E (R3-READY source and prompt)
-Step "04-flux-base" 1500 "-m|image_correction|flux2-live-qualification|--project-root|.|--config|$cfgE|--route-id|flux2-klein|--source-image|runs/r2-wp5-flux-base-v2/source.png|--prompt|Replace the masked region with a plain blue ceramic cup.|--output-dir|$out/flux-base|--confirm-live" 300 "$out/flux-base/flux2-qualification.json"
-Rebind "$out/flux-base/flux2-qualification.json" "$s3/flux-base/flux2-qualification.json" "$r3r/flux-base/flux2-qualification.json"
-# 5 FLUX service, under E, consumes the rebound base report
-Step "05-flux-service" 900 "-m|image_correction|flux2-service-qualification|--project-root|.|--config|$cfgE|--route-id|flux2-klein|--base-report|$out/flux-base/flux2-qualification.json|--output-dir|$out/flux-service|--confirm-live" 300 "$out/flux-service/flux2-service-concurrency.json"
-Rebind "$out/flux-service/flux2-service-concurrency.json" "$s3/flux-service/flux2-service-concurrency.json" "$r3r/flux-service/flux2-service-concurrency.json"
-# 6 FLUX HTTP: Redirect first, chain.ps1 row 6, then Rebind
-Redirect "$s6/flux-http" "$out/flux-http"
-#   Rebind "$out/flux-http/flux2-http-qualification.json" "$s6/flux-http/flux2-http-qualification.json"
-# 7 chain.ps1 row 7 -> "$s6/flux-images-edit/images-edit-capability.json"
-# 8-9, 12 Qwen base/service: "$s5/qwen-base-1536x1024/qwen21-qualification.json", "$s5/qwen-service-1536x1024/qwen21-service-concurrency.json", "$s5/qwen-base-2048/qwen21-qualification.json"
-# 10 Redirect "$s6/qwen-http" "$out/qwen-http", chain.ps1 row 10, Rebind "$out/qwen-http/qwen21-http-qualification.json" "$s6/qwen-http/qwen21-http-qualification.json"
-# 11, 11b, 13: "$s6/qwen-images-edit/...", "$s6/qwen-base-images-edit/...", "$s6/qwen-2048-images-edit/..." (images-edit-capability.json)
-# 14 Embedding: evidence only, no profile binds it, so no Rebind (timeout is a preparer choice; no wall time was recorded)
-Step "14-embedding" 1800 "-m|image_correction|embedding-live-smoke|--project-root|.|--config|$cfgD|--output-dir|$out/embedding|--confirm-live" 300 "$out/embedding/embedding-live-smoke-v3.json"
+# 4 FLUX base: D under D; E (shared by B and C) under E. Source and prompt as in R3-READY.
+Step "04d-flux-base-D" 1500 "-m|image_correction|flux2-live-qualification|--project-root|.|--config|$cfgD|--route-id|flux2-klein|--source-image|runs/r2-wp5-flux-base-v2/source.png|--prompt|Replace the masked region with a plain blue ceramic cup.|--output-dir|$out/flux-base-d|--confirm-live" "$out/flux-base-d/flux2-qualification.json"
+RebindTo "$out/flux-base-d/flux2-qualification.json" "$s1/flux-base-d/flux2-qualification.json" @($cfgD)
+Step "04-flux-base-E" 1500 "-m|image_correction|flux2-live-qualification|--project-root|.|--config|$cfgE|--route-id|flux2-klein|--source-image|runs/r2-wp5-flux-base-v2/source.png|--prompt|Replace the masked region with a plain blue ceramic cup.|--output-dir|$out/flux-base|--confirm-live" "$out/flux-base/flux2-qualification.json"
+RebindTo "$out/flux-base/flux2-qualification.json" "$s1/flux-base/flux2-qualification.json" @($cfgE, $cfgB, $cfgC)
+# 5 FLUX service: E (also C), D, B each under its own profile, each consuming its own base report
+Step "05-flux-service-E" 900 "-m|image_correction|flux2-service-qualification|--project-root|.|--config|$cfgE|--route-id|flux2-klein|--base-report|$out/flux-base/flux2-qualification.json|--output-dir|$out/flux-service|--confirm-live" "$out/flux-service/flux2-service-concurrency.json"
+RebindTo "$out/flux-service/flux2-service-concurrency.json" "$s3/flux-service/flux2-service-concurrency.json" $eLike
+Step "05d-flux-service-D" 900 "-m|image_correction|flux2-service-qualification|--project-root|.|--config|$cfgD|--route-id|flux2-klein|--base-report|$out/flux-base-d/flux2-qualification.json|--output-dir|$out/flux-service-d|--confirm-live" "$out/flux-service-d/flux2-service-concurrency.json"
+RebindTo "$out/flux-service-d/flux2-service-concurrency.json" "$s3/flux-service-d/flux2-service-concurrency.json" @($cfgD)
+Step "05b-flux-service-B" 900 "-m|image_correction|flux2-service-qualification|--project-root|.|--config|$cfgB|--route-id|flux2-klein|--base-report|$out/flux-base/flux2-qualification.json|--output-dir|$out/flux-service-b|--confirm-live" "$out/flux-service-b/flux2-service-concurrency.json"
+RebindTo "$out/flux-service-b/flux2-service-concurrency.json" "$s3/flux-service-b/flux2-service-concurrency.json" @($cfgB)
+# 6 FLUX HTTP: Redirect the profile's output_directory first, then qualify, then Rebind
+Redirect "$s3/flux-http" "$out/flux-http" @($cfgD)
+Step "06-flux-http-D" 2400 "-m|image_correction|flux2-http-qualification|--project-root|.|--config|$cfgD|--route-id|flux2-klein|--prompt|Paint the mug cobalt blue.|--seed-a|11|--seed-b|12|--confirm-live" "$out/flux-http/flux2-http-qualification.json"
+RebindTo "$out/flux-http/flux2-http-qualification.json" "$s3/flux-http/flux2-http-qualification.json" @($cfgD)
+Redirect "$s3/flux-http-e" "$out/flux-http-e" $eLike
+Step "06e-flux-http-E" 2400 "-m|image_correction|flux2-http-qualification|--project-root|.|--config|$cfgE|--route-id|flux2-klein|--prompt|Paint the mug cobalt blue.|--seed-a|11|--seed-b|12|--confirm-live" "$out/flux-http-e/flux2-http-qualification.json"
+RebindTo "$out/flux-http-e/flux2-http-qualification.json" "$s3/flux-http-e/flux2-http-qualification.json" $eLike
+Redirect "$s3/flux-http-b" "$out/flux-http-b" @($cfgB)
+Step "06b-flux-http-B" 2400 "-m|image_correction|flux2-http-qualification|--project-root|.|--config|$cfgB|--route-id|flux2-klein|--prompt|Paint the mug cobalt blue.|--seed-a|11|--seed-b|12|--confirm-live" "$out/flux-http-b/flux2-http-qualification.json"
+RebindTo "$out/flux-http-b/flux2-http-qualification.json" "$s3/flux-http-b/flux2-http-qualification.json" @($cfgB)
+# 7 FLUX images-edit
+$ie = "-m|image_correction.images_edit_qualification|--project-root|.|--route-id|flux2-klein-images-edit|--source|$src|--source-sha256|$srcSha|--prompt|Paint the mug cobalt blue.|--seed|20260926|--strength|0.6|--concurrent-rounds|3|--poll-milliseconds|200"
+Step "07-flux-images-edit-D" 3000 "$ie|--config|$cfgD|--output-dir|$out/flux-images-edit" "$out/flux-images-edit/images-edit-capability.json"
+RebindTo "$out/flux-images-edit/images-edit-capability.json" "$s3/flux-images-edit/images-edit-capability.json" @($cfgD)
+Step "07e-flux-images-edit-E" 3000 "$ie|--config|$cfgE|--output-dir|$out/flux-images-edit-e" "$out/flux-images-edit-e/images-edit-capability.json"
+RebindTo "$out/flux-images-edit-e/images-edit-capability.json" "$s3/flux-images-edit-e/images-edit-capability.json" $eLike
+Step "07b-flux-images-edit-B" 3000 "$ie|--config|$cfgB|--output-dir|$out/flux-images-edit-b" "$out/flux-images-edit-b/images-edit-capability.json"
+RebindTo "$out/flux-images-edit-b/images-edit-capability.json" "$s3/flux-images-edit-b/images-edit-capability.json" @($cfgB)
 ```
 
-For rows 3 and 6-13 the pattern is `Step "NN-name" <timeout> "<ArgLine>" <pre> "$out/<dir>/<report>"` then `Rebind "$out/<dir>/<report>" "<old path of the table>"`, where `<dir>` is the last-but-one segment of the old path. Order: 1, 2, 3 (SDXL); 4, 5, 6, 7 (FLUX); 8, 9, 10, 11 (+11b); 12, 13; 14. After each family `nvidia-smi` must show 0 MiB and no compute apps. The step logs carry the VRAM and RSS peaks for the inventory.
+Timeouts are the round-3 values. Order: 4, 5, 6, 7 (the families may run as separate sessions, as round 3 did); after each family `nvidia-smi` must show 0 MiB and no compute apps. The step logs carry the VRAM, RSS and temperature peaks for the inventory.
 
-Verify afterwards (expect no `MISMATCH`, `MISSING`, `UNBOUND`):
+**7b FLUX global images-edit (new, decision 300; `tasks/R3_MASKFREE_ROUTES_TASK.md`, "Attempt 2: GPU steps"; all unmeasured and `not_run` until the PM runs them).** The route is inert in every profile (`flux_global_edit.mode: disabled`, placeholder evidence). Per profile that is qualified (D and E first; check B and C by composition and qualify B too if it rejects E's report, the round-3 pattern):
+
+1. By hand, set the listener `flux_global_edit.mode: qualification` in the profile (`editor.local_services.flux2-klein`).
+2. `Step "07g-flux-global-E" 3000 "-m|image_correction.flux2_global_edit_qualification|--project-root|.|--config|$cfgE|--route-id|flux2-klein-global-images-edit|--source|$src|--source-sha256|$srcSha|--output-dir|$out/flux-global-e|--prompt|Paint the mug cobalt blue.|--seed|20260926|--poll-milliseconds|200" "$out/flux-global-e/images-edit-capability.json"` (arguments from the driver's CLI; timeout and prompt are preparer choices, no wall time exists). It also writes `global-edit-listener-evidence.json`.
+3. By hand, set `flux_global_edit.mode: qualified` with that evidence path and digest; replace the placeholder route evidence path and zero digest with `images-edit-capability.json` (try `RebindTo` with `--old runs/r3-gpu/pending/flux-global-images-edit/images-edit-capability.json`; whether the helper accepts a placeholder is unverified, edit by hand if it refuses); set `production_qualification: live_endpoint`, service `production_eligible: true`, `evaluation_only: false`.
+4. The order change to `[flux2-klein-global-images-edit, flux2-klein-images-edit]` is **not** part of this step (P3).
+
+Verify afterwards (expect no `MISMATCH`, `MISSING`, `UNBOUND`; the composition check should keep only the SDXL and Qwen rows, 7 per profile, stale by design):
 
 ```powershell
 & $py scripts\verify_evidence_bindings.py --project-root . @profiles
 & $py scripts\check_evidence_composition.py --project-root . @profiles
-& $py -m image_correction doctor --project-root . --config $cfgD
-& $py -m image_correction doctor --project-root . --config $cfgE
+foreach ($c in $profiles) { & $py -m image_correction doctor --project-root . --config $c }
 ```
 
 Evidence: `runs/r3-gpu/<stamp>/<step>/*.json` and `logs/`. A failed step is reported as failed, never retried silently.
 
+## 5a. Count and edit measurements (decisions 295-307; R-073, R-249, R-252, R-253)
+
+Dependency order; each step needs the previous one. Nothing here is run yet, and no driver marks a result as quality-accepted (`quality.judged: false`; the user judges).
+
+**(a) Count-verifier qualification (R-073).** Qualify the profile's verification route for counting (the managed Qwen3.5-2B VLM; the Claude verification role is off in E, B and C). Set (`tasks/R3_COUNT_FIX_TASK.md:155`): digit, Han and English word numerals ("three", "twenty-one", "a hundred and one"), lenient forms ("at least 3", "no more than 2", relative, unquantified), multiplier and unreadable texts ("two dozen", "three pairs", ordinals, above 999) and non-English numerals ("drei", "ba"), each with surplus, deficit and match images, pre-registered, with a Clopper-Pearson upper bound on the false-pass rate per route. No runner or registered set exists yet (P2), so this step is `not_run`. Only after a pass, add the key to the round's profiles (E, B, C; newline-agnostic, one anchor each; rerun `doctor` on each):
+
+```powershell
+$utf8 = New-Object Text.UTF8Encoding($false); $rx = [regex]'(?m)^(    relative_count_method: sam_cross_check)(\r?)$'
+foreach ($c in $cfgE, $cfgB, $cfgC) {
+  $x = [IO.File]::ReadAllText($c)
+  if ($rx.Matches($x).Count -ne 1 -or $x.Contains('automatic_count_pass')) { throw "$c : need exactly one anchor and no existing key" }
+  [IO.File]::WriteAllText($c, $rx.Replace($x, '$1$2' + "`n    automatic_count_pass: count_verified" + '$2'), $utf8)
+}
+```
+
+Method B (decision 304) is inactive without this key. If the qualification fails or does not run, leave the key unset and run both method arms of (d) anyway: every relative-count job ends unverified and the report must say `undetermined`, never a pass.
+
+**(b) Calibrate `correction.support_preview.same_instance_min_overlap`** (0.5 is provisional, R3-COUNT-SAME-TARGET) on live SAM 3 masks of touching, nested and occluded objects: for each pair, the intersection over the smaller mask of the two instances SAM returns for one physical object and for two neighbouring objects. Record the measured separating value in the task file; changing the tracked default is a later PM change. Needs the SAM service on the dev GPU (one heavy model at a time, section 7) and sources with known instance counts; a small set of user-confirmed images is a PM input.
+
+**(c) Edit-batching pass timing (R-252).** Run prompts that carry 6 or more edits (6 edits = 3 + 3, 11 = 4 + 4 + 3 at the default 5 per request) through the edit flow of (d) and read the per-pass stage timings (scopes `pass-N`, `whole`; editor and `visual_verify`) against `correction.edit_batching.pass_timeout_seconds` (270.0 in E/B/C) and the candidate deadline (`candidate_timeout_seconds` 1400.0). Risk recorded at design time: 270 s is below the FLUX Images Edit transport bound of 480 s, so a slower pass ends `TIMED_OUT` (fail closed); round 3 needed 522-598 s for three concurrent images-edit rounds. No prompt of the draft set has 6 edits (P1).
+
+**(d) Method comparison (R-253, R-249).** Same prompt set under method B (default) and method A, two flows:
+
+- **Edit flow, PENDING USER APPROVAL (P1).** No edit run starts before the user registers the set (draft `.tmp/pm-state/edit-prompt-set-proposal.md`; `configs/evaluation/r3-e2e-edit-plan.example.json` refuses zero digests). The edit driver refuses a profile whose generation pipeline is enabled, so derive two edit profiles from the rebound C after the chain: X = C with `generation_pipeline.enabled: false`, XA = X with `relative_count_method: unverified`.
+- **Generation flow.** Arm C of section 7 twice on the same plan: profile C (method B) and CA = C with `relative_count_method: unverified`.
+
+```powershell
+$cfgX = "configs/evaluation/r3-gen-8gb-e2e-edit.local.yaml"; $cfgXA = "configs/evaluation/r3-gen-8gb-e2e-edit-a.local.yaml"; $cfgCA = "configs/evaluation/r3-gen-8gb-e2e-correction-a.local.yaml"
+function Derive([string]$From, [string]$To, [string]$Pattern, [string]$Replacement) {
+  $x = [IO.File]::ReadAllText($From); $rx = [regex]$Pattern
+  if ($rx.Matches($x).Count -ne 1) { throw "$From : pattern matched $($rx.Matches($x).Count) times" }
+  [IO.File]::WriteAllText($To, $rx.Replace($x, $Replacement), (New-Object Text.UTF8Encoding($false)))
+}
+Derive $cfgC $cfgX '(?m)^(generation_pipeline:\r?\n  enabled: )true' '${1}false'
+Derive $cfgX $cfgXA '(?m)^(    relative_count_method: )sam_cross_check' '${1}unverified'
+Derive $cfgC $cfgCA '(?m)^(    relative_count_method: )sam_cross_check' '${1}unverified'
+foreach ($c in $cfgX, $cfgXA, $cfgCA) { & $py -m image_correction doctor --project-root . --config $c }
+```
+
+Run each arm with its own `--run-id` (`x-b-$S`, `x-a-$S`, `c-b-$S`, `c-a-$S`) in the section 7 order (sampler, FLUX listener on the arm's profile, for edit runs the in-process driver without `--service-client`; `correction-serve` for the generation arm). Then one comparison spec per flow (a spec never mixes flows; `state` is `cold`: the dev profiles unload each model when its queue drains, so the warm 40 s target of R-249 is not what the 8 GB run measures, and the verdict is informational there; labels `null` until the user labels the outputs):
+
+```powershell
+New-Item -ItemType Directory -Force "$out/method-comparison" | Out-Null
+# spec-edit.json / spec-generation.json: copy configs/evaluation/method-comparison-spec.example.json, set the two run folders
+& $py scripts\r3_e2e\method_comparison_report.py --project-root . --spec "$out/method-comparison/spec-edit.json" --output "$out/method-comparison/edit"
+& $py scripts\r3_e2e\method_comparison_report.py --project-root . --spec "$out/method-comparison/spec-generation.json" --output "$out/method-comparison/generation"
+```
+
+Report p50 and p95 for the passed jobs (`normal_path`, the R-249 path) and for all jobs against the 40 s target, with each verdict (`met`, `not_met`, `undetermined`, `not_comparable`) and its warnings (`small_n`, `censored_latency`, ...), plus pass and unverified rates. The false-pass rate (R-218) is measured only when the user has labelled every automatic pass (`method-comparison-labels/1`); otherwise it is reported as not measured.
+
+**(e) Existing arms and timings.** Arms E, B and C stay as in section 7. Every job now records its stage timings: generation `timing.json` keeps the enhancement stage (decision 250b), edit-flow `timing.json` holds each final report's `stage_timings` (editor, `visual_verify`, `identity_verify`, SAM source count), and for arm C they are in the server's correction store (`FINAL_REPORT`), not in the generation e2e report. Give them to the user for the latency work (R-249).
+
+**(f) VLM context 28672 (decision 301a).** Read the VLM-only VRAM plateau of the first stage of an arm E job in `vram.csv` (the lease serialises the VLM before the listener loads) and compare it with 2,328 MiB at context 16,384 (`docs/dev-8gb.md`); a load failure at 28672 is a defect to report, never a silent clamp.
+
 ## 6. Gemini (decision 252: at most 5 successful image calls)
 
-Verified from source, `docs/editors.md` and the read-only canonical ledger `.tmp/gemini-call-ledger.sqlite3` (no secrets opened):
+Verified from source, `docs/editors.md`, `tasks/R3_GPU_ROUND3_TASK.md` step 8 and the read-only ledgers (no secrets opened):
 
-- `gemini_reference_smoke` is 5 sequential calls plus 1 reserve; `--max-calls` caps `reference_evidence` **reservations**, and a failed call still counts, so a cap of 5 can stop before 5 successes.
-- The six-call allocation is not renewable without a new budget decision (`docs/editors.md`: "the six-call allocation is not renewable by itself"); the ledger already shows 3 `reference_evidence` calls completed.
-- The generation ledger likewise counts every reservation, failures included, and reserved-but-unsent slots stay counted (fail closed). `max_calls_total: 5` therefore does not guarantee 5 successes.
-
-D1 (decision 257): run the Gemini generation smoke below, at most 5 successful image calls; `gemini-reference` is `not_run: needs a new user budget decision and an allocation path the code does not offer`.
-
-- The reference requalification cannot start with the current code, so five more calls would not help: the matrix refuses to run unless the reference role is fresh (`gemini_reference_smoke.py:793-794`, `ledger_used_before == 0`), the canonical ledger already holds 3 completed `reference_evidence` calls against the hard cap of 6 (`GEMINI_REFERENCE_EVIDENCE_CALL_LIMIT`, `gemini_call_ledger.py:40`), and first provisioning refuses a spent role and the existing namespace `.tmp/gemini-reference-evidence-v2/`. Status: `not_run: needs a new user budget decision and an allocation path the code does not offer`.
-- Generation smoke (approved, decision 257): copy E to an ignored profile and apply `configs/overlays/gemini-generator.example.yaml` by hand: `policy.allow_cloud: true`, the registered `gemini` generator with `max_calls_per_job: 4`, `max_calls_total: 5`, a fresh `call_ledger_path`. The overlay sets `generation_pipeline.enabled: false`; the derived profile must set it **true**. The credential is a project-local file under `.secrets/` loaded by project Python; do not open it. Run `run_generation_e2e.py` with `configs/evaluation/r3-e2e-gemini-smoke-plan.example.json` (one case, one image). The driver refuses a plan whose worst case exceeds `gemini_success_budget`, counts successes by provider response id and aborts on overspend. The PM records the successful calls in `tasks/STATUS.md`.
+- The generation ledger `.tmp/gemini-generation-call-ledger-r3batch.sqlite3` counts every reservation, failures and reserved-but-unsent slots included (fail closed), so `max_calls_total: 5` does not guarantee 5 successes. Round 3 used 1 successful call (2 of 5 used across rounds, **3 left**, STATUS).
+- D1 (decision 257): the Gemini **generation** smoke may use the 3 remaining calls; the plan's `gemini_success_budget` must not exceed 3.
+- `gemini-reference` (the `gemini_reference_smoke` matrix) stays `not_run: needs a new user budget decision and an allocation path the code does not offer`: it refuses to start unless the reference role is fresh (`gemini_reference_smoke.py:793-794`, `ledger_used_before == 0`), the canonical ledger `.tmp/gemini-call-ledger.sqlite3` holds 3 completed `reference_evidence` calls against the hard cap of 6 (`GEMINI_REFERENCE_EVIDENCE_CALL_LIMIT`, `gemini_call_ledger.py:40`; "not renewable by itself", `docs/editors.md`), and first provisioning refuses a spent role and the namespace `.tmp/gemini-reference-evidence-v2/`. Its hash-scoped manifest is stale like the others; it stays stale on this host.
+- Profile G3 (`configs/evaluation/r3-gen-8gb-e2e-gemini.g3.local.yaml`, ignored) is the pre-rebind E plus `configs/overlays/gemini-generator.example.yaml` (`policy.allow_cloud: true`, the registered `gemini` generator with `max_calls_per_job: 4`, `max_calls_total: 5`, the r3batch ledger); the credential is a project-local file under `.secrets/` (do not open). Its header comment still says "Claude escalation stays off" and its FLUX evidence is E's old paths; the smoke starts no listener, but the chain rebinds E, so re-derive G3 from the rebound E (same overlay, `generation_pipeline.enabled: true`) or edit its evidence lines, and run `doctor` (PM decision, P5).
+- Run `run_generation_e2e.py` with a copy of `configs/evaluation/r3-e2e-gemini-smoke-plan.example.json` (one case, one image; set `gemini_success_budget` to at most 3 and the `output_root`). The driver refuses a plan whose worst case exceeds the budget, counts successes by provider response id and aborts on overspend. The PM records the calls in `tasks/STATUS.md`.
 
 ## 7. 8 GB end-to-end generation
 
@@ -227,7 +291,7 @@ Residency on the 8,151 MiB board: the FLUX listener peaked at 6,110 MiB (R2 WP5)
 Arms (the default plan's five prompts are text-only, so references are exercised only by arm B):
 
 - **Arm A, text-only (always):** profile E, plan `configs/evaluation/r3-e2e-generation-plan.example.json` (e2e-001/006/022/027/033).
-- **Arm B, reference prompts:** plan `configs/evaluation/r3-e2e-generation-reference-plan.example.json` (e2e-041 Basenji, 042 hoopoe, 044 Nyckelharpa, registered prompts). It needs an approved, activated knowledge index; without one, jobs are capped `retrieval_unavailable` and generate text-only, so arm B is `not_run: no approved index` and the reference switches stay unexercised. The canonical `data/knowledge/` has no store or index yet; `data/private/r3-e2e/knowledge-import/` holds 285 records and 39 assets. Import, **review and approval by a curator** (an agent never approves), index build and activation go through the knowledge API (`POST /imports/validate`, `POST /imports`, `GET /reviews`, `POST /reviews/{id}/decisions`, `POST /index/builds`, `POST /index/builds/{id}/activate` with `If-Match`) or the curator SPA. Profile B is `$cfgB` from section 4 (E plus both reference switches and `worker_max_frame_bytes: 268435456`) with additionally `knowledge.auto_bundle.enabled: true`, a `generation_retrieval` principal whose `api_key_file` is a direct child of `.secrets/` (do not open it), `generation_pipeline.retrieval.mode: auto`, `keyword_source: original` and the `retrieval.knowledge` client block (fields as in `tests/unit/test_generation_retrieval.py:113`, `base_url` `http://127.0.0.1:8092`, byte limits sized to the approved assets); `doctor` validates it. Start `knowledge-serve` (8092) and `embedding-serve` (8093) with `--project-root . --config <profile B>` the same way as the listener below.
+- **Arm B, reference prompts:** plan `configs/evaluation/r3-e2e-generation-reference-plan.example.json` (e2e-041 Basenji, 042 hoopoe, 044 Nyckelharpa, registered prompts). It needs an approved, activated knowledge index; without one, jobs are capped `retrieval_unavailable` and generate text-only, so arm B is `not_run: no approved index` and the reference switches stay unexercised. Round 3: index build and activation were `not_run` (credential-policy blocker) and arm B ran once with 0 of 8 jobs completed (`ledger_untrusted`, retrieval never reached). `data/private/r3-e2e/knowledge-import/` holds 285 records and 39 assets. Import, **review and approval by a curator** (an agent never approves), index build and activation go through the knowledge API (`POST /imports/validate`, `POST /imports`, `GET /reviews`, `POST /reviews/{id}/decisions`, `POST /index/builds`, `POST /index/builds/{id}/activate` with `If-Match`) or the curator SPA. Profile B is `$cfgB` from section 4 (E plus both reference switches and `worker_max_frame_bytes: 268435456`) with additionally `knowledge.auto_bundle.enabled: true`, a `generation_retrieval` principal whose `api_key_file` is a direct child of `.secrets/` (do not open it), `generation_pipeline.retrieval.mode: auto`, `keyword_source: original` and the `retrieval.knowledge` client block (fields as in `tests/unit/test_generation_retrieval.py:113`, `base_url` `http://127.0.0.1:8092`, byte limits sized to the approved assets); `doctor` validates it. Start `knowledge-serve` (8092) and `embedding-serve` (8093) with `--project-root . --config <profile B>` the same way as the listener below.
 
 The driver runs the pipeline in-process and its FLUX generator only connects to `http://127.0.0.1:8101/v1`; it does **not** start or stop that listener. The managed Qwen3.5-2B VLM is owned in-process by the driver's runtime and closed by it. Start the listener with the exact R3-READY command, health-check it, and stop only the PIDs started here (never kill by name):
 
@@ -248,7 +312,7 @@ Release checks (always): `Get-NetTCPConnection -LocalPort 8101,8092,8093 -ErrorA
 
 Plan facts: 5 prompts, `n: 2`, 60 s between jobs, 3,600 s per job and 14,400 s per run (edit a copy of the plan; the driver does not retry). Evidence: `runs/r3-e2e-8gb/<run_id>/` (`environment.json`, `plan.json`, `run-summary.json`, per case `job.json`, `terminal.json`, `timing.json`, `calls.json`, `candidates/`, `deliverable.*`). Enhancement stage (decision 250b): `timing.json` holds `vlm_load_seconds`, `gpu_lease_wait_seconds`, `rewrite_call_seconds`, `local_total_seconds`; give them to the user for the deadline choice.
 
-**Arm C, correction-on over HTTP (D2; `not_run` until run live).** Profile C is E derived from `configs/evaluation/r3-gen-8gb-correction.example.yaml` (the same text as the INT example except `generation_pipeline.correction.mode: after_generation` and `provider_profile_id: flux2-klein-images-edit`), so the four `$flipsE` flips apply to it unchanged (`tests/unit/test_r3_gpu_runbook_profiles.py` loads the result): `$cfgC = "configs/evaluation/r3-gen-8gb-e2e-correction.local.yaml"`, `[IO.File]::WriteAllText($cfgC, (Apply-Flips ([IO.File]::ReadAllText("configs/evaluation/r3-gen-8gb-correction.example.yaml")) $flipsE), $utf8)`; run `doctor` on it. `correction-serve` loads the whole profile in one process, hosting the generation and correction jobs on one loopback listener (127.0.0.1:8070, development actor, no key, as `configs/evaluation/r3-gen-8gb-correction-client.example.yaml` expects); the FLUX listener of the profile still runs as above on 8101 and the driver does not start it. Correction needs the `correction.providers` entries the example already carries (SAM 3 and the managed VLM are loaded by that process on demand, under the host GPU lease, and unloaded when idle).
+**Arm C, correction-on over HTTP (D2; ran once in round 3: 0 of 5 jobs trusted, `tasks/R3_GPU_ROUND3_TASK.md`; the rebound profile has to run again).** Profile C is the existing `$cfgC` (section 5; `configs/evaluation/r3-gen-8gb-e2e-correction.local.yaml`, regenerated 2026-10-13 from `configs/evaluation/r3-gen-8gb-correction.example.yaml`, which differs from the INT example by `generation_pipeline.correction.mode: after_generation` and `provider_profile_id: flux2-klein-images-edit`); do not re-derive it over the file. `correction-serve` loads the whole profile in one process, hosting the generation and correction jobs on one loopback listener (127.0.0.1:8070, development actor, no key, as `configs/evaluation/r3-gen-8gb-correction-client.example.yaml` expects); the FLUX listener of the profile still runs as above on 8101 and the driver does not start it. Correction needs the `correction.providers` entries the example already carries (SAM 3 and the managed VLM are loaded by that process on demand, under the host GPU lease, and unloaded when idle).
 
 Order, one heavy model at a time (all steps are unverified assumptions until the sampler shows the peaks): start the sampler and the FLUX listener exactly as in the block above; start `correction-serve` (`& $py -B -m image_correction correction-serve --project-root . --config $cfgC`, `Start-Process -PassThru -WindowStyle Hidden`, logs under `$run`), poll `http://127.0.0.1:8070/health/live`, and keep `Invoke-RestMethod http://127.0.0.1:8070/v1/generation/service-info` (authenticated; add the key only if the profile sets one) as evidence; then
 
@@ -260,8 +324,12 @@ then `taskkill /PID` the correction-serve, listener and sampler PIDs started her
 
 Driver exit codes: **0** every case `completed`; **1** the run finished but some case did not end `completed` or was skipped (a finished run to read, not an error); **2** refused or failed setup (a JSON line names the reason); **3** unexpected runtime error: one stdout line `{"status": "error", "error_class": ...}` plus, when the run folder exists, a `run-summary.json` with `abort_code: unexpected_error` and `incomplete`. Treat 3 as a defect to report. No code says the quality is accepted (`quality.judged: false`); the user judges against the pre-registered criteria.
 
+**Cloud reporting (decisions 293-296, 301b).** Escalation is on in E, B and C (section 4), so every arm can spend Haiku calls: before and after each arm read `runs/claude-provider/call-ledger.sqlite3` read-only (the day's count against 15, per job against 3, USD against the 100.0 credit) and report the figures with `run-summary.json` `claude`. For arm C the ledger is the server's (the driver reports `not_configured`). A refused escalation (cap, USD, or a missing credit row from 2026-11-01) is a result to report, never a reason to raise a cap.
+
+**Per-stage timings.** Each job records them (stage list in section 5a-e); the VLM context 28672 VRAM measurement is section 5a-f. Count, edit-batching and method-comparison steps are in section 5a and use the same listener, sampler and release checks.
+
 Notes: record the sha256 of the registered prompt file `.tmp/pm-input/r3-e2e/E2E_PROMPTS.json` (`470faa905aee3439e17acc24e26e26c85f53b67da5755afa6e270329e5f5eb6d`) with the run. `ClaudeCallLedger` has no `close`; its sqlite connections are per call, so nothing stays open (note only).
 
 ## 8. After the batch
 
-Rerun the digest checks of section 5 on D and E; record results in `tasks/STATUS.md` through the `main` worktree (section 1); commit the rebound `configs/dev.yaml` on `r3-batch-20261011`; with the user present push once and read the Ubuntu CI result (decision 159). Open follow-ups: the live arm C run (D2); the Gemini approval (D1); combined VLM plus FLUX residency if the sampler shows the lease did not free the VLM.
+Rerun the digest checks of section 5 on D, E, B and C (expect only the 7 SDXL and Qwen composition failures per profile); record results in `tasks/STATUS.md` through the `main` worktree (section 1); commit the rebound `configs/dev.yaml` on `r3-batch-20261011`; with the user present push once and read the Ubuntu CI result (decision 159). Open follow-ups: the rebound arm E and C runs and their Haiku ledger figures (D2); arm B once an index is activated; the Gemini generation smoke within the 3 remaining calls (D1); steps 5a-a to 5a-f and the P1-P6 items of section 0; the dev-order change after step 7b (P3); combined VLM plus FLUX residency if the sampler shows the lease did not free the VLM.
