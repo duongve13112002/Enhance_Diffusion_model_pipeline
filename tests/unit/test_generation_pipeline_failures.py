@@ -713,31 +713,44 @@ async def test_dl02_acceptance_receives_the_job_deadline(tmp_path: Path) -> None
     await service.aclose()
 
 
-def time_travel(stages: ScriptedStages, *, at: str, seconds: float) -> Callable[[], float]:
-    """A job clock that jumps ``seconds`` forward when the stage hook ``at`` first runs.
+def time_travel(
+    stages: ScriptedStages,
+    *,
+    at: str,
+    seconds: float | None = None,
+    leave: float | None = None,
+) -> Callable[[], float]:
+    """A job clock that jumps forward when the stage hook ``at`` first runs.
 
     The orchestrator reads the job deadline from this clock when a stage starts, so a jump
     just before a stage leaves that stage less job time than its own seconds: the job
-    deadline, not the stage budget, ends it (F1). ``at`` is ``limits`` (before planning) or
-    ``on_prepare`` (before generation).
+    deadline, not the stage budget, ends it (F1). ``at`` is ``limits`` (before planning,
+    jumping ``seconds``) or ``on_prepare`` (before generation, jumping to exactly ``leave``
+    job seconds before the deadline). ``leave`` reads the deadline from the stage context,
+    so the planning, retrieval and import time a loaded runner spends before the hook can
+    never eat the window the generation stage needs (a fixed jump could leave none).
     """
 
     offset = [0.0]
 
-    def jump(*_args: Any) -> None:
+    def jump(amount: float) -> None:
         if not offset[0]:
-            offset[0] = seconds
+            offset[0] = amount
 
     if at == "limits":
+        assert seconds is not None and leave is None
         original = stages.limits
 
         def limits(generator_id: str) -> Any:
-            jump()
+            jump(seconds)
             return original(generator_id)
 
         stages.limits = limits  # type: ignore[method-assign]
     else:
-        stages.on_prepare = lambda _context: jump()
+        assert at == "on_prepare" and leave is not None and seconds is None
+        stages.on_prepare = lambda context: jump(
+            max(context.deadline_monotonic - time.monotonic() - leave, 1e-9)
+        )
     return lambda: time.monotonic() + offset[0]
 
 
@@ -758,7 +771,7 @@ async def test_dl03_the_job_deadline_mid_generation_keeps_candidates_and_never_p
             await asyncio.sleep(10)
 
     stages.on_generate = slow_second
-    clock = time_travel(stages, at="on_prepare", seconds=4.3)
+    clock = time_travel(stages, at="on_prepare", leave=0.7)
     service, _, _ = make_service(tmp_path, stages, settings=settings, monotonic=clock)
     job = await finished(service, n=4)
     assert job.state is State.COMPLETED_UNVERIFIED and job.reason_code == "deadline_exceeded"
@@ -779,7 +792,7 @@ async def test_dl01_the_job_deadline_in_a_slow_first_call_times_out_with_no_cand
         await asyncio.sleep(10)
 
     stages.on_generate = slow
-    clock = time_travel(stages, at="on_prepare", seconds=4.3)
+    clock = time_travel(stages, at="on_prepare", leave=0.7)
     service, _, _ = make_service(tmp_path, stages, settings=settings, monotonic=clock)
     started = time.monotonic()
     job = await finished(service, n=1)
@@ -897,7 +910,7 @@ async def test_cl06_every_exit_releases_what_the_job_holds(tmp_path: Path, exit_
     stages.on_generate = behave
     kwargs: dict[str, Any] = {}
     if exit_kind == "timeout":
-        kwargs["monotonic"] = time_travel(stages, at="on_prepare", seconds=4.3)
+        kwargs["monotonic"] = time_travel(stages, at="on_prepare", leave=0.7)
     service, _, _ = make_service(tmp_path, stages, settings=settings, **kwargs)
     job = await submit(service, n=1)
     if exit_kind == "cancel":

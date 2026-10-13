@@ -598,6 +598,8 @@ def test_production_facts_preserve_the_configured_candidate_window(
     raw["correction"]["service"]["candidate_timeout_seconds"] = 1000.0
     # Decision 282c: a 1000 s window covers one edit round of this route, not the profile's 2.
     raw["execution"]["max_edit_rounds"] = 1
+    # The shortest edit-batching chain must fit it too: 300 + 2 * 2 * 170 + 20 = 1000.
+    raw["correction"]["edit_batching"]["pass_timeout_seconds"] = 170.0
     resolved = resolve_runtime_settings(RuntimeSettings.model_validate(raw), wp8_root)
     monkeypatch.setattr(
         correction_production,

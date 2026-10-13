@@ -179,7 +179,7 @@ async def test_f1_the_job_deadline_keeps_the_record_and_caps_the_candidates(
     ok: int,
 ) -> None:
     harness = staged_harness(harness_for, mode, ok, deadlines=short_deadlines())
-    clock = time_travel(harness.stages, at="on_prepare", seconds=4.3)
+    clock = time_travel(harness.stages, at="on_prepare", leave=0.7)
     service = harness.open_service(tmp_path, monotonic=clock)
     job = await submit(service, generator_id=GEMINI, allow_cloud=True, n=2)
     await service.wait_idle()
