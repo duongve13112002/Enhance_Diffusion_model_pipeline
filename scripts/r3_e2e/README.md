@@ -192,6 +192,12 @@ Run it only through [the batch runbook](../../tasks/R3_GPU_BATCH_RUNBOOK.md); it
   written as `deliverable.<ext>`; otherwise the case is `evidence_incomplete`. A job paused for a
   person (plan or candidate review) is recorded, never waited on.
 
+## Count-set generation (`generate_count_sets.py`)
+
+Generates, reviews and registers the 60-image count-verifier set and the edit sources (R3-COUNT-SET-GEN; commands and options in [scripts/README.md](../README.md)). The plan `configs/evaluation/count-verifier-generation-plan.example.json` (`count-verifier-generation-plan/1`) holds the per-image prompts and seeds, the per-language claim forms and the `defaults` (size, chunk size, timeouts, retries, cool-down, GPU index, listener timing, re-seed stride) that the command line can override. The review page skeleton `count_review_page.template.html` is static and offline; the driver fills in the images (relative paths) and the embedded data.
+
+Plan limits: totals read only for ASCII nouns (production `attested_total`), so Japanese and non-ASCII nouns (cốc, Äpfel) are relative-only cases, and a case whose source count is 0 is total-only. If the user's count leaves a case with no claim (for example a relative-only case whose source is really empty), `--build-set` names the case and asks for a regeneration.
+
 ## Method comparison report (`method_comparison_report.py`)
 
 Compares finished driver runs per method (decision 305, R-253); it loads no model and calls

@@ -224,7 +224,19 @@ Evidence: `runs/r3-gpu/<stamp>/<step>/*.json` and `logs/`. A failed step is repo
 
 Dependency order; each step needs the previous one. Nothing here is run yet, and no driver marks a result as quality-accepted (`quality.judged: false`; the user judges).
 
-**(a) Count-verifier qualification (R-073).** Qualify the profile's verification route for counting (the managed Qwen3.5-2B VLM; the Claude verification role is off in E, B and C). Set (`tasks/R3_COUNT_FIX_TASK.md:155`): digit, Han and English word numerals ("three", "twenty-one", "a hundred and one"), lenient forms ("at least 3", "no more than 2", relative, unquantified), multiplier and unreadable texts ("two dozen", "three pairs", ordinals, above 999) and non-English numerals ("drei", "ba"), each with surplus, deficit and match images, pre-registered, with a Clopper-Pearson upper bound on the false-pass rate per route. No runner or registered set exists yet (P2), so this step is `not_run`. Only after a pass, add the key to the round's profiles (E, B, C; newline-agnostic, one anchor each; rerun `doctor` on each):
+**(a) Count-verifier qualification (R-073).** Qualify the profile's verification route for counting (the managed Qwen3.5-2B VLM; the Claude verification role is off in E, B and C). Set (`tasks/R3_COUNT_FIX_TASK.md:155`): digit, Han and English word numerals ("three", "twenty-one", "a hundred and one"), lenient forms ("at least 3", "no more than 2", relative, unquantified), multiplier and unreadable texts ("two dozen", "three pairs", ordinals, above 999) and non-English numerals ("drei", "ba"), each with surplus, deficit and match images, pre-registered, with a Clopper-Pearson upper bound on the false-pass rate per route. The runner is `scripts/count_verifier_qualification.py`; the registered set does not exist until the user confirms the counts, so this step is `not_run` until then. Build the set first (R3-COUNT-SET-GEN: 62 FLUX.2 images in chunks of 10 with a cool-down between chunks; every command is resumable):
+
+```powershell
+$plan = 'configs/evaluation/count-verifier-generation-plan.example.json'
+& $py scripts\r3_e2e\generate_count_sets.py --project-root . --plan $plan --dry-run
+& $py scripts\r3_e2e\generate_count_sets.py --project-root . --plan $plan --config $cfgE --listener-service-id flux2-klein-editor --confirm-live   # rerun after any stop; --regenerate <id>... for unusable images
+& $py scripts\r3_e2e\generate_count_sets.py --project-root . --plan $plan --review   # open runs\count-verifier\count-verifier-r3\review.html, count every image, export the CSV to runs\count-verifier\count-verifier-r3\filled.csv
+& $py scripts\r3_e2e\generate_count_sets.py --project-root . --plan $plan --build-set --csv runs/count-verifier/count-verifier-r3/filled.csv
+& $py scripts\r3_e2e\generate_count_sets.py --project-root . --plan $plan --resolve-edit --csv runs/count-verifier/count-verifier-r3/filled.csv   # edit sources; --edit-fallback <case> for a miss
+& $py scripts\count_verifier_qualification.py --project-root . digest --set runs/count-verifier/count-verifier-r3/set.json
+```
+
+The driver stops only the listener it started (check the section 7 release conditions afterwards). The set is the user's labelling: the user counts what is visible and marks the rest unusable.  Only after a pass, add the key to the round's profiles (E, B, C; newline-agnostic, one anchor each; rerun `doctor` on each):
 
 ```powershell
 $utf8 = New-Object Text.UTF8Encoding($false); $rx = [regex]'(?m)^(    relative_count_method: sam_cross_check)(\r?)$'
