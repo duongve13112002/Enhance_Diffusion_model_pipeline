@@ -22,6 +22,11 @@ application reads it itself, never from a reply alone:
   total, so T2 refuses them. The final image is then checked against the typed M - k
   (decision 302c, ``count_observation.attested_change``).
 
+Decision 306a: one REMOVE edit may own a merged removal of one target, whose requirements
+are all T2 removals of it ("remove one cup" and "remove two of the cups"); the application
+reads each member's k_i and the region's k must be their sum, still 1 <= k < M. A COUNT
+total among them is never merged (the plan refuses it by name).
+
 Every other form (at least, at most, relative, unquantified, negative, unreadable or
 other-language numerals) refuses. The selection reply must report the M visible instances
 and exactly k distinct labels of the SAM set; anything else refuses, nothing is guessed.
@@ -184,8 +189,19 @@ def _folded(text: str) -> tuple[str, ...]:
     return tuple(unicodedata.normalize("NFKC", text).casefold().split())
 
 
-def _requested_k(plan: AuditPlan, region_id: str, observed: int) -> tuple[str, int]:
-    """T1/T2: the requirement id and the k the application reads, else a refusal."""
+def _t2_removed(text: str, sam_text: str, entity_names: tuple[str, ...]) -> int:
+    """T2: the k a removal text of ``sam_text`` reads as, never a total of it; else a refusal."""
+
+    change = application_change(text, (sam_text,))
+    if change is None or change > 0:
+        raise CountRemovalError("count_removal_count_untyped")
+    if trusted_count(text, sam_text, entity_names=entity_names) is not None:
+        raise CountRemovalError("count_removal_count_mismatch")
+    return -change
+
+
+def _requested_k(plan: AuditPlan, region_id: str, observed: int) -> tuple[tuple[str, ...], int]:
+    """T1/T2: the requirement ids (lead first) and the k the application reads, else a refusal."""
 
     regions = [item for item in plan.regions if item.id == region_id]
     if len(regions) != 1 or regions[0].selection is not RegionSelection.COUNT:
@@ -198,27 +214,44 @@ def _requested_k(plan: AuditPlan, region_id: str, observed: int) -> tuple[str, i
         or region.sam_text is None
         or len(owners) != 1
         or owners[0].operation is not EditOperationKind.REMOVE
-        or len(owners[0].requirement_ids) != 1
+        or not owners[0].requirement_ids
     ):
         raise CountRemovalError("count_removal_plan_invalid")
     requirement_by_id = {item.id: item for item in plan.requirements}
-    requirement = requirement_by_id.get(owners[0].requirement_ids[0])
+    members = [requirement_by_id.get(item) for item in owners[0].requirement_ids]
     entity_texts: dict[str, str] = {}
     for item in plan.requirements:
         if item.kind is RequirementKind.ENTITY:
             if item.id in entity_texts:
                 raise CountRemovalError("count_removal_plan_invalid")
             entity_texts[item.id] = item.text
-    if (
-        requirement is None
-        or requirement.kind is RequirementKind.NEGATIVE
-        or requirement.status is not RequirementStatus.VIOLATED
+    if any(
+        member is None
+        or member.kind is RequirementKind.NEGATIVE
+        or member.status is not RequirementStatus.VIOLATED
+        for member in members
     ):
         raise CountRemovalError("count_removal_plan_invalid")
     entity_names = tuple(entity_texts.values())
-    text = requirement.text
     if type(observed) is not int or not 1 <= observed <= COUNT_VALUE_MAX:
         raise CountRemovalError("count_removal_not_surplus")
+    ids = tuple(owners[0].requirement_ids)
+    if len(members) > 1:
+        # Decision 306a: a merged removal; every member is a T2 removal of the target, and
+        # the region's k is the sum of the k_i the application reads from their texts.
+        if any(member.kind is RequirementKind.COUNT for member in members if member):
+            raise CountRemovalError("count_removal_plan_invalid")
+        removed = [
+            _t2_removed(member.text, region.sam_text, entity_names) for member in members if member
+        ]
+        if any(item < 1 for item in removed) or sum(removed) != k:
+            raise CountRemovalError("count_removal_count_mismatch")
+        if not k < observed:
+            raise CountRemovalError("count_removal_not_surplus")
+        return ids, k
+    requirement = members[0]
+    assert requirement is not None
+    text = requirement.text
     if requirement.kind is RequirementKind.COUNT:
         # T1 (I1, I3): the bound entities are the ENTITY items the count depends on.
         if not requirement.depends_on or any(
@@ -239,19 +272,14 @@ def _requested_k(plan: AuditPlan, region_id: str, observed: int) -> tuple[str, i
             raise CountRemovalError("count_removal_not_surplus")
         if observation.delta != k:
             raise CountRemovalError("count_removal_count_mismatch")
-        return requirement.id, k
+        return ids, k
     # T2: the bound entity is the SAM target of the edit's count region; the change the
     # application reads is the removal count, not a total of the target.
-    change = application_change(text, (region.sam_text,))
-    if change is None or change > 0:
-        raise CountRemovalError("count_removal_count_untyped")
-    if -change != k:
-        raise CountRemovalError("count_removal_count_mismatch")
-    if trusted_count(text, region.sam_text, entity_names=entity_names) is not None:
+    if _t2_removed(text, region.sam_text, entity_names) != k:
         raise CountRemovalError("count_removal_count_mismatch")
     if not k < observed:
         raise CountRemovalError("count_removal_not_surplus")
-    return requirement.id, k
+    return ids, k
 
 
 @dataclass(frozen=True, slots=True)
@@ -268,6 +296,11 @@ class CountBinding:
     # T2 only: the id of that count region, whose stored SAM candidates are the M the
     # verifier's SOURCE count must equal (``stored_removal_source``).
     region_id: str | None = None
+    # Decision 306a, a merged removal's member only: the summed change of every member
+    # (``-removed``), which the candidate must show, and the lead member id the stored
+    # selection names.
+    merged_change: int | None = None
+    lead: str | None = None
 
 
 # (id, kind, text, depends_on), (id, selection, sam_text, selection_count) and
@@ -302,22 +335,29 @@ def _bindings(
         if selection != RegionSelection.COUNT.value or sam_text is None or k is None:
             continue
         owners = [item for item in edits if region_id in item[1]]
-        if (
-            len(owners) != 1
-            or owners[0][0] != EditOperationKind.REMOVE.value
-            or len(owners[0][2]) != 1
+        if len(owners) != 1 or owners[0][0] != EditOperationKind.REMOVE.value or not owners[0][2]:
+            continue
+        members = [requirement_by_id.get(item) for item in owners[0][2]]
+        if any(
+            member is None
+            or member[1] in {RequirementKind.COUNT.value, RequirementKind.NEGATIVE.value}
+            for member in members
         ):
             continue
-        requirement = requirement_by_id.get(owners[0][2][0])
-        if requirement is None or requirement[1] in {
-            RequirementKind.COUNT.value,
-            RequirementKind.NEGATIVE.value,
-        }:
+        changes = [application_change(member[2], (sam_text,)) for member in members if member]
+        if len(changes) == 1:
+            if changes[0] == -k:
+                removals.setdefault(owners[0][2][0], []).append(
+                    CountBinding((sam_text,), True, k, region_id)
+                )
             continue
-        if application_change(requirement[2], (sam_text,)) == -k:
-            removals.setdefault(requirement[0], []).append(
-                CountBinding((sam_text,), True, k, region_id)
-            )
+        # Decision 306a: every member is a removal and their changes sum to -k.
+        removed = [-change for change in changes if change is not None and change < 0]
+        if len(set(owners[0][2])) == len(removed) == len(changes) and sum(removed) == k:
+            for member_id in owners[0][2]:
+                removals.setdefault(member_id, []).append(
+                    CountBinding((sam_text,), True, k, region_id, -k, owners[0][2][0])
+                )
     bindings.update(
         (requirement_id, found[0]) for requirement_id, found in removals.items() if len(found) == 1
     )
@@ -332,8 +372,10 @@ def count_bindings(plan: AuditPlan) -> dict[str, CountBinding]:
     reads a change from its text ("add two more mugs"). A T2 item, the one non-negative,
     non-COUNT requirement of the one REMOVE edit owning a ``count`` region, is bound to that
     region's SAM target when its text reads as the removal of exactly ``selection_count``
-    of it; it always reads the SOURCE count. A requirement two count regions would bind
-    stays unbound.
+    of it; it always reads the SOURCE count. Decision 306a: each member of a merged removal
+    (that edit's several requirements, all removals of the target whose changes sum to
+    ``-selection_count``) is bound with that merged change and the lead id. A requirement two
+    count regions would bind stays unbound.
     """
 
     return _bindings(
@@ -404,7 +446,8 @@ def stored_removal_source(evidence: Any, requirement_id: str, binding: CountBind
     selection call's ``visible_count`` already equalled (``parse_selection``), so it does
     not come from the verifier whose reading it checks. ``evidence`` is the stored
     ``support_request.evidence`` dump; the approval is revalidated, and its selection
-    must name this requirement and the binding's k. Anything else is unverifiable.
+    must name this requirement (a merged removal's lead, decision 306a) and the binding's
+    k. Anything else is unverifiable.
     """
 
     if binding.region_id is None or binding.removed is None or not isinstance(evidence, dict):
@@ -424,7 +467,7 @@ def stored_removal_source(evidence: Any, requirement_id: str, binding: CountBind
     if (
         approval.region_id != binding.region_id
         or selection is None
-        or selection.requirement_id != requirement_id
+        or selection.requirement_id != (binding.lead or requirement_id)
         or selection.selection_count != binding.removed
     ):
         return None
@@ -437,8 +480,9 @@ def removal_attested(
     """Whether a T2 reading attests the removal ``text`` (F4, decision 302c, F-A4-1).
 
     The record must be a typed reading of M - k (``attested_change``, at least one left),
-    where k is the binding's ``selection_count`` and M, the verifier's SOURCE count,
-    equals the ``stored`` M (``stored_removal_source``) that came from SAM, not from it.
+    where k is the binding's ``selection_count`` (a merged removal's summed k, decision
+    306a) and M, the verifier's SOURCE count, equals the ``stored`` M
+    (``stored_removal_source``) that came from SAM, not from it.
     """
 
     return (
@@ -446,7 +490,8 @@ def removal_attested(
         and stored is not None
         and count is not None
         and count.source == stored
-        and attested_change(text, count, binding.entities) == -binding.removed
+        and attested_change(text, count, binding.entities, binding.merged_change)
+        == -binding.removed
     )
 
 
@@ -474,27 +519,47 @@ def removal_task(
     candidate_ids = tuple(item.candidate_id for item in candidates)
     if len(candidate_ids) != len(set(candidate_ids)):
         raise CountRemovalError("count_removal_plan_invalid")
-    requirement_id, k = _requested_k(plan, region_id, len(candidates))
+    member_ids, k = _requested_k(plan, region_id, len(candidates))
+    requirement_id = member_ids[0]
     region = next(item for item in plan.regions if item.id == region_id)
-    requirement = next(item for item in plan.requirements if item.id == requirement_id)
+    members = [item for item in plan.requirements if item.id in member_ids]
+    depends_on = {target for item in members for target in item.depends_on}
     labels = tuple(f"c{number}" for number in range(1, len(candidates) + 1))
     # Every instance another mandatory requirement needs stays (pre-mortem 2.1, review F1):
-    # each other item of a keep kind, except the counted item itself and the ENTITY items
-    # that only name the removal target (bound to the counted item, or its exact SAM text).
+    # each other item of a keep kind, except the counted items themselves and the ENTITY
+    # items that only name the removal target (bound to a counted item, or its exact SAM
+    # text). Decision 303b: every other counted removal's item is kept whatever its kind.
     target = _folded(region.sam_text or "")
+    other_regions = {
+        item.id
+        for item in plan.regions
+        if item.selection is RegionSelection.COUNT and item.id != region_id
+    }
+    other_removals = {
+        requirement
+        for edit in plan.edits
+        if other_regions.intersection(edit.region_ids)
+        for requirement in edit.requirement_ids
+    }
     keep = [
         item.text
         for item in plan.requirements
-        if item.kind in KEEP_REQUIREMENT_KINDS
-        and item.id != requirement_id
-        and not (
-            item.kind is RequirementKind.ENTITY
-            and (item.id in requirement.depends_on or _folded(item.text) == target)
+        if item.id not in member_ids
+        and (
+            item.id in other_removals
+            or (
+                item.kind in KEEP_REQUIREMENT_KINDS
+                and not (
+                    item.kind is RequirementKind.ENTITY
+                    and (item.id in depends_on or _folded(item.text) == target)
+                )
+            )
         )
     ]
     payload = {
         "protocol_revision": COUNT_REMOVAL_SELECT_REVISION,
-        "requirement": requirement.text,
+        # Decision 306a: a merged removal's member texts, one per line, in plan order.
+        "requirement": "\n".join(item.text for item in members),
         "target": region.sam_text,
         "remove_exactly": k,
         "candidates": [

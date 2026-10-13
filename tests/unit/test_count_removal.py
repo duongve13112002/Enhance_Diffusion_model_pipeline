@@ -15,12 +15,17 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from hypothesis import example, given
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 from PIL import Image
 from pydantic import ValidationError
 
-from image_correction.audit_plan import AuditPlan, EditOperationKind, RequirementStatus
+from image_correction.audit_plan import (
+    COUNT_REMOVAL_SAME_ENTITY,
+    AuditPlan,
+    EditOperationKind,
+    RequirementStatus,
+)
 from image_correction.audit_service import AuditInvocation, QwenAuditService
 from image_correction.count_removal import (
     COUNT_REMOVAL_SELECT_REVISION,
@@ -48,6 +53,7 @@ from image_correction.sam3_contracts import PixelBox, SamCandidate
 from image_correction.vlm_prompts import ImageManifestEntry, VlmPromptRenderer
 from tests.config_factories import TestQwenClientConfig as QwenClientConfig
 from tests.integration.test_qwen_audit_service import request_and_source
+from tests.unit.test_edit_batching import examples
 from tests.unit.test_missing_object_placement import (
     SAT,
     WRONG,
@@ -147,36 +153,215 @@ def test_t1_exact_surplus_derives_k_labels_and_a_stable_request_digest() -> None
     assert other.request_sha256 != task.request_sha256
 
 
-@pytest.mark.parametrize(
-    "other",
-    [
-        EditProposal("whole_image", "scene", None, "Change the lighting to twilight."),
-        EditProposal("existing_object", "cup", None, "Make the cup red."),
-        EditProposal("existing_object", "cup", EditOperationKind.REMOVE, "Remove a cup.", 1),
-    ],
+COUNTED = EditProposal(
+    "existing_object", "cups", EditOperationKind.REMOVE, "Remove the extra cup.", 1
 )
-def test_a_counted_removal_beside_another_edit_goes_to_review(other: EditProposal) -> None:
-    # Review F-01: a counted removal runs alone; beside a global, a local or a second
-    # counted edit the audit asks for review instead of sharing one editor mask.
+
+
+@pytest.mark.parametrize("target", ["cup", "red cup"])
+def test_a_counted_removal_shares_the_plan_with_another_edit(target: str) -> None:
+    # Decision 302b (replaces review F-01): the counted removal is one plan edit beside
+    # another edit of the same kind of object; the task still derives from its own region.
     ledger = t1_ledger()
-    counted = EditProposal(
-        "existing_object", "cups", EditOperationKind.REMOVE, "Remove the extra cup.", 1
+    other = EditProposal(
+        "existing_object", target, EditOperationKind.ATTRIBUTE, f"Make the {target} blue."
     )
     payload = assemble_audit_plan(
         ledger=ledger,
         verdicts=verdicts(WRONG, SAT, WRONG),
-        proposals={0: counted, 2: other},
+        proposals={0: COUNTED, 2: other},
+    )
+    assert payload["recommendation"] == "edit"
+    plan = validate_plan(payload, T1_PROMPT)
+    assert plan.schema_version == "0.7"
+    assert [item.requirement_ids for item in plan.edits] == [
+        (ledger.requirements[0].id,),
+        (ledger.requirements[2].id,),
+    ]
+    assert task_for(plan).selection_count == 1
+
+
+PAIR_PROMPT = "two cups, two plates, the red cup on the table"
+PLATES = EditProposal(
+    "existing_object", "plates", EditOperationKind.REMOVE, "Remove the extra plate.", 1
+)
+
+
+def pair_ledger(
+    prompt: str = PAIR_PROMPT,
+    second: tuple[str, str] = ("count", "two plates"),
+) -> RequirementLedger:
+    return make_ledger(
+        prompt,
+        [("count", "two cups"), ("entity", "cups"), second, ("entity", "plates"), KEEP],
+        max_excerpt_units=8,
+    )
+
+
+def pair_plan(
+    ledger: RequirementLedger | None = None,
+    prompt: str = PAIR_PROMPT,
+    second: EditProposal = PLATES,
+) -> AuditPlan:
+    """Decision 303b: two counted removals of different targets, each its own plan edit."""
+
+    ledger = ledger or pair_ledger()
+    payload = assemble_audit_plan(
+        ledger=ledger,
+        verdicts=verdicts(WRONG, SAT, WRONG, SAT, SAT),
+        proposals={0: COUNTED, 2: second},
+    )
+    return validate_plan(payload, prompt)
+
+
+def pair_task(plan: AuditPlan, region_id: str, instances: int = 3) -> CountRemovalTask:
+    candidates = sam_candidates(column_masks(instances), region_id)
+    return removal_task(plan, region_id, candidates, width=SIDE, height=SIDE)
+
+
+def test_two_counted_removals_of_different_targets_are_two_plan_edits() -> None:
+    plan = pair_plan()
+    ids = [item.id for item in plan.requirements]
+    assert plan.schema_version == "0.7"
+    assert [(item.id, item.sam_text, item.selection_count) for item in plan.regions] == [
+        (COUNT_REGION, "cups", 1),
+        ("region_count_2", "plates", 1),
+    ]
+    assert [(item.id, item.requirement_ids, item.region_ids) for item in plan.edits] == [
+        ("edit_requirement_0", (ids[0],), (COUNT_REGION,)),
+        ("edit_requirement_2", (ids[2],), ("region_count_2",)),
+    ]
+    cups, plates = pair_task(plan, COUNT_REGION), pair_task(plan, "region_count_2")
+    assert (cups.selection_count, plates.selection_count) == (1, 1)
+    # Each removal keeps the other's item and entity; its own target entity is not kept.
+    assert cups.payload["keep_requirements"] == ["two plates", "plates", KEEP[1]]
+    assert plates.payload["keep_requirements"] == ["two cups", "cups", KEEP[1]]
+
+
+def test_a_counted_removal_keeps_another_removal_of_any_kind() -> None:
+    # Decision 303b: a GLOBAL item is no keep kind, but as another removal it is kept.
+    prompt = "two cups, Remove one of the plates, the red cup on the table"
+    ledger = pair_ledger(prompt, ("global", "Remove one of the plates"))
+    plan = pair_plan(ledger, prompt)
+    assert pair_task(plan, COUNT_REGION).payload["keep_requirements"] == [
+        "Remove one of the plates",
+        "plates",
+        KEEP[1],
+    ]
+    assert pair_task(plan, "region_count_2").payload["keep_requirements"] == [
+        "two cups",
+        "cups",
+        KEEP[1],
+    ]
+
+
+def test_a_single_counted_removal_keeps_its_bytes() -> None:
+    # No other counted removal: the keep list, so the request digest, is the 0.7 one.
+    task = task_for(count_plan(t1_ledger(), T1_PROMPT))
+    assert task.payload["keep_requirements"] == [KEEP[1]]
+
+
+def _shared_entity_ledger() -> RequirementLedger:
+    # Labelled setup: the planner bound both counts to the one cups ENTITY item.
+    ledger = make_ledger(
+        "two cups, 3 cups, the red cup on the table",
+        [("count", "two cups"), ("entity", "cups"), ("count", "3 cups"), KEEP],
+        max_excerpt_units=8,
+    )
+    items = list(ledger.requirements)
+    items[2] = items[2].model_copy(update={"depends_on": items[0].depends_on})
+    return ledger.model_copy(update={"requirements": tuple(items)})
+
+
+@pytest.mark.parametrize(
+    "shared_entity,second",
+    [
+        # One target under another spelling: the folded SAM text is shared.
+        (
+            False,
+            EditProposal(
+                "existing_object",
+                " \uff23\uff35\uff30\uff33 ",
+                EditOperationKind.REMOVE,
+                "Remove.",
+                1,
+            ),
+        ),
+        # Two counts of one entity under different SAM texts: the ENTITY item is shared.
+        (
+            True,
+            EditProposal("existing_object", "red cups", EditOperationKind.REMOVE, "Remove.", 1),
+        ),
+    ],
+)
+def test_two_counted_removals_of_one_target_go_to_review_by_name(
+    shared_entity: bool, second: EditProposal
+) -> None:
+    # Decision 303b (PM choice pending user review): refused by name, never coupled.
+    ledger = _shared_entity_ledger() if shared_entity else pair_ledger()
+    payload = assemble_audit_plan(
+        ledger=ledger,
+        verdicts=verdicts(WRONG, SAT, WRONG, *([SAT] * (len(ledger.requirements) - 3))),
+        proposals={0: COUNTED, 2: second},
+    )
+    assert (payload["recommendation"], payload["edits"]) == ("review", [])
+    assert payload["open_questions"] == [
+        f"Requirement {ledger.requirements[index].id} asks for a counted removal of a "
+        f"target another counted removal names ({COUNT_REMOVAL_SAME_ENTITY})."
+        for index in (0, 2)
+    ]
+
+
+def test_only_the_removals_of_one_target_are_named() -> None:
+    prompt = "two cups, two plates, 3 cups, the red cup on the table"
+    ledger = make_ledger(
+        prompt,
+        [
+            ("count", "two cups"),
+            ("entity", "cups"),
+            ("count", "two plates"),
+            ("entity", "plates"),
+            ("count", "3 cups"),
+            KEEP,
+        ],
+        max_excerpt_units=8,
+    )
+    third = EditProposal("existing_object", "cups", EditOperationKind.REMOVE, "Remove.", 1)
+    payload = assemble_audit_plan(
+        ledger=ledger,
+        verdicts=verdicts(WRONG, SAT, WRONG, SAT, WRONG, SAT),
+        proposals={0: COUNTED, 2: PLATES, 4: third},
     )
     assert payload["recommendation"] == "review"
-    assert payload["edits"] == []
-    counted_ids = [ledger.requirements[0].id] + (
-        [ledger.requirements[2].id] * (other.remove_count is not None)
-    )
-    assert payload["open_questions"] == [
-        f"Requirement {item} asks for a counted removal; "
-        "a counted removal runs alone, without any other edit."
-        for item in counted_ids
+    assert [item.split(" asks")[0] for item in payload["open_questions"]] == [
+        f"Requirement {ledger.requirements[index].id}" for index in (0, 4)
     ]
+
+
+@settings(max_examples=examples(100), deadline=None)
+@given(
+    first=st.lists(st.integers(0, SIDE - 1), min_size=3, max_size=3, unique=True),
+    second=st.lists(st.integers(0, SIDE - 1), min_size=3, max_size=3, unique=True),
+    data=st.data(),
+)
+def test_overlapping_removals_each_bind_their_own_selection(
+    first: list[int], second: list[int], data: Any
+) -> None:
+    # Decision 306b: three instances each ("two cups", "two plates"). A removal whose union
+    # meets an instance another removal keeps is no refusal; each binds its own k-set alone,
+    # and only its own kept instances refuse it (pre-mortem 2.4). The count and keep checks
+    # of the verification decide the run.
+    plan = pair_plan()
+    for region_id, columns in ((COUNT_REGION, first), ("region_count_2", second)):
+        chosen = data.draw(st.sampled_from(columns))
+        masks = tuple(_mask((column, 0, column + 1, SIDE)) for column in columns)
+        candidates = sam_candidates(masks, region_id)
+        task = removal_task(plan, region_id, candidates, width=SIDE, height=SIDE)
+        selected = (candidates[columns.index(chosen)].candidate_id,)
+        binding = bind_selection(
+            task, selected, candidates, width=SIDE, height=SIDE, selection_evidence_sha256="e" * 64
+        )
+        assert binding.selected_candidate_ids == selected
 
 
 def test_t1_digit_total_and_a_larger_surplus_are_typed() -> None:

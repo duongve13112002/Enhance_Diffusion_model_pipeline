@@ -713,10 +713,9 @@ def _preflight(
             return _SupportFailure(SupportStatus.UNSUPPORTED, "count_removal_mask_unsupported")
         if strategy.mask_dilation_px:
             return _SupportFailure(SupportStatus.UNSUPPORTED, "count_removal_dilation_forbidden")
-        # Defense in depth for the plan validator: the removal runs alone, so the native
-        # mask union is exactly the approved k-set and no other edit shares its pass.
-        if len(plan.edits) != 1 or len(plan.regions) != 1:
-            return _SupportFailure(SupportStatus.UNSUPPORTED, "count_removal_mixed_edit")
+        # Decision 302b: the removal is one plan edit and may share its editor request with
+        # other edits (an overlapping region included); the pass and whole verifications
+        # check the count and every kept instance, so no mixed-plan refusal applies here.
     placement_ids = {item.id for item in plan.regions if item.kind is RegionKind.PLACEMENT}
     global_ids = {item.id for item in plan.regions if item.kind is RegionKind.GLOBAL}
     editor_ids = {item.id for item in plan.regions if item.kind is RegionKind.EDITOR_PLACED}

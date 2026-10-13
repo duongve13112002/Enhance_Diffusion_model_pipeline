@@ -765,6 +765,8 @@ def _count_fields(
         "count_text": text,
         "count_entities": binding.entities,
         "count_source": binding.source,
+        # Decision 306a: a merged removal's member only.
+        **({} if binding.merged_change is None else {"count_merged_change": binding.merged_change}),
     }
 
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import io
 import shutil
@@ -89,6 +90,24 @@ def settings(**updates: Any) -> ClaudeSettings:
     value = profile()
     value.update(updates)
     return ClaudeSettings.model_validate(value)
+
+
+def with_price_row(raw: dict[str, Any], model_id: str) -> dict[str, Any]:
+    """``raw`` with a test-only price row for ``model_id``: a copy of the profile's Haiku row,
+    not a published price. Every Claude call stays priced (decision 301b); the row only lets
+    another model reach the refusal its test is about."""
+
+    prices = raw["escalation"]["budget"]["usd"]["prices_usd_per_mtok"]
+    prices.setdefault(model_id, copy.deepcopy(prices["claude-haiku-5-5"]))
+    return raw
+
+
+def priced_settings(**updates: Any) -> ClaudeSettings:
+    """``settings`` whose configured model has a (test-only) price row."""
+
+    value = profile()
+    value.update(updates)
+    return ClaudeSettings.model_validate(with_price_row(value, value["model_id"]))
 
 
 def paths(root: Path) -> ProjectPaths:

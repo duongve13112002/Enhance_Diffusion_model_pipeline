@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+import unicodedata
+from collections.abc import Iterable, Mapping
 from enum import StrEnum
-from typing import Annotated, Any, Literal, Self
+from typing import Annotated, Any, Final, Literal, Self
 
 from pydantic import (
     AfterValidator,
@@ -104,6 +105,36 @@ EDITOR_PLACED_SCHEMA_VERSION: Literal["0.6"] = "0.6"
 
 # Protocol-bound: the wire version that admits a ``count`` selection (F2, decision 295).
 COUNT_SELECTION_SCHEMA_VERSION: Literal["0.7"] = "0.7"
+# Protocol-bound refusal name (decision 303b): two counted removals of one target.
+COUNT_REMOVAL_SAME_ENTITY: Final = "count_removal_same_entity"
+
+
+def count_removal_names(
+    requirement_id: str,
+    depends_on: Iterable[str],
+    sam_text: str,
+    entity_ids: Iterable[str] = (),
+) -> frozenset[tuple[str, str]]:
+    """Decision 303b: the names one counted removal's target goes by.
+
+    Two counted removals whose names meet remove from one target: the same requirement or
+    bound requirement item, the same plan entity, or the same NFKC-casefolded SAM text. Their
+    independent selections over one SAM set could double-count or contradict, so the
+    application merges change-form removals of one target into one counted removal of the
+    summed k (decision 306a) and otherwise refuses them by name (``count_removal_same_entity``),
+    never coupled or picked. Removals of different targets are never refused for overlapping
+    instances (decision 306b): each removal's count check and the keep rows decide the run.
+    """
+
+    folded = " ".join(unicodedata.normalize("NFKC", sam_text).casefold().split())
+    return frozenset(
+        {
+            ("item", requirement_id),
+            ("text", folded),
+            *(("item", item) for item in depends_on),
+            *(("entity", item) for item in entity_ids),
+        }
+    )
 
 
 class RegionSelection(StrEnum):
@@ -841,11 +872,14 @@ def _validate_editor_placed(
 def _validate_count_regions(plan: _PlanData) -> None:
     """Fail-closed allowlist for ``count`` selections (F2, decision 295).
 
-    Admitted only on schema 0.7, only in an executable AuditPlan, at most one per plan,
-    owned by exactly one REMOVE edit whose only region it is and which addresses one
-    non-negative requirement, and that edit and region are the plan's only ones (the
-    removal runs alone). The plan grants no instance: the automatic authorization
-    selects and binds them, and every other path refuses the selection.
+    Admitted only on schema 0.7 and only in an executable AuditPlan. Each is owned by
+    exactly one REMOVE edit whose only region it is and which addresses one non-negative
+    requirement, or (decision 306a) merges distinct non-COUNT, non-negative removals of one
+    target. Decision 302b: that edit is one plan edit and may share the plan, and an editor
+    request, with other edits. Decision 303b: a plan may carry several, each on its own
+    target; two of one target refuse by name (``count_removal_names``). The plan grants
+    no instance: the automatic authorization selects and binds them, and every other path
+    refuses the selection.
     """
 
     count_regions = [region for region in plan.regions if region.selection is RegionSelection.COUNT]
@@ -857,29 +891,47 @@ def _validate_count_regions(plan: _PlanData) -> None:
         raise ValueError("a count selection requires schema 0.7")
     if type(plan) is not AuditPlan:
         raise ValueError("a count selection belongs only to an executable AuditPlan")
-    if len(count_regions) != 1:
-        raise ValueError("a plan carries at most one count selection")
-    region = count_regions[0]
-    owners = [edit for edit in plan.edits if region.id in edit.region_ids]
-    if len(owners) != 1:
-        raise ValueError("a count selection belongs to exactly one edit")
-    edit = owners[0]
-    if (
-        edit.operation is not EditOperationKind.REMOVE
-        or edit.region_ids != (region.id,)
-        or edit.target_entity_ids != region.target_entity_ids
-        or edit.reference_ids
-    ):
-        raise ValueError("a count selection is the only region of its own REMOVE edit")
     requirement_by_id = {item.id: item for item in plan.requirements}
-    if len(edit.requirement_ids) != 1 or (
-        requirement_by_id[edit.requirement_ids[0]].kind is RequirementKind.NEGATIVE
-    ):
-        raise ValueError("a count removal addresses exactly one non-negative requirement")
-    # A counted removal runs alone: its native mask is exactly the approved k-set union,
-    # never a union with another edit's or region's pixels.
-    if len(plan.edits) != 1 or len(plan.regions) != 1:
-        raise ValueError("a count removal plan carries exactly one edit and one region")
+    seen: list[frozenset[tuple[str, str]]] = []
+    for region in count_regions:
+        owners = [edit for edit in plan.edits if region.id in edit.region_ids]
+        if len(owners) != 1:
+            raise ValueError("a count selection belongs to exactly one edit")
+        edit = owners[0]
+        if (
+            edit.operation is not EditOperationKind.REMOVE
+            or edit.region_ids != (region.id,)
+            or edit.target_entity_ids != region.target_entity_ids
+            or edit.reference_ids
+        ):
+            raise ValueError("a count selection is the only region of its own REMOVE edit")
+        members = [requirement_by_id[item] for item in edit.requirement_ids]
+        # Decision 306a: several requirements only as a merged removal of one target, every
+        # member a non-COUNT, non-negative removal item (T2) named once.
+        single = len(members) == 1 and members[0].kind is not RequirementKind.NEGATIVE
+        merged = (
+            len(members) > 1
+            and len(set(edit.requirement_ids)) == len(members)
+            and all(
+                item.kind not in {RequirementKind.COUNT, RequirementKind.NEGATIVE}
+                for item in members
+            )
+        )
+        if not single and not merged:
+            raise ValueError(
+                "a count removal addresses one non-negative requirement or merges removals"
+            )
+        names = frozenset().union(
+            *(
+                count_removal_names(
+                    item.id, item.depends_on, region.sam_text or "", region.target_entity_ids
+                )
+                for item in members
+            )
+        )
+        if any(names & other for other in seen):
+            raise ValueError(f"{COUNT_REMOVAL_SAME_ENTITY}: two counted removals of one target")
+        seen.append(names)
 
 
 class AuditPlan(_PlanData):

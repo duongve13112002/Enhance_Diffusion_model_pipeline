@@ -1688,6 +1688,8 @@ def register_automatic_plan(
                 candidate_id=entry.candidate_ids[0],
                 sam_response_sha256=preview.sam_response_sha256,
             )
+        # Decision 306b: two removals whose selections overlap another's kept instances are not
+        # refused here; each removal's typed M - k check and every must-keep row decide the run.
     approved_global: frozenset[str] = frozenset()
     if not resumed and any(item.kind is RegionKind.GLOBAL for item in plan_regions):
         try:

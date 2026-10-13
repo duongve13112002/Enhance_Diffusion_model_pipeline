@@ -19,7 +19,15 @@ from image_correction.claude_capabilities import (
 from image_correction.claude_settings import ClaudeSettings
 from image_correction.config import RuntimeSettings, load_runtime_settings
 from tests.config_factories import verification_settings
-from tests.unit.claude_fixtures import ROOT, client, paths, profile, settings
+from tests.unit.claude_fixtures import (
+    ROOT,
+    client,
+    paths,
+    priced_settings,
+    profile,
+    settings,
+    with_price_row,
+)
 from tests.unit.test_claude_escalation import ESCALATION_LEAVES
 
 # Every leaf setting is inventoried. Protocol fixed values have refusal-only
@@ -77,6 +85,9 @@ def test_every_config_leaf_has_override_and_refusal(key: str) -> None:
         raw["thinking_display"] = None
     if key == "ledger.max_successful_calls":
         raw["ledger"]["role_limits"] = {"planner": 40, "audit": 40, "verification": 40}
+    if key == "model_id":
+        # A priced model, so the refusal below is the id pattern, not the price row.
+        with_price_row(raw, override)
     set_leaf(raw, key, override)
     configured = ClaudeSettings.model_validate(raw)
     target = configured.model_dump()
@@ -197,7 +208,7 @@ def test_claude_ledger_missing_driver_policy_refuses(key: str) -> None:
 
 @pytest.mark.parametrize("model", ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"])
 def test_committed_snapshot_model_coverage(tmp_path: Path, model: str) -> None:
-    model_info = load_capabilities(paths(tmp_path), settings(model_id=model))
+    model_info = load_capabilities(paths(tmp_path), priced_settings(model_id=model))
     assert model_info.max_input_tokens == 1_000_000 and model_info.max_output_tokens == 128_000
     assert (
         model_info.checked_on == "2026-10-08" and model_info.qualification == "not_live_qualified"
@@ -222,7 +233,7 @@ def test_capability_mismatch_refuses_before_client_creation(
     tmp_path: Path, change: dict[str, Any]
 ) -> None:
     with pytest.raises(ClaudeSetupError):
-        client(tmp_path, configured=settings(**change))
+        client(tmp_path, configured=priced_settings(**change))
 
 
 @pytest.mark.parametrize(
@@ -377,7 +388,7 @@ def test_fable_documented_fact_is_bound_but_incomplete_model_refuses(tmp_path: P
     assert fact["model_id"] == "claude-fable-5-1" and fact["thinking_always_on"] is True
     assert fact["checked_on"] == "2026-10-08"
     with pytest.raises(ClaudeSetupError, match="not covered"):
-        load_capabilities(paths(tmp_path), settings(model_id="claude-fable-5-1"))
+        load_capabilities(paths(tmp_path), priced_settings(model_id="claude-fable-5-1"))
 
 
 @pytest.mark.parametrize("mode,ttl", [("off", "5m"), ("system", None)])

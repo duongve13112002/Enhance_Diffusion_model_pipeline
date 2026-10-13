@@ -288,6 +288,7 @@ def test_candidate_policy_cannot_order_the_capacity_one_route() -> None:
     correction["preservation"][CAPACITY_ROUTE] = copy.deepcopy(
         correction["preservation"]["qwen-image-images-edit"]
     )
+    correction["edit_batching"]["max_edits_per_request_by_route"][CAPACITY_ROUTE] = 5
     # Unordered, the extra per-route settings load.
     _validate(payload)
     correction["candidate_policy"]["ordered_service_ids"].append(CAPACITY_ROUTE)

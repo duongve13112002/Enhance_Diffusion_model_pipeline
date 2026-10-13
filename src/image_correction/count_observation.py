@@ -33,6 +33,12 @@ cups") is never a total. The application reads its signed change itself
 reads the SOURCE count M and the candidate count, and the candidate must show exactly M +
 change (``expected_total``). An unread change, a disagreeing reply, an unknown SOURCE count
 or a target outside ``0..COUNT_VALUE_MAX`` is ``unverifiable``.
+
+Decision 306a: removals of one target that the plan merged into one counted removal ("remove
+one cup" and "remove two of the cups") are one edit of the summed change. Each member keeps
+its own text's change (the reply's number must be that one), and the candidate must show M
+plus the merged change (``merged_change``), which the application derives from the plan's
+member texts, never from a reply.
 """
 
 from __future__ import annotations
@@ -141,6 +147,20 @@ def expected_total(source: int | None, change: int | None) -> int | None:
         return None
     total = source + change
     return total if 0 <= source <= COUNT_VALUE_MAX and 1 <= total <= COUNT_VALUE_MAX else None
+
+
+def effective_change(change: int | None, merged_change: int | None) -> int | None:
+    """The change the candidate must show: ``change``, or a merged removal's summed change.
+
+    Decision 306a: a merged change is admitted only for a removal member (``change`` < 0)
+    whose merged change removes strictly more; any other pairing reads no change.
+    """
+
+    if merged_change is None:
+        return change
+    if type(change) is not int or type(merged_change) is not int or not merged_change < change < 0:
+        return None
+    return merged_change
 
 
 def compare_observation(
@@ -310,20 +330,36 @@ class CountObservation(BaseModel):
         le=COUNT_VALUE_MAX,
         exclude_if=lambda value: value is None,
     )
+    # Decision 306a, a merged removal's member only: the summed change of every member, which
+    # the candidate shows instead of ``change``. Left off when absent, so other hashes stay.
+    merged_change: StrictInt | None = Field(
+        default=None,
+        ge=-COUNT_VALUE_MAX,
+        le=COUNT_VALUE_MAX,
+        exclude_if=lambda value: value is None,
+    )
 
     @model_validator(mode="after")
     def require_application_comparison(self) -> Self:
         # The direction and delta are the application's, never a reply's own claim.
+        relative = self.form is CountBound.RELATIVE
+        if self.merged_change is not None and (
+            not relative or effective_change(self.change, self.merged_change) is None
+        ):
+            raise ValueError("a merged change belongs to a relative removal member only")
         comparison = compare_observation(
-            self.form, self.requested, self.observed, self.source, self.change
+            self.form,
+            self.requested,
+            self.observed,
+            self.source,
+            effective_change(self.change, self.merged_change),
         )
         if (self.direction, self.delta) != comparison:
             raise ValueError("count direction must be the application comparison")
-        relative = self.form is CountBound.RELATIVE
         if not relative and (self.source is not None or self.change is not None):
             raise ValueError("a SOURCE count and a change belong to a relative form only")
         if self.typed and not (
-            _typed_relative(self.requested, self.source, self.change)
+            _typed_relative(self.requested, self.source, self.change, self.merged_change)
             if relative
             else self.form in COMPARABLE_BOUNDS and self.requested is not None
         ):
@@ -331,14 +367,19 @@ class CountObservation(BaseModel):
         return self
 
 
-def _typed_relative(requested: int | None, source: int | None, change: int | None) -> bool:
+def _typed_relative(
+    requested: int | None,
+    source: int | None,
+    change: int | None,
+    merged_change: int | None = None,
+) -> bool:
     """A relative reading types only with the application's change, the reply's matching
-    number and a SOURCE count whose target M + change is in range."""
+    number and a SOURCE count whose target M + change (merged, decision 306a) is in range."""
 
     return (
         change is not None
         and requested == abs(change)
-        and expected_total(source, change) is not None
+        and expected_total(source, effective_change(change, merged_change)) is not None
     )
 
 
@@ -349,12 +390,14 @@ def observe_count(
     observed: int | None,
     bound_entities: tuple[str, ...] = (),
     source: int | None = None,
+    merged_change: int | None = None,
 ) -> CountObservation:
     """Build the record of one reading; the caller has validated the wire values.
 
     ``source`` is the reply's SOURCE count, kept for a relative form only; the change is
     then the application's own reading of ``text`` (``application_change``), never the
-    reply's.
+    reply's. ``merged_change`` is the plan-derived summed change of a merged removal the
+    text is a member of (decision 306a); a member that reads no fitting change is untyped.
     """
 
     if bound is not CountBound.RELATIVE:
@@ -368,16 +411,22 @@ def observe_count(
             delta=delta,
         )
     change = application_change(text, bound_entities)
-    direction, delta = compare_observation(bound, requested, observed, source, change)
+    if merged_change is not None and effective_change(change, merged_change) is None:
+        # Not a removal member of this merged change: no change is read at all.
+        change, merged_change = None, None
+    direction, delta = compare_observation(
+        bound, requested, observed, source, effective_change(change, merged_change)
+    )
     return CountObservation(
         form=bound,
         requested=requested,
         observed=observed,
-        typed=_typed_relative(requested, source, change),
+        typed=_typed_relative(requested, source, change, merged_change),
         direction=direction,
         delta=delta,
         source=source,
         change=change,
+        merged_change=merged_change,
     )
 
 
@@ -386,14 +435,16 @@ def count_check_status(
     text: str,
     observation: CountObservation,
     bound_entities: tuple[str, ...] = (),
+    merged_change: int | None = None,
 ) -> RequirementStatus:
     """Combine the answer with the count reading; only ever demotes ``satisfied``.
 
     ``bound_entities`` are the recorded texts of the ledger entities the COUNT item is bound
-    to (I3). A satisfied answer stands only when the application reads the whole text as a
-    claim the reply agrees with and no reader contradicts, the reply's own comparison
-    matches, and the application's comparison of the observed count with the claim admits
-    it. Everything else, including every text without a bound entity, is unverifiable.
+    to (I3); ``merged_change`` is the plan's summed change of a merged removal (306a). A
+    satisfied answer stands only when the application reads the whole text as a claim the
+    reply agrees with and no reader contradicts, the reply's own comparison matches, and the
+    application's comparison of the observed count with the claim admits it. Everything
+    else, including every text without a bound entity, is unverifiable.
     """
 
     if answer is not RequirementStatus.SATISFIED:
@@ -402,13 +453,15 @@ def count_check_status(
     if observation.form is CountBound.RELATIVE:
         # Decision 302c: the typed M + change, re-read here so a forged record cannot lift.
         change = application_change(text, bound_entities)
+        effective = effective_change(change, merged_change)
         if (
-            change is None
+            effective is None
             or change != observation.change
+            or merged_change != observation.merged_change
             or not observation.typed
             or observation.direction is not CountDirection.MATCH
             or type(observed) is not int
-            or observed != expected_total(observation.source, change)
+            or observed != expected_total(observation.source, effective)
         ):
             return RequirementStatus.UNVERIFIABLE
         return answer
@@ -462,28 +515,34 @@ def attested_match(
 
 
 def attested_change(
-    text: str, observation: CountObservation | None, bound_entities: tuple[str, ...]
+    text: str,
+    observation: CountObservation | None,
+    bound_entities: tuple[str, ...],
+    merged_change: int | None = None,
 ) -> int | None:
     """The F4 input of a relative edit (decision 302c): the change the image attests, else ``None``.
 
-    The change is the application's reading of ``text`` (``application_change``); the
-    record must be a typed relative reading of that change whose candidate count is the
-    SOURCE count plus it. The reply can only refuse.
+    The change is the application's reading of ``text`` (``application_change``), or for a
+    merged removal's member the plan's summed ``merged_change`` (decision 306a); the record
+    must be a typed relative reading of it whose candidate count is the SOURCE count plus
+    it. The reply can only refuse.
     """
 
     change = application_change(text, bound_entities)
+    effective = effective_change(change, merged_change)
     if (
-        change is None
+        effective is None
         or observation is None
         or not observation.typed
         or observation.form is not CountBound.RELATIVE
         or observation.change != change
+        or observation.merged_change != merged_change
         or observation.direction is not CountDirection.MATCH
         or type(observation.observed) is not int
-        or observation.observed != expected_total(observation.source, change)
+        or observation.observed != expected_total(observation.source, effective)
     ):
         return None
-    return change
+    return effective
 
 
 __all__ = [
@@ -506,6 +565,7 @@ __all__ = [
     "compare_observation",
     "contradicts_claim",
     "count_check_status",
+    "effective_change",
     "expected_total",
     "is_typed",
     "observe_count",

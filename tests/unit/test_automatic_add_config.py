@@ -236,6 +236,9 @@ def _with_multipass(data: dict[str, Any], max_passes: int) -> dict[str, Any]:
     references = raw["correction"]["references"]
     references["multipass"].update(enabled=True, max_passes=max_passes)
     data["correction"]["references"] = references
+    # The legacy multipass sequential path runs without an ``edit_batching`` block
+    # (decision 301d's sequential batching is test_edit_batching_config).
+    data["correction"].pop("edit_batching")
     return data
 
 
@@ -253,6 +256,7 @@ def test_sequential_mode_loads_without_a_kind_count(max_passes: int) -> None:
 
 def test_sequential_mode_requires_enabled_multipass() -> None:
     data = payload()
+    data["correction"].pop("edit_batching")
     automatic_add(data)["multi_kind_mode"] = "sequential"
     with pytest.raises(ValueError, match=r"requires enabled correction.references.multipass"):
         RuntimeSettings.model_validate(data)

@@ -281,6 +281,8 @@ IMPLEMENTATION_FILES = (
     "reference_multipass.py",
     "reference_pass_execution.py",
     "edit_rounds.py",
+    # R3-EDIT-BATCHING: the per-request edit partition (decision 301d).
+    "edit_batching.py",
     # R3-ADD-EDITOR-PLACED: the editor-placed exterior judgement.
     "editor_placed_exterior.py",
     "commit_identity.py",
