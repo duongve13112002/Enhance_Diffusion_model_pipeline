@@ -193,11 +193,11 @@ def test_a_count_removal_addresses_one_non_negative_requirement() -> None:
     # Review F-03: the negative-requirement refusal is tracked.
     negative = payload()
     negative["requirements"][0]["kind"] = "negative"
-    refuse(negative, "a count removal addresses exactly one non-negative requirement")
+    refuse(negative, "a count removal addresses one non-negative requirement or merges removals")
     two = payload()
     two["requirements"][2]["status"] = "violated"
     edit(two)["requirement_ids"].append(two["requirements"][2]["id"])
-    refuse(two, "a count removal addresses exactly one non-negative requirement")
+    refuse(two, "a count removal addresses one non-negative requirement or merges removals")
 
 
 def mixed_payload() -> dict[str, Any]:

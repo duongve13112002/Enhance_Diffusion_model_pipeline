@@ -737,19 +737,26 @@ def assemble_audit_plan(
         for index in violated
         if proposals[index].remove_count is not None
     }
-    same_target = [
-        index
-        for index in names
-        if any(names[index] & names[other] for other in names.keys() - {index})
-    ]
+    # Decision 303b: every counted removal is its own plan edit, but two of one target would
+    # select over one SAM set independently. Decision 306a: removals of one target merge into
+    # one counted removal of the summed k when every member is a T2 removal of the same SAM
+    # text; any other cluster (a COUNT total among them, another spelling of the target)
+    # refuses by name, never coupled or picked.
+    merged: dict[int, tuple[int, ...]] = {}
+    same_target: list[int] = []
+    for cluster in _removal_clusters(names):
+        if len(cluster) == 1:
+            continue
+        if _mergeable(cluster, ledger=ledger, proposals=proposals):
+            merged.update(dict.fromkeys(cluster, cluster))
+        else:
+            same_target.extend(cluster)
     if same_target:
-        # Decision 303b: every counted removal is its own plan edit, but two of one target
-        # would select over one SAM set independently; refuse by name, never couple or pick.
         base["recommendation"] = Recommendation.REVIEW.value
         base["open_questions"] = [
             f"Requirement {ledger.requirements[index].id} asks for a counted removal of a "
             f"target another counted removal names ({COUNT_REMOVAL_SAME_ENTITY})."
-            for index in same_target
+            for index in sorted(same_target)
         ]
         return base
     entities: list[dict[str, Any]] = []
@@ -790,9 +797,12 @@ def assemble_audit_plan(
         if proposal.scope != "existing_object" or proposal.operation is None:
             continue
         if proposal.remove_count is not None:
+            members = merged.get(index, (index,))
+            if index != members[0]:
+                continue
             _append_count_removal(
-                index,
-                proposal,
+                members,
+                proposals,
                 ledger=ledger,
                 preserve=preserve,
                 entities=entities,
@@ -864,9 +874,57 @@ def assemble_audit_plan(
     return base
 
 
+def _removal_clusters(
+    names: Mapping[int, frozenset[tuple[str, str]]],
+) -> list[tuple[int, ...]]:
+    """The counted removals grouped by meeting names, transitively, each in ledger order."""
+
+    clusters: list[tuple[int, ...]] = []
+    pending = sorted(names)
+    while pending:
+        cluster = {pending.pop(0)}
+        grown = True
+        while grown:
+            joined = [
+                index
+                for index in pending
+                if any(names[index] & names[member] for member in cluster)
+            ]
+            grown = bool(joined)
+            cluster.update(joined)
+            pending = [index for index in pending if index not in cluster]
+        clusters.append(tuple(sorted(cluster)))
+    return clusters
+
+
+def _mergeable(
+    cluster: tuple[int, ...],
+    *,
+    ledger: RequirementLedger,
+    proposals: Mapping[int, EditProposal],
+) -> bool:
+    """Decision 306a: every member is a T2 removal (no COUNT total, no negative) of one
+    folded SAM text, and the summed k stays a valid ``selection_count``."""
+
+    texts = {
+        " ".join(unicodedata.normalize("NFKC", proposals[index].target).casefold().split())
+        for index in cluster
+    }
+    counts = [proposals[index].remove_count or 0 for index in cluster]
+    return (
+        len(texts) == 1
+        and all(
+            ledger.requirements[index].kind not in {RequirementKind.COUNT, RequirementKind.NEGATIVE}
+            for index in cluster
+        )
+        and all(count >= 1 for count in counts)
+        and sum(counts) <= COUNT_VALUE_MAX
+    )
+
+
 def _append_count_removal(
-    index: int,
-    proposal: EditProposal,
+    members: tuple[int, ...],
+    proposals: Mapping[int, EditProposal],
     *,
     ledger: RequirementLedger,
     preserve: tuple[str, ...],
@@ -877,9 +935,14 @@ def _append_count_removal(
     """Bind one counted REMOVE on its own ``count`` region (F2, schema 0.7).
 
     The region names how many instances go, never which: the automatic authorization
-    selects them from the SAM preview and binds the selection, or refuses.
+    selects them from the SAM preview and binds the selection, or refuses. Decision 306a:
+    a merged removal (several ``members``, the first its lead) is one edit naming every
+    member requirement, with the summed count and the members' instructions.
     """
 
+    index = members[0]
+    proposal = proposals[index]
+    remove_count = sum(proposals[item].remove_count or 0 for item in members)
     entity_id = f"entity_count_{index}"
     region_id = f"region_count_{index}"
     entities.append(
@@ -897,24 +960,22 @@ def _append_count_removal(
             "target_entity_ids": [entity_id],
             "sam_text": proposal.target,
             "selection": "count",
-            "selection_count": proposal.remove_count,
+            "selection_count": remove_count,
             "selector_box_xyxy_norm": None,
             "parent_region_id": None,
             "box_xyxy_norm": None,
-            "purpose": (
-                f"{proposal.remove_count} of the visible {proposal.target} selected for removal."
-            ),
+            "purpose": f"{remove_count} of the visible {proposal.target} selected for removal.",
         }
     )
     edits.append(
         {
             "id": f"edit_requirement_{index}",
-            "requirement_ids": [ledger.requirements[index].id],
+            "requirement_ids": [ledger.requirements[item].id for item in members],
             "operation": EditOperationKind.REMOVE.value,
             "target_entity_ids": [entity_id],
             "region_ids": [region_id],
             "reference_ids": [],
-            "change_instruction": proposal.instruction,
+            "change_instruction": " ".join(proposals[item].instruction for item in members),
             "preserve_content": list(preserve),
         }
     )

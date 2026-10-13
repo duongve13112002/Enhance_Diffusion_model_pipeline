@@ -1,4 +1,4 @@
-"""CPU tests of decision 303b: several counted removals in one plan, assembly and batching.
+"""CPU tests of decisions 303b, 306b: several counted removals in one plan, assembly, batching.
 
 SAM responses and VLM selections are labelled doubles; no model, GPU or provider runs.
 """
@@ -15,7 +15,6 @@ from typing import Any
 import pytest
 
 import image_correction.correction_review_operator as operator_module
-from image_correction.automatic_review import AutomaticRefusal
 from image_correction.correction_pipeline import PipelineStatus, SupportStatus
 from image_correction.count_removal import CountSelectionOutcome, bind_selection, removal_task
 from image_correction.edit_batching import coupling_groups, narrow_pass, partition_passes
@@ -128,28 +127,27 @@ def test_two_removals_edit_exactly_both_unions_in_one_request() -> None:
 
 
 @pytest.mark.parametrize(
-    "picks",
+    "picks,removed",
     [
         # Cups removes column 0, which plates keeps.
-        {COUNT_REGION: ("cand-01",), PLATES_REGION: ("cand-12",)},
+        ({COUNT_REGION: ("cand-01",), PLATES_REGION: ("cand-12",)}, (0, 4)),
         # Plates removes column 0, which cups keeps.
-        {COUNT_REGION: ("cand-02",), PLATES_REGION: ("cand-11",)},
+        ({COUNT_REGION: ("cand-02",), PLATES_REGION: ("cand-11",)}, (1, 0)),
     ],
 )
-def test_a_removal_of_an_instance_the_other_keeps_never_edits(
-    picks: dict[str, tuple[str, ...]],
+def test_a_removal_of_an_instance_the_other_keeps_still_edits(
+    picks: dict[str, tuple[str, ...]], removed: tuple[int, int]
 ) -> None:
-    # Decision 303b: each removal's must-keep includes the other removal's kept instances;
-    # the assembly re-checks it, so a minted pair that breaks it never reaches the editor.
+    # Decision 306b: an overlap with another removal's kept instance is no refusal; the
+    # editor gets exactly both bound unions, and the verification's typed M - k and keep
+    # checks decide the result (test_edit_batching_counts: a lost kept instance fails).
     request, _ = pair_request(
         {COUNT_REGION: column_masks(3), PLATES_REGION: columns(0, 4, 5)}, picks
     )
     work = assemble(request)
-    assert (work.support_status, work.support_reason_code) == (
-        SupportStatus.NEEDS_REVIEW,
-        "count_removal_kept_instance_overlap",
-    )
-    assert work.edit_request is None
+    assert work.support_status is SupportStatus.READY, work.support_reason_code
+    expected = combine_masks(columns(*removed), width=SIDE, height=SIDE)
+    assert work.edit_request.native_mask.image.descriptor.sha256 == expected.sha256
 
 
 def test_two_removals_of_one_shared_instance_edit_it() -> None:
@@ -181,8 +179,12 @@ class UniqueSam(SamDouble):
         return response.model_copy(update={"results": results})
 
 
+class _MintedError(Exception):
+    """Test-only stop: the mint reached plan registration with these approvals."""
+
+
 @pytest.mark.asyncio
-async def test_the_mint_refuses_a_removal_of_an_instance_the_other_keeps(
+async def test_the_mint_binds_a_removal_of_an_instance_the_other_keeps(
     project_tmp: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from tests.unit import test_automatic_mint as mint_tests
@@ -198,9 +200,14 @@ async def test_the_mint_refuses_a_removal_of_an_instance_the_other_keeps(
         update = {"audit_plan": plan, "audit_plan_sha256": canonical_plan_sha256(plan)}
         return record, bundle.model_copy(update=update)
 
+    def registration(_composition: Any, review: Any, **_kwargs: Any) -> Any:
+        # The bundle swap cannot pass the review-authority binding; stop at the call instead.
+        raise _MintedError(review.support_evidence.plural_candidates)
+
     monkeypatch.setattr(operator_module, "_durable_review_bundle", two_removals)
+    monkeypatch.setattr(operator_module, "register_human_reviewed_plan", registration)
     # Both queries see the same three one-pixel instances; cups removes the first, which
-    # plates keeps, while each selection alone is valid.
+    # plates keeps, while each selection alone is valid (decision 306b: not refused).
     picks = {COUNT_REGION: "c0-0", PLATES_REGION: "c1-1"}
     asked: list[str] = []
 
@@ -210,7 +217,7 @@ async def test_the_mint_refuses_a_removal_of_an_instance_the_other_keeps(
 
     sam = UniqueSam(count=3)
     try:
-        with pytest.raises(AutomaticRefusal) as caught:
+        with pytest.raises(_MintedError) as caught:
             operator_module.register_automatic_plan(
                 h.composition,
                 h.parent_id,
@@ -218,12 +225,13 @@ async def test_the_mint_refuses_a_removal_of_an_instance_the_other_keeps(
                 sam_executor=sam,
                 count_selector=selector,
             )
-        assert (caught.value.gate_id, caught.value.reason_code) == (
-            "G29",
-            "automatic_count_removal_kept_instance_overlap",
-        )
+        (approvals,) = caught.value.args
+        assert {
+            region_id: approval.count_selection.selected_candidate_ids
+            for region_id, approval in approvals.items()
+        } == {region_id: (pick,) for region_id, pick in picks.items()}
         assert asked == [COUNT_REGION, PLATES_REGION]
-        assert sam.calls == 1 and mint_tests.routes_of(h) == []
+        assert sam.calls == 1
     finally:
         await h.runtime.close()
 

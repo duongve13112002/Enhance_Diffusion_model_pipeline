@@ -104,7 +104,6 @@ from image_correction.count_removal import (
     CountRemovalTask,
     CountSelectionOutcome,
     bind_selection,
-    check_removals_disjoint,
     removal_task,
 )
 from image_correction.deterministic_composite import (
@@ -1689,19 +1688,8 @@ def register_automatic_plan(
                 candidate_id=entry.candidate_ids[0],
                 sam_response_sha256=preview.sam_response_sha256,
             )
-        # Decision 303b: each removal also keeps every other removal's kept instances.
-        selections = {
-            item.query_id: (item.candidates, selection.selected_candidate_ids)
-            for item in (() if preview.response is None else preview.response.results)
-            if (approval := plural.get(item.query_id)) is not None
-            and (selection := approval.count_selection) is not None
-        }
-        try:
-            check_removals_disjoint(
-                selections, width=request.source_size.width, height=request.source_size.height
-            )
-        except CountRemovalError as error:
-            raise _count_refusal(error.code) from None
+        # Decision 306b: two removals whose selections overlap another's kept instances are not
+        # refused here; each removal's typed M - k check and every must-keep row decide the run.
     approved_global: frozenset[str] = frozenset()
     if not resumed and any(item.kind is RegionKind.GLOBAL for item in plan_regions):
         try:

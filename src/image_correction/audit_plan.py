@@ -119,9 +119,11 @@ def count_removal_names(
 
     Two counted removals whose names meet remove from one target: the same requirement or
     bound requirement item, the same plan entity, or the same NFKC-casefolded SAM text. Their
-    independent selections over one SAM set could double-count or contradict, so the pair is
-    refused by name (``count_removal_same_entity``), never coupled or picked. Other shared
-    instances are caught by the cross-removal kept-instance check of ``count_removal``.
+    independent selections over one SAM set could double-count or contradict, so the
+    application merges change-form removals of one target into one counted removal of the
+    summed k (decision 306a) and otherwise refuses them by name (``count_removal_same_entity``),
+    never coupled or picked. Removals of different targets are never refused for overlapping
+    instances (decision 306b): each removal's count check and the keep rows decide the run.
     """
 
     folded = " ".join(unicodedata.normalize("NFKC", sam_text).casefold().split())
@@ -872,9 +874,10 @@ def _validate_count_regions(plan: _PlanData) -> None:
 
     Admitted only on schema 0.7 and only in an executable AuditPlan. Each is owned by
     exactly one REMOVE edit whose only region it is and which addresses one non-negative
-    requirement. Decision 302b: that edit is one plan edit and may share the plan, and an
-    editor request, with other edits. Decision 303b: a plan may carry several, each on its
-    own target; two of one target refuse by name (``count_removal_names``). The plan grants
+    requirement, or (decision 306a) merges distinct non-COUNT, non-negative removals of one
+    target. Decision 302b: that edit is one plan edit and may share the plan, and an editor
+    request, with other edits. Decision 303b: a plan may carry several, each on its own
+    target; two of one target refuse by name (``count_removal_names``). The plan grants
     no instance: the automatic authorization selects and binds them, and every other path
     refuses the selection.
     """
@@ -902,13 +905,29 @@ def _validate_count_regions(plan: _PlanData) -> None:
             or edit.reference_ids
         ):
             raise ValueError("a count selection is the only region of its own REMOVE edit")
-        if len(edit.requirement_ids) != 1 or (
-            requirement_by_id[edit.requirement_ids[0]].kind is RequirementKind.NEGATIVE
-        ):
-            raise ValueError("a count removal addresses exactly one non-negative requirement")
-        requirement = requirement_by_id[edit.requirement_ids[0]]
-        names = count_removal_names(
-            requirement.id, requirement.depends_on, region.sam_text or "", region.target_entity_ids
+        members = [requirement_by_id[item] for item in edit.requirement_ids]
+        # Decision 306a: several requirements only as a merged removal of one target, every
+        # member a non-COUNT, non-negative removal item (T2) named once.
+        single = len(members) == 1 and members[0].kind is not RequirementKind.NEGATIVE
+        merged = (
+            len(members) > 1
+            and len(set(edit.requirement_ids)) == len(members)
+            and all(
+                item.kind not in {RequirementKind.COUNT, RequirementKind.NEGATIVE}
+                for item in members
+            )
+        )
+        if not single and not merged:
+            raise ValueError(
+                "a count removal addresses one non-negative requirement or merges removals"
+            )
+        names = frozenset().union(
+            *(
+                count_removal_names(
+                    item.id, item.depends_on, region.sam_text or "", region.target_entity_ids
+                )
+                for item in members
+            )
         )
         if any(names & other for other in seen):
             raise ValueError(f"{COUNT_REMOVAL_SAME_ENTITY}: two counted removals of one target")

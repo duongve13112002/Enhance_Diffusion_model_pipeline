@@ -24,6 +24,7 @@ from pydantic import (
     model_validator,
 )
 
+from image_correction.add_counts import COUNT_VALUE_MAX
 from image_correction.audit_plan import RequirementKind
 from image_correction.auto_reference_access import (
     AutomaticReferenceImage,
@@ -116,6 +117,12 @@ class VerificationRequirementInput(VerificationModel):
     # item also reads the SOURCE count and must show SOURCE plus that change. A non-COUNT row
     # (a counted removal) becomes a count row only through this flag. Off the wire when False.
     count_source: StrictBool = Field(default=False, exclude_if=lambda value: not value)
+    # Decision 306a, a merged removal's member only: the plan's summed change of every
+    # member, which the candidate must show instead of this text's own change. Off the wire
+    # when absent.
+    count_merged_change: StrictInt | None = Field(
+        default=None, ge=-COUNT_VALUE_MAX, le=-2, exclude_if=lambda value: value is None
+    )
 
     @field_validator("text")
     @classmethod
@@ -137,6 +144,10 @@ class VerificationRequirementInput(VerificationModel):
             or not self.count_entities
         ):
             raise ValueError("count_source needs a non-negative row with a bound count_text")
+        if self.count_merged_change is not None and (
+            not self.count_source or self.kind is RequirementKind.COUNT
+        ):
+            raise ValueError("count_merged_change belongs to a counted removal's SOURCE row")
         return self
 
 
@@ -1244,6 +1255,11 @@ def _validate_observation_output(
             count_sources=frozenset(
                 item.requirement_id for item in request.requirements if item.count_source
             ),
+            count_merged_changes={
+                item.requirement_id: item.count_merged_change
+                for item in request.requirements
+                if item.count_merged_change is not None
+            },
         )
         return VerificationPayload.validate_payload(assembled, context=request.validation_context())
     except Exception as error:

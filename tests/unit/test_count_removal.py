@@ -33,7 +33,6 @@ from image_correction.count_removal import (
     CountRemovalLimits,
     CountRemovalTask,
     bind_selection,
-    check_removals_disjoint,
     parse_selection,
     removal_task,
     render_selection_prompt,
@@ -339,94 +338,30 @@ def test_only_the_removals_of_one_target_are_named() -> None:
     ]
 
 
-def _pair_sets(
-    first: tuple[int, ...], removed: int, second: tuple[int, ...], other: int
-) -> dict[str, tuple[tuple[SamCandidate, ...], tuple[str, ...]]]:
-    # One-pixel-column instances per removal; the selected candidate is named by column.
-    sets = {}
-    for region_id, columns, chosen in (
-        (COUNT_REGION, first, removed),
-        ("region_count_2", second, other),
-    ):
-        masks = tuple(_mask((column, 0, column + 1, SIDE)) for column in columns)
-        candidates = sam_candidates(masks, region_id)
-        sets[region_id] = (candidates, (candidates[columns.index(chosen)].candidate_id,))
-    return sets
-
-
-@pytest.mark.parametrize(
-    "sets,code",
-    [
-        # Disjoint instances: nothing one removes is kept by the other.
-        (_pair_sets((0, 1, 2), 0, (4, 5, 6), 4), None),
-        # One instance both remove, and no instance one keeps is the other's removal.
-        (_pair_sets((0, 1, 2), 0, (0, 4, 5), 0), None),
-        # The first removes column 0, which the second keeps.
-        (_pair_sets((0, 1, 2), 0, (0, 4, 5), 4), "count_removal_kept_instance_overlap"),
-        # The second removes column 1, which the first keeps.
-        (_pair_sets((0, 1, 2), 0, (1, 4, 5), 1), "count_removal_kept_instance_overlap"),
-    ],
-)
-def test_two_removals_never_remove_an_instance_the_other_keeps(
-    sets: dict[str, Any], code: str | None
-) -> None:
-    if code is None:
-        check_removals_disjoint(sets, width=SIDE, height=SIDE)
-        check_removals_disjoint(dict(reversed(sets.items())), width=SIDE, height=SIDE)
-        return
-    for order in (sets, dict(reversed(sets.items()))):
-        with pytest.raises(CountRemovalError) as caught:
-            check_removals_disjoint(order, width=SIDE, height=SIDE)
-        assert caught.value.code == code
-
-
-@pytest.mark.parametrize("selected", [(), ("cand-09",)])
-def test_a_removal_set_without_a_bound_selection_is_refused(selected: tuple[str, ...]) -> None:
-    sets = _pair_sets((0, 1, 2), 0, (4, 5, 6), 4)
-    sets["region_count_2"] = (sets["region_count_2"][0], selected)
-    with pytest.raises(CountRemovalError) as caught:
-        check_removals_disjoint(sets, width=SIDE, height=SIDE)
-    assert caught.value.code == "count_removal_selection_invalid"
-
-
-def test_one_removal_alone_is_never_its_own_overlap() -> None:
-    sets = _pair_sets((0, 1, 2), 0, (4, 5, 6), 4)
-    check_removals_disjoint({COUNT_REGION: sets[COUNT_REGION]}, width=SIDE, height=SIDE)
-    check_removals_disjoint({}, width=SIDE, height=SIDE)
-
-
 @settings(max_examples=examples(100), deadline=None)
 @given(
-    first=st.lists(st.integers(0, SIDE - 1), min_size=1, max_size=4, unique=True),
-    second=st.lists(st.integers(0, SIDE - 1), min_size=1, max_size=4, unique=True),
+    first=st.lists(st.integers(0, SIDE - 1), min_size=3, max_size=3, unique=True),
+    second=st.lists(st.integers(0, SIDE - 1), min_size=3, max_size=3, unique=True),
     data=st.data(),
 )
-def test_check_removals_disjoint_property(first: list[int], second: list[int], data: Any) -> None:
-    # Decision 130 invariant: refused exactly when one removal's union meets an instance
-    # the other removal keeps; column instances meet exactly when they share a column.
-    removed = data.draw(st.sets(st.sampled_from(first), min_size=1))
-    other = data.draw(st.sets(st.sampled_from(second), min_size=1))
-    sets = {}
-    for region_id, columns, chosen in (
-        (COUNT_REGION, first, removed),
-        ("region_count_2", second, other),
-    ):
+def test_overlapping_removals_each_bind_their_own_selection(
+    first: list[int], second: list[int], data: Any
+) -> None:
+    # Decision 306b: three instances each ("two cups", "two plates"). A removal whose union
+    # meets an instance another removal keeps is no refusal; each binds its own k-set alone,
+    # and only its own kept instances refuse it (pre-mortem 2.4). The count and keep checks
+    # of the verification decide the run.
+    plan = pair_plan()
+    for region_id, columns in ((COUNT_REGION, first), ("region_count_2", second)):
+        chosen = data.draw(st.sampled_from(columns))
         masks = tuple(_mask((column, 0, column + 1, SIDE)) for column in columns)
         candidates = sam_candidates(masks, region_id)
-        sets[region_id] = (
-            candidates,
-            tuple(
-                item.candidate_id
-                for item, column in zip(candidates, columns, strict=True)
-                if column in chosen
-            ),
+        task = removal_task(plan, region_id, candidates, width=SIDE, height=SIDE)
+        selected = (candidates[columns.index(chosen)].candidate_id,)
+        binding = bind_selection(
+            task, selected, candidates, width=SIDE, height=SIDE, selection_evidence_sha256="e" * 64
         )
-    clash = bool(removed & (set(second) - other)) or bool(other & (set(first) - removed))
-    if clash:
-        with pytest.raises(CountRemovalError, match="count_removal_kept_instance_overlap"):
-            check_removals_disjoint(sets, width=SIDE, height=SIDE)
-    else:
-        check_removals_disjoint(sets, width=SIDE, height=SIDE)
+        assert binding.selected_candidate_ids == selected
 
 
 def test_t1_digit_total_and_a_larger_surplus_are_typed() -> None:
