@@ -16,6 +16,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 
+from image_correction.audit_plan import AuditPlan, EditOperationKind, RegionKind
 from image_correction.auto_reference_execution import (
     finalize_auto_reference_result,
     prepare_auto_reference_support,
@@ -35,6 +36,7 @@ from image_correction.correction_composition import (
 )
 from image_correction.correction_pipeline import CorrectionPipelineResult, SourceGeometryBounds
 from image_correction.correction_runtime import DurableCorrectionRuntime
+from image_correction.deterministic_composite import CAPACITY_ONE_ROUTE_EDITOR_PLACED_ONLY
 from image_correction.edit_compiler import CompiledEditorInstruction
 from image_correction.edit_rounds import run_edit_rounds
 from image_correction.editor_contracts import (
@@ -43,6 +45,7 @@ from image_correction.editor_contracts import (
     EditorResultStatus,
     EditRequest,
     MaskTransport,
+    RegionSupportKind,
 )
 from image_correction.editor_placed_exterior import editor_placed_verification
 from image_correction.flux_prompt_tokens import FluxPromptTokenCounter, FluxPromptTokenizerError
@@ -73,7 +76,13 @@ AdapterFactory = Callable[..., AsyncOpenAIImagesEditorAdapter]
 # Safety-bound (decision 56, WP12-B2b QA P3-4): a capacity-one endpoint answers a second
 # concurrent request with 429, so waiting for its single slot here would silently
 # serialize concurrent correction jobs. Configuration never orders such a route; the
-# executor and its transport gate refuse one as well.
+# executor and its transport gate refuse one as well. The one exception (decision 299c)
+# is the editor-placed primary of a primary-only placement job on the managed global
+# projection (``RuntimeSettings.capacity_one_ordering_allowed``): the wait is then a
+# bounded, typed client-side admission, never a silent queue. Decision 300 scopes it per
+# job: such a route serves only an editor-placed ADD plan, and the executor refuses any
+# other plan or request (``CAPACITY_ONE_ROUTE_EDITOR_PLACED_ONLY``) besides the dispatch
+# skip in ``route_ineligibility``.
 _MIN_TRANSPORT_CAPACITY = 2
 
 
@@ -81,13 +90,43 @@ class OpenAIImagesCorrectionRouteError(RuntimeError):
     """A reviewed Images Edit route lost an exact safety or lifecycle binding."""
 
 
+class CapacityOneRouteRefusalError(OpenAIImagesCorrectionRouteError):
+    """A capacity-one route refused a job other than an editor-placed ADD (decision 300).
+
+    ``code`` names the refusal in a pipeline result that swallows the error.
+    """
+
+    code = CAPACITY_ONE_ROUTE_EDITOR_PLACED_ONLY
+
+    def __init__(self, route_id: str, subject: str) -> None:
+        self.route_id = route_id
+        super().__init__(
+            f"{CAPACITY_ONE_ROUTE_EDITOR_PLACED_ONLY}: route {route_id!r} serves only an "
+            f"editor-placed ADD ({subject})"
+        )
+
+
+class ImagesEditAdmissionTimeoutError(TimeoutError):
+    """The route's bounded client-side admission expired before a slot opened."""
+
+    reason = "images_edit_route_admission_timeout"
+
+    def __init__(self, *, route_id: str, capacity: int) -> None:
+        self.route_id = route_id
+        self.capacity = capacity
+        super().__init__(
+            f"Images Edit transport capacity deadline expired "
+            f"(route {route_id!r}, capacity {capacity})"
+        )
+
+
 class _TransportGate:
     """Share the route's bounded request capacity across request-owned event loops."""
 
-    def __init__(self, capacity: int) -> None:
+    def __init__(self, capacity: int, *, allow_capacity_one: bool = False) -> None:
         if type(capacity) is not int or capacity < 1:
             raise ValueError("Images Edit transport capacity is invalid")
-        if capacity < _MIN_TRANSPORT_CAPACITY:
+        if capacity < _MIN_TRANSPORT_CAPACITY and not allow_capacity_one:
             raise OpenAIImagesCorrectionRouteError(
                 "a capacity-one Images Edit route never gets a waiting transport gate"
             )
@@ -175,6 +214,17 @@ class _OwnedImagesCall:
             self.loop, self.task = None, None
 
 
+def _editor_placed_add_plan(plan: AuditPlan) -> bool:
+    """Whether a plan is the one job kind a capacity-one route serves (decision 300)."""
+
+    return (
+        bool(plan.regions)
+        and bool(plan.edits)
+        and all(region.kind is RegionKind.EDITOR_PLACED for region in plan.regions)
+        and all(edit.operation is EditOperationKind.ADD for edit in plan.edits)
+    )
+
+
 class OpenAIImagesCorrectionRouteExecutor:
     """Execute one evidence-bound Images Edit route and own its async call to completion."""
 
@@ -193,9 +243,11 @@ class OpenAIImagesCorrectionRouteExecutor:
         adapter_factory: AdapterFactory = AsyncOpenAIImagesEditorAdapter,
         prompt_token_counter: FluxPromptTokenCounter | QwenPromptCounter | None = None,
     ) -> None:
+        capacity_one_allowed = resolved.settings.capacity_one_ordering_allowed(service_id)
         if (
             isinstance(config, OpenAIImagesEditConfig)
             and config.max_concurrent_requests < _MIN_TRANSPORT_CAPACITY
+            and not capacity_one_allowed
         ):
             raise OpenAIImagesCorrectionRouteError(
                 "a capacity-one Images Edit route has no correction executor"
@@ -322,7 +374,10 @@ class OpenAIImagesCorrectionRouteExecutor:
         self._sam_client_factory = sam_client_factory
         self._credential_provider = credential_provider
         self._adapter_factory = adapter_factory
-        self._transport_slots = _TransportGate(config.max_concurrent_requests)
+        self._transport_slots = _TransportGate(
+            config.max_concurrent_requests, allow_capacity_one=capacity_one_allowed
+        )
+        self._editor_placed_only = resolved.settings.route_serves_editor_placed_only(service_id)
         self._lock = threading.Lock()
         self._calls: dict[str, _OwnedImagesCall] = {}
 
@@ -409,6 +464,10 @@ class OpenAIImagesCorrectionRouteExecutor:
             or context.max_gpu_workers != execution.max_gpu_workers
         ):
             raise OpenAIImagesCorrectionRouteError("Images Edit candidate controls changed")
+        if self._editor_placed_only and not _editor_placed_add_plan(
+            authorization.support_request.reviewed_plan.plan
+        ):
+            raise CapacityOneRouteRefusalError(self._service_id, "plan")
         if (
             context.cancel_requested()
             or time.monotonic() >= context.deadline_monotonic
@@ -456,12 +515,19 @@ class OpenAIImagesCorrectionRouteExecutor:
                     and request.native_mask is not None
                 ):
                     raise OpenAIImagesCorrectionRouteError("Images Edit request gained a mask")
+                if self._editor_placed_only and any(
+                    region.support_kind is not RegionSupportKind.EDITOR_PLACED
+                    for region in request.regions
+                ):
+                    raise CapacityOneRouteRefusalError(self._service_id, "request region")
                 if not self._transport_slots.acquire(
                     deadline=context.deadline_monotonic, cancelled=cancelled
                 ):
                     if cancelled():
                         return _cancelled_result(request)
-                    raise TimeoutError("Images Edit transport capacity deadline expired")
+                    raise ImagesEditAdmissionTimeoutError(
+                        route_id=self._service_id, capacity=self._config.max_concurrent_requests
+                    )
                 try:
                     if cancelled():
                         return _cancelled_result(request)

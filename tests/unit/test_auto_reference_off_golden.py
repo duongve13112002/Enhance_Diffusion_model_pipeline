@@ -135,7 +135,9 @@ EXPECTED_PROFILE_DIGESTS = {
     # max_attempts and Gemini fallback max_output_tokens declared, context_size 28672
     # (d4ab34dc... is the pre-change digest); the other eight pins change for the same keys.
     # R3-COUNT-REMOVE: review.automatic_count_removal (251ca295... is the pre-change digest).
-    "configs/dev.yaml": "ae10b15ef2b41cdfe62d4b0bf11697beeac50c2e6f8e3674c8d82a4f3e6606e1",
+    # R3-MASKFREE-ROUTES (decision 299c): placement_mode_by_route and the editor_placed block
+    # (ae10b15e... is the pre-change digest).
+    "configs/dev.yaml": "387268640b2d34db2ebabeed9d67f92ced388d0bc59f851da37e873a87b985dc",
     # Re-pinned for R3-H200-PROFILE a2 and its decision-271 follow-up: unqualified Klein and
     # Qwen Images Edit routes, Qwen generation and edit on one SGLang service, reference cap 2
     # (676c0444... is the pre-profile file); R3-FIX-282-A adds count_reading keys, rounds 2,
@@ -144,7 +146,9 @@ EXPECTED_PROFILE_DIGESTS = {
     # the H200 escalation stays off with a day share of 10 (acde656d... is the pre-change digest).
     # R3-HAIKU-USD-BUDGET: the usd_budget block (a86d59a9... is the pre-change digest).
     # R3-COUNT-REMOVE: review.automatic_count_removal (1ac4a6dd... is the pre-change digest).
-    "configs/linux-h200.yaml": "831aa7f5776c0dae61c75f53b12c1ab81506c603cf7f067b8e31650338f7f699",
+    # R3-MASKFREE-ROUTES (decision 299c): placement_mode_by_route and the editor_placed block
+    # (831aa7f5... is the pre-change digest).
+    "configs/linux-h200.yaml": "3acac2abacbde0c485b6606b1f0ada546496c8640d2a371622b9a31a2c515151",
     # R3-FIX-282-A: count_reading keys, candidate window 1400 s for two rounds, plural cap 128.
     # R3-COUNT-REMOVE: review.automatic_count_removal (69dab9a9... is the pre-change digest).
     "configs/services/correction.example.yaml": (

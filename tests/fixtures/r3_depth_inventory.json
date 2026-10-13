@@ -891,6 +891,16 @@
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
   },
   {
+    "file": "flux2_global_edit_qualification.py",
+    "function": "run_global_edit_qualification",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded((output / REPORT_NAME).read_text(encoding='utf-8'), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
     "file": "flux2_private_http.py",
     "function": "validate_flux_http_report",
     "parser": "validate_json_bounded",

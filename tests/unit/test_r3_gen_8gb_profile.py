@@ -162,4 +162,8 @@ def test_example_differs_from_dev_only_in_the_documented_fields() -> None:
     escalation["triggers"]["per_request"].update(enabled=True, repair_attempts=1)
     # Decision 297c: the 8 GB host holds the month's USD 100 Haiku credit; dev keeps none.
     escalation["budget"]["usd"]["monthly_credit_usd"] = {"2026-10": 100.0}
+    # Decisions 280, 299c: the 8 GB host runs FLUX.2 only, so its editor-placed map names
+    # only the FLUX.2 global route; dev also maps the Qwen routes it lists.
+    automatic_add = expected["correction"]["review"]["automatic_add"]
+    automatic_add["placement_mode_by_route"] = {"flux2-klein-global-images-edit": "editor_placed"}
     assert example == expected

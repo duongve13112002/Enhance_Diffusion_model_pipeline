@@ -2128,7 +2128,9 @@ def _first_eligible_service_id(
     Capabilities are read lazily and only under ``pixel_exact`` or an editor-placed plan,
     the only cases in which they decide eligibility, so an unrelated later route cannot
     block an earlier one. An editor-placed plan (289a) runs only on a route whose qualified
-    capability sends no mask; the shared ``route_ineligibility`` decides that too.
+    capability sends no mask, and a capacity-one route (decision 300) serves only an
+    editor-placed plan, a configured fact read for every job; the shared
+    ``route_ineligibility`` decides both.
     """
 
     correction = resolved.settings.correction
@@ -2151,6 +2153,7 @@ def _first_eligible_service_id(
                 strategy,
                 read_capability(sid) if current and preservation_mode == "pixel_exact" else False,
                 read_mask_free(sid) if current and editor_placed else False,
+                resolved.settings.route_serves_editor_placed_only(sid),
             )
         )
         if (
@@ -2254,8 +2257,7 @@ def _editor_placed_deployment(resolved: ResolvedRuntimeSettings) -> bool:
     """Whether the configured automatic ADD mode lets the editor place objects (289a)."""
 
     correction = resolved.settings.correction
-    automatic = None if correction is None else correction.review.automatic_add
-    return automatic is not None and automatic.editor_placed_mode
+    return correction is not None and correction.editor_placed_mode
 
 
 def _destination_reference_scope(references: BoundReferenceContext) -> dict[str, set[str]]:

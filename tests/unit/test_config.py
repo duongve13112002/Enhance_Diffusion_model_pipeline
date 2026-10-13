@@ -1736,6 +1736,13 @@ def test_dev_route_order_is_flux_only_and_a_qwen_first_override_loads() -> None:
         "flux2-klein-images-edit",
         "sdxl-images-edit",
     )
+    # Decision 299c: a Qwen-first order resolves to editor_placed and refuses the composite
+    # routes behind it, so the box-mode order is only legal with the per-route map cleared.
+    with pytest.raises(ValueError, match="cannot use a deterministic_composite route"):
+        RuntimeSettings.model_validate(payload)
+    automatic = payload["correction"]["review"]["automatic_add"]
+    automatic["placement_mode_by_route"] = {}
+    automatic["editor_placed"] = None
     settings = RuntimeSettings.model_validate(payload)
     assert settings.correction is not None
     assert settings.correction.candidate_policy.ordered_service_ids[0] == "qwen-image-images-edit"

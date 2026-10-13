@@ -93,11 +93,14 @@ def test_defaults_are_left_out_of_the_profile_dump() -> None:
     add_settings = settings.correction.review.automatic_add
     assert add_settings is not None
     assert add_settings.placement_mode == "boxes"
-    assert add_settings.editor_placed is None
-    assert not add_settings.editor_placed_mode
+    # Decision 299c: dev maps its Qwen-Image-2.1 routes only; the ordered FLUX.2 route is
+    # unmapped, so the deployment places by boxes and the pass policy stays the default.
+    assert add_settings.editor_placed is not None
+    assert add_settings.editor_placed.pass_policy == "unverified"
+    assert not settings.correction.editor_placed_mode
     dumped = automatic_add(dev_payload())
     assert "placement_mode" not in dumped
-    assert "editor_placed" not in dumped
+    assert "pass_policy" not in dumped["editor_placed"]
     assert editor_placed_verification(settings, None) is None
 
 
@@ -122,11 +125,17 @@ def _refuse(payload: dict[str, Any], match: str) -> None:
 
 
 def test_block_and_mode_are_required_together() -> None:
+    # A block with neither the profile mode nor a route entry naming editor_placed.
     payload = dev_payload()
-    automatic_add(payload)["editor_placed"] = {"timeout_seconds": TIMEOUT}
+    del automatic_add(payload)["placement_mode_by_route"]
     _refuse(payload, "required exactly for placement_mode editor_placed")
+    # A mode (profile or route entry) without the block.
     payload = dev_payload()
     automatic_add(payload)["placement_mode"] = "editor_placed"
+    del automatic_add(payload)["editor_placed"]
+    _refuse(payload, "required exactly for placement_mode editor_placed")
+    payload = dev_payload()
+    del automatic_add(payload)["editor_placed"]
     _refuse(payload, "required exactly for placement_mode editor_placed")
 
 
@@ -192,6 +201,8 @@ def test_editor_placed_requires_the_observation_first_audit() -> None:
     payload = editor_placed(dev_payload())
     payload["requirement_planner"]["audit_protocol"] = "full_audit_plan_v06"
     payload["placement_planning"]["enabled"] = False
+    # Count removal has its own observation-first check; switch it off to reach this one.
+    payload["correction"]["review"]["automatic_count_removal"]["enabled"] = False
     _refuse(payload, "editor_placed requires the observation-first Qwen audit")
 
 

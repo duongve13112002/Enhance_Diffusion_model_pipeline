@@ -133,6 +133,8 @@ COMPOSITE = "deterministic_composite"
 QWEN = "qwen-image-images-edit"
 FLUX = "flux2-klein-images-edit"
 SDXL = "sdxl-images-edit"
+# Decision 299c: dev binds the mask-free FLUX.2 global route as its own native_only entry.
+FLUX_GLOBAL = "flux2-klein-global-images-edit"
 ROUTES = (QWEN, FLUX, SDXL)
 
 NATIVE_ENTRY: dict[str, object] = {
@@ -160,6 +162,7 @@ PROFILE_TABLE: dict[str, dict[str, tuple[str, str]]] = {
     "configs/dev.yaml": {
         QWEN: (NATIVE, "report"),
         FLUX: (NATIVE, "report"),
+        FLUX_GLOBAL: (NATIVE, "report"),
         SDXL: (COMPOSITE, "off"),
     },
     "configs/external-vllm-omni-flux2-klein.example.yaml": {
@@ -200,6 +203,11 @@ def _payload() -> dict[str, Any]:
     # three 1400 s candidate stages exceeds the 4500 s job budget (decision 282b).
     payload["placement_planning"]["max_placements_per_audit"] = 1
     payload["correction"]["service"]["planning_timeout_seconds"] = 240.0
+    # These tests exercise the box-mode chain; dev's per-route editor_placed default
+    # (decision 299c) would refuse a Qwen-first chain that still holds composite routes.
+    automatic = payload["correction"]["review"]["automatic_add"]
+    automatic["placement_mode_by_route"] = {}
+    automatic["editor_placed"] = None
     return payload
 
 
@@ -437,7 +445,12 @@ def test_non_default_route_overrides_reach_only_that_route() -> None:
         outside_support_mode="off", max_outside_support_change_ratio=0.5
     )
     resolved = _resolved(_validated(payload))
-    assert _route_strategies(resolved) == {QWEN: NATIVE, FLUX: COMPOSITE, SDXL: COMPOSITE}
+    assert _route_strategies(resolved) == {
+        QWEN: NATIVE,
+        FLUX: COMPOSITE,
+        FLUX_GLOBAL: NATIVE,
+        SDXL: COMPOSITE,
+    }
     profiles = technical_profiles_from_runtime(resolved)
     flux = profiles[FLUX].preservation
     assert (flux.inner_feather_px, flux.png_compress_level) == (8, 9)
@@ -847,6 +860,7 @@ def test_route_ineligibility_matches_the_allowlist(
         global_edit=global_edit,
         editor_placed=False,
         mask_free=False,
+        editor_placed_only=False,
     )
     assert (refusal is None) is _oracle_eligible(strategy.value, certified, mode, global_edit)
     if refusal is not None:
@@ -864,6 +878,7 @@ def test_route_ineligibility_leaves_an_unknown_mode_to_the_backstop_and_rejects_
             global_edit=True,
             editor_placed=False,
             mask_free=False,
+            editor_placed_only=False,
         )
         is None
     )
@@ -875,6 +890,7 @@ def test_route_ineligibility_leaves_an_unknown_mode_to_the_backstop_and_rejects_
             global_edit=False,
             editor_placed=False,
             mask_free=False,
+            editor_placed_only=False,
         )
 
 
@@ -903,6 +919,7 @@ def test_support_stage_refusal_follows_the_shared_eligibility_rule(
         global_edit=kind == "global",
         editor_placed=False,
         mask_free=False,
+        editor_placed_only=False,
     )
     if expected_refused is None:
         assert work.support_status is SupportStatus.READY and work.edit_request is not None

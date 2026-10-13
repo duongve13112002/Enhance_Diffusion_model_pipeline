@@ -103,5 +103,13 @@ def test_the_h200_283a_chain_is_refused_while_its_routes_are_unqualified() -> No
     policy["ordered_service_ids"] = ("flux2-klein-4b-images-edit",)
     policy["fallback_service_ids"] = ("qwen-image-2.1-images-edit", "sdxl-images-edit")
     correction["service"]["job_timeout_seconds"] = 86_400
+    # Decision 299c: the mapped FLUX.2 route leads, so the chain is editor_placed and the
+    # SDXL composite route behind it is refused by name before the production check.
+    with pytest.raises(ValueError, match="cannot use a deterministic_composite route"):
+        RuntimeSettings.model_validate(data)
+    # With box placement restored the original refusal (unqualified routes) applies.
+    automatic = correction["review"]["automatic_add"]
+    automatic["placement_mode_by_route"] = {}
+    automatic["editor_placed"] = None
     with pytest.raises(ValueError, match="automatic review cannot use non-production"):
         RuntimeSettings.model_validate(data)

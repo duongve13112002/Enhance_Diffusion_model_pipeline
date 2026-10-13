@@ -900,7 +900,7 @@ class ReviewedExecutionRegistry:
             correction is None
             or correction.review.mode != "automatic"
             or automatic_add is None
-            or not automatic_add.editor_placed_mode
+            or not correction.editor_placed_mode
         ):
             return None
         records = [

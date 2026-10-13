@@ -129,9 +129,10 @@ def editor_placed_verification(
     """Map validated runtime settings to a route's editor-placed verification, or None."""
 
     correction = getattr(settings, "correction", None)
-    automatic = None if correction is None else correction.review.automatic_add
-    if automatic is None or not automatic.editor_placed_mode:
+    if correction is None or not correction.editor_placed_mode:
         return None
+    automatic = correction.review.automatic_add
+    assert automatic is not None
     configured = automatic.editor_placed
     assert configured is not None
     return EditorPlacedVerification(

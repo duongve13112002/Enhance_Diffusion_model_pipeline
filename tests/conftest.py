@@ -67,6 +67,8 @@ def labelled_precision_unit_ownership(
         "test_flux2_multireference.py",
         "test_flux2_generation.py",
         "test_flux2_generation_a2.py",
+        "test_flux_global_listener_admission.py",
+        "test_flux2_global_edit_listener_exercise.py",
         "test_reference_generation.py",
         "test_images_edit_transport.py",
         "test_editor_safetensors.py",
