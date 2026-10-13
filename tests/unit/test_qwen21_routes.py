@@ -62,6 +62,9 @@ def _three_route_payload(project_root: Path) -> dict[str, Any]:
         "sdxl-images-edit",
     )
     payload["execution"]["max_edit_rounds"] = 1
+    # Decision 301d: a shorter batched pass keeps the chain's own candidate floor
+    # (support + 2 x 2 passes x pass + cleanup = 1360 s) below the editor floors tested here.
+    payload["correction"]["edit_batching"]["pass_timeout_seconds"] = 260.0
     return payload
 
 

@@ -1986,6 +1986,8 @@ def test_correction_candidate_stage_must_cover_a_cold_editor_start() -> None:
     payload = _profile_payload("configs/dev.yaml")
     service = payload["correction"]["service"]
     service["candidate_timeout_seconds"] = service["support_timeout_seconds"] + 400.0
+    # Isolates the editor floor from the batched chain's own floor (test_edit_batching_config).
+    payload["correction"].pop("edit_batching")
     with pytest.raises(ValueError, match="candidate stage must cover support"):
         RuntimeSettings.model_validate(payload)
 

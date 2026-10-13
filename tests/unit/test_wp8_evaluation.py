@@ -208,6 +208,9 @@ def single_route(
     correction["service"]["planning_timeout_seconds"] = 240.0
     for field in ("technical_verification", "preservation"):
         correction[field] = {route_id: correction[field][route_id]}
+    # Decision 301d: every verified route has its own edit-batching maximum.
+    batching = correction["edit_batching"]["max_edits_per_request_by_route"]
+    correction["edit_batching"]["max_edits_per_request_by_route"] = {route_id: batching[route_id]}
     # R-024/R-172: dev.yaml now runs the Qwen and FLUX routes native_only, but the WP8
     # harness freezes a 0-px, 0-feather deterministic-composite baseline, so the
     # test-owned single-route profile selects that strategy explicitly.

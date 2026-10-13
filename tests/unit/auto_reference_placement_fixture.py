@@ -51,6 +51,9 @@ def addition_fixture():
     data["correction"]["candidate_policy"]["ordered_service_ids"] = ["route-local"]
     for field in ("technical_verification", "preservation"):
         data["correction"][field]["route-local"] = data["correction"][field]["sdxl-images-edit"]
+    # Decision 301d: every verified route has its own edit-batching maximum.
+    batching = data["correction"]["edit_batching"]["max_edits_per_request_by_route"]
+    batching["route-local"] = batching["sdxl-images-edit"]
     resolved = resolve_runtime_settings(RuntimeSettings.model_validate(data), root)
     service = resolved.settings.correction.service
     child = proposal.child_request.model_copy(update={"request_id": "job-1"})

@@ -65,6 +65,8 @@ def _two_local_routes() -> dict[str, object]:
         "sdxl": copy.deepcopy(preservation_entry),
         "sdxl-second": copy.deepcopy(preservation_entry),
     }
+    # Decision 301d: every verified route has its own edit-batching maximum.
+    correction["edit_batching"]["max_edits_per_request_by_route"] = {"sdxl": 5, "sdxl-second": 5}
     execution["max_edit_rounds"] = 2
     return payload
 

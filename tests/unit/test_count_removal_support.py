@@ -323,17 +323,141 @@ def mixed(request: Any, kind: str = "global") -> Any:
     )
 
 
-@pytest.mark.parametrize("kind", ["global", "existing"])
-def test_a_mixed_count_plan_never_reaches_the_editor(kind: str) -> None:
-    # Review F-01, defense in depth: even past the plan validator, a counted removal
-    # never shares its native mask union with another edit's region.
+@pytest.mark.parametrize(
+    "kind,code",
+    [
+        ("global", "global_edit_not_permitted"),
+        ("existing", "plural_candidate_approval_incomplete"),
+    ],
+)
+def test_an_unapproved_second_edit_refuses_by_its_own_name(kind: str, code: str) -> None:
+    # Decision 302b: no mixed-plan refusal remains; the other edit's own missing approval
+    # still keeps the request away from the editor.
     request, _, _ = count_request()
     work = assemble(mixed(request, kind))
-    assert (work.support_status, work.support_reason_code) == (
-        SupportStatus.UNSUPPORTED,
-        "count_removal_mixed_edit",
-    )
+    assert work.support_reason_code == code
     assert work.edit_request is None
+
+
+OTHER_REGION = "region_target_0"
+
+
+class PerQuerySam(SamExecutor):
+    """Labelled SAM double: one scripted mask set per query id of the batched request."""
+
+    def __init__(self, masks: dict[str, tuple[bytes, ...]]) -> None:
+        super().__init__(())
+        self.by_query = masks
+
+    def response_for(self, work_item):  # type: ignore[no-untyped-def]
+        from image_correction.sam3_contracts import SamQueryResult, SamResponse
+        from tests.unit.test_support_assembly import _sam_provenance
+
+        results = []
+        for number, query in enumerate(work_item.request.queries):
+            # Candidate ids stay unique across the response (query n uses ``cand-n..``).
+            candidates = tuple(
+                item.model_copy(update={"candidate_id": f"cand-{number}{index + 1}"})
+                for index, item in enumerate(
+                    sam_candidates(self.by_query[query.query_id], query.query_id)
+                )
+            )
+            results.append(
+                SamQueryResult(query_id=query.query_id, status=self.status, candidates=candidates)
+            )
+        return SamResponse(
+            request_id=work_item.request.request_id,
+            image_id=work_item.request.image_id,
+            results=tuple(results),
+            provenance=_sam_provenance(),
+        )
+
+
+def mixed_count_request(other_mask: bytes, *, selected: tuple[str, ...] = ("cand-02",)) -> Any:
+    """A count removal plus an approved local edit of the red cup, from one frozen preview."""
+
+    from image_correction.observation_audit import EditProposal, assemble_audit_plan
+    from tests.unit.test_count_removal import COUNTED
+    from tests.unit.test_missing_object_placement import SAT, WRONG, validate_plan, verdicts
+
+    ledger = t1_ledger()
+    other = EditProposal(
+        "existing_object", "red cup", EditOperationKind.ATTRIBUTE, "Make the red cup blue."
+    )
+    plan = validate_plan(
+        assemble_audit_plan(
+            ledger=ledger, verdicts=verdicts(WRONG, SAT, WRONG), proposals={0: COUNTED, 2: other}
+        ),
+        T1_PROMPT,
+    )
+    base = _request(selection="all")
+    digest = canonical_plan_sha256(plan)
+    replay = base.reviewed_plan.model_copy(
+        update={
+            "plan": plan,
+            "provenance": base.reviewed_plan.provenance.model_copy(update={"plan_sha256": digest}),
+        }
+    )
+    request = replace(
+        base,
+        reviewed_plan=replay,
+        support_preview_settings=preview_settings(),
+        evidence=replace(base.evidence, plan_sha256=digest),
+    )
+    executor = PerQuerySam({COUNT_REGION: column_masks(3), OTHER_REGION: (other_mask,)})
+    payload = create_support_preview(request, executor, max_bytes=1_000_000)
+    preview = FrozenSupportPreview.model_validate_json(payload, strict=True)
+    assert preview.response is not None
+    found = {item.query_id: item.candidates for item in preview.response.results}
+    task = removal_task(plan, COUNT_REGION, found[COUNT_REGION], width=SIDE, height=SIDE)
+    binding = bind_selection(
+        task,
+        selected,
+        found[COUNT_REGION],
+        width=SIDE,
+        height=SIDE,
+        selection_evidence_sha256=EVIDENCE,
+    )
+    approvals = {
+        item.region_id: PluralCandidateApproval(
+            region_id=item.region_id,
+            candidate_ids=item.candidate_ids,
+            sam_response_sha256=preview.sam_response_sha256,
+            approve_envelope=False,
+            count_selection=(
+                CountSelectionApproval.model_validate(
+                    {name: getattr(binding, name) for name in CountSelectionApproval.model_fields}
+                )
+                if item.region_id == COUNT_REGION
+                else None
+            ),
+        )
+        for item in preview.regions
+    }
+    evidence = replace(
+        request.evidence,
+        preview_artifact_id="preview-1",
+        preview_sha256=hashlib.sha256(payload).hexdigest(),
+        plural_candidates=approvals,
+    )
+    return replace(request, evidence=evidence, frozen_support_preview=payload), preview
+
+
+def test_a_mixed_count_plan_edits_the_count_union_and_an_overlapping_region() -> None:
+    # Decision 302b: the removal shares one editor request with another edit, even when
+    # that edit's region covers a kept instance (column 0) and the removed one (column 1);
+    # no overlap guard moves it. The kept instance is the verifier's to check.
+    other = _mask((0, 0, 2, 4))
+    request, _ = mixed_count_request(other)
+    work = assemble(request)
+    assert work.support_status is SupportStatus.READY, work.support_reason_code
+    removed = column_masks(3)[1]
+    expected = combine_masks((removed, other), width=SIDE, height=SIDE)
+    assert work.edit_request.native_mask.image.descriptor.sha256 == expected.sha256
+    assert [item.edit_id for item in work.edit_request.edits] == [
+        "edit_requirement_0",
+        "edit_requirement_2",
+    ]
 
 
 @settings(max_examples=40, deadline=None)
@@ -347,7 +471,8 @@ def test_assembly_edits_only_the_approved_k_property(
     total: int, surplus: int, mixed_kind: str | None, data: Any
 ) -> None:
     # Decision 130 invariant: the edit mask is exactly the union of the approved k
-    # instances; a plan that mixes the removal with another edit edits nothing.
+    # instances; a plan that mixes in another, unapproved edit edits nothing (decision
+    # 302b: the refusal is that edit's own, never a mixed-plan refusal).
     words = {1: "one", 2: "two", 3: "three"}
     prompt = f"{words[total]} cups, the red cup on the table"
     observed = total + surplus

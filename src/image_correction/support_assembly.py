@@ -713,10 +713,9 @@ def _preflight(
             return _SupportFailure(SupportStatus.UNSUPPORTED, "count_removal_mask_unsupported")
         if strategy.mask_dilation_px:
             return _SupportFailure(SupportStatus.UNSUPPORTED, "count_removal_dilation_forbidden")
-        # Defense in depth for the plan validator: the removal runs alone, so the native
-        # mask union is exactly the approved k-set and no other edit shares its pass.
-        if len(plan.edits) != 1 or len(plan.regions) != 1:
-            return _SupportFailure(SupportStatus.UNSUPPORTED, "count_removal_mixed_edit")
+        # Decision 302b: the removal is one plan edit and may share its editor request with
+        # other edits (an overlapping region included); the pass and whole verifications
+        # check the count and every kept instance, so no mixed-plan refusal applies here.
     placement_ids = {item.id for item in plan.regions if item.kind is RegionKind.PLACEMENT}
     global_ids = {item.id for item in plan.regions if item.kind is RegionKind.GLOBAL}
     editor_ids = {item.id for item in plan.regions if item.kind is RegionKind.EDITOR_PLACED}
@@ -962,6 +961,7 @@ def _resolve_regions(
         if request.deadline_monotonic is not None and monotonic() >= request.deadline_monotonic:
             return _SupportFailure(SupportStatus.NEEDS_REVIEW, "support_deadline_expired")
         result_by_id = {item.query_id: item for item in response.results}
+        count_sets: dict[str, tuple[tuple[SamCandidate, ...], tuple[str, ...]]] = {}
         for region in existing:
             result = result_by_id[region.id]
             plural_approval = request.evidence.plural_candidates.get(region.id)
@@ -1036,6 +1036,10 @@ def _resolve_regions(
                 # Only the k approved masks are unioned; the kept instances stay unedited.
                 chosen = set(plural_approval.count_selection.selected_candidate_ids)
                 candidates = [item for item in candidates if item.candidate_id in chosen]
+                count_sets[region.id] = (
+                    result.candidates,
+                    plural_approval.count_selection.selected_candidate_ids,
+                )
             selection: Literal["one", "all"] = (
                 "all" if region.selection in PLURAL_SELECTIONS else "one"
             )
@@ -1099,6 +1103,13 @@ def _resolve_regions(
                         )
             except ValueError:
                 return _SupportFailure(SupportStatus.NEEDS_REVIEW, "sam_candidate_invalid")
+        # Decision 303b: re-checked here so a minted pair that breaks it never edits.
+        from .count_removal import CountRemovalError, check_removals_disjoint
+
+        try:
+            check_removals_disjoint(count_sets, width=size.width, height=size.height)
+        except CountRemovalError as error:
+            return _SupportFailure(SupportStatus.NEEDS_REVIEW, error.code)
 
     resolved: dict[str, ValidatedMask] = {}
 

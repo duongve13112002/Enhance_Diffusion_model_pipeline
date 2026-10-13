@@ -194,6 +194,9 @@ def test_a_resolved_editor_placed_primary_refuses_incompatible_settings(
     payload = dumped()
     add_block(payload)["placement_mode_by_route"] = {FLUX_NATIVE: "editor_placed"}
     add_block(payload).update(change)
+    if change.get("multi_kind_mode") == "sequential":
+        # Decision 301d: the batching mode matches, so the editor-placed rule is the refusal.
+        payload["correction"]["edit_batching"]["mode"] = "sequential"
     refuse(payload, match)
 
 

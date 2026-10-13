@@ -371,7 +371,8 @@ def _resolved(mode: str = "auto", *, cloud: bool = False, **updates: Any) -> Any
     )
     return SimpleNamespace(
         settings=SimpleNamespace(
-            correction=SimpleNamespace(references=references),
+            # Test-only: no ``edit_batching`` block keeps the legacy multipass path.
+            correction=SimpleNamespace(references=references, edit_batching=None),
             editor=SimpleNamespace(route_uses_cloud_boundary=lambda _service: cloud),
         )
     )
