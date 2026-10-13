@@ -277,3 +277,93 @@ Next: driver module `flux2_global_edit_qualification.py`; tests (binding, orderi
 - **What was already done:** attempt 1 (placement mode resolver), attempt 2 (binding, ordering predicate, client admission, driver), and everything above; 9 + 11 killed mutants; static checks once.
 - **What the next agent must do:** PM commits and reviews (Opus, Gemini). GPU round, in order 1 to 5 of the attempt-2 GPU steps, on the new bytes (the stale list above forces re-qualifying the service scopes in the same round). Docs are already updated for this step (`configs/README.md`, `docs/note/R3-auto-add.md`); PM-owned files are untouched.
 - **What must not be repeated:** do not re-add a `/v1/edit` admission (unreachable, pinned); do not declare the global order in the profile before the listener is `qualified`; do not relabel staled families; do not map or order the native-mask route for ADD; do not rerun the passed checks on the same bytes.
+
+## Attempt 3 (`opus-maskfree-a3`, Claude Opus 5.5, effort high): F1, F3, F4
+
+### Progress log (session 1 checkpoint, no edit yet)
+
+- F1 design (PM decision pending user review, conservative and reversible): a capacity-one Images Edit route serves only an editor-placed ADD job (plan with EDITOR_PLACED regions; `audit_plan` admits those only in an all-ADD, all-editor-placed plan). New route fact `editor_placed_only` (config: Images Edit binding with `max_concurrent_requests == 1`), new refusal `capacity_one_route_editor_placed_only` in `route_ineligibility` (pre-call skip, zero calls), executor backstop on the authorization plan and per request.
+- Non-ADD job when the global route is first: skipped with that code, served by the next eligible mask route in the order. The ordering predicate becomes "primary of the chain" (was "chain is the route alone"), `primary_only` kept; GPU step 5 orders `[global, native-mask]` so non-ADD jobs keep their mask route. Editor-placed jobs still never run a mask route (G34).
+- Dispatch sites to sweep: coordinator `run` skip (522), `first_eligible_route_index` (1551), `_may_advance` backstop (2554), operator `_first_eligible_service_id` (2016) for automatic mint and reviewed authorization, support preflight (`support_assembly` 715), executor.
+
+### Progress log (session 2 checkpoint)
+
+- Code done: `deterministic_composite` (code, `RouteFacts.editor_placed_only`, predicate), `config` (`route_serves_editor_placed_only`, primary ordering predicate), coordinator (route fact, skip summary keys `editor_placed: False, editor_placed_only: True`, `first_eligible_route_index`, `candidate_routes_from_runtime`), operator `_first_eligible_service_id` (config fact for every route), `support_assembly` (`editor_placed_only=False`, binding not visible there), executor (`CapacityOneRouteRefusalError` with `code`, plan check in `execute`, per-request region check in `edit`).
+- Stale attempt-2 tests fixed in `test_native_only_routes.py` (dev now holds the global route's native_only entry): 88 passed.
+- (Done after this checkpoint, see the sections below.) New per-job tests, ordering test and property, docs, mutants, lint.
+
+### Attempt 3: F1 decision (PM decision pending user review)
+
+- Decision 300 is applied per job. `RuntimeSettings.route_serves_editor_placed_only(route)` (an Images Edit binding at `max_concurrent_requests == 1`) is the route fact. `route_ineligibility(..., editor_placed_only=)` returns `capacity_one_route_editor_placed_only` for any job that is not editor-placed. That job skips the route with zero calls and no authorization, and the next eligible mask route serves it.
+- Ordering: `capacity_one_route_orderable` now requires the route to be the chain primary (`route_chain[:1]`), not the whole chain; `primary_only`, `editor_placed` and a `qualified` projection are still required. Every other capacity-one ordering stays refused (decision 56).
+- **GPU step 5 (supersedes the attempt-2 step 5):** order `[flux2-klein-global-images-edit, flux2-klein-images-edit]`. An editor-placed ADD runs the global route, or ends at G34 and never runs a mask route. Every other job (automatic or reviewed remove, replace, attribute, count removal, a re-planned box ADD) runs the native-mask route. An F4 placement child (window `[:1]`) and a profile with no mask route after the global one fail closed with `candidate_route_unsupported`; neither is silently serialized.
+
+### Attempt 3: dispatch sweep
+
+| Entry | Guard | Test |
+|---|---|---|
+| Coordinator `run` skip (automatic, reviewed, resume from `candidate_index`, fallback, rounds) | `route_ineligibility` with `route.editor_placed_only`; the skip summary names the code | `COORDINATOR_KINDS` (7 kinds), global-only failure, mutants M1, M3 |
+| `CandidateCoordinator.first_eligible_route_index` (resume cursor) | 4-field `RouteFacts` | property, mutant M4 |
+| `candidate_routes_from_runtime` (production binder) | fact from config | binder test, mutant M5 |
+| Operator `_first_eligible_service_id` (automatic mint, reviewed authorization, resume, placement re-plan) | config fact for every route | `OPERATOR_KINDS` (6 kinds, resume at index 1), mutant M6 |
+| Support preflight (`support_assembly`) | `editor_placed_only=False`: the binding is not visible there; the coordinator, operator and executor hold it | n/a (unchanged behaviour) |
+| Executor `execute` (plan) | `CapacityOneRouteRefusalError` unless the plan is all-ADD with only `EDITOR_PLACED` regions | plan refusal test, mutant M7 |
+| Executor `edit` (every round's request) | refuses any non-`EDITOR_PLACED` region before the admission gate | request refusal test, mutant M8 |
+| `_may_advance` backstop | unchanged: an executor refusal is `FAILED` with `editor_error:capacity_one_route_editor_placed_only`, never an advance to the next route | request refusal test |
+| Composition ordering | primary-of-chain predicate | ordering tests, mutant M9 |
+
+### Attempt 3: tests and checks
+
+- New `tests/unit/test_capacity_one_per_job.py` (21 tests): the config fact; the binder; operator per job kind; coordinator per job kind; an editor-placed ADD running on the global route; a global-only non-ADD job failing closed; the F3 Hypothesis property; the executor plan and request refusals; and F4 (an admission timeout drives the executor to the typed error through a spy; the result is `TIMED_OUT` with `editor_timed_out`; no mock request; `_calls` stays empty; the waiter holds no slot).
+  - The F3 property draws permutations of `[global, native, sdxl]` × fallback × job kind. It loads the real config and checks validity and dispatch against an independent oracle.
+- `test_flux_global_route.py`: the sole-route test and its predicate-restating property were replaced by a primary-of-chain ordering test and a 7-row predicate table.
+- Stale attempt-2 expectations were updated: `test_native_only_routes.py` and `test_config_preservation.py`, because dev now holds the global route's `native_only` entry. The Qwen executor double in `test_openai_images_correction_route.py` sets `_editor_placed_only`.
+- **Runs (limiter, `-n 2`):**
+  - First focused run: 1009 passed and 14 skipped (the Qwen processor is absent); the 9 stale failures were fixed and rerun green.
+  - Final bytes: golden, `test_evidence_hash_scopes`, `test_json_depth`, both `test_r3_depth_attempt*` files, the openai route, native-only and preservation tests: **474 passed**.
+  - The scratch baseline of the four per-job and editor-placed files: 65 passed.
+- **Mutants:** 9, on the scratch copy `.tmp/r3-maskfree-a3/mut`, focused tests only. All 9 were killed:
+  - M1: predicate clause dropped
+  - M2: config fact always False
+  - M3: run skip ignores the fact
+  - M4: `first_eligible_route_index` ignores the fact
+  - M5: the binder drops the fact. It **survived** at first; the binder test was added, and the replay killed it.
+  - M6: the operator passes False
+  - M7: executor plan check removed
+  - M8: executor request check removed
+  - M9: ordering reverted to the sole route
+  - Not mutated: `_editor_placed_add_plan` dropping the ADD clause is equivalent, because `audit_plan` refuses `EDITOR_PLACED` regions on a non-ADD edit.
+- **Static checks (once):**
+  - ruff check: `All checks passed!`
+  - ruff format --check: `11 files already formatted`. The first run reported `10 files would be reformatted, 1 file already formatted`, because the working copies had CRLF line endings; they were normalized to LF.
+  - flake8: rc 0, after fixing an unused import, two long lines, an exception name and a non-raw `match=`.
+  - mypy `src`: `Success: no issues found in 274 source files`. On the new tests, mypy reports only the existing `import-untyped` and sibling-helper `import-not-found` noise, and a `misc` subclass-of-Any that follows from it.
+- **Stale list:** nothing new is stale and nothing was relabelled.
+  - The changed modules belong to the scopes `gemini-reference`, `flux-http`, `qwen-http` and `served`, which are already stale since attempt 1.
+  - `config.py` is also hashed by `embedding_live_smoke` and `gemini_smoke`. It changed in attempts 1 and 2 too, so those scopes are stale since then. The earlier stale lists omitted them; this is recorded here, not relabelled.
+  - Golden pins are unchanged (F2: the PM recomputes them at merge). Identity is computed on settings, so the comment edit in `dev.yaml` does not move them; golden passes.
+
+### Attempt 3: Configuration audit
+
+| Value | Class / owner | Validated config | Example / profile | Non-default override test | Result |
+|---|---|---|---|---|---|
+| Per-job route fact | derived from the existing binding `max_concurrent_requests == 1`; no new key | binding validators | dev global route | config fact and binder tests, M2, M5 | pass |
+| Refusal code `capacity_one_route_editor_placed_only` | protocol-bound (reason-code wire constant) | n/a | n/a | per-kind tests | pass |
+| Ordering: primary of chain | configurable: `ordered_service_ids`, `fallback_service_ids`, `placement_fallback` | `capacity_one_route_orderable` | dev keeps the native route first; GPU step 5 above | ordering tests, property, M9 | pass |
+| Test literals (deadline 4 s, gate holds 1 s) | test-only | n/a | n/a | n/a | classified |
+| Hidden material defaults / unclassified literals | none found | | | | no `defect` |
+
+### Attempt 3: Handoff
+
+- **Current status:** F1, F3 and F4 are fixed, uncommitted, in the worktree. F2 was deliberately left for the PM. Docs are updated: `configs/README.md`, `docs/note/R3-auto-add.md` and the `dev.yaml` comment.
+- **What was already done:** per-job refusal in `route_ineligibility` and in the executor; every dispatch entry swept (table above); 21 new tests; 9 killed mutants; static checks once.
+- **What the next agent must do:**
+  - PM: delta re-review (F1 fix only), commit, and recompute the golden pins on the merged bytes.
+  - PM: rule on the F1 decision above.
+  - GPU round: steps 1-4 of attempt 2, then step 5 as superseded above.
+- **What must not be repeated:** do not order the global route as the sole route, or non-ADD jobs lose their mask route. Do not rerun the 474 or 65 passed tests, or mutants M1-M9, on these bytes. Do not relabel staled families.
+- **`not_run`:**
+  - GPU, live endpoint and R3-E2E: none authorized.
+  - Full suite and Ubuntu/Windows CI: not run in worktrees.
+  - Hypothesis explore profile: the reviewer's tool.
+  - Paid calls.

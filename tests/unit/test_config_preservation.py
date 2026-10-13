@@ -30,7 +30,13 @@ ROOT = Path(__file__).resolve().parents[2]
 # (tests/support/tracked_profiles.py).
 COMPOSITE_PROFILES = {
     "configs/dev.yaml": (
-        {"flux2-klein-images-edit", "sdxl-images-edit", "qwen-image-images-edit"},
+        {
+            "flux2-klein-images-edit",
+            # Decision 299c: the mask-free global route has its own native_only entry.
+            "flux2-klein-global-images-edit",
+            "sdxl-images-edit",
+            "qwen-image-images-edit",
+        },
         {"sdxl-images-edit"},
     ),
     "configs/linux-h200.yaml": ({"sdxl-images-edit"}, {"sdxl-images-edit"}),

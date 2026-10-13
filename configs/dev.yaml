@@ -2133,9 +2133,10 @@ correction:
       # editor (whole image plus instruction, no mask, ADD-only permission). Inert here: the
       # first ordered route below is the FLUX.2 native-mask route, which keeps `boxes`. The
       # mask-free FLUX.2 route is the listener's capacity-one global projection
-      # (flux2-klein-global-images-edit): it is ordered only as the lone primary of a
-      # primary_only placement job once the listener's global edit is `qualified`, and it
-      # stays unqualified until the GPU round (see tasks/R3_MASKFREE_ROUTES_TASK.md).
+      # (flux2-klein-global-images-edit): it is ordered only as the primary of a
+      # primary_only chain once the listener's global edit is `qualified`, serves only
+      # editor-placed ADD jobs (decision 300; other jobs skip it for the next mask route),
+      # and stays unqualified until the GPU round (see tasks/R3_MASKFREE_ROUTES_TASK.md).
       # Pass policy stays `unverified` (decision 291a).
       placement_mode_by_route:
         flux2-klein-global-images-edit: editor_placed

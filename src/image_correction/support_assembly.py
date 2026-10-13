@@ -719,6 +719,10 @@ def _preflight(
         global_edit=bool(global_ids),
         editor_placed=bool(editor_ids),
         mask_free=capabilities.mask_transport is MaskTransport.NONE,
+        # The capacity-one, editor-placed-only fact (decision 300) is a route binding, not
+        # a capability (Gemini also advertises capacity one); the coordinator, the
+        # operator mint and the route executor that hold the binding enforce it.
+        editor_placed_only=False,
     )
     if ineligible is not None:
         return _SupportFailure(SupportStatus.UNSUPPORTED, ineligible)

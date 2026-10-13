@@ -2000,7 +2000,9 @@ def _first_eligible_service_id(
     Capabilities are read lazily and only under ``pixel_exact`` or an editor-placed plan,
     the only cases in which they decide eligibility, so an unrelated later route cannot
     block an earlier one. An editor-placed plan (289a) runs only on a route whose qualified
-    capability sends no mask; the shared ``route_ineligibility`` decides that too.
+    capability sends no mask, and a capacity-one route (decision 300) serves only an
+    editor-placed plan, a configured fact read for every job; the shared
+    ``route_ineligibility`` decides both.
     """
 
     correction = resolved.settings.correction
@@ -2023,6 +2025,7 @@ def _first_eligible_service_id(
                 strategy,
                 read_capability(sid) if current and preservation_mode == "pixel_exact" else False,
                 read_mask_free(sid) if current and editor_placed else False,
+                resolved.settings.route_serves_editor_placed_only(sid),
             )
         )
         if (

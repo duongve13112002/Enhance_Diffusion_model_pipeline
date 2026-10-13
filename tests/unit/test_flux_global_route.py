@@ -1,11 +1,12 @@
 """R3-MASKFREE-ROUTES attempt 2 (decision 299c): the dev FLUX.2 mask-free (global-edit) route.
 
 Requirements: R-193, R-194, R-195, R-235. The route is bound to the managed FLUX listener's
-global projection (no mask, capacity one). It is orderable only as the sole primary of an
-editor-placed placement job once the listener serves the projection as ``qualified``, and the
-route executor then serializes its own calls through a bounded client-side admission. Every
-other capacity-one ordering stays refused (decision 56). Committed profiles are read as
-written; overrides change a validated dump.
+global projection (no mask, capacity one). It is orderable only as the primary of a
+primary-only editor-placed chain once the listener serves the projection as ``qualified``,
+serves only editor-placed ADD jobs (decision 300; per job kind in
+test_capacity_one_per_job), and the route executor serializes its own calls through a
+bounded client-side admission. Every other capacity-one ordering stays refused (decision
+56). Committed profiles are read as written; overrides change a validated dump.
 """
 
 from __future__ import annotations
@@ -16,8 +17,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from hypothesis import given
-from hypothesis import strategies as st
 from pydantic import ValidationError
 
 from image_correction.config import (
@@ -149,11 +148,16 @@ def test_an_unqualified_listener_projection_keeps_the_route_unorderable(mode: st
         RuntimeSettings.model_validate(payload)
 
 
-def test_ordering_the_route_beyond_a_sole_editor_placed_primary_is_refused() -> None:
-    fallback = qualified_payload()
-    fallback["correction"]["candidate_policy"]["fallback_service_ids"] = (FLUX_NATIVE,)
-    with pytest.raises(ValidationError, match="capacity-one"):
-        RuntimeSettings.model_validate(fallback)
+def test_the_route_is_orderable_only_as_the_primary_of_a_primary_only_chain() -> None:
+    # Decision 300 per job: mask routes after the primary serve every other job kind.
+    for key in ("ordered_service_ids", "fallback_service_ids"):
+        trailing = qualified_payload()
+        trailing["correction"]["candidate_policy"][key] = (
+            (FLUX_GLOBAL, FLUX_NATIVE) if key == "ordered_service_ids" else (FLUX_NATIVE,)
+        )
+        chain = RuntimeSettings.model_validate(trailing).correction
+        assert chain is not None
+        assert chain.candidate_policy.route_chain == (FLUX_GLOBAL, FLUX_NATIVE)
     boxes = qualified_payload()
     boxes["correction"]["review"]["automatic_add"].update(
         placement_mode_by_route={}, editor_placed=None
@@ -164,40 +168,45 @@ def test_ordering_the_route_beyond_a_sole_editor_placed_primary_is_refused() -> 
     behind["correction"]["candidate_policy"]["ordered_service_ids"] = (FLUX_NATIVE, FLUX_GLOBAL)
     with pytest.raises(ValidationError, match="capacity-one"):
         RuntimeSettings.model_validate(behind)
+    replan = qualified_payload()
+    replan["correction"]["candidate_policy"]["ordered_service_ids"] = (FLUX_GLOBAL, FLUX_NATIVE)
+    replan["correction"]["review"]["automatic_add"]["placement_fallback"] = "replan"
+    # The editor-placed rule refuses ``replan`` first; the capacity-one rule would too.
+    with pytest.raises(ValidationError, match=r"replan requires boxes|capacity-one"):
+        RuntimeSettings.model_validate(replan)
+
+
+@pytest.mark.parametrize(
+    ("chain", "fallback", "editor_placed", "projection", "orderable"),
+    [
+        (("a",), "primary_only", True, True, True),
+        (("a", "b"), "primary_only", True, True, True),
+        (("b", "a"), "primary_only", True, True, False),
+        ((), "primary_only", True, True, False),
+        (("a", "b"), "replan", True, True, False),
+        (("a",), "primary_only", False, True, False),
+        (("a",), "primary_only", True, False, False),
+    ],
+)
+def test_the_ordering_predicate_admits_only_the_primary_of_a_primary_only_chain(
+    chain: tuple[str, ...], fallback: str, editor_placed: bool, projection: bool, orderable: bool
+) -> None:
+    assert (
+        capacity_one_route_orderable(
+            route_id="a",
+            route_chain=chain,
+            placement_fallback=fallback,
+            editor_placed=editor_placed,
+            global_projection=projection,
+        )
+        is orderable
+    )
 
 
 def test_the_unqualified_route_refuses_by_name_and_never_falls_back_to_the_mask_route() -> None:
     resolved = load_runtime_settings("configs/dev.yaml", ROOT)
     with pytest.raises(CorrectionProductionError, match=FLUX_GLOBAL):
         _openai_images_route_config(resolved, FLUX_GLOBAL)
-
-
-CHAINS = st.lists(st.sampled_from(["a", "b", "c"]), max_size=3).map(tuple)
-
-
-@given(
-    chain=CHAINS,
-    fallback=st.sampled_from(["primary_only", "replan", "other"]),
-    editor_placed=st.booleans(),
-    global_projection=st.booleans(),
-)
-def test_a_capacity_one_route_is_orderable_only_as_the_editor_placed_primary_alone(
-    chain: tuple[str, ...], fallback: str, editor_placed: bool, global_projection: bool
-) -> None:
-    orderable = capacity_one_route_orderable(
-        route_id="a",
-        route_chain=chain,
-        placement_fallback=fallback,
-        editor_placed=editor_placed,
-        global_projection=global_projection,
-    )
-    if orderable:
-        assert chain == ("a",)
-        assert fallback == "primary_only" and editor_placed and global_projection
-    else:
-        assert not (
-            chain == ("a",) and fallback == "primary_only" and editor_placed and global_projection
-        )
 
 
 def test_the_client_admission_runs_one_call_at_a_time_and_bounds_the_wait() -> None:

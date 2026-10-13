@@ -139,6 +139,7 @@ def qwen_dispatch(
         )
     )
     executor._transport_slots = _TransportGate(2)
+    executor._editor_placed_only = False
     executor._lock, executor._calls = threading.Lock(), {}
     executor._sam_client_factory = lambda: SimpleNamespace(
         close=lambda: None, segment=lambda _: None

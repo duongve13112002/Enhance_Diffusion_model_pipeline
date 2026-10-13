@@ -223,9 +223,18 @@ COMPOSITE_PRECALL_REFUSALS = frozenset(
 PIXEL_EXACT_UNSUPPORTED = "pixel_exact_unsupported"
 # Decision 289a: an editor-placed ADD has no box, so a route that sends a mask cannot run it.
 EDITOR_PLACED_ROUTE_MASK_BOUND = "editor_placed_route_mask_bound"
+# Decision 300: a capacity-one Images Edit route (the managed FLUX global projection) is
+# admitted only for an editor-placed ADD job; every other job skips it with this code.
+CAPACITY_ONE_ROUTE_EDITOR_PLACED_ONLY = "capacity_one_route_editor_placed_only"
 # Protocol-bound terminal reason of a chain no configured route can serve.
 CANDIDATE_ROUTE_UNSUPPORTED = "candidate_route_unsupported"
-ROUTE_ELIGIBILITY_REFUSALS = frozenset({PIXEL_EXACT_UNSUPPORTED, EDITOR_PLACED_ROUTE_MASK_BOUND})
+ROUTE_ELIGIBILITY_REFUSALS = frozenset(
+    {
+        PIXEL_EXACT_UNSUPPORTED,
+        EDITOR_PLACED_ROUTE_MASK_BOUND,
+        CAPACITY_ONE_ROUTE_EDITOR_PLACED_ONLY,
+    }
+)
 
 
 class RouteFacts(NamedTuple):
@@ -235,6 +244,8 @@ class RouteFacts(NamedTuple):
     supports_pixel_exact: bool
     # The qualified capability's mask transport is NONE (the route sends no mask).
     mask_free: bool
+    # The configured binding is a capacity-one Images Edit route (decision 300).
+    editor_placed_only: bool
 
 
 def route_ineligibility(
@@ -245,6 +256,7 @@ def route_ineligibility(
     global_edit: bool,
     editor_placed: bool,
     mask_free: bool,
+    editor_placed_only: bool,
 ) -> str | None:
     """Return the refusal code that makes a route unable to serve a job, else ``None``.
 
@@ -253,13 +265,18 @@ def route_ineligibility(
     ``pixel_exact`` that means a certified native backend, or a composite route on a
     local edit (a composite cannot make a global edit exact). ``None`` for the mode means
     the fact is unknown, which this function cannot decide (the backstop then applies).
-    An editor-placed plan (289a) runs only on a mask-free route. This is the only route
-    eligibility predicate: the operator mint, the coordinator skip, the coordinator's
-    authorization check and the support preflight all call it, so they cannot disagree.
+    An editor-placed plan (289a) runs only on a mask-free route, and a capacity-one route
+    (decision 300) serves only an editor-placed plan: per job, never per profile, so a
+    remove, replace, attribute, count or reviewed job skips it for the next route in the
+    order and is never serialized behind it. This is the only route eligibility predicate:
+    the operator mint, the coordinator skip, the coordinator's authorization check and the
+    support preflight all call it, so they cannot disagree.
     """
 
     if editor_placed and not mask_free:
         return EDITOR_PLACED_ROUTE_MASK_BOUND
+    if editor_placed_only and not editor_placed:
+        return CAPACITY_ONE_ROUTE_EDITOR_PLACED_ONLY
     if preservation_mode is None or preservation_mode == "semantic":
         return None
     if preservation_mode != "pixel_exact":
@@ -291,6 +308,7 @@ def first_eligible_route_index(
                 global_edit=global_edit,
                 editor_placed=editor_placed,
                 mask_free=facts.mask_free,
+                editor_placed_only=facts.editor_placed_only,
             )
             is None
         ):

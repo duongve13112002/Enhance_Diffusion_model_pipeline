@@ -3408,22 +3408,25 @@ def capacity_one_route_orderable(
     editor_placed: bool,
     global_projection: bool,
 ) -> bool:
-    """Decision 56 with the 299c exception: when may a capacity-one route be ordered?
+    """Decision 56 with the 299c/300 exception: when may a capacity-one route be ordered?
 
     A capacity-one endpoint cannot overlap, so ordering it normally lets concurrent
     correction jobs meet its refusal. The one admitted case is the primary route of an
-    editor-placed placement job on the FLUX listener's global projection: the chain is
-    that route alone (no fallback, no fan-out), the placement fallback is
-    ``primary_only``, and the route executor serializes its own calls through a bounded
-    client-side admission (``openai_images_correction_route``). Everything else stays
-    refused.
+    editor-placed placement job on the FLUX listener's global projection: the route is
+    first in the chain, the placement fallback is ``primary_only``, and the route
+    executor serializes its own calls through a bounded client-side admission
+    (``openai_images_correction_route``). Being ordered is not being eligible: the
+    route serves only an editor-placed ADD job (``route_ineligibility``,
+    ``capacity_one_route_editor_placed_only``), so every other job skips it with zero
+    calls for the mask routes ordered after it, and an editor-placed job never runs
+    those (``editor_placed_route_mask_bound``). Everything else stays refused.
     """
 
     return (
         global_projection
         and editor_placed
         and placement_fallback == "primary_only"
-        and tuple(route_chain) == (route_id,)
+        and tuple(route_chain[:1]) == (route_id,)
     )
 
 
@@ -7926,6 +7929,17 @@ class RuntimeSettings(FrozenConfigModel):
             )
         return self
 
+    def route_serves_editor_placed_only(self, route_id: str) -> bool:
+        """Whether a route may serve only an editor-placed ADD job (decision 300).
+
+        Every capacity-one Images Edit binding qualifies, not only the one the ordering
+        exception admits, so the per-job refusal can never be narrower than the ban.
+        The coordinator, the operator mint and the route executor read this one fact.
+        """
+
+        images = self.editor.openai_images_for_route(route_id)
+        return images is not None and images.max_concurrent_requests == 1
+
     def capacity_one_ordering_allowed(self, route_id: str) -> bool:
         """Whether the correction chain may order this capacity-one route (decision 299c).
 
@@ -7981,7 +7995,8 @@ class RuntimeSettings(FrozenConfigModel):
         ):
             # Decision 56: concurrent correction jobs would receive 429 from a
             # capacity-one endpoint instead of overlapping, so it is never ordered,
-            # except the editor-placed global-projection primary of decision 299c.
+            # except the editor-placed global-projection primary of decisions 299c and
+            # 300, which only editor-placed ADD jobs may run (per job, at dispatch).
             raise ValueError("candidate policy cannot order a capacity-one Images Edit route")
         for route_id, preservation in correction.preservation.items():
             images = self.editor.openai_images_for_route(route_id)

@@ -217,6 +217,9 @@ class CandidateRoute:
     supports_pixel_exact: bool = False
     # The qualified capability sends no mask (289a); absent means mask-bound (fail closed).
     mask_free: bool = False
+    # Decision 300: a capacity-one Images Edit binding serves only editor-placed ADD jobs.
+    # ``candidate_routes_from_runtime`` always sets it from the configuration.
+    editor_placed_only: bool = False
 
     def __post_init__(self) -> None:
         for label, value in (
@@ -232,6 +235,8 @@ class CandidateRoute:
             raise TypeError("candidate pixel-exact capability is invalid")
         if type(self.mask_free) is not bool:
             raise TypeError("candidate mask transport capability is invalid")
+        if type(self.editor_placed_only) is not bool:
+            raise TypeError("candidate editor-placed-only fact is invalid")
         if self.evaluation_only and self.production_eligible:
             raise ValueError("evaluation-only routes cannot be production eligible")
         if not callable(self.supports):
@@ -526,6 +531,7 @@ class CandidateCoordinator:
                 global_edit=global_edit,
                 editor_placed=editor_placed,
                 mask_free=route.mask_free,
+                editor_placed_only=route.editor_placed_only,
             )
             if refusal is not None:
                 # Zero editor calls and no authorization: the route cannot serve this
@@ -541,6 +547,9 @@ class CandidateCoordinator:
                     # Recorded only for an editor-placed job: other skip summaries keep
                     # their stored shape.
                     ineligibility |= {"editor_placed": True, "mask_free": route.mask_free}
+                elif route.editor_placed_only:
+                    # Decision 300: name the per-job refusal of the capacity-one route.
+                    ineligibility |= {"editor_placed": False, "editor_placed_only": True}
                 job = self._skip_ineligible_route(
                     job,
                     routes,
@@ -1548,7 +1557,12 @@ class CandidateCoordinator:
         stored_global, stored_mode, stored_editor_placed = self._stored_plan_facts(job_id)
         return first_eligible_route_index(
             [
-                RouteFacts(route.preservation_strategy, route.supports_pixel_exact, route.mask_free)
+                RouteFacts(
+                    route.preservation_strategy,
+                    route.supports_pixel_exact,
+                    route.mask_free,
+                    route.editor_placed_only,
+                )
                 for route in routes
             ],
             start=start,
@@ -2363,6 +2377,7 @@ def candidate_routes_from_runtime(
                 cancel_and_cleanup=callback.cancel_and_cleanup,
                 supports_pixel_exact=callback.supports_pixel_exact,
                 mask_free=callback.mask_free,
+                editor_placed_only=resolved.settings.route_serves_editor_placed_only(service_id),
             )
         )
     return tuple(routes)
