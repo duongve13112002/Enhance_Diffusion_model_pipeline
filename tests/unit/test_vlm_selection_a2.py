@@ -287,6 +287,8 @@ def test_verification_needs_the_planner_profile_at_load() -> None:
     raw["placement_planning"] = None
     raw["placement_semantic_guard"] = None
     raw["correction"]["review"]["automatic_add"]["enabled"] = False
+    # Count removal also needs the planner's audit; off, so the enhancement refusal is reached.
+    raw["correction"]["review"]["automatic_count_removal"]["enabled"] = False
     with pytest.raises(ValidationError, match="requires the requirement_planner profile"):
         RuntimeSettings.model_validate(raw)
     raw["vlm"]["enhancement"] = raw["vlm"]["enhancement"] | {

@@ -803,9 +803,16 @@ def test_character_cap_is_validated_in_both_flux_profile_forms(
 def test_non_default_budget_and_route_listener_identity_mismatch() -> None:
     payload = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
     listener = payload["editor"]["local_services"]["flux2-klein"]
-    route = payload["editor"]["openai_images_routes"]["flux2-klein-images-edit"]
     listener["flux_prompt_contract"]["max_tokens"] = 384
-    route["flux_prompt_contract"]["max_tokens"] = 384
+    # Every route on this listener (the masked and the global FLUX route) binds its identity.
+    served = [
+        route
+        for route in payload["editor"]["openai_images_routes"].values()
+        if route["base_url"] == listener["base_url"]
+    ]
+    assert len(served) == 2
+    for route in served:
+        route["flux_prompt_contract"]["max_tokens"] = 384
     validated = RuntimeSettings.model_validate(payload)
     assert validated.editor.local_services["flux2-klein"].flux_prompt_contract.max_tokens == 384
     mismatch = copy.deepcopy(payload)

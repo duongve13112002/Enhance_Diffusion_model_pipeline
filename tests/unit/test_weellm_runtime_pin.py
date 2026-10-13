@@ -340,12 +340,13 @@ def test_tracked_profiles_name_only_the_current_runtime_pins() -> None:
             if value != expected[kind]:
                 mismatches.append(f"{relative}:{location} = {value}")
     assert mismatches == []
-    # The check is not vacuous: dev writes four WeeLLM route labels and three local
+    # The check is not vacuous: dev writes five WeeLLM route labels and three local
     # services (R2 WP12-B2b added the capacity-one Qwen 2048 listener and route; the
-    # decision 142 requalification added the zero-reference qwen-image-base route), and
+    # decision 142 requalification added the zero-reference qwen-image-base route; R3
+    # MASKFREE-ROUTES added the FLUX global-edit route on the FLUX listener), and
     # each FLUX or Qwen example writes its local service once. The three-reference
     # example also labels its served route (R2 WP12-B2).
-    assert written_pins["configs/dev.yaml"] == 7
+    assert written_pins["configs/dev.yaml"] == 8
     assert written_pins["configs/r1-private-flux-evaluation.example.yaml"] == 2
     for example in (
         "configs/flux2-klein-native-mask.example.yaml",
@@ -428,10 +429,16 @@ def test_images_edit_profile_keeps_other_runtime_prefixes_and_the_pinned_label(
     RuntimeSettings.model_validate(payload)
     routes = payload["editor"]["openai_images_routes"]
     assert routes["sdxl-images-edit"]["runtime_revision"] == f"diffusers:{DIFFUSERS_COMMIT}"
-    routes["flux2-klein-images-edit"]["runtime_revision"] = label
+    # One endpoint serves one identity: relabel every route on the FLUX listener
+    # (the masked and the global-edit route), as an operator would.
+    flux_url = routes["flux2-klein-images-edit"]["base_url"]
+    flux_routes = [name for name, route in routes.items() if route["base_url"] == flux_url]
+    assert len(flux_routes) == 2
+    for name in flux_routes:
+        routes[name]["runtime_revision"] = label
 
     loaded = RuntimeSettings.model_validate(payload).editor.openai_images_routes
-    assert loaded["flux2-klein-images-edit"].runtime_revision == label
+    assert all(loaded[name].runtime_revision == label for name in flux_routes)
     assert loaded["qwen-image-images-edit"].runtime_revision == f"weellm:{WEELLM_REVISION}"
 
 
