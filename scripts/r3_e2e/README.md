@@ -173,6 +173,24 @@ Run it only through [the batch runbook](../../tasks/R3_GPU_BATCH_RUNBOOK.md); it
   service's own error code (`submit_refused`) lets the next case start. The Claude
   ledger is the server's, so HTTP mode reads no counter (`claude_job_escalation` is
   `not_configured`); the PM reads the server ledger.
+- Edit flow (decision 305, R-253): a plan with `schema: r3-e2e-edit-plan/1` (example
+  `configs/evaluation/r3-e2e-edit-plan.example.json`) runs one edit prompt per case on a source
+  image under `data/` or `runs/`, in process only (`--service-client` is refused,
+  `edit_plan_needs_in_process`), through this host's durable correction
+  service (`edit_e2e_service.py`: the `correction-serve` dispatcher, store and automatic pass,
+  started through the app lifespan). The plan names `provider_profile_id` and the full
+  `policy` (no source defaults) and, per case, `case_id`, verbatim `prompt`, `source_image` and
+  its `source_sha256`; replace the example's zero digests with the real ones (the plan is
+  refused otherwise, `plan_source_digest_mismatch`). The profile must enable the correction
+  service with automatic candidate review and disable the generation pipeline (example
+  `configs/evaluation/r3-gen-8gb-correction.example.yaml`); other profiles are refused
+  (`edit_plan_needs_correction_profile`, `edit_review_mode_not_automatic`,
+  `correction_service_disabled`). The in-process store must not be shared with a running
+  `correction-serve` on the same database. Evidence uses the same folders; `timing.json` holds
+  each final report's `stage_timings` (editor, `visual_verify`, `identity_verify`, ...). A
+  `completed` job is a pass only with its stored automatic disposition and the delivered image
+  written as `deliverable.<ext>`; otherwise the case is `evidence_incomplete`. A job paused for a
+  person (plan or candidate review) is recorded, never waited on.
 
 ## Method comparison report (`method_comparison_report.py`)
 
@@ -183,19 +201,24 @@ percentile (50 or 95), the small-n threshold and each run folder with its declar
 `cold` state and optional user labels (`method-comparison-labels/1`, bound to the run id and plan
 digest). `--output` is a new folder under `runs/`; it receives `report.json` and `report.md`.
 
-- Groups: method labels, runtime digest, GPU inventory and warm/cold state. Per group: job
-  counts by class, pass and unverified rates, nearest-rank p50/p95 over every job that ran
-  (failed and timed-out included; a timed-out wall time is a lower bound), the target verdict
-  (`met`, `not_met`, `not_comparable` when a job never ran) and the R-218 false-pass rate, which is
-  measured only when every automatic pass has a user label.
+- Groups: method labels, runtime digest, GPU inventory and warm/cold state; generation and
+  edit runs never share a prompt set (`prompt_set.flow`). Per group: job counts by class, pass
+  and unverified rates, nearest-rank p50/p95 of the passed jobs and of every job that ran
+  (a timed-out wall time is a lower bound), the target verdict and the R-218 false-pass rate,
+  which is measured only when every automatic pass has a user label.
+- Target verdict: `met` only when both populations meet it, `normal_path` (the R-249 path:
+  passed jobs, each timed-out job taken as infinitely slow, so a fast failure never lowers it)
+  and `all_jobs`; `not_met` when either misses it for every possible timed-out latency;
+  `undetermined` otherwise (no passed job, or a timed-out job decides it); `not_comparable` when a
+  job never ran (skipped, refused).
 - Warnings: `small_n`, `censored_latency`, `gpu_unknown`, `mixed_gpu`, `mixed_state`,
   `job_deadline_differs`, `same_methods_different_config`.
 - Refusals (exit 2, one JSON line with `reason`): unequal prompt sets, an unknown driver status, a
   `completed` row without `pipeline_passed: true`, an unfinished or relocated run, conflicting
   method labels for one runtime digest, invalid spec or labels, an existing or out-of-`runs/`
   output. Exit 0 writes the report.
-- Per-stage editor and verifier timings are in each correction job's hash-bound `FINAL_REPORT`
-  (`stage_timings`), not in this report.
+- Per-stage editor, verifier and `identity_verify` (identity-judge) timings are in each
+  correction job's hash-bound `FINAL_REPORT` (`stage_timings`), not in this report.
 
 ## Evidence rebind helper (`rebind_evidence.py`)
 

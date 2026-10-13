@@ -1,0 +1,37 @@
+{
+  "schema": "r3-e2e-edit-plan/1",
+  "registered_set": "R3 relative-count edit set (pre-registered by the user before any run); cases cite the registered case ids, copy the registered prompt verbatim and name each source image with its SHA-256",
+  "output_root": "runs/r3-e2e-edit-8gb",
+  "job_deadline_seconds": 3600,
+  "run_deadline_seconds": 14400,
+  "cancel_grace_seconds": 120,
+  "poll_interval_seconds": 5,
+  "inter_job_cooldown_seconds": 60,
+  "provider_profile_id": "flux2-klein-images-edit",
+  "policy": {
+    "allow_cloud": false,
+    "allow_pose_change": false,
+    "allow_layout_change": false,
+    "allow_global_edit": false,
+    "placement_approval": "review_required",
+    "preservation_mode": "semantic",
+    "require_same_size": true,
+    "max_edit_rounds": null,
+    "max_reference_images": null,
+    "max_extra_vlm_calls": 1
+  },
+  "cases": [
+    {
+      "case_id": "edit-rel-001",
+      "prompt": "Add two more cups to the table.",
+      "source_image": "data/r3-e2e-edit/sources/edit-rel-001.png",
+      "source_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "case_id": "edit-rel-002",
+      "prompt": "Remove one of the apples from the bowl.",
+      "source_image": "data/r3-e2e-edit/sources/edit-rel-002.png",
+      "source_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    }
+  ]
+}

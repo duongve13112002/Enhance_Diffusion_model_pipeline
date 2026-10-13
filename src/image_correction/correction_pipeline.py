@@ -185,6 +185,8 @@ TimedStage = Literal[
     "visual_verify",
     "whole_technical_verify",
     "whole_visual_verify",
+    # The automatic reference identity judge calls of one finalization, summed.
+    "identity_verify",
 ]
 
 
@@ -776,10 +778,11 @@ def attempt_stage_timings(
     """Every stage call of one candidate attempt exactly once, with its scope.
 
     Scopes: ``attempt`` (single run), ``pass-N`` / ``round-N`` (a batched pass or an edit
-    round, nested with ``/``) and ``whole`` (the chain's whole check). A chain's own
-    result copies its terminal pass, round or whole check, so it contributes only the
-    whole-check stages, which no pass or round run makes; final verifications copy the
-    whole check and are not read.
+    round, nested with ``/``), ``whole`` (the chain's whole check) and ``final-N`` (the
+    identity judgement of pass N against the chain's final). A chain's own result copies
+    its terminal pass, round, whole check or final verification, so it contributes only the
+    whole-check stages, which no pass or round run makes; each final verification copies
+    the whole check, so only its own ``identity_verify`` stage is read.
     """
 
     if result.multipass:
@@ -794,7 +797,13 @@ def attempt_stage_timings(
         for scope, item in attempt_stage_timings(child)
     )
     whole = (("whole", item) for item in result.stage_timings if item.stage in _WHOLE_STAGES)
-    return (*nested, *whole)
+    finals = (
+        (f"final-{index}", item)
+        for index, checked in enumerate(result.multipass_final_verifications, start=1)
+        for item in checked.stage_timings
+        if item.stage == "identity_verify"
+    )
+    return (*nested, *whole, *finals)
 
 
 class PipelineReplayRecord(PipelineModel):

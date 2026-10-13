@@ -8,6 +8,8 @@ provider runs. The profiles are the tracked ones, validated by the real loader.
 from __future__ import annotations
 
 import ast
+import hashlib
+import itertools
 import json
 import math
 from pathlib import Path
@@ -18,8 +20,10 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from image_correction.config import RuntimeSettings, load_runtime_settings
+from image_correction.correction_jobs import CorrectionJobState
 from image_correction.generation_jobs import TERMINAL_STATES
 from image_correction.method_comparison import (
+    E2E_EDIT_PLAN_SCHEMA,
     E2E_PLAN_SCHEMA,
     GATE_RELAXING_CANDIDATES,
     LABELS_SCHEMA,
@@ -32,6 +36,7 @@ from image_correction.method_comparison import (
     ComparisonSpec,
     JobRow,
     LoadedRun,
+    TargetCheck,
     build_report,
     comparison_report,
     method_labels,
@@ -101,6 +106,7 @@ def write_run(
     deadline: float = 900.0,
     environment: dict[str, Any] | None = None,
     summary: dict[str, Any] | None = None,
+    plan: dict[str, Any] | None = None,
 ) -> str:
     """Write a labelled run folder under ``runs/e2e`` and return its relative path."""
 
@@ -126,7 +132,8 @@ def write_run(
                 "output_root": OUTPUT_ROOT,
                 "job_deadline_seconds": deadline,
                 "cases": cases,
-            },
+            }
+            | (plan or {}),
         },
     )
     write_json(
@@ -260,8 +267,18 @@ def test_the_status_allowlist_is_exactly_the_driver_vocabulary() -> None:
     skips = {value for value in strings if value.startswith("skipped_")}
     refusals = {"evidence_incomplete", "service_error", "submit_refused"}
     assert refusals <= strings and {"deadline_cancelled", "deadline_not_terminal"} <= strings
-    expected = {state.value for state in TERMINAL_STATES} | deadline | skips | refusals
+    # An edit case ends on a correction terminal state or a review pause (``EditJob.terminal``).
+    edit_settled = {
+        state.value for state in CorrectionJobState if state.is_terminal or state.is_review_pause
+    }
+    expected = (
+        {state.value for state in TERMINAL_STATES} | edit_settled | deadline | skips | refusals
+    )
     assert set(STATUS_CLASSES) == expected
+    assert {
+        STATUS_CLASSES[state.value] for state in CorrectionJobState if state.is_review_pause
+    } == {"unverified"}
+    assert {E2E_PLAN_SCHEMA, E2E_EDIT_PLAN_SCHEMA} <= strings
     # Only the pipeline's own pass state is a pass.
     assert [key for key, value in STATUS_CLASSES.items() if value == "passed"] == ["completed"]
 
@@ -322,48 +339,91 @@ def job(job_class: str, wall: float | None, label: Any = None) -> JobRow:
     return JobRow("case", status, job_class, wall, label)  # type: ignore[arg-type]
 
 
+def verdicts(jobs: list[JobRow], target: float = 40.0) -> tuple[str, str | None, str | None]:
+    check = target_verdict(jobs, target_seconds=target, percentile=95)
+    return (
+        check.verdict,
+        None if check.normal_path is None else check.normal_path.verdict,
+        None if check.all_jobs is None else check.all_jobs.verdict,
+    )
+
+
+def test_fast_failures_never_lower_the_normal_path_percentile() -> None:
+    # Review finding 1 (R-249 binds the jobs whose first edit or generation passes).
+    jobs = [job("failed", 3.0)] * 2 + [job("passed", 30.0)] * 17 + [job("passed", 45.0)]
+    check = target_verdict(jobs, target_seconds=40.0, percentile=95)
+    assert verdicts(jobs) == ("not_met", "not_met", "met")
+    assert check.normal_path is not None and check.all_jobs is not None
+    assert check.normal_path.percentile_seconds == 45.0 and check.normal_path.jobs == 18
+    assert check.all_jobs.percentile_seconds == 30.0 and check.all_jobs.jobs == 20
+    # The sibling form: fast unverified jobs dilute the same way.
+    unverified = [job("unverified", 3.0)] * 2 + jobs[2:]
+    assert verdicts(unverified) == ("not_met", "not_met", "met")
+    # Slow failures keep the all-jobs population from meeting it, whatever the passes do.
+    slow = [job("passed", 10.0)] * 18 + [job("failed", 90.0)] * 2
+    assert verdicts(slow) == ("not_met", "met", "not_met")
+    # No pass: nothing is known to be on the normal path, so the target is never met.
+    assert verdicts([job("failed", 1.0)] * 20) == ("undetermined", "undetermined", "met")
+
+
 def test_a_timed_out_job_is_a_lower_bound_never_a_survivor() -> None:
     # Pre-mortem 3.2: nine jobs of 20 s and one timed out at 600 s.
     jobs = [job("passed", 20.0)] * 9 + [job("timed_out", 600.0)]
-    assert target_verdict(jobs, target_seconds=40.0, percentile=95) == ("not_met", 600.0, None)
+    check = target_verdict(jobs, target_seconds=40.0, percentile=95)
+    # It might be a cut normal-path job (then far above 40 s) or a cut failure.
+    assert verdicts(jobs) == ("not_met", "undetermined", "not_met")
+    assert check.all_jobs is not None and check.all_jobs.percentile_seconds == 600.0
+    assert check.all_jobs.percentile_worst_case_seconds is None
+    assert check.normal_path is not None and check.normal_path.timed_out_jobs == 1
+    assert check.normal_path.percentile_seconds == 20.0
     # Timed out at 30 s: the observed p95 meets 40 s, but the job might have taken longer.
     jobs[-1] = job("timed_out", 30.0)
-    assert target_verdict(jobs, target_seconds=40.0, percentile=95) == (
-        "undetermined",
-        30.0,
-        None,
-    )
+    assert verdicts(jobs) == ("undetermined", "undetermined", "undetermined")
     # Twenty jobs: the 19th value is p95, so the one censored job is above it either way.
-    many = [job("failed", 20.0)] * 19 + [job("timed_out", 30.0)]
-    assert target_verdict(many, target_seconds=40.0, percentile=95) == ("met", 20.0, 20.0)
+    many = [job("passed", 20.0)] * 19 + [job("timed_out", 30.0)]
+    check = target_verdict(many, target_seconds=40.0, percentile=95)
+    assert verdicts(many) == ("met", "met", "met")
+    assert check.normal_path is not None and check.normal_path.percentile_worst_case_seconds == 20.0
 
 
 def test_a_job_that_never_ran_leaves_the_target_without_a_verdict() -> None:
     jobs = [job("passed", 1.0)] * 5 + [job("unmeasured", None)]
-    assert target_verdict(jobs, target_seconds=40.0, percentile=95) == (
-        "not_comparable",
-        None,
-        None,
+    assert target_verdict(jobs, target_seconds=40.0, percentile=95) == TargetCheck(
+        "not_comparable", None, None
     )
-    assert target_verdict([], target_seconds=40.0, percentile=95)[0] == "not_comparable"
+    assert verdicts([]) == ("not_comparable", None, None)
+    with pytest.raises(ValueError):
+        target_verdict([job("failed", None)], target_seconds=40.0, percentile=95)
 
 
-MEASURED = st.tuples(
-    st.sampled_from(("passed", "unverified", "failed", "timed_out")),
+FINISHED = st.tuples(
+    st.sampled_from(("passed", "unverified", "failed")),
     st.floats(min_value=0.0, max_value=5_000.0, allow_nan=False),
 )
+WALL = st.floats(min_value=0.0, max_value=5_000.0, allow_nan=False)
+
+
+def _oracle(values: list[list[float]], target: float, percentile: int) -> str:
+    """The verdict over every possible population: met or not met in all of them."""
+
+    meets = {nearest_rank(population, percentile) <= target for population in values}
+    return "met" if meets == {True} else "not_met" if meets == {False} else "undetermined"
 
 
 @given(
-    jobs=st.lists(MEASURED, min_size=1, max_size=40),
+    finished=st.lists(FINISHED, max_size=30),
+    timed_out=st.lists(WALL, max_size=4),
     target=st.floats(min_value=0.5, max_value=5_000.0),
     percentile=st.sampled_from((50, 95)),
 )
-def test_property_the_percentiles_include_failed_and_timed_out_jobs(
-    jobs: list[tuple[str, float]], target: float, percentile: int
+def test_property_each_population_holds_for_every_censored_outcome(
+    finished: list[tuple[str, float]], timed_out: list[float], target: float, percentile: int
 ) -> None:
-    rows = tuple(job(name, wall) for name, wall in jobs)
-    run = loaded(rows)
+    rows = tuple(job(name, wall) for name, wall in finished) + tuple(
+        job("timed_out", wall) for wall in timed_out
+    )
+    if not rows:
+        return
     spec = ComparisonSpec.model_validate(
         {
             "schema": SPEC_SCHEMA,
@@ -373,17 +433,36 @@ def test_property_the_percentiles_include_failed_and_timed_out_jobs(
             "runs": [{"run_directory": "runs/x", "state": "warm", "labels": None}],
         }
     )
-    (group,) = comparison_report(spec, [run], spec_sha256=PLAN_SHA)["groups"]
-    walls = [wall for _, wall in jobs]
-    assert group["latency"]["p95_seconds"] == nearest_rank(walls, 95)
-    assert group["latency"]["p50_seconds"] == nearest_rank(walls, 50)
-    assert group["latency"]["measured"] == len(jobs)
-    verdict = group["target"]["verdict"]
-    worst = [math.inf if name == "timed_out" else wall for name, wall in jobs]
-    # ``met`` holds even with every timed-out job infinitely slow; ``not_met`` holds even
-    # with every timed-out job exactly at its lower bound.
-    assert (verdict == "met") is (nearest_rank(worst, percentile) <= target)
-    assert (verdict == "not_met") is (nearest_rank(walls, percentile) > target)
+    (group,) = comparison_report(spec, [loaded(rows)], spec_sha256=PLAN_SHA)["groups"]
+    passed = [wall for name, wall in finished if name == "passed"]
+    walls = [wall for _, wall in finished] + timed_out
+    latency = group["latency"]
+    assert latency["all_jobs"]["p95_seconds"] == nearest_rank(walls, 95)
+    assert latency["all_jobs"]["p50_seconds"] == nearest_rank(walls, 50)
+    assert latency["all_jobs"]["measured"] == len(rows)
+    assert latency["all_jobs"]["lower_bound"] is bool(timed_out)
+    assert latency["passed"]["measured"] == len(passed)
+    assert latency["passed"]["p95_seconds"] == (nearest_rank(passed, 95) if passed else None)
+    assert latency["passed"]["lower_bound"] is False
+    assert sum(group["rates"].values()) == pytest.approx(1.0)
+    # A timed-out job lasted at least its wall time: at it, or above any target (``inf``).
+    # On the normal path each one may also be outside the population (a cut failure).
+    every_job = [
+        [wall for _, wall in finished] + list(choice)
+        for choice in itertools.product(*[(wall, math.inf) for wall in timed_out])
+    ]
+    normal = [
+        passed + [value for value in choice if value is not None]
+        for choice in itertools.product(*[(None, wall, math.inf) for wall in timed_out])
+    ]
+    expected_normal = _oracle(normal, target, percentile) if passed else "undetermined"
+    expected_all = _oracle(every_job, target, percentile)
+    target_document = group["target"]
+    assert target_document["normal_path"]["verdict"] == expected_normal
+    assert target_document["all_jobs"]["verdict"] == expected_all
+    pair = {expected_normal, expected_all}
+    expected = "met" if pair == {"met"} else "not_met" if "not_met" in pair else "undetermined"
+    assert target_document["verdict"] == expected
 
 
 def loaded(
@@ -453,10 +532,29 @@ def test_a_report_groups_each_method_and_counts_every_job(project_tmp: Path) -> 
         "unmeasured": 0,
     }
     assert first["rates"]["passed"] == pytest.approx(1 / 3)
-    assert first["latency"]["p95_seconds"] == 900.0 and first["latency"]["p50_seconds"] == 35.0
+    every, passed = first["latency"]["all_jobs"], first["latency"]["passed"]
+    assert every["p95_seconds"] == 900.0 and every["p50_seconds"] == 35.0 and every["lower_bound"]
+    assert passed == {
+        "measured": 1,
+        "p50_seconds": 30.0,
+        "p95_seconds": 30.0,
+        "small_n": True,
+        "lower_bound": False,
+    }
     assert first["target"]["verdict"] == "not_met"
+    assert first["target"]["normal_path"] == {
+        "verdict": "undetermined",
+        "jobs": 1,
+        "timed_out_jobs": 1,
+        "percentile_seconds": 30.0,
+        "percentile_worst_case_seconds": None,
+    }
+    assert first["target"]["all_jobs"]["verdict"] == "not_met"
     assert second["counts"]["unmeasured"] == 1 and second["target"]["verdict"] == "not_comparable"
-    assert second["latency"]["measured"] == 2
+    assert second["target"]["normal_path"] is None and second["target"]["all_jobs"] is None
+    assert second["latency"]["all_jobs"]["measured"] == 2
+    assert second["latency"]["passed"]["measured"] == 0
+    assert second["latency"]["passed"]["p95_seconds"] is None
     codes = [item["code"] for item in report["warnings"]]
     assert codes.count("censored_latency") == 1
     json.dumps(report, allow_nan=False)
@@ -478,11 +576,23 @@ def test_a_small_sample_is_flagged_against_the_configured_threshold(project_tmp:
     # Pre-mortem 3.1.
     run = {"run_directory": write_run(project_tmp, "r1")}
     flagged = report_for(project_tmp, run, small_n_threshold=50)
-    assert flagged["groups"][0]["latency"]["small_n"] is True
-    assert {"code": "small_n", "group": 1, "measured": 3} in flagged["warnings"]
+    for population in ("passed", "all_jobs"):
+        assert flagged["groups"][0]["latency"][population]["small_n"] is True
+        warning = {"code": "small_n", "group": 1, "population": population, "measured": 3}
+        assert warning in flagged["warnings"]
     plain = report_for(project_tmp, run, small_n_threshold=3)
-    assert plain["groups"][0]["latency"]["small_n"] is False
+    assert plain["groups"][0]["latency"]["passed"]["small_n"] is False
     assert all(item["code"] != "small_n" for item in plain["warnings"])
+    # Fewer passes than jobs: only the normal-path population is small.
+    mixed = {
+        "run_directory": write_run(
+            project_tmp,
+            "r2",
+            [row("case-0", "completed"), row("case-1", "failed"), row("case-2", "failed")],
+        )
+    }
+    small = report_for(project_tmp, mixed, small_n_threshold=3)["warnings"]
+    assert [item.get("population") for item in small if item["code"] == "small_n"] == ["passed"]
 
 
 @pytest.mark.parametrize(
@@ -515,6 +625,142 @@ def test_a_reordered_or_shorter_prompt_set_is_unequal(project_tmp: Path) -> None
         assert refusal(project_tmp, {"run_directory": first}, {"run_directory": other}) == (
             "unequal_prompt_sets"
         )
+
+
+# --- edit flow (F4) ---------------------------------------------------------------------------
+
+EDIT_CASES = [
+    {
+        "case_id": f"edit-{index}",
+        "prompt": f"labelled fixture edit {index}",
+        "source_image": f"data/e2e/source-{index}.png",
+        "source_sha256": str(index) * 64,
+    }
+    for index in range(3)
+]
+EDIT_PLAN = {
+    "schema": E2E_EDIT_PLAN_SCHEMA,
+    "provider_profile_id": "local-sdxl-inpaint",
+    "policy": {"allow_cloud": False, "max_extra_vlm_calls": 1},
+}
+
+
+def write_edit_run(
+    root: Path, name: str, rows: list[dict[str, Any]] | None = None, **kw: Any
+) -> str:
+    plan = EDIT_PLAN | kw.pop("plan", {})
+    return write_run(root, name, rows, cases=kw.pop("cases", EDIT_CASES), plan=plan, **kw)
+
+
+def test_two_methods_on_one_edit_prompt_set_are_compared(project_tmp: Path) -> None:
+    rows = [
+        row("edit-0", "completed_unverified"),
+        row("edit-1", "awaiting_candidate_review"),
+        row("edit-2", "needs_review"),
+    ]
+    first = write_edit_run(
+        project_tmp,
+        "a",
+        rows,
+        runtime=RUNTIME_B,
+        labels=methods(relative_count_method="unverified"),
+    )
+    second = write_edit_run(project_tmp, "b")
+    report = report_for(project_tmp, {"run_directory": first}, {"run_directory": second})
+    assert report["prompt_set"]["flow"] == "edit" and report["prompt_set"]["cases"] == 3
+    assert "relative_count_method" in report["varying_labels"]
+    by_method = {group["methods"]["relative_count_method"]: group for group in report["groups"]}
+    # A review pause is a settled job that did not pass automatically.
+    assert by_method["unverified"]["counts"]["unverified"] == 3
+    assert by_method["sam_cross_check"]["counts"]["passed"] == 3
+    assert "Prompt set: 3 edit cases" in render_markdown(report)
+
+
+def test_an_edit_prompt_set_never_equals_a_generation_prompt_set(project_tmp: Path) -> None:
+    cases = [item | {"case_id": f"edit-{index}"} for index, item in enumerate(CASES)]
+    generation = write_run(project_tmp, "g", cases=cases)
+    edit = write_edit_run(project_tmp, "e")
+    assert refusal(project_tmp, {"run_directory": generation}, {"run_directory": edit}) == (
+        "unequal_prompt_sets"
+    )
+
+
+@pytest.mark.parametrize(
+    ("case_change", "plan_change"),
+    [
+        ({"prompt": "another edit"}, {}),
+        ({"source_sha256": "f" * 64}, {}),
+        ({"case_id": "edit-9"}, {}),
+        ({}, {"provider_profile_id": "local-flux2"}),
+        ({}, {"policy": {"allow_cloud": False, "max_extra_vlm_calls": 0}}),
+    ],
+)
+def test_edit_runs_differing_in_a_bound_field_are_unequal(
+    project_tmp: Path, case_change: dict[str, Any], plan_change: dict[str, Any]
+) -> None:
+    cases = [dict(item) for item in EDIT_CASES]
+    cases[1] |= case_change
+    first = write_edit_run(project_tmp, "r1")
+    second = write_edit_run(project_tmp, "r2", cases=cases, plan=plan_change)
+    assert refusal(project_tmp, {"run_directory": first}, {"run_directory": second}) == (
+        "unequal_prompt_sets"
+    )
+
+
+def test_a_moved_source_with_the_same_bytes_is_the_same_prompt_set(project_tmp: Path) -> None:
+    # The source digest binds the case; its project path is where this machine keeps it.
+    cases = [item | {"source_image": f"runs/sources/{item['case_id']}.png"} for item in EDIT_CASES]
+    first = write_edit_run(project_tmp, "r1")
+    second = write_edit_run(project_tmp, "r2", cases=cases)
+    report = report_for(project_tmp, {"run_directory": first}, {"run_directory": second})
+    assert len(report["groups"]) == 1 and report["groups"][0]["jobs"] == 6
+
+
+def test_the_generation_prompt_set_digest_is_unchanged_by_the_edit_flow(project_tmp: Path) -> None:
+    report = report_for(project_tmp, {"run_directory": write_run(project_tmp, "r1")})
+    legacy = json.dumps(
+        [
+            [
+                item["case_id"],
+                hashlib.sha256(item["prompt"].encode("utf-8")).hexdigest(),
+                item["n"],
+                item["generator_id"],
+                item["seed"],
+                item["allow_cloud"],
+            ]
+            for item in CASES
+        ],
+        separators=(",", ":"),
+    )
+    assert report["prompt_set"]["flow"] == "generation"
+    assert report["prompt_set"]["sha256"] == hashlib.sha256(legacy.encode("utf-8")).hexdigest()
+
+
+@pytest.mark.parametrize(
+    ("case_change", "plan_change"),
+    [
+        ({"n": 1}, {}),
+        ({"source_sha256": "z" * 64}, {}),
+        ({"source_image": None}, {}),
+        ({"prompt": 3}, {}),
+        ({}, {"provider_profile_id": None}),
+        ({}, {"policy": ["allow_cloud"]}),
+    ],
+)
+def test_a_malformed_edit_plan_is_refused(
+    project_tmp: Path, case_change: dict[str, Any], plan_change: dict[str, Any]
+) -> None:
+    cases = [dict(item) for item in EDIT_CASES]
+    cases[0] |= case_change
+    run = write_edit_run(project_tmp, "r1", cases=cases, plan=plan_change)
+    assert refusal(project_tmp, {"run_directory": run}) == "plan_invalid"
+
+
+def test_an_edit_plan_with_generation_cases_is_refused(project_tmp: Path) -> None:
+    run = write_edit_run(
+        project_tmp, "r1", [row(item["case_id"], "completed") for item in CASES], cases=CASES
+    )
+    assert refusal(project_tmp, {"run_directory": run}) == "plan_invalid"
 
 
 def test_one_runtime_digest_naming_two_methods_is_refused(project_tmp: Path) -> None:

@@ -1,0 +1,872 @@
+"""CPU tests for the edit flow of the R3-E2E driver (decision 305, R-253, R-249, R-218).
+
+The correction service, the clock and the runtime wiring are labelled test doubles: nothing here
+starts a model, reads a store, calls a provider or touches a GPU. ``MethodEditService`` decides
+each job with the real relative-count reading (``relative_attested``) of its method, so a run of
+method A and a run of method B on one edit prompt set prove that the driver records and
+classifies the two methods' outcomes, not any live edit, latency or image quality.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import io
+import json
+from collections.abc import Callable
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from PIL import Image
+from test_r3_e2e_generation_driver import FakeClock, FakeCounter, _completed_service, drv
+
+from image_correction.config import load_runtime_settings
+from image_correction.correction_jobs import CorrectionJobState
+from image_correction.count_observation import CountBound, observe_count
+from image_correction.count_removal import CountBinding
+from image_correction.count_source import SAM_CROSS_CHECK, UNVERIFIED, relative_attested
+from image_correction.edit_e2e_service import (
+    EditImage,
+    EditJob,
+    EditOutputs,
+    EditRefusedError,
+    EditServiceError,
+    EditSubmission,
+)
+from image_correction.method_comparison import SPEC_SCHEMA, build_report, method_labels
+from image_correction.paths import ProjectPaths
+
+_REPOSITORY = Path(__file__).resolve().parents[2]
+_EDIT_PLAN_EXAMPLE = _REPOSITORY / "configs" / "evaluation" / "r3-e2e-edit-plan.example.json"
+_PROFILE = "configs/evaluation/r3-gen-8gb-correction.example.yaml"
+_MOMENT = datetime(2026, 10, 13, 12, 0, tzinfo=UTC)
+_State = CorrectionJobState
+ADD_MORE = "add two more cups"
+CUPS = ("cups",)
+SOURCE_PATH = "data/e2e-edit/source-0.png"
+# Every request permission of ``CorrectionPolicy`` at its documented default.
+POLICY: dict[str, Any] = {
+    "allow_cloud": False,
+    "allow_pose_change": False,
+    "allow_layout_change": False,
+    "allow_global_edit": False,
+    "placement_approval": "review_required",
+    "preservation_mode": "semantic",
+    "require_same_size": True,
+    "max_edit_rounds": None,
+    "max_reference_images": None,
+    "max_extra_vlm_calls": 1,
+}
+
+
+def _png(width: int, height: int, shade: int = 30) -> bytes:
+    buffer = io.BytesIO()
+    Image.new("RGB", (width, height), (10, 20, shade)).save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+SOURCE = _png(4, 3)
+SOURCE_SHA = hashlib.sha256(SOURCE).hexdigest()
+
+
+def _edit_case(case_id: str, prompt: str = ADD_MORE, **overrides: Any) -> dict[str, Any]:
+    case: dict[str, Any] = {
+        "case_id": case_id,
+        "prompt": prompt,
+        "source_image": SOURCE_PATH,
+        "source_sha256": SOURCE_SHA,
+    }
+    case.update(overrides)
+    return case
+
+
+def _edit_plan(**overrides: Any) -> dict[str, Any]:
+    document: dict[str, Any] = {
+        "schema": "r3-e2e-edit-plan/1",
+        "registered_set": "test edit set",
+        "output_root": "runs/e2e-edit",
+        "job_deadline_seconds": 100,
+        "run_deadline_seconds": 1000,
+        "cancel_grace_seconds": 10,
+        "poll_interval_seconds": 5,
+        "inter_job_cooldown_seconds": 0,
+        "provider_profile_id": "local-sdxl-inpaint",
+        "policy": dict(POLICY),
+        "cases": [_edit_case("edit-a"), _edit_case("edit-b")],
+    }
+    document.update(overrides)
+    return document
+
+
+def _write_source(root: Path, path: str = SOURCE_PATH, data: bytes = SOURCE) -> None:
+    target = root / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(data)
+
+
+def _read(path: Path) -> Any:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+@dataclass(frozen=True, slots=True)
+class CountScene:
+    """What the double's edit shows for one case: the SOURCE count, the independent SAM
+    reference and the candidate's count."""
+
+    source: int
+    reference: int | None
+    observed: int
+
+
+SCENES = {
+    # Two more of three cups: method B attests five; method A never passes a relative count.
+    "edit-a": CountScene(source=3, reference=3, observed=5),
+    # The candidate shows one cup too few: neither method passes it.
+    "edit-b": CountScene(source=3, reference=3, observed=4),
+}
+
+
+class MethodEditService:
+    """Labelled test double for ``EditServiceLike``: a job passes exactly when the real
+    ``relative_attested`` reading of ``method`` attests its case's count; no model runs."""
+
+    def __init__(self, method: str, scenes: dict[str, CountScene] | None = None) -> None:
+        self.method = method
+        self.scenes = SCENES if scenes is None else scenes
+        self.submissions: list[EditSubmission] = []
+        self.cancels: list[str] = []
+        self.refuse: dict[str, Exception] = {}
+        self.hold: set[str] = set()
+        self.pause: dict[str, _State] = {}
+        self.cancel_settles = True
+        self.outputs_error: Exception | None = None
+        self.outputs_change: Callable[[EditOutputs], EditOutputs] | None = None
+        self.image = _png(4, 3, shade=200)
+        self._polls: dict[str, int] = {}
+        self._case: dict[str, str] = {}
+        self._cancelled: set[str] = set()
+
+    async def submit_edit(self, *, actor_id: str, submission: EditSubmission) -> EditJob:
+        assert actor_id == drv.ACTOR_ID
+        self.submissions.append(submission)
+        case_id = submission.upstream_metadata["case_id"]
+        if case_id in self.refuse:
+            raise self.refuse[case_id]
+        job_id = f"job-{submission.request_id}"
+        self._case[job_id] = case_id
+        self._polls[job_id] = 0
+        return self._job(job_id)
+
+    async def get(self, actor_id: str, job_id: str) -> EditJob:
+        assert actor_id == drv.ACTOR_ID
+        self._polls[job_id] += 1
+        return self._job(job_id)
+
+    async def cancel(self, actor_id: str, job_id: str) -> EditJob:
+        assert actor_id == drv.ACTOR_ID
+        self.cancels.append(job_id)
+        self._cancelled.add(job_id)
+        return self._job(job_id)
+
+    async def outputs(self, actor_id: str, job_id: str) -> EditOutputs:
+        assert actor_id == drv.ACTOR_ID
+        if self.outputs_error is not None:
+            raise self.outputs_error
+        state = self._state(job_id)
+        passed = state is _State.COMPLETED
+        digest = hashlib.sha256(self.image).hexdigest()
+        finished = state in {_State.COMPLETED, _State.COMPLETED_UNVERIFIED}
+        timings = [
+            {"stage": "visual_verify", "scope": "final-1", "seconds": 2.5},
+            {"stage": "identity_verify", "scope": "final-1", "seconds": 0.5},
+        ]
+        outputs = EditOutputs(
+            passed=passed,
+            unverified_reason=None,
+            cap_reasons=(),
+            delivered_sha256=digest if passed else None,
+            images=(EditImage("raw_candidate", digest, "image/png", self.image),)
+            if finished
+            else (),
+            final_reports=({"report_sha256": "f" * 64, "stage_timings": timings, "error": None},)
+            if finished
+            else (),
+            error=None,
+        )
+        return outputs if self.outputs_change is None else self.outputs_change(outputs)
+
+    def passes(self, case_id: str) -> bool:
+        scene = self.scenes[case_id]
+        observation = observe_count(
+            ADD_MORE, CountBound.RELATIVE, 2, scene.observed, CUPS, scene.source
+        )
+        binding = CountBinding(CUPS, True)
+        return relative_attested(self.method, ADD_MORE, observation, binding, scene.reference)
+
+    def _state(self, job_id: str) -> _State:
+        case_id = self._case[job_id]
+        if job_id in self._cancelled and self.cancel_settles:
+            return _State.CANCELLED
+        if self._polls[job_id] == 0 or case_id in self.hold:
+            return _State.CANDIDATE_RUNNING
+        if case_id in self.pause:
+            return self.pause[case_id]
+        return _State.COMPLETED if self.passes(case_id) else _State.COMPLETED_UNVERIFIED
+
+    def _job(self, job_id: str) -> EditJob:
+        return EditJob(
+            job_id=job_id,
+            actor_id=drv.ACTOR_ID,
+            state=self._state(job_id),
+            reason_code=None,
+            version=1,
+            etag="e" * 64,
+            created_at=_MOMENT,
+            updated_at=_MOMENT,
+            deadline_at=_MOMENT,
+            cancel_requested=job_id in self._cancelled,
+            request_sha256="a" * 64,
+            candidate_review_mode="automatic",
+        )
+
+
+def _run(
+    root: Path,
+    plan_document: dict[str, Any],
+    service: Any,
+    *,
+    run_id: str = "run-1",
+    environment: dict[str, Any] | None = None,
+    claude: FakeCounter | None = None,
+) -> tuple[int, dict[str, Any]]:
+    clock = FakeClock()
+    outcome: tuple[int, dict[str, Any]] = asyncio.run(
+        drv.run_plan(
+            drv.parse_plan(plan_document),
+            paths=ProjectPaths(root),
+            service=service,
+            claude=claude,
+            run_id=run_id,
+            environment=environment or {"python": "test"},
+            plan_sha256="c" * 64,
+            clock=clock,
+            sleep=clock.sleep,
+            now=lambda: _MOMENT,
+        )
+    )
+    return outcome
+
+
+# --- plan ----------------------------------------------------------------------------------
+
+
+def test_the_example_edit_plan_parses_and_states_every_request_permission() -> None:
+    document = _read(_EDIT_PLAN_EXAMPLE)
+    plan = drv.parse_plan(document)
+    assert plan.edit is not None and plan.gemini_success_budget == 0
+    assert set(document["policy"]) == set(POLICY) and document["policy"] == POLICY
+    assert plan.output_root.startswith("runs/")
+    assert all(case.source_image.startswith("data/") for case in plan.cases)
+    # The operator replaces each zero digest with the SHA-256 of the source it names.
+    assert {case.source_sha256 for case in plan.cases} == {"0" * 64}
+    assert drv.parse_plan(drv._plan_document(plan)) == plan
+
+
+def test_edit_plan_non_default_values_reach_the_plan_and_round_trip() -> None:
+    policy = POLICY | {
+        "allow_pose_change": True,
+        "allow_layout_change": True,
+        "allow_global_edit": True,
+        "placement_approval": "approved_scope",
+        "preservation_mode": "pixel_exact",
+        "require_same_size": False,
+        "max_edit_rounds": 3,
+        "max_reference_images": 2,
+        "max_extra_vlm_calls": 0,
+    }
+    plan = drv.parse_plan(
+        _edit_plan(
+            provider_profile_id="local-flux2:edit",
+            policy=policy,
+            cases=[_edit_case("edit-z", "remove the lamp", source_image="runs/src/x.png")],
+            job_deadline_seconds=7.5,
+            inter_job_cooldown_seconds=2,
+        )
+    )
+    assert plan.edit.provider_profile_id == "local-flux2:edit"
+    assert plan.edit.policy.model_dump(include=set(POLICY)) == policy
+    assert (plan.job_deadline_seconds, plan.inter_job_cooldown_seconds) == (7.5, 2.0)
+    case = plan.cases[0]
+    assert (case.case_id, case.prompt, case.source_image) == (
+        "edit-z",
+        "remove the lamp",
+        "runs/src/x.png",
+    )
+    document = drv._plan_document(plan)
+    assert document["schema"] == drv.EDIT_PLAN_SCHEMA and "gemini_success_budget" not in document
+    assert drv.parse_plan(json.loads(json.dumps(document))) == plan
+
+
+def _mutated(path: tuple[Any, ...], value: Any) -> dict[str, Any]:
+    document = _edit_plan()
+    target: Any = document
+    for key in path[:-1]:
+        target = target[key]
+    if value is KeyError:
+        del target[path[-1]]
+    else:
+        target[path[-1]] = value
+    return document
+
+
+@pytest.mark.parametrize(
+    ("path", "value", "code"),
+    [
+        (("policy",), KeyError, "plan_keys_invalid"),
+        (("gemini_success_budget",), 0, "plan_keys_invalid"),
+        (("cases", 0, "n"), 1, "plan_case_keys_invalid"),
+        (("cases", 0, "source_sha256"), KeyError, "plan_case_keys_invalid"),
+        (("cases", 0, "case_id"), "Edit A", "plan_case_id_invalid"),
+        (("cases", 0, "prompt"), "   ", "plan_prompt_invalid"),
+        (("cases", 0, "source_image"), "", "plan_source_image_invalid"),
+        (("cases", 0, "source_image"), 3, "plan_source_image_invalid"),
+        (("cases", 0, "source_image"), "d" * 4_097, "plan_source_image_invalid"),
+        (("cases", 0, "source_sha256"), "A" * 64, "plan_source_sha256_invalid"),
+        (("cases", 0, "source_sha256"), "0" * 63, "plan_source_sha256_invalid"),
+        (("cases", 1, "case_id"), "edit-a", "plan_case_id_duplicate"),
+        (("cases",), [], "plan_cases_invalid"),
+        (("job_deadline_seconds",), 0, "plan_job_deadline_invalid"),
+        (("provider_profile_id",), 3, "plan_provider_profile_invalid"),
+        (("provider_profile_id",), "", "plan_provider_profile_invalid"),
+        (("provider_profile_id",), "-local", "plan_provider_profile_invalid"),
+        (("provider_profile_id",), "p" * 129, "plan_provider_profile_invalid"),
+        (("policy",), ["allow_cloud"], "plan_policy_keys_invalid"),
+        (("policy", "max_edit_rounds"), KeyError, "plan_policy_keys_invalid"),
+        (("policy", "reference_asset_paste"), False, "plan_policy_keys_invalid"),
+        (("policy", "allow_pose_change"), "yes", "plan_policy_invalid"),
+        (("policy", "max_extra_vlm_calls"), -1, "plan_policy_invalid"),
+        (("policy", "placement_approval"), "auto", "plan_policy_invalid"),
+        (("policy", "allow_cloud"), True, "plan_cloud_edit_unsupported"),
+    ],
+)
+def test_a_malformed_edit_plan_is_refused(path: tuple[Any, ...], value: Any, code: str) -> None:
+    with pytest.raises(drv.E2EError) as caught:
+        drv.parse_plan(_mutated(path, value))
+    assert caught.value.code == code
+
+
+def test_a_generation_plan_never_takes_edit_cases_or_request_fields() -> None:
+    generation = _edit_plan(schema=drv.PLAN_SCHEMA)
+    with pytest.raises(drv.E2EError) as caught:
+        drv.parse_plan(generation)
+    assert caught.value.code == "plan_keys_invalid"
+
+
+def _write_plan(root: Path, document: dict[str, Any]) -> Path:
+    (root / "configs").mkdir(exist_ok=True)
+    (root / "configs" / "plan.json").write_text(json.dumps(document), encoding="utf-8")
+    return Path("configs/plan.json")
+
+
+def test_read_plan_checks_every_source_before_any_model_starts(tmp_path: Path) -> None:
+    _write_source(tmp_path)
+    plan, digest = drv.read_plan(ProjectPaths(tmp_path), _write_plan(tmp_path, _edit_plan()))
+    assert len(plan.cases) == 2
+    assert digest == hashlib.sha256((tmp_path / "configs/plan.json").read_bytes()).hexdigest()
+
+
+@pytest.mark.parametrize(
+    ("source_image", "setup", "code"),
+    [
+        (SOURCE_PATH, "other_bytes", "plan_source_digest_mismatch"),
+        ("data/e2e-edit/absent.png", None, "plan_source_path_refused"),
+        ("configs/source.png", "configs_file", "plan_source_path_refused"),
+        ("../outside.png", None, "plan_source_path_refused"),
+        ("data/e2e-edit", "directory", "plan_source_unreadable"),
+        (SOURCE_PATH, "too_large", "plan_source_too_large"),
+    ],
+)
+def test_read_plan_refuses_an_unusable_source(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    source_image: str,
+    setup: str | None,
+    code: str,
+) -> None:
+    if setup == "other_bytes":
+        _write_source(tmp_path, data=_png(4, 3, shade=99))
+    elif setup == "configs_file":
+        _write_source(tmp_path, "configs/source.png")
+    elif setup == "directory":
+        (tmp_path / "data" / "e2e-edit").mkdir(parents=True)
+    elif setup == "too_large":
+        _write_source(tmp_path)
+        monkeypatch.setattr(drv, "MAX_SOURCE_BYTES", len(SOURCE) - 1)
+    document = _edit_plan(cases=[_edit_case("edit-a", source_image=source_image)])
+    with pytest.raises(drv.E2EError) as caught:
+        drv.read_plan(ProjectPaths(tmp_path), _write_plan(tmp_path, document))
+    assert caught.value.code == code
+
+
+# --- the run: method A against method B ----------------------------------------------------
+
+
+def _profile_labels(**review: Any) -> dict[str, str]:
+    settings = load_runtime_settings(_PROFILE, _REPOSITORY).settings
+    assert settings.correction is not None
+    block = settings.correction.review
+    block = type(block).model_validate(block.model_dump(mode="python") | review)
+    correction = settings.correction.model_copy(update={"review": block})
+    return method_labels(settings.model_copy(update={"correction": correction}))
+
+
+def test_methods_a_and_b_on_one_edit_prompt_set_are_recorded_and_compared(
+    tmp_path: Path,
+) -> None:
+    _write_source(tmp_path)
+    labels = {
+        # Method A: no relative count passes automatically.
+        "run-a": _profile_labels(relative_count_method="unverified"),
+        # Method B: the SAM cross-check, with the count gate that lets it pass (configs/README).
+        "run-b": _profile_labels(
+            relative_count_method="sam_cross_check", automatic_count_pass="count_verified"
+        ),
+    }
+    services = {"run-a": MethodEditService(UNVERIFIED), "run-b": MethodEditService(SAM_CROSS_CHECK)}
+    for index, (run_id, service) in enumerate(services.items()):
+        environment = {
+            "runtime_config_sha256": str(index + 1) * 64,
+            "gpu": ["NVIDIA H200, 143771 MiB, 570.86"],
+            "generation_service": {"mode": "in_process"},
+            "methods": labels[run_id],
+        }
+        code, summary = _run(
+            tmp_path, _edit_plan(), service, run_id=run_id, environment=environment
+        )
+        # edit-b never passes, so neither run completes every case; neither aborts.
+        assert (code, summary["abort_code"]) == (1, None)
+    rows = {
+        run_id: {
+            row["case_id"]: row
+            for row in _read(tmp_path / f"runs/e2e-edit/{run_id}/run-summary.json")["cases"]
+        }
+        for run_id in services
+    }
+    a, b = rows["run-a"]["edit-a"], rows["run-b"]["edit-a"]
+    assert (a["status"], a["pipeline_passed"], a["deliverable_file"]) == (
+        "completed_unverified",
+        False,
+        None,
+    )
+    assert (b["status"], b["pipeline_passed"], b["deliverable_file"]) == (
+        "completed",
+        True,
+        "deliverable.png",
+    )
+    image = services["run-b"].image
+    case_dir = tmp_path / "runs/e2e-edit/run-b/edit-a"
+    assert (case_dir / "deliverable.png").read_bytes() == image
+    assert b["deliverable_sha256"] == hashlib.sha256(image).hexdigest()
+    assert (case_dir / "candidates/candidate-0-raw_candidate.png").read_bytes() == image
+    for run_id in services:
+        assert rows[run_id]["edit-b"]["status"] == "completed_unverified"
+    # Same request in both runs except the run's own key and folder.
+    first, second = services["run-a"].submissions[0], services["run-b"].submissions[0]
+    assert first.request_id == "run-a-edit-a" and first.source_image_id == first.request_id
+    assert first.output_dir == "runs/e2e-edit/run-a/edit-a/correction"
+    assert replace(first, request_id="x", source_image_id="x", output_dir="x") == replace(
+        second, request_id="x", source_image_id="x", output_dir="x"
+    )
+    assert (
+        first.source_bytes == SOURCE
+        and first.settings.policy.model_dump(include=set(POLICY)) == POLICY
+    )
+    assert dict(first.upstream_metadata) == {
+        "registered_set": "test edit set",
+        "case_id": "edit-a",
+        "source_image": SOURCE_PATH,
+    }
+    # The evidence files of an edit case.
+    timing = _read(case_dir / "timing.json")
+    assert [item["stage"] for item in timing["final_reports"][0]["stage_timings"]] == [
+        "visual_verify",
+        "identity_verify",
+    ]
+    assert timing["driver_wall_seconds"] == b["driver_wall_seconds"] == 5.0
+    calls = _read(case_dir / "calls.json")
+    assert calls["gemini"]["call_record"] == "cloud_not_allowed"
+    assert _read(case_dir / "job.json")["state"] == "completed"
+    plan_record = _read(tmp_path / "runs/e2e-edit/run-b/plan.json")
+    assert plan_record["plan"]["schema"] == drv.EDIT_PLAN_SCHEMA
+    # The comparison report reads both runs as one edit prompt set and two methods.
+    (tmp_path / "configs").mkdir(exist_ok=True)
+    spec = {
+        "schema": SPEC_SCHEMA,
+        "latency_target_seconds": 40.0,
+        "target_percentile": 95,
+        "small_n_threshold": 1,
+        "runs": [
+            {"run_directory": f"runs/e2e-edit/{run_id}", "state": "warm", "labels": None}
+            for run_id in services
+        ],
+    }
+    (tmp_path / "configs" / "spec.json").write_text(json.dumps(spec), encoding="utf-8")
+    report = build_report(ProjectPaths(tmp_path), "configs/spec.json")
+    assert report["prompt_set"]["flow"] == "edit"
+    assert {"relative_count_method", "automatic_count_pass"} <= set(report["varying_labels"])
+    groups = {group["methods"]["relative_count_method"]: group for group in report["groups"]}
+    assert groups["unverified"]["counts"]["passed"] == 0
+    assert groups["unverified"]["counts"]["unverified"] == 2
+    assert groups["sam_cross_check"]["counts"]["passed"] == 1
+    # The per-method answer the operator reads: B meets the target, A has no pass to measure.
+    assert groups["sam_cross_check"]["target"]["verdict"] == "met"
+    assert groups["unverified"]["target"]["verdict"] == "undetermined"
+
+
+# --- the run: refusals, deadlines and incomplete evidence ----------------------------------
+
+
+def _rows(summary: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    return {row["case_id"]: row for row in summary["cases"]}
+
+
+def test_a_source_changed_after_the_plan_is_never_submitted(tmp_path: Path) -> None:
+    _write_source(tmp_path, data=_png(4, 3, shade=99))
+    service = MethodEditService(SAM_CROSS_CHECK)
+    _code, summary = _run(tmp_path, _edit_plan(cases=[_edit_case("edit-a")]), service)
+    row = _rows(summary)["edit-a"]
+    assert (row["status"], row["reason_code"]) == ("submit_refused", "source_digest_mismatch")
+    assert service.submissions == [] and summary["abort_code"] is None
+
+
+def test_a_missing_source_at_run_time_is_a_refused_case(tmp_path: Path) -> None:
+    service = MethodEditService(SAM_CROSS_CHECK)
+    _code, summary = _run(tmp_path, _edit_plan(cases=[_edit_case("edit-a")]), service)
+    row = _rows(summary)["edit-a"]
+    assert (row["status"], row["reason_code"]) == ("submit_refused", "source_path_refused")
+    assert service.submissions == []
+
+
+def test_a_refused_submission_is_recorded_and_the_next_case_runs(tmp_path: Path) -> None:
+    _write_source(tmp_path)
+    service = MethodEditService(SAM_CROSS_CHECK)
+    service.refuse["edit-a"] = EditRefusedError("edit_job_exists")
+    _code, summary = _run(tmp_path, _edit_plan(), service)
+    rows = _rows(summary)
+    assert (rows["edit-a"]["status"], rows["edit-a"]["reason_code"]) == (
+        "submit_refused",
+        "edit_job_exists",
+    )
+    assert rows["edit-b"]["status"] == "completed_unverified"
+    assert summary["abort_code"] is None
+
+
+@pytest.mark.parametrize("where", ["submit", "outputs"])
+def test_a_case_the_service_cannot_settle_aborts_the_run(tmp_path: Path, where: str) -> None:
+    _write_source(tmp_path)
+    service = MethodEditService(SAM_CROSS_CHECK)
+    if where == "submit":
+        service.refuse["edit-a"] = EditServiceError("edit_submission_ambiguous")
+    else:
+        service.outputs_error = EditServiceError("edit_job_unreadable")
+    code, summary = _run(tmp_path, _edit_plan(), service)
+    rows = _rows(summary)
+    assert rows["edit-a"]["status"] == "service_error"
+    if where == "submit":
+        assert rows["edit-a"]["reason_code"] == "edit_submission_ambiguous"
+        assert rows["edit-a"]["idempotency_key"] == "run-1-edit-a"
+    else:
+        assert rows["edit-a"]["reason_code"] == "edit_job_unreadable"
+        assert rows["edit-a"]["job_id"] == "job-run-1-edit-a"
+    # A job of the case may still hold the GPU: no further case starts.
+    assert rows["edit-b"]["status"] == "skipped_after_abort"
+    assert (code, summary["abort_code"]) == (1, "service_error")
+    assert len(service.submissions) == 1
+
+
+def _no_pass(outputs: EditOutputs) -> EditOutputs:
+    return replace(outputs, passed=False, unverified_reason="disposition_missing")
+
+
+def _bad_digest(outputs: EditOutputs) -> EditOutputs:
+    image = outputs.images[0]
+    return replace(outputs, images=(replace(image, sha256="0" * 64),))
+
+
+def _bad_media(outputs: EditOutputs) -> EditOutputs:
+    image = outputs.images[0]
+    return replace(outputs, images=(replace(image, media_type="image/gif"),))
+
+
+@pytest.mark.parametrize(
+    ("change", "error"),
+    [
+        (_no_pass, None),
+        (_bad_digest, "candidate_digest_mismatch"),
+        (_bad_media, "candidate_media_unsupported"),
+    ],
+)
+def test_a_completed_job_without_a_verified_deliverable_is_never_a_pass(
+    tmp_path: Path, change: Callable[[EditOutputs], EditOutputs], error: str | None
+) -> None:
+    _write_source(tmp_path)
+    service = MethodEditService(SAM_CROSS_CHECK)
+    service.outputs_change = change
+    _code, summary = _run(tmp_path, _edit_plan(cases=[_edit_case("edit-a")]), service)
+    row = _rows(summary)["edit-a"]
+    assert (row["status"], row["state"], row["deliverable_file"]) == (
+        "evidence_incomplete",
+        "completed",
+        None,
+    )
+    assert row["error"] == error
+    assert summary["cases_completed"] == 0
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        _State.AWAITING_CANDIDATE_REVIEW,
+        _State.AWAITING_ROUTE_AUTHORIZATION,
+        _State.AWAITING_PLAN_REVIEW,
+        _State.NEEDS_REVIEW,
+    ],
+)
+def test_a_job_paused_for_a_person_settles_its_case_unverified(
+    tmp_path: Path, state: _State
+) -> None:
+    _write_source(tmp_path)
+    service = MethodEditService(SAM_CROSS_CHECK)
+    service.pause["edit-a"] = state
+    _code, summary = _run(tmp_path, _edit_plan(cases=[_edit_case("edit-a")]), service)
+    row = _rows(summary)["edit-a"]
+    assert (row["status"], row["pipeline_passed"]) == (state.value, False)
+    # Settled on the first poll: a pause is never waited on.
+    assert row["driver_wall_seconds"] == 5.0 and service.cancels == []
+
+
+@pytest.mark.parametrize("settles", [True, False])
+def test_an_edit_job_past_its_deadline_is_cancelled_once(tmp_path: Path, settles: bool) -> None:
+    _write_source(tmp_path)
+    service = MethodEditService(SAM_CROSS_CHECK)
+    service.hold.add("edit-a")
+    service.cancel_settles = settles
+    code, summary = _run(tmp_path, _edit_plan(), service)
+    rows = _rows(summary)
+    assert service.cancels == ["job-run-1-edit-a"]
+    if settles:
+        assert rows["edit-a"]["status"] == "deadline_cancelled_job"
+        assert rows["edit-b"]["status"] == "completed_unverified"
+        assert summary["abort_code"] is None
+    else:
+        assert rows["edit-a"]["status"] == "deadline_not_terminal_job"
+        assert rows["edit-b"]["status"] == "skipped_after_abort"
+        assert summary["abort_code"] == "job_not_terminal_after_cancel"
+    assert rows["edit-a"]["pipeline_passed"] is False and code == 1
+
+
+def test_the_claude_escalation_of_an_edit_job_is_recorded(tmp_path: Path) -> None:
+    _write_source(tmp_path)
+    service = MethodEditService(SAM_CROSS_CHECK)
+    _code, summary = _run(
+        tmp_path, _edit_plan(cases=[_edit_case("edit-a")]), service, claude=FakeCounter()
+    )
+    row = _rows(summary)["edit-a"]
+    assert row["claude_job_escalation"] == {"status": "ok", "counts": {"escalations": 0}}
+    assert summary["claude"]["before"]["status"] == "ok"
+    assert summary["gemini"]["success_budget"] == 0
+
+
+def test_a_plan_runs_only_on_its_own_kind_of_service(tmp_path: Path) -> None:
+    _write_source(tmp_path)
+    generation_plan = {
+        "schema": drv.PLAN_SCHEMA,
+        "registered_set": "test set",
+        "output_root": "runs/e2e-test",
+        "job_deadline_seconds": 100,
+        "run_deadline_seconds": 1000,
+        "cancel_grace_seconds": 10,
+        "poll_interval_seconds": 5,
+        "inter_job_cooldown_seconds": 0,
+        "gemini_success_budget": 0,
+        "cases": [
+            {
+                "case_id": "e2e-a",
+                "prompt": "p",
+                "n": 1,
+                "generator_id": None,
+                "seed": None,
+                "allow_cloud": False,
+            }
+        ],
+    }
+    for document, service in (
+        (_edit_plan(), _completed_service("p")),
+        (generation_plan, MethodEditService(SAM_CROSS_CHECK)),
+    ):
+        with pytest.raises(drv.E2EError) as caught:
+            _run(tmp_path, document, service)
+        assert caught.value.code == "plan_service_mismatch"
+    assert not (tmp_path / "runs").exists()
+
+
+# --- production wiring (labelled doubles for the runtime) --------------------------------
+
+
+class _LiveService(MethodEditService):
+    def __init__(self) -> None:
+        super().__init__(SAM_CROSS_CHECK)
+        self.started = False
+        self.closed = False
+
+    async def start(self) -> None:
+        self.started = True
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+def _settings(
+    *, correction: Any = "enabled", pipeline: Any = None, mode: str = "automatic"
+) -> SimpleNamespace:
+    if correction == "enabled":
+        correction = SimpleNamespace(
+            service=SimpleNamespace(enabled=True), review=SimpleNamespace(mode=mode)
+        )
+    return SimpleNamespace(correction=correction, generation_pipeline=pipeline, claude=None)
+
+
+def _wire(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    *,
+    settings: SimpleNamespace,
+    service: Any,
+) -> list[Any]:
+    resolved = SimpleNamespace(project_paths=ProjectPaths(tmp_path), settings=settings)
+    built: list[Any] = []
+    monkeypatch.setattr(drv, "load_runtime_settings", lambda _config, _root: resolved)
+    monkeypatch.setattr(drv, "probe_gpu", lambda: None)
+    monkeypatch.setattr(drv, "method_labels", lambda value: {"read": str(id(value))})
+    monkeypatch.setattr(
+        "image_correction.reviewed_authorizations.runtime_config_sha256", lambda _resolved: "d" * 64
+    )
+
+    def build(value: Any) -> Any:
+        assert value is resolved
+        built.append(value)
+        if isinstance(service, Exception):
+            raise service
+        return service
+
+    monkeypatch.setattr(
+        "image_correction.edit_e2e_service.CorrectionEditService.from_resolved",
+        staticmethod(build),
+    )
+    # `run_plan` binds `sleep=asyncio.sleep` at definition time, so patch its own default.
+    monkeypatch.setattr(
+        drv.run_plan, "__kwdefaults__", {**drv.run_plan.__kwdefaults__, "sleep": FakeClock().sleep}
+    )
+    (tmp_path / "configs").mkdir(exist_ok=True)
+    (tmp_path / "configs" / "profile.yaml").write_text("x: 1\n", encoding="utf-8")
+    _write_plan(tmp_path, _edit_plan(cases=[_edit_case("edit-a")]))
+    _write_source(tmp_path)
+    return built
+
+
+def _run_live(tmp_path: Path, **overrides: Any) -> tuple[int, dict[str, Any]]:
+    arguments: dict[str, Any] = {
+        "project_root": tmp_path,
+        "config_path": Path("configs/profile.yaml"),
+        "plan_path": Path("configs/plan.json"),
+        "run_id": "live-1",
+        "require_venv": False,
+    }
+    arguments.update(overrides)
+    outcome: tuple[int, dict[str, Any]] = asyncio.run(drv.run_live(**arguments))
+    return outcome
+
+
+def test_run_live_runs_an_edit_plan_on_the_in_process_correction_service(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    service = _LiveService()
+    settings = _settings()
+    _wire(monkeypatch, tmp_path, settings=settings, service=service)
+    code, summary = _run_live(tmp_path)
+    assert (code, summary["cases_completed"]) == (0, 1)
+    assert service.started and service.closed
+    environment = _read(tmp_path / "runs/e2e-edit/live-1/environment.json")
+    assert environment["generation_service"] == {"mode": "in_process"}
+    assert environment["runtime_config_sha256"] == "d" * 64
+    # Decision 305: the methods are read from this run's own resolved settings.
+    assert environment["methods"] == {"read": str(id(settings))}
+
+
+def test_run_live_closes_the_edit_service_when_the_run_is_refused(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    service = _LiveService()
+    _wire(monkeypatch, tmp_path, settings=_settings(), service=service)
+    (tmp_path / "runs" / "e2e-edit" / "live-1").mkdir(parents=True)
+    with pytest.raises(drv.E2EError) as caught:
+        _run_live(tmp_path)
+    assert caught.value.code == "run_directory_exists"
+    assert service.started and service.closed and service.submissions == []
+
+
+@pytest.mark.parametrize(
+    ("settings", "client", "code"),
+    [
+        (_settings(), Path("configs/client.yaml"), "edit_plan_needs_in_process"),
+        (_settings(correction=None), None, "correction_service_disabled"),
+        (
+            _settings(
+                correction=SimpleNamespace(
+                    service=SimpleNamespace(enabled=False),
+                    review=SimpleNamespace(mode="automatic"),
+                )
+            ),
+            None,
+            "correction_service_disabled",
+        ),
+        (
+            _settings(pipeline=SimpleNamespace(enabled=True)),
+            None,
+            "edit_plan_needs_correction_profile",
+        ),
+        (_settings(mode="human"), None, "edit_review_mode_not_automatic"),
+    ],
+)
+def test_run_live_refuses_an_edit_plan_on_an_unusable_profile(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    settings: SimpleNamespace,
+    client: Path | None,
+    code: str,
+) -> None:
+    built = _wire(monkeypatch, tmp_path, settings=settings, service=_LiveService())
+    with pytest.raises(drv.E2EError) as caught:
+        _run_live(tmp_path, service_client=client)
+    assert caught.value.code == code
+    assert built == [] and not (tmp_path / "runs").exists()
+
+
+def test_run_live_maps_a_refused_correction_composition(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from image_correction.correction_production import CorrectionProductionError
+
+    for error, code in (
+        (CorrectionProductionError("C:/secret/path is missing"), "correction_composition_refused"),
+        (EditServiceError("correction_service_disabled"), "correction_service_disabled"),
+    ):
+        _wire(monkeypatch, tmp_path, settings=_settings(), service=error)
+        with pytest.raises(drv.E2EError) as caught:
+            _run_live(tmp_path)
+        assert caught.value.code == code and "secret" not in str(caught.value)
+    assert not (tmp_path / "runs").exists()

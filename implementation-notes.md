@@ -3261,3 +3261,11 @@ Decisions 287a, 290, 291, 297a (R-193..R-195, R-235, R-050, R-248). Settings: [R
 - **Report (305.2):** `method_comparison.py` + `scripts/r3_e2e/method_comparison_report.py`; methods from each run's `environment.json`. **Deviation (pre-mortem 5.4):** per-stage attribution is not in the e2e report (the generation record holds only the correction job id); follow-up.
 - **Frame (305.4):** `METHOD_SETTINGS` inventories 12 existing keys; whole-only batching verification is listed in `GATE_RELAXING_CANDIDATES` for a user decision, not implemented. **PM decision pending:** no tracked variant profiles; variants are ignored `configs/evaluation/*.local.yaml` copies.
 - Details, audit and mutants: [task](tasks/R3_METHOD_METRICS_TASK.md).
+
+## 2026-10-13 R3-METHOD-METRICS attempt 2 (review F1-F4; pending PM acceptance)
+
+- **Verdict (F1):** two populations, `normal_path` (R-249: passed plus timed-out jobs; a fast failure never lowers it; no pass = `undetermined`) and `all_jobs`; the verdict is their conjunction. Rejected: the all-jobs p95 alone (fast failures dilute it).
+- **Identity judge (F3):** one summed `identity_verify` stage per finalization.
+- **Edit flow (F4, user: "làm chung", both flows measured together):** `r3-e2e-edit-plan/1` in `run_generation_e2e.py` drives the in-process durable correction composition through `edit_e2e_service.py` (dispatcher, store, lifespan). It uses the same evidence folders, deadlines and cancel, and reads the pass with the shared `generation_correction.verified_automatic_pass`. The prompt-set digest binds the source SHA-256, never its path. Rejected: an HTTP edit client (the generation-jobs client has no edit route; a new client adds a protocol surface for an evaluation tool). The driver writes `deliverable.<ext>` only for a stored pass.
+- **PM decision pending user review:** no pre-registered edit prompt set exists. The example plan's two relative-count prompts are illustrative, and its digests are zero (the plan is refused until they are replaced).
+- **Item 5:** the `count_verified` operator notes are truthful (gate `candidate_coordinator.py:1493`; no committed profile sets it); the gate is unchanged.

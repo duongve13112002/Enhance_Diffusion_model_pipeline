@@ -719,6 +719,16 @@
     "byte_cap": "dino_artifacts.read_metadata / MAX_DINO_METADATA_BYTES=1048576"
   },
   {
+    "file": "edit_e2e_service.py",
+    "function": "_read_outputs",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(self._store.read_artifact(item.artifact_id), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Final-report artifacts of the correction job store, read by the R3-E2E edit driver adapter: bytes re-hashed and size-capped by the store's read_artifact; only the stage_timings list is copied (finite seconds only) and a read or parse error records the report as unreadable, never a pass input."
+  },
+  {
     "file": "editor_client.py",
     "function": "_parse_object",
     "parser": "loads_bounded",
@@ -1134,23 +1144,23 @@
   },
   {
     "file": "generation_correction.py",
-    "function": "_verified_pass",
+    "function": "verified_automatic_pass",
     "parser": "loads_bounded",
     "ordinal": 1,
-    "call": "loads_bounded(self._store.read_artifact(records[-1].artifact_id), max_depth=MAX_STORED_JSON_DEPTH)",
+    "call": "loads_bounded(store.read_artifact(records[-1].artifact_id), max_depth=MAX_STORED_JSON_DEPTH)",
     "bounded": true,
     "class": "BOUNDED",
     "reason": "Automatic-disposition artifact of the correction job store: written by the store's own add_artifact, bytes re-hashed and size-capped by read_artifact; a parse error or any wrong field is a non-pass."
   },
   {
     "file": "generation_correction.py",
-    "function": "_cap_reasons",
+    "function": "automatic_cap_reasons",
     "parser": "loads_bounded",
     "ordinal": 1,
-    "call": "loads_bounded(self._store.read_artifact(item.artifact_id), max_depth=MAX_STORED_JSON_DEPTH)",
+    "call": "loads_bounded(store.read_artifact(item.artifact_id), max_depth=MAX_STORED_JSON_DEPTH)",
     "bounded": true,
     "class": "BOUNDED",
-    "reason": "Planning-evidence and plan-review artifacts of the correction job store: bytes re-hashed and size-capped by the store's read_artifact; read only to copy the closed cap-reason list and any parse error skips the artifact."
+    "reason": "Planning-evidence and plan-review artifacts of the correction job store: bytes re-hashed and size-capped by the store's read_artifact; read only to copy the closed cap-reason list, and a record that cannot be read or parsed counts as capped (cap_record_unreadable)."
   },
   {
     "file": "generation_http_client.py",

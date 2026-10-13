@@ -194,6 +194,34 @@ def test_a_chain_reports_every_pass_and_the_whole_check_exactly_once() -> None:
     ]
 
 
+def test_each_identity_judgement_of_a_chain_is_read_once() -> None:
+    # Review finding 3: a pass's identity judgement stays in the pass; each final
+    # verification copies the whole check and adds only its own identity judgement; the
+    # chain result copies the last of them, which is never counted a second time.
+    pass_one = attempt(("editor", 1.0), ("identity_verify", 0.5))
+    pass_two = attempt(("editor", 2.0))
+    whole = (("whole_visual_verify", 3.0),)
+    final_one = attempt(*whole, ("identity_verify", 0.75))
+    final_two = attempt(*whole, ("identity_verify", 1.25))
+    chain = attempt(
+        *whole,
+        ("identity_verify", 1.25),
+        multipass=(pass_one, pass_two),
+        multipass_final_verifications=(final_one, final_two),
+    )
+    assert [(scope, item.stage, item.seconds) for scope, item in attempt_stage_timings(chain)] == [
+        ("pass-1", "editor", 1.0),
+        ("pass-1", "identity_verify", 0.5),
+        ("pass-2", "editor", 2.0),
+        ("whole", "whole_visual_verify", 3.0),
+        ("final-1", "identity_verify", 0.75),
+        ("final-2", "identity_verify", 1.25),
+    ]
+    # A single run keeps its identity judgement in its own scope.
+    single = attempt(("editor", 1.0), ("identity_verify", 2.0))
+    assert [scope for scope, _ in attempt_stage_timings(single)] == ["attempt", "attempt"]
+
+
 def test_rounds_inside_a_pass_are_scoped_by_their_path() -> None:
     round_one = attempt(("editor", 1.0))
     round_two = attempt(("editor", 2.0))

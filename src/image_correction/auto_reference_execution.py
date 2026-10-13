@@ -21,11 +21,12 @@ and result bytes are unchanged.
 
 from __future__ import annotations
 
+import math
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from datetime import timedelta
-from typing import Any
+from typing import Any, Literal
 
 from image_correction.auto_reference_audit import JudgeCallable, JudgeReply
 from image_correction.auto_references import (
@@ -41,7 +42,11 @@ from image_correction.correction_jobs import (
     dispatch_auto_reference_use,
     validate_auto_reference_subject,
 )
-from image_correction.correction_pipeline import CorrectionPipelineResult
+from image_correction.correction_pipeline import (
+    CorrectionPipelineResult,
+    StageTiming,
+    _stage_seconds,
+)
 from image_correction.editor_contracts import EditorCapabilities
 from image_correction.qwen_client import InlineImageAttachment
 from image_correction.reference_multipass import ReferencePass
@@ -157,11 +162,14 @@ def finalize_auto_reference_result(
     owner_run_id: str,
     deadline_monotonic: float,
     monotonic: Callable[[], float] = time.monotonic,
+    timing_clock: Callable[[], float] = time.monotonic,
 ) -> CorrectionPipelineResult:
     """Attach the route record, judge identity and cap gaps; identity when off.
 
     Every received identity reply is stored with the job before the record names its
-    digest (T9).
+    digest (T9). Decision 305.1: the identity judge calls are one ``identity_verify`` stage
+    of the returned result (their summed durations), timed by ``timing_clock``, separate
+    from the deadline clock ``monotonic``.
     """
 
     if prepared is None:
@@ -203,18 +211,29 @@ def finalize_auto_reference_result(
         if use is not None:
             use.require_current()
         assert judge is not None
-        return judge(
-            system_text=system_text,
-            user_text=user_text,
-            images=images,
-            owner_run_id=owner_run_id,
-            response_schema=response_schema,
-        )
+        started = timing_clock()
+        outcome: Literal["completed", "failed", "timed_out"] = "failed"
+        try:
+            reply = judge(
+                system_text=system_text,
+                user_text=user_text,
+                images=images,
+                owner_run_id=owner_run_id,
+                response_schema=response_schema,
+            )
+            outcome = "completed"
+            return reply
+        except TimeoutError:
+            outcome = "timed_out"
+            raise
+        finally:
+            calls.append((_stage_seconds(started, timing_clock()), outcome))
 
+    calls: list[tuple[float | None, Literal["completed", "failed", "timed_out"]]] = []
     # The identity judgement reads the reference bytes, so it is one dispatched consumer:
     # one lease covers every split call and the reply storage, revocation marks at once,
     # purge completion waits for it, and a revocation during it invalidates the result.
-    return dispatch_auto_reference_use(
+    finalized = dispatch_auto_reference_use(
         use,
         carries_references,
         finalize_result,
@@ -227,6 +246,22 @@ def finalize_auto_reference_result(
         remaining_seconds=lambda: deadline_monotonic - monotonic(),
         record_replies=record_replies,
     )
+    durations = [seconds for seconds, _ in calls if seconds is not None]
+    if not calls or len(durations) != len(calls):
+        # No call, or a clock reading without a finite duration: a partial sum would
+        # understate the stage, so nothing is recorded (as for a pipeline stage).
+        return finalized
+    # ``completed`` only when every call returned; otherwise the first other outcome.
+    stage_outcome: Literal["completed", "failed", "timed_out"] = next(
+        (item for _, item in calls if item != "completed"), "completed"
+    )
+    fields = {name: getattr(finalized, name) for name in CorrectionPipelineResult.model_fields}
+    fields["stage_timings"] = (
+        *finalized.stage_timings,
+        StageTiming(stage="identity_verify", seconds=math.fsum(durations), outcome=stage_outcome),
+    )
+    # Construction re-runs every result validator (the timing count limit included).
+    return CorrectionPipelineResult(**fields)
 
 
 __all__ = ["finalize_auto_reference_result", "prepare_auto_reference_support"]

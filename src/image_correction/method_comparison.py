@@ -8,8 +8,10 @@ run's method comes from its own evidence and is never typed by hand.
 
 ``comparison_report`` reads finished R3-E2E runs (``environment.json``, ``plan.json``,
 ``run-summary.json``) and groups their jobs by method labels, runtime configuration digest,
-GPU inventory and the declared warm or cold state. It is a sibling of ``wp8_report`` (which
-reads sealed R2 WP8 runs, a different evidence format), not an extension of it.
+GPU inventory and the declared warm or cold state. Both driver flows are read: generation plans
+and edit plans (an edit prompt on a source image, bound by the source's SHA-256, never its path);
+runs of different flows never share a prompt set. It is a sibling of ``wp8_report`` (which reads
+sealed R2 WP8 runs, a different evidence format), not an extension of it.
 
 Fail-closed invariants (decision 130 allowlists):
 
@@ -19,9 +21,10 @@ Fail-closed invariants (decision 130 allowlists):
 - an unknown driver status, a missing or extra method label, an unequal prompt set, an
   unfinished run or two runs whose identical runtime digest names different methods refuse the
   report (never a partial table);
-- latency percentiles include every job that ran, failed and timed-out jobs included; a
-  timed-out wall time is a lower bound, so the target verdict is ``met`` only when the
-  percentile still meets the target with every timed-out job taken as infinitely slow, and a
+- the target verdict is ``met`` only when both latency populations meet it: the R-249 normal
+  path (the passed jobs, a timed-out job possibly among them) and every job that ran, so a fast
+  failure never lowers the bound percentile; a timed-out wall time is a lower bound, so each
+  population meets the target only with every timed-out job taken as infinitely slow, and a
   group with a job that never ran (skipped, refused) has no verdict;
 - the false-pass rate is measured only when every automatic pass carries the user's label; it
   is never inferred.
@@ -55,8 +58,10 @@ from image_correction.verifier_switch import (
 SPEC_SCHEMA: Final = "method-comparison-spec/1"
 LABELS_SCHEMA: Final = "method-comparison-labels/1"
 REPORT_SCHEMA: Final = "method-comparison-report/1"
-# Protocol-bound: the R3-E2E driver's plan schema (``run_generation_e2e.PLAN_SCHEMA``).
+# Protocol-bound: the R3-E2E driver's plan schemas (``run_generation_e2e.PLAN_SCHEMA`` and
+# ``EDIT_PLAN_SCHEMA``, the edit flow).
 E2E_PLAN_SCHEMA: Final = "r3-e2e-generation-plan/1"
+E2E_EDIT_PLAN_SCHEMA: Final = "r3-e2e-edit-plan/1"
 # Protocol-bound parser limits: a document above these is not one this module reads.
 MAX_SPEC_BYTES: Final = 1_048_576
 MAX_LABELS_BYTES: Final = 1_048_576
@@ -231,14 +236,17 @@ def _escalation_label(claude: ClaudeSettings | None) -> str:
 # --- the comparison report --------------------------------------------------------------
 
 JobClass = Literal["passed", "unverified", "failed", "timed_out", "unmeasured"]
-# Decision 130 allowlist: every status the R3-E2E driver writes (the generation terminal
-# states, its deadline outcomes, its evidence and service refusals, its skips). An unknown
-# status refuses the report.
+# Decision 130 allowlist: every status the R3-E2E driver writes (the generation and correction
+# terminal states, the correction review pauses an edit case ends on, its deadline outcomes, its
+# evidence and service refusals, its skips). An unknown status refuses the report.
 STATUS_CLASSES: Final[Mapping[str, JobClass]] = MappingProxyType(
     {
         "completed": "passed",
         "completed_unverified": "unverified",
         "needs_review": "unverified",
+        "awaiting_plan_review": "unverified",
+        "awaiting_route_authorization": "unverified",
+        "awaiting_candidate_review": "unverified",
         "not_completed": "failed",
         "failed": "failed",
         "cancelled": "failed",
@@ -264,6 +272,7 @@ JOB_CLASSES: Final[tuple[JobClass, ...]] = (
 )
 _SHA256_PATTERN: Final = r"^[0-9a-f]{64}$"
 _CASE_KEYS: Final = frozenset({"case_id", "prompt", "n", "generator_id", "seed", "allow_cloud"})
+_EDIT_CASE_KEYS: Final = frozenset({"case_id", "prompt", "source_image", "source_sha256"})
 
 
 class ComparisonError(ValueError):
@@ -306,7 +315,11 @@ class _LabelsDocument(_Strict):
 
 @dataclass(frozen=True, slots=True)
 class CaseIdentity:
-    """A plan case as the prompt-set check compares it (the prompt by its digest)."""
+    """A plan case as the prompt-set check compares it (the prompt by its digest).
+
+    An edit case has no generation fields (``None``/``False``) and an ``edit`` digest of its
+    source image digest and the plan's request fields; the source path is not part of it, so
+    the same image under another path on another host is the same case."""
 
     case_id: str
     prompt_sha256: str
@@ -314,6 +327,7 @@ class CaseIdentity:
     generator_id: str | None
     seed: int | None
     allow_cloud: bool
+    edit: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -473,11 +487,45 @@ def _case(value: object) -> CaseIdentity:
     )
 
 
+def _canonical_sha256(value: object) -> str:
+    text = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def _edit_case(value: object, request: Mapping[str, Any]) -> CaseIdentity:
+    case = _mapping(value, "plan_invalid")
+    if set(case) != _EDIT_CASE_KEYS:
+        raise ComparisonError("plan_invalid")
+    case_id, prompt, source = case["case_id"], case["prompt"], case["source_image"]
+    if not isinstance(case_id, str) or not isinstance(prompt, str) or not isinstance(source, str):
+        raise ComparisonError("plan_invalid")
+    source_sha = _digest(case["source_sha256"], "plan_invalid")
+    return CaseIdentity(
+        case_id=case_id,
+        prompt_sha256=hashlib.sha256(prompt.encode("utf-8", "surrogatepass")).hexdigest(),
+        n=None,
+        generator_id=None,
+        seed=None,
+        allow_cloud=False,
+        edit=_canonical_sha256({"source_sha256": source_sha, **request}),
+    )
+
+
+def _edit_request(plan: Mapping[str, Any]) -> dict[str, Any]:
+    """The request fields every case of an edit plan sends (they bind its identity)."""
+
+    profile, policy = plan.get("provider_profile_id"), plan.get("policy")
+    if not isinstance(profile, str) or not isinstance(policy, Mapping):
+        raise ComparisonError("plan_invalid")
+    return {"provider_profile_id": profile, "policy": dict(policy)}
+
+
 def _plan(document: object) -> tuple[str, str, float, tuple[CaseIdentity, ...]]:
     outer = _mapping(document, "plan_invalid")
     plan_sha = _digest(outer.get("plan_sha256"), "plan_invalid")
     plan = _mapping(outer.get("plan"), "plan_invalid")
-    if plan.get("schema") != E2E_PLAN_SCHEMA:
+    schema = plan.get("schema")
+    if schema not in {E2E_PLAN_SCHEMA, E2E_EDIT_PLAN_SCHEMA}:
         raise ComparisonError("plan_invalid")
     output_root = plan.get("output_root")
     deadline = plan.get("job_deadline_seconds")
@@ -492,7 +540,11 @@ def _plan(document: object) -> tuple[str, str, float, tuple[CaseIdentity, ...]]:
         or not cases
     ):
         raise ComparisonError("plan_invalid")
-    identities = tuple(_case(item) for item in cases)
+    if schema == E2E_EDIT_PLAN_SCHEMA:
+        request = _edit_request(plan)
+        identities = tuple(_edit_case(item, request) for item in cases)
+    else:
+        identities = tuple(_case(item) for item in cases)
     if len({item.case_id for item in identities}) != len(identities):
         raise ComparisonError("plan_invalid")
     return plan_sha, output_root, float(deadline), identities
@@ -611,31 +663,126 @@ def nearest_rank(values: Sequence[float], percentile: int) -> float:
 TargetVerdict = Literal["met", "not_met", "undetermined", "not_comparable"]
 
 
-def target_verdict(
-    jobs: Sequence[JobRow], *, target_seconds: float, percentile: int
-) -> tuple[TargetVerdict, float | None, float | None]:
-    """``(verdict, percentile lower bound, worst-case percentile)`` against the target.
+@dataclass(frozen=True, slots=True)
+class PopulationCheck:
+    """The target check over one job population.
 
-    A timed-out wall time is a lower bound of the job's latency, so the worst case takes every
-    timed-out job as infinitely slow. A job that never ran has no latency at all."""
+    ``percentile_seconds`` is the percentile of the population's finished jobs at their exact
+    wall times (normal path) or with every timed-out job at its lower bound (all jobs);
+    ``percentile_worst_case_seconds`` takes every timed-out job as infinitely slow (``None``
+    when that makes the percentile infinite)."""
 
-    if any(job.job_class == "unmeasured" for job in jobs) or not jobs:
-        return "not_comparable", None, None
-    walls = [job.wall_seconds for job in jobs if job.wall_seconds is not None]
-    worst = [
-        math.inf if job.job_class == "timed_out" else job.wall_seconds
-        for job in jobs
-        if job.wall_seconds is not None
-    ]
-    lower = nearest_rank(walls, percentile)
-    upper = nearest_rank(worst, percentile)
-    if upper <= target_seconds:
+    verdict: TargetVerdict
+    jobs: int
+    timed_out_jobs: int
+    percentile_seconds: float | None
+    percentile_worst_case_seconds: float | None
+
+    def document(self) -> dict[str, Any]:
+        return {
+            "verdict": self.verdict,
+            "jobs": self.jobs,
+            "timed_out_jobs": self.timed_out_jobs,
+            "percentile_seconds": self.percentile_seconds,
+            "percentile_worst_case_seconds": self.percentile_worst_case_seconds,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class TargetCheck:
+    """The verdict against the latency target and the two populations it combines."""
+
+    verdict: TargetVerdict
+    normal_path: PopulationCheck | None
+    all_jobs: PopulationCheck | None
+
+
+def _finite(value: float) -> float | None:
+    return None if math.isinf(value) else value
+
+
+def _walls(jobs: Sequence[JobRow], *classes: JobClass) -> list[float]:
+    walls: list[float] = []
+    for job in jobs:
+        if job.job_class in classes:
+            if job.wall_seconds is None:
+                raise ValueError("a job that ran needs its wall time")
+            walls.append(job.wall_seconds)
+    return walls
+
+
+def _normal_path(
+    passed: Sequence[float], timed_out: Sequence[float], *, target: float, percentile: int
+) -> PopulationCheck:
+    """R-249 binds the normal path, where the first edit or generation passes.
+
+    Its population is every ``passed`` job (passes after extra rounds included, which only
+    raises the percentile) plus the timed-out jobs, which may be normal-path jobs the deadline
+    cut: each is unknown and at least its wall time. Failed and unverified jobs are outside it,
+    so a fast failure never lowers this percentile. ``met`` holds for every possible membership
+    and duration of the timed-out jobs; ``not_met`` holds for every one of them as well (the
+    timed-out jobs that could still lower the percentile are those at or below the target)."""
+
+    count = len(passed)
+    if not passed:
+        # No job is known to be on the normal path, so nothing binds or clears the target.
+        return PopulationCheck("undetermined", 0, len(timed_out), None, None)
+    worst = nearest_rank([*passed, *(math.inf for _ in timed_out)], percentile)
+    best = nearest_rank([*passed, *(wall for wall in timed_out if wall <= target)], percentile)
+    if worst <= target:
         verdict: TargetVerdict = "met"
-    elif lower > target_seconds:
+    elif best > target:
         verdict = "not_met"
     else:
         verdict = "undetermined"
-    return verdict, lower, None if math.isinf(upper) else upper
+    return PopulationCheck(
+        verdict, count, len(timed_out), nearest_rank(passed, percentile), _finite(worst)
+    )
+
+
+def _all_jobs(
+    finished: Sequence[float], timed_out: Sequence[float], *, target: float, percentile: int
+) -> PopulationCheck:
+    """Every job that ran; a timed-out wall time is a lower bound of that job's latency."""
+
+    lower = nearest_rank([*finished, *timed_out], percentile)
+    worst = nearest_rank([*finished, *(math.inf for _ in timed_out)], percentile)
+    if worst <= target:
+        verdict: TargetVerdict = "met"
+    elif lower > target:
+        verdict = "not_met"
+    else:
+        verdict = "undetermined"
+    return PopulationCheck(
+        verdict, len(finished) + len(timed_out), len(timed_out), lower, _finite(worst)
+    )
+
+
+def target_verdict(
+    jobs: Sequence[JobRow], *, target_seconds: float, percentile: int
+) -> TargetCheck:
+    """The verdict of ``jobs`` against the latency target.
+
+    ``met`` needs both populations to meet it: the R-249 normal path (``_normal_path``) and
+    every job that ran (``_all_jobs``). Either ``not_met`` makes the verdict ``not_met``;
+    otherwise it is ``undetermined``. A job that never ran (skipped, refused) has no latency,
+    so its group has no verdict (``not_comparable``)."""
+
+    if any(job.job_class == "unmeasured" for job in jobs) or not jobs:
+        return TargetCheck("not_comparable", None, None)
+    passed = _walls(jobs, "passed")
+    timed_out = _walls(jobs, "timed_out")
+    finished = _walls(jobs, "passed", "unverified", "failed")
+    normal = _normal_path(passed, timed_out, target=target_seconds, percentile=percentile)
+    every = _all_jobs(finished, timed_out, target=target_seconds, percentile=percentile)
+    verdicts = {normal.verdict, every.verdict}
+    if verdicts == {"met"}:
+        verdict: TargetVerdict = "met"
+    elif "not_met" in verdicts:
+        verdict = "not_met"
+    else:
+        verdict = "undetermined"
+    return TargetCheck(verdict, normal, every)
 
 
 def _false_pass(jobs: Sequence[JobRow], labelled: bool) -> dict[str, Any]:
@@ -670,6 +817,7 @@ def _false_pass(jobs: Sequence[JobRow], labelled: bool) -> dict[str, Any]:
 
 
 def _prompt_set_sha256(cases: Iterable[CaseIdentity]) -> str:
+    # An edit case appends its ``edit`` digest; a generation case keeps its earlier digest.
     canonical = json.dumps(
         [
             [
@@ -679,6 +827,7 @@ def _prompt_set_sha256(cases: Iterable[CaseIdentity]) -> str:
                 item.generator_id,
                 item.seed,
                 item.allow_cloud,
+                *(() if item.edit is None else (item.edit,)),
             ]
             for item in cases
         ],
@@ -693,12 +842,24 @@ def _group_document(
     first = runs[0]
     jobs = [job for run in runs for job in run.jobs]
     counts = {name: sum(1 for job in jobs if job.job_class == name) for name in JOB_CLASSES}
-    walls = [job.wall_seconds for job in jobs if job.wall_seconds is not None]
-    verdict, lower, upper = target_verdict(
+    target = target_verdict(
         jobs, target_seconds=spec.latency_target_seconds, percentile=spec.target_percentile
     )
-    if len(walls) < spec.small_n_threshold:
-        warnings.append({"code": "small_n", "group": index, "measured": len(walls)})
+    # R-249 binds the passed (normal-path) jobs; all jobs shows what fast failures hide.
+    populations = {
+        "passed": _walls(jobs, "passed"),
+        "all_jobs": _walls(jobs, "passed", "unverified", "failed", "timed_out"),
+    }
+    for population, walls in populations.items():
+        if len(walls) < spec.small_n_threshold:
+            warnings.append(
+                {
+                    "code": "small_n",
+                    "group": index,
+                    "population": population,
+                    "measured": len(walls),
+                }
+            )
     if counts["timed_out"]:
         warnings.append({"code": "censored_latency", "group": index, "jobs": counts["timed_out"]})
     if first.gpu is None:
@@ -720,19 +881,25 @@ def _group_document(
         ],
         "jobs": len(jobs),
         "counts": counts,
+        # A partition of every planned job, so the rates sum to one.
         "rates": {name: counts[name] / len(jobs) for name in JOB_CLASSES},
         "latency": {
-            "measured": len(walls),
-            "p50_seconds": nearest_rank(walls, 50) if walls else None,
-            "p95_seconds": nearest_rank(walls, 95) if walls else None,
-            "small_n": len(walls) < spec.small_n_threshold,
+            population: {
+                "measured": len(walls),
+                "p50_seconds": nearest_rank(walls, 50) if walls else None,
+                "p95_seconds": nearest_rank(walls, 95) if walls else None,
+                "small_n": len(walls) < spec.small_n_threshold,
+                # A timed-out wall time is a lower bound (passed jobs never time out).
+                "lower_bound": population == "all_jobs" and counts["timed_out"] > 0,
+            }
+            for population, walls in populations.items()
         },
         "target": {
             "seconds": spec.latency_target_seconds,
             "percentile": spec.target_percentile,
-            "verdict": verdict,
-            "percentile_lower_bound_seconds": lower,
-            "percentile_worst_case_seconds": upper,
+            "verdict": target.verdict,
+            "normal_path": None if target.normal_path is None else target.normal_path.document(),
+            "all_jobs": None if target.all_jobs is None else target.all_jobs.document(),
         },
         "false_pass": _false_pass(jobs, all(run.labelled for run in runs)),
     }
@@ -787,7 +954,12 @@ def comparison_report(
         "latency_target_seconds": spec.latency_target_seconds,
         "target_percentile": spec.target_percentile,
         "small_n_threshold": spec.small_n_threshold,
-        "prompt_set": {"cases": len(reference), "sha256": _prompt_set_sha256(reference)},
+        "prompt_set": {
+            "cases": len(reference),
+            "sha256": _prompt_set_sha256(reference),
+            # Equal prompt sets share one flow: an edit case never equals a generation case.
+            "flow": "generation" if reference[0].edit is None else "edit",
+        },
         "method_settings": [
             {"label": item.label, "source": item.source, "tradeoff": item.tradeoff}
             for item in METHOD_SETTINGS
@@ -824,28 +996,41 @@ def render_markdown(report: Mapping[str, Any]) -> str:
     lines = [
         "# Method comparison",
         "",
-        f"Prompt set: {report['prompt_set']['cases']} cases "
+        f"Prompt set: {report['prompt_set']['cases']} {report['prompt_set']['flow']} cases "
         f"(`{report['prompt_set']['sha256'][:12]}`); target p{report['target_percentile']} "
         f"<= {_cell(report['latency_target_seconds'])} s; small n < {report['small_n_threshold']}.",
         "",
+        "Latency: `passed` is the R-249 normal path; `all` includes failed, unverified and "
+        "timed-out jobs (`>=` marks a timed-out lower bound). The target is `met` only when "
+        "both populations meet it.",
+        "",
         "| group | state | varying methods | jobs | pass | unverified | failed | timed out | "
-        "not run | p50 s | p95 s | target | false pass / auto pass |",
-        "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+        "not run | passed p50 s | passed p95 s | all p50 s | all p95 s | target "
+        "(passed / all) | false pass / auto pass |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     varying: Sequence[str] = report["varying_labels"]
     for group in report["groups"]:
         methods = ", ".join(f"{key}={group['methods'][key]}" for key in varying) or "-"
-        counts, latency, false_pass = group["counts"], group["latency"], group["false_pass"]
+        counts, false_pass, target = group["counts"], group["false_pass"], group["target"]
+        passed, every = group["latency"]["passed"], group["latency"]["all_jobs"]
+        bound = ">= " if every["lower_bound"] else ""
         rate = (
             _cell(false_pass["rate_per_auto_pass"])
             if false_pass["status"] == "measured"
             else "not measured"
         )
+        parts = [
+            target[name]["verdict"] if target[name] is not None else "-"
+            for name in ("normal_path", "all_jobs")
+        ]
         lines.append(
             f"| {group['group']} | {group['state']} | {methods} | {group['jobs']} | "
             f"{counts['passed']} | {counts['unverified']} | {counts['failed']} | "
-            f"{counts['timed_out']} | {counts['unmeasured']} | {_cell(latency['p50_seconds'])} | "
-            f"{_cell(latency['p95_seconds'])} | {group['target']['verdict']} | {rate} |"
+            f"{counts['timed_out']} | {counts['unmeasured']} | {_cell(passed['p50_seconds'])} | "
+            f"{_cell(passed['p95_seconds'])} | {bound}{_cell(every['p50_seconds'])} | "
+            f"{bound}{_cell(every['p95_seconds'])} | {target['verdict']} ({' / '.join(parts)}) | "
+            f"{rate} |"
         )
     if report["warnings"]:
         lines += ["", "Warnings:", ""]
@@ -874,6 +1059,8 @@ __all__ = [
     "JobRow",
     "LoadedRun",
     "MethodSetting",
+    "PopulationCheck",
+    "TargetCheck",
     "build_report",
     "comparison_report",
     "load_run",
