@@ -160,3 +160,25 @@ warm keys); `docs/editors.md` (SDXL-only warm editor); notes N067/N068/N088; REA
 - Probe N1, mutants MA and MB, and the M3 replay ran on the scratch copy, which has been deleted.
 - `not_run`: live GPU / real llama.cpp idle stop (no GPU), Linux flock interleaving (no Linux host), ruff and mypy (author/PM-owned, no concrete suspicion), full suite and CI (worktree rule).
 - Docs: `docs/gpu-execution.md`, `docs/verification.md`, `configs/README.md`, `docs/editors.md`, N067/N068/N088 and the R-257 row now describe the delta accurately. After the N1/N2 fix, the execution-pool row should state the stop budget and the per-replica start isolation.
+
+## Delta re-review 3 (`git diff d4eb2350 099ac85a`, final round under decision 336(3))
+
+**Verdict: ACCEPT.** N1 and N2 are fixed, with no P0-P2 in the changed lines. One P3 residual remains.
+
+| Check | Result | Evidence |
+|---|---|---|
+| Pooled stops use `vision.shutdown_timeout_seconds` | fixed | `resident_stop` calls `_stop_locked()` with no deadline. The pooled `start` is `partial(self.start, deadline, cancel_event)` without `shutdown_deadline`, so its failed-start cleanup also uses the configured budget. `_start_request` and `_stop_deadline` are removed. Covered by `test_an_idle_stop_after_the_request_deadline_uses_the_configured_budget` and `test_a_non_default_shutdown_budget_bounds_every_pooled_stop`. |
+| Failed stop keeps the lease; next lease or close retries and releases | fixed | `_finish_stop` settles `STOP_FAILED` without a drop, and `_drop_gpu_lease` releases only when `_all_stopped`. `acquire` moves `STOP_FAILED` to `STOPPING`, reaps, then restarts. `close` marks every non-stopped record `STOPPING`, then drops once. `_drop_gpu_lease` swaps the lease under the lock, so it is never released twice. Covered by `test_a_failed_idle_stop_keeps_the_host_lease_and_the_next_lease_reaps_it`, which asserts held 1, then a retry, then held 0 after close. |
+| Starts and stops outside the manager lock, per-caller args | fixed | `acquire` sets `STARTING` under the lock and runs `start` outside it. Waiters use `Condition.wait` bounded by their own deadline and cancel poll. The host-lease wait sits behind `_gpu_gate`, which is never taken under `_lock`. Lock order is manager then supervisor only; `_resident_lease` never holds the supervisor lock across manager calls. Covered by the two-replica serve-while-start test, the per-caller-args and cancelled-starter tests, and the seeded stress test. |
+| Async parity | fixed | Same state machine. `_settle` never awaits and swaps the event. Waiters await the captured event, so they are cancellable. `_finish_stop` is shielded. `aclose` waits for transitions, then stops the marked records. Async tests cover leasable-while-starting and reap-on-acquire. |
+| Tests prove the old bugs | confirmed | New tests against the HEAD~1 `resources.py`, `qwen_service.py` and `gpu_lease.py` (scratch copy): 4 failed in `test_qwen_warm_pool.py` (idle budget, shared idle stop, serve-while-start, own cancel), plus teardown errors. `test_warm_resources_transitions.py` fails to import (new API). On HEAD the 6 delta-related files pass: 138 passed, 1 skipped (Linux mount-table test). |
+| MA gap | closed | `test_stopping_a_shared_pool_releases_its_host_lease_and_withdraws_its_label` asserts the lease is released and `protocol-execution` is withdrawn. |
+| Docs | accurate | `docs/gpu-execution.md` documents the stop budget, the failed-stop lease retention and retry, and starts outside the lock with per-caller bounds. |
+
+**Mutants (scratch copy, focused tests):**
+- MX1: `_settle` also drops the lease on `STOP_FAILED`. It survived, but it is **equivalent**: `_drop_gpu_lease` requires `_all_stopped`, so the mutated branch is a no-op. The kept lease is asserted at `test_warm_resources_transitions.py:233,241`.
+- MX2: sync `acquire` treats `STOP_FAILED` as `STOPPED` (no reap before restart). Killed: 1 failure.
+
+**Residual (P3, nonblocking):** `_hold_gpu_lease` (both the gate wait and `leases.acquire(deadline=...)`) honours the caller's deadline and the lease timeout, but not its cancel signal. A cancelled cold start can therefore keep waiting for the host lease until the work deadline or lease timeout, and then `start` checks the cancel at once and fails. The wait is bounded and causes no wrong result or leak, and the pool-off path is the same (`_acquire_gpu_lease` inside `start` takes no cancel). Fix later by passing the cancel into a polled lease wait.
+
+**`not_run`:** live GPU and real llama.cpp stop, Linux flock interleaving (no Linux host), ruff and mypy (author/PM-owned, no concrete suspicion), full suite and CI (worktree rule), Hypothesis explore (no property tests in the delta). The scratch copy was deleted.
