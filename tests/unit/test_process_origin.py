@@ -23,6 +23,8 @@ from image_correction.process_origin import (
 )
 
 SOURCE = Path(image_correction.__file__).resolve().parent
+# Operator scripts launch project children too (the count-set generator starts editor-serve).
+SCRIPTS = SOURCE.parents[1] / "scripts"
 # A project-Python child launch: ``"-m", "image_correction[.module]"`` in an argv list.
 _SPAWN = re.compile(r'"-m",\s*"(image_correction(?:\.[a-z0-9_]+)?)"')
 # The environment builders that pin a child (each merges ``child_origin_environment``).
@@ -111,17 +113,27 @@ def test_real_child_imports_the_parent_root_and_refuses_another(project_tmp: Pat
 
 
 def _sources() -> dict[str, str]:
-    return {path.stem: path.read_text(encoding="utf-8") for path in SOURCE.glob("*.py")}
+    found = {path.stem: path.read_text(encoding="utf-8") for path in SOURCE.glob("*.py")}
+    for path in sorted(SCRIPTS.rglob("*.py")):
+        key = "scripts/" + path.relative_to(SCRIPTS).with_suffix("").as_posix()
+        found[key] = path.read_text(encoding="utf-8")
+    return found
 
 
 def test_every_project_child_launcher_pins_the_child_origin() -> None:
-    """Sweep guard: a module that launches ``-m image_correction...`` builds the child's
-    environment with a pinning builder (or is remote host code, named above)."""
+    """Sweep guard: a module or operator script that launches ``-m image_correction...``
+    builds the child's environment with a pinning builder (or is remote host code, named
+    above)."""
 
     sources = _sources()
     launchers = {stem: _SPAWN.findall(text) for stem, text in sources.items()}
     launchers = {stem: found for stem, found in launchers.items() if found}
-    assert {"sam3_process", "editor_process", "wp8_live_process"} <= set(launchers)
+    assert {
+        "sam3_process",
+        "editor_process",
+        "wp8_live_process",
+        "scripts/r3_e2e/generate_count_sets",
+    } <= set(launchers)
     for stem, spawned in launchers.items():
         if stem in _REMOTE:
             assert set(spawned) == {_REMOTE[stem]}

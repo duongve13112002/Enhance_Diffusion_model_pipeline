@@ -25,7 +25,6 @@ import json
 import math
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -223,6 +222,7 @@ class SourceCounter(Protocol):
         source: SourceImage,
         allow_cloud: bool,
         deadline_monotonic: float,
+        attempts: Mapping[str, int] | None = None,
     ) -> tuple[CountSourceRecord, ...]: ...
 
 
@@ -317,8 +317,9 @@ class VlmSourceCounter:
         source: SourceImage,
         allow_cloud: bool,
         deadline_monotonic: float,
+        attempts: Mapping[str, int] | None = None,
     ) -> tuple[CountSourceRecord, ...]:
-        del allow_cloud  # A local call; the job's cloud permission does not apply.
+        del allow_cloud, attempts  # A local call: no cloud permission and no ledger call id.
         items = tuple(targets)
         if not items:
             return ()
@@ -408,15 +409,23 @@ class VlmSourceCounter:
 
 
 def _run_coroutine(factory: Callable[[], Any]) -> Any:
-    """Run one coroutine to completion from synchronous code (the automatic mint runs in a
-    worker thread; a caller already inside a loop gets its own thread and loop)."""
+    """Run one coroutine to completion from synchronous code.
+
+    The automatic mint calls the counter from a worker thread. A caller inside a running
+    event loop would be blocked for the whole provider call (and a helper thread would only
+    hide that), so it is refused before any ledger reservation or request: a setup refusal.
+    """
+
+    from image_correction.claude_capabilities import ClaudeSetupError
 
     try:
         asyncio.get_running_loop()
     except RuntimeError:
         return asyncio.run(factory())
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        return pool.submit(lambda: asyncio.run(factory())).result()
+    raise ClaudeSetupError(
+        "the Claude source counter is synchronous: call it from a worker thread, "
+        "not inside a running event loop"
+    )
 
 
 class ClaudeSourceCounter:
@@ -471,6 +480,7 @@ class ClaudeSourceCounter:
         source: SourceImage,
         allow_cloud: bool,
         deadline_monotonic: float,
+        attempts: Mapping[str, int] | None = None,
     ) -> tuple[CountSourceRecord, ...]:
         items = tuple(targets)
         if not items:
@@ -493,7 +503,14 @@ class ClaudeSourceCounter:
             return tuple(record(target, "counter_refused") for target in items)
         records: list[CountSourceRecord] = []
         for index, target in enumerate(items):
-            outcome = self._one(target, job_id, source, deadline_monotonic, record)
+            outcome = self._one(
+                target,
+                job_id,
+                source,
+                deadline_monotonic,
+                record,
+                0 if attempts is None else attempts.get(target[0], 0),
+            )
             records.append(outcome)
             if outcome.status == "counter_refused":
                 records.extend(record(item, "counter_refused") for item in items[index + 1 :])
@@ -507,6 +524,7 @@ class ClaudeSourceCounter:
         source: SourceImage,
         deadline_monotonic: float,
         record: Callable[..., CountSourceRecord],
+        attempt: int,
     ) -> CountSourceRecord:
         from image_correction.claude_client import ClaudeImage, ClaudeStageRequest
         from image_correction.claude_count_route import route_refusal
@@ -516,10 +534,16 @@ class ClaudeSourceCounter:
         remaining = _remaining(deadline_monotonic, self._monotonic)
         if remaining is None:
             return record(target, "counter_unavailable")
+        # The first ask keeps the plain id; a re-ask of an unanswered target (the earlier
+        # attempt failed) is a new ledger call, reserved at the worst case like any other
+        # and counted under the same per-job cap, so a retry cannot exceed the budget.
+        id_parts: tuple[str, ...] = (job_id, source.sha256, target[0])
+        if attempt > 0:
+            id_parts += (f"attempt-{attempt}",)
         try:
             request = ClaudeStageRequest(
                 CLAUDE_COUNT_ROLE,
-                escalation_call_id(CLAUDE_SOURCE_CALL_PREFIX, job_id, source.sha256, target[0]),
+                escalation_call_id(CLAUDE_SOURCE_CALL_PREFIX, *id_parts),
                 SOURCE_COUNT_REVISION,
                 _SYSTEM_TEXT,
                 source_count_user_text(target[1]),
@@ -580,7 +604,9 @@ def run_counter_sources(
 
     The reuse key is the job, the source digest, the requirement id, the folded entity
     text and the counter's kind and identity digest (``count_source.reusable``); two
-    different earlier answers for one key are doubt, so the counter is asked again.
+    different earlier answers for one key are doubt, so the counter is asked again. The
+    counter is told how many earlier attempts each target had (``attempts``), so a Claude
+    re-ask is a new ledger call instead of a refused reuse of the first call id.
     """
 
     items = tuple(targets)
@@ -615,6 +641,19 @@ def run_counter_sources(
             source=source,
             allow_cloud=allow_cloud,
             deadline_monotonic=deadline_monotonic,
+            attempts={
+                target[0]: sum(
+                    1
+                    for item in earlier
+                    if not item.reused
+                    and item.job_id == job_id
+                    and item.source_sha256 == source.sha256
+                    and item.requirement_id == target[0]
+                    and item.counter == counter.identity.kind
+                    and item.counter_identity_sha256 == counter.identity.sha256
+                )
+                for target in pending
+            },
         )
         if tuple(item.requirement_id for item in counted) != tuple(item[0] for item in pending):
             raise ValueError("the source counter did not answer every target in order")

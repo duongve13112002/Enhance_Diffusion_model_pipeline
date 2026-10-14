@@ -861,7 +861,11 @@ def test_route_differences_are_empty_exactly_when_the_route_digests_agree(
 
 
 def provenance(
-    revision: str = KIND_REVISIONS["total"], *, provider: str = "qwen", model: str = "qwen35-2b"
+    revision: str = KIND_REVISIONS["total"],
+    *,
+    provider: str = "qwen",
+    model: str = "qwen35-2b",
+    **extra: Any,
 ) -> VerificationProvenance:
     return VerificationProvenance.model_validate(
         {
@@ -875,6 +879,7 @@ def provenance(
             "prompt_sha256": "d" * 64,
             "source_sha256": "e" * 64,
             "candidate_sha256": "f" * 64,
+            **extra,
         }
     )
 
@@ -998,6 +1003,82 @@ def test_admission_refuses_an_untyped_reading_and_an_unread_claim() -> None:
     assert not route.admits(call, [("total", 3)])  # type: ignore[list-item]
     assert not route.admits(call, [CountReading("total", 3, "some cups", ("cups",))])
     assert not route.admits(call, [CountReading("total", 3, "three cups", ())])
+
+
+READER_ROUTES: dict[str, dict[str, Any]] = {
+    "vlm": {"route_kind": "vlm", "provider_id": "qwen", "model_id": "qwen35-2b"},
+    "claude": {"route_kind": "claude", "provider_id": "claude-api", "model_id": "claude-reader"},
+    "agreement": {
+        "route_kind": "agreement",
+        "provider_id": "agreement",
+        "model_id": "equal_typed_total_v1",
+        "agreement_members": ("claude", "vlm"),
+        "member_readers": (
+            ("vlm", "qwen", "qwen35-2b"),
+            ("claude", "claude-api", "claude-reader"),
+        ),
+    },
+}
+# The counters each route reads through a verifier call, and the reader of each counter.
+ROUTE_COUNTERS = {"vlm": {"vlm"}, "claude": {"claude"}, "agreement": {"vlm", "claude"}}
+COUNTER_READERS = {"vlm": ("qwen", "qwen35-2b"), "claude": ("claude-api", "claude-reader")}
+
+
+@pytest.mark.parametrize("route_name", sorted(READER_ROUTES))
+@pytest.mark.parametrize("counter", ["vlm", "claude", "sam", "unknown"])
+@pytest.mark.parametrize("kind", ["total", "relative", "unknown"])
+@pytest.mark.parametrize("provider_ok", [True, False])
+@pytest.mark.parametrize("model_ok", [True, False])
+@pytest.mark.parametrize("revision_ok", [True, False])
+@pytest.mark.parametrize("escalated", [False, True])
+def test_reader_admits_is_exactly_the_qualified_reader_without_escalation(
+    route_name: str,
+    counter: str,
+    kind: str,
+    provider_ok: bool,
+    model_ok: bool,
+    revision_ok: bool,
+    escalated: bool,
+) -> None:
+    # Decision 309 (opus 2c review F3): a call that carries an escalation label is never a
+    # count reader, even when every other field is the qualified reader's.
+    route = QualifiedCountRoute(
+        report_sha256="a" * 64,
+        route_sha256="b" * 64,
+        kinds=tuple(
+            QualifiedKind(kind=item, prompt_revision=KIND_REVISIONS[item], max_count=9)
+            for item in ("total", "relative")
+        ),
+        language_sets=ENGLISH_SIGNATURES,
+        **READER_ROUTES[route_name],
+    )
+    provider, model = COUNTER_READERS.get(counter, ("qwen", "qwen35-2b"))
+    other_revision = next(
+        value for value in ("OBSERVATION_VERIFY_V01", "OBSERVATION_VERIFY_V02")
+        if value != KIND_REVISIONS.get(kind)
+    )  # fmt: skip
+    if not provider_ok:
+        # The other allowlisted provider of the pair.
+        provider = "claude-api" if provider == "qwen" else "qwen"
+    call = provenance(
+        KIND_REVISIONS.get(kind, KIND_REVISIONS["total"]) if revision_ok else other_revision,
+        provider=provider,
+        model=model if model_ok else "other-model",
+        # The pinned SDK revision a Claude provenance must bind (verification_contracts).
+        **({"verifier_runtime_revision": "anthropic-1.12.1"} if provider == "claude-api" else {}),
+    )
+    if escalated:
+        # Test-only forged in-memory label: validation allows it only on live Claude.
+        call = call.model_copy(update={"escalation": object()})
+    expected = (
+        counter in ROUTE_COUNTERS[route_name]
+        and provider_ok
+        and model_ok
+        and revision_ok
+        and kind in KIND_REVISIONS
+        and not escalated
+    )
+    assert route.reader_admits(counter, call, kind) is expected
 
 
 # --- the hash-bound report (classes 3, 4, 12) ---------------------------------------------------
@@ -1258,6 +1339,46 @@ def test_a_real_report_fits_its_set_bound(project_tmp: Path) -> None:
     assert target.stat().st_size <= bound
     route = len(qualification_module._report_text({"route": document["route"]}).encode())
     assert route <= qualification_module.MAX_ROUTE_BYTES
+
+
+@pytest.mark.parametrize("extra", ["é", "ééé", "日本語"])
+@pytest.mark.parametrize("field", ["claim", "case_id", "language", "entity"])
+def test_the_report_bound_grows_by_each_text_bytes_once_per_place_it_is_written(
+    field: str, extra: str
+) -> None:
+    # CVQ N1: a text is bounded where the report writes it, exactly (UTF-8 bytes, not
+    # characters, and no more): once in the embedded set, plus once per row that repeats it
+    # (the claim, the case id and the language; the entity is in no row).
+    document = registered_example()
+    count_set = CountVerifierSet.model_validate(document)
+    trials = count_set.trials()
+    base = report_bytes_bound(document, trials)
+    case = document["cases"][0]
+    owner = case["case_id"]
+    in_case = [item for item in trials if item.case_id == owner]
+    assert len(in_case) > 1
+    grown = extra.encode("utf-8")
+    if field == "claim":
+        victim = in_case[0]
+        case["claims"] = [text + extra if text == victim.claim else text for text in case["claims"]]
+        edited = [
+            replace(item, claim=item.claim + extra) if item is victim else item for item in trials
+        ]
+        places = 2
+    elif field == "entity":
+        case["entity"] += extra
+        edited = list(trials)
+        places = 1
+    else:
+        case[field] += extra
+        edited = [
+            replace(item, **{field: getattr(item, field) + extra})
+            if item.case_id == owner
+            else item
+            for item in trials
+        ]
+        places = 1 + len(in_case)
+    assert report_bytes_bound(document, edited) - base == places * len(grown)
 
 
 def test_a_set_whose_report_could_exceed_the_bound_is_refused(

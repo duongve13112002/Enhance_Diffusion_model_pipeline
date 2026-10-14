@@ -469,13 +469,19 @@ class CandidateCoordinator:
             raise TypeError("candidate coordinator store is invalid")
         if not isinstance(settings, CandidateCoordinatorSettings):
             raise TypeError("candidate coordinator settings are invalid")
-        # R-256: an attesting route that reads with its own calls needs its reader, and a
-        # reader serves only its own route; the verifier route needs none.
+        # R-256: an attesting route that reads with its own calls (claude, sam, agreement)
+        # needs its reader, else its count would silently never attest; a reader serves only
+        # its own route; route vlm reads in the job's own verification and needs none.
         if (
             count_reader is None
-            and settings.count_route == "claude"
+            and settings.count_route not in ("vlm", "none")
             and settings.automatic_count_pass == "count_verified"
-        ) or (count_reader is not None and count_reader.route_kind != settings.count_route):
+        ):
+            raise ValueError(
+                f"count route {settings.count_route} attests with a route reader, and none is "
+                "composed: pass count_reader or configure count_verification without attest"
+            )
+        if count_reader is not None and count_reader.route_kind != settings.count_route:
             raise ValueError("candidate count route reader does not match the count route")
         route_by_id = {route.service_id: route for route in routes}
         if len(route_by_id) != len(routes):

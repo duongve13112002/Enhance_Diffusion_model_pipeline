@@ -1970,12 +1970,51 @@ class QualifiedCountRoute:
         return bool(languages) and languages in self.language_sets
 
 
+def _recheck_rescore_source(report: CountQualificationReport, project_paths: ProjectPaths) -> None:
+    """Decision 326: re-verify the source report a rescored report names, when it exists.
+
+    ``rescored_from`` is a pointer, and the trust root stays the profile's ``report_sha256``
+    plus the full recompute of the bound report. When the pointed-to file is present it must
+    still be that report (its digest) and rescoring it on the bound report's own set must
+    give exactly the bound report, so no row or reading was substituted. A source that is
+    absent (pruned or moved after the rescore) is not an error: the pointer is provenance
+    only, and nothing else is claimed about it.
+    """
+
+    source = report.rescored_from
+    if source is None:
+        return
+    try:
+        path = project_paths.resolve(source.report_path, approved_directories=REPORT_DIRECTORIES)
+    except ProjectPathError as error:
+        raise CountQualificationError(f"rescored_from report path is refused: {error}") from error
+    if not path.is_file():
+        return
+    try:
+        original = load_report(path, expected_sha256=source.report_sha256)
+        again = rescore_report(
+            original,
+            source_path=source.report_path,
+            source_sha256=source.report_sha256,
+            count_set=report.count_set,
+        )
+    except CountQualificationError as error:
+        raise CountQualificationError(
+            f"the rescored_from source report {source.report_path} does not hold: {error}"
+        ) from None
+    if again != report:
+        raise CountQualificationError(
+            f"the report is not the rescoring of its rescored_from source {source.report_path}"
+        )
+
+
 def verified_route(settings: RuntimeSettings, project_paths: ProjectPaths) -> QualifiedCountRoute:
     """Load and check the bound report of ``use: attest``; refuse by name otherwise.
 
     The report digest must equal ``report_sha256``, its set and thresholds the profile's,
     its route kind the configured route, its route the configured route field by field, and
-    its recomputed verdict must pass.
+    its recomputed verdict must pass. A rescored report's source is re-verified when present
+    (``_recheck_rescore_source``).
     """
 
     count_block = settings.count_verification
@@ -1997,6 +2036,7 @@ def verified_route(settings: RuntimeSettings, project_paths: ProjectPaths) -> Qu
         raise CountQualificationError("the report was measured on another set than set_sha256")
     if report.thresholds != thresholds_of(block):
         raise CountQualificationError("the report thresholds differ from the profile's")
+    _recheck_rescore_source(report, project_paths)
     kind = report_route_kind(report)
     if kind != count_block.route:
         raise CountQualificationError(
