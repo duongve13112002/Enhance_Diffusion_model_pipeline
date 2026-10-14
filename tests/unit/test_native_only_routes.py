@@ -143,6 +143,7 @@ NATIVE_ENTRY: dict[str, object] = {
     "png_compress_level": None,
     "max_feather_pixel_passes": None,
     "candidate_color_metadata": None,
+    "restore_resample": None,
     "mask_dilation_px": 0,
     "max_resolution": None,
 }
@@ -152,6 +153,7 @@ COMPOSITE_ENTRY: dict[str, object] = {
     "png_compress_level": 6,
     "max_feather_pixel_passes": 1_073_741_824,
     "candidate_color_metadata": "untagged",
+    "restore_resample": "bicubic",
     "mask_dilation_px": 0,
     "max_resolution": None,
 }

@@ -76,6 +76,7 @@ from .knowledge_contracts import (
     MAX_REGIONS_PER_ASSET,
 )
 from .knowledge_text_projection import TextProjection
+from .language_tables import configure_language_data_root_if_present
 from .model_artifacts import APPROVED_QWEN_MODEL_ID, APPROVED_VLM_GGUF_IDENTITIES
 from .openai_transport_safety import validate_openai_model_identifier
 from .outbound_tls import (
@@ -143,6 +144,19 @@ _VLM_DIAGNOSTIC_PROFILE_DIRECTORY = "configs/evaluation"
 MAX_QWEN_GPU_DEVICES = 16
 # Vision keys added after profiles were written (R2 WP12-A2); absent means null.
 _OPTIONAL_VISION_KEYS = frozenset({"weight_quantization"})
+_EXECUTION_INVARIANT_KEYS = frozenset(
+    {"strategy", "resource_residency", "idle_grace_seconds", "allow_warm_pool"}
+)
+# Safety-bound segmentation invariants: the only values the validators accept.
+_SEGMENTATION_INVARIANT_KEYS = frozenset(
+    {
+        "local_files_only",
+        "offline_only_startup",
+        "resource_residency",
+        "idle_grace_seconds",
+        "allow_warm_pool",
+    }
+)
 
 
 def _validate_explicit_origins(
@@ -308,9 +322,6 @@ QWEN21_MAX_REFERENCE_IMAGES = 9
 # Artifact-bound: BFL documents FLUX.2 [klein] editing with up to four references (N086
 # E2). ``LocalEditorSettings.flux_reference_ceiling`` selects the operator's bound below it.
 FLUX2_KLEIN_MAX_REFERENCE_IMAGES = 4
-# Documented default of ``flux_reference_ceiling`` (N086 proposal 2): the earlier
-# provisional bound; a higher one is advertised only with a live report exercising it.
-FLUX2_DEFAULT_REFERENCE_CEILING = 3
 # ``QWEN21_MAX_CONDITION_IMAGES`` (ten, no SOURCE) and the wire bounds of the reference
 # list are defined in ``reference_generation`` and imported above (``config`` imports that
 # module's clients, so the constants cannot live here without a cycle). The FLUX.2 Klein
@@ -1428,62 +1439,65 @@ class VisionSettings(FrozenConfigModel):
 
 
 class SegmentationSettings(FrozenConfigModel):
-    backend: Literal["transformers_sam3"] = "transformers_sam3"
-    deployment_mode: Literal["managed_local", "external"] = "managed_local"
-    base_url: str = "http://127.0.0.1:8090/v1"
-    allow_remote_endpoint: StrictBool = False
-    service_api_key_file: str | None = None
+    # R-255: every field except the safety-bound invariants below is declared by the
+    # profile (``require_explicit_profile``); external routes declare local fields null.
+    backend: Literal["transformers_sam3"]
+    deployment_mode: Literal["managed_local", "external"]
+    base_url: str
+    allow_remote_endpoint: StrictBool
+    service_api_key_file: str | None
     # R2 WP12-A1 QA P1-1: explicit CA trust for this HTTPS binding (null: defaults).
     tls_ca_bundle_file: str | None
-    artifact_repository: str | None = SAM3_REPOSITORY
-    artifact_revision: str | None = SAM3_REVISION
-    artifact_manifest_path: str | None = SAM3_ARTIFACT_MANIFEST_PATH
-    model_snapshot_path: str | None = SAM3_MODEL_SNAPSHOT_PATH
+    artifact_repository: str | None
+    artifact_revision: str | None
+    artifact_manifest_path: str | None
+    model_snapshot_path: str | None
     local_files_only: Literal[True] = True
     offline_only_startup: Literal[True] = True
-    device: Literal["cpu", "cuda"] | None = "cuda"
-    dtype: Literal["float32", "float16", "bfloat16"] | None = "bfloat16"
+    device: Literal["cpu", "cuda"] | None
+    dtype: Literal["float32", "float16", "bfloat16"] | None
     allow_tf32: StrictBool
-    attention_backend: Literal["sdpa", "eager"] | None = "sdpa"
-    instance_threshold: StrictFloat = Field(default=0.5, ge=0, le=1)
-    mask_threshold: StrictFloat = Field(default=0.5, ge=0, le=1)
-    reuse_vision_features: StrictBool = True
-    max_queries_per_request: StrictInt = Field(default=16, ge=1, le=128)
-    max_query_bytes: StrictInt = Field(default=4_096, ge=1, le=65_536)
-    max_image_bytes: StrictInt = Field(default=16_777_216, ge=1, le=134_217_728)
-    max_image_pixels: StrictInt = Field(default=16_777_216, ge=1, le=67_108_864)
-    max_request_body_bytes: StrictInt = Field(default=33_554_432, ge=1, le=268_435_456)
-    max_queue_depth: StrictInt = Field(default=32, ge=2, le=4_096)
-    max_batch_size: StrictInt = Field(default=2, ge=2, le=32)
-    max_concurrent_requests: StrictInt = Field(default=2, ge=2, le=128)
-    batch_window_milliseconds: StrictInt = Field(default=10, ge=0, le=1_000)
-    request_deadline_seconds: StrictFloat = Field(default=120.0, gt=0, le=3_600)
-    # Spawn-to-ready budget of one transient SAM worker. No source default: a managed
-    # profile must declare it, and an external profile must leave it null.
-    worker_startup_timeout_seconds: StrictFloat | None = Field(default=None, gt=0, le=600)
-    gpu_ids: tuple[StrictInt, ...] | None = (0,)
-    gpu_count: StrictInt | None = Field(default=1, ge=0)
-    max_gpu_workers: StrictInt | None = Field(default=1, ge=0)
-    max_cpu_workers: StrictInt | None = Field(default=1, ge=1, le=32)
-    worker_shutdown_seconds: StrictFloat | None = Field(default=2.0, gt=0, le=60)
-    worker_kill_seconds: StrictFloat | None = Field(default=2.0, gt=0, le=60)
-    worker_max_frame_bytes: StrictInt | None = Field(
-        default=134_217_728,
-        ge=1,
-        le=536_870_912,
-    )
-    worker_max_response_bytes: StrictInt | None = Field(
-        default=134_217_728,
-        ge=1,
-        le=536_870_912,
-    )
-    worker_cpu_threads: StrictInt | None = Field(default=1, ge=1, le=64)
+    attention_backend: Literal["sdpa", "eager"] | None
+    instance_threshold: StrictFloat = Field(ge=0, le=1)
+    mask_threshold: StrictFloat = Field(ge=0, le=1)
+    reuse_vision_features: StrictBool
+    max_queries_per_request: StrictInt = Field(ge=1, le=128)
+    max_query_bytes: StrictInt = Field(ge=1, le=65_536)
+    max_image_bytes: StrictInt = Field(ge=1, le=134_217_728)
+    max_image_pixels: StrictInt = Field(ge=1, le=67_108_864)
+    max_request_body_bytes: StrictInt = Field(ge=1, le=268_435_456)
+    max_queue_depth: StrictInt = Field(ge=2, le=4_096)
+    max_batch_size: StrictInt = Field(ge=2, le=32)
+    max_concurrent_requests: StrictInt = Field(ge=2, le=128)
+    batch_window_milliseconds: StrictInt = Field(ge=0, le=1_000)
+    request_deadline_seconds: StrictFloat = Field(gt=0, le=3_600)
+    # Spawn-to-ready budget of one transient SAM worker: a managed profile declares it,
+    # an external profile declares null.
+    worker_startup_timeout_seconds: StrictFloat | None = Field(gt=0, le=600)
+    gpu_ids: tuple[StrictInt, ...] | None
+    gpu_count: StrictInt | None = Field(ge=0)
+    max_gpu_workers: StrictInt | None = Field(ge=0)
+    max_cpu_workers: StrictInt | None = Field(ge=1, le=32)
+    worker_shutdown_seconds: StrictFloat | None = Field(gt=0, le=60)
+    worker_kill_seconds: StrictFloat | None = Field(gt=0, le=60)
+    worker_max_frame_bytes: StrictInt | None = Field(ge=1, le=536_870_912)
+    worker_max_response_bytes: StrictInt | None = Field(ge=1, le=536_870_912)
+    worker_cpu_threads: StrictInt | None = Field(ge=1, le=64)
     resource_residency: Literal["unload_when_idle"] = "unload_when_idle"
     idle_grace_seconds: Literal[0] = 0
     allow_warm_pool: Literal[False] = False
     # R2 WP12-A1: required key, null for CPU or external segmentation.
     gpu_sharing: GpuSharingSettings | None
-    service: ManagedServiceApiSettings | None = None
+    service: ManagedServiceApiSettings | None
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and set(cls.model_fields).difference(
+            value, _SEGMENTATION_INVARIANT_KEYS
+        ):
+            raise ValueError("segmentation profile must declare every setting explicitly")
+        return value
 
     @field_validator("local_files_only", "offline_only_startup", mode="before")
     @classmethod
@@ -1904,7 +1918,6 @@ _LOCAL_EDITOR_OPTIONAL_KEYS = frozenset(
         "flux_prompt_projections",
         "qwen_prompt_contract",
         "negative_prompt",
-        "flux_reference_ceiling",
     }
 )
 
@@ -2069,16 +2082,10 @@ class LocalEditorSettings(FrozenConfigModel):
     reference_overflow_mode: Literal["strict", "warning"] = "strict"
     max_total_reference_pixels: StrictInt = Field(default=1, ge=1, le=67_108_864)
     # R3-ADD-OPTIONS (N086 proposal 2): the largest ``reference_hard_limit`` a FLUX.2 Klein
-    # listener accepts. The default keeps the earlier bound and is left out of dumps, so
-    # existing digests and edit evidence stay unchanged; another value is refused on
-    # every other backend. The route advertises only the hard limit its live report
-    # exercised (``flux2_private_http``). Optional key (``_LOCAL_EDITOR_OPTIONAL_KEYS``).
-    flux_reference_ceiling: StrictInt = Field(
-        default=FLUX2_DEFAULT_REFERENCE_CEILING,
-        ge=1,
-        le=FLUX2_KLEIN_MAX_REFERENCE_IMAGES,
-        exclude_if=lambda value: value == FLUX2_DEFAULT_REFERENCE_CEILING,
-    )
+    # listener accepts. R-255: a required key with no source default, so the bound is part
+    # of every digest and of the edit evidence; null on every other backend. The route
+    # advertises only the hard limit its live report exercised (``flux2_private_http``).
+    flux_reference_ceiling: StrictInt | None = Field(ge=1, le=FLUX2_KLEIN_MAX_REFERENCE_IMAGES)
     # R2 WP12-B2c decision 59: the largest single reference a managed FLUX.2 Klein
     # reference listener admits. A larger one is refused with ``reference_too_large`` and
     # never resized by the provider. Required key with no default; null on every other
@@ -2563,11 +2570,11 @@ class LocalEditorSettings(FrozenConfigModel):
             raise ValueError("editor request budget cannot be smaller than one image")
         if self.reference_soft_limit > self.reference_hard_limit:
             raise ValueError("editor reference soft limit exceeds hard limit")
-        if (
-            self.flux_reference_ceiling != FLUX2_DEFAULT_REFERENCE_CEILING
-            and self.backend != "flux2_klein_native_mask"
-        ):
-            raise ValueError("flux_reference_ceiling applies only to a FLUX.2 Klein listener")
+        if (self.flux_reference_ceiling is None) != (self.backend != "flux2_klein_native_mask"):
+            raise ValueError(
+                "flux_reference_ceiling is required for a FLUX.2 Klein listener and null "
+                "on every other backend"
+            )
         if self.reference_evaluation_enabled:
             if (
                 self.backend not in WEELLM_EDITOR_BACKENDS
@@ -2578,7 +2585,7 @@ class LocalEditorSettings(FrozenConfigModel):
                     "editor references require a managed FLUX or Qwen-Image route with a hard limit"
                 )
             if (
-                self.backend == "flux2_klein_native_mask"
+                self.flux_reference_ceiling is not None
                 and self.reference_hard_limit > self.flux_reference_ceiling
             ):
                 raise ValueError("reference_hard_limit exceeds the configured FLUX ceiling")
@@ -5147,21 +5154,30 @@ class PolicySettings(FrozenConfigModel):
 
 
 class ExecutionSettings(FrozenConfigModel):
+    # R-255: the profile declares every setting; only the single-valued protocol and
+    # safety-bound invariants (strategy, residency, grace, warm pool) may be omitted.
     strategy: Literal["dynamic_queue"] = "dynamic_queue"
-    gpu_ids: tuple[StrictInt, ...] = (0,)
-    gpu_count: StrictInt = Field(default=1, ge=0)
-    max_gpu_workers: StrictInt = Field(default=1, ge=0)
-    max_concurrent_requests: StrictInt = Field(default=1, ge=1)
+    gpu_ids: tuple[StrictInt, ...]
+    gpu_count: StrictInt = Field(ge=0)
+    max_gpu_workers: StrictInt = Field(ge=0)
+    max_concurrent_requests: StrictInt = Field(ge=1)
     # Decision 282c: the maximum number of same-editor edit rounds per candidate route
     # (edit, verify, re-edit only the failed part); editor fallback is a separate list.
-    # 1 is the pre-282 behaviour (no re-edit) of a runtime without correction; a correction
-    # runtime must state the value, so no material round count hides in this default.
-    max_edit_rounds: StrictInt = Field(default=1, ge=1, le=100)
-    max_extra_vlm_calls: StrictInt = Field(default=1, ge=0)
+    max_edit_rounds: StrictInt = Field(ge=1, le=100)
+    max_extra_vlm_calls: StrictInt = Field(ge=0)
     resource_residency: Literal["unload_when_idle"] = "unload_when_idle"
     idle_grace_seconds: Literal[0] = 0
     allow_warm_pool: Literal[False] = False
-    save_artifacts: StrictBool = True
+    save_artifacts: StrictBool
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and set(cls.model_fields).difference(
+            value, _EXECUTION_INVARIANT_KEYS
+        ):
+            raise ValueError("execution profile must declare every setting explicitly")
+        return value
 
     @field_validator("idle_grace_seconds", "allow_warm_pool", mode="before")
     @classmethod
@@ -5181,6 +5197,24 @@ class ExecutionSettings(FrozenConfigModel):
         if self.max_gpu_workers != self.gpu_count:
             raise ValueError("execution requires one worker budget for every selected GPU")
         return self
+
+
+def _standalone_execution_placeholder() -> ExecutionSettings:
+    """The value of a standalone service profile, whose contract forbids an execution section.
+
+    Protocol-bound: no standalone service reads it, and ``restrict_standalone_sections``
+    refuses a full or correction profile that omits the section.
+    """
+
+    return ExecutionSettings(
+        gpu_ids=(0,),
+        gpu_count=1,
+        max_gpu_workers=1,
+        max_concurrent_requests=1,
+        max_edit_rounds=1,
+        max_extra_vlm_calls=1,
+        save_artifacts=True,
+    )
 
 
 class CorrectionServiceSettings(FrozenConfigModel):
@@ -5311,25 +5345,21 @@ class CorrectionStoreSettings(SqliteSettings):
     recovery_policy: Literal["pause_incomplete"]
 
 
-_OPTIONAL_AUTOMATIC_ADD_KEYS = frozenset(
-    {"placement_fallback", "placement_mode", "placement_mode_by_route", "editor_placed"}
-)
 AddPlacementMode = Literal["boxes", "editor_placed"]
 
 
 class EditorPlacedSettings(FrozenConfigModel):
     """Decisions 289a, 291a: an instruction editor places the added object with no box or mask.
 
-    ``unverified`` (the default) always ends COMPLETED_UNVERIFIED: no mask means nothing
+    ``unverified`` always ends COMPLETED_UNVERIFIED: no mask means nothing
     certifies that the rest of the image is unchanged. ``visual`` passes only when every
     mandatory requirement is satisfied and a strict, digest-bound VLM exterior verdict reads
     ``no_change``; any other reply is unverifiable. ``timeout_seconds`` bounds that one
     exterior call and is required: it is a deadline choice of the deployment.
     """
 
-    pass_policy: Literal["unverified", "visual"] = Field(
-        default="unverified", exclude_if=lambda value: value == "unverified"
-    )
+    # R-255: declared by the profile (digest-bound), never a source default.
+    pass_policy: Literal["unverified", "visual"]
     # Also capped by ``correction.service.candidate_timeout_seconds`` at profile load.
     timeout_seconds: StrictFloat = Field(gt=0.0, le=7_200.0, allow_inf_nan=False)
 
@@ -5378,31 +5408,24 @@ class AutomaticAddSettings(FrozenConfigModel):
     # Decision 287a: ``primary_only`` places with the first ordered route alone and skips the
     # rest of the chain as ``fallback_not_applicable_to_placement``; ``replan`` re-plans after
     # a failed route, with fresh VLM boxes bound to the next route of the chain, within the
-    # job deadline. Optional key, left out of dumps (and every digest) at the default.
-    placement_fallback: Literal["primary_only", "replan"] = Field(
-        default="primary_only", exclude_if=lambda value: value == "primary_only"
-    )
+    # job deadline. Declared by every profile and part of its digest (R-255).
+    placement_fallback: Literal["primary_only", "replan"]
     # Decision 289a: ``boxes`` places every added object in a VLM box (the frozen path);
     # ``editor_placed`` lets a mask-free instruction editor place it and needs the
     # ``editor_placed`` block. In ``editor_placed`` mode the box keys above (area, aspect,
     # ``ordinal_requests``, ``count_reading``, context bytes, review page) and
-    # ``placement_planning`` are not read by the automatic ADD. Optional keys, left out of
-    # dumps (and every digest) at their defaults.
-    placement_mode: AddPlacementMode = Field(
-        default="boxes", exclude_if=lambda value: value == "boxes"
-    )
+    # ``placement_planning`` are not read by the automatic ADD. Declared by every profile and
+    # part of its digest (R-255).
+    placement_mode: AddPlacementMode
     # Decision 299c: the per-editor default. A placement job runs the first ordered route
     # alone, so that route's entry here, else ``placement_mode``, is the placement mode of
     # the profile (``CorrectionSettings.editor_placed_mode``). FLUX.2 and Qwen-Image-2.1
     # name ``editor_placed``; SDXL and Gemini keep ``boxes``. An entry states a preference,
     # never a capability: a route that sends a mask or is not qualified still refuses an
     # editor-placed plan by name (G34 ``editor_placed_route_mask_bound``).
-    placement_mode_by_route: dict[str, AddPlacementMode] = Field(
-        default_factory=dict, exclude_if=lambda value: not value
-    )
-    editor_placed: EditorPlacedSettings | None = Field(
-        default=None, exclude_if=lambda value: value is None
-    )
+    placement_mode_by_route: dict[str, AddPlacementMode]
+    # Null exactly when no mode names ``editor_placed``.
+    editor_placed: EditorPlacedSettings | None
 
     @field_validator("placement_mode_by_route")
     @classmethod
@@ -5416,11 +5439,7 @@ class AutomaticAddSettings(FrozenConfigModel):
     @model_validator(mode="before")
     @classmethod
     def require_explicit_profile(cls, value: object) -> object:
-        # Optional keys added after records were stored: a stored ``limits`` dump omits them
-        # at their default and must keep re-validating.
-        if isinstance(value, Mapping) and set(cls.model_fields).difference(
-            value, _OPTIONAL_AUTOMATIC_ADD_KEYS
-        ):
+        if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
             raise ValueError("automatic ADD profile must declare every setting explicitly")
         return value
 
@@ -5924,10 +5943,12 @@ class CorrectionPreservationSettings(FrozenConfigModel):
     band becomes edit-permitted only on this route; the band is recorded separately.
     ``max_resolution`` (decision 35) bounds the longest side sent to the editor: a larger
     source is downscaled (bicubic, aspect kept, sides rounded down to the route's size
-    multiple, masks nearest-neighbour), and the candidate is resized back with bicubic
-    and composited inside the mask only. Both keys are optional for ignored local
-    profiles written before WP12-A2 and default to no transform (0 and null); tracked
-    profiles declare them. A non-default value requires ``deterministic_composite``.
+    multiple, masks nearest-neighbour), and the candidate is resized back with the
+    route's ``restore_resample`` and composited inside the mask only. ``max_resolution``
+    and ``mask_dilation_px`` are optional for ignored local profiles written before
+    WP12-A2 and default to no transform (0 and null); tracked profiles declare them.
+    ``restore_resample`` is required (R-255). A non-default value requires
+    ``deterministic_composite``.
     """
 
     strategy: Literal["native_only", "deterministic_composite"]
@@ -5935,6 +5956,9 @@ class CorrectionPreservationSettings(FrozenConfigModel):
     png_compress_level: StrictInt | None = Field(ge=0, le=MAX_PNG_COMPRESS_LEVEL)
     max_feather_pixel_passes: StrictInt | None = Field(ge=0, le=MAX_FEATHER_PIXEL_PASSES)
     candidate_color_metadata: Literal["untagged", "undeclared"] | None
+    # R3-EXPLICIT-CONFIG (decision 314): the Pillow filter that restores a downscaled
+    # candidate to the source size; required key, null for ``native_only``.
+    restore_resample: Literal["bilinear", "bicubic", "lanczos"] | None
     mask_dilation_px: StrictInt = Field(default=0, ge=0, le=MAX_MASK_DILATION_PX)
     max_resolution: StrictInt | None = Field(
         default=None, ge=MIN_ROUTE_RESOLUTION, le=MAX_ROUTE_RESOLUTION
@@ -5947,6 +5971,7 @@ class CorrectionPreservationSettings(FrozenConfigModel):
             self.png_compress_level,
             self.max_feather_pixel_passes,
             self.candidate_color_metadata,
+            self.restore_resample,
         )
         if self.strategy == "native_only" and any(item is not None for item in composite_values):
             raise ValueError("native_only preservation must set composite settings to null")
@@ -5962,7 +5987,7 @@ class CorrectionPreservationSettings(FrozenConfigModel):
         ):
             raise ValueError(
                 "deterministic_composite requires inner_feather_px, compression, the feather "
-                "pass bound and candidate_color_metadata"
+                "pass bound, candidate_color_metadata and restore_resample"
             )
         return self
 
@@ -5977,11 +6002,6 @@ class CorrectionCloudBudgetSettings(FrozenConfigModel):
     max_editor_logical_calls: StrictInt = Field(ge=1)
     max_safe_transport_attempts: StrictInt = Field(ge=1, le=3)
     retry_ambiguous_outcomes: Literal[False]
-
-
-# Safety-bound (user decision 148): the largest per-group, aggregate and final support
-# fraction a reviewed relation envelope may use; profiles may configure a lower value.
-RELATION_ENVELOPE_FRACTION_CEILING = 0.4
 
 
 class SupportPreviewSettings(FrozenConfigModel):
@@ -6002,6 +6022,10 @@ class SupportPreviewSettings(FrozenConfigModel):
     # Required, no source default; the profiles document 0.5 (provisional, not yet
     # calibrated on live SAM masks).
     same_instance_min_overlap: StrictFloat = Field(gt=0.0, le=1.0, allow_inf_nan=False)
+    # R3-EXPLICIT-CONFIG (decision 314; was a source constant, user decision 148): the
+    # largest per-group, aggregate and final support fraction a reviewed relation envelope
+    # may use. Required, no source default; the profiles state 0.4, the decision 148 value.
+    relation_envelope_fraction_ceiling: StrictFloat = Field(gt=0.0, le=1.0, allow_inf_nan=False)
 
     @model_validator(mode="after")
     def relation_cap_within_ceiling(self) -> SupportPreviewSettings:
@@ -6010,11 +6034,11 @@ class SupportPreviewSettings(FrozenConfigModel):
         # approved ceiling, because the same value bounds the group and final support.
         if (
             self.relation_envelope_mode == "reviewed_hull"
-            and self.max_envelope_fraction > RELATION_ENVELOPE_FRACTION_CEILING
+            and self.max_envelope_fraction > self.relation_envelope_fraction_ceiling
         ):
             raise ValueError(
                 "max_envelope_fraction exceeds the relation envelope ceiling "
-                f"{RELATION_ENVELOPE_FRACTION_CEILING}"
+                f"{self.relation_envelope_fraction_ceiling}"
             )
         return self
 
@@ -6925,6 +6949,11 @@ class PlacementPlanningSettings(FrozenConfigModel):
     # ``observation_audit.MIN_HOST_SUPPORT_FRACTION`` (a unit test keeps them equal):
     # less contact only grazes the host.
     min_host_contact_fraction: StrictFloat = Field(ge=0.1, le=1.0)
+    # R3-EXPLICIT-CONFIG (decision 314; was ``observation_audit.HOST_MATCH_MIN_IOU``,
+    # decision 126): smallest IoU between a kept object's reported box and the anchor box
+    # for that object to count as the host of an "on" or "in" relation (both boxes come
+    # from the same reply on the same integer grid). Required; profiles state 0.9.
+    host_match_min_iou: StrictFloat = Field(gt=0.0, le=1.0, allow_inf_nan=False)
     # Largest gap, as a fraction of the image side, that still counts as "next to".
     max_adjacency_gap_fraction: StrictFloat = Field(ge=0.0, le=1.0)
     # Largest area ratio between a new instance and the mean visible instance.
@@ -7530,7 +7559,9 @@ class RuntimeSettings(FrozenConfigModel):
     dino: DinoSettings | None = Field(default=None, exclude_if=lambda value: value is None)
     retrieval: RetrievalSettings = RetrievalSettings()
     policy: PolicySettings = PolicySettings(preservation_mode="semantic", allow_global_edit=False)
-    execution: ExecutionSettings = ExecutionSettings()
+    # R-255: a full or correction profile declares it (``restrict_standalone_sections``); a
+    # standalone service profile forbids the section and carries the inert placeholder.
+    execution: ExecutionSettings = Field(default_factory=_standalone_execution_placeholder)
     correction: CorrectionSettings | None = None
     # R-256 (R3-COUNT-ROUTES): the count verifier route of generation and correction; every
     # profile with either declares it (no hidden default).
@@ -8059,6 +8090,8 @@ class RuntimeSettings(FrozenConfigModel):
         if not isinstance(value, Mapping):
             return value
         kind = value.get("service_profile")
+        if kind is None and "execution" not in value:
+            raise ValueError("a full single-host profile must declare execution explicitly")
         if not isinstance(kind, str) or kind not in STANDALONE_SECTIONS:
             return value
         sections = STANDALONE_SECTIONS[kind]
@@ -8089,7 +8122,7 @@ class RuntimeSettings(FrozenConfigModel):
         if section is None:
             return True
         field = cls.model_fields.get(key)
-        default = field.default if field is not None else None
+        default = field.get_default(call_default_factory=True) if field is not None else None
         if isinstance(default, BaseModel):
             return section == default or section == default.model_dump(mode="python")
         return False
@@ -8476,10 +8509,6 @@ class RuntimeSettings(FrozenConfigModel):
             return self
         if not correction.service.enabled:
             raise ValueError("configured correction runtime must enable its service")
-        if "max_edit_rounds" not in self.execution.model_fields_set:
-            raise ValueError(
-                "correction runtime must state execution.max_edit_rounds (decision 282c)"
-            )
         ordered = correction.candidate_policy.route_chain
         missing = set(ordered).difference(self.editor.services)
         if missing:
@@ -9902,6 +9931,7 @@ def load_runtime_settings(
 ) -> ResolvedRuntimeSettings:
     """Load one project-local YAML file without reading either configured credential."""
 
+    configure_language_data_root_if_present(project_root)
     try:
         project_paths = ProjectPaths(Path(project_root))
         resolved_config = project_paths.resolve(

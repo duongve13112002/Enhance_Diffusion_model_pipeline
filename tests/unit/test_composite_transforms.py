@@ -59,6 +59,7 @@ from image_correction.deterministic_composite import (
     CompositeResize,
     PreservationStrategy,
     PreservationStrategyName,
+    RestoreResample,
     canonical_rgba8,
     deterministic_composite,
     dilate_mask,
@@ -132,6 +133,7 @@ def _strategy(
     dilation: int = 0,
     max_resolution: int | None = None,
     feather: int = 0,
+    restore_resample: RestoreResample = "bicubic",
 ) -> PreservationStrategy:
     return PreservationStrategy(
         name=PreservationStrategyName.DETERMINISTIC_COMPOSITE,
@@ -140,6 +142,7 @@ def _strategy(
         max_final_bytes=BYTE_BOUND,
         max_image_pixels=PIXELS,
         candidate_color_metadata=CandidateColorMetadata.UNTAGGED,
+        restore_resample=restore_resample,
         mask_dilation_px=dilation,
         max_resolution=max_resolution,
     )
@@ -164,10 +167,13 @@ class SizedEditor:
     def __init__(self) -> None:
         self.requests: list[EditRequest] = []
 
+    def pixels(self, width: int, height: int) -> Image.Image:
+        return Image.new("RGB", (width, height), CANDIDATE_COLOR)
+
     def __call__(self, request: EditRequest) -> EditorResult:
         self.requests.append(request)
         size = request.source.descriptor.size
-        data = _png(Image.new("RGB", (size.width, size.height), CANDIDATE_COLOR))
+        data = _png(self.pixels(size.width, size.height))
         sha = hashlib.sha256(data).hexdigest()
         candidate = ImagePayload(
             descriptor=ImageDescriptor(
@@ -204,16 +210,32 @@ def large_source(monkeypatch: pytest.MonkeyPatch) -> bytes:
     return SOURCE
 
 
+class TexturedEditor(SizedEditor):
+    """A candidate whose pixels differ by resampling filter (a solid one does not)."""
+
+    def pixels(self, width: int, height: int) -> Image.Image:
+        image = Image.new("RGB", (width, height))
+        image.putdata(
+            [
+                ((x * 37) % 251, (y * 53) % 241, ((x + y) * 29) % 239)
+                for y in range(height)
+                for x in range(width)
+            ]
+        )
+        return image
+
+
 def _compose(
     strategy: PreservationStrategy,
     *,
+    editor: SizedEditor | None = None,
     kind: str = "footprint",
     mask: MaskTransport = MaskTransport.NATIVE_MASK,
     bounds: SourceGeometryBounds | None = BOUNDS,
 ) -> tuple[Any, SizedEditor, Visual]:
     capability = _capabilities(mask)
     request = replace(_request(kind, capabilities=capability), max_image_pixels=PIXELS)
-    editor = SizedEditor()
+    editor = editor or SizedEditor()
     visual = Visual()
     route = CorrectionEditorRoute(
         capabilities=capability,
@@ -275,7 +297,7 @@ def test_downscaled_route_restores_the_candidate_and_keeps_every_outside_pixel(
     histogram = sent_mask.histogram()
     assert sum(histogram[1:255]) == 0 and histogram[0] and histogram[255]
     # The sent source is exactly the bicubic downscale of the reviewed source.
-    expected_sent = resize_rgb(_source_image(), SENT)
+    expected_sent = resize_rgb(_source_image(), SENT, "bicubic")
     assert _decoded(sent.source.data).convert("RGB").tobytes() == expected_sent.tobytes()
 
     composite = result.composite
@@ -294,7 +316,7 @@ def test_downscaled_route_restores_the_candidate_and_keeps_every_outside_pixel(
 
     final = _decoded(composite.final.data)
     source = _decoded(large_source)
-    restored = resize_rgb(_decoded(raw.data), (WIDTH, HEIGHT)).convert("RGBA")
+    restored = resize_rgb(_decoded(raw.data), (WIDTH, HEIGHT), "bicubic").convert("RGBA")
     assert final.size == (WIDTH, HEIGHT)
     for y in range(HEIGHT):
         for x in range(WIDTH):
@@ -868,16 +890,70 @@ def test_sent_geometry_rejects_an_invalid_multiple() -> None:
         sent_geometry(10, 10, None, 0)
 
 
+def test_restore_resample_override_uses_the_configured_filter() -> None:
+    image = _source_image()
+    assert (
+        resize_rgb(image, SENT, "lanczos").tobytes()
+        == image.resize(SENT, Image.Resampling.LANCZOS).tobytes()
+    )
+    assert (
+        resize_rgb(image, SENT, "bilinear").tobytes()
+        == image.resize(SENT, Image.Resampling.BILINEAR).tobytes()
+    )
+    assert (
+        resize_rgb(image, SENT, "lanczos").tobytes() != resize_rgb(image, SENT, "bicubic").tobytes()
+    )
+
+
+@pytest.mark.parametrize("filter_name", ["lanczos", "bilinear"])
+def test_route_restore_resample_restores_and_records_the_configured_filter(
+    large_source: bytes, filter_name: RestoreResample
+) -> None:
+    binding, editor, _ = _compose(
+        _strategy(max_resolution=MAX_RESOLUTION, restore_resample=filter_name),
+        editor=TexturedEditor(),
+    )
+    result = binding.runner(binding.work)
+
+    assert result.status is PipelineStatus.PASSED_AUTOMATED_CHECKS, result.reason_codes
+    composite = result.composite
+    assert composite is not None and result.editor_result is not None
+    assert composite.provenance.restore_resample == filter_name
+    raw = result.editor_result.candidate
+    assert raw is not None
+    restored = resize_rgb(_decoded(raw.data), (WIDTH, HEIGHT), filter_name).convert("RGBA")
+    digest = hashlib.sha256(
+        WIDTH.to_bytes(4, "big") + HEIGHT.to_bytes(4, "big") + restored.tobytes()
+    ).hexdigest()
+    assert composite.provenance.restored_candidate_sha256 == digest
+    other = resize_rgb(_decoded(raw.data), (WIDTH, HEIGHT), "bicubic").convert("RGBA")
+    assert other.tobytes() != restored.tobytes()
+    # The sent source is still the bicubic downscale the digest binds.
+    (sent,) = editor.requests
+    assert (
+        _decoded(sent.source.data).convert("RGB").tobytes()
+        == resize_rgb(_source_image(), SENT, "bicubic").tobytes()
+    )
+
+
+def test_composite_strategy_refuses_a_missing_or_unknown_restore_filter() -> None:
+    for bad in (None, "nearest"):
+        with pytest.raises(ValueError, match="restore resample"):
+            _strategy(restore_resample=bad)  # type: ignore[arg-type]
+
+
 def test_resize_filters_are_bicubic_and_nearest() -> None:
     image = _source_image()
     assert (
-        resize_rgb(image, SENT).tobytes() == image.resize(SENT, Image.Resampling.BICUBIC).tobytes()
+        resize_rgb(image, SENT, "bicubic").tobytes()
+        == image.resize(SENT, Image.Resampling.BICUBIC).tobytes()
     )
     assert (
-        resize_rgb(image, SENT).tobytes() != image.resize(SENT, Image.Resampling.LANCZOS).tobytes()
+        resize_rgb(image, SENT, "bicubic").tobytes()
+        != image.resize(SENT, Image.Resampling.LANCZOS).tobytes()
     )
     # RGBA input is resized as opaque RGB, so no premultiplied path runs.
-    assert resize_rgb(image.convert("RGBA"), SENT).mode == "RGB"
+    assert resize_rgb(image.convert("RGBA"), SENT, "bicubic").mode == "RGB"
     mask = Image.new("L", (WIDTH, HEIGHT), 0)
     mask.paste(255, (3, 3, 50, 41))
     resized = resize_mask(mask, SENT)
@@ -987,6 +1063,35 @@ def test_resize_evidence_is_checked_against_the_strategy_and_the_candidate() -> 
         )
 
 
+@pytest.mark.parametrize("filter_name", ["lanczos", "bilinear"])
+def test_reverification_restores_with_the_recorded_filter_and_refuses_another(
+    filter_name: RestoreResample,
+) -> None:
+    ramp = Image.new("RGB", SENT)
+    ramp.putdata(
+        [
+            ((x * 3) % 256, (y * 5) % 256, (x * y) % 256)
+            for y in range(SENT[1])
+            for x in range(SENT[0])
+        ]
+    )
+    candidate = _png(ramp)
+    strategy = _strategy(max_resolution=MAX_RESOLUTION, restore_resample=filter_name)
+    outcome = deterministic_composite(
+        _inputs(candidate=candidate, mask=REVIEWED, resize=RESIZE), strategy
+    )
+    assert outcome.provenance.restore_resample == filter_name
+    inputs = _inputs(candidate=candidate, mask=REVIEWED)
+    # The stored final is re-derived with the filter its provenance names, not a fixed one.
+    assert verify_composite_outcome(inputs, outcome, max_image_pixels=PIXELS).support_pixels
+    other = "bicubic"
+    swapped = outcome.provenance.model_copy(update={"restore_resample": other})
+    with pytest.raises(CompositeRefusalError, match="composite_verification_failed"):
+        verify_composite_outcome(
+            inputs, CompositeOutcome(outcome.final_png, swapped), max_image_pixels=PIXELS
+        )
+
+
 def test_reverification_checks_the_dilation_band_and_reviewed_mask() -> None:
     outcome = deterministic_composite(
         _inputs(candidate=FULL_CANDIDATE, mask=DILATED, reviewed=REVIEWED), _strategy(dilation=2)
@@ -1023,7 +1128,7 @@ def _provenance_payload() -> dict[str, Any]:
         ({"mask_dilation_px": 1}, "reviewed mask is recorded"),
         ({"reviewed_support_mask_sha256": "d" * 64}, "reviewed mask is recorded"),
         ({"dilation_band_pixels": 5}, "no dilation band"),
-        ({"restore_resample": "lanczos"}, "restore_resample"),
+        ({"restore_resample": "nearest"}, "restore_resample"),
     ],
 )
 def test_provenance_rejects_inconsistent_transform_evidence(

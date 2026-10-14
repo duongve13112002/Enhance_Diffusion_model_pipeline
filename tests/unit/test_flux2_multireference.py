@@ -54,7 +54,6 @@ from image_correction.correction_production import (
 from image_correction.editor_client import (
     EditorClientError,
     EditorExternalClient,
-    EditorExternalClientConfig,
     MultipartResponse,
     _request_metadata,
     editor_response_body_limit,
@@ -70,7 +69,6 @@ from image_correction.editor_contracts import (
 )
 from image_correction.editor_service import (
     EditorManagedService,
-    EditorServiceConfig,
     _restore_request,
     _result_wire,
     create_editor_app,
@@ -92,6 +90,7 @@ from image_correction.private_flux_evaluation import (
     load_flux_route_binding,
 )
 from image_correction.references import ReferenceRole
+from tests.config_factories import make_editor_external_client_config, make_editor_service_config
 
 
 def _experimental_capabilities(count: int = 3) -> EditorCapabilities:
@@ -350,7 +349,9 @@ def test_v02_client_sends_every_ordered_reference_and_v01_rejects() -> None:
         "reference_hard_limit": 3,
         "max_total_reference_pixels": 16 * 16 * 3,
     }
-    client = EditorExternalClient(EditorExternalClientConfig(**settings), transport=transport)
+    client = EditorExternalClient(
+        make_editor_external_client_config(**settings), transport=transport
+    )
     assert client.edit(request).request_id == request.request_id
     sent = transport.calls[0]
     assert sent["headers"]["X-Editor-Contract-Version"] == "0.2"
@@ -366,7 +367,7 @@ def test_v02_client_sends_every_ordered_reference_and_v01_rejects() -> None:
         reference.image.data for reference in request.references
     ]
     older = EditorExternalClient(
-        EditorExternalClientConfig(
+        make_editor_external_client_config(
             **{**settings, "reference_contract_version": "0.1", "reference_hard_limit": 0}
         ),
         transport=transport,
@@ -375,13 +376,13 @@ def test_v02_client_sends_every_ordered_reference_and_v01_rejects() -> None:
         older.edit(request)
     assert len(transport.calls) == 1
     tiny_pixel_budget = EditorExternalClient(
-        EditorExternalClientConfig(**{**settings, "max_total_reference_pixels": 1}),
+        make_editor_external_client_config(**{**settings, "max_total_reference_pixels": 1}),
         transport=transport,
     )
     with pytest.raises(EditorClientError, match="pixels"):
         tiny_pixel_budget.edit(request)
     tiny_body_budget = EditorExternalClient(
-        EditorExternalClientConfig(
+        make_editor_external_client_config(
             **{
                 **settings,
                 "max_image_bytes": 100,
@@ -640,7 +641,7 @@ def _wire_service(
         return registry
 
     return EditorManagedService(
-        EditorServiceConfig(
+        make_editor_service_config(
             max_image_bytes=1_000_000,
             max_image_pixels=1_000_000,
             max_request_body_bytes=2_000_000,

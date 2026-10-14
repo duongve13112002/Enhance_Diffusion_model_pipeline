@@ -48,6 +48,7 @@ def settings(**values):
             "expected_external_sam_provenance": None,
             "relation_envelope_mode": "disabled",
             "same_instance_min_overlap": 0.5,
+            "relation_envelope_fraction_ceiling": 0.4,
         }
         | values
     )

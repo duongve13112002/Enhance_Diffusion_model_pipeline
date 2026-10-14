@@ -81,6 +81,7 @@ from .knowledge_runtime import (
     assemble_knowledge_runtime_settings,
 )
 from .knowledge_server import TrustedGatewayIntegrationRequiredError, serve_curator_service
+from .language_tables import configure_language_data_root_if_present
 from .llama_build import LlamaBuildConfig, LlamaBuildError, LlamaSourceBuilder
 from .local_editor import LocalEditorError
 from .managed_service_server import (
@@ -190,7 +191,18 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Load the configured Hugging Face token only if a model download is required",
     )
-    bootstrap.add_argument("--build-jobs", type=int, default=2)
+    bootstrap.add_argument(
+        "--build-jobs",
+        type=int,
+        default=None,
+        help="Parallel jobs of a source build (required when the profile builds from source)",
+    )
+    bootstrap.add_argument(
+        "--build-timeout-seconds",
+        type=float,
+        default=None,
+        help="Deadline of a source build in seconds (required for a source build)",
+    )
     bootstrap.add_argument(
         "--cuda-architecture",
         action="append",
@@ -792,12 +804,17 @@ def _qwen_bootstrap(args: argparse.Namespace) -> int:
                 "acquired": verified_runtime.downloaded,
             }
         elif vision.runtime_distribution == "source_build":
+            if args.build_jobs is None or args.build_timeout_seconds is None:
+                raise ConfigurationError(
+                    "a source build needs explicit --build-jobs and --build-timeout-seconds"
+                )
             built_runtime = LlamaSourceBuilder(
                 resolved.project_paths,
                 LlamaBuildConfig(
                     target,
                     allow_network=bool(args.download),
                     parallel_jobs=args.build_jobs,
+                    timeout_seconds=args.build_timeout_seconds,
                     cuda_architectures=tuple(args.cuda_architecture),
                 ),
             ).build()
@@ -2280,6 +2297,8 @@ def main(
     """Run one bounded command without starting a long-lived service."""
 
     args = _build_parser().parse_args(argv)
+    if getattr(args, "project_root", None) is not None:
+        configure_language_data_root_if_present(args.project_root)
     if args.command == "embedding-live-smoke" and args.confirm_live:
         from .resources import TorchPrecisionError, initialize_owned_torch_precision
 

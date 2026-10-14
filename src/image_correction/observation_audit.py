@@ -1264,11 +1264,11 @@ MAX_FORBIDDEN_ITEMS = 16
 MAX_SCENE_OBJECTS = 8
 MAX_ANCHOR_CHARACTERS = 80
 ANCHOR_PATTERN = rf"^[^\"\\\x00-\x1f]{{1,{MAX_ANCHOR_CHARACTERS}}}$"
-# Safety-bound: a kept object may be touched only where its reported box is the anchor
-# the object rests on or in. Both boxes come from the same reply on the same integer
-# grid, so a genuine host matches almost exactly; a lower bound would let a model name
-# an unrelated kept object as the host.
-HOST_MATCH_MIN_IOU = 0.9
+# A kept object may be touched only where its reported box is the anchor the object rests
+# on or in. Both boxes come from the same reply on the same integer grid, so a genuine
+# host matches almost exactly; a lower bound would let a model name an unrelated kept
+# object as the host. The applied threshold is the configured
+# ``placement_planning.host_match_min_iou`` (``PlacementLimits.host_match_min_iou``).
 # Safety-bound floor of the configurable ``placement_planning.min_host_contact_fraction``:
 # a footprint with less than a tenth of its area on its host merely grazes it, so no
 # profile may accept that as resting on or in the host. The configured value, not this
@@ -2095,6 +2095,7 @@ class PlacementLimits:
     max_box_area_fraction: float
     max_occlusion_fraction: float
     min_host_contact_fraction: float
+    host_match_min_iou: float
     max_adjacency_gap_fraction: float
     max_instance_scale_ratio: float
     max_schema_repairs: int
@@ -2158,6 +2159,8 @@ class PlacementLimits:
             and self.min_host_contact_fraction >= MIN_HOST_SUPPORT_FRACTION
         ):
             raise ValueError("placement host contact fraction is invalid")
+        if not _unit_fraction(self.host_match_min_iou, low_open=True):
+            raise ValueError("placement host match IoU is invalid")
         if not _unit_fraction(self.max_adjacency_gap_fraction, low_open=False):
             raise ValueError("placement adjacency gap fraction is invalid")
         ratio = self.max_instance_scale_ratio
@@ -4426,7 +4429,10 @@ def _relation_holds(anchor: PlacementAnchor, box: Box, limits: PlacementLimits) 
 
 
 def _verified_host_boxes(
-    ledger: RequirementLedger, reply: PlacementReply, anchor: PlacementAnchor | None
+    ledger: RequirementLedger,
+    reply: PlacementReply,
+    anchor: PlacementAnchor | None,
+    limits: PlacementLimits,
 ) -> tuple[Box, ...]:
     """Kept boxes that are the anchor an object rests on or in; all others stay strict."""
 
@@ -4440,7 +4446,7 @@ def _verified_host_boxes(
     return tuple(
         box
         for box in reply.keep_boxes.get(index, ())
-        if _iou(box, anchor.box) >= HOST_MATCH_MIN_IOU
+        if _iou(box, anchor.box) >= limits.host_match_min_iou
     )
 
 
@@ -4603,7 +4609,7 @@ def _validate_placement(
         return reject(
             PlacementCode.SIZE_OUT_OF_BOUNDS, _room_detail(to_add, fitting, "footprint-size")
         )
-    host_boxes = _verified_host_boxes(ledger, reply, anchor)
+    host_boxes = _verified_host_boxes(ledger, reply, anchor, limits)
     protected = tuple(
         box
         for index, boxes in reply.keep_boxes.items()
@@ -4985,7 +4991,6 @@ class PlacementSession:
 
 
 __all__ = [
-    "HOST_MATCH_MIN_IOU",
     "MAX_ADDED_INSTANCES",
     "MAX_AUTONOMOUS_PLACEMENT_GROUPS",
     "MAX_CHUNKS_PER_KIND",

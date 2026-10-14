@@ -44,6 +44,7 @@ from image_correction.qwen_client import AsyncQwenClient, InlineImageAttachment,
 from image_correction.reference_prompt_compiler import compile_gemini_instruction
 from image_correction.visual_composition import QwenVisualVerifierTransport
 from image_correction.visual_verifier import VisualVerifierCall, _attachment
+from tests.config_factories import make_gemini_editor_settings
 from tests.sqlite_support import TEST_SQLITE_POLICY
 from tests.support.module_view import ModuleView
 from tests.unit import test_gemini_editor as gemini
@@ -545,7 +546,7 @@ def test_gemini_retry_passes_the_gate_again_or_is_refused(tmp_path, expire):
             image_edit_limit=5,
             planner_limit=6,
         ),
-        settings=gemini.GeminiEditorSettings(max_safe_transport_attempts=2),
+        settings=make_gemini_editor_settings(max_safe_transport_attempts=2),
     )
 
     def invoke():

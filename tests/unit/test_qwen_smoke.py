@@ -32,6 +32,8 @@ from image_correction.qwen_smoke import (
 )
 from tests.config_factories import (
     host_lease_sharing,
+    make_execution_settings,
+    make_runtime_settings,
     managed_segmentation_settings,
     managed_vision_payload,
     managed_vision_settings,
@@ -54,7 +56,7 @@ def _resolved(project_tmp: Path):
     root = project_tmp / f"qwen-smoke-{uuid4().hex}"
     root.mkdir()
     return resolve_runtime_settings(
-        RuntimeSettings(
+        make_runtime_settings(
             verification=verification_settings("model"),
             profile="smoke-test",
             segmentation=managed_segmentation_settings(),
@@ -432,6 +434,7 @@ def test_concurrency_smoke_uses_startup_budget_beyond_old_short_barrier(
     settings = RuntimeSettings.model_validate(
         {
             "verification": verification_settings("model", timeout_seconds=2.0),
+            "execution": make_execution_settings(),
             "profile": "delayed-startup",
             "segmentation": managed_segmentation_settings().model_dump(mode="python"),
             "vlm": _dev_vlm().model_dump(mode="python"),

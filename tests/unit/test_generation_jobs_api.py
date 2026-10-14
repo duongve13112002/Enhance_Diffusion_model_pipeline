@@ -18,7 +18,6 @@ import httpx
 import pytest
 from fastapi import FastAPI, Request
 
-from image_correction.correction_api import CorrectionApiLimits
 from image_correction.correction_jobs_api import (
     CorrectionAuthenticationError,
     CorrectionJobsApiLimits,
@@ -29,6 +28,7 @@ from image_correction.generation_jobs_api import (
     mount_generation_routes,
 )
 from image_correction.generation_pipeline import GenerationPipelineService, GenerationSubmission
+from tests.config_factories import make_correction_api_limits
 from tests.unit.generation_acceptance_doubles import PROMPT_TAGS
 from tests.unit.generation_pipeline_doubles import ScriptedStages, make_service, pipeline_settings
 from tests.unit.test_generation_pipeline_failures import first_candidate_misses, manual_settings
@@ -39,7 +39,7 @@ KEY = "key-1"
 
 def limits(**updates: Any) -> CorrectionJobsApiLimits:
     values: dict[str, Any] = {
-        "multipart": CorrectionApiLimits(max_metadata_bytes=4096),
+        "multipart": make_correction_api_limits(max_metadata_bytes=4096),
         "max_response_bytes": 1_000_000,
         "max_concurrent_jobs": 2,
         "max_queue_jobs": 4,

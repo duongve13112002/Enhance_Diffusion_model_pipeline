@@ -396,6 +396,7 @@ def test_real_route_timeout_rewrite_reaches_real_composer_without_sam(
             preservation={
                 "strategy": "native_only",
                 "candidate_color_metadata": None,
+                "restore_resample": None,
                 "inner_feather_px": None,
                 "png_compress_level": None,
                 "max_feather_pixel_passes": None,

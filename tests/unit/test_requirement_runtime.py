@@ -30,7 +30,11 @@ from image_correction.requirement_runtime import (
     requirement_audit_runtime_from_settings,
 )
 from image_correction.secrets import SecretLoader
-from tests.config_factories import managed_segmentation_settings, verification_settings
+from tests.config_factories import (
+    make_runtime_settings,
+    managed_segmentation_settings,
+    verification_settings,
+)
 
 
 @contextmanager
@@ -442,7 +446,7 @@ def test_runtime_factories_reject_invalid_resolved_settings() -> None:
 
 def test_runtime_factories_reject_an_unconfigured_planner(project_tmp: Path) -> None:
     resolved = resolve_runtime_settings(
-        RuntimeSettings(
+        make_runtime_settings(
             verification=verification_settings("model"),
             profile="no-planner",
             segmentation=managed_segmentation_settings(),

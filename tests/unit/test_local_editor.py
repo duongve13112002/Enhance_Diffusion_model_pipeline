@@ -52,6 +52,7 @@ from image_correction.local_editor import (
     _request_seed,
     sdxl_native_prompt,
 )
+from tests.config_factories import make_sdxl_backend_config
 from tests.support.precision import precision_backends
 
 
@@ -265,7 +266,7 @@ def backend_config(root: Path, **updates: object) -> SdxlBackendConfig:
         "enable_vae_slicing": True,
     }
     values.update(updates)
-    return SdxlBackendConfig(**values)  # type: ignore[arg-type]
+    return make_sdxl_backend_config(**values)  # type: ignore[arg-type]
 
 
 def failed_result(request: EditRequest, code: str = "future_failed") -> EditorResult:

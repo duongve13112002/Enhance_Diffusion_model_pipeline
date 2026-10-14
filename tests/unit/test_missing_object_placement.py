@@ -64,7 +64,6 @@ from image_correction.evaluation_replay import (
 )
 from image_correction.masking import validate_mask_png
 from image_correction.observation_audit import (
-    HOST_MATCH_MIN_IOU,
     MAX_ADDED_INSTANCES,
     MAX_PLACEMENT_GROUPS,
     MAX_SCENE_OBJECTS,
@@ -145,6 +144,7 @@ LIMITS = PlacementLimits(
     max_box_area_fraction=0.25,
     max_occlusion_fraction=0.3,
     min_host_contact_fraction=0.2,
+    host_match_min_iou=0.9,
     max_adjacency_gap_fraction=0.05,
     max_instance_scale_ratio=3.0,
     max_schema_repairs=1,
@@ -1011,7 +1011,7 @@ def _two_keep_reply(**changes: Any) -> dict[str, Any]:
 
 def test_only_the_verified_host_is_exempt_from_the_protected_check() -> None:
     case = _two_keep_case()
-    assert HOST_MATCH_MIN_IOU == 0.9
+    assert LIMITS.host_match_min_iou == 0.9
     assert codes_for(*case, _two_keep_reply(new_boxes=[[400, 480, 500, 580]])) == ()
     # The lamp is a second kept item: it stays protected although the table is exempt.
     assert codes_for(*case, _two_keep_reply(new_boxes=[[620, 480, 720, 580]])) == (
@@ -2105,6 +2105,9 @@ def test_placement_limits_reject_values_outside_their_bounds() -> None:
         {"min_box_area_fraction": 0.3},
         {"max_occlusion_fraction": math.nan},
         {"min_host_contact_fraction": 0.0},
+        {"host_match_min_iou": 0.0},
+        {"host_match_min_iou": 1.5},
+        {"host_match_min_iou": math.nan},
         {"max_adjacency_gap_fraction": 1.5},
         {"max_instance_scale_ratio": 0.5},
         {"request_timeout_seconds": math.inf},
@@ -2540,6 +2543,7 @@ def _frozen_support_request(
             expected_external_sam_provenance=None,
             relation_envelope_mode="disabled",
             same_instance_min_overlap=0.5,
+            relation_envelope_fraction_ceiling=0.4,
         ),
     )
     assert request.evidence is not None
@@ -2806,6 +2810,7 @@ def test_profiles_declare_placement_and_dev_enables_it_conservatively() -> None:
         "max_box_area_fraction": 0.25,
         "max_occlusion_fraction": 0.2,
         "min_host_contact_fraction": 0.2,
+        "host_match_min_iou": 0.9,
         "max_adjacency_gap_fraction": 0.05,
         "max_instance_scale_ratio": 3.0,
         "max_schema_repairs": 1,
@@ -2998,6 +3003,8 @@ def test_each_placement_setting_is_overridable_and_reaches_the_limits(
         ({"max_placements_per_audit": 9}, "less than or equal"),
         ({"request_timeout_seconds": 121.0}, "vision request timeout"),
         ({"max_occlusion_fraction": "0.3"}, "valid number"),
+        ({"host_match_min_iou": 0.0}, "greater than 0"),
+        ({"host_match_min_iou": 1.5}, "less than or equal to 1"),
     ],
 )
 def test_invalid_placement_settings_fail_validation(
@@ -3015,6 +3022,10 @@ def test_placement_profile_must_be_explicit_and_needs_the_observation_audit() ->
     del missing["placement_planning"]["max_occlusion_fraction"]
     with pytest.raises(ValueError, match="declare every setting explicitly"):
         RuntimeSettings.model_validate(missing)
+    no_iou = copy.deepcopy(payload)
+    del no_iou["placement_planning"]["host_match_min_iou"]
+    with pytest.raises(ValueError, match="declare every setting explicitly"):
+        RuntimeSettings.model_validate(no_iou)
     legacy = copy.deepcopy(payload)
     legacy["requirement_planner"]["audit_protocol"] = "full_audit_plan_v06"
     with pytest.raises(ValueError, match="observation-first"):
@@ -6346,3 +6357,14 @@ def test_c2n1_property_head_independence(word: str, slot: str, upper: bool, arti
             assert result["authorized"] and result["planned"], (kind, head, result)
             totals.append(result["total"])
     assert totals == [2 if slot in {"count", "count_place"} else 1] * 9
+
+
+def test_configured_host_match_iou_decides_which_kept_object_is_the_host() -> None:
+    case = _two_keep_case()
+    # The anchor box overlaps the kept table box with IoU 0.909: a host at 0.9 only.
+    reply = _two_keep_reply(
+        anchor=table_anchor(box=[0, 450, 1000, 950]), new_boxes=[[400, 480, 500, 580]]
+    )
+    assert codes_for(*case, reply) == ()
+    strict = replace(LIMITS, host_match_min_iou=0.95)
+    assert codes_for(*case, reply, limits=strict) == (PlacementCode.TOUCHES_PROTECTED.value,)

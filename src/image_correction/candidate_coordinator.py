@@ -318,6 +318,9 @@ class CandidateCoordinatorSettings:
     retry_ambiguous_outcomes: bool
     gpu_ids: tuple[int, ...]
     max_gpu_workers: int
+    # R-255: both come from the validated profile; no source default (decisions 287a, 304).
+    placement_fallback: str
+    relative_count_method: str
     allow_global_edit: bool = False
     # Safety-bound: absent means a global edit is never passed automatically (rule 5).
     automatic_global_pass: str | None = None
@@ -329,11 +332,6 @@ class CandidateCoordinatorSettings:
     # Decision 317(1), pre-mortem flaw 2. Safety-bound: absent means an editor-placed ADD's
     # count also needs the qualified route; ``verifier_status`` trusts the result gate.
     editor_placed_count: str = "qualified_route"
-    # Decision 287a: ``primary_only`` keeps an ADD placement job on the first route.
-    placement_fallback: str = "primary_only"
-    # Safety-bound: absent means a relative COUNT is never attested (decision 304, method A);
-    # the runtime mapping always passes the configured method.
-    relative_count_method: str = "unverified"
     # R-073: the verified, passing qualification report of the verifier route in use; it is
     # required by, and only allowed with, ``count_verified`` (R3-COUNT-VERIFIER-QUAL).
     count_qualification: QualifiedCountRoute | None = None
@@ -2859,6 +2857,7 @@ def candidate_settings_from_runtime(resolved: object) -> CandidateCoordinatorSet
         automatic_count_pass="count_verified" if attest else None,
         count_route=block.route,
         editor_placed_count=block.enforcement.editor_placed_add,
+        # Safety-bound: no automatic ADD configured means no replan (decision 287a).
         placement_fallback=(
             "primary_only"
             if correction.review.automatic_add is None

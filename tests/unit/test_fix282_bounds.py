@@ -81,7 +81,7 @@ def test_a_correction_runtime_must_state_its_edit_rounds() -> None:
     data = payload()
     assert data["execution"]["max_edit_rounds"] == 2
     del data["execution"]["max_edit_rounds"]
-    with pytest.raises(ValueError, match=r"must state execution\.max_edit_rounds"):
+    with pytest.raises(ValueError, match="execution profile must declare every setting explicitly"):
         RuntimeSettings.model_validate(data)
     data["execution"]["max_edit_rounds"] = 1
     assert RuntimeSettings.model_validate(data).execution.max_edit_rounds == 1

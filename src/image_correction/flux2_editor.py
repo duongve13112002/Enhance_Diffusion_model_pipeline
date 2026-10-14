@@ -152,12 +152,12 @@ class Flux2BackendConfig:
     ram_budget_gb: float
     prompt_max_tokens: int
     allow_tf32: bool
-    max_prompt_characters: int = 16_384
-    reference_evaluation_enabled: bool = False
-    reference_hard_limit: int = 0
-    reference_soft_limit: int = 0
-    reference_overflow_mode: str = "strict"
-    max_total_reference_pixels: int = 1
+    max_prompt_characters: int
+    reference_evaluation_enabled: bool
+    reference_hard_limit: int
+    reference_soft_limit: int
+    reference_overflow_mode: str
+    max_total_reference_pixels: int
 
     safetensors_package_json: str | None = None
     generation_settings_json: str | None = None

@@ -236,6 +236,7 @@ def preview_settings(**values: Any) -> SupportPreviewSettings:
             "expected_external_sam_provenance": None,
             "relation_envelope_mode": "reviewed_hull",
             "same_instance_min_overlap": 0.5,
+            "relation_envelope_fraction_ceiling": 0.4,
         }
         | values
     )
@@ -2055,6 +2056,30 @@ def test_relation_cap_override_from_a_profile(
     assert lowered.settings.correction is not None
     assert lowered.settings.correction.support_preview.max_envelope_fraction == 0.3
     assert runtime_config_sha256(lowered) != runtime_config_sha256(base)
+
+
+def test_relation_ceiling_is_configured_and_required() -> None:
+    # R3-EXPLICIT-CONFIG: a non-default ceiling raises the allowed cap; 0 and null refuse.
+    raised = preview_settings(max_envelope_fraction=0.5, relation_envelope_fraction_ceiling=0.6)
+    assert raised.max_envelope_fraction == 0.5
+    with pytest.raises(ValidationError, match=r"relation envelope ceiling 0\.6"):
+        preview_settings(max_envelope_fraction=0.7, relation_envelope_fraction_ceiling=0.6)
+    for bad in (0.0, 1.5, float("nan"), None):
+        with pytest.raises(ValidationError):
+            preview_settings(relation_envelope_fraction_ceiling=bad)
+    values = preview_settings().model_dump()
+    del values["relation_envelope_fraction_ceiling"]
+    with pytest.raises(ValidationError, match="relation_envelope_fraction_ceiling"):
+        SupportPreviewSettings(**values)
+    # The applied clamp follows the configured ceiling, not a source constant.
+    case = base_case()
+    widened = SupportPreviewSettings.model_construct(
+        **preview_settings().model_dump()
+        | {"max_envelope_fraction": 0.5, "relation_envelope_fraction_ceiling": 0.6}
+    )
+    assert assemble(
+        replace(case.request, support_preview_settings=widened)
+    ).support_reason_code != ("relation_envelope_cap_exceeded")
 
 
 # T3 (Opus O1): relation candidates need the reviewer's strict attestations.

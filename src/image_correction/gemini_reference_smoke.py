@@ -101,6 +101,7 @@ from image_correction.gemini_smoke import (
     _write_new_json,
 )
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, JsonDepthError, loads_bounded
+from image_correction.language_tables import language_data_bindings
 from image_correction.paths import resolve_project_path
 from image_correction.reference_prompt_compiler import compile_gemini_instruction
 from image_correction.references import ReferenceRole
@@ -193,6 +194,7 @@ IMPLEMENTATION_FILES = (
     # R3-COUNT-FIX: the verifier count observation and comparison.
     "count_claims.py",
     "count_numerals.py",
+    "language_tables.py",
     "count_observation.py",
     # R3-COUNT-REMOVE: the automatic REMOVE-k selection task and binding (decision 295 F2).
     "count_removal.py",
@@ -1226,8 +1228,11 @@ def _implementation_hash() -> str:
     # Exact source scope including transport accounting, report parsing and compilation.
     return _canonical_sha256(
         {
-            name: hashlib.sha256(Path(__file__).with_name(name).read_bytes()).hexdigest()
-            for name in IMPLEMENTATION_FILES
+            **{
+                name: hashlib.sha256(Path(__file__).with_name(name).read_bytes()).hexdigest()
+                for name in IMPLEMENTATION_FILES
+            },
+            **language_data_bindings(IMPLEMENTATION_FILES),
         }
     )
 

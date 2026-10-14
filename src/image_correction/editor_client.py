@@ -112,12 +112,13 @@ class EditorExternalClientConfig:
     max_request_body_bytes: int
     max_candidate_bytes: int
     max_response_bytes: int
-    max_concurrent_requests: int = 2
-    max_prompt_characters: int = 16_384
+    max_concurrent_requests: int
+    max_prompt_characters: int
+    reference_contract_version: str
+    reference_hard_limit: int
+    max_total_reference_pixels: int
+    # Safety-bound: plain HTTP is allowed only on loopback and only when the caller says so.
     allow_loopback_http: bool = False
-    reference_contract_version: str = "0.1"
-    reference_hard_limit: int = 0
-    max_total_reference_pixels: int = 1
     # Resolved, preflighted CA bundle of the route (``tls_ca_bundle_file``); None keeps
     # the default trust store.
     tls_ca_bundle: Path | None = None

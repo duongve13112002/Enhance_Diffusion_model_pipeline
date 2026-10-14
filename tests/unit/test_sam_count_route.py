@@ -508,7 +508,8 @@ def test_the_concept_timeout_belongs_exactly_to_a_reading_sam_route() -> None:
 def test_a_sam_route_takes_its_thresholds_from_the_profile(missing: str) -> None:
     document = sam_document()
     document["segmentation"].pop(missing)
-    with pytest.raises(ValidationError, match="threshold"):
+    # R-255 (R3-EXPLICIT-CONFIG) refuses any missing segmentation setting before the route check.
+    with pytest.raises(ValidationError, match="segmentation profile must declare every setting"):
         runtime(document)
 
 

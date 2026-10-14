@@ -87,32 +87,20 @@ class GeminiEditorSettings(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
-    model_id: Literal["gemini-3.1-flash-lite-image"] = GEMINI_FLASH_LITE_IMAGE_MODEL
-    secret_path: str = Field(default=".secrets/gemini.api-key", min_length=1, max_length=512)
-    thinking_level: Literal["minimal", "high"] = "minimal"
-    output_resolution: Literal[1024] = 1024
-    timeout_seconds: StrictFloat = Field(default=120.0, gt=0.0, le=600.0)
-    max_concurrency: StrictInt = Field(default=2, ge=2, le=32)
-    max_reference_images: StrictInt = Field(
-        default=4, ge=0, le=GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES
-    )
-    max_input_image_bytes: StrictInt = Field(
-        default=16_777_216,
-        ge=1,
-        le=134_217_728,
-    )
-    max_candidate_bytes: StrictInt = Field(
-        default=MAX_CANDIDATE_IMAGE_BYTES,
-        ge=1,
-        le=MAX_CANDIDATE_IMAGE_BYTES,
-    )
-    max_output_pixels: StrictInt = Field(default=4_194_304, ge=1, le=16_777_216)
-    max_total_input_bytes: StrictInt = Field(
-        default=256 * 1024 * 1024,
-        ge=1,
-        le=512 * 1024 * 1024,
-    )
-    max_safe_transport_attempts: StrictInt = Field(default=1, ge=1, le=3)
+    # Artifact-bound: the only image model this adapter admits.
+    model_id: Literal["gemini-3.1-flash-lite-image"]
+    secret_path: str = Field(min_length=1, max_length=512)
+    thinking_level: Literal["minimal", "high"]
+    # Model-bound: the documented flash-lite image model supports only 1K output.
+    output_resolution: Literal[1024]
+    timeout_seconds: StrictFloat = Field(gt=0.0, le=600.0)
+    max_concurrency: StrictInt = Field(ge=2, le=32)
+    max_reference_images: StrictInt = Field(ge=0, le=GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES)
+    max_input_image_bytes: StrictInt = Field(ge=1, le=134_217_728)
+    max_candidate_bytes: StrictInt = Field(ge=1, le=MAX_CANDIDATE_IMAGE_BYTES)
+    max_output_pixels: StrictInt = Field(ge=1, le=16_777_216)
+    max_total_input_bytes: StrictInt = Field(ge=1, le=512 * 1024 * 1024)
+    max_safe_transport_attempts: StrictInt = Field(ge=1, le=3)
 
 
 class _AsyncInteractions(Protocol):

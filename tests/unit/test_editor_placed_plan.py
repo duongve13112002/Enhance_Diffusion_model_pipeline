@@ -76,7 +76,11 @@ def automatic_add(payload: dict[str, Any]) -> dict[str, Any]:
 
 def editor_placed(payload: dict[str, Any], **block: Any) -> dict[str, Any]:
     automatic_add(payload)["placement_mode"] = "editor_placed"
-    automatic_add(payload)["editor_placed"] = {"timeout_seconds": TIMEOUT, **block}
+    automatic_add(payload)["editor_placed"] = {
+        "timeout_seconds": TIMEOUT,
+        "pass_policy": "unverified",
+        **block,
+    }
     return payload
 
 
@@ -87,7 +91,7 @@ def resolved_from(payload: dict[str, Any]) -> ResolvedRuntimeSettings:
     )
 
 
-def test_defaults_are_left_out_of_the_profile_dump() -> None:
+def test_defaults_are_declared_in_the_profile_dump() -> None:
     settings = load_runtime_settings("configs/dev.yaml", ROOT).settings
     assert settings.correction is not None
     add_settings = settings.correction.review.automatic_add
@@ -99,18 +103,18 @@ def test_defaults_are_left_out_of_the_profile_dump() -> None:
     assert add_settings.editor_placed.pass_policy == "unverified"
     assert not settings.correction.editor_placed_mode
     dumped = automatic_add(dev_payload())
-    assert "placement_mode" not in dumped
-    assert "pass_policy" not in dumped["editor_placed"]
+    # R-255: the profile declares both keys, so the dump carries them.
+    assert dumped["placement_mode"] == "boxes"
+    assert dumped["editor_placed"]["pass_policy"] == "unverified"
     assert editor_placed_verification(settings, None) is None
 
 
 @pytest.mark.parametrize("policy", ["unverified", "visual"])
 def test_editor_placed_override_reaches_the_verification(policy: str) -> None:
-    block = {} if policy == "unverified" else {"pass_policy": policy}
+    block = {"pass_policy": policy}
     settings = resolved_from(editor_placed(dev_payload(), **block)).settings
     dumped = automatic_add(settings.model_dump(mode="python"))
     assert dumped["placement_mode"] == "editor_placed"
-    # The default policy stays out of the dump; a non-default one is recorded.
     assert dumped["editor_placed"] == {"timeout_seconds": TIMEOUT, **block}
     verification = editor_placed_verification(settings, None)
     assert verification is not None
@@ -127,15 +131,15 @@ def _refuse(payload: dict[str, Any], match: str) -> None:
 def test_block_and_mode_are_required_together() -> None:
     # A block with neither the profile mode nor a route entry naming editor_placed.
     payload = dev_payload()
-    del automatic_add(payload)["placement_mode_by_route"]
+    automatic_add(payload)["placement_mode_by_route"] = {}
     _refuse(payload, "required exactly for placement_mode editor_placed")
     # A mode (profile or route entry) without the block.
     payload = dev_payload()
     automatic_add(payload)["placement_mode"] = "editor_placed"
-    del automatic_add(payload)["editor_placed"]
+    automatic_add(payload)["editor_placed"] = None
     _refuse(payload, "required exactly for placement_mode editor_placed")
     payload = dev_payload()
-    del automatic_add(payload)["editor_placed"]
+    automatic_add(payload)["editor_placed"] = None
     _refuse(payload, "required exactly for placement_mode editor_placed")
 
 
@@ -168,10 +172,14 @@ def test_editor_placed_refuses_incompatible_add_settings(
         ({"timeout_seconds": "30"}, "valid number"),
         ({"timeout_seconds": True}, "valid number"),
         ({"timeout_seconds": 7_200.5}, "less than or equal to 7200"),
-        ({"timeout_seconds": 1_400.5}, "cannot exceed the candidate timeout"),
+        (
+            {"timeout_seconds": 1_400.5, "pass_policy": "unverified"},
+            "cannot exceed the candidate timeout",
+        ),
         ({"timeout_seconds": TIMEOUT, "pass_policy": "trusted"}, "pass_policy"),
         ({"timeout_seconds": TIMEOUT, "exterior": "on"}, "Extra inputs"),
         ({}, "timeout_seconds"),
+        ({"timeout_seconds": TIMEOUT}, "pass_policy"),
     ],
 )
 def test_editor_placed_block_is_validated(block: dict[str, Any], match: str) -> None:
@@ -228,9 +236,10 @@ def test_the_claude_audit_role_is_refused() -> None:
 
 
 def test_editor_placed_settings_are_frozen_and_strict() -> None:
-    settings = EditorPlacedSettings(timeout_seconds=TIMEOUT)
-    assert settings.pass_policy == "unverified"
-    assert settings.model_dump() == {"timeout_seconds": TIMEOUT}
+    settings = EditorPlacedSettings(timeout_seconds=TIMEOUT, pass_policy="unverified")
+    assert settings.model_dump() == {"timeout_seconds": TIMEOUT, "pass_policy": "unverified"}
+    with pytest.raises(ValidationError, match="pass_policy"):
+        EditorPlacedSettings(timeout_seconds=TIMEOUT)  # type: ignore[call-arg]
     with pytest.raises(ValidationError):
         settings.pass_policy = "visual"  # type: ignore[misc]
 

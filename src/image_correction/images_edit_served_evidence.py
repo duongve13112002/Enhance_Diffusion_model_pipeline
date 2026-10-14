@@ -55,6 +55,7 @@ from types import SimpleNamespace
 from typing import Any, Final
 
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded, validate_json_bounded
+from image_correction.language_tables import language_data_binding_bytes
 
 from .config import (
     EDIT_EVIDENCE_PROJECTION_CONTEXT,
@@ -262,6 +263,7 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     # R3-COUNT-FIX: the verifier count observation and comparison.
     "count_claims.py",
     "count_numerals.py",
+    "language_tables.py",
     "count_observation.py",
     # R3-COUNT-REMOVE: the automatic REMOVE-k selection task and binding (decision 295 F2).
     "count_removal.py",
@@ -713,6 +715,7 @@ def implementation_sha256(files: Sequence[str]) -> str:
     for name in files:
         digest.update(name.encode("ascii") + b"\0")
         digest.update((here / name).read_bytes() + b"\0")
+    digest.update(language_data_binding_bytes(files))
     return digest.hexdigest()
 
 

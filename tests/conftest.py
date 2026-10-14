@@ -20,6 +20,7 @@ import hypothesis.configuration
 import pytest
 from hypothesis import settings
 
+from image_correction.language_tables import configure_language_data_root
 from tests.fixture_cleanup import OwnedFixtureDirectory
 from tests.support.precision import rebind_loaded_module_attributes
 
@@ -39,6 +40,8 @@ settings.load_profile("ci")
 @pytest.hookimpl(tryfirst=True)
 def pytest_configure(config: pytest.Config) -> None:
     """Refuse delayed traceback timers before any test protocol can arm one."""
+    # Test modules read the language data while they are collected.
+    configure_language_data_root(Path(__file__).resolve().parents[1])
     # Safety boundary: delayed faulthandler timers crash Windows CPython 3.12.10.
     # Keep synchronous -X faulthandler enabled; bound waits inside the tests.
     if float(config.getini("faulthandler_timeout") or 0.0) > 0:
@@ -46,6 +49,17 @@ def pytest_configure(config: pytest.Config) -> None:
             "faulthandler_timeout must be <= 0: delayed traceback timers are unsafe; "
             "use -X faulthandler and tests' own timeouts"
         )
+
+
+@pytest.fixture(autouse=True)
+def language_data_root_is_the_repository() -> None:
+    """Every test reads the committed language data of this checkout (R-255).
+
+    A test that loads a configuration from a temporary project root with its own language
+    files repoints the process root; the next test starts from the repository again.
+    """
+
+    configure_language_data_root(Path(__file__).resolve().parents[1])
 
 
 @pytest.fixture(autouse=True)

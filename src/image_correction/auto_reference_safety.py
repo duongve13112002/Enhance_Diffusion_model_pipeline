@@ -22,6 +22,7 @@ from collections.abc import Iterable
 
 from image_correction.auto_reference_negation import positive_text_supported
 from image_correction.editor_contracts import MAX_REFERENCE_SUBJECT
+from image_correction.language_tables import active_keyword_gate_tables
 
 # Safety-bound: known denial words are safe editor descriptions, while the keyword
 # polarity parser must refuse them. These never authorize an image name or deixis.
@@ -225,7 +226,6 @@ _RAW_DEIXIS = frozenset(
 _CJK_WEAK = frozenset("张張幅帧幀页頁版份")
 _CJK_DEIXIS = frozenset("左右前后後另这這那上下")
 _INDEX_MARKERS = _words("no nr num number")
-_WINDOW = 2
 # Safety-bound: the only non-letter characters a reference subject may contain.
 _SUBJECT_PUNCTUATION = frozenset({" ", "-", "'", "\u2019"})
 
@@ -288,7 +288,14 @@ def _glued_image_noun(token: str) -> bool:
     return False
 
 
+def _window() -> int:
+    """Configurable (R-255): words or characters around a weak noun that count as nearby."""
+
+    return active_keyword_gate_tables().reference_window
+
+
 def _skeleton_refuses(tokens: list[str]) -> bool:
+    window = _window()
     for position, token in enumerate(tokens):
         # Untyped relative words can identify an input without an image noun ("that",
         # "the other", "on the right"). Spatial prose therefore also refuses here;
@@ -302,7 +309,7 @@ def _skeleton_refuses(tokens: list[str]) -> bool:
         if _glued_image_noun(token):
             return True
         if token in _WEAK_NOUNS:
-            nearby = tokens[max(0, position - _WINDOW) : position + 1 + _WINDOW]
+            nearby = tokens[max(0, position - window) : position + 1 + window]
             if any(item in _DEIXIS for item in nearby):
                 return True
     # Joined spellings: adjacent tokens and runs of single letters.
@@ -325,6 +332,7 @@ def _skeleton_refuses(tokens: list[str]) -> bool:
 
 
 def _raw_refuses(text: str) -> bool:
+    window = _window()
     folded = unicodedata.normalize("NFKC", text).casefold()
     words = _RAW_TOKEN.findall(folded)
     for position, word in enumerate(words):
@@ -333,7 +341,7 @@ def _raw_refuses(text: str) -> bool:
         if not _latin_with_marks(word) and _is_roman(_skeleton(word)):
             return True
         if word in _RAW_WEAK_NOUNS:
-            nearby = words[max(0, position - _WINDOW) : position + 1 + _WINDOW]
+            nearby = words[max(0, position - window) : position + 1 + window]
             if any(item in _RAW_DEIXIS for item in nearby):
                 return True
     # CJK has no word spaces: an image character refuses anywhere, and a classifier
@@ -342,7 +350,7 @@ def _raw_refuses(text: str) -> bool:
         if character in _CJK_IMAGE_CHARACTERS:
             return True
         if character in _CJK_WEAK:
-            nearby_characters = folded[max(0, position - _WINDOW) : position + 1 + _WINDOW]
+            nearby_characters = folded[max(0, position - window) : position + 1 + window]
             if any(item in _CJK_DEIXIS for item in nearby_characters):
                 return True
     return False

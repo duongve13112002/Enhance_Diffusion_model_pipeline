@@ -76,7 +76,6 @@ from image_correction.requirement_planner import (
     PlannerProviderError,
     PlannerProviderKind,
     PlannerServiceDecision,
-    RequirementPlannerService,
 )
 from image_correction.result_gate import (
     CandidateExecutionStatus,
@@ -106,7 +105,7 @@ from image_correction.visual_verifier import (
     VisualVerifierError,
     VisualVerifierSettings,
 )
-from tests.config_factories import verification_settings
+from tests.config_factories import make_requirement_planner_service, verification_settings
 from tests.unit.claude_fixtures import (
     ROOT,
     USD_CALL,
@@ -1297,7 +1296,7 @@ def test_runtime_composes_the_planner_hook_without_reading_a_key(tmp_path: Path)
 
 
 def planner_service(controller: ClaudeEscalationController | None, qwen: ScriptedProvider):
-    return RequirementPlannerService(
+    return make_requirement_planner_service(
         qwen=qwen,
         timeout_seconds=180.0,
         cleanup_timeout_seconds=25.0,
@@ -1492,7 +1491,7 @@ def test_planner_escalation_owns_the_single_fallback_slot(tmp_path: Path) -> Non
     hook = ClaudePlannerEscalation(controller)
     fallback = ScriptedProvider(PlannerProviderKind.GEMINI_FLASH_LITE, [])
     with pytest.raises(ValueError, match="no other fallback"):
-        RequirementPlannerService(
+        make_requirement_planner_service(
             qwen=ScriptedProvider(PlannerProviderKind.QWEN, []),
             fallback=fallback,
             fallback_enabled=True,
