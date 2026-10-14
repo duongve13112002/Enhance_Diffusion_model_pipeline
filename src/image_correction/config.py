@@ -5555,9 +5555,9 @@ CountEnforcement = Literal["qualified_route", "verifier_status"]
 SAM_COUNT_MAX: Final = 127
 # Protocol-bound: ``SamRequest.timeout_seconds`` accepts at most 600 s.
 SAM_COUNT_TIMEOUT_MAX: Final = 600.0
-# Protocol-bound: the routes whose candidate reading production jobs can make today; another
-# route may be qualified (qualify_only) but not attest until its reader lands.
-COUNT_ATTEST_READER_ROUTES: Final[frozenset[str]] = frozenset({"vlm", "claude"})
+# Protocol-bound: the routes whose candidate reading production jobs can make (every route
+# but ``none``, which never attests).
+COUNT_ATTEST_READER_ROUTES: Final[frozenset[str]] = frozenset({"vlm", "claude", "sam", "agreement"})
 LEGACY_COUNT_REVIEW_KEYS: Final = (
     "automatic_count_pass",
     "count_verifier_qualification",
@@ -5629,6 +5629,22 @@ class SamCountRouteSettings(FrozenConfigModel):
         allow_inf_nan=False,
         exclude_if=lambda value: value is None,
     )
+    # The concept copy guard (rule ``entity_copy_v1``): a converted phrase within this edit
+    # distance (casefolded, accents stripped) of a word of a claim that cannot read English
+    # is refused, and with English among the claim's languages its 0 reading never attests
+    # absence. Present exactly with ``concept_timeout_seconds``.
+    concept_copy_max_distance: StrictInt | None = Field(
+        default=None, ge=0, exclude_if=lambda value: value is None
+    )
+
+    @model_validator(mode="after")
+    def validate_concept(self) -> SamCountRouteSettings:
+        if (self.concept_timeout_seconds is None) != (self.concept_copy_max_distance is None):
+            raise ValueError(
+                "count_verification.sam.concept_copy_max_distance belongs exactly with "
+                "concept_timeout_seconds (the English-concept call)"
+            )
+        return self
 
 
 class AgreementCountRouteSettings(FrozenConfigModel):
@@ -9471,15 +9487,7 @@ def _verify_count_qualification(settings: RuntimeSettings, project_paths: Projec
     if block.route not in COUNT_ATTEST_READER_ROUTES:
         # Never a profile that loads as attesting while no job can read its route.
         raise ConfigurationError(
-            f"{label}: count route {block.route} has no production reader in this build "
-            "(R3-COUNT-ROUTES slice 2); use qualify_only"
-        )
-    source = block.source_counter()
-    if source is not None and source != "sam":
-        # Never mapped to another counter: the attestation would have no source reading.
-        raise ConfigurationError(
-            f"{label}: relative_count source_counter {source} has no reader in this build "
-            "(R3-COUNT-ROUTES slice 2); use source_counter sam or method unverified"
+            f"{label}: count route {block.route} has no production reader; use qualify_only"
         )
     from image_correction.count_qualification import CountQualificationError, verified_route
 

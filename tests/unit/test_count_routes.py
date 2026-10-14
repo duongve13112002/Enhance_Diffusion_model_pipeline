@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import copy
 import json
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -90,7 +91,7 @@ QUALIFICATION = {
 ENFORCEMENT = {"generation": "qualified_route", "editor_placed_add": "qualified_route"}
 SAM = {"max_count": SAM_COUNT_MAX, "timeout_seconds": 300.0}
 # A SAM counter that reads (route sam or an agreement member) names its English-concept call.
-SAM_READING = SAM | {"concept_timeout_seconds": 30.0}
+SAM_READING = SAM | {"concept_timeout_seconds": 30.0, "concept_copy_max_distance": 1}
 CLAUDE = {"model_id": "claude-haiku-5-5", "max_calls_per_job": 1, "timeout_seconds": 60.0}
 NO_COUNT_BUDGET = r"needs claude\.escalation enabled with roles\.count"
 
@@ -151,6 +152,8 @@ def block(**changes: Any) -> dict[str, Any]:
          "concept_timeout_seconds belongs exactly"),
         ({"sam": SAM_READING | {"concept_timeout_seconds": 0.0}}, "greater than"),
         ({"sam": SAM_READING | {"concept_timeout_seconds": 600.5}}, "less than or equal"),
+        ({"sam": SAM_READING | {"concept_copy_max_distance": -1}}, "greater than or equal"),
+        ({"sam": SAM_READING | {"concept_copy_max_distance": 1.0}}, "valid integer"),
         ({"claude": CLAUDE | {"model_id": "gpt-5"}, "route": "claude"}, "pattern"),
         ({"claude": CLAUDE | {"max_calls_per_job": 0}, "route": "claude"}, "greater than"),
         ({"enforcement": {"generation": "qualified_route"}}, "editor_placed_add"),
@@ -442,25 +445,53 @@ def test_every_route_loads_for_qualification_and_never_attests(
     ("changes", "message"),
     [
         ({"route": "sam", "relative_count": {"method": "unverified"}, "sam": SAM_READING},
-         "count route sam has no production reader in this build"),
+         "the report qualified route vlm, not the configured route sam"),
         ({"route": "agreement", "agreement": {"members": ["vlm", "sam"]},
           "relative_count": {"method": "unverified"}, "sam": SAM_READING},
-         "count route agreement has no production reader in this build"),
-        ({"relative_count": {"method": "cross_check", "source_counter": "claude"},
-          "claude": CLAUDE, "sam": None}, "source_counter claude has no reader in this build"),
+         "the report qualified route vlm, not the configured route agreement"),
     ],
 )  # fmt: skip
-def test_use_attest_is_refused_for_a_reader_this_build_lacks(
+def test_every_reading_route_attests_only_on_its_own_routes_report(
     project_tmp: Path, changes: dict[str, Any], message: str
 ) -> None:
-    # Slice 1 scope: attest loads only for the vlm route with the SAM source counter;
-    # another route or counter is refused by name, never mapped onto the vlm reader.
+    # Slice 2: every route has a production reader, so attest is no longer refused by build
+    # scope; a vlm report is still never mapped onto another route.
     settings = bound_settings(load_runtime_settings(CLAUDE_PROFILE, ROOT).settings, project_tmp)
-    block_now = settings.count_verification
-    assert block_now is not None and block_now.qualification is not None
     changed = with_block(settings, **changes)
     with pytest.raises(ConfigurationError, match=message):
         resolve_runtime_settings(changed, project_tmp)
+
+
+@pytest.mark.parametrize("counter", ["claude", "vlm"])
+def test_a_vlm_or_claude_source_counter_attests_with_its_identity(
+    project_tmp: Path, counter: str
+) -> None:
+    # Decision 317(3): the source counter is not in the route identity, so the vlm route's
+    # report binds; the coordinator holds the counter's identity for F4.
+    from image_correction.candidate_coordinator import candidate_settings_from_runtime
+    from image_correction.count_source_counter import source_counter_identity
+
+    # A full load reads the project's Claude capability snapshot and language tables.
+    shutil.copytree(ROOT / "configs", project_tmp / "configs")
+    settings = bound_settings(load_runtime_settings(CLAUDE_PROFILE, ROOT).settings, project_tmp)
+    route = {"route": "claude", "claude": CLAUDE} if counter == "vlm" else {"claude": CLAUDE}
+    changes = {
+        "relative_count": {"method": "cross_check", "source_counter": counter},
+        "sam": None,
+        **route,
+    }
+    changed = with_block(settings, **changes)
+    if counter == "vlm":
+        # A claude route with a vlm source counter needs a claude report: refused by name.
+        with pytest.raises(ConfigurationError, match="not the configured route claude"):
+            resolve_runtime_settings(changed, project_tmp)
+        return
+    resolved = resolve_runtime_settings(changed, project_tmp)
+    chosen = candidate_settings_from_runtime(resolved)
+    identity = source_counter_identity(resolved.settings)
+    assert identity is not None and identity.kind == "claude"
+    assert chosen.source_counter == identity
+    assert chosen.relative_count_method == "claude_cross_check"
 
 
 def test_route_claude_attests_only_on_its_own_routes_report(project_tmp: Path) -> None:

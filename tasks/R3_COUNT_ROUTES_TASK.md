@@ -914,9 +914,55 @@ PM decisions pending user review (logged here; the PM moves them to STATUS):
 - **P2 vlm/claude source counter:** design section 1 says "the total request shape on the SOURCE image", but `VisualVerificationRequest` refuses a candidate equal to the source and method B needs M before the edit (F1). So the counter makes one new single-image call, `SOURCE_ENTITY_COUNT_V01` (SOURCE image + the one ENTITY text; strict JSON `{"count": int 0..999 | null}`). The call is not qualified: it can only refuse (M must still equal the route's own M). VLM: the verification Qwen client. Claude: role `count`, trigger `primary_count_route`, the same per-job count cap and ledger budget, own call-id prefix `claude-count-source`; needs the job's `allow_cloud`.
 - **P3 records:** `CountSourceRecord` gains `counter` (`vlm`/`claude`) and `counter_identity_sha256`. Both are left out of the dump for SAM, so old records keep their bytes. A record attests only when its counter and identity equal the configured counter's (F1 and F4). Method tokens: `vlm_cross_check` and `claude_cross_check` join `sam_cross_check`.
 
-Progress (paused for the PM's decision-326 rescoring priority):
-- Done, untested: `count_source.py` (tokens, `SourceCounterIdentity`, `method_admits`, record fields and validator, counter-aware `reusable`/`_bound_record`/references/`stored_count_source(method=, counter=)`). New `count_source_counter.py` (prompt, parser, identity, `VlmSourceCounter`, `ClaudeSourceCounter`, `run_counter_sources`, `verification_client_context`, `source_counter_from_settings`).
-- To do:
-  - Wiring: operator `_relative_count_sources` dispatch plus `register_automatic_plan(source_counter=)`; production composes it; F1 routes pass `source_counter_identity`; the coordinator settings carry the counter identity; drop the `config.py` refusal.
-  - The sam reader (P1).
-  - Tests, mutants, docs (prompts/README for the new revision), audit.
+- **P4 concept copy guard (PM msg; rule `entity_copy_v1`):** profile `count_verification.sam.concept_copy_max_distance` (StrictInt >= 0, present exactly with `concept_timeout_seconds`; enters the route identity as `sam.concept.copy_guard`). Words casefolded, NFKD accents stripped; a phrase word (or the joined phrase) within the distance of an ENTITY word (or the joined entity) is a copy; a word of at most distance+1 letters must be equal. With `en` not among `claim_languages`: the concept is refused (`sam_concept_untranslated`, no SAM query). With `en` among them (every digit claim reads in every spaced grammar, so an English digit claim and a French one look alike without a lexicon): the counts stay, but a 0 never attests (`guarded_counts`). Same rule in the runner, the report validator (old reports without the key load guard-absent; a guarded route identity no longer equals an old report's, so attest needs a new or rescored report) and the coordinator (sam route and agreement member). Residual: a wrong translation that is not a copy (`Kerzen` -> `light bulb`).
+- Offline preview (no call; scratch script over the production functions): `runs/count-verifier/count-verifier-r3/copy-guard-preview-sam-2.json` (new file). report-sam-2 and report-sam-v2 each: 25 rows VIOLATED -> UNVERIFIABLE (8 refused untranslated: `tazas`, `huevos`, `coche`, `chaise`, `xe`; 17 copy zeros with `en` possible: `bougies`, `chim`, `ly`, one English `books`), attested and false attestations unchanged (40/6 and 41/4).
+
+### Fail-closed allowlist invariants (slice 2e)
+
+- A vlm/claude SOURCE count is a reference only as a `counted` record of this job, source, row and entity from exactly the configured counter kind and identity digest; every other outcome is a closed status.
+- A SAM reading attests only from the qualified SAM identity and translator, a concept of this job, row entity and language set that passes the copy guard, and a clean count judged SATISFIED and admitted; an agreement row needs both members, equal totals.
+
+### Research evidence (slice 2e)
+
+| Question | Source | Finding | Status |
+|---|---|---|---|
+| Can the verification request carry the SOURCE alone? | `visual_verifier.VisualVerificationRequest` validator | Refuses a candidate equal to the source | code inspection |
+| VLM call API | `qwen_client.QwenClient.request_validated`, `QwenClientError.raw_responses` | prompt, images, owner_run_id, validator, expected_schema, timeout_seconds; raw replies on a validation error | code inspection |
+| Claude call API and refusals | `claude_escalation.ClaudeEscalationController.complete(request, validator, job_id, trigger, deadline, role_cap)`; `claude_count_route.route_refusal` | Budget codes, `ClaudeLedgerError`, `ClaudeSetupError`/`SecretLoadError` are refusals; anything else a provider failure | code inspection, tests |
+| Language sets of foreign claims | `count_claims.claim_languages` probe | Digit claims read in all 9 spaced grammars (with `en`); non-English word totals do not read as exact totals; changes read in their own language | experiment (CPU) |
+| Guard yield on real data | `docs/note/R3-sam3-counting-analysis.md`; the preview below | 36/42 bad pairs, 0/95 good (note); 25 rows flip on report-sam-2 | note + offline experiment |
+
+### Configuration audit (slice 2e)
+
+| Setting | Source | Validation | Default / value | Non-default test | Class |
+|---|---|---|---|---|---|
+| `count_verification.sam.concept_copy_max_distance` | profile, exactly with `concept_timeout_seconds` | `StrictInt` >= 0, no ceiling; pair rule | none in tracked profiles; run-only copies 1 (PM) | `test_the_concept_timeout_belongs_exactly_to_a_reading_sam_route`, `test_every_identity_field_changes_the_route[...distance 2]`, `test_count_routes` (-1, 1.0), `test_the_distance_is_the_profiles` (0, 1, 2) | configurable |
+| `relative_count.source_counter: vlm \| claude` under `use: attest` | profile | existing literal; now composed (`source_counter_from_settings`) | tracked profiles `sam` | `test_a_vlm_or_claude_source_counter_attests_with_its_identity`, `test_a_vlm_source_counter_stores_its_record...` | configurable |
+| `count_verification.claude.max_calls_per_job`, `.timeout_seconds` (source counter) | profile | existing | absent in tracked profiles | `test_the_claude_counter_makes_one_labelled_count_call_per_target` (cap 3), constructor refusals | configurable |
+| `count_verification.route: sam \| agreement` with `use: attest` | profile | report kind and identity must match | none bound | `test_every_reading_route_attests_only_on_its_own_routes_report`, `test_sam_count_attestation` | configurable |
+| SAM reader timeouts, segmentation service | `sam.timeout_seconds`, `sam.concept_timeout_seconds`, `_support_preview_executor` | existing | profile | `test_sam_count_attestation` (30.0) | configurable |
+| VLM lifecycle (concepts, vlm counter) | `verification_client_context`: managed-local pool started on entry, `pool.stop()` on exit | n/a | profile deployment mode | reader/counter context tests (doubles) | configurable |
+
+Retained literals in the changed path: `CONCEPT_COPY_RULE`, `_COPY_KEPT_LETTERS = 2` (part of rule `entity_copy_v1`; a change is a new rule), `SOURCE_COUNT_REVISION`, its system text and schema (0..`COUNT_VALUE_MAX`), `_SOURCE_LABEL`, `CLAUDE_SOURCE_CALL_PREFIX`, the record statuses and `sam_concept_untranslated`, the request-id suffixes `sam-candidate`/`sam-source` and owner prefixes `count-route-concept.`/`count-source.`, the agreement pair size 2: protocol-bound. `CandidateCoordinatorSettings.source_counter = None` and `_relative_count_sources(allow_cloud=False)`: safety-bound (none never admits a vlm/claude method; no cloud call by default). `_run_coroutine` one worker thread: safety-bound (one Claude call at a time, so a refusal refuses every later row). Test values (`FAR`, distances, counts): test-only. No defect left.
+
+Ignored inputs (local, by design): `SamCountRouteReader.read` ignores `planner_provider_id`, `planner_model_id` and `allow_cloud` (a local counter with no planner); `VlmSourceCounter.count` ignores `allow_cloud` (a local call). No profile key is ignored: each new or changed key is used or refused by name.
+
+### Checks (slice 2e)
+
+- Focused suites (`-n 2`): count, sam, agreement, relative, candidate, correction, automatic, claude, gemini/openai correction files: 4541 passed, 1 skipped, 1 failed before the fix (`test_the_coordinator_default_is_the_safe_method`, stale since 347b63ee made the method required; now `test_the_coordinator_method_has_no_default`). New files: `test_sam_concept_guard.py` (33), `test_sam_count_attestation.py` (27), `test_count_source_counter.py` (56), plus 2 new tests in `test_relative_count_method.py`. Final run of the same suites on the finished bytes: 4627 passed, 1 skipped (directory links unavailable on this host), 0 failed.
+- `ruff format --check`: "18 files already formatted"; `ruff check`: "All checks passed!"; flake8 exit 0; mypy `src` win32 and linux: "Success: no issues found in 289 source files".
+- Mutants (scratch copy, focused tests, `-n 2`): G1-G11, 11/11 killed (guard language rule, kept letters, copy zero, pre-guard report refusal, F4 guard, runner guard, one-member agreement, Claude `allow_cloud`, doubtful reuse, negative distance, counter identity in reuse).
+- `not_run`: live SAM run with the guard (GPU, PM); live VLM/Claude source-counter calls (provider calls not authorized); Windows/Ubuntu CI (PM batches Actions); full suite (worktree rule: the push's Ubuntu CI is canonical).
+
+### PM lessons (LESSONS_LEARNED is at budget)
+
+- Symptom: a threshold rule written as "short words must be equal when length <= distance + 1" was non-monotonic in the distance. Root cause: the cut-off moved with the profile value. Prevention: state the monotonic invariant as a Hypothesis property before writing the rule; keep rule-internal cut-offs independent of the profile value.
+- Symptom: Git Bash `-c` intermittently failed with "unexpected EOF" on long commands in this worktree. Prevention: run Python and pytest through the PowerShell tool.
+
+### Handoff (slice 2e + production sam reader + copy guard; opus-count-routes, 2026-10-14)
+
+- **Current status:** implemented and tested on CPU; uncommitted in the worktree (the PM commits).
+- **What was already done:** the vlm/claude SOURCE counters, the production `sam` and `agreement` readers and F4 attestation, the concept copy guard (runner, report validator, F4), the offline guard preview, the docs listed below, mutants and lint.
+- **What the next agent must do:** the PM decides P2 and P4 with the user; a live SAM run (and the agreement `combine`) under a guarded run-only profile before any sam/agreement binding; Windows/Ubuntu CI.
+- **What must not be repeated:** the 11 mutants, lint and mypy on these bytes; the guard preview (its file exists and must not be overwritten); rescoring pre-guard sam reports to bind them (the route differs).
+- Docs: `docs/verification.md`, `configs/README.md`, `prompts/README.md`, `scripts/README.md`, `tasks/R3_GPU_BATCH_RUNBOOK.md` 5a, `implementation-notes.md`.

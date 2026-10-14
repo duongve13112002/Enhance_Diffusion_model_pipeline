@@ -48,8 +48,8 @@ import asyncio
 import json
 import secrets
 import sys
-from collections.abc import Callable, Iterator
-from contextlib import AbstractContextManager, contextmanager
+from collections.abc import Callable
+from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -121,28 +121,13 @@ def _concept_client(
     """The verification VLM for the sam route's English concepts; the context owns it.
 
     A managed-local VLM is started for the concept phase and stopped on exit, before SAM
-    takes the GPU (one heavy model at a time, design 4a).
+    takes the GPU (one heavy model at a time, design 4a). Production jobs use the same
+    context (``count_source_counter.verification_client_context``).
     """
 
-    from image_correction.qwen_client import (
-        managed_qwen_client_pool_from_settings,
-        qwen_client_from_settings,
-    )
+    from image_correction.count_source_counter import verification_client_context
 
-    @contextmanager
-    def owned() -> Iterator[QwenClient]:
-        if resolved.settings.require_vision().deployment_mode == "managed_local":
-            pool = managed_qwen_client_pool_from_settings(resolved, stage="verification")
-            try:
-                with pool.lease(stage="verification") as client:
-                    yield client
-            finally:
-                pool.stop()
-        else:
-            with qwen_client_from_settings(resolved, stage="verification") as client:
-                yield client
-
-    return owned
+    return verification_client_context(resolved)
 
 
 def _run_sam(
