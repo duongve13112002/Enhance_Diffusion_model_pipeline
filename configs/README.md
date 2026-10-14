@@ -488,6 +488,10 @@ Managed Images Edit responses disclose the observed policy and compute/cast meta
 even when false; older missing-field identities are unqualified. Both false and true
 identity digests need fresh threshold and role evidence.
 
+## SAM count sweep profile (R3-SAM-COUNT-SWEEP)
+
+[`evaluation/r3-sam-count-sweep.example.yaml`](evaluation/r3-sam-count-sweep.example.yaml) is the `sam-count-sweep-profile/1` of `scripts/sam_count_dump.py` and `scripts/sam_count_sweep.py` ([scripts/README.md](../scripts/README.md)). Every field is required (a missing or unknown field is refused, decision 315) and every path stays inside the project root. `inputs.runtime_profile` names the profile the `sam` count route ran with and supplies snapshot, attention, TF32, mask threshold and `reuse_vision_features` (a local file; the tracked 8 GB example has no sam route). `dump` holds device, dtype (bf16 only for the live run, decision 331), `gpu_ids`, `floor_threshold`, `max_candidates`, `max_queries_per_forward`, `queue_depth`, `queue_poll_seconds` (how often a blocked queue put re-checks stop, halt and worker liveness), `max_attempts`, `run_deadline_seconds` and `variants`. `sweep` holds the thresholds, bands, dedupe and phrase policies, each policy with `selectable` (the hand-labelled `oracle` is `false`: an upper-bound row, never selected), the selection rule and the output names. The `r3-count-sam-run.local.yaml` path and the `-r2`/`-r3` names are the values of one run; copy the example and change them.
+
 ## H200 profile: image routes, VLM, references and GPUs (R3-H200-PROFILE)
 
 CPU-only content; nothing below is a live H200 qualification (`not_run`, see [N081](../docs/note/N081-h200-primary-sources.md)).
