@@ -260,3 +260,5 @@ Handoff: design revision 2, design only. Current status: decisions 319 and 320 a
 - **Q-U9 (PM decision pending user review):** "default on" switches on the deployment permission only; a request that leaves a permission out does not get it filled in (no widening by omission; CLAUDE.md section 10).
 - **Q-P3:** this task's phase 2 owns retiring `max_safe_transport_attempts` and the per-job planner call allowance for a Gemini primary with repair, after R3-DAY-CEILING merges (no scope added to R3-DAY-CEILING's review).
 - **Q-P4:** keep the four `r1-*` evaluation profiles frozen (evidence digests).
+
+- **Decision 321 (user, supersedes the Q-U8/Q-U9 PM defaults):** Q-U8: `sdk_max_retries` becomes configurable too (default 0); a value above 0 makes the ledger reserve the worst case (1 + retries calls) per logical call before sending, so invisible SDK retries can never over-spend; design this in phase 2. Q-U9 confirmed: the profile permits a widening permission, the request must still ask for it. 8 editing profile digest changes accepted.
