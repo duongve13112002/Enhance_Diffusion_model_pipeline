@@ -297,6 +297,7 @@ def test_automatic_review_rejects_evaluation_only_route_even_with_cloud_policy()
         "png_compress_level": None,
         "max_feather_pixel_passes": None,
         "candidate_color_metadata": None,
+        "restore_resample": None,
     }
     payload["correction"]["edit_batching"]["max_edits_per_request_by_route"]["gemini-eval"] = 5
     payload["correction"]["review"]["mode"] = "automatic"

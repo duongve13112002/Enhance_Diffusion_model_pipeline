@@ -931,6 +931,12 @@ def _backend_config(
             if effective_ram_budget_gb is None
             else effective_ram_budget_gb
         ),
+        # Protocol-bound: this single-image qualification smoke never evaluates references.
+        reference_evaluation_enabled=False,
+        reference_hard_limit=0,
+        reference_soft_limit=0,
+        reference_overflow_mode="strict",
+        max_total_reference_pixels=1,
         safetensors_package_json=None if selection is None else selection.model_dump_json(),
     )
 

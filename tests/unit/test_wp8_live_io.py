@@ -54,6 +54,7 @@ from image_correction.wp8_live_io import (
     parse_telemetry,
     submission_metadata,
 )
+from tests.config_factories import make_correction_api_limits
 
 WORKTREE = Path(__file__).resolve().parents[2]
 PROPERTY = settings(database=None, derandomize=True, deadline=None, max_examples=150)
@@ -439,7 +440,7 @@ def test_loopback_client_validates_its_own_arguments() -> None:
         )
 
 
-LIMITS = CorrectionApiLimits(
+LIMITS = make_correction_api_limits(
     max_metadata_bytes=4_096,
     max_image_bytes=8_192,
     max_total_body_bytes=16_384,

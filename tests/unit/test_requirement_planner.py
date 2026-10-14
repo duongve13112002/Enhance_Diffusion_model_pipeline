@@ -30,10 +30,10 @@ from image_correction.requirement_planner import (
     PlannerProviderError,
     PlannerProviderKind,
     PlannerServiceDecision,
-    RequirementPlannerService,
     RequirementPlanningInvocation,
     render_requirement_planner_prompt,
 )
+from tests.config_factories import make_requirement_planner_service
 from tests.sqlite_support import TEST_SQLITE_POLICY
 
 PNG = b"\x89PNG\r\n\x1a\nplanner-image"
@@ -176,7 +176,7 @@ async def test_incomplete_v3_rebuild_preserves_binding_provenance(
         PlannerProviderKind.GEMINI_FLASH_LITE,
         [reply if fallback_mode == "incomplete" else "invalid JSON"],
     )
-    service = RequirementPlannerService(
+    service = make_requirement_planner_service(
         qwen=qwen,
         fallback=fallback,
         fallback_enabled=fallback_mode != "disabled",
@@ -240,7 +240,7 @@ def test_review_rebuild_preserves_legacy_upgrade_provenance() -> None:
 async def test_qwen_is_first_and_success_skips_repair_and_fallback() -> None:
     qwen = ScriptedProvider(PlannerProviderKind.QWEN, [valid_payload()])
     fallback = ScriptedProvider(PlannerProviderKind.GEMINI_FLASH_LITE, [valid_payload()])
-    service = RequirementPlannerService(
+    service = make_requirement_planner_service(
         min_blocking_uncovered_run_units=1,
         max_uncovered_unit_fraction=0.34,
         include_source_image=False,
@@ -265,7 +265,7 @@ async def test_successful_qwen_plan_writes_no_diagnostic_artifact(project_tmp: P
     qwen = ScriptedProvider(PlannerProviderKind.QWEN, [valid_payload()])
     before = tuple(project_tmp.iterdir())
 
-    result = await RequirementPlannerService(
+    result = await make_requirement_planner_service(
         min_blocking_uncovered_run_units=1,
         max_uncovered_unit_fraction=0.34,
         include_source_image=False,
@@ -282,7 +282,7 @@ async def test_successful_qwen_plan_writes_no_diagnostic_artifact(project_tmp: P
 @pytest.mark.asyncio
 async def test_schema_failure_spends_exactly_one_qwen_repair() -> None:
     qwen = ScriptedProvider(PlannerProviderKind.QWEN, ["not-json", valid_payload()])
-    service = RequirementPlannerService(
+    service = make_requirement_planner_service(
         min_blocking_uncovered_run_units=1,
         max_uncovered_unit_fraction=0.34,
         include_source_image=False,
@@ -308,7 +308,7 @@ async def test_qwen_schema_classifier_keeps_public_evidence_redacted_and_writes_
 ) -> None:
     private_text = "not-json PRIVATE_PROMPT_OR_KEY_SENTINEL"
     qwen = ScriptedProvider(PlannerProviderKind.QWEN, [private_text, private_text])
-    service = RequirementPlannerService(
+    service = make_requirement_planner_service(
         min_blocking_uncovered_run_units=1,
         max_uncovered_unit_fraction=0.34,
         include_source_image=False,
@@ -338,7 +338,7 @@ async def test_classifier_only_parallel_failures_and_fallback_write_no_artifact(
 ) -> None:
     qwen = ScriptedProvider(PlannerProviderKind.QWEN, ["invalid"] * 4)
     fallback = ScriptedProvider(PlannerProviderKind.GEMINI_FLASH_LITE, ["invalid"] * 2)
-    service = RequirementPlannerService(
+    service = make_requirement_planner_service(
         min_blocking_uncovered_run_units=1,
         max_uncovered_unit_fraction=0.34,
         include_source_image=False,
@@ -381,7 +381,7 @@ async def test_cancelled_qwen_attempt_does_not_create_diagnostic_artifact(
             raise AssertionError("cancelled Qwen request continued")
 
     qwen = WaitingProvider(PlannerProviderKind.QWEN, [])
-    service = RequirementPlannerService(
+    service = make_requirement_planner_service(
         min_blocking_uncovered_run_units=1,
         max_uncovered_unit_fraction=0.34,
         include_source_image=False,
@@ -421,7 +421,7 @@ class TimeoutAfterRecordedAttemptProvider(ScriptedProvider):
 @pytest.mark.asyncio
 async def test_outer_timeout_preserves_every_already_recorded_attempt() -> None:
     qwen = TimeoutAfterRecordedAttemptProvider()
-    service = RequirementPlannerService(
+    service = make_requirement_planner_service(
         min_blocking_uncovered_run_units=1,
         max_uncovered_unit_fraction=0.34,
         include_source_image=False,
@@ -445,7 +445,7 @@ async def test_outer_timeout_preserves_every_already_recorded_attempt() -> None:
 async def test_non_default_response_limit_rejects_oversized_qwen_content() -> None:
     output = valid_payload()
     qwen = ScriptedProvider(PlannerProviderKind.QWEN, [output, output])
-    service = RequirementPlannerService(
+    service = make_requirement_planner_service(
         min_blocking_uncovered_run_units=1,
         max_uncovered_unit_fraction=0.34,
         include_source_image=False,
@@ -477,7 +477,7 @@ async def test_unbound_replies_repair_once_then_use_one_enabled_fallback() -> No
         [valid_payload(bad_source=True), valid_payload(bad_source=True)],
     )
     fallback = ScriptedProvider(PlannerProviderKind.GEMINI_FLASH_LITE, [valid_payload()])
-    service = RequirementPlannerService(
+    service = make_requirement_planner_service(
         min_blocking_uncovered_run_units=1,
         max_uncovered_unit_fraction=0.34,
         include_source_image=False,
@@ -520,7 +520,7 @@ async def test_fallback_content_with_extra_field_fails_at_local_ledger_boundary(
         PlannerProviderKind.GEMINI_FLASH_LITE,
         [json.dumps(output)],
     )
-    service = RequirementPlannerService(
+    service = make_requirement_planner_service(
         min_blocking_uncovered_run_units=1,
         max_uncovered_unit_fraction=0.34,
         include_source_image=False,
@@ -551,7 +551,7 @@ async def test_request_without_cloud_consent_never_dispatches_enabled_fallback()
         [valid_payload(bad_source=True), valid_payload(bad_source=True)],
     )
     fallback = ScriptedProvider(PlannerProviderKind.GEMINI_FLASH_LITE, [valid_payload()])
-    service = RequirementPlannerService(
+    service = make_requirement_planner_service(
         min_blocking_uncovered_run_units=1,
         max_uncovered_unit_fraction=0.34,
         include_source_image=False,
@@ -591,7 +591,7 @@ async def test_request_consent_controls_durable_gemini_reservation(
         sqlite_policy=TEST_SQLITE_POLICY,
     )
     fallback = GeminiLedgerPlannerProvider(provider=provider, call_ledger=ledger)
-    service = RequirementPlannerService(
+    service = make_requirement_planner_service(
         min_blocking_uncovered_run_units=1,
         max_uncovered_unit_fraction=0.34,
         include_source_image=False,
@@ -618,7 +618,7 @@ async def test_concurrent_requests_keep_cloud_consent_isolated() -> None:
         [valid_payload(bad_source=True)] * 4,
     )
     fallback = ScriptedProvider(PlannerProviderKind.GEMINI_FLASH_LITE, [valid_payload()])
-    service = RequirementPlannerService(
+    service = make_requirement_planner_service(
         min_blocking_uncovered_run_units=1,
         max_uncovered_unit_fraction=0.34,
         include_source_image=False,
@@ -664,7 +664,7 @@ async def test_fallback_is_conditional_and_failure_stops_at_review() -> None:
         [PlannerProviderError(PlannerAttemptOutcome.DEADLINE_EXCEEDED)],
     )
     unused_fallback = ScriptedProvider(PlannerProviderKind.GEMINI_FLASH_LITE, [valid_payload()])
-    deadline_result = await RequirementPlannerService(
+    deadline_result = await make_requirement_planner_service(
         min_blocking_uncovered_run_units=1,
         max_uncovered_unit_fraction=0.34,
         include_source_image=False,
@@ -689,7 +689,7 @@ async def test_fallback_is_conditional_and_failure_stops_at_review() -> None:
         PlannerProviderKind.GEMINI_FLASH_LITE,
         [PlannerProviderError(PlannerAttemptOutcome.RATE_LIMITED)],
     )
-    failed_result = await RequirementPlannerService(
+    failed_result = await make_requirement_planner_service(
         min_blocking_uncovered_run_units=1,
         max_uncovered_unit_fraction=0.34,
         include_source_image=False,
@@ -756,7 +756,7 @@ class OverlapProvider(ScriptedProvider):
 @pytest.mark.asyncio
 async def test_distinct_planner_requests_execute_non_sequentially() -> None:
     qwen = OverlapProvider()
-    service = RequirementPlannerService(
+    service = make_requirement_planner_service(
         min_blocking_uncovered_run_units=1,
         max_uncovered_unit_fraction=0.34,
         include_source_image=False,
@@ -802,7 +802,7 @@ async def test_absolute_deadline_starts_before_planner_queue_wait() -> None:
 
     qwen = QueuedProvider()
     planner_timeout = 0.5
-    service = RequirementPlannerService(
+    service = make_requirement_planner_service(
         min_blocking_uncovered_run_units=1,
         max_uncovered_unit_fraction=0.34,
         include_source_image=False,
@@ -852,7 +852,7 @@ async def test_queue_wait_expires_at_work_cutoff_without_provider_dispatch() -> 
             )
 
     qwen = BlockingProvider()
-    service = RequirementPlannerService(
+    service = make_requirement_planner_service(
         min_blocking_uncovered_run_units=1,
         max_uncovered_unit_fraction=0.34,
         include_source_image=False,
@@ -889,7 +889,7 @@ async def test_work_cutoff_prevents_retry_and_fallback_dispatch() -> None:
 
     qwen = LateFailureProvider(PlannerProviderKind.QWEN, [])
     fallback = ScriptedProvider(PlannerProviderKind.GEMINI_FLASH_LITE, [valid_payload()])
-    service = RequirementPlannerService(
+    service = make_requirement_planner_service(
         min_blocking_uncovered_run_units=1,
         max_uncovered_unit_fraction=0.34,
         include_source_image=False,
@@ -1041,7 +1041,7 @@ async def test_repair_after_a_catch_all_receives_feedback_and_completes() -> Non
         return await original_complete(**kwargs)
 
     qwen.complete = recording_complete  # type: ignore[method-assign]
-    result = await RequirementPlannerService(
+    result = await make_requirement_planner_service(
         min_blocking_uncovered_run_units=1,
         max_uncovered_unit_fraction=0.34,
         qwen=qwen,
@@ -1068,7 +1068,7 @@ async def test_advisory_findings_are_counted_without_blocking_or_retrying() -> N
     reply["non_visual"] = []
     qwen = ScriptedProvider(PlannerProviderKind.QWEN, [json.dumps(reply)])
 
-    result = await RequirementPlannerService(
+    result = await make_requirement_planner_service(
         min_blocking_uncovered_run_units=1,
         max_uncovered_unit_fraction=0.34,
         qwen=qwen,
@@ -1096,7 +1096,7 @@ async def test_non_default_atomic_unit_limit_changes_the_blocking_decision() -> 
             "non_visual": [],
         }
     )
-    lenient = await RequirementPlannerService(
+    lenient = await make_requirement_planner_service(
         min_blocking_uncovered_run_units=1,
         max_uncovered_unit_fraction=0.34,
         qwen=ScriptedProvider(PlannerProviderKind.QWEN, [reply]),
@@ -1105,7 +1105,7 @@ async def test_non_default_atomic_unit_limit_changes_the_blocking_decision() -> 
         primary_repair_attempts=0,
         max_attempts=4,
     ).plan(invocation())
-    strict = await RequirementPlannerService(
+    strict = await make_requirement_planner_service(
         min_blocking_uncovered_run_units=1,
         max_uncovered_unit_fraction=0.34,
         qwen=ScriptedProvider(PlannerProviderKind.QWEN, [reply, reply]),
@@ -1133,7 +1133,7 @@ def test_planner_service_rejects_invalid_profile_values(
     include_source_image: Any, units: Any, message: str
 ) -> None:
     with pytest.raises((TypeError, ValueError), match=message):
-        RequirementPlannerService(
+        make_requirement_planner_service(
             min_blocking_uncovered_run_units=1,
             max_uncovered_unit_fraction=0.34,
             qwen=ScriptedProvider(PlannerProviderKind.QWEN, []),
@@ -1164,7 +1164,7 @@ async def test_c06_tags_complete_from_one_segment_indexed_reply() -> None:
             "non_visual": [],
         }
     )
-    result = await RequirementPlannerService(
+    result = await make_requirement_planner_service(
         min_blocking_uncovered_run_units=1,
         max_uncovered_unit_fraction=0.34,
         qwen=ScriptedProvider(PlannerProviderKind.QWEN, [reply]),

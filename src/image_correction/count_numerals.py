@@ -6,6 +6,11 @@ does not produce is never read. A reader is independent of the others (I2): it r
 alone and a span it cannot read is skipped and marks its reading incomplete; it never hides
 another numeral and never guesses a value.
 
+Enabled word-numeral readers (R-255): ``configs/languages/numerals.json`` ``enabled_languages``
+names the readers that run, a subset of ``SUPPORTED_LANGUAGES``; a reader outside the set
+reads nothing, so a text in its language stays unread and is never typed. The multi-word
+numeral masking that protects the English reader keeps every spaced table (stricter).
+
 Supported word-numeral readers (``SUPPORTED_LANGUAGES``): Vietnamese, Indonesian, Russian
 (nominative), German, Spanish, Portuguese, Italian, French (incl. Belgian/Swiss forms), native
 Korean, native Japanese (``hitotsu`` series) and Thai. English word numerals live in
@@ -41,6 +46,8 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Final, NamedTuple
+
+from image_correction.language_tables import active_numeral_languages
 
 # Protocol-bound parser bound shared with ``add_counts.COUNT_VALUE_MAX``: the tables stop here.
 _MAX_NUMBER: Final = 999
@@ -1076,7 +1083,7 @@ def _read_spaced_together(text: str) -> WordReading:
     """
 
     words = [token.word for token in _tokens(text)]
-    scans = [_scan(lexicon, words) for lexicon in _LEXICONS.values()]
+    scans = [_scan(lexicon, words) for lexicon in _enabled_lexicons().values()]
     spans = [(start, end) for scan in scans for start, end, _ in scan.items]
 
     def inside(start: int, end: int) -> bool:
@@ -1359,6 +1366,17 @@ WORD_READERS: Final[Mapping[str, Callable[[str], WordReading]]] = MappingProxyTy
 )
 
 
+def enabled_numeral_languages() -> tuple[str, ...]:
+    """The word-numeral readers that run (``configs/languages/numerals.json``)."""
+
+    return active_numeral_languages(frozenset(WORD_READERS)).enabled_languages
+
+
+def _enabled_lexicons() -> Mapping[str, _Lexicon]:
+    enabled = enabled_numeral_languages()
+    return {code: lexicon for code, lexicon in _LEXICONS.items() if code in enabled}
+
+
 def phrase_value(code: str, words: Sequence[str]) -> int | None:
     """The value of ``words`` when they are exactly one numeral of a spaced language, else None.
 
@@ -1366,7 +1384,7 @@ def phrase_value(code: str, words: Sequence[str]) -> int | None:
     multiplier are not in the table, so they read as ``None``.
     """
 
-    lexicon = _LEXICONS.get(code)
+    lexicon = _enabled_lexicons().get(code)
     if lexicon is None:
         return None
     return lexicon.table.get(tuple(_LETTER_RUN.findall(" ".join(words))))
@@ -1381,6 +1399,8 @@ def numeral_prefix(code: str, text: str) -> tuple[int, int] | None:
     reads the native series, Thai any table spelling.
     """
 
+    if code not in enabled_numeral_languages():
+        return None
     if code == "ko":
         for form, number, _ in _KO_FORMS:
             if text.startswith(form):
@@ -1449,8 +1469,9 @@ def read_word_numerals(text: str) -> WordReading:
     complete = (
         spaced.complete and _CHAR_MULTIPLIER.search(unicodedata.normalize("NFKC", text)) is None
     )
+    enabled = enabled_numeral_languages()
     for code, reader in WORD_READERS.items():
-        if code in _LEXICONS:
+        if code in _LEXICONS or code not in enabled:
             continue
         reading = reader(text)
         values.extend(reading.values)
@@ -1466,6 +1487,7 @@ __all__ = [
     "THAI_SCALES",
     "WORD_READERS",
     "WordReading",
+    "enabled_numeral_languages",
     "fold_text",
     "korean_numeral",
     "mask_foreign_numeral_runs",

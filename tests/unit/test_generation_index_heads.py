@@ -24,13 +24,13 @@ from hypothesis import strategies as st
 
 from image_correction import generation_keyword_gate as gate
 from image_correction.generation_index_heads import (
-    COVERED_LANGUAGES,
-    INDEX_CONCEPTS,
-    SUBJECT_PREPOSITIONS,
     HeadForm,
     all_forms,
+    covered_languages,
     german_transliteration,
+    index_concepts,
     parse_forms,
+    subject_preposition_table,
     subject_prepositions,
 )
 from image_correction.generation_keyword_gate import (
@@ -40,6 +40,11 @@ from image_correction.generation_keyword_gate import (
 from image_correction.prompts import PromptEnvelope
 from image_correction.requirement_ledger import RequirementLedger
 from tests.unit.test_generation_retrieval_attacks import Item, _prose, _set
+
+# The committed tables of ``configs/languages/keyword_gate.json`` (test-only snapshots).
+COVERED_LANGUAGES = covered_languages()
+INDEX_CONCEPTS = index_concepts()
+SUBJECT_PREPOSITIONS = subject_preposition_table()
 
 # A capitalised cardinal of the gate's lists for each language ("Zwei", "Hai").
 _NUMBERS = {

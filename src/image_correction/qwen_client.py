@@ -226,12 +226,12 @@ class QwenClientConfig:
     runtime: VlmRuntime
     stage_role: VlmStageRole
     request: VlmRequestParameters
-    timeout_seconds: float = 60.0
-    max_response_bytes: int = 1_048_576
-    max_image_bytes: int = 16_777_216
-    max_total_image_bytes: int = 67_108_864
-    transport_retries: int = 0
-    allow_remote_endpoint: bool = False
+    timeout_seconds: float
+    max_response_bytes: int
+    max_image_bytes: int
+    max_total_image_bytes: int
+    transport_retries: int
+    allow_remote_endpoint: bool
     # Resolved, preflighted CA bundle (``vision.tls_ca_bundle_file``); None keeps the
     # default trust store.
     tls_ca_bundle: Path | None = None

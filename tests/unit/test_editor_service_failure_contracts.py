@@ -26,7 +26,6 @@ from image_correction.config import (
 from image_correction.editor_client import _request_metadata
 from image_correction.editor_service import (
     EditorManagedService,
-    EditorServiceConfig,
     _registry_factory_from_settings,
     create_editor_app,
     editor_resource_envelope_from_settings,
@@ -51,6 +50,7 @@ from image_correction.local_editor import (
 )
 from image_correction.paths import ProjectPaths
 from image_correction.resource_envelope import DeviceMemory, HostMemory, ResourceInventory
+from tests.config_factories import make_editor_service_config
 
 
 def _ample_resource_probe(_timeout: float, include_gpus: bool) -> ResourceInventory:
@@ -186,7 +186,7 @@ def cleanup_fail_service(observer: Callable[[object], None] | None = None) -> Ed
         return registry
 
     return EditorManagedService(
-        EditorServiceConfig(
+        make_editor_service_config(
             max_image_bytes=1_000_000,
             max_image_pixels=1_000_000,
             max_request_body_bytes=2_000_000,
@@ -224,7 +224,7 @@ def test_service_construction_rejects_unproven_capacity_and_bad_qualification() 
         registry.register(CleanupFailBackend())
         return registry
 
-    config = EditorServiceConfig(
+    config = make_editor_service_config(
         max_image_bytes=1_000,
         max_image_pixels=1_000,
         max_request_body_bytes=2_000,

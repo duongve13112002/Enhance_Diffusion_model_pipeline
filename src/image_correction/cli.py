@@ -190,7 +190,15 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Load the configured Hugging Face token only if a model download is required",
     )
-    bootstrap.add_argument("--build-jobs", type=int, default=2)
+    bootstrap.add_argument(
+        "--build-jobs", type=int, default=2, help="Parallel jobs of a source build (default 2)"
+    )
+    bootstrap.add_argument(
+        "--build-timeout-seconds",
+        type=float,
+        default=1_800.0,
+        help="Deadline of a source build in seconds (default 1800)",
+    )
     bootstrap.add_argument(
         "--cuda-architecture",
         action="append",
@@ -782,6 +790,7 @@ def _qwen_bootstrap(args: argparse.Namespace) -> int:
                     target,
                     allow_network=bool(args.download),
                     parallel_jobs=args.build_jobs,
+                    timeout_seconds=args.build_timeout_seconds,
                     cuda_architectures=tuple(args.cuda_architecture),
                 ),
             ).build()

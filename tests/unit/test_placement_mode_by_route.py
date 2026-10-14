@@ -138,16 +138,17 @@ def test_a_non_default_entry_reaches_the_verification(policy: str) -> None:
     assert (verification.policy, verification.timeout_seconds) == (policy, TIMEOUT)
 
 
-def test_an_empty_map_is_left_out_of_the_dump_and_the_frozen_behaviour_holds() -> None:
+def test_an_empty_map_is_declared_in_the_dump_and_the_frozen_behaviour_holds() -> None:
     payload = dumped()
     add_block(payload)["placement_mode_by_route"] = {}
-    del add_block(payload)["editor_placed"]
+    add_block(payload)["editor_placed"] = None
     settings = RuntimeSettings.model_validate(payload)
     assert settings.correction is not None and not settings.correction.editor_placed_mode
-    assert "placement_mode_by_route" not in add_block(settings.model_dump(mode="python"))
-    # A stored dump that predates the key still validates.
+    assert add_block(settings.model_dump(mode="python"))["placement_mode_by_route"] == {}
+    # R-255: a stored dump that predates the key is refused, not silently defaulted.
     del add_block(payload)["placement_mode_by_route"]
-    RuntimeSettings.model_validate(payload)
+    with pytest.raises(ValueError, match="declare every setting explicitly"):
+        RuntimeSettings.model_validate(payload)
 
 
 @pytest.mark.parametrize(
@@ -223,8 +224,12 @@ def test_the_declaration_helper_names_the_profile_mode_and_any_entry() -> None:
         "max_placement_context_bytes": None,
         "review_page_enabled": False,
         "review_page_name": "page.html",
+        "placement_mode": "boxes",
+        "placement_fallback": "primary_only",
+        "placement_mode_by_route": {},
+        "editor_placed": None,
     }
-    block = {"timeout_seconds": 1.0}
+    block = {"timeout_seconds": 1.0, "pass_policy": "unverified"}
     assert not AutomaticAddSettings.model_validate(base).declares_editor_placed
     mapped = AutomaticAddSettings.model_validate(
         {**base, "placement_mode_by_route": {"a": "editor_placed"}, "editor_placed": block}

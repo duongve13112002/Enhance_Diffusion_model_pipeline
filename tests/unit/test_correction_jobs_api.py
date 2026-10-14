@@ -27,7 +27,6 @@ from image_correction.candidate_coordinator import (
     CandidateReviewDecision,
     CandidateRoute,
 )
-from image_correction.correction_api import CorrectionApiLimits
 from image_correction.correction_jobs import (
     CorrectionArtifactKind,
     CorrectionAuthorizationRecord,
@@ -47,11 +46,12 @@ from image_correction.correction_runtime import (
     CorrectionRuntimeError,
 )
 from image_correction.deterministic_composite import PreservationStrategyName
+from tests.config_factories import make_correction_api_limits, make_correction_app
 
 
 def api_limits(*, concurrent: int = 2, queued: int = 2) -> CorrectionJobsApiLimits:
     return CorrectionJobsApiLimits(
-        multipart=CorrectionApiLimits(
+        multipart=make_correction_api_limits(
             max_metadata_bytes=100_000,
             max_image_bytes=100_000,
             max_total_body_bytes=300_000,
@@ -107,7 +107,6 @@ async def test_service_app_factories_expose_no_documentation_routes(project_tmp:
     """QA P3-2: generated OpenAPI and documentation pages are not served by any service app."""
 
     from image_correction.api import create_app
-    from image_correction.correction_api import create_correction_app
 
     jobs = create_correction_jobs_app(
         runtime=composed_runtime(project_tmp),
@@ -117,7 +116,7 @@ async def test_service_app_factories_expose_no_documentation_routes(project_tmp:
         review_importer=lambda *_args: ("unused", False),
         authorize_request=authorize,
     )
-    for app in (jobs, create_app(), create_correction_app()):
+    for app in (jobs, create_app(), make_correction_app()):
         assert (app.docs_url, app.redoc_url, app.openapi_url) == (None, None, None)
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://test"

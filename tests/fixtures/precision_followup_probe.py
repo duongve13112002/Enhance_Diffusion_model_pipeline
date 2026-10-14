@@ -15,6 +15,7 @@ from PIL import Image
 
 import image_correction
 from image_correction import resources as r
+from tests.config_factories import make_runtime_settings
 
 faulthandler.enable()
 ROOT = Path(__file__).resolve().parents[2]
@@ -42,7 +43,6 @@ def check_startup():
 if case == "sam3_parity":
     from image_correction import sam3_parity as parity
     from image_correction.config import (
-        RuntimeSettings,
         VerificationSettings,
         resolve_runtime_settings,
     )
@@ -52,7 +52,7 @@ if case == "sam3_parity":
     segmentation = type(segmentation).model_validate(
         {**segmentation.model_dump(mode="python"), "allow_tf32": policy}
     )
-    settings = RuntimeSettings(
+    settings = make_runtime_settings(
         profile="precision-followup",
         segmentation=segmentation,
         verification=VerificationSettings.model_validate(verification_settings("trust_all")),

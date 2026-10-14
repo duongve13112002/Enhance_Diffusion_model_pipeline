@@ -204,6 +204,8 @@ def settings(
         retry_ambiguous_outcomes=False,
         gpu_ids=(0,),
         max_gpu_workers=1,
+        placement_fallback="primary_only",
+        relative_count_method="unverified",
     )
 
 

@@ -28,7 +28,6 @@ from image_correction.gpu_lease import (
     gpu_lease_manager_from_settings,
 )
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, JsonDepthError, loads_bounded
-from image_correction.model_artifacts import APPROVED_QWEN_MODEL_ID
 from image_correction.paths import ProjectPaths
 
 from .owned_service_events import StartupReason, emit_failure
@@ -61,20 +60,20 @@ class QwenServerConfig:
     mmproj_path: Path
     thinking: bool
     reasoning_budget_tokens: int
-    host: str = "127.0.0.1"
-    port: int = 8080
-    model_alias: str = APPROVED_QWEN_MODEL_ID
-    context_size: int = 16_384
-    parallel_slots: int = 2
-    gpu_layers: int = 99
-    device: str | None = "CUDA0"
-    image_min_tokens: int = 1_024
-    image_max_tokens: int = 1_024
-    startup_timeout_seconds: float = 120.0
-    shutdown_timeout_seconds: float = 10.0
-    poll_interval_seconds: float = 0.1
-    probe_timeout_seconds: float = 2.0
-    mmproj_offload: bool = True
+    host: str
+    port: int
+    model_alias: str
+    context_size: int
+    parallel_slots: int
+    gpu_layers: int
+    device: str | None
+    image_min_tokens: int
+    image_max_tokens: int
+    startup_timeout_seconds: float
+    shutdown_timeout_seconds: float
+    poll_interval_seconds: float
+    probe_timeout_seconds: float
+    mmproj_offload: bool
     split_mode: str | None = None
     tensor_split: tuple[float, ...] | None = None
     main_gpu: int | None = None

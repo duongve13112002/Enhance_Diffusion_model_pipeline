@@ -46,7 +46,6 @@ from image_correction.editor_contracts import (
 )
 from image_correction.editor_service import (
     EditorManagedService,
-    EditorServiceConfig,
     create_editor_app,
 )
 from image_correction.images_edit_capacity_one_qualification import (
@@ -78,6 +77,7 @@ from image_correction.managed_service_server import (
 )
 from image_correction.openai_images_editor import managed_listener_budget
 from image_correction.qwen21_editor import QWEN21_MODEL_ID
+from tests.config_factories import make_editor_service_config
 
 CAPACITY_ROUTE = "qwen-image-2048-images-edit"
 pytestmark = pytest.mark.usefixtures("stub_served_runtime_metadata")
@@ -158,7 +158,7 @@ def _capacity_one_service(
         return registry
 
     return EditorManagedService(
-        EditorServiceConfig(
+        make_editor_service_config(
             max_image_bytes=400_000,
             max_image_pixels=1_000_000,
             max_request_body_bytes=1_000_000,

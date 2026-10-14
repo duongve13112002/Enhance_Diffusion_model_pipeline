@@ -1,0 +1,16 @@
+{
+  "schema": "numeral-languages-v1",
+  "enabled_languages": [
+    "vi",
+    "id",
+    "ru",
+    "de",
+    "es",
+    "pt",
+    "it",
+    "fr",
+    "th",
+    "ko",
+    "ja"
+  ]
+}

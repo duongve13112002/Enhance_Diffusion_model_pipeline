@@ -544,6 +544,7 @@ def test_max_resolution_revalidates_the_reviewed_source(  # type: ignore[no-unty
             max_final_bytes=1_000_000,
             max_image_pixels=4_194_304,
             candidate_color_metadata=CandidateColorMetadata.UNDECLARED,
+            restore_resample="bicubic",
             max_resolution=max_resolution,
         ),
     )

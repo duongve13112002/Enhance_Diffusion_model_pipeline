@@ -22,13 +22,13 @@ from pydantic import ValidationError
 from image_correction.config import (
     OPENAI_IMAGES_RESTRICTED_LICENSES,
     CorrectionSettings,
-    ExecutionSettings,
     RuntimeSettings,
     canonical_service_endpoint,
     load_runtime_settings,
     served_model_key,
 )
 from image_correction.model_artifacts import APPROVED_VLM_GGUF_IDENTITIES
+from tests.config_factories import make_execution_settings
 
 PROFILE = "configs/linux-h200.yaml"
 KLEIN_ROUTE = "flux2-klein-4b-images-edit"
@@ -826,12 +826,12 @@ def test_execution_topology_invariant(ids: list[int], count_delta: int, worker_d
     kwargs = {"gpu_ids": tuple(ids), "gpu_count": count, "max_gpu_workers": workers}
     if count < 0 or workers < 0:
         with pytest.raises(ValidationError):
-            ExecutionSettings.model_validate(kwargs)
+            make_execution_settings(**kwargs)
     elif valid:
-        assert ExecutionSettings.model_validate(kwargs).gpu_ids == tuple(ids)
+        assert make_execution_settings(**kwargs).gpu_ids == tuple(ids)
     else:
         with pytest.raises(ValidationError):
-            ExecutionSettings.model_validate(kwargs)
+            make_execution_settings(**kwargs)
 
 
 @given(acknowledgement=st.one_of(st.none(), st.text(max_size=48)))

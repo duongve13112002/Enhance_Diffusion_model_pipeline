@@ -34,6 +34,7 @@ from image_correction.requirement_planner import (
     RequirementPlanningInvocation,
     RequirementPlanningResult,
 )
+from tests.config_factories import make_requirement_planner_service
 from tests.unit.test_auto_reference_stage import (
     Harness,
     _auditable_gate_invocation,
@@ -66,7 +67,8 @@ def generation_ledger(prompt: str = PROMPT) -> RequirementLedger:
 
 def coordinator(auditor: ScriptedAuditor, stage: Any = None) -> RequirementAuditCoordinator:
     base = _coordinator(auditor)
-    planner = FailingPlanner(
+    planner = make_requirement_planner_service(
+        FailingPlanner,
         min_blocking_uncovered_run_units=1,
         max_uncovered_unit_fraction=0.34,
         include_source_image=False,

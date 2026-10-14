@@ -170,6 +170,8 @@ def gemini_call_ledger_from_runtime(resolved: ResolvedRuntimeSettings) -> Gemini
     if planner is None:
         raise ValueError("requirement planning is not configured")
     gemini = resolved.settings.editor.gemini
+    # Safety-bound: with no Gemini editor configured nothing charges an image edit, so the
+    # ledger keeps its fixed image-edit ceiling only to validate existing history (R-255).
     image_edit_limit = (
         gemini.max_calls_per_run if gemini is not None else GEMINI_IMAGE_EDIT_CALL_LIMIT
     )
@@ -573,6 +575,7 @@ def placement_limits_from_settings(
         max_box_area_fraction=settings.max_box_area_fraction,
         max_occlusion_fraction=settings.max_occlusion_fraction,
         min_host_contact_fraction=settings.min_host_contact_fraction,
+        host_match_min_iou=settings.host_match_min_iou,
         max_adjacency_gap_fraction=settings.max_adjacency_gap_fraction,
         max_instance_scale_ratio=settings.max_instance_scale_ratio,
         max_schema_repairs=settings.max_schema_repairs,

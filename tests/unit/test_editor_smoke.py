@@ -34,6 +34,7 @@ from image_correction.local_editor import (
 )
 from image_correction.paths import ProjectPaths
 from image_correction.resource_envelope import DeviceMemory, HostMemory, ResourceInventory
+from tests.config_factories import make_sdxl_backend_config
 from tests.support.precision import labelled_owner_marker
 
 
@@ -625,7 +626,7 @@ def test_capability_free_raw_core_makes_one_native_list_call(
         cuda=SimpleNamespace(empty_cache=lambda: None, OutOfMemoryError=RuntimeError),
     )
     backend = SdxlDiffusersBackend(
-        SdxlBackendConfig(
+        make_sdxl_backend_config(
             allow_tf32=False,
             weights_variant="fp16",
             artifact_manifest_path=(

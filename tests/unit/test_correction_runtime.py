@@ -63,11 +63,11 @@ from image_correction.prompts import PromptFormat, PromptRole, build_prompt_enve
 from image_correction.qwen_client import LocalImageAttachment
 from image_correction.requirement_planner import (
     PlannerImage,
-    RequirementPlannerService,
     RequirementPlanningInvocation,
 )
 from image_correction.requirement_runtime import RequirementAuditRuntime
 from image_correction.vlm_prompts import ImageManifestEntry
+from tests.config_factories import make_requirement_planner_service
 from tests.sqlite_support import TEST_SQLITE_POLICY
 
 
@@ -180,6 +180,8 @@ def candidate_settings() -> CandidateCoordinatorSettings:
         retry_ambiguous_outcomes=False,
         gpu_ids=(0,),
         max_gpu_workers=1,
+        placement_fallback="primary_only",
+        relative_count_method="unverified",
     )
 
 
@@ -232,7 +234,7 @@ def composed_runtime(
     allow_cloud: bool = False,
 ) -> DurableCorrectionRuntime:
     store = durable_store(project_tmp)
-    planner = RequirementPlannerService(
+    planner = make_requirement_planner_service(
         min_blocking_uncovered_run_units=1,
         max_uncovered_unit_fraction=0.34,
         include_source_image=False,
