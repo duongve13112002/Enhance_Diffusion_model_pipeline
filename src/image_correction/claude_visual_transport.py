@@ -9,11 +9,11 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Lock
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final, Literal
 
 from image_correction.claude_client import ClaudeImage, ClaudeStageClient, ClaudeStageRequest
 from image_correction.claude_escalation import ClaudeEscalationController, escalation_call_id
-from image_correction.claude_settings import ClaudeEscalationTrigger
+from image_correction.claude_settings import ClaudeEscalationTrigger, ClaudeFallbackTrigger
 from image_correction.qwen_client import InlineImageAttachment, OwnedRawResponse
 from image_correction.visual_verifier import (
     VisualVerificationRequest,
@@ -29,13 +29,69 @@ if TYPE_CHECKING:
     from image_correction.visual_verifier import GenerationVerificationReport
 
 
+# Protocol-bound ledger call-id prefixes: a count reading and an escalated verification of
+# the same request never share a call id.
+_ESCALATION_CALL_PREFIXES: Final = {
+    "verification": "claude-escalation-verify",
+    "count": "claude-count",
+}
+
+
 @dataclass(frozen=True, slots=True)
 class ClaudeVisualEscalationBinding:
-    """Routes a transport's calls through the decision-236 escalation budget."""
+    """Routes a transport's calls through the escalation ledger budget.
+
+    ``role`` is ``verification`` for a decision-236 escalation and ``count`` for the primary
+    Claude count route (R-256, trigger ``primary_count_route``); the client refuses any
+    other pairing of role and trigger. ``role_cap`` caps the job's calls of that role
+    inside the ledger reservation (the count route's per-job cap, decision 318(1)).
+    """
 
     controller: ClaudeEscalationController
     job_id: str
     trigger: ClaudeEscalationTrigger
+    role: Literal["verification", "count"]
+    role_cap: int | None = None
+
+
+def claude_stage_request(
+    call: VisualVerifierCall, escalation: ClaudeVisualEscalationBinding | None
+) -> ClaudeStageRequest:
+    """The Claude request of one visual call: the transport sends it, and a paid batch
+    preflight prices exactly it (``ClaudeStageClient.prepare``) before the first call."""
+
+    # Automatic-reference authority requires a qualified transport handoff. This route
+    # refuses it, preserving mandatory references rather than dropping or directly reading
+    # an AutomaticReferenceImage.
+    if any(not isinstance(image.content, bytes) for image in call.images):
+        raise ValueError("Claude automatic-reference transport is unsupported")
+    images = tuple(
+        ClaudeImage(
+            image.label,
+            image.image_id,
+            image.media_type,
+            image.width,
+            image.height,
+            image.sha256,
+            image.data,
+        )
+        for image in call.images
+    )
+    return ClaudeStageRequest(
+        "verification" if escalation is None else escalation.role,
+        (
+            f"claude-verify:{hashlib.sha256(call.request_id.encode()).hexdigest()}"
+            if escalation is None
+            else escalation_call_id(
+                _ESCALATION_CALL_PREFIXES[escalation.role], escalation.job_id, call.request_id
+            )
+        ),
+        call.prompt_revision,
+        call.system_text,
+        call.user_text,
+        call.response_schema,
+        images,
+    )
 
 
 class ClaudeVisualVerifierTransport:
@@ -70,23 +126,8 @@ class ClaudeVisualVerifierTransport:
             raise ValueError("Request policy forbids cloud verification")
         if call.evidence_source != "claude_live" or call.model_id != self._client.settings.model_id:
             raise ValueError("Claude visual call identity mismatch")
-        # Automatic-reference authority requires a qualified transport handoff.
-        # This new route refuses it, preserving mandatory references rather than
-        # dropping or directly reading an AutomaticReferenceImage.
-        if any(not isinstance(image.content, bytes) for image in call.images):
-            raise ValueError("Claude automatic-reference transport is unsupported")
-        images = tuple(
-            ClaudeImage(
-                image.label,
-                image.image_id,
-                image.media_type,
-                image.width,
-                image.height,
-                image.sha256,
-                image.data,
-            )
-            for image in call.images
-        )
+        escalation = self._escalation
+        request = claude_stage_request(call, escalation)
         task = asyncio.current_task()
         assert task is not None
         with self._lock:
@@ -94,27 +135,15 @@ class ClaudeVisualVerifierTransport:
                 raise ValueError("Claude visual transport is closed")
             self._active[task] = asyncio.get_running_loop()
         try:
-            escalation = self._escalation
-            request = ClaudeStageRequest(
-                "verification",
-                (
-                    f"claude-verify:{hashlib.sha256(call.request_id.encode()).hexdigest()}"
-                    if escalation is None
-                    else escalation_call_id(
-                        "claude-escalation-verify", escalation.job_id, call.request_id
-                    )
-                ),
-                call.prompt_revision,
-                call.system_text,
-                call.user_text,
-                call.response_schema,
-                images,
-            )
             completed = (
                 await self._client.complete(request, dict)
                 if escalation is None
                 else await escalation.controller.complete(
-                    request, dict, job_id=escalation.job_id, trigger=escalation.trigger
+                    request,
+                    dict,
+                    job_id=escalation.job_id,
+                    trigger=escalation.trigger,
+                    role_cap=escalation.role_cap,
                 )
             )
             response = OwnedRawResponse(
@@ -287,7 +316,7 @@ class ClaudeVisualEscalation:
     def per_request(self) -> bool:
         return self._controller.per_request("verification")
 
-    async def window_route(self, job_id: str) -> ClaudeEscalationTrigger | None:
+    async def window_route(self, job_id: str) -> ClaudeFallbackTrigger | None:
         return await self._controller.window_route(job_id, "verification")
 
     async def record_local(self, job_id: str, *, failed: bool) -> None:
@@ -298,7 +327,7 @@ class ClaudeVisualEscalation:
         request: VisualVerificationRequest,
         *,
         job_id: str,
-        trigger: ClaudeEscalationTrigger,
+        trigger: ClaudeFallbackTrigger,
         local_report: VerificationReport | None,
         local_error: VisualVerifierError | None,
         deadline_monotonic: float | None = None,
@@ -324,7 +353,9 @@ class ClaudeVisualEscalation:
             self._controller.client,
             self._evidence,
             allow_cloud=True,
-            escalation=ClaudeVisualEscalationBinding(self._controller, job_id, trigger),
+            escalation=ClaudeVisualEscalationBinding(
+                self._controller, job_id, trigger, "verification"
+            ),
         )
         try:
             verifier = VisualVerifier(self._root, self._settings, transport)
@@ -346,7 +377,7 @@ class ClaudeVisualEscalation:
         claude_request: VisualVerificationRequest,
         report: VerificationReport,
         job_id: str,
-        trigger: ClaudeEscalationTrigger,
+        trigger: ClaudeFallbackTrigger,
         local_report: VerificationReport | None,
         local_error: VisualVerifierError | None,
         local_ran: bool,

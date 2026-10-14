@@ -28,10 +28,14 @@ from image_correction.sam3_contracts import (
     SamResponse,
     SamWorkItem,
 )
+from image_correction.sam3_process import worker_package_root
 from image_correction.sam3_worker_protocol import (
+    WorkerProtocolError,
     batch_payload,
     bounded_responses,
+    check_diagnostic,
     encode_frame,
+    failure_diagnostic,
     parse_responses,
     read_frame,
 )
@@ -82,6 +86,7 @@ def launch_config(root: Path) -> dict[str, object]:
     adapter["snapshot_path"] = str(adapter["snapshot_path"])
     return {
         "project_root": str(root),
+        "package_root": str(worker_package_root()),
         "adapter": adapter,
         "max_image_bytes": 1024,
         "max_frame_bytes": 4096,
@@ -280,6 +285,7 @@ def test_child_failure_is_redacted_and_still_unloads(
     read_ready(output, 1)
     payload = read_frame(output, 4096)
     assert payload["code"] == code
+    assert payload["diagnostic"] == failure_diagnostic(failure)
     assert "private test detail" not in repr(payload)
 
 
@@ -311,7 +317,11 @@ def test_child_rejects_setup_or_protocol_before_runtime_load(
         config["url"] = "https://untrusted.invalid"
     elif invalid == "wrong_venv":
         monkeypatch.setattr(
-            worker, "sys", SimpleNamespace(prefix=str(venv_root), base_prefix=str(venv_root))
+            worker,
+            "sys",
+            SimpleNamespace(
+                prefix=str(venv_root), base_prefix=str(venv_root), stderr=io.StringIO()
+            ),
         )
     elif invalid == "invalid_budget":
         config["max_frame_bytes"] = 0
@@ -394,3 +404,68 @@ def test_entrypoint_establishes_ownership_and_isolates_stdout_before_runtime(
         if platform == "linux":
             assert calls[0] == ("parent_death", 42)
         assert calls[-2:] == [("dup", 1), ("redirect", 2, 1)]
+
+
+def test_child_refuses_another_package_origin_and_logs_only_names(
+    venv_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A child importing another ``image_correction`` than its parent is ``setup_required``
+    before any frame is read; its owned log names the failure without any payload."""
+
+    adapter = FakeAdapter()
+    calls = install_doubles(monkeypatch, adapter)
+    log = io.StringIO()
+    monkeypatch.setattr(worker.sys, "stderr", log)
+    config = launch_config(venv_root)
+    config["package_root"] = str(venv_root)
+    source = io.BytesIO(encode_frame(batch_payload((work_item(),), 1), 4096))
+    output = io.BytesIO()
+    assert worker._run_generation(json.dumps(config), 1, source, output) == 1
+    assert not calls and not adapter.items
+    output.seek(0)
+    payload = read_frame(output, 4096)
+    assert payload["code"] == "setup_required"
+    assert payload["diagnostic"] == "WorkerSetupError:setup_required"
+    assert log.getvalue() == (
+        "sam3_worker_failed code=setup_required error=WorkerSetupError:setup_required\n"
+    )
+    assert source.tell() == 0
+
+
+def test_child_names_a_refused_contract_request_in_its_log(
+    venv_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The live failure class: a batch the child's contract refuses is ``runtime_failed``
+    with a named cause in the owned log and frame (no request text)."""
+
+    adapter = FakeAdapter()
+    install_doubles(monkeypatch, adapter)
+    log = io.StringIO()
+    monkeypatch.setattr(worker.sys, "stderr", log)
+    batch = batch_payload((work_item(),), 1)
+    batch["items"][0]["request"]["schema_version"] = "9.9"
+    source = io.BytesIO(encode_frame(batch, 4096))
+    output = io.BytesIO()
+    assert worker._run_generation(json.dumps(launch_config(venv_root)), 1, source, output) == 1
+    output.seek(0)
+    payload = read_frame(output, 4096)
+    assert payload["code"] == "runtime_failed"
+    assert payload["diagnostic"] == "WorkerProtocolError<-ValidationError"
+    assert "error=WorkerProtocolError<-ValidationError" in log.getvalue()
+    assert "cup" not in log.getvalue() and "9.9" not in log.getvalue()
+
+
+def test_failure_diagnostic_names_only_and_parent_refuses_other_text() -> None:
+    class OddError(RuntimeError):
+        code = "Not A Code"
+
+    assert failure_diagnostic(OddError("secret")) == "OddError"
+    assert failure_diagnostic(Sam3AdapterError("inference_failed", "secret")) == (
+        "Sam3AdapterError:inference_failed"
+    )
+    unnamed = type("Ünnamed", (RuntimeError,), {})
+    assert failure_diagnostic(unnamed("secret")) == "unnamed"
+    assert check_diagnostic("unnamed") == "unnamed"
+    for value in ("", "a b", "Error: secret", "X" * 65, None, 1, "A:b<-C<-D"):
+        with pytest.raises(WorkerProtocolError):
+            check_diagnostic(value)

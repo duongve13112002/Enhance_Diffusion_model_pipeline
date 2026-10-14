@@ -6,7 +6,7 @@ import math
 import re
 from collections.abc import Mapping
 from pathlib import PurePosixPath
-from typing import Annotated, Literal, Self
+from typing import Annotated, Final, Literal, Self
 from urllib.parse import urlsplit
 
 from pydantic import (
@@ -30,33 +30,55 @@ CLAUDE_PROVIDER_ID = "claude-api"
 # Evaluation roles (decision 189): lifetime budgets bound into the ledger budget hash.
 ClaudeRole = Literal["planner", "audit", "verification"]
 CLAUDE_ROLES: tuple[ClaudeRole, ...] = ("planner", "audit", "verification")
-# Escalation (decision 236). Safety-bound: the only admitted model. Every call count, error
-# stop and the rolling window length are the user's configured values (decisions 312c, 314(1),
-# R-254), not source constants: the budget and ledger fields below have no default and no
-# upper bound; the USD guard is the spend cap.
-CLAUDE_ESCALATION_MODEL_ID = "claude-haiku-5-5"
+# Escalation (decision 236). The admitted models are the profile's ``claude.approved_model_ids``
+# (decision 316(3)), each with a USD price row. Every call count, error stop and the rolling
+# window length are the user's configured values (decisions 312c, 314(1), R-254), not source
+# constants: the budget and ledger fields below have no default and no upper bound; the USD
+# guard is the spend cap.
 # Storage-bound: the failure-rate window sizes are bound as SQLite integer parameters, so the
 # upper limit is the signed 64-bit range, not a policy ceiling (decision 315).
 CLAUDE_ESCALATION_STORAGE_BOUND = 2**63 - 1
-ClaudeEscalationRole = Literal["planner", "prompt_enhancement", "verification", "audit"]
+# ``count`` is the primary Claude count route (R-256, decision 316(3)): one labelled reading
+# per COUNT row, never a fallback of a local call.
+ClaudeEscalationRole = Literal["planner", "prompt_enhancement", "verification", "count", "audit"]
 CLAUDE_ESCALATION_ROLES: tuple[ClaudeEscalationRole, ...] = (
     "planner",
     "prompt_enhancement",
     "verification",
+    "count",
     "audit",
 )
 # Roles the ledger may record for an escalation call; audit is refused (R-093, 202j).
-ClaudeCallRole = Literal["planner", "audit", "verification", "prompt_enhancement"]
+ClaudeCallRole = Literal["planner", "audit", "verification", "prompt_enhancement", "count"]
 CLAUDE_ESCALATION_CALL_ROLES: tuple[ClaudeCallRole, ...] = (
     "planner",
     "prompt_enhancement",
     "verification",
+    "count",
 )
-ClaudeEscalationTrigger = Literal["per_request", "failure_rate_window"]
+ClaudeEscalationTrigger = Literal["per_request", "failure_rate_window", "primary_count_route"]
+# The decision-236 fallback triggers: every escalation label except the count route's.
+ClaudeFallbackTrigger = Literal["per_request", "failure_rate_window"]
 CLAUDE_ESCALATION_TRIGGERS: tuple[ClaudeEscalationTrigger, ...] = (
     "per_request",
     "failure_rate_window",
+    "primary_count_route",
 )
+# Safety-bound pairing (decision 316(3), CR6): the count role is admitted only under the
+# primary-count-route label, and that label only for the count role, so a count reading can
+# never be spent as, or mistaken for, a fallback escalation.
+CLAUDE_COUNT_ROLE: Final = "count"
+CLAUDE_COUNT_TRIGGER: Final = "primary_count_route"
+
+
+def escalation_label_admitted(role: str, trigger: str) -> bool:
+    """Whether ``trigger`` may label an escalation call of ``role`` (the CR6 pairing)."""
+
+    if role not in CLAUDE_ESCALATION_CALL_ROLES or trigger not in CLAUDE_ESCALATION_TRIGGERS:
+        return False
+    return (role == CLAUDE_COUNT_ROLE) == (trigger == CLAUDE_COUNT_TRIGGER)
+
+
 # Protocol-bound shapes: a calendar month key and a Claude model id.
 CLAUDE_USD_MONTH = re.compile(r"\d{4}-(?:0[1-9]|1[0-2])")
 CLAUDE_MODEL_ID = re.compile(r"claude-[a-z0-9.-]{3,64}")
@@ -155,6 +177,8 @@ class ClaudeEscalationRoles(ClaudeConfigModel):
     planner: ClaudeRoleSwitch
     prompt_enhancement: ClaudeRoleSwitch
     verification: ClaudeRoleSwitch
+    # The primary Claude count route (R-256); on exactly when count_verification uses claude.
+    count: ClaudeRoleSwitch
     audit: ClaudeRoleSwitch
 
     @model_validator(mode="after")
@@ -300,10 +324,12 @@ class ClaudeEscalationBudget(ClaudeConfigModel):
 
 
 class ClaudeEscalationSettings(ClaudeConfigModel):
-    """Explicit, labelled escalation to Claude Haiku 5.5 when the local VLM fails."""
+    """Explicit, labelled Claude calls: escalation when the local VLM fails (decision 236) and
+    the primary count route (R-256), under one ledger budget."""
 
     enabled: StrictBool
-    model_id: Literal["claude-haiku-5-5"]
+    # One of ``claude.approved_model_ids`` with a price row (checked by ClaudeSettings).
+    model_id: str = Field(pattern=r"^claude-[a-z0-9.-]{3,64}$")
     roles: ClaudeEscalationRoles
     triggers: ClaudeEscalationTriggers
     budget: ClaudeEscalationBudget
@@ -320,7 +346,16 @@ class ClaudeEscalationSettings(ClaudeConfigModel):
                 if role != "audit"
             ):
                 raise ValueError("enabled Claude escalation requires an explicit role")
-            if not (self.triggers.per_request.enabled or self.triggers.failure_rate_window.enabled):
+            # The count role carries its own label (primary_count_route); every other role
+            # needs an explicit trigger.
+            fallback_roles = any(
+                getattr(self.roles, role).enabled
+                for role in CLAUDE_ESCALATION_ROLES
+                if role not in {"audit", CLAUDE_COUNT_ROLE}
+            )
+            if fallback_roles and not (
+                self.triggers.per_request.enabled or self.triggers.failure_rate_window.enabled
+            ):
                 raise ValueError("enabled Claude escalation requires an explicit trigger")
         return self
 
@@ -347,10 +382,15 @@ def _under(value: str, directory: str) -> None:
 class ClaudeSettings(ClaudeConfigModel):
     enabled: StrictBool = False
     model_id: str = Field(pattern=r"^claude-[a-z0-9.-]{3,64}$")
+    # The user's approved Claude identities (decision 316(3), N088 G5): the client model, the
+    # escalation model and the count model must each be one of these and have a price row.
+    approved_model_ids: Annotated[tuple[str, ...], Field(min_length=1)]
     api_key_file: str = Field(min_length=1, max_length=512, repr=False)
     base_url: str | None
     request_timeout_seconds: StrictFloat = Field(gt=0, le=600)
-    sdk_max_retries: Literal[0]
+    # Anthropic SDK retries per logical call (decision 321(2): configurable, default 0). The
+    # ledger reserves 1 + this many calls and worst cases for every call before it is sent.
+    sdk_max_retries: StrictInt = Field(ge=0)
     max_attempts_per_call: Literal[1]
     max_response_bytes: StrictInt = Field(ge=1, le=1_048_576)
     max_prompt_bytes: StrictInt = Field(ge=1, le=1_048_576)
@@ -373,7 +413,22 @@ class ClaudeSettings(ClaudeConfigModel):
     evidence_directory: str = Field(min_length=1, max_length=512)
     escalation: ClaudeEscalationSettings
 
-    @field_validator("sdk_max_retries", "max_attempts_per_call", mode="before")
+    @field_validator("approved_model_ids")
+    @classmethod
+    def approved_ids(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        if any(not CLAUDE_MODEL_ID.fullmatch(model) for model in value):
+            raise ValueError("claude.approved_model_ids entries must be Claude model ids")
+        if len(set(value)) != len(value):
+            raise ValueError("claude.approved_model_ids must not repeat a model")
+        return value
+
+    @property
+    def attempts_per_call(self) -> int:
+        """HTTP attempts one logical call may make (the SDK's first try plus its retries)."""
+
+        return 1 + self.sdk_max_retries
+
+    @field_validator("max_attempts_per_call", mode="before")
     @classmethod
     def integer_protocol_values(cls, value: object) -> object:
         if type(value) is not int:
@@ -429,8 +484,19 @@ class ClaudeSettings(ClaudeConfigModel):
             self.roles.verification.enabled or escalation.allows("verification")
         ) and self.max_images < 2:
             raise ValueError("Claude verification requires room for SOURCE and CANDIDATE")
+        if self.model_id not in self.approved_model_ids:
+            raise ValueError("claude.model_id is not in claude.approved_model_ids")
+        if escalation.model_id not in self.approved_model_ids:
+            raise ValueError("claude.escalation.model_id is not in claude.approved_model_ids")
         if escalation.enabled and self.model_id != escalation.model_id:
-            raise ValueError("Claude escalation requires claude.model_id claude-haiku-5-5")
+            raise ValueError("Claude escalation requires claude.model_id equal to its model_id")
+        if escalation.enabled and escalation.budget.max_calls_per_job < self.attempts_per_call:
+            # Decision 321(2): one call reserves 1 + sdk_max_retries; a smaller per-job cap
+            # could never admit a call.
+            raise ValueError(
+                "claude.escalation.budget.max_calls_per_job cannot hold one call with its "
+                "sdk_max_retries"
+            )
         # Every Claude call is priced into the monthly credit (decision 301b), so the enabled
         # model needs a price row whatever the call's purpose.
         if self.enabled and self.model_id not in escalation.budget.usd.prices_usd_per_mtok:

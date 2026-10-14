@@ -12,7 +12,7 @@ from image_correction.claude_escalation import ClaudeEscalationController, escal
 from image_correction.claude_settings import (
     CLAUDE_PROVIDER_ID,
     CLAUDE_RUNTIME_REVISION,
-    ClaudeEscalationTrigger,
+    ClaudeFallbackTrigger,
 )
 from image_correction.requirement_ledger import (
     PlannerAttemptKind,
@@ -117,7 +117,7 @@ class ClaudeEscalationPlannerProvider:
     """FALLBACK Claude planner (plus one REPAIR when allowed) bound to one trigger label."""
 
     def __init__(
-        self, controller: ClaudeEscalationController, trigger: ClaudeEscalationTrigger
+        self, controller: ClaudeEscalationController, trigger: ClaudeFallbackTrigger
     ) -> None:
         self._controller = controller
         self._trigger = trigger
@@ -201,5 +201,5 @@ class ClaudePlannerEscalation:
     async def record_local(self, job_id: str, *, failed: bool) -> None:
         await self._controller.record_local(job_id, "planner", failed=failed)
 
-    def provider(self, trigger: ClaudeEscalationTrigger) -> ClaudeEscalationPlannerProvider:
+    def provider(self, trigger: ClaudeFallbackTrigger) -> ClaudeEscalationPlannerProvider:
         return ClaudeEscalationPlannerProvider(self._controller, trigger)

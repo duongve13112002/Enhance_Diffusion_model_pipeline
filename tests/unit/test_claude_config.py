@@ -104,15 +104,28 @@ def test_every_config_leaf_has_override_and_refusal(key: str) -> None:
 @pytest.mark.parametrize(
     "key,value",
     [
-        ("sdk_max_retries", 1),
+        ("sdk_max_retries", -1),
         ("sdk_max_retries", False),
+        ("sdk_max_retries", "1"),
         ("max_attempts_per_call", 2),
         ("max_attempts_per_call", True),
     ],
 )
-def test_one_attempt_no_retry_are_protocol_refusals(key: str, value: Any) -> None:
+def test_one_attempt_and_an_invalid_retry_count_are_refused(key: str, value: Any) -> None:
     raw = profile()
     raw[key] = value
+    with pytest.raises(ValidationError):
+        ClaudeSettings.model_validate(raw)
+
+
+@pytest.mark.parametrize("retries", [1, 3])
+def test_sdk_retries_are_a_profile_value_reserved_per_call(retries: int) -> None:
+    # Decision 321(2): a non-default retry count loads and every call reserves its worst case.
+    raw = profile()
+    raw["sdk_max_retries"] = retries
+    settings = ClaudeSettings.model_validate(raw)
+    assert (settings.sdk_max_retries, settings.attempts_per_call) == (retries, 1 + retries)
+    raw.pop("sdk_max_retries")
     with pytest.raises(ValidationError):
         ClaudeSettings.model_validate(raw)
 
@@ -188,6 +201,7 @@ def test_every_declared_leaf_has_a_tracked_override_row() -> None:
     covered = (
         set(OVERRIDES)
         | {"enabled", "sdk_max_retries", "max_attempts_per_call", "thinking_budget_tokens"}
+        | {"approved_model_ids"}
         | {"roles.planner_primary.repair_attempts"}
         | {
             f"roles.{role}.enabled"
@@ -198,6 +212,30 @@ def test_every_declared_leaf_has_a_tracked_override_row() -> None:
     )
     # The USD guard leaves (decision 297c) are tracked in test_claude_usd_budget.py.
     assert {item for item in leaves(profile()) if ".budget.usd." not in f".{item}"} == covered
+
+
+def test_approved_model_ids_override_and_refusals() -> None:
+    # Decision 316(3): the approved list replaces the former Haiku-only Literal; a non-default
+    # list admits another approved, priced model and every malformed list is refused.
+    raw = with_price_row(profile(), "claude-sonnet-5-5")
+    raw["model_id"] = "claude-sonnet-5-5"
+    configured = ClaudeSettings.model_validate(raw)
+    assert configured.approved_model_ids == ("claude-haiku-5-5", "claude-sonnet-5-5")
+    assert configured.model_id == "claude-sonnet-5-5"
+    for bad, message in (
+        ([], "at least 1"),
+        (["claude-haiku-5-5"], "claude.model_id is not in claude.approved_model_ids"),
+        (["claude-sonnet-5-5", "claude-sonnet-5-5"], "must not repeat a model"),
+        (["claude-sonnet-5-5", "gpt-5"], "must be Claude model ids"),
+        (["claude-sonnet-5-5", "Claude-Haiku-5-5"], "must be Claude model ids"),
+        ("claude-sonnet-5-5", "tuple"),
+    ):
+        raw["approved_model_ids"] = bad
+        with pytest.raises(ValidationError, match=message):
+            ClaudeSettings.model_validate(raw)
+    del raw["approved_model_ids"]
+    with pytest.raises(ValidationError, match="declare every setting explicitly"):
+        ClaudeSettings.model_validate(raw)
 
 
 @pytest.mark.parametrize("key", ["sqlite_driver", "sqlite_minimum_version", "sqlite_accepted_risk"])

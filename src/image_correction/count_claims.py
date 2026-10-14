@@ -866,11 +866,8 @@ def read_claim(text: str, bound_entities: Sequence[str]) -> CountClaim | None:
     if subject is None or not folded or not _digits_agree(text):
         return None
     claims: set[CountClaim] = set()
-    for code, grammar in GRAMMARS.items():
-        if grammar.spaced:
-            claims.update(_read_spaced(code, grammar, folded, subject))
-        elif _CHAR_SCRIPT.search(folded):
-            claims.update(_read_chars(code, grammar, folded, subject))
+    for found in _claims_by_language(folded, subject).values():
+        claims.update(found)
     if len(claims) != 1:
         return None
     claim = claims.pop()
@@ -878,6 +875,17 @@ def read_claim(text: str, bound_entities: Sequence[str]) -> CountClaim | None:
         # "three" bound to "three red tulips": the entity's own number must be the total.
         return None
     return claim
+
+
+def _claims_by_language(folded: str, subject: _Subject) -> dict[str, set[CountClaim]]:
+    # Each grammar on its own: ``read_claim`` takes the union, ``claim_languages`` the keys.
+    found: dict[str, set[CountClaim]] = {}
+    for code, grammar in GRAMMARS.items():
+        if grammar.spaced:
+            found[code] = _read_spaced(code, grammar, folded, subject)
+        elif _CHAR_SCRIPT.search(folded):
+            found[code] = _read_chars(code, grammar, folded, subject)
+    return found
 
 
 # The numeral and entity slots of a change template.
@@ -1203,8 +1211,20 @@ def read_change(text: str, bound_entities: Sequence[str]) -> int | None:
     if subject is None or subject.value is not None or not folded or not _digits_agree(text):
         return None
     changes: set[int] = set()
+    for found in _changes_by_language(folded, subject).values():
+        changes.update(found)
+    if len(changes) != 1:
+        return None
+    change = changes.pop()
+    return change if abs(change) <= COUNT_VALUE_MAX else None
+
+
+def _changes_by_language(folded: str, subject: _Subject) -> dict[str, set[int]]:
+    # Each language's change forms on their own: signed values per language code.
+    found: dict[str, set[int]] = {}
     for code, forms in CHANGE_FORMS.items():
         grammar = GRAMMARS[code]
+        signed: set[int] = set()
         for form in forms:
             if grammar.spaced:
                 values = _spaced_change(code, grammar, form.slots, folded.split(), subject, None)
@@ -1214,11 +1234,35 @@ def read_change(text: str, bound_entities: Sequence[str]) -> int | None:
                 values = _chars_change(code, grammar, form.slots, squeezed, noun, None)
             else:
                 values = set()
-            changes.update(form.sign * value for value in values)
-    if len(changes) != 1:
-        return None
-    change = changes.pop()
-    return change if abs(change) <= COUNT_VALUE_MAX else None
+            signed.update(form.sign * value for value in values)
+        found[code] = signed
+    return found
+
+
+def claim_languages(text: str, bound_entities: Sequence[str]) -> frozenset[str]:
+    """Every grammar language that, run on its own, reads ``text`` of the bound entity.
+
+    Decision 317(2), pre-mortem flaw 3: the language scope of a count attestation. Each
+    grammar and each language's change forms run independently (the same per-language
+    readers ``read_claim`` and ``read_change`` merge), so a text two grammars read names
+    both. Empty when no grammar reads it, the subject is not exactly one entity or the
+    digits disagree; an empty set never lies inside a qualification (fail closed).
+    """
+
+    subject = _one_subject(bound_entities)
+    folded = _normal(text)
+    if subject is None or not folded or not _digits_agree(text):
+        return frozenset()
+    codes = {code for code, found in _claims_by_language(folded, subject).items() if found}
+    if subject.value is None:
+        codes.update(code for code, found in _changes_by_language(folded, subject).items() if found)
+    return frozenset(codes)
+
+
+def numeral_free_noun(text: str) -> bool:
+    """``text`` names a noun phrase no grammar reads a numeral or comparison in (N2)."""
+
+    return _noun_ok(_normal(text))
 
 
 __all__ = [
@@ -1230,6 +1274,8 @@ __all__ = [
     "ClaimKind",
     "CountClaim",
     "Grammar",
+    "claim_languages",
+    "numeral_free_noun",
     "read_change",
     "read_claim",
 ]

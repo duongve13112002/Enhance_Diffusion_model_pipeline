@@ -346,6 +346,51 @@ execution:
   idle_grace_seconds: 0
   allow_warm_pool: false
   save_artifacts: true
+# R-256 (R3-COUNT-ROUTES, decisions 313, 316, 317, 318): the one count verifier block of
+# generation and correction; required whenever generation_pipeline or correction is set.
+# route: vlm | claude | sam | agreement | none. none (316(2)) runs no count check: no use,
+# no qualification, relative_count.method unverified; every COUNT requirement ends
+# completed_unverified. Any other route needs use and qualification:
+#   qualify_only: the route exists for scripts/count_verifier_qualification.py only; jobs
+#     never attest a count (G17 count_route_unqualified).
+#   attest: binds qualification.report_path (under runs/) and report_sha256 of a passing
+#     report of exactly this route (R-073: hash, schema, recomputed pass, route identity
+#     and per-language scope, 317(2)); verified at load and again at composition.
+# This build attests through route vlm only; claude, sam and agreement readers arrive
+# with R3-COUNT-ROUTES slice 2 (until then they load as qualify_only or are refused).
+# qualification: set_sha256 pins the user-confirmed labelled count set (all zeros = not
+# registered: the runner refuses). Pass rule, run-wide: at least min_cases distinct
+# CANDIDATE images, at most max_false_attestations false attestations over all N, N-1
+# and N+1 probes, no failed call and a negative probe; confidence only sets the reported
+# Clopper-Pearson bound.
+# enforcement (317(1)): qualified_route passes a generation or editor-placed ADD COUNT row
+# only through the route's attestation; verifier_status keeps the verifier's own status
+# (experiments only) and records count_basis verifier_status_unqualified. Correction F4
+# final counts always need the qualified route.
+# relative_count (304, 317(3)): cross_check (method B, production) passes a relative
+# COUNT ("add two more mugs") or removal only when source_counter, a counter other than
+# the route and its agreement members, reads the same SOURCE count M >= 1; unverified
+# (method A, evaluation baseline) names no counter and always ends unverified.
+# sam: present exactly when sam is the route, a member or the source counter. A count
+# query asks for max_count + 1 candidates (at most 127: SAM accepts 128); more than
+# max_count detections give no reading. timeout_seconds is at most 600.
+count_verification:
+  route: vlm
+  use: qualify_only
+  qualification:
+    set_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+    min_cases: 60
+    max_false_attestations: 1
+    confidence: 0.95
+  enforcement:
+    generation: qualified_route
+    editor_placed_add: qualified_route
+  relative_count:
+    method: cross_check
+    source_counter: sam
+  sam:
+    max_count: 127
+    timeout_seconds: 300.0
 correction:
   support_preview:
     envelope_dilation_px: 8
@@ -434,32 +479,6 @@ correction:
     # completed_unverified_only: global edits never auto-pass.
     # structure_verified: needs a qualified, calibrated structural metric set.
     automatic_global_pass: completed_unverified_only
-    # Optional (decision 295 F4, R-073); absent = completed_unverified_only: a job that
-    # needs a final count never auto-passes (G17). count_verified declares this verifier
-    # route qualified to attest counts: a trusted live count reading whose every COUNT
-    # check is a typed match then passes. No route is qualified yet; set it only after
-    # the count-verifier qualification run.
-    # automatic_count_pass: count_verified
-    # R-073 (R3-COUNT-VERIFIER-QUAL, decisions 308, 309): set_sha256 pins the
-    # user-confirmed labelled count set (all zeros = not registered: the runner refuses).
-    # Pass rule, run-wide: at least min_cases distinct CANDIDATE images, at most
-    # max_false_attestations false attestations over all N, N-1 and N+1 probes, no failed
-    # call and a negative probe; per-kind values are reported, not gated. confidence only
-    # sets the reported Clopper-Pearson bound. count_verified also
-    # needs report_path (under runs/) and report_sha256 of a passing report of this exact
-    # verifier route, written by scripts/count_verifier_qualification.py.
-    count_verifier_qualification:
-      set_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
-      min_cases: 60
-      max_false_attestations: 1
-      confidence: 0.95
-    # Required (decision 304, R-253): how a relative COUNT ("add two more mugs") is
-    # verified. sam_cross_check (method B, production): under count_verified, automatic
-    # authorization spends one SAM call counting the source entity (or reuses an equal
-    # count of this job); the candidate passes only if the verifier's SOURCE count equals
-    # that SAM count (at least one) and the candidate count equals it plus k. unverified
-    # (method A, evaluation baseline only): no extra call; the form ends unverified.
-    relative_count_method: sam_cross_check
     # R-193..R-195 (decision 264): automatic ADD placement; selections are recorded as
     # automatic, never as a human attestation; candidates end completed_unverified.
     automatic_add:

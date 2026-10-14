@@ -25,6 +25,8 @@ from typing import Any
 import pytest
 import yaml
 from count_qualification_doubles import (
+    ENGLISH_SIGNATURES,
+    ROUTE_NONE,
     ScriptedVerifier,
     bound_settings,
     cups_case,
@@ -50,12 +52,14 @@ from image_correction.candidate_coordinator import (
 )
 from image_correction.config import (
     ConfigurationError,
+    CountRouteKind,
     CountVerifierQualificationSettings,
     RuntimeSettings,
     load_runtime_settings,
     resolve_runtime_settings,
 )
 from image_correction.correction_jobs import CorrectionJobState
+from image_correction.count_claims import claim_languages
 from image_correction.count_observation import (
     CountBound,
     CountDirection,
@@ -66,12 +70,18 @@ from image_correction.count_qualification import (
     KIND_REVISIONS,
     SET_SCHEMA,
     UNREGISTERED_SHA256,
+    AcceptedMatch,
+    AgreementReading,
     CountKind,
     CountQualificationError,
     CountQualificationReport,
+    CountReading,
     CountVerifierSet,
+    MemberReading,
     QualifiedCountRoute,
     QualifiedKind,
+    SamCountReading,
+    SamTrialReading,
     Thresholds,
     Trial,
     TrialRow,
@@ -121,7 +131,7 @@ def registered(
 
 def pinned(count_set: CountVerifierSet, **thresholds: Any) -> RuntimeSettings:
     block = {"set_sha256": set_digest(count_set), **(LENIENT | thresholds)}
-    return with_block(dev(), count_verifier_qualification=block)
+    return with_block(dev(), qualification=block)
 
 
 def qualify(
@@ -150,17 +160,17 @@ def qualify(
 def bind(
     settings: RuntimeSettings, root: Path, report: CountQualificationReport
 ) -> RuntimeSettings:
-    """Write ``report`` under runs/ and bind it with ``count_verified`` (test-only)."""
+    """Write ``report`` under runs/ and bind it with ``use: attest`` (test-only)."""
 
     target = root / REPORT
     target.unlink(missing_ok=True)
     digest = write_report(report, target)
-    block = settings.correction.review.count_verifier_qualification  # type: ignore[union-attr]
+    block = settings.count_verification.qualification  # type: ignore[union-attr]
     assert block is not None
     return with_block(
         settings,
-        automatic_count_pass="count_verified",
-        count_verifier_qualification=block.model_dump(mode="python")
+        use="attest",
+        qualification=block.model_dump(mode="python")
         | {"report_path": REPORT, "report_sha256": digest},
     )
 
@@ -616,9 +626,7 @@ def test_the_run_refuses_before_any_call(project_tmp: Path, damage: str, message
     settings = pinned(count_set)
     source = project_tmp / count_set.cases[1].source_image
     if damage == "unregistered":
-        settings = with_block(
-            dev(), count_verifier_qualification={"set_sha256": UNREGISTERED_SHA256, **LENIENT}
-        )
+        settings = with_block(dev(), qualification={"set_sha256": UNREGISTERED_SHA256, **LENIENT})
     elif damage == "other_set":
         settings = pinned(count_set.model_copy(update={"set_id": "other"}))
     elif damage == "altered_image":
@@ -633,7 +641,7 @@ def test_the_run_refuses_before_any_call(project_tmp: Path, damage: str, message
         count_set = CountVerifierSet.model_validate(document)
         settings = pinned(count_set)
     elif damage == "no_block":
-        settings = with_block(dev(), count_verifier_qualification=None)
+        settings = with_block(dev(), **ROUTE_NONE)
     verifier = ScriptedVerifier(truth)
     with pytest.raises(CountQualificationError, match=message):
         qualify(project_tmp, settings, count_set, verifier)
@@ -871,6 +879,22 @@ def provenance(
     )
 
 
+# Test-only claims of distinct language sets (317(2)): English words, spaced digits (nine
+# grammars), an unspaced digit (all thirteen), German and Vietnamese words, and no reading.
+ADMISSION_CLAIMS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("three cups", ("cups",)),
+    ("3 cups", ("cups",)),
+    ("3 杯子", ("杯子",)),
+    ("drei Tassen", ("Tassen",)),
+    ("ba con mèo", ("con mèo",)),
+    ("some cups", ("cups",)),
+)
+ADMISSION_SIGNATURES = sorted(
+    {claim_languages(text, entities) for text, entities in ADMISSION_CLAIMS} - {frozenset()},
+    key=sorted,
+)
+
+
 @given(
     provider=st.sampled_from(["qwen", "gemini"]),
     model=st.sampled_from(["qwen35-2b", "qwen35-9b"]),
@@ -882,16 +906,42 @@ def provenance(
         st.tuples(
             st.sampled_from(["total", "relative", "removal"]),
             st.one_of(st.none(), st.booleans(), st.integers(-2, 14), st.just(3.0)),
+            st.sampled_from(ADMISSION_CLAIMS),
         ),
         max_size=4,
     ),
+    route_kind=st.sampled_from(["vlm", "claude", "sam", "agreement"]),
+    language_sets=st.sets(st.sampled_from(ADMISSION_SIGNATURES)),
 )
 # An otherwise admitted call, without and with an escalation (rarely drawn together).
-@example("qwen", "qwen35-2b", KIND_REVISIONS["total"], False, 5, {"total"}, [("total", 3)])
-@example("qwen", "qwen35-2b", KIND_REVISIONS["total"], True, 5, {"total"}, [("total", 3)])
+@example(
+    "qwen", "qwen35-2b", KIND_REVISIONS["total"], False, 5, {"total"},
+    [("total", 3, ADMISSION_CLAIMS[0])], "vlm", {ADMISSION_SIGNATURES[0]},
+)  # fmt: skip
+@example(
+    "qwen", "qwen35-2b", KIND_REVISIONS["total"], True, 5, {"total"},
+    [("total", 3, ADMISSION_CLAIMS[0])], "vlm", {ADMISSION_SIGNATURES[0]},
+)  # fmt: skip
 # Only the prompt revision is wrong: a V05 call, and a V06 call read as a total.
-@example("qwen", "qwen35-2b", "OBSERVATION_VERIFY_V05", False, 5, {"total"}, [("total", 3)])
-@example("qwen", "qwen35-2b", KIND_REVISIONS["relative"], False, 5, {"total"}, [("total", 3)])
+@example(
+    "qwen", "qwen35-2b", "OBSERVATION_VERIFY_V05", False, 5, {"total"},
+    [("total", 3, ADMISSION_CLAIMS[0])], "vlm", {ADMISSION_SIGNATURES[0]},
+)  # fmt: skip
+@example(
+    "qwen", "qwen35-2b", KIND_REVISIONS["relative"], False, 5, {"total"},
+    [("total", 3, ADMISSION_CLAIMS[0])], "vlm", {ADMISSION_SIGNATURES[0]},
+)  # fmt: skip
+# ATK-LANG: only the claim's language set is outside the report's (an English-only report
+# never admits a German word claim), and only the route kind is not this build's reader.
+@example(
+    "qwen", "qwen35-2b", KIND_REVISIONS["total"], False, 5, {"total"},
+    [("total", 3, ADMISSION_CLAIMS[3])], "vlm",
+    {claim_languages("three cups", ("cups",)), claim_languages("3 cups", ("cups",))},
+)  # fmt: skip
+@example(
+    "qwen", "qwen35-2b", KIND_REVISIONS["total"], False, 5, {"total"},
+    [("total", 3, ADMISSION_CLAIMS[0])], "sam", set(ADMISSION_SIGNATURES),
+)  # fmt: skip
 def test_admits_is_exactly_the_qualified_allowlist(
     provider: str,
     model: str,
@@ -899,34 +949,55 @@ def test_admits_is_exactly_the_qualified_allowlist(
     escalated: bool,
     maximum: int,
     qualified: set[CountKind],
-    readings: list[tuple[str, Any]],
+    readings: list[tuple[str, Any, tuple[str, tuple[str, ...]]]],
+    route_kind: CountRouteKind,
+    language_sets: set[frozenset[str]],
 ) -> None:
     route = QualifiedCountRoute(
         report_sha256="a" * 64,
         route_sha256="b" * 64,
+        route_kind=route_kind,
         provider_id="qwen",
         model_id="qwen35-2b",
         kinds=tuple(
             QualifiedKind(kind=kind, prompt_revision=KIND_REVISIONS[kind], max_count=maximum)
             for kind in sorted(qualified)
         ),
+        language_sets=frozenset(language_sets),
     )
     call = provenance(revision, provider=provider, model=model)
     if escalated:
         # Test-only forged in-memory label: validation allows it only on live Claude.
         call = call.model_copy(update={"escalation": object()})
+    # Test-only: drawn kinds and totals include invalid ones the admission must refuse.
+    offered = [
+        CountReading(kind, observed, text, entities)  # type: ignore[arg-type]
+        for kind, observed, (text, entities) in readings
+    ]
     expected = (
         bool(readings)
-        and (provider, model, escalated) == ("qwen", "qwen35-2b", False)
+        and (provider, model, escalated, route_kind) == ("qwen", "qwen35-2b", False, "vlm")
         and all(
             kind in qualified
             and KIND_REVISIONS[kind] == revision
             and type(observed) is int
             and 1 <= observed <= maximum
-            for kind, observed in readings
+            and claim_languages(text, entities) in language_sets
+            for kind, observed, (text, entities) in readings
         )
     )
-    assert route.admits(call, readings) is expected
+    assert route.admits(call, offered) is expected
+
+
+def test_admission_refuses_an_untyped_reading_and_an_unread_claim() -> None:
+    # Pre-mortem ATK-ID: a bare (kind, total) tuple is not a CountReading; a claim the
+    # grammars do not read has no language set and never attests, even with every set.
+    route = qualified_route("qwen", "qwen35-2b", language_sets=frozenset(ADMISSION_SIGNATURES))
+    call = provenance()
+    assert route.admits(call, [CountReading("total", 3, "three cups", ("cups",))])
+    assert not route.admits(call, [("total", 3)])  # type: ignore[list-item]
+    assert not route.admits(call, [CountReading("total", 3, "some cups", ("cups",))])
+    assert not route.admits(call, [CountReading("total", 3, "three cups", ())])
 
 
 # --- the hash-bound report (classes 3, 4, 12) ---------------------------------------------------
@@ -997,9 +1068,13 @@ def _flip(document: dict[str, Any], row: int, flag: str) -> None:
         (lambda d: d["rows"].pop(), "no exclusions"),
         (lambda d: d["rows"].reverse(), "is not the set's claim"),
         (lambda d: d["count_set"]["cases"][0].update(candidate_count=4), "set_sha256 differs|miss"),
-        (lambda d: d["route"]["vision"].update(context_size=1), "route_sha256 differs"),
+        (lambda d: d["route"]["vlm"]["vision"].update(context_size=1), "route_sha256 differs"),
+        (lambda d: d["route"].update(kind="sam"), "route_sha256 differs|kind"),
         (lambda d: d["thresholds"].update(min_cases=0), "greater than or equal"),
-        (lambda d: d.update(schema_version="count-verifier-qualification/2"), "schema_version"),
+        (lambda d: d.update(schema_version="count-verifier-qualification/3"), "schema_version"),
+        # A /2 route read as /1 (no kind allowed) and a /2 route without its kind.
+        (lambda d: d.update(schema_version="count-verifier-qualification/1"), "kind"),
+        (lambda d: d["route"].pop("kind"), "route_sha256 differs|kind"),
         (lambda d: d.update(extra=True), "Extra inputs"),
     ],
 )
@@ -1130,6 +1205,37 @@ def _longest_row(answered: bool) -> dict[str, Any]:
         "unverifiable": False,
         "latency_seconds": 1.7976931348623157e308,
     }
+    # The sam route's reading at its longest (an upper bound: a sam row has no prompt digest).
+    sam_count = {"status": "provenance_mismatch", "count": 999, "response_sha256": "c" * 64}
+    assert set(sam_count) == set(SamCountReading.model_fields)
+    sam = {
+        "concept_sha256": "b" * 64,
+        "concept_source": "vlm_english_v1",
+        "phrase": "x" * 64,
+        "concept_refusal": "sam_concept_phrase_refused",
+        "candidate": sam_count,
+        "source": sam_count,
+    }
+    assert set(sam) == set(SamTrialReading.model_fields)
+    row["sam"] = sam
+    # The agreement route's two member readings at their longest (an upper bound: a row
+    # holds either ``sam`` or ``agreement``, never both).
+    member = {
+        "kind": max(("vlm", "claude", "sam"), key=len),
+        "outcome": row["outcome"],
+        "error_code": row["error_code"],
+        "prompt_sha256": "a" * 64,
+        "status": row["status"],
+        "count": row["count"],
+        "latency_seconds": row["latency_seconds"],
+        "sam": sam,
+    }
+    assert set(member) == set(MemberReading.model_fields)
+    row["agreement"] = {"members": [member, member]}
+    assert set(row["agreement"]) == set(AgreementReading.model_fields)
+    # Decision 325: the accepted counts a claim of an ambiguous case held at.
+    row["accepted"] = {"source": 999, "candidate": 999}
+    assert set(row["accepted"]) == set(AcceptedMatch.model_fields)
     assert set(row) == set(TrialRow.model_fields)
     return row
 
@@ -1202,12 +1308,15 @@ def test_count_verified_loads_with_a_bound_passing_report_of_the_route(
     assert chosen == QualifiedCountRoute(
         report_sha256=report_digest(report),
         route_sha256=report.route_sha256,
+        route_kind="vlm",
         provider_id="qwen",
         model_id="qwen35-2b",
         kinds=(
             QualifiedKind("total", KIND_REVISIONS["total"], 3),
             QualifiedKind("relative", KIND_REVISIONS["relative"], 3),
         ),
+        # The cups claims: spaced digits ("3 cups") and English words ("add 1 more cups").
+        language_sets=ENGLISH_SIGNATURES,
     )
 
 
@@ -1265,16 +1374,14 @@ def test_a_report_of_another_compute_path_is_refused(
     settings, report = passing_report(project_tmp)
     bound = bind(settings, project_tmp, report)
     assert getattr(bound.vision, name) != value
-    with pytest.raises(CountQualificationError, match=rf"route: vision\.{name}$"):
+    with pytest.raises(CountQualificationError, match=rf"route: vlm\.vision\.{name}$"):
         verified_route(_drift(bound, **{name: value}), ProjectPaths(project_tmp))
 
 
 def _block(settings: RuntimeSettings, **changes: Any) -> RuntimeSettings:
-    block = settings.correction.review.count_verifier_qualification  # type: ignore[union-attr]
+    block = settings.count_verification.qualification  # type: ignore[union-attr]
     assert block is not None
-    return with_block(
-        settings, count_verifier_qualification=block.model_dump(mode="python") | changes
-    )
+    return with_block(settings, qualification=block.model_dump(mode="python") | changes)
 
 
 def test_a_changed_prompt_rendering_refuses_the_report(
@@ -1312,20 +1419,18 @@ def test_a_report_outside_runs_is_refused_even_when_its_digest_matches(
     with pytest.raises(ValidationError, match="pattern"):
         _block(bound, report_path="data/report.json")
     # Test-only: an unvalidated copy reaches the resolver itself.
-    block = bound.correction.review.count_verifier_qualification  # type: ignore[union-attr]
+    block = bound.count_verification.qualification  # type: ignore[union-attr]
     assert block is not None
     forged = block.model_copy(update={"report_path": "data/report.json"})
     with pytest.raises(CountQualificationError, match="report path is refused"):
-        verified_route(_with_forged(bound, forged), ProjectPaths(project_tmp))
+        verified_route(_with_forged(bound, qualification=forged), ProjectPaths(project_tmp))
 
 
-def _with_forged(settings: RuntimeSettings, block: Any) -> RuntimeSettings:
-    correction = settings.correction
-    assert correction is not None
-    review = correction.review.model_copy(update={"count_verifier_qualification": block})
-    return settings.model_copy(
-        update={"correction": correction.model_copy(update={"review": review})}
-    )
+def _with_forged(settings: RuntimeSettings, **changes: Any) -> RuntimeSettings:
+    # Test-only: an unvalidated copy of the count_verification block.
+    block = settings.count_verification
+    assert block is not None
+    return settings.model_copy(update={"count_verification": block.model_copy(update=changes)})
 
 
 @pytest.mark.parametrize(
@@ -1348,17 +1453,11 @@ def test_the_report_binding_is_a_posix_path_under_runs_on_windows_and_linux(path
     assert CountVerifierQualificationSettings.model_validate(block | {"report_path": REPORT})
 
 
-def test_a_literal_count_verified_without_validation_is_refused_at_load(
+def test_a_literal_use_attest_without_validation_is_refused_at_load(
     project_tmp: Path,
 ) -> None:
     # model_copy bypasses the validator; the resolver checks the binding itself.
-    settings = dev()
-    correction = settings.correction
-    assert correction is not None
-    review = correction.review.model_copy(update={"automatic_count_pass": "count_verified"})
-    forged = settings.model_copy(
-        update={"correction": correction.model_copy(update={"review": review})}
-    )
+    forged = _with_forged(dev(), use="attest")
     with pytest.raises(ConfigurationError, match="requires a bound qualification report"):
         resolve_runtime_settings(forged, project_tmp)
 
@@ -1462,21 +1561,18 @@ def test_a_non_default_threshold_override_reaches_the_runner_and_the_report(
     )
 
 
-def test_a_report_binding_requires_count_verified_and_count_verified_requires_one() -> None:
+def test_a_report_binding_requires_use_attest_and_use_attest_requires_one() -> None:
     block = {**LENIENT, "set_sha256": "c" * 64, "report_path": REPORT, "report_sha256": "a" * 64}
-    with pytest.raises(ValidationError, match="requires automatic_count_pass count_verified"):
-        with_block(dev(), count_verifier_qualification=block)
-    with pytest.raises(ValidationError, match=r"count_verifier_qualification\.report_path"):
-        with_block(dev(), automatic_count_pass="count_verified")
+    with pytest.raises(ValidationError, match="use attest requires the qualification report"):
+        with_block(dev(), qualification=block)
+    with pytest.raises(ValidationError, match="use attest requires the qualification report"):
+        with_block(dev(), use="attest")
 
 
 def _blocks(value: Any) -> list[Any]:
     if isinstance(value, dict):
-        found = (
-            [value["count_verifier_qualification"]]
-            if "count_verifier_qualification" in value
-            else []
-        )
+        block = value.get("count_verification")
+        found = [block["qualification"]] if isinstance(block, dict) else []
         return found + [item for child in value.values() for item in _blocks(child)]
     if isinstance(value, list):
         return [item for child in value for item in _blocks(child)]
@@ -1498,8 +1594,8 @@ def test_the_profile_examples_declare_the_decision_308b_thresholds(profile: str)
     assert (parsed.set_sha256, parsed.report_path) == (UNREGISTERED_SHA256, None)
 
 
-def test_no_tracked_profile_enables_count_verified() -> None:
-    enabled = re.compile(r"^\s*automatic_count_pass:\s*[\"']?count_verified", re.MULTILINE)
+def test_no_tracked_profile_attests_counts() -> None:
+    enabled = re.compile(r"^\s*use:\s*[\"']?attest\b", re.MULTILINE)
     for path in sorted((ROOT / "configs").rglob("*.yaml")):
         assert not enabled.search(path.read_text(encoding="utf-8")), path
 
@@ -1512,7 +1608,7 @@ def _script_project(root: Path, count_set: CountVerifierSet) -> None:
     shutil.copytree(ROOT / "configs", root / "configs")
     shutil.copytree(ROOT / "prompts", root / "prompts")
     document = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
-    document["correction"]["review"]["count_verifier_qualification"] = {
+    document["count_verification"]["qualification"] = {
         "set_sha256": set_digest(count_set),
         **LENIENT,
     }
@@ -1551,12 +1647,19 @@ def test_the_script_runs_the_registered_set_and_prints_the_bound_digest(
     )
     argv = ["--project-root", str(project_tmp), "run", "--config", "configs/qual.yaml"]
     argv += ["--set", "data/set.json", "--output", REPORT, "--concurrency", "2", "--confirm-live"]
+    # R-256: a route other than the profile's is refused before any call or file.
+    assert script.main([*argv, "--route", "sam"]) == 2
+    assert "not the configured count_verification.route vlm" in capsys.readouterr().err
+    assert not (project_tmp / REPORT).exists() and not transport.closed
+    argv += ["--route", "vlm"]
     assert script.main(argv) == code
     printed = json.loads(capsys.readouterr().out)
     stored = json.loads((project_tmp / REPORT).read_text(encoding="utf-8"))
     assert printed["status"] == status and printed["report_path"] == REPORT
     assert printed["report_sha256"] == identity_digest(stored)
     assert (printed["images"], printed["trials"]) == (1, 5)
+    assert stored["schema_version"] == "count-verifier-qualification/2"
+    assert stored["route"]["kind"] == "vlm"
     assert transport.closed
     # A second run never overwrites the evidence.
     assert script.main(argv) == 2
@@ -1567,7 +1670,7 @@ def test_the_script_refuses_without_confirmation_or_an_unregistered_set(
     project_tmp: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     argv = ["--project-root", str(project_tmp), "run", "--config", "configs/qual.yaml"]
-    argv += ["--set", "data/set.json", "--output", REPORT, "--concurrency", "1"]
+    argv += ["--set", "data/set.json", "--output", REPORT, "--concurrency", "1", "--route", "vlm"]
     assert script.main(argv) == 2
     assert "--confirm-live" in capsys.readouterr().err
     assert script.main(["--project-root", str(ROOT), "digest", "--set", EXAMPLE_SET]) == 2
@@ -1581,6 +1684,8 @@ def test_the_script_digest_is_the_profile_pin(
     (project_tmp / "data/set.json").write_text(
         count_set.model_dump_json(indent=2), encoding="utf-8"
     )
+    # ``digest`` reads the claim grammars' tables from the project root it is given.
+    shutil.copytree(ROOT / "configs" / "languages", project_tmp / "configs" / "languages")
     assert (
         script.main(["--project-root", str(project_tmp), "digest", "--set", "data/set.json"]) == 0
     )
@@ -1597,6 +1702,7 @@ def test_the_project_root_is_accepted_before_or_after_the_subcommand(
 ) -> None:
     count_set, _truth = registered(project_tmp, [cups_case(0)])
     (project_tmp / "data/set.json").write_text(count_set.model_dump_json(), encoding="utf-8")
+    shutil.copytree(ROOT / "configs" / "languages", project_tmp / "configs" / "languages")
     root = str(project_tmp)
     for argv in (
         ["--project-root", root, "digest", "--set", "data/set.json"],

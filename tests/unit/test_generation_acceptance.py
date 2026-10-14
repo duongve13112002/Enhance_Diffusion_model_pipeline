@@ -30,6 +30,7 @@ from image_correction.generation_acceptance import (
     GenerationAcceptanceError,
     GenerationAcceptanceResult,
     GenerationCandidate,
+    GenerationCountGate,
     IdentityItemVerdict,
     VerdictTier,
     accept_generation_candidates,
@@ -202,11 +203,17 @@ def test_neg02_count_requirement_is_judged_with_its_count_text() -> None:
         if item.kind is RequirementKind.COUNT
     )
     candidate = generation_candidate()
+    # The verifier's own status decides here (decision 317(1) verifier_status); the
+    # qualified-route gate is covered in test_count_routes.
+    gate = GenerationCountGate(enforcement="verifier_status", route="vlm")
     for statuses, passed in (({key: DIFFERENT}, False), ({}, True)):
         report = make_report(ledger, candidate, original_prompt=prompt, statuses=statuses)
-        verdict = judge_candidate(job_id=JOB_ID, candidate=candidate, ledger=ledger, report=report)
+        verdict = judge_candidate(
+            job_id=JOB_ID, candidate=candidate, ledger=ledger, report=report, count_gate=gate
+        )
         assert verdict.passed is passed
         assert verdict.violated_count == (0 if passed else 1)
+        assert verdict.count_basis == "verifier_status_unqualified"
 
 
 @pytest.mark.parametrize("cap", ["time_budget_exhausted", "retrieval_incomplete"])

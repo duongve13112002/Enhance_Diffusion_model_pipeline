@@ -416,13 +416,10 @@ def test_read_plan_refuses_an_unusable_source(
 # --- the run: method A against method B ----------------------------------------------------
 
 
-def _profile_labels(**review: Any) -> dict[str, str]:
-    settings = load_runtime_settings(_PROFILE, _REPOSITORY).settings
-    assert settings.correction is not None
-    block = settings.correction.review
-    block = type(block).model_validate(block.model_dump(mode="python") | review)
-    correction = settings.correction.model_copy(update={"review": block})
-    return method_labels(settings.model_copy(update={"correction": correction}))
+def _profile_labels(**count: Any) -> dict[str, str]:
+    from count_qualification_doubles import with_block
+
+    return method_labels(with_block(load_runtime_settings(_PROFILE, _REPOSITORY).settings, **count))
 
 
 def test_methods_a_and_b_on_one_edit_prompt_set_are_recorded_and_compared(
@@ -431,13 +428,9 @@ def test_methods_a_and_b_on_one_edit_prompt_set_are_recorded_and_compared(
     _write_source(tmp_path)
     labels = {
         # Method A: no relative count passes automatically.
-        "run-a": _profile_labels(relative_count_method="unverified"),
+        "run-a": _profile_labels(relative_count={"method": "unverified"}, sam=None),
         # Method B: the SAM cross-check, with the count gate that lets it pass (configs/README).
-        "run-b": _profile_labels(
-            relative_count_method="sam_cross_check",
-            automatic_count_pass="count_verified",
-            count_verifier_qualification=bound_block(),
-        ),
+        "run-b": _profile_labels(use="attest", qualification=bound_block()),
     }
     services = {"run-a": MethodEditService(UNVERIFIED), "run-b": MethodEditService(SAM_CROSS_CHECK)}
     for index, (run_id, service) in enumerate(services.items()):
@@ -520,13 +513,13 @@ def test_methods_a_and_b_on_one_edit_prompt_set_are_recorded_and_compared(
     (tmp_path / "configs" / "spec.json").write_text(json.dumps(spec), encoding="utf-8")
     report = build_report(ProjectPaths(tmp_path), "configs/spec.json")
     assert report["prompt_set"]["flow"] == "edit"
-    assert {"relative_count_method", "automatic_count_pass"} <= set(report["varying_labels"])
-    groups = {group["methods"]["relative_count_method"]: group for group in report["groups"]}
+    assert {"relative_count", "count_route"} <= set(report["varying_labels"])
+    groups = {group["methods"]["relative_count"]: group for group in report["groups"]}
     assert groups["unverified"]["counts"]["passed"] == 0
     assert groups["unverified"]["counts"]["unverified"] == 2
-    assert groups["sam_cross_check"]["counts"]["passed"] == 1
+    assert groups["cross_check:sam"]["counts"]["passed"] == 1
     # The per-method answer the operator reads: B meets the target, A has no pass to measure.
-    assert groups["sam_cross_check"]["target"]["verdict"] == "met"
+    assert groups["cross_check:sam"]["target"]["verdict"] == "met"
     assert groups["unverified"]["target"]["verdict"] == "undetermined"
 
 

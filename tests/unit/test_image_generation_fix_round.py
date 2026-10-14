@@ -40,6 +40,7 @@ from image_correction.image_generation import (
     normalize_generation,
 )
 from image_correction.image_generation_client import AsyncImageGenerationClient
+from image_correction.process_origin import PARENT_PACKAGE_ROOT, package_root
 from image_correction.qwen21_editor import Qwen21ReferenceEditBackend
 from image_correction.qwen21_qualification import _base_config_sha256
 from tests.config_factories import generator_client
@@ -819,9 +820,8 @@ def test_worker_generation_failure_redacts_positive_and_negative_prompts(
     launch["qwen_diagnostic"] = diagnostic
     # Labelled environment/loader boundary doubles; no child, torch import or model load.
     monkeypatch.setattr(worker.sys, "prefix", str(project_tmp / ".venv"))
-    monkeypatch.setattr(
-        worker, "__file__", str(project_tmp / "src/image_correction/editor_worker.py")
-    )
+    # As launched: the parent names its package root (``process_origin``).
+    monkeypatch.setenv(PARENT_PACKAGE_ROOT, str(package_root()))
     import image_correction.editor_process as process
 
     monkeypatch.setattr(

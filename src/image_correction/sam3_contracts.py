@@ -21,6 +21,11 @@ from pydantic import (
 )
 
 _IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
+# Protocol-bound contract versions. ``0.2`` (R3-COUNT-ROUTES, design section 2) is opted into
+# by the request; its response reports the postprocessing thresholds it applied, which the
+# ``sam`` count route binds. A ``0.1`` request keeps the ``0.1`` response byte for byte.
+SamContractVersion = Literal["0.1", "0.2"]
+SAM_THRESHOLDS_VERSION: Literal["0.2"] = "0.2"
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 MAX_MASK_BYTES = 32 * 1024 * 1024
 
@@ -94,7 +99,7 @@ class SamQuery(SamContractModel):
 class SamRequest(SamContractModel):
     """Versioned request metadata; image bytes travel separately."""
 
-    schema_version: Literal["0.1"] = "0.1"
+    schema_version: SamContractVersion = "0.1"
     request_id: str
     image_id: str
     image_sha256: str
@@ -208,14 +213,27 @@ class SamProvenance(SamContractModel):
         return self
 
 
+class SamThresholds(SamContractModel):
+    """The postprocessing thresholds a deployment applied (contract ``0.2``).
+
+    Server-reported: the client cannot see an external server's configuration, so the
+    ``sam`` count route compares these with its qualified identity (design section 2).
+    """
+
+    instance_threshold: StrictFloat = Field(ge=0, le=1, allow_inf_nan=False)
+    mask_threshold: StrictFloat = Field(ge=0, le=1, allow_inf_nan=False)
+
+
 class SamResponse(SamContractModel):
     """Complete segmentation result with no caller-controlled path fields."""
 
-    schema_version: Literal["0.1"] = "0.1"
+    schema_version: SamContractVersion = "0.1"
     request_id: str
     image_id: str
     results: tuple[SamQueryResult, ...]
     provenance: SamProvenance
+    # Contract 0.2 only; left out of a 0.1 response, so its dump and digest are unchanged.
+    thresholds: SamThresholds | None = Field(default=None, exclude_if=lambda value: value is None)
     # Observations are response metadata, not fabricated configured provenance.
     tf32_environment: dict[str, Literal["0", "1"] | None] | None = None
     precision_owner: dict[str, object] | None = None
@@ -223,6 +241,9 @@ class SamResponse(SamContractModel):
     @model_validator(mode="after")
     def validate_environment(self) -> SamResponse:
         from .resources import validate_precision_owner, validate_tf32_environment
+
+        if (self.thresholds is not None) != (self.schema_version == SAM_THRESHOLDS_VERSION):
+            raise ValueError("SAM response thresholds belong to contract 0.2 exactly")
 
         if self.tf32_environment is not None:
             try:

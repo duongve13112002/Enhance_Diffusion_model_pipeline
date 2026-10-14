@@ -1033,6 +1033,9 @@ def verdict_summary(verdict: CandidateVerdict, rank: int) -> dict[str, Any]:
         "mandatory_total": verdict.mandatory_total,
         "mandatory_satisfied": verdict.mandatory_satisfied,
         "unverifiable_count": verdict.unverifiable_count,
+        # R-256: how COUNT rows were judged (decision 317(1) labels unqualified passes).
+        "count_basis": verdict.count_basis,
+        "count_unattested": verdict.count_unattested,
         "violated_count": verdict.violated_count,
         "identity_total": verdict.identity_total,
         "identity_matches": verdict.identity_matches,

@@ -34,6 +34,7 @@ from image_correction.flux2_private_http import (
     implementation_sha256,
     validate_flux_http_report,
 )
+from image_correction.process_origin import PARENT_PACKAGE_ROOT, package_root
 from tests.config_factories import gguf_package_identity, safetensors_package_identity
 from tests.support.module_view import ModuleView
 
@@ -2012,6 +2013,8 @@ def test_qualification_child_entrypoint_preserves_linux_parent_death_and_windows
         "flux2-klein-editor",
     ]
     monkeypatch.setattr(module.sys, "argv", args)
+    # As launched: the parent names its package root (``process_origin``).
+    monkeypatch.setenv(PARENT_PACKAGE_ROOT, str(package_root()))
     assert module.main() == 0
     assert events == ["flux2-klein-editor"]
     args[3] = str(os.getppid() + 10_000)

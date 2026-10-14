@@ -136,6 +136,7 @@ def qwen_dispatch(
             execution=SimpleNamespace(gpu_ids=(), max_gpu_workers=1, max_edit_rounds=1),
             placement_planning=None,
             correction=None,
+            count_verification=None,
         )
     )
     executor._transport_slots = _TransportGate(2)

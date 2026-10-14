@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from count_qualification_doubles import bound_block
+from count_qualification_doubles import bound_block, with_block
 from hypothesis import given
 from hypothesis import strategies as st
 
@@ -76,7 +76,7 @@ PROFILES = (
 
 def methods(**changes: str) -> dict[str, str]:
     labels = dict.fromkeys(METHOD_LABEL_KEYS, "fixture")
-    labels["relative_count_method"] = "sam_cross_check"
+    labels["relative_count"] = "cross_check:sam"
     return labels | changes
 
 
@@ -181,20 +181,18 @@ def test_every_tracked_profile_names_each_method_and_keeps_the_certain_default(p
     labels = method_labels(load_runtime_settings(path, ROOT).settings)
     assert tuple(labels) == METHOD_LABEL_KEYS
     assert all(isinstance(value, str) and value for value in labels.values())
-    # Production profiles keep method B; no committed profile declares a count verifier.
-    assert labels["relative_count_method"] == "sam_cross_check"
-    assert labels["automatic_count_pass"] == "unset"
+    # Production profiles keep method B with the SAM counter and an unqualified vlm route.
+    assert labels["relative_count"] == "cross_check:sam"
+    assert labels["count_route"] == "vlm:qualify_only"
+    assert labels["count_enforcement"] == (
+        "generation:qualified_route,editor_placed_add:qualified_route"
+    )
 
 
 def _variant(path: str, **changes: Any) -> RuntimeSettings:
-    """A tracked profile with review values changed; the review block is revalidated."""
+    """A tracked profile with count_verification values changed and revalidated."""
 
-    settings = load_runtime_settings(path, ROOT).settings
-    assert settings.correction is not None
-    review = settings.correction.review
-    review = type(review).model_validate(review.model_dump(mode="python") | changes)
-    correction = settings.correction.model_copy(update={"review": review})
-    return settings.model_copy(update={"correction": correction})
+    return with_block(load_runtime_settings(path, ROOT).settings, **changes)
 
 
 def test_a_variant_profile_is_labelled_by_its_own_validated_values() -> None:
@@ -203,21 +201,28 @@ def test_a_variant_profile_is_labelled_by_its_own_validated_values() -> None:
     variant = method_labels(
         _variant(
             path,
-            relative_count_method="unverified",
-            automatic_count_pass="count_verified",
-            count_verifier_qualification=bound_block(),
+            relative_count={"method": "unverified"},
+            sam=None,
+            use="attest",
+            qualification=bound_block(),
+            enforcement={"generation": "verifier_status", "editor_placed_add": "qualified_route"},
         )
     )
-    assert variant["relative_count_method"] == "unverified"
-    assert variant["automatic_count_pass"] == "count_verified"
+    assert variant["relative_count"] == "unverified"
+    assert variant["count_route"] == "vlm:attest"
+    assert variant["count_enforcement"] == (
+        "generation:verifier_status,editor_placed_add:qualified_route"
+    )
     changed = {key for key in METHOD_LABEL_KEYS if base[key] != variant[key]}
-    assert changed == {"relative_count_method", "automatic_count_pass"}
+    assert changed == {"relative_count", "count_route", "count_enforcement"}
 
 
 def test_a_profile_without_a_block_is_labelled_absent_never_guessed() -> None:
     settings = load_runtime_settings("configs/dev.yaml", ROOT).settings
-    labels = method_labels(settings.model_copy(update={"correction": None, "claude": None}))
-    for key in ("relative_count_method", "automatic_count_pass", "edit_batching"):
+    labels = method_labels(
+        settings.model_copy(update={"correction": None, "claude": None, "count_verification": None})
+    )
+    for key in ("relative_count", "count_route", "count_enforcement", "edit_batching"):
         assert labels[key] == "absent"
     assert labels["claude_escalation"] == "absent"
 
@@ -515,7 +520,7 @@ def test_a_report_groups_each_method_and_counts_every_job(project_tmp: Path) -> 
         row("case-1", "failed", 5.0),
         row("case-2", "skipped_run_deadline", None),
     ]
-    method_a = methods(relative_count_method="unverified")
+    method_a = methods(relative_count="unverified")
     report = report_for(
         project_tmp,
         {"run_directory": write_run(project_tmp, "method-b", b_rows)},
@@ -526,10 +531,10 @@ def test_a_report_groups_each_method_and_counts_every_job(project_tmp: Path) -> 
         },
     )
     assert report["schema"] == REPORT_SCHEMA
-    assert report["varying_labels"] == ["relative_count_method"]
+    assert report["varying_labels"] == ["relative_count"]
     assert report["quality"] == {"judged": False, "judge": "user"}
     first, second = report["groups"]
-    assert first["methods"]["relative_count_method"] == "sam_cross_check"
+    assert first["methods"]["relative_count"] == "cross_check:sam"
     assert first["counts"] == {
         "passed": 1,
         "unverified": 1,
@@ -565,7 +570,7 @@ def test_a_report_groups_each_method_and_counts_every_job(project_tmp: Path) -> 
     assert codes.count("censored_latency") == 1
     json.dumps(report, allow_nan=False)
     text = render_markdown(report)
-    assert "relative_count_method=unverified" in text and "not measured" in text
+    assert "relative_count=unverified" in text and "not measured" in text
 
 
 def test_the_latency_target_comes_from_the_spec(project_tmp: Path) -> None:
@@ -669,16 +674,16 @@ def test_two_methods_on_one_edit_prompt_set_are_compared(project_tmp: Path) -> N
         "a",
         rows,
         runtime=RUNTIME_B,
-        labels=methods(relative_count_method="unverified"),
+        labels=methods(relative_count="unverified"),
     )
     second = write_edit_run(project_tmp, "b")
     report = report_for(project_tmp, {"run_directory": first}, {"run_directory": second})
     assert report["prompt_set"]["flow"] == "edit" and report["prompt_set"]["cases"] == 3
-    assert "relative_count_method" in report["varying_labels"]
-    by_method = {group["methods"]["relative_count_method"]: group for group in report["groups"]}
+    assert "relative_count" in report["varying_labels"]
+    by_method = {group["methods"]["relative_count"]: group for group in report["groups"]}
     # A review pause is a settled job that did not pass automatically.
     assert by_method["unverified"]["counts"]["unverified"] == 3
-    assert by_method["sam_cross_check"]["counts"]["passed"] == 3
+    assert by_method["cross_check:sam"]["counts"]["passed"] == 3
     assert "Prompt set: 3 edit cases" in render_markdown(report)
 
 
@@ -772,7 +777,7 @@ def test_an_edit_plan_with_generation_cases_is_refused(project_tmp: Path) -> Non
 def test_one_runtime_digest_naming_two_methods_is_refused(project_tmp: Path) -> None:
     # Pre-mortem 1.2: a label that disagrees with its run's profile digest is not evidence.
     first = write_run(project_tmp, "r1")
-    second = write_run(project_tmp, "r2", labels=methods(relative_count_method="unverified"))
+    second = write_run(project_tmp, "r2", labels=methods(relative_count="unverified"))
     assert refusal(project_tmp, {"run_directory": first}, {"run_directory": second}) == (
         "method_label_conflict"
     )

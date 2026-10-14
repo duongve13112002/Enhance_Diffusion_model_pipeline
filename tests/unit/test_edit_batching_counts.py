@@ -166,6 +166,7 @@ async def run(
         settings=replace(
             settings("sdxl", review_mode=CandidateReviewMode.AUTOMATIC),
             automatic_count_pass="count_verified",
+            count_route="vlm",
             count_qualification=qualified_route(
                 verifier.verifier_provider_id, verifier.verifier_model_id
             ),

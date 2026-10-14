@@ -536,6 +536,27 @@ execution:
   idle_grace_seconds: 0
   allow_warm_pool: false
   save_artifacts: true
+# R-256 (R3-COUNT-ROUTES, decisions 313, 316, 317): the count verifier route of generation
+# and correction; see configs/services/correction.example.yaml. qualify_only: no route
+# attests until the user binds a passing report (decision 316(4)), so every COUNT
+# requirement ends completed_unverified meanwhile.
+count_verification:
+  route: vlm
+  use: qualify_only
+  qualification:
+    set_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+    min_cases: 60
+    max_false_attestations: 1
+    confidence: 0.95
+  enforcement:
+    generation: qualified_route
+    editor_placed_add: qualified_route
+  relative_count:
+    method: cross_check
+    source_counter: sam
+  sam:
+    max_count: 127
+    timeout_seconds: 300.0
 correction:
   support_preview:
     envelope_dilation_px: 8
@@ -604,8 +625,6 @@ correction:
     recovery_policy: pause_incomplete
   review:
     mode: policy_selectable
-    # Decision 304: production method B; see configs/services/correction.example.yaml.
-    relative_count_method: sam_cross_check
   candidate_policy:
     mode: ordered
     ordered_service_ids: [sglang-qwen-image-2-1]

@@ -1,17 +1,21 @@
-"""The independent SAM count of a relative COUNT's source entity (decision 304, R-253).
+"""The independent source count of a relative COUNT's entity (decisions 304, 317(3), R-253).
 
 A relative COUNT ("add two more mugs") asks for M + k instances, where M is the count of
 the bound entity in the source image. The verifier reads M and the candidate count in one
-call, so its own M can never pass the row (F-A4-1). ``correction.review.
-relative_count_method`` selects how the form is verified:
+call, so its own M can never pass the row (F-A4-1). ``count_verification.relative_count``
+selects how the form is verified (``relative_count_method`` maps it to a method token):
 
-- ``sam_cross_check`` (method B, production): at automatic authorization, under
-  ``automatic_count_pass: count_verified``, one batched SAM request counts each bound
+- ``sam_cross_check`` (method B with ``source_counter: sam``, production): at automatic
+  authorization, under ``count_verification.use: attest``, one batched SAM request counts each bound
   entity (``run_count_sources``), or an earlier record of the same job whose whole key
   matches is reused (``reusable``). The records are stored in the hash-bound support
   evidence. The row passes only when the verifier's typed SOURCE count equals that SAM
   count, at least one, and the candidate count is M + k (``cross_check_attests``), checked
   by F1 (``count_source_references``) and again by F4 (``stored_count_source``).
+- ``vlm_cross_check`` / ``claude_cross_check`` (method B with ``source_counter: vlm`` or
+  ``claude``, decision 317(3)): the same, except that one single-image call of that counter
+  reads M (``count_source_counter``); the record names the counter and its identity
+  digest, and only a record of exactly the configured counter serves (``method_admits``).
 - ``unverified`` (method A, evaluation baseline): no record exists, so the form always
   ends unverified.
 
@@ -28,9 +32,12 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 import time
 import unicodedata
 from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, Literal, Self
 
 from pydantic import (
@@ -65,12 +72,59 @@ from image_correction.sam3_contracts import (
 )
 
 if TYPE_CHECKING:
+    from image_correction.config import CountVerificationSettings
     from image_correction.support_assembly import SamSupportExecutor, SupportAssemblyRequest
 
-# The configured method names (``CorrectionReviewSettings.relative_count_method``).
+_SHA256: Final = re.compile(r"[0-9a-f]{64}")
+# The internal method tokens (``relative_count_method`` of ``count_verification``): method B
+# names its source counter, so a record of another counter never serves it.
 SAM_CROSS_CHECK: Final = "sam_cross_check"
+VLM_CROSS_CHECK: Final = "vlm_cross_check"
+CLAUDE_CROSS_CHECK: Final = "claude_cross_check"
 UNVERIFIED: Final = "unverified"
-RELATIVE_COUNT_METHODS: Final = (SAM_CROSS_CHECK, UNVERIFIED)
+CROSS_CHECK_COUNTERS: Final[Mapping[str, str]] = MappingProxyType(
+    {SAM_CROSS_CHECK: "sam", VLM_CROSS_CHECK: "vlm", CLAUDE_CROSS_CHECK: "claude"}
+)
+RELATIVE_COUNT_METHODS: Final = (SAM_CROSS_CHECK, VLM_CROSS_CHECK, CLAUDE_CROSS_CHECK, UNVERIFIED)
+SourceCounterKind = Literal["vlm", "claude"]
+
+
+@dataclass(frozen=True, slots=True)
+class SourceCounterIdentity:
+    """A call-based SOURCE counter as configured: its kind and its identity digest.
+
+    A stored record serves method B only when it names exactly this counter (design 2: the
+    source counter is not in the route identity, so its own identity is held per record).
+    """
+
+    kind: SourceCounterKind
+    sha256: str
+
+    def __post_init__(self) -> None:
+        if self.kind not in ("vlm", "claude") or not (
+            isinstance(self.sha256, str) and _SHA256.fullmatch(self.sha256)
+        ):
+            raise ValueError("source counter identity is invalid")
+
+
+def relative_count_method(block: CountVerificationSettings | None) -> str:
+    """The method token of the configured relative COUNT verification (decisions 304, 317(3)).
+
+    Method B is the token of its source counter (``sam_cross_check``, ``vlm_cross_check``,
+    ``claude_cross_check``); method A and route ``none`` are ``unverified``, which never
+    attests (fail closed).
+    """
+
+    if (
+        block is None
+        or block.route == "none"
+        or block.relative_count.method != "cross_check"
+        or block.relative_count.source_counter is None
+    ):
+        return UNVERIFIED
+    counter = block.relative_count.source_counter
+    return next(token for token, kind in CROSS_CHECK_COUNTERS.items() if kind == counter)
+
 
 COUNT_SOURCE_SCHEMA: Final = "count-source-v1"
 # Protocol-bound: ``SamQuery.max_candidates`` accepts at most 128 per query.
@@ -95,15 +149,46 @@ CountSourceStatus = Literal[
     "provenance_mismatch",
     # No pinned SAM provenance or executor, or no time left before the call.
     "sam_unavailable",
+    # A vlm or claude counter (``count_source_counter``) answered null: it cannot count.
+    "counter_unreadable",
+    # Its reply arrived but is not the strict JSON count.
+    "counter_reply_invalid",
+    # Its call raised, timed out or answered from another model.
+    "counter_failed",
+    # The call was refused before any answer: the job forbids the cloud, or the ledger
+    # (budget, cap, reused call id) or the Claude setup refused it.
+    "counter_refused",
+    # No client, or no time left before the call.
+    "counter_unavailable",
 ]
 # Statuses that hold a SAM response (its digest and the configured provenance).
 _ANSWERED: Final = frozenset(
     {"counted", "not_detected", "over_limit", "review_required", "resource_limited"}
 )
+# The statuses of a vlm or claude counter, and those that name its reply.
+_COUNTER_STATUSES: Final = frozenset(
+    {
+        "counted",
+        "not_detected",
+        "counter_unreadable",
+        "counter_reply_invalid",
+        "counter_failed",
+        "counter_refused",
+        "counter_unavailable",
+    }
+)
+_COUNTER_REPLIED: Final = frozenset(
+    {"counted", "not_detected", "counter_unreadable", "counter_reply_invalid"}
+)
 
 
 class CountSourceRecord(BaseModel):
-    """One SAM source count of one relative COUNT requirement (decision 304)."""
+    """One source count of one relative COUNT requirement (decisions 304, 317(3)).
+
+    A SAM count names no ``counter`` (so a SAM record keeps its stored bytes); a vlm or
+    claude count names its counter, the counter's identity digest and its reply digest, and
+    never a SAM provenance.
+    """
 
     model_config = ConfigDict(
         extra="forbid", frozen=True, strict=True, hide_input_in_errors=True, allow_inf_nan=False
@@ -122,6 +207,16 @@ class CountSourceRecord(BaseModel):
     reused: StrictBool
     # Monotonic seconds of the SAM call (shared by the queries of one batch) or of the reuse.
     elapsed_seconds: StrictFloat = Field(ge=0)
+    # A vlm or claude counter only (decision 317(3)); omitted from a SAM record's dump.
+    counter: Literal["vlm", "claude"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    counter_identity_sha256: Sha256Digest | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    counter_response_sha256: Sha256Digest | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def validate_outcome(self) -> Self:
@@ -129,12 +224,28 @@ class CountSourceRecord(BaseModel):
             raise ValueError("count source entity text must not be blank")
         if not math.isfinite(self.elapsed_seconds):
             raise ValueError("count source timing must be finite")
-        # An answered count holds the configured provenance and its response digest; a
+        if self.counter is not None:
+            if (
+                self.status not in _COUNTER_STATUSES
+                or self.sam_provenance is not None
+                or self.sam_response_sha256 is not None
+                or self.counter_identity_sha256 is None
+                or (self.counter_response_sha256 is not None) != (self.status in _COUNTER_REPLIED)
+            ):
+                raise ValueError("count source counter record does not match its status")
+        elif (
+            self.status in _COUNTER_STATUSES - _ANSWERED
+            or self.counter_identity_sha256 is not None
+            or self.counter_response_sha256 is not None
+        ):
+            raise ValueError("a SAM count source names no counter")
+        # An answered SAM count holds the configured provenance and its response digest; a
         # provenance mismatch names only the response it refused; a failure holds neither.
         responded = self.status in _ANSWERED or self.status == "provenance_mismatch"
-        if (self.sam_provenance is not None) != (self.status in _ANSWERED) or (
-            self.sam_response_sha256 is not None
-        ) != responded:
+        if self.counter is None and (
+            (self.sam_provenance is not None) != (self.status in _ANSWERED)
+            or (self.sam_response_sha256 is not None) != responded
+        ):
             raise ValueError("count source provenance does not match its status")
         if self.status == "counted":
             if self.count is None or self.count < 1:
@@ -194,22 +305,42 @@ def reusable(
     requirement_id: str,
     entity_text: str,
     provenance: SamProvenance | None,
+    counter: SourceCounterIdentity | None = None,
 ) -> bool:
     """Whether an earlier record answers this exact count (decision 305.3).
 
     Every key part must be equal: the job, the source digest, the requirement id, the
-    folded entity text and the full pinned SAM provenance (repository, revision, runtime,
-    device, precision). Only an answered count is reused; a failure is asked again.
+    folded entity text and the counter: the full pinned SAM provenance (repository,
+    revision, runtime, device, precision) for SAM (``counter`` is ``None``), else the vlm
+    or claude counter's kind and identity digest. Only an answered count is reused; a
+    failure is asked again.
     """
 
     return (
-        provenance is not None
-        and record.status in {"counted", "not_detected"}
+        record.status in {"counted", "not_detected"}
         and record.job_id == job_id
         and record.source_sha256 == source_sha256
         and record.requirement_id == requirement_id
         and folded(record.entity_text) == folded(entity_text)
-        and record.sam_provenance == provenance
+        and _same_counter(record, provenance, counter)
+    )
+
+
+def _same_counter(
+    record: CountSourceRecord,
+    provenance: SamProvenance | None,
+    counter: SourceCounterIdentity | None,
+) -> bool:
+    if counter is None:
+        return (
+            record.counter is None
+            and provenance is not None
+            and record.sam_provenance == provenance
+        )
+    return (
+        record.counter == counter.kind
+        and record.counter_identity_sha256 == counter.sha256
+        and record.sam_provenance is None
     )
 
 
@@ -451,10 +582,15 @@ def relative_attested(
 
     Method A never passes. Method B needs a typed relative reading of the change the
     application reads from ``text`` (``attested_change``), whose SOURCE count equals the
-    independent SAM ``reference`` (at least one) and whose candidate count is M + k.
+    independent source counter's ``reference`` (at least one) and whose candidate count is
+    M + k.
     """
 
-    if method != SAM_CROSS_CHECK or observation is None or binding.merged_change is not None:
+    if (
+        method not in CROSS_CHECK_COUNTERS
+        or observation is None
+        or binding.merged_change is not None
+    ):
         return False
     change = application_change(text, binding.entities)
     return (
@@ -472,10 +608,16 @@ def _bound_record(
     source_sha256: str,
     requirement_id: str,
     binding: CountBinding,
+    counter: SourceCounterIdentity | None,
 ) -> bool:
+    if counter is None:
+        # SAM: an answered record of the pinned provenance, naming no other counter.
+        held = record.counter is None and record.sam_provenance is not None
+    else:
+        held = _same_counter(record, None, counter)
     return (
-        record.status == "counted"
-        and record.sam_provenance is not None
+        held
+        and record.status == "counted"
         and record.job_id == job_id
         and record.source_sha256 == source_sha256
         and record.requirement_id == requirement_id
@@ -494,6 +636,7 @@ def _bound_count(
     source_sha256: str,
     requirement_id: str,
     binding: CountBinding,
+    counter: SourceCounterIdentity | None,
 ) -> int | None:
     named = [item for item in records if item.requirement_id == requirement_id]
     # One record per requirement; a second one is doubt, never a choice.
@@ -503,9 +646,22 @@ def _bound_count(
         source_sha256=source_sha256,
         requirement_id=requirement_id,
         binding=binding,
+        counter=counter,
     ):
         return None
     return named[0].count
+
+
+def method_admits(method: str, counter: SourceCounterIdentity | None) -> bool:
+    """Whether ``counter`` is method B's configured counter: ``None`` for the SAM token,
+    the vlm or claude identity of the same kind for the others; never for method A."""
+
+    kind = CROSS_CHECK_COUNTERS.get(method)
+    if kind is None:
+        return False
+    if kind == "sam":
+        return counter is None
+    return isinstance(counter, SourceCounterIdentity) and counter.kind == kind
 
 
 def count_source_references(
@@ -515,14 +671,16 @@ def count_source_references(
     job_id: str,
     source_sha256: str,
     plan: AuditPlan,
+    counter: SourceCounterIdentity | None = None,
 ) -> dict[str, int]:
-    """Per relative COUNT requirement id, the bound SAM count M the F1 lift may compare.
+    """Per relative COUNT requirement id, the bound source count M the F1 lift may compare.
 
-    Empty unless the method is ``sam_cross_check``. Each value is a ``counted`` record of
-    this job and source bound to the requirement's one entity (``_bound_record``).
+    Empty unless ``method_admits(method, counter)``. Each value is a ``counted`` record of
+    this job and source, of exactly that counter, bound to the requirement's one entity
+    (``_bound_record``).
     """
 
-    if method != SAM_CROSS_CHECK:
+    if not method_admits(method, counter):
         return {}
     stored = tuple(records)
     bindings = count_bindings(plan)
@@ -534,6 +692,7 @@ def count_source_references(
             source_sha256=source_sha256,
             requirement_id=requirement_id,
             binding=bindings[requirement_id],
+            counter=counter,
         )
         if count is not None:
             references[requirement_id] = count
@@ -541,13 +700,16 @@ def count_source_references(
 
 
 def request_count_source_references(
-    method: str | None, support: SupportAssemblyRequest
+    method: str | None,
+    support: SupportAssemblyRequest,
+    counter: SourceCounterIdentity | None = None,
 ) -> dict[str, int]:
     """``count_source_references`` of a route's authorized support request.
 
     The records come from the request's hash-bound evidence; the job and source digest
-    they must name come from the request and its reviewed plan, never from the records.
-    No method (no correction runtime) or no evidence gives none.
+    they must name come from the request and its reviewed plan, never from the records,
+    and the counter from the configuration. No method (no correction runtime) or no
+    evidence gives none.
     """
 
     if method is None or support.evidence is None:
@@ -558,6 +720,7 @@ def request_count_source_references(
         job_id=support.job_id,
         source_sha256=support.reviewed_plan.provenance.source_sha256,
         plan=support.reviewed_plan.plan,
+        counter=counter,
     )
 
 
@@ -593,14 +756,20 @@ def stored_count_source(
     job_id: str,
     source_sha256: str,
     automatic_reviewer_id: str,
+    method: str,
+    counter: SourceCounterIdentity | None = None,
 ) -> int | None:
-    """F4: the SAM count M a stored automatic grant holds for a relative COUNT, else ``None``.
+    """F4: the source count M a stored automatic grant holds for a relative COUNT, else
+    ``None``.
 
-    The evidence must be the automatic reviewer's own (a person's evidence never carries
-    a count record) and bound to ``source_sha256``; the record must be the requirement's
-    only one and pass ``_bound_record``.
+    The method must admit the configured counter (``method_admits``); the evidence must be
+    the automatic reviewer's own (a person's evidence never carries a count record) and
+    bound to ``source_sha256``; the record must be the requirement's only one and pass
+    ``_bound_record`` for that counter.
     """
 
+    if not method_admits(method, counter):
+        return None
     records = stored_records(evidence)
     if (
         records is None
@@ -614,20 +783,28 @@ def stored_count_source(
         source_sha256=source_sha256,
         requirement_id=requirement_id,
         binding=binding,
+        counter=counter,
     )
 
 
 __all__ = [
+    "CLAUDE_CROSS_CHECK",
     "COUNT_SOURCE_SCHEMA",
+    "CROSS_CHECK_COUNTERS",
     "RELATIVE_COUNT_METHODS",
     "SAM_CROSS_CHECK",
     "UNVERIFIED",
+    "VLM_CROSS_CHECK",
     "CountSourceRecord",
     "CountSourceStatus",
+    "SourceCounterIdentity",
+    "SourceCounterKind",
     "count_source_references",
     "folded",
+    "method_admits",
     "plan_relative_targets",
     "relative_attested",
+    "relative_count_method",
     "relative_targets",
     "request_count_source_references",
     "response_sha256",

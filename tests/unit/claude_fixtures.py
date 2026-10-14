@@ -93,17 +93,21 @@ def settings(**updates: Any) -> ClaudeSettings:
 
 
 def with_price_row(raw: dict[str, Any], model_id: str) -> dict[str, Any]:
-    """``raw`` with a test-only price row for ``model_id``: a copy of the profile's Haiku row,
-    not a published price. Every Claude call stays priced (decision 301b); the row only lets
-    another model reach the refusal its test is about."""
+    """``raw`` with ``model_id`` approved and a test-only price row for it: a copy of the
+    profile's Haiku row, not a published price. Every Claude call stays priced (decision 301b)
+    and every model approved (decision 316(3)); this only lets another model reach the
+    refusal its test is about."""
 
     prices = raw["escalation"]["budget"]["usd"]["prices_usd_per_mtok"]
     prices.setdefault(model_id, copy.deepcopy(prices["claude-haiku-5-5"]))
+    approved = list(raw["approved_model_ids"])
+    if model_id not in approved:
+        raw["approved_model_ids"] = [*approved, model_id]
     return raw
 
 
 def priced_settings(**updates: Any) -> ClaudeSettings:
-    """``settings`` whose configured model has a (test-only) price row."""
+    """``settings`` whose configured model is approved and has a (test-only) price row."""
 
     value = profile()
     value.update(updates)

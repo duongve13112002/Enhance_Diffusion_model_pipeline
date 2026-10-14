@@ -42,6 +42,7 @@ from .flux2_smoke import (
 )
 from .image_headers import read_encoded_image_header
 from .paths import resolve_project_path, resolve_project_root
+from .process_origin import child_origin_refusal
 from .resource_envelope import GIB_BYTES
 from .resources import initialize_owned_torch_precision
 from .sam3_process_ownership import WindowsJob, WindowsOwnedProcess
@@ -545,6 +546,8 @@ def main() -> int:
     if args.child:
         if args.parent_pid is None or args.launch is None:
             return 2
+        if (refused := child_origin_refusal()) is not None:
+            return refused
         return _child(args.launch, args.parent_pid)
     if any(
         getattr(args, name) is None

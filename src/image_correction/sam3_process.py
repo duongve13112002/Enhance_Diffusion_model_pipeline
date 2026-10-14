@@ -19,6 +19,7 @@ from uuid import uuid4
 
 from .concurrency import ServiceDeadlineError, WorkerStartupTimeoutError
 from .paths import resolve_project_path, resolve_project_root
+from .process_origin import child_origin_environment, package_root
 from .sam3_adapter import Sam3AdapterConfig, Sam3AdapterError
 from .sam3_contracts import SamResponse, SamWorkItem
 from .sam3_process_ownership import (
@@ -31,6 +32,7 @@ from .sam3_worker_protocol import (
     MAX_BATCH_ITEMS,
     WorkerProtocolError,
     batch_payload,
+    check_diagnostic,
     check_envelope,
     encode_frame,
     parse_responses,
@@ -110,6 +112,17 @@ class Sam3ProcessSnapshot:
         return self.last_startup_seconds + self.last_inference_seconds
 
 
+def worker_package_root() -> Path:
+    """The directory this parent imported ``image_correction`` from.
+
+    The child runs the parent's code: without this, a parent started from another source
+    tree (a worktree on ``PYTHONPATH``) spawns a child that imports the venv's editable
+    install instead, and any contract difference fails every batch as ``runtime_failed``.
+    """
+
+    return package_root()
+
+
 def project_worker_environment(config: Sam3ProcessConfig) -> dict[str, str]:
     """Build an allowlisted, offline environment with no inherited credentials."""
 
@@ -149,6 +162,7 @@ def project_worker_environment(config: Sam3ProcessConfig) -> dict[str, str]:
     environment.update(
         PATH=os.pathsep.join(search_path),
         PYTHONNOUSERSITE="1",
+        **child_origin_environment(),
         PYTHONUNBUFFERED="1",
         PYTHONUTF8="1",
         HF_HUB_OFFLINE="1",
@@ -287,6 +301,7 @@ class Sam3ProcessAdapter:
         adapter["snapshot_path"] = str(self.config.adapter.snapshot_path)
         launch = {
             "project_root": str(self.config.project_root),
+            "package_root": str(worker_package_root()),
             "adapter": adapter,
             "max_image_bytes": self.config.max_image_bytes,
             "max_frame_bytes": self.config.max_frame_bytes,
@@ -472,8 +487,9 @@ class Sam3ProcessAdapter:
                     raise WorkerProtocolError("SAM 3 worker IPC failed") from failures[0]
                 payload = received[0]
                 if payload.get("kind") == "error":
-                    check_envelope(payload, self._generation, "error", {"code"})
+                    check_envelope(payload, self._generation, "error", {"code", "diagnostic"})
                     code = payload["code"]
+                    diagnostic = check_diagnostic(payload["diagnostic"])
                     if code not in {
                         "out_of_memory",
                         "setup_required",
@@ -482,7 +498,9 @@ class Sam3ProcessAdapter:
                     }:
                         raise WorkerProtocolError("SAM 3 worker error code is invalid")
                     reason = code
-                    raise Sam3AdapterError(code, "SAM 3 compute worker failed.")
+                    raise Sam3AdapterError(
+                        code, "SAM 3 compute worker failed.", diagnostic=diagnostic
+                    )
                 if not ready.is_set():
                     raise WorkerProtocolError("SAM 3 worker returned a result before readiness")
                 responses = parse_responses(payload, self._generation, items)

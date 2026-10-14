@@ -79,7 +79,7 @@ Task: [GEN-GEMINI-WIRING](../tasks/R3_GEN_GEMINI_WIRING_TASK.md). Enabled by a `
 
 ## Claude verification escalation for generation (R-243, R-240, decisions 236, 245, 248, 254)
 
-Task: [GEN-VERIFY-ESC](../tasks/R3_GEN_VERIFY_ESC_TASK.md). Haiku 5.5 only, composed only when the job allows the cloud and the profile enables `claude.escalation.roles.verification`; it needs `verification.protocol: observation_first_v1`. Committed profiles keep it off ([overlay](../configs/overlays/claude-escalation.example.yaml)).
+Task: [GEN-VERIFY-ESC](../tasks/R3_GEN_VERIFY_ESC_TASK.md). The approved escalation model (`claude.approved_model_ids`; Haiku 5.5 in the committed profiles), composed only when the job allows the cloud and the profile enables `claude.escalation.roles.verification`; it needs `verification.protocol: observation_first_v1`. Committed profiles keep it off ([overlay](../configs/overlays/claude-escalation.example.yaml)).
 
 - All n candidates are verified locally first. Then at most one Claude call, for the top-ranked candidate whose local verification failed or left a check unverifiable. A locally passed job, a locally violated (`NOT_COMPLETED`) candidate, a capped candidate, an unconfirmed identity or an automatic reference without cloud release is not escalated.
 - Per check the stricter verdict wins; Claude fills only checks the local verifier could not verify. SATISFIED against VIOLATED merges to VIOLATED and writes a `claude-generation-verification-disagreement-v1` record (job, trigger, candidate index, candidate, ledger and references digests; no source digest). A disagreement never passes.

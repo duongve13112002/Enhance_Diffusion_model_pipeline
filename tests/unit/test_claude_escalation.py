@@ -119,6 +119,7 @@ from tests.unit.claude_fixtures import (
     profile,
     request,
     reserve_evaluation,
+    with_price_row,
 )
 from tests.unit.test_prompt_enhancement_modes import (
     EQUIVALENT,
@@ -310,10 +311,12 @@ SWITCH_ROWS = (
     "roles.planner.enabled",
     "roles.prompt_enhancement.enabled",
     "roles.verification.enabled",
+    "roles.count.enabled",
     "triggers.per_request.enabled",
     "triggers.failure_rate_window.enabled",
 )
-# Safety-bound: Haiku is the only admitted model and audit is refused (R-093, 202j).
+# model_id: refused unless approved and equal to claude.model_id (its override row is
+# test_an_approved_escalation_model_override); audit is safety-bound refused (R-093, 202j).
 REFUSAL_ONLY_ROWS = {
     "model_id": ("claude-sonnet-5-5", "claude-opus-5-5", "gpt-4o", "claude-haiku-5-5 "),
     "roles.audit.enabled": (True,),
@@ -374,10 +377,26 @@ def test_escalation_safety_bound_values_are_refused(key: str) -> None:
             assert "claude-audit-escalation-unsupported" in str(raised.value)
 
 
-def test_haiku_only_and_cross_field_refusals() -> None:
+def test_an_approved_escalation_model_override() -> None:
+    # Decision 316(3): a non-default approved, priced model escalates when the client uses it.
+    raw = with_price_row(escalation_raw(), "claude-sonnet-5-5")
+    raw["model_id"] = raw["escalation"]["model_id"] = "claude-sonnet-5-5"
+    assert ClaudeSettings.model_validate(raw).escalation.model_id == "claude-sonnet-5-5"
+    raw["escalation"]["model_id"] = "claude-haiku-5-5"
+    with pytest.raises(ValidationError, match="equal to its model_id"):
+        ClaudeSettings.model_validate(raw)
+    raw["model_id"] = raw["escalation"]["model_id"] = "claude-opus-5-5"
+    with pytest.raises(ValidationError, match=r"not in claude\.approved_model_ids"):
+        ClaudeSettings.model_validate(raw)
+
+
+def test_approved_list_and_cross_field_refusals() -> None:
     raw = escalation_raw()
     raw["model_id"] = "claude-sonnet-5-5"
-    with pytest.raises(ValidationError, match="claude-haiku-5-5"):
+    with pytest.raises(ValidationError, match=r"not in claude\.approved_model_ids"):
+        ClaudeSettings.model_validate(raw)
+    raw["approved_model_ids"] = ["claude-haiku-5-5", "claude-sonnet-5-5"]
+    with pytest.raises(ValidationError, match="equal to its model_id"):
         ClaudeSettings.model_validate(raw)
     # Evaluation keeps its own model choice while escalation is off, but every Claude call is
     # priced (decision 301b), so that model needs its own USD price row.

@@ -264,7 +264,10 @@ async def test_the_editor_placed_add_runs_on_the_capacity_one_primary(project_tm
     final = await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
     assert calls == ["global"]
     assert skip_summaries(store, job.job_id) == {}
-    assert final.state is CorrectionJobState.COMPLETED
+    # R-256 (pre-mortem flaw 2): the coordinator's default enforcement is qualified_route
+    # and no route is bound, so the editor-placed count is not attested (G17).
+    assert final.state is CorrectionJobState.COMPLETED_UNVERIFIED
+    assert final.reason_code == "placement_final_count_required"
 
 
 @pytest.mark.asyncio

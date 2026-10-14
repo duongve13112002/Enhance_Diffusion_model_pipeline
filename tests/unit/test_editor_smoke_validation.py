@@ -24,6 +24,7 @@ from image_correction.editor_smoke import (
     SdxlQualificationReport,
     SdxlRuntimeIdentity,
 )
+from image_correction.process_origin import PARENT_PACKAGE_ROOT, package_root
 
 
 def runtime_payload(**updates: object) -> dict[str, object]:
@@ -372,6 +373,10 @@ def test_qualification_child_entrypoint_requires_complete_explicit_arguments(
         "_run_child",
         lambda path, parent: 7 if (path, parent) == (launch, 123) else 1,
     )
+    # A child its parent did not name a package root for is refused before running.
+    monkeypatch.delenv(PARENT_PACKAGE_ROOT, raising=False)
+    assert smoke.main() == 2
+    monkeypatch.setenv(PARENT_PACKAGE_ROOT, str(package_root()))
     assert smoke.main() == 7
 
 

@@ -76,6 +76,7 @@ def automatic_settings(*service_ids: str, **changes: Any):
         from count_qualification_doubles import suite_route
 
         changes.setdefault("count_qualification", suite_route())
+        changes.setdefault("count_route", "vlm")
     return replace(settings(*service_ids, review_mode=CandidateReviewMode.AUTOMATIC), **changes)
 
 

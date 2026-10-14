@@ -19,6 +19,7 @@ from PIL import Image
 
 from image_correction.audit_plan import RequirementStatus
 from image_correction.config import RuntimeSettings
+from image_correction.count_claims import claim_languages
 from image_correction.count_observation import (
     CountBound,
     CountDirection,
@@ -55,6 +56,11 @@ from image_correction.visual_verifier import (
 # Test-only digests of the stood-in report and route.
 REPORT_SHA256 = "a" * 64
 ROUTE_SHA256 = "b" * 64
+# Test-only: the claim language sets an English-only qualification reads (a word-form claim
+# reads in English alone; a spaced digit claim in every spaced grammar alike).
+ENGLISH_SIGNATURES: frozenset[frozenset[str]] = frozenset(
+    {claim_languages("three cups", ("cups",)), claim_languages("3 cups", ("cups",))}
+)
 
 
 def png(gray: int, size: tuple[int, int] = (4, 4)) -> bytes:
@@ -184,21 +190,36 @@ def cups_case(index: int, *, source: int = 2, candidate: int = 3) -> dict[str, A
     }
 
 
-def with_block(settings: RuntimeSettings, **block: Any) -> RuntimeSettings:
-    """``settings`` with review changes revalidated (test-only override)."""
+# Test-only ``with_block`` changes that turn the count route off (R-256 route none).
+ROUTE_NONE: dict[str, Any] = {
+    "route": "none",
+    "use": None,
+    "qualification": None,
+    "relative_count": {"method": "unverified"},
+    "sam": None,
+}
 
-    assert settings.correction is not None
-    review = settings.correction.review
-    review = type(review).model_validate(review.model_dump(mode="python") | block)
-    correction = settings.correction.model_copy(update={"review": review})
-    return settings.model_copy(update={"correction": correction})
+
+def with_block(settings: RuntimeSettings, **block: Any) -> RuntimeSettings:
+    """``settings`` with ``count_verification`` changes revalidated (test-only override).
+
+    Each key replaces the block's key; ``None`` removes it.
+    """
+
+    current = settings.count_verification
+    assert current is not None
+    dumped = current.model_dump(mode="python") | block
+    document = {key: value for key, value in dumped.items() if value is not None}
+    return settings.model_copy(
+        update={"count_verification": type(current).model_validate(document)}
+    )
 
 
 def bound_settings(
     settings: RuntimeSettings, root: Path, *, cases: int = 1, report: str = "runs/count/q.json"
 ) -> RuntimeSettings:
     """Run a real qualification with the scripted double on a tiny registered set under
-    ``root``, write its report and return ``settings`` bound to it with ``count_verified``.
+    ``root``, write its report and return ``settings`` bound to it with ``use: attest``.
 
     The run is a labelled double (no live verifier); thresholds are test-only (min 1, max 0).
     """
@@ -211,7 +232,8 @@ def bound_settings(
     thresholds = {"min_cases": 1, "max_false_attestations": 0, "confidence": 0.95}
     pinned = with_block(
         settings,
-        count_verifier_qualification={"set_sha256": set_digest(count_set), **thresholds},
+        use="qualify_only",
+        qualification={"set_sha256": set_digest(count_set), **thresholds},
     )
     verifier = ScriptedVerifier(
         truth, settings.verification.provider_id, settings.verification.model_id
@@ -225,8 +247,8 @@ def bound_settings(
     write_report(result, paths.resolve(report, approved_directories={"runs"}))
     return with_block(
         pinned,
-        automatic_count_pass="count_verified",
-        count_verifier_qualification={
+        use="attest",
+        qualification={
             "set_sha256": set_digest(count_set),
             **thresholds,
             "report_path": report,
@@ -241,16 +263,19 @@ def qualified_route(
     *,
     max_count: int = 999,
     kinds: tuple[CountKind, ...] = ("total", "relative"),
+    language_sets: frozenset[frozenset[str]] = ENGLISH_SIGNATURES,
 ) -> QualifiedCountRoute:
     return QualifiedCountRoute(
         report_sha256=REPORT_SHA256,
         route_sha256=ROUTE_SHA256,
+        route_kind="vlm",
         provider_id=provider_id,
         model_id=model_id,
         kinds=tuple(
             QualifiedKind(kind=kind, prompt_revision=KIND_REVISIONS[kind], max_count=max_count)
             for kind in kinds
         ),
+        language_sets=language_sets,
     )
 
 

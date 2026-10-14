@@ -37,6 +37,12 @@ def test_doctor_reports_project_environment_without_checking_secret_values(
     assert payload["status"] == "ok"
     assert payload["credential_values_checked"] is False
     assert payload["models_loaded"] is False
+    # R-256: the dev profile qualifies the vlm route without attesting it.
+    assert payload["count_verification"] == {
+        "route": "vlm",
+        "use": "qualify_only",
+        "enforcement": {"generation": "qualified_route", "editor_placed_add": "qualified_route"},
+    }
 
 
 def test_doctor_reports_missing_venv_clearly(

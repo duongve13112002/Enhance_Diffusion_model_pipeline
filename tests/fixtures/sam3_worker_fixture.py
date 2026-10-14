@@ -64,7 +64,15 @@ def main() -> None:
         return
     if arguments.mode == "oom":
         sys.stdout.buffer.write(
-            encode_frame(envelope(arguments.generation, "error", code="out_of_memory"), 1024 * 1024)
+            encode_frame(
+                envelope(
+                    arguments.generation,
+                    "error",
+                    code="out_of_memory",
+                    diagnostic="Sam3AdapterError:out_of_memory",
+                ),
+                1024 * 1024,
+            )
         )
         sys.stdout.buffer.flush()
         return

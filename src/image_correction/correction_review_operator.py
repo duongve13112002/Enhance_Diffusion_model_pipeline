@@ -109,12 +109,15 @@ from image_correction.count_removal import (
     removal_task,
 )
 from image_correction.count_source import (
+    CROSS_CHECK_COUNTERS,
     SAM_CROSS_CHECK,
     CountSourceRecord,
     plan_relative_targets,
+    relative_count_method,
     run_count_sources,
     stored_records,
 )
+from image_correction.count_source_counter import SourceCounter, SourceImage, run_counter_sources
 from image_correction.deterministic_composite import (
     CANDIDATE_ROUTE_UNSUPPORTED,
     EDITOR_PLACED_ROUTE_MASK_BOUND,
@@ -273,11 +276,17 @@ def _relative_count_sources(
     routes: tuple[str, ...],
     sam_executor: SamSupportExecutor,
     evaluated_at: datetime,
+    source_counter: SourceCounter | None = None,
+    source_image: SourceImage | None = None,
+    allow_cloud: bool = False,
 ) -> tuple[CountSourceRecord, ...]:
-    """Decision 304 method B: the SAM source count of each relative COUNT of the plan.
+    """Decisions 304, 317(3) method B: the source count of each relative COUNT.
 
-    An earlier grant of this job holds the records the key reuse may answer from
-    (decision 305.3); an unreadable earlier grant offers none, so SAM is asked again.
+    The configured counter reads it: SAM (one batched request), or the vlm or claude
+    counter (one single-image call per target, ``count_source_counter``). An earlier grant
+    of this job holds the records the key reuse may answer from (decision 305.3); an
+    unreadable earlier grant offers none, so the counter is asked again. A vlm or claude
+    counter that is not composed records nothing (the form stays unverifiable).
     """
 
     targets = plan_relative_targets(plan)
@@ -288,6 +297,31 @@ def _relative_count_sources(
         raise OperatorReviewError("automatic authorization configuration is unavailable")
     settings = resolved.settings
     correction = resolved.settings.correction
+    count_block = settings.count_verification
+    method = relative_count_method(count_block)
+    store = composition.runtime.store
+    prior = _prior_count_sources(store, job.job_id, routes)
+    remaining = (job.deadline_at - evaluated_at).total_seconds()
+    if method != SAM_CROSS_CHECK:
+        if (
+            source_counter is None
+            or source_image is None
+            or CROSS_CHECK_COUNTERS.get(method) != source_counter.identity.kind
+        ):
+            return ()
+        return run_counter_sources(
+            source_counter,
+            targets=targets,
+            job_id=job.job_id,
+            source=source_image,
+            allow_cloud=allow_cloud,
+            deadline_monotonic=time.monotonic() + remaining,
+            prior=prior,
+        )
+    sam_counter = None if count_block is None else count_block.sam
+    if sam_counter is None:
+        # Unreachable: method B with the SAM source counter requires the sam block (R-256).
+        raise OperatorReviewError("count_verification.sam is not configured")
     try:
         expected: SamProvenance | None = _preview_sam_provenance(
             settings.require_segmentation(), correction.support_preview
@@ -295,21 +329,6 @@ def _relative_count_sources(
     except ValueError:
         # Recorded as ``sam_unavailable``: the form stays unverifiable, the job runs.
         expected = None
-    store = composition.runtime.store
-    prior: list[CountSourceRecord] = []
-    for service_id in routes:
-        try:
-            granted = store.authorization_for_job_route(job.job_id, service_id)
-            if granted is None:
-                continue
-            raw = loads_bounded(
-                store.read_artifact(granted.payload_artifact_id), max_depth=MAX_STORED_JSON_DEPTH
-            )
-            records = stored_records(raw["support_request"].get("evidence"))
-        except (CorrectionJobStoreError, ValueError, TypeError, KeyError, OSError):
-            continue
-        prior.extend(records or ())
-    remaining = (job.deadline_at - evaluated_at).total_seconds()
     return run_count_sources(
         targets=targets,
         job_id=job.job_id,
@@ -321,11 +340,33 @@ def _relative_count_sources(
         height=height,
         expected_provenance=expected,
         executor=sam_executor,
-        max_plural_candidates=correction.support_preview.max_plural_candidates,
-        timeout_seconds=float(correction.service.support_timeout_seconds),
+        # R-256: the SAM counter's own cap (cap+1 sentinel, at most 127) and deadline.
+        max_plural_candidates=sam_counter.max_count,
+        timeout_seconds=sam_counter.timeout_seconds,
         deadline_monotonic=time.monotonic() + remaining,
         prior=prior,
     )
+
+
+def _prior_count_sources(
+    store: Any, job_id: str, routes: tuple[str, ...]
+) -> list[CountSourceRecord]:
+    """The count records of this job's earlier grants (unreadable grants offer none)."""
+
+    prior: list[CountSourceRecord] = []
+    for service_id in routes:
+        try:
+            granted = store.authorization_for_job_route(job_id, service_id)
+            if granted is None:
+                continue
+            raw = loads_bounded(
+                store.read_artifact(granted.payload_artifact_id), max_depth=MAX_STORED_JSON_DEPTH
+            )
+            records = stored_records(raw["support_request"].get("evidence"))
+        except (CorrectionJobStoreError, ValueError, TypeError, KeyError, OSError):
+            continue
+        prior.extend(records or ())
+    return prior
 
 
 def preview_reviewed_support(
@@ -1543,6 +1584,7 @@ def register_automatic_plan(
     evaluated_at: datetime,
     sam_executor: SamSupportExecutor,
     count_selector: CountSelector | None = None,
+    source_counter: SourceCounter | None = None,
 ) -> AutomaticAuthorizationResult:
     """Mint the per-job route authorization of an automatic job (PM rule 2, D-A1).
 
@@ -1810,11 +1852,12 @@ def register_automatic_plan(
     count_sources: tuple[CountSourceRecord, ...] = ()
     if (
         not resumed
-        and review_settings.relative_count_method == SAM_CROSS_CHECK
-        and review_settings.automatic_count_pass == "count_verified"
+        and relative_count_method(settings.count_verification) in CROSS_CHECK_COUNTERS
+        and settings.count_verification is not None
+        and settings.count_verification.use == "attest"
     ):
-        # Decision 304 method B: only a verifier route qualified to attest a count spends
-        # the SAM source count; every outcome is recorded, none refuses the grant.
+        # Decisions 304, 317(3) method B: only a route qualified to attest a count spends
+        # the source count; every outcome is recorded, none refuses the grant.
         count_sources = _relative_count_sources(
             composition,
             job,
@@ -1828,6 +1871,17 @@ def register_automatic_plan(
             routes=routes,
             sam_executor=sam_executor,
             evaluated_at=evaluated_at,
+            source_counter=source_counter,
+            source_image=SourceImage(
+                image_id=request.source_image_id,
+                sha256=bundle.source_sha256,
+                media_type=assets.source_record.media_type,
+                width=request.source_size.width,
+                height=request.source_size.height,
+                path=store.artifact_path(assets.source_record.artifact_id),
+                data=assets.source_bytes,
+            ),
+            allow_cloud=request.policy.allow_cloud is True,
         )
     approved_global: frozenset[str] = frozenset()
     if not resumed and any(item.kind is RegionKind.GLOBAL for item in plan_regions):
