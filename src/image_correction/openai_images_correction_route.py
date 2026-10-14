@@ -39,6 +39,7 @@ from image_correction.correction_composition import (
     ReviewedCorrectionComposer,
     TechnicalVerificationProfile,
     adapt_external_sam_executor,
+    optional_check_policy_from,
 )
 from image_correction.correction_pipeline import CorrectionPipelineResult, SourceGeometryBounds
 from image_correction.correction_runtime import DurableCorrectionRuntime
@@ -656,6 +657,7 @@ class OpenAIImagesCorrectionRouteExecutor:
                 ),
                 sam_executor=adapt_external_sam_executor(sam.segment),
                 min_host_contact_fraction=placement_host_contact_fraction(self._resolved.settings),
+                optional_policy=optional_check_policy_from(self._resolved.settings),
             )
             support = replace(
                 authorization.support_request,

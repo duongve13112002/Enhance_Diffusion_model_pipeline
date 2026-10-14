@@ -1561,6 +1561,10 @@ def test_requirement_planner_profiles_reject_implicit_operational_defaults() -> 
 def test_requirement_planner_cloud_fallback_requires_policy_and_shared_gemini_boundary() -> None:
     payload = _profile_payload("configs/dev.yaml")
     payload["requirement_planner"]["gemini_fallback"]["enabled"] = True
+    payload["requirement_planner"]["chain"] = [
+        {"member": "local_vlm", "attempts": 2},
+        {"member": "gemini"},
+    ]
     with pytest.raises(ValueError, match="allow_cloud"):
         RuntimeSettings.model_validate(payload)
 

@@ -624,8 +624,8 @@ async def test_ledger_rejects_ambiguous_retry_and_attempt_limits(
     assert not await ledger.claim_transport_attempt(reservation, max_attempts=3)
     with pytest.raises(ValueError, match="retryable outcome"):
         await ledger.mark_retryable_failure(reservation, "timed_out")
-    with pytest.raises(ValueError, match="between one and three"):
-        await ledger.claim_transport_attempt(reservation, max_attempts=4)
+    with pytest.raises(ValueError, match="at least one"):
+        await ledger.claim_transport_attempt(reservation, max_attempts=0)
 
 
 @pytest.mark.asyncio

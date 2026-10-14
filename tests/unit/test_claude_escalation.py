@@ -78,6 +78,7 @@ from image_correction.requirement_planner import (
     PlannerServiceDecision,
 )
 from image_correction.result_gate import (
+    BLOCK_OPTIONAL_CHECKS,
     CandidateExecutionStatus,
     FinalResultStatus,
     ResultGateInput,
@@ -567,10 +568,18 @@ def test_overlay_applies_to_each_committed_profile(name: str) -> None:
 def test_runtime_boundary_refusals() -> None:
     raw = overlaid("dev")
     raw["requirement_planner"]["gemini_fallback"]["enabled"] = True
+    raw["requirement_planner"]["chain"] = [
+        {"member": "local_vlm", "attempts": 2},
+        {"member": "gemini"},
+    ]
     with pytest.raises(ValidationError, match="excludes the Claude planner roles"):
         RuntimeSettings.model_validate(raw)
     raw = overlaid("dev")
     raw["claude"]["roles"]["planner_fallback"]["enabled"] = True
+    raw["requirement_planner"]["chain"] = [
+        {"member": "local_vlm", "attempts": 2},
+        {"member": "claude"},
+    ]
     with pytest.raises(ValidationError, match="excludes the Claude planner roles"):
         RuntimeSettings.model_validate(raw)
     raw = overlaid("dev")
@@ -1259,6 +1268,7 @@ def test_runtime_composition_needs_every_switch(tmp_path: Path) -> None:
     assert escalation_controller_from_settings(resolved, "verification") is None
     raw["claude"]["escalation"]["enabled"] = False
     raw["claude"]["enabled"] = False
+    raw["requirement_planner"]["chain"] = [{"member": "local_vlm", "attempts": 2}]
     resolved = resolve_runtime_settings(RuntimeSettings.model_validate(raw), tmp_path)
     assert escalation_controller_from_settings(resolved, "planner") is None
     assert loader.calls == 0 and factory.calls == []
@@ -2333,6 +2343,7 @@ def test_merge_never_passes_a_failed_or_unjudged_check(
             requirements=MERGE_REQUIREMENTS,
             preservation_goals=MERGE_PRESERVATIONS,
             preservation_mode=mode[0],  # type: ignore[arg-type]
+            optional_policy=BLOCK_OPTIONAL_CHECKS,
             exact_pixel_evidence=mode[1],
             require_global_structure=require_structure,
             technical_report=gate_technical(),
@@ -2358,6 +2369,7 @@ def test_merge_can_pass_only_when_claude_confirms_every_local_gap() -> None:
             requirements=MERGE_REQUIREMENTS,
             preservation_goals=MERGE_PRESERVATIONS,
             preservation_mode="semantic",
+            optional_policy=BLOCK_OPTIONAL_CHECKS,
             technical_report=gate_technical(),
             visual_report=report,
         )
@@ -2389,6 +2401,7 @@ def test_gate_never_passes_a_report_that_records_a_disagreement(require_structur
         requirements=MERGE_REQUIREMENTS,
         preservation_goals=MERGE_PRESERVATIONS,
         preservation_mode="semantic",
+        optional_policy=BLOCK_OPTIONAL_CHECKS,
         require_global_structure=require_structure,
         technical_report=gate_technical(),
         visual_report=report,
@@ -2428,6 +2441,7 @@ def test_gate_refuses_a_recorded_disagreement_when_no_structural_comparison_is_p
         requirements=MERGE_REQUIREMENTS,
         preservation_goals=MERGE_PRESERVATIONS,
         preservation_mode="semantic",
+        optional_policy=BLOCK_OPTIONAL_CHECKS,
         require_global_structure=False,
         technical_report=gate_technical(),
         visual_report=report,
@@ -2456,6 +2470,7 @@ def test_merged_structure_disagreement_never_passes_when_structure_is_not_requir
                 requirements=MERGE_REQUIREMENTS,
                 preservation_goals=MERGE_PRESERVATIONS,
                 preservation_mode="semantic",
+                optional_policy=BLOCK_OPTIONAL_CHECKS,
                 require_global_structure=require,
                 technical_report=gate_technical(),
                 visual_report=report,

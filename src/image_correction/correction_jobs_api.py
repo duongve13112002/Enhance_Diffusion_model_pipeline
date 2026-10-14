@@ -24,6 +24,7 @@ from image_correction.auto_reference_artifacts import (
     purge_and_report,
     sweep_auto_reference_retention,
 )
+from image_correction.automatic_review import read_partial_result
 from image_correction.candidate_coordinator import (
     CandidateReviewDecision,
     RelationCandidateAttestation,
@@ -93,6 +94,23 @@ class CorrectionCancelRequest(CorrectionJobsApiModel):
     expected_etag: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
+class CorrectionPartialResult(CorrectionJobsApiModel):
+    """The labelled verified part of a job that could not meet every requirement.
+
+    Decision 321(3): present only when the profile permits it and the request asked. The
+    job is delivered unverified and ``passed`` is the constant false; ``unmet_*`` list
+    every applicable requirement and preservation goal the candidate did not satisfy.
+    """
+
+    label: Literal["partial", "nothing_verified"]
+    passed: Literal[False]
+    candidate_sha256: str | None
+    verified_requirement_ids: tuple[RegistryId, ...]
+    unmet_requirement_ids: tuple[RegistryId, ...]
+    unmet_preservation_ids: tuple[RegistryId, ...]
+    reason_codes: tuple[str, ...]
+
+
 class CorrectionJobReceipt(CorrectionJobsApiModel):
     job_id: RegistryId
     state: str
@@ -110,6 +128,9 @@ class CorrectionJobReceipt(CorrectionJobsApiModel):
 
     candidate_review_mode: Literal["automatic", "always_review", "policy_selectable"] | None = (
         Field(default=None, exclude_if=lambda value: value is None)
+    )
+    partial_result: CorrectionPartialResult | None = Field(
+        default=None, exclude_if=lambda value: value is None
     )
 
 
@@ -928,7 +949,11 @@ def create_correction_jobs_app(
             )
             if job is None:
                 return _error(404, "correction_job_not_found", limits)
-            return _job_response(job, 200, limits)
+            partial = await operations.run(
+                run_non_abandonable_thread(_partial_result, runtime.store, job),
+                deadline_monotonic=deadline,
+            )
+            return _job_response(job, 200, limits, partial)
         except CorrectionAuthenticationError as error:
             return _error(error.status_code, error.code, limits)
         except TimeoutError:
@@ -1475,10 +1500,27 @@ def _parse_json[T: BaseModel](data: bytes, model: type[T]) -> T:
     return model.model_validate(payload)
 
 
+def _partial_result(
+    store: CorrectionJobStore, job: DurableCorrectionJob
+) -> CorrectionPartialResult | None:
+    """The stored partial-result label of a terminal job; absent or unreadable is None."""
+
+    record = read_partial_result(store, job)
+    if record is None:
+        return None
+    try:
+        return CorrectionPartialResult.model_validate(
+            {key: value for key, value in record.items() if key != "schema"}
+        )
+    except ValueError:
+        return None
+
+
 def _job_response(
     job: DurableCorrectionJob,
     status_code: int,
     limits: CorrectionJobsApiLimits,
+    partial: CorrectionPartialResult | None = None,
 ) -> Response:
     content = CorrectionJobReceipt(
         job_id=job.job_id,
@@ -1491,6 +1533,7 @@ def _job_response(
         effective_preservation_mode=job.effective_preservation_mode,
         preservation_mode_source=job.preservation_mode_source,
         candidate_review_mode=job.candidate_review_mode,
+        partial_result=partial,
     ).model_dump(mode="json")
     encoded = json.dumps(content, separators=(",", ":")).encode()
     if len(encoded) > limits.max_response_bytes:

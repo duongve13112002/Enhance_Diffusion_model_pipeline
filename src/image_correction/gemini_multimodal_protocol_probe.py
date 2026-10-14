@@ -159,7 +159,7 @@ def _validate_profile(
         or editor is None
         or not editor.enabled
         or correction is None
-        or correction.cloud_budget.max_safe_transport_attempts != 1
+        or editor.transport_retries != 0
     ):
         raise ValueError("multimodal Gemini probe requires the approved eleven-call R1 profile")
     require_supported_cloud_logical_calls(

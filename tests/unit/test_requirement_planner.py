@@ -592,7 +592,9 @@ async def test_request_consent_controls_durable_gemini_reservation(
         image_edit_limit=5,
         planner_limit=6,
     )
-    fallback = GeminiLedgerPlannerProvider(provider=provider, call_ledger=ledger)
+    fallback = GeminiLedgerPlannerProvider(
+        provider=provider, call_ledger=ledger, position="fallback"
+    )
     service = make_requirement_planner_service(
         min_blocking_uncovered_run_units=1,
         max_uncovered_unit_fraction=0.34,

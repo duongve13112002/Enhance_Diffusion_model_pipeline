@@ -48,6 +48,12 @@ from .embedding_inputs import base64_encoded_length
 from .flux2_operations import FluxGlobalEditSettings
 from .flux_prompt_contract import FluxPromptContract
 from .gemini_call_ledger import GEMINI_CALL_LIMIT_STORAGE_BOUND
+from .gemini_models import (
+    GEMINI_REVIEWED_MODELS,
+    GeminiModelKind,
+    require_output_resolution,
+    require_reviewed_gemini_model,
+)
 from .generation_registry import (
     GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES as GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES,
 )
@@ -142,21 +148,15 @@ MAX_CORRECTION_JOB_TIMEOUT_SECONDS = 86_400.0
 # VLM diagnostic arm (R2 WP9).
 _VLM_DIAGNOSTIC_PROFILE_DIRECTORY = "configs/evaluation"
 MAX_QWEN_GPU_DEVICES = 16
-# Vision keys added after profiles were written (R2 WP12-A2); absent means null.
-_OPTIONAL_VISION_KEYS = frozenset({"weight_quantization"})
-_EXECUTION_INVARIANT_KEYS = frozenset(
-    {"strategy", "resource_residency", "idle_grace_seconds", "allow_warm_pool"}
-)
+# Vision keys added after profiles were written (R2 WP12-A2); absent means null. The warm
+# footprint is null unless the execution warm pool is on, and then it is required.
+_OPTIONAL_VISION_KEYS = frozenset({"weight_quantization", "warm_footprint"})
+# The only execution key a profile may omit: a single-valued protocol constant.
+_EXECUTION_INVARIANT_KEYS = frozenset({"strategy"})
 # Safety-bound segmentation invariants: the only values the validators accept.
-_SEGMENTATION_INVARIANT_KEYS = frozenset(
-    {
-        "local_files_only",
-        "offline_only_startup",
-        "resource_residency",
-        "idle_grace_seconds",
-        "allow_warm_pool",
-    }
-)
+_SEGMENTATION_INVARIANT_KEYS = frozenset({"local_files_only", "offline_only_startup"})
+# Wire-bound: a decision number as written in tasks/DECISIONS_INDEX.md ("275", "188a").
+_APPROVAL_DECISION_PATTERN = r"[0-9]{3}[a-z]?"
 
 
 def _validate_explicit_origins(
@@ -648,6 +648,107 @@ class GpuSharingSettings(FrozenConfigModel):
         return self
 
 
+class WarmPoolSettings(FrozenConfigModel):
+    """Budgets and approval of one resident (warm) worker pool (decisions 275, 320).
+
+    The block is the explicit, user-approved profile that the lifecycle rules require
+    before a model stays loaded after its queue drains. Every value is a deployment
+    choice: there is no source ceiling, only finite positive numbers.
+    """
+
+    approval_decision: str = Field(pattern=rf"^{_APPROVAL_DECISION_PATTERN}$")
+    profile_label: str = Field(pattern=r"^[a-z0-9][a-z0-9._-]{0,63}$")
+    max_resident_workers: StrictInt = Field(ge=1)
+    ram_budget_bytes: StrictInt = Field(ge=1)
+    vram_budget_bytes: StrictInt | None = Field(ge=1)
+    cpu_threads_budget: StrictInt = Field(ge=1)
+    shared_gpu_residency: Literal["refuse", "allow"]
+    contention_poll_seconds: StrictFloat | None = Field(gt=0.0)
+
+    @model_validator(mode="after")
+    def validate_contention_poll(self) -> WarmPoolSettings:
+        poll = self.contention_poll_seconds
+        if self.shared_gpu_residency == "allow":
+            if poll is None or not math.isfinite(poll):
+                raise ValueError(
+                    "warm pool shared_gpu_residency allow requires a finite contention_poll_seconds"
+                )
+        elif poll is not None:
+            raise ValueError("warm pool contention_poll_seconds is only valid with allow")
+        return self
+
+
+class WarmFootprintSettings(FrozenConfigModel):
+    """What one resident managed resource occupies, charged against a warm pool's budgets.
+
+    A deployment choice measured by the operator for the exact model and runtime; the pool
+    never infers it. ``vram_bytes`` is null for a CPU-only resource.
+    """
+
+    ram_bytes: StrictInt = Field(ge=1)
+    vram_bytes: StrictInt | None = Field(ge=1)
+    cpu_threads: StrictInt = Field(ge=1)
+
+
+def _validate_warm_residency(
+    *,
+    label: str,
+    residency: str,
+    idle_grace_seconds: float,
+    allow_warm_pool: bool,
+    warm_pool: WarmPoolSettings | None,
+) -> bool:
+    """Check that the residency keys describe one state; return whether it is warm."""
+
+    warm = residency == "warm_pool"
+    if allow_warm_pool != warm:
+        raise ValueError(f"{label} allow_warm_pool must equal (resource_residency == warm_pool)")
+    if not math.isfinite(idle_grace_seconds) or idle_grace_seconds < 0:
+        raise ValueError(f"{label} idle_grace_seconds must be finite and non-negative")
+    if warm != (idle_grace_seconds > 0):
+        raise ValueError(f"{label} idle_grace_seconds is positive if and only if the pool is warm")
+    if warm != (warm_pool is not None):
+        raise ValueError(f"{label} warm_pool block is present if and only if the pool is warm")
+    return warm
+
+
+def _validate_worker_warm_pool(
+    pool: WarmPoolSettings,
+    *,
+    uses_gpu: bool,
+    workers: int,
+    worker_cpu_threads: int,
+    teardown_seconds: float,
+    sharing: GpuSharingSettings | None,
+) -> None:
+    """Check a process-worker warm pool against its workers, devices and GPU sharing."""
+
+    if uses_gpu:
+        if pool.vram_budget_bytes is None:
+            raise ValueError("warm pool on a GPU requires vram_budget_bytes")
+    elif pool.vram_budget_bytes is not None:
+        raise ValueError("warm pool on the CPU cannot declare vram_budget_bytes")
+    if pool.max_resident_workers > workers:
+        raise ValueError("warm pool max_resident_workers exceeds the configured workers")
+    if pool.cpu_threads_budget < worker_cpu_threads:
+        raise ValueError("warm pool cpu_threads_budget cannot be below worker_cpu_threads")
+    shared = sharing is not None and sharing.mode == "host_lease"
+    if shared and pool.shared_gpu_residency != "allow":
+        raise ValueError(
+            "warm_pool_shared_gpu_refused: a warm pool on a shared GPU (host_lease) "
+            "requires shared_gpu_residency allow"
+        )
+    if not shared and pool.shared_gpu_residency == "allow":
+        raise ValueError("warm pool shared_gpu_residency allow requires gpu_sharing host_lease")
+    if sharing is not None and sharing.lease_timeout_seconds is not None:
+        assert pool.contention_poll_seconds is not None
+        if pool.contention_poll_seconds + teardown_seconds >= sharing.lease_timeout_seconds:
+            raise ValueError(
+                "warm pool contention poll plus worker teardown must be shorter than "
+                "the GPU lease timeout"
+            )
+
+
 def _validate_gpu_sharing(
     sharing: GpuSharingSettings | None,
     *,
@@ -1040,6 +1141,11 @@ class VisionSettings(FrozenConfigModel):
     # optional authenticated gateway used by ``vlm-serve``. Both are declared explicitly.
     gpu_sharing: GpuSharingSettings | None
     service: VisionServiceSettings | None
+    # Footprint of one managed replica for the execution warm pool (decision 320(2)); the
+    # runtime profile requires it exactly when ``execution.allow_warm_pool`` is on.
+    warm_footprint: WarmFootprintSettings | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="before")
     @classmethod
@@ -1483,9 +1589,13 @@ class SegmentationSettings(FrozenConfigModel):
     worker_max_frame_bytes: StrictInt | None = Field(ge=1, le=536_870_912)
     worker_max_response_bytes: StrictInt | None = Field(ge=1, le=536_870_912)
     worker_cpu_threads: StrictInt | None = Field(ge=1, le=64)
-    resource_residency: Literal["unload_when_idle"] = "unload_when_idle"
-    idle_grace_seconds: Literal[0] = 0
-    allow_warm_pool: Literal[False] = False
+    # R3 POLICY (b): residency is a profile choice. ``warm_pool`` keeps the SAM worker
+    # resident for ``idle_grace_seconds`` after its queue drains, under the budgets of the
+    # ``warm_pool`` block (null iff ``unload_when_idle``); decisions 275, 320.
+    resource_residency: Literal["unload_when_idle", "warm_pool"]
+    idle_grace_seconds: StrictInt | StrictFloat
+    allow_warm_pool: StrictBool
+    warm_pool: WarmPoolSettings | None
     # R2 WP12-A1: required key, null for CPU or external segmentation.
     gpu_sharing: GpuSharingSettings | None
     service: ManagedServiceApiSettings | None
@@ -1504,14 +1614,6 @@ class SegmentationSettings(FrozenConfigModel):
     def require_exact_local_only(cls, value: object) -> object:
         if value is not True:
             raise ValueError("segmentation offline-only invariant must be the boolean true")
-        return value
-
-    @field_validator("idle_grace_seconds", "allow_warm_pool", mode="before")
-    @classmethod
-    def require_exact_unload_invariants(cls, value: object, info: ValidationInfo) -> object:
-        expected: object = 0 if info.field_name == "idle_grace_seconds" else False
-        if type(value) is not type(expected) or value != expected:
-            raise ValueError("segmentation unload-when-idle invariant has the wrong value")
         return value
 
     @field_validator(
@@ -1661,7 +1763,17 @@ class SegmentationSettings(FrozenConfigModel):
                 self.worker_shutdown_seconds + self.worker_kill_seconds
             ):
                 raise ValueError("segmentation server shutdown cannot cover worker teardown")
+            self._validate_warm_pool()
         else:
+            if self.resource_residency != "unload_when_idle" or self.warm_pool is not None:
+                raise ValueError("external segmentation cannot claim a warm pool")
+            _validate_warm_residency(
+                label="segmentation",
+                residency=self.resource_residency,
+                idle_grace_seconds=self.idle_grace_seconds,
+                allow_warm_pool=self.allow_warm_pool,
+                warm_pool=self.warm_pool,
+            )
             if not self.allow_remote_endpoint:
                 raise ValueError("external segmentation requires remote endpoint approval")
             if self.service_api_key_file is None:
@@ -1677,6 +1789,37 @@ class SegmentationSettings(FrozenConfigModel):
             if self.gpu_sharing is not None:
                 raise ValueError("external segmentation cannot claim GPU sharing settings")
         return self
+
+    def _validate_warm_pool(self) -> None:
+        warm = _validate_warm_residency(
+            label="segmentation",
+            residency=self.resource_residency,
+            idle_grace_seconds=self.idle_grace_seconds,
+            allow_warm_pool=self.allow_warm_pool,
+            warm_pool=self.warm_pool,
+        )
+        pool = self.warm_pool
+        if not warm or pool is None:
+            return
+        # The managed SAM route always runs a child process (``warm_pool_requires_process_worker``):
+        # only process exit is accepted as the proof that a worker released its memory.
+        assert self.worker_cpu_threads is not None
+        assert self.worker_shutdown_seconds is not None
+        assert self.worker_kill_seconds is not None
+        if self.device == "cuda":
+            assert self.max_gpu_workers is not None
+            workers = self.max_gpu_workers
+        else:
+            assert self.max_cpu_workers is not None
+            workers = self.max_cpu_workers
+        _validate_worker_warm_pool(
+            pool,
+            uses_gpu=self.device == "cuda",
+            workers=workers,
+            worker_cpu_threads=self.worker_cpu_threads,
+            teardown_seconds=self.worker_shutdown_seconds + self.worker_kill_seconds,
+            sharing=self.gpu_sharing,
+        )
 
 
 def minimum_worker_frame_bytes(
@@ -1723,11 +1866,34 @@ SAM3_ADMISSION_BATCHING_FIELDS = frozenset(
 )
 
 
+class GeminiSettings(FrozenConfigModel):
+    """Which reviewed hosted Gemini models this deployment may call (decision 319(5)).
+
+    A model id is usable only when it is listed here AND reviewed in
+    ``GEMINI_REVIEWED_MODELS`` for the requested kind; no USD price table exists, spend is
+    bounded by the per-role call ledgers.
+    """
+
+    approved_models: tuple[str, ...] = Field(min_length=1, max_length=64)
+
+    @field_validator("approved_models")
+    @classmethod
+    def require_reviewed_unique_ids(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        if len(set(value)) != len(value):
+            raise ValueError("gemini.approved_models must not repeat a model id")
+        for model_id in value:
+            if model_id not in GEMINI_REVIEWED_MODELS:
+                raise ValueError(f"gemini.approved_models lists unreviewed model {model_id!r}")
+        return value
+
+
 class GeminiEditorSettings(FrozenConfigModel):
     enabled: StrictBool = True
-    model: Literal["gemini-3.1-flash-lite-image"] = "gemini-3.1-flash-lite-image"
+    # Valid iff in ``gemini.approved_models`` AND reviewed as an image model (checked on the
+    # runtime settings); the model, not source, decides which output sizes are admitted.
+    model: StrictStr
     api_key_file: str = "./.secrets/gemini.api-key"
-    output_resolution: Literal[1024] = 1024
+    output_resolution: StrictInt = Field(ge=1)
     thinking_level: Literal["minimal", "high"] = "minimal"
     # Required (decision 314(1), R-254): the image-edit call ceiling is the user's value; the
     # ledger's storage bound (signed 64-bit SQLite integer) is the only upper limit.
@@ -1741,7 +1907,10 @@ class GeminiEditorSettings(FrozenConfigModel):
     max_output_bytes: StrictInt = Field(default=16_777_216, ge=1, le=67_108_864)
     max_output_pixels: StrictInt = Field(default=4_194_304, ge=1, le=16_777_216)
     request_timeout_seconds: StrictFloat = Field(default=180.0, gt=0, le=600)
-    transport_retries: Literal[0] = 0
+    # Counted retries after a durably recorded RATE_LIMITED response (decision 319(7)); the
+    # profile states 0. Each retry is one more paid dispatch charged to ``max_calls_per_run``;
+    # SDK-internal retries stay off (they are not countable before dispatch).
+    transport_retries: StrictInt = Field(ge=0, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
 
     @model_validator(mode="before")
     @classmethod
@@ -1753,17 +1922,25 @@ class GeminiEditorSettings(FrozenConfigModel):
             raise ValueError("Gemini editor profile must declare every setting explicitly")
         return value
 
-    @field_validator("transport_retries", mode="before")
+    @field_validator("model")
     @classmethod
-    def require_zero_retries(cls, value: object) -> object:
-        if type(value) is not int or value != 0:
-            raise ValueError("Gemini editing does not permit automatic retries")
+    def require_reviewed_image_model(cls, value: str) -> str:
+        require_reviewed_gemini_model(
+            value,
+            approved=GEMINI_REVIEWED_MODELS,
+            kind=GeminiModelKind.IMAGE,
+            what="editor.gemini.model",
+        )
         return value
 
     @model_validator(mode="after")
     def validate_image_budgets(self) -> GeminiEditorSettings:
         if self.max_total_image_bytes < self.max_image_bytes:
             raise ValueError("Gemini total image budget cannot be smaller than one image")
+        if self.transport_retries + 1 > self.max_calls_per_run:
+            raise ValueError(
+                "Gemini editor max_calls_per_run cannot cover one call with its transport_retries"
+            )
         return self
 
 
@@ -2119,9 +2296,14 @@ class LocalEditorSettings(FrozenConfigModel):
     worker_kill_seconds: StrictFloat | None = Field(default=5.0, gt=0, le=60)
     worker_max_frame_bytes: StrictInt | None = Field(default=134_217_728, ge=1, le=536_870_912)
     worker_cpu_threads: StrictInt | None = Field(default=2, ge=1, le=64)
-    resource_residency: Literal["unload_when_idle"] | None = "unload_when_idle"
-    idle_grace_seconds: Literal[0] | None = 0
-    allow_warm_pool: Literal[False] | None = False
+    # R3 POLICY (320): a managed SDXL listener may keep its compute child resident for
+    # ``idle_grace_seconds`` under an approved ``warm_pool`` block (null iff
+    # ``unload_when_idle``). Required keys (315); null on an external listener. FLUX and
+    # Qwen cores are single-use, so they refuse a warm pool (``validate_editor_warm_pool``).
+    resource_residency: Literal["unload_when_idle", "warm_pool"] | None
+    idle_grace_seconds: StrictInt | StrictFloat | None
+    allow_warm_pool: StrictBool | None
+    warm_pool: WarmPoolSettings | None
     # R2 WP12-A1: required key (``require_explicit_profile``), null for CPU or external.
     gpu_sharing: GpuSharingSettings | None = None
     # Every profile declares ``service`` explicitly (``require_explicit_profile``).
@@ -2187,16 +2369,6 @@ class LocalEditorSettings(FrozenConfigModel):
             return value
         if value is not True:
             raise ValueError("local editor invariant must be the boolean true")
-        return value
-
-    @field_validator("idle_grace_seconds", "allow_warm_pool", mode="before")
-    @classmethod
-    def require_unload_invariants(cls, value: object, info: ValidationInfo) -> object:
-        if value is None:
-            return value
-        expected: object = 0 if info.field_name == "idle_grace_seconds" else False
-        if type(value) is not type(expected) or value != expected:
-            raise ValueError("local editor warm residency is forbidden")
         return value
 
     @field_validator("maximum_ram_fraction", "maximum_vram_fraction")
@@ -2517,6 +2689,47 @@ class LocalEditorSettings(FrozenConfigModel):
                 "Edit listener with capacity, batch and queue 1, no window and no references"
             )
 
+    def _validate_editor_warm_pool(self) -> None:
+        """Validate the managed listener's residency choice (decision 320)."""
+
+        assert self.resource_residency is not None
+        assert self.idle_grace_seconds is not None
+        assert self.allow_warm_pool is not None
+        warm = _validate_warm_residency(
+            label="editor",
+            residency=self.resource_residency,
+            idle_grace_seconds=self.idle_grace_seconds,
+            allow_warm_pool=self.allow_warm_pool,
+            warm_pool=self.warm_pool,
+        )
+        pool = self.warm_pool
+        if not warm or pool is None:
+            return
+        if self.backend != "sdxl_inpainting":
+            # The FLUX.2 and Qwen-Image compute cores raise ``lifecycle_reuse_unsupported``
+            # on a second inference (``_inference_consumed``), so only SDXL can stay warm.
+            raise ValueError(
+                "editor warm pool is supported for the SDXL inpainting backend only: the "
+                "FLUX.2 and Qwen-Image compute cores are single-use"
+            )
+        assert self.worker_cpu_threads is not None
+        assert self.worker_shutdown_seconds is not None
+        assert self.worker_kill_seconds is not None
+        if self.device == "cuda":
+            assert self.max_gpu_workers is not None
+            workers = self.max_gpu_workers
+        else:
+            assert self.max_cpu_workers is not None
+            workers = self.max_cpu_workers
+        _validate_worker_warm_pool(
+            pool,
+            uses_gpu=self.device == "cuda",
+            workers=workers,
+            worker_cpu_threads=self.worker_cpu_threads,
+            teardown_seconds=self.worker_shutdown_seconds + self.worker_kill_seconds,
+            sharing=self.gpu_sharing,
+        )
+
     @model_validator(mode="after")
     def validate_tls_ca_bundle(self) -> LocalEditorSettings:
         validate_ca_bundle_setting(
@@ -2693,6 +2906,7 @@ class LocalEditorSettings(FrozenConfigModel):
                 self.worker_shutdown_seconds + self.worker_kill_seconds
             ):
                 raise ValueError("editor server shutdown cannot cover worker teardown")
+            self._validate_editor_warm_pool()
             if self.service.capability_evidence_path is None:
                 raise ValueError("managed local editor requires capability evidence")
             if self.images_edit is not None:
@@ -2910,6 +3124,7 @@ class LocalEditorSettings(FrozenConfigModel):
                     *flux_artifacts,
                     *package_identity,
                     *local_execution,
+                    self.warm_pool,
                     *flux_execution,
                     *resource_execution,
                     self.guidance_scale,
@@ -3986,8 +4201,14 @@ class GeminiPlannerFallbackSettings(FrozenConfigModel):
     """Optional, metered cloud fallback after the bounded Qwen attempts."""
 
     enabled: StrictBool = False
-    model: Literal["gemini-3.1-flash-lite"] = "gemini-3.1-flash-lite"
-    transport_retries: Literal[0] = 0
+    # Valid iff approved AND reviewed as a text model (checked on the runtime settings).
+    model: StrictStr
+    # Counted retries after a recorded RATE_LIMITED response (decision 319(7)); each is one more
+    # paid dispatch under the PLANNER call limit. 0 = none.
+    transport_retries: StrictInt = Field(ge=0, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
+    # One strict repair of a readable but untrusted reply is a further planner attempt (a
+    # distinct paid call). Capability-bound: the provider implements at most one repair.
+    repair_attempts: StrictInt = Field(ge=0, le=1)
     sampling_temperature: StrictFloat | None = Field(default=None, ge=0.0, le=2.0)
     response_format_mode: Literal["provider_json_schema", "prompt_only"]
     # Sent as ``max_output_tokens`` (thinking included); a cut reply is a response failure.
@@ -4005,12 +4226,63 @@ class GeminiPlannerFallbackSettings(FrozenConfigModel):
             )
         return value
 
-    @field_validator("transport_retries", mode="before")
+    @field_validator("model")
     @classmethod
-    def require_zero_retries(cls, value: object) -> object:
-        if type(value) is not int or value != 0:
-            raise ValueError("Gemini planner does not permit automatic retries")
+    def require_reviewed_text_model(cls, value: str) -> str:
+        require_reviewed_gemini_model(
+            value,
+            approved=GEMINI_REVIEWED_MODELS,
+            kind=GeminiModelKind.TEXT,
+            what="requirement_planner.gemini_fallback.model",
+        )
         return value
+
+
+PlannerChainMemberKind = Literal["local_vlm", "gemini", "claude", "claude_escalation"]
+# Protocol-bound: the planner service runs one primary and at most one fallback.
+PLANNER_CHAIN_MAX_MEMBERS = 2
+# Capability-bound: the local planner makes one normal call and at most one retry.
+PLANNER_LOCAL_MAX_ATTEMPTS = 2
+# Allowlist of orderings the planner service can execute; any other order is refused by name.
+PLANNER_CHAIN_COMBINATIONS: frozenset[tuple[PlannerChainMemberKind, ...]] = frozenset(
+    {
+        ("local_vlm",),
+        ("local_vlm", "gemini"),
+        ("local_vlm", "claude"),
+        ("local_vlm", "claude_escalation"),
+        ("claude",),
+        ("claude", "gemini"),
+        ("gemini",),
+        ("gemini", "local_vlm"),
+    }
+)
+CLOUD_PLANNER_MEMBERS: frozenset[str] = frozenset({"gemini", "claude", "claude_escalation"})
+
+
+class PlannerChainMember(FrozenConfigModel):
+    """One member of the ordered requirement-planner chain."""
+
+    member: PlannerChainMemberKind
+    # Provider calls the local planner may make (normal, then one retry); local_vlm only.
+    attempts: StrictInt | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if not isinstance(value, Mapping):
+            return value
+        if value.get("member") == "local_vlm" and "attempts" not in value:
+            raise ValueError("a local_vlm chain member must declare its attempts")
+        return value
+
+    @model_validator(mode="after")
+    def validate_attempts(self) -> PlannerChainMember:
+        if self.member == "local_vlm":
+            if self.attempts is None or not 1 <= self.attempts <= PLANNER_LOCAL_MAX_ATTEMPTS:
+                raise ValueError(f"local_vlm attempts must be in [1, {PLANNER_LOCAL_MAX_ATTEMPTS}]")
+        elif self.attempts is not None:
+            raise ValueError("only a local_vlm chain member declares attempts")
+        return self
 
 
 class SqliteSettings(FrozenConfigModel):
@@ -4064,6 +4336,9 @@ class SqliteRuntimeIdentity(FrozenConfigModel):
 class RequirementPlannerSettings(SqliteSettings):
     """Qwen-first requirement planning admission and fallback policy."""
 
+    # Schema-bound presence marker, not a deployment choice (decision 315 review P3): a profile
+    # chooses planning by carrying or omitting the whole ``requirement_planner`` block (null =
+    # off), so ``enabled: false`` would be a second, contradictory way to say "no planner".
     enabled: Literal[True] = True
     provider: str = Field(min_length=1, max_length=256)
     max_concurrent_requests: StrictInt = Field(default=2, ge=2, le=64)
@@ -4090,6 +4365,10 @@ class RequirementPlannerSettings(SqliteSettings):
     # Most provider calls one planning request may make (normal, retry, escalation, repair).
     # Lowering it ends the sequence early into the review ledger; the evidence schema bounds it.
     max_attempts: StrictInt = Field(ge=1, le=PLANNER_ATTEMPT_PROTOCOL_LIMIT)
+    # The only source of planner order (decision 319(4)): one primary, at most one fallback.
+    chain: tuple[PlannerChainMember, ...] = Field(
+        min_length=1, max_length=PLANNER_CHAIN_MAX_MEMBERS
+    )
     gemini_fallback: GeminiPlannerFallbackSettings
 
     @model_validator(mode="before")
@@ -4105,6 +4384,38 @@ class RequirementPlannerSettings(SqliteSettings):
         if missing:
             raise ValueError("requirement planner profile must declare every setting explicitly")
         return value
+
+    @model_validator(mode="after")
+    def validate_chain(self) -> RequirementPlannerSettings:
+        kinds = tuple(member.member for member in self.chain)
+        if len(set(kinds)) != len(kinds):
+            raise ValueError("requirement planner chain repeats a member")
+        if kinds not in PLANNER_CHAIN_COMBINATIONS:
+            raise ValueError(f"chain_combination_unsupported: {', '.join(kinds)}")
+        if self.gemini_fallback.enabled != ("gemini" in kinds):
+            raise ValueError(
+                "requirement_planner.gemini_fallback.enabled must match the chain: "
+                "the gemini member is present exactly when it is enabled"
+            )
+        if self.gemini_fallback.repair_attempts and not self.gemini_fallback.enabled:
+            raise ValueError("Gemini planner repair needs the gemini chain member")
+        if self.gemini_fallback.repair_attempts and kinds[0] != "gemini":
+            raise ValueError("Gemini planner repair is implemented for a Gemini primary only")
+        return self
+
+    @property
+    def chain_kinds(self) -> tuple[PlannerChainMemberKind, ...]:
+        return tuple(member.member for member in self.chain)
+
+    @property
+    def local_attempts(self) -> int:
+        """Provider calls the local planner may make; zero when it is not in the chain."""
+
+        for member in self.chain:
+            if member.member == "local_vlm":
+                assert member.attempts is not None
+                return member.attempts
+        return 0
 
     @model_validator(mode="after")
     def cleanup_fits_absolute_deadline(self) -> RequirementPlannerSettings:
@@ -4161,14 +4472,17 @@ class VlmDiagnosticSettings(SqliteSettings):
     purpose: Literal["evaluation_only"]
     data_boundary: Literal["third_party"]
     provider: Literal["gemini_developer_api"]
-    model: Literal["gemini-3.1-flash-lite"]
+    # Valid iff approved AND reviewed as a text model (checked on the runtime settings).
+    model: StrictStr
     thinking_level: Literal["minimal", "low", "medium", "high"]
     api_key_file: str = Field(min_length=1, max_length=512)
     # The user's paid-call cap (decisions 18, 47, 48 approved 25); required, no source ceiling
     # beyond the ledger's storage bound (decisions 314(1), 315; R-254).
     max_paid_calls: StrictInt = Field(ge=1, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
-    transport_retries: Literal[0]
-    max_attempts_per_call: Literal[1]
+    # Counted retries after a recorded 429 (decision 319(7)); ``max_attempts_per_call`` states
+    # the same budget as paid dispatches per logical call and must equal 1 + transport_retries.
+    transport_retries: StrictInt = Field(ge=0, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
+    max_attempts_per_call: StrictInt = Field(ge=1, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
     call_ledger_path: str = Field(min_length=1, max_length=512)
     ledger_busy_timeout_ms: StrictInt = Field(ge=1, le=60_000)
     request_timeout_seconds: StrictFloat = Field(gt=0, le=600)
@@ -4189,28 +4503,33 @@ class VlmDiagnosticSettings(SqliteSettings):
             raise ValueError("VLM diagnostic profile must declare every setting explicitly")
         return value
 
-    @field_validator("transport_retries", mode="before")
-    @classmethod
-    def require_zero_retries(cls, value: object) -> object:
-        if type(value) is not int or value != 0:
-            raise ValueError("the VLM diagnostic does not permit automatic retries")
-        return value
-
-    @field_validator("max_attempts_per_call", mode="before")
-    @classmethod
-    def require_one_attempt(cls, value: object) -> object:
-        if type(value) is not int or value != 1:
-            raise ValueError("the VLM diagnostic permits exactly one attempt per logical call")
-        return value
-
     @field_validator("api_key_file")
     @classmethod
     def require_secret_child(cls, value: str) -> str:
         _require_direct_secret_child(value, "VLM diagnostic API key file")
         return value
 
+    @field_validator("model")
+    @classmethod
+    def require_reviewed_text_model(cls, value: str) -> str:
+        require_reviewed_gemini_model(
+            value,
+            approved=GEMINI_REVIEWED_MODELS,
+            kind=GeminiModelKind.TEXT,
+            what="vlm_diagnostic.model",
+        )
+        return value
+
     @model_validator(mode="after")
     def stage_routing_matches_switch(self) -> VlmDiagnosticSettings:
+        if self.max_attempts_per_call != self.transport_retries + 1:
+            raise ValueError(
+                "the VLM diagnostic max_attempts_per_call must equal 1 + transport_retries"
+            )
+        if self.max_attempts_per_call > self.max_paid_calls:
+            raise ValueError(
+                "the VLM diagnostic max_paid_calls cannot cover one call with its retries"
+            )
         routed = self.stage_routes.gemini_stages()
         if self.enabled and not routed:
             raise ValueError("an enabled VLM diagnostic must route at least one stage to Gemini")
@@ -5130,6 +5449,12 @@ class PolicySettings(FrozenConfigModel):
     allow_pose_change: StrictBool = False
     allow_layout_change: StrictBool = False
     allow_global_edit: StrictBool = False
+    # R3-POLICY-CHOICES (decision 321(3)): a request may ask for the verified part of a job
+    # that cannot meet every requirement, delivered labelled partial and never as a pass.
+    # Required explicitly (decision 315): today's committed value is false; opening it needs
+    # the automatic review mode (checked on the runtime settings), whose disposition record
+    # carries the label.
+    allow_partial_result: StrictBool
     placement_approval: Literal["review_required", "approved_scope"] = "review_required"
     preservation_mode: Literal["pixel_exact", "semantic"] = "semantic"
     require_same_size: StrictBool = True
@@ -5140,7 +5465,7 @@ class PolicySettings(FrozenConfigModel):
     @classmethod
     def require_explicit_preservation_permissions(cls, value: object) -> object:
         if isinstance(value, dict):
-            for key in ("preservation_mode", "allow_global_edit"):
+            for key in ("preservation_mode", "allow_global_edit", "allow_partial_result"):
                 if key not in value:
                     raise ValueError(f"policy.{key} is required explicitly")
         return value
@@ -5154,8 +5479,8 @@ class PolicySettings(FrozenConfigModel):
 
 
 class ExecutionSettings(FrozenConfigModel):
-    # R-255: the profile declares every setting; only the single-valued protocol and
-    # safety-bound invariants (strategy, residency, grace, warm pool) may be omitted.
+    # R-255, decision 315: the profile declares every setting, residency and warm pool
+    # included; only the single-valued protocol constant ``strategy`` may be omitted.
     strategy: Literal["dynamic_queue"] = "dynamic_queue"
     gpu_ids: tuple[StrictInt, ...]
     gpu_count: StrictInt = Field(ge=0)
@@ -5165,9 +5490,15 @@ class ExecutionSettings(FrozenConfigModel):
     # (edit, verify, re-edit only the failed part); editor fallback is a separate list.
     max_edit_rounds: StrictInt = Field(ge=1, le=100)
     max_extra_vlm_calls: StrictInt = Field(ge=0)
-    resource_residency: Literal["unload_when_idle"] = "unload_when_idle"
-    idle_grace_seconds: Literal[0] = 0
-    allow_warm_pool: Literal[False] = False
+    # R3 POLICY (320): the ``ResourceManager`` keeps a drained resource loaded for
+    # ``idle_grace_seconds`` only under an approved ``warm_pool`` block. Every committed
+    # profile declares the safe unload-when-idle state; a missing key is refused (315).
+    resource_residency: Literal["unload_when_idle", "warm_pool"]
+    idle_grace_seconds: StrictInt | StrictFloat
+    allow_warm_pool: StrictBool
+    warm_pool: WarmPoolSettings | None
+    # Host-lease sharing of the execution GPUs (320(2)); required to share them.
+    gpu_sharing: GpuSharingSettings | None
     save_artifacts: StrictBool
 
     @model_validator(mode="before")
@@ -5179,14 +5510,41 @@ class ExecutionSettings(FrozenConfigModel):
             raise ValueError("execution profile must declare every setting explicitly")
         return value
 
-    @field_validator("idle_grace_seconds", "allow_warm_pool", mode="before")
-    @classmethod
-    def require_exact_disabled_residency(cls, value: object, info: ValidationInfo) -> object:
-        field_name = info.field_name
-        expected: object = 0 if field_name == "idle_grace_seconds" else False
-        if type(value) is not type(expected) or value != expected:
-            raise ValueError("warm residency invariant has the wrong exact type or value")
-        return value
+    @model_validator(mode="after")
+    def validate_warm_pool(self) -> ExecutionSettings:
+        warm = _validate_warm_residency(
+            label="execution",
+            residency=self.resource_residency,
+            idle_grace_seconds=self.idle_grace_seconds,
+            allow_warm_pool=self.allow_warm_pool,
+            warm_pool=self.warm_pool,
+        )
+        pool = self.warm_pool
+        sharing = self.gpu_sharing
+        if sharing is not None and (not warm or sharing.mode != "host_lease" or not self.gpu_ids):
+            raise ValueError("execution gpu_sharing is host_lease for a warm pool on GPUs only")
+        if not warm or pool is None:
+            return self
+        if pool.vram_budget_bytes is not None and not self.gpu_ids:
+            raise ValueError("execution warm pool vram_budget_bytes requires gpu_ids")
+        shared = sharing is not None
+        if sharing is not None and sharing.host_service_set is None:
+            # Without a declared peer set the pool could never prove a peer writes markers.
+            raise ValueError("execution warm pool on a shared GPU requires a host_service_set")
+        if shared and pool.shared_gpu_residency != "allow":
+            raise ValueError(
+                "warm_pool_shared_gpu_refused: a warm pool on a shared GPU (host_lease) "
+                "requires shared_gpu_residency allow"
+            )
+        if not shared and pool.shared_gpu_residency == "allow":
+            raise ValueError("warm pool shared_gpu_residency allow requires gpu_sharing host_lease")
+        if sharing is not None and sharing.lease_timeout_seconds is not None:
+            assert pool.contention_poll_seconds is not None
+            if pool.contention_poll_seconds >= sharing.lease_timeout_seconds:
+                raise ValueError(
+                    "warm pool contention poll must be shorter than the GPU lease timeout"
+                )
+        return self
 
     @model_validator(mode="after")
     def gpu_count_matches_ids(self) -> ExecutionSettings:
@@ -5213,6 +5571,11 @@ def _standalone_execution_placeholder() -> ExecutionSettings:
         max_concurrent_requests=1,
         max_edit_rounds=1,
         max_extra_vlm_calls=1,
+        resource_residency="unload_when_idle",
+        idle_grace_seconds=0,
+        allow_warm_pool=False,
+        warm_pool=None,
+        gpu_sharing=None,
         save_artifacts=True,
     )
 
@@ -5769,6 +6132,13 @@ class CorrectionReviewSettings(FrozenConfigModel):
     )
     # The final-count policy (decision 295 F4), the qualification (R-073) and the relative
     # method (decision 304) live in the top-level ``count_verification`` block (R-256).
+    # R3-POLICY-CHOICES (decisions 315, 319(3)): how an optional check that the verifier
+    # could not read, or that failed, weighs on the final status. ``block`` (today) sends
+    # the result to review; ``advisory`` lets it pass as a distinct, labelled advisory
+    # pass. Mandatory failures, untrusted or disagreeing verifiers and every other review
+    # reason are never affected. Required in every profile.
+    optional_check_policy: Literal["block", "advisory"]
+    optional_violation_policy: Literal["block", "advisory"]
     # R-193..R-195: null keeps the automatic ADD terminal (G02) unchanged.
     automatic_add: AutomaticAddSettings | None = Field(
         default=None, exclude_if=lambda value: value is None
@@ -5793,6 +6163,11 @@ class CorrectionReviewSettings(FrozenConfigModel):
 
     @model_validator(mode="after")
     def validate_automatic_keys(self) -> CorrectionReviewSettings:
+        if self.optional_violation_policy == "advisory" and self.optional_check_policy == "block":
+            raise ValueError(
+                "optional_policy_inconsistent: optional_violation_policy advisory requires "
+                "optional_check_policy advisory"
+            )
         if self.automatic_add is not None and self.mode != "automatic":
             raise ValueError("automatic_add review settings require review mode automatic")
         if self.automatic_count_removal is not None and self.mode != "automatic":
@@ -6013,11 +6388,22 @@ class CorrectionCloudBudgetSettings(FrozenConfigModel):
     # 315). Every committed profile sets 1. The planner fallback and the cloud editor routes
     # consume one reserved logical call each, so the runtime and routes refuse a larger
     # count with CloudLogicalCallCapabilityError (capability-bound, not a policy ceiling).
-    # Spend is bounded by the per-role ledger limits and the transport-attempt count below.
+    # Spend is bounded by the per-role ledger limits; counted retries are per role
+    # (``transport_retries`` of the Gemini editor, planner and diagnostic blocks).
     max_planner_logical_calls: StrictInt = Field(ge=1)
     max_editor_logical_calls: StrictInt = Field(ge=1)
-    max_safe_transport_attempts: StrictInt = Field(ge=1, le=3)
+    # Safety-bound: a retry after an ambiguous outcome (timeout, lost connection) could pay twice.
     retry_ambiguous_outcomes: Literal[False]
+
+    @model_validator(mode="before")
+    @classmethod
+    def refuse_retired_transport_attempts(cls, value: object) -> object:
+        if isinstance(value, Mapping) and "max_safe_transport_attempts" in value:
+            raise ValueError(
+                "cloud_budget.max_safe_transport_attempts is retired; state transport_retries "
+                "on editor.gemini, requirement_planner.gemini_fallback or vlm_diagnostic"
+            )
+        return value
 
 
 class SupportPreviewSettings(FrozenConfigModel):
@@ -6819,8 +7205,16 @@ STANDALONE_SECTIONS: Mapping[str, frozenset[str]] = MappingProxyType(
 STANDALONE_OPTIONAL_SECTIONS: Mapping[str, frozenset[str]] = MappingProxyType(
     {
         "correction": frozenset(
-            {"placement_planning", "placement_semantic_guard", "claude", "generation_pipeline"}
-        )
+            {
+                "placement_planning",
+                "placement_semantic_guard",
+                "claude",
+                "gemini",
+                "generation_pipeline",
+            }
+        ),
+        # The editor service hosts the Gemini editor, whose model must be approved.
+        "editor": frozenset({"gemini"}),
     }
 )
 
@@ -6936,24 +7330,34 @@ def _loopback_outbound_destinations(settings: RuntimeSettings) -> list[object]:
     return destinations
 
 
+# Safety-bound (I1): what the closed grammar implements; a test keeps it equal to
+# ``observation_audit.MAX_AUTONOMOUS_PLACEMENT_GROUPS``.
+PLACEMENT_GROUPS_IMPLEMENTED = 1
+# Protocol-bound: wire ceiling of ``PlacementLimits``; a test keeps it equal to
+# ``observation_audit.MAX_PLACEMENT_GROUPS``.
+PLACEMENT_GROUPS_WIRE_BOUND = 8
+
+
 class PlacementPlanningSettings(FrozenConfigModel):
     """Bounded Qwen placement of an object that a requirement adds (user decision 123).
 
-    ``max_placements_per_audit`` is pinned to the safety invariant
-    ``MAX_AUTONOMOUS_PLACEMENT_GROUPS``; a unit test keeps both equal. It governs the closed
-    English grammar and human F4 only: the automatic ``vlm_reading`` planner has no kind
-    count (decisions 278, 282b). How many instances of one object a request adds has no
-    setting (decision 278); only feasibility and named protocol bounds refuse a count.
+    ``max_placements_per_audit`` is a profile value (R3-POLICY-CHOICES, decisions 315, 319(1)).
+    It governs the closed English grammar and human F4 only: the automatic ``vlm_reading``
+    planner has no kind count (decisions 278, 282b). A value above what the closed grammar
+    implements (``PLACEMENT_GROUPS_IMPLEMENTED``, safety invariant I1) is refused by name as
+    "not implemented", not as a clamp. How many instances of one object a request adds has
+    no setting (decision 278); only feasibility and named protocol bounds refuse a count.
     Every setting must be declared explicitly.
     """
 
     enabled: StrictBool
     # Objects to add that one closed-grammar audit may place; one Qwen call (plus repair).
-    # That placement is single-object (safety invariant I1: no pairwise proof that two
-    # texts name different objects), so 1 is the only accepted value and any larger one
-    # fails at load. The automatic ``vlm_reading`` planner places every object kind of the
-    # plan regardless (decisions 278, 282b) within the planning deadline.
-    max_placements_per_audit: StrictInt = Field(ge=1, le=1)
+    # The closed grammar has no pairwise proof that two texts name different objects
+    # (safety invariant I1), so a value above ``PLACEMENT_GROUPS_IMPLEMENTED`` is refused
+    # at load as not implemented; the wire bound is the protocol ceiling. The automatic
+    # ``vlm_reading`` planner places every object kind of the plan regardless (decisions
+    # 278, 282b) within the planning deadline.
+    max_placements_per_audit: StrictInt = Field(ge=1, le=PLACEMENT_GROUPS_WIRE_BOUND)
     # Footprint area of one added instance, as a fraction of the image area.
     min_box_area_fraction: StrictFloat = Field(gt=0.0, lt=1.0)
     max_box_area_fraction: StrictFloat = Field(gt=0.0, le=1.0)
@@ -6988,6 +7392,16 @@ class PlacementPlanningSettings(FrozenConfigModel):
         if missing:
             raise ValueError("placement planning profile must declare every setting explicitly")
         return value
+
+    @model_validator(mode="after")
+    def placement_groups_are_implemented(self) -> PlacementPlanningSettings:
+        if self.max_placements_per_audit > PLACEMENT_GROUPS_IMPLEMENTED:
+            raise ValueError(
+                f"max_placements_per_audit {self.max_placements_per_audit} is not implemented: "
+                "the closed grammar has no pairwise distinctness proof (invariant I1); "
+                "several object kinds are added by automatic_add count_reading vlm_reading"
+            )
+        return self
 
     @model_validator(mode="after")
     def area_bounds_are_ordered(self) -> PlacementPlanningSettings:
@@ -7356,6 +7770,36 @@ class GenerationRosterStyleSettings(FrozenConfigModel):
         return value
 
 
+class GenerationCorrectionPermissions(FrozenConfigModel):
+    """Permissions the generation-to-editing handoff may put into its correction request.
+
+    Decision 319(6): each is a profile choice (every committed profile states ``false``, the
+    flow starts closed) bounded by the deployment ``policy.allow_*`` of the same name, which
+    is checked on the runtime settings. A true value only lets the handoff ask; the audit
+    gates, placement approval and the verifier still decide every pass.
+    """
+
+    pose_change: StrictBool
+    layout_change: StrictBool
+    global_edit: StrictBool
+    # Lets the handoff ask for the verified part of a correction that cannot meet every
+    # requirement; it is delivered labelled partial and never as a pass.
+    partial_result: StrictBool
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
+            raise ValueError("generation correction permissions must declare every key")
+        return value
+
+    @model_validator(mode="after")
+    def validate_permissions(self) -> Self:
+        if self.pose_change and not self.layout_change:
+            raise ValueError("generation correction pose_change requires layout_change")
+        return self
+
+
 class GenerationCorrectionSettings(FrozenConfigModel):
     """Optional generate-then-correct stage (GEN-CORRECT, R-008, R-165).
 
@@ -7366,8 +7810,8 @@ class GenerationCorrectionSettings(FrozenConfigModel):
     not a pass; ``always`` corrects every selected candidate. The generation-only result is
     always kept beside the correction result. ``timeout_seconds`` bounds the whole stage
     (it starts after selection and is independent of the generation stage deadlines).
-    The policy fields feed the correction request; the permissions that would widen an
-    edit (pose, layout, global edit, partial results) stay closed.
+    The policy fields feed the correction request; ``permissions`` states which widening
+    permissions (pose, layout, global edit, partial results) the handoff may ask for.
     """
 
     mode: Literal["off", "after_generation"]
@@ -7381,6 +7825,7 @@ class GenerationCorrectionSettings(FrozenConfigModel):
     max_edit_rounds: StrictInt = Field(ge=1, le=100)
     max_reference_images: StrictInt = Field(ge=0, le=64)
     max_extra_vlm_calls: StrictInt = Field(ge=0, le=100)
+    permissions: GenerationCorrectionPermissions
 
     @model_validator(mode="before")
     @classmethod
@@ -7560,6 +8005,9 @@ class RuntimeSettings(FrozenConfigModel):
     )
     requirement_planner: RequirementPlannerSettings | None = None
     claude: ClaudeSettings | None = Field(default=None, exclude_if=lambda value: value is None)
+    # Required whenever the profile declares any Gemini model (editor, planner fallback,
+    # diagnostic or generator); absent otherwise, so the dump of such profiles is unchanged.
+    gemini: GeminiSettings | None = Field(default=None, exclude_if=lambda value: value is None)
     # C2: absent means disabled, so an added object routes to review with
     # ``placement_not_configured``. Omitted from dumps while absent, which keeps the
     # settings hash of every profile that does not declare it unchanged.
@@ -7574,7 +8022,9 @@ class RuntimeSettings(FrozenConfigModel):
     knowledge: KnowledgeSettings | None = None
     dino: DinoSettings | None = Field(default=None, exclude_if=lambda value: value is None)
     retrieval: RetrievalSettings = RetrievalSettings()
-    policy: PolicySettings = PolicySettings(preservation_mode="semantic", allow_global_edit=False)
+    policy: PolicySettings = PolicySettings(
+        preservation_mode="semantic", allow_global_edit=False, allow_partial_result=False
+    )
     # R-255: a full or correction profile declares it (``restrict_standalone_sections``); a
     # standalone service profile forbids the section and carries the inert placeholder.
     execution: ExecutionSettings = Field(default_factory=_standalone_execution_placeholder)
@@ -7622,6 +8072,39 @@ class RuntimeSettings(FrozenConfigModel):
         }
 
     @model_validator(mode="after")
+    def validate_generation_permissions_within_deployment(self) -> RuntimeSettings:
+        """The handoff may never ask for more than the deployment policy permits (G1)."""
+
+        pipeline = self.generation_pipeline
+        correction = None if pipeline is None else pipeline.correction
+        if correction is None:
+            return self
+        permissions = correction.permissions
+        for name, wanted, allowed in (
+            ("pose_change", permissions.pose_change, self.policy.allow_pose_change),
+            ("layout_change", permissions.layout_change, self.policy.allow_layout_change),
+            ("global_edit", permissions.global_edit, self.policy.allow_global_edit),
+            ("partial_result", permissions.partial_result, self.policy.allow_partial_result),
+        ):
+            if wanted and not allowed:
+                raise ValueError(
+                    f"generation_pipeline.correction.permissions.{name} exceeds policy.allow_{name}"
+                )
+        return self
+
+    @model_validator(mode="after")
+    def validate_partial_result_needs_automatic_review(self) -> RuntimeSettings:
+        """A partial result is labelled in the automatic disposition record (decision 321(3))."""
+
+        if self.policy.allow_partial_result and (
+            self.correction is None or self.correction.review.mode != "automatic"
+        ):
+            raise ValueError(
+                "policy.allow_partial_result requires correction.review.mode automatic"
+            )
+        return self
+
+    @model_validator(mode="after")
     def validate_generation_correction_boundary(self) -> RuntimeSettings:
         """Generate-then-correct submits to this host's correction service, so it needs the
         correction block."""
@@ -7658,6 +8141,46 @@ class RuntimeSettings(FrozenConfigModel):
             others.append(self.claude.ledger.path)
         if set(ledgers) & {_normalized_project_path(path) for path in others}:
             raise ValueError("a Gemini generator needs its own call ledger")
+        return self
+
+    @model_validator(mode="after")
+    def validate_gemini_model_identities(self) -> RuntimeSettings:
+        """Every Gemini model must be approved AND reviewed AND of the right kind (M1)."""
+
+        uses: list[tuple[str, str, GeminiModelKind]] = []
+        gemini_editor = self.editor.gemini
+        if gemini_editor is not None:
+            uses.append(("editor.gemini.model", gemini_editor.model, GeminiModelKind.IMAGE))
+        if self.requirement_planner is not None:
+            uses.append(
+                (
+                    "requirement_planner.gemini_fallback.model",
+                    self.requirement_planner.gemini_fallback.model,
+                    GeminiModelKind.TEXT,
+                )
+            )
+        if self.vlm_diagnostic is not None:
+            uses.append(("vlm_diagnostic.model", self.vlm_diagnostic.model, GeminiModelKind.TEXT))
+        if self.generation_pipeline is not None:
+            for name, generator in self.generation_pipeline.generators.items():
+                if isinstance(generator, GeminiGeneratorSettings):
+                    uses.append(
+                        (
+                            f"generation_pipeline.generators.{name}.model",
+                            generator.model,
+                            GeminiModelKind.IMAGE,
+                        )
+                    )
+        if not uses:
+            return self
+        if self.gemini is None:
+            raise ValueError("gemini.approved_models is required when a Gemini model is declared")
+        for what, model_id, kind in uses:
+            reviewed = require_reviewed_gemini_model(
+                model_id, approved=self.gemini.approved_models, kind=kind, what=what
+            )
+            if gemini_editor is not None and what == "editor.gemini.model":
+                require_output_resolution(reviewed, gemini_editor.output_resolution, what)
         return self
 
     @model_validator(mode="after")
@@ -8055,10 +8578,11 @@ class RuntimeSettings(FrozenConfigModel):
         correction = self.correction
         if correction is not None:
             # One placement call and its repairs at the full per-call timeout must fit the
-            # correction planning stage. The closed grammar spends one call
-            # (``max_placements_per_audit`` is always 1); a ``vlm_reading`` plan may spend
-            # more, each admitted only while it fits this stage deadline (Q4) and otherwise
-            # refused as ``placement_deadline_exceeded``.
+            # correction planning stage. The closed grammar spends one call per implemented
+            # group (``max_placements_per_audit`` is validated to be at most
+            # ``PLACEMENT_GROUPS_IMPLEMENTED``); a ``vlm_reading`` plan may spend more, each
+            # admitted only while it fits this stage deadline (Q4) and otherwise refused as
+            # ``placement_deadline_exceeded``.
             worst_case = (
                 placement.max_placements_per_audit
                 * (1 + placement.max_schema_repairs)
@@ -8448,6 +8972,54 @@ class RuntimeSettings(FrozenConfigModel):
             # A host service set names standalone profiles; a full single-host
             # profile shares its GPUs through host leases (PM decision pending user review).
             raise ValueError("dedicated GPU sharing requires a standalone service profile")
+        return self
+
+    @model_validator(mode="after")
+    def validate_execution_warm_pool_consumer(self) -> RuntimeSettings:
+        """The execution warm pool keeps managed Qwen replicas loaded; it has no other consumer.
+
+        A pool without a managed local VLM, a footprint, or with a second host lease on the
+        same GPUs would validate and then have no effect (or deadlock), so each is refused.
+        """
+
+        execution = self.execution
+        vision = self.vision
+        footprint = None if vision is None else vision.warm_footprint
+        if not execution.allow_warm_pool:
+            if footprint is not None:
+                raise ValueError("vision.warm_footprint requires execution.allow_warm_pool")
+            return self
+        pool = execution.warm_pool
+        assert pool is not None
+        if vision is None or vision.deployment_mode != "managed_local":
+            raise ValueError(
+                "execution warm pool keeps managed Qwen replicas resident and needs "
+                "a managed_local vision profile"
+            )
+        if footprint is None:
+            raise ValueError("execution warm pool requires vision.warm_footprint")
+        if execution.gpu_sharing != vision.gpu_sharing:
+            # The pool holds one host lease for the replicas it keeps loaded, so the VLM's own
+            # per-start lease is replaced by it: both blocks must describe the same lease.
+            raise ValueError(
+                "execution warm pool holds the host lease of its managed VLM; "
+                "execution.gpu_sharing must equal vision.gpu_sharing"
+            )
+        if (footprint.vram_bytes is None) != (pool.vram_budget_bytes is None):
+            raise ValueError(
+                "vision.warm_footprint vram_bytes and the pool vram_budget_bytes must be "
+                "both set or both null"
+            )
+        if (
+            footprint.ram_bytes > pool.ram_budget_bytes
+            or footprint.cpu_threads > pool.cpu_threads_budget
+            or (
+                footprint.vram_bytes is not None
+                and pool.vram_budget_bytes is not None
+                and footprint.vram_bytes > pool.vram_budget_bytes
+            )
+        ):
+            raise ValueError("vision.warm_footprint exceeds the execution warm pool budgets")
         return self
 
     def _gpu_sharing_settings(self) -> tuple[GpuSharingSettings | None, ...]:
@@ -9153,6 +9725,67 @@ class RuntimeSettings(FrozenConfigModel):
                         generator.client.base_url,
                         generator.client.identity["model"],
                     )
+        return self
+
+    @model_validator(mode="after")
+    def validate_planner_chain(self) -> RuntimeSettings:
+        """Make the chain the one planner order and bound its attempts (decision 319(4))."""
+
+        planner = self.requirement_planner
+        if planner is None:
+            return self
+        kinds = planner.chain_kinds
+        claude = getattr(self, "claude", None)
+        claude_active = claude is not None and claude.enabled
+        roles = claude.roles if claude is not None and claude.enabled else None
+        primary_claude = roles is not None and roles.planner_primary.enabled
+        fallback_claude = roles is not None and roles.planner_fallback.enabled
+        escalation = claude is not None and claude_active and claude.escalation.allows("planner")
+        if kinds[0] == "gemini":
+            if primary_claude or fallback_claude or escalation:
+                raise ValueError(
+                    "a Gemini-first planner chain excludes every Claude planner switch"
+                )
+        else:
+            expected: list[str] = ["claude" if primary_claude else "local_vlm"]
+            if planner.gemini_fallback.enabled:
+                expected.append("gemini")
+            if fallback_claude:
+                expected.append("claude")
+            if escalation:
+                expected.append("claude_escalation")
+            if list(kinds) != expected:
+                raise ValueError(
+                    "requirement_planner.chain disagrees with the Claude planner switches: "
+                    f"configured {list(kinds)}, switches give {expected}"
+                )
+        if any(kind in CLOUD_PLANNER_MEMBERS for kind in kinds) and not self.policy.allow_cloud:
+            raise ValueError("a cloud planner chain member requires policy.allow_cloud")
+        attempts = 0
+        for member in planner.chain:
+            if member.member == "local_vlm":
+                assert member.attempts is not None
+                attempts += member.attempts
+            elif member.member == "gemini":
+                attempts += 1 + planner.gemini_fallback.repair_attempts
+            elif member.member == "claude":
+                assert roles is not None
+                attempts += 1 + (roles.planner_primary.repair_attempts if primary_claude else 0)
+            else:
+                assert claude is not None
+                attempts += 1 + claude.escalation.triggers.per_request.repair_attempts
+        if attempts > planner.max_attempts:
+            raise ValueError(
+                f"requirement_planner.max_attempts {planner.max_attempts} is below the "
+                f"{attempts} attempts the chain can make; a member would be unreachable"
+            )
+        if "gemini" in kinds and self.correction is not None:
+            gemini_calls = 1 + planner.gemini_fallback.repair_attempts
+            if self.correction.cloud_budget.max_planner_logical_calls < gemini_calls:
+                raise ValueError(
+                    "correction.cloud_budget.max_planner_logical_calls is below the "
+                    f"{gemini_calls} Gemini planner calls one job can make"
+                )
         return self
 
     @model_validator(mode="after")
@@ -9982,7 +10615,7 @@ def load_runtime_settings(
     # Correction permissions and preservation may never be selected by omission.
     if "policy" in raw or raw.get("service_profile") in {None, "correction"}:
         policy_profile = raw.get("policy")
-        for key in ("preservation_mode", "allow_global_edit"):
+        for key in ("preservation_mode", "allow_global_edit", "allow_partial_result"):
             if not isinstance(policy_profile, dict) or key not in policy_profile:
                 raise ConfigurationError(
                     f"policy.{key} is required explicitly in every policy profile"

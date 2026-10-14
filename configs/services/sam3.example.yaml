@@ -74,6 +74,7 @@ segmentation:
   resource_residency: unload_when_idle
   idle_grace_seconds: 0
   allow_warm_pool: false
+  warm_pool: null
   gpu_sharing:
     mode: dedicated
     lease_directory: ./.tmp/gpu-leases

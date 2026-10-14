@@ -314,6 +314,7 @@ def test_parent_preserves_output_mode_error_frame(
 LISTENER_FIELDS = (
     "allow_remote_endpoint",
     "allow_warm_pool",
+    "warm_pool",
     "artifact_manifest_path",
     "artifact_repository",
     "artifact_revision",

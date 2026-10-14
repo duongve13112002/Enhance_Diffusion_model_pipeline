@@ -21,6 +21,7 @@ import yaml
 
 import image_correction.qwen_service as service_module
 from image_correction.config import RuntimeSettings, resolve_runtime_settings
+from image_correction.gpu_lease import VLM_LEASE_LABEL, GpuLeaseManager, GpuLeasePolicy
 from image_correction.paths import ProjectPaths
 from image_correction.qwen_service import (
     QwenServerConfig,
@@ -32,6 +33,7 @@ from image_correction.qwen_service import (
     managed_qwen_supervisor_pool,
     qwen_replica_configs,
 )
+from image_correction.sam3_service import SAM3_LEASE_LABEL
 from image_correction.vlm_selection import VlmSelectionSettings
 from tests.config_factories import (
     make_execution_settings,
@@ -440,6 +442,38 @@ def test_managed_factory_selects_current_windows_runtime(
     assert config.image_min_tokens == 1024
     assert config.command()[-1] == "--mmproj-offload"
     assert managed_qwen_supervisor_pool(resolved)._failure_cooldown_seconds == 2.5
+
+
+def test_managed_vlm_publishes_the_lease_protocol_under_its_own_label(
+    project_tmp: Path,
+) -> None:
+    """R3 POLICY (320): a warm SAM beside the VLM finds ``protocol-vlm`` and may share."""
+
+    root = project_tmp / "managed-vlm-lease"
+    root.mkdir(exist_ok=True)
+    settings = make_runtime_settings(
+        verification=verification_settings("model"),
+        profile="managed-vlm-lease",
+        segmentation=managed_segmentation_settings(),
+        vlm=VlmSelectionSettings.model_validate(vlm_selection_payload()),
+        vision=managed_vision_settings(),
+    )
+    resolved = resolve_runtime_settings(settings, root)
+    for name in ("vision_runtime_executable", "vision_gguf", "vision_mmproj"):
+        path = resolved.component_paths[name]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"fixture")
+    sharing = settings.vision.gpu_sharing
+    assert sharing is not None and sharing.mode == "host_lease"
+    peer = GpuLeaseManager(
+        GpuLeasePolicy("host_lease", root / ".tmp" / "gpu-leases", 1.0, label=SAM3_LEASE_LABEL)
+    )
+    assert peer.missing_protocol([VLM_LEASE_LABEL]) == (VLM_LEASE_LABEL,)
+
+    managed_qwen_supervisor_pool(resolved)
+
+    assert VLM_LEASE_LABEL == "vlm"
+    assert peer.missing_protocol([VLM_LEASE_LABEL]) == ()
 
 
 def test_managed_factory_honors_cpu_placement(

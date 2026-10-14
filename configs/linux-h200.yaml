@@ -147,6 +147,7 @@ segmentation:
   resource_residency: unload_when_idle
   idle_grace_seconds: 0
   allow_warm_pool: false
+  warm_pool: null
   gpu_sharing:
     mode: host_lease
     lease_directory: ./.tmp/gpu-leases
@@ -453,6 +454,7 @@ editor:
     resource_residency: unload_when_idle
     idle_grace_seconds: 0
     allow_warm_pool: false
+    warm_pool: null
     gpu_sharing:
       mode: host_lease
       lease_directory: ./.tmp/gpu-leases
@@ -654,6 +656,7 @@ editor:
       resource_residency: unload_when_idle
       idle_grace_seconds: 0
       allow_warm_pool: false
+      warm_pool: null
       gpu_sharing:
         mode: host_lease
         lease_directory: ./.tmp/gpu-leases
@@ -771,9 +774,13 @@ requirement_planner:
   gemini_planner_logical_call_limit: 6
   gemini_reference_evidence_logical_call_limit: 6
   max_attempts: 4
+  chain:
+    - member: local_vlm
+      attempts: 2
   gemini_fallback:
     enabled: false
     model: gemini-3.1-flash-lite
+    repair_attempts: 0
     transport_retries: 0
     sampling_temperature: null
     response_format_mode: provider_json_schema
@@ -1004,6 +1011,8 @@ execution:
   resource_residency: unload_when_idle
   idle_grace_seconds: 0
   allow_warm_pool: false
+  warm_pool: null
+  gpu_sharing: null
   save_artifacts: true
 # R-256 (R3-COUNT-ROUTES, decisions 313, 316, 317): the count verifier route of generation
 # and correction; see configs/services/correction.example.yaml. qualify_only: no route
@@ -1099,6 +1108,8 @@ correction:
     mode: automatic
     automatic_protected_evidence: deployment_attests_no_masks
     automatic_global_pass: completed_unverified_only
+    optional_check_policy: block
+    optional_violation_policy: block
     # R-193..R-195 (decision 264): automatic ADD placement; selections are recorded as
     # automatic, never as a human attestation; candidates end completed_unverified.
     automatic_add:
@@ -1185,7 +1196,6 @@ correction:
   cloud_budget:
     max_planner_logical_calls: 1
     max_editor_logical_calls: 1
-    max_safe_transport_attempts: 3
     retry_ambiguous_outcomes: false
   # Decision 301d (R-252): at most the route's maximum of plan edits per editor request;
   # more run as the fewest balanced chained passes (see configs/dev.yaml). Sized to the
@@ -1291,6 +1301,13 @@ generation_pipeline:
     max_edit_rounds: 1
     max_reference_images: 4
     max_extra_vlm_calls: 1
+    # Decision 319(6): what the generation-to-editing handoff may ask for; each needs the
+    # matching policy.allow_*. The flow starts closed.
+    permissions:
+      pose_change: false
+      layout_change: false
+      global_edit: false
+      partial_result: false
   generators:
     qwen-image-2.1:
       kind: openai_images
@@ -1527,6 +1544,9 @@ policy:
   # Missing structural evidence completes unverified; these invariants have no threshold.
   preservation_mode: semantic
   allow_global_edit: true
+  allow_partial_result: false
+  allow_pose_change: true
+  allow_layout_change: true
   placement_approval: review_required
 placement_planning:
   enabled: true
@@ -1746,3 +1766,7 @@ vlm:
     timeout_seconds: 300.0
     deadline_margin_seconds: 30.0
     max_output_tokens: 8192
+gemini:
+  approved_models:
+    - gemini-3.1-flash-lite-image
+    - gemini-3.1-flash-lite

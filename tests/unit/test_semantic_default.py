@@ -129,7 +129,7 @@ def _profile(tmp_path: Path, data: dict[str, Any]) -> ResolvedRuntimeSettings:
     return load_runtime_settings("configs/test.yaml", tmp_path)
 
 
-@pytest.mark.parametrize("key", ["preservation_mode", "allow_global_edit"])
+@pytest.mark.parametrize("key", ["preservation_mode", "allow_global_edit", "allow_partial_result"])
 def test_missing_policy_key_is_refused(tmp_path: Path, key: str) -> None:
     data = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
     del data["policy"][key]
@@ -425,11 +425,15 @@ def test_missing_preservation_coverage_cannot_pass() -> None:
     assert "verification_preservation_coverage_invalid" in decision.reason_codes
 
 
-@pytest.mark.parametrize("key", ["preservation_mode", "allow_global_edit"])
+@pytest.mark.parametrize("key", ["preservation_mode", "allow_global_edit", "allow_partial_result"])
 def test_policy_schema_requires_explicit_keys(key: str) -> None:
     from image_correction.config import PolicySettings
 
-    data = {"preservation_mode": "semantic", "allow_global_edit": True}
+    data = {
+        "preservation_mode": "semantic",
+        "allow_global_edit": True,
+        "allow_partial_result": False,
+    }
     del data[key]
     with pytest.raises(ValueError, match=key):
         PolicySettings.model_validate(data)
@@ -485,7 +489,9 @@ def test_m6_rejects_stale_configuration_even_with_permission() -> None:
         resolved,
         settings=resolved.settings.model_copy(
             update={
-                "policy": resolved.settings.policy.model_copy(update={"allow_pose_change": True})
+                "policy": resolved.settings.policy.model_copy(
+                    update={"allow_pose_change": not resolved.settings.policy.allow_pose_change}
+                )
             }
         ),
     )
@@ -597,6 +603,7 @@ async def test_r8_automatic_global_completes_through_durable_registry(
         if technical_review or base_review:
             from image_correction.correction_pipeline import _map_final_status
             from image_correction.result_gate import (
+                BLOCK_OPTIONAL_CHECKS,
                 CandidateExecutionStatus,
                 ResultGateInput,
                 apply_result_gate,
@@ -622,6 +629,7 @@ async def test_r8_automatic_global_completes_through_durable_registry(
                     requirements=binding.work.requirements,
                     preservation_goals=binding.work.preservation_goals,
                     preservation_mode="semantic",
+                    optional_policy=BLOCK_OPTIONAL_CHECKS,
                     require_global_structure=True,
                     technical_report=technical,
                     visual_report=visual_report,

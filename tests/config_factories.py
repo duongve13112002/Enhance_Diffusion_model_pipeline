@@ -324,10 +324,14 @@ def make_requirement_planner_service[PlannerT: RequirementPlannerService](
     /,
     **kwargs: Any,
 ) -> PlannerT:
+    if "qwen" in kwargs:
+        # Tests that still name the primary ``qwen`` keep doing so; the service says ``primary``.
+        kwargs = {("primary" if key == "qwen" else key): value for key, value in kwargs.items()}
     return service_class(
         **_filled(
             kwargs,
             {
+                "local_attempts": 2,
                 "fallback_enabled": False,
                 "max_concurrency": 2,
                 "max_queue_size": 8,
@@ -491,6 +495,11 @@ def make_execution_settings(**kwargs: Any) -> ExecutionSettings:
             "max_concurrent_requests": 1,
             "max_edit_rounds": 1,
             "max_extra_vlm_calls": 1,
+            "resource_residency": "unload_when_idle",
+            "idle_grace_seconds": 0,
+            "allow_warm_pool": False,
+            "warm_pool": None,
+            "gpu_sharing": None,
             "save_artifacts": True,
         }
         | kwargs
@@ -545,6 +554,10 @@ def managed_segmentation_settings() -> SegmentationSettings:
         allow_tf32=False,
         worker_startup_timeout_seconds=180.0,
         tls_ca_bundle_file=None,
+        resource_residency="unload_when_idle",
+        idle_grace_seconds=0,
+        allow_warm_pool=False,
+        warm_pool=None,
         gpu_sharing=host_lease_sharing(),
         service=ManagedServiceApiSettings(
             service_id="sam3",
@@ -627,6 +640,12 @@ def generation_correction_payload(**overrides: object) -> dict[str, object]:
         "max_edit_rounds": 1,
         "max_reference_images": 4,
         "max_extra_vlm_calls": 1,
+        "permissions": {
+            "pose_change": False,
+            "layout_change": False,
+            "global_edit": False,
+            "partial_result": False,
+        },
     }
     block.update(overrides)
     return block

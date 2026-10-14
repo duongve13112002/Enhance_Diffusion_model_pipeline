@@ -2862,7 +2862,7 @@ def test_profiles_declare_placement_and_dev_enables_it_conservatively() -> None:
     # Decision 282b: even with automatic count reading the setting stays one kind; the
     # reading planner has no kind count (test_fix282_multi_kind).
     multiple_groups["placement_planning"]["max_placements_per_audit"] = 2
-    with pytest.raises(ValueError, match="less than or equal to 1"):
+    with pytest.raises(ValueError, match="is not implemented"):
         RuntimeSettings.model_validate(multiple_groups)
 
 
@@ -2933,14 +2933,15 @@ def test_placement_worst_case_must_fit_the_planning_stage_deadline() -> None:
 def test_c2r4_h2_placement_capacity_is_pinned_to_one_object(profile: str, value: int) -> None:
     """H2: autonomous placement is single-object, so a larger value fails at load, loudly.
 
-    The field used to accept 1-8 while planning behaved as 1 for every value; the schema
-    now says what planning does, and the message names the field. Decision 282b keeps it:
-    the automatic ``vlm_reading`` planner places every kind without this setting.
+    The field accepts the wire range 1-8 while planning behaves as 1 for every value; a value
+    above the implemented capacity is refused by name as "not implemented" (decision 315: the
+    capability gap is stated, not hidden behind a schema clamp). Decision 282b keeps it: the
+    automatic ``vlm_reading`` planner places every kind without this setting.
     """
     payload = _example_payload(profile)
     assert payload["placement_planning"]["max_placements_per_audit"] == 1
     payload["placement_planning"]["max_placements_per_audit"] = value
-    with pytest.raises(ValueError, match=r"max_placements_per_audit[\s\S]*less than or equal to 1"):
+    with pytest.raises(ValueError, match=r"max_placements_per_audit \d is not implemented"):
         RuntimeSettings.model_validate(payload)
     payload["placement_planning"]["max_placements_per_audit"] = 0
     with pytest.raises(ValueError, match="greater than or equal to 1"):
@@ -2999,7 +3000,7 @@ def test_each_placement_setting_is_overridable_and_reaches_the_limits(
     [
         ({"min_box_area_fraction": 0.3}, "minimum box area"),
         ({"max_schema_repairs": 2}, "less than or equal"),
-        ({"max_placements_per_audit": 2}, "less than or equal to 1"),
+        ({"max_placements_per_audit": 2}, "is not implemented"),
         ({"max_placements_per_audit": 9}, "less than or equal"),
         ({"request_timeout_seconds": 121.0}, "vision request timeout"),
         ({"max_occlusion_fraction": "0.3"}, "valid number"),
@@ -3134,11 +3135,11 @@ def test_configuration_bounds_match_the_protocol_limits() -> None:
     def upper(name: str) -> int:
         return cast(int, next(item.le for item in fields[name].metadata if hasattr(item, "le")))
 
-    # H2: the one-object capacity is the safety invariant, not the wire ceiling.
-    # The constant is read from the module so the base-commit differential probe, which
-    # imports this file against the old module, still loads it.
+    # H2: the one-object capacity is the safety invariant (a named "not implemented" refusal),
+    # the schema ceiling is the wire bound.
     autonomous = observation_module.MAX_AUTONOMOUS_PLACEMENT_GROUPS
-    assert upper("max_placements_per_audit") == autonomous == 1
+    assert autonomous == 1
+    assert upper("max_placements_per_audit") == MAX_PLACEMENT_GROUPS
     assert autonomous <= MAX_PLACEMENT_GROUPS
     assert "max_added_instances" not in fields
 

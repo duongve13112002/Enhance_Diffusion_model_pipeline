@@ -14,7 +14,6 @@ import hashlib
 import json
 import re
 import shutil
-from dataclasses import asdict
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -36,7 +35,10 @@ from image_correction.editor_contracts import (
     EditorCapabilities,
     ReferenceSupport,
 )
-from image_correction.editor_service import editor_service_config_from_settings
+from image_correction.editor_service import (
+    editor_capacity_wire,
+    editor_service_config_from_settings,
+)
 from image_correction.external_openai_services import (
     ExternalServiceConfigurationError,
     managed_listener_for,
@@ -154,7 +156,7 @@ def _served(project_root: Path, listener: LocalEditorSettings) -> dict[str, Any]
     )
     return {
         "capabilities": capabilities.model_dump(mode="json"),
-        "capacity": asdict(capacity),
+        "capacity": editor_capacity_wire(capacity),
         "images_edit": None
         if listener.images_edit is None
         else ImagesEditEndpointConfig.from_settings(listener.images_edit).advertisement(

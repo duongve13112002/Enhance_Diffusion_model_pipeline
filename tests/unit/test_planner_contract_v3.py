@@ -857,7 +857,7 @@ def test_rep_refused_repair_is_recorded_and_the_first_ledger_stands(tmp_path: Pa
 
 def test_cfg_primary_repair_attempts_are_validated() -> None:
     provider = ScriptedProvider(PlannerProviderKind.QWEN, [])
-    with pytest.raises(ValueError, match="apply only to a Claude primary"):
+    with pytest.raises(ValueError, match="apply only to a Claude or Gemini primary"):
         planner_service(provider, repair=1)
     claude = SimpleNamespace(descriptor=claude_planner_descriptor("claude-haiku-5-5"))
     for bad in (2, -1, True, 1.0):

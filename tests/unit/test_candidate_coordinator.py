@@ -451,7 +451,7 @@ async def test_candidate_editor_prompt_evidence_binds_the_sent_request(
         ({"support_timeout_seconds": 5.0}, "fit inside"),
         ({"max_editor_logical_calls": 2}, "cloud editor logical-call count 2 is not supported"),
         ({"max_editor_logical_calls": 0}, "positive integer"),
-        ({"max_safe_transport_attempts": 4}, "transport-attempt ceiling"),
+        ({"max_safe_transport_attempts": 0}, "transport-attempt count"),
         ({"retry_ambiguous_outcomes": True}, "cannot be retried"),
         ({"gpu_ids": (0, 0)}, "GPU identities"),
         ({"gpu_ids": (-1,)}, "GPU identities"),
@@ -2628,6 +2628,7 @@ async def test_automatic_composite_self_verification_obeys_scope(project_tmp, sc
     from test_support_assembly import SOURCE
 
     from image_correction.result_gate import (
+        BLOCK_OPTIONAL_CHECKS,
         CandidateExecutionStatus,
         ResultGateInput,
         apply_result_gate,
@@ -2651,6 +2652,7 @@ async def test_automatic_composite_self_verification_obeys_scope(project_tmp, sc
             requirements=binding.work.requirements,
             preservation_goals=binding.work.preservation_goals,
             preservation_mode=binding.work.requested_preservation_mode,
+            optional_policy=BLOCK_OPTIONAL_CHECKS,
             exact_pixel_evidence=False,
             technical_report=result.technical_report,
             visual_report=visual,

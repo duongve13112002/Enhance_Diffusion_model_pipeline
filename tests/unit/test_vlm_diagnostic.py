@@ -1876,3 +1876,110 @@ async def test_provenance_failure_translates_without_resettlement(
         await client.complete(request, case_id="fox", validator=validator_for("gemini_diagnostic"))
     assert settlements == (["completed"] if after_paid else [])
     assert len(mock.requests) == int(after_paid)
+
+
+def rate_limited_then(
+    ok: Callable[[httpx.Request], httpx.Response], *, limited: int = 1
+) -> Callable[[httpx.Request], httpx.Response]:
+    """Answer the first ``limited`` requests with 429, then delegate to ``ok``."""
+
+    seen = {"count": 0}
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        seen["count"] += 1
+        if seen["count"] <= limited:
+            return httpx.Response(
+                429, json={"error": {"code": 429, "message": "slow down"}}, request=request
+            )
+        return ok(request)
+
+    return respond
+
+
+async def test_a_recorded_429_is_retried_as_a_counted_paid_attempt(tmp_path: Path) -> None:
+    request, validator_for = planner_request()
+    mock = MockGemini(
+        rate_limited_then(reply(gemini_body(valid_payload()))),
+    )
+    client, ledger, _ = make_client(
+        tmp_path, mock, diagnostic=settings(transport_retries=1, max_attempts_per_call=2)
+    )
+    result = await client.complete(
+        request, case_id="fox", validator=validator_for("gemini_diagnostic")
+    )
+    assert result.valid and len(mock.requests) == 2
+    assert await ledger.used(GeminiCallRole.DIAGNOSTIC) == 2
+
+
+async def test_rate_limit_retries_stop_at_the_configured_bound(tmp_path: Path) -> None:
+    request, validator_for = planner_request()
+    mock = MockGemini(
+        rate_limited_then(reply(gemini_body(valid_payload())), limited=5),
+    )
+    client, ledger, _ = make_client(
+        tmp_path,
+        mock,
+        diagnostic=settings(transport_retries=2, max_attempts_per_call=3, max_paid_calls=5),
+    )
+    result = await client.complete(
+        request, case_id="fox", validator=validator_for("gemini_diagnostic")
+    )
+    assert result.outcome is DiagnosticOutcome.RATE_LIMITED and len(mock.requests) == 3
+    assert await ledger.used(GeminiCallRole.DIAGNOSTIC) == 3
+
+
+async def test_zero_retries_never_repeat_a_rate_limited_call(tmp_path: Path) -> None:
+    request, validator_for = planner_request()
+    mock = MockGemini(rate_limited_then(reply(gemini_body(valid_payload()))))
+    client, ledger, _ = make_client(tmp_path, mock)
+    result = await client.complete(
+        request, case_id="fox", validator=validator_for("gemini_diagnostic")
+    )
+    assert result.outcome is DiagnosticOutcome.RATE_LIMITED and len(mock.requests) == 1
+    assert await ledger.used(GeminiCallRole.DIAGNOSTIC) == 1
+
+
+@pytest.mark.parametrize("status", [500, 504])
+async def test_other_failures_are_never_retried(tmp_path: Path, status: int) -> None:
+    request, validator_for = planner_request()
+    mock = MockGemini(reply({"error": {"code": status, "message": "x"}}, status))
+    client, ledger, _ = make_client(
+        tmp_path, mock, diagnostic=settings(transport_retries=2, max_attempts_per_call=3)
+    )
+    await client.complete(request, case_id="fox", validator=validator_for("gemini_diagnostic"))
+    assert len(mock.requests) == 1
+    assert await ledger.used(GeminiCallRole.DIAGNOSTIC) == 1
+
+
+async def test_a_timeout_is_never_retried_even_with_retries_configured(tmp_path: Path) -> None:
+    request, validator_for = planner_request()
+
+    def timeout(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("slow", request=request)
+
+    mock = MockGemini(timeout)
+    client, ledger, _ = make_client(
+        tmp_path, mock, diagnostic=settings(transport_retries=2, max_attempts_per_call=3)
+    )
+    result = await client.complete(
+        request, case_id="fox", validator=validator_for("gemini_diagnostic")
+    )
+    assert result.outcome is DiagnosticOutcome.TIMEOUT and len(mock.requests) == 1
+    assert await ledger.used(GeminiCallRole.DIAGNOSTIC) == 1
+
+
+async def test_the_paid_cap_blocks_a_retry(tmp_path: Path) -> None:
+    request, validator_for = planner_request()
+    mock = MockGemini(rate_limited_then(reply(gemini_body(valid_payload()))))
+    client, ledger, _ = make_client(
+        tmp_path,
+        mock,
+        diagnostic=settings(transport_retries=1, max_attempts_per_call=2, max_paid_calls=2),
+    )
+    # One earlier logical call leaves exactly one unit: the reservation, with no room to retry.
+    await ledger.reserve(GeminiCallRole.DIAGNOSTIC, "earlier")
+    result = await client.complete(
+        request, case_id="fox", validator=validator_for("gemini_diagnostic")
+    )
+    assert result.outcome is DiagnosticOutcome.RATE_LIMITED and len(mock.requests) == 1
+    assert await ledger.used(GeminiCallRole.DIAGNOSTIC) == 2

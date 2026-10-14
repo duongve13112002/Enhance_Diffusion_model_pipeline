@@ -1516,7 +1516,8 @@ async def test_safe_retry_repeats_preparation_and_final_admission():
     assert len(transport.calls) == 1
     assert len(factory.clients) == 2
     assert all(client.closed and client.aio.closed for client in factory.clients)
-    assert await ledger.used(GeminiCallRole.IMAGE_EDIT) == 1
+    # The recorded 429 and its retry are two paid dispatches: two units of the role limit.
+    assert await ledger.used(GeminiCallRole.IMAGE_EDIT) == 2
 
 
 def test_unsupported_editor_logical_calls_are_refused_by_settings_builder(

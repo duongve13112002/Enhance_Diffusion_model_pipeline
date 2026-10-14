@@ -318,3 +318,24 @@ def test_curation_member_limit_cannot_exceed_atomic_store_capacity(project_root:
     payload["knowledge"]["import_limits"]["max_records"] = 255
     with pytest.raises(ValueError, match="atomic store transaction"):
         RuntimeSettings.model_validate(payload)
+
+
+def test_a_stopped_curator_withdraws_the_embedding_lease_declaration(
+    project_root: Path, project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review P3: the in-process embedding writes ``gpu-lease/2``; stopping retracts it."""
+
+    composition, captured = _composition_with_captured_lease_factory(
+        project_root, project_tmp, monkeypatch
+    )
+    manager = captured[0].manager
+    assert composition.declaration is manager
+    marker = manager.policy.directory / f"protocol-{manager.policy.label}"
+    assert marker.exists()
+    monkeypatch.setattr(
+        knowledge_server_module, "compose_curator_service", lambda *_a, **_k: composition
+    )
+    knowledge_server_module.serve_curator_service(
+        _resolved(project_root, project_tmp), run_server=lambda *_args, **_kwargs: None
+    )
+    assert not marker.exists()
