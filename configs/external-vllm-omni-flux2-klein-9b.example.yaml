@@ -541,6 +541,7 @@ policy:
   allow_pose_change: true
   allow_layout_change: true
   allow_global_edit: true
+  allow_partial_result: false
   placement_approval: review_required
   preservation_mode: semantic
   require_same_size: true

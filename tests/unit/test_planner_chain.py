@@ -346,6 +346,13 @@ def test_config_refuses_duplicates_unsupported_orders_and_three_members() -> Non
     assert "at most 2 items" in refusal(payload)
 
 
+def test_a_planner_block_cannot_declare_itself_disabled() -> None:
+    # Planning is switched off by omitting the block (null), never by ``enabled: false``.
+    payload = profile()
+    payload["requirement_planner"]["enabled"] = False
+    assert "enabled" in refusal(payload)
+
+
 def test_config_refuses_the_legacy_gemini_switch_disagreeing_with_the_chain() -> None:
     payload = profile()
     payload["requirement_planner"]["gemini_fallback"]["enabled"] = False

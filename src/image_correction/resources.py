@@ -146,6 +146,8 @@ class SharedGpu:
 
     leases: SharedGpuLeases
     poll_seconds: float
+    # Runs once when the pool closes with every resource stopped (retracts ``gpu-lease/2``).
+    on_close: Callable[[], None] | None = None
 
     def __post_init__(self) -> None:
         if (
@@ -358,6 +360,16 @@ class ResourceManager:
             record.leases += 1
         return ResourceLease(self, name)
 
+    def _retract_shared_protocol(self) -> None:
+        """Withdraw the lease-protocol declaration once nothing is left loaded."""
+
+        if (
+            self._shared is not None
+            and self._shared.on_close is not None
+            and _all_stopped(self._records)
+        ):
+            self._shared.on_close()
+
     def _drop_gpu_lease(self) -> None:
         """Release the host lease once no pooled resource may still hold GPU memory."""
 
@@ -476,6 +488,7 @@ class ResourceManager:
                     record.state = ResourceState.STOPPED
             try:
                 self._drop_gpu_lease()
+                self._retract_shared_protocol()
             except BaseException as error:
                 errors.append(error)
         if errors:
@@ -597,6 +610,16 @@ class AsyncResourceManager:
             record.leases += 1
         return AsyncResourceLease(self, name)
 
+    def _retract_shared_protocol(self) -> None:
+        """Withdraw the lease-protocol declaration once nothing is left loaded."""
+
+        if (
+            self._shared is not None
+            and self._shared.on_close is not None
+            and _all_stopped(self._records)
+        ):
+            self._shared.on_close()
+
     def _drop_gpu_lease(self) -> None:
         """Release the host lease once no pooled resource may still hold GPU memory."""
 
@@ -717,6 +740,7 @@ class AsyncResourceManager:
                     record.state = ResourceState.STOPPED
             try:
                 self._drop_gpu_lease()
+                self._retract_shared_protocol()
             except BaseException as error:
                 errors.append(error)
         if errors:
@@ -776,6 +800,7 @@ def residency_from_execution(execution: Any, project_paths: object = None) -> di
                 ),
             ),
             pool.contention_poll_seconds,
+            on_close=manager.retract_protocol,
         )
     return {
         "shared_gpu": shared_gpu,

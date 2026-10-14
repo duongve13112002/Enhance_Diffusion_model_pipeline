@@ -70,6 +70,10 @@ EMBEDDING_LEASE_LABEL = "embedding"
 # Protocol-bound: the in-process resource manager of a correction or evaluation run. It
 # is a lease holder, not a standalone service, so it is no host-service-set member kind.
 EXECUTION_LEASE_LABEL = "execution"
+# Protocol-bound: how often a waiter retries creating its marker while a holder's stale-marker
+# probe briefly owns the lock, and the pause between tries (bounded so a start never stalls).
+_MARKER_ATTEMPTS = 8
+_MARKER_RETRY_SECONDS = 0.01
 _WANT_MARKER = re.compile(r"gpu-(\d{1,2})\.want-(.+)-(\d+)")
 
 # Wire-bound (QA P3-5): every service maps ``GpuLeaseConflictError`` to this documented
@@ -161,6 +165,16 @@ def _lock_file(descriptor: int) -> bool:
             return False
         raise
     return True
+
+
+def _same_file(descriptor: int, path: Path) -> bool:
+    """Whether ``path`` still names the file behind ``descriptor`` (not unlinked or replaced)."""
+
+    try:
+        opened, named = os.fstat(descriptor), os.stat(path)
+    except OSError:
+        return False
+    return (opened.st_dev, opened.st_ino) == (named.st_dev, named.st_ino)
 
 
 def _unlock_file(descriptor: int) -> None:
@@ -327,7 +341,6 @@ class GpuLeaseManager:
         """
 
         self.policy.directory.mkdir(parents=True, exist_ok=True)
-        flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0)
         for gpu in ordered:
             # Check, create and register under one lock: two waiters of one label must share
             # one marker, never lock it twice or overwrite each other's entry.
@@ -336,16 +349,37 @@ class GpuLeaseManager:
                 if entry is not None:
                     entry[1] += 1
                     continue
-                descriptor: int | None = None
-                try:
-                    descriptor = os.open(self._marker_path(gpu), flags, 0o600)
-                    if not _lock_file(descriptor):
-                        os.close(descriptor)
-                        descriptor = None
-                except OSError:
-                    descriptor = None
-                self._markers[gpu] = [descriptor, 1]
+                self._markers[gpu] = [self._open_locked_marker(self._marker_path(gpu)), 1]
         return True
+
+    def _open_locked_marker(self, path: Path) -> int | None:
+        """Create the marker, lock it, then prove the name still reaches the locked file.
+
+        A holder scanning between create and lock can take the unlocked file's lock, judge it a
+        dead waiter's and unlink it; the waiter would then lock an orphan nobody can see. The
+        same sequence runs on every platform: lock, then verify the identity, else retry.
+        """
+
+        flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0)
+        for _ in range(_MARKER_ATTEMPTS):
+            descriptor: int | None = None
+            locked = False
+            try:
+                descriptor = os.open(path, flags, 0o600)
+                locked = _lock_file(descriptor)
+                if locked and _same_file(descriptor, path):
+                    return descriptor
+            except OSError:
+                pass
+            if descriptor is not None:
+                if locked:
+                    with contextlib.suppress(OSError):
+                        _unlock_file(descriptor)
+                with contextlib.suppress(OSError):
+                    os.close(descriptor)
+            # A holder's probe keeps the lock for an instant; let it finish, then retry.
+            self._sleep(min(self._poll, _MARKER_RETRY_SECONDS))
+        return None
 
     def _marker_exit(self, ordered: tuple[int, ...]) -> None:
         for gpu in ordered:
@@ -419,6 +453,21 @@ class GpuLeaseManager:
         staging = directory / f"protocol-{self.policy.label}.{os.getpid()}.tmp"
         staging.write_text(GPU_LEASE_PROTOCOL + "\n", encoding="ascii")
         os.replace(staging, target)
+
+    def retract_protocol(self) -> None:
+        """Remove this label's ``gpu-lease/2`` declaration when the service stops.
+
+        Without it a decommissioned peer would stay "protocol-ready" forever. Only a file
+        holding the current protocol is removed; a missing or foreign file is left alone.
+        """
+
+        target = self.policy.directory / f"protocol-{self.policy.label}"
+        try:
+            if target.read_text(encoding="ascii").strip() != GPU_LEASE_PROTOCOL:
+                return
+            target.unlink()
+        except (OSError, UnicodeError):
+            return
 
     def missing_protocol(self, labels: Iterable[str]) -> tuple[str, ...]:
         """Return the labels that have not published ``gpu-lease/2`` in this directory."""

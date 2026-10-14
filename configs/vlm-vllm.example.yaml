@@ -270,6 +270,7 @@ vlm:
 policy:
   preservation_mode: semantic
   allow_global_edit: false
+  allow_partial_result: false
 # R-255: execution topology declared explicitly (formerly a source default).
 execution:
   strategy: dynamic_queue

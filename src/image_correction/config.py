@@ -148,8 +148,9 @@ MAX_CORRECTION_JOB_TIMEOUT_SECONDS = 86_400.0
 # VLM diagnostic arm (R2 WP9).
 _VLM_DIAGNOSTIC_PROFILE_DIRECTORY = "configs/evaluation"
 MAX_QWEN_GPU_DEVICES = 16
-# Vision keys added after profiles were written (R2 WP12-A2); absent means null.
-_OPTIONAL_VISION_KEYS = frozenset({"weight_quantization"})
+# Vision keys added after profiles were written (R2 WP12-A2); absent means null. The warm
+# footprint is null unless the execution warm pool is on, and then it is required.
+_OPTIONAL_VISION_KEYS = frozenset({"weight_quantization", "warm_footprint"})
 # The only execution key a profile may omit: a single-valued protocol constant.
 _EXECUTION_INVARIANT_KEYS = frozenset({"strategy"})
 # Safety-bound segmentation invariants: the only values the validators accept.
@@ -677,6 +678,18 @@ class WarmPoolSettings(FrozenConfigModel):
         return self
 
 
+class WarmFootprintSettings(FrozenConfigModel):
+    """What one resident managed resource occupies, charged against a warm pool's budgets.
+
+    A deployment choice measured by the operator for the exact model and runtime; the pool
+    never infers it. ``vram_bytes`` is null for a CPU-only resource.
+    """
+
+    ram_bytes: StrictInt = Field(ge=1)
+    vram_bytes: StrictInt | None = Field(ge=1)
+    cpu_threads: StrictInt = Field(ge=1)
+
+
 def _validate_warm_residency(
     *,
     label: str,
@@ -1128,6 +1141,11 @@ class VisionSettings(FrozenConfigModel):
     # optional authenticated gateway used by ``vlm-serve``. Both are declared explicitly.
     gpu_sharing: GpuSharingSettings | None
     service: VisionServiceSettings | None
+    # Footprint of one managed replica for the execution warm pool (decision 320(2)); the
+    # runtime profile requires it exactly when ``execution.allow_warm_pool`` is on.
+    warm_footprint: WarmFootprintSettings | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="before")
     @classmethod
@@ -4318,6 +4336,9 @@ class SqliteRuntimeIdentity(FrozenConfigModel):
 class RequirementPlannerSettings(SqliteSettings):
     """Qwen-first requirement planning admission and fallback policy."""
 
+    # Schema-bound presence marker, not a deployment choice (decision 315 review P3): a profile
+    # chooses planning by carrying or omitting the whole ``requirement_planner`` block (null =
+    # off), so ``enabled: false`` would be a second, contradictory way to say "no planner".
     enabled: Literal[True] = True
     provider: str = Field(min_length=1, max_length=256)
     max_concurrent_requests: StrictInt = Field(default=2, ge=2, le=64)
@@ -5430,9 +5451,10 @@ class PolicySettings(FrozenConfigModel):
     allow_global_edit: StrictBool = False
     # R3-POLICY-CHOICES (decision 321(3)): a request may ask for the verified part of a job
     # that cannot meet every requirement, delivered labelled partial and never as a pass.
-    # Closed unless the profile opens it; it needs the automatic review mode (checked on
-    # the runtime settings), whose disposition record carries the label.
-    allow_partial_result: StrictBool = False
+    # Required explicitly (decision 315): today's committed value is false; opening it needs
+    # the automatic review mode (checked on the runtime settings), whose disposition record
+    # carries the label.
+    allow_partial_result: StrictBool
     placement_approval: Literal["review_required", "approved_scope"] = "review_required"
     preservation_mode: Literal["pixel_exact", "semantic"] = "semantic"
     require_same_size: StrictBool = True
@@ -5443,7 +5465,7 @@ class PolicySettings(FrozenConfigModel):
     @classmethod
     def require_explicit_preservation_permissions(cls, value: object) -> object:
         if isinstance(value, dict):
-            for key in ("preservation_mode", "allow_global_edit"):
+            for key in ("preservation_mode", "allow_global_edit", "allow_partial_result"):
                 if key not in value:
                     raise ValueError(f"policy.{key} is required explicitly")
         return value
@@ -8000,7 +8022,9 @@ class RuntimeSettings(FrozenConfigModel):
     knowledge: KnowledgeSettings | None = None
     dino: DinoSettings | None = Field(default=None, exclude_if=lambda value: value is None)
     retrieval: RetrievalSettings = RetrievalSettings()
-    policy: PolicySettings = PolicySettings(preservation_mode="semantic", allow_global_edit=False)
+    policy: PolicySettings = PolicySettings(
+        preservation_mode="semantic", allow_global_edit=False, allow_partial_result=False
+    )
     # R-255: a full or correction profile declares it (``restrict_standalone_sections``); a
     # standalone service profile forbids the section and carries the inert placeholder.
     execution: ExecutionSettings = Field(default_factory=_standalone_execution_placeholder)
@@ -8948,6 +8972,54 @@ class RuntimeSettings(FrozenConfigModel):
             # A host service set names standalone profiles; a full single-host
             # profile shares its GPUs through host leases (PM decision pending user review).
             raise ValueError("dedicated GPU sharing requires a standalone service profile")
+        return self
+
+    @model_validator(mode="after")
+    def validate_execution_warm_pool_consumer(self) -> RuntimeSettings:
+        """The execution warm pool keeps managed Qwen replicas loaded; it has no other consumer.
+
+        A pool without a managed local VLM, a footprint, or with a second host lease on the
+        same GPUs would validate and then have no effect (or deadlock), so each is refused.
+        """
+
+        execution = self.execution
+        vision = self.vision
+        footprint = None if vision is None else vision.warm_footprint
+        if not execution.allow_warm_pool:
+            if footprint is not None:
+                raise ValueError("vision.warm_footprint requires execution.allow_warm_pool")
+            return self
+        pool = execution.warm_pool
+        assert pool is not None
+        if vision is None or vision.deployment_mode != "managed_local":
+            raise ValueError(
+                "execution warm pool keeps managed Qwen replicas resident and needs "
+                "a managed_local vision profile"
+            )
+        if footprint is None:
+            raise ValueError("execution warm pool requires vision.warm_footprint")
+        if execution.gpu_sharing != vision.gpu_sharing:
+            # The pool holds one host lease for the replicas it keeps loaded, so the VLM's own
+            # per-start lease is replaced by it: both blocks must describe the same lease.
+            raise ValueError(
+                "execution warm pool holds the host lease of its managed VLM; "
+                "execution.gpu_sharing must equal vision.gpu_sharing"
+            )
+        if (footprint.vram_bytes is None) != (pool.vram_budget_bytes is None):
+            raise ValueError(
+                "vision.warm_footprint vram_bytes and the pool vram_budget_bytes must be "
+                "both set or both null"
+            )
+        if (
+            footprint.ram_bytes > pool.ram_budget_bytes
+            or footprint.cpu_threads > pool.cpu_threads_budget
+            or (
+                footprint.vram_bytes is not None
+                and pool.vram_budget_bytes is not None
+                and footprint.vram_bytes > pool.vram_budget_bytes
+            )
+        ):
+            raise ValueError("vision.warm_footprint exceeds the execution warm pool budgets")
         return self
 
     def _gpu_sharing_settings(self) -> tuple[GpuSharingSettings | None, ...]:
@@ -10543,7 +10615,7 @@ def load_runtime_settings(
     # Correction permissions and preservation may never be selected by omission.
     if "policy" in raw or raw.get("service_profile") in {None, "correction"}:
         policy_profile = raw.get("policy")
-        for key in ("preservation_mode", "allow_global_edit"):
+        for key in ("preservation_mode", "allow_global_edit", "allow_partial_result"):
             if not isinstance(policy_profile, dict) or key not in policy_profile:
                 raise ConfigurationError(
                     f"policy.{key} is required explicitly in every policy profile"

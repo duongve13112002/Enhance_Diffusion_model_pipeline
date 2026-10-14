@@ -203,3 +203,4 @@ Counts are approximate because several rows group codes; the table is the source
 - U3 `always_review` equals `policy_selectable` is from comparison sites only.
 - U4 Nothing run: ruff, mypy, tests are `not_run` (documentation only).
 - U5 Line numbers are from main at f5143d2; a few rows cite a function without a line.
+Update 2026-10-14 (R3-POLICY-CHOICES, decisions 319-321, 329; [task](../../tasks/R3_POLICY_CHOICES_TASK.md)): an optional check that is UNVERIFIABLE or VIOLATED is an optional gate: `block` (review) or `advisory` (pass with `optional_checks_advisory`) by `correction.review.optional_*_policy`; a partial result never passes (`completed_unverified`). See [verification](../verification.md#optional-checks-and-partial-result-r-257-decisions-3193-3213-329).

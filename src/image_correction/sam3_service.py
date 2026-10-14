@@ -50,6 +50,9 @@ logger = logging.getLogger(__name__)
 
 # Protocol-bound: the lease label this service publishes and waits under.
 SAM3_LEASE_LABEL = "sam3"
+# Protocol-bound: how long the warm monitor waits before it retries an eviction that was
+# deferred because a finishing batch still owns the slot (an internal hand-off window).
+_EVICT_RETRY_SECONDS = 0.05
 _MULTIPART_BOUNDARY = re.compile(rb"[0-9A-Za-z'()+_,./:=?-]{1,70}")
 _MAX_MULTIPART_HEADERS = 2
 _MAX_MULTIPART_HEADER_BYTES = 1_024
@@ -667,7 +670,7 @@ class Sam3ManagedService:
         if self._monitor is not None and self._monitor.is_alive():
             return
         self._monitor = threading.Thread(
-            target=self._monitor_loop, name="sam3-warm-monitor", daemon=False
+            target=self._monitor_loop, name="sam3-warm-monitor", daemon=True
         )
         self._monitor.start()
 
@@ -706,22 +709,34 @@ class Sam3ManagedService:
                             due.append((slot, entry, "contention"))
                         else:
                             wake_at.append(now + poll)
+                deferred = False
                 for slot, entry, reason in due:
-                    self._evict(slot, entry, reason)
+                    if not self._evict(slot, entry, reason):
+                        # The slot is still owned by its finishing batch: retry after a bounded
+                        # pause instead of spinning on an entry that cannot be evicted yet.
+                        deferred = True
+                        wake_at.append(now + _EVICT_RETRY_SECONDS)
                 timeout = None if not entries else max(0.0, min(wake_at, default=now) - now)
-                if due:
+                if due and not deferred:
                     timeout = 0.0
                 self._monitor_wake.wait(timeout)
                 self._monitor_wake.clear()
         except BaseException:
             self._monitor_failed()
 
-    def _evict(self, slot: int, entry: _WarmSlot, reason: str) -> None:
+    def _evict(self, slot: int, entry: _WarmSlot, reason: str) -> bool:
+        """Unload one idle warm worker; ``False`` when a finishing batch still owns the slot."""
+
         with self._lifecycle_lock:
-            if self._warm.get(slot) is not entry or slot not in self._available_slots:
-                return
+            if self._warm.get(slot) is not entry:
+                return True
+            stranded = slot not in self._available_slots
+            if stranded and not self._unhealthy:
+                # Arm-to-return window of a healthy batch: it re-appends the slot itself.
+                return False
             del self._warm[slot]
-            self._available_slots.remove(slot)
+            if not stranded:
+                self._available_slots.remove(slot)
         try:
             self._release_adapter(slot)
         except BaseException:
@@ -729,9 +744,13 @@ class Sam3ManagedService:
                 self._unhealthy = True
             raise
         with self._lifecycle_lock:
-            self._warm_evictions[reason] = self._warm_evictions.get(reason, 0) + 1
+            # An unhealthy service never re-offers a slot: unloading it here is the only
+            # release of the worker and of the GPU lease it held.
+            key = "stranded" if stranded else reason
+            self._warm_evictions[key] = self._warm_evictions.get(key, 0) + 1
             if not self._unhealthy:
                 self._available_slots.append(slot)
+        return True
 
     def _monitor_failed(self) -> None:
         """A monitor that stops cannot guarantee an idle unload: unhealthy and unload all."""

@@ -189,3 +189,97 @@ def test_concurrent_marker_entries_of_one_label_share_one_locked_marker(
         peer._marker_exit((0,))
     assert [p.name for p in project_tmp.iterdir() if ".want-" in p.name] == []
     assert peer._markers == {}
+
+
+def _fast_manager(directory: Path, label: str) -> GpuLeaseManager:
+    return GpuLeaseManager(
+        GpuLeasePolicy("host_lease", directory, 5.0, label=label), sleep=lambda _seconds: None
+    )
+
+
+def test_a_marker_whose_name_stopped_reaching_the_locked_file_is_created_again(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review F3: lock-then-verify; a holder probe may unlink the marker before it is locked."""
+
+    import image_correction.gpu_lease as lease_module
+
+    peer = _fast_manager(project_tmp, "editor")
+    locks: list[int] = []
+    real_lock, real_same = lease_module._lock_file, lease_module._same_file
+
+    def counting_lock(descriptor: int) -> bool:
+        locks.append(descriptor)
+        return real_lock(descriptor)
+
+    verdicts = iter([False])
+    monkeypatch.setattr(lease_module, "_lock_file", counting_lock)
+    monkeypatch.setattr(
+        lease_module,
+        "_same_file",
+        lambda descriptor, path: next(verdicts, True) and real_same(descriptor, path),
+    )
+    peer._marker_enter((0,))
+    holder = manager(project_tmp, "sam3")
+    assert len(locks) == 2
+    assert holder.waiting_peers((0,)) == ("editor",)
+    peer._marker_exit((0,))
+
+
+def test_a_holder_probe_between_create_and_lock_never_hides_the_waiter(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review F3 (Linux race): the holder scans after create and before the waiter lock."""
+
+    import image_correction.gpu_lease as lease_module
+
+    holder = manager(project_tmp, "sam3")
+    peer = _fast_manager(project_tmp, "editor")
+    real_lock = lease_module._lock_file
+    scans: list[tuple[str, ...]] = []
+
+    def scan_then_lock(descriptor: int) -> bool:
+        if not scans:
+            scans.append(())
+            scans[0] = holder.waiting_peers((0,))
+        return real_lock(descriptor)
+
+    monkeypatch.setattr(lease_module, "_lock_file", scan_then_lock)
+    peer._marker_enter((0,))
+    assert scans == [()]
+    assert holder.waiting_peers((0,)) == ("editor",)
+    peer._marker_exit((0,))
+
+
+def test_a_marker_that_stays_unlockable_leaves_the_waiter_unannounced_after_bounded_tries(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import image_correction.gpu_lease as lease_module
+
+    peer = _fast_manager(project_tmp, "editor")
+    tries: list[int] = []
+
+    def busy(descriptor: int) -> bool:
+        tries.append(descriptor)
+        return False
+
+    monkeypatch.setattr(lease_module, "_lock_file", busy)
+    peer._marker_enter((0,))
+    assert len(tries) == lease_module._MARKER_ATTEMPTS
+    assert peer._markers[0][0] is None
+    peer._marker_exit((0,))
+    assert peer._markers == {}
+
+
+def test_a_stopped_service_retracts_its_protocol_declaration(project_tmp: Path) -> None:
+    editor = manager(project_tmp, "editor")
+    holder = manager(project_tmp, "sam3")
+    editor.publish_protocol()
+    assert holder.missing_protocol(["editor"]) == ()
+    editor.retract_protocol()
+    assert holder.missing_protocol(["editor"]) == ("editor",)
+    editor.retract_protocol()
+    # A declaration in another protocol version is left alone.
+    (project_tmp / "protocol-vlm").write_text("gpu-lease/1\n", encoding="ascii")
+    manager(project_tmp, "vlm").retract_protocol()
+    assert (project_tmp / "protocol-vlm").exists()

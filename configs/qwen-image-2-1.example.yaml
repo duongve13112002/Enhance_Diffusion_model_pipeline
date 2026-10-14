@@ -425,6 +425,7 @@ placement_planning: null
 policy:
   preservation_mode: semantic
   allow_global_edit: false
+  allow_partial_result: false
 
 # D3 safetensors examples: merge ONE override below into editor.local.
 # Supply a separately reviewed ArtifactManifest and matching .artifact-manifest.json

@@ -616,3 +616,88 @@ def test_the_marker_directory_is_empty_after_a_warm_service_closes(project_tmp: 
     assert not [
         name for name in os.listdir(project_tmp) if ".want-" in name or name.endswith(".tmp")
     ]
+
+
+def test_an_eviction_waits_while_a_finishing_batch_still_owns_the_slot() -> None:
+    """Review F4/M3: the arm-to-return window must neither unload nor corrupt the slot list."""
+
+    adapter = WarmAdapter(report=report())
+    service = warm_service(adapter, policy(idle_grace_seconds=30.0))
+    try:
+        service.segment(work_item(1))
+        entry = service._warm[0]
+        with service._lifecycle_lock:
+            service._available_slots.remove(0)
+        assert service._evict(0, entry, "idle") is False
+        assert adapter.unloads == 0 and service._warm[0] is entry
+        with service._lifecycle_lock:
+            service._available_slots.append(0)
+        assert service._evict(0, entry, "idle") is True
+        assert adapter.unloads == 1 and 0 not in service._warm
+        assert service._available_slots == [0]
+    finally:
+        service.close()
+
+
+def test_a_stranded_warm_slot_is_unloaded_once_the_service_is_unhealthy() -> None:
+    """Review F4: an unhealthy service never re-offers the slot; the worker must still go."""
+
+    adapter = WarmAdapter(report=report())
+    service = warm_service(adapter, policy(idle_grace_seconds=30.0))
+    try:
+        service.segment(work_item(1))
+        entry = service._warm[0]
+        with service._lifecycle_lock:
+            service._available_slots.remove(0)
+            service._unhealthy = True
+        assert service._evict(0, entry, "idle") is True
+        assert adapter.unloads == 1 and 0 not in service._warm
+        assert service._available_slots == []
+        assert residency(service)["evictions"] == {"stranded": 1}
+    finally:
+        service.close()
+
+
+def test_the_monitor_backs_off_instead_of_spinning_on_a_deferred_eviction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review F4: a due entry whose slot is not back must not make the monitor busy-loop."""
+
+    adapter = WarmAdapter(report=report())
+    service = warm_service(adapter, policy(idle_grace_seconds=0.1))
+    attempts: list[bool] = []
+    real_evict = service._evict
+
+    def counting(slot: int, entry: Any, reason: str) -> bool:
+        outcome = real_evict(slot, entry, reason)
+        attempts.append(outcome)
+        return outcome
+
+    monkeypatch.setattr(service, "_evict", counting)
+    try:
+        with service._lifecycle_lock:
+            service._available_slots.remove(0)
+            service._warm[0] = _WarmSlot(1, time.monotonic() + 0.05, report())
+            service._ensure_monitor()
+        service._monitor_wake.set()
+        time.sleep(0.5)
+        assert attempts and not any(attempts)
+        # Bounded retries (about one per back-off), never a spin.
+        assert len(attempts) <= 20
+        assert adapter.unloads == 0
+        with service._lifecycle_lock:
+            service._available_slots.append(0)
+        wait_for(lambda: adapter.unloads == 1 or 0 not in service._warm)
+    finally:
+        monkeypatch.undo()
+        service.close()
+
+
+def test_the_warm_monitor_is_a_daemon_thread() -> None:
+    adapter = WarmAdapter(report=report())
+    service = warm_service(adapter, policy(idle_grace_seconds=30.0))
+    try:
+        service.segment(work_item(1))
+        assert service._monitor is not None and service._monitor.daemon
+    finally:
+        service.close()

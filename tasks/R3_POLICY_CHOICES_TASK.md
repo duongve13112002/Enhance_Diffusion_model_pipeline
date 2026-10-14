@@ -417,7 +417,7 @@ Ubuntu CI.
 
 | Item | Setting | Validation | Profile | Override test | Literal class |
 |---|---|---|---|---|---|
-| Partial result | `policy.allow_partial_result`, `generation_pipeline.correction.permissions.partial_result`, request `policy.allow_partial_result` | needs automatic review; permission within the policy; request within the deployment | all false in committed profiles | `test_partial_result.py`, `test_generation_correction_config.py` | `PARTIAL_RESULT_*` labels and schema `protocol-bound`; `passed` false `safety-bound` |
+| Partial result | `policy.allow_partial_result`, `generation_pipeline.correction.permissions.partial_result`, request `policy.allow_partial_result` | needs automatic review; permission within the policy; request within the deployment | `allow_partial_result` is a required key (Slice 13 F1; committed false) | `test_partial_result.py`, `test_generation_correction_config.py` | `PARTIAL_RESULT_*` labels and schema `protocol-bound`; `passed` false `safety-bound` |
 | Execution warm pool | `execution.resource_residency / idle_grace_seconds / allow_warm_pool / warm_pool{budgets}` | triple/block consistency, finite positive budgets, no source ceiling (`refuse`-only superseded by Slice 11) | off in every profile (keys required since Slice 11) | `test_warm_resources.py` (`_execution`, `residency_from_execution`) | defaults `safety-bound` (off) |
 | Lease labels | `vlm`, `embedding` | `_LABEL_PATTERN` | n/a | `test_gpu_lease.py`, `test_qwen_service.py` | `protocol-bound` (host-service-set kinds) |
 
@@ -560,3 +560,60 @@ branch and are no longer `correction.review` keys; this branch's `optional_check
 Also failing on a clean e3f804c1 copy (found by the wide run, not caused by this branch): `test_auto_reference_reader_inventory.py` 13
 (`count_route_reading.py` `read/_read` is not in `INVENTORY_EXPECTED`), `test_r3_precision_a2_fix1.py` 30 and
 `test_r3_precision_a2_followup.py` 5 (real-entrypoint startup tests).
+
+## Slice 13 (PM review result: F1-F4, P3 notes) - DONE (starting from 024a8c2f)
+
+Review files: `tasks/R3_POLICY_CHOICES_REVIEW_CLAUDE.md` (RETURN, F1/F2 P2) and `..._GEMINI.md` (ACCEPT).
+
+- **F1 DONE.** `policy.allow_partial_result` is required: `PolicySettings` field has no default, both required-key checks
+  (`PolicySettings` before-validator and the loader pre-check, `config.py`) name it, `RuntimeSettings.policy` default object passes
+  `False` (omitted-block default, pre-existing). 24 committed profiles carry `allow_partial_result: false` (overlays are
+  fragments, untouched). Tests: `test_semantic_default.py` (`test_missing_policy_key_is_refused`,
+  `test_policy_schema_requires_explicit_keys`), `test_vlm_diagnostic_config.py`. Ignored local profiles that need the key (not
+  edited): the 135 files `configs/*.local.yaml` and `configs/evaluation/*.local.yaml` that have a top-level `policy:` block and no
+  `allow_partial_result` (list: `grep -L allow_partial_result` over the files that match `^policy:`); add
+  `allow_partial_result: false` under `policy:`.
+- **F2 DONE.** Execution warm pool is wired into the real execution path: `qwen_service.managed_qwen_supervisor_pool` builds a
+  `ResourceManager(**residency_from_execution(execution, paths))` when `execution.allow_warm_pool`, registers each managed Qwen
+  replica (`qwen-replica-<i>`, footprint from the new `vision.warm_footprint`) and `QwenServerSupervisor.lease` goes through it
+  (`_resident_lease`, `resident_start`, `resident_stop`); `QwenSupervisorPool.stop` closes the manager. New config:
+  `WarmFootprintSettings`, `VisionSettings.warm_footprint` (optional key like `weight_quantization`; null = pool off), and
+  `RuntimeSettings.validate_execution_warm_pool_consumer` (pool needs a managed_local vision, a footprint, equal
+  `execution.gpu_sharing` and `vision.gpu_sharing`, VRAM set iff budget set, footprint within budgets; footprint without pool
+  refused). With a pool the replicas take no lease of their own (the pool holds the one `execution` lease and contention-releases).
+  Limitation (PM decision pending user review): the manager lock serialises replica start-up while a pool is on.
+  Tests: `tests/unit/test_qwen_warm_pool.py` (13).
+- **F3 DONE.** `gpu_lease._open_locked_marker`: create, lock, then verify the name still reaches the locked file (`_same_file`), same sequence on both platforms; up to `_MARKER_ATTEMPTS` (8) tries with `_MARKER_RETRY_SECONDS` (0.01) pauses (protocol-bound), then the waiter stays unannounced. Tests in `test_gpu_lease_protocol.py` (re-create after an unlinked name, holder probe between create and lock, bounded tries).
+- **F4 DONE.** `sam3_service._evict` and `editor_service._evict` return a bool: a due entry whose slot is still owned by a finishing healthy batch returns False (deferred, no list corruption); an unhealthy service never re-offers the slot, so the monitor unloads it itself (eviction reason `stranded`) and the lease is released; the monitor retries a deferred entry after `_EVICT_RETRY_SECONDS` (0.05, protocol-bound hand-off window), not a spin. Tests in `test_sam3_warm_pool.py` and `test_editor_warm_pool.py` (deferral, stranded unload, bounded attempts, daemon thread). Mutant M3 (guard dropped) KILLED.
+- **P3 notes DONE.** Planner `enabled: Literal[True]` classified schema-bound (a profile chooses planning by carrying or omitting the whole `requirement_planner` block; `enabled: false` would be a second contradictory switch), comment in `config.py`, refusal test `test_a_planner_block_cannot_declare_itself_disabled`. Warm monitors are daemon threads (close still joins them). `protocol-<label>` files are retracted on stop: `GpuLeaseManager.retract_protocol` (only a file holding the current protocol), called by `ResourceManager.close/aclose` through `SharedGpu.on_close`, by `serve_sam3_service`/`serve_editor_service` (`finally`), `QwenSupervisorPool.stop` (unpooled VLM label), `serve_managed_embedding_service` and `serve_curator_service` (`declaration` on the compositions). Tests: `test_managed_service_server.py`, `test_warm_resources_shared_gpu.py` (sync+async), `test_qwen_warm_pool.py`, `test_knowledge_server.py`.
+- **Checks DONE.** ruff format, ruff check, flake8 on the 19 changed `.py` files clean; mypy win32+linux 290 files clean. Focused regression 902 passed, 1 skipped (Linux mount table, `not_run` locally) over config, explicit_config_r255, partial_result, warm_resources*, qwen_service, qwen_smoke, wp12 vlm, vlm_gateway, generation_correction*, auto_reference_off_golden, semantic_default, vlm_diagnostic_config, gpu_lease*, host_service_set*; plus the touched files (managed_service_server, embedding_server, knowledge_server, qwen_warm_pool, sam3/editor warm pools, planner_chain) green. Golden: the nine profile digests are UNCHANGED (the field already existed and serialized as false; `vision.warm_footprint` is excluded when null); no repin. Mutants (in place, restored, focused tests): M1 identity verify dropped, M2 `allow_partial_result` default restored, M3 deferred-eviction guard dropped, M4 `pool.stop` skips the residency close, M5 `close` skips the protocol retract, M6 footprint above the CPU budget accepted: 6/6 KILLED.
+- **Docs DONE (once).** `docs/gpu-execution.md` (warm pool section), `docs/verification.md` (optional checks, partial result), `configs/README.md` (retries, execution pool and footprint, `allow_partial_result`), `docs/editors.md` (SDXL-only warm editor), notes N067/N068/N088 plus their index cells, `tasks/REQUIREMENTS.md` R-257, `implementation-notes.md`. README.md and docs/README.md only link; no row needed.
+
+### Slice 13 Configuration impact
+
+`policy.allow_partial_result` (required, committed false), `vision.warm_footprint` (optional key, null while the pool is off), the execution warm pool wiring (existing `execution.*` keys now consumed), the planner `enabled` marker (classified), the lease marker and monitor constants.
+
+### Slice 13 Configuration audit
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override or failure test | Retained-literal class |
+|---|---|---|---|---|---|
+| Partial-result permission | `policy.allow_partial_result` | `StrictBool`, no default, loader pre-check and before-validator name it | 24 committed profiles: `false` | `test_semantic_default.py::test_missing_policy_key_is_refused`, `::test_policy_schema_requires_explicit_keys` | configurable |
+| Per-replica warm footprint | `vision.warm_footprint{ram_bytes, vram_bytes, cpu_threads}` | required with a pool on a managed_local vision, refused with the pool off, within pool budgets, VRAM set iff budget set | pool off in every committed profile (key absent) | `test_qwen_warm_pool.py::test_an_unusable_execution_warm_pool_is_refused_at_load`, `::test_a_warm_pool_without_a_managed_vlm_is_refused_at_load`, `::test_the_pool_vram_budget_decides_whether_a_drained_replica_stays`, `::test_the_pool_cpu_budget_decides_whether_a_drained_replica_stays` | configurable |
+| Execution warm pool behaviour | `execution.resource_residency / idle_grace_seconds / allow_warm_pool / warm_pool` | existing block validation plus the consumer validator | `warm_pool: null` | `test_qwen_warm_pool.py::test_a_warm_execution_profile_keeps_the_vlm_loaded_for_the_idle_grace`, `::test_an_unload_profile_stops_the_vlm_at_the_last_lease`, `::test_closing_the_pool_stops_a_warm_replica_and_cancels_the_timer` | configurable |
+| Waiter marker retries | `_MARKER_ATTEMPTS`, `_MARKER_RETRY_SECONDS` in `gpu_lease.py` | fixed small bound on a create/lock/verify race | none (not a deployment choice) | `test_gpu_lease_protocol.py` (re-create after unlink, bounded tries) | protocol-bound |
+| Monitor retry pause | `_EVICT_RETRY_SECONDS` in `sam3_service.py`, `editor_service.py` | hand-off window of a finishing batch, not a latency or cost choice | none | `test_sam3_warm_pool.py`, `test_editor_warm_pool.py` (deferral, stranded unload, bounded attempts) | protocol-bound |
+| Planner `enabled` | `requirement_planner.enabled: Literal[True]` | presence marker; planning is chosen by carrying or omitting the block | planner blocks carry `true` | `test_planner_chain.py::test_a_planner_block_cannot_declare_itself_disabled` | schema-bound (protocol-bound) |
+| Protocol file retraction | none (lifecycle) | only a file holding the current protocol is removed | n/a | `test_gpu_lease_protocol.py`, `test_managed_service_server.py`, `test_warm_resources_shared_gpu.py`, `test_knowledge_server.py` | safety-bound |
+
+Check commands (once each): `ruff format --check`, `ruff check`, `flake8` on the 19 changed `.py` files; `mypy --platform win32` and `--platform linux`; focused `pytest` via the worktree runner (902 passed, 1 skipped). Mutants M1-M6: 6/6 killed. Golden `runtime_config_sha256` digests unchanged, no repin.
+
+### Slice 13 ignored local profiles
+
+Add `allow_partial_result: false` under `policy:` in every ignored `configs/*.local.yaml` and `configs/evaluation/*.local.yaml` that has a top-level `policy:` block (135 files; list with `grep -L allow_partial_result` over the files matching `^policy:`). Not edited here. A local profile that sets `execution.allow_warm_pool: true` also needs `vision.warm_footprint`.
+
+### Slice 13 handoff
+
+- **Current status:** F1-F4 and the P3 notes fixed, docs updated, staged, not committed.
+- **What was already done:** code, tests, lint, mypy, mutants, docs (above).
+- **What the next agent must do:** PM review of the pending decisions (execution start-up serialisation; declared, not measured, footprint; planner marker kept); commit; run the Ubuntu CI; add `allow_partial_result: false` to the ignored local profiles; live GPU warm run, `gpu-lease/2` across real processes and the Linux flock race stay `not_run`.
+- **What must not be repeated:** the full suite in the worktree; the focused regression and mutants (recorded above); the doc pass.

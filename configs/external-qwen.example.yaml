@@ -199,6 +199,7 @@ requirement_planner:
 policy:
   preservation_mode: semantic
   allow_global_edit: false
+  allow_partial_result: false
   placement_approval: review_required
 placement_planning:
   enabled: true

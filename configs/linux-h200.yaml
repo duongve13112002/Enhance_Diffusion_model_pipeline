@@ -1544,6 +1544,7 @@ policy:
   # Missing structural evidence completes unverified; these invariants have no threshold.
   preservation_mode: semantic
   allow_global_edit: true
+  allow_partial_result: false
   allow_pose_change: true
   allow_layout_change: true
   placement_approval: review_required

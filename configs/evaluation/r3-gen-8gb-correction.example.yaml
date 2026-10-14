@@ -2013,6 +2013,7 @@ policy:
   allow_pose_change: true
   allow_layout_change: true
   allow_global_edit: true
+  allow_partial_result: false
   placement_approval: review_required
   # Global auto-pass requires exhaustive unchanged counts, protected identity and layout.
   # Missing structural evidence completes unverified; these invariants have no threshold.

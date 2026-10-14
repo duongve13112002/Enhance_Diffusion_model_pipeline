@@ -20,7 +20,7 @@ from .editor_service import (
     editor_service_from_settings,
 )
 from .editor_smoke import EditorLiveSmokeError, load_sdxl_editor_capabilities
-from .gpu_lease import slot_gpu_leases_from_settings
+from .gpu_lease import GpuLeaseManager, slot_gpu_leases_from_settings
 from .image_generation import json_digest
 from .owned_service_events import run_listener
 from .private_flux_evaluation import (
@@ -109,8 +109,9 @@ def serve_sam3_service(
     _validate_host_set(resolved, "sam3", None)
     with managed_runtime_environment(resolved, _required_attr(api, "service_id")):
         service = sam3_service_from_settings(resolved)
+        declared: GpuLeaseManager | None = None
         try:
-            _attach_gpu_leases(resolved, segmentation, service, label=SAM3_LEASE_LABEL)
+            declared = _attach_gpu_leases(resolved, segmentation, service, label=SAM3_LEASE_LABEL)
             composition = ManagedServiceComposition(
                 app=wrap_inbound_app(
                     create_sam3_app(service, authorization_value=security.raw_authorization()),
@@ -124,8 +125,19 @@ def serve_sam3_service(
             )
         except Exception:
             service.close(timeout_seconds=service.config.shutdown_timeout_seconds)
+            _retract_declaration(declared)
             raise
-        _run_composition(composition, run_server)
+        try:
+            _run_composition(composition, run_server)
+        finally:
+            _retract_declaration(declared)
+
+
+def _retract_declaration(manager: GpuLeaseManager | None) -> None:
+    """Withdraw the ``gpu-lease/2`` declaration of a service that has stopped."""
+
+    if manager is not None:
+        manager.retract_protocol()
 
 
 def _attach_gpu_leases(
@@ -134,15 +146,16 @@ def _attach_gpu_leases(
     service: Sam3ManagedService | EditorManagedService,
     *,
     label: str,
-) -> None:
-    """Bind worker slot ``i`` to ``gpu_ids[i]`` under the section's host GPU lease.
+) -> GpuLeaseManager | None:
+    """Bind worker slot ``i`` to ``gpu_ids[i]`` under the host GPU lease of ``section``.
 
-    The service also publishes ``gpu-lease/2``, so a warm peer may stay resident beside it.
+    The service also publishes ``gpu-lease/2``, so a warm peer may stay resident beside it;
+    the returned manager retracts that declaration when the service stops.
     """
 
     sharing = getattr(section, "gpu_sharing", None)
     if sharing is None:
-        return
+        return None
     leases = slot_gpu_leases_from_settings(
         _required_attr(resolved, "project_paths"),
         sharing,
@@ -150,9 +163,11 @@ def _attach_gpu_leases(
         worker_count=service.config.worker_count,
         label=label,
     )
-    if leases is not None:
-        leases.manager.publish_protocol()
-        service.attach_gpu_leases(leases)
+    if leases is None:
+        return None
+    leases.manager.publish_protocol()
+    service.attach_gpu_leases(leases)
+    return leases.manager
 
 
 def _inbound_security(resolved: object, api: object) -> InboundSecurity:
@@ -295,8 +310,9 @@ def serve_editor_service(
         else:
             capabilities = _load_editor_capabilities(resolved, local, api)
             service = editor_service_from_settings(resolved, capabilities=capabilities)
+        declared: GpuLeaseManager | None = None
         try:
-            _attach_gpu_leases(resolved, local, service, label="editor")
+            declared = _attach_gpu_leases(resolved, local, service, label="editor")
             generation_options: dict[str, Any] = {}
             generation_settings = getattr(local, "images_generations", None)
             if (
@@ -341,8 +357,12 @@ def serve_editor_service(
             )
         except Exception:
             service.close(timeout_seconds=service.config.shutdown_timeout_seconds)
+            _retract_declaration(declared)
             raise
-        _run_composition(composition, run_server)
+        try:
+            _run_composition(composition, run_server)
+        finally:
+            _retract_declaration(declared)
 
 
 def _load_editor_capabilities(resolved: object, local: object, api: object) -> Any:

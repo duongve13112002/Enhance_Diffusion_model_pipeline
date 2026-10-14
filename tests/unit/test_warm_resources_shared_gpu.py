@@ -433,3 +433,40 @@ def test_the_wait_for_a_held_gpu_is_bounded_by_the_lease_timeout(project_tmp: Pa
         assert manager.snapshot()["model"] == (ResourceState.STOPPED, 0)
     finally:
         holder.release()
+
+
+def test_closing_a_shared_pool_withdraws_its_protocol_declaration(project_tmp: Path) -> None:
+    """Review P3: ``protocol-execution`` must not outlive the pool that wrote it."""
+
+    root = project_tmp
+    _publish_peers(root)
+    marker = root / ".tmp" / "leases" / "protocol-execution"
+    kwargs = residency_from_execution(_execution(_sharing()), ProjectPaths(root))
+    manager = ResourceManager(**kwargs)
+    events = _Events()
+    manager.register("r", start=events.start, stop=events.stop, footprint=_footprint())
+    assert marker.exists()
+    with manager.use("r"):
+        pass
+    manager.close()
+    assert not marker.exists()
+
+
+def test_closing_an_async_shared_pool_withdraws_its_protocol_declaration(
+    project_tmp: Path,
+) -> None:
+    root = project_tmp
+    _publish_peers(root)
+    marker = root / ".tmp" / "leases" / "protocol-execution"
+    manager = AsyncResourceManager(
+        **residency_from_execution(_execution(_sharing()), ProjectPaths(root))
+    )
+    events = _Events()
+
+    async def scenario() -> None:
+        await manager.register("r", start=events.start, stop=events.stop, footprint=_footprint())
+        assert marker.exists()
+        await manager.aclose()
+
+    asyncio.run(scenario())
+    assert not marker.exists()

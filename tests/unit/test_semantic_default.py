@@ -129,7 +129,7 @@ def _profile(tmp_path: Path, data: dict[str, Any]) -> ResolvedRuntimeSettings:
     return load_runtime_settings("configs/test.yaml", tmp_path)
 
 
-@pytest.mark.parametrize("key", ["preservation_mode", "allow_global_edit"])
+@pytest.mark.parametrize("key", ["preservation_mode", "allow_global_edit", "allow_partial_result"])
 def test_missing_policy_key_is_refused(tmp_path: Path, key: str) -> None:
     data = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
     del data["policy"][key]
@@ -425,11 +425,15 @@ def test_missing_preservation_coverage_cannot_pass() -> None:
     assert "verification_preservation_coverage_invalid" in decision.reason_codes
 
 
-@pytest.mark.parametrize("key", ["preservation_mode", "allow_global_edit"])
+@pytest.mark.parametrize("key", ["preservation_mode", "allow_global_edit", "allow_partial_result"])
 def test_policy_schema_requires_explicit_keys(key: str) -> None:
     from image_correction.config import PolicySettings
 
-    data = {"preservation_mode": "semantic", "allow_global_edit": True}
+    data = {
+        "preservation_mode": "semantic",
+        "allow_global_edit": True,
+        "allow_partial_result": False,
+    }
     del data[key]
     with pytest.raises(ValueError, match=key):
         PolicySettings.model_validate(data)
