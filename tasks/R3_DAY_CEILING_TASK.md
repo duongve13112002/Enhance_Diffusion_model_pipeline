@@ -10,8 +10,8 @@
 - **Objective:**
   - Attempt 1 (committed as 73582941): the user's words (2026-10-14) "làm config giới hạn ngày luôn"; "tui nghĩ hằng số này dc config thì ok nha nhưng 25 thì ok". The per-key rolling-24 h limit (source constant `CLAUDE_ESCALATION_DAY_CEILING = 25`) became the required profile value `claude.escalation.budget.max_calls_per_key_per_day` (25 in six profiles). The PM confirmed that no sanity bound is wanted.
   - Attempt 2 (decision 314(1)): the same pattern for the N088 group G2 budget clamps. Source `le=` clamps and hidden numbers become required, validated profile values holding TODAY's numbers; no behaviour change. Real wire, parser and ledger-schema limits stay and are classified `protocol-bound`. Fixed by decision 314(3): Claude `sdk_max_retries: Literal[0]`, `max_attempts_per_call: Literal[1]`.
-- **Current status:** attempt 3 (review fix round, decision 112; user decision 322) implemented and self-reviewed; re-review pending. Branch `r3-day-ceiling-20261014`, worktree `.tmp/worktrees/r3-day-ceiling`. Nothing committed in attempt 3 (PM commits).
-- **What was already done:** attempts 1-2 (committed); attempt 3 as in the report below.
+- **Current status:** attempt 4 (F7 fix, last review round; attempt 3 was the first fix round plus user decision 322) implemented and self-reviewed; PM verification pending. Branch `r3-day-ceiling-20261014`, worktree `.tmp/worktrees/r3-day-ceiling`. Nothing committed in attempt 3 (PM commits).
+- **What was already done:** attempts 1-2 (committed); attempt 3 and the attempt 4 F7 class sweep as in the report below.
 - **Acceptance per G2 item:** refusal tests (missing field, out of range), a non-default override test, profiles updated, `configs/README.md` and owning docs, audit rows here, R-254 row widened, targeted mutants (3-10), ruff/flake8/mypy clean on changed source.
 - **Constraints:** no provider/network calls, no paid calls, no GPU; never read `.secrets/`; tests use temp ledgers; no git writes; ignored `*.local.yaml` are not edited.
 - **What must not be repeated:** do not restore a source ceiling constant, do not change the USD guard or the Claude retry literals (314(3)), do not re-research decision 296a.
@@ -62,6 +62,26 @@ Required profile fields added or de-clamped (details in the audit): `claude.esca
 2. Generator `max_calls_per_job` / `max_calls_total` lost their 1000 cap with the shared constant (class sweep).
 3. Cloud logical-call counts above 1 are refused by name (capability-bound) until a route really reserves and sends N calls: a future task.
 
+### Attempt 4: F7 (P2) fix, class sweep
+
+**Root cause:** the decision-322 refusal lived only in the correction service's settings builders. The one-shot `generation-run` and the live scripts build the Gemini planner fallback through `requirement_audit_runtime_from_settings`, which never checked the count, so `max_planner_logical_calls: 2` loaded and was ignored. **Class fix:** every function that constructs a cloud planner or editor from settings calls `require_supported_cloud_logical_calls`.
+
+| Entry point (builder) | Callers | Guard | Refusal test |
+|---|---|---|---|
+| `CorrectionRuntimeSettings` | correction service via `correction_settings_from_runtime` | existing (attempt 3) | `test_correction_runtime.py` |
+| `CandidateCoordinatorSettings` | `candidate_settings_from_runtime` | existing | `test_candidate_coordinator.py` |
+| Gemini and Images Edit route `execute()` | both cloud routes | existing | route tests |
+| `requirement_audit_runtime_from_settings` | `generation_run.run_generation`, `correction_production`, `scripts/r3_e2e/run_generation_e2e.py`, `scripts/wp10_vlm_live_requalification.py`, `scripts/wp13_qwen_live.py` | new, before the ledger or any client is built | `test_unsupported_planner_logical_calls_are_refused_before_any_effect` (fallback on and off, no ledger file created); `test_generation_run_refuses_unsupported_planner_logical_calls_before_service` (real builder, service never composed) |
+| `gemini_adapter_settings_from_runtime` | `gemini_correction_route`, `gemini_editor`, `gemini_reference_smoke` | new | `test_unsupported_editor_logical_calls_are_refused_by_settings_builder` |
+| `gemini_planner_protocol_probe._validate_profile` | `run_probe` | new, before the secret loader | `test_minimal_probe_refuses_unsupported_logical_calls_before_loader` |
+| `gemini_multimodal_protocol_probe._validate_profile` | `run_probe` | new (planner and editor counts), before the secret loader | `test_multimodal_probe_refuses_unsupported_logical_calls_before_loader` (both fields) |
+
+The guard applies when `settings.correction` is not `None`: without a correction section no logical-call count exists to consume. The scripts share the covered builder, so no separate script test was added.
+
+**P3 wording fixes:** the `claude_settings.py` comment now says the protocol-bound upper bound keeps the float finite, not that it is a policy ceiling; both routes catch `ValueError` (the base class, so a non-int or below-1 count also becomes the route error) instead of only `CloudLogicalCallCapabilityError`.
+
+**Checks (limiter, `-n 2`):** 15 test files (the 5 touched test files plus the route, config, correction_runtime, candidate_coordinator, correction_production, wp13_qwen_live, wp10_requalification_script, r3_e2e_generation_driver and gemini_reference_smoke files): 1134 passed. `ruff format`, `ruff check` (incl. isort) and flake8 clean; mypy win32 and linux no issues on the 7 changed source files. **Mutants (scratch copy, cwd = scratch):** F1 `requirement_runtime` guard disabled, F2 `gemini_adapter_settings_from_runtime` guard disabled, F3 planner probe check removed, F4 multimodal probe editor check removed: 4/4 killed. **Not run:** full suite and CI (canonical), live or paid calls, Linux pytest, the scripts directly.
+
 ### Research evidence
 
 | Question | Source | Read raw or summary | Finding | Class |
@@ -82,7 +102,7 @@ Required profile fields added or de-clamped (details in the audit): `claude.esca
 | Gemini per-role limits | `editor.gemini.max_calls_per_run`, planner limit, reference-evidence limit, `vlm_diagnostic.max_paid_calls`, `GeminiCallLedger(...)` | required, `ge=1`, `le=GEMINI_CALL_LIMIT_STORAGE_BOUND` | 5 / 6 / 6 / 25 | `test_limits_up_to_the_storage_bound_are_accepted`; 5000 override rows in `test_config.py`, `test_gemini_editor.py`, `test_vlm_diagnostic_config.py`; bound + 1 refused | configurable; `2**63-1` storage-bound |
 | Generator call budgets | `max_calls_per_job`, `max_calls_total` | `le=GEMINI_CALL_BUDGET_STORAGE_BOUND` | existing | `test_gemini_generator.py` override row 5_000 | configurable; storage-bound |
 | Gemini smoke / report schema limits | `gemini_smoke.py`, `gemini_reference_smoke.py` | storage bound, `used_after <= budget_max` | n/a | `test_diagnostic_report_refuses_usage_above_its_own_budget` | storage-bound |
-| Cloud planner / editor logical calls | `correction.cloud_budget.max_planner_logical_calls`, `max_editor_logical_calls` | required `StrictInt ge=1`, no cap; runtime settings and both routes refuse > 1 with `CloudLogicalCallCapabilityError` | 11 profiles = 1 | `test_cloud_logical_call_counts_are_required_editable_profile_values` (missing, 0, -1, bool, float, str refused; 5000 loads); refusal rows in `test_correction_runtime.py`, `test_candidate_coordinator.py`; route tests (2 and 5000 refused) | configurable value; `CLOUD_LOGICAL_CALLS_SUPPORTED = 1` capability-bound |
+| Cloud planner / editor logical calls | `correction.cloud_budget.max_planner_logical_calls`, `max_editor_logical_calls` | required `StrictInt ge=1`, no cap; every builder of a cloud planner or editor (see the F7 sweep table) refuses > 1 with `CloudLogicalCallCapabilityError` | 11 profiles = 1 | `test_cloud_logical_call_counts_are_required_editable_profile_values` (missing, 0, -1, bool, float, str refused; 5000 loads); refusal rows in `test_correction_runtime.py`, `test_candidate_coordinator.py`; route tests (2 and 5000 refused); one refusal test per F7 entry point | configurable value; `CLOUD_LOGICAL_CALLS_SUPPORTED = 1` capability-bound |
 | `max_safe_transport_attempts le=3` | correction cloud budget | `le=3` | existing | unchanged | safety-bound (R3-POLICY-CHOICES phase 2) |
 | `retry_ambiguous_outcomes` | correction cloud budget | `Literal[False]` | existing | unchanged | safety-bound |
 | Claude `sdk_max_retries` 0, `max_attempts_per_call` 1 | claude settings | `Literal[0]`, `Literal[1]` | existing | unchanged | safety-bound (decision 314(3)) |
@@ -94,7 +114,7 @@ Required profile fields added or de-clamped (details in the audit): `claude.esca
 
 ## Handoff
 
-- **Current status:** attempt 3 implemented and self-reviewed; focused tests green (1453 + 562), static checks clean, 8/8 mutants killed; re-review of the delta pending. Nothing committed (PM commits). `.tmp/` holds only `haiku` (not mine) and `pm-state` (limiter state); scratch, mypy cache, pytest and hypothesis directories removed; nothing running.
-- **What was already done:** attempts 1-2 (commits 73582941, fa11ddce); attempt 3 F1, F3, F5, F6, residual clamps, decision 322, docs, R-254, audit, mutants.
+- **Current status:** attempt 4 (F7) implemented and self-reviewed; focused tests green (attempt 3: 1453 + 562; F7: 1134), static checks clean, mutants 8/8 and 4/4 killed; PM verification pending. Nothing committed (PM commits). `.tmp/` holds only `haiku` (not mine) and `pm-state` (limiter state); scratch, mypy cache, pytest and hypothesis directories removed; nothing running.
+- **What was already done:** attempts 1-2 (commits 73582941, fa11ddce); attempt 3 F1, F3, F5, F6, residual clamps, decision 322, docs, R-254, audit, mutants; attempt 4 F7 sweep (five guarded builders, seven refusal tests), P3 wording, docs.
 - **What the next agent must do:** review the delta only (F1 storage bound, decision 322 refusal path, docs); the PM updates ignored `*.local.yaml` (open point 1), runs CI for the full suite and Linux, commits and records the decision (including the generator budget class sweep).
 - **What must not be repeated:** do not restore a source sanity bound, do not make a cloud count above 1 silently accepted without a route that consumes it, do not add the new fields to `_budget_hash`, do not rerun the mutants unless the validators change.

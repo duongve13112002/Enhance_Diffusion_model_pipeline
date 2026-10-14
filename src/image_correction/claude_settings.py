@@ -132,7 +132,7 @@ class ClaudeLedgerSettings(ClaudeConfigModel):
     # Length of the rolling "per day" escalation window (seconds); operational, so it is not
     # part of the ledger budget hash and an existing ledger keeps opening. The cutoff is the float
     # ``now - window`` compared with the REAL ``reserved_at`` column; the protocol-bound upper
-    # bound keeps that float exact and finite, not a policy ceiling.
+    # bound keeps that float finite, not a policy ceiling.
     escalation_window_seconds: StrictInt = Field(ge=1, le=2**62)
 
     @model_validator(mode="after")

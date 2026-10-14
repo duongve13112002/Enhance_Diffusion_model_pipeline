@@ -21,7 +21,6 @@ from image_correction.config import (
     placement_host_contact_fraction,
 )
 from image_correction.contracts import (
-    CloudLogicalCallCapabilityError,
     require_supported_cloud_logical_calls,
 )
 from image_correction.correction_composition import (
@@ -265,7 +264,7 @@ class GeminiCorrectionRouteExecutor:
             raise GeminiCorrectionRouteError("Gemini synchronous cancellation admission missing")
         try:
             require_supported_cloud_logical_calls("Gemini cloud editor", context.max_logical_calls)
-        except CloudLogicalCallCapabilityError as exc:
+        except ValueError as exc:
             raise GeminiCorrectionRouteError(str(exc)) from exc
         authorization = self._registry.for_job_route(context.job_id, self._service_id)
         execution = self._resolved.settings.execution

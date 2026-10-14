@@ -45,6 +45,7 @@ from image_correction.config import (
     ResolvedRuntimeSettings,
     project_service_secret_loader,
 )
+from image_correction.contracts import require_supported_cloud_logical_calls
 from image_correction.correction_gate import CorrectionGateInvocation, RequirementAuditCoordinator
 from image_correction.count_removal import CountRemovalLimits
 from image_correction.gemini_call_ledger import GeminiCallLedger
@@ -211,6 +212,12 @@ def requirement_audit_runtime_from_settings(
         raise ValueError("requirement planning is not configured")
     if not planner_settings.enabled:
         raise ValueError("requirement planning is disabled")
+    # Decision 322: the planner fallback executes one reserved logical call, so a larger
+    # configured count is refused before any effect (one-shot runs skip the correction service).
+    if settings.correction is not None:
+        require_supported_cloud_logical_calls(
+            "fallback planner", settings.correction.cloud_budget.max_planner_logical_calls
+        )
     resolved = role_settings(resolved, "planner")
     settings = resolved.settings
     vision = settings.require_vision()

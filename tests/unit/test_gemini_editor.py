@@ -25,7 +25,7 @@ from google.genai._gaos.lib import compat_errors as nextgen_errors
 from PIL import Image
 from pydantic import ValidationError
 
-from image_correction.contracts import ImageSize
+from image_correction.contracts import CloudLogicalCallCapabilityError, ImageSize
 from image_correction.edit_compiler import compile_edit_instruction
 from image_correction.editor_contracts import (
     CancellationSupport,
@@ -1516,3 +1516,21 @@ async def test_safe_retry_repeats_preparation_and_final_admission():
     assert len(factory.clients) == 2
     assert all(client.closed and client.aio.closed for client in factory.clients)
     assert await ledger.used(GeminiCallRole.IMAGE_EDIT) == 1
+
+
+def test_unsupported_editor_logical_calls_are_refused_by_settings_builder(
+    project_root: Path,
+) -> None:
+    from image_correction.config import (
+        RuntimeSettings,
+        load_runtime_settings,
+        resolve_runtime_settings,
+    )
+
+    payload = load_runtime_settings("configs/dev.yaml", project_root).settings.model_dump(
+        mode="python"
+    )
+    payload["correction"]["cloud_budget"]["max_editor_logical_calls"] = 2
+    resolved = resolve_runtime_settings(RuntimeSettings.model_validate(payload), project_root)
+    with pytest.raises(CloudLogicalCallCapabilityError, match="Gemini cloud editor"):
+        gemini_adapter_settings_from_runtime(resolved)
