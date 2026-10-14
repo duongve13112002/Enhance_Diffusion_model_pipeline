@@ -10,7 +10,7 @@
 # CLI workers (tools/agent-workflow/cli_worker.py) are watched too, through `cli_worker.py status --json`, with the
 # project .venv interpreter (-Python overrides it). Events: dead_launcher (busy, launcher process gone), stalled (busy,
 # log idle for -CliStallMinutes; 0 disables), finished (was busy, now idle or error). Their registry needs no agents.json entry.
-param([int]$MaxMinutes = 25, [int]$PollSeconds = 60, [int]$StallMinutes = 30, [int]$CliStallMinutes = 60, [switch]$ExitOnEvent, [string]$Companion = $env:CODEX_COMPANION, [string]$Python = '')
+param([int]$MaxMinutes = 45, [int]$PollSeconds = 60, [int]$StallMinutes = 30, [int]$CliStallMinutes = 60, [switch]$ExitOnEvent, [string]$Companion = $env:CODEX_COMPANION, [string]$Python = '')
 $script:events = 0
 $ErrorActionPreference = 'Continue'
 # Project root = two levels above this script (tools/agent-workflow/).

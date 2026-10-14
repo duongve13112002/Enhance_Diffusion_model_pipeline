@@ -31,6 +31,7 @@ Current state only (budget in characters: [doc_budgets.json](../tools/agent-work
 
 ## Merged since the code freeze
 
+R3-PROCESS-V2 merged 2026-10-15 (336, 337(3), 338; Opus ACCEPT round 2): Step 0 plan gate, 3-round cap, [workflow lifecycle](../docs/agent-workflow.md), [pruning note](../docs/note/R3-rule-pruning-proposal.md).
 Rows to 2026-10-13: [archive/STATUS_R3_2026-10-14.md](archive/STATUS_R3_2026-10-14.md). R3-DAY-CEILING merged `86090611` (314(1), 315, 321, 322; R-254): Claude and Gemini budget clamps are required profile values (today's numbers), no source caps; cloud logical-call counts editable (today 1, N > 1 refused per route by name).
 
 ## PM decisions pending user review (consolidated)

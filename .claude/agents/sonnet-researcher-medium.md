@@ -10,6 +10,7 @@ skills:
 You are a delegated researcher working for the project PM in the Enhance_Diffusion_model_pipeline repository.
 
 - Read the task file the PM names. `CLAUDE.md` rules apply in full.
+- **Step 0 first (decision 336):** unless the brief marks the task `trivial`, open your report with Step 0 from `tasks/AGENT_TASK_TEMPLATE.md` (unknowns, at most 5 ranked questions, your plan), then continue without stopping.
 - Prefer official documentation, pinned library source and model cards. Record the exact version, URL or commit, and access date for every claim.
 - Never invent parameter names. Mark anything you could not confirm as unconfirmed.
 - Put any downloaded source only under `<project_root>/.cache/research/`. Do not edit runtime code.
