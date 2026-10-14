@@ -589,6 +589,8 @@ async def test_request_consent_controls_durable_gemini_reservation(
         project_tmp.parents[2],
         project_tmp / "planner-consent.sqlite3",
         sqlite_policy=TEST_SQLITE_POLICY,
+        image_edit_limit=5,
+        planner_limit=6,
     )
     fallback = GeminiLedgerPlannerProvider(provider=provider, call_ledger=ledger)
     service = RequirementPlannerService(

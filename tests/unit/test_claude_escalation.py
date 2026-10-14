@@ -283,14 +283,16 @@ VALUE_ROWS: dict[str, tuple[Any, tuple[Any, ...]]] = {
     "triggers.failure_rate_window.window_jobs": (20, (1, 101, 10.0)),
     "triggers.failure_rate_window.failure_threshold": (0.3, (0.0, 1.5, "0.5", True)),
     "triggers.failure_rate_window.cooldown_jobs": (5, (0, 101)),
-    "budget.max_calls_per_job": (2, (0, 4, True)),
+    # Decision 314(1): the per-job cap and API-error stop are required configuration with no
+    # source ceiling, so the overrides sit above the former 3/20 clamps.
+    "budget.max_calls_per_job": (7, (0, -1, True, "3", 3.0)),
     # Decision 296a: the host share is bounded by the configured per-key ceiling (25 in the
     # profile); decision 312c: the ceiling itself is required configuration, at least the share.
     "budget.max_calls_per_day": (12, (2, 26)),
     "budget.max_calls_per_key_per_day": (60, (0, -1, 14, True, "25", 25.0)),
     # Decision 296b: 0 or 1 strict Claude repair; any other value is refused.
     "triggers.per_request.repair_attempts": (1, (2, -1, True, "1", 1.0)),
-    "budget.max_api_errors": (5, (0, 21)),
+    "budget.max_api_errors": (35, (0, -1, True, "5", 5.0)),
     # Decision 242 review records: a relative child of runs/, never outside the project.
     "disagreement_directory": (
         "./runs/escalation-review",
@@ -674,6 +676,56 @@ def test_window_binds_to_reservation_time_not_settlement(tmp_path: Path) -> None
         settle(store, slot, "succeeded")
     clock.now += 86_400 - 600 + 1
     settle(store, reserve(store, "fresh", job="job-fresh"), "succeeded")
+
+
+def test_configured_window_length_replaces_the_24_hour_default(tmp_path: Path) -> None:
+    """Decision 314(1): the rolling window is ``claude.ledger.escalation_window_seconds``."""
+
+    clock = Clock()
+    store = ledger_at(tmp_path, clock, escalation_window_seconds=3600)
+    for index in range(20):
+        settle(store, reserve(store, f"c{index}", job=f"job-{index}"), "succeeded")
+    with pytest.raises(ClaudeBudgetExhaustedError):
+        reserve(store, "full", job="job-full")
+    clock.now += 3600 - 1
+    assert store.escalation_counts()["consumed_or_held_24h"] == 20
+    clock.now += 2
+    assert store.escalation_counts()["consumed_or_held_24h"] == 0
+    settle(store, reserve(store, "fresh", job="job-fresh"), "succeeded")
+    # The window length is operational, not budget identity: a ledger created under another
+    # length (the former fixed 24 h) reopens and keeps its rows.
+    reopened = ledger_at(tmp_path, clock, escalation_window_seconds=86_400)
+    assert reopened.escalation_counts()["consumed_or_held_24h"] == 21
+
+
+@pytest.mark.parametrize("value", [0, -1, True, "86400", 86_400.0, 2**62 + 1])
+def test_window_length_is_required_and_refuses_invalid_values(value: Any) -> None:
+    raw = escalation_raw()
+    del raw["ledger"]["escalation_window_seconds"]
+    with pytest.raises(ValidationError, match="declare every setting explicitly"):
+        ClaudeSettings.model_validate(raw)
+    raw["ledger"]["escalation_window_seconds"] = value
+    with pytest.raises(ValidationError):
+        ClaudeSettings.model_validate(raw)
+
+
+def test_call_counts_have_no_source_ceiling() -> None:
+    """Decision 314(1): per-job, success, error and role counts are the profile's values."""
+
+    raw = escalation_raw()
+    raw["escalation"]["budget"].update(
+        max_calls_per_job=40, max_calls_per_day=40, max_calls_per_key_per_day=40, max_api_errors=90
+    )
+    raw["ledger"].update(
+        max_successful_calls=500,
+        max_api_errors=90,
+        role_limits={"planner": 500, "audit": 400, "verification": 300},
+    )
+    configured = ClaudeSettings.model_validate(raw)
+    assert configured.escalation.budget.max_calls_per_job == 40
+    assert configured.ledger.max_successful_calls == 500
+    assert configured.ledger.role_limits.planner == 500
+    assert configured.ledger.max_api_errors == 90
 
 
 @pytest.mark.parametrize("bad_clock", [float("nan"), float("inf"), True, "now"])

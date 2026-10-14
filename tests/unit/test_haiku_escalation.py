@@ -705,16 +705,19 @@ def test_day_budget_refusals(value: Any) -> None:
         ClaudeSettings.model_validate(raw)
 
 
-def test_day_budget_accepts_the_ceiling_and_job_cap_stays_three() -> None:
+def test_day_budget_accepts_the_ceiling_and_the_job_cap_is_configured() -> None:
     assert (
         ClaudeSettings.model_validate(
             escalation_raw(roles=("planner",), window=False, max_calls_per_day=25)
         ).escalation.budget.max_calls_per_day
         == 25
     )
+    # Decision 314(1): the per-job cap has no source ceiling; only the per-day share bounds it.
     raw = escalation_raw(roles=("planner",), window=False)
     raw["escalation"]["budget"]["max_calls_per_job"] = 4
-    with pytest.raises(ValidationError):
+    assert ClaudeSettings.model_validate(raw).escalation.budget.max_calls_per_job == 4
+    raw["escalation"]["budget"]["max_calls_per_job"] = 16
+    with pytest.raises(ValidationError, match="per-job cap cannot exceed the per-day cap"):
         ClaudeSettings.model_validate(raw)
 
 

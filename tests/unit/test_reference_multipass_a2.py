@@ -100,7 +100,11 @@ def test_pass_ids_are_stable_distinct_and_real_gemini_ledger_replay_refuses(
     async def claim() -> None:
         (tmp_path / ".tmp").mkdir()
         ledger = GeminiCallLedger(
-            tmp_path, tmp_path / ".tmp/ledger.sqlite3", sqlite_policy=TEST_SQLITE_POLICY
+            tmp_path,
+            tmp_path / ".tmp/ledger.sqlite3",
+            sqlite_policy=TEST_SQLITE_POLICY,
+            image_edit_limit=5,
+            planner_limit=6,
         )
         for call_id in ids:
             reservation = await ledger.reserve(GeminiCallRole.IMAGE_EDIT, call_id)

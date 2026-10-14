@@ -89,6 +89,8 @@ claude:
     busy_timeout_ms: 5000
     max_successful_calls: 60
     max_api_errors: 20
+    # Rolling window (seconds) of the per-day escalation counts: 86400 = 24 h.
+    escalation_window_seconds: 86400
     role_limits:
       planner: 60
       audit: 60

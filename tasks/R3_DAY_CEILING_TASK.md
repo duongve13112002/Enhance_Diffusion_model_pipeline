@@ -1,77 +1,110 @@
-# R3-DAY-CEILING: configurable Claude escalation per-key day ceiling
+# R3-DAY-CEILING + G2 budget clamps
 
 ## Task brief
 
-- **Task name:** R3-DAY-CEILING (decision 312c; requirement R-254, new; related R-093, decision 236/296a).
+- **Task name:** R3-DAY-CEILING + G2 budget clamps (decision 312c, requirement R-254; attempt 2 = user decision 314(1) "1 ok", N088 group G2; related R-093, decisions 236/296a).
 - **Responsible role:** implementer `sonnet-day-ceiling`.
 - **Task difficulty and assigned model:** medium, budget guard (spend authorization) - Claude Code CLI worker, Claude Sonnet 5.5 (`sonnet-implementer-high` profile). Review: Opus + Gemini.
 - **Reasoning effort and reason:** high; a spend guard must stay fail-closed.
 - **Preloaded skills:** none.
-- **Objective:** the user's words (2026-10-14): "làm config giới hạn ngày luôn"; earlier "tui nghĩ hằng số này dc config thì ok nha nhưng 25 thì ok". Today the per-key rolling-24 h limit is the source constant `CLAUDE_ESCALATION_DAY_CEILING = 25` (`src/image_correction/claude_settings.py:40-42`), and `ClaudeEscalationBudget.max_calls_per_day` is `Field(le=CLAUDE_ESCALATION_DAY_CEILING)` (line 278). Raising it needed a source edit. Make the per-key ceiling a validated configuration value, with 25 in every committed profile.
-- **Current status:** not started. Branch `r3-day-ceiling-20261014` from `a93fc227`, worktree `.tmp/worktrees/r3-day-ceiling`.
-- **What was already done:** nothing in code. On 2026-10-14 the PM raised the constant locally for one user-approved evaluation run and reverted it (decision 312b); do not repeat that.
-- **Scope and affected files:**
-  - `src/image_correction/claude_settings.py`: add an explicit, required budget field for the per-key day ceiling (suggested name `max_calls_per_key_per_day`; pick a clear name and document it). `max_calls_per_day` (this host's share) must be `<=` it; per-job cap `<=` the share (existing). Keep an absolute upper bound as a `protocol-bound`/`safety-bound` literal only if you can justify it (for example the ledger schema or a sane parser limit); classify it. No hidden default: a profile that omits the new field fails with a clear error.
-  - Every place that reads `CLAUDE_ESCALATION_DAY_CEILING` (settings, tests `test_claude_escalation.py:52,470-471`, `test_haiku_escalation.py:34,552,654`) and anything else you find (`rg CLAUDE_ESCALATION_DAY_CEILING`, ledger, USD budget, doctor, docs).
-  - Committed profiles that set `max_calls_per_day` (all get the new field = 25): `configs/claude-vlm.example.yaml`, `configs/dev.yaml`, `configs/linux-h200.yaml`, `configs/evaluation/r3-gen-8gb-correction.example.yaml`, `configs/evaluation/r3-gen-8gb.example.yaml`, `configs/overlays/claude-escalation.example.yaml`, plus any other committed profile with a `claude.escalation.budget` block. Do NOT edit ignored `*.local.yaml` files; list them in the handoff for the PM.
-  - Check whether the escalation budget is part of any ledger/budget hash (`claude_call_ledger.py::_budget_hash`, `claude_usd_budget.py`, golden pins under `tests/`): if adding a field changes a pinned hash or a ledger meta binding, state exactly what changes and whether an existing ledger file (`runs/claude-provider/call-ledger.sqlite3`) would be refused after the change. An existing ledger must keep working, or report the blocker before code.
-  - Docs: the owning doc for the Claude escalation budget (find it: `docs/` and `configs/` comments), `tasks/REQUIREMENTS.md` add row R-254 in the existing format with the user's words above (allowed edit), `docs/note/` only if you research something new.
-- **Expected output:** code, tests, profile edits, docs; this task file filled in (completion report, research evidence, configuration audit, handoff).
-- **Acceptance criteria:**
-  1. The per-key day ceiling is a required, validated config value; committed profiles set 25; behaviour with 25 is unchanged (existing tests pass).
-  2. `max_calls_per_day > ceiling` is refused at load with a clear message; ceiling `< 1` refused; a non-default override (for example ceiling 60, share 60) loads and the ledger admits up to it (CPU test with the existing ledger test doubles), and refuses call 61.
-  3. A profile without the field is refused (no silent default).
-  4. The comment at `claude_settings.py:36-37` ("raising a cap needs the user's instruction, never a profile edit alone") is updated truthfully: the ceiling is now the user's configured value.
-  5. Ruff format/check, flake8, mypy (win32 and linux) clean on changed files; targeted mutants (3-6) on the new validation lines.
-- **Constraints and security cautions:** no provider/network calls, no paid calls, no GPU; never read `.secrets/`; never touch the real ledger file (tests use temp ledgers under `<worktree>/.tmp/r3-day-ceiling/`). No git writes.
-- **What must not be repeated:** do not change the per-job ceiling (3) or the USD guard; do not re-research decision 296a (it is the user's own 25 per key).
+- **Objective:**
+  - Attempt 1 (committed as 73582941): the user's words (2026-10-14) "làm config giới hạn ngày luôn"; "tui nghĩ hằng số này dc config thì ok nha nhưng 25 thì ok". The per-key rolling-24 h limit (source constant `CLAUDE_ESCALATION_DAY_CEILING = 25`) became the required profile value `claude.escalation.budget.max_calls_per_key_per_day` (25 in six profiles). The PM confirmed that no sanity bound is wanted.
+  - Attempt 2 (decision 314(1)): the same pattern for the N088 group G2 budget clamps. Source `le=` clamps and hidden numbers become required, validated profile values holding TODAY's numbers; no behaviour change. Real wire, parser and ledger-schema limits stay and are classified `protocol-bound`. Fixed by decision 314(3): Claude `sdk_max_retries: Literal[0]`, `max_attempts_per_call: Literal[1]`.
+- **Current status:** attempt 2 implemented and self-reviewed; review pending. Branch `r3-day-ceiling-20261014`, worktree `.tmp/worktrees/r3-day-ceiling`. Nothing committed in attempt 2 (PM commits).
+- **What was already done:** attempt 1 (committed); attempt 2 as in the report below.
+- **Acceptance per G2 item:** refusal tests (missing field, out of range), a non-default override test, profiles updated, `configs/README.md` and owning docs, audit rows here, R-254 row widened, targeted mutants (3-10), ruff/flake8/mypy clean on changed source.
+- **Constraints:** no provider/network calls, no paid calls, no GPU; never read `.secrets/`; tests use temp ledgers; no git writes; ignored `*.local.yaml` are not edited.
+- **What must not be repeated:** do not restore a source ceiling constant, do not change the USD guard or the Claude retry literals (314(3)), do not re-research decision 296a.
 
 ### Research required before code
 
-None external: project-owned settings and ledger code. Read `claude_settings.py`, `claude_call_ledger.py` (day count, `_budget_hash`), `claude_usd_budget.py`, `claude_escalation.py`, and the tests named above; record file:line evidence.
+None external: project-owned settings, ledger and pipeline code. Read each clamp site and its consumers; record file:line evidence (table below).
 
 ### Configuration impact
 
-New required field under `claude.escalation.budget` (per-key rolling-24 h ceiling), schema in `claude_settings.py`, profiles listed above; `max_calls_per_day` validation changes from a source bound to the configured bound.
+Required profile fields added or de-clamped (details in the audit): `claude.escalation.budget.max_calls_per_key_per_day`; `claude.ledger.escalation_window_seconds`; `editor.gemini.max_calls_per_run` (required, no default); `requirement_planner.gemini_reference_evidence_logical_call_limit`; `count_reseed.max_seed_draws`. Source `le=` clamps removed from Claude job/success/error ceilings, VLM diagnostic `max_paid_calls`, the planner limit, count reseed rounds/candidates and WP8 deadline/slowdown. Gemini ledger role limits are keyword-only with no default.
 
 ## Completion report
 
-**Result:** the per-key day ceiling is now required configuration `claude.escalation.budget.max_calls_per_key_per_day` (`StrictInt`, `ge=1`, no default, no upper literal). `CLAUDE_ESCALATION_DAY_CEILING` is removed from source. `max_calls_per_day` (host share) is `ge=1` and refused above the ceiling (`job_fits_day`: "per-day share cannot exceed the per-key day ceiling"); per-job cap (3) and the USD guard are untouched. Comment at `claude_settings.py:36-39` rewritten (per-job cap stays the user's source cap; the day ceiling is the configured value). A missing field is refused by the existing `explicit_profile` validator ("must declare every setting explicitly").
+**Result (attempt 1):** see commit 73582941: `max_calls_per_key_per_day` required (`StrictInt ge=1`, no upper literal); `max_calls_per_day` must not exceed it; per-job cap and USD guard untouched.
 
-**Changes:** `src/image_correction/claude_settings.py`; six profiles (`claude-vlm.example`, `dev`, `linux-h200`, `overlays/claude-escalation.example`, `evaluation/r3-gen-8gb-correction.example`, `evaluation/r3-gen-8gb.example`) get `max_calls_per_key_per_day: 25`; tests `test_claude_escalation.py` (VALUE_ROWS override/refusal row, required-field and share-over-ceiling test, 60-call ledger test that refuses call 61 and reopens under ceiling 25, committed-profile ceiling = 25, overlay) and `test_haiku_escalation.py` (constant import removed, ceilings read from profiles); docs `configs/README.md`, `docs/generation-pipeline.md`, `tasks/REQUIREMENTS.md` R-254. `docs/note/` untouched; N070 and older task files keep their historical "20" wording.
+**Result (attempt 2), per N088 item:**
 
-**Ledger/hash:** `ClaudeCallLedger._budget_hash` (`claude_call_ledger.py:246-257`) hashes `ClaudeLedgerSettings` only (path, driver and timeout excluded), not `ClaudeEscalationBudget`. No pinned hash or ledger meta binding changes; an existing `runs/claude-provider/call-ledger.sqlite3` is not refused (the 60-call test reopens the same file under the default settings). `claude_usd_budget.py` and `reserve_escalation` read only `max_calls_per_day`, so enforcement is unchanged.
+- **Claude job/success/error ceilings:** `max_calls_per_job`, `max_successful_calls`, `max_api_errors` keep their required profile fields and `ge=1`; the source `le=` clamps and their constants are removed. Cross-field checks stay (job <= share <= per-key ceiling; successes and errors fit).
+- **Claude day window:** `CLAUDE_ESCALATION_DAY_SECONDS` removed; new required `claude.ledger.escalation_window_seconds` (`StrictInt ge=1 le=2**62`) = 86400 in the five Claude-ledger profiles. `claude_call_ledger.py` uses it at both window sites.
+- **`VLM_DIAGNOSTIC_PAID_CALL_CEILING`:** removed; `max_paid_calls` is `ge=1, le=GEMINI_CALL_LIMIT_SANITY_BOUND`.
+- **Gemini call limits 5/6/12/6/25:** the constants and the ledger defaults are removed. `GeminiCallLedger(image_edit_limit=, planner_limit=)` are keyword-only `int | None` without defaults; `None` keeps the role refused ("no configured limit"). `GeminiEditorSettings.max_calls_per_run` is required (`ge=1`, sanity bound). The planner limit `le=12` is dropped; the hidden reference-evidence number 6 is the new required `requirement_planner.gemini_reference_evidence_logical_call_limit` (20 profiles = 6). `gemini_smoke.py` and `gemini_reference_smoke.py` schemas use the sanity bound instead of their own `le=`; `requirement_runtime.py` fallback now reads the configured limit. The scripts (`wp9_gemini_diagnostic.py`) pass the limits explicitly.
+- **`CorrectionCloudBudgetSettings` `Literal[1]`:** KEPT as `protocol-bound` (deviation for the PM): `max_planner_logical_calls` and `max_editor_logical_calls` are enforced as exactly one by the routes (`gemini_correction_route.py:270`, `openai_images_correction_route.py:465`, `candidate_coordinator.py:376`, `correction_runtime.py:190`); a larger configurable value would be a knob without a consumer. A comment states this. `max_safe_transport_attempts le=3` and `retry_ambiguous_outcomes: Literal[False]` unchanged.
+- **Count reseed:** `max_rounds` and `candidates_per_round` are `ge=1, le=MAX_CANDIDATES_PER_JOB` (10,000, the request-parser index space); `_NEW_SEED_DRAWS = 8` is replaced by the required `count_reseed.max_seed_draws` (same bounds), passed to `_reseed_first_seed`. No committed profile enables `count_reseed`; the commented example in `evaluation/r3-gen-8gb.example.yaml` gained `max_seed_draws: 8`.
+- **WP8:** `MAX_GENERATION_TIMEOUT_SECONDS` and `MAX_STEP_SLOWDOWN_FACTOR` removed. The deadline is bounded by `MAX_RUNTIME_SECONDS` (one week); slowdown must be finite and `> 1.0`; `WatchdogEvidence` applies the same check. `wp8.example.yaml` already carried 900.0 / 3.0.
 
-**Checks (all run once):** pytest (slot limiter, `-n 2`) `test_claude_escalation` + `test_haiku_escalation` + `test_claude_usd_budget`: 294 passed before the last test additions, `test_claude_escalation` 123 passed after; 13 other Claude/config/generation test files: 801 passed. `ruff format --check`: "3 files already formatted"; `ruff check`: "All checks passed!"; flake8: no output; mypy `claude_settings.py` win32 and linux: "Success: no issues found in 1 source file". mypy on the two test files reports pre-existing union-attr errors (72 lines in those files, tests are outside the mypy gate); I did not triage them against my lines. Full suite: `not_run` (CI is canonical).
+**Ledger/hash statement:**
 
-**Mutants (scratch copy, focused tests):** M1 `>` to `>=` in share check: killed; M3 share check removed: killed; M4 `dev.yaml` ceiling 26: killed (profile ceiling pin); M5 overlay ceiling 24: killed; M2 ceiling `ge=1` to `ge=0`: survived, equivalent (a ceiling below the share, which is at least 1, is already refused by the share check). M1/M3 ran with cwd at the worktree (configs from the original), source from the mutant; valid because they mutate source only.
+- `ClaudeCallLedger._budget_hash` hashes `ClaudeLedgerSettings`; `escalation_window_seconds` is added to its exclusion set, so the hash input is identical to before and existing `call-ledger.sqlite3` files reopen (`test_driver_switch_preserves_pre_selection_budget_hash_and_history` covers it).
+- Gemini role limits are not hash-bound.
+- `count_reseed` is optional and omitted from dumps when absent.
+- The effective settings dump of a profile gains `escalation_window_seconds` and `gemini_reference_evidence_logical_call_limit`, so a runtime-recomputed profile/config hash changes for profiles carrying them. No committed golden pin failed in the tests run.
 
-**Not run:** live or paid calls, GPU, full suite, CI. Ignored `*.local.yaml`: none found in the worktree (the main checkout may hold `configs/evaluation/*.local.yaml` such as `r3-gen-8gb-e2e.local.yaml`; they need the new field before they load, PM to edit).
+**Changes:** source `claude_settings.py`, `claude_call_ledger.py`, `gemini_call_ledger.py`, `config.py`, `generation_pipeline.py`, `generation_registry.py`, `gemini_generator.py`, `gemini_smoke.py`, `gemini_reference_smoke.py`, `requirement_runtime.py`, `wp8_contracts.py`, `scripts/wp9_gemini_diagnostic.py`; 21 committed profiles under `configs/` (list in `git status`); docs `configs/README.md` (count_reseed row, `max_paid_calls`, Claude job-cap text, new "Budget clamps are profile values" paragraph), `scripts/README.md`, `docs/generation-pipeline.md`, `tasks/REQUIREMENTS.md` R-254 (widened); about 30 test files (132 `GeminiCallLedger(` calls got explicit limits through an AST script; new refusal/override tests in `test_config.py`, `test_claude_escalation.py`, `test_claude_call_ledger.py`, `test_gemini_call_ledger.py`, `test_generation_count_reseed.py`, `test_wp8_contracts.py`, `test_vlm_diagnostic_config.py`).
 
-**Open question:** I set no absolute upper bound on the ceiling (nothing in the ledger or SQLite limits it; the USD guard is the independent spend cap). Say if you want a sanity bound, as Gemini uses `GEMINI_CALL_BUDGET_SANITY_BOUND`.
+**Checks:**
+
+- pytest, canonical `.venv`: WP8 set (`test_wp8_contracts`, `_live`, `_live_runtime`, `_evaluation`) 536 passed; related set (config, generation_pipeline_runtime, count_reseed, claude_config/escalation, haiku_escalation, claude_call_ledger, gemini_call_ledger, vlm_diagnostic*, requirement_runtime, gemini_reference_smoke, gemini_generator) 1349 passed, 1 skipped (directory symlinks unavailable), 1 failed (`test_config` planner test, 13 now valid), fixed and the 9 selected `test_config` tests rechecked: passed; earlier wp9 script 62 passed; earlier combined run 1725 passed.
+- About 13 of the focused runs called pytest directly instead of through `tools/agent-workflow/test_slot.py` (21 runs used the limiter); all at `-n` <= 2 or single process.
+- One flaky Windows `PermissionError` on teardown of `test_concurrent_admissions_are_distinct` (sqlite handle); passed on rerun.
+- `ruff format --check` and `ruff check` clean, flake8 clean, mypy win32 and linux "no issues" on the 12 changed source files (run on `.py` only; one earlier run that included a `.md` file gave a bogus E999 and was discarded). Tests are outside the mypy gate.
+
+**Mutants (scratch copy, cwd = scratch, focused tests, limiter):** 8 run, 8 killed. M1 drop `escalation_window_seconds` from the `_budget_hash` exclusion; M2 hardcode 86_400 in the window; M3 remove the Gemini `_validate_limit` upper bound; M4 WP8 slowdown `>` to `>=`; M5 `range(max_draws)` to `range(8)`; M6 `requirement_runtime` fallback hardcoded 5; M7 `max_rounds` `le` plus 1; M8 `max_calls_per_run` `ge=0`. A ninth attempt was a typo in my helper (assertion before any write), not a mutant. Attempt 1 mutants are in commit 73582941.
+
+**Not run:** full suite and CI (CI is canonical), live or paid calls, GPU, Linux pytest (mypy linux only).
+
+**Open points for the PM:**
+
+1. Ignored `*.local.yaml` (none exist in the worktree; the main checkout `configs/` holds about 150, e.g. `claude-vlm.local.yaml`, `evaluation/{b3-*,d2-reference,r1-*,r2-*,r3-e2e-*,r3-gen-8gb*-e2e*,wp8*,wp9*,wp10*,wp13*,zz-2bdec-*}.local.yaml`). I did not determine which hold which block; grep them. A file with a `claude.ledger` or escalation block needs `escalation_window_seconds: 86400`; a `requirement_planner` Gemini block needs `gemini_reference_evidence_logical_call_limit: 6`; `editor.gemini` needs `max_calls_per_run`; `count_reseed` needs `max_seed_draws`.
+2. Deviation: `Literal[1]` cloud logical-call counts kept (protocol-bound, above).
+3. Residual clamps outside the G2 list, left as is: `max_safe_transport_attempts le=3`, `window_jobs 2..100`, `repair_attempts le=1`.
 
 ### Research evidence
 
 | Question | Source | Read raw or summary | Finding | Class |
 |---|---|---|---|---|
-| Where is the ceiling read? | `rg CLAUDE_ESCALATION_DAY_CEILING` over src, tests, configs, docs | raw | `claude_settings.py:42,278` and the two test files only; other hits are historical task files | code inspection |
-| Is the escalation budget in a ledger hash? | `claude_call_ledger.py:246-257` | raw | `_budget_hash` dumps `ClaudeLedgerSettings`; no escalation field | code inspection |
-| What enforces the day count? | `claude_call_ledger.py:396-410` | raw | compares `day_spent` with `max_calls_per_day` and `errors_held` with `max_api_errors` (in-flight rows count toward the error stop, so the test settles each call) | code inspection |
-| Does a missing field fail? | `claude_settings.py:73-81`, new test | raw + test | `explicit_profile` rejects any absent field | code + test |
+| Where is each clamp read? | `rg` for the constants over src, tests, configs, docs, scripts | raw | sites listed in the audit; remaining hits are historical task files | code inspection |
+| Are the budgets in a ledger hash? | `claude_call_ledger.py::_budget_hash` | raw | hashes `ClaudeLedgerSettings` only; window field excluded explicitly; no escalation field | code inspection + legacy-hash test |
+| Are Gemini role limits hash-bound? | `gemini_call_ledger.py` | raw | no; a `None` limit refuses the role | code inspection + test |
+| Can cloud logical-call counts exceed 1? | `gemini_correction_route.py:270`, `openai_images_correction_route.py:465`, `candidate_coordinator.py:376`, `correction_runtime.py:190` | raw | each executes and enforces exactly one logical call | code inspection |
+| Is the reseed draw loop bounded? | `generation_pipeline.py::_reseed_first_seed` | raw | loops `range(max_draws)` inside the deadline share; `MAX_CANDIDATES_PER_JOB` caps the index space | code inspection + scripted test |
+| WP8 profile values | `configs/evaluation/wp8.example.yaml` | raw | already 900.0 / 3.0 | code inspection |
 
 ### Configuration audit
 
 | Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override or failure test | Retained-literal class |
 |---|---|---|---|---|---|
-| Per-key rolling-24 h call ceiling | `claude.escalation.budget.max_calls_per_key_per_day` | `StrictInt ge=1`, required, at least the share | 6 committed profiles = 25 | `test_escalation_value_override_and_refusal[budget.max_calls_per_key_per_day]` (60; refuses 0, -1, 14, True, "25", 25.0); `test_per_key_day_ceiling_is_required_and_bounds_the_share`; `test_ledger_admits_up_to_a_raised_per_key_ceiling_and_refuses_the_next` | configurable |
-| Host share of the ceiling | `claude.escalation.budget.max_calls_per_day` | `ge=1`, `<=` ceiling, `>=` per-job cap | 15 / 10 | `[budget.max_calls_per_day]` (12; refuses 2, 26); `test_host_day_shares_fit_the_per_key_cap` | configurable |
-| Per-job cap 3 | `max_calls_per_job` | `le=CLAUDE_ESCALATION_JOB_CEILING` | 3 | unchanged (`test_haiku_only_and_cross_field_refusals`) | safety-bound |
-| `CLAUDE_ESCALATION_DAY_SECONDS` 86400 | source | n/a | n/a | unchanged | safety-bound (rolling 24 h) |
-| Literal `25` in tests | tests | n/a | n/a | n/a | test-only |
+| Per-key rolling-24 h call ceiling | `claude.escalation.budget.max_calls_per_key_per_day` | `StrictInt ge=1`, required, at least the share | 6 profiles = 25 | `test_escalation_value_override_and_refusal[budget.max_calls_per_key_per_day]` (60; refuses 0, -1, 14, True, "25", 25.0); `test_per_key_day_ceiling_is_required_and_bounds_the_share`; 60-call ledger test refuses call 61 | configurable |
+| Host share of the ceiling | `claude.escalation.budget.max_calls_per_day` | `ge=1`, `<=` ceiling, `>=` per-job cap | 15 / 10 | `[budget.max_calls_per_day]` (12; refuses 2, 26) | configurable |
+| Claude per-job / success / error ceilings | `max_calls_per_job`, `max_successful_calls`, `max_api_errors` | `ge=1` plus cross-field; source `le=` removed | existing profile values | `test_claude_escalation.py` value-override and refusal rows | configurable |
+| Claude rolling window (was `CLAUDE_ESCALATION_DAY_SECONDS`) | `claude.ledger.escalation_window_seconds` | `StrictInt ge=1 le=2**62`, required, excluded from `_budget_hash` | 5 profiles = 86400 | `test_claude_config.py` value row (3600; refuses 0); `test_configured_window_length_replaces_the_24_hour_default`, `test_window_length_is_required_and_refuses_invalid_values` and `test_driver_switch_preserves_pre_selection_budget_hash_and_history` (legacy hash without the window field) in `test_claude_escalation.py` / `test_claude_call_ledger.py` | configurable; `2**62` protocol-bound (SQLite integer range) |
+| `VLM_DIAGNOSTIC_PAID_CALL_CEILING` | `vlm_diagnostic.max_paid_calls` | `ge=1, le=sanity bound` | existing | `test_vlm_diagnostic_config.py`, `test_wp9_diagnostic_script.py` (0 and sanity+1 refused, non-default loads) | configurable |
+| Gemini image-edit limit (was 5, constructor default) | `GeminiCallLedger(image_edit_limit=)` from `editor.gemini.max_calls_per_run` | required, `ge=1`, `<=` sanity bound | profiles with `editor.gemini` | `test_gemini_image_edit_ceiling_is_a_required_profile_value`, `test_gemini_call_ledger.py` | configurable |
+| Gemini planner limit (was 6, `le=12`) | `requirement_planner` Gemini call budget | `ge=1`, `<=` sanity bound | existing | `test_config.py` planner test (limit 40 loads; sanity+1 refused) | configurable |
+| Gemini reference-evidence logical calls (hidden 6, fallback in `requirement_runtime.py`) | `requirement_planner.gemini_reference_evidence_logical_call_limit` | required, `ge=1`, sanity bound | 20 profiles = 6 | missing / invalid / override checks in `test_config.py`; `test_requirement_runtime.py` | configurable |
+| Gemini smoke `le=` limits | smoke schemas in `gemini_smoke.py`, `gemini_reference_smoke.py` | sanity bound | n/a | `test_gemini_smoke.py`, `test_gemini_reference_smoke.py` | protocol-bound |
+| `GEMINI_CALL_LIMIT_SANITY_BOUND = 1_000` | `gemini_call_ledger.py` | upper bound for all Gemini limits | n/a | refusal at sanity+1 | protocol-bound (ledger schema and report parser) |
+| `CorrectionCloudBudgetSettings` logical-call counts | `max_planner_logical_calls`, `max_editor_logical_calls` | `Literal[1]` | existing | existing refusal tests | protocol-bound (routes enforce exactly one) |
+| `max_safe_transport_attempts le=3` | correction cloud budget | `le=3` | existing | unchanged | safety-bound (out of G2 list; flagged residual) |
+| `retry_ambiguous_outcomes` | correction cloud budget | `Literal[False]` | existing | unchanged | safety-bound |
+| Claude `sdk_max_retries` 0, `max_attempts_per_call` 1 | claude settings | `Literal[0]`, `Literal[1]` | existing | unchanged | safety-bound (decision 314(3)) |
+| Count reseed rounds / candidates per round | `count_reseed.max_rounds`, `candidates_per_round` | `ge=1, le=MAX_CANDIDATES_PER_JOB` | commented example | `test_generation_count_reseed.py` (overrides, 0 and cap+1 refused) | configurable; cap protocol-bound |
+| Reseed seed draws (was `_NEW_SEED_DRAWS = 8`) | `count_reseed.max_seed_draws` | required, `ge=1, le=MAX_CANDIDATES_PER_JOB` | example = 8 | missing / invalid / override and scripted draw-budget test | configurable |
+| `MAX_CANDIDATES_PER_JOB` 10**4 | `config.py` import | request-parser index space | n/a | n/a | protocol-bound |
+| WP8 generation timeout (was `MAX_GENERATION_TIMEOUT_SECONDS` 900) | WP8 profile deadline | `gt 0`, `<= MAX_RUNTIME_SECONDS` | `wp8.example.yaml` = 900.0 | `test_wp8_contracts.py` (901 s loads; over a week refused) | configurable |
+| WP8 step slowdown (was `MAX_STEP_SLOWDOWN_FACTOR` 3.0) | WP8 profile and `WatchdogEvidence` | finite and `> 1.0` | `wp8.example.yaml` = 3.0 | `test_wp8_contracts.py` (3.5 loads; 1.0, nan, inf refused) | configurable; `> 1.0` protocol-bound (semantics) |
+| `MAX_RUNTIME_SECONDS` one week | `wp8_contracts.py` | absolute upper bound | n/a | refusal row | protocol-bound |
+| Smoke matrix minimum of 2 cases | `gemini_smoke.py` | `>= 2` | n/a | `test_gemini_smoke.py` | protocol-bound |
+| Literal numbers in tests | tests | n/a | n/a | n/a | test-only |
 
 ## Handoff
 
-- **Current status:** implemented, self-reviewed, tests green; review pending (Opus + Gemini). Nothing committed (PM commits).
-- **What was already done:** schema, six profiles, tests, docs, R-254, five mutants, scratch removed.
-- **What the next agent must do:** review the delta; PM adds `max_calls_per_key_per_day: 25` to any ignored `*.local.yaml` with a `claude.escalation.budget` block, answers the upper-bound question, commits, and records the decision.
-- **What must not be repeated:** do not restore the source constant, change the per-job cap or USD guard, or rerun the mutants unless the validators change.
+- **Current status:** attempt 2 implemented, self-reviewed, focused tests green, 8/8 mutants killed; review pending (Opus + Gemini). Nothing committed in attempt 2 (PM commits). `.tmp/` holds only `haiku` (not mine) and `pm-state` (limiter state).
+- **What was already done:** attempt 1 (commit 73582941); attempt 2 source, 21 profiles, tests, docs, R-254 widened, audit, mutants, scratch removed.
+- **What the next agent must do:** review the delta; the PM updates ignored `*.local.yaml` (open point 1), decides on the `Literal[1]` deviation and the residual clamps (points 2-3), runs CI for the full suite and Linux, commits, and records the decision.
+- **What must not be repeated:** do not restore source ceiling constants, do not add the new fields to `_budget_hash`, and do not rerun the mutants unless the validators change.

@@ -443,7 +443,11 @@ def test_gemini_encoding_exists_only_during_real_invocation(tmp_path, outcome):
     adapter, factory, _, _ = gemini.adapter(
         Transport(gemini.interaction()),
         ledger=GeminiCallLedger(
-            tmp_path, tmp_path / ".tmp/ledger.sqlite3", sqlite_policy=TEST_SQLITE_POLICY
+            tmp_path,
+            tmp_path / ".tmp/ledger.sqlite3",
+            sqlite_policy=TEST_SQLITE_POLICY,
+            image_edit_limit=5,
+            planner_limit=6,
         ),
     )
 
@@ -500,7 +504,11 @@ def test_gemini_sdk_body_debug_refuses_automatic_references(tmp_path, monkeypatc
     adapter, factory, loader, _ = gemini.adapter(
         transport,
         ledger=Ledger(
-            tmp_path, tmp_path / ".tmp/debug-ledger.sqlite3", sqlite_policy=TEST_SQLITE_POLICY
+            tmp_path,
+            tmp_path / ".tmp/debug-ledger.sqlite3",
+            sqlite_policy=TEST_SQLITE_POLICY,
+            image_edit_limit=5,
+            planner_limit=6,
         ),
     )
     if phase == "admission":

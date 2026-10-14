@@ -64,6 +64,7 @@ def _fixture(
         project_tmp / "multimodal-probe-ledger.sqlite3",
         planner_limit=11,
         sqlite_policy=TEST_SQLITE_POLICY,
+        image_edit_limit=5,
     )
     return resolved, ledger, _FakeSecretLoader()
 

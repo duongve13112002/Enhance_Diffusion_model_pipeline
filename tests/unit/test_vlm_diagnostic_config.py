@@ -11,7 +11,6 @@ import yaml
 from pydantic import ValidationError
 
 from image_correction.config import (
-    VLM_DIAGNOSTIC_PAID_CALL_CEILING,
     ConfigurationError,
     RuntimeSettings,
     VlmDiagnosticSettings,
@@ -61,7 +60,7 @@ def test_dev_profile_declares_a_disabled_block_and_production_declares_null() ->
     diagnostic = dev.settings.vlm_diagnostic
     assert diagnostic is not None and diagnostic.enabled is False
     assert diagnostic.stage_routes.gemini_stages() == ()
-    assert diagnostic.max_paid_calls == VLM_DIAGNOSTIC_PAID_CALL_CEILING == 25
+    assert diagnostic.max_paid_calls == 25
     assert diagnostic.transport_retries == 0 and diagnostic.max_attempts_per_call == 1
     assert dev.credential_paths["vlm_diagnostic_gemini"].parent.name == ".secrets"
     assert (
@@ -213,10 +212,22 @@ def test_attempts_per_call_must_be_exactly_one(value: object) -> None:
         VlmDiagnosticSettings.model_validate(diagnostic_block(max_attempts_per_call=value))
 
 
-@pytest.mark.parametrize("value", [0, 26, True, 3.0])
-def test_paid_call_cap_is_bounded_by_the_user_decision(value: object) -> None:
+@pytest.mark.parametrize("value", [0, -1, 1_001, True, 3.0, "25"])
+def test_paid_call_cap_refuses_invalid_values(value: object) -> None:
     with pytest.raises(ValidationError, match="max_paid_calls"):
         VlmDiagnosticSettings.model_validate(diagnostic_block(max_paid_calls=value))
+
+
+def test_paid_call_cap_is_required_and_has_no_source_ceiling() -> None:
+    # Decision 314(1): the user's cap (25 in the dev profile) is configuration; 26 and more load.
+    block = diagnostic_block()
+    del block["max_paid_calls"]
+    with pytest.raises(ValidationError, match="every"):
+        VlmDiagnosticSettings.model_validate(block)
+    assert (
+        VlmDiagnosticSettings.model_validate(diagnostic_block(max_paid_calls=40)).max_paid_calls
+        == 40
+    )
 
 
 @pytest.mark.parametrize(

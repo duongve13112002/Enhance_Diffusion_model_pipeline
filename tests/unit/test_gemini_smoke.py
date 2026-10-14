@@ -118,7 +118,11 @@ def _output(project_tmp: Path, name: str) -> Path:
 
 def _ledger(project_root: Path, project_tmp: Path) -> GeminiCallLedger:
     return GeminiCallLedger(
-        project_root, project_tmp / "gemini-call-ledger.sqlite3", sqlite_policy=TEST_SQLITE_POLICY
+        project_root,
+        project_tmp / "gemini-call-ledger.sqlite3",
+        sqlite_policy=TEST_SQLITE_POLICY,
+        image_edit_limit=5,
+        planner_limit=6,
     )
 
 
@@ -326,7 +330,7 @@ async def test_subset_bounds_and_existing_output_fail_before_secret_or_provider(
     interactions = FakeInteractions(interaction())
     factory = FakeClientFactory(interactions)
 
-    with pytest.raises(GeminiLiveSmokeError, match="two to five"):
+    with pytest.raises(GeminiLiveSmokeError, match="at least two reviewed cases"):
         await run_gemini_live_qualification(
             resolved,
             _cases(resolved)[:1],
@@ -348,7 +352,7 @@ async def test_subset_bounds_and_existing_output_fail_before_secret_or_provider(
         )
     assert loader.calls == 0 and not interactions.calls
 
-    with pytest.raises(GeminiLiveSmokeError, match="two to five"):
+    with pytest.raises(GeminiLiveSmokeError, match="case IDs must be unique"):
         await run_gemini_live_qualification(
             resolved,
             (*_cases(resolved), _cases(resolved)[-1]),

@@ -247,7 +247,11 @@ def composed_runtime(
         planner=planner,
         auditor=active_auditor,  # type: ignore[arg-type]
         gemini_call_ledger=GeminiCallLedger(
-            project_tmp.parents[2], project_tmp / "gemini.sqlite3", sqlite_policy=TEST_SQLITE_POLICY
+            project_tmp.parents[2],
+            project_tmp / "gemini.sqlite3",
+            sqlite_policy=TEST_SQLITE_POLICY,
+            image_edit_limit=5,
+            planner_limit=6,
         ),
     )
 

@@ -22,9 +22,6 @@ from pydantic import (
 
 from image_correction.sqlite_driver import SqlitePolicy
 
-# Safety-bound: decision 189 and the PM error-stop policy.
-CLAUDE_SUCCESS_CEILING = 60
-CLAUDE_ERROR_CEILING = 20
 # Artifact-bound SDK identity verified before every dispatch.
 CLAUDE_SDK_VERSION = "1.12.1"
 CLAUDE_RUNTIME_REVISION = "anthropic-1.12.1"
@@ -33,14 +30,11 @@ CLAUDE_PROVIDER_ID = "claude-api"
 # Evaluation roles (decision 189): lifetime budgets bound into the ledger budget hash.
 ClaudeRole = Literal["planner", "audit", "verification"]
 CLAUDE_ROLES: tuple[ClaudeRole, ...] = ("planner", "audit", "verification")
-# Escalation (decision 236). Safety-bound: the only admitted model and the per-job cap;
-# raising the per-job cap needs the user's instruction, never a profile edit alone.
-# The per-key day ceiling is the user's configured value (decision 312c, R-254), not a source
-# constant: ``claude.escalation.budget.max_calls_per_key_per_day`` has no default.
+# Escalation (decision 236). Safety-bound: the only admitted model. Every call count, error
+# stop and the rolling window length are the user's configured values (decisions 312c, 314(1),
+# R-254), not source constants: the budget and ledger fields below have no default and no
+# upper bound; the USD guard is the spend cap.
 CLAUDE_ESCALATION_MODEL_ID = "claude-haiku-5-5"
-CLAUDE_ESCALATION_JOB_CEILING = 3
-# Safety-bound: "per day" is a rolling 24 h window (PM decision pending user review).
-CLAUDE_ESCALATION_DAY_SECONDS = 86_400
 ClaudeEscalationRole = Literal["planner", "prompt_enhancement", "verification", "audit"]
 CLAUDE_ESCALATION_ROLES: tuple[ClaudeEscalationRole, ...] = (
     "planner",
@@ -117,9 +111,9 @@ class ClaudeRoleSettings(ClaudeConfigModel):
 
 
 class ClaudeRoleLimits(ClaudeConfigModel):
-    planner: StrictInt = Field(ge=1, le=CLAUDE_SUCCESS_CEILING)
-    audit: StrictInt = Field(ge=1, le=CLAUDE_SUCCESS_CEILING)
-    verification: StrictInt = Field(ge=1, le=CLAUDE_SUCCESS_CEILING)
+    planner: StrictInt = Field(ge=1)
+    audit: StrictInt = Field(ge=1)
+    verification: StrictInt = Field(ge=1)
 
 
 class ClaudeLedgerSettings(ClaudeConfigModel):
@@ -128,9 +122,13 @@ class ClaudeLedgerSettings(ClaudeConfigModel):
     sqlite_accepted_risk: str | None
     path: str = Field(min_length=1, max_length=512)
     busy_timeout_ms: StrictInt = Field(ge=1, le=60_000)
-    max_successful_calls: StrictInt = Field(ge=1, le=CLAUDE_SUCCESS_CEILING)
-    max_api_errors: StrictInt = Field(ge=1, le=CLAUDE_ERROR_CEILING)
+    max_successful_calls: StrictInt = Field(ge=1)
+    max_api_errors: StrictInt = Field(ge=1)
     role_limits: ClaudeRoleLimits
+    # Length of the rolling "per day" escalation window (seconds); operational, so it is not
+    # part of the ledger budget hash and an existing ledger keeps opening. The upper bound is the
+    # protocol-bound signed 64-bit SQLite integer the cutoff is bound as.
+    escalation_window_seconds: StrictInt = Field(ge=1, le=2**62)
 
     @model_validator(mode="after")
     def limits_fit(self) -> Self:
@@ -273,14 +271,14 @@ class ClaudeUsdBudget(ClaudeConfigModel):
 
 
 class ClaudeEscalationBudget(ClaudeConfigModel):
-    max_calls_per_job: StrictInt = Field(ge=1, le=CLAUDE_ESCALATION_JOB_CEILING)
+    max_calls_per_job: StrictInt = Field(ge=1)
     # The user's limit of escalation calls per API key in a rolling 24 h (decision 296a, 312c).
     # Hosts sharing one key (8 GB 15, H200 10) split it, so their shares must sum to at most
     # this value; the ledger of one host counts only its own rows. The USD guard is separate.
     max_calls_per_key_per_day: StrictInt = Field(ge=1)
     # This host's share of the per-key ceiling.
     max_calls_per_day: StrictInt = Field(ge=1)
-    max_api_errors: StrictInt = Field(ge=1, le=CLAUDE_ERROR_CEILING)
+    max_api_errors: StrictInt = Field(ge=1)
     usd: ClaudeUsdBudget
 
     @model_validator(mode="after")

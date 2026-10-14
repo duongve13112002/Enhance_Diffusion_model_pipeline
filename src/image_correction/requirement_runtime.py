@@ -47,10 +47,7 @@ from image_correction.config import (
 )
 from image_correction.correction_gate import CorrectionGateInvocation, RequirementAuditCoordinator
 from image_correction.count_removal import CountRemovalLimits
-from image_correction.gemini_call_ledger import (
-    GEMINI_IMAGE_EDIT_CALL_LIMIT,
-    GeminiCallLedger,
-)
+from image_correction.gemini_call_ledger import GeminiCallLedger
 from image_correction.gemini_flash_lite_planner import (
     GeminiClientFactory,
     GeminiFlashLitePlannerProvider,
@@ -170,9 +167,8 @@ def gemini_call_ledger_from_runtime(resolved: ResolvedRuntimeSettings) -> Gemini
     if planner is None:
         raise ValueError("requirement planning is not configured")
     gemini = resolved.settings.editor.gemini
-    image_edit_limit = (
-        gemini.max_calls_per_run if gemini is not None else GEMINI_IMAGE_EDIT_CALL_LIMIT
-    )
+    # Without a configured Gemini editor the image-edit role has no limit and is refused.
+    image_edit_limit = gemini.max_calls_per_run if gemini is not None else None
     return GeminiCallLedger(
         resolved.project_paths.root,
         planner.gemini_call_ledger_path,

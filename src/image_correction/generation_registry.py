@@ -28,7 +28,7 @@ from pydantic import (
     model_validator,
 )
 
-from .gemini_call_ledger import GEMINI_GENERATION_CALL_SAFETY_MAXIMUM
+from .gemini_call_ledger import GEMINI_CALL_LIMIT_SANITY_BOUND
 from .image_generation import (
     MAX_CANDIDATES_PER_JOB,
     FluxGenerationSettings,
@@ -96,7 +96,7 @@ GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES = GEMINI_FLASH_LITE_MAX_INPUT_IMAGES - 1
 # Artifact-bound: the hosted Gemini image model the project's adapters are approved for.
 GEMINI_GENERATOR_MODEL = "gemini-3.1-flash-lite-image"
 # Protocol-bound parser sanity bound of the Gemini call budgets (not a product limit).
-GEMINI_CALL_BUDGET_SANITY_BOUND = GEMINI_GENERATION_CALL_SAFETY_MAXIMUM
+GEMINI_CALL_BUDGET_SANITY_BOUND = GEMINI_CALL_LIMIT_SANITY_BOUND
 # Wire values of ``response_format.image_size`` and ``.aspect_ratio`` in google-genai 2.23.0
 # (``ImageResponseFormatImageSize``, ``ImageResponseFormatAspectRatio``).
 GeminiImageSize = Literal["512", "1K", "2K", "4K"]

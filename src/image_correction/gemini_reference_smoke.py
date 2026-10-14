@@ -76,7 +76,7 @@ from image_correction.editor_contracts import (
     RequirementDisposition,
 )
 from image_correction.gemini_call_ledger import (
-    GEMINI_REFERENCE_EVIDENCE_CALL_LIMIT,
+    GEMINI_CALL_LIMIT_SANITY_BOUND,
     GeminiCallLedger,
     GeminiCallRole,
 )
@@ -543,7 +543,7 @@ class GeminiReferenceOptions(_StrictModel):
     """Explicit, recorded CLI choices; defaults live in the CLI parser."""
 
     experiment: Literal["diagonal-two"] | None = None
-    max_calls: StrictInt = Field(ge=1, le=GEMINI_REFERENCE_EVIDENCE_CALL_LIMIT)
+    max_calls: StrictInt = Field(ge=1, le=GEMINI_CALL_LIMIT_SANITY_BOUND)
     allow_cloud: StrictBool
     output_directory: str = Field(min_length=1, max_length=512)
     color_distance: StrictFloat = Field(gt=0.0, le=MAX_COLOR_DISTANCE)
@@ -601,7 +601,7 @@ class ReferenceCall(_StrictModel):
     # The exact ledger reservation this call consumed (digest of its nonce-bearing request
     # identifier, 1-based sequence, final state and outbound attempt count).
     logical_call_sha256: str = Field(pattern=_SHA256)
-    sequence_number: StrictInt = Field(ge=1, le=GEMINI_REFERENCE_EVIDENCE_CALL_LIMIT)
+    sequence_number: StrictInt = Field(ge=1, le=GEMINI_CALL_LIMIT_SANITY_BOUND)
     ledger_state: Literal[
         "reserved",
         "dispatch_started",
@@ -706,8 +706,8 @@ class GeminiReferenceExperimentReport(_StrictModel):
     ledger_path: str = Field(min_length=1, max_length=512)
     ledger_instance_id: str = Field(pattern=_NONCE)
     mask_transport: Literal[MaskTransport.NONE]
-    ledger_used_before: StrictInt = Field(ge=0, le=4)
-    ledger_used_after: StrictInt = Field(ge=1, le=GEMINI_REFERENCE_EVIDENCE_CALL_LIMIT)
+    ledger_used_before: StrictInt = Field(ge=0, le=GEMINI_CALL_LIMIT_SANITY_BOUND)
+    ledger_used_after: StrictInt = Field(ge=1, le=GEMINI_CALL_LIMIT_SANITY_BOUND)
     retries: Literal[0]
     raw_candidate_retained: Literal[True]
     client_postprocessing: Literal["none"]
@@ -1387,7 +1387,7 @@ def _binding(
         if experiment:
             offset = saved.get("ledger_used_before") if isinstance(saved, dict) else None
             if type(offset) is not int or not 0 <= offset <= (
-                GEMINI_REFERENCE_EVIDENCE_CALL_LIMIT - len(EXPERIMENT_CASE_IDS)
+                _reference_limit(resolved) - len(EXPERIMENT_CASE_IDS)
             ):
                 raise GeminiReferenceError("experiment provisioning offset is invalid")
             rows = _ledger_rows(resolved)[1]
@@ -1415,6 +1415,15 @@ def _binding(
         raise GeminiReferenceError("reference ledger provisioning is missing or invalid") from error
 
 
+def _reference_limit(resolved: ResolvedRuntimeSettings) -> int:
+    """The configured reference-evidence call ceiling (decision 106 budget, now a setting)."""
+
+    planner = resolved.settings.requirement_planner
+    if planner is None:
+        raise GeminiReferenceError("reference evidence requires the requirement planner profile")
+    return planner.gemini_reference_evidence_logical_call_limit
+
+
 def _open_ledger(resolved: ResolvedRuntimeSettings, instance_id: str) -> GeminiCallLedger:
     """Open the existing canonical ledger only; it is never created or replaced here."""
 
@@ -1430,7 +1439,7 @@ def _open_ledger(resolved: ResolvedRuntimeSettings, instance_id: str) -> GeminiC
         planner_limit=planner.gemini_planner_logical_call_limit,
         allow_inactive_planner_history=not planner.gemini_fallback.enabled,
         busy_timeout_ms=planner.gemini_ledger_busy_timeout_ms,
-        reference_evidence_limit=GEMINI_REFERENCE_EVIDENCE_CALL_LIMIT,
+        reference_evidence_limit=planner.gemini_reference_evidence_logical_call_limit,
         require_existing=True,
         expected_instance_id=instance_id,
     )
@@ -1465,7 +1474,7 @@ def provision_reference_ledger(
         )
     instance, used, identity = _ledger_snapshot(resolved)
     if (not experiment and used) or (
-        experiment and used + len(EXPERIMENT_CASE_IDS) > GEMINI_REFERENCE_EVIDENCE_CALL_LIMIT
+        experiment and used + len(EXPERIMENT_CASE_IDS) > _reference_limit(resolved)
     ):
         raise GeminiReferenceError("reference role already spent; first provisioning is refused")
     ledger = _open_ledger(resolved, instance)
@@ -1653,6 +1662,8 @@ async def _run_reference_qualification(
     options = GeminiReferenceOptions.model_validate(options.model_dump(mode="python"))
     if not options.allow_cloud:
         raise GeminiReferenceError("reference qualification requires --allow-cloud")
+    if options.max_calls > _reference_limit(resolved):
+        raise GeminiReferenceError("reference call options exceed the configured ceiling")
     paths = resolved.project_paths
     output = paths.resolve(options.output_directory, approved_directories={"runs"})
     ledger_path = _canonical_ledger_path(resolved)
@@ -2376,6 +2387,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "Record this instance ID in tasks/STATUS.md."
             )
             return 0
+        if not args.allow_cloud:
+            raise GeminiReferenceError("reference qualification requires --allow-cloud")
         options = GeminiReferenceOptions(
             experiment=args.experiment,
             max_calls=(
@@ -2384,7 +2397,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 else (
                     len(EXPERIMENT_CASE_IDS)
                     if args.experiment
-                    else GEMINI_REFERENCE_EVIDENCE_CALL_LIMIT
+                    else _reference_limit(load_runtime_settings(args.config, args.project_root))
                 )
             ),
             allow_cloud=args.allow_cloud,
@@ -2395,8 +2408,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             diagnostic_only=args.diagnostic_only,
             diagnostics=tuple(tuple(item) for item in args.diagnostic),
         )
-        if not options.allow_cloud:
-            raise GeminiReferenceError("reference qualification requires --allow-cloud")
         resolved = load_runtime_settings(args.config, args.project_root)
         report = asyncio.run(run_reference_qualification(resolved, options))
     except (ValueError, OSError, RuntimeError):

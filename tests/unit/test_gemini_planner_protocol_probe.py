@@ -56,6 +56,7 @@ def _fixture(
         project_tmp / "probe-ledger.sqlite3",
         planner_limit=9,
         sqlite_policy=TEST_SQLITE_POLICY,
+        image_edit_limit=5,
     )
     return resolved, ledger, _FakeSecretLoader()
 

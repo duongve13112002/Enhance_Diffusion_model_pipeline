@@ -23,6 +23,7 @@ from image_correction.config import (
     SDXL_INPAINT_REVISION,
     ConfigurationError,
     ExecutionSettings,
+    GeminiEditorSettings,
     LocalEditorSettings,
     ModelSetupSettings,
     PathSettings,
@@ -35,6 +36,7 @@ from image_correction.config import (
     minimum_worker_response_bytes,
     resolve_runtime_settings,
 )
+from image_correction.gemini_call_ledger import GEMINI_CALL_LIMIT_SANITY_BOUND
 from image_correction.local_editor import SDXL_MODEL_ID
 from image_correction.model_artifacts import load_artifact_manifest
 from image_correction.paths import ProjectPaths
@@ -1291,11 +1293,26 @@ def test_editor_profiles_reject_implicit_operational_defaults(section: str) -> N
         )
 
 
+def test_gemini_image_edit_ceiling_is_a_required_profile_value() -> None:
+    # Decision 314(1): the per-run image-edit ceiling is the profile's number, not a clamp.
+    gemini = _profile_payload("configs/dev.yaml")["editor"]["gemini"]
+    assert gemini["max_calls_per_run"] == 5
+    assert (
+        GeminiEditorSettings.model_validate({**gemini, "max_calls_per_run": 9}).max_calls_per_run
+        == 9
+    )
+    for invalid in (0, -1, GEMINI_CALL_LIMIT_SANITY_BOUND + 1, True, 5.0, "5"):
+        with pytest.raises(ValueError):
+            GeminiEditorSettings.model_validate({**gemini, "max_calls_per_run": invalid})
+    missing = {key: value for key, value in gemini.items() if key != "max_calls_per_run"}
+    with pytest.raises(ValueError):
+        GeminiEditorSettings.model_validate(missing)
+
+
 @pytest.mark.parametrize(
     "editor",
     [
         {"gemini": {"model": "gemini-3.1-flash-image"}},
-        {"gemini": {"max_calls_per_run": 6}},
         {"gemini": {"transport_retries": 1}},
         {"local": {"max_concurrent_requests": 1}},
         {"local": {"max_batch_size": 1}},
@@ -1383,7 +1400,7 @@ def test_requirement_planner_profiles_reject_implicit_operational_defaults() -> 
     with pytest.raises(ValueError, match="planner profile must declare every setting explicitly"):
         RuntimeSettings.model_validate(payload)
 
-    for invalid in (0, 13, True, 4.0):
+    for invalid in (0, GEMINI_CALL_LIMIT_SANITY_BOUND + 1, True, 4.0):
         payload = _profile_payload("configs/dev.yaml")
         payload["requirement_planner"]["gemini_planner_logical_call_limit"] = invalid
         with pytest.raises(ValueError):
@@ -1394,6 +1411,30 @@ def test_requirement_planner_profiles_reject_implicit_operational_defaults() -> 
     configured = RuntimeSettings.model_validate(payload)
     assert configured.requirement_planner is not None
     assert configured.requirement_planner.gemini_planner_logical_call_limit == 4
+
+    # Decision 314(1): the planner limit has no source clamp below the ledger sanity bound.
+    payload = _profile_payload("configs/dev.yaml")
+    payload["requirement_planner"]["gemini_planner_logical_call_limit"] = 40
+    wide = RuntimeSettings.model_validate(payload)
+    assert wide.requirement_planner is not None
+    assert wide.requirement_planner.gemini_planner_logical_call_limit == 40
+
+    # The reference-evidence ceiling is its own required, validated profile value.
+    payload = _profile_payload("configs/dev.yaml")
+    assert payload["requirement_planner"]["gemini_reference_evidence_logical_call_limit"] == 6
+    del payload["requirement_planner"]["gemini_reference_evidence_logical_call_limit"]
+    with pytest.raises(ValueError, match="planner profile must declare every setting explicitly"):
+        RuntimeSettings.model_validate(payload)
+    for invalid in (0, GEMINI_CALL_LIMIT_SANITY_BOUND + 1, True, 6.0):
+        payload = _profile_payload("configs/dev.yaml")
+        payload["requirement_planner"]["gemini_reference_evidence_logical_call_limit"] = invalid
+        with pytest.raises(ValueError):
+            RuntimeSettings.model_validate(payload)
+    payload = _profile_payload("configs/dev.yaml")
+    payload["requirement_planner"]["gemini_reference_evidence_logical_call_limit"] = 9
+    overridden = RuntimeSettings.model_validate(payload)
+    assert overridden.requirement_planner is not None
+    assert overridden.requirement_planner.gemini_reference_evidence_logical_call_limit == 9
 
     payload = _profile_payload("configs/r1-gemini-planner-e2e.example.yaml")
     configured = RuntimeSettings.model_validate(payload)

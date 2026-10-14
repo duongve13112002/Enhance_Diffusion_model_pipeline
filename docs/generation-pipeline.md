@@ -128,7 +128,7 @@ Details: [N083](note/N083-generation-n-batching-negation-scripts.md).
 
 ## Count reseed (F3, decision 295, R-050; off by default)
 
-Task: [R3-COUNT-FIX](../tasks/R3_COUNT_FIX_TASK.md). Optional block `generation_pipeline.count_reseed` (`enabled`, `max_rounds` 1..4, `candidates_per_round`, `deadline_share` (0,1], `seed_policy` `next_candidate | new_seed`); absent or disabled keeps today's behaviour. Example: [r3-gen-8gb.example.yaml](../configs/evaluation/r3-gen-8gb.example.yaml).
+Task: [R3-COUNT-FIX](../tasks/R3_COUNT_FIX_TASK.md). Optional block `generation_pipeline.count_reseed` (`enabled`, `max_rounds`, `candidates_per_round`, `max_seed_draws` (random start draws of a `new_seed` round), each at least 1 and required, `deadline_share` (0,1], `seed_policy` `next_candidate | new_seed`); absent or disabled keeps today's behaviour. Example: [r3-gen-8gb.example.yaml](../configs/evaluation/r3-gen-8gb.example.yaml).
 
 - Runs after the first acceptance, only when every candidate miss is a typed count surplus or deficit and nothing else fails. Self-hosted generators only (a cloud generator is charged and stops the reseed); jobs with caps or an automatic pass do not reseed.
 - Each round reserves a worst-case generation plus verification time inside `deadline_share` of the job and the remaining job time; a round that cannot fit is not started. A job deadline inside a round ends the job normally, never as a pass.
