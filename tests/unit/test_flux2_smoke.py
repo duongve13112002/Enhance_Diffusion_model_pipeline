@@ -19,6 +19,7 @@ from image_correction.flux2_editor import (
     Flux2BackendConfig,
 )
 from image_correction.paths import ProjectPaths
+from image_correction.process_origin import PARENT_PACKAGE_ROOT, package_root
 from image_correction.resource_envelope import DeviceMemory, HostMemory, ResourceInventory
 from tests.config_factories import (
     gguf_package_identity,
@@ -966,4 +967,7 @@ def test_flux_cli_and_platform_helpers_fail_closed(monkeypatch: pytest.MonkeyPat
         "argv",
         ["flux2_smoke", "--qualification-child", "--parent-pid", "1", "--launch", "runs/x.json"],
     )
+    monkeypatch.delenv(PARENT_PACKAGE_ROOT, raising=False)
+    assert smoke.main() == 2
+    monkeypatch.setenv(PARENT_PACKAGE_ROOT, str(package_root()))
     assert smoke.main() == 0

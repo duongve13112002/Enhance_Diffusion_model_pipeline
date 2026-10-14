@@ -60,6 +60,7 @@ from image_correction.gemini_generator import (
 from image_correction.generation_acceptance import (
     GenerationAcceptanceResult,
     GenerationCandidate,
+    GenerationCountGate,
     GenerationEscalation,
     GenerationReferenceItem,
     accept_generation_candidates,
@@ -259,8 +260,11 @@ class ProductionGenerationStages:
         escalation: Callable[[], GenerationEscalation | None] | None = None,
         resume_job: Callable[[str], Awaitable[None]] | None = None,
         reference_verifier: ReferenceVerifyCallable | None = None,
+        count_gate: GenerationCountGate | None = None,
     ) -> None:
         self._settings = settings
+        # R-256: the configured count route; absent fails closed (no COUNT row attests).
+        self._count_gate = count_gate
         self._resume_job = resume_job
         # R3-REF-VERIFY: without a configured verifier every check fails closed (the job is
         # text-only and capped), never skipped.
@@ -942,6 +946,7 @@ class ProductionGenerationStages:
             max_identity_extra_calls=acceptance.max_identity_extra_calls,
             allow_cloud=context.submission.allow_cloud,
             deadline_monotonic=context.deadline_monotonic,
+            count_gate=self._count_gate,
             escalation=(
                 self._escalation_factory()
                 if self._escalation_factory is not None and context.may_escalate
@@ -1102,6 +1107,32 @@ def build_production_stages(
             if retrieval.reference_verification.vlm_stage == "verification"
             else audit_context
         ),
+        count_gate=generation_count_gate(resolved),
+    )
+
+
+def generation_count_gate(resolved: ResolvedRuntimeSettings) -> GenerationCountGate:
+    """The configured count route of generation acceptance (R-256, decision 317(1)).
+
+    ``use: attest`` re-verifies the bound report at composition (it may have changed since
+    load, R-073); a refused report fails the composition instead of dropping the gate.
+    """
+
+    block = resolved.settings.count_verification
+    if block is None:
+        raise StageFailureError("count_verification_not_configured")
+    qualification = None
+    if block.use == "attest":
+        from image_correction.count_qualification import CountQualificationError, verified_route
+
+        try:
+            qualification = verified_route(resolved.settings, resolved.project_paths)
+        except CountQualificationError as error:
+            raise StageFailureError("count_qualification_refused") from error
+    return GenerationCountGate(
+        enforcement=block.enforcement.generation,
+        route=block.route,
+        qualification=qualification,
     )
 
 

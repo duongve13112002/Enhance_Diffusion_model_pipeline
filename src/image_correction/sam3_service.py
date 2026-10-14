@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import hmac
 import json
+import logging
 import math
 import re
 import threading
@@ -43,7 +44,9 @@ from .sam3_artifacts import verify_sam3_snapshot
 from .sam3_client import validate_sam_response
 from .sam3_contracts import SamProvenance, SamRequest, SamResponse, SamWorkItem
 from .sam3_process import Sam3ProcessAdapter, Sam3ProcessConfig
-from .sam3_worker_protocol import WorkerResidencyReport
+from .sam3_worker_protocol import WorkerResidencyReport, failure_diagnostic
+
+logger = logging.getLogger(__name__)
 
 # Protocol-bound: the lease label this service publishes and waits under.
 SAM3_LEASE_LABEL = "sam3"
@@ -995,7 +998,8 @@ def create_sam3_app(
         return _wire_error(JSONResponse, error.status_code, "request_failed", "Request failed.")
 
     @app.exception_handler(Exception)
-    async def unexpected_error(_: Any, __: Any) -> Any:
+    async def unexpected_error(_: Any, error: Exception) -> Any:
+        _log_runtime_failure("runtime_failed", error)
         return _wire_error(JSONResponse, 500, "runtime_failed", "SAM 3 runtime failed.")
 
     @app.get("/health")
@@ -1107,10 +1111,12 @@ def create_sam3_app(
             statuses = {"setup_required": 503, "out_of_memory": 507}
             status = statuses.get(error.code, 500)
             code = error.code if error.code in statuses else "runtime_failed"
+            _log_runtime_failure(code, error)
             return _wire_error(JSONResponse, status, code, "SAM 3 runtime failed.")
         except (ValidationError, ValueError):
             return _wire_error(JSONResponse, 422, "invalid_request", "SAM 3 request is invalid.")
-        except RuntimeError:
+        except RuntimeError as error:
+            _log_runtime_failure("runtime_failed", error)
             return _wire_error(JSONResponse, 500, "runtime_failed", "SAM 3 runtime failed.")
         finally:
             request_admission.release()
@@ -1299,6 +1305,18 @@ async def _read_multipart_request(
     ):
         raise _MultipartRequestError(422, "invalid_request", "Multipart request is incomplete.")
     return bytes(metadata_payload), bytes(image_payload), image_content_type
+
+
+def _log_runtime_failure(code: str, error: BaseException) -> None:
+    """Name a failed segment for the operator log: class and code names, never a payload."""
+
+    worker = getattr(error, "diagnostic", None)
+    logger.warning(
+        "sam3_segment_failed code=%s error=%s worker=%s",
+        code,
+        failure_diagnostic(error),
+        worker if isinstance(worker, str) else "none",
+    )
 
 
 def _parse_request_metadata(data: bytes) -> SamRequest:

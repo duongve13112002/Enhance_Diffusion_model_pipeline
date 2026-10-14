@@ -177,6 +177,11 @@ class FinalResultDecision(VerificationModel):
     def require_unique_reasons(self) -> Self:
         if len(self.reason_codes) != len(set(self.reason_codes)):
             raise ValueError("final result reason codes must be unique")
+        if (
+            self.status is FinalResultStatus.PASSED_AUTOMATED_CHECKS
+            and self.editor_placed_policy == "unverified"
+        ):
+            raise ValueError("an unverified editor-placed result never passes")
         if self.status is FinalResultStatus.PASSED_AUTOMATED_CHECKS:
             if self.reason_codes == FULL_PASS_REASONS:
                 advisory = False
@@ -192,11 +197,6 @@ class FinalResultDecision(VerificationModel):
             self.candidate_retained_sha256 is None or not self.trusted_visual_evidence
         ):
             raise ValueError("accepted automation requires a candidate and trusted evidence")
-        if (
-            self.status is FinalResultStatus.PASSED_AUTOMATED_CHECKS
-            and self.editor_placed_policy == "unverified"
-        ):
-            raise ValueError("an unverified editor-placed result never passes")
         return self
 
 

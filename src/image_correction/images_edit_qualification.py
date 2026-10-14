@@ -184,6 +184,7 @@ from .openai_images_editor import (
 from .openai_transport_safety import reject_ambient_openai_configuration
 from .outbound_tls import client_verify, resolve_ca_bundle
 from .owned_service_diagnostics import CREDENTIALS_REFUSED, SETUP_REFUSED, startup_failure
+from .process_origin import child_origin_environment
 from .qwen_client import validate_base_url
 from .qwen_smoke import _gpu_memory_snapshot, _process_rss_bytes
 from .r1_cli_manifests import runtime_settings_sha256
@@ -3725,7 +3726,8 @@ def run_images_edit_qualification(
         ]
         child_env = {
             **project_editor_environment(process_config),
-            "PYTHONPATH": str(Path(__file__).resolve().parents[1]),
+            # The diagnostics child refuses code other than this package root.
+            **child_origin_environment(),
             "PYTHONDONTWRITEBYTECODE": "1",
         }
         owned_ids: Callable[[], tuple[int, ...]]

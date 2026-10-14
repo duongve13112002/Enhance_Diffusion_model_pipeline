@@ -27,6 +27,8 @@ from test_candidate_coordinator import (
 )
 
 from image_correction.candidate_coordinator import (
+    COUNT_BASIS_VERIFIER_STATUS,
+    COUNT_ROUTE_NONE,
     CandidateCoordinator,
     CandidateCoordinatorError,
     CandidateExecutionContext,
@@ -62,8 +64,16 @@ def add_authorization(service_id: str) -> bytes:
 
 
 async def run(
-    project_tmp: Path, job_id: str, result: CorrectionPipelineResult, *, automatic: bool = True
+    project_tmp: Path,
+    job_id: str,
+    result: CorrectionPipelineResult,
+    *,
+    automatic: bool = True,
+    editor_placed_count: str = "verifier_status",
 ) -> tuple[Any, Any]:
+    """Decision 291a semantics by default (``verifier_status``, decision 317(1)); the
+    ``qualified_route`` default of every committed profile is exercised explicitly."""
+
     store = job_store(project_tmp)
     job = queue_candidate(
         store,
@@ -80,7 +90,11 @@ async def run(
         store=store,
         # A mask-free route: the only kind that may run an editor-placed plan (289a).
         routes=(route(SERVICE, execute, lambda: None, mask_free=True),),
-        settings=automatic_settings(SERVICE) if automatic else settings(SERVICE),
+        settings=(
+            automatic_settings(SERVICE, editor_placed_count=editor_placed_count)
+            if automatic
+            else settings(SERVICE)
+        ),
     )
     final = await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
     return store, final
@@ -104,7 +118,35 @@ async def test_a_visual_pass_completes_without_the_box_count_gate(project_tmp: P
     store, final = await run(project_tmp, "ep-visual", editor_placed_result("visual"))
     assert final.state is CorrectionJobState.COMPLETED
     assert final.reason_code == "candidate_accepted_automatically"
-    assert disposition(store, final.job_id)["passed_automated_checks"] is True
+    record = disposition(store, final.job_id)
+    assert record["passed_automated_checks"] is True
+    assert COUNT_BASIS_VERIFIER_STATUS in record["reason_codes"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("policy", ["unverified", "visual"])
+async def test_qualified_route_never_passes_an_unattested_editor_placed_count(
+    project_tmp: Path, policy: str
+) -> None:
+    # Pre-mortem flaw 2, decisions 317(1), 320(4): under the committed qualified_route a
+    # visual pass without the route's attestation ends at G17 (no route is bound here);
+    # an unverified result keeps its own G38 exit and is never passed either way.
+    store, final = await run(
+        project_tmp,
+        f"ep-qualified-{policy}",
+        editor_placed_result(policy),
+        editor_placed_count="qualified_route",
+    )
+    assert final.state is CorrectionJobState.COMPLETED_UNVERIFIED
+    record = disposition(store, final.job_id)
+    assert record["passed_automated_checks"] is False
+    if policy == "visual":
+        assert record["gate_id"] == "G17"
+        assert final.reason_code == "placement_final_count_required"
+        assert COUNT_ROUTE_NONE in record["reason_codes"]
+    else:
+        assert record["gate_id"] == "G38"
+        assert final.reason_code == EDITOR_PLACED_UNVERIFIED_REASON
 
 
 @pytest.mark.asyncio
@@ -242,7 +284,8 @@ async def test_the_coordinator_skips_mask_bound_routes_of_an_editor_placed_chain
             route(name, execute, lambda: None, mask_free=token != "bound")
             for name, token in zip(names, tokens, strict=True)
         ),
-        settings=automatic_settings(*names),
+        # Route skipping is under test; the count follows decision 291a (verifier_status).
+        settings=automatic_settings(*names, editor_placed_count="verifier_status"),
     )
     first = names.index(free[0]) if free else None
     assert coordinator.first_eligible_route_index(job_id, start=0) == first

@@ -42,6 +42,7 @@ from image_correction.claude_settings import (
     ClaudeCallRole,
     ClaudeEscalationTrigger,
     ClaudeSettings,
+    escalation_label_admitted,
 )
 from image_correction.claude_usd_budget import ClaudeUsdCall
 from image_correction.immutables import deep_freeze
@@ -290,8 +291,8 @@ async def official_claude_client(
     *, api_key: str, base_url: str, timeout: float, max_retries: int, max_response_bytes: int
 ) -> _OfficialClaudeClient:
     refuse_sdk_environment()
-    if type(max_retries) is not int or max_retries != 0:
-        raise ClaudeSetupError("Claude SDK retries must be zero")
+    if type(max_retries) is not int or max_retries < 0:
+        raise ClaudeSetupError("Claude SDK retries must be a non-negative integer")
     import anthropic
 
     safe_transport = safe_claude_http_transport(api_key, max_response_bytes)
@@ -348,16 +349,19 @@ class ClaudeImage:
 
 @dataclass(frozen=True, slots=True)
 class ClaudeEscalationTicket:
-    """Admission context of one escalation call: the owning job and the trigger label."""
+    """Admission context of one escalation call: the owning job, the trigger label and, for
+    the count route, the job's cap on calls of the call's role (decision 318(1))."""
 
     job_id: str
     trigger: ClaudeEscalationTrigger
+    role_cap: int | None = None
 
     def __post_init__(self) -> None:
         if (
             not isinstance(self.job_id, str)
             or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,255}", self.job_id)
             or self.trigger not in CLAUDE_ESCALATION_TRIGGERS
+            or not (self.role_cap is None or (type(self.role_cap) is int and self.role_cap >= 1))
         ):
             raise ClaudeSetupError("Claude escalation ticket is invalid")
 
@@ -541,6 +545,18 @@ class ClaudeStageClient:
             f"model={self.settings.model_id!r}, credentials=<redacted>)"
         )
 
+    def usd_call(self, input_tokens_upper: int) -> ClaudeUsdCall:
+        """The reservation bound of one logical call: this profile's model, output cap and
+        inference geography, and 1 + ``sdk_max_retries`` attempts (decision 321(2))."""
+
+        return ClaudeUsdCall(
+            self.settings.model_id,
+            input_tokens_upper,
+            self.settings.max_output_tokens,
+            self.settings.inference_geo == "us",
+            self.settings.attempts_per_call,
+        )
+
     def prepare(
         self, request: ClaudeStageRequest, *, escalation: bool = False
     ) -> tuple[dict[str, Any], dict[str, object]]:
@@ -580,7 +596,7 @@ class ClaudeStageClient:
                 image,
                 model,
                 len(request.images),
-                spatial_evidence=request.role in {"audit", "verification"},
+                spatial_evidence=request.role in {"audit", "verification", "count"},
             )
             blocks.extend(({"type": "text", "text": f"IMAGE_LABEL: {image.label}"}, block))
             manifests.append(manifest)
@@ -682,6 +698,11 @@ class ClaudeStageClient:
             )
         if escalation is not None and not isinstance(escalation, ClaudeEscalationTicket):
             raise ClaudeSetupError("Claude escalation ticket is invalid")
+        # CR6: the count role only under its primary-route label, that label only for it.
+        if escalation is not None and not escalation_label_admitted(
+            request.role, escalation.trigger
+        ):
+            raise ClaudeSetupError("Claude escalation label does not admit the call role")
         kwargs, receipt = await run_non_abandonable_thread(
             lambda: self.prepare(request, escalation=escalation is not None)
         )
@@ -716,12 +737,7 @@ class ClaudeStageClient:
         state: ClaudeCallState = "cancelled"
         request_sha256 = hashlib.sha256(_canonical(kwargs)).hexdigest()
         # Every call, whatever its purpose, is priced at its worst case before any network I/O.
-        usd_call = ClaudeUsdCall(
-            self.settings.model_id,
-            cast(int, receipt["input_tokens_upper_bound"]),
-            self.settings.max_output_tokens,
-            self.settings.inference_geo == "us",
-        )
+        usd_call = self.usd_call(cast(int, receipt["input_tokens_upper_bound"]))
         reserve_task = asyncio.create_task(
             asyncio.to_thread(
                 self._ledger.reserve_escalation,
@@ -731,6 +747,7 @@ class ClaudeStageClient:
                 escalation.job_id,
                 self.settings.escalation.budget,
                 usd_call,
+                escalation.role_cap,
             )
             if escalation is not None
             else asyncio.to_thread(

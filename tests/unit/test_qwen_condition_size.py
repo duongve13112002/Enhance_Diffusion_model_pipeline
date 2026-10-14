@@ -75,6 +75,7 @@ from image_correction.openai_images_editor import (
     _OpenAIImagesValidationCore,
 )
 from image_correction.paths import ProjectPaths
+from image_correction.process_origin import PARENT_PACKAGE_ROOT, package_root
 from image_correction.qwen_condition_diagnostic import (
     QwenDiagnosticProcess,
     diagnostic_inference,
@@ -1253,7 +1254,9 @@ def test_child_environment_binds_source_and_disables_dependency_writes(
     monkeypatch.setattr(process_module, "validate_managed_cuda_environment", lambda: None)
     env = process_module.project_editor_environment(process_config(qwen_config(tmp_path)))
     assert env["PYTHONNOUSERSITE"] == "1" and env["PYTHONDONTWRITEBYTECODE"] == "1"
-    assert Path(env["PYTHONPATH"]) == tmp_path / "src"
+    # The child imports this process's package root (``process_origin``).
+    assert Path(env["PYTHONPATH"]) == package_root()
+    assert env[PARENT_PACKAGE_ROOT] == str(package_root())
     assert Path(env["TMP"]).is_relative_to(tmp_path)
 
 

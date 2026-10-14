@@ -200,7 +200,7 @@ def test_http_mode_runs_through_the_real_routes_and_binds_the_evidence(
     mode = environment["generation_service"]
     assert mode["mode"] == "http" and mode["base_url"] == "http://127.0.0.1:8070"
     # Decision 305: HTTP mode names the methods of the profile the server's digest matched.
-    assert environment["methods"]["relative_count_method"] == "double-method"
+    assert environment["methods"]["relative_count"] == "double-method"
     assert mode["authenticated"] is False and mode["profile_digest_match"] is True
     assert mode["server_runtime_config_sha256"] == RUNTIME_SHA
     assert mode["local_runtime_config_sha256"] == RUNTIME_SHA

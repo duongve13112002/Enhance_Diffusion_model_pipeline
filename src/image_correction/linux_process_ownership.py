@@ -25,6 +25,11 @@ from typing import Any, BinaryIO, cast
 
 from image_correction.json_depth import loads_bounded
 
+from .process_origin import (
+    PARENT_PACKAGE_ROOT,
+    child_origin_environment,
+    require_parent_origin,
+)
 from .sam3_process_ownership import MAX_OWNED_PROCESSES, ProcessOwnershipError
 
 # Linux prctl ABI and bounded private IPC constants; not deployment defaults.
@@ -397,7 +402,7 @@ class LinuxOwnedProcess:
             # The endpoint is named only by the explicit argument below, never inherited.
             environment.pop(LEASE_DEPOSIT_ENV, None)
             # Preserve the selected checkout even when the interpreter is shared read-only.
-            environment["PYTHONPATH"] = str(Path(__file__).resolve().parents[1])
+            environment.update(child_origin_environment())
             environment["PYTHONDONTWRITEBYTECODE"] = "1"
             command = [
                 argv[0],
@@ -1402,6 +1407,10 @@ def main() -> int:
     control.settimeout(args.kill_seconds)
     custody: _LeaseCustody | None = None
     try:
+        # The guardian runs its parent's code (one source tree per process tree). Its only
+        # launcher always names the root; in-process protocol tests name none.
+        if PARENT_PACKAGE_ROOT in os.environ:
+            require_parent_origin()
         validate_linux_ownership_bounds(args.shutdown_seconds, args.kill_seconds)
         try:
             custody = _custody_from_arguments(

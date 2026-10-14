@@ -64,6 +64,7 @@ def test_production_composition_requires_injected_trusted_gateway_before_setup()
     resolved = SimpleNamespace(
         settings=SimpleNamespace(
             generation_pipeline=None,
+            count_verification=None,
             correction=SimpleNamespace(
                 service=SimpleNamespace(
                     enabled=True, trusted_gateway_required=True, gateway_actor_id=None
@@ -334,6 +335,7 @@ def test_production_composition_wires_qualified_route_and_review_callbacks(
     resolved = SimpleNamespace(
         settings=SimpleNamespace(
             generation_pipeline=None,
+            count_verification=None,
             correction=SimpleNamespace(
                 review=SimpleNamespace(automatic_add=None),
                 service=service,
@@ -493,6 +495,7 @@ def test_managed_editor_project_route_is_refused_before_any_store_opens(
     resolved = SimpleNamespace(
         settings=SimpleNamespace(
             generation_pipeline=None,
+            count_verification=None,
             correction=SimpleNamespace(
                 review=SimpleNamespace(automatic_add=None),
                 service=SimpleNamespace(
@@ -781,6 +784,7 @@ def test_production_helpers_reject_unqualified_routes_and_absent_secrets(monkeyp
     resolved = SimpleNamespace(
         settings=SimpleNamespace(
             generation_pipeline=None,
+            count_verification=None,
             correction=SimpleNamespace(
                 service=SimpleNamespace(
                     enabled=False, trusted_gateway_required=False, gateway_actor_id=None
@@ -795,6 +799,7 @@ def test_production_helpers_reject_unqualified_routes_and_absent_secrets(monkeyp
     enabled = SimpleNamespace(
         settings=SimpleNamespace(
             generation_pipeline=None,
+            count_verification=None,
             correction=SimpleNamespace(
                 review=SimpleNamespace(automatic_add=None),
                 service=SimpleNamespace(
@@ -948,6 +953,7 @@ def _pre_review_budget_check(
     resolved = SimpleNamespace(
         settings=SimpleNamespace(
             generation_pipeline=None,
+            count_verification=None,
             correction=SimpleNamespace(
                 review=SimpleNamespace(automatic_add=None),
                 service=SimpleNamespace(

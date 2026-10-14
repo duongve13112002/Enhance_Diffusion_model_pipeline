@@ -66,7 +66,7 @@ _PNG = b"\x89PNG\r\n\x1a\n" + b"test-candidate"
 _MOMENT = datetime(2026, 10, 11, 12, 0, tzinfo=UTC)
 # Labelled double for ``method_labels``: the wired settings below are a namespace, not
 # RuntimeSettings (the real labels are tested in test_method_comparison.py).
-METHODS_DOUBLE = {"relative_count_method": "double-method"}
+METHODS_DOUBLE = {"relative_count": "double-method"}
 _State = GenerationJobState
 
 

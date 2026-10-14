@@ -81,7 +81,16 @@ from image_correction.technical_verifier import (
 )
 
 if TYPE_CHECKING:
+    from image_correction.count_observation import CountObservation
     from image_correction.count_qualification import QualifiedCountRoute
+    from image_correction.count_removal import CountBinding
+    from image_correction.count_route_reading import (
+        CountRouteReader,
+        CountRouteReadings,
+        CountRouteRow,
+    )
+    from image_correction.count_source import SourceCounterIdentity
+    from image_correction.verification_contracts import VerificationReport
 
 # Job reason for an empty reviewed support mask on a composite route (verified no-op).
 COMPOSITE_EMPTY_MASK_JOB_REASON = "candidate_support_mask_empty"
@@ -93,6 +102,11 @@ CANDIDATE_REVIEW_ROUTE_MISMATCH = "candidate_review_route_mismatch"
 PLACEMENT_FINAL_COUNT_REQUIRED = "placement_final_count_required"
 # Protocol-bound pass reason: a qualified verifier route attested the final count (295 F4).
 FINAL_COUNT_VERIFIER_ATTESTED = "final_count_verifier_attested"
+# Decision 317(1): an editor-placed ADD counted by the verifier's own status, not a route.
+COUNT_BASIS_VERIFIER_STATUS = "count_basis_verifier_status_unqualified"
+# R-256: why a final count could not be attested by a route (kept in the disposition).
+COUNT_ROUTE_NONE = "count_route_none"
+COUNT_ROUTE_UNQUALIFIED = "count_route_unqualified"
 # Protocol-bound reason: a placement job (F4 child or automatic ADD) runs only the primary
 # route its record binds; a configured fallback list is skipped by this name (RR1).
 PLACEMENT_FALLBACK_NOT_APPLICABLE = "fallback_not_applicable_to_placement"
@@ -313,14 +327,28 @@ class CandidateCoordinatorSettings:
     # Safety-bound: absent means a global edit is never passed automatically (rule 5).
     automatic_global_pass: str | None = None
     # Safety-bound: absent means a final count is never attested by the verifier (G17).
+    # Mapped from ``count_verification``: ``count_verified`` exactly for ``use: attest``.
     automatic_count_pass: str | None = None
+    # R-256: the configured count route (``none`` skips count checks, decision 316(2)).
+    count_route: str = "none"
+    # Decision 317(1), pre-mortem flaw 2. Safety-bound: absent means an editor-placed ADD's
+    # count also needs the qualified route; ``verifier_status`` trusts the result gate.
+    editor_placed_count: str = "qualified_route"
     # R-073: the verified, passing qualification report of the verifier route in use; it is
     # required by, and only allowed with, ``count_verified`` (R3-COUNT-VERIFIER-QUAL).
     count_qualification: QualifiedCountRoute | None = None
+    # Decision 317(3): method B's configured vlm or claude SOURCE counter; a stored count
+    # record serves F4 only when it names exactly this counter (``None`` for SAM).
+    source_counter: SourceCounterIdentity | None = None
 
     def __post_init__(self) -> None:
         if type(self.allow_global_edit) is not bool:
             raise ValueError("deployment global permission must be boolean")
+        if self.source_counter is not None:
+            from image_correction.count_source import SourceCounterIdentity
+
+            if not isinstance(self.source_counter, SourceCounterIdentity):
+                raise TypeError("source counter identity is invalid")
         if self.count_qualification is not None:
             from image_correction.count_qualification import QualifiedCountRoute
 
@@ -330,8 +358,16 @@ class CandidateCoordinatorSettings:
             self.count_qualification is not None
         ):
             raise ValueError("count_verified requires a verified count qualification, and only it")
-        if self.relative_count_method not in ("sam_cross_check", "unverified"):
+        from image_correction.count_source import RELATIVE_COUNT_METHODS
+
+        if self.relative_count_method not in RELATIVE_COUNT_METHODS:
             raise ValueError("relative count method is invalid")
+        if self.count_route not in ("vlm", "claude", "sam", "agreement", "none"):
+            raise ValueError("count route is invalid")
+        if self.automatic_count_pass == "count_verified" and self.count_route == "none":
+            raise ValueError("count route none never attests")
+        if self.editor_placed_count not in ("qualified_route", "verifier_status"):
+            raise ValueError("editor-placed count enforcement is invalid")
         if self.placement_fallback not in ("primary_only", "replan"):
             raise ValueError("automatic ADD placement fallback policy is invalid")
         if self.automatic_global_pass not in (
@@ -428,11 +464,20 @@ class CandidateCoordinator:
         store: CorrectionJobStore,
         routes: tuple[CandidateRoute, ...],
         settings: CandidateCoordinatorSettings,
+        count_reader: CountRouteReader | None = None,
     ) -> None:
         if not isinstance(store, CorrectionJobStore):
             raise TypeError("candidate coordinator store is invalid")
         if not isinstance(settings, CandidateCoordinatorSettings):
             raise TypeError("candidate coordinator settings are invalid")
+        # R-256: an attesting route that reads with its own calls needs its reader, and a
+        # reader serves only its own route; the verifier route needs none.
+        if (
+            count_reader is None
+            and settings.count_route == "claude"
+            and settings.automatic_count_pass == "count_verified"
+        ) or (count_reader is not None and count_reader.route_kind != settings.count_route):
+            raise ValueError("candidate count route reader does not match the count route")
         route_by_id = {route.service_id: route for route in routes}
         if len(route_by_id) != len(routes):
             raise ValueError("candidate route service IDs must be unique")
@@ -454,6 +499,7 @@ class CandidateCoordinator:
         self._max_admitted = settings.max_concurrent_jobs + settings.max_queue_jobs
         self._cancel_events: dict[str, threading.Event] = {}
         self._active_routes: dict[str, CandidateRoute] = {}
+        self._count_reader = count_reader
 
     @property
     def review_mode(self) -> CandidateReviewMode:
@@ -932,6 +978,7 @@ class CandidateCoordinator:
             # Relation and decision-148 count pauses precede every completion path,
             # including automatic unverified completion, in both modes.
             count_attested = False
+            count_unqualified = False
             if _is_reviewable(result):
                 if automatic_exits and result.relation_envelopes:
                     # No relation attestation is minted: the candidate is delivered as
@@ -943,16 +990,27 @@ class CandidateCoordinator:
                         expected_etag=current.etag,
                     )
                 # Automatic only: an editor-placed count lives in the result gate; a
-                # manual reviewer still counts by hand.
-                gate_counted = automatic_exits and self._editor_placed_counts(job_id, result)
-                # Decision 295 F4: a qualified verifier route attests the count itself;
-                # the editor-placed policy above keeps its own count (no double count).
-                count_attested = (
+                # manual reviewer still counts by hand. Under qualified_route (flaw 2,
+                # decision 320(4)) a passing editor-placed result needs the route like any
+                # ADD; one that cannot pass keeps its own unverified exit (G38).
+                editor_placed = automatic_exits and self._is_editor_placed(job_id, result)
+                count_unqualified = (
+                    editor_placed and self._settings.editor_placed_count == "verifier_status"
+                )
+                gate_counted = count_unqualified or (
+                    editor_placed and result.status is not PipelineStatus.PASSED_AUTOMATED_CHECKS
+                )
+                # Decision 295 F4: a qualified count route attests the count itself;
+                # the editor-placed policy above keeps its own count (no double count). A
+                # reading route (R-256) reads first; its refusal reason joins G17.
+                route_readings: CountRouteReadings | None = None
+                if (
                     automatic_exits
                     and not gate_counted
                     and self._requires_final_count(job_id, route.service_id)
-                    and self._count_attested(route, job_id, result)
-                )
+                ):
+                    route_readings = await self._read_count_route(route, job_id, result)
+                    count_attested = self._count_attested(route, job_id, result, route_readings)
                 gate_counted = gate_counted or count_attested
                 if (
                     automatic_exits
@@ -960,7 +1018,18 @@ class CandidateCoordinator:
                     and not gate_counted
                 ):
                     return self._automatic_exit(
-                        job_id, "G17", PLACEMENT_FINAL_COUNT_REQUIRED, expected_etag=current.etag
+                        job_id,
+                        "G17",
+                        PLACEMENT_FINAL_COUNT_REQUIRED,
+                        expected_etag=current.etag,
+                        extra_reasons=(
+                            *self._count_route_reasons(),
+                            *(
+                                ()
+                                if route_readings is None or route_readings.refusal is None
+                                else (route_readings.refusal,)
+                            ),
+                        ),
                     )
                 if result.relation_envelopes:
                     return self._store.transition(
@@ -1132,6 +1201,7 @@ class CandidateCoordinator:
                             reason_codes=(
                                 "candidate_accepted_automatically",
                                 *((FINAL_COUNT_VERIFIER_ATTESTED,) if count_attested else ()),
+                                *((COUNT_BASIS_VERIFIER_STATUS,) if count_unqualified else ()),
                                 *result.reason_codes,
                             ),
                         )
@@ -1456,12 +1526,15 @@ class CandidateCoordinator:
             return True
         return authorization_requires_final_count(payload)
 
-    def _editor_placed_counts(self, job_id: str, result: CorrectionPipelineResult) -> bool:
-        """Decisions 291a, 295: an editor-placed ADD has no boxes to count by hand.
+    def _is_editor_placed(self, job_id: str, result: CorrectionPipelineResult) -> bool:
+        """Decisions 291a, 295, 317(1): an editor-placed ADD result, counted in its gate.
 
-        Its count is a mandatory visual requirement inside the result gate, which passes
-        only under ``visual`` with every requirement satisfied; every other outcome ends
-        through G38 or the ordinary exits. A box placement job keeps G17.
+        The count is a mandatory visual requirement inside the result gate, which passes
+        only under ``visual`` with every requirement satisfied. The caller trusts that
+        count only under ``enforcement.editor_placed_add: verifier_status`` (recorded as
+        ``count_basis_verifier_status_unqualified``); under ``qualified_route`` (pre-mortem
+        flaw 2) a passing result still needs the route's attestation (``_count_attested``).
+        A box placement job keeps G17.
         """
 
         decision = result.final_decision
@@ -1474,70 +1547,108 @@ class CandidateCoordinator:
             and not self._is_placement_job(job_id)
         )
 
-    def _count_attested(
+    def _count_route_reasons(self) -> tuple[str, ...]:
+        """Why no route could attest the final count, when the route itself rules it out."""
+
+        if self._settings.count_route == "none":
+            return (COUNT_ROUTE_NONE,)
+        if self._settings.automatic_count_pass != "count_verified":
+            return (COUNT_ROUTE_UNQUALIFIED,)
+        return ()
+
+    async def _read_count_route(
         self, route: CandidateRoute, job_id: str, result: CorrectionPipelineResult
-    ) -> bool:
-        """Decision 295 F4 (R-073): the final count is attested by the verifier itself.
+    ) -> CountRouteReadings | None:
+        """The reading route's readings of this result, or ``None`` (verifier route, no plan).
 
-        Fail-closed allowlist: the deployment declares the verifier route qualified
-        (``count_verified``) and holds the verified, passing qualification report of that
-        route, which admits every attested reading (``QualifiedCountRoute.admits``: provider,
-        model, kind revision, qualified maximum; R-073); the result passed with trusted, live,
-        count-revision evidence
-        bound to the retained candidate; the stored plan is not global (the G19/G20
-        structure checks skip final-count jobs); every edit that introduces content names
-        a COUNT requirement; and every COUNT check attests the exact total the application
-        reads from the requirement's stored text with the decision-278 grammar
-        (``attested_match``, I1: the reply's form and number can only refuse), counting
-        the recorded text of an ENTITY the requirement is bound to (I3). Decision 302c: a
-        T2 counted removal ("remove one of the cups") instead attests the typed SOURCE
-        count M of the same call minus exactly its ``selection_count`` k, at least one
-        left, where M must equal the SAM candidate count its stored selection holds
-        (``removal_attested``, ``stored_removal_source``, F-A4-1); every edit
-        on a ``count`` region that names no COUNT item must be such a bound T2 removal. A
-        COUNT item whose text reads as a change ("add two more mugs") attests only under
-        ``relative_count_method: sam_cross_check`` (decision 304): the typed SOURCE count M
-        of the same call must equal the SAM count the automatic grant stored for its one
-        entity, this job and the verified source (``stored_count_source``), at least one,
-        and the candidate count must be M plus the change (``relative_attested``); method
-        A never attests it. Bindings come from plan ids
-        (``stored_count_bindings``). Anything unread, untyped, unbound, lenient,
-        comparative, negated or doubtful keeps G17. The ADD record stores no
-        per-requirement total (a count-reading group keeps ``required_total`` at its
-        default), so the application-read total is the one an ADD must reach.
-
-        Decision 303a: a batched chain attests only through its whole verification against
-        the original source (``_whole_verified_chain``), and only when every other stored
-        requirement (the must-keep items) is satisfied and every preservation check passed
-        there.
+        Calls are made only for a result whose stored plan the route could attest
+        (``_final_count_plan``); a plan with a row shape the route never measured (a T2
+        removal, a row bound to several entities) refuses with
+        ``count_route_row_unmeasured`` and makes no call. The source is the job's stored
+        source the verifier compared, the candidate the retained one, the cloud permission
+        the job's own ``policy.allow_cloud``, and the planner ids the verifier's.
         """
 
-        from image_correction.audit_plan import RequirementKind, RequirementStatus
+        from image_correction.count_route_reading import (
+            COUNT_ROUTE_ROW_UNMEASURED,
+            CountRouteReadings,
+            candidate_payload,
+            stored_route_inputs,
+        )
+
+        reader = self._count_reader
+        plan = None if reader is None else self._final_count_plan(route, job_id, result)
+        if reader is None or plan is None:
+            return None
+        rows = self._count_rows(plan)
+        if not rows:
+            return CountRouteReadings((), COUNT_ROUTE_ROW_UNMEASURED)
+        visual, retained = result.visual_report, result.final_candidate
+        if visual is None or retained is None:
+            return None
+        provenance = visual.provenance
+        try:
+            source, allow_cloud = await asyncio.to_thread(
+                stored_route_inputs, self._store, job_id, provenance.source_sha256
+            )
+            candidate = candidate_payload(retained)
+        except (CorrectionJobStoreError, ValueError, TypeError, KeyError, OSError):
+            return CountRouteReadings((), COUNT_ROUTE_ROW_UNMEASURED)
+        return await reader.read(
+            job_id=job_id,
+            service_id=route.service_id,
+            rows=rows,
+            source=source,
+            candidate=candidate,
+            planner_provider_id=provenance.planner_provider_id,
+            planner_model_id=provenance.planner_model_id,
+            allow_cloud=allow_cloud,
+        )
+
+    def _final_count_plan(
+        self, route: CandidateRoute, job_id: str, result: CorrectionPipelineResult
+    ) -> _FinalCountPlan | None:
+        """The stored final-count obligations of a passing result, else ``None`` (G17).
+
+        Decision 295 F4 (R-073): the deployment attests through its configured count route
+        (``count_verification.use: attest``, mapped to ``count_verified``; never route
+        ``none``) and holds the verified, passing qualification report of that route kind;
+        the result passed with trusted, live, count-revision evidence bound to the retained
+        candidate; the stored plan is not global (the G19/G20 structure checks skip
+        final-count jobs); every edit that introduces content names a COUNT requirement; and
+        every COUNT item is bound by id (``depends_on``) to recorded ENTITY texts (I3), its
+        exact total read by the application from the stored text with the decision-278
+        grammar (I1: the reply's form and number can only refuse). A relative COUNT ("add two
+        more mugs") needs method B with the SAM source counter (decision 304): its reference
+        is the SAM count the automatic grant stored for its one entity, this job and the
+        verified source (``stored_count_source``). Decision 302c: a T2 counted removal names
+        no total; every edit on a ``count`` region that names no COUNT item must be such a
+        bound removal. Bindings come from plan ids (``stored_count_bindings``). Anything
+        unread, untyped, unbound, lenient, comparative, negated or doubtful is ``None``. The
+        ADD record stores no per-requirement total, so the application-read total is the one
+        an ADD must reach.
+        """
+
+        from image_correction.audit_plan import RequirementKind
         from image_correction.automatic_review import AUTOMATIC_REVIEWER_ID
-        from image_correction.count_observation import attested_match, attested_total
-        from image_correction.count_removal import (
-            removal_attested,
-            stored_count_bindings,
-            stored_removal_source,
-        )
-        from image_correction.count_source import (
-            SAM_CROSS_CHECK,
-            relative_attested,
-            stored_count_source,
-        )
-        from image_correction.observation_verify import COUNT_REVISIONS, SOURCE_REVISIONS
+        from image_correction.count_observation import attested_total
+        from image_correction.count_removal import stored_count_bindings
+        from image_correction.count_source import CROSS_CHECK_COUNTERS, stored_count_source
+        from image_correction.observation_verify import COUNT_REVISIONS
         from image_correction.placement_authority import (
             edit_introduces_content,
             payload_edit_facts,
         )
-        from image_correction.verification_contracts import (
-            PreservationStatus,
-            VerificationEvidenceSource,
-        )
+        from image_correction.verification_contracts import VerificationEvidenceSource
 
         qualification = self._settings.count_qualification
-        if self._settings.automatic_count_pass != "count_verified" or qualification is None:
-            return False
+        if (
+            self._settings.automatic_count_pass != "count_verified"
+            or qualification is None
+            or self._settings.count_route == "none"
+            or qualification.route_kind != self._settings.count_route
+        ):
+            return None
         decision, visual = result.final_decision, result.visual_report
         # EDIT-BATCHING N1: a pass-level result of a chain is a chain too, so it never
         # attests through the single-result path.
@@ -1554,7 +1665,7 @@ class CandidateCoordinator:
             or visual is None
             or (chained and not _whole_verified_chain(result))
         ):
-            return False
+            return None
         provenance = visual.provenance
         if (
             not provenance.is_trusted_verifier
@@ -1564,11 +1675,11 @@ class CandidateCoordinator:
             or provenance.candidate_sha256 != decision.candidate_retained_sha256
             or self._requires_global_structure(job_id, route.service_id)
         ):
-            return False
+            return None
         try:
             record = self._store.authorization_for_job_route(job_id, route.service_id)
             if record is None:
-                return False
+                return None
             raw = loads_bounded(
                 self._store.read_artifact(record.payload_artifact_id),
                 object_pairs_hook=_reject_duplicate_keys,
@@ -1592,23 +1703,23 @@ class CandidateCoordinator:
                 if not named or any(
                     item not in bindings or bindings[item].removed is None for item in named
                 ):
-                    return False
+                    return None
                 removals.update(named)
             # I1: the exact total each COUNT requirement states, read by the application from
             # the stored plan's text; the reply's own form and number never decide a pass.
             # Ledger entities are the only places a count's location tail may name.
             requirements = plan["requirements"]
             if not isinstance(requirements, list):
-                return False
+                return None
             # I3: the counted noun must be the recorded text of an ENTITY the COUNT item is
             # bound to by id (``depends_on``); an unbound or unknown target never attests.
             entity_texts: dict[str, str] = {}
             for item in requirements:
                 if item["kind"] == RequirementKind.ENTITY.value:
                     if not isinstance(item["id"], str) or not isinstance(item["text"], str):
-                        return False
+                        return None
                     if item["id"] in entity_texts:
-                        return False
+                        return None
                     entity_texts[item["id"]] = item["text"]
             entities = tuple(entity_texts.values())
             texts: dict[str, str] = {}
@@ -1618,27 +1729,28 @@ class CandidateCoordinator:
                 if item["kind"] == RequirementKind.COUNT.value:
                     targets = item["depends_on"]
                     if not isinstance(item["id"], str) or not isinstance(item["text"], str):
-                        return False
+                        return None
                     if item["id"] in bound or not isinstance(targets, list) or not targets:
-                        return False
+                        return None
                     if not all(isinstance(t, str) and t in entity_texts for t in targets):
-                        return False
+                        return None
                     bound[item["id"]] = tuple(entity_texts[t] for t in targets)
                     binding = bindings.get(item["id"])
                     if binding is None or binding.entities != bound[item["id"]]:
-                        return False
+                        return None
                     # F-A4-1: a relative COUNT ("add two more mugs") reads the verifier's
-                    # own M; only method B's stored SAM M of its one entity can attest it
-                    # (decision 304). Method A never attests it.
+                    # own M; only method B's stored independent M of its one entity can
+                    # attest it (decisions 304, 317(3)). Method A never attests it.
                     if binding.source:
-                        if self._settings.relative_count_method != SAM_CROSS_CHECK:
-                            return False
+                        if self._settings.relative_count_method not in CROSS_CHECK_COUNTERS:
+                            return None
                         relatives[item["id"]] = item["text"]
                         continue
                     if attested_total(item["text"], bound[item["id"]], entities) is None:
-                        return False
+                        return None
                     texts[item["id"]] = item["text"]
             source_sha256 = ""
+            references: dict[str, int | None] = {}
             if relatives:
                 # The SAM records must name the reviewed source the verifier compared.
                 source_sha256 = raw["support_request"]["reviewed_plan"]["provenance"][
@@ -1648,89 +1760,497 @@ class CandidateCoordinator:
                     not isinstance(source_sha256, str)
                     or visual.provenance.source_sha256 != source_sha256
                 ):
-                    return False
-            count_ids = set(texts) | set(relatives)
-            removal_texts = {
-                item["id"]: item["text"] for item in requirements if item["id"] in removals
-            }
-            edits = plan["edits"]
-            if not isinstance(edits, list) or len(edits) != len(facts):
-                return False
-            matched: set[str] = set()
-            for check in visual.payload.checks:
-                key = check.requirement_id
-                if check.status is not RequirementStatus.SATISFIED:
-                    continue
-                if key in removals:
-                    # F-A4-1: the verifier's M must be the stored SAM M of the selection.
-                    binding = bindings[key]
-                    stored = stored_removal_source(evidence, key, binding)
-                    if removal_attested(removal_texts[key], check.count, binding, stored):
-                        matched.add(key)
-                elif key in relatives:
-                    # Decision 304: the verifier's M must be the stored SAM M of the entity.
-                    reference = stored_count_source(
+                    return None
+                # Decision 304: the stored SAM M of each relative item's entity.
+                references = {
+                    key: stored_count_source(
                         evidence,
                         key,
                         bindings[key],
                         job_id=job_id,
                         source_sha256=source_sha256,
                         automatic_reviewer_id=AUTOMATIC_REVIEWER_ID,
+                        method=self._settings.relative_count_method,
+                        counter=self._settings.source_counter,
                     )
-                    if relative_attested(
-                        self._settings.relative_count_method,
-                        relatives[key],
-                        check.count,
-                        bindings[key],
-                        reference,
-                    ):
-                        matched.add(key)
-                elif key in texts and attested_match(texts[key], check.count, bound[key], entities):
-                    matched.add(key)
-            # Only a call that asked the SOURCE count can carry a relative reading.
-            if (removals or relatives) and provenance.prompt_revision not in SOURCE_REVISIONS:
-                return False
-            checked = {check.requirement_id for check in visual.payload.checks}
-            required = count_ids | removals
-            # Every COUNT and T2 requirement is checked and matched; at least one exists.
-            if not required or not required <= checked or matched != required:
-                return False
-            # R-073: every attested reading lies inside the bound, passing qualification of
-            # the route in use: its provider and model, the kind's prompt revision (a total
-            # at V04, a relative COUNT or T2 removal at V06) and qualified maximum.
-            readings = [
-                (
-                    "total" if check.requirement_id in texts else "relative",
-                    None if check.count is None else check.count.observed,
-                )
-                for check in visual.payload.checks
-                if check.requirement_id in matched
-            ]
-            if not qualification.admits(provenance, readings):
-                return False
-            if chained:
-                # Decision 303a: the must-keep items hold in the same whole verification.
-                satisfied = {
-                    check.requirement_id
-                    for check in visual.payload.checks
-                    if check.status is RequirementStatus.SATISFIED
+                    for key in relatives
                 }
-                if not all(
-                    isinstance(item["id"], str) and item["id"] in satisfied for item in requirements
-                ) or any(
-                    check.status is not PreservationStatus.PASSED
-                    for check in visual.payload.preservation_checks
-                ):
-                    return False
+            count_ids = set(texts) | set(relatives)
+            removal_texts = {
+                item["id"]: item["text"] for item in requirements if item["id"] in removals
+            }
+            edits = plan["edits"]
+            if not isinstance(edits, list) or len(edits) != len(facts):
+                return None
             for edit, fact in zip(edits, facts, strict=True):
                 named = edit["requirement_ids"]
                 if not isinstance(named, list) or not all(isinstance(i, str) for i in named):
-                    return False
+                    return None
                 if edit_introduces_content(fact) and not count_ids.intersection(named):
-                    return False
+                    return None
+        except (CorrectionJobStoreError, ValueError, TypeError, KeyError, OSError, AttributeError):
+            return None
+        return _FinalCountPlan(
+            decision_candidate_sha256=decision.candidate_retained_sha256,
+            visual=visual,
+            chained=chained,
+            requirements=tuple(requirements),
+            evidence=evidence,
+            bindings=bindings,
+            entities=entities,
+            texts=texts,
+            relatives=relatives,
+            bound=bound,
+            references=references,
+            removals=frozenset(removals),
+            removal_texts=removal_texts,
+        )
+
+    @staticmethod
+    def _count_rows(plan: _FinalCountPlan) -> tuple[CountRouteRow, ...] | None:
+        """The rows a reading route must read for ``plan``, else ``None`` (no call).
+
+        Only shapes the qualification measured: a total or a method-B relative COUNT bound to
+        exactly one ENTITY. A T2 removal or a row bound to several entities has no measured
+        shape, so the result keeps G17 and no paid call is made.
+        """
+
+        from image_correction.count_route_reading import CountRouteRow
+
+        if plan.removals or not (plan.texts or plan.relatives):
+            return None
+        rows: list[CountRouteRow] = []
+        try:
+            for item in plan.requirements:
+                key = item["id"]
+                if key in plan.texts:
+                    if len(plan.bound[key]) != 1:
+                        return None
+                    rows.append(CountRouteRow(key, "total", plan.texts[key], plan.bound[key][0]))
+                elif key in plan.relatives:
+                    reference = plan.references.get(key)
+                    if len(plan.bound[key]) != 1 or reference is None:
+                        return None
+                    rows.append(
+                        CountRouteRow(
+                            key, "relative", plan.relatives[key], plan.bound[key][0], reference
+                        )
+                    )
+        except (ValueError, TypeError, KeyError):
+            return None
+        return tuple(rows)
+
+    def _count_attested(
+        self,
+        route: CandidateRoute,
+        job_id: str,
+        result: CorrectionPipelineResult,
+        readings: CountRouteReadings | None = None,
+    ) -> bool:
+        """Decision 295 F4 (R-073, R-256): the final count is attested by the count route.
+
+        The obligations come from ``_final_count_plan``. Route ``vlm`` reads every COUNT and
+        T2 row inside the job's own verification (``readings`` must be ``None``); routes
+        ``claude``, ``sam`` and ``agreement`` read each row with their own counters
+        (``readings``, ``_route_readings_attest``; an agreement's ``vlm`` member reads in the
+        job's verification). Either way each reading must attest the application-read total
+        (``attested_match``), a relative item's stored independent M plus its change
+        (``relative_attested``), or a T2 removal's stored M minus exactly its
+        ``selection_count`` with at least one left (``removal_attested``,
+        ``stored_removal_source``, F-A4-1, route ``vlm`` only), and the bound qualification
+        must admit it (reader, kind revision, qualified maximum, the claim's language
+        set). Decision 303a: a batched chain attests
+        only through its whole verification against the original source
+        (``_whole_verified_chain``), and only when every other stored requirement (the
+        must-keep items) is satisfied and every preservation check passed there.
+        """
+
+        plan = self._final_count_plan(route, job_id, result)
+        if plan is None:
+            return False
+        try:
+            if self._settings.count_route == "vlm":
+                attested = readings is None and self._verifier_checks_attest(plan, job_id)
+            else:
+                attested = self._route_readings_attest(plan, job_id, route, readings)
+            return attested and self._must_keep_held(plan)
         except (CorrectionJobStoreError, ValueError, TypeError, KeyError, OSError, AttributeError):
             return False
-        return True
+
+    def _verifier_checks_attest(self, plan: _FinalCountPlan, job_id: str) -> bool:
+        """Route ``vlm``: the job's own verification attests every COUNT and T2 row."""
+
+        from image_correction.audit_plan import RequirementStatus
+        from image_correction.count_observation import attested_match
+        from image_correction.count_qualification import CountReading
+        from image_correction.count_removal import removal_attested, stored_removal_source
+        from image_correction.count_source import relative_attested
+        from image_correction.observation_verify import SOURCE_REVISIONS
+
+        qualification = self._settings.count_qualification
+        if qualification is None:
+            return False
+        visual = plan.visual
+        provenance = visual.provenance
+        texts, relatives, removals = plan.texts, plan.relatives, plan.removals
+        matched: set[str] = set()
+        for check in visual.payload.checks:
+            key = check.requirement_id
+            if check.status is not RequirementStatus.SATISFIED:
+                continue
+            if key in removals:
+                # F-A4-1: the verifier's M must be the stored SAM M of the selection.
+                binding = plan.bindings[key]
+                stored = stored_removal_source(plan.evidence, key, binding)
+                if removal_attested(plan.removal_texts[key], check.count, binding, stored):
+                    matched.add(key)
+            elif key in relatives:
+                # Decision 304: the verifier's M must be the stored SAM M of the entity.
+                if relative_attested(
+                    self._settings.relative_count_method,
+                    relatives[key],
+                    check.count,
+                    plan.bindings[key],
+                    plan.references.get(key),
+                ):
+                    matched.add(key)
+            elif key in texts and attested_match(
+                texts[key], check.count, plan.bound[key], plan.entities
+            ):
+                matched.add(key)
+        # Only a call that asked the SOURCE count can carry a relative reading.
+        if (removals or relatives) and provenance.prompt_revision not in SOURCE_REVISIONS:
+            return False
+        checked = {check.requirement_id for check in visual.payload.checks}
+        required = set(texts) | set(relatives) | set(removals)
+        # Every COUNT and T2 requirement is checked and matched; at least one exists.
+        if not required or not required <= checked or matched != required:
+            return False
+        # R-073: every attested reading lies inside the bound, passing qualification of
+        # the route in use: its provider and model, the kind's prompt revision (a total
+        # at V04, a relative COUNT or T2 removal at V06) and qualified maximum.
+        # Decision 317(2): each reading carries its stored text and bound entities, so the
+        # claim's language set must be one the report measured.
+        readings = [
+            CountReading(
+                kind="total" if key in texts else "relative",
+                observed=None if check.count is None else check.count.observed,
+                text=(
+                    texts[key]
+                    if key in texts
+                    else relatives[key]
+                    if key in relatives
+                    else plan.removal_texts[key]
+                ),
+                entities=plan.bound[key] if key in plan.bound else plan.bindings[key].entities,
+            )
+            for check in visual.payload.checks
+            if (key := check.requirement_id) in matched
+        ]
+        return qualification.admits(provenance, readings)
+
+    def _route_readings_attest(
+        self,
+        plan: _FinalCountPlan,
+        job_id: str,
+        route: CandidateRoute,
+        readings: CountRouteReadings | None,
+    ) -> bool:
+        """Routes ``claude``, ``sam`` and ``agreement``: every row attested by its counters.
+
+        Each counter of the route (the route itself, or the agreement's two members) must
+        give every COUNT row exactly one reading of its own (``_claude_observations``,
+        ``_sam_observations``, ``_vlm_observations``): bound to this job, row, candidate and
+        source, SATISFIED, typed and from the qualified reader or SAM identity. An agreement
+        row needs both members' observed counts (and, relative, SOURCE counts) to be equal
+        (rule ``equal_typed_total_v1``). The reading must then attest the application-read
+        total (``attested_match``) or the stored independent M plus the change
+        (``relative_attested``), and lie inside the qualified kinds (``readings_admitted``).
+        No T2 removal and no multi-entity row is read, so neither ever attests here.
+        """
+
+        from image_correction.count_observation import attested_match
+        from image_correction.count_qualification import CountReading
+        from image_correction.count_route_reading import CountRouteReadings
+        from image_correction.count_source import relative_attested
+
+        qualification = self._settings.count_qualification
+        if (
+            qualification is None
+            or not isinstance(readings, CountRouteReadings)
+            or readings.refusal is not None
+            or plan.removals
+        ):
+            return False
+        required = set(plan.texts) | set(plan.relatives)
+        counters = qualification.counters()
+        if not required or not counters:
+            return False
+        observed: list[dict[str, CountObservation]] = []
+        for counter in counters:
+            if counter == "claude":
+                found = self._claude_observations(plan, job_id, route, readings, qualification)
+            elif counter == "sam":
+                found = self._sam_observations(plan, job_id, readings, qualification)
+            elif counter == "vlm":
+                found = self._vlm_observations(plan, qualification)
+            else:
+                return False
+            if found is None or set(found) != required:
+                return False
+            observed.append(found)
+        admitted: list[CountReading] = []
+        for key in sorted(required):
+            relative = key in plan.relatives
+            first = observed[0][key]
+            if any(
+                other[key].observed != first.observed
+                or (relative and other[key].source != first.source)
+                for other in observed[1:]
+            ):
+                return False
+            text = plan.relatives[key] if relative else plan.texts[key]
+            if relative:
+                if not relative_attested(
+                    self._settings.relative_count_method,
+                    text,
+                    first,
+                    plan.bindings[key],
+                    plan.references.get(key),
+                ):
+                    return False
+            elif not attested_match(text, first, plan.bound[key], plan.entities):
+                return False
+            admitted.append(
+                CountReading(
+                    kind="relative" if relative else "total",
+                    observed=first.observed,
+                    text=text,
+                    entities=plan.bound[key],
+                )
+            )
+        return qualification.readings_admitted(admitted)
+
+    @staticmethod
+    def _row_bound(plan: _FinalCountPlan, row: CountRouteRow) -> str | None:
+        """The row's stored text when ``row`` is exactly the plan's row, else ``None``."""
+
+        key = row.requirement_id
+        relative = key in plan.relatives
+        text = plan.relatives.get(key) if relative else plan.texts.get(key)
+        if (
+            text is None
+            or row.kind != ("relative" if relative else "total")
+            or row.text != text
+            or plan.bound.get(key) != (row.entity,)
+            or row.source_total != (plan.references.get(key) if relative else None)
+        ):
+            return None
+        return text
+
+    def _claude_observations(
+        self,
+        plan: _FinalCountPlan,
+        job_id: str,
+        route: CandidateRoute,
+        readings: CountRouteReadings,
+        qualification: QualifiedCountRoute,
+    ) -> dict[str, CountObservation] | None:
+        """One labelled Claude call per row (CR1-CR4), else ``None``.
+
+        The request is the qualified shape of exactly this row (``route_row_request``: the
+        stored text, the one bound entity, the stored M of a relative row); the report
+        answers that request's prompt for the retained candidate and the verified source,
+        live and trusted, from the qualified Claude reader, with one SATISFIED check.
+        """
+
+        from image_correction.audit_plan import RequirementStatus
+        from image_correction.count_qualification import REQUIREMENT_ID
+        from image_correction.count_route_reading import CountRouteReading, route_request_id
+        from image_correction.verification_contracts import VerificationEvidenceSource
+        from image_correction.visual_verifier import observation_prompt
+
+        candidate_sha256 = plan.decision_candidate_sha256
+        source_sha256 = plan.visual.provenance.source_sha256
+        found: dict[str, CountObservation] = {}
+        for reading in readings.readings:
+            if not isinstance(reading, CountRouteReading):
+                continue
+            row, request, report = reading.row, reading.request, reading.report
+            key = row.requirement_id
+            text = self._row_bound(plan, row)
+            if (
+                text is None
+                or key in found
+                or request.request_id
+                != route_request_id(job_id, route.service_id, candidate_sha256, key)
+                or len(request.requirements) != 1
+            ):
+                return None
+            relative = row.kind == "relative"
+            asked = request.requirements[0]
+            references = request.count_source_references
+            if (
+                asked.count_text != text
+                or tuple(asked.count_entities) != (row.entity,)
+                or asked.count_source is not relative
+                or (relative and (len(references) != 1 or references[0].count != row.source_total))
+                or (not relative and references)
+                or request.candidate.descriptor.sha256 != candidate_sha256
+                or request.source.descriptor.sha256 != source_sha256
+            ):
+                return None
+            provenance = report.provenance
+            checks = report.payload.checks
+            if (
+                not provenance.is_trusted_verifier
+                or provenance.evidence_source is not VerificationEvidenceSource.LIVE_SERVICE
+                or provenance.candidate_sha256 != candidate_sha256
+                or provenance.source_sha256 != source_sha256
+                or provenance.prompt_sha256 != observation_prompt(request).prompt_sha256
+                or not qualification.reader_admits("claude", provenance, row.kind)
+                or len(checks) != 1
+                or checks[0].requirement_id != REQUIREMENT_ID
+                or checks[0].status is not RequirementStatus.SATISFIED
+                or checks[0].count is None
+            ):
+                return None
+            found[key] = checks[0].count
+        return found
+
+    def _sam_observations(
+        self,
+        plan: _FinalCountPlan,
+        job_id: str,
+        readings: CountRouteReadings,
+        qualification: QualifiedCountRoute,
+    ) -> dict[str, CountObservation] | None:
+        """One SAM reading per row (design 4, 4a), else ``None``.
+
+        The reader's SAM identity must be the qualified one; the concept record must be this
+        job's, of the row's one entity read in the claim's language set, with an accepted
+        phrase (verbatim only for exactly ``{en}``, otherwise converted by the qualified
+        translator); the counts must be clean counts of that phrase on the retained
+        candidate (and, relative, the verified source), re-judged under the qualified copy
+        guard (``guarded_counts``). ``sam_reading`` builds the application's observation;
+        only SATISFIED counts.
+        """
+
+        from image_correction.audit_plan import RequirementStatus
+        from image_correction.count_claims import claim_languages
+        from image_correction.count_route_reading import SamRouteReading
+        from image_correction.sam_count_route import (
+            CLEAN_SAM_COUNTS,
+            concept_source,
+            guarded_counts,
+            sam_reading,
+        )
+
+        sam = qualification.sam
+        if sam is None:
+            return None
+        candidate_sha256 = plan.decision_candidate_sha256
+        source_sha256 = plan.visual.provenance.source_sha256
+        found: dict[str, CountObservation] = {}
+        for reading in readings.readings:
+            if not isinstance(reading, SamRouteReading):
+                continue
+            row, concept = reading.row, reading.concept
+            key = row.requirement_id
+            text = self._row_bound(plan, row)
+            relative = row.kind == "relative"
+            languages = claim_languages(row.text, (row.entity,))
+            converted = concept.concept_source == "vlm_english_v1"
+            counted = (reading.candidate, reading.source) if relative else (reading.candidate,)
+            if (
+                text is None
+                or key in found
+                or reading.identity != sam.identity
+                or concept.job_id != job_id
+                or concept.entity_text != row.entity
+                or concept.languages != tuple(sorted(languages))
+                or concept.concept_source != concept_source(languages)
+                or concept.phrase is None
+                or (converted and concept.vlm_identity_sha256 != sam.translator_sha256)
+                or (not relative and reading.source is not None)
+                or any(
+                    item is None
+                    or item.phrase != concept.phrase
+                    or item.status not in CLEAN_SAM_COUNTS
+                    for item in counted
+                )
+                or reading.candidate is None
+                or reading.candidate.image_sha256 != candidate_sha256
+                or (
+                    relative
+                    and (reading.source is None or reading.source.image_sha256 != source_sha256)
+                )
+            ):
+                return None
+            # The copy guard: a concept that copies the claim's words never attests
+            # absence, and never counts for a claim that cannot be English.
+            candidate, source = guarded_counts(
+                reading.candidate.count,
+                None if reading.source is None else reading.source.count,
+                phrase=concept.phrase,
+                concept_source=concept.concept_source,
+                entity=row.entity,
+                languages=languages,
+                max_distance=sam.copy_max_distance,
+            )
+            status, observation = sam_reading(
+                text, row.entity, candidate, relative=relative, source=source
+            )
+            if status is not RequirementStatus.SATISFIED or observation is None:
+                return None
+            found[key] = observation
+        return found
+
+    def _vlm_observations(
+        self, plan: _FinalCountPlan, qualification: QualifiedCountRoute
+    ) -> dict[str, CountObservation] | None:
+        """An agreement's ``vlm`` member: the job's own verification, from the qualified
+        reader at each kind's F4 prompt revision, SATISFIED and typed, else ``None``."""
+
+        from image_correction.audit_plan import RequirementStatus
+
+        provenance = plan.visual.provenance
+        found: dict[str, CountObservation] = {}
+        for check in plan.visual.payload.checks:
+            key = check.requirement_id
+            if key not in plan.texts and key not in plan.relatives:
+                continue
+            kind = "relative" if key in plan.relatives else "total"
+            if (
+                key in found
+                or check.status is not RequirementStatus.SATISFIED
+                or check.count is None
+                or not qualification.reader_admits("vlm", provenance, kind)
+            ):
+                return None
+            found[key] = check.count
+        return found
+
+    def _must_keep_held(self, plan: _FinalCountPlan) -> bool:
+        """Decision 303a: a chain's must-keep items hold in the same whole verification."""
+
+        from image_correction.audit_plan import RequirementStatus
+        from image_correction.verification_contracts import PreservationStatus
+
+        if not plan.chained:
+            return True
+        visual = plan.visual
+        satisfied = {
+            check.requirement_id
+            for check in visual.payload.checks
+            if check.status is RequirementStatus.SATISFIED
+        }
+        return all(
+            isinstance(item["id"], str) and item["id"] in satisfied for item in plan.requirements
+        ) and all(
+            check.status is PreservationStatus.PASSED
+            for check in visual.payload.preservation_checks
+        )
 
     def first_eligible_route_index(self, job_id: str, *, start: int) -> int | None:
         """First route at or after ``start`` that can serve the job, else ``None``."""
@@ -2500,13 +3020,22 @@ def candidate_settings_from_runtime(resolved: object) -> CandidateCoordinatorSet
     service = correction.service
     cloud = correction.cloud_budget
     gemini_editor = resolved.settings.editor.gemini
+    from image_correction.count_source import relative_count_method
+
+    block = resolved.settings.count_verification
+    if block is None:
+        raise ValueError("count_verification is not configured")
+    attest = block.use == "attest"
     qualification = None
-    if correction.review.automatic_count_pass == "count_verified":
+    source_counter = None
+    if attest:
         # Verified again at composition: the report may have changed since load (R-073).
         from image_correction.count_qualification import CountQualificationError, verified_route
+        from image_correction.count_source_counter import source_counter_identity
 
         try:
             qualification = verified_route(resolved.settings, resolved.project_paths)
+            source_counter = source_counter_identity(resolved.settings)
         except CountQualificationError as error:
             raise ValueError(f"count_verified qualification is refused: {error}") from error
     return CandidateCoordinatorSettings(
@@ -2529,15 +3058,18 @@ def candidate_settings_from_runtime(resolved: object) -> CandidateCoordinatorSet
         max_gpu_workers=resolved.settings.execution.max_gpu_workers,
         allow_global_edit=resolved.settings.policy.allow_global_edit,
         automatic_global_pass=correction.review.automatic_global_pass,
-        automatic_count_pass=correction.review.automatic_count_pass,
+        automatic_count_pass="count_verified" if attest else None,
+        count_route=block.route,
+        editor_placed_count=block.enforcement.editor_placed_add,
         # Safety-bound: no automatic ADD configured means no replan (decision 287a).
         placement_fallback=(
             "primary_only"
             if correction.review.automatic_add is None
             else correction.review.automatic_add.placement_fallback
         ),
-        relative_count_method=correction.review.relative_count_method,
+        relative_count_method=relative_count_method(block),
         count_qualification=qualification,
+        source_counter=source_counter,
     )
 
 
@@ -2630,6 +3162,25 @@ def _is_eligibility_refusal(result: CorrectionPipelineResult) -> bool:
         and bool(result.reason_codes)
         and set(result.reason_codes) <= ROUTE_ELIGIBILITY_REFUSALS
     )
+
+
+@dataclass(frozen=True, slots=True)
+class _FinalCountPlan:
+    """The stored final-count obligations of one passing result (``_final_count_plan``)."""
+
+    decision_candidate_sha256: str
+    visual: VerificationReport
+    chained: bool
+    requirements: tuple[Any, ...]
+    evidence: Any
+    bindings: Mapping[str, CountBinding]
+    entities: tuple[str, ...]
+    texts: Mapping[str, str]
+    relatives: Mapping[str, str]
+    bound: Mapping[str, tuple[str, ...]]
+    references: Mapping[str, int | None]
+    removals: frozenset[str]
+    removal_texts: Mapping[str, str]
 
 
 def _whole_verified_chain(result: CorrectionPipelineResult) -> bool:

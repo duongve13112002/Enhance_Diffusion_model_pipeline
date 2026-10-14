@@ -78,6 +78,7 @@ from image_correction.images_edit_endpoint import (
     read_images_edit_upload,
 )
 from image_correction.local_editor import EditorBackendRegistry
+from image_correction.process_origin import PARENT_PACKAGE_ROOT, package_root
 from image_correction.qwen21_editor import (
     QWEN21_MAX_REFERENCE_IMAGES,
     Qwen21ReferenceEditBackend,
@@ -1542,9 +1543,8 @@ def test_launch_wire_carries_the_limits_to_the_worker_exactly(
         assert launch["reference_generation"] == limits(3).to_wire()
         launch["reference_generation"] = wire
     monkeypatch.setattr(worker.sys, "prefix", str(project_tmp / ".venv"))
-    monkeypatch.setattr(
-        worker, "__file__", str(project_tmp / "src/image_correction/editor_worker.py")
-    )
+    # As launched: the parent names its package root (``process_origin``).
+    monkeypatch.setenv(PARENT_PACKAGE_ROOT, str(package_root()))
     seen: list[Any] = []
 
     def capture(received: Any, *args: Any) -> int:

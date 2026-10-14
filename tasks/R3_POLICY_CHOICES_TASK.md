@@ -523,3 +523,40 @@ the per-file list from the profile: a run of `load_runtime_settings` on each loc
 acceptance update. What the next agent must do: PM review of the "PM decision pending user review" items; update the remaining docs once;
 fix the local profiles listed above; run the Ubuntu CI and the Windows+Ubuntu dispatch; a live SDXL warm run. What must not be repeated:
 the mutants, lint and focused tests above on these bytes.
+
+## Slice 12 (merge of r3-batch-20261011 e3f804c1, R3-COUNT-ROUTES 37f84502, into r3-policy-choices-20261014)
+
+`git merge --no-commit`; 17 conflicts resolved. Rule: both branches' keys stay; the count settings that R-256 moved to the top-level
+`count_verification` block (`automatic_count_pass`, `count_verifier_qualification`, `relative_count_method`) are taken from the batch
+branch and are no longer `correction.review` keys; this branch's `optional_check_policy` / `optional_violation_policy` stay in
+`correction.review`.
+- `config.py`: batch comment kept, the two optional policy fields appended. `candidate_coordinator.py`: `gemini_editor` (retries) and the
+  batch `count_verification` mapping both kept. `sam3_service.py` / `test_sam3_worker.py`: imports and tests of both sides.
+- 11 profiles: only the two policy lines remain from this side (count keys come from `count_verification`); `correction.example.yaml` keeps
+  the policy comment. A sweep loads every committed profile; the nine that do not load are overlays and case files (no runtime profile)
+  that need not load as one.
+- Goldens: `EXPECTED_PROFILE_DIGESTS` has nine profiles; all nine pins were recomputed with the test's own procedure from the merged
+  settings (`.tmp/repin.py`, deleted) and attributed in a comment.
+- Merge fallout fixed on this side: `result_gate.FinalResultDecision` checks "unverified editor-placed never passes" before the
+  reason-set check (error order only); `gpu_lease._marker_enter/_marker_exit` are atomic under the state lock (two waiters of one label
+  raced and left a `gpu-0.want-editor-<pid>` marker; new test
+  `test_concurrent_marker_entries_of_one_label_share_one_locked_marker` failed 3/3 on the old code).
+- Checks once on the merged bytes: ruff format/check and flake8 on 105 changed `.py` clean; mypy win32 and linux 290 files clean; focused
+  run via `test_slot.py -n 2` over 111 files (config, coordinator, count, warm, gpu-lease, service-info/qualification, golden, sam3,
+  precision): 6574 passed, 11 skipped, 52 failed, 1 error. After the two fixes above the failures in own code (editor_placed_gate 1,
+  gpu_lease_protocol 1 + 1 teardown error) pass; the rest also fail on a clean e3f804c1 copy (below).
+
+**Failures that also fail on a clean e3f804c1 copy** (`git archive e3f804c1` into `.tmp/clean`, project `.venv`, `-n 0`; the copy is deleted):
+
+| Node id | Clean e3f804c1 |
+|---|---|
+| `test_r3_precision_fix1.py::test_precision_identity_omission_refuses_at_construction` | fails (reproduced) |
+| `test_b3_cluster_smoke.py::test_b3_omitted_optional_correction_sam_budget_uses_schema_default[worker_startup_timeout_seconds]` | fails (reproduced) |
+| `test_b3_correction_setup.py::test_all_six_overlay_loaders_and_real_compositions` | errors (reproduced) |
+| `test_b3_correction_setup.py::test_binding_mismatch_still_refuses_before_store` | errors (reproduced) |
+| `test_b3_tls_qualifier.py::test_rehashed_listener_tampering_is_refused_through_composition[flux2-klein-images-edit-external_listener]` | fails (reproduced) |
+| `test_relative_count_method.py::test_the_coordinator_default_is_the_safe_method` | test absent on e3f804c1 (removed with the R-256 move) and in the merge |
+
+Also failing on a clean e3f804c1 copy (found by the wide run, not caused by this branch): `test_auto_reference_reader_inventory.py` 13
+(`count_route_reading.py` `read/_read` is not in `INVENTORY_EXPECTED`), `test_r3_precision_a2_fix1.py` 30 and
+`test_r3_precision_a2_followup.py` 5 (real-entrypoint startup tests).

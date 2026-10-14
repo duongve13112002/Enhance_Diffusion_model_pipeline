@@ -598,6 +598,27 @@ execution:
   warm_pool: null
   gpu_sharing: null
   save_artifacts: true
+# R-256 (R3-COUNT-ROUTES, decisions 313, 316, 317): the count verifier route of generation
+# and correction; see configs/services/correction.example.yaml. qualify_only: no route
+# attests until the user binds a passing report (decision 316(4)), so every COUNT
+# requirement ends completed_unverified meanwhile.
+count_verification:
+  route: vlm
+  use: qualify_only
+  qualification:
+    set_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+    min_cases: 60
+    max_false_attestations: 1
+    confidence: 0.95
+  enforcement:
+    generation: qualified_route
+    editor_placed_add: qualified_route
+  relative_count:
+    method: cross_check
+    source_counter: sam
+  sam:
+    max_count: 127
+    timeout_seconds: 300.0
 correction:
   support_preview:
     envelope_dilation_px: 8
@@ -669,8 +690,6 @@ correction:
     mode: automatic
     automatic_protected_evidence: deployment_attests_no_masks
     automatic_global_pass: completed_unverified_only
-    # Decision 304: production method B; see configs/services/correction.example.yaml.
-    relative_count_method: sam_cross_check
     optional_check_policy: block
     optional_violation_policy: block
     # Decision 295 F2: automatic REMOVE-k of a typed exact counted surplus; see

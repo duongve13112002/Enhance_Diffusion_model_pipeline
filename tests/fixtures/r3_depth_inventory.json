@@ -259,7 +259,7 @@
   },
   {
     "file": "candidate_coordinator.py",
-    "function": "_count_attested",
+    "function": "_final_count_plan",
     "parser": "loads_bounded",
     "ordinal": 1,
     "call": "loads_bounded(self._store.read_artifact(record.payload_artifact_id), object_pairs_hook=_reject_duplicate_keys, max_depth=MAX_STORED_JSON_DEPTH)",
@@ -636,6 +636,16 @@
     "bounded": true,
     "class": "BOUNDED",
     "reason": "Re-encoded subtree of the F4 stored authorization artifact, itself read by loads_bounded at MAX_STORED_JSON_DEPTH; the same ceiling bounds the revalidating PluralCandidateApproval parse (F-A4-1)."
+  },
+  {
+    "file": "count_route_reading.py",
+    "function": "stored_route_inputs",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(store.read_artifact(requests[0].artifact_id), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Stored REQUEST artifact of the job read behind the store artifact boundary; MAX_STORED_JSON_DEPTH bounds parsing before the count route reads its stored inputs (R3-COUNT-ROUTES slice 2b)."
   },
   {
     "file": "count_source.py",

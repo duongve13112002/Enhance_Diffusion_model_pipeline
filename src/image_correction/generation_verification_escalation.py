@@ -20,7 +20,7 @@ from image_correction.claude_escalation import (
     ClaudeEscalationController,
     escalation_controller_from_settings,
 )
-from image_correction.claude_settings import ClaudeEscalationTrigger
+from image_correction.claude_settings import ClaudeFallbackTrigger
 from image_correction.claude_visual_transport import (
     ClaudeVisualEscalationBinding,
     ClaudeVisualVerifierTransport,
@@ -84,7 +84,7 @@ class ClaudeGenerationEscalation:
     def per_request(self) -> bool:
         return self._controller.per_request("verification")
 
-    async def window_route(self, job_id: str) -> ClaudeEscalationTrigger | None:
+    async def window_route(self, job_id: str) -> ClaudeFallbackTrigger | None:
         return await self._controller.window_route(job_id, "verification")
 
     async def record_local(self, job_id: str, *, failed: bool) -> None:
@@ -103,7 +103,7 @@ class ClaudeGenerationEscalation:
         *,
         job_id: str,
         candidate_index: int,
-        trigger: ClaudeEscalationTrigger,
+        trigger: ClaudeFallbackTrigger,
         local_report: GenerationVerificationReport | None,
         local_error: VisualVerifierError | None,
         deadline_monotonic: float | None = None,
@@ -131,7 +131,9 @@ class ClaudeGenerationEscalation:
             self._controller.client,
             self._evidence,
             allow_cloud=True,
-            escalation=ClaudeVisualEscalationBinding(self._controller, job_id, trigger),
+            escalation=ClaudeVisualEscalationBinding(
+                self._controller, job_id, trigger, "verification"
+            ),
         )
         try:
             verifier = VisualVerifier(self._root, self._settings, transport)
@@ -161,7 +163,7 @@ class ClaudeGenerationEscalation:
         report: GenerationVerificationReport,
         job_id: str,
         candidate_index: int,
-        trigger: ClaudeEscalationTrigger,
+        trigger: ClaudeFallbackTrigger,
         local_report: GenerationVerificationReport | None,
         local_error: VisualVerifierError | None,
     ) -> GenerationVerificationReport:

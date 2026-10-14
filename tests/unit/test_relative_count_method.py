@@ -10,6 +10,7 @@ transport here is a labelled double, and no model, GPU or provider is used.
 from __future__ import annotations
 
 import base64
+import dataclasses
 import json
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -157,8 +158,13 @@ TRACKED = sorted(
 def test_every_tracked_profile_declares_method_b(path: str) -> None:
     # Pre-mortem 4.2: production and example profiles keep the certain default.
     resolved = load_runtime_settings(path, ROOT)
-    assert resolved.settings.correction is not None
-    assert resolved.settings.correction.review.relative_count_method == SAM_CROSS_CHECK
+    block = resolved.settings.count_verification
+    assert block is not None
+    assert (block.relative_count.method, block.relative_count.source_counter) == (
+        "cross_check",
+        "sam",
+    )
+    assert block.sam is not None and block.sam.max_count == 127
     assert candidate_settings_from_runtime(resolved).relative_count_method == SAM_CROSS_CHECK
 
 
@@ -168,7 +174,7 @@ def test_every_profile_declaring_a_method_is_checked() -> None:
         path.relative_to(ROOT).as_posix()
         for path in (ROOT / "configs").rglob("*.yaml")
         if not path.name.endswith(".local.yaml")
-        and "relative_count_method:" in path.read_text(encoding="utf-8")
+        and "method: cross_check" in path.read_text(encoding="utf-8")
     }
     assert declared == set(TRACKED)
 
@@ -176,23 +182,42 @@ def test_every_profile_declaring_a_method_is_checked() -> None:
 def test_the_method_is_required_never_a_hidden_default() -> None:
     # Pre-mortem 4.1: a profile without the key is refused, not given a source default.
     payload = _dev_payload()
-    del payload["correction"]["review"]["relative_count_method"]
-    with pytest.raises(ValidationError, match="relative_count_method"):
+    del payload["count_verification"]["relative_count"]
+    with pytest.raises(ValidationError, match="relative_count"):
+        RuntimeSettings.model_validate(payload)
+    payload = _dev_payload()
+    del payload["count_verification"]["relative_count"]["source_counter"]
+    with pytest.raises(ValidationError, match="source_counter belongs exactly"):
         RuntimeSettings.model_validate(payload)
 
 
-@pytest.mark.parametrize("value", ["", "SAM_CROSS_CHECK", "sam", "verified", None, True, 1])
+@pytest.mark.parametrize(
+    "value",
+    [
+        {"method": ""},
+        {"method": "sam_cross_check"},
+        {"method": "SAM_CROSS_CHECK"},
+        {"method": None},
+        {"method": True},
+        {"method": "unverified", "source_counter": "sam"},
+        {"method": "cross_check", "source_counter": "gemini"},
+        {"method": "cross_check", "source_counter": "vlm"},
+    ],
+)
 def test_an_unknown_method_is_refused_by_the_config(value: Any) -> None:
+    # The last row (ATK-QUANT-06, decision 317(3)): the source counter equals the route.
     payload = _dev_payload()
-    payload["correction"]["review"]["relative_count_method"] = value
-    with pytest.raises(ValidationError, match="relative_count_method"):
+    payload["count_verification"]["relative_count"] = value
+    with pytest.raises(ValidationError, match="relative_count"):
         RuntimeSettings.model_validate(payload)
 
 
 @pytest.mark.parametrize("value", [UNVERIFIED, SAM_CROSS_CHECK])
 def test_a_method_override_reaches_the_coordinator(value: str) -> None:
     payload = _dev_payload()
-    payload["correction"]["review"]["relative_count_method"] = value
+    if value == UNVERIFIED:
+        payload["count_verification"]["relative_count"] = {"method": "unverified"}
+        del payload["count_verification"]["sam"]
     resolved = replace(
         load_runtime_settings("configs/dev.yaml", ROOT),
         settings=RuntimeSettings.model_validate(payload),
@@ -206,11 +231,12 @@ def test_the_coordinator_refuses_an_unknown_method(value: Any) -> None:
         automatic_settings(SERVICE, relative_count_method=value)
 
 
-def test_the_coordinator_default_is_the_safe_method() -> None:
-    # Safety-bound: a coordinator built without the runtime mapping never attests (method A).
-    assert CandidateCoordinatorSettings.__dataclass_fields__["relative_count_method"].default == (
-        UNVERIFIED
-    )
+def test_the_coordinator_method_has_no_default() -> None:
+    # Since 347b63ee the method is required: a coordinator built without the runtime mapping
+    # is refused rather than given a hidden default; the source counter defaults to none.
+    fields = CandidateCoordinatorSettings.__dataclass_fields__
+    assert fields["relative_count_method"].default is dataclasses.MISSING
+    assert fields["source_counter"].default is None
 
 
 # --- the cross-check (decision 304, pre-mortem 2.x) -------------------------------------------
@@ -1081,8 +1107,16 @@ def test_stored_records_refuse_a_malformed_set_and_a_persons_evidence() -> None:
     for damaged in (None, [], {"count_sources": "x"}, {"count_sources": [{"count": 3}]}):
         assert stored_records(damaged) is None
     binding = CountBinding(CUPS, True)
-    kwargs = {"job_id": "job-1", "source_sha256": SOURCE, "automatic_reviewer_id": "automatic-mode"}
+    kwargs = {
+        "job_id": "job-1",
+        "source_sha256": SOURCE,
+        "automatic_reviewer_id": "automatic-mode",
+        "method": SAM_CROSS_CHECK,
+    }
     assert stored_count_source(evidence, "q1", binding, **kwargs) == 3
+    # Method A, or method B of another counter, never reads a SAM record.
+    for method in (UNVERIFIED, "vlm_cross_check", "claude_cross_check"):
+        assert stored_count_source(evidence, "q1", binding, **(kwargs | {"method": method})) is None
     person = stored_evidence(good, reviewed_by="operator-1")
     assert stored_count_source(person, "q1", binding, **kwargs) is None
     for other in (
@@ -1122,6 +1156,50 @@ def test_references_come_only_from_bound_counted_records_under_method_b() -> Non
         assert count_source_references(SAM_CROSS_CHECK, (doubt,), **kwargs) == {}
     twice = (good, record(requirement_id=requirement_id, count=4))
     assert count_source_references(SAM_CROSS_CHECK, twice, **kwargs) == {}
+
+
+def test_a_vlm_or_claude_reference_reads_only_its_own_counter_identity() -> None:
+    from test_count_source_counter import CLAUDE, VLM, counter_record
+
+    from image_correction.count_source import (
+        CLAUDE_CROSS_CHECK,
+        VLM_CROSS_CHECK,
+        SourceCounterIdentity,
+    )
+
+    plan = real_plan()
+    ((requirement_id, entity),) = plan_relative_targets(plan)
+    kwargs = {"job_id": "job-1", "source_sha256": SOURCE, "plan": plan}
+    for method, identity in ((VLM_CROSS_CHECK, VLM), (CLAUDE_CROSS_CHECK, CLAUDE)):
+        good = counter_record((requirement_id, entity), identity=identity, source_sha256=SOURCE)
+        assert count_source_references(method, (good,), **kwargs, counter=identity) == {
+            requirement_id: 2
+        }
+        for other in (
+            None,
+            SourceCounterIdentity(identity.kind, "3" * 64),
+            CLAUDE if identity is VLM else VLM,
+        ):
+            assert count_source_references(method, (good,), **kwargs, counter=other) == {}
+        # A SAM method never reads a counter record, nor a counter method a SAM record.
+        assert count_source_references(SAM_CROSS_CHECK, (good,), **kwargs) == {}
+        sam = record(requirement_id=requirement_id)
+        assert count_source_references(method, (sam,), **kwargs, counter=identity) == {}
+        # F4 holds the same rule over the stored grant.
+        evidence = stored_evidence(good)
+        binding = CountBinding((entity,), True)
+        stored = {
+            "job_id": "job-1",
+            "source_sha256": SOURCE,
+            "automatic_reviewer_id": "automatic-mode",
+            "method": method,
+        }
+        assert (
+            stored_count_source(evidence, requirement_id, binding, **stored, counter=identity) == 2
+        )
+        assert (
+            stored_count_source(evidence, requirement_id, binding, **stored, counter=None) is None
+        )
 
 
 def test_only_a_single_entity_source_count_is_a_target() -> None:
@@ -1230,6 +1308,80 @@ async def test_method_b_stores_one_sam_count_in_the_hash_bound_grant(
         )
         assert [(entry.reused, entry.count) for entry in reused] == [(True, 1)]
         assert sam.calls == 2
+    finally:
+        await h.runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_a_vlm_source_counter_stores_its_record_and_f1_reads_only_its_identity(
+    project_tmp: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from test_count_source_counter import VLM, Client, vlm_counter
+
+    from image_correction.count_source import VLM_CROSS_CHECK
+
+    h = await planned_b(project_tmp, project_root, monkeypatch)
+    _inject_target(monkeypatch)
+    # Labelled: the harness profile binds method B with SAM; the method token is switched
+    # to the vlm counter's so the operator dispatches to the composed counter.
+    monkeypatch.setattr(operator_module, "relative_count_method", lambda _block: VLM_CROSS_CHECK)
+    client = Client({"cups": 3})
+    sam = SamDouble(count=1)
+    try:
+        result = operator_module.register_automatic_plan(
+            h.composition,
+            h.parent_id,
+            evaluated_at=datetime.now(UTC),
+            sam_executor=sam,
+            source_counter=vlm_counter(client),
+        )
+        # The SAM preview only: the SOURCE count is the vlm counter's one call.
+        assert sam.calls == 1 and len(client.prompts) == 1
+        stored = h.composition.registry.resolve(result.authorization_ids[0], actor_id="actor-1")
+        evidence = stored.support_request.evidence
+        assert evidence is not None
+        (item,) = evidence.count_sources
+        assert (item.counter, item.counter_identity_sha256, item.status, item.count) == (
+            "vlm",
+            VLM.sha256,
+            "counted",
+            3,
+        )
+        assert item.source_sha256 == evidence.source_sha256 and item.sam_provenance is None
+        # No counter composed for the method's kind records nothing.
+        job = h.runtime.store.get_job(h.parent_id)
+        common: dict[str, Any] = {
+            "plan": stored.support_request.reviewed_plan.plan,
+            "plan_sha256": stored.support_request.reviewed_plan.provenance.plan_sha256,
+            "source_sha256": evidence.source_sha256,
+            "source_image_id": evidence.source_image_id,
+            "source_bytes": h.source,
+            "width": SIDE,
+            "height": SIDE,
+            "routes": (ROUTE,),
+            "sam_executor": sam,
+            "evaluated_at": datetime.now(UTC),
+        }
+        assert operator_module._relative_count_sources(h.composition, job, **common) == ()
+        # Decision 305.3: the same counter reuses the stored record with no call.
+        source_image = operator_module.SourceImage(
+            image_id=evidence.source_image_id,
+            sha256=evidence.source_sha256,
+            media_type="image/png",
+            width=SIDE,
+            height=SIDE,
+            path=project_tmp / "unused.png",
+            data=h.source,
+        )
+        reused = operator_module._relative_count_sources(
+            h.composition,
+            job,
+            **common,
+            source_counter=vlm_counter(client),
+            source_image=source_image,
+        )
+        assert [(entry.reused, entry.count) for entry in reused] == [(True, 3)]
+        assert len(client.prompts) == 1
     finally:
         await h.runtime.close()
 

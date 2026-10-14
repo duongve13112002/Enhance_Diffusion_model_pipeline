@@ -45,10 +45,15 @@ class ClaudeUsdCall:
     input_tokens_upper: int
     max_output_tokens: int
     us_inference: bool
+    # HTTP attempts one logical call may make: 1 + ``claude.sdk_max_retries`` (decision
+    # 321(2)); invisible SDK retries are reserved, as calls and USD, before the first one.
+    attempts: int = 1
 
     def __post_init__(self) -> None:
         if (
             not isinstance(self.model_id, str)
+            or type(self.attempts) is not int
+            or self.attempts < 1
             or type(self.input_tokens_upper) is not int
             or type(self.max_output_tokens) is not int
             or type(self.us_inference) is not bool
@@ -181,7 +186,25 @@ def settled_cost(
 
 def worst_case_cost(price: ClaudeUsdModelPrice, call: ClaudeUsdCall) -> Fraction:
     """Dearest cost the call can reach: every input token at the dearest input-side price
-    of its tier plus ``max_output_tokens`` (thinking included) at the output price."""
+    of its tier plus ``max_output_tokens`` (thinking included) at the output price, for each
+    of its ``attempts`` (decision 321(2))."""
+
+    return attempt_worst_case(price, call) * call.attempts
+
+
+def retry_reserve_cost(price: ClaudeUsdModelPrice, call: ClaudeUsdCall) -> Fraction:
+    """What a settled call still holds for its possible invisible SDK retries.
+
+    The receipt's usage is the final attempt's only; an earlier attempt the SDK retried may
+    have been billed too (a timeout after the server accepted it), so each one stays at its
+    worst case (decision 321(2)). Zero when the profile allows no retries.
+    """
+
+    return attempt_worst_case(price, call) * (call.attempts - 1)
+
+
+def attempt_worst_case(price: ClaudeUsdModelPrice, call: ClaudeUsdCall) -> Fraction:
+    """The worst case of one HTTP attempt of ``call``."""
 
     tier = _pick_tier(price, call.input_tokens_upper)
     dearest_input = max(

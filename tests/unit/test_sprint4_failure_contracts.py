@@ -102,6 +102,7 @@ from image_correction.local_editor import (
     EditorWorkItem,
     LocalEditorError,
 )
+from image_correction.process_origin import PARENT_PACKAGE_ROOT, package_root
 from image_correction.sam3_contracts import SamQuery, SamRequest, SamWorkItem
 from tests.config_factories import (
     make_correction_api_limits,
@@ -899,9 +900,8 @@ def test_worker_generation_success_and_oom_are_framed_and_cleanup_bound(
         def unload(self) -> None:
             state["unloads"] += 1
 
-    monkeypatch.setattr(
-        worker_module, "__file__", str(project_tmp / "src/image_correction/editor_worker.py")
-    )
+    # As launched: the parent names its package root (``process_origin``).
+    monkeypatch.setenv(PARENT_PACKAGE_ROOT, str(package_root()))
     monkeypatch.setattr(worker_module.sys, "prefix", str(project_tmp / ".venv"))
     monkeypatch.setattr(worker_module.sys, "base_prefix", str(project_tmp / "base"))
     monkeypatch.setattr(local_module, "EditorBackendRegistry", FakeRegistry)

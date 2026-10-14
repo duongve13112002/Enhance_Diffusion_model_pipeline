@@ -2040,6 +2040,27 @@ execution:
   warm_pool: null
   gpu_sharing: null
   save_artifacts: true
+# R-256 (R3-COUNT-ROUTES, decisions 313, 316, 317): the count verifier route of generation
+# and correction; see configs/services/correction.example.yaml. qualify_only: no route
+# attests until the user binds a passing report (decision 316(4)), so every COUNT
+# requirement ends completed_unverified meanwhile.
+count_verification:
+  route: vlm
+  use: qualify_only
+  qualification:
+    set_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+    min_cases: 60
+    max_false_attestations: 1
+    confidence: 0.95
+  enforcement:
+    generation: qualified_route
+    editor_placed_add: qualified_route
+  relative_count:
+    method: cross_check
+    source_counter: sam
+  sam:
+    max_count: 127
+    timeout_seconds: 300.0
 correction:
   support_preview:
     envelope_dilation_px: 8
@@ -2115,15 +2136,6 @@ correction:
     mode: automatic
     automatic_protected_evidence: deployment_attests_no_masks
     automatic_global_pass: completed_unverified_only
-    # R-073 (decision 308): the 8 GB count-verifier qualification thresholds; register the
-    # confirmed set digest before the run (see configs/services/correction.example.yaml).
-    count_verifier_qualification:
-      set_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
-      min_cases: 60
-      max_false_attestations: 1
-      confidence: 0.95
-    # Decision 304: production method B; see configs/services/correction.example.yaml.
-    relative_count_method: sam_cross_check
     optional_check_policy: block
     optional_violation_policy: block
     # R-193..R-195 (decision 264): automatic ADD placement; selections are recorded as
@@ -2340,6 +2352,9 @@ correction:
 claude:
   enabled: true
   model_id: claude-haiku-5-5
+  # Decision 316(3): the approved Claude identities; client, escalation and count models
+  # must each be one of these and have a USD price row.
+  approved_model_ids: [claude-haiku-5-5]
   api_key_file: ./.secrets/claude.api-key
   base_url: null
   request_timeout_seconds: 120.0
@@ -2402,6 +2417,10 @@ claude:
       prompt_enhancement:
         enabled: false
       verification:
+        enabled: false
+      # R-256 primary Claude count route (label primary_count_route); on exactly when
+      # count_verification uses claude.
+      count:
         enabled: false
       audit:
         enabled: false

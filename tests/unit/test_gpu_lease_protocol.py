@@ -160,3 +160,32 @@ def test_a_label_outside_the_grammar_is_never_read_as_a_path(label: str) -> None
 def test_invalid_labels_are_refused(label: str) -> None:
     with pytest.raises(ValueError, match="label"):
         GpuLeasePolicy("host_lease", Path("."), 1.0, label=label)
+
+
+def test_concurrent_marker_entries_of_one_label_share_one_locked_marker(
+    project_tmp: Path,
+) -> None:
+    peer = manager(project_tmp, "editor")
+    count = 8
+    barrier = threading.Barrier(count)
+
+    def enter() -> None:
+        barrier.wait(timeout=10)
+        peer._marker_enter((0,))
+
+    threads = [threading.Thread(target=enter) for _ in range(count)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=10)
+    holder = manager(project_tmp, "sam3")
+    assert [p.name for p in project_tmp.iterdir() if ".want-" in p.name] == [
+        f"gpu-0.want-editor-{os.getpid()}"
+    ]
+    assert peer._markers[0][1] == count and peer._markers[0][0] is not None
+    # The single entry holds the OS lock: a live waiter, not a stale marker.
+    assert holder.waiting_peers((0,)) == ("editor",)
+    for _ in range(count):
+        peer._marker_exit((0,))
+    assert [p.name for p in project_tmp.iterdir() if ".want-" in p.name] == []
+    assert peer._markers == {}

@@ -5858,8 +5858,8 @@ class CountVerifierQualificationSettings(FrozenConfigModel):
     case), at most ``max_false_attestations`` false attestations over all the probes (N,
     N-1, N+1), an absolute count with no rounding, no failed call and at least one negative
     probe. The per-kind breakdown and the one-sided Clopper-Pearson bound at ``confidence``
-    are reported beside it, not gated. ``count_verified`` also needs ``report_path`` and
-    ``report_sha256``, which load verifies (``count_qualification.verified_route``).
+    are reported beside it, not gated. ``use: attest`` (R-256) also needs ``report_path``
+    and ``report_sha256``, which load verifies (``count_qualification.verified_route``).
     """
 
     set_sha256: Sha256Digest
@@ -5881,7 +5881,211 @@ class CountVerifierQualificationSettings(FrozenConfigModel):
     def validate_report_binding(self) -> CountVerifierQualificationSettings:
         if (self.report_path is None) != (self.report_sha256 is None):
             raise ValueError(
-                "count_verifier_qualification report_path and report_sha256 go together"
+                "count_verification.qualification report_path and report_sha256 go together"
+            )
+        return self
+
+
+# R3-COUNT-ROUTES (decisions 313, 316, 317, R-256): the count verifier is a configured route.
+CountRouteKind = Literal["vlm", "claude", "sam", "agreement", "none"]
+CountCounterKind = Literal["vlm", "claude", "sam"]
+COUNT_COUNTER_KINDS: Final[tuple[CountCounterKind, ...]] = ("vlm", "claude", "sam")
+CountEnforcement = Literal["qualified_route", "verifier_status"]
+# Protocol-bound: ``SamQuery.max_candidates`` accepts at most 128 and a count query asks for
+# ``max_count + 1`` candidates (cap+1 sentinel), so ``max_count`` is at most 127.
+SAM_COUNT_MAX: Final = 127
+# Protocol-bound: ``SamRequest.timeout_seconds`` accepts at most 600 s.
+SAM_COUNT_TIMEOUT_MAX: Final = 600.0
+# Protocol-bound: the routes whose candidate reading production jobs can make (every route
+# but ``none``, which never attests).
+COUNT_ATTEST_READER_ROUTES: Final[frozenset[str]] = frozenset({"vlm", "claude", "sam", "agreement"})
+LEGACY_COUNT_REVIEW_KEYS: Final = (
+    "automatic_count_pass",
+    "count_verifier_qualification",
+    "relative_count_method",
+)
+
+
+class CountRouteEnforcementSettings(FrozenConfigModel):
+    """Decision 317(1): whether generation and editor-placed ADD need the qualified route.
+
+    ``qualified_route`` (every committed profile) passes a COUNT row only through the
+    configured route's attestation. ``verifier_status`` keeps the verifier's own status for
+    that path (an experiment option); every pass through it records
+    ``count_basis: verifier_status_unqualified``. Correction F4 has no such option (R-073).
+    """
+
+    generation: CountEnforcement
+    editor_placed_add: CountEnforcement
+
+
+class RelativeCountSettings(FrozenConfigModel):
+    """Decisions 304, 317(3): how a relative COUNT or a T2 removal is verified.
+
+    ``cross_check`` (method B) passes only when ``source_counter``, a counter other than the
+    route (and its agreement members), reads the same SOURCE count M >= 1 as the route;
+    ``unverified`` (method A) always ends unverified and names no counter.
+    """
+
+    method: Literal["cross_check", "unverified"]
+    source_counter: CountCounterKind | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @model_validator(mode="after")
+    def validate_counter(self) -> RelativeCountSettings:
+        if (self.method == "cross_check") != (self.source_counter is not None):
+            raise ValueError("relative_count source_counter belongs exactly to method cross_check")
+        return self
+
+
+class ClaudeCountRouteSettings(FrozenConfigModel):
+    """Decision 316(3): Claude as a primary, labelled, ledger-budgeted count reader."""
+
+    # The configured Claude client model; it must be ``claude.model_id`` and priced.
+    model_id: StrictStr = Field(pattern=r"^claude-[a-z0-9.-]{3,64}$")
+    # Paid count attempts of one job (each call reserves 1 + claude.sdk_max_retries,
+    # decision 321(2)); also bounded by the escalation ledger's per-job cap.
+    max_calls_per_job: StrictInt = Field(ge=1)
+    timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+
+
+class SamCountRouteSettings(FrozenConfigModel):
+    """SAM 3 instance counts: method B's SOURCE counter, and the ``sam`` route's reader with
+    its English-concept call (decision 316(5), ``sam_count_route``).
+
+    A count query asks for ``max_count + 1`` candidates; more than ``max_count`` detections
+    is ``over_limit`` (no reading), so a truncated answer never counts.
+    """
+
+    max_count: StrictInt = Field(ge=1, le=SAM_COUNT_MAX)
+    timeout_seconds: StrictFloat = Field(gt=0.0, le=SAM_COUNT_TIMEOUT_MAX, allow_inf_nan=False)
+    # The VLM English-concept call of one ENTITY text (``SAM_CONCEPT_EN_V01``). Required when
+    # SAM reads the candidate count (route ``sam`` or an agreement member); a SAM block used
+    # only as method B's SOURCE counter makes no concept call and leaves it out.
+    concept_timeout_seconds: StrictFloat | None = Field(
+        default=None,
+        gt=0.0,
+        le=SAM_COUNT_TIMEOUT_MAX,
+        allow_inf_nan=False,
+        exclude_if=lambda value: value is None,
+    )
+    # The concept copy guard (rule ``entity_copy_v1``): a converted phrase within this edit
+    # distance (casefolded, accents stripped) of a word of a claim that cannot read English
+    # is refused, and with English among the claim's languages its 0 reading never attests
+    # absence. Present exactly with ``concept_timeout_seconds``.
+    concept_copy_max_distance: StrictInt | None = Field(
+        default=None, ge=0, exclude_if=lambda value: value is None
+    )
+
+    @model_validator(mode="after")
+    def validate_concept(self) -> SamCountRouteSettings:
+        if (self.concept_timeout_seconds is None) != (self.concept_copy_max_distance is None):
+            raise ValueError(
+                "count_verification.sam.concept_copy_max_distance belongs exactly with "
+                "concept_timeout_seconds (the English-concept call)"
+            )
+        return self
+
+
+class AgreementCountRouteSettings(FrozenConfigModel):
+    """Two independent counters must both read the application's total."""
+
+    members: tuple[CountCounterKind, CountCounterKind]
+
+    @field_validator("members")
+    @classmethod
+    def distinct_members(
+        cls, value: tuple[CountCounterKind, CountCounterKind]
+    ) -> tuple[CountCounterKind, CountCounterKind]:
+        if value[0] == value[1]:
+            raise ValueError("agreement members must be two distinct counters")
+        return value
+
+
+class CountVerificationSettings(FrozenConfigModel):
+    """R-256: the one count-verifier block of generation and correction (R3-COUNT-ROUTES).
+
+    ``route: none`` skips count checks (316(2)): no route call and no qualification; every
+    COUNT requirement ends ``completed_unverified``. Any other route needs ``use`` and the
+    ``qualification`` block: ``qualify_only`` declares the route for the qualification runner
+    only (jobs make no route call and end unverified); ``attest`` binds a passing report of
+    exactly this route (R-073), verified at load (``count_qualification.verified_route``).
+    The sub-blocks are present exactly for the counters the route or the relative source
+    counter uses.
+    """
+
+    route: CountRouteKind
+    use: Literal["attest", "qualify_only"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    qualification: CountVerifierQualificationSettings | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    enforcement: CountRouteEnforcementSettings
+    relative_count: RelativeCountSettings
+    claude: ClaudeCountRouteSettings | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    sam: SamCountRouteSettings | None = Field(default=None, exclude_if=lambda value: value is None)
+    agreement: AgreementCountRouteSettings | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    def counters(self) -> tuple[CountCounterKind, ...]:
+        """The counters that read the candidate count (empty for ``none``)."""
+
+        if self.route == "none":
+            return ()
+        if self.route == "agreement":
+            return () if self.agreement is None else self.agreement.members
+        return (self.route,)
+
+    def source_counter(self) -> CountCounterKind | None:
+        """Method B's independent SOURCE counter, or ``None`` (method A or ``none``)."""
+
+        if self.route == "none":
+            return None
+        return self.relative_count.source_counter
+
+    @model_validator(mode="after")
+    def validate_route(self) -> CountVerificationSettings:
+        if self.route == "none":
+            if self.use is not None or self.qualification is not None:
+                raise ValueError("count route none takes no use or qualification")
+            if self.relative_count.method != "unverified":
+                raise ValueError("count route none runs no count check: relative method unverified")
+        else:
+            if self.use is None or self.qualification is None:
+                raise ValueError(f"count route {self.route} requires use and qualification")
+            bound = self.qualification.report_path is not None
+            if (self.use == "attest") != bound:
+                raise ValueError(
+                    "count route use attest requires the qualification report binding "
+                    "(report_path, report_sha256), and only it"
+                )
+        if (self.route == "agreement") != (self.agreement is not None):
+            raise ValueError("the agreement block belongs exactly to route agreement")
+        counters = self.counters()
+        source = self.source_counter()
+        if source is not None and source in counters:
+            raise ValueError(
+                "relative_count source_counter must differ from the route and its agreement "
+                "members (decision 317(3))"
+            )
+        needed = {*counters, *(() if source is None else (source,))}
+        for kind in ("claude", "sam"):
+            if (kind in needed) != (getattr(self, kind) is not None):
+                raise ValueError(
+                    f"the {kind} block belongs exactly to a route, agreement member or "
+                    f"source counter {kind}"
+                )
+        if self.sam is not None and ("sam" in counters) != (
+            self.sam.concept_timeout_seconds is not None
+        ):
+            raise ValueError(
+                "count_verification.sam.concept_timeout_seconds belongs exactly to a sam "
+                "route or agreement member (the English-concept call, decision 316(5))"
             )
         return self
 
@@ -5904,25 +6108,8 @@ class CorrectionReviewSettings(FrozenConfigModel):
     automatic_global_pass: Literal["completed_unverified_only", "structure_verified"] | None = (
         Field(default=None, exclude_if=lambda value: value is None)
     )
-    # Decision 295 F4 (R-073): ``count_verified`` lets a passed result whose every COUNT check
-    # is a typed match skip the human final count (G17), only with a bound, passing
-    # qualification report of the configured verifier route (``count_verifier_qualification``).
-    # Optional in automatic mode; absent behaves as ``completed_unverified_only``.
-    automatic_count_pass: Literal["completed_unverified_only", "count_verified"] | None = Field(
-        default=None, exclude_if=lambda value: value is None
-    )
-    # R-073 (R3-COUNT-VERIFIER-QUAL): the registered set, thresholds and, for
-    # ``count_verified``, the report binding. Absent leaves the dump and digest unchanged.
-    count_verifier_qualification: CountVerifierQualificationSettings | None = Field(
-        default=None, exclude_if=lambda value: value is None
-    )
-    # Decision 304 (R-253): how a relative COUNT ("add two more mugs") is verified; every
-    # profile declares it. ``sam_cross_check`` (B, the production method): an independent
-    # SAM count of the source entity must equal the verifier's SOURCE count M (at least
-    # one) and the candidate count must be M + k; any doubt is unverifiable. It spends one
-    # SAM call at automatic authorization, only under ``count_verified``. ``unverified``
-    # (A, evaluation baseline): no extra call, and the form always ends unverified.
-    relative_count_method: Literal["sam_cross_check", "unverified"]
+    # The final-count policy (decision 295 F4), the qualification (R-073) and the relative
+    # method (decision 304) live in the top-level ``count_verification`` block (R-256).
     # R3-POLICY-CHOICES (decisions 315, 319(3)): how an optional check that the verifier
     # could not read, or that failed, weighs on the final status. ``block`` (today) sends
     # the result to review; ``advisory`` lets it pass as a distinct, labelled advisory
@@ -5938,6 +6125,19 @@ class CorrectionReviewSettings(FrozenConfigModel):
     automatic_count_removal: AutomaticCountRemovalSettings | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def refuse_legacy_count_keys(cls, value: object) -> object:
+        # Moved, never mapped silently (R3-COUNT-ROUTES migration).
+        if isinstance(value, Mapping):
+            present = [key for key in LEGACY_COUNT_REVIEW_KEYS if key in value]
+            if present:
+                raise ValueError(
+                    f"correction.review {', '.join(present)} moved to the top-level "
+                    "count_verification block (route, use, qualification, relative_count)"
+                )
+        return value
 
     @model_validator(mode="after")
     def validate_automatic_keys(self) -> CorrectionReviewSettings:
@@ -5959,20 +6159,8 @@ class CorrectionReviewSettings(FrozenConfigModel):
                     "automatic review requires automatic_protected_evidence and "
                     "automatic_global_pass"
                 )
-        elif any(value is not None for value in (*automatic_keys, self.automatic_count_pass)):
+        elif any(value is not None for value in automatic_keys):
             raise ValueError("automatic_* review settings require review mode automatic")
-        qualification = self.count_verifier_qualification
-        bound = qualification is not None and qualification.report_path is not None
-        if self.automatic_count_pass == "count_verified" and not bound:
-            raise ValueError(
-                "automatic_count_pass count_verified requires "
-                "count_verifier_qualification.report_path and report_sha256"
-            )
-        if bound and self.automatic_count_pass != "count_verified":
-            raise ValueError(
-                "count_verifier_qualification report binding requires "
-                "automatic_count_pass count_verified"
-            )
         return self
 
 
@@ -6980,6 +7168,7 @@ STANDALONE_SECTIONS: Mapping[str, frozenset[str]] = MappingProxyType(
         "correction": frozenset(
             {
                 "correction",
+                "count_verification",
                 "requirement_planner",
                 "vision",
                 "segmentation",
@@ -7816,6 +8005,11 @@ class RuntimeSettings(FrozenConfigModel):
     # standalone service profile forbids the section and carries the inert placeholder.
     execution: ExecutionSettings = Field(default_factory=_standalone_execution_placeholder)
     correction: CorrectionSettings | None = None
+    # R-256 (R3-COUNT-ROUTES): the count verifier route of generation and correction; every
+    # profile with either declares it (no hidden default).
+    count_verification: CountVerificationSettings | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     # R2 WP9: evaluation-only Gemini diagnostic arm. ``load_runtime_settings``
     # requires every YAML profile to declare it (null or an explicit block).
     vlm_diagnostic: VlmDiagnosticSettings | None = None
@@ -8496,6 +8690,98 @@ class RuntimeSettings(FrozenConfigModel):
         self._validate_generation_enhancement()
         self._validate_generation_reference_verification()
         self._validate_generation_pipeline_enabled()
+        return self
+
+    # Defined after require_configured_qwen_profile so a missing vision profile is
+    # reported by its general check first; this one names only count-route gaps.
+    @model_validator(mode="after")
+    def validate_count_verification(self) -> RuntimeSettings:
+        """R-256: the count route block is explicit and its counters are configured.
+
+        A ``vlm`` counter needs a vision profile and, under ``use: attest``, the local
+        observation-first verifier (``verification`` with ``qwen``, observation_first_v1; a
+        Claude verifier is route ``claude``); a ``claude`` counter is the enabled Claude
+        client's own, priced model; a ``sam`` counter needs segmentation and the vision
+        profile of its English-concept call (decision 316(5)).
+        """
+
+        block = self.count_verification
+        if block is None:
+            if self.generation_pipeline is not None or self.correction is not None:
+                raise ValueError(
+                    "count_verification is required with generation_pipeline or correction "
+                    "(route vlm | claude | sam | agreement | none)"
+                )
+            return self
+        counters = {*block.counters()}
+        source = block.source_counter()
+        if source is not None:
+            counters.add(source)
+        if ("vlm" in counters or "sam" in counters) and self.vision is None:
+            raise ValueError("a vlm or sam count counter needs the vision profile")
+        # Only an attesting vlm counter must be the observation-first verifier here; a
+        # qualify_only profile may run another verifier (the runner's route_identity
+        # refuses to qualify it, and nothing attests without a bound report).
+        if (
+            "vlm" in counters
+            and block.use == "attest"
+            and (
+                self.verification.provider_id != "qwen"
+                or self.verification.protocol != "observation_first_v1"
+            )
+        ):
+            raise ValueError(
+                "a vlm count counter is the local qwen observation_first_v1 verifier "
+                "(a Claude verifier is count route claude)"
+            )
+        if "sam" in counters and self.segmentation is None:
+            raise ValueError("a sam count counter needs the segmentation block")
+        if "sam" in block.counters():
+            # The thresholds are part of the qualified identity (design section 2), so a
+            # reading route takes them from the profile, never from a source default.
+            segmentation = self.require_segmentation()
+            if not {"instance_threshold", "mask_threshold"} <= segmentation.model_fields_set:
+                raise ValueError(
+                    "a sam count route needs segmentation.instance_threshold and "
+                    "mask_threshold stated in the profile"
+                )
+            # The English concept is converted by the configured local VLM (316(5)).
+            if self.verification.provider_id != "qwen":
+                raise ValueError(
+                    "a sam count route converts its English concept with the local qwen "
+                    "verification VLM"
+                )
+        claude = self.claude
+        count_role = claude is not None and claude.escalation.roles.count.enabled
+        if block.claude is not None:
+            if claude is None or not claude.enabled:
+                raise ValueError("a claude count counter needs the enabled claude block")
+            # Equal to the enabled client model, so ClaudeSettings has already checked it is
+            # approved and priced, and validate_claude_boundary that policy.allow_cloud is on.
+            if block.claude.model_id != claude.model_id:
+                raise ValueError("count_verification.claude.model_id must be claude.model_id")
+            escalation = claude.escalation
+            if not (escalation.enabled and count_role):
+                raise ValueError(
+                    "a claude count counter needs claude.escalation enabled with "
+                    "roles.count (the labelled primary_count_route budget)"
+                )
+            if block.claude.max_calls_per_job > escalation.budget.max_calls_per_job:
+                raise ValueError(
+                    "count_verification.claude.max_calls_per_job exceeds the Claude ledger's "
+                    "per-job cap"
+                )
+            # Decision 321(2): the ledger reserves 1 + sdk_max_retries attempts per call.
+            if block.claude.max_calls_per_job < claude.attempts_per_call:
+                raise ValueError(
+                    "count_verification.claude.max_calls_per_job cannot hold one call with "
+                    "claude.sdk_max_retries"
+                )
+        elif count_role:
+            raise ValueError(
+                "claude.escalation.roles.count is on but no count route, agreement member or "
+                "source counter is claude"
+            )
         return self
 
     def _validate_generation_reference_verification(self) -> None:
@@ -9746,20 +10032,23 @@ def _verify_preservation_metrics(settings: RuntimeSettings, project_paths: Proje
 
 
 def _verify_count_qualification(settings: RuntimeSettings, project_paths: ProjectPaths) -> None:
-    """Fail at load unless ``count_verified`` presents a bound, passing report (R-073).
+    """Fail at load unless ``use: attest`` presents a bound, passing report (R-073, R-256).
 
     Checked here as well as in the validator: ``model_copy`` and ``model_construct`` bypass
     validators, so the gate never trusts the literal alone.
     """
 
-    correction = settings.correction
-    if correction is None or correction.review.automatic_count_pass != "count_verified":
+    block = settings.count_verification
+    if block is None or block.use != "attest":
         return
-    label = "correction.review.count_verifier_qualification"
-    qualification = correction.review.count_verifier_qualification
+    label = "count_verification"
+    qualification = block.qualification
     if qualification is None or qualification.report_path is None:
+        raise ConfigurationError(f"{label}: use attest requires a bound qualification report")
+    if block.route not in COUNT_ATTEST_READER_ROUTES:
+        # Never a profile that loads as attesting while no job can read its route.
         raise ConfigurationError(
-            f"{label}: automatic_count_pass count_verified requires a bound qualification report"
+            f"{label}: count route {block.route} has no production reader; use qualify_only"
         )
     from image_correction.count_qualification import CountQualificationError, verified_route
 

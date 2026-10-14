@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import re
 import struct
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -29,6 +30,36 @@ MAX_GENERATION = 2**63 - 1
 
 class WorkerProtocolError(RuntimeError):
     """A generation-fatal protocol violation with no untrusted error text."""
+
+
+# Protocol-bound: a failure diagnostic names classes and a code only, never a message or
+# payload: ``Class[:code][<-CauseClass]``.
+_NAME = r"[A-Za-z_][A-Za-z0-9_]{0,63}"
+_CODE = re.compile(r"[a-z_]{1,64}")
+_DIAGNOSTIC = re.compile(rf"{_NAME}(?::[a-z_]{{1,64}})?(?:<-{_NAME})?")
+UNNAMED_DIAGNOSTIC = "unnamed"
+
+
+def failure_diagnostic(error: BaseException) -> str:
+    """The class, bounded code and cause class of a failure, for operator logs only."""
+
+    text = type(error).__name__
+    code = getattr(error, "code", None)
+    if isinstance(code, str) and _CODE.fullmatch(code):
+        text += f":{code}"
+    if error.__cause__ is not None:
+        text += f"<-{type(error.__cause__).__name__}"
+    return text if _DIAGNOSTIC.fullmatch(text) else UNNAMED_DIAGNOSTIC
+
+
+def check_diagnostic(value: object) -> str:
+    """A worker-sent diagnostic, refused unless it has the bounded name form."""
+
+    if not isinstance(value, str) or not (
+        value == UNNAMED_DIAGNOSTIC or _DIAGNOSTIC.fullmatch(value)
+    ):
+        raise WorkerProtocolError("worker failure diagnostic is invalid")
+    return value
 
 
 def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:

@@ -172,8 +172,10 @@ async def run(
     placement: bool = False,
     evidence: Any = None,
     qualification: Any = None,
+    count_route: str | None = None,
 ) -> tuple[Any, Any]:
-    """``qualification`` replaces the suite's stood-in qualified route (count_verified)."""
+    """``qualification`` replaces the suite's stood-in qualified route (count_verified);
+    ``count_route`` overrides the configured route (default: vlm with a qualification)."""
 
     if qualification is None and count_pass == "count_verified":
         qualification = suite_route()
@@ -197,6 +199,7 @@ async def run(
         automatic_settings(SERVICE) if automatic else settings(SERVICE),
         automatic_count_pass=count_pass,
         count_qualification=qualification,
+        count_route=count_route or ("vlm" if qualification is not None else "none"),
     )
     coordinator = CandidateCoordinator(
         store=store,
@@ -232,12 +235,63 @@ async def test_a_typed_match_on_a_count_verified_route_passes(
 
 
 @pytest.mark.asyncio
+# Route claude needs its reader: test_another_route_kinds_qualification_makes_no_call.
+@pytest.mark.parametrize("count_route", ["sam", "agreement"])
+async def test_a_report_of_another_route_kind_never_attests(
+    project_tmp: Path, count_route: str
+) -> None:
+    # ATK-AUTH-06 (R-256): the suite's vlm qualification under any other configured route
+    # is not that route's attestation, so the typed match ends at G17.
+    store, final = await run(
+        project_tmp, f"f4-kind-{count_route}", counted_result("j"), count_route=count_route
+    )
+    assert_g17(store, final)
+    assert FINAL_COUNT_VERIFIER_ATTESTED not in disposition(store, final.job_id)["reason_codes"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("count_pass", [None, "completed_unverified_only"])
 async def test_an_undeclared_route_keeps_g17(project_tmp: Path, count_pass: str | None) -> None:
     store, final = await run(
         project_tmp, f"f4-off-{count_pass}", counted_result("j"), count_pass=count_pass
     )
     assert_g17(store, final)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("placement", [False, True])
+@pytest.mark.parametrize("count_route", ["none", "vlm"])
+async def test_route_none_and_qualify_only_never_attest_an_add_count(
+    project_tmp: Path, placement: bool, count_route: str
+) -> None:
+    # ATK-AUTH-01/06, decisions 316(2), 320(4): the same typed match that passes on a
+    # qualified route (test_a_typed_match_on_a_count_verified_route_passes), for a box ADD
+    # placement job too, ends at G17 under route none or a qualify_only route, naming why.
+    from image_correction.candidate_coordinator import COUNT_ROUTE_NONE, COUNT_ROUTE_UNQUALIFIED
+
+    store = job_store(project_tmp)
+    job = queue_candidate(
+        store,
+        f"f4-route-{count_route}-{placement}",
+        SERVICE,
+        authorization_payload=payload_for(count_plan(), None),
+        candidate_review_mode="automatic",
+    )
+    if placement:
+        store.add_artifact(
+            job.job_id, CorrectionArtifactKind.AUTOMATIC_PLACEMENT, "application/json", b"{}"
+        )
+    result = counted_result("j")
+    coordinator = CandidateCoordinator(
+        store=store,
+        routes=(route(SERVICE, lambda ctx: _with_job(result, ctx.job_id), lambda: None),),
+        settings=automatic_settings(SERVICE, count_route=count_route),
+    )
+    final = await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
+    assert_g17(store, final)
+    reasons = disposition(store, final.job_id)["reason_codes"]
+    assert (COUNT_ROUTE_NONE if count_route == "none" else COUNT_ROUTE_UNQUALIFIED) in reasons
+    assert FINAL_COUNT_VERIFIER_ATTESTED not in reasons
 
 
 @pytest.mark.asyncio
@@ -465,9 +519,89 @@ async def test_every_count_check_must_attest(project_tmp: Path, second_typed: bo
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("enforcement", "qualification"),
+    [
+        ("verifier_status", "suite"),
+        # The fixture's count is a judge reading (gemini judge-model at V06, no count
+        # revision), so no qualification admits it, not even one naming that verifier; the
+        # attested positive path is the shared F4 one
+        # (test_a_typed_match_on_a_count_verified_route_passes).
+        ("qualified_route", "fixture_verifier"),
+        ("qualified_route", "suite"),
+        ("qualified_route", None),
+    ],
+)
+async def test_an_editor_placed_count_needs_the_route_unless_relaxed(
+    project_tmp: Path, enforcement: str, qualification: str | None
+) -> None:
+    # Pre-mortem flaw 2 (ATK-AUTH-05, decision 317(1)): under qualified_route every COUNT row
+    # of an editor-placed ADD goes through route admission, with no result-gate short cut;
+    # verifier_status keeps decision 291a (the result gate owns the count) and labels the
+    # pass count_basis_verifier_status.
+    from count_qualification_doubles import ENGLISH_SIGNATURES
+    from test_editor_placed_coordinator import add_authorization, editor_placed_result
+
+    from image_correction.candidate_coordinator import COUNT_BASIS_VERIFIER_STATUS
+    from image_correction.count_qualification import QualifiedCountRoute, QualifiedKind
+
+    store = job_store(project_tmp)
+    job = queue_candidate(
+        store,
+        f"f4-editor-placed-{enforcement}-{qualification}",
+        SERVICE,
+        authorization_payload=add_authorization,
+        candidate_review_mode="automatic",
+    )
+    result = editor_placed_result("visual")
+
+    def execute(ctx: CandidateExecutionContext) -> CorrectionPipelineResult:
+        return _with_job(result, ctx.job_id)
+
+    if qualification is None:
+        chosen = automatic_settings(SERVICE, count_route="vlm", editor_placed_count=enforcement)
+    else:
+        # Test-only: a qualification double of the fixture's own verifier and revision.
+        route_double = (
+            suite_route()
+            if qualification == "suite"
+            else QualifiedCountRoute(
+                report_sha256="a" * 64,
+                route_sha256="b" * 64,
+                route_kind="vlm",
+                provider_id="gemini",
+                model_id="judge-model",
+                kinds=(QualifiedKind("total", "V06", 9),),
+                language_sets=ENGLISH_SIGNATURES,
+            )
+        )
+        chosen = automatic_settings(
+            SERVICE,
+            automatic_count_pass="count_verified",
+            count_qualification=route_double,
+            editor_placed_count=enforcement,
+        )
+    coordinator = CandidateCoordinator(
+        store=store,
+        routes=(route(SERVICE, execute, lambda: None, mask_free=True),),
+        settings=chosen,
+    )
+    final = await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
+    record = disposition(store, final.job_id)
+    if enforcement == "verifier_status":
+        assert final.state is CorrectionJobState.COMPLETED
+        assert record["passed_automated_checks"] is True
+        assert COUNT_BASIS_VERIFIER_STATUS in record["reason_codes"]
+        assert FINAL_COUNT_VERIFIER_ATTESTED not in record["reason_codes"]
+    else:
+        assert_g17(store, final)
+        assert COUNT_BASIS_VERIFIER_STATUS not in record["reason_codes"]
+
+
+@pytest.mark.asyncio
 async def test_an_editor_placed_pass_is_not_counted_twice(project_tmp: Path) -> None:
-    # Decision 291a owns the editor-placed count inside the result gate; F4 never adds its
-    # own attestation on top (the pass carries no verifier-count reason).
+    # Decision 291a owns the editor-placed count inside the result gate under
+    # verifier_status; F4 never adds its own attestation on top.
     from test_editor_placed_coordinator import add_authorization, editor_placed_result
 
     store = job_store(project_tmp)
@@ -486,7 +620,9 @@ async def test_an_editor_placed_pass_is_not_counted_twice(project_tmp: Path) -> 
     coordinator = CandidateCoordinator(
         store=store,
         routes=(route(SERVICE, execute, lambda: None, mask_free=True),),
-        settings=automatic_settings(SERVICE, automatic_count_pass="count_verified"),
+        settings=automatic_settings(
+            SERVICE, automatic_count_pass="count_verified", editor_placed_count="verifier_status"
+        ),
     )
     final = await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
     assert final.state is CorrectionJobState.COMPLETED
@@ -820,25 +956,60 @@ def _dev_payload() -> dict[str, Any]:
 
 
 @pytest.mark.parametrize("path", AUTOMATIC_PROFILES)
-def test_committed_profiles_leave_the_count_pass_absent(path: str) -> None:
-    # Default unchanged: no committed profile declares a qualified count verifier.
+def test_committed_profiles_declare_an_unqualified_vlm_route(path: str) -> None:
+    # R-256 migration: the committed profiles keep the Qwen route, qualify_only (no bound
+    # report), both enforcement keys qualified_route and method B with the SAM counter.
     resolved = load_runtime_settings(path, ROOT)
-    assert resolved.settings.correction is not None
-    assert resolved.settings.correction.review.automatic_count_pass is None
-    assert "automatic_count_pass" not in resolved.settings.model_dump()["correction"]["review"]
-    assert candidate_settings_from_runtime(resolved).automatic_count_pass is None
-
-
-def test_a_count_pass_override_reaches_the_coordinator() -> None:
-    payload = _dev_payload()
-    payload["correction"]["review"]["automatic_count_pass"] = "completed_unverified_only"
-    resolved = replace(
-        load_runtime_settings("configs/dev.yaml", ROOT),
-        settings=RuntimeSettings.model_validate(payload),
-    )
+    block = resolved.settings.count_verification
+    assert block is not None
+    assert (block.route, block.use) == ("vlm", "qualify_only")
+    assert block.qualification is not None and block.qualification.report_path is None
+    assert block.enforcement.model_dump() == {
+        "generation": "qualified_route",
+        "editor_placed_add": "qualified_route",
+    }
+    assert block.relative_count.model_dump(exclude_none=True) == {
+        "method": "cross_check",
+        "source_counter": "sam",
+    }
     chosen = candidate_settings_from_runtime(resolved)
-    assert chosen.automatic_count_pass == "completed_unverified_only"
-    assert chosen.count_qualification is None
+    assert (chosen.automatic_count_pass, chosen.count_qualification) == (None, None)
+    assert (chosen.count_route, chosen.editor_placed_count) == ("vlm", "qualified_route")
+
+
+@pytest.mark.parametrize(
+    ("block", "expected"),
+    [
+        (
+            {"route": "none", "use": None, "qualification": None, "sam": None,
+             "relative_count": {"method": "unverified"}},
+            ("none", "qualified_route", "unverified"),
+        ),
+        (
+            {"enforcement": {"generation": "qualified_route",
+                             "editor_placed_add": "verifier_status"}},
+            ("vlm", "verifier_status", "sam_cross_check"),
+        ),
+        (
+            {"relative_count": {"method": "unverified"}, "sam": None},
+            ("vlm", "qualified_route", "unverified"),
+        ),
+    ],
+)  # fmt: skip
+def test_a_count_route_override_reaches_the_coordinator(
+    block: dict[str, Any], expected: tuple[str, str, str]
+) -> None:
+    # Non-default overrides (section 5): route none, relaxed editor-placed enforcement and
+    # method A each reach the coordinator settings; none of them attests.
+    from count_qualification_doubles import with_block
+
+    loaded = load_runtime_settings("configs/dev.yaml", ROOT)
+    resolved = replace(loaded, settings=with_block(loaded.settings, **block))
+    chosen = candidate_settings_from_runtime(resolved)
+    assert (chosen.count_route, chosen.editor_placed_count, chosen.relative_count_method) == (
+        expected
+    )
+    assert (chosen.automatic_count_pass, chosen.count_qualification) == (None, None)
 
 
 def test_a_count_verified_override_reaches_the_coordinator_with_its_bound_report(
@@ -850,31 +1021,23 @@ def test_a_count_verified_override_reaches_the_coordinator_with_its_bound_report
     resolved = resolve_runtime_settings(settings, project_tmp)
     chosen = candidate_settings_from_runtime(resolved)
     assert chosen.automatic_count_pass == "count_verified"
+    assert chosen.count_route == "vlm"
     assert chosen.count_qualification is not None
     assert chosen.count_qualification.provider_id == settings.verification.provider_id
     payload = _dev_payload()
-    payload["correction"]["review"]["automatic_count_pass"] = "count_verified"
-    with pytest.raises(ValueError, match=r"count_verifier_qualification\.report_path"):
+    payload["count_verification"]["use"] = "attest"
+    with pytest.raises(ValueError, match="use attest requires the qualification report"):
         RuntimeSettings.model_validate(payload)
 
 
-@pytest.mark.parametrize("value", ["always", "", "COUNT_VERIFIED", True, 1])
-def test_an_invalid_count_pass_is_refused(value: Any) -> None:
-    payload = _dev_payload()
-    payload["correction"]["review"]["automatic_count_pass"] = value
-    with pytest.raises(ValueError, match="automatic_count_pass"):
-        RuntimeSettings.model_validate(payload)
-
-
-def test_the_count_pass_is_refused_outside_automatic_mode() -> None:
+@pytest.mark.parametrize("key", ["automatic_count_pass", "relative_count_method"])
+@pytest.mark.parametrize("mode", ["automatic", "always_review"])
+def test_a_moved_review_count_key_is_refused_by_name(key: str, mode: str) -> None:
+    # R-256 migration: an old profile fails at load naming the new block; no key is
+    # silently ignored or remapped (count_verifier_qualification: test_count_routes).
     payload = copy.deepcopy(_dev_payload())
     review = payload["correction"]["review"]
-    review["mode"] = "always_review"
-    del review["automatic_protected_evidence"], review["automatic_global_pass"]
-    del review["automatic_add"], review["automatic_count_removal"]
-    # Without automatic count reading one object kind is placed (I1, decision 282b).
-    payload["placement_planning"]["max_placements_per_audit"] = 1
-    RuntimeSettings.model_validate(payload)
-    review["automatic_count_pass"] = "count_verified"
-    with pytest.raises(ValueError, match="require review mode automatic"):
+    review["mode"] = mode
+    review[key] = "count_verified" if key == "automatic_count_pass" else "sam_cross_check"
+    with pytest.raises(ValueError, match=rf"correction\.review {key} moved to the top-level"):
         RuntimeSettings.model_validate(payload)

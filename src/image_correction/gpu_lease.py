@@ -327,22 +327,23 @@ class GpuLeaseManager:
         """
 
         self.policy.directory.mkdir(parents=True, exist_ok=True)
+        flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0)
         for gpu in ordered:
+            # Check, create and register under one lock: two waiters of one label must share
+            # one marker, never lock it twice or overwrite each other's entry.
             with self._state:
                 entry = self._markers.get(gpu)
                 if entry is not None:
                     entry[1] += 1
                     continue
-            flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0)
-            descriptor: int | None = None
-            try:
-                descriptor = os.open(self._marker_path(gpu), flags, 0o600)
-                if not _lock_file(descriptor):
-                    os.close(descriptor)
+                descriptor: int | None = None
+                try:
+                    descriptor = os.open(self._marker_path(gpu), flags, 0o600)
+                    if not _lock_file(descriptor):
+                        os.close(descriptor)
+                        descriptor = None
+                except OSError:
                     descriptor = None
-            except OSError:
-                descriptor = None
-            with self._state:
                 self._markers[gpu] = [descriptor, 1]
         return True
 
@@ -357,15 +358,16 @@ class GpuLeaseManager:
                     continue
                 del self._markers[gpu]
                 descriptor = entry[0]
-            if descriptor is None:
-                continue
-            with contextlib.suppress(OSError):
-                _unlock_file(descriptor)
-            with contextlib.suppress(OSError):
-                os.close(descriptor)
-            # The lock is dropped first: Windows refuses to delete an open locked file.
-            with contextlib.suppress(OSError):
-                self._marker_path(gpu).unlink()
+                if descriptor is None:
+                    continue
+                # Under the same lock as enter, so a new waiter never meets a half-removed
+                # marker. The lock is dropped first: Windows refuses to delete an open locked file.
+                with contextlib.suppress(OSError):
+                    _unlock_file(descriptor)
+                with contextlib.suppress(OSError):
+                    os.close(descriptor)
+                with contextlib.suppress(OSError):
+                    self._marker_path(gpu).unlink()
 
     def waiting_peers(self, gpu_ids: Sequence[int]) -> tuple[str, ...]:
         """Return labels of live waiters from other services on any of ``gpu_ids``.

@@ -31,6 +31,7 @@ import image_correction
 from image_correction import images_edit_qualification, wp8_live_process
 from image_correction.config import load_runtime_settings
 from image_correction.paths import ProjectPathError
+from image_correction.process_origin import PARENT_PACKAGE_ROOT, package_root
 from image_correction.wp8_contracts import ServeCommand
 from image_correction.wp8_evaluation import WP8EvaluationError, owned_listener
 from image_correction.wp8_live import load_live_inputs
@@ -274,7 +275,9 @@ def test_service_environment_is_credential_free_offline_and_project_local(
     resolved = load_runtime_settings(ROUTE_PROFILES[SDXL], wp8_root)
     environment = service_environment(wp8_root, resolved, label="unit")
     assert "OPENAI_API_KEY" not in environment and "HF_TOKEN" not in environment
-    assert environment["PYTHONPATH"] == str((wp8_root / "src").resolve())
+    # The child imports this process's package root (``process_origin``).
+    assert environment["PYTHONPATH"] == str(package_root())
+    assert environment[PARENT_PACKAGE_ROOT] == str(package_root())
     assert environment["HF_HUB_OFFLINE"] == "1" and environment["PYTHONNOUSERSITE"] == "1"
     assert environment["PATH"].split(wp8_live_process.os.pathsep)[0] == str(executable.parent)
     root = wp8_root.resolve()

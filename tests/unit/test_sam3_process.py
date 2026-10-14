@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+import image_correction
 import image_correction.sam3_process as process_module
 import image_correction.sam3_smoke as smoke_module
 from image_correction.concurrency import ServiceDeadlineError, WorkerStartupTimeoutError
@@ -25,6 +26,7 @@ from image_correction.sam3_process import (
     Sam3ProcessConfig,
     project_python,
     project_worker_environment,
+    worker_package_root,
 )
 from image_correction.sam3_process_ownership import WindowsOwnedProcess
 from image_correction.sam3_service import Sam3ManagedService, Sam3ServiceConfig
@@ -227,12 +229,14 @@ def test_fatal_generation_is_reaped_and_next_generation_recovers(
     started = time.monotonic()
     try:
         request_timeout = 0.8 if mode == "hang" else CI_CHILD_DEADLINE_SECONDS
-        with pytest.raises(exception):
+        with pytest.raises(exception) as raised:
             adapter.process_batch((item(timeout=request_timeout),))
         assert time.monotonic() - started < request_timeout + 2
         assert_reaped(adapter)
         if mode == "oom":
             assert adapter.snapshot().exit_reason == "out_of_memory"
+            # The child's failure diagnostic reaches the parent for the operator log.
+            assert getattr(raised.value, "diagnostic", None) == "Sam3AdapterError:out_of_memory"
         if mode == "hang":
             assert adapter.snapshot().termination_escalated
         adapter.mode = "normal"
@@ -393,6 +397,7 @@ def test_environment_is_offline_local_and_does_not_inherit_dummy_credentials(
     environment = project_worker_environment(adapter.config)
     assert "HF_TOKEN" not in environment and "OPENAI_API_KEY" not in environment
     assert environment["HF_HUB_OFFLINE"] == "1"
+    assert environment["PYTHONPATH"] == str(worker_package_root())
     assert Path(environment["HF_HOME"]).is_relative_to(cache_root)
     assert Path(environment["TEMP"]).is_relative_to(temp_root)
 
@@ -626,12 +631,17 @@ def test_fixed_production_command_binds_root_venv_and_no_user_metadata(venv_root
     launch = json.loads(command[command.index("--launch") + 1])
     assert launch["startup_timeout_seconds"] == adapter.config.startup_timeout_seconds
     assert launch["request_timeout_seconds"] == adapter.config.request_timeout_seconds == 2.0
+    # The child imports the parent's code, whatever the venv's editable install points at.
+    assert launch["package_root"] == str(worker_package_root())
+    assert worker_package_root() == Path(image_correction.__file__).resolve().parents[1]
     checked = subprocess.run(
         [
             command[0],
             "-c",
-            "import sys; import image_correction.sam3_service; "
-            "assert 'torch' not in sys.modules; assert 'transformers' not in sys.modules",
+            "import sys; from pathlib import Path; import image_correction.sam3_service; "
+            "assert 'torch' not in sys.modules; assert 'transformers' not in sys.modules; "
+            "assert str(Path(image_correction.__file__).resolve().parents[1]) == sys.argv[1]",
+            launch["package_root"],
         ],
         env=project_worker_environment(adapter.config),
         cwd=venv_root,

@@ -170,9 +170,6 @@ def test_example_differs_from_dev_only_in_the_documented_fields() -> None:
     # only the FLUX.2 global route; dev also maps the Qwen routes it lists.
     automatic_add = expected["correction"]["review"]["automatic_add"]
     automatic_add["placement_mode_by_route"] = {"flux2-klein-global-images-edit": "editor_placed"}
-    # R-073 (decisions 308b, 309): the 8 GB profiles carry the count-verifier qualification
-    # thresholds for the GPU-round set; dev keeps none.
-    expected["correction"]["review"]["count_verifier_qualification"] = example["correction"][
-        "review"
-    ]["count_verifier_qualification"]
+    # R-256: dev and the 8 GB profiles carry the same count_verification block (R-073
+    # thresholds of decisions 308b, 309; set not registered; qualify_only).
     assert example == expected

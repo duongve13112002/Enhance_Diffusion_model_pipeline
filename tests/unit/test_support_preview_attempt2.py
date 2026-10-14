@@ -499,7 +499,7 @@ def test_empty_region_preview_has_no_provenance_or_inference_dependency(recommen
 
 
 def test_all_query_and_response_identity_fields_remain_bound():
-    from image_correction.sam3_contracts import NormalizedBox
+    from image_correction.sam3_contracts import NormalizedBox, SamThresholds
     from image_correction.support_assembly import _sam_response_sha256
 
     request, _, preview = frozen_request()
@@ -529,6 +529,8 @@ def test_all_query_and_response_identity_fields_remain_bound():
         "provenance": response.provenance.model_copy(update={"device": "cuda"}),
         "tf32_environment": {"TORCH_ALLOW_TF32_CUBLAS_OVERRIDE": "0", "NVIDIA_TF32_OVERRIDE": None},
         "precision_owner": {"policy": False, "owner": "other-owner"},
+        # Contract 0.2 (the sam count route): the applied thresholds are bound when present.
+        "thresholds": SamThresholds(instance_threshold=0.25, mask_threshold=0.75),
     }
     assert set(changes) == set(type(response).model_fields)
     for field, value in changes.items():

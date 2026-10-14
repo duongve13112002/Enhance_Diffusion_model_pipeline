@@ -699,6 +699,12 @@ def test_claude_builder_runs_for_a_profile_without_vision() -> None:
     raw["requirement_planner"] = None
     raw["placement_planning"] = None
     raw["claude"]["roles"]["planner_primary"]["enabled"] = False
+    # R-256: without vision there is no vlm count reader, so this profile counts with none.
+    raw["count_verification"] = {
+        "route": "none",
+        "enforcement": {"generation": "qualified_route", "editor_placed_add": "qualified_route"},
+        "relative_count": {"method": "unverified"},
+    }
     settings = RuntimeSettings.model_validate(raw)
     assert settings.vision is None
     built = visual_verifier_settings_from_runtime(settings)

@@ -524,6 +524,23 @@ policy:
 #   max_prompt_tokens: 2048
 
 
+# R-256 (R3-COUNT-ROUTES): the count verifier route; see
+# configs/services/correction.example.yaml. No correction section, so no relative count
+# arises here (method unverified, no source counter).
+count_verification:
+  route: vlm
+  use: qualify_only
+  qualification:
+    set_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+    min_cases: 60
+    max_false_attestations: 1
+    confidence: 0.95
+  enforcement:
+    generation: qualified_route
+    editor_placed_add: qualified_route
+  relative_count:
+    method: unverified
+
 # R3 GEN-CONFIG: the generator registry replaces the root generation block (N078 3.4).
 # A request names one generator id or takes default_generator; an unknown or disabled id is
 # refused and never rerouted. n.default is the images per request; there is no product
