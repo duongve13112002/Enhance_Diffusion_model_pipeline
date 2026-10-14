@@ -39,6 +39,10 @@ The application owns final status. Mandatory failures cannot be hidden by an ave
 
 Keep task-quality evidence separate from transport, schema and mock evidence. Report the abstention/review rate instead of hiding it outside success denominators. Include human-reviewed subsets and no-op cases. See [acceptance](../tests/ACCEPTANCE.md) and [the report template](../tests/TEST_REPORT_TEMPLATE.md).
 
+## SAM 3 count sweep (R-256, decisions 330, 331)
+
+`scripts/sam_count_dump.py` and `scripts/sam_count_sweep.py` recount the SAM `sam` route's candidates offline over thresholds, bands, overlap dedupe and phrase variants on count-verifier-r3 ([scripts/README.md](../scripts/README.md)). It is an experiment on one 60-image set, not a qualification: the route default stays `vlm`, and any SAM setting change needs a fresh qualification on a larger set. Limits: the translation variant is `not_run` (the dump is SAM-only); the `oracle` phrases are hand-labelled English nouns, so that row is an upper bound and never competes in selection or the folds; the in-sample selection is optimistic, the leave-one-entity-out row is the held-out evidence; the baseline recount differs from the stored report on one image (bf16 batch-shape noise, `cups-05`), so a gain of that size is noise; CUDA-versus-CPU compare semantics of the dump are `not_run`. Result (`sam-count-sweep-bf16-r3`): baseline 5 false attestations, selected in sample 0, held out 1 (limit 1), upper bound held out 3.
+
 ## Generation verification (R3)
 
 Every candidate is verified locally; a candidate that fails or is unverifiable may be escalated once to Claude Haiku 5.5 (stricter check verdict wins; a disagreement never passes; REJECT is never lifted). Capped jobs never end `completed`. Details: [generation-pipeline.md](generation-pipeline.md).

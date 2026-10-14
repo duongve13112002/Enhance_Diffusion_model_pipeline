@@ -143,6 +143,7 @@ Tool: branch `r3-sam-count-sweep-20261014` (`e3d61587`, not merged). Dump `runs/
 - Overlap dedupe by containment and singular/plural agreement remove most +1 over-counts in sample; held out, the `books` and `cars` folds pick other configurations and give 1 and 2 false attestations, so the gain does not generalize yet (9 over-count images).
 - Baseline differs from the stored report on 6 claims (cause not established; batched queries per forward vs the route's one query is a candidate; see JSON `baseline_parity_differences`): the run-to-run noise is the same order as the gain.
 - 12 under-count cases remain with English phrases; translation variant `not_run` (needs the VLM).
+- Tool and re-run: [scripts/README.md](../../scripts/README.md) (SAM 3 count sweep), profile [r3-sam-count-sweep.example.yaml](../../configs/evaluation/r3-sam-count-sweep.example.yaml). After review the hand-labelled `oracle` policy no longer competes (it cannot be deployed; upper-bound row instead), so the offline re-run `sam-count-sweep-bf16-r3` on the same dump gives held out 1 false attestation, 41 attested positives, 120 claim exact, 26 unverifiable (gate met, at the limit); the held-out 3 above was the r2 run with the oracle in the selection. The baseline and in-sample rows are unchanged.
 - Status: hint only. The route default stays `vlm` (328); any SAM setting change needs a fresh qualification on a larger set (Vast).
 
 ## Uncertainties
