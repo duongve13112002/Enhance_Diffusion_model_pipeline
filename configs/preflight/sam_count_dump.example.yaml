@@ -1,0 +1,38 @@
+# R3-GPU-PREFLIGHT (decision 337(2); R-254, R-255): the live-run preflight profile for one run
+# kind. Validated by image_correction.gpu_preflight_profile; every field is required (a missing
+# field is refused) and unknown fields are refused. Copy next to this file and edit per run;
+# the entry point receives it as --preflight-profile and refuses a profile whose
+# runtime_profiles, outputs or gpu_ids differ from what it is about to run.
+#   standalone: python scripts/gpu_preflight.py --project-root . --run sam_count_dump \
+#                 --profile configs/preflight/sam_count_dump.example.yaml
+schema: gpu-preflight-profile/1
+# false is refused by name (a GPU run never skips the preflight); the field must be present.
+enabled: true
+run_kind: sam_count_dump
+# Exactly the runtime profile(s) the run loads (the sweep profile's inputs.runtime_profile).
+runtime_profiles:
+  - configs/evaluation/r3-count-sam-run.local.yaml
+# Local model artifact groups to verify offline: sam3 | editor_local | vlm_qwen_gguf.
+artifact_groups:
+  - sam3
+# full: size and SHA-256 of every pinned file (minutes for multi-GB sets).
+# size_and_manifest: marker, closure and pinned sizes only; the table says "hash not verified".
+artifact_check: full
+# Exactly the output path(s) the run writes; each must be absent or an empty directory.
+outputs:
+  - runs/count-verifier/count-verifier-r3/sweep/sam-count-dump-bf16-r2.jsonl
+# Credential names of the runtime profile whose key file must exist (never opened).
+required_credentials: []
+gpu:
+  # Empty for a run with no local model (an HTTP client of a running service).
+  gpu_ids: [0]
+  # Where the services' GPU lease lock files live; the preflight takes and releases a
+  # zero-wait lease there (under .tmp).
+  lease_directory: .tmp/gpu-leases
+  # required: a missing or failing nvidia-smi fails the run; optional: reported not_checked.
+  nvidia_smi: required
+  nvidia_smi_timeout_seconds: 10.0
+  # Memory already in use on a selected GPU above which the run is refused.
+  max_used_memory_mib: 1024
+  # Compute processes allowed to be resident on a selected GPU (process image names).
+  allowed_resident_processes: []

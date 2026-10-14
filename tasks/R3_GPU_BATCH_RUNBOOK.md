@@ -229,7 +229,7 @@ Dependency order; each step needs the previous one. Nothing here is run yet, and
 ```powershell
 $plan = 'configs/evaluation/count-verifier-generation-plan.example.json'
 & $py scripts\r3_e2e\generate_count_sets.py --project-root . --plan $plan --dry-run
-& $py scripts\r3_e2e\generate_count_sets.py --project-root . --plan $plan --config $cfgE --listener-service-id flux2-klein-editor --confirm-live   # rerun after any stop; --limit N bounds one session; --regenerate <id>... for unusable images or a file left without a record by a crash
+& $py scripts\r3_e2e\generate_count_sets.py --project-root . --plan $plan --config $cfgE --listener-service-id flux2-klein-editor --confirm-live --preflight-profile configs/preflight/r3_e2e_count_sets.example.yaml   # first cycle only: an image directory that already holds files is refused. Every later cycle (after a stop, a --limit session, --regenerate, --edit-fallback) adds --resume, which checks that the manifest names this set; --limit N bounds one session; --regenerate <id>... for unusable images or a file left without a record by a crash
 & $py scripts\r3_e2e\generate_count_sets.py --project-root . --plan $plan --review   # open runs\count-verifier\count-verifier-r3\review.html, count every image, export the CSV to runs\count-verifier\count-verifier-r3\filled.csv
 & $py scripts\r3_e2e\generate_count_sets.py --project-root . --plan $plan --build-set --csv runs/count-verifier/count-verifier-r3/filled.csv
 & $py scripts\r3_e2e\generate_count_sets.py --project-root . --plan $plan --resolve-edit --csv runs/count-verifier/count-verifier-r3/filled.csv   # edit sources; a miss prints the remedy

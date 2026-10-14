@@ -39,6 +39,7 @@ from test_wp8_report import candidate, import_doc, score_doc
 
 from image_correction.wp8_contracts import QWEN_REQUALIFICATION_FAILED, canonical_json
 from image_correction.wp8_evaluation import WP8EvaluationError
+from tests.unit.gpu_preflight_support import DOUBLE_PROFILE, preflight_gate_passes
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "wp8_editor_comparison.py"
@@ -109,7 +110,17 @@ def on_run(command: str, root: Path, run_root: str, *extra: str) -> tuple[str, .
             "invalid choice",
         ),
         (
-            ("run-phase", "--project-root", ".", "--run-root", "r", "--phase", "plan"),
+            (
+                "run-phase",
+                "--project-root",
+                ".",
+                "--run-root",
+                "r",
+                "--phase",
+                "plan",
+                "--preflight-profile",
+                DOUBLE_PROFILE,
+            ),
             "run-phase",
             "--confirm-live",
         ),
@@ -230,12 +241,26 @@ def test_live_commands_refuse_an_unverified_freeze_before_any_service(
     script: ModuleType,
     checkout: Path,
     capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    preflight_gate_passes(monkeypatch, script)
     run = prepare(checkout)
     run_root = run.run_root_relative
     (checkout / "runs" / "baseline.json").write_bytes(b"{}")
     refusals = [
-        (on_run("run-phase", checkout, run_root, "--phase", "plan", "--confirm-live"), "fixture"),
+        (
+            on_run(
+                "run-phase",
+                checkout,
+                run_root,
+                "--phase",
+                "plan",
+                "--confirm-live",
+                "--preflight-profile",
+                DOUBLE_PROFILE,
+            ),
+            "fixture",
+        ),
         (on_run("ground", checkout, run_root), "fixture"),
         (
             on_run("import-baseline", checkout, run_root, "--baseline-file", "runs/baseline.json"),

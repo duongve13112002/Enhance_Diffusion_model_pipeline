@@ -92,6 +92,7 @@ from image_correction.generation_pipeline import (
     GenerationSubmission,
     StageFailureError,
 )
+from image_correction.gpu_preflight import RunBinding, add_preflight_argument, enforce_preflight
 from image_correction.method_comparison import method_labels
 from image_correction.outbound_tls import OutboundTlsError
 from image_correction.paths import ProjectPathError, ProjectPaths
@@ -1878,6 +1879,29 @@ async def run_live(
         runtime.close()
 
 
+def _preflight_refusal(args: argparse.Namespace, run_id: str) -> None:
+    """Step 1 of every GPU run (decision 337(2)): the CPU preflight, before any service start."""
+
+    paths = ProjectPaths(args.project_root)
+    plan, _ = read_plan(paths, args.plan)
+    try:
+        profile = paths.resolve(args.config, approved_directories={"configs"}, require_exists=True)
+        run_dir = paths.resolve(plan.output_root, approved_directories={"runs"}) / run_id
+    except ProjectPathError:
+        raise E2EError("preflight_binding_refused") from None
+    refused = enforce_preflight(
+        paths.root,
+        args.preflight_profile,
+        RunBinding(
+            "r3_e2e_generation",
+            (profile.relative_to(paths.root).as_posix(),),
+            (run_dir.relative_to(paths.root).as_posix(),),
+        ),
+    )
+    if refused is not None:
+        raise E2EError("gpu_preflight_failed")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Run an R3-E2E generation or edit plan (live).")
     parser.add_argument("--project-root", type=Path, required=True)
@@ -1898,6 +1922,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="required: the run starts real model stages and may call paid services",
     )
+    add_preflight_argument(parser)
     return parser
 
 
@@ -1907,6 +1932,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if not args.confirm_live:
             raise E2EError("confirm_live_required")
         run_id = args.run_id or datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
+        _preflight_refusal(args, run_id)
         code, summary = asyncio.run(
             run_live(
                 project_root=args.project_root,

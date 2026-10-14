@@ -1,0 +1,23 @@
+# R3-GPU-PREFLIGHT (decision 337(2); R-254, R-255): preflight profile for the count_verifier_qualification run.
+# Field documentation: configs/preflight/sam_count_dump.example.yaml. Copy and edit per run; the
+# entry point refuses a profile whose runtime_profiles, outputs or gpu_ids differ from its run.
+#   python scripts/gpu_preflight.py --project-root . --run count_verifier_qualification --profile configs/preflight/count_verifier_qualification.example.yaml
+schema: gpu-preflight-profile/1
+enabled: true
+run_kind: count_verifier_qualification
+runtime_profiles:
+  - configs/evaluation/r3-count-qualification.local.yaml
+artifact_groups:
+  - sam3
+  - vlm_qwen_gguf
+artifact_check: full
+outputs:
+  - runs/count-verifier/count-verifier-r3/qualification/summary.json
+required_credentials: []
+gpu:
+  gpu_ids: [0]
+  lease_directory: .tmp/gpu-leases
+  nvidia_smi: required
+  nvidia_smi_timeout_seconds: 10.0
+  max_used_memory_mib: 1024
+  allowed_resident_processes: []

@@ -14,6 +14,28 @@ Use a fresh freeze and refreshed single-route profiles declaring `correction.sup
 
 This is an implementation requirement, not a benchmark or a claim that distributed execution already exists. The current development and server profiles each use one GPU, while future deployments may expose multiple GPUs. Every offline/self-hosted VLM, segmentation, embedding and image-editing service must therefore scale to all explicitly selected compatible GPUs without source edits; current single-GPU evidence must not be presented as proof of that future topology.
 
+## Step 1 of every GPU run: the CPU preflight (R3-GPU-PREFLIGHT, decision 337(2); R-254, R-255)
+
+Before any model load, GPU lease or paid call, run the shared preflight. It needs no GPU and no network, loads no model and never opens a key file; it exits `2` before any GPU work when a row fails.
+
+```powershell
+.\.venv\Scripts\python.exe scripts/gpu_preflight.py --profile configs/preflight/<run-kind>.example.yaml --run <run-kind>
+```
+
+Rows (each failure names its reason): `profile` (loads, validates, `enabled: true`), `binding` (the profile names the same run kind, runtime profiles and outputs as the entry point, and the profile `gpu.gpu_ids` equal the GPUs the entry point really uses, which it reads from the managed local sections of those runtime profiles: `segmentation.gpu_ids`, the managed-local editors' `gpu_ids`, the VLM replica device groups; a run kind that loads a local model refuses an empty `gpu_ids` on either side, so the lease and resident-process checks cannot be skipped; the standalone script below derives the run's GPUs from the profile's own runtime profiles, so for it this row confirms the profile is self-consistent, not what another script starts), `runtime_profile:<p>` (loads through the production loader, under `configs/`), `paths` (every managed path inside the project root), `artifacts:<group>` (pinned size, hash and manifest through the production verifiers), `precision` (the run script itself calls `initialize_owned_torch_precision`; a test fixture never counts), `outputs` (fresh, or the same run identity under the entry point's own explicit resume flag; an unreadable path is a failed row), `credentials` (file exists; content never read; a name is `[A-Za-z0-9][A-Za-z0-9_.:-]{0,191}`, so `editor_route:<id>` and `openai_images_route:<id>` can be required and any other name is refused at profile load), `gpu_lease` (zero-wait try-acquire, released at once; held means `gpu_lease_busy`; a `dedicated` service that acquires within the same instant can see one `gpu_lease_conflict` and must be restarted, inherent to try-acquire) and `gpu_processes` (read-only `nvidia-smi` queries; a compute process on a selected GPU fails closed unless its reported name is in `allowed_resident_processes`, an unreported name included, and the detail names the pid; a missing `nvidia-smi` is `not_checked`, or a failure when the profile sets `nvidia_smi: required`). A group that only some listed runtime profiles can check (the others are external services) is `not_checked`, labelled `partly checked`, never `pass`. Nothing is stopped, stolen or deleted.
+
+Each entry point takes `--preflight-profile` (a missing, disabled or invalid profile is refused by name, never skipped) and runs the same checks before its first model load or paid call: `sam_count_dump`, `count_verifier_qualification`, `generation_batch_measure`, `qwen21_generation_smoke`, `qwen21_condition_size_compare` (GPU mode), `wp10_vlm_live_requalification`, `wp13_qwen_live`, `wp8_editor_comparison` (every live phase), `r3_e2e/run_generation_e2e` and `r3_e2e/generate_count_sets` (an image directory that already holds files is refused unless `--resume` is passed, and then its manifest must name the set). The profiles are `configs/preflight/<run-kind>.example.yaml` ([configs/README.md](../configs/README.md#gpu-preflight-profiles-r3-gpu-preflight)). `artifact_check: full` hashes every pinned file (the committed value; about 3 s for the 3.3 GB SAM snapshot on a warm cache, measured 2026-10-15); `size_and_manifest` skips the hash and labels the row `hash not verified`.
+
+The `src/` smokes below are run through `python -m image_correction ...` and are not wired (R3-GPU-PREFLIGHT wires `scripts/` only). Run the nearest kind as step 1; it checks the profile, the artifact group, outputs, lease and residents, not that smoke's own arguments.
+
+| Smoke | Step 1 `--run` |
+| --- | --- |
+| `sam3_smoke`, `sam3_parity` | `sam_count_dump` |
+| `qwen_smoke`, `qwen-live-smoke` | `wp13_qwen_live` |
+| `editor_smoke`, `editor_concurrency_smoke`, `flux2_smoke`, `flux2_reference_smoke`, `flux2_service_concurrency_smoke`, `editor-serve` | `qwen21_condition_size_compare` |
+| `dino_smoke`, `embedding_live_smoke`, `b3_cluster_smoke`, `correction-serve` | none: no artifact group exists for them (`not_run`; lease and residents can be checked with any kind whose `gpu_ids` match) |
+| `scripts/preservation_label_round.py` | none: CPU only, no model |
+
 ## Configuration, not source edits
 
 Every GPU-capable entrypoint must accept automatic discovery and/or explicit device selection, requested GPU count, worker count, worker/model strategy, per-device capacity, batch limits and execution budgets through configuration or documented CLI overrides. Report effective selections.

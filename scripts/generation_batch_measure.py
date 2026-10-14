@@ -31,6 +31,7 @@ from typing import Any
 
 from image_correction.config import load_runtime_settings
 from image_correction.generation_registry import GeneratorSettings, batch_measurement_binding
+from image_correction.gpu_preflight import RunBinding, add_preflight_argument, enforce_preflight
 from image_correction.image_generation import GenerationError
 from image_correction.image_generation_client import AsyncImageGenerationClient
 from image_correction.paths import resolve_project_path
@@ -120,6 +121,14 @@ async def run(args: argparse.Namespace) -> int:
     root = Path(args.project_root).resolve(strict=True)
     if not Path(image_correction.__file__).resolve().is_relative_to(root / "src"):
         raise ValueError("measurement import origin differs from the selected project")
+    # Step 1 of every GPU run (decision 337(2)): before any client call or output.
+    refused = enforce_preflight(
+        root,
+        args.preflight_profile,
+        RunBinding("generation_batch_measure", (args.config,), (args.output,)),
+    )
+    if refused is not None:
+        return refused
     output = resolve_project_path(
         root, args.output, approved_directories={"runs"}, require_exists=False
     )
@@ -198,6 +207,7 @@ def main() -> int:
     parser.add_argument("--output", required=True, help="new JSON record path under runs/")
     parser.add_argument("--max-n", type=int, help="largest n to try (default: request.max_n)")
     parser.add_argument("--parallel", type=int, default=1, help="concurrent calls to probe")
+    add_preflight_argument(parser)
     return asyncio.run(run(parser.parse_args()))
 
 

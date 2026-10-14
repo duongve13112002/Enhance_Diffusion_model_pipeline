@@ -19,6 +19,7 @@ import pytest
 from image_correction.generation_registry import batch_measurement_binding
 from image_correction.image_generation import GenerationError
 from tests.unit.generation_pipeline_doubles import pipeline_settings
+from tests.unit.gpu_preflight_support import DOUBLE_PROFILE, preflight_gate_passes
 
 
 def _script() -> ModuleType:
@@ -136,6 +137,7 @@ def _run(
     settings = pipeline_settings()
     resolved = SimpleNamespace(settings=SimpleNamespace(generation_pipeline=settings))
     client = ClientDouble(generate)
+    preflight_gate_passes(monkeypatch, script)
     output = tmp_path / "record.json"
     monkeypatch.setattr(script, "load_runtime_settings", lambda *_: resolved)
     monkeypatch.setattr(script, "resolve_project_path", lambda *_, **__: output)
@@ -149,6 +151,7 @@ def _run(
         output="runs/record.json",
         max_n=None,
         parallel=1,
+        preflight_profile=DOUBLE_PROFILE,
     )
     return script, client, output, args
 
