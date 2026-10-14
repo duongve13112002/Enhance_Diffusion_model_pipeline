@@ -63,6 +63,10 @@ segmentation:
   max_concurrent_requests: 2
   batch_window_milliseconds: 10
   request_deadline_seconds: 120.0
+  resource_residency: unload_when_idle
+  idle_grace_seconds: 0
+  allow_warm_pool: false
+  warm_pool: null
 profile: external_openai_embeddings_example
 verification:
   provider_id: qwen
@@ -103,6 +107,7 @@ placement_planning: null
 policy:
   preservation_mode: semantic
   allow_global_edit: false
+  allow_partial_result: false
 # R-255: execution topology declared explicitly (formerly a source default).
 execution:
   strategy: dynamic_queue
@@ -115,4 +120,6 @@ execution:
   resource_residency: unload_when_idle
   idle_grace_seconds: 0
   allow_warm_pool: false
+  warm_pool: null
+  gpu_sharing: null
   save_artifacts: true

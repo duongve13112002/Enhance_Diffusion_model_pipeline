@@ -151,3 +151,100 @@ def test_failure_diagnostic_redacts_request_text_and_bounds_the_cause_chain() ->
     assert "\n" not in chain[1]["message"]
     assert len(chain[1]["message"]) == DIAGNOSTIC_TEXT_CHARACTERS
     assert chain[1]["frame"].startswith("test_editor_worker.py:")
+
+
+def _launch(**overrides: object) -> str:
+    values: dict[str, object] = {
+        "project_root": "untrusted",
+        "backend_id": "sdxl_inpaint",
+        "backend": {},
+        "max_image_bytes": 1,
+        "max_request_body_bytes": 1,
+        "max_frame_bytes": 1_024,
+        "max_output_bytes": 1,
+        "max_batch_size": 1,
+        "startup_timeout_seconds": 1.0,
+        "request_timeout_seconds": 1.0,
+        "shutdown_seconds": 1.0,
+        "kill_seconds": 1.0,
+        "cpu_threads": 1,
+        "max_process_rss_bytes": 1,
+        "persistent": False,
+    }
+    values.update(overrides)
+    return json.dumps({key: value for key, value in values.items() if value is not _MISSING})
+
+
+_MISSING = object()
+
+
+def _launch_message(launch_json: str) -> str:
+    diagnostics = io.StringIO()
+    assert _run_generation(launch_json, 1, io.BytesIO(), io.BytesIO(), diagnostics) == 1
+    return str(json.loads(diagnostics.getvalue().splitlines()[0])["chain"][0]["message"])
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"persistent": 1},
+        {"persistent": "true"},
+        {"persistent": None},
+        {"persistent": True, "backend_id": "flux2_klein_native_mask"},
+        {"persistent": True, "backend_id": "qwen_image_2_1"},
+        {"persistent": True, "qwen_diagnostic": True},
+    ],
+)
+def test_worker_refuses_a_persistent_launch_that_is_not_strictly_sdxl(
+    overrides: dict[str, object],
+) -> None:
+    assert _launch_message(_launch(**overrides)) == "invalid persistent editor launch"
+
+
+def test_worker_requires_the_persistent_launch_key() -> None:
+    message = _launch_message(_launch(persistent=_MISSING))
+    assert message == "invalid trusted editor worker launch"
+
+
+def test_worker_report_frame_round_trips_and_binds_the_generation() -> None:
+    from image_correction.editor_worker_protocol import parse_report, report_frame
+    from image_correction.sam3_worker_protocol import WorkerResidencyReport
+
+    report = WorkerResidencyReport(4096, 10, 20, 30)
+    assert parse_report(report_frame(5, report), 5) == report
+    with pytest.raises(EditorWorkerProtocolError):
+        parse_report(report_frame(5, report), 6)
+    with pytest.raises(EditorWorkerProtocolError):
+        parse_report(envelope(5, "result"), 5)
+
+
+def test_worker_report_frame_without_a_measurement_parses_to_none_and_is_never_warm() -> None:
+    from image_correction.editor_worker_protocol import parse_report, report_frame
+
+    # The service refuses a missing report (``warm_refused_budget``) and unloads.
+    assert parse_report(report_frame(5, None), 5) is None
+
+
+def test_worker_reads_end_of_input_as_none_and_a_torn_frame_as_an_error() -> None:
+    from image_correction.editor_worker_protocol import read_frame_or_eof
+
+    assert read_frame_or_eof(io.BytesIO(b""), 1_024) is None
+    frame = encode_frame(envelope(1, "run"), 1_024)
+    assert read_frame_or_eof(io.BytesIO(frame), 1_024) == envelope(1, "run")
+    with pytest.raises(EditorWorkerProtocolError):
+        read_frame_or_eof(io.BytesIO(frame[:-1]), 1_024)
+    with pytest.raises(EditorWorkerProtocolError):
+        read_frame_or_eof(io.BytesIO(frame[:2]), 1_024)
+
+
+def test_worker_measurement_fails_closed_when_memory_cannot_be_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import image_correction.process_memory as process_memory
+    from image_correction.editor_worker import _measure_residency
+
+    def unavailable(*_args: object) -> None:
+        raise process_memory.ProcessMemoryError("synthetic")
+
+    monkeypatch.setattr(process_memory, "process_resident_bytes", unavailable)
+    assert _measure_residency(object(), "cpu") is None

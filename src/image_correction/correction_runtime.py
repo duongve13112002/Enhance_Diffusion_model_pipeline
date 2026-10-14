@@ -149,6 +149,7 @@ class CorrectionRuntimeSettings:
     allow_pose_change: bool
     allow_layout_change: bool
     allow_global_edit: bool
+    allow_partial_result: bool
     preservation_mode: Literal["semantic", "pixel_exact"]
     allow_approved_placement: bool
     require_same_size: bool
@@ -202,6 +203,7 @@ class CorrectionRuntimeSettings:
             ("allow_pose_change", self.allow_pose_change),
             ("allow_layout_change", self.allow_layout_change),
             ("allow_global_edit", self.allow_global_edit),
+            ("allow_partial_result", self.allow_partial_result),
             ("allow_approved_placement", self.allow_approved_placement),
             ("require_same_size", self.require_same_size),
         ):
@@ -1986,6 +1988,7 @@ class DurableCorrectionRuntime:
             (policy.allow_pose_change, self._settings.allow_pose_change, "pose"),
             (policy.allow_layout_change, self._settings.allow_layout_change, "layout"),
             (policy.allow_global_edit, self._settings.allow_global_edit, "global edit"),
+            (policy.allow_partial_result, self._settings.allow_partial_result, "partial result"),
         )
         for requested, allowed, label in permission_pairs:
             if requested and not allowed:
@@ -2121,6 +2124,7 @@ def correction_settings_from_runtime(resolved: object) -> CorrectionRuntimeSetti
         allow_pose_change=resolved.settings.policy.allow_pose_change,
         allow_layout_change=resolved.settings.policy.allow_layout_change,
         allow_global_edit=resolved.settings.policy.allow_global_edit,
+        allow_partial_result=resolved.settings.policy.allow_partial_result,
         preservation_mode=resolved.settings.policy.preservation_mode,
         allow_approved_placement=(resolved.settings.policy.placement_approval == "approved_scope"),
         require_same_size=resolved.settings.policy.require_same_size,

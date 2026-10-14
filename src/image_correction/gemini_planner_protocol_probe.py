@@ -64,7 +64,7 @@ def _validate_profile(resolved: ResolvedRuntimeSettings, probe_id: str) -> tuple
         or editor is None
         or not editor.enabled
         or correction is None
-        or correction.cloud_budget.max_safe_transport_attempts != 1
+        or editor.transport_retries != 0
     ):
         raise ValueError("minimal Gemini probe requires the approved R1 evaluation profile")
     require_supported_cloud_logical_calls(

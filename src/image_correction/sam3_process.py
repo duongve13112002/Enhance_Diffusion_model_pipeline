@@ -31,10 +31,12 @@ from .sam3_process_ownership import (
 from .sam3_worker_protocol import (
     MAX_BATCH_ITEMS,
     WorkerProtocolError,
+    WorkerResidencyReport,
     batch_payload,
     check_diagnostic,
     check_envelope,
     encode_frame,
+    parse_report,
     parse_responses,
     read_frame,
     validate_limit,
@@ -56,8 +58,13 @@ class Sam3ProcessConfig:
     shutdown_seconds: float = 2.0
     kill_seconds: float = 2.0
     cpu_threads: int = 1
+    # Warm pool (decision 320): the child serves further batches until it is unloaded and
+    # reports its own memory after every result. Off: one child per micro-batch.
+    persistent: bool = False
 
     def __post_init__(self) -> None:
+        if type(self.persistent) is not bool:
+            raise ValueError("worker persistent flag must be a strict boolean")
         root = resolve_project_root(self.project_root)
         object.__setattr__(self, "project_root", root)
         resolve_project_path(root, self.adapter.snapshot_path, approved_directories={"models"})
@@ -218,6 +225,9 @@ def _worker_creation_flags() -> int:
 class Sam3ProcessAdapter:
     """One child per atomic micro-batch; every generation exits before returning.
 
+    With ``persistent`` configured the child instead stays resident after a clean batch
+    (its parent decides when to unload it) and re-reports its memory after every result.
+
     The last sibling deadline bounds a shared batch. An earlier caller can time
     out independently, but may not kill a sibling that still owns useful work.
     Termination/reaping has a separate finite cleanup budget after that deadline.
@@ -243,6 +253,18 @@ class Sam3ProcessAdapter:
         self._ownership = "not_started"
         self._last_startup_seconds: float | None = None
         self._last_inference_seconds: float | None = None
+        self._resident = False
+        self._last_report: WorkerResidencyReport | None = None
+
+    # Warm-pool capability: the only accepted proof that this worker released its memory
+    # is the exit of its child process.
+    releases_memory_by_process_exit = True
+
+    def residency_report(self) -> WorkerResidencyReport | None:
+        """Return the memory the resident child reported after its last clean batch."""
+
+        with self._state_lock:
+            return self._last_report if self._resident else None
 
     @property
     def loaded(self) -> bool:
@@ -309,6 +331,7 @@ class Sam3ProcessAdapter:
             "cpu_threads": self.config.cpu_threads,
             "startup_timeout_seconds": self.config.startup_timeout_seconds,
             "request_timeout_seconds": self.config.request_timeout_seconds,
+            "persistent": self.config.persistent,
         }
         return [
             str(project_python(self.config.project_root)),
@@ -343,6 +366,8 @@ class Sam3ProcessAdapter:
                 self.config.project_root, log_directory / f"worker-{uuid4().hex}.log"
             )
             self._generation += 1
+            self._resident = False
+            self._last_report = None
             self._last_startup_seconds = None
             self._last_inference_seconds = None
             self._reaped = False
@@ -409,7 +434,10 @@ class Sam3ProcessAdapter:
         if deadline <= now:
             raise ServiceDeadlineError("SAM 3 batch expired before worker startup")
         with self._batch_lock:
-            process = self._start()
+            reuse = self._reusable_child()
+            process = self._process if reuse else self._start()
+            assert process is not None
+            persistent = self.config.persistent
             spawned_at = time.monotonic()
             reason = "completed"
             graceful = False
@@ -418,7 +446,13 @@ class Sam3ProcessAdapter:
             progressed = threading.Event()
             ready_at: list[float] = []
             received: list[dict[str, Any]] = []
+            reports: list[WorkerResidencyReport | None] = []
             failures: list[BaseException] = []
+            if reuse:
+                # A resident child is already loaded: no startup phase, only inference.
+                ready_at.append(spawned_at)
+                ready.set()
+                progressed.set()
 
             def exchange() -> None:
                 try:
@@ -432,19 +466,37 @@ class Sam3ProcessAdapter:
                         if not written:
                             raise WorkerProtocolError("worker input pipe closed")
                         remaining = remaining[written:]
-                    process.stdin.close()
+                    if not persistent:
+                        process.stdin.close()
                     stdout = cast(BinaryIO, process.stdout)
                     first = read_frame(stdout, self.config.max_frame_bytes)
                     if first.get("kind") == "ready":
+                        if reuse:
+                            raise WorkerProtocolError("resident worker repeated its readiness")
                         check_envelope(first, self._generation, "ready", set())
                         ready_at.append(time.monotonic())
                         ready.set()
                         progressed.set()
+                        if persistent:
+                            reports.append(
+                                parse_report(
+                                    read_frame(stdout, self.config.max_frame_bytes),
+                                    self._generation,
+                                )
+                            )
                         first = read_frame(stdout, self.config.max_frame_bytes)
                     received.append(first)
+                    if persistent and first.get("kind") == "result":
+                        # The post-result report completes the batch; it is read first so
+                        # a caller never sees a result whose residency is still unknown.
+                        reports.append(
+                            parse_report(
+                                read_frame(stdout, self.config.max_frame_bytes), self._generation
+                            )
+                        )
                     completed.set()
                     progressed.set()
-                    if process.stdout.read(1):
+                    if not persistent and process.stdout.read(1):
                         raise WorkerProtocolError("worker emitted trailing data after its frame")
                 except BaseException as error:
                     failures.append(error)
@@ -513,12 +565,37 @@ class Sam3ProcessAdapter:
                     reason = "runtime_failed"
                 raise
             finally:
-                self._stop(reason, graceful=graceful)
+                if persistent and graceful and not failures and reports:
+                    self._keep_resident(reports[-1])
+                else:
+                    self._stop(reason, graceful=graceful)
                 if graceful and failures:
                     self._exit_reason = "protocol_failed"
                     raise WorkerProtocolError(
                         "SAM 3 worker emitted invalid trailing data"
                     ) from failures[0]
+
+    def _reusable_child(self) -> bool:
+        """Return whether a resident child can serve this batch; stop a dead or unproven one."""
+
+        with self._state_lock:
+            if not self.config.persistent or self._process is None:
+                return False
+            if self._resident and self._process.poll() is None:
+                return True
+        self._stop("stale_resident", graceful=False)
+        return False
+
+    def _keep_resident(self, report: WorkerResidencyReport | None) -> None:
+        with self._state_lock:
+            if self._io_thread is not None:
+                self._io_thread.join(timeout=self.config.kill_seconds)
+                if self._io_thread.is_alive():
+                    raise Sam3AdapterError("cleanup_failed", "SAM 3 IPC worker did not exit.")
+                self._io_thread = None
+            self._resident = True
+            self._last_report = report
+            self._exit_reason = None
 
     def _validate_batch_budget(self, items: tuple[SamWorkItem, ...]) -> None:
         if not 1 <= len(items) <= MAX_BATCH_ITEMS:
@@ -555,12 +632,18 @@ class Sam3ProcessAdapter:
     def _stop(self, reason: str, *, graceful: bool) -> None:
         with self._state_lock:
             process = self._process
+            self._resident = False
+            self._last_report = None
             if process is None and self._cleanup_verified:
                 return
             self._exit_reason = reason
             try:
                 if process is not None:
                     if graceful:
+                        # A resident child exits when its input closes.
+                        if process.stdin is not None:
+                            with suppress(OSError, ValueError):
+                                process.stdin.close()
                         with suppress(subprocess.TimeoutExpired):
                             process.wait(timeout=self.config.shutdown_seconds)
                     if process.poll() is None:

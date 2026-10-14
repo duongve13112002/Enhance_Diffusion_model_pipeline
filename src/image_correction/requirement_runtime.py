@@ -53,6 +53,7 @@ from image_correction.gemini_flash_lite_planner import (
     GeminiClientFactory,
     GeminiFlashLitePlannerProvider,
     GeminiFlashLitePlannerSettings,
+    GeminiPlannerPosition,
 )
 from image_correction.gemini_requirement_provider import GeminiLedgerPlannerProvider
 from image_correction.observation_audit import (
@@ -273,11 +274,15 @@ def requirement_audit_runtime_from_settings(
     )
     ledger = gemini_call_ledger_from_runtime(resolved)
     fallback: PlannerProvider | None = None
-    if planner_settings.gemini_fallback.enabled:
+    chain = planner_settings.chain_kinds
+    gemini_position: GeminiPlannerPosition = "primary" if chain[0] == "gemini" else "fallback"
+    gemini_provider: PlannerProvider | None = None
+    if "gemini" in chain:
         gemini_settings = settings.editor.gemini
         if gemini_settings is None:
             raise ValueError("Gemini fallback requires configured editor credentials")
-        fallback = GeminiLedgerPlannerProvider(
+        gemini_provider = GeminiLedgerPlannerProvider(
+            position=gemini_position,
             provider=GeminiFlashLitePlannerProvider(
                 GeminiFlashLitePlannerSettings(
                     model_id=planner_settings.gemini_fallback.model,
@@ -290,22 +295,28 @@ def requirement_audit_runtime_from_settings(
                 ),
                 secret_loader or SecretLoader(resolved.project_paths),
                 _gemini_descriptor(planner_settings.gemini_fallback.model),
+                position=gemini_position,
                 client_factory=gemini_client_factory,
             ),
             call_ledger=ledger,
-            max_safe_transport_attempts=(
-                settings.correction.cloud_budget.max_safe_transport_attempts
-                if settings.correction is not None
-                else 1
-            ),
+            max_safe_transport_attempts=1 + planner_settings.gemini_fallback.transport_retries,
         )
     claude_settings = getattr(settings, "claude", None)
     claude_ledger = None
     claude_client = None
     primary: PlannerProvider = qwen
     planner_escalation: ClaudePlannerEscalation | None = None
-    fallback_enabled = planner_settings.gemini_fallback.enabled
-    primary_repair_attempts = 0
+    # The chain is the only order source; the profile validator keeps it equal to the
+    # Claude switches, so the branches below only build what the chain names.
+    if chain[0] == "gemini":
+        assert gemini_provider is not None
+        primary = gemini_provider
+        primary_repair_attempts = planner_settings.gemini_fallback.repair_attempts
+        fallback = qwen if "local_vlm" in chain else None
+    else:
+        primary_repair_attempts = 0
+        fallback = gemini_provider
+    fallback_enabled = fallback is not None
     if claude_settings is not None and claude_settings.enabled:
         claude_ledger = ClaudeCallLedger(resolved.project_paths, claude_settings.ledger)
         claude_client = claude_stage_client_from_settings(
@@ -328,7 +339,7 @@ def requirement_audit_runtime_from_settings(
                 )
             )
     planner = RequirementPlannerService(
-        qwen=primary,
+        primary=primary,
         fallback=fallback,
         fallback_enabled=fallback_enabled,
         max_concurrency=planner_settings.max_concurrent_requests,
@@ -342,6 +353,8 @@ def requirement_audit_runtime_from_settings(
         max_uncovered_unit_fraction=planner_settings.max_uncovered_unit_fraction,
         escalation=planner_escalation,
         primary_repair_attempts=primary_repair_attempts,
+        # Protocol-bound floor: without a local member the value is never read.
+        local_attempts=max(1, planner_settings.local_attempts),
         max_attempts=planner_settings.max_attempts,
     )
     editor_placed = _editor_placed_enabled(resolved)

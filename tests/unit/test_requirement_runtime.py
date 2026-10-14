@@ -106,6 +106,11 @@ def _resolved(
         mode="python"
     )
     payload["requirement_planner"]["gemini_fallback"]["enabled"] = fallback
+    if fallback:
+        payload["requirement_planner"]["chain"] = [
+            {"member": "local_vlm", "attempts": 2},
+            {"member": "gemini"},
+        ]
     if planner_response_bytes is not None:
         payload["requirement_planner"]["max_response_bytes"] = planner_response_bytes
     if gemini_image_calls is not None:

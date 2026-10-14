@@ -395,7 +395,12 @@ def _probe_edit(
 
     class ProbeComposer:
         def __init__(
-            self, *, route_resolver: Any, sam_executor: Any, min_host_contact_fraction: Any
+            self,
+            *,
+            route_resolver: Any,
+            sam_executor: Any,
+            min_host_contact_fraction: Any,
+            optional_policy: Any,
         ) -> None:
             self.route_resolver = route_resolver
             # The route hands support assembly its configured placement host contact.

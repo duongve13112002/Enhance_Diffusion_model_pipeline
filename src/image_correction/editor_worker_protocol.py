@@ -14,6 +14,11 @@ from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 
 from .auto_reference_access import explicit_bytes
 from .editor_contracts import EditorResult, EditRequest
+from .sam3_worker_protocol import (
+    WorkerProtocolError,
+    WorkerResidencyReport,
+    residency_report_from_wire,
+)
 
 PROTOCOL_VERSION = "editor-worker-1"
 MAX_FRAME_BYTES = 512 * 1024 * 1024
@@ -109,9 +114,23 @@ def write_frame(stream: BinaryIO, payload: dict[str, Any], limit: int) -> None:
         remaining = remaining[written:]
 
 
+def read_frame_or_eof(stream: BinaryIO, limit: int) -> dict[str, Any] | None:
+    """Read one frame, or ``None`` when the peer closed the stream between frames."""
+
+    validate_limit(limit)
+    first = stream.read(1)
+    if not first:
+        return None
+    return _read_body(stream, limit, first + _read_exact(stream, 3))
+
+
 def read_frame(stream: BinaryIO, limit: int) -> dict[str, Any]:
     validate_limit(limit)
-    size = struct.unpack("!I", _read_exact(stream, 4))[0]
+    return _read_body(stream, limit, _read_exact(stream, 4))
+
+
+def _read_body(stream: BinaryIO, limit: int, header: bytes) -> dict[str, Any]:
+    size = struct.unpack("!I", header)[0]
     if not 0 < size <= limit:
         raise EditorWorkerProtocolError("editor worker frame exceeds its bound")
     try:
@@ -173,6 +192,22 @@ def result_payload(results: Sequence[EditorResult], generation: int) -> dict[str
         "result",
         results=[_result_to_wire(result) for result in results],
     )
+
+
+def report_frame(generation: int, report: WorkerResidencyReport | None) -> dict[str, Any]:
+    """The frame a persistent editor child sends after every result (warm-pool proof)."""
+
+    return envelope(generation, "report", report=None if report is None else report.as_wire())
+
+
+def parse_report(payload: dict[str, Any], generation: int) -> WorkerResidencyReport | None:
+    """Validate one ``report`` frame; ``None`` means the child could not measure itself."""
+
+    check_envelope(payload, generation, "report", {"report"})
+    try:
+        return residency_report_from_wire(payload["report"])
+    except WorkerProtocolError as error:
+        raise EditorWorkerProtocolError(str(error)) from error
 
 
 def progress_payload(

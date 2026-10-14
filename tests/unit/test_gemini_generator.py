@@ -153,7 +153,7 @@ VALUE_ROWS: dict[str, tuple[Any, tuple[Any, ...]]] = {
     "max_calls_per_job": (2, (0, GEMINI_CALL_BUDGET_STORAGE_BOUND + 1, True, "2", 2.5)),
     "max_calls_total": (5_000, (0, GEMINI_CALL_BUDGET_STORAGE_BOUND + 1, 3, True)),
     "call_ledger_path": ("./runs/gen-gemini.sqlite3", ("", 5, "x" * 513)),
-    "max_transport_attempts": (3, (0, 4, True)),
+    "max_transport_attempts": (7, (0, GEMINI_CALL_BUDGET_STORAGE_BOUND + 1, True)),
     "max_concurrent_requests": (3, (0, 7, True)),
     "request_timeout_seconds": (90.0, (0.0, 600.5, "90", True)),
     "max_candidate_bytes": (1024, (0, 67_108_865, True)),
@@ -1180,7 +1180,8 @@ async def test_rate_limit_retry_is_bounded_and_one_logical_call(ledger_path: Pat
     result = await generator.generate("a cat", job_id="job-t1")
     assert len(result["images"]) == 1 and len(transport.calls) == 2
     assert len(factory.clients) == 2 and all(client.closed for client in factory.clients)
-    assert await ledger.used(GeminiCallRole.GENERATION) == 1
+    # One logical call, two counted dispatches (decision 319(7)).
+    assert await ledger.used(GeminiCallRole.GENERATION) == 2
 
 
 @pytest.mark.parametrize(

@@ -373,12 +373,12 @@ class PlannerBusyError(RuntimeError):
 
 
 class RequirementPlannerService:
-    """Run Qwen first, at most one Qwen retry, then one eligible fallback."""
+    """Run the configured primary, its bounded retry or repair, then one eligible fallback."""
 
     def __init__(
         self,
         *,
-        qwen: PlannerProvider,
+        primary: PlannerProvider,
         fallback: PlannerProvider | None = None,
         fallback_enabled: bool,
         max_concurrency: int,
@@ -392,6 +392,7 @@ class RequirementPlannerService:
         max_uncovered_unit_fraction: float,
         escalation: PlannerEscalation | None = None,
         primary_repair_attempts: int,
+        local_attempts: int,
         max_attempts: int,
     ) -> None:
         if type(max_attempts) is not int or not 1 <= max_attempts <= PLANNER_ATTEMPT_PROTOCOL_LIMIT:
@@ -400,31 +401,42 @@ class RequirementPlannerService:
             )
         if type(primary_repair_attempts) is not int or primary_repair_attempts not in {0, 1}:
             raise ValueError("planner primary repair attempts must be 0 or 1")
-        if (
-            primary_repair_attempts
-            and qwen.descriptor.provider_kind is not PlannerProviderKind.CLAUDE
-        ):
-            raise ValueError("planner primary repair attempts apply only to a Claude primary")
+        if type(local_attempts) is not int or local_attempts not in {1, 2}:
+            raise ValueError("planner local attempts must be 1 or 2")
+        if primary_repair_attempts and primary.descriptor.provider_kind not in _CLOUD_PRIMARIES:
+            raise ValueError(
+                "planner primary repair attempts apply only to a Claude or Gemini primary"
+            )
         if escalation is not None and (
             fallback_enabled
             or fallback is not None
-            or qwen.descriptor.provider_kind is not PlannerProviderKind.QWEN
+            or primary.descriptor.provider_kind is not PlannerProviderKind.QWEN
         ):
             # Four attempt slots: local normal, local retry, one escalation, one repair.
             raise ValueError("Claude escalation needs a local Qwen planner and no other fallback")
-        if qwen.descriptor.provider_kind not in {
+        if primary.descriptor.provider_kind not in {
             PlannerProviderKind.QWEN,
-            PlannerProviderKind.CLAUDE,
-        }:
-            raise ValueError("the primary requirement planner must be Qwen or configured Claude")
-        if not qwen.descriptor.production_eligible:
-            raise ValueError("the primary Qwen planner must be production eligible")
-        if fallback is not None and fallback.descriptor.provider_kind not in {
-            PlannerProviderKind.GEMINI_FLASH_LITE,
-            PlannerProviderKind.CLAUDE,
+            *_CLOUD_PRIMARIES,
         }:
             raise ValueError(
-                "the production fallback must be configured Gemini Flash-Lite or Claude"
+                "the primary requirement planner must be Qwen, configured Claude or Gemini"
+            )
+        if not primary.descriptor.production_eligible:
+            raise ValueError("the primary requirement planner must be production eligible")
+        local_fallback = (
+            fallback is not None
+            and primary.descriptor.provider_kind is PlannerProviderKind.GEMINI_FLASH_LITE
+            and fallback.descriptor.provider_kind is PlannerProviderKind.QWEN
+        )
+        if (
+            fallback is not None
+            and not local_fallback
+            and fallback.descriptor.provider_kind
+            not in {PlannerProviderKind.GEMINI_FLASH_LITE, PlannerProviderKind.CLAUDE}
+        ):
+            raise ValueError(
+                "the production fallback must be configured Gemini Flash-Lite or Claude "
+                "(or the local Qwen planner behind a Gemini primary)"
             )
         if fallback is not None and not fallback.descriptor.production_eligible:
             raise ValueError("the configured fallback must be production eligible")
@@ -472,7 +484,8 @@ class RequirementPlannerService:
         self._max_atomic_excerpt_units = max_atomic_excerpt_units
         self._min_blocking_uncovered_run_units = min_blocking_uncovered_run_units
         self._max_uncovered_unit_fraction = max_uncovered_unit_fraction
-        self._qwen = qwen
+        self._primary = primary
+        self._local_attempts = local_attempts
         self._primary_repair_attempts = primary_repair_attempts
         self._max_attempts = max_attempts
         self._fallback = fallback
@@ -612,6 +625,18 @@ class RequirementPlannerService:
                 max_active=self._max_active,
             )
 
+    def _is_qwen_like(self, provider: PlannerProvider) -> bool:
+        """Whether the provider's replies carry Qwen-style failure evidence.
+
+        The configured primary always does (a Claude primary keeps this as before); a local
+        Qwen planner behind a Gemini primary does too.
+        """
+
+        return (
+            provider is self._primary
+            or provider.descriptor.provider_kind is PlannerProviderKind.QWEN
+        )
+
     def _attempt_allowed(self, attempts: list[PlannerAttemptEvidence]) -> bool:
         """Return whether the configured attempt cap leaves room for one more provider call.
 
@@ -628,7 +653,7 @@ class RequirementPlannerService:
         previous_content: str | None,
         attempts: list[PlannerAttemptEvidence],
     ) -> bool:
-        """Return whether the configured repair of a Claude primary should run.
+        """Return whether the configured repair of a cloud primary should run.
 
         Only a reply the application could read is repaired: a repairable failure,
         or a complete ledger whose coverage is not trusted. The repair is bounded by
@@ -639,7 +664,7 @@ class RequirementPlannerService:
         return (
             self._primary_repair_attempts >= 1
             and self._attempt_allowed(attempts)
-            and self._qwen.descriptor.provider_kind is PlannerProviderKind.CLAUDE
+            and self._primary.descriptor.provider_kind in _CLOUD_PRIMARIES
             and previous_content is not None
             and (
                 outcome in _QWEN_REPAIR_OUTCOMES
@@ -669,6 +694,15 @@ class RequirementPlannerService:
                 ledger=structured,
                 decision=PlannerServiceDecision.COMPLETE,
                 fallback_used=False,
+            )
+
+        if self._primary.descriptor.provider_kind is PlannerProviderKind.GEMINI_FLASH_LITE:
+            return await self._plan_gemini_first(
+                invocation,
+                attempts,
+                structured,
+                deadline=deadline,
+                work_deadline=work_deadline,
             )
 
         # Decision 236: escalation only under the request's own cloud policy.
@@ -723,10 +757,10 @@ class RequirementPlannerService:
             )
 
         outcome, ledger, previous_content, feedback = await self._attempt(
-            provider=self._qwen,
+            provider=self._primary,
             invocation=invocation,
             attempt=PlannerAttemptKind.NORMAL,
-            extraction_method=ExtractionMethod(self._qwen.descriptor.provider_kind.value),
+            extraction_method=ExtractionMethod(self._primary.descriptor.provider_kind.value),
             previous_content=None,
             feedback=(),
             attempts=attempts,
@@ -739,10 +773,10 @@ class RequirementPlannerService:
             # first reply survives it. A refused call (budget, deadline) leaves the first
             # ledger standing.
             repair_outcome, repaired, repair_content, repair_feedback = await self._attempt(
-                provider=self._qwen,
+                provider=self._primary,
                 invocation=invocation,
                 attempt=PlannerAttemptKind.REPAIR,
-                extraction_method=ExtractionMethod(self._qwen.descriptor.provider_kind.value),
+                extraction_method=ExtractionMethod(self._primary.descriptor.provider_kind.value),
                 previous_content=previous_content,
                 feedback=feedback,
                 attempts=attempts,
@@ -775,15 +809,16 @@ class RequirementPlannerService:
             else PlannerAttemptKind.REEVALUATION
         )
         if (
-            self._qwen.descriptor.provider_kind is PlannerProviderKind.QWEN
+            self._primary.descriptor.provider_kind is PlannerProviderKind.QWEN
+            and self._local_attempts >= 2
             and outcome in _QWEN_RETRY_OUTCOMES
             and self._attempt_allowed(attempts)
         ):
             outcome, retry_ledger, previous_content, feedback = await self._attempt(
-                provider=self._qwen,
+                provider=self._primary,
                 invocation=invocation,
                 attempt=retry_kind,
-                extraction_method=ExtractionMethod(self._qwen.descriptor.provider_kind.value),
+                extraction_method=ExtractionMethod(self._primary.descriptor.provider_kind.value),
                 previous_content=(
                     previous_content if retry_kind is PlannerAttemptKind.REPAIR else None
                 ),
@@ -929,6 +964,121 @@ class RequirementPlannerService:
             fallback_used=fallback_used,
         )
 
+    async def _plan_gemini_first(
+        self,
+        invocation: RequirementPlanningInvocation,
+        attempts: list[PlannerAttemptEvidence],
+        structured: RequirementLedger,
+        *,
+        deadline: float,
+        work_deadline: float,
+    ) -> RequirementPlanningResult:
+        """Run a Gemini primary (decision 319(4)), then the local planner if one follows.
+
+        A cloud primary runs only for a request that allows the cloud. Without that
+        permission no Gemini attempt is made or recorded: the local member takes over, or the
+        sequence ends in review. After a Gemini failure the local member runs only for
+        the same outcomes that send a local primary to a fallback; a refusal or a rate
+        limit never moves the job to another model.
+        """
+
+        local = self._fallback if self._fallback_enabled else None
+        ledger: RequirementLedger | None = None
+        outcome: PlannerAttemptOutcome | None = None
+        if invocation.allow_cloud:
+            outcome, ledger, content, feedback = await self._attempt(
+                provider=self._primary,
+                invocation=invocation,
+                attempt=PlannerAttemptKind.NORMAL,
+                extraction_method=ExtractionMethod(self._primary.descriptor.provider_kind.value),
+                previous_content=None,
+                feedback=(),
+                attempts=attempts,
+                deadline=deadline,
+                work_deadline=work_deadline,
+            )
+            if self._primary_repair_due(outcome, ledger, content, attempts):
+                repair_outcome, repaired, _, _ = await self._attempt(
+                    provider=self._primary,
+                    invocation=invocation,
+                    attempt=PlannerAttemptKind.REPAIR,
+                    extraction_method=ExtractionMethod(
+                        self._primary.descriptor.provider_kind.value
+                    ),
+                    previous_content=content,
+                    feedback=feedback,
+                    attempts=attempts,
+                    deadline=deadline,
+                    work_deadline=work_deadline,
+                )
+                if repaired is not None:
+                    outcome, ledger = repair_outcome, repaired
+                elif ledger is not None:
+                    ledger = _with_attempts(ledger, tuple(attempts))
+            if ledger is not None and ledger.status is LedgerStatus.COMPLETE:
+                return RequirementPlanningResult(
+                    ledger=ledger,
+                    decision=PlannerServiceDecision.COMPLETE,
+                    fallback_used=False,
+                )
+            if outcome not in _FALLBACK_TRIGGER_OUTCOMES:
+                local = None
+        elif local is None:
+            return RequirementPlanningResult(
+                ledger=_review_ledger(
+                    structured,
+                    attempts=tuple(attempts),
+                    code=PLANNER_CLOUD_NOT_PERMITTED_CODE,
+                    message="The request does not allow the cloud planner.",
+                ),
+                decision=PlannerServiceDecision.NEEDS_REVIEW,
+                fallback_used=False,
+            )
+        fallback_used = False
+        if local is not None and asyncio.get_running_loop().time() < work_deadline:
+            fallback_used = invocation.allow_cloud
+            kind = PlannerAttemptKind.NORMAL
+            previous: str | None = None
+            local_feedback: tuple[PlannerIssue, ...] = ()
+            for _call in range(self._local_attempts):
+                if not self._attempt_allowed(attempts):
+                    break
+                local_outcome, local_ledger, previous_content, issues = await self._attempt(
+                    provider=local,
+                    invocation=invocation,
+                    attempt=kind,
+                    extraction_method=ExtractionMethod(local.descriptor.provider_kind.value),
+                    previous_content=previous,
+                    feedback=local_feedback,
+                    attempts=attempts,
+                    deadline=deadline,
+                    work_deadline=work_deadline,
+                )
+                if local_ledger is not None:
+                    ledger = local_ledger
+                if local_ledger is not None and local_ledger.status is LedgerStatus.COMPLETE:
+                    return RequirementPlanningResult(
+                        ledger=local_ledger,
+                        decision=PlannerServiceDecision.COMPLETE,
+                        fallback_used=fallback_used,
+                    )
+                if local_outcome not in _QWEN_RETRY_OUTCOMES:
+                    break
+                repairable = previous_content is not None and local_outcome in _QWEN_REPAIR_OUTCOMES
+                kind = PlannerAttemptKind.REPAIR if repairable else PlannerAttemptKind.REEVALUATION
+                previous = previous_content if repairable else None
+                local_feedback = issues if repairable else ()
+        return RequirementPlanningResult(
+            ledger=_review_ledger(
+                structured if ledger is None else ledger,
+                attempts=tuple(attempts),
+                code="trusted_ledger_incomplete",
+                message="The bounded planner sequence did not establish complete coverage.",
+            ),
+            decision=PlannerServiceDecision.NEEDS_REVIEW,
+            fallback_used=fallback_used,
+        )
+
     async def _attempt(
         self,
         *,
@@ -992,7 +1142,9 @@ class RequirementPlannerService:
                 attempt=attempt,
                 outcome=error.outcome,
                 response_sha256=error.response_sha256,
-                qwen_failure_code=(error.qwen_failure_code if provider is self._qwen else None),
+                qwen_failure_code=(
+                    error.qwen_failure_code if self._is_qwen_like(provider) else None
+                ),
                 escalation_trigger=escalation_trigger,
                 escalation_failure_code=error.escalation_failure_code,
             )
@@ -1006,7 +1158,7 @@ class RequirementPlannerService:
             # because attempt records name the selected provider descriptor.
             outcome = (
                 PlannerAttemptOutcome.RESPONSE_FAILURE
-                if provider is self._qwen
+                if self._is_qwen_like(provider)
                 else PlannerAttemptOutcome.DOMAIN_FAILURE
             )
             attempts.append(
@@ -1018,7 +1170,9 @@ class RequirementPlannerService:
                     outcome=outcome,
                     response_sha256=completion.sha256,
                     qwen_failure_code=(
-                        PlannerQwenFailureCode.MODEL_MISMATCH if provider is self._qwen else None
+                        PlannerQwenFailureCode.MODEL_MISMATCH
+                        if self._is_qwen_like(provider)
+                        else None
                     ),
                     escalation_trigger=escalation_trigger,
                 )
@@ -1042,7 +1196,7 @@ class RequirementPlannerService:
             category = None
             locations: tuple[str, ...] = ()
             codes: tuple[PlannerSchemaCode, ...] = ()
-            if outcome is PlannerAttemptOutcome.SCHEMA_FAILURE and provider is self._qwen:
+            if outcome is PlannerAttemptOutcome.SCHEMA_FAILURE and self._is_qwen_like(provider):
                 classified = classify_failed_planner_text(
                     completion.content, self._max_response_bytes
                 )
@@ -1060,7 +1214,7 @@ class RequirementPlannerService:
                     qwen_failure_code=(
                         response_failure_code
                         if outcome is PlannerAttemptOutcome.RESPONSE_FAILURE
-                        and provider is self._qwen
+                        and self._is_qwen_like(provider)
                         else None
                     ),
                     schema_error_category=category,
@@ -1144,6 +1298,10 @@ _QWEN_REPAIR_OUTCOMES = frozenset(
     }
 )
 _FALLBACK_TRIGGER_OUTCOMES = _QWEN_RETRY_OUTCOMES
+# Review code of a request that may not use the cloud when a cloud planner stands alone.
+PLANNER_CLOUD_NOT_PERMITTED_CODE = "planner_cloud_not_permitted"
+# Providers that may stand first in the chain besides the local planner.
+_CLOUD_PRIMARIES = frozenset({PlannerProviderKind.CLAUDE, PlannerProviderKind.GEMINI_FLASH_LITE})
 # Decision 236 trigger (a) allowlist: response, schema and coverage failures of the
 # bounded local attempt (an untrusted complete ledger also escalates). A refusal or a
 # rate limit never escalates to another model.

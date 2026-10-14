@@ -487,10 +487,17 @@ def test_edit_rounds_are_decoupled_from_routes_and_bound_the_candidate_budget() 
         RuntimeSettings.model_validate(payload)
 
 
-def test_gemini_planner_fallback_rejects_implicit_transport_retry() -> None:
+def test_gemini_planner_fallback_transport_retries_are_a_counted_profile_value() -> None:
     fallback = _profile_payload("configs/dev.yaml")["requirement_planner"]["gemini_fallback"]
-    fallback["transport_retries"] = 1
-    with pytest.raises(ValueError, match="does not permit automatic retries"):
+    assert fallback["transport_retries"] == 0
+    fallback["transport_retries"] = 2
+    assert GeminiPlannerFallbackSettings.model_validate(fallback).transport_retries == 2
+    for bad in (-1, True, 1.0, "1", None):
+        fallback["transport_retries"] = bad
+        with pytest.raises(ValueError, match="transport_retries"):
+            GeminiPlannerFallbackSettings.model_validate(fallback)
+    del fallback["transport_retries"]
+    with pytest.raises(ValueError, match="declare every setting explicitly"):
         GeminiPlannerFallbackSettings.model_validate(fallback)
 
 
@@ -523,7 +530,9 @@ def test_local_retrieval_rejects_missing_device_or_external_endpoint_claim(
 @pytest.mark.parametrize(
     ("field", "value", "error"),
     [
-        ("transport_retries", 1, "does not permit automatic retries"),
+        ("transport_retries", -1, "transport_retries"),
+        ("transport_retries", True, "transport_retries"),
+        ("transport_retries", 10**9, "cannot cover one call with its transport_retries"),
         ("max_total_image_bytes", 1, "total image budget cannot be smaller"),
     ],
 )

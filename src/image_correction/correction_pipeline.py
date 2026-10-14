@@ -100,12 +100,14 @@ from image_correction.reference_multipass import (
 )
 from image_correction.reference_prompt_compiler import ROUTE_PROMPT_IDS, ReferencePromptError
 from image_correction.result_gate import (
+    BLOCK_OPTIONAL_CHECKS,
     EDITOR_PLACED_EXTERIOR_MISSING_REASON,
     EDITOR_PLACED_UNVERIFIED_REASON,
     CandidateExecutionStatus,
     EditorPlacedGateInput,
     FinalResultDecision,
     FinalResultStatus,
+    OptionalCheckPolicy,
     ResultGateInput,
     apply_result_gate,
 )
@@ -975,12 +977,15 @@ class CorrectionPipeline:
         reference_cap: ReferenceCap | None = None,
         auto_reference_store: CorrectionJobStore | None = None,
         editor_placed: EditorPlacedVerification | None = None,
+        optional_policy: OptionalCheckPolicy = BLOCK_OPTIONAL_CHECKS,
         timing_clock: Callable[[], float] = time.monotonic,
     ) -> None:
         if not isinstance(preservation, PreservationStrategy):
             raise TypeError("preservation must be an explicit PreservationStrategy")
         if editor_placed is not None and not isinstance(editor_placed, EditorPlacedVerification):
             raise TypeError("editor-placed verification must be an EditorPlacedVerification")
+        if type(optional_policy) is not OptionalCheckPolicy:
+            raise TypeError("optional check policy must be an OptionalCheckPolicy")
         if type(size_multiple) is not int or size_multiple < 1:
             raise ValueError("route size multiple must be a positive integer")
         if reference_cap is not None and not isinstance(reference_cap, ReferenceCap):
@@ -1006,6 +1011,8 @@ class CorrectionPipeline:
         self._auto_reference_store = auto_reference_store
         # Decision 291a: the route's editor-placed pass policy; None refuses such plans.
         self._editor_placed = editor_placed
+        # Decision 319(3): how an optional check that did not come out clean weighs.
+        self._optional_policy = optional_policy
         # Decision 305.1: stage durations only; separate from the deadline clock above.
         self._timing_clock = timing_clock
 
@@ -1710,6 +1717,7 @@ class CorrectionPipeline:
                     ),
                     preservation_goals=work.preservation_goals,
                     preservation_mode=work.requested_preservation_mode,
+                    optional_policy=self._optional_policy,
                     exact_pixel_evidence=exact_evidence,
                     require_global_structure=_is_global_edit(request),
                     technical_report=technical,
@@ -1892,6 +1900,7 @@ class CorrectionPipeline:
                     requirements=work.requirements,
                     preservation_goals=work.preservation_goals,
                     preservation_mode=work.requested_preservation_mode,
+                    optional_policy=self._optional_policy,
                     exact_pixel_evidence=work.requested_preservation_mode == "pixel_exact"
                     and (result.composite is not None or request.capabilities.supports_pixel_exact),
                     # The gate demands structure exactly when the verifier was asked for it.

@@ -1008,6 +1008,7 @@ def _service_config_sha256(resolved: object) -> str:
         "resource_residency": local.resource_residency,
         "idle_grace_seconds": local.idle_grace_seconds,
         "allow_warm_pool": local.allow_warm_pool,
+        "warm_pool": (None if local.warm_pool is None else local.warm_pool.model_dump(mode="json")),
     }
     test_identity = (
         loopback_test_security_identity(resolved)

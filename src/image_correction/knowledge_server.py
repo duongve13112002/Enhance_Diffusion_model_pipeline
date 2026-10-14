@@ -16,7 +16,11 @@ from image_correction.config import (
     RuntimeServiceSecretLoader,
     project_service_secret_loader,
 )
-from image_correction.gpu_lease import leased_embedding_backend_factory
+from image_correction.gpu_lease import (
+    GpuLeaseManager,
+    LeasedBackendFactory,
+    leased_embedding_backend_factory,
+)
 from image_correction.knowledge_api import (
     GatewayAuthContext,
     GatewayPrincipal,
@@ -91,6 +95,8 @@ class CuratorServiceComposition:
     public_runtime: KnowledgePublicRuntimeConfig
     api_settings: KnowledgeApiSettings
     security: InboundSecurity
+    # The ``gpu-lease/2`` declaration to withdraw when the listener stops (None: no lease).
+    declaration: GpuLeaseManager | None = None
 
 
 class DevelopmentLoopbackAuthorizer:
@@ -171,6 +177,7 @@ def compose_curator_service(
     )
     production_enabled = api.enable_index and api.enable_retrieval and api.enable_bundles
     owned_embeddings: object = None
+    declaration: GpuLeaseManager | None = None
     if production_enabled and production_service is None:
         if runtime.managed_embedding is not None:
             # An in-process managed embedding shares its GPU through the host lease.
@@ -178,6 +185,8 @@ def compose_curator_service(
                 resolved,
                 managed_embedding_backend_factory or TransformersQwenEmbeddingBackendFactory(),
             )
+            if isinstance(managed_embedding_backend_factory, LeasedBackendFactory):
+                declaration = managed_embedding_backend_factory.manager
         embeddings = compose_production_embedding_runtime(
             runtime,
             managed_backend_factory=managed_embedding_backend_factory,
@@ -257,6 +266,7 @@ def compose_curator_service(
         public_runtime=public_runtime,
         api_settings=api,
         security=security,
+        declaration=declaration,
     )
 
 
@@ -328,27 +338,31 @@ def serve_curator_service(
         )
     composition = compose_curator_service(resolved, authorizer=authorizer)
     api = composition.api_settings
-    run_listener(
-        run_server,
-        composition.app,
-        host=api.bind_host,
-        port=api.port,
-        workers=api.server_workers,
-        backlog=api.server_backlog,
-        # Uvicorn 0.52 rejects when protocol bookkeeping is already equal to
-        # the limit. Reserve its one bookkeeping slot while the application
-        # admission guard remains the authoritative configured capacity.
-        limit_concurrency=api.max_concurrent_requests + 1,
-        timeout_keep_alive=api.keep_alive_timeout_seconds,
-        timeout_graceful_shutdown=api.server_graceful_shutdown_seconds,
-        access_log=api.access_log_enabled,
-        server_header=api.server_header_enabled,
-        reload=False,
-        factory=False,
-        ws="none",
-        # Always proxy_headers=False; proxy TLS mode wraps the app explicitly.
-        **composition.security.uvicorn_kwargs(),
-    )
+    try:
+        run_listener(
+            run_server,
+            composition.app,
+            host=api.bind_host,
+            port=api.port,
+            workers=api.server_workers,
+            backlog=api.server_backlog,
+            # Uvicorn 0.52 rejects when protocol bookkeeping is already equal to
+            # the limit. Reserve its one bookkeeping slot while the application
+            # admission guard remains the authoritative configured capacity.
+            limit_concurrency=api.max_concurrent_requests + 1,
+            timeout_keep_alive=api.keep_alive_timeout_seconds,
+            timeout_graceful_shutdown=api.server_graceful_shutdown_seconds,
+            access_log=api.access_log_enabled,
+            server_header=api.server_header_enabled,
+            reload=False,
+            factory=False,
+            ws="none",
+            # Always proxy_headers=False; proxy TLS mode wraps the app explicitly.
+            **composition.security.uvicorn_kwargs(),
+        )
+    finally:
+        if composition.declaration is not None:
+            composition.declaration.retract_protocol()
 
 
 __all__ = [

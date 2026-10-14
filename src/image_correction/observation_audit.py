@@ -1222,8 +1222,9 @@ PLACEMENT_COORDINATE_SCALE = 1000
 # Safety-bound (I1): under the closed English count grammar (human F4 and the automatic
 # ``closed_grammar`` planner) one audit places one object. Two objects would need a proof
 # that their texts name different things, which a lexicon-free parser cannot give, so a
-# plan with two or more objects goes to review. Configuration accepts exactly this value for
-# ``placement_planning.max_placements_per_audit`` (a unit test keeps them equal); the wire
+# plan with two or more objects goes to review. Configuration refuses a larger
+# ``placement_planning.max_placements_per_audit`` as not implemented
+# (``config.PLACEMENT_GROUPS_IMPLEMENTED``; a unit test keeps them equal); the wire
 # bound ``MAX_PLACEMENT_GROUPS`` below is only the protocol ceiling of ``PlacementLimits``.
 # The automatic ``vlm_reading`` planner (decisions 278, 282b) has no kind count: it places
 # every object kind of the plan, refuses two kinds that cite one count phrase or whose
