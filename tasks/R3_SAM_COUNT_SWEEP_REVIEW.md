@@ -157,3 +157,26 @@ Ignored setting: `reuse_vision_features` (F4).
 - Read-only analysis of the stored dump, report and sweep JSON in the main checkout.
 - `ruff`, `mypy`, the full suite and a live run: `not_run` (the implementer ran them once on these bytes; the live dump is the PM's).
 - Scratch `.tmp/rev/` removed; nothing left running.
+
+## Delta re-review (`git diff 8195789c ef948f15`, decision 112 step 4)
+
+**Verdict: ACCEPT.** F1-F6 are fixed and I found no regression in the changed lines.
+
+| Finding | Result |
+|---|---|
+| F1 (P2) | **Fixed.** `worker` wraps `serve` in `try/except BaseException`: it records `worker_crashed: <class: message>` in `fatal`, sets `halt`, and drains the queue up to its own sentinel. `workers_running()` is checked before every image and on every `queue.Full` of the producer. The sentinel loop breaks when no worker is alive. After the join, `done < submitted` with no cancel gives `worker_exited`. Adapters unload, the footer is `failed`, and `writer.close()` is in a `finally`. The tests cover default queue and `queue_depth: 1` (a write error in the worker, a vanished worker, a vanished worker while the producer waits, a writer that cannot close), all with a bounded join. |
+| F2 | Fixed: `test_a_status_only_difference_to_the_stored_report_is_listed` (the M3 form). |
+| F3 | Fixed: `dump.queue_poll_seconds` is required and validated (`gt=0`), is in the example, and has an override test (`timeouts == {0.5}`). |
+| F4 | Fixed: `reuse_vision_features` from the runtime profile is honoured (`pixel_values` path when `false`), with a test. |
+| F5 | Fixed: `selectable` is a required policy field. Selection and folds use selectable policies only. The oracle is reported once as `upper_bound_not_deployable`, and at least one selectable policy is required. |
+| F6 | Fixed: public `move_tensor` and similar aliases in `sam3_adapter.py` (additive), `-sses/-zzes` plural rules with tests, and the `max_candidates` comment. |
+
+**Mutants (F1 only, scratch copy, `test_sam_count_dump.py`, `-n 2`):**
+- MA, which drops the `fatal.append` of a crashed worker: killed (2 tests failed).
+- MB, which drops the `done < submitted` check: killed (1 test failed).
+
+**Checks:** on the unchanged committed bytes, `test_sam_count_dump.py`, `test_sam_count_sweep.py` and `test_sam_count_sweep_profile.py` gave 165 passed (`-n 2`, through `test_slot.py`). `ruff`, `mypy` and a live run: `not_run`.
+
+**Note, not blocking:**
+- The F4 note on `sam3_adapter.py`: the extra public aliases add 7 lines to the file, so the four closure digests change once more than counted before. The same rule applies: regenerate bound evidence after the final merge.
+- Scratch `.tmp/rev/` removed.
