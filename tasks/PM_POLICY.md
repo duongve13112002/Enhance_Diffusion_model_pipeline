@@ -17,6 +17,7 @@ Release 0.25, 2026-10-12 (budget: `tools/agent-workflow/doc_budgets.json`). Comp
 | 4 | Only after tier 3 failed (costly) | Fable 5.1, at most 2 |
 
 - Codex ended (209); implementers by difficulty per 233 (easy or medium: Haiku 5.5 or Gemini). Escalate only after the attempt budget is used or a blocker is recorded; difficulty alone never skips a tier. After tier 4 the task is `BLOCKED` and returns to the user. Spent attempts count.
+- **Plan gate and fix-round cap (336):** the PM reads every Step 0 plan; the user reads plans touching product semantics, edit permissions or spend. At most 3 fix rounds per task across all tiers, then one user question and `BLOCKED`; tier budgets apply inside the cap. Procedure: [PM_WORKFLOW_RULES](PM_WORKFLOW_RULES.md).
 - Gemini (134) may implement or review only work that is not high-risk. Haiku 5.5 (171): implementation only, never high-risk, never a reviewer.
 - **Effort and skills:** the lowest effort that can credibly meet the gate; raise on evidence. Each Claude Code task uses a checked-in `.claude/agents/*.md` definition fixing `model` ID, `effort` and `skills` (add a definition, never reuse one with another effort). Preload `config-audit` for runtime changes, `gpu-live-run` for live GPU work, `handoff-report` for every task, review skills for QA.
 - Web fetches may summarize: quote upstream source only from a raw file read. Historical records keep the model names that ran; earlier GPT-5.6 and GPT-6 Luna evaluation artifacts are not relabelled.

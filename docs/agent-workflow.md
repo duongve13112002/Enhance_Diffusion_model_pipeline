@@ -16,32 +16,26 @@ Rules: [CLAUDE.md section 13](../CLAUDE.md#13-project-management-and-multi-agent
 
 Tiers, attempt budgets and review routing: PM_POLICY. Every brief ends with [AGENT_BRIEF_FOOTER](../tasks/AGENT_BRIEF_FOOTER.md) and uses [AGENT_TASK_TEMPLATE](../tasks/AGENT_TASK_TEMPLATE.md).
 
-## Lifecycle
+## Lifecycle (decision 336, tasks briefed after it)
 
 ```mermaid
 flowchart LR
-    B[Brief + footer] --> P[Pre-mortem, high-risk only]
-    P --> I[Implement in worktree]
-    B --> I
-    I --> R[Single-pass review]
-    R -->|P0-P2 findings| F[Fix full list once]
-    F --> D[Delta re-review]
-    D -->|more findings| F
-    R -->|clean| M[PM merge]
-    D -->|clean| M
-    M --> C[CI on push]
-    C --> X[Cleanup .tmp and worktree]
+    B[Brief] --> S[Step 0, stop] --> P[Plan read] --> I[Build step by step]
+    I --> V[Fresh verifier]
+    V -->|fail, rounds 1-3| I
+    V -->|3rd round fails| Q[PM asks user one question: BLOCKED]
+    V -->|pass| D[Delivery, PM merge, CI, cleanup]
 ```
 
-| Step | Rule source |
-|---|---|
-| Brief | Requirement IDs, Configuration impact, Research required before code; CLAUDE.md sections 3, 5, 13 |
-| Pre-mortem | Bug-class discipline (decision 130): fresh other-family agent catalogues attack classes |
-| Implement | Own worktree, project `.venv`, footer rules 1-14 |
-| Single-pass review | One review lists all findings with a coverage table (decision 112) |
-| Delta re-review | Only the listed findings and the changed lines |
-| Merge, CI | PM only; Ubuntu CI is the canonical full suite (PM_WORKFLOW_RULES) |
-| Cleanup | Agents remove their `.tmp/` trees (decision 109); the PM removes integrated worktrees via `purge_tmp.py` |
+| Step | What happens | Rule source |
+|---|---|---|
+| 1. Brief | Goal, done check, scope, run limit, `trivial` flag; footer appended | [template header](../tasks/AGENT_TASK_TEMPLATE.md), [footer](../tasks/AGENT_BRIEF_FOOTER.md), CLAUDE.md sections 3, 5, 13 |
+| 2. Step 0 | Unknowns, at most 5 ranked questions, plan with finish checks; file-changing tasks stop, read-only roles continue | [template Step 0](../tasks/AGENT_TASK_TEMPLATE.md) |
+| 3. Plan read | PM reads every plan; the user reads plans touching product semantics, edit permissions or spend | [PM_WORKFLOW_RULES](../tasks/PM_WORKFLOW_RULES.md) |
+| 4. Build | One step at a time inside scope, two-line summary per step; pre-mortem first for high-risk work (decision 130) | template, CLAUDE.md section 13 |
+| 5. Verify | A fresh agent that never saw the build: single-pass review, then delta re-reviews (decision 112) | CLAUDE.md section 13, [PM_POLICY](../tasks/PM_POLICY.md) |
+| 6. Fix rounds | At most 3 per task across attempts and tiers, then one user question | PM_WORKFLOW_RULES |
+| 7. Delivery | Output, plan, verifier report, `not_run`; PM merges, CI runs, `.tmp` and worktrees are cleaned (decision 109) | CLAUDE.md sections 6, 13 |
 
 ## Tool map
 

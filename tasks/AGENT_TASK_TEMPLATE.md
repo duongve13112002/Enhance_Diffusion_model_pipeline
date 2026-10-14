@@ -1,5 +1,25 @@
 # Agent Task and Configuration Audit Template
 
+## Brief header (decision 336)
+
+- **Goal:** one result, finished in one run; a redo loop is the failure.
+- **Done check:** items checkable without the user (a passing test, a rendered file, a size, hash or command output), never vague.
+- **Scope:** the files the task may change; one owner per file.
+- **Run limit:** time, plus what is not allowed (GPU, network, paid calls).
+- **Trivial:** `yes` only for a wording or configuration-value edit; it skips Step 0.
+
+## Step 0 (decision 336; before any edit)
+
+Unless the header says `Trivial: yes`, write into the task file first:
+
+1. **Unknowns and failure modes:** how this could fail (tools, data, formats, edge cases, rule conflicts, hooks or CI reading the files).
+2. **Questions:** at most 5, ranked by impact, each with a proposed answer.
+3. **Plan:** what exists, what is missing, the steps, and finish checks mapped to the done check.
+
+A file-changing task then replies with Step 0 and stops until the plan is approved (who reads it: [PM_WORKFLOW_RULES](PM_WORKFLOW_RULES.md)). Reviewers, scouts, checkers and researchers put Step 0 at the top of their report and continue. Step 0 reuses `Research required before code` and the hazard map; it adds no separate research step.
+
+After approval, build one step at a time inside scope, with a two-line summary per step under `## Steps` in the task file. Deliver the output, the plan, the check results and `not_run` (what was not done, with the reason).
+
 > [!IMPORTANT]
 > Runtime work cannot start until `Configuration impact` is complete and cannot be accepted until every changed operational value has a tested row in `Configuration audit`. Missing or ignored configuration is a failed task.
 
@@ -12,12 +32,9 @@ Use this compact template for every delegated task. Remove irrelevant rows only 
 - **Task difficulty and assigned model:** (host, model and `.claude/agents/*.md` definition on Claude Code)
 - **Reasoning effort and reason:**
 - **Preloaded skills:**
-- **Objective:**
 - **Current status:**
 - **What was already done:**
-- **Scope and affected files:**
-- **Expected output:**
-- **Acceptance criteria:**
+- **Expected output:** (goal, done check and scope: brief header)
 - **Constraints and security cautions:**
 - **What must not be repeated:**
 

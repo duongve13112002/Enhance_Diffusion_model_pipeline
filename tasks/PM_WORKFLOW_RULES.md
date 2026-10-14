@@ -6,6 +6,14 @@ Moved verbatim from CLAUDE.md (release 0.26). The PM reads this file with PM_POL
 - PM fixes wording/docs/claim findings at integration or records a residual without spending an attempt; P3 code fixes get one fresh, preferably cross-family reviewer.
 - **Ubuntu CI of a push is the canonical full suite:** the PM runs only lint, mypy and the delta's tests locally, pushes and reads CI once; on failure fixes or reverts on main before any other push. Pushes that start no workflow (docs-only, non-main branches) are free; the PM runs GitHub Actions without asking but rarely, public only during a run (decisions 277, 270; 277 replaces 258). R3 code reaches main once, at the R3 batch merge (decisions 166, 260); until then the PM integrates locally and runs the local full suite once at code freeze. Worktrees never run the full suite.
 
+- **No full suite after every merge (decision 337(3)):** each merge runs the targeted merge set in [LESSONS_LEARNED](LESSONS_LEARNED.md); the full suite runs once at code freeze and in CI.
+
+## Plan gate and fix-round cap (decision 336; tasks briefed after it)
+
+- **Briefs** open with the [template](AGENT_TASK_TEMPLATE.md) header; `Trivial: yes` only for a wording or configuration-value edit.
+- **Plan read:** the PM reads every Step 0 and answers it in the worker's next turn (`cli_worker.py send`; Gemini `-Conversation <id>`) before any build. A plan touching product semantics, edit permissions or spend also goes to the user, and only that task waits: the one exception to CLAUDE.md section 2 "never block". The PM asks in chat, logs the question in `tasks/STATUS.md` and continues independent work.
+- **Fix rounds:** one fix round is one return to a builder after a failed review or verification, counted per task across attempts and tiers; the ladder ([PM_POLICY](PM_POLICY.md)) picks each round's model. After the third failed round the PM stops, asks the user one question and marks the task `BLOCKED`. Tier attempt budgets and decision 130's two review rounds stay as tighter limits inside the cap.
+
 - **Single-pass review (112):** the PM deduplicates both reviews, rejects unproven/style-only issues and sets severity before the implementer fixes the full list in one attempt.
 - **Bug-class discipline (130):** after at most two review rounds the PM accepts only with remaining issues proven fail-closed (review, refusal or unsupported) and recorded as residuals, or returns redesign as a new attempt with an invariant.
 - Moved verbatim from LESSONS_LEARNED (2026-10-12, character budget):

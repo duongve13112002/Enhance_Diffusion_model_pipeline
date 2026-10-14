@@ -1,6 +1,6 @@
 # Agent Working Rules and Project Mission
 
-Documentation release: 0.29. Updated: 2026-10-14.
+Documentation release: 0.30. Updated: 2026-10-15.
 AGENTS.md and CLAUDE.md are complete, byte-identical copies (neither points to the other); update and validate both together. Apply parent-workspace instructions, reconciling, never overwriting another repository's rules. Keep sections 1-13 numbered. Provenance: [tasks/DECISIONS_INDEX.md](tasks/DECISIONS_INDEX.md); “(decision N)” names a rule's source.
 
 ## Non-negotiable gates
@@ -19,7 +19,8 @@ AGENTS.md and CLAUDE.md are complete, byte-identical copies (neither points to t
 
 - Analyse behaviour, inputs/outputs, constraints, acceptance criteria, risks and missing information first; give a short analysis and an actionable plan with reasons and evidence.
 - Ask before implementing behaviour that depends on ambiguity; never silently guess product semantics, edit permissions, model identity, API behaviour or deployment settings; meanwhile do only independent, clear work.
-- **User away: never block on a question** (no blocking ask tool). Take the conservative reversible choice, log it in `tasks/STATUS.md` as "PM decision pending user review", ask in plain chat text, continue.
+- **Step 0 (decision 336):** every task the brief does not mark `trivial` starts with the [template](tasks/AGENT_TASK_TEMPLATE.md)'s Step 0 (unknowns, at most 5 ranked questions, a plan with a checkable finish line); a file-changing task then stops until its plan is read ([who reads it](tasks/PM_WORKFLOW_RULES.md)), read-only roles continue.
+- **User away: never block on a question** (no blocking ask tool). Take the conservative reversible choice, log it in `tasks/STATUS.md` as "PM decision pending user review", ask in plain chat text, continue. The one exception (decision 336): a plan the user must read; only that task waits.
 - Research official docs, model cards, library source, papers; distinguish documented behaviour, code inspection, experiment, assumption. Record findings in [docs/note/](docs/note/README.md) and update its index (purpose, usage, verification status) on every change.
 
 ## 3. Inspect, then plan
@@ -32,8 +33,7 @@ AGENTS.md and CLAUDE.md are complete, byte-identical copies (neither points to t
 ## 4. Python environment and platforms
 
 - Use the project `.venv` (confirm interpreter and pip); install only there via `python -m pip`. Never use system/global Python, user-site or another project's packages. If the environment cannot be created, report the blocker.
-- **Before touching worktrees, builds, CI, temp cleanup or GPU services/scaling/training, read [tasks/PLATFORM_GPU_RULES.md](tasks/PLATFORM_GPU_RULES.md)** (binding detail for sections 4, 6, 7, 8).
-- **Worktrees** reuse the canonical `.venv` read-only, own source/temp/caches, disable user-site and dependency bytecode, assert `image_correction` import origin; only the PM coordinates dependency changes. **Builds** stay under the root (section 6); verify tool cache/temp settings first or stop and report.
+- **Before touching worktrees, builds, CI, temp cleanup or GPU services/scaling/training, read [tasks/PLATFORM_GPU_RULES.md](tasks/PLATFORM_GPU_RULES.md)** (binding detail for sections 4, 6, 7, 8: worktrees reuse the canonical `.venv` read-only, builds stay under the root).
 - Keep CPU and GPU dependency profiles separate; record tested versions and driver details; never fabricate a lockfile or infer compatibility from model names ([docs/dependencies-and-environments.md](docs/dependencies-and-environments.md)).
 - **Windows and Linux are supported.** Keep contracts/protocols platform-neutral; adapt venv executables, native binaries, process termination, paths, permissions and accelerator discovery. Shared logic embeds no OS-specific separators, shell syntax, suffixes, signals or temp behaviour. Native artifacts/locks vary by OS, architecture and accelerator: manifests name the platform and reject incompatible sets.
 - **CI:** Ubuntu on every code push/PR (decisions 159, 261); Windows plus Ubuntu by manual dispatch at feature completion and before release (decision 118); OS- or hardware-specific live tests are reported separately, `not_run` where unavailable.
@@ -116,7 +116,7 @@ Dispatch details (models, effort, skills, `agy`, Claude-scarce mode) are in [tas
 - **Completed tasks** report work done, result, changes and reasons, problems and risks, remaining work, the **Configuration audit** and next-agent context. **Every handoff** has **Current status**, **What was already done**, **What the next agent must do**, **What must not be repeated**; reconstruct a missing one before assigning dependent work.
 - Keep secrets, private images and needless payloads out of snapshots and handoffs; distinguish user requirements, PM proposals, agent findings and live evidence; never promote a proposal to a requirement without the user. Never claim a model or effort not explicitly set; report an unavailable or lowered model, effort or skill.
 
-### Workflow rules (decisions 111, 112, 113, 120, 124, 130)
+### Workflow rules (decisions 111, 112, 113, 120, 124, 130, 336)
 
 Bind every implementer, reviewer and the PM.
 
@@ -124,5 +124,6 @@ Bind every implementer, reviewer and the PM.
 - **Single-pass review (112):** (1) one pass covers correctness, edge and failure paths, security/secrets, evidence binding, configuration audit, lifecycle/cleanup, tests and docs, listing all findings and a coverage table incl. clean dimensions. (2) Prove findings with severity, file:line, exact command/input/probe, observed vs expected, impact, minimal fix and `reproduced` or full-path `reasoned` evidence; suspicions, style and nits are nonblocking. (3) Only real P0-P2 defects block, and only when the reviewer names the concrete wrong result; P3 never fails an attempt. The implementer fixes the full deduplicated list in one attempt. (4) Re-review only the delta: each listed finding fixed, no regression in the changed lines. An unchanged-code miss of the first review fails only if P0/P1 (record as review miss); otherwise residual or separate task. A miss never counts against the implementer or consumes an attempt unless it fails for another reason.
 - **Bug-class discipline (130):** high-risk work gets a pre-mortem before code: a fresh other-family agent catalogs attack classes (Unicode/spelling, negation/quantity, identity/binding, concurrency/lifecycle, protocol/platform, failures); the implementer states a fail-closed allowlist invariant and turns the catalogue into attempt-1 tracked tests. Findings name bug class/root cause and sibling forms probed; the implementer fixes the class and records the sweep; instance-only fixes fail self-review. Grammars, parsers, binding and validation logic get Hypothesis property tests of their invariant (`hypothesis` in `requirements-dev.txt`); the default `ci` profile is derandomized, reviewers hunt with `--hypothesis-profile=explore`; a property failure is a reproduced finding. At most two review rounds per attempt chain. Wrong-authorization/data-loss defects always block.
 - **Lean delivery (113):** the implementer self-reviews its diff (section 5). **Docs once, at acceptance:** intermediate attempts record changes only in their task file; the accepted attempt, or the PM at integration, updates every affected document (section 9) once. Code comments stay correct in every attempt; no attempt leaves a document that contradicts the code. **One-page handoffs** give result, checks, audit summary, `not_run` and four labels; the task file holds full commands, mutants and audit rows.
+- **Fix-round cap (336):** at most 3 fix rounds per task, counted across attempts and tiers; then the PM asks the user one question and the task is `BLOCKED` ([PM_WORKFLOW_RULES](tasks/PM_WORKFLOW_RULES.md)).
 
 **Implementation starts only after an explicit user command.** Requested discovery, research and documentation may proceed within their stated scope.
