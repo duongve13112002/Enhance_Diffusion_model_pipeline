@@ -1,6 +1,6 @@
 # Agent Working Rules and Project Mission
 
-Documentation release: 0.27. Updated: 2026-10-12.
+Documentation release: 0.28. Updated: 2026-10-14.
 AGENTS.md and CLAUDE.md are complete, byte-identical copies (neither points to the other); update and validate both together. Apply parent-workspace instructions, reconciling, never overwriting another repository's rules. Keep sections 1-13 numbered. Provenance: [tasks/DECISIONS_INDEX.md](tasks/DECISIONS_INDEX.md); “(decision N)” names a rule's source.
 
 ## Non-negotiable gates
@@ -42,6 +42,7 @@ AGENTS.md and CLAUDE.md are complete, byte-identical copies (neither points to t
 
 - Readable typed Python, explicit contracts, validated inputs, useful errors, bounded retries, structured logs, cleanup and tests; no needless frameworks.
 - **No hardcoded deployment/user choices.** Validated, documented configuration covers models, providers/endpoints, devices/GPU/workers, precision, thresholds, sizes/budgets/seeds, timeouts/directories and inference. Documented defaults and the allowed literals below are fine; never hardcode secrets, machine paths, fixture outputs or task answers.
+- **Configurable, never clamped in source (decision 315, N088).** Every user or deployment choice (model, route or method, which verifier may attest, budget or call cap, limit, threshold, timeout, retry count, language list, pass policy) is a validated profile value. Source never pins it with a single-value `Literal`, never caps it with a constant (`le=SOME_CEILING`) and never hard-wires a route or provider in logic; today's value goes into every committed profile and a missing field is refused. A user-decided number is still a profile value, not a source constant. Only wire/parser, artifact and real integrity limits stay in source, each classified with its reason.
 - **Configuration audit gate.** For every new or changed service or backend, inventory: model family/variant/task/format; provider/path/endpoint; device topology/dtype/RAM/VRAM; workers/concurrency/batch; geometry/steps/guidance/strength/seed; retries/deadlines; cache/temp/output paths; lifecycle. Each user value needs validated config, an example/profile and a non-default override test. Material cost/resource/quality/deployment defaults live in config, not hidden source defaults.
 - **Allowed literals:** named wire or schema constants, immutable approved artifact identity, bounded parser or protocol limits, real security or safety invariants (document the category and reason where not obvious). Never disguise a deployment choice as a safety invariant, infer a model from a filename, or silently fall back when a field is absent. Before handoff classify every retained literal in the changed path as exactly one of `configurable`, `protocol-bound`, `artifact-bound`, `safety-bound`, `test-only`, `defect`.
 - **Blocking evidence:** Configuration impact (`None` needs a concrete reason) and every Configuration audit row (columns: [tasks/AGENT_TASK_TEMPLATE.md](tasks/AGENT_TASK_TEMPLATE.md)); a failed row returns the task.

@@ -21,6 +21,7 @@ from google.genai import types
 from PIL import Image
 
 from image_correction.config import ResolvedRuntimeSettings, load_runtime_settings
+from image_correction.contracts import CloudLogicalCallCapabilityError
 from image_correction.gemini_call_ledger import (
     GeminiCallLedger,
     GeminiCallLedgerError,
@@ -64,6 +65,7 @@ def _fixture(
         project_tmp / "multimodal-probe-ledger.sqlite3",
         planner_limit=11,
         sqlite_policy=TEST_SQLITE_POLICY,
+        image_edit_limit=5,
     )
     return resolved, ledger, _FakeSecretLoader()
 
@@ -669,3 +671,42 @@ async def test_cancelled_probe_is_accounted_and_closes_client(
         assert client.closed and client.aio.closed
     finally:
         _cleanup_image(image_path)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("field", "role"),
+    [
+        ("max_planner_logical_calls", "fallback planner"),
+        ("max_editor_logical_calls", "Gemini cloud editor"),
+    ],
+)
+async def test_multimodal_probe_refuses_unsupported_logical_calls_before_loader(
+    project_root: Path,
+    project_tmp: Path,
+    make_probe_image: ProbeImageFactory,
+    field: str,
+    role: str,
+) -> None:
+    resolved, ledger, loader = _fixture(project_root, project_tmp)
+    correction = resolved.settings.correction
+    assert correction is not None
+    budget = correction.cloud_budget.model_copy(update={field: 2})
+    resolved = replace(
+        resolved,
+        settings=resolved.settings.model_copy(
+            update={"correction": correction.model_copy(update={"cloud_budget": budget})}
+        ),
+    )
+    image_path, _image_bytes, digest = make_probe_image()
+    with pytest.raises(CloudLogicalCallCapabilityError, match=role):
+        await run_probe(
+            resolved,
+            "unsupported-count",
+            image_path,
+            digest,
+            secret_loader=loader,  # type: ignore[arg-type]
+            client_factory=_factory([]),
+            call_ledger=ledger,
+        )
+    assert loader.paths == []

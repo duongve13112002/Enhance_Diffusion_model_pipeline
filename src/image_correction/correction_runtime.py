@@ -39,7 +39,11 @@ from image_correction.candidate_coordinator import (
     CandidateReviewDecision,
     RelationCandidateAttestation,
 )
-from image_correction.contracts import CorrectionRequest, CorrectionRequestV06
+from image_correction.contracts import (
+    CorrectionRequest,
+    CorrectionRequestV06,
+    require_supported_cloud_logical_calls,
+)
 from image_correction.correction_gate import (
     CorrectionGateInvocation,
     CorrectionReviewBundle,
@@ -187,8 +191,7 @@ class CorrectionRuntimeSettings:
             1 <= self.max_source_image_pixels <= 268_435_456
         ):
             raise ValueError("correction source-image pixel bound is invalid")
-        if type(self.max_planner_logical_calls) is not int or self.max_planner_logical_calls != 1:
-            raise ValueError("each correction job permits one fallback planner logical call")
+        require_supported_cloud_logical_calls("fallback planner", self.max_planner_logical_calls)
         if type(self.max_edit_rounds) is not int or self.max_edit_rounds < 1:
             raise ValueError("correction edit-round limit is invalid")
         if type(self.max_extra_vlm_calls) is not int or self.max_extra_vlm_calls < 0:

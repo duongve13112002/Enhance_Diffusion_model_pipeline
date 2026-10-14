@@ -25,9 +25,6 @@ import yaml
 
 import image_correction.qwen_client as qwen_client_module
 import image_correction.vlm_diagnostic as diagnostic_module
-from image_correction.gemini_call_ledger import (
-    GEMINI_DIAGNOSTIC_CALL_SAFETY_MAXIMUM as CAP,
-)
 from image_correction.gemini_call_ledger import GeminiCallLedger, GeminiCallRole
 from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
 from image_correction.qwen_client import QwenClient
@@ -47,6 +44,8 @@ from tests.unit.test_vlm_diagnostic import (
     reply,
 )
 
+# Test-only: the dev profile's diagnostic paid-call cap (user decisions 18, 47, 48).
+CAP = 25
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "wp9_gemini_diagnostic.py"
 ORIGINAL_FOX_PROMPT = "A red fox with exactly two tails and no hat."
@@ -279,7 +278,7 @@ def test_profile_command_writes_a_validated_ignored_profile(
 def test_profile_command_removes_a_profile_that_does_not_load(project: Path) -> None:
     dev = project / "configs" / "dev.yaml"
     payload = yaml.safe_load(dev.read_text("utf-8"))
-    payload["vlm_diagnostic"]["max_paid_calls"] = 99
+    payload["vlm_diagnostic"]["max_paid_calls"] = 0
     dev.write_text(yaml.safe_dump(payload, sort_keys=False), encoding="utf-8")
     assert (
         wp9.main(
@@ -397,7 +396,12 @@ def test_live_run_refuses_label_mismatch_reused_label_and_spent_ledger(
     assert "use a new label" in capsys.readouterr().err
     manifest.unlink()
     ledger = GeminiCallLedger(
-        project, project / LEDGER, diagnostic_limit=CAP, sqlite_policy=TEST_SQLITE_POLICY
+        project,
+        project / LEDGER,
+        diagnostic_limit=CAP,
+        sqlite_policy=TEST_SQLITE_POLICY,
+        image_edit_limit=5,
+        planner_limit=6,
     )
     for index in range(CAP - 2):
         asyncio.run(ledger.reserve(GeminiCallRole.DIAGNOSTIC, f"earlier-{index}"))
@@ -916,6 +920,8 @@ def test_ledger_busy_timeout_reaches_the_ledger_and_open_failure_is_refused(
         == 2
     )
     assert seen == {
+        "image_edit_limit": None,
+        "planner_limit": None,
         "diagnostic_limit": 25,
         "busy_timeout_ms": 2_500,
         "sqlite_policy": diagnostic_module.VlmDiagnosticSettings.model_validate(
@@ -1047,7 +1053,12 @@ def test_unspent_calls_are_counted_from_this_run_after_a_canary(
 ) -> None:
     profile = make_profile(project)
     canary = GeminiCallLedger(
-        project, project / LEDGER, diagnostic_limit=CAP, sqlite_policy=TEST_SQLITE_POLICY
+        project,
+        project / LEDGER,
+        diagnostic_limit=CAP,
+        sqlite_policy=TEST_SQLITE_POLICY,
+        image_edit_limit=5,
+        planner_limit=6,
     )
     asyncio.run(canary.reserve(GeminiCallRole.DIAGNOSTIC, "vlm-diagnostic:canary:fox:planner"))
     mock = MockGemini(respond)

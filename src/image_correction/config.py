@@ -47,6 +47,7 @@ from .embedding_families import validate_embedding_family_contract
 from .embedding_inputs import base64_encoded_length
 from .flux2_operations import FluxGlobalEditSettings
 from .flux_prompt_contract import FluxPromptContract
+from .gemini_call_ledger import GEMINI_CALL_LIMIT_STORAGE_BOUND
 from .generation_registry import (
     GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES as GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES,
 )
@@ -61,6 +62,7 @@ from .generation_registry import (
 from .generation_registry import GenerationPipelineSettings as GeneratorRegistrySettings
 from .image_generation import (
     GEOMETRY_MULTIPLE,
+    MAX_CANDIDATES_PER_JOB,
     FluxGenerationSettings,
     GenerationSettings,
     strict_generation_json,
@@ -1713,7 +1715,9 @@ class GeminiEditorSettings(FrozenConfigModel):
     api_key_file: str = "./.secrets/gemini.api-key"
     output_resolution: Literal[1024] = 1024
     thinking_level: Literal["minimal", "high"] = "minimal"
-    max_calls_per_run: StrictInt = Field(default=5, ge=1, le=5)
+    # Required (decision 314(1), R-254): the image-edit call ceiling is the user's value; the
+    # ledger's storage bound (signed 64-bit SQLite integer) is the only upper limit.
+    max_calls_per_run: StrictInt = Field(ge=1, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
     max_concurrent_requests: StrictInt = Field(default=2, ge=2, le=6)
     max_reference_images: StrictInt = Field(
         default=4, ge=0, le=GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES
@@ -4070,7 +4074,12 @@ class RequirementPlannerSettings(SqliteSettings):
     audit_protocol: Literal["observation_first_v1", "full_audit_plan_v06"]
     gemini_call_ledger_path: str = "./.tmp/gemini-call-ledger.sqlite3"
     gemini_ledger_busy_timeout_ms: StrictInt = Field(default=5_000, ge=1, le=60_000)
-    gemini_planner_logical_call_limit: StrictInt = Field(ge=1, le=12)
+    gemini_planner_logical_call_limit: StrictInt = Field(ge=1, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
+    # Ceiling of the D2 reference-influence evidence role (decision 106 approved 6: the
+    # five-call matrix plus one reserve call); required, no source default (decision 314(1)).
+    gemini_reference_evidence_logical_call_limit: StrictInt = Field(
+        ge=1, le=GEMINI_CALL_LIMIT_STORAGE_BOUND
+    )
     # Most provider calls one planning request may make (normal, retry, escalation, repair).
     # Lowering it ends the sequence early into the review ledger; the evidence schema bounds it.
     max_attempts: StrictInt = Field(ge=1, le=PLANNER_ATTEMPT_PROTOCOL_LIMIT)
@@ -4097,11 +4106,6 @@ class RequirementPlannerSettings(SqliteSettings):
         return self
 
 
-# Safety-bound: user decision 18 (R2 WP9) approved at most 15 logical paid Gemini
-# diagnostic calls (five cases times three stages); user decisions 47 and 48 raised
-# it to 25 for the bisect probes and one re-run of the schema arm after the
-# array-bounds rejection was fixed.
-VLM_DIAGNOSTIC_PAID_CALL_CEILING = 25
 # Protocol-bound: the Gemini Developer API limit for one request with inline data.
 GEMINI_INLINE_REQUEST_BYTE_LIMIT = 20 * 1024 * 1024
 VlmDiagnosticStageProvider = Literal["configured_vision", "gemini_diagnostic"]
@@ -4153,7 +4157,9 @@ class VlmDiagnosticSettings(SqliteSettings):
     model: Literal["gemini-3.1-flash-lite"]
     thinking_level: Literal["minimal", "low", "medium", "high"]
     api_key_file: str = Field(min_length=1, max_length=512)
-    max_paid_calls: StrictInt = Field(ge=1, le=VLM_DIAGNOSTIC_PAID_CALL_CEILING)
+    # The user's paid-call cap (decisions 18, 47, 48 approved 25); required, no source ceiling
+    # beyond the ledger's storage bound (decisions 314(1), 315; R-254).
+    max_paid_calls: StrictInt = Field(ge=1, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
     transport_retries: Literal[0]
     max_attempts_per_call: Literal[1]
     call_ledger_path: str = Field(min_length=1, max_length=512)
@@ -5941,8 +5947,13 @@ class CorrectionPreservationSettings(FrozenConfigModel):
 
 
 class CorrectionCloudBudgetSettings(FrozenConfigModel):
-    max_planner_logical_calls: Literal[1]
-    max_editor_logical_calls: Literal[1]
+    # Configurable (decisions 314, 322): required profile values with no source cap (decision
+    # 315). Every committed profile sets 1. The planner fallback and the cloud editor routes
+    # consume one reserved logical call each, so the runtime and routes refuse a larger
+    # count with CloudLogicalCallCapabilityError (capability-bound, not a policy ceiling).
+    # Spend is bounded by the per-role ledger limits and the transport-attempt count below.
+    max_planner_logical_calls: StrictInt = Field(ge=1)
+    max_editor_logical_calls: StrictInt = Field(ge=1)
     max_safe_transport_attempts: StrictInt = Field(ge=1, le=3)
     retry_ambiguous_outcomes: Literal[False]
 
@@ -7350,7 +7361,8 @@ class GenerationCountReseedSettings(FrozenConfigModel):
     to ``max_rounds`` more rounds. Each round generates ``candidates_per_round`` new
     candidates and verifies only them, and the verdicts are ranked together. Every pass
     rule is unchanged. ``seed_policy`` ``next_candidate`` continues the request's
-    consecutive seeds; ``new_seed`` draws a fresh in-range seed per round and records it.
+    consecutive seeds; ``new_seed`` draws a fresh in-range seed per round (at most
+    ``max_seed_draws`` draws) and records it.
     A round starts only if its worst case (``generation_seconds + verification_seconds``)
     still fits inside ``deadline_share`` of ``job_seconds`` and inside the time the job has
     left. Absent or disabled, generation runs exactly one round. The extra rounds are
@@ -7358,11 +7370,18 @@ class GenerationCountReseedSettings(FrozenConfigModel):
     """
 
     enabled: StrictBool
-    # Sanity bounds; the material values live in the profile.
-    max_rounds: StrictInt = Field(ge=1, le=4)
-    candidates_per_round: StrictInt = Field(ge=1, le=64)
+    # The material values live in the profile (R3-DAY-CEILING G2): the round count and the
+    # round size are cost choices bounded by ``deadline_share`` and the job's candidate
+    # limit. The parser bound is the protocol-bound candidate index space of one job
+    # (``MAX_CANDIDATES_PER_JOB``), the same bound the request parser uses for ``n``.
+    max_rounds: StrictInt = Field(ge=1, le=MAX_CANDIDATES_PER_JOB)
+    candidates_per_round: StrictInt = Field(ge=1, le=MAX_CANDIDATES_PER_JOB)
     deadline_share: StrictFloat = Field(gt=0.0, le=1.0, allow_inf_nan=False)
     seed_policy: Literal["next_candidate", "new_seed"]
+    # Random draws a ``new_seed`` round makes for a start disjoint from the planned seeds
+    # before it stops ``seed_range_exhausted``. A draw costs no model call. Safety-bound, not a
+    # candidate index: the upper bound only keeps the synchronous CPU loop finite.
+    max_seed_draws: StrictInt = Field(ge=1, le=MAX_CANDIDATES_PER_JOB)
 
     @model_validator(mode="before")
     @classmethod

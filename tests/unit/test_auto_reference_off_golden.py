@@ -146,9 +146,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # pre-change digest).
     # R3-METHOD-METRICS (decision 304): review.relative_count_method (0a66a66f... is the
     # pre-change digest).
-    # R3-COUNT-ROUTES (R-256): the top-level count_verification block replaces the review
-    # count keys (c0a0ba59... is the pre-change digest).
-    "configs/dev.yaml": "f507c53695e07e07e09c24ead5603f8953ae15691f2d33528b399a155935a204",
+    "configs/dev.yaml": "30fe01829ce3afcaa22fe03c964d2e245015efde4b3a0c091e161d0ea4b4192c",
     # Re-pinned for R3-H200-PROFILE a2 and its decision-271 follow-up: unqualified Klein and
     # Qwen Images Edit routes, Qwen generation and edit on one SGLang service, reference cap 2
     # (676c0444... is the pre-profile file); R3-FIX-282-A adds count_reading keys, rounds 2,
@@ -165,9 +163,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # pre-change digest).
     # R3-METHOD-METRICS (decision 304): review.relative_count_method (b941b85e... is the
     # pre-change digest).
-    # R3-COUNT-ROUTES (R-256): the top-level count_verification block replaces the review
-    # count keys (fd8b7694... is the pre-change digest).
-    "configs/linux-h200.yaml": "2bd342c828b6dd3bc37d4e7a57f0db7b1af7c97096b5a4a06e3f1d7fefcc312b",
+    "configs/linux-h200.yaml": "7894673d684bf42e0529647098e9b5d05bf6a72f4c2f8c65e23842594f4bc250",
     # R3-FIX-282-A: count_reading keys, candidate window 1400 s for two rounds, plural cap 128.
     # R3-COUNT-REMOVE: review.automatic_count_removal (69dab9a9... is the pre-change digest).
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (b289d6c6... is the
@@ -176,10 +172,8 @@ EXPECTED_PROFILE_DIGESTS = {
     # pre-change digest).
     # R3-METHOD-METRICS (decision 304): review.relative_count_method (f6aa1c97... is the
     # pre-change digest).
-    # R3-COUNT-ROUTES (R-256): the top-level count_verification block replaces the review
-    # count keys (2f4f5fd5... is the pre-change digest).
     "configs/services/correction.example.yaml": (
-        "c7e1b0dae4894835fd75200e51eabf94c9ae14507b6e0c9c1b5c6e61c1748ba7"
+        "42cec80addaa26df29d54a04c1c7da1d1cd57dcdbbe041e4753a288ea15d1500"
     ),
     # R3-FIX-282-A (D5): plural cap 128.
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (d303feca... is the
@@ -188,10 +182,8 @@ EXPECTED_PROFILE_DIGESTS = {
     # pre-change digest).
     # R3-METHOD-METRICS (decision 304): review.relative_count_method (41621404... is the
     # pre-change digest).
-    # R3-COUNT-ROUTES (R-256): the top-level count_verification block replaces the review
-    # count keys (6309b4b8... is the pre-change digest).
     "configs/external-vllm-omni-flux2-klein-9b.example.yaml": (
-        "7571dcb3951bafd0e461e4d4a22102b16a35e34714d0d1fc459c489e2aa04e17"
+        "97bcc09eb27db606687625ccef852a19064267f3e0d35d15f2bb25583deba676"
     ),
     # R3-FIX-282-A (D5): plural cap 128.
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (6e976745... is the
@@ -200,10 +192,8 @@ EXPECTED_PROFILE_DIGESTS = {
     # pre-change digest).
     # R3-METHOD-METRICS (decision 304): review.relative_count_method (05c5d616... is the
     # pre-change digest).
-    # R3-COUNT-ROUTES (R-256): the top-level count_verification block replaces the review
-    # count keys (92498255... is the pre-change digest).
     "configs/external-vllm-omni-flux2-klein.example.yaml": (
-        "8a724954aaed19d3b7fc4a22b9a46d594fada649b82a03a9b10712617ea32c7c"
+        "116c3d42170e99dc4b4115b8713c6336d996c45c7a777c27d7fe2afca6428ae5"
     ),
     # R3-FIX-282-A: rounds 3 -> 1 (one edit per recorded route), plural cap 128.
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (e3bcf5c6... is the
@@ -212,10 +202,8 @@ EXPECTED_PROFILE_DIGESTS = {
     # pre-change digest).
     # R3-METHOD-METRICS (decision 304): review.relative_count_method (67d06f2b... is the
     # pre-change digest).
-    # R3-COUNT-ROUTES (R-256): the top-level count_verification block replaces the review
-    # count keys (775f4f78... is the pre-change digest).
     "configs/r1-c06-three-route-evaluation.example.yaml": (
-        "af97558ef800afc655cef341c28684dfbbb446d4de14d1cbbdac22d1e5bd9b99"
+        "be86ef5048368666092c5ac1dd6c5bbab243a041120a97b792fb0878aea1c216"
     ),
     # R3-FIX-282-A (D5): plural cap 128.
     # R3-COUNT-REMOVE: review.automatic_count_removal (e2318599... is the pre-change digest).
@@ -225,10 +213,8 @@ EXPECTED_PROFILE_DIGESTS = {
     # pre-change digest).
     # R3-METHOD-METRICS (decision 304): review.relative_count_method (6f35ee97... is the
     # pre-change digest).
-    # R3-COUNT-ROUTES (R-256): the top-level count_verification block replaces the review
-    # count keys (cde7117e... is the pre-change digest).
     "configs/r1-gemini-planner-e2e.example.yaml": (
-        "ef1e0dcdeaec4a6c51d0145749ce9240a1950227adb14a840fe369ee7604b73f"
+        "205f20cabbf599d2a5d2a8731eaefa38756259e7d1427f1d8d47f66dc6cdf1b1"
     ),
     # R3-FIX-282-A: candidate window 1400 s for two rounds, plural cap 128.
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (209e4582... is the
@@ -237,10 +223,8 @@ EXPECTED_PROFILE_DIGESTS = {
     # pre-change digest).
     # R3-METHOD-METRICS (decision 304): review.relative_count_method (6f071bf9... is the
     # pre-change digest).
-    # R3-COUNT-ROUTES (R-256): the top-level count_verification block replaces the review
-    # count keys (96173c4b... is the pre-change digest).
     "configs/r1-private-flux-evaluation.example.yaml": (
-        "3c0005522352a7fd92746eb652ce5bc35cf95bc273b0985db4b5a674532e638f"
+        "5582d20c467fbd9908ff5a2e2608a437ed1b8746a8933abc73c54ad9a6deff50"
     ),
     # R3-FIX-282-A (D5): plural cap 128.
     # R3-COUNT-REMOVE: review.automatic_count_removal (9c16a388... is the pre-change digest).
@@ -250,10 +234,8 @@ EXPECTED_PROFILE_DIGESTS = {
     # pre-change digest).
     # R3-METHOD-METRICS (decision 304): review.relative_count_method (fd6c85f7... is the
     # pre-change digest).
-    # R3-COUNT-ROUTES (R-256): the top-level count_verification block replaces the review
-    # count keys (e4e4ad0f... is the pre-change digest).
     "configs/r1-white-mug-e2e.example.yaml": (
-        "cc82713de02c998610353e9d4c9ef19d1a55ff3e868b615835f3f28dd40a30c6"
+        "c4b576958ace3c6d32e49aced0fe3d2d03108aff9f3eceeaec1b0c636f87fc43"
     ),
 }
 # Base bytes of the existing gate fixtures (no automatic reference stage composed).
