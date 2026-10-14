@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import hashlib
 import json
 import os
+import shutil
 import unicodedata
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -20,10 +22,15 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from image_correction import (
+    cli,
+    config,
     flux2_private_http,
     gemini_reference_smoke,
+    image_generation,
     images_edit_served_evidence,
     qwen21_qualification,
+    reviewed_placement,
+    wp8_evaluation,
 )
 from image_correction import generation_keyword_gate as gate
 from image_correction import language_tables as tables_module
@@ -553,10 +560,15 @@ def test_only_the_modules_that_read_a_table_bind_its_digest() -> None:
     gate_bytes = language_data_binding_bytes(["auto_reference_safety.py"])
     assert numerals and gate_bytes and numerals != gate_bytes
     both = language_data_binding_bytes(["count_numerals.py", "auto_reference_safety.py"])
-    assert both == b"".join(sorted([numerals, gate_bytes])) or both  # joined in label order
+    # Joined in label order: "language-data/keyword_gate" sorts before "language-data/numerals".
+    assert both == gate_bytes + numerals
 
 
-def _identities() -> dict[str, str]:
+def _identities(table_root: Path) -> dict[str, str]:
+    """Every evidence identity whose code reads the tables, computed for ``table_root``."""
+
+    configure_language_data_root(table_root)
+    closure = wp8_evaluation.implementation_closure(table_root)
     return {
         "flux2_private_http": flux2_private_http.implementation_sha256(),
         "gemini_reference_smoke": gemini_reference_smoke._implementation_hash(),
@@ -566,19 +578,122 @@ def _identities() -> dict[str, str]:
         "qwen21_qualification": qwen21_qualification._files_sha256(
             qwen21_qualification.HTTP_IMPLEMENTATION_FILES
         ),
+        "image_generation": image_generation.implementation_digest(),
+        "placement": reviewed_placement.placement_implementation_sha256(),
+        "wp8_closure": json.dumps(closure, sort_keys=True),
     }
 
 
 @pytest.mark.parametrize("which", ["numerals", "gate"])
 def test_a_table_edit_changes_every_implementation_identity(tmp_path: Path, which: str) -> None:
-    before = _identities()
+    base = _project(tmp_path / "base")
+    before = _identities(base)
     gate_data, numeral_data = _gate_data(), _numeral_data()
     if which == "gate":
         gate_data["gate"]["window"] = 3
     else:
         numeral_data["enabled_languages"] = ["de"]
-    configure_language_data_root(_project(tmp_path, gate_data=gate_data, numeral_data=numeral_data))
-    after = _identities()
-    assert all(before[name] != after[name] for name in before), (before, after)
+    edited = _project(tmp_path / "edited", gate_data=gate_data, numeral_data=numeral_data)
+    after = _identities(edited)
+    assert set(before) == set(after) and len(after) == 7
+    unchanged = [name for name in before if before[name] == after[name]]
+    assert not unchanged, unchanged
+    assert _identities(base) == before
+    # The wp8 closure hashes the file bytes, which differ in formatting from the committed file.
+    committed = _identities(REPO_ROOT)
+    assert {k: v for k, v in committed.items() if k != "wp8_closure"} == {
+        k: v for k, v in before.items() if k != "wp8_closure"
+    }
+
+
+def test_the_wp8_closure_hashes_the_language_files_and_records_a_missing_one_as_null(
+    tmp_path: Path,
+) -> None:
+    root = _project(tmp_path)
+    closure = wp8_evaluation.implementation_closure(root)
+    for relative in (KEYWORD_GATE_RELATIVE_PATH, NUMERALS_RELATIVE_PATH):
+        expected = hashlib.sha256((root / relative).read_bytes()).hexdigest()
+        assert closure[relative.as_posix()] == expected
+    (root / NUMERALS_RELATIVE_PATH).unlink()
+    assert wp8_evaluation.implementation_closure(root)[NUMERALS_RELATIVE_PATH.as_posix()] is None
+
+
+def test_the_wp8_closure_refuses_a_linked_language_file(tmp_path: Path) -> None:
+    root = _project(tmp_path)
+    real = root / "real.json"
+    (root / NUMERALS_RELATIVE_PATH).replace(real)
+    try:
+        os.symlink(real, root / NUMERALS_RELATIVE_PATH)
+    except (OSError, NotImplementedError):
+        pytest.skip("symbolic links are not available here")
+    with pytest.raises(wp8_evaluation.WP8EvaluationError, match="must not be links"):
+        wp8_evaluation.implementation_closure(root)
+
+
+def test_an_unconfigured_root_stops_every_table_reading_identity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(tables_module, "_ROOT", None)
+    monkeypatch.setattr(tables_module, "_KEYWORD_GATE", None)
+    monkeypatch.setattr(tables_module, "_NUMERALS", None)
+    for identity in (
+        image_generation.implementation_digest,
+        reviewed_placement.placement_implementation_sha256,
+    ):
+        with pytest.raises(LanguageTablesError, match="not configured"):
+            identity()
+
+
+# N3 / N2: a second root, and the entry points that name the root ---------------------------
+
+
+def test_a_second_root_replaces_the_first_roots_tables_and_a_missing_one_is_logged(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    numeral_data = {**_numeral_data(), "enabled_languages": ["de"]}
+    other = _project(tmp_path / "other", numeral_data=numeral_data)
+    first = active_numeral_languages(KNOWN_READERS)
+    configure_language_data_root(other)
+    second = active_numeral_languages(KNOWN_READERS)
+    assert second.enabled_languages == ("de",) and second.digest != first.digest
     configure_language_data_root(REPO_ROOT)
-    assert _identities() == before
+    assert active_numeral_languages(KNOWN_READERS).digest == first.digest
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    with caplog.at_level("WARNING", logger=tables_module.__name__):
+        assert not configure_language_data_root_if_present(empty)
+    assert language_data_root() == REPO_ROOT.resolve()
+    assert "language_data_root_unchanged" in caplog.text and str(empty) in caplog.text
+
+
+def _loadable_project(tmp_path: Path) -> Path:
+    """A project root holding its own language files and a copy of the dev profile."""
+
+    root = _project(tmp_path, numeral_data={**_numeral_data(), "enabled_languages": ["de"]})
+    shutil.copy(REPO_ROOT / "configs" / "dev.yaml", root / "configs" / "dev.yaml")
+    return root
+
+
+def test_load_runtime_settings_names_the_language_root_of_the_project_it_loads(
+    tmp_path: Path,
+) -> None:
+    root = _loadable_project(tmp_path)
+    assert language_data_root() == REPO_ROOT.resolve()
+    config.load_runtime_settings("configs/dev.yaml", root)
+    assert language_data_root() == root.resolve()
+    assert active_numeral_languages(KNOWN_READERS).enabled_languages == ("de",)
+
+
+def test_the_cli_names_the_language_root_of_its_project_root_before_a_command_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _loadable_project(tmp_path)
+    seen: list[Path] = []
+
+    def doctor(project_root: Path, config_path: Path) -> int:
+        seen.append(language_data_root())
+        return 0
+
+    monkeypatch.setattr(cli, "_doctor", doctor)
+    assert cli.main(["doctor", "--project-root", str(root)]) == 0
+    assert seen == [root.resolve()]

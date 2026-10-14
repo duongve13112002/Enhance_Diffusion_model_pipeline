@@ -51,6 +51,7 @@ from image_correction.contracts import (
 )
 from image_correction.immutables import deep_thaw
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded, validate_json_bounded
+from image_correction.language_tables import language_data_bindings
 from image_correction.observation_audit import (
     EMPTY_SEMANTIC_VETOES,
     MAX_ADDED_INSTANCES,
@@ -473,20 +474,31 @@ def proposal_sha256(proposal: PlacementProposal) -> str:
 
 
 @functools.cache
-def placement_implementation_sha256() -> str:
-    """Bind the whole installed project package; changed code requires a new proposal.
+def _placement_package_entries() -> dict[str, str]:
+    """Hash every source file of the installed package once per process.
 
-    The source package is the artifact-bound scope, independent of deployment paths.
-    No historical proposal or qualification is rebound when this digest changes.
-    Computed once per process: the loaded code is fixed at import, and every dispatch
-    re-reads it otherwise (a full package hash per call made one pipeline run take minutes).
+    The loaded code is fixed at import, and every dispatch re-reads it otherwise (a full
+    package hash per call made one pipeline run take minutes).
     """
     package = Path(__file__).resolve().parent
-    entries = {
+    return {
         path.relative_to(package).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
         for path in sorted(package.rglob("*.py"))
     }
-    return hashlib.sha256(canonical_data(entries)).hexdigest()
+
+
+def placement_implementation_sha256() -> str:
+    """Bind the whole installed project package; changed code requires a new proposal.
+
+    The source package is the artifact-bound scope, independent of deployment paths. The
+    verified language table digests are bound too, because the readers behind the planner
+    guards change behaviour with them; this needs the language data root and is read per
+    call (the table digests are cached by ``language_tables``, so a new root takes effect).
+    No historical proposal or qualification is rebound when this digest changes.
+    """
+    entries = _placement_package_entries()
+    bindings = language_data_bindings(Path(name).name for name in entries)
+    return hashlib.sha256(canonical_data({**entries, **bindings})).hexdigest()
 
 
 def validate_placement_child_lineage(

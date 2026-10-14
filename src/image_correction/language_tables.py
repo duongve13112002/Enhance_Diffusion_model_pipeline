@@ -31,6 +31,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import logging
 import re
 import unicodedata
 from collections.abc import Iterable, Mapping, Sequence
@@ -40,6 +41,8 @@ from types import MappingProxyType
 from typing import Any, Final
 
 from image_correction.paths import ProjectPathError, resolve_project_path
+
+_LOGGER = logging.getLogger(__name__)
 
 # Artifact-bound: the committed data files, relative to the configured project root.
 KEYWORD_GATE_RELATIVE_PATH: Final = Path("configs") / "languages" / "keyword_gate.json"
@@ -362,12 +365,20 @@ def configure_language_data_root_if_present(project_root: str | Path) -> bool:
     The entry points (CLI, configuration loader) call this for the root they were given. A
     root without the files leaves the configured root unchanged, and a consumer that needs
     the tables then fails with ``LanguageTablesError`` instead of reading another location.
+    A process that already holds another root's tables keeps reading them; that is logged
+    with both roots, because a second root without its own tables is an operator mistake.
     """
 
     try:
         _data_path(Path(project_root), KEYWORD_GATE_RELATIVE_PATH)
         _data_path(Path(project_root), NUMERALS_RELATIVE_PATH)
     except (LanguageTablesError, ProjectPathError, OSError):
+        if _ROOT is not None:
+            _LOGGER.warning(
+                "language_data_root_unchanged requested_root=%s configured_root=%s",
+                Path(project_root),
+                _ROOT,
+            )
         return False
     configure_language_data_root(project_root)
     return True
