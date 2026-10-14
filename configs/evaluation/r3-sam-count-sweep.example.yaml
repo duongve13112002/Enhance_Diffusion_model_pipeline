@@ -29,6 +29,8 @@ dump:
   max_candidates: 128
   max_queries_per_forward: 4
   queue_depth: 4
+  # How often a blocked queue put re-checks stop, halt and worker liveness.
+  queue_poll_seconds: 0.25
   max_attempts: 2
   run_deadline_seconds: 3600.0
   variants:
@@ -110,7 +112,7 @@ dump:
 sweep:
   dump: runs/count-verifier/count-verifier-r3/sweep/sam-count-dump-bf16-r2.jsonl
   output_directory: runs/count-verifier/count-verifier-r3/sweep
-  output_name: sam-count-sweep-bf16-r2
+  output_name: sam-count-sweep-bf16-r3
   # false: a dump with failed or missing images (or a torn tail) is refused.
   allow_partial_dump: false
   max_dump_bytes: 1073741824
@@ -128,13 +130,15 @@ sweep:
     - {metric: containment, threshold: 0.8}
     - {metric: containment, threshold: 0.9}
   # A policy with several kinds attests only where all its phrase variants give one count.
+  # selectable: false keeps a policy out of the selection and the folds; it is reported once
+  # as an upper bound (the oracle's hand-labelled nouns cannot be deployed).
   phrase_policies:
-    - {name: route, kinds: [route]}
-    - {name: singular, kinds: [singular]}
-    - {name: plural, kinds: [plural]}
-    - {name: singular_plural, kinds: [singular, plural]}
-    - {name: route_singular_plural, kinds: [route, singular, plural]}
-    - {name: oracle, kinds: [oracle]}
+    - {name: route, kinds: [route], selectable: true}
+    - {name: singular, kinds: [singular], selectable: true}
+    - {name: plural, kinds: [plural], selectable: true}
+    - {name: singular_plural, kinds: [singular, plural], selectable: true}
+    - {name: route_singular_plural, kinds: [route, singular, plural], selectable: true}
+    - {name: oracle, kinds: [oracle], selectable: false}
   # The configuration the stored report was produced with (parity check target).
   baseline: {policy: route, threshold: 0.5}
   # Named group "group" over a case id: the leave-one-entity-out unit (cups-01 -> cups).

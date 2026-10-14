@@ -13,7 +13,8 @@ from collections.abc import Mapping
 from typing import Final
 
 _SIBILANT_ENDINGS: Final = ("s", "x", "z", "ch", "sh")
-_SIBILANT_PLURALS: Final = ("ses", "xes", "zes", "ches", "shes")
+# "houses" and "sizes" lose only the s; "glasses", "boxes", "buzzes", "benches" lose "es".
+_SIBILANT_PLURALS: Final = ("sses", "xes", "zzes", "ches", "shes")
 _VOWELS: Final = frozenset("aeiou")
 
 

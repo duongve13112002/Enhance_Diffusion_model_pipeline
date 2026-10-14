@@ -5,8 +5,8 @@ Role `sonnet-sam-count-sweep` (Claude Sonnet 5.5, effort high). Worktree `r3-sam
 
 ## Handoff note
 
-- **Current status:** attempt 2 (fixes for the three live-run problems) implemented, self-reviewed and staged, NOT committed (the harness denied `git commit`; the PM commits); CPU checks green; the live bf16 rerun is `not_run` (the PM runs it).
-- **What was already done:** attempt 1: dump tool, offline recount, example profile, CPU tests, 8 mutants, lint and type checks (e28c7006); attempt 2: precision ownership, error text, `-r2` names (below). Docs are NOT updated (docs once, at acceptance).
+- **Current status:** attempt 3 (fixes for the review F1-F6, docs once) implemented, self-reviewed, CPU checks green; the offline sweep re-run on the r2 dump is done (`sam-count-sweep-bf16-r3`); see the commit line of the last reply for the Git state. A live dump rerun is `not_run` and not needed (the dump code changed only in failure handling and `reuse_vision_features`, which the profile sets to true).
+- **What was already done:** attempt 1: dump tool, offline recount, example profile, CPU tests, 8 mutants, lint and type checks (e28c7006); attempt 2: precision ownership, error text, `-r2` names (below). Attempt 3: F1-F6 and the docs (`scripts/README.md`, `configs/README.md`, `docs/verification.md`, the `docs/note/` section 5 line and index row), see the Attempt 3 log. `implementation-notes.md` and the PM files are PM-owned and untouched.
 - **What the next agent (PM) must do:** review the hand-labelled `oracle_nouns` in the example profile; stop the SAM serve and any other GPU service; run the dump (below), then the sweep; read `sam-count-sweep-bf16.md`; integrate docs (a `docs/note/` entry and its index row, `docs/verification.md`).
 - **What must not be repeated:** reading `count_qualification.py` / `sam_count_route.py` / `sam3_adapter.py`; re-running the focused checks on the same bytes; an fp32 dump or a bf16-vs-fp32 comparison (decision 331: bf16 only; `dump.dtype` stays a profile value).
 - **PM message (decision 331):** the live dump runs bf16 only; the sweep reads one dump.
@@ -20,7 +20,7 @@ Role `sonnet-sam-count-sweep` (Claude Sonnet 5.5, effort high). Worktree `r3-sam
 - **Open points for the PM:**
   1. Oracle nouns are a hand-labelled input.
   2. No per-image hard timeout, only `run_deadline_seconds` checked between dispatches (a hung CUDA call is not interruptible from Python).
-  3. `_QUEUE_POLL_SECONDS = 0.25` is a source constant (stop latency of a blocked queue put, no effect on results); veto it if you want it in the profile.
+  3. (closed in attempt 3, review F3) the queue poll is the profile field `dump.queue_poll_seconds`.
   4. Multi-GPU workers share the process-global TF32 policy; `allow_tf32` comes from the runtime profile, one value for all.
   5. The floor is 0.1 while the grid starts at 0.3, so a later grid can go down to 0.1 without a new dump.
 
@@ -57,10 +57,10 @@ Role `sonnet-sam-count-sweep` (Claude Sonnet 5.5, effort high). Worktree `r3-sam
 Affected values, all in `configs/evaluation/r3-sam-count-sweep.example.yaml` (schema `sam-count-sweep-profile/1`, validated by `sam_count_sweep_profile.py`; every field required, unknown fields refused):
 
 - inputs: runtime profile, count set, source report;
-- dump: output path, dtype, device, GPU ids, floor threshold, max candidates, queries per forward, queue depth, attempts, run deadline, variants (irregular plurals, oracle nouns);
-- sweep: dump path, output directory and name, partial-dump policy, size bound, thresholds, stability bands, dedupe settings, phrase policies, baseline, group regex, selection rule, false-attestation limit, table length.
+- dump: output path, dtype, device, GPU ids, floor threshold, max candidates, queries per forward, queue depth, **queue poll seconds (attempt 3)**, attempts, run deadline, variants (irregular plurals, oracle nouns);
+- sweep: dump path, output directory and name, partial-dump policy, size bound, thresholds, stability bands, dedupe settings, phrase policies (each with **`selectable`**, attempt 3), baseline, group regex, selection rule, false-attestation limit, table length.
 
-From the runtime profile (not copied): SAM 3 snapshot path, revision, attention backend, TF32 policy, mask threshold, `count_verification.sam.max_count`. No new environment variables, dependencies, network calls or secrets.
+From the runtime profile (not copied): SAM 3 snapshot path, revision, attention backend, TF32 policy, mask threshold, `segmentation.reuse_vision_features` (now honoured by the dump), `count_verification.sam.max_count`. No new environment variables, dependencies, network calls or secrets.
 
 ## Configuration audit
 
@@ -72,7 +72,10 @@ From the runtime profile (not copied): SAM 3 snapshot path, revision, attention 
 | Floor threshold | `dump.floor_threshold` | `[0,1)`, at or below every sweep threshold | 0.1 | override test; `below the dump's floor` refusal | configurable |
 | Candidates kept per query | `dump.max_candidates` | `1..128`, must exceed `max_count` | 128 | `test_candidates_beyond_max_candidates...`, `max_count` refusal | configurable (128 is the `SamQuery` wire limit: protocol-bound) |
 | Queries per forward | `dump.max_queries_per_forward` | `>= 1` | 4 | capture test with 2 per forward | configurable |
-| Queue depth, attempts, run deadline | `dump.queue_depth`, `dump.max_attempts`, `dump.run_deadline_seconds` | `>= 1`, `>= 1`, `> 0` | 4, 2, 3600.0 | retry test (2 attempts), deadline test | configurable |
+| Queue depth, attempts, run deadline | `dump.queue_depth`, `dump.max_attempts`, `dump.run_deadline_seconds` | `>= 1`, `>= 1`, `> 0` | 4, 2, 3600.0 | retry test (2 attempts), deadline test, depth-1 worker tests | configurable |
+| Queue poll interval (F3) | `dump.queue_poll_seconds` | finite float `> 0`, required | 0.25 | `test_the_queue_poll_interval_is_the_profile_value` (0.5 reaches every put), profile override 0.5, missing-field and non-positive/non-finite refusals | configurable |
+| Vision-feature reuse (F4) | `inputs.runtime_profile` -> `segmentation.reuse_vision_features` | the runtime profile's strict bool | true (runtime profile) | `test_the_vision_features_are_reused_only_when_the_runtime_profile_says_so` (false: pixel path, no cached call) | configurable (read from the profile) |
+| Which phrase policies may be selected (F5) | `sweep.phrase_policies[].selectable` | strict bool, required; at least one selectable | true, `oracle` false | `test_the_oracle_policy_never_competes_and_is_reported_as_an_upper_bound`, `test_selectable_is_required_per_policy_and_one_policy_must_be_selectable` | configurable |
 | Phrase variants and tables | `dump.variants.*` | lowercase tokens, one-to-one plurals, non-blank nouns | listed in the example | plan tests, variant property tests | configurable |
 | Dump and sweep paths | `dump.output`, `sweep.dump`, `sweep.output_directory`, `sweep.output_name` | project-relative, under `runs/`, no link escape, new files only | `runs/count-verifier/count-verifier-r3/sweep/` | path-containment refusals, existing-output refusals | configurable |
 | Partial-dump policy, size bound | `sweep.allow_partial_dump`, `sweep.max_dump_bytes` | bool, `>= 1` | false, 1 GiB | `incomplete` refusal and the partial run | configurable |
@@ -87,20 +90,20 @@ A missing field is refused: `test_a_missing_field_is_refused_never_defaulted` (2
 | Literal | Class |
 |---|---|
 | `"sam-count-dump/1"`, `"sam-count-sweep/1"`, `"sam-count-sweep-profile/1"`, variant kinds | protocol-bound (schema ids) |
-| `max_candidates <= 128` | protocol-bound (`SamQuery.max_candidates` wire limit) |
+| `max_candidates <= 128` | protocol-bound only if the dump's candidates are fed to a `SamQuery`; the dump never builds one, so the cap is a configurable bound kept for the route's wire limit (comment reworded, F6) |
 | `FATAL_ADAPTER_CODES` {setup_required, dependency_mismatch, unsupported_precision, unsupported_precision_baseline} | safety-bound (stop instead of failing every image) |
 | `PRECISION_ENTRYPOINT = "cli"` | protocol-bound (a member of `PRECISION_ENTRYPOINTS`; the precision policy itself is the runtime profile's `allow_tf32`) |
 | `MAX_ERROR_DETAIL = 1000` | protocol-bound (a record line stays small) |
 | `MAX_PROFILE_BYTES = 262144`, name and token regexes, `DUMP_DIRECTORIES`, `INPUT_DIRECTORIES` | safety-bound (parser and containment) |
-| `_QUEUE_POLL_SECONDS = 0.25` | safety-bound (stop latency of a blocked put; no effect on results; PM may veto) |
-| `_SIBILANT_*`, `_VOWELS` | protocol-bound (English inflection rules; irregulars live in the profile) |
+| `WORKER_CRASHED = "worker_crashed"`, `WORKER_EXITED = "worker_exited"` | protocol-bound (footer reasons of a dead or vanished worker, not adapter codes); `_QUEUE_POLL_SECONDS` removed (now `dump.queue_poll_seconds`) |
+| `_SIBILANT_*`, `_VOWELS` | protocol-bound (English inflection rules; irregulars live in the profile; `-ses` no longer stripped: `houses` -> `house`) |
 | bf16 / fp16 rounding in `quantize_threshold` | protocol-bound (torch scalar-compare semantics, experiment above) |
 | test thresholds, `MAX_COUNT = 32`, scripted scores | test-only |
 | defects | none known |
 
 ## Completion report
 
-- **Work completed:** attempt 1: all five deliverables; attempt 2: the three live-run problems (below).
+- **Work completed:** attempt 1: all five deliverables; attempt 2: the three live-run problems (below); attempt 3: review F1-F6 and the docs (Attempt 3 log; its checks and mutants supersede the attempt-2 ones below).
 - **Result and evidence (attempt 2, final bytes):** one focused run through `test_slot.py`, `-n 2`, on the four new files plus `test_sam3_adapter.py` and `test_sam_count_route.py`: `292 passed`.
 - **Checks (each once, final bytes):**
   - `ruff check`: `All checks passed!`
@@ -137,3 +140,18 @@ Expected: 60 images and 172 queries (at most 4 queries per forward), one GPU. Mo
 1. **Root cause of 60/60 `unsupported_precision_baseline`:** the process never took torch precision ownership (`initialize_owned_torch_precision`, as `cli` and `sam3_worker` do); my tests hid it with the autouse `configured_cudnn` fixture. Fix: `run_dump` takes ownership (entrypoint `cli`, policy = the runtime profile's `allow_tf32`) before any file or adapter, refusing with `DumpRunError` if the process is owned under another policy; `dump_image` maps `TorchPrecisionError` to the typed `Sam3AdapterError`; `unsupported_precision_baseline` is fatal (the run halts at the first image, which keeps its error line). The new tests run unowned (`unowned_process`).
 2. **Error text:** `image_error` gets `detail` (class and message, at most 1000 characters; old dumps without it still read); `refusal_text` gives the subject (file), the cause chain and pydantic field paths, never input values; both scripts name the step (`refused at runtime profile <file>: ...`).
 3. **Config path:** the run command documents that the profile sits under `configs/` of the main checkout; names are `-r2`; the example `runtime_profile` is `r3-count-sam-run.local.yaml`.
+
+## Attempt 3 log (review tasks/R3_SAM_COUNT_SWEEP_REVIEW.md, `RETURN`)
+
+- **F1 (P2):** `worker` wraps `serve` in `except BaseException`: it records `worker_crashed: <class>: <message>` in `fatal`, sets `halt` and drains the queue to its sentinel. `workers_running()` (no thread alive and nothing fatal yet: `worker_exited`) guards the producer's head check and both put loops; a post-join `done < submitted` check catches a worker that vanished with images unanswered; the footer write is in `try/finally` so the file closes, and the adapters unload before it. Tests (default queue and `queue_depth: 1` + `queue_poll_seconds: 0.01`): a failing writer for image records (footer `failed`, `worker_crashed: OSError`), a failing writer for every record (the `OSError` is raised, every adapter unloaded), a worker that exits at once, a worker that exits while the producer waits (guarded 20 s daemon thread, so a hang fails the test).
+- **F2:** `test_a_status_only_difference_to_the_stored_report_is_listed` (the double agrees as built; one stored status changed; exactly one difference).
+- **F3:** `dump.queue_poll_seconds` (finite float > 0, required, example 0.25); `_QUEUE_POLL_SECONDS` removed.
+- **F4:** honoured, not refused: `dump_image` mirrors the route's `_infer` (`reuse_vision_features` false: `model(pixel_values=...)` per chunk). The header schema is unchanged, so the r2 dump still reads.
+- **F5:** `sweep.phrase_policies[].selectable` (strict bool, required, at least one true; `oracle` false in the example). Selection and the folds use the selectable policies only; the non-selectable ones are reported once as `upper_bound_not_deployable` (JSON) and two markdown rows.
+- **F6:** private `sam3_adapter` names are now public aliases (`move_tensor`, `select_tensor_rows`, `select_vision_rows`, `sizes_to_tuples`); `singular_of` `-ses` rule narrowed (`houses` -> `house`, `buses` still via the profile table); the `max_candidates` comment reworded. **Accepted, not changed:** `read_dump` does not check that each image holds every planned phrase: a missing query already reads as `None` (unverifiable) in the recount, so it fails closed; a stricter check needs the plan's phrase-to-image mapping in the reader (follow-up if wanted).
+- **Docs once:** `scripts/README.md`, `configs/README.md`, `docs/verification.md`, `docs/note/R3-sam3-counting-analysis.md` section 5, `docs/note/README.md` index text. No separate `docs/note/` file: the existing note is the entry. Run-local names stated as such.
+- **Checks (each once, final bytes):** `ruff check`: `All checks passed!`; `ruff format --check`: `11 files already formatted`; `flake8`: no output; `mypy` win32 and linux: `Success: no issues found in 294 source files`; one focused run (`test_slot.py`, `-n 2`; mask_rle, sweep_profile, dump, sweep, sam3_adapter, sam_count_route): `318 passed`.
+- **Mutants** (scratch copy, focused tests, `-n 2`; a first batch ran against a copy without `scripts/`, so its kills were import errors and were discarded), final: m1 worker `BaseException` -> `KeyError` KILLED; m2 put loop without `workers_running()` KILLED (after adding the waiting-producer test; it first SURVIVED); m3 post-join `done < submitted` -> `False` KILLED (first SURVIVED, same new test); m4 parity drops the status comparison KILLED (the review's M3); m5 select over the full grid KILLED; m6 `reuse_vision_features` ignored KILLED; m7 poll interval hard-coded KILLED.
+- **Offline sweep re-run** (`configs/evaluation/r3-sam-count-sweep-r3.local.yaml` in the main checkout, ignored; outputs `runs/count-verifier/count-verifier-r3/sweep/sam-count-sweep-bf16-r3.{json,md}`; the r2 dump and report untouched): baseline `route/t0.5/nodedupe` 5 false attestations / 37 attested positives / 106 claim exact / 20 unverifiable; selected in sample `singular_plural/t0.6/containment0.7` 0 / 42 / 123 / 29; leave-one-entity-out held out 1 / 41 / 120 / 26 (gate met at the limit 1; the `books` fold gives the 1); upper bound (`oracle`, not deployable) in sample 1 / 27, held out 3 / 29 (gate not met). Baseline parity: 6 claims differ (one image, `cups-05`, bf16 batch-shape noise per the review).
+- **not_run:** live dump rerun; translation variant; fp32/bf16 compare; real multi-GPU; CUDA compare semantics; full suite and CI; Hypothesis `explore`.
+- **Labels.** Current status: above. Already done: above. Next agent: integrate (`implementation-notes.md`, decision 332 and PM files are PM-owned); decide whether to want the stricter `read_dump` phrase check. Must not be repeated: the focused checks and mutants on these bytes.

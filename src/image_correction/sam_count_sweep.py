@@ -519,6 +519,7 @@ def _record(config: Config, per_group: dict[str, Tally], limit: int) -> dict[str
     return {
         "config": config.name,
         "policy": config.policy.name,
+        "selectable": config.policy.selectable,
         "thresholds": list(config.thresholds),
         "dedupe": None
         if config.dedupe is None
@@ -529,13 +530,36 @@ def _record(config: Config, per_group: dict[str, Tally], limit: int) -> dict[str
     }
 
 
+def _loeo_record(folds: Sequence[Fold], limit: int) -> dict[str, Any]:
+    held_out = Tally()
+    for fold in folds:
+        held_out = held_out.plus(fold.held_out)
+    return {
+        "folds": [
+            {
+                "group": fold.group,
+                "chosen": fold.chosen.name,
+                "held_out": fold.held_out.to_record(),
+            }
+            for fold in folds
+        ],
+        "held_out_total": held_out.to_record(),
+        "meets_gate": held_out.false_attestations <= limit,
+        "chosen_configs": sorted({fold.chosen.name for fold in folds}),
+    }
+
+
 def run_sweep(
     recounter: Recounter,
     loaded: LoadedProfile,
     report: CountQualificationReport,
     report_digest: str,
 ) -> SweepResult:
-    """Score the whole grid, select leave-one-entity-out and build the JSON and markdown."""
+    """Score the whole grid, select leave-one-entity-out and build the JSON and markdown.
+
+    Only ``selectable`` policies compete in the selection and the folds; the others (the
+    hand-labelled oracle) are scored and reported once, separately, as an upper bound.
+    """
 
     sweep = loaded.profile.sweep
     grid = build_grid(sweep)
@@ -543,11 +567,10 @@ def run_sweep(
     groups = sorted(set(group_of.values()))
     per_config = {config.name: recounter.evaluate(config, group_of) for config in grid}
     totals = {name: total_of(parts) for name, parts in per_config.items()}
-    selected = select(totals, grid, sweep.selection)
-    folds = leave_one_group_out(per_config, grid, groups, sweep.selection)
-    held_out = Tally()
-    for fold in folds:
-        held_out = held_out.plus(fold.held_out)
+    deployable = tuple(item for item in grid if item.policy.selectable)
+    reference = tuple(item for item in grid if not item.policy.selectable)
+    selected = select(totals, deployable, sweep.selection)
+    folds = leave_one_group_out(per_config, deployable, groups, sweep.selection)
     baseline_name = next(
         (
             item.name
@@ -563,6 +586,16 @@ def run_sweep(
     baseline = next(item for item in grid if item.name == baseline_name)
     limit = sweep.max_false_attestations
     ordered = sorted(grid, key=lambda item: selection_key(totals[item.name], sweep.selection))
+    upper_bound: dict[str, Any] | None = None
+    if reference:
+        best = select(totals, reference, sweep.selection)
+        upper_bound = {
+            "policies": sorted({item.policy.name for item in reference}),
+            "selected_in_sample": _record(best, per_config[best.name], limit),
+            "leave_one_entity_out": _loeo_record(
+                leave_one_group_out(per_config, reference, groups, sweep.selection), limit
+            ),
+        }
     header = recounter.dump.header
     document: dict[str, Any] = {
         "schema": SWEEP_SCHEMA,
@@ -590,19 +623,8 @@ def run_sweep(
         "baseline": _record(baseline, per_config[baseline.name], limit),
         "baseline_parity_differences": baseline_parity(recounter, report, baseline),
         "selected_in_sample": _record(selected, per_config[selected.name], limit),
-        "leave_one_entity_out": {
-            "folds": [
-                {
-                    "group": fold.group,
-                    "chosen": fold.chosen.name,
-                    "held_out": fold.held_out.to_record(),
-                }
-                for fold in folds
-            ],
-            "held_out_total": held_out.to_record(),
-            "meets_gate": held_out.false_attestations <= limit,
-            "chosen_configs": sorted({fold.chosen.name for fold in folds}),
-        },
+        "leave_one_entity_out": _loeo_record(folds, limit),
+        "upper_bound_not_deployable": upper_bound,
         "configs": [_record(item, per_config[item.name], limit) for item in ordered],
     }
     return SweepResult(document=document, markdown=render_markdown(document, sweep))
@@ -647,6 +669,8 @@ def render_markdown(document: dict[str, Any], sweep: SweepSettings) -> str:
         f"- false-attestation limit: {document['max_false_attestations']}",
         "- over/under/none are per case, the candidate image's clean count against the accepted "
         "true counts; the other columns are per claim",
+        "- selection and folds use the selectable policies only: "
+        + ", ".join(f"`{item.name}`" for item in sweep.phrase_policies if item.selectable),
     ]
     for item in dump["variants_not_run"]:
         lines.append(f"- not run: {item['variant']}: {item['reason']}")
@@ -670,6 +694,24 @@ def render_markdown(document: dict[str, Any], sweep: SweepSettings) -> str:
     lines.append(
         _row("leave-one-entity-out (held out)", loeo["held_out_total"], loeo["meets_gate"])
     )
+    upper = document["upper_bound_not_deployable"]
+    if upper is not None:
+        names = ", ".join(f"`{item}`" for item in upper["policies"])
+        best = upper["selected_in_sample"]["config"]
+        lines.append(
+            _row(
+                f"upper bound, not deployable ({names}), in sample `{best}`",
+                upper["selected_in_sample"]["total"],
+                upper["selected_in_sample"]["meets_gate"],
+            )
+        )
+        lines.append(
+            _row(
+                f"upper bound, not deployable ({names}), held out",
+                upper["leave_one_entity_out"]["held_out_total"],
+                upper["leave_one_entity_out"]["meets_gate"],
+            )
+        )
     lines += [
         "",
         "### Folds",
@@ -696,7 +738,8 @@ def render_markdown(document: dict[str, Any], sweep: SweepSettings) -> str:
         gated_head,
         gated_rule,
     ]
-    for entry in document["configs"][: sweep.markdown_top_configs]:
+    selectable_entries = [entry for entry in document["configs"] if entry["selectable"]]
+    for entry in selectable_entries[: sweep.markdown_top_configs]:
         lines.append(_row(f"`{entry['config']}`", entry["total"], entry["meets_gate"]))
     return "\n".join(lines) + "\n"
 

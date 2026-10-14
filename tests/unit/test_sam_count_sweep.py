@@ -446,14 +446,14 @@ def test_a_policy_attests_only_where_its_variants_agree(world: World) -> None:
     phrases = recounter.phrases[0]
     assert recounter.policy_count(sha, phrases, world.config("singular", (0.5,))) == 4
     assert recounter.policy_count(sha, phrases, world.config("plural", (0.5,))) == 3
-    both = PhrasePolicy(name="both", kinds=("singular", "plural"))
+    both = PhrasePolicy(name="both", kinds=("singular", "plural"), selectable=True)
     config = Config(name="both", policy=both, dedupe=None, thresholds=(0.5,))
     assert recounter.policy_count(sha, phrases, config) is None  # 4 != 3: no attestation
     agree = recounter.policy_count(
         case.source_sha256, phrases, Config(name="b", policy=both, dedupe=None, thresholds=(0.5,))
     )
     assert agree == case.source_count
-    no_oracle = PhrasePolicy(name="oracle", kinds=("oracle",))
+    no_oracle = PhrasePolicy(name="oracle", kinds=("oracle",), selectable=False)
     config = Config(name="o", policy=no_oracle, dedupe=None, thresholds=(0.5,))
     assert recounter.policy_count(sha, phrases, config) is None  # a missing variant withholds
 
@@ -652,6 +652,85 @@ def test_a_baseline_that_differs_from_the_stored_report_is_listed(world: World) 
     assert differences and {item["case"] for item in differences} == {case.case_id}
     assert differences[0]["stored_candidate"] == 3 and differences[0]["recounted_candidate"] == 4
     assert "Baseline differs from the stored report" in result.markdown
+
+
+def test_a_status_only_difference_to_the_stored_report_is_listed(world: World) -> None:
+    # The candidate counts agree; only the stored requirement status differs.
+    from image_correction.audit_plan import RequirementStatus
+    from image_correction.sam_count_sweep import baseline_parity
+
+    recounter = world.recounter()
+    config = world.config("route", (0.5,))
+    assert baseline_parity(recounter, world.report, config) == []  # the double agrees as built
+    rows = list(world.report.rows)
+    position = next(
+        number
+        for number, item in enumerate(rows)
+        if item.sam is not None and item.sam.candidate is not None
+    )
+    row = rows[position]
+    other = next(item for item in RequirementStatus if item != row.status)
+    rows[position] = row.model_copy(update={"status": other})
+    report = world.report.model_copy(update={"rows": tuple(rows)})
+    differences = baseline_parity(recounter, report, config)
+    assert len(differences) == 1
+    (difference,) = differences
+    assert difference["stored_candidate"] == difference["recounted_candidate"]
+    assert difference["stored_status"] == other.value
+    assert difference["recounted_status"] == (None if row.status is None else row.status.value)
+
+
+def test_the_oracle_policy_never_competes_and_is_reported_as_an_upper_bound(
+    project_tmp: Path,
+) -> None:
+    world = World(project_tmp)
+    world.loaded = loaded_profile(
+        project_tmp,
+        dump={
+            "variants": {
+                "singular": True,
+                "plural": True,
+                "irregular_plurals": {},
+                "oracle_nouns": {"cups": "cups", "eggs": "eggs", "birds": "birds"},
+            }
+        },
+        sweep={
+            "phrase_policies": [
+                {"name": "route", "kinds": ["route"], "selectable": True},
+                {"name": "oracle", "kinds": ["oracle"], "selectable": False},
+            ]
+        },
+    )
+    # The route phrase over-counts the first candidate image at every threshold; the oracle
+    # noun (the singular here) is clean, so an unrestricted selection would pick the oracle.
+    first = world.count_set.cases[0]
+    noise = {first.candidate_sha256: {"cups": [0.9]}}
+    trials = [
+        {
+            "case_id": trial.case_id,
+            "index": trial.index,
+            "concept_refusal": None,
+            "phrases": {**phrases_of(trial.entity), "oracle": singular_of(trial.entity, {})},
+        }
+        for trial in world.count_set.trials()
+    ]
+    recounter = world.recounter(world.dump(noise, trials=trials))
+    result = run_sweep(recounter, world.loaded, world.report, REPORT_DIGEST)
+    document = result.document
+    upper = document["upper_bound_not_deployable"]
+    assert upper["policies"] == ["oracle"] and upper["selected_in_sample"]["policy"] == "oracle"
+    assert upper["selected_in_sample"]["total"]["false_attestations"] == 0
+    assert document["selected_in_sample"]["policy"] == "route"
+    assert document["selected_in_sample"]["total"]["false_attestations"] > 0
+    assert all(
+        fold["chosen"].startswith("route/") for fold in document["leave_one_entity_out"]["folds"]
+    )
+    assert {item["policy"] for item in document["configs"] if not item["selectable"]} == {"oracle"}
+    markdown = result.markdown
+    assert "upper bound, not deployable (`oracle`), held out" in markdown
+    assert "selection and folds use the selectable policies only: `route`" in markdown
+    top = markdown.split("configurations by the selection rule", 1)[1]
+    assert "oracle/" not in top
 
 
 # --- the scripts --------------------------------------------------------------------------------

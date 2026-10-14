@@ -80,6 +80,7 @@ def test_every_value_is_read_from_the_profile_not_from_source(project_tmp: Path)
         ("dump.max_candidates", 100),
         ("dump.max_queries_per_forward", 2),
         ("dump.queue_depth", 7),
+        ("dump.queue_poll_seconds", 0.5),
         ("dump.max_attempts", 3),
         ("dump.run_deadline_seconds", 12.5),
         ("dump.variants.oracle_nouns", {"apples": "apples"}),
@@ -98,6 +99,7 @@ def test_every_value_is_read_from_the_profile_not_from_source(project_tmp: Path)
     assert profile.dump.dtype == "float16" and profile.dump.gpu_ids == (1, 3)
     assert profile.dump.floor_threshold == 0.2 and profile.dump.max_candidates == 100
     assert profile.dump.queue_depth == 7 and profile.dump.run_deadline_seconds == 12.5
+    assert profile.dump.queue_poll_seconds == 0.5
     assert profile.dump.variants.oracle_nouns == {"apples": "apples"}
     assert profile.sweep.thresholds == (0.25, 0.75) and profile.sweep.stability_bands == (
         (0.25, 0.75),
@@ -126,6 +128,7 @@ def test_the_digest_binds_every_value(project_tmp: Path) -> None:
         "dump.max_candidates",
         "dump.max_queries_per_forward",
         "dump.queue_depth",
+        "dump.queue_poll_seconds",
         "dump.max_attempts",
         "dump.run_deadline_seconds",
         "dump.variants",
@@ -148,6 +151,34 @@ def test_the_digest_binds_every_value(project_tmp: Path) -> None:
 def test_a_missing_field_is_refused_never_defaulted(project_tmp: Path, path: str) -> None:
     with pytest.raises(SweepProfileError, match="invalid"):
         load(project_tmp, drop_path(example(), path))
+
+
+@pytest.mark.parametrize("value", [0.0, -1.0, "0.25", None, float("inf")])
+def test_the_queue_poll_interval_is_a_positive_finite_float(project_tmp: Path, value: Any) -> None:
+    with pytest.raises(SweepProfileError, match="invalid"):
+        load(project_tmp, set_path(example(), "dump.queue_poll_seconds", value))
+
+
+def test_selectable_is_required_per_policy_and_one_policy_must_be_selectable(
+    project_tmp: Path,
+) -> None:
+    document = example()
+    policies = document["sweep"]["phrase_policies"]
+    by_name = {item["name"]: item["selectable"] for item in policies}
+    assert by_name["oracle"] is False and by_name["route"] is True  # hand labels never compete
+    missing = copy.deepcopy(document)
+    del missing["sweep"]["phrase_policies"][0]["selectable"]
+    with pytest.raises(SweepProfileError, match="invalid"):
+        load(project_tmp, missing)
+    nothing = copy.deepcopy(document)
+    for item in nothing["sweep"]["phrase_policies"]:
+        item["selectable"] = False
+    with pytest.raises(SweepProfileError, match="invalid"):
+        load(project_tmp, nothing, "none.yaml")
+    flipped = copy.deepcopy(document)
+    flipped["sweep"]["phrase_policies"][-1]["selectable"] = True
+    loaded = load(project_tmp, flipped, "flip.yaml").profile
+    assert all(item.selectable for item in loaded.sweep.phrase_policies)
 
 
 def test_an_unknown_field_and_a_wrong_scalar_type_are_refused(project_tmp: Path) -> None:

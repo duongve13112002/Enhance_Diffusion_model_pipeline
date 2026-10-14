@@ -790,3 +790,10 @@ def _binary_mask_png(value: Any, width: int, height: int) -> bytes:
             else:
                 raise Sam3AdapterError("malformed_postprocess_output", "SAM 3 mask is not binary.")
     return encode_binary_mask(Image.frombytes("L", (width, height), bytes(pixels)))
+
+
+# Public names for tools that read the raw model outputs (the SAM count dump).
+move_tensor = _move_tensor
+select_tensor_rows = _select_tensor_rows
+select_vision_rows = _select_vision_rows
+sizes_to_tuples = _sizes_to_tuples

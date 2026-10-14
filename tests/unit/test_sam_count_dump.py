@@ -17,7 +17,9 @@ from __future__ import annotations
 
 import itertools
 import json
+import queue
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
@@ -149,6 +151,8 @@ class DumpModel:
     def __init__(self, hook: Callable[[int, str], None] | None = None) -> None:
         self.hook = hook
         self.calls = 0
+        self.vision_calls = 0  # forwards that reused the cached vision features
+        self.pixel_calls = 0  # forwards that re-ran the vision encoder from pixels
         self.lock = threading.Lock()
 
     def get_vision_features(self, *, pixel_values: torch.Tensor) -> FakeVision:
@@ -156,9 +160,16 @@ class DumpModel:
 
     def __call__(self, **kwargs: Any) -> Any:
         ids = kwargs["input_ids"][:, 0].tolist()
-        gray = round(float(kwargs["vision_embeds"].fpn_hidden_states[0][0, 0, 0, 0]) * 255)
+        if "vision_embeds" in kwargs:
+            gray = round(float(kwargs["vision_embeds"].fpn_hidden_states[0][0, 0, 0, 0]) * 255)
+        else:
+            gray = round(float(kwargs["pixel_values"][0, 0, 0, 0]) * 255)
         with self.lock:
             self.calls += 1
+            if "vision_embeds" in kwargs:
+                self.vision_calls += 1
+            else:
+                self.pixel_calls += 1
             number = self.calls
         if self.hook is not None:
             self.hook(number, f"{gray}")
@@ -197,6 +208,7 @@ def inference(**changes: Any) -> InferenceSettings:
         "device": "cpu",
         "dtype": "float32",
         "allow_tf32": False,
+        "reuse_vision_features": True,
     }
     return InferenceSettings(**{**values, **changes})
 
@@ -627,13 +639,22 @@ def loaded_profile(root: Path, **sections: dict[str, Any]) -> LoadedProfile:
 class Run:
     """One labelled dump run: the set, report, runtime, tracked adapters and the model."""
 
-    def __init__(self, root: Path, snapshot: Path, **sections: dict[str, Any]) -> None:
+    def __init__(
+        self,
+        root: Path,
+        snapshot: Path,
+        *,
+        reuse_vision_features: bool = True,
+        **sections: dict[str, Any],
+    ) -> None:
         self.root = root
         self.snapshot = snapshot
         self.count_set, self.report = sam_report(root, [words_case(0), foreign_case(1)])
         self.loaded = loaded_profile(root, **sections)
+        document = sam_document(self.count_set)
+        document["segmentation"]["reuse_vision_features"] = reuse_vision_features
         self.runtime = SimpleNamespace(
-            settings=runtime(sam_document(self.count_set)),
+            settings=runtime(document),
             component_paths={"segmentation_snapshot": snapshot},
         )
         self.created: list[Sam3Adapter] = []
@@ -754,7 +775,7 @@ def test_many_devices_run_images_in_parallel_and_all_are_unloaded(
     def cpu_move(value: Any, _device: str, dtype: Any) -> Any:
         return value.to(dtype=dtype) if value.is_floating_point() else value
 
-    monkeypatch.setattr(dump_module, "_move_tensor", cpu_move)
+    monkeypatch.setattr(dump_module, "move_tensor", cpu_move)
     run = Run(project_tmp, snapshot, dump={"device": "cuda", "gpu_ids": [0, 1]})
     barrier = threading.Barrier(2, timeout=10)
     seen: list[str] = []
@@ -954,3 +975,144 @@ def test_the_dump_script_names_the_runtime_profile_and_field_that_failed(
     assert "runtime profile configs/evaluation/bad-runtime.yaml" in message
     assert "SECRET" not in message and message != "refused at runtime profile"
     assert ": " in message.split("bad-runtime.yaml", 1)[1]  # the reason follows the file
+
+
+# --- a dead worker is never a finished run (review F1), the poll interval and the vision cache ----
+
+
+def run_guarded(run: Run, **kwargs: Any) -> Any:
+    """Run the dump on a daemon thread so a hang fails the test instead of the whole suite."""
+
+    box: dict[str, Any] = {}
+
+    def target() -> None:
+        try:
+            box["outcome"] = run.go(**kwargs)
+        except BaseException as error:  # the test inspects what the run raised
+            box["error"] = error
+
+    thread = threading.Thread(target=target, daemon=True)
+    thread.start()
+    thread.join(timeout=20)
+    assert not thread.is_alive(), "the dump hung"
+    if "error" in box:
+        raise box["error"]
+    return box["outcome"]
+
+
+QUEUES = [{}, {"queue_depth": 1, "queue_poll_seconds": 0.01}]
+
+
+def failing_writer(monkeypatch: pytest.MonkeyPatch, kinds: tuple[str, ...]) -> None:
+    original = dump_module._Writer.write
+
+    def write(self: Any, record: Any) -> None:
+        if record.type in kinds:
+            raise OSError("labelled disk full")
+        original(self, record)
+
+    monkeypatch.setattr(dump_module._Writer, "write", write)
+
+
+@pytest.mark.parametrize("queue_cfg", QUEUES, ids=["default-queue", "depth-1"])
+def test_a_write_error_in_the_worker_fails_the_run_instead_of_ending_it_empty(
+    project_tmp: Path,
+    snapshot: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    queue_cfg: dict[str, Any],
+) -> None:
+    failing_writer(monkeypatch, ("image",))
+    run = Run(project_tmp, snapshot, dump=queue_cfg)
+    outcome = run_guarded(run)
+    assert outcome.status == "failed" and outcome.images_written == 0
+    assert (outcome.reason or "").startswith("worker_crashed: OSError: labelled disk full")
+    dump = read_dump(run.output, max_bytes=BIG)
+    assert dump.footer is not None and dump.footer.status == "failed" and not dump.complete
+    assert run.unloaded == ["cpu"] and all(not item.loaded for item in run.created)
+
+
+@pytest.mark.parametrize("queue_cfg", QUEUES, ids=["default-queue", "depth-1"])
+def test_a_writer_that_cannot_close_the_dump_raises_after_unloading(
+    project_tmp: Path,
+    snapshot: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    queue_cfg: dict[str, Any],
+) -> None:
+    failing_writer(monkeypatch, ("image", "image_error", "footer"))
+    run = Run(project_tmp, snapshot, dump=queue_cfg)
+    with pytest.raises(OSError, match="labelled disk full"):
+        run_guarded(run)
+    assert run.unloaded == ["cpu"] and all(not item.loaded for item in run.created)
+
+
+@pytest.mark.parametrize("queue_cfg", QUEUES, ids=["default-queue", "depth-1"])
+def test_a_worker_that_vanishes_without_a_trace_fails_the_run(
+    project_tmp: Path,
+    snapshot: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    queue_cfg: dict[str, Any],
+) -> None:
+    class Vanishing(threading.Thread):
+        def run(self) -> None:  # exits at once, never takes an image or a sentinel
+            return
+
+    fake = SimpleNamespace(Thread=Vanishing, Event=threading.Event, Lock=threading.Lock)
+    monkeypatch.setattr(dump_module, "threading", fake)
+    run = Run(project_tmp, snapshot, dump=queue_cfg)
+    outcome = run_guarded(run)
+    assert (outcome.status, outcome.reason) == ("failed", dump_module.WORKER_EXITED)
+    assert outcome.images_written == 0 and run.unloaded == ["cpu"]
+    dump = read_dump(run.output, max_bytes=BIG)
+    assert dump.footer is not None and dump.footer.status == "failed" and not dump.complete
+
+
+@pytest.mark.parametrize("queue_cfg", QUEUES, ids=["default-queue", "depth-1"])
+def test_a_worker_that_vanishes_while_the_producer_waits_fails_the_run(
+    project_tmp: Path, snapshot: Path, monkeypatch: pytest.MonkeyPatch, queue_cfg: dict[str, Any]
+) -> None:
+    class Idle(threading.Thread):
+        def run(self) -> None:  # takes nothing, then exits without a sentinel or an exception
+            time.sleep(0.5)
+
+    fake = SimpleNamespace(Thread=Idle, Event=threading.Event, Lock=threading.Lock)
+    monkeypatch.setattr(dump_module, "threading", fake)
+    # The default queue takes every image and the sentinel, so only the run's end can notice;
+    # depth 1 leaves the producer blocked in put until the worker is gone.
+    run = Run(project_tmp, snapshot, dump=queue_cfg)
+    outcome = run_guarded(run)
+    assert (outcome.status, outcome.reason) == ("failed", dump_module.WORKER_EXITED)
+    assert outcome.images_written == 0 and run.unloaded == ["cpu"]
+
+
+def test_the_queue_poll_interval_is_the_profile_value(
+    project_tmp: Path, snapshot: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    timeouts: list[float | None] = []
+
+    class Spy(queue.Queue):  # type: ignore[type-arg]
+        def put(self, item: Any, block: bool = True, timeout: float | None = None) -> None:
+            timeouts.append(timeout)
+            super().put(item, block, timeout)
+
+    monkeypatch.setattr(
+        dump_module, "queue", SimpleNamespace(Queue=Spy, Full=queue.Full, Empty=queue.Empty)
+    )
+    run = Run(project_tmp, snapshot, dump={"queue_poll_seconds": 0.5})
+    outcome = run_guarded(run)
+    assert outcome.status == "complete"
+    assert timeouts and set(timeouts) == {0.5}  # images and the sentinel
+
+
+def test_the_vision_features_are_reused_only_when_the_runtime_profile_says_so(
+    project_tmp: Path, snapshot: Path
+) -> None:
+    cached = Run(project_tmp, snapshot)
+    assert cached.go().status == "complete"
+    assert cached.model.calls > 0 and cached.model.pixel_calls == 0
+    assert cached.model.vision_calls == cached.model.calls
+    (project_tmp / "runs" / "sweep" / "dump.jsonl").unlink()
+    fresh = Run(project_tmp, snapshot, reuse_vision_features=False)
+    outcome = fresh.go()
+    assert (outcome.status, outcome.images_written) == ("complete", 3)
+    assert fresh.model.calls > 0 and fresh.model.vision_calls == 0
+    assert fresh.model.pixel_calls == fresh.model.calls

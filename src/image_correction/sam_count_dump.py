@@ -51,10 +51,11 @@ from image_correction.sam3_adapter import (
     Sam3Adapter,
     Sam3AdapterConfig,
     Sam3AdapterError,
-    _move_tensor,
-    _select_vision_rows,
-    _sizes_to_tuples,
+    move_tensor,
     sam3_adapter_config_from_settings,
+    select_tensor_rows,
+    select_vision_rows,
+    sizes_to_tuples,
 )
 from image_correction.sam_count_dump_records import (
     DUMP_SCHEMA,
@@ -100,7 +101,9 @@ FATAL_ADAPTER_CODES: Final = frozenset(
 )
 # Protocol-bound vocabulary of resources.PRECISION_ENTRYPOINTS: this tool is a one-shot CLI.
 PRECISION_ENTRYPOINT: Final = "cli"
-_QUEUE_POLL_SECONDS: Final = 0.25  # protocol-bound: how often a blocked put re-checks stop
+# Protocol-bound footer reasons of a worker that died or vanished (not adapter codes).
+WORKER_CRASHED: Final = "worker_crashed"
+WORKER_EXITED: Final = "worker_exited"
 
 
 class DumpRunError(Exception):
@@ -135,6 +138,8 @@ class InferenceSettings:
     device: str
     dtype: str
     allow_tf32: bool
+    # The runtime profile's setting, honoured as the route's _infer does.
+    reuse_vision_features: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -362,18 +367,22 @@ def dump_image(
             raise Sam3AdapterError(
                 "malformed_processor_output", "SAM 3 processor omitted required image tensors."
             )
-        if _sizes_to_tuples(inputs["original_sizes"]) != ((height, width),):
+        if sizes_to_tuples(inputs["original_sizes"]) != ((height, width),):
             raise Sam3AdapterError(
                 "malformed_processor_output", "SAM 3 processor changed source-size metadata."
             )
         dtype = getattr(torch_module, settings.dtype)
-        pixel_values = _move_tensor(inputs["pixel_values"], settings.device, dtype)
+        pixel_values = move_tensor(inputs["pixel_values"], settings.device, dtype)
         records: list[QueryRecord] = []
         with (
             torch_module.inference_mode(),
             torch_tf32_scope(torch_module, settings.allow_tf32),
         ):
-            vision = model.get_vision_features(pixel_values=pixel_values)
+            vision = (
+                model.get_vision_features(pixel_values=pixel_values)
+                if settings.reuse_vision_features
+                else None
+            )
             for start in range(0, len(work.phrases), settings.max_queries_per_forward):
                 chunk = work.phrases[start : start + settings.max_queries_per_forward]
                 prompt = processor(
@@ -386,14 +395,20 @@ def dump_image(
                         "malformed_processor_output", "SAM 3 processor omitted text tokens."
                     )
                 model_inputs = {
-                    key: _move_tensor(value, settings.device, dtype)
+                    key: move_tensor(value, settings.device, dtype)
                     for key, value in prompt.items()
                     if key != "original_sizes"
                 }
-                outputs = model(
-                    vision_embeds=_select_vision_rows(vision, [0] * len(chunk), torch_module),
-                    **model_inputs,
-                )
+                rows = [0] * len(chunk)
+                if vision is not None:
+                    outputs = model(
+                        vision_embeds=select_vision_rows(vision, rows, torch_module), **model_inputs
+                    )
+                else:
+                    outputs = model(
+                        pixel_values=select_tensor_rows(pixel_values, rows, torch_module),
+                        **model_inputs,
+                    )
                 processed = processor.post_process_instance_segmentation(
                     outputs,
                     threshold=settings.floor_threshold,
@@ -568,11 +583,12 @@ def run_dump(
     writer = _Writer(output)
     writer.write(header)
     adapters = [adapter_factory(config) for config in configs]
-    counters = {"written": 0, "failed": 0}
+    counters = {"written": 0, "failed": 0, "done": 0}  # done: finished by a worker
+    submitted = 0  # images handed to the queue
     counter_lock = threading.Lock()
     fatal: list[str] = []
 
-    def worker(adapter: Sam3Adapter, config: Sam3AdapterConfig) -> None:
+    def serve(adapter: Sam3Adapter, config: Sam3AdapterConfig) -> None:
         settings = InferenceSettings(
             floor_threshold=dump.floor_threshold,
             mask_threshold=config.mask_threshold,
@@ -581,6 +597,7 @@ def run_dump(
             device=config.device,
             dtype=config.dtype,
             allow_tf32=config.allow_tf32,
+            reuse_vision_features=config.reuse_vision_features,
         )
         while True:
             item = work_queue.get()
@@ -607,6 +624,7 @@ def run_dump(
                     writer.write(record)
                     with counter_lock:
                         counters["written"] += 1
+                        counters["done"] += 1
                     break
                 if attempt == dump.max_attempts or halt.is_set():
                     writer.write(
@@ -620,7 +638,27 @@ def run_dump(
                     )
                     with counter_lock:
                         counters["failed"] += 1
+                        counters["done"] += 1
                     break
+
+    def worker(adapter: Sam3Adapter, config: Sam3AdapterConfig) -> None:
+        try:
+            serve(adapter, config)
+        except BaseException as error:  # a dead worker must never look like a finished run
+            with counter_lock:
+                fatal.append(f"{WORKER_CRASHED}: {error_detail(error)}")
+            halt.set()
+            while work_queue.get() is not None:  # drain until this worker's sentinel
+                pass
+
+    def workers_running() -> bool:
+        if any(thread.is_alive() for thread in threads):
+            return True
+        with counter_lock:
+            if not fatal:
+                fatal.append(WORKER_EXITED)
+        halt.set()
+        return False
 
     threads = [
         threading.Thread(target=worker, args=(adapter, config), name=f"sam-dump-{index}")
@@ -634,7 +672,7 @@ def run_dump(
             thread.start()
         deadline = clock() + dump.run_deadline_seconds
         for work in plan.images:
-            if cancel.is_set() or halt.is_set():
+            if cancel.is_set() or halt.is_set() or not workers_running():
                 break
             if clock() > deadline:
                 status, reason = "incomplete", "run_deadline_seconds passed"
@@ -658,10 +696,11 @@ def run_dump(
                 continue
             while True:
                 try:
-                    work_queue.put((work, data), timeout=_QUEUE_POLL_SECONDS)
+                    work_queue.put((work, data), timeout=dump.queue_poll_seconds)
+                    submitted += 1
                     break
                 except queue.Full:
-                    if cancel.is_set() or halt.is_set():
+                    if cancel.is_set() or halt.is_set() or not workers_running():
                         break
     except KeyboardInterrupt:
         cancel.set()
@@ -670,12 +709,15 @@ def run_dump(
         for _ in threads:
             while True:
                 try:
-                    work_queue.put(None, timeout=_QUEUE_POLL_SECONDS)
+                    work_queue.put(None, timeout=dump.queue_poll_seconds)
                     break
                 except queue.Full:
-                    continue
+                    if not any(thread.is_alive() for thread in threads):
+                        break  # nobody is left to take a sentinel
         for thread in threads:
             thread.join()
+        if not fatal and not cancel.is_set() and counters["done"] < submitted:
+            fatal.append(WORKER_EXITED)  # a worker vanished with images unanswered
         for adapter in adapters:
             adapter.unload()
         if fatal:
@@ -684,16 +726,18 @@ def run_dump(
             status, reason = "cancelled", "cancelled"
         elif status == "complete" and counters["failed"]:
             status, reason = "incomplete", "some images failed"
-        writer.write(
-            FooterRecord(
-                type="footer",
-                status=status,
-                images_written=counters["written"],
-                images_failed=counters["failed"],
-                reason=reason,
+        try:
+            writer.write(
+                FooterRecord(
+                    type="footer",
+                    status=status,
+                    images_written=counters["written"],
+                    images_failed=counters["failed"],
+                    reason=reason,
+                )
             )
-        )
-        writer.close()
+        finally:
+            writer.close()
     if interrupted:
         raise KeyboardInterrupt
     return DumpOutcome(
@@ -707,6 +751,8 @@ def run_dump(
 
 __all__ = [
     "FATAL_ADAPTER_CODES",
+    "WORKER_CRASHED",
+    "WORKER_EXITED",
     "DumpOutcome",
     "DumpPlan",
     "DumpRunError",

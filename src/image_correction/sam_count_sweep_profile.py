@@ -112,10 +112,13 @@ class DumpSettings(_Model):
     gpu_ids: tuple[StrictInt, ...]
     # The dump keeps every candidate scoring above this; the sweep thresholds start here.
     floor_threshold: Threshold
-    # ``SamQuery.max_candidates`` (protocol-bound) accepts at most 128.
+    # The route builds ``SamQuery`` with ``max_count + 1`` candidates (wire limit 128), so a
+    # dump past 128 could never be read by the route: a protocol-bound ceiling by implication.
     max_candidates: StrictInt = Field(ge=1, le=128)
     max_queries_per_forward: StrictInt = Field(ge=1)
     queue_depth: StrictInt = Field(ge=1)
+    # How often a blocked queue put re-checks stop, halt and worker liveness (seconds).
+    queue_poll_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     max_attempts: StrictInt = Field(ge=1)
     run_deadline_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     variants: VariantSettings
@@ -148,6 +151,9 @@ class PhrasePolicy(_Model):
 
     name: StrictStr
     kinds: tuple[VariantKind, ...] = Field(min_length=1)
+    # false: reported as an upper-bound reference, never selected nor chosen in a fold
+    # (hand-labelled nouns cannot be deployed).
+    selectable: StrictBool
 
     @model_validator(mode="after")
     def validate_policy(self) -> Self:
@@ -204,6 +210,8 @@ class SweepSettings(_Model):
             raise ValueError("phrase policy names are unique")
         if self.baseline.policy not in names:
             raise ValueError("the baseline names a configured phrase policy")
+        if not any(item.selectable for item in self.phrase_policies):
+            raise ValueError("at least one phrase policy is selectable")
         if self.baseline.threshold not in self.thresholds:
             raise ValueError("the baseline threshold is one of the thresholds")
         metrics = [item.metric for item in self.selection]
