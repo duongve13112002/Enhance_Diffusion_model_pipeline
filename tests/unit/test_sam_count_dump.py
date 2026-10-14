@@ -58,6 +58,7 @@ from image_correction.count_qualification import (
     set_digest,
 )
 from image_correction.editor_contracts import ImageRole
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, JsonDepthError
 from image_correction.paths import ProjectPaths
 from image_correction.sam3_adapter import Sam3Adapter, Sam3AdapterConfig, Sam3AdapterError
 from image_correction.sam_count_dump import (
@@ -66,6 +67,7 @@ from image_correction.sam_count_dump import (
     InferenceSettings,
     build_plan,
     dump_image,
+    load_source_report,
     run_dump,
 )
 from image_correction.sam_count_dump_records import (
@@ -496,6 +498,26 @@ def test_non_finite_numbers_oversized_and_missing_dumps_refuse(project_tmp: Path
         read_dump(path, max_bytes=10)
     with pytest.raises(DumpError, match="could not be read"):
         read_dump(project_tmp / "absent.jsonl", max_bytes=BIG)
+
+
+def test_a_dump_line_or_source_report_nested_past_the_stored_bound_is_refused_before_parsing(
+    project_tmp: Path,
+) -> None:
+    deep = "[" * (MAX_STORED_JSON_DEPTH + 1) + "]" * (MAX_STORED_JSON_DEPTH + 1)
+    path = project_tmp / "d.jsonl"
+    write_dump(path, [header_document(), {"type": "mystery"}, FOOTER])
+    lines = path.read_bytes().split(b"\n")
+    lines[1] = deep.encode("ascii")
+    path.write_bytes(b"\n".join(lines))
+    with pytest.raises(DumpError, match="line 2 is invalid") as refused:
+        read_dump(path, max_bytes=BIG)
+    assert isinstance(refused.value.__cause__, JsonDepthError)
+    report = project_tmp / "runs" / "report.json"
+    report.parent.mkdir(parents=True)
+    report.write_bytes(deep.encode("ascii"))
+    with pytest.raises(CountQualificationError, match="too deep") as refused_report:
+        load_source_report(ProjectPaths(project_tmp), "runs/report.json")
+    assert isinstance(refused_report.value.__cause__, JsonDepthError)
 
 
 @pytest.mark.parametrize(

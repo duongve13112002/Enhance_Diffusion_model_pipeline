@@ -85,6 +85,9 @@ def test_every_tracked_runtime_profile_declares_the_key() -> None:
         "gpu-host.example.yaml",
         # Generation-jobs HTTP client settings for the driver (R3-CORRECT-HTTP), not a profile.
         "r3-gen-8gb-correction-client.example.yaml",
+        # Offline SAM 3 dump and recount tool settings (sam-count-sweep-profile/1,
+        # R3-SAM-COUNT-SWEEP), validated by sam_count_sweep_profile; not a profile.
+        "r3-sam-count-sweep.example.yaml",
     }
     profiles = [
         path

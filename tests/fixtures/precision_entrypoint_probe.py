@@ -17,7 +17,6 @@ from uuid import uuid4
 import image_correction
 from image_correction import resources as r
 from image_correction.config import RuntimeSettings, load_runtime_settings
-from tests.config_factories import make_flux2_backend_config
 
 faulthandler.enable()
 ROOT = Path(__file__).resolve().parents[2]
@@ -396,6 +395,7 @@ elif entrypoint in {"editor_smoke", "flux2_smoke"}:
     from PIL import Image
 
     from image_correction import editor_smoke, flux2_smoke
+    from tests.config_factories import make_flux2_backend_config
     from tests.unit.test_local_editor import backend_config
 
     output = ROOT / "runs" / ("precision-startup-" + uuid4().hex)

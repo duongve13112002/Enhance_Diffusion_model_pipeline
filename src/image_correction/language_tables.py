@@ -40,6 +40,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Final
 
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, JsonDepthError, loads_bounded
 from image_correction.paths import ProjectPathError, resolve_project_path
 
 _LOGGER = logging.getLogger(__name__)
@@ -224,8 +225,12 @@ def _read_json(path: Path) -> dict[str, Any]:
         return dict(pairs)
 
     try:
-        parsed = json.loads(raw.decode("utf-8"), object_pairs_hook=refuse_duplicates)
-    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        parsed = loads_bounded(
+            raw.decode("utf-8"),
+            max_depth=MAX_STORED_JSON_DEPTH,
+            object_pairs_hook=refuse_duplicates,
+        )
+    except (UnicodeDecodeError, json.JSONDecodeError, JsonDepthError) as error:
         raise LanguageTablesError(f"language data file is not valid JSON: {path.name}") from error
     data = _object(parsed, path.name)
     declared = data.get("digest")
@@ -460,7 +465,7 @@ def seal_file(path: Path) -> str:
     """Rewrite the ``digest`` member of a language data file; return the new digest."""
 
     text = path.read_bytes().decode("utf-8")
-    digest = content_digest(json.loads(text))
+    digest = content_digest(loads_bounded(text, max_depth=MAX_STORED_JSON_DEPTH))
     if '"digest"' in text:
         sealed = re.sub(r'("digest":\s*")[0-9a-f]*(")', rf"\g<1>{digest}\g<2>", text, count=1)
     else:

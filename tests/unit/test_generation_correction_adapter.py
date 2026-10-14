@@ -48,7 +48,10 @@ from image_correction.requirement_planner import (
     RequirementPlanningInvocation,
 )
 from image_correction.vlm_prompts import ImageManifestEntry
-from tests.config_factories import generation_correction_payload
+from tests.config_factories import (
+    generation_correction_payload,
+    make_requirement_planner_service,
+)
 from tests.unit.auto_reference_doubles import NOW, Ref, ScriptedJudge, build_bundle
 from tests.unit.test_auto_reference_client import Service
 from tests.unit.test_auto_reference_client import _client as knowledge_client
@@ -603,7 +606,8 @@ def end_to_end(root: Path, clock_now: Any = NOW) -> tuple[Any, ...]:
     )
     base = _coordinator(ScriptedAuditor(mode="no_op"))
     FailingPlanner.calls = 0
-    planner = FailingPlanner(
+    planner = make_requirement_planner_service(
+        FailingPlanner,
         min_blocking_uncovered_run_units=1,
         max_uncovered_unit_fraction=0.34,
         include_source_image=False,

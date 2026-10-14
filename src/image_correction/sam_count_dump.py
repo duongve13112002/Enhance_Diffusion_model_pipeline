@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import hashlib
 import io
-import json
 import os
 import queue
 import threading
@@ -45,6 +44,7 @@ from image_correction.count_qualification import (
     set_digest,
 )
 from image_correction.editor_contracts import ImageRole
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 from image_correction.paths import ProjectPathError, ProjectPaths
 from image_correction.resources import TorchPrecisionError, initialize_owned_torch_precision
 from image_correction.sam3_adapter import (
@@ -166,7 +166,9 @@ def load_source_report(paths: ProjectPaths, relative: str) -> tuple[CountQualifi
             encoded = handle.read(MAX_REPORT_BYTES + 1)
         if len(encoded) > MAX_REPORT_BYTES:
             raise CountQualificationError("the source report exceeds its size bound")
-        digest = identity_digest(json.loads(encoded.decode("utf-8")))
+        digest = identity_digest(
+            loads_bounded(encoded.decode("utf-8"), max_depth=MAX_STORED_JSON_DEPTH)
+        )
     except (ProjectPathError, OSError, ValueError) as error:
         raise CountQualificationError(f"the source report could not be read: {error}") from error
     return load_report(path, expected_sha256=digest), digest
