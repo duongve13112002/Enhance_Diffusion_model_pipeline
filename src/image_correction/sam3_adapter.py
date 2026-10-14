@@ -39,9 +39,11 @@ TRANSFORMERS_VERSION = "5.17.0"
 class Sam3AdapterError(RuntimeError):
     """A bounded, redacted failure at the model boundary."""
 
-    def __init__(self, code: str, message: str) -> None:
+    def __init__(self, code: str, message: str, *, diagnostic: str | None = None) -> None:
         super().__init__(message)
         self.code = code
+        # A worker child's ``failure_diagnostic`` (class and code names), for operator logs.
+        self.diagnostic = diagnostic
 
 
 class Sam3RuntimeLoader(Protocol):

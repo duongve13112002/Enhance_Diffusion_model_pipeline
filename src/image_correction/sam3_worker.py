@@ -14,6 +14,12 @@ from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 from .sam3_process_ownership import establish_linux_parent_death
 
 
+class WorkerSetupError(RuntimeError):
+    """The child cannot run this launch (reported as ``setup_required``)."""
+
+    code = "setup_required"
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--parent-pid", type=int, required=True)
@@ -39,6 +45,7 @@ def _run_generation(launch_json: str, generation: int, source: BinaryIO, wire: B
     from .sam3_worker_protocol import (
         bounded_responses,
         envelope,
+        failure_diagnostic,
         parse_batch,
         read_frame,
         write_frame,
@@ -50,6 +57,7 @@ def _run_generation(launch_json: str, generation: int, source: BinaryIO, wire: B
         launch = loads_bounded(launch_json, max_depth=MAX_STORED_JSON_DEPTH)
         if set(launch) != {
             "project_root",
+            "package_root",
             "adapter",
             "max_image_bytes",
             "max_frame_bytes",
@@ -65,6 +73,9 @@ def _run_generation(launch_json: str, generation: int, source: BinaryIO, wire: B
             or sys.prefix == sys.base_prefix
         ):
             raise ValueError("worker interpreter is not the project virtual environment")
+        # The parent's code, not the venv's editable install of another source tree.
+        if Path(__file__).resolve().parents[1] != Path(launch["package_root"]).resolve():
+            raise WorkerSetupError("worker imports another image_correction than its parent")
         from .sam3_adapter import Sam3Adapter, Sam3AdapterConfig
         from .sam3_process import Sam3ProcessConfig, project_python
 
@@ -120,8 +131,14 @@ def _run_generation(launch_json: str, generation: int, source: BinaryIO, wire: B
             code = "out_of_memory"
         if code not in {"setup_required", "out_of_memory", "unsupported_precision_baseline"}:
             code = "runtime_failed"
+        diagnostic = failure_diagnostic(error)
+        # The owned log names the failure (class and code names only, no message or payload).
+        with suppress(OSError, ValueError):
+            print(f"sam3_worker_failed code={code} error={diagnostic}", file=sys.stderr, flush=True)
         with suppress(OSError, RuntimeError, ValueError):
-            write_frame(wire, envelope(generation, "error", code=code), frame_limit)
+            write_frame(
+                wire, envelope(generation, "error", code=code, diagnostic=diagnostic), frame_limit
+            )
         return 1
     finally:
         if adapter is not None:

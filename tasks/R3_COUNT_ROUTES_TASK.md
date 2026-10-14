@@ -726,3 +726,42 @@ Retained literals (slice 2c): `SAM_COUNT_RULE`, `SAM_CONCEPT_REVISION`, `SAM_CON
 - Do not use Vietnamese exact totals as qualification claims ("2 cốc" reads as no total today).
 
 **not_run:** full suite (worktree rule; CI canonical); live GPU SAM/VLM run (CPU-only agent; PM runs it); Hypothesis `explore` profile (reviewer's job); Windows/Ubuntu CI dispatch (PM).
+
+## Phase 2, attempt 1: SAM worker code-origin fix (PM PRIORITY 2; opus-count-routes; working notes)
+
+- Root cause (code inspection + evidence): a parent server importing worktree `src` (PYTHONPATH) spawned `sam3_worker` children with no PYTHONPATH, so they imported the venv's editable install (main checkout `src`, contract `0.1` only). `parse_batch` refused every `0.2` request -> `WorkerProtocolError` -> error frame `runtime_failed`, nothing logged (worker logs 0 bytes). The smoke sent `0.1`, so it passed. Bug class: parent/child code-origin mismatch.
+- Fix: `sam3_process.worker_package_root()` -> child `PYTHONPATH` and launch field `package_root`; the worker refuses another origin (`WorkerSetupError`, `setup_required`); the worker prints `sam3_worker_failed code=.. error=Class[:code][<-Cause]` to its owned log and sends `diagnostic` in the error frame (`check_diagnostic`); the server logs `sam3_segment_failed code=.. error=.. worker=..` (class/code names only).
+- Sibling (not changed, report to PM): `editor_process` sets child `PYTHONPATH=<root>/src` and `editor_worker` requires its file under `<root>/src`, so a worktree parent with the main root silently runs main code there too.
+- Agreement sub-slice (route identity with `independence_scope`, `combine_agreement`, `read_member_report`, script `combine`) is parked untested at `.tmp/count-routes-5/agreement/` (full copies of `src/image_correction/count_qualification.py` and `scripts/count_verifier_qualification.py`); the tree holds the HEAD versions so this fix commits alone.
+
+### Research evidence (code-origin fix)
+
+| Question | Source | Kind | Finding |
+|---|---|---|---|
+| Which code does the child import? | `.venv/Lib/site-packages/__editable__.image_correction_pipeline-0.1.0.pth` -> main `src`; main `sam3_contracts.py` `schema_version: Literal["0.1"]` | code inspection | without `PYTHONPATH`, the child reads contract 0.1 only |
+| Does `PYTHONPATH` win over the editable `.pth`? | Python docs, `sys.path` initialization and `site` (`.pth` lines are appended after `PYTHONPATH` entries) | documented, plus a real child in `test_fixed_production_command...` | yes |
+| Where do server warnings go? | Python `logging.lastResort` (WARNING+ to stderr when no handler is set); uvicorn's default config keeps existing loggers | documented | the `sam3_segment_failed` line reaches the server terminal |
+| Why empty worker logs? | `sam3_worker._run_generation` `except Exception` wrote only the frame | code inspection | fixed: the named line goes to the owned log |
+
+### Configuration audit (code-origin fix)
+
+| Item | Value / source | Class | Test |
+|---|---|---|---|
+| Child `PYTHONPATH`, launch `package_root` | the parent's import origin (`worker_package_root()`), not a user choice | safety-bound (code identity) | `test_environment_is_offline...`, `test_fixed_production_command...` (real child import), `test_child_refuses_another_package_origin...` |
+| Diagnostic form `Class[:code][<-Cause]`, names <= 64 chars | wire grammar, no payload | protocol-bound | `test_failure_diagnostic_names_only...` |
+| `unnamed` fallback | wire constant | protocol-bound | same |
+| Log line formats `sam3_worker_failed`, `sam3_segment_failed` | operator log text | protocol-bound | `test_child_refuses...`, `test_worker_failure_is_logged...` |
+| Test bounds (`MAX_COUNT` 127, 16 queries, batch 2) | the live profile's values | test-only | chain test |
+
+No new user or deployment setting; `None` configuration impact otherwise (no model, path, device or budget changed).
+
+### Handoff (SAM worker code-origin fix; opus-count-routes, 2026-10-14)
+
+**Current status:** fixed and tested on CPU; live rerun is the PM's.
+**What was already done:** root cause, class fix, server/worker diagnostics, tests, docs (`docs/sam3-transformers.md`, runbook 5a, implementation-notes).
+**What the next agent must do:** rerun the SAM route live (command in the reply); decide the editor sibling; resume the agreement sub-slice from `.tmp/count-routes-5/agreement/`.
+**What must not be repeated:** the request contract path is proven on CPU (`test_sam3_count_request_path.py`); do not re-derive it.
+
+- Checks: focused `test_sam3_worker`, `test_sam3_count_request_path` (new), `test_sam3_process`, `test_sam3_service`, `test_sam3_adapter`, `test_sam3_client`, `test_sam3_smoke`, `test_sam_count_route` with `-n 2`: 232 passed; after formatting, the first three: 70 passed. `ruff format --check`: "9 files already formatted"; `ruff check`: "All checks passed!"; flake8 0; mypy `src/image_correction` win32 and linux: "Success: no issues found in 286 source files".
+- Mutants (scratch copy, `test_sam3_worker` + `test_sam3_count_request_path` + `test_sam3_process`, `-n 2`, baseline 70 passed): M1 origin unchecked, M2 child PYTHONPATH not pinned, M3 launch names the project root, M4 frame diagnostic not required, M5 diagnostic drops cause, M6 adapter failure not logged, M7 any diagnostic accepted, M8 worker log line removed: 8/8 killed.
+- not_run: full suite (worktree rule); live GPU run (PM); Hypothesis explore (reviewer); CI (PM).
