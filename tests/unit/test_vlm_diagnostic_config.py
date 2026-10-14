@@ -17,7 +17,7 @@ from image_correction.config import (
     load_runtime_settings,
 )
 from image_correction.gemini_call_ledger import GEMINI_CALL_LIMIT_STORAGE_BOUND
-from tests.config_factories import verification_settings
+from tests.config_factories import make_execution_settings, verification_settings
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -184,6 +184,7 @@ def test_enabled_block_requires_allow_cloud_and_no_correction() -> None:
 def test_enabled_block_requires_the_vision_profile() -> None:
     payload = {
         "verification": verification_settings("model"),
+        "execution": make_execution_settings(),
         "profile": "diagnostic-without-vision",
         "policy": {
             "allow_cloud": True,

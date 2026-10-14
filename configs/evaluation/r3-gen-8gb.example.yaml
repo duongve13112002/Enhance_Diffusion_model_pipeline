@@ -616,6 +616,7 @@ editor:
     reference_overflow_mode: strict
     max_total_reference_pixels: 1
     max_pixels_per_reference: null
+    flux_reference_ceiling: null
     max_output_bytes: 16777216
     max_prompt_characters: 16384
     # R3-A1: an optional negative prompt sent on every SDXL call. Null sends
@@ -969,6 +970,7 @@ editor:
       reference_overflow_mode: strict
       max_total_reference_pixels: 3145728
       max_pixels_per_reference: null
+      flux_reference_ceiling: null
       max_output_bytes: 16777216
       max_prompt_characters: 16384
       max_queue_depth: 16
@@ -1161,6 +1163,7 @@ editor:
       reference_overflow_mode: strict
       max_total_reference_pixels: 1
       max_pixels_per_reference: null
+      flux_reference_ceiling: null
       max_output_bytes: 16777216
       max_prompt_characters: 16384
       # Capacity one (decision 56): one admitted request, no queue beyond it, no batch
@@ -1430,6 +1433,7 @@ placement_planning:
   max_box_area_fraction: 0.25
   max_occlusion_fraction: 0.2
   min_host_contact_fraction: 0.2
+  host_match_min_iou: 0.9
   max_adjacency_gap_fraction: 0.05
   max_instance_scale_ratio: 3.0
   max_schema_repairs: 1
@@ -2030,6 +2034,7 @@ correction:
     # R3-COUNT-SAME-TARGET: two counted removals sharing a SAM instance (this fraction
     # of the smaller mask) refuse; provisional, not yet calibrated on live masks.
     same_instance_min_overlap: 0.5
+    relation_envelope_fraction_ceiling: 0.4
     expected_external_sam_provenance: null
   service:
     enabled: true
@@ -2124,10 +2129,12 @@ correction:
       max_placement_context_bytes: 4096
       review_page_enabled: true
       review_page_name: add-review.html
-      # Decision 287a (optional key): primary_only runs the first route only; replan
+      # R-255: declared explicitly (formerly an omitted optional key, left out of digests).
+      placement_mode: boxes
+      # Decision 287a (required key, R-255): primary_only runs the first route only; replan
       # re-plans fresh VLM boxes for each fallback route and needs a fallback service.
       placement_fallback: primary_only
-      # Decision 299c (optional keys): FLUX.2 places an ADD through the editor when its
+      # Decision 299c (required keys, R-255): FLUX.2 places an ADD through the editor when its
       # mask-free global route is the first ordered route. Inert here: the first ordered
       # route is the native-mask route, which keeps `boxes`.
       placement_mode_by_route:
@@ -2214,6 +2221,7 @@ correction:
       png_compress_level: null
       max_feather_pixel_passes: null
       candidate_color_metadata: null
+      restore_resample: null
       # R2 WP12-A2 decisions 30 and 35: no mask dilation and no
       # downscale; non-default values need deterministic_composite.
       mask_dilation_px: 0
@@ -2224,6 +2232,7 @@ correction:
       png_compress_level: null
       max_feather_pixel_passes: null
       candidate_color_metadata: null
+      restore_resample: null
       # R2 WP12-A2 decisions 30 and 35: no mask dilation and no
       # downscale; non-default values need deterministic_composite.
       mask_dilation_px: 0
@@ -2238,6 +2247,7 @@ correction:
       # the raw candidates in runs/r2-wp11-live), so a colour-tagged source is
       # refused before the editor call.
       candidate_color_metadata: untagged
+      restore_resample: bicubic
       # R2 WP12-A2 decisions 30 and 35: no mask dilation and no
       # downscale; non-default values need deterministic_composite.
       mask_dilation_px: 0
@@ -2248,6 +2258,7 @@ correction:
       png_compress_level: null
       max_feather_pixel_passes: null
       candidate_color_metadata: null
+      restore_resample: null
       # R2 WP12-A2 decisions 30 and 35: no mask dilation and no
       # downscale; non-default values need deterministic_composite.
       mask_dilation_px: 0

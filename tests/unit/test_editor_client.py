@@ -17,6 +17,7 @@ from image_correction.editor_client import (
     editor_client_config_from_settings,
     editor_response_body_limit,
 )
+from tests.config_factories import make_editor_external_client_config
 
 
 class Transport:
@@ -75,7 +76,7 @@ def config(**updates: object) -> EditorExternalClientConfig:
         "max_response_bytes": editor_response_body_limit(1_000_000),
     }
     values.update(updates)
-    return EditorExternalClientConfig(**values)  # type: ignore[arg-type]
+    return make_editor_external_client_config(**values)  # type: ignore[arg-type]
 
 
 def wire_result(request_id: str = "request-1") -> bytes:

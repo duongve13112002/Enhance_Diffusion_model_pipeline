@@ -267,6 +267,7 @@ def test_reference_cap_and_composite_max_resolution_are_exclusive() -> None:
         png_compress_level=6,
         max_feather_pixel_passes=1073741824,
         candidate_color_metadata="undeclared",
+        restore_resample="bicubic",
     )
     preservation["max_resolution"] = 512
     _refused(payload, "cannot combine reference_max_pixels with composite max_resolution")

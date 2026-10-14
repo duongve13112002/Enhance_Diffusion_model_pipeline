@@ -16,7 +16,7 @@ from PIL import Image
 
 import image_correction.sam3_smoke as smoke_module
 from image_correction.concurrency import ConcurrencySnapshot
-from image_correction.config import RuntimeSettings, resolve_runtime_settings
+from image_correction.config import resolve_runtime_settings
 from image_correction.sam3_contracts import (
     PixelBox,
     SamCandidate,
@@ -28,7 +28,11 @@ from image_correction.sam3_contracts import (
     SamWorkItem,
 )
 from image_correction.sam3_smoke import Sam3LiveSmokeError, run_sam3_live_smoke
-from tests.config_factories import managed_segmentation_settings, verification_settings
+from tests.config_factories import (
+    make_runtime_settings,
+    managed_segmentation_settings,
+    verification_settings,
+)
 
 
 def _png(color: str) -> bytes:
@@ -149,7 +153,7 @@ def _resolved(project_tmp: Path) -> object:
     root = project_tmp / "sam3-smoke-root"
     root.mkdir(exist_ok=True)
     return resolve_runtime_settings(
-        RuntimeSettings(
+        make_runtime_settings(
             verification=verification_settings("model"),
             profile="sam3-smoke",
             segmentation=managed_segmentation_settings(),

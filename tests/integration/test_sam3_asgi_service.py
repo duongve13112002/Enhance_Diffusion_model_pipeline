@@ -38,7 +38,6 @@ from image_correction.sam3_client import (
     MultipartPart,
     MultipartResponse,
     Sam3ExternalClient,
-    Sam3ExternalClientConfig,
 )
 from image_correction.sam3_contracts import (
     SamProvenance,
@@ -53,6 +52,7 @@ from image_correction.sam3_service import (
     Sam3ServiceConfig,
     create_sam3_app,
 )
+from tests.config_factories import make_sam3_external_client_config
 
 AUTHORIZATION = "opaque-test-authorization"
 
@@ -344,7 +344,7 @@ def test_external_client_interoperates_with_asgi_wire_contract() -> None:
     app = create_sam3_app(service, authorization_value=AUTHORIZATION)
     bridge = AsgiMultipartTransport(app)
     client = Sam3ExternalClient(
-        Sam3ExternalClientConfig(
+        make_sam3_external_client_config(
             base_url="https://sam.example:443/v1",
             authorization_value=AUTHORIZATION,
             max_response_bytes=1_000_000,

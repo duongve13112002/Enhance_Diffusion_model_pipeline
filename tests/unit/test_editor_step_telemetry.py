@@ -49,7 +49,6 @@ from image_correction.editor_progress import (
 from image_correction.editor_service import (
     STEP_TELEMETRY_SCHEMA,
     EditorManagedService,
-    EditorServiceConfig,
     create_editor_app,
 )
 from image_correction.editor_worker import _progress_writer
@@ -70,6 +69,7 @@ from image_correction.local_editor import (
     SdxlDiffusersBackend,
 )
 from image_correction.qwen21_editor import _finite_denoise_callback as qwen_denoise_callback
+from tests.config_factories import make_editor_service_config
 from tests.support.precision import precision_backends
 
 LIMIT = 1_048_576
@@ -331,7 +331,7 @@ async def test_step_telemetry_route_is_authenticated_and_lists_process_workers(
         return registry
 
     managed = EditorManagedService(
-        EditorServiceConfig(
+        make_editor_service_config(
             max_image_bytes=1_000_000,
             max_image_pixels=1_000_000,
             max_request_body_bytes=2_000_000,

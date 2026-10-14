@@ -38,6 +38,7 @@ from image_correction.json_depth import (
 )
 
 from .image_headers import require_single_frame_image
+from .language_tables import language_data_bindings
 from .paths import resolve_project_path
 
 GENERATIONS_PATH = "/v1/images/generations"
@@ -790,10 +791,17 @@ def implementation_files() -> tuple[Path, ...]:
 
 
 def implementation_digest() -> str:
+    """Hash the closure's code plus the language tables its readers use.
+
+    A table edit changes behaviour as a source edit does, so the verified table digests of the
+    closure's consumer modules are part of the identity (the root must be configured).
+    """
+
+    files = implementation_files()
     return json_digest(
         {
-            path.stem: hashlib.sha256(path.read_bytes()).hexdigest()
-            for path in implementation_files()
+            **{path.stem: hashlib.sha256(path.read_bytes()).hexdigest() for path in files},
+            **language_data_bindings(path.name for path in files),
         }
     )
 

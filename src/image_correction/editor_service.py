@@ -248,12 +248,12 @@ class EditorServiceConfig:
     worker_count: int
     # Spawn-to-ready budget of each transient compute child (no source default).
     worker_startup_timeout_seconds: float
-    shutdown_timeout_seconds: float = 5.0
-    reference_evaluation_enabled: bool = False
-    reference_hard_limit: int = 0
-    reference_soft_limit: int = 0
-    reference_overflow_mode: str = "strict"
-    max_total_reference_pixels: int = 1
+    shutdown_timeout_seconds: float
+    reference_evaluation_enabled: bool
+    reference_hard_limit: int
+    reference_soft_limit: int
+    reference_overflow_mode: str
+    max_total_reference_pixels: int
 
     def __post_init__(self) -> None:
         integers = (

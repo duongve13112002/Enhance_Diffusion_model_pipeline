@@ -576,6 +576,7 @@ def placement_limits_from_settings(
         max_box_area_fraction=settings.max_box_area_fraction,
         max_occlusion_fraction=settings.max_occlusion_fraction,
         min_host_contact_fraction=settings.min_host_contact_fraction,
+        host_match_min_iou=settings.host_match_min_iou,
         max_adjacency_gap_fraction=settings.max_adjacency_gap_fraction,
         max_instance_scale_ratio=settings.max_instance_scale_ratio,
         max_schema_repairs=settings.max_schema_repairs,

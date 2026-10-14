@@ -62,6 +62,7 @@ from image_correction.runtime_pins import (
     RuntimePinError,
     verify_vcs_distribution,
 )
+from tests.config_factories import make_flux2_backend_config
 from tests.support.precision import precision_backends
 
 
@@ -834,7 +835,7 @@ def backend_config(root: Path) -> Flux2BackendConfig:
     text_encoder.parent.mkdir(parents=True)
     transformer.write_bytes(b"fixture")
     text_encoder.write_bytes(b"fixture")
-    return Flux2BackendConfig(
+    return make_flux2_backend_config(
         allow_tf32=False,
         prompt_max_tokens=512,
         project_root=root,

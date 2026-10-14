@@ -30,12 +30,12 @@ from image_correction.requirement_planner import (
     PLANNER_ILLUSTRATIONS,
     PlannerAttemptKind,
     PlannerProviderKind,
-    RequirementPlannerService,
     _reply_obligations,
     _trusted,
     _unmet_obligations,
     render_requirement_planner_prompt,
 )
+from tests.config_factories import make_requirement_planner_service
 from tests.unit.test_planner_contract_v3 import (
     CHALKBOARD,
     VASE,
@@ -382,7 +382,7 @@ def test_atomic_limit_is_bounded_by_the_configuration_ceiling() -> None:
 def test_primary_repair_attempts_is_a_required_keyword() -> None:
     provider = ScriptedProvider(PlannerProviderKind.QWEN, [])
     with pytest.raises(TypeError, match="primary_repair_attempts"):
-        RequirementPlannerService(  # type: ignore[call-arg]
+        make_requirement_planner_service(  # type: ignore[call-arg]
             qwen=provider,
             include_source_image=False,
             max_atomic_excerpt_units=4,

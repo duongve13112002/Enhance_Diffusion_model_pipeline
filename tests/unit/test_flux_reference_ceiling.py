@@ -12,7 +12,6 @@ from test_flux2_multireference import WireBackend, _experimental_capabilities, _
 from test_private_flux_evaluation import _stubbed_reports
 
 from image_correction.config import (
-    FLUX2_DEFAULT_REFERENCE_CEILING,
     FLUX2_KLEIN_MAX_REFERENCE_IMAGES,
     LocalEditorSettings,
     load_runtime_settings,
@@ -37,16 +36,29 @@ def _with_local(resolved, local: LocalEditorSettings):  # type: ignore[no-untype
     return replace(resolved, settings=settings)
 
 
-def test_default_ceiling_is_declared_and_left_out_of_dumps(project_root: Path) -> None:
+def test_ceiling_is_declared_in_dumps_and_evidence_and_round_trips(project_root: Path) -> None:
     resolved = load_runtime_settings("configs/dev.yaml", project_root)
     local = resolved.settings.editor.local_for_route("flux2-klein")
     assert local is not None and local.backend == "flux2_klein_native_mask"
-    assert local.flux_reference_ceiling == FLUX2_DEFAULT_REFERENCE_CEILING == 3
-    # Default omitted: the config digest and edit evidence bytes stay unchanged.
-    assert "flux_reference_ceiling" not in local.model_dump(mode="json")
-    assert "flux_reference_ceiling" not in local.edit_evidence_projection()
+    assert local.flux_reference_ceiling == 3
+    # R-255: declared in the profile, so the dump and the edit evidence carry it.
+    assert local.model_dump(mode="json")["flux_reference_ceiling"] == 3
+    assert local.edit_evidence_projection()["flux_reference_ceiling"] == 3
     payload = local.model_dump(mode="python")
     assert LocalEditorSettings.model_validate(payload) == local
+    sdxl = resolved.settings.editor.local_for_route("sdxl")
+    assert sdxl is not None and sdxl.flux_reference_ceiling is None
+
+
+def test_missing_ceiling_is_refused_on_every_backend(project_root: Path) -> None:
+    resolved = load_runtime_settings("configs/dev.yaml", project_root)
+    for route in ("flux2-klein", "sdxl"):
+        local = resolved.settings.editor.local_for_route(route)
+        assert local is not None
+        payload = local.model_dump(mode="python")
+        del payload["flux_reference_ceiling"]
+        with pytest.raises(ValidationError, match="declare every setting explicitly"):
+            LocalEditorSettings.model_validate(payload)
 
 
 def test_ceiling_four_admits_and_advertises_four_references(
@@ -114,15 +126,20 @@ def test_ceiling_outside_the_artifact_range_or_type_is_refused(
         )
 
 
-def test_non_default_ceiling_is_refused_on_other_backends(project_root: Path) -> None:
-    sdxl = load_runtime_settings("configs/dev.yaml", project_root).settings.editor.local_for_route(
-        "sdxl"
-    )
+def test_ceiling_must_be_null_off_flux_and_set_on_flux(project_root: Path) -> None:
+    resolved = load_runtime_settings("configs/dev.yaml", project_root)
+    sdxl = resolved.settings.editor.local_for_route("sdxl")
     assert sdxl is not None and sdxl.backend == "sdxl_inpainting"
-    payload = sdxl.model_dump(mode="python")
-    assert LocalEditorSettings.model_validate({**payload, "flux_reference_ceiling": 3}) == sdxl
-    with pytest.raises(ValidationError, match=r"only to a FLUX\.2 Klein listener"):
-        LocalEditorSettings.model_validate({**payload, "flux_reference_ceiling": 4})
+    with pytest.raises(ValidationError, match=r"null on every other backend"):
+        LocalEditorSettings.model_validate(
+            {**sdxl.model_dump(mode="python"), "flux_reference_ceiling": 3}
+        )
+    flux = resolved.settings.editor.local_for_route("flux2-klein")
+    assert flux is not None
+    with pytest.raises(ValidationError, match=r"required for a FLUX\.2 Klein listener"):
+        LocalEditorSettings.model_validate(
+            {**flux.model_dump(mode="python"), "flux_reference_ceiling": None}
+        )
 
 
 def test_worker_and_service_accept_four_and_refuse_five(project_tmp: Path) -> None:

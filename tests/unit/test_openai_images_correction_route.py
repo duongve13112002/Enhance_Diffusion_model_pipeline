@@ -479,6 +479,7 @@ def resolved_for(
             "png_compress_level": 6,
             "max_feather_pixel_passes": 1073741824,
             "candidate_color_metadata": "undeclared",
+            "restore_resample": "bicubic",
             "mask_dilation_px": 0,
             "max_resolution": None,
             **(preservation or {}),

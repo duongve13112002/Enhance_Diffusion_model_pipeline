@@ -75,9 +75,9 @@ def _two_local_routes() -> dict[str, object]:
         if route_id in services
     }
     automatic_add["placement_mode_by_route"] = by_route
-    # The dump leaves a default ``boxes`` profile mode out.
+    # R-255: an unused editor_placed block is declared ``null``, not omitted.
     if "editor_placed" not in {automatic_add.get("placement_mode"), *by_route.values()}:
-        automatic_add.pop("editor_placed", None)
+        automatic_add["editor_placed"] = None
     # Decision 301d: every verified route has its own edit-batching maximum.
     correction["edit_batching"]["max_edits_per_request_by_route"] = {"sdxl": 5, "sdxl-second": 5}
     execution["max_edit_rounds"] = 2

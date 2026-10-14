@@ -23,6 +23,7 @@ from image_correction.requirement_planner import (
     PlannerServiceDecision,
     RequirementPlannerService,
 )
+from tests.config_factories import make_requirement_planner_service
 from tests.unit.claude_fixtures import message
 from tests.unit.test_claude_escalation import (
     PLAN_JOB,
@@ -41,7 +42,7 @@ def capped_service(
     qwen: ScriptedProvider,
     max_attempts: int,
 ) -> RequirementPlannerService:
-    return RequirementPlannerService(
+    return make_requirement_planner_service(
         qwen=qwen,
         timeout_seconds=180.0,
         cleanup_timeout_seconds=25.0,
@@ -148,7 +149,7 @@ async def test_cap_of_two_still_lets_the_local_path_follow_a_window_failure(
 def fallback_service(
     qwen: ScriptedProvider, fallback: ScriptedProvider, max_attempts: int
 ) -> RequirementPlannerService:
-    return RequirementPlannerService(
+    return make_requirement_planner_service(
         qwen=qwen,
         fallback=fallback,
         fallback_enabled=True,
@@ -187,7 +188,7 @@ async def test_cap_of_three_runs_the_gemini_fallback_once() -> None:
 @pytest.mark.parametrize(("cap", "repairs"), [(1, 0), (2, 1)])
 async def test_cap_gates_the_claude_primary_repair(cap: int, repairs: int) -> None:
     claude = ScriptedProvider(PlannerProviderKind.CLAUDE, ["{", valid_payload()])
-    service = RequirementPlannerService(
+    service = make_requirement_planner_service(
         qwen=claude,
         timeout_seconds=180.0,
         cleanup_timeout_seconds=25.0,
@@ -215,7 +216,7 @@ def test_service_refuses_an_unbounded_or_mistyped_cap(bad: Any) -> None:
 
 def test_service_requires_the_cap_keyword() -> None:
     with pytest.raises(TypeError, match="max_attempts"):
-        RequirementPlannerService(  # type: ignore[call-arg]
+        make_requirement_planner_service(  # type: ignore[call-arg]
             qwen=ScriptedProvider(PlannerProviderKind.QWEN, []),
             timeout_seconds=180.0,
             cleanup_timeout_seconds=25.0,

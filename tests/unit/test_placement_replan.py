@@ -96,17 +96,17 @@ def resolved_from(payload: dict[str, Any]) -> ResolvedRuntimeSettings:
 # Configuration: default, override, refusals.
 
 
-def test_the_default_is_primary_only_and_left_out_of_every_dump() -> None:
+def test_primary_only_is_declared_in_every_dump() -> None:
     settings = load_runtime_settings("configs/dev.yaml", ROOT).settings
     assert settings.correction is not None
     declared = settings.correction.review.automatic_add
     assert declared is not None and declared.placement_fallback == "primary_only"
-    assert "placement_fallback" not in declared.model_dump(mode="json")
-    # The declared default and an omitted key give the same settings bytes (and digest).
+    assert declared.model_dump(mode="json")["placement_fallback"] == "primary_only"
+    # R-255: an omitted key is refused rather than defaulted to primary_only.
     payload = dev_payload()
-    payload["correction"]["review"]["automatic_add"].pop("placement_fallback", None)
-    omitted = RuntimeSettings.model_validate(payload)
-    assert omitted.model_dump_json() == settings.model_dump_json()
+    payload["correction"]["review"]["automatic_add"].pop("placement_fallback")
+    with pytest.raises(ValueError, match="declare every setting explicitly"):
+        RuntimeSettings.model_validate(payload)
 
 
 def test_replan_reaches_the_settings_the_digest_and_the_coordinator() -> None:
@@ -248,12 +248,12 @@ def artifact_bytes(value: AutomaticJob, kind: CorrectionArtifactKind) -> list[by
     ]
 
 
-def test_the_default_route_zero_record_carries_no_policy_key(tmp_path: Path) -> None:
-    # Default evidence stays byte-identical: the stored limits omit the optional key.
+def test_the_route_zero_record_carries_the_declared_policy(tmp_path: Path) -> None:
+    # R-255: the stored limits declare the fallback policy even at primary_only.
     value = automatic_job(tmp_path)
     value.accept()
     (record_bytes,) = artifact_bytes(value, CorrectionArtifactKind.AUTOMATIC_PLACEMENT)
-    assert b"placement_fallback" not in record_bytes
+    assert b'"placement_fallback":"primary_only"' in record_bytes
     assert not any(kind.value.startswith("replan") for kind in kinds_of(value))
 
 

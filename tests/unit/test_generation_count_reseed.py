@@ -393,7 +393,10 @@ def test_next_candidate_continues_after_the_planned_seeds() -> None:
     assert first("next_candidate", (0, 9), [(5, 2)], 4, 8) is None
 
 
-def test_new_seed_without_room_or_range_is_refused() -> None:
+def test_new_seed_without_room_or_range_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The draw is scripted: with the real source, the last case misses its one free start in
+    # all 8 draws about 4% of the time.
+    monkeypatch.setattr(pipeline_module.secrets, "randbelow", lambda starts: starts - 1)
     first = pipeline_module._reseed_first_seed
     assert first("new_seed", None, [(0, 2)], 2, 8) is None
     assert first("new_seed", (0, 3), [(0, 2)], 3, 8) is None

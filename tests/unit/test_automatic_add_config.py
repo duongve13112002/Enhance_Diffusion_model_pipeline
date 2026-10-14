@@ -34,7 +34,8 @@ FIELDS = (
     "review_page_enabled",
     "review_page_name",
 )
-OPTIONAL_FIELDS = frozenset(
+# R-255: declared by every profile; ``editor_placed`` is an explicit null when unused.
+ADD_PLACEMENT_FIELDS = frozenset(
     {"placement_fallback", "placement_mode", "placement_mode_by_route", "editor_placed"}
 )
 
@@ -53,8 +54,9 @@ def automatic_add(data: dict[str, Any]) -> dict[str, Any]:
 def test_committed_profiles_declare_every_automatic_add_value(path: str) -> None:
     raw = yaml.safe_load((ROOT / path).read_text(encoding="utf-8"))
     block = raw["correction"]["review"]["automatic_add"]
-    # R3-ADD-OPTIONS optional keys may be declared at their default (tested separately).
-    assert set(block) - OPTIONAL_FIELDS == set(FIELDS)
+    # R-255: the placement keys are required in every profile (tested in test_explicit_config_r255).
+    assert set(block) - ADD_PLACEMENT_FIELDS == set(FIELDS)
+    assert set(block) >= ADD_PLACEMENT_FIELDS
     settings = load_runtime_settings(path, ROOT).settings
     assert settings.correction is not None
     declared = settings.correction.review.automatic_add

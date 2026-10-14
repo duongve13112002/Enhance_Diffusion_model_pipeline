@@ -59,6 +59,7 @@ from image_correction.requirement_planner import (
     PlannerServiceDecision,
     RequirementPlannerService,
 )
+from tests.config_factories import make_requirement_planner_service
 from tests.unit.claude_fixtures import message
 from tests.unit.test_claude_escalation import plain, planner_service
 from tests.unit.test_haiku_escalation import MISSING_COUNT, attempt, repair_controller
@@ -130,7 +131,7 @@ class _Hanging(ScriptedProvider):
 
 
 def _queue_service(qwen: ScriptedProvider) -> RequirementPlannerService:
-    return RequirementPlannerService(
+    return make_requirement_planner_service(
         min_blocking_uncovered_run_units=1,
         max_uncovered_unit_fraction=0.34,
         include_source_image=False,
@@ -170,7 +171,7 @@ class _Silent(ScriptedProvider):
 @pytest.mark.asyncio
 async def test_a_planner_timeout_is_a_system_failure() -> None:
     qwen = _Silent(PlannerProviderKind.QWEN, [])
-    service = RequirementPlannerService(
+    service = make_requirement_planner_service(
         min_blocking_uncovered_run_units=1,
         max_uncovered_unit_fraction=0.34,
         include_source_image=False,
@@ -206,7 +207,7 @@ class _SlowSecondCall(ScriptedProvider):
 def _short_service(
     qwen: ScriptedProvider, *, escalation: ClaudePlannerEscalation | None = None
 ) -> RequirementPlannerService:
-    return RequirementPlannerService(
+    return make_requirement_planner_service(
         min_blocking_uncovered_run_units=2,
         max_uncovered_unit_fraction=0.34,
         include_source_image=False,

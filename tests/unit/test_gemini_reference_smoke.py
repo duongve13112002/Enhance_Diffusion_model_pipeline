@@ -54,7 +54,6 @@ from image_correction.gemini_call_ledger import (
 from image_correction.gemini_editor import (
     GeminiEditorAdapter,
     GeminiEditorPreflight,
-    GeminiEditorSettings,
     _total_input_bytes,
     gemini_editor_capabilities_from_settings,
 )
@@ -68,6 +67,7 @@ from image_correction.gemini_reference_smoke import (
     run_reference_qualification,
 )
 from image_correction.reference_prompt_compiler import compile_gemini_instruction
+from tests.config_factories import make_gemini_editor_settings
 from tests.sqlite_support import TEST_SQLITE_POLICY
 
 C06 = "configs/r1-c06-three-route-evaluation.example.yaml"
@@ -682,7 +682,7 @@ async def test_transport_failure_stops_without_retry_and_does_not_qualify(
     )
     with pytest.raises(ValueError, match="prohibits transport retries"):
         GeminiEditorAdapter(
-            GeminiEditorSettings(max_safe_transport_attempts=2),
+            make_gemini_editor_settings(max_safe_transport_attempts=2),
             FakeSecretLoader(),
             ledger,
             call_role=GeminiCallRole.REFERENCE_EVIDENCE,

@@ -14,11 +14,11 @@ from image_correction.requirement_ledger import PlannerAttemptKind
 from image_correction.requirement_planner import (
     PlannerProviderError,
     PlannerProviderKind,
-    RequirementPlannerService,
     render_requirement_planner_prompt,
 )
 from image_correction.verification_contracts import VerificationProvenance
 from image_correction.visual_verifier import VisualVerifier, VisualVerifierSettings
+from tests.config_factories import make_requirement_planner_service
 from tests.unit.claude_fixtures import ROOT, FakeClient, client, image, message, profile, settings
 from tests.unit.test_requirement_planner import ScriptedProvider, invocation, valid_payload
 from tests.unit.test_visual_verifier import valid_output
@@ -30,7 +30,7 @@ def verification_request():
 
 
 def service(primary, fallback=None, *, fallback_enabled=False):
-    return RequirementPlannerService(
+    return make_requirement_planner_service(
         qwen=primary,
         fallback=fallback,
         fallback_enabled=fallback_enabled,

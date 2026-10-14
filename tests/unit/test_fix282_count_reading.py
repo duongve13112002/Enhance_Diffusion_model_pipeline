@@ -68,6 +68,11 @@ AUTOMATIC = AutomaticAddSettings(
     max_placement_context_bytes=4096,
     review_page_enabled=True,
     review_page_name="add-review.html",
+    # R-255: the placement keys are declared (the boxes path of the committed profiles).
+    placement_mode="boxes",
+    placement_fallback="primary_only",
+    placement_mode_by_route={},
+    editor_placed=None,
 )
 
 

@@ -19,12 +19,10 @@ from pydantic import ValidationError
 from image_correction.audit_plan import AuditPlan, AuditPlanValidationContext
 from image_correction.contracts import CorrectionPolicy
 from image_correction.correction_api import (
-    CorrectionApiLimits,
     ExecutionBinaryMetadata,
     ExecutionPayloadRole,
     ReviewedCorrectionBinding,
     ReviewedCorrectionExecutionEnvelope,
-    create_correction_app,
     reviewed_editor_metadata_sha256,
 )
 from image_correction.correction_composition import ReviewedCorrectionComposer
@@ -67,6 +65,7 @@ from image_correction.evaluation_replay import (
 )
 from image_correction.support_assembly import SupportAssemblyRequest
 from image_correction.verification_contracts import FrozenPreservationGoal, FrozenRequirement
+from tests.config_factories import make_correction_api_limits, make_correction_app
 
 PROMPT = "A red square. private prompt must not be echoed"
 PROMPT_SHA256 = hashlib.sha256(PROMPT.encode()).hexdigest()
@@ -79,7 +78,7 @@ async def test_depth_admission_validate_and_execute_refuse_with_422(
 ) -> None:
     import image_correction.json_depth as depth_module
 
-    app = create_correction_app(resolver=lambda _identifier: None)
+    app = make_correction_app(resolver=lambda _identifier: None)
     payload = b'{"sentinel-r3-private":' + b"[" * 33 + b"0" + b"]" * 33 + b"}"
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"
@@ -116,7 +115,7 @@ async def test_stored_authorization_depth_refusal_is_422_not_registry_500() -> N
 
     work = no_op_work("r3-depth-job")
     item = envelope("execution-depth", work)
-    app = create_correction_app(resolver=resolver)
+    app = make_correction_app(resolver=resolver)
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"
     ) as client:
@@ -386,7 +385,7 @@ def edit_envelope(
 
 @pytest.mark.asyncio
 async def test_default_app_is_unconfigured_and_schema_discovery_loads_nothing() -> None:
-    app = create_correction_app()
+    app = make_correction_app()
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
         base_url="http://test",
@@ -412,7 +411,7 @@ async def test_capability_discovery_is_injected_and_does_not_run_pipeline() -> N
         calls += 1
         return (capabilities(),)
 
-    app = create_correction_app(capability_provider=provider)
+    app = make_correction_app(capability_provider=provider)
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
         base_url="http://test",
@@ -446,7 +445,7 @@ async def test_reviewed_execution_caps_candidate_deadline_to_request(
         return pipeline.run(work)
 
     binding = ReviewedCorrectionBinding("execution-cap", work, run)
-    app = create_correction_app(resolver=lambda _identity: binding)
+    app = make_correction_app(resolver=lambda _identity: binding)
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"
     ) as client:
@@ -469,7 +468,7 @@ async def test_reviewed_no_op_executes_real_pipeline_without_heavy_stage_or_imag
     work = no_op_work("job-1")
     pipeline = no_op_pipeline(heavy_calls)
     binding = ReviewedCorrectionBinding("execution-1", work, pipeline.run)
-    app = create_correction_app(
+    app = make_correction_app(
         resolver=lambda identity: binding if identity == "execution-1" else None
     )
 
@@ -510,7 +509,7 @@ async def test_composed_reviewed_no_op_flows_through_the_correction_api() -> Non
         "execution-composed-no-op",
         support_request,
     )
-    app = create_correction_app(resolver=lambda _identity: binding)
+    app = make_correction_app(resolver=lambda _identity: binding)
 
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
@@ -539,7 +538,7 @@ async def test_editor_metadata_must_match_prevalidated_registry_request_exactly(
     spoofed_data = valid.model_dump(mode="json")
     spoofed_data["editor_metadata_sha256"] = "f" * 64
     spoofed = ReviewedCorrectionExecutionEnvelope.model_validate(spoofed_data)
-    app = create_correction_app(resolver=lambda _identity: binding)
+    app = make_correction_app(resolver=lambda _identity: binding)
 
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
@@ -601,7 +600,7 @@ async def test_two_asgi_requests_overlap_real_pipeline_calls_without_global_lock
                 active -= 1
 
     bindings = {key: ReviewedCorrectionBinding(key, work, runner) for key, work in works.items()}
-    app = create_correction_app(resolver=bindings.get)
+    app = make_correction_app(resolver=bindings.get)
 
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
@@ -638,7 +637,7 @@ async def test_same_reviewed_execution_is_single_consumption_under_concurrency()
         return pipeline.run(item)
 
     binding = ReviewedCorrectionBinding("single-consumption", work, runner)
-    app = create_correction_app(resolver=lambda _identity: binding)
+    app = make_correction_app(resolver=lambda _identity: binding)
     item = envelope("single-consumption", work)
 
     async with httpx.AsyncClient(
@@ -680,7 +679,7 @@ async def test_edit_runner_failure_invokes_bounded_cleanup_before_response() -> 
         broken_runner,
         cleanup,
     )
-    app = create_correction_app(resolver=lambda _identity: binding)
+    app = make_correction_app(resolver=lambda _identity: binding)
     item = edit_envelope("execution-runner-failure", work)
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
@@ -726,9 +725,9 @@ async def test_deadline_requests_cooperative_cancel_without_echoing_runner_error
         blocking_runner,
         cleanup,
     )
-    app = create_correction_app(
+    app = make_correction_app(
         resolver=lambda _identity: binding,
-        limits=CorrectionApiLimits(cleanup_timeout_seconds=0.2),
+        limits=make_correction_api_limits(cleanup_timeout_seconds=0.2),
     )
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
@@ -775,9 +774,9 @@ async def test_client_cancellation_cleans_up_and_joins_runner_before_propagating
         blocking_runner,
         cleanup,
     )
-    app = create_correction_app(
+    app = make_correction_app(
         resolver=lambda _identity: binding,
-        limits=CorrectionApiLimits(cleanup_timeout_seconds=0.2),
+        limits=make_correction_api_limits(cleanup_timeout_seconds=0.2),
     )
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
@@ -828,9 +827,9 @@ async def test_unconfirmed_cleanup_is_redacted_and_disables_binding() -> None:
         blocking_runner,
         ineffective_cleanup,
     )
-    app = create_correction_app(
+    app = make_correction_app(
         resolver=lambda _identity: binding,
-        limits=CorrectionApiLimits(cleanup_timeout_seconds=0.02),
+        limits=make_correction_api_limits(cleanup_timeout_seconds=0.02),
     )
     item = edit_envelope("execution-cleanup-failure", work, timeout=0.01)
     async with httpx.AsyncClient(
@@ -862,7 +861,7 @@ async def test_unconfirmed_cleanup_is_redacted_and_disables_binding() -> None:
 async def test_malformed_unknown_url_path_and_secret_fields_are_redacted() -> None:
     work = no_op_work("job-1")
     binding = ReviewedCorrectionBinding("execution-1", work, no_op_pipeline([]).run)
-    app = create_correction_app(resolver=lambda _identity: binding)
+    app = make_correction_app(resolver=lambda _identity: binding)
     marker = "secret-value-and-private-url"
     payload = envelope("execution-1", work).model_dump(mode="json")
     payload["endpoint"] = f"https://example.test/{marker}"
@@ -893,7 +892,7 @@ async def test_malformed_unknown_url_path_and_secret_fields_are_redacted() -> No
 @pytest.mark.asyncio
 async def test_wrong_hash_unknown_execution_extra_part_and_oversize_fail_closed() -> None:
     work = no_op_work("job-1")
-    app = create_correction_app(resolver=lambda _identity: None)
+    app = make_correction_app(resolver=lambda _identity: None)
     item = envelope("unknown-execution", work)
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
@@ -911,13 +910,13 @@ async def test_wrong_hash_unknown_execution_extra_part_and_oversize_fail_closed(
     assert unknown.status_code == 404
     assert wrong_hash.status_code == extra.status_code == 422
 
-    small_limits = CorrectionApiLimits(
+    small_limits = make_correction_api_limits(
         max_metadata_bytes=32_768,
         max_image_bytes=len(SOURCE) - 1,
         max_total_body_bytes=65_536,
         max_image_pixels=100,
     )
-    app = create_correction_app(resolver=lambda _identity: None, limits=small_limits)
+    app = make_correction_app(resolver=lambda _identity: None, limits=small_limits)
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
         base_url="http://test",
@@ -932,7 +931,7 @@ async def test_json_validation_endpoint_redacts_pydantic_input_values() -> None:
     payload = envelope("execution-1", work).model_dump(mode="json")
     marker = "do-not-echo-this-secret"
     payload["credential"] = marker
-    app = create_correction_app()
+    app = make_correction_app()
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
         base_url="http://test",
@@ -945,10 +944,12 @@ async def test_json_validation_endpoint_redacts_pydantic_input_values() -> None:
 @pytest.mark.parametrize("seconds", [0.0, 4800.0, 86400.0, 86400.1, float("nan"), float("inf")])
 def test_correction_api_deadline_ceiling(seconds: float) -> None:
     if seconds in (4800.0, 86400.0):
-        assert CorrectionApiLimits(max_deadline_seconds=seconds).max_deadline_seconds == seconds
+        assert (
+            make_correction_api_limits(max_deadline_seconds=seconds).max_deadline_seconds == seconds
+        )
     else:
         with pytest.raises(ValueError, match="deadline limit"):
-            CorrectionApiLimits(max_deadline_seconds=seconds)
+            make_correction_api_limits(max_deadline_seconds=seconds)
 
 
 @pytest.mark.asyncio
@@ -979,11 +980,13 @@ async def test_reviewed_request_deadline_boundary(
         return binding
 
     limits = (
-        CorrectionApiLimits() if limit is None else CorrectionApiLimits(max_deadline_seconds=limit)
+        make_correction_api_limits()
+        if limit is None
+        else make_correction_api_limits(max_deadline_seconds=limit)
     )
     if limit is None:
         assert limits.max_deadline_seconds == 3600.0
-    app = create_correction_app(resolver=resolve, limits=limits)
+    app = make_correction_app(resolver=resolve, limits=limits)
     # Deliberately bypass local model validation so invalid input reaches HTTP parsing.
     item = envelope("execution-deadline-boundary", work).model_copy(
         update={"timeout_seconds": seconds}

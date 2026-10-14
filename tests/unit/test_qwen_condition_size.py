@@ -97,7 +97,7 @@ from image_correction.qwen_prompt_tokens import (
     QwenPromptError,
     prompt_sizing_plan,
 )
-from tests.config_factories import gguf_package_identity
+from tests.config_factories import gguf_package_identity, make_editor_external_client_config
 
 ROOT = Path(__file__).resolve().parents[2]
 assert (
@@ -967,7 +967,6 @@ def test_a_result_crosses_real_worker_frame_and_parent_decode(
 def test_a_result_crosses_editor_client_json_body(tmp_path: Path) -> None:
     from image_correction.editor_client import (
         EditorExternalClient,
-        EditorExternalClientConfig,
         MultipartResponse,
     )
 
@@ -985,7 +984,7 @@ def test_a_result_crosses_editor_client_json_body(tmp_path: Path) -> None:
         def close(self) -> None:
             pass
 
-    cfg = EditorExternalClientConfig(
+    cfg = make_editor_external_client_config(
         base_url="https://editor.example.test:443/v1",
         authorization_value="dummy-test-owned",
         timeout_seconds=30.0,

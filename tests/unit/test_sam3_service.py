@@ -15,7 +15,7 @@ import pytest
 from PIL import Image
 
 import image_correction.sam3_service as service_module
-from image_correction.config import RuntimeSettings, resolve_runtime_settings
+from image_correction.config import resolve_runtime_settings
 from image_correction.sam3_artifacts import Sam3ArtifactError
 from image_correction.sam3_contracts import (
     SamProvenance,
@@ -30,7 +30,11 @@ from image_correction.sam3_service import (
     Sam3ServiceConfig,
     sam3_service_from_settings,
 )
-from tests.config_factories import managed_segmentation_settings, verification_settings
+from tests.config_factories import (
+    make_runtime_settings,
+    managed_segmentation_settings,
+    verification_settings,
+)
 
 
 def work_item(index: int) -> SamWorkItem:
@@ -372,7 +376,7 @@ def test_service_factory_rejects_missing_verified_snapshot_before_process_creati
     project_root = project_tmp / "missing-snapshot-root"
     project_root.mkdir(exist_ok=True)
     resolved = resolve_runtime_settings(
-        RuntimeSettings(
+        make_runtime_settings(
             verification=verification_settings("model"),
             profile="missing-sam3",
             segmentation=managed_segmentation_settings(),
