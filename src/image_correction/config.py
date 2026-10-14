@@ -5629,10 +5629,10 @@ class SamCountRouteSettings(FrozenConfigModel):
         allow_inf_nan=False,
         exclude_if=lambda value: value is None,
     )
-    # The concept copy guard (rule ``entity_copy_v1``): a converted phrase within this edit
-    # distance (casefolded, accents stripped) of a word of a claim that cannot read English
-    # is refused, and with English among the claim's languages its 0 reading never attests
-    # absence. Present exactly with ``concept_timeout_seconds``.
+    # The concept copy guard (rule ``entity_copy_v2``): a converted phrase within this edit
+    # distance (casefolded, accents and stroke or ligature letters folded) of a word of a claim
+    # that cannot read English is refused, and with English among the claim's languages its 0
+    # reading never attests absence. Present exactly with ``concept_timeout_seconds``.
     concept_copy_max_distance: StrictInt | None = Field(
         default=None, ge=0, exclude_if=lambda value: value is None
     )

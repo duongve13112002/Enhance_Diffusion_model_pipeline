@@ -45,8 +45,10 @@ from image_correction.count_qualification import (
     set_digest,
     source_set,
     summarise,
+    verified_route,
     write_report,
 )
+from image_correction.paths import ProjectPaths
 from image_correction.vlm_selection import identity_digest
 from scripts import count_verifier_qualification as cli
 
@@ -245,6 +247,63 @@ def test_the_source_set_is_the_set_without_alternatives(project_tmp: Path) -> No
     built = count_set(with_alternatives, SET_SCHEMA_ALTERNATIVES)
     assert source_set(plain) is plain
     assert set_digest(source_set(built)) == set_digest(plain)
+
+
+# --- the source report a rescored report names (opus 2c review F5) ----------------------------
+
+
+def _bound(root: Path, rescored: CountQualificationReport) -> Any:
+    return bind(pinned(rescored.count_set), root, rescored)
+
+
+def test_a_rescored_report_re_verifies_its_source_when_the_file_exists(
+    project_tmp: Path,
+) -> None:
+    plain, rescored, _live_report = _rescored(project_tmp, candidate_alternatives=[4])
+    write_report(plain, project_tmp / SOURCE_PATH)
+    route = verified_route(_bound(project_tmp, rescored), ProjectPaths(project_tmp))
+    assert route.route_kind == "vlm" and route.report_sha256 == report_digest(rescored)
+
+
+def test_a_pruned_source_keeps_the_report_bound_as_provenance_only(project_tmp: Path) -> None:
+    _plain, rescored, _live_report = _rescored(project_tmp, candidate_alternatives=[4])
+    assert not (project_tmp / SOURCE_PATH).exists()
+    route = verified_route(_bound(project_tmp, rescored), ProjectPaths(project_tmp))
+    assert route.report_sha256 == report_digest(rescored)
+
+
+def test_a_source_file_that_is_no_longer_the_named_report_refuses(project_tmp: Path) -> None:
+    plain, rescored, live = _rescored(project_tmp, candidate_alternatives=[4])
+    assert report_digest(live) != report_digest(plain)
+    # Another report's bytes sit where the source was: its digest is not the recorded one.
+    write_report(live, project_tmp / SOURCE_PATH)
+    with pytest.raises(CountQualificationError, match="rescored_from source report"):
+        verified_route(_bound(project_tmp, rescored), ProjectPaths(project_tmp))
+
+
+def test_a_report_whose_rows_are_not_its_sources_readings_refuses(project_tmp: Path) -> None:
+    # Readings of another run, named as if they were the source's: the source file is the
+    # recorded report (its digest holds), but rescoring it does not give the bound report.
+    plain_set, plain = _live(project_tmp)
+    _cases, truth = documents(project_tmp)
+    other = qualify(project_tmp, pinned(plain_set), plain_set, ScriptedVerifier(truth))
+    assert other.set_sha256 == plain.set_sha256 and other.rows != plain.rows
+    new_set, _live_report = _live(project_tmp, candidate_alternatives=[4])
+    from_other = rescore_report(
+        other, source_path=SOURCE_PATH, source_sha256=report_digest(other), count_set=new_set
+    )
+    forged = from_other.model_copy(
+        update={
+            "rescored_from": RescoredFrom(
+                report_path=SOURCE_PATH,
+                report_sha256=report_digest(plain),
+                set_sha256=plain.set_sha256,
+            )
+        }
+    )
+    write_report(plain, project_tmp / SOURCE_PATH)
+    with pytest.raises(CountQualificationError, match="not the rescoring of its rescored_from"):
+        verified_route(_bound(project_tmp, forged), ProjectPaths(project_tmp))
 
 
 _STATUSES = st.sampled_from(

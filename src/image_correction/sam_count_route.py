@@ -7,7 +7,7 @@ closed, each with a bound record:
   ``{en}`` the bound ENTITY text is the concept verbatim; otherwise the configured VLM
   converts it with the ``SAM_CONCEPT_EN_V01`` call (text only, strict JSON). Only a phrase
   ``concept_phrase`` accepts can be sent to SAM; every other outcome is a closed refusal and
-  no SAM query is made. The copy guard (rule ``entity_copy_v1``, ``guarded_counts``) refuses
+  no SAM query is made. The copy guard (rule ``entity_copy_v2``, ``guarded_counts``) refuses
   a converted phrase that copies a word of a claim that cannot be English, and keeps a copy
   for a claim that may be English from attesting absence with a 0.
 - **Count** (``count_on_image``, rule ``sam_count_v1``): one contract-``0.2`` request per image
@@ -96,10 +96,49 @@ ConceptRefusal = Literal[
     "sam_concept_untranslated",
 ]
 # Protocol-bound name of the concept copy guard (part of the sam route identity).
-CONCEPT_COPY_RULE: Final = "entity_copy_v1"
-# Protocol-bound part of rule entity_copy_v1: the letters of the shorter word an edit leaves
+CONCEPT_COPY_RULE: Final = "entity_copy_v2"
+# Protocol-bound part of rule entity_copy_v2: the letters of the shorter word an edit leaves
 # (a new value is a new rule revision; the distance itself is the profile's).
 _COPY_KEPT_LETTERS: Final = 2
+# Protocol-bound part of rule entity_copy_v2: Latin letters that NFKD does not decompose
+# (strokes, bars, ligatures, dotless forms, eth, thorn, eng) fold to their plain letters,
+# so "đồ" meets "do" and "œufs" meets "oeufs". Keys are casefolded forms (casefold also
+# turns ß into ss); the table is explicit so that the rule does not follow the Unicode
+# database of the running interpreter. Extending it is a new rule revision.
+_STROKE_AND_LIGATURE_FOLD: Final = str.maketrans(
+    {
+        "ø": "o",
+        "đ": "d",
+        "ð": "d",
+        "ħ": "h",
+        "ł": "l",
+        "ŧ": "t",
+        "ƀ": "b",
+        "ƚ": "l",
+        "ƶ": "z",
+        "ǥ": "g",
+        "ȼ": "c",
+        "ɇ": "e",
+        "ɉ": "j",
+        "ɍ": "r",
+        "ɏ": "y",
+        "ɨ": "i",
+        "ʉ": "u",
+        "ᵽ": "p",
+        "ⱡ": "l",
+        "ⱥ": "a",
+        "ⱦ": "t",
+        "ı": "i",  # noqa: RUF001
+        "ȷ": "j",
+        "ĸ": "k",
+        "ẜ": "s",
+        "ẝ": "s",  # noqa: RUF001
+        "æ": "ae",
+        "œ": "oe",
+        "þ": "th",
+        "ŋ": "ng",
+    }
+)
 CONCEPT_REFUSALS: Final = frozenset(get_args(ConceptRefusal))
 
 SamCountStatus = Literal[
@@ -182,12 +221,17 @@ def concept_phrase(text: object) -> str | None:
     return folded
 
 
-def _letters(text: str) -> tuple[str, ...]:
-    """Casefolded words with accents stripped (NFKD, combining marks dropped)."""
+def fold_letters(text: str) -> str:
+    """Casefolded text with accents stripped (NFKD, combining marks dropped) and the stroke
+    and ligature letters of ``_STROKE_AND_LIGATURE_FOLD`` replaced by plain letters."""
 
     decomposed = unicodedata.normalize("NFKD", text)
     plain = "".join(char for char in decomposed if not unicodedata.combining(char)).casefold()
-    return tuple(re.findall(r"[^\W\d_]+", plain))
+    return plain.translate(_STROKE_AND_LIGATURE_FOLD)
+
+
+def _letters(text: str) -> tuple[str, ...]:
+    return tuple(re.findall(r"[^\W\d_]+", fold_letters(text)))
 
 
 def edit_distance(left: str, right: str) -> int:
@@ -211,9 +255,10 @@ def edit_distance(left: str, right: str) -> int:
 
 
 def concept_copies_entity(phrase: str, entity: str, max_distance: int) -> bool:
-    """Whether ``phrase`` is (nearly) a copy of a word of ``entity`` (rule ``entity_copy_v1``).
+    """Whether ``phrase`` is (nearly) a copy of a word of ``entity`` (rule ``entity_copy_v2``).
 
-    Words are compared casefolded with accents stripped; each phrase word and the whole
+    Words are compared as ``fold_letters`` returns them (casefolded, accents stripped,
+    stroke and ligature letters made plain); each phrase word and the whole
     phrase against each entity word and the whole entity text. A pair of words is a copy
     when their edit distance is at most ``max_distance`` and leaves at least
     ``_COPY_KEPT_LETTERS`` letters of the shorter word, so a two-letter word is a copy only
@@ -740,6 +785,7 @@ __all__ = [
     "count_on_image",
     "edit_distance",
     "english_concept",
+    "fold_letters",
     "guarded_counts",
     "parse_concept_reply",
     "record_sha256",

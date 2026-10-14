@@ -18,7 +18,7 @@ import asyncio
 import json
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -32,6 +32,7 @@ from test_claude_count_attestation import (
     CLAUDE,
     SOURCE_PNG,
     assert_passed,
+    claude_route,
     counter,
     decodable,
     reasons,
@@ -39,10 +40,12 @@ from test_claude_count_attestation import (
 )
 from test_correction_pipeline import image_payload
 from test_count_attestation import SERVICE, assert_g17, count_plan, counted_result
+from test_relative_count_method import APPLES, apples, relative_result, stored_evidence
 from test_sam_count_route import ScriptedConcepts, ScriptedSam, runtime, sam_document
 
 from image_correction.candidate_coordinator import CandidateCoordinator, CandidateExecutionContext
 from image_correction.correction_pipeline import CorrectionPipelineResult
+from image_correction.count_observation import CountBound, observe_count
 from image_correction.count_qualification import (
     SAM_KIND_REVISIONS,
     QualifiedCountRoute,
@@ -54,10 +57,13 @@ from image_correction.count_route_reading import (
     COUNT_ROUTE_CALL_FAILED,
     AgreementCountRouteReader,
     ClaudeCountRouteReader,
+    CountRouteReading,
+    CountRouteReadings,
     CountRouteRow,
     SamCountRouteReader,
     SamRouteReading,
 )
+from image_correction.count_source import SAM_CROSS_CHECK
 from image_correction.editor_contracts import ImageRole
 from image_correction.sam_count_route import SAM_COUNT_RULE
 
@@ -99,6 +105,7 @@ def agreement_route(**changes: Any) -> QualifiedCountRoute:
 def sam_reader(
     candidate: int = 2,
     *,
+    source: dict[str, int] | None = None,
     phrase: str = "apples",
     identity: Any = IDENTITY,
     copy_max_distance: int | None = 1,
@@ -106,7 +113,9 @@ def sam_reader(
 ) -> tuple[SamCountRouteReader, ScriptedSam, ScriptedConcepts]:
     """The production reader over labelled SAM and concept-VLM doubles."""
 
-    double = ScriptedSam(identity, {CANDIDATE_SHA256: {phrase: candidate}}, fail=fail)
+    truth = {CANDIDATE_SHA256: {phrase: candidate}}
+    truth.update({sha: {phrase: count} for sha, count in (source or {}).items()})
+    double = ScriptedSam(identity, truth, fail=fail)
     concepts = ScriptedConcepts({"apples": phrase})
 
     @contextmanager
@@ -131,6 +140,9 @@ async def run_route(
     reader: Any,
     qualification: QualifiedCountRoute,
     result: CorrectionPipelineResult | None = None,
+    count_route: str | None = None,
+    support_request: dict[str, Any] | None = None,
+    method: str = "unverified",
 ) -> tuple[Any, Any]:
     """One automatic job with ``reader`` as the configured count route's reader."""
 
@@ -140,7 +152,10 @@ async def run_route(
         job_id,
         SERVICE,
         authorization_payload=lambda service: json.dumps(
-            {"service": service, "support_request": {"reviewed_plan": {"plan": count_plan()}}}
+            {
+                "service": service,
+                "support_request": support_request or {"reviewed_plan": {"plan": count_plan()}},
+            }
         ).encode(),
         candidate_review_mode="automatic",
     )
@@ -153,8 +168,8 @@ async def run_route(
         automatic_settings(SERVICE),
         automatic_count_pass="count_verified",
         count_qualification=qualification,
-        count_route=qualification.route_kind,
-        relative_count_method="unverified",
+        count_route=count_route or qualification.route_kind,
+        relative_count_method=method,
     )
     coordinator = CandidateCoordinator(
         store=store,
@@ -403,6 +418,112 @@ async def test_an_agreement_needs_both_qualified_members_to_read_the_total(
     assert_g17(store, final)
 
 
+@dataclass
+class ForgingAgreement:
+    """A test-only agreement reader whose Claude member claims ``observed`` on every row.
+
+    The reading's check keeps its SATISFIED status and its request and provenance binding,
+    but its count is replaced after validation (the contract itself refuses a satisfied
+    count that does not match), the way a forged or mis-judging reader would hand it over.
+    """
+
+    inner: AgreementCountRouteReader
+    observed: int
+    source: int | None = None  # a relative row's SOURCE count M, forged the same way
+
+    @property
+    def route_kind(self) -> str:
+        return "agreement"
+
+    async def read(self, **arguments: Any) -> CountRouteReadings:
+        readings = await self.inner.read(**arguments)
+        changed: list[Any] = []
+        for item in readings.readings:
+            if isinstance(item, CountRouteReading):
+                count = observe_count(
+                    item.row.text,
+                    CountBound.EXACT if self.source is None else CountBound.RELATIVE,
+                    2,
+                    self.observed,
+                    (item.row.entity,),
+                    self.source,
+                )
+                check = item.report.payload.checks[0].model_copy(update={"count": count})
+                payload = item.report.payload.model_copy(update={"checks": (check,)})
+                item = replace(item, report=item.report.model_copy(update={"payload": payload}))
+            changed.append(item)
+        return CountRouteReadings(tuple(changed), readings.refusal)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("members", [("sam", "claude"), ("claude", "sam")])
+@pytest.mark.parametrize(("claude_count", "attests"), [(2, True), (3, False), (1, False)])
+async def test_an_agreement_needs_equal_observed_counts_of_two_satisfied_members(
+    project_tmp: Path,
+    stored_source: dict[str, Any],
+    members: tuple[str, str],
+    claude_count: int,
+    attests: bool,
+) -> None:
+    # Opus 2c review F2. Both members' checks say SATISFIED, but the Claude member's count
+    # reads ``claude_count`` where SAM counted 2: only the equality of the members' counts
+    # refuses it. Whichever member is first, the other is checked by equality alone.
+    sam_member, _sam, _concepts = sam_reader(2)
+    inner = AgreementCountRouteReader((ClaudeCountRouteReader(counter()), sam_member))
+    reader = ForgingAgreement(inner, claude_count)
+    store, final = await run_route(
+        project_tmp,
+        f"agree-equal-{'-'.join(members)}-{claude_count}",
+        reader,
+        agreement_route(agreement_members=members),
+    )
+    if attests:
+        assert_passed(store, final)
+    else:
+        assert_g17(store, final)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("claude_source", [3, 4])
+async def test_an_agreement_on_a_relative_row_needs_equal_source_counts(
+    project_tmp: Path, stored_source: dict[str, Any], claude_source: int
+) -> None:
+    # Opus 2c review F2, sibling form: a relative row's SOURCE counts must agree too. Both
+    # members read 5 after "add two more" and say SATISFIED; SAM, the first member, reads
+    # M = 3 (the stored count), the Claude member's forged reading reads ``claude_source``.
+    # Only the equality of the SOURCE counts refuses 4 (the typed readings cannot, since the
+    # change is not checked against the second member's M).
+    result = decodable(relative_result(source=3, observed=5))
+    visual = result.visual_report
+    assert visual is not None
+    source_sha = visual.provenance.source_sha256
+    job_id = f"agree-relative-{claude_source}"
+    request = {
+        "reviewed_plan": {
+            "plan": count_plan(text=APPLES),
+            "provenance": {"source_sha256": source_sha},
+        },
+        "evidence": stored_evidence(apples(job_id, result)),
+    }
+    sam_member, _sam, _concepts = sam_reader(5, source={source_sha: 3})
+    inner = AgreementCountRouteReader(
+        (sam_member, ClaudeCountRouteReader(counter(source=3, observed=5)))
+    )
+    store, final = await run_route(
+        project_tmp,
+        job_id,
+        ForgingAgreement(inner, 5, claude_source),
+        agreement_route(agreement_members=("sam", "claude")),
+        result,
+        support_request=request,
+        method=SAM_CROSS_CHECK,
+    )
+    if claude_source == 3:
+        assert_passed(store, final)
+    else:
+        assert_g17(store, final)
+
+
 @pytest.mark.asyncio
 async def test_a_member_refusal_stops_the_agreement(
     project_tmp: Path, stored_source: dict[str, Any]
@@ -414,6 +535,56 @@ async def test_a_member_refusal_stops_the_agreement(
     assert_g17(store, final)
     # The Claude member refused first: SAM is never asked.
     assert sam.requests == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route_name", ["sam", "agreement"])
+async def test_a_report_of_another_route_kind_never_attests(
+    project_tmp: Path, route_name: str
+) -> None:
+    # ATK-AUTH-06 (R-256): the suite's vlm qualification under a configured sam or agreement
+    # route (reader composed) is not that route's attestation: G17, and no SAM request.
+    from test_count_attestation import suite_route
+
+    reader, sam, _concepts = sam_reader()
+    composed = reader if route_name == "sam" else AgreementCountRouteReader((reader,))
+    store, final = await run_route(
+        project_tmp, f"kind-{route_name}", composed, suite_route(), count_route=route_name
+    )
+    assert_g17(store, final)
+    assert sam.requests == []
+
+
+@pytest.mark.parametrize(
+    ("route_name", "qualification"),
+    [("claude", claude_route()), ("sam", sam_route()), ("agreement", agreement_route())],
+)
+def test_every_attesting_reader_route_needs_its_reader_at_startup(
+    project_tmp: Path, route_name: str, qualification: QualifiedCountRoute
+) -> None:
+    # Opus 2c review F4: a sam or agreement attest without its reader would silently never
+    # attest; it is a setup error at construction, as it is for claude.
+    store = job_store(project_tmp)
+    routes = (route(SERVICE, lambda _ctx: None, lambda: None),)
+    attest = replace(
+        automatic_settings(SERVICE),
+        automatic_count_pass="count_verified",
+        count_qualification=qualification,
+        count_route=route_name,
+    )
+    with pytest.raises(ValueError, match=f"count route {route_name} attests with a route reader"):
+        CandidateCoordinator(store=store, routes=routes, settings=attest)
+    # With its reader it composes; qualify_only (no attest) needs none.
+    readers = {
+        "claude": ClaudeCountRouteReader(counter()),  # type: ignore[arg-type]
+        "sam": sam_reader()[0],
+        "agreement": AgreementCountRouteReader((sam_reader()[0],)),
+    }
+    CandidateCoordinator(
+        store=store, routes=routes, settings=attest, count_reader=readers[route_name]
+    )
+    qualify_only = automatic_settings(SERVICE, count_route=route_name)
+    CandidateCoordinator(store=store, routes=routes, settings=qualify_only)
 
 
 def test_an_agreement_reader_takes_one_or_two_distinct_non_vlm_members() -> None:
