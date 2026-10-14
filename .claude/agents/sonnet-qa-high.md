@@ -1,6 +1,6 @@
 ---
 name: sonnet-qa-high
-description: Independent cross-family review of a moderately hard Codex change (Sol 6.1 or medium Luna work) that is not high-risk. High-risk work goes to opus-qa-high instead.
+description: Independent review of a delegated change; active routing is in tasks/PM_POLICY.md (Claude and Gemini). Inactive since decision 209 (Codex ended, may return) - cross-family review of a moderately hard Codex change (Sol 6.1 or medium Luna work) that is not high-risk, with high-risk work going to opus-qa-high.
 model: claude-sonnet-5-5
 effort: high
 skills:

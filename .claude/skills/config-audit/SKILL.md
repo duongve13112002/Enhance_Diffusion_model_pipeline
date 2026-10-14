@@ -27,10 +27,10 @@ The authoritative rule is section 5 of `CLAUDE.md` (byte-identical to `AGENTS.md
 1. Scan the runtime diff for literals: `git diff -U0 -- src/ | grep -E '^\+' | grep -E '[0-9]|"[^"]+"'` and classify every new or changed literal.
 2. Fill `### Configuration audit` with one row per changed operational value:
 
-| Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override or failure test | Retained-literal class |
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override test and refusal test | Retained-literal class |
 |---|---|---|---|---|---|
 
    Retained-literal class is one of: configurable, protocol-bound, artifact-bound, safety-bound, test-only, defect.
-3. Every configurable row needs a test that sets a non-default value and observes its effect, or a test that an invalid value fails. Name the test function.
+3. Every configurable row needs a test that sets a non-default value and observes its effect, and a test that a missing or invalid value is refused. Name the test function.
 4. Run the tests you named and report the exact command and result.
 5. Report any row you could not complete as an open defect; do not mark the task done.

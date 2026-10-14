@@ -1,6 +1,6 @@
 ---
 name: fable-escalation-high
-description: Tier-4 implementer. Use only after Opus 5.5 has used its tier-3 attempts on the same task and the concrete blocker is recorded in the task handoff. It pairs with one Astra attempt, in either order (AGENTS.md section 13).
+description: Tier-4 implementer. Use only after Opus 5.5 has used its tier-3 attempts on the same task and the concrete blocker is recorded in the task handoff (ladder in tasks/PM_POLICY.md). Inactive since decision 209 (Codex ended, may return) - it paired with one Astra attempt, in either order.
 model: claude-fable-5-1
 effort: high
 skills:

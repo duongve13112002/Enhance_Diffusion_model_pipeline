@@ -22,8 +22,8 @@ Tiers, attempt budgets and review routing: PM_POLICY. Every brief ends with [AGE
 flowchart LR
     B[Brief] --> S[Step 0, stop] --> P[Plan read] --> I[Build step by step]
     I --> V[Fresh verifier]
-    V -->|fail, rounds 1-3| I
-    V -->|3rd round fails| Q[PM asks user one question: BLOCKED]
+    V -->|fail: fix round| I
+    V -->|cap reached| Q[PM asks user one question: BLOCKED]
     V -->|pass| D[Delivery, PM merge, CI, cleanup]
 ```
 
@@ -34,7 +34,7 @@ flowchart LR
 | 3. Plan read | PM reads every plan; the user reads plans touching product semantics, edit permissions or spend | [PM_WORKFLOW_RULES](../tasks/PM_WORKFLOW_RULES.md) |
 | 4. Build | One step at a time inside scope, two-line summary per step; pre-mortem first for high-risk work (decision 130) | template, CLAUDE.md section 13 |
 | 5. Verify | A fresh agent that never saw the build: single-pass review, then delta re-reviews (decision 112) | CLAUDE.md section 13, [PM_POLICY](../tasks/PM_POLICY.md) |
-| 6. Fix rounds | At most 3 per task across attempts and tiers, then one user question | PM_WORKFLOW_RULES |
+| 6. Fix rounds | Capped; then the PM asks the user one question | PM_WORKFLOW_RULES (definition and count) |
 | 7. Delivery | Output, plan, verifier report, `not_run`; PM merges, CI runs, `.tmp` and worktrees are cleaned (decision 109) | CLAUDE.md sections 6, 13 |
 
 ## Tool map

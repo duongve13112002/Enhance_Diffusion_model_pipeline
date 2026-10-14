@@ -1,8 +1,8 @@
 # R3 rule-pruning proposal (decision 336 (4))
 
-Owner `opus-process-v2` (R3-PROCESS-V2), 2026-10-15. Status: proposal. Only `merge` and `move` rows marked **applied** were made; every `cut` and every unapplied row waits for the user. The replaced text is archived verbatim: [CLAUDE-to-20261015](../../tasks/archive/CLAUDE-to-20261015.md), [AGENT_BRIEF_FOOTER-to-20261015](../../tasks/archive/AGENT_BRIEF_FOOTER-to-20261015.md), [agents-to-20261015](../../tasks/archive/agents-to-20261015.md).
+Owner `opus-process-v2` (R3-PROCESS-V2), 2026-10-15. Status: proposal. Only `merge` and `move` rows marked **applied** were made, plus the user's decision 338 on C19, C23 and A16. Every other `cut` and unapplied row waits for the user. The replaced text is archived verbatim: [CLAUDE-to-20261015](../../tasks/archive/CLAUDE-to-20261015.md), [AGENT_BRIEF_FOOTER-to-20261015](../../tasks/archive/AGENT_BRIEF_FOOTER-to-20261015.md), [agents-to-20261015](../../tasks/archive/agents-to-20261015.md).
 
-**Method:** one row per rule. AGENTS.md is byte-identical to CLAUDE.md, so each `C` row covers both files. Line numbers refer to the files after this change; applied rows cite the archive.
+**Method:** one row per rule. AGENTS.md is byte-identical to CLAUDE.md, so each `C` row covers both files. Line numbers refer to commit `161de04f`; the decision-338 cut of C19 shifts the later CLAUDE.md lines up by one. Applied rows cite the archive.
 
 **Classes:**
 - `keep`: the rule still changes the result.
@@ -34,11 +34,11 @@ The **guard** is what still enforces the rule after a merge, move or cut: a hook
 | C16 | 37 | Separate CPU and GPU profiles; no fabricated lockfile | keep | Changes the result | docs/dependencies-and-environments.md |
 | C17 | 38 | Windows and Linux supported; platform-neutral contracts | keep | Product requirement | CI matrix |
 | C18 | 39 | CI cadence | keep | Headline of PLATFORM_GPU_RULES | PLATFORM_GPU_RULES |
-| C19 | 43 | Readable typed Python, contracts, retries, logs, no needless frameworks | cut (proposed) | A strong model does this by default | Ruff, strict mypy in CI, review |
+| C19 | 43 | Readable typed Python, contracts, retries, logs, no needless frameworks | **cut, applied (decision 338)** | A strong model does this by default; archived in [R3_PROCESS_V2-fix1-to-20261015](../../tasks/archive/R3_PROCESS_V2-fix1-to-20261015.md) | Ruff, strict mypy in CI, review |
 | C20 | 44-45 | No hardcoded choices; configurable, never clamped (decision 315) | keep | Recurring defect class (N088) | `config-audit` skill, review |
 | C21 | 46-48 | Configuration audit gate, allowed literals, blocking evidence | keep | Release blocker; CI asserts `**Configuration audit gate.**` | CI `cpu-ci.yml:190`, template |
 | C22 | 49 | No stubs | keep | Changes the result | Review |
-| C23 | 50 | Comment style | cut (proposed) | Style only; no result change | Review (nits non-blocking) |
+| C23 | 50 | Comment style | keep (decision 338) | The user keeps it | Review (nits non-blocking) |
 | C24 | 51 | Self-review before handoff | merge (proposed) | Same as L126 (113), which points back to this line | CLAUDE.md section 13 |
 | C25 | 55-57 | Everything under the root; path containment; model artifacts | keep | Safety and storage | docs/model-storage.md |
 | C26 | 58 | Delete temp files (decision 109) | keep | Stated in full in PLATFORM_GPU_RULES line 9 and footer 8, but the never-delete list is safety-bound and stays always-loaded | PLATFORM_GPU_RULES, footer 8 |
@@ -77,7 +77,7 @@ The **guard** is what still enforces the rule after a merge, move or cut: a hook
 | F5 | 5 Mutants on a scratch copy | keep | A past incident reached `.secrets` | — |
 | F6 | 6 Faulthandler | keep | Windows CPython crash class | — |
 | F7-F8 | 7-8 Leave nothing running; clean up | keep | Short; also C26 and section 8 | `process_guard.py` |
-| F9 | 9 Configuration | **move, applied** | Old text restated CLAUDE.md section 5; it is now a link to section 5 and the template audit | CLAUDE.md section 5, `config-audit` skill |
+| F9 | 9 Configuration | **move, applied** | Now a link to section 5 and the template audit. The old text's "override and refusal tests" was not in those owners (review P1-1), so fix round 1 put "a non-default override test and a refusal test" into CLAUDE.md section 5, the template and the `config-audit` skill | CLAUDE.md section 5, template, `config-audit` skill |
 | F10-F12 | 10-12 Test slots, economy, process safety | keep | Machine limits and PID rule | `test_slot.py`, `process_guard.py` |
 | F13 | 13 Hooks | **merge, applied** | The hooks' own text says what to do; shortened to "do what they say" | `ctx_nudge.py:169-173, 197-200` |
 | F14 | 14 Recall first | keep | — | — |
@@ -106,4 +106,4 @@ Implementers: fable-escalation-high, haiku-implementer-medium, opus-implementer-
 | A13 | Reviewers: verify claims yourself; dimension list; no source edits unless asked | keep | The verifier role from the user's template | — |
 | A14 | Advisor: read-only, answer shape, advisory only | keep | It may run without the footer, so it keeps its own `.secrets` line | — |
 | A15 | Researcher: primary sources, versions, `.cache/research`, note plus index | keep | — | — |
-| A16 | Stale frontmatter: opus-qa-high, sonnet-qa-high and sonnet-qa-medium mention Sol 6.1 or Luna; fable-escalation-high pairs with Astra and cites "AGENTS.md section 13"; fable-advisor-high routes to "Codex Astra" | cut (proposed) | Codex ended (decision 209), so these routes cannot run; the descriptions steer routing, so the user or PM confirms the replacement text | PM_POLICY ladder |
+| A16 | Stale frontmatter: opus-qa-high, sonnet-qa-high and sonnet-qa-medium mention Sol 6.1 or Luna; fable-escalation-high pairs with Astra and cites "AGENTS.md section 13"; fable-advisor-high routes to "Codex Astra" | keep, reworded (decision 338) | The user may add Codex back to the flow. Each `description` now marks the Codex route as inactive since decision 209 and says it may return; active routing points to PM_POLICY (Claude and Gemini). There is no routing change, and the other frontmatter fields are unchanged. Old text: [R3_PROCESS_V2-fix1-to-20261015](../../tasks/archive/R3_PROCESS_V2-fix1-to-20261015.md) | PM_POLICY ladder |

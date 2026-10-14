@@ -63,11 +63,11 @@ Every external function, class, algorithm, formula, model convention or protocol
 
 ### Configuration audit
 
-| Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override or failure test | Retained-literal class |
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override test and refusal test | Retained-literal class |
 |---|---|---|---|---|---|
 |  |  |  |  |  | Configurable / protocol-bound / artifact-bound / safety-bound / test-only / defect |
 
-An unclassified runtime literal, ignored configured field, hidden material default or missing override/failure test is a release blocker.
+An unclassified runtime literal, ignored configured field, hidden material default, or a setting without both an override test and a refusal test, is a release blocker.
 
 ## Handoff
 

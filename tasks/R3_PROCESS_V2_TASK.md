@@ -109,6 +109,27 @@ Assumption, if not overruled: Step 0 reuses the brief's `Research required befor
 - **Cut rows C19, C23 and A16, and the unapplied merge rows C4, C11, C24, C39 and C41:** these are proposals waiting for the user or PM.
 - **`docs/README.md`:** its existing entry for `agent-workflow.md` already names the lifecycle, so it was not changed.
 
+## Fix round 1 (review `R3_PROCESS_V2_REVIEW_CLAUDE.md`, decision 338)
+
+1. **P1-1:** the override and refusal requirement now reads "and" in three places: CLAUDE.md = AGENTS.md section 5 ("a non-default override test and a refusal test"), the template (column header and the blocker sentence) and the `config-audit` skill (column and step 3).
+   The skill sits outside the original scope list; I edited it because the PM named it and leaving it alone would contradict CLAUDE.md. Proposal row F9 is corrected.
+2. **P2-1:** the `## Plan gate` section moved below the 112 and 130 procedures and the MERGE_HEAD rule. Its "(tasks briefed after it)" scope now covers only the plan gate.
+3. **P3 items:**
+   - The cap is stated once, in PM_WORKFLOW_RULES. PM_POLICY links to it; CLAUDE.md section 13 and agent-workflow name it and link.
+   - The "tighter limits" wording now reads "still apply, but the cap usually ends a task first; past tier 3 needs the user".
+   - Returns caused by a finding an earlier review missed in unchanged code do not count (112(4)).
+4. **Decision 338:**
+   - C19 is cut from CLAUDE.md and AGENTS.md; no footer or agent copy existed.
+   - C23 is kept.
+   - A16: five `description` lines now mark Codex routes "inactive since decision 209, may return" and point active routing to PM_POLICY. The other frontmatter fields are unchanged, and the YAML parses.
+   - The old lines are in `tasks/archive/R3_PROCESS_V2-fix1-to-20261015.md` (verbatim from `161de04f`), and the note rows are updated.
+5. **Checks:**
+   - budgets pass (CLAUDE/AGENTS 25,406; PM_POLICY 13,536; footer 3,949; agent-workflow 5,687);
+   - AGENTS==CLAUDE; the CI line-190 asserts and the links pass;
+   - hook tests via `test_slot.py`: `54 passed in 0.84s`.
+   - **Not run:** CI (on a PM push).
+   - **Not fixed:** review P3-4 to P3-7 were not in the PM's list.
+
 ## Handoff
 
 - **Current status:** done. All changes are unstaged for the PM; nothing is running and scratch is removed.
