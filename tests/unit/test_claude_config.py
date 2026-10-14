@@ -58,9 +58,11 @@ OVERRIDES: dict[str, tuple[Any, Any]] = {
     "ledger.sqlite_minimum_version": ("3.50.7", "3.51"),
     "ledger.sqlite_accepted_risk": ("CPU test accepts old SQLite", " "),
     "ledger.busy_timeout_ms": (1200, 0),
-    "ledger.max_successful_calls": (40, 61),
-    "ledger.max_api_errors": (12, 21),
-    "ledger.role_limits.planner": (10, 61),
+    # Decision 314(1): no source ceiling, so the overrides sit above the former 60/20 clamps.
+    "ledger.max_successful_calls": (90, 0),
+    "ledger.max_api_errors": (35, 0),
+    "ledger.escalation_window_seconds": (3600, 0),
+    "ledger.role_limits.planner": (10, 0),
     "ledger.role_limits.audit": (11, 0),
     "ledger.role_limits.verification": (12, -1),
 }
@@ -84,7 +86,7 @@ def test_every_config_leaf_has_override_and_refusal(key: str) -> None:
     if key == "thinking_mode":
         raw["thinking_display"] = None
     if key == "ledger.max_successful_calls":
-        raw["ledger"]["role_limits"] = {"planner": 40, "audit": 40, "verification": 40}
+        raw["ledger"]["role_limits"] = {"planner": 90, "audit": 90, "verification": 90}
     if key == "model_id":
         # A priced model, so the refusal below is the id pattern, not the price row.
         with_price_row(raw, override)

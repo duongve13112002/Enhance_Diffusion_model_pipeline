@@ -44,6 +44,7 @@ from image_correction.qwen_client import AsyncQwenClient, InlineImageAttachment,
 from image_correction.reference_prompt_compiler import compile_gemini_instruction
 from image_correction.visual_composition import QwenVisualVerifierTransport
 from image_correction.visual_verifier import VisualVerifierCall, _attachment
+from tests.config_factories import make_gemini_editor_settings
 from tests.sqlite_support import TEST_SQLITE_POLICY
 from tests.support.module_view import ModuleView
 from tests.unit import test_gemini_editor as gemini
@@ -405,7 +406,11 @@ def test_f2_gemini_transport_is_not_invoked_when_encoding_crosses_the_deadline(
     adapter, factory, _, _ = gemini.adapter(
         Transport(gemini.interaction()),
         ledger=GeminiCallLedger(
-            tmp_path, tmp_path / ".tmp/ledger.sqlite3", sqlite_policy=TEST_SQLITE_POLICY
+            tmp_path,
+            tmp_path / ".tmp/ledger.sqlite3",
+            sqlite_policy=TEST_SQLITE_POLICY,
+            image_edit_limit=5,
+            planner_limit=6,
         ),
     )
 
@@ -535,9 +540,13 @@ def test_gemini_retry_passes_the_gate_again_or_is_refused(tmp_path, expire):
     adapter, factory, _, _ = gemini.adapter(
         Transport([failure, gemini.interaction()]),
         ledger=Ledger(
-            tmp_path, tmp_path / ".tmp/retry-ledger.sqlite3", sqlite_policy=TEST_SQLITE_POLICY
+            tmp_path,
+            tmp_path / ".tmp/retry-ledger.sqlite3",
+            sqlite_policy=TEST_SQLITE_POLICY,
+            image_edit_limit=5,
+            planner_limit=6,
         ),
-        settings=gemini.GeminiEditorSettings(max_safe_transport_attempts=2),
+        settings=make_gemini_editor_settings(max_safe_transport_attempts=2),
     )
 
     def invoke():
@@ -953,7 +962,11 @@ def test_release_refusals_are_never_masked_as_consumer_failures(tmp_path, consum
             adapter, factory, _, _ = gemini.adapter(
                 transport,
                 ledger=GeminiCallLedger(
-                    tmp_path, tmp_path / ".tmp/ledger.sqlite3", sqlite_policy=TEST_SQLITE_POLICY
+                    tmp_path,
+                    tmp_path / ".tmp/ledger.sqlite3",
+                    sqlite_policy=TEST_SQLITE_POLICY,
+                    image_edit_limit=5,
+                    planner_limit=6,
                 ),
             )
             calls.append(transport.calls)

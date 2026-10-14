@@ -128,6 +128,7 @@ NATIVE_ENTRY: dict[str, object] = {
     "png_compress_level": None,
     "max_feather_pixel_passes": None,
     "candidate_color_metadata": None,
+    "restore_resample": None,
 }
 
 
@@ -151,12 +152,26 @@ def test_candidate_color_metadata_reaches_the_route_strategy() -> None:
     assert profiles["flux2-klein-images-edit"].preservation.candidate_color_metadata is None
 
 
+def test_restore_resample_override_reaches_only_its_route_and_native_refuses_it() -> None:
+    payload = _payload()
+    _preservation(payload)["sdxl-images-edit"]["restore_resample"] = "lanczos"
+    settings = RuntimeSettings.model_validate(payload)
+    profiles = technical_profiles_from_runtime(_resolved(settings))
+    assert profiles["sdxl-images-edit"].preservation.restore_resample == "lanczos"
+    assert profiles["flux2-klein-images-edit"].preservation.restore_resample is None
+    payload = _payload()
+    _preservation(payload)["flux2-klein-images-edit"]["restore_resample"] = "bicubic"
+    with pytest.raises(ValueError, match="native_only preservation must set composite"):
+        RuntimeSettings.model_validate(payload)
+
+
 COMPOSITE_ENTRY: dict[str, object] = {
     "strategy": "deterministic_composite",
     "inner_feather_px": 0,
     "png_compress_level": 6,
     "max_feather_pixel_passes": 1_073_741_824,
     "candidate_color_metadata": "untagged",
+    "restore_resample": "bicubic",
 }
 
 
@@ -247,6 +262,9 @@ def test_feather_work_is_bounded_by_max_feather_pixel_passes() -> None:
         ({"candidate_color_metadata": None}, "candidate_color_metadata"),
         ({"candidate_color_metadata": "srgb"}, "candidate_color_metadata"),
         ({"candidate_color_metadata": True}, "candidate_color_metadata"),
+        ({"restore_resample": None}, "restore_resample"),
+        ({"restore_resample": "nearest"}, "restore_resample"),
+        ({"restore_resample": "BICUBIC"}, "restore_resample"),
         ({"strategy": "native_only"}, "must set composite settings to null"),
         ({"unknown": 1}, "unknown"),
     ],
@@ -341,6 +359,7 @@ def test_dilation_work_counts_twice_against_the_pass_budget() -> None:
         "png_compress_level",
         "max_feather_pixel_passes",
         "candidate_color_metadata",
+        "restore_resample",
     ],
 )
 def test_every_strategy_key_is_required(key: str) -> None:

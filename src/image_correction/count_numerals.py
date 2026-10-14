@@ -6,6 +6,14 @@ does not produce is never read. A reader is independent of the others (I2): it r
 alone and a span it cannot read is skipped and marks its reading incomplete; it never hides
 another numeral and never guesses a value.
 
+Enabled word-numeral readers (R-255): ``configs/languages/numerals.json`` ``enabled_languages``
+names the languages whose numerals may type a count, a subset of ``SUPPORTED_LANGUAGES``.
+Disabling a language only makes a check stricter: every reader still runs, a value a
+disabled reader finds is kept and leaves the reading incomplete (``read_word_numerals``), so
+the count stays unverified; the claim readers and the multi-word masking keep every table.
+For any enabled subset, a complete reading is also a complete reading with every language
+enabled, with equal values (the invariant the property tests hold).
+
 Supported word-numeral readers (``SUPPORTED_LANGUAGES``): Vietnamese, Indonesian, Russian
 (nominative), German, Spanish, Portuguese, Italian, French (incl. Belgian/Swiss forms), native
 Korean, native Japanese (``hitotsu`` series) and Thai. English word numerals live in
@@ -41,6 +49,8 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Final, NamedTuple
+
+from image_correction.language_tables import active_numeral_languages
 
 # Protocol-bound parser bound shared with ``add_counts.COUNT_VALUE_MAX``: the tables stop here.
 _MAX_NUMBER: Final = 999
@@ -1065,18 +1075,19 @@ def _read_spaced(lexicon: _Lexicon, text: str) -> WordReading:
     return WordReading(tuple(value for _, _, value in scan.items), not scan.hard and not scan.soft)
 
 
-def _read_spaced_together(text: str) -> WordReading:
+def _read_spaced_together(text: str, codes: Iterable[str] | None = None) -> WordReading:
     """Every spaced-script reader over one token list, a word read only once.
 
     Languages share words ("uno", "onze", "quinze", "seis"). A numeral a reader reads inside
     a longer numeral of another reader ("uno" in "treinta y uno", "onze" in
     "soixante-et-onze") belongs to that longer numeral and is dropped; equal spans stay (the
     values then agree or contradict). A part word one reader cannot place is excused when
-    another reader reads that token.
+    another reader reads that token. ``codes`` limit the readers (default: every one).
     """
 
     words = [token.word for token in _tokens(text)]
-    scans = [_scan(lexicon, words) for lexicon in _LEXICONS.values()]
+    wanted = frozenset(_LEXICONS if codes is None else codes)
+    scans = [_scan(lexicon, words) for code, lexicon in _LEXICONS.items() if code in wanted]
     spans = [(start, end) for scan in scans for start, end, _ in scan.items]
 
     def inside(start: int, end: int) -> bool:
@@ -1359,6 +1370,12 @@ WORD_READERS: Final[Mapping[str, Callable[[str], WordReading]]] = MappingProxyTy
 )
 
 
+def enabled_numeral_languages() -> tuple[str, ...]:
+    """The word-numeral readers that run (``configs/languages/numerals.json``)."""
+
+    return active_numeral_languages(frozenset(WORD_READERS)).enabled_languages
+
+
 def phrase_value(code: str, words: Sequence[str]) -> int | None:
     """The value of ``words`` when they are exactly one numeral of a spaced language, else None.
 
@@ -1378,7 +1395,8 @@ def numeral_prefix(code: str, text: str) -> tuple[int, int] | None:
     Korean, Japanese and Thai write numeral and counter without a space, so the claim reader
     needs the numeral's end. Korean reads a determiner form ("han", "du", "yeol") only before a
     counter and no ordinal or multiple (``korean_numeral``, as the word reader). Japanese
-    reads the native series, Thai any table spelling.
+    reads the native series, Thai any table spelling. Every language types a claim,
+    enabled or not: an untyped claim would demand nothing, a typed one is verified.
     """
 
     if code == "ko":
@@ -1441,20 +1459,28 @@ def read_word_numerals(text: str) -> WordReading:
     The values are those of every reader; the reading is complete only when every reader's
     is. The spaced-script readers share one token pass (``_read_spaced_together``); the
     Thai, Korean and Japanese readers work on their own script. A reader that reads nothing
-    contributes nothing.
+    contributes nothing. A language outside ``enabled_languages`` is read all the same, but
+    a value only it (or a longer numeral it owns) reads makes the reading incomplete: the
+    count is then unverified, never partial.
     """
 
+    enabled = frozenset(enabled_numeral_languages())
     spaced = _read_spaced_together(text)
     values = list(spaced.values)
     complete = (
         spaced.complete and _CHAR_MULTIPLIER.search(unicodedata.normalize("NFKC", text)) is None
     )
+    if not frozenset(_LEXICONS) <= enabled:
+        restricted = _read_spaced_together(text, enabled & frozenset(_LEXICONS))
+        complete = (
+            complete and restricted.complete and sorted(restricted.values) == sorted(spaced.values)
+        )
     for code, reader in WORD_READERS.items():
         if code in _LEXICONS:
             continue
         reading = reader(text)
         values.extend(reading.values)
-        complete = complete and reading.complete
+        complete = complete and reading.complete and (code in enabled or not reading.values)
     return WordReading(tuple(values), complete)
 
 
@@ -1466,6 +1492,7 @@ __all__ = [
     "THAI_SCALES",
     "WORD_READERS",
     "WordReading",
+    "enabled_numeral_languages",
     "fold_text",
     "korean_numeral",
     "mask_foreign_numeral_runs",

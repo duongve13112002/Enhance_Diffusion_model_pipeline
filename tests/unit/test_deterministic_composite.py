@@ -85,6 +85,7 @@ def _strategy(
         max_final_bytes=max_bytes,
         max_image_pixels=PIXEL_BOUND,
         candidate_color_metadata=color,
+        restore_resample="bicubic",
     )
 
 
@@ -633,6 +634,7 @@ def test_strategy_validation_is_explicit() -> None:
             max_final_bytes=None,
             max_image_pixels=None,
             candidate_color_metadata=None,
+            restore_resample=None,
         )
     with pytest.raises(ValueError, match="native_only"):
         replace(NATIVE_ONLY_PRESERVATION, candidate_color_metadata=CandidateColorMetadata.UNTAGGED)

@@ -50,7 +50,6 @@ from image_correction.wp8_contracts import (
 from image_correction.wp8_evaluation import wp8_policy
 from image_correction.wp8_grounding import (
     ACCEPTED_PLACEMENT_REVISION,
-    ANCHOR_HOST_MIN_IOU,
     ANNOTATION_MISSING,
     ASSESSMENT_FAILED,
     CONTINUATION_SEPARATE_FREEZE,
@@ -75,6 +74,7 @@ from image_correction.wp8_grounding import (
     union_overlap_area,
 )
 from image_correction.wp8_live import MAX_PLAN_BUNDLE_BYTES
+from tests.config_factories import make_requirement_planner_service
 
 PROPERTY = settings(database=None, derandomize=True, deadline=None, max_examples=200)
 ACCEPTED = C2Settings(
@@ -85,6 +85,7 @@ ACCEPTED = C2Settings(
 BLOCKED = C2Settings(
     disposition="blocked", accepted_revision=None, initial_placement_policy="review_required"
 )
+
 TABLE = [0.1, 0.5, 0.9, 0.95]
 
 
@@ -110,6 +111,7 @@ def annotation_payload(**changes: Any) -> dict[str, Any]:
             "min_box_area_fraction": 0.001,
             "max_box_area_fraction": 0.25,
             "max_occlusion_fraction": 0.2,
+            "anchor_host_min_iou": 0.9,
         },
     }
     payload.update(changes)
@@ -159,7 +161,6 @@ def criteria(prop: PlacementProposal, note: GroundingAnnotation) -> dict[str, An
 def test_protocol_copies_equal_the_merged_c2_code() -> None:
     assert tuple(item.value for item in PlacementCode) == PLACEMENT_WIRE_CODES
     assert observation_audit.PLACEMENT_REVISION == ACCEPTED_PLACEMENT_REVISION
-    assert observation_audit.HOST_MATCH_MIN_IOU == ANCHOR_HOST_MIN_IOU
     assert wp8_grounding.c2_code_revision() == ACCEPTED_PLACEMENT_REVISION
 
 
@@ -225,7 +226,8 @@ async def v08_planning_evidence(
         [*placement_tests._scripted_cat_calls(), json.dumps(placement_tests.cat_reply())]
     )
     coordinator = RequirementAuditCoordinator(
-        planner=TrustedLedgerPlanner(
+        planner=make_requirement_planner_service(
+            TrustedLedgerPlanner,
             min_blocking_uncovered_run_units=1,
             max_uncovered_unit_fraction=0.34,
             include_source_image=False,
@@ -368,10 +370,30 @@ def test_annotation_is_strict_and_consistent() -> None:
     with pytest.raises(ValueError):
         annotation(recorded_at="2026-10-03T12:00:00")
     for thresholds in (
-        {"min_box_area_fraction": 0.3, "max_box_area_fraction": 0.2, "max_occlusion_fraction": 0.1},
-        {"min_box_area_fraction": 0.0, "max_box_area_fraction": 0.2, "max_occlusion_fraction": 0.1},
-        {"min_box_area_fraction": 0.1, "max_box_area_fraction": 0.2, "max_occlusion_fraction": 1.5},
-        {"min_box_area_fraction": 1, "max_box_area_fraction": 0.2, "max_occlusion_fraction": 0.1},
+        {
+            "min_box_area_fraction": 0.3,
+            "max_box_area_fraction": 0.2,
+            "max_occlusion_fraction": 0.1,
+            "anchor_host_min_iou": 0.9,
+        },
+        {
+            "min_box_area_fraction": 0.0,
+            "max_box_area_fraction": 0.2,
+            "max_occlusion_fraction": 0.1,
+            "anchor_host_min_iou": 0.9,
+        },
+        {
+            "min_box_area_fraction": 0.1,
+            "max_box_area_fraction": 0.2,
+            "max_occlusion_fraction": 1.5,
+            "anchor_host_min_iou": 0.9,
+        },
+        {
+            "min_box_area_fraction": 1,
+            "max_box_area_fraction": 0.2,
+            "max_occlusion_fraction": 0.1,
+            "anchor_host_min_iou": 0.9,
+        },
     ):
         with pytest.raises(ValueError):
             annotation(thresholds=thresholds)
@@ -468,7 +490,7 @@ def test_each_criterion_fails_closed(
 
 def test_an_ambiguous_anchor_host_exempts_nothing() -> None:
     twin = [0.1, 0.5, 0.9, 0.94]
-    assert box_iou(tuple(twin), tuple(TABLE)) >= ANCHOR_HOST_MIN_IOU  # type: ignore[arg-type]
+    assert box_iou(tuple(twin), tuple(TABLE)) >= 0.9  # type: ignore[arg-type]
     note = annotation(
         kept_objects=[
             {"object_id": "table", "named": True, "box": TABLE},
@@ -487,6 +509,7 @@ def test_occlusion_bound_counts_the_exempt_host() -> None:
             "min_box_area_fraction": 0.001,
             "max_box_area_fraction": 0.25,
             "max_occlusion_fraction": 0.01,
+            "anchor_host_min_iou": 0.9,
         }
     )
     result = assess_proposal(proposal(), note)
@@ -699,3 +722,35 @@ def test_kept_criterion_fails_whenever_a_non_host_object_is_touched(
     prop = proposal(relation=None, host_box=None, instance_boxes=[list(prop_box)])
     kept = criteria(prop, note)["kept"]
     assert kept.passed == (box_intersection(prop_box, kept_box) == 0.0)
+
+
+@pytest.mark.parametrize("bad", [0.0, 1.5, -0.1, float("nan")])
+def test_anchor_host_iou_bound_is_required_and_bounded(bad: float) -> None:
+    payload = annotation_payload()
+    payload["thresholds"]["anchor_host_min_iou"] = bad
+    with pytest.raises(ValueError):
+        parse_annotation(json.dumps(payload).encode())
+    del payload["thresholds"]["anchor_host_min_iou"]
+    with pytest.raises(ValueError):
+        parse_annotation(json.dumps(payload).encode())
+
+
+def test_recorded_anchor_host_iou_decides_the_exempt_host() -> None:
+    twin = [0.1, 0.5, 0.9, 0.94]
+    kept = [
+        {"object_id": "table", "named": True, "box": TABLE},
+        {"object_id": "tablecloth", "named": False, "box": twin},
+    ]
+    loose = criteria(proposal(), annotation(kept_objects=kept))["kept"]
+    assert loose.measured["anchor_host_candidates"] == 2
+    strict = annotation(
+        kept_objects=kept,
+        thresholds={
+            "min_box_area_fraction": 0.001,
+            "max_box_area_fraction": 0.25,
+            "max_occlusion_fraction": 0.2,
+            "anchor_host_min_iou": 0.99,
+        },
+    )
+    tight = criteria(proposal(), strict)["kept"]
+    assert tight.measured["anchor_host_candidates"] == 1

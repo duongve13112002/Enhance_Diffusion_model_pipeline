@@ -27,6 +27,7 @@ from image_correction.flux2_reference_smoke import (
     _validate_prompt_seed,
     run_probe,
 )
+from tests.config_factories import make_flux2_backend_config
 from tests.support.module_view import ModuleView
 
 
@@ -148,7 +149,7 @@ def _child_launch(project_tmp: Path) -> tuple[Path, Path]:
     components.mkdir(parents=True)
     transformer.write_bytes(b"test-owned transformer")
     encoder.write_bytes(b"test-owned encoder")
-    backend = Flux2BackendConfig(
+    backend = make_flux2_backend_config(
         allow_tf32=False,
         prompt_max_tokens=512,
         project_root=root,

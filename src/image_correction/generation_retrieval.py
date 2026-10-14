@@ -73,6 +73,7 @@ from image_correction.knowledge_auto_bundles import (
     AutoBundleRequest,
 )
 from image_correction.knowledge_contracts import canonical_json_bytes
+from image_correction.language_tables import active_keyword_gate_tables
 from image_correction.prompts import PromptEnvelope, PromptRole
 from image_correction.reference_prompt_compiler import reference_subject
 from image_correction.requirement_ledger import RequirementLedger
@@ -94,11 +95,9 @@ _LEDGERS_BINDING = "generation-keyword-ledgers-v1"
 # Protocol-bound: exclusion reason of a caller-enhanced keyword that names an object the
 # original prompt negates.
 NEGATED_IN_ORIGINAL = "negated_in_original"
-# Safety-bound heuristic: words kept apart from the plural strip, and English function
-# words (articles, prepositions, pronouns) ignored, so "of" never makes two texts overlap.
-_MIN_PLURAL_WORD = 3
-# Safety-bound: shortest word that also overlaps a denied word it begins or ends.
-_MIN_AFFIX_WORD = 3
+# Safety-bound heuristic: English function words (articles, prepositions, pronouns) are
+# ignored, so "of" never makes two texts overlap. The plural-strip and affix minima are
+# configurable (R-255, ``configs/languages/keyword_gate.json`` ``retrieval``).
 _IGNORED_WORDS = ENGLISH_FUNCTION_WORDS
 _WORD = re.compile(r"\w+")
 # Protocol-bound code of a client whose principal is not the generation principal.
@@ -481,7 +480,9 @@ def _words(folded: str) -> frozenset[str]:
     """Content words of a folded text; plural -s is stripped, function words are ignored."""
 
     return frozenset(
-        word[:-1] if len(word) > _MIN_PLURAL_WORD and word.endswith("s") else word
+        word[:-1]
+        if len(word) > active_keyword_gate_tables().min_plural_word and word.endswith("s")
+        else word
         for word in _WORD.findall(folded)
         if word not in _IGNORED_WORDS
     )
@@ -508,8 +509,9 @@ def _word_overlaps(word: str, denied: frozenset[str]) -> bool:
 
     if word in denied:
         return True
-    return len(word) >= _MIN_AFFIX_WORD and any(
-        len(other) >= _MIN_AFFIX_WORD
+    minimum = active_keyword_gate_tables().min_affix_word
+    return len(word) >= minimum and any(
+        len(other) >= minimum
         and (
             other.startswith(word)
             or other.endswith(word)

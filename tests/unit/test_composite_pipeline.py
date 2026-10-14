@@ -105,6 +105,7 @@ def _strategy(
         max_final_bytes=BYTE_BOUND,
         max_image_pixels=PIXEL_BOUND,
         candidate_color_metadata=color,
+        restore_resample="bicubic",
     )
 
 

@@ -48,6 +48,7 @@ from image_correction.requirement_planner import (
 )
 from image_correction.requirement_reconciliation import reconcile_qwen_observations
 from image_correction.reviewed_ledger import reviewed_negative_scope
+from tests.config_factories import make_requirement_planner_service
 from tests.unit.claude_fixtures import FakeClient, client, message, profile, settings
 from tests.unit.test_requirement_planner import ScriptedProvider, invocation
 
@@ -624,7 +625,7 @@ def test_unknown_ledger_version_is_rejected() -> None:
 
 
 def planner_service(provider: Any, *, repair: int = 0) -> RequirementPlannerService:
-    return RequirementPlannerService(
+    return make_requirement_planner_service(
         qwen=provider,
         include_source_image=False,
         max_atomic_excerpt_units=4,

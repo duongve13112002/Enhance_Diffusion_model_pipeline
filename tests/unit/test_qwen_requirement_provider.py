@@ -35,10 +35,10 @@ from image_correction.requirement_planner import (
     PlannerProviderKind,
     PlannerServiceDecision,
     RenderedPlannerPrompt,
-    RequirementPlannerService,
     RequirementPlanningInvocation,
     render_requirement_planner_prompt,
 )
+from tests.config_factories import make_requirement_planner_service
 from tests.support.module_view import ModuleView
 
 _IMAGE = b"\x89PNG\r\n\x1a\nqwen-requirement-provider-image"
@@ -347,7 +347,7 @@ async def test_parallel_qwen_failure_codes_are_fixed_private_and_request_isolate
         client_context=context,
         request_timeout_seconds=1.0,
     )
-    service = RequirementPlannerService(
+    service = make_requirement_planner_service(
         min_blocking_uncovered_run_units=1,
         max_uncovered_unit_fraction=0.34,
         include_source_image=False,
@@ -494,7 +494,7 @@ async def test_managed_startup_failure_becomes_redacted_review_evidence() -> Non
         client_context=context,
         request_timeout_seconds=1.0,
     )
-    service = RequirementPlannerService(
+    service = make_requirement_planner_service(
         min_blocking_uncovered_run_units=1,
         max_uncovered_unit_fraction=0.34,
         include_source_image=False,
@@ -540,7 +540,7 @@ async def test_planner_deadline_cancels_qwen_and_exits_context_before_returning(
         client_context=context,
         request_timeout_seconds=1.0,
     )
-    service = RequirementPlannerService(
+    service = make_requirement_planner_service(
         min_blocking_uncovered_run_units=1,
         max_uncovered_unit_fraction=0.34,
         include_source_image=False,
@@ -634,7 +634,7 @@ async def test_managed_start_request_and_release_fit_absolute_deadline(
         request_timeout_seconds=1.0,
         cleanup_reserve_seconds=0.25,
     )
-    service = RequirementPlannerService(
+    service = make_requirement_planner_service(
         min_blocking_uncovered_run_units=1,
         max_uncovered_unit_fraction=0.34,
         include_source_image=False,

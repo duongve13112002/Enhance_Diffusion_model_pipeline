@@ -5,6 +5,33 @@
 # Live status: not_run (no external endpoint exists).
 schema_version: "0.5"
 segmentation:
+  # R-255: declared explicitly (formerly a source default).
+  backend: transformers_sam3
+  deployment_mode: managed_local
+  base_url: http://127.0.0.1:8090/v1
+  allow_remote_endpoint: false
+  service_api_key_file: null
+  artifact_repository: facebook/sam3
+  artifact_revision: 3c879f39826c281e95690f02c7821c4de09afae7
+  artifact_manifest_path: ./configs/artifacts/sam3-facebook-3c879f39826c281e95690f02c7821c4de09afae7.json
+  model_snapshot_path: ./models/sam3/facebook-sam3-3c879f39826c281e95690f02c7821c4de09afae7
+  device: cuda
+  dtype: bfloat16
+  attention_backend: sdpa
+  instance_threshold: 0.5
+  mask_threshold: 0.5
+  reuse_vision_features: true
+  max_queries_per_request: 16
+  max_query_bytes: 4096
+  gpu_ids: [0]
+  gpu_count: 1
+  max_gpu_workers: 1
+  max_cpu_workers: 1
+  worker_shutdown_seconds: 2.0
+  worker_kill_seconds: 2.0
+  worker_max_frame_bytes: 134217728
+  worker_max_response_bytes: 134217728
+  worker_cpu_threads: 1
   allow_tf32: false
   # Default loopback HTTP endpoint; no custom CA trust.
   tls_ca_bundle_file: null
@@ -159,6 +186,7 @@ requirement_planner:
   gemini_call_ledger_path: ./.tmp/gemini-call-ledger.sqlite3
   gemini_ledger_busy_timeout_ms: 5000
   gemini_planner_logical_call_limit: 6
+  gemini_reference_evidence_logical_call_limit: 6
   max_attempts: 4
   gemini_fallback:
     enabled: false
@@ -231,3 +259,16 @@ vlm:
 policy:
   preservation_mode: semantic
   allow_global_edit: false
+# R-255: execution topology declared explicitly (formerly a source default).
+execution:
+  strategy: dynamic_queue
+  gpu_ids: [0]
+  gpu_count: 1
+  max_gpu_workers: 1
+  max_concurrent_requests: 1
+  max_edit_rounds: 1
+  max_extra_vlm_calls: 1
+  resource_residency: unload_when_idle
+  idle_grace_seconds: 0
+  allow_warm_pool: false
+  save_artifacts: true

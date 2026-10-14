@@ -85,15 +85,12 @@ class GeminiFlashLitePlannerSettings(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
-    model_id: Literal["gemini-3.1-flash-lite"] = GEMINI_FLASH_LITE_PLANNER_MODEL
-    secret_path: str = Field(default=".secrets/gemini.api-key", min_length=1, max_length=512)
-    timeout_seconds: StrictFloat = Field(default=120.0, gt=0.0, le=600.0)
-    max_response_bytes: StrictInt = Field(
-        default=MAX_PLANNER_RESPONSE_BYTES,
-        ge=1,
-        le=MAX_PLANNER_RESPONSE_BYTES,
-    )
-    sampling_temperature: StrictFloat | None = Field(default=None, ge=0.0, le=2.0)
+    # Artifact-bound: the only planner model this adapter admits.
+    model_id: Literal["gemini-3.1-flash-lite"]
+    secret_path: str = Field(min_length=1, max_length=512)
+    timeout_seconds: StrictFloat = Field(gt=0.0, le=600.0)
+    max_response_bytes: StrictInt = Field(ge=1, le=MAX_PLANNER_RESPONSE_BYTES)
+    sampling_temperature: StrictFloat | None = Field(ge=0.0, le=2.0)
     response_format_mode: Literal["provider_json_schema", "prompt_only"]
     max_output_tokens: StrictInt = Field(ge=1, le=65_536)
 

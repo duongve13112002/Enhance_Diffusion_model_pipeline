@@ -34,10 +34,10 @@ from image_correction.config import (
 from image_correction.local_editor import (
     EditorWorkItem,
     LocalEditorError,
-    SdxlBackendConfig,
     SdxlDiffusersBackend,
 )
 from image_correction.paths import ProjectPaths
+from tests.config_factories import make_sdxl_backend_config
 from tests.support.precision import precision_backends
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -370,7 +370,7 @@ def test_worker_launch_reconstructs_the_negative_prompt(project_tmp: Path) -> No
     wire = json.loads(json.dumps({**asdict(config), "project_root": str(project_tmp)}, default=str))
     wire["project_root"] = Path(wire["project_root"])
     wire["snapshot_path"] = Path(wire["snapshot_path"])
-    assert SdxlBackendConfig(**wire).negative_prompt == NEGATIVE
+    assert make_sdxl_backend_config(**wire).negative_prompt == NEGATIVE
 
 
 def test_a_reference_route_requires_a_position_indexed_projection() -> None:

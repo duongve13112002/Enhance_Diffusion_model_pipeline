@@ -11,7 +11,6 @@ import pytest
 
 import image_correction.llama_build as build_module
 from image_correction.llama_build import (
-    LlamaBuildConfig,
     LlamaBuildError,
     LlamaSourceBuilder,
 )
@@ -25,6 +24,7 @@ from image_correction.model_artifacts import (
     RuntimeOperatingSystem,
 )
 from image_correction.paths import ProjectPaths
+from tests.config_factories import make_llama_build_config
 
 WINDOWS_CUDA = ArtifactPlatform(
     RuntimeOperatingSystem.WINDOWS,
@@ -46,13 +46,13 @@ def _root(project_tmp: Path) -> Path:
 
 def test_build_config_rejects_invalid_cuda_and_resource_values() -> None:
     with pytest.raises(ValueError):
-        LlamaBuildConfig(WINDOWS_CUDA, parallel_jobs=0)
+        make_llama_build_config(WINDOWS_CUDA, parallel_jobs=0)
     with pytest.raises(ValueError):
-        LlamaBuildConfig(WINDOWS_CUDA, timeout_seconds=10)
+        make_llama_build_config(WINDOWS_CUDA, timeout_seconds=10)
     with pytest.raises(ValueError):
-        LlamaBuildConfig(WINDOWS_CUDA, cuda_architectures=("sm_90",))
+        make_llama_build_config(WINDOWS_CUDA, cuda_architectures=("sm_90",))
     with pytest.raises(ValueError):
-        LlamaBuildConfig(
+        make_llama_build_config(
             ArtifactPlatform(
                 RuntimeOperatingSystem.LINUX,
                 RuntimeArchitecture.X86_64,
@@ -70,7 +70,7 @@ def test_builder_rejects_cross_platform_profile(
     monkeypatch.setattr(build_module.platform, "machine", lambda: "x86_64")
 
     with pytest.raises(LlamaBuildError, match="does not match"):
-        LlamaSourceBuilder(ProjectPaths(_root(project_tmp)), LlamaBuildConfig(WINDOWS_CUDA))
+        LlamaSourceBuilder(ProjectPaths(_root(project_tmp)), make_llama_build_config(WINDOWS_CUDA))
 
 
 def test_linux_cuda_build_uses_pinned_source_and_project_local_outputs(
@@ -114,7 +114,7 @@ def test_linux_cuda_build_uses_pinned_source_and_project_local_outputs(
 
     result = LlamaSourceBuilder(
         ProjectPaths(root),
-        LlamaBuildConfig(
+        make_llama_build_config(
             LINUX_CUDA,
             allow_network=True,
             parallel_jobs=4,
@@ -139,7 +139,7 @@ def test_linux_cuda_build_uses_pinned_source_and_project_local_outputs(
 
     reused = LlamaSourceBuilder(
         ProjectPaths(root),
-        LlamaBuildConfig(LINUX_CUDA),
+        make_llama_build_config(LINUX_CUDA),
         command_runner=lambda *_args: pytest.fail("exact promoted runtime should be reused"),
     ).build()
     assert reused.reused
@@ -158,7 +158,7 @@ def test_source_build_requires_explicit_network_permission(
     with pytest.raises(LlamaBuildError, match="network is disabled"):
         LlamaSourceBuilder(
             ProjectPaths(root),
-            LlamaBuildConfig(WINDOWS_CUDA),
+            make_llama_build_config(WINDOWS_CUDA),
             command_runner=lambda *_args: None,
         ).build()
 
@@ -203,7 +203,7 @@ def test_builder_reports_missing_tool_and_invalid_build_output(
     monkeypatch.setattr(build_module.platform, "system", lambda: "Windows")
     monkeypatch.setattr(build_module.platform, "machine", lambda: "AMD64")
     monkeypatch.setattr(build_module.shutil, "which", lambda _executable: None)
-    builder = LlamaSourceBuilder(ProjectPaths(root), LlamaBuildConfig(WINDOWS_CUDA))
+    builder = LlamaSourceBuilder(ProjectPaths(root), make_llama_build_config(WINDOWS_CUDA))
     with pytest.raises(LlamaBuildError, match="tool"):
         builder.build()
 
@@ -226,7 +226,7 @@ def test_cpu_source_configuration_disables_cuda(
     )
     monkeypatch.setattr(build_module.platform, "system", lambda: "Linux")
     monkeypatch.setattr(build_module.platform, "machine", lambda: "x86_64")
-    builder = LlamaSourceBuilder(ProjectPaths(root), LlamaBuildConfig(profile))
+    builder = LlamaSourceBuilder(ProjectPaths(root), make_llama_build_config(profile))
     command = builder._configure_command(root / ".cache/source", root / "build/runtime")
 
     assert "-DGGML_CUDA=OFF" in command

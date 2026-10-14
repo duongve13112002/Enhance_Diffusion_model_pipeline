@@ -22,6 +22,7 @@ from image_correction.automatic_review import (
     record_automatic_pass,
     settle_automatic_exit,
 )
+from image_correction.contracts import require_supported_cloud_logical_calls
 from image_correction.correction_jobs import (
     PLACEMENT_REPLAN_REQUIRED,
     AutoReferenceRevokedError,
@@ -305,16 +306,14 @@ class CandidateCoordinatorSettings:
     retry_ambiguous_outcomes: bool
     gpu_ids: tuple[int, ...]
     max_gpu_workers: int
+    # R-255: both come from the validated profile; no source default (decisions 287a, 304).
+    placement_fallback: str
+    relative_count_method: str
     allow_global_edit: bool = False
     # Safety-bound: absent means a global edit is never passed automatically (rule 5).
     automatic_global_pass: str | None = None
     # Safety-bound: absent means a final count is never attested by the verifier (G17).
     automatic_count_pass: str | None = None
-    # Decision 287a: ``primary_only`` keeps an ADD placement job on the first route.
-    placement_fallback: str = "primary_only"
-    # Safety-bound: absent means a relative COUNT is never attested (decision 304, method A);
-    # the runtime mapping always passes the configured method.
-    relative_count_method: str = "unverified"
     # R-073: the verified, passing qualification report of the verifier route in use; it is
     # required by, and only allowed with, ``count_verified`` (R3-COUNT-VERIFIER-QUAL).
     count_qualification: QualifiedCountRoute | None = None
@@ -373,8 +372,7 @@ class CandidateCoordinatorSettings:
             raise ValueError("candidate shutdown timeout must fit inside its stage timeout")
         if self.support_timeout_seconds >= self.candidate_timeout_seconds:
             raise ValueError("support timeout must fit inside candidate timeout")
-        if type(self.max_editor_logical_calls) is not int or self.max_editor_logical_calls != 1:
-            raise ValueError("each cloud editor route permits one logical call")
+        require_supported_cloud_logical_calls("cloud editor", self.max_editor_logical_calls)
         if (
             type(self.max_safe_transport_attempts) is not int
             or not 1 <= self.max_safe_transport_attempts <= 3
@@ -2522,6 +2520,7 @@ def candidate_settings_from_runtime(resolved: object) -> CandidateCoordinatorSet
         allow_global_edit=resolved.settings.policy.allow_global_edit,
         automatic_global_pass=correction.review.automatic_global_pass,
         automatic_count_pass=correction.review.automatic_count_pass,
+        # Safety-bound: no automatic ADD configured means no replan (decision 287a).
         placement_fallback=(
             "primary_only"
             if correction.review.automatic_add is None

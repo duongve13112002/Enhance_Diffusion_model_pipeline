@@ -31,6 +31,27 @@ WIRE_SCHEMA_VERSION_V06: Literal["0.6"] = "0.6"
 # allows no other fallback, so no sequence is longer. ``requirement_planner.max_attempts``
 # may lower it, never raise it.
 PLANNER_ATTEMPT_PROTOCOL_LIMIT = 4
+# Capability-bound (decision 322): the cloud planner fallback and each cloud editor route
+# execute one ledger-reserved logical call per job or candidate and have no multi-call loop,
+# so a configured count above this is refused by name instead of being accepted without
+# being consumed. Raise it only together with a route that really reserves and sends N calls.
+CLOUD_LOGICAL_CALLS_SUPPORTED = 1
+
+
+class CloudLogicalCallCapabilityError(ValueError):
+    """A configured cloud logical-call count exceeds what the route can really consume."""
+
+
+def require_supported_cloud_logical_calls(role: str, count: object) -> None:
+    if type(count) is not int or count < 1:
+        raise ValueError(f"{role} logical-call count must be a positive integer")
+    if count > CLOUD_LOGICAL_CALLS_SUPPORTED:
+        raise CloudLogicalCallCapabilityError(
+            f"{role} logical-call count {count} is not supported: the route executes at most "
+            f"{CLOUD_LOGICAL_CALLS_SUPPORTED} reserved logical call per job or candidate"
+        )
+
+
 _SAFE_RUN_SEGMENT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _WINDOWS_RESERVED_NAMES = {
     "CON",

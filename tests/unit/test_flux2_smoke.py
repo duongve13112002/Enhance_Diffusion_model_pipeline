@@ -20,7 +20,11 @@ from image_correction.flux2_editor import (
 )
 from image_correction.paths import ProjectPaths
 from image_correction.resource_envelope import DeviceMemory, HostMemory, ResourceInventory
-from tests.config_factories import gguf_package_identity, safetensors_package_identity
+from tests.config_factories import (
+    gguf_package_identity,
+    make_flux2_backend_config,
+    safetensors_package_identity,
+)
 from tests.support.precision import labelled_owner_marker
 
 FLUX_IDENTITY = gguf_package_identity("flux2_klein_native_mask")
@@ -45,7 +49,7 @@ def _backend(
             target.write_bytes(b"fixture")
         else:
             target.mkdir(exist_ok=True)
-    return Flux2BackendConfig(
+    return make_flux2_backend_config(
         prompt_max_tokens=512,
         project_root=root,
         component_snapshot_path=root / "models/components",

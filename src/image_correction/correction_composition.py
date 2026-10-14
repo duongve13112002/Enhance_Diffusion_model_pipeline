@@ -271,6 +271,7 @@ def preservation_strategy_from_settings(
         max_final_bytes=max_final_bytes,
         max_image_pixels=max_image_pixels,
         candidate_color_metadata=CandidateColorMetadata(settings.candidate_color_metadata),
+        restore_resample=settings.restore_resample,
         mask_dilation_px=settings.mask_dilation_px,
         max_resolution=settings.max_resolution,
     )

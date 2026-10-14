@@ -44,7 +44,6 @@ from image_correction.editor_contracts import (
 )
 from image_correction.editor_service import (
     EditorManagedService,
-    EditorServiceConfig,
     create_editor_app,
 )
 from image_correction.images_edit_endpoint import (
@@ -76,6 +75,7 @@ from image_correction.qwen_prompt_contract import (
     QwenPromptContract,
 )
 from image_correction.references import ReferenceRole
+from tests.config_factories import make_editor_service_config
 
 KEY = "images-edit-test-key-0123456789abcdef"
 BEARER = {"Authorization": f"Bearer {KEY}"}
@@ -246,7 +246,7 @@ def _service(
         return registry
 
     return EditorManagedService(
-        EditorServiceConfig(
+        make_editor_service_config(
             max_image_bytes=100_000,
             max_image_pixels=1_000_000,
             max_request_body_bytes=400_000,

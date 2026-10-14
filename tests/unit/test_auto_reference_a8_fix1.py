@@ -28,6 +28,7 @@ from image_correction.correction_jobs import (
     CorrectionJobStoreError,
     CorrectionStoreLimits,
 )
+from tests.config_factories import make_gemini_editor_settings
 from tests.support.module_view import ModuleView
 from tests.unit.test_auto_reference_a8 import WAIT, peer_for
 from tests.unit.test_auto_reference_authority import prepared_at
@@ -659,7 +660,7 @@ def test_gemini_pre_h_refusal_spends_no_reference_evidence_or_attempt(
     tmp_path, monkeypatch, failure
 ):
     from image_correction.gemini_call_ledger import GeminiCallLedger, GeminiCallRole
-    from image_correction.gemini_editor import GeminiEditorAdapter, GeminiEditorSettings
+    from image_correction.gemini_editor import GeminiEditorAdapter
     from image_correction.reference_prompt_compiler import compile_gemini_instruction
     from tests.sqlite_support import TEST_SQLITE_POLICY
     from tests.unit import test_gemini_editor as gemini
@@ -675,10 +676,12 @@ def test_gemini_pre_h_refusal_spends_no_reference_evidence_or_attempt(
         tmp_path / ".tmp/ledger.sqlite3",
         sqlite_policy=TEST_SQLITE_POLICY,
         reference_evidence_limit=1,
+        image_edit_limit=5,
+        planner_limit=6,
     )
     role = GeminiCallRole.REFERENCE_EVIDENCE
     adapter = GeminiEditorAdapter(
-        GeminiEditorSettings(),
+        make_gemini_editor_settings(),
         gemini.FakeSecretLoader(),
         ledger,
         client_factory=factory,

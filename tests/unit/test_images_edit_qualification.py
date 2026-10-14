@@ -113,7 +113,7 @@ from image_correction.paths import ProjectPaths
 from image_correction.private_flux_evaluation import FluxReferenceListenerService
 from image_correction.qwen21_editor import QWEN21_MODEL_ID
 from image_correction.runtime_pins import DIFFUSERS_RUNTIME_LABEL
-from tests.config_factories import copy_gguf_package_manifests
+from tests.config_factories import copy_gguf_package_manifests, make_editor_service_config
 
 pytestmark = pytest.mark.usefixtures("stub_served_runtime_metadata")
 
@@ -270,7 +270,7 @@ def _managed_service(
     service_class = EditorManagedService if not capped else FluxReferenceListenerService
     return service_class(
         service_config
-        or EditorServiceConfig(
+        or make_editor_service_config(
             max_image_bytes=100_000,
             max_image_pixels=1_000_000,
             max_request_body_bytes=400_000,

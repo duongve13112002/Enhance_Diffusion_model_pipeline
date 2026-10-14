@@ -52,7 +52,7 @@ The installed `image-correction` console entrypoint and `python -m image_correct
 - `doctor --project-root . --config configs/dev.yaml` validates the project environment/configured paths without reading credentials or loading models.
 - `service-info` returns the truthful unconfigured orchestrator contract with no claimed model, capability or quality evidence.
 - `qwen-bootstrap --project-root . --config <profile>` verifies the immutable Qwen/projector/runtime already present without network or credential use.
-- `qwen-bootstrap ... --download` permits the configured acquisition or source build for that command only. Add `--use-hf-token` only when Hugging Face authentication is required. Linux source builds also accept bounded `--build-jobs` and repeatable `--cuda-architecture` values.
+- `qwen-bootstrap ... --download` permits the configured acquisition or source build for that command only. Add `--use-hf-token` only when Hugging Face authentication is required. A Linux source build requires explicit `--build-jobs` and `--build-timeout-seconds` (no source default; the Vast bootstrap passes the host profile's `llama_build_jobs` and `llama_build_timeout_seconds`, 1800 in both committed profiles) and accepts repeatable `--cuda-architecture` values.
 - `qwen-live-smoke --fox-image <runs/...png> --car-image <runs/...png> --output-dir <runs/...>` starts the managed service, runs the same schema against two different images, writes private evidence and stops the server.
 - `qwen-audit-smoke --source-image <runs/...png> --original-prompt <text> --output-dir <runs/...>` runs one full V06 AuditPlan validation and stops the server.
 - `qwen-concurrency-smoke --first-image <runs/...png> --second-image <runs/...png> --output-dir <runs/...>` proves two image-bearing requests use shared leases and overlapping backend slots, then stops the server.
@@ -67,7 +67,7 @@ The installed `image-correction` console entrypoint and `python -m image_correct
     - `run --provider-schema-omit integer_enum,array_bounds,additional_properties` leaves those keyword groups out of the Gemini schema. It works only with `provider_json_schema`.
     - The groups are still checked locally on every arm, after its stage validator, and the manifest and evidence record the omission.
     - The 2026-09-26 probes showed that gemini-3.1-flash-lite rejects `minItems`/`maxItems` in the planner schema. They are now always local-only, and `array_bounds` no longer changes the request.
-  - **Ceiling.** `vlm_diagnostic.max_paid_calls` is at most 25 (user decisions 18, 47 and 48). The ledger counts across runs.
+  - **Ceiling.** `vlm_diagnostic.max_paid_calls` is a required profile value, at least 1 (25 in `configs/dev.yaml`; user decisions 18, 47 and 48). The ledger counts across runs.
   - **Stops.** A deterministic local failure (`local_request_error`, `local_transport_error`) also stops the run. An aborted run's manifest keeps every finished stage, so its call counts stay accurate.
 - `sam3-bootstrap --project-root . --config <profile>` verifies the exact Transformers snapshot offline. Add `--download --use-hf-token` only for an explicitly authorized gated acquisition.
 - `sam3-live-smoke --fixture-dir <runs/...> --output-dir <runs/...>` runs the generated semantic/concurrency matrix with continuous parent/child/GPU sampling and requires every compute generation to exit and be reaped.

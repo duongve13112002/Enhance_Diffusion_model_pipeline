@@ -113,6 +113,7 @@ requirement_planner:
   gemini_call_ledger_path: ./.tmp/gemini-call-ledger.sqlite3
   gemini_ledger_busy_timeout_ms: 5000
   gemini_planner_logical_call_limit: 6
+  gemini_reference_evidence_logical_call_limit: 6
   max_attempts: 4
   gemini_fallback:
     enabled: false
@@ -230,3 +231,16 @@ vlm:
 policy:
   preservation_mode: semantic
   allow_global_edit: false
+# R-255: execution topology declared explicitly (formerly a source default).
+execution:
+  strategy: dynamic_queue
+  gpu_ids: [0]
+  gpu_count: 1
+  max_gpu_workers: 1
+  max_concurrent_requests: 1
+  max_edit_rounds: 1
+  max_extra_vlm_calls: 1
+  resource_residency: unload_when_idle
+  idle_grace_seconds: 0
+  allow_warm_pool: false
+  save_artifacts: true

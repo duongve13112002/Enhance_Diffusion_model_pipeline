@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 import image_correction.sam3_artifacts as sam3_artifacts
-from image_correction.config import RuntimeSettings, resolve_runtime_settings
+from image_correction.config import resolve_runtime_settings
 from image_correction.model_artifacts import (
     ArtifactBootstrapper,
     ArtifactFile,
@@ -18,7 +18,11 @@ from image_correction.model_artifacts import (
 )
 from image_correction.paths import ProjectPaths
 from image_correction.sam3_artifacts import Sam3ArtifactError, verify_sam3_snapshot
-from tests.config_factories import managed_segmentation_settings, verification_settings
+from tests.config_factories import (
+    make_runtime_settings,
+    managed_segmentation_settings,
+    verification_settings,
+)
 
 
 class FixtureDownloader:
@@ -69,7 +73,7 @@ def _manifest() -> tuple[ArtifactManifest, dict[str, bytes]]:
 
 def _resolved(root: Path):
     return resolve_runtime_settings(
-        RuntimeSettings(
+        make_runtime_settings(
             verification=verification_settings("model"),
             profile="sam3-artifact-test",
             segmentation=managed_segmentation_settings(),

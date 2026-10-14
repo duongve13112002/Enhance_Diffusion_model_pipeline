@@ -35,6 +35,7 @@ from image_correction.generation_pipeline import (
     GeneratorLimits,
     PlanOutcome,
 )
+from image_correction.image_generation import MAX_CANDIDATES_PER_JOB
 from image_correction.requirement_ledger import RequirementLedger
 from image_correction.visual_verifier import VisualVerifierCall
 from tests.unit.generation_acceptance_doubles import (
@@ -65,6 +66,7 @@ RESEED = {
     "candidates_per_round": 2,
     "deadline_share": 0.75,
     "seed_policy": "next_candidate",
+    "max_seed_draws": 8,
 }
 
 
@@ -385,18 +387,36 @@ async def test_a_hosted_generator_is_never_reseeded(tmp_path: Path) -> None:
 
 def test_next_candidate_continues_after_the_planned_seeds() -> None:
     first = pipeline_module._reseed_first_seed
-    assert first("next_candidate", (0, 99), [(5, 2), (0, 2)], 3) == 7
-    assert first("next_candidate", None, [(5, 2)], 3) == 7
-    assert first("next_candidate", (0, 9), [(5, 2)], 3) == 7
-    assert first("next_candidate", (0, 9), [(5, 2)], 4) is None
+    assert first("next_candidate", (0, 99), [(5, 2), (0, 2)], 3, 8) == 7
+    assert first("next_candidate", None, [(5, 2)], 3, 8) == 7
+    assert first("next_candidate", (0, 9), [(5, 2)], 3, 8) == 7
+    assert first("next_candidate", (0, 9), [(5, 2)], 4, 8) is None
 
 
-def test_new_seed_without_room_or_range_is_refused() -> None:
+def test_new_seed_without_room_or_range_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The draw is scripted: with the real source, the last case misses its one free start in
+    # all 8 draws about 4% of the time.
+    monkeypatch.setattr(pipeline_module.secrets, "randbelow", lambda starts: starts - 1)
     first = pipeline_module._reseed_first_seed
-    assert first("new_seed", None, [(0, 2)], 2) is None
-    assert first("new_seed", (0, 3), [(0, 2)], 3) is None
-    assert first("new_seed", (0, 1), [(0, 2)], 1) is None
-    assert first("new_seed", (0, 3), [(0, 2)], 2) == 2
+    assert first("new_seed", None, [(0, 2)], 2, 8) is None
+    assert first("new_seed", (0, 3), [(0, 2)], 3, 8) is None
+    assert first("new_seed", (0, 1), [(0, 2)], 1, 8) is None
+    assert first("new_seed", (0, 3), [(0, 2)], 2, 8) == 2
+
+
+def test_new_seed_draw_budget_is_the_configured_count(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Range (0, 9) with seeds 0-1 used and size 2: starts 0 and 1 collide, start 2+ is free.
+    draws: list[int] = []
+
+    def scripted(starts: int) -> int:
+        draws.append(starts)
+        return 0 if len(draws) < 3 else 5
+
+    monkeypatch.setattr(pipeline_module.secrets, "randbelow", scripted)
+    first = pipeline_module._reseed_first_seed
+    assert first("new_seed", (0, 9), [(0, 2)], 2, 2) is None and len(draws) == 2
+    draws.clear()
+    assert first("new_seed", (0, 9), [(0, 2)], 2, 3) == 5 and len(draws) == 3
 
 
 @given(
@@ -410,7 +430,7 @@ def test_a_planned_round_is_inside_the_range_and_disjoint(
     low: int, span: int, size: int, used: list[tuple[int, int]], policy: str
 ) -> None:
     high = low + span
-    first = pipeline_module._reseed_first_seed(policy, (low, high), used, size)
+    first = pipeline_module._reseed_first_seed(policy, (low, high), used, size, 8)
     if first is None:
         return
     assert first + size - 1 <= high
@@ -504,12 +524,22 @@ def test_count_shortfall_only_refuses_another_type() -> None:
 
 def test_every_field_takes_a_non_default_override() -> None:
     settings = reseed_settings(
-        {"max_rounds": 3, "candidates_per_round": 5, "deadline_share": 1.0},
+        {
+            "max_rounds": 9,
+            "candidates_per_round": 100,
+            "deadline_share": 1.0,
+            "max_seed_draws": 50,
+        },
         deadlines=SHORT,
     )
     reseed = settings.count_reseed
     assert reseed is not None
-    assert (reseed.max_rounds, reseed.candidates_per_round, reseed.deadline_share) == (3, 5, 1.0)
+    assert (
+        reseed.max_rounds,
+        reseed.candidates_per_round,
+        reseed.deadline_share,
+        reseed.max_seed_draws,
+    ) == (9, 100, 1.0, 50)
     fresh = reseed_settings({"seed_policy": "new_seed"}).count_reseed
     assert fresh is not None and fresh.seed_policy == "new_seed"
 
@@ -527,11 +557,15 @@ def test_a_missing_field_is_refused(field: str) -> None:
         ("enabled", "yes"),
         ("enabled", 1),
         ("max_rounds", 0),
-        ("max_rounds", 5),
+        ("max_rounds", MAX_CANDIDATES_PER_JOB + 1),
         ("max_rounds", True),
         ("max_rounds", 1.0),
         ("candidates_per_round", 0),
-        ("candidates_per_round", 65),
+        ("candidates_per_round", MAX_CANDIDATES_PER_JOB + 1),
+        ("max_seed_draws", 0),
+        ("max_seed_draws", MAX_CANDIDATES_PER_JOB + 1),
+        ("max_seed_draws", True),
+        ("max_seed_draws", 1.0),
         ("deadline_share", 0.0),
         ("deadline_share", 1.5),
         ("deadline_share", math.nan),

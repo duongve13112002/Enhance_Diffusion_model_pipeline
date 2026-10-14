@@ -79,6 +79,7 @@ from image_correction.requirement_planner import (
     RequirementPlanningResult,
     render_requirement_planner_prompt,
 )
+from tests.config_factories import make_requirement_planner_service
 from tests.unit.claude_fixtures import FakeClient as ClaudeFakeClient
 from tests.unit.claude_fixtures import client as claude_client
 from tests.unit.claude_fixtures import message as claude_message
@@ -136,7 +137,7 @@ def make_service(
     max_concurrency: int = 2,
     max_queue_size: int = 8,
 ) -> RequirementPlannerService:
-    return RequirementPlannerService(
+    return make_requirement_planner_service(
         qwen=qwen,
         fallback=fallback,
         fallback_enabled=fallback is not None,
@@ -428,7 +429,8 @@ def test_plan_generation_prompt_rejects_unbound_ledger() -> None:
             return await super().plan(other)
 
     for mode in ("other_id", "other_text", "enhanced_identity"):
-        service = Substituting(
+        service = make_requirement_planner_service(
+            Substituting,
             qwen=EchoProvider(),
             max_atomic_excerpt_units=4,
             min_blocking_uncovered_run_units=1,

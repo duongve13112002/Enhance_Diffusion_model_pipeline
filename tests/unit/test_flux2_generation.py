@@ -34,7 +34,6 @@ from image_correction.config import LocalEditorSettings, load_runtime_settings
 from image_correction.editor_contracts import EditRequest
 from image_correction.editor_service import (
     EditorManagedService,
-    EditorServiceConfig,
     create_editor_app,
 )
 from image_correction.flux2_image_backend import Flux2ImageBackend
@@ -55,6 +54,7 @@ from image_correction.managed_service_server import (
     generation_listener_digest,
     global_edit_listener_projection,
 )
+from tests.config_factories import make_editor_service_config
 from tests.support.precision import precision_backends
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -428,7 +428,7 @@ def service(core: Flux2ImageBackend, *, workers: int = 1) -> EditorManagedServic
         return registry
 
     return EditorManagedService(
-        EditorServiceConfig(
+        make_editor_service_config(
             max_image_bytes=100_000,
             max_image_pixels=4096,
             max_request_body_bytes=400_000,

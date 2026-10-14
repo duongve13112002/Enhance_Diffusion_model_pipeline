@@ -22,9 +22,6 @@ from pydantic import (
 
 from image_correction.sqlite_driver import SqlitePolicy
 
-# Safety-bound: decision 189 and the PM error-stop policy.
-CLAUDE_SUCCESS_CEILING = 60
-CLAUDE_ERROR_CEILING = 20
 # Artifact-bound SDK identity verified before every dispatch.
 CLAUDE_SDK_VERSION = "1.12.1"
 CLAUDE_RUNTIME_REVISION = "anthropic-1.12.1"
@@ -33,15 +30,14 @@ CLAUDE_PROVIDER_ID = "claude-api"
 # Evaluation roles (decision 189): lifetime budgets bound into the ledger budget hash.
 ClaudeRole = Literal["planner", "audit", "verification"]
 CLAUDE_ROLES: tuple[ClaudeRole, ...] = ("planner", "audit", "verification")
-# Escalation (decision 236). Safety-bound: the only admitted model and the user's caps;
-# raising a cap needs the user's instruction, never a profile edit alone.
+# Escalation (decision 236). Safety-bound: the only admitted model. Every call count, error
+# stop and the rolling window length are the user's configured values (decisions 312c, 314(1),
+# R-254), not source constants: the budget and ledger fields below have no default and no
+# upper bound; the USD guard is the spend cap.
 CLAUDE_ESCALATION_MODEL_ID = "claude-haiku-5-5"
-CLAUDE_ESCALATION_JOB_CEILING = 3
-# The user's per-key limit of 25 calls per rolling 24 h (decision 296a); the 8 GB host
-# (15) and the H200 host (10) share one key, so their profile shares must sum to <= 25.
-CLAUDE_ESCALATION_DAY_CEILING = 25
-# Safety-bound: "per day" is a rolling 24 h window (PM decision pending user review).
-CLAUDE_ESCALATION_DAY_SECONDS = 86_400
+# Storage-bound: the failure-rate window sizes are bound as SQLite integer parameters, so the
+# upper limit is the signed 64-bit range, not a policy ceiling (decision 315).
+CLAUDE_ESCALATION_STORAGE_BOUND = 2**63 - 1
 ClaudeEscalationRole = Literal["planner", "prompt_enhancement", "verification", "audit"]
 CLAUDE_ESCALATION_ROLES: tuple[ClaudeEscalationRole, ...] = (
     "planner",
@@ -87,7 +83,8 @@ class ClaudeRoleSwitch(ClaudeConfigModel):
 
 class ClaudePlannerPrimarySwitch(ClaudeRoleSwitch):
     # Repair calls of a primary planner (0 = none, 1 = one). Each is a normal planner
-    # call under the lifetime role and global budgets, never an escalation.
+    # call under the lifetime role and global budgets, never an escalation. Capability-bound:
+    # the provider implements at most one repair.
     repair_attempts: Annotated[StrictInt, Field(ge=0, le=1)]
 
     @model_validator(mode="after")
@@ -118,9 +115,9 @@ class ClaudeRoleSettings(ClaudeConfigModel):
 
 
 class ClaudeRoleLimits(ClaudeConfigModel):
-    planner: StrictInt = Field(ge=1, le=CLAUDE_SUCCESS_CEILING)
-    audit: StrictInt = Field(ge=1, le=CLAUDE_SUCCESS_CEILING)
-    verification: StrictInt = Field(ge=1, le=CLAUDE_SUCCESS_CEILING)
+    planner: StrictInt = Field(ge=1)
+    audit: StrictInt = Field(ge=1)
+    verification: StrictInt = Field(ge=1)
 
 
 class ClaudeLedgerSettings(ClaudeConfigModel):
@@ -129,9 +126,14 @@ class ClaudeLedgerSettings(ClaudeConfigModel):
     sqlite_accepted_risk: str | None
     path: str = Field(min_length=1, max_length=512)
     busy_timeout_ms: StrictInt = Field(ge=1, le=60_000)
-    max_successful_calls: StrictInt = Field(ge=1, le=CLAUDE_SUCCESS_CEILING)
-    max_api_errors: StrictInt = Field(ge=1, le=CLAUDE_ERROR_CEILING)
+    max_successful_calls: StrictInt = Field(ge=1)
+    max_api_errors: StrictInt = Field(ge=1)
     role_limits: ClaudeRoleLimits
+    # Length of the rolling "per day" escalation window (seconds); operational, so it is not
+    # part of the ledger budget hash and an existing ledger keeps opening. The cutoff is the float
+    # ``now - window`` compared with the REAL ``reserved_at`` column; the protocol-bound upper
+    # bound keeps that float finite, not a policy ceiling.
+    escalation_window_seconds: StrictInt = Field(ge=1, le=2**62)
 
     @model_validator(mode="after")
     def limits_fit(self) -> Self:
@@ -166,15 +168,17 @@ class ClaudeEscalationWindow(ClaudeConfigModel):
     """Trigger (b): route new jobs to Claude after a high local failure rate."""
 
     enabled: StrictBool
-    # Bounded parser limits; the user's values are 10 jobs, 0.5 and 10 jobs.
-    window_jobs: StrictInt = Field(ge=2, le=100)
+    # The user's values are 10 jobs, 0.5 and 10 jobs; a rate needs at least two jobs (semantic
+    # lower bound), the upper bound is only the SQLite storage range.
+    window_jobs: StrictInt = Field(ge=2, le=CLAUDE_ESCALATION_STORAGE_BOUND)
     failure_threshold: StrictFloat = Field(gt=0.0, le=1.0)
-    cooldown_jobs: StrictInt = Field(ge=1, le=100)
+    cooldown_jobs: StrictInt = Field(ge=1, le=CLAUDE_ESCALATION_STORAGE_BOUND)
 
 
 class ClaudeEscalationPerRequestSwitch(ClaudeRoleSwitch):
     # Strict Claude repairs after an untrusted escalation reply (0 = none, 1 = one,
     # decision 296b). Each is an escalation call under the per-job and per-day budgets.
+    # Capability-bound: the escalation provider implements at most one repair.
     repair_attempts: Annotated[StrictInt, Field(ge=0, le=1)]
 
     @model_validator(mode="after")
@@ -274,13 +278,22 @@ class ClaudeUsdBudget(ClaudeConfigModel):
 
 
 class ClaudeEscalationBudget(ClaudeConfigModel):
-    max_calls_per_job: StrictInt = Field(ge=1, le=CLAUDE_ESCALATION_JOB_CEILING)
-    max_calls_per_day: StrictInt = Field(ge=1, le=CLAUDE_ESCALATION_DAY_CEILING)
-    max_api_errors: StrictInt = Field(ge=1, le=CLAUDE_ERROR_CEILING)
+    max_calls_per_job: StrictInt = Field(ge=1)
+    # The user's limit of escalation calls per API key in a rolling 24 h (decision 296a, 312c).
+    # Hosts sharing one key (8 GB 15, H200 10) split it, so their shares must sum to at most
+    # this value; the ledger of one host counts only its own rows. The USD guard is separate.
+    max_calls_per_key_per_day: StrictInt = Field(ge=1)
+    # This host's share of the per-key ceiling.
+    max_calls_per_day: StrictInt = Field(ge=1)
+    max_api_errors: StrictInt = Field(ge=1)
     usd: ClaudeUsdBudget
 
     @model_validator(mode="after")
     def job_fits_day(self) -> Self:
+        if self.max_calls_per_day > self.max_calls_per_key_per_day:
+            raise ValueError(
+                "Claude escalation per-day share cannot exceed the per-key day ceiling"
+            )
         if self.max_calls_per_job > self.max_calls_per_day:
             raise ValueError("Claude escalation per-job cap cannot exceed the per-day cap")
         return self

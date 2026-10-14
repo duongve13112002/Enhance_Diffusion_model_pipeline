@@ -469,6 +469,7 @@ class HostProfile:
     inputs: Mapping[str, str]
     prompts: Mapping[str, str]
     llama_build_jobs: int
+    llama_build_timeout_seconds: float
     steps: tuple[StepSpec, ...]
     raw: Mapping[str, Any] = field(repr=False, default_factory=dict)
     optional_variants: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
@@ -593,6 +594,7 @@ def parse_host_profile(raw: object) -> HostProfile:
             "inputs",
             "prompts",
             "llama_build_jobs",
+            "llama_build_timeout_seconds",
             "steps",
         },
         {"notes", "optional_variants"},
@@ -913,6 +915,9 @@ def parse_host_profile(raw: object) -> HostProfile:
         inputs={key: _text(value, f"inputs.{key}") for key, value in inputs.items()},
         prompts={key: _text(value, f"prompts.{key}") for key, value in prompts.items()},
         llama_build_jobs=_positive_int(top["llama_build_jobs"], "llama_build_jobs", maximum=256),
+        llama_build_timeout_seconds=_positive_float(
+            top["llama_build_timeout_seconds"], "llama_build_timeout_seconds", maximum=86_400
+        ),
         steps=steps,
         raw=dict(top),
         optional_variants=_parse_optional_variants(top.get("optional_variants", {})),

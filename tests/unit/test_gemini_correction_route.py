@@ -544,6 +544,7 @@ def test_max_resolution_revalidates_the_reviewed_source(  # type: ignore[no-unty
             max_final_bytes=1_000_000,
             max_image_pixels=4_194_304,
             candidate_color_metadata=CandidateColorMetadata.UNDECLARED,
+            restore_resample="bicubic",
             max_resolution=max_resolution,
         ),
     )
@@ -740,6 +741,12 @@ def test_cloud_route_id_and_source_hash_cannot_change(monkeypatch) -> None:
         executor.execute(replace(context, service_id="other"))
     with pytest.raises(GeminiCorrectionRouteError, match="controls"):
         executor.execute(replace(context, max_safe_transport_attempts=2))
+    # Decision 322: a configurable logical-call count above the supported one is named.
+    for count in (2, 5_000):
+        with pytest.raises(
+            GeminiCorrectionRouteError, match=r"logical-call count .* not supported"
+        ):
+            executor.execute(replace(context, max_logical_calls=count))
     with pytest.raises(GeminiCorrectionRouteError, match="controls"):
         executor.execute(replace(context, capability_id="other"))
     assert hashlib.sha256(SOURCE).hexdigest() == (
@@ -830,6 +837,8 @@ def _assert_resume_gap_refusal(project_tmp, monkeypatch, mode, turns):
         project_tmp,
         ".tmp/route.sqlite3",
         sqlite_policy=SqlitePolicy("stdlib", "3.51.3", "CPU legacy-driver probe"),
+        image_edit_limit=5,
+        planner_limit=6,
     )
     executor._ledger = ledger
     request = _source_bound_request(capabilities)
@@ -1033,6 +1042,8 @@ def _assert_post_admission_boundary(project_tmp, monkeypatch, mode):
         project_tmp,
         ".tmp/post-admission.sqlite3",
         sqlite_policy=SqlitePolicy("stdlib", "3.51.3", "CPU boundary test"),
+        image_edit_limit=5,
+        planner_limit=6,
     )
     durable_request = CorrectionRequest.model_validate_json(store.payloads["request"])
     assets = SimpleNamespace(

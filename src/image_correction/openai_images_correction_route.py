@@ -31,6 +31,9 @@ from image_correction.config import (
     ResolvedRuntimeSettings,
     placement_host_contact_fraction,
 )
+from image_correction.contracts import (
+    require_supported_cloud_logical_calls,
+)
 from image_correction.correction_composition import (
     CorrectionEditorRoute,
     ReviewedCorrectionComposer,
@@ -454,6 +457,12 @@ class OpenAIImagesCorrectionRouteExecutor:
             raise OpenAIImagesCorrectionRouteError("Images Edit source changed")
 
     def execute(self, context: CandidateExecutionContext) -> CorrectionPipelineResult:
+        try:
+            require_supported_cloud_logical_calls(
+                "Images Edit cloud editor", context.max_logical_calls
+            )
+        except ValueError as exc:
+            raise OpenAIImagesCorrectionRouteError(str(exc)) from exc
         authorization = self._registry.for_job_route(context.job_id, self._service_id)
         execution = self._resolved.settings.execution
         if (
@@ -462,7 +471,6 @@ class OpenAIImagesCorrectionRouteExecutor:
             or authorization.authorization_id != context.authorization_id
             or authorization.capability_id != context.capability_id
             or context.capability_id != self._capabilities.capability_id
-            or context.max_logical_calls != 1
             or context.max_safe_transport_attempts < 1
             or context.retry_ambiguous_outcomes
             or context.gpu_ids != execution.gpu_ids

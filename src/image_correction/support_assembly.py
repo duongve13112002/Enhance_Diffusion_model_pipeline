@@ -32,7 +32,7 @@ from .audit_plan import (
 from .auto_reference_access import AutomaticReferenceEvidence
 from .auto_reference_evidence import AutoReferenceOverlay
 from .automatic_review import AUTOMATIC_REVIEWER_ID
-from .config import RELATION_ENVELOPE_FRACTION_CEILING, SupportPreviewSettings
+from .config import SupportPreviewSettings
 from .contracts import CorrectionPolicy, ImageSize
 from .correction_jobs import AutoReferenceUse
 from .correction_pipeline import CorrectionPipelineInput, SupportStatus
@@ -1254,7 +1254,7 @@ def _relation_preflight(
         return _SupportFailure(SupportStatus.NEEDS_REVIEW, "support_preview_unconfigured")
     if settings.relation_envelope_mode != "reviewed_hull":
         return _SupportFailure(SupportStatus.UNSUPPORTED, "relation_envelope_mode_disabled")
-    if not 0 < settings.max_envelope_fraction <= RELATION_ENVELOPE_FRACTION_CEILING:
+    if not 0 < settings.max_envelope_fraction <= settings.relation_envelope_fraction_ceiling:
         # Settings validation already refuses this; an unvalidated copy cannot widen it.
         return _SupportFailure(SupportStatus.UNSUPPORTED, "relation_envelope_cap_exceeded")
     if len(approvals) > _MAX_RELATION_GROUPS:

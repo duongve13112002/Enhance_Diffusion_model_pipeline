@@ -50,10 +50,10 @@ class LlamaBuildConfig:
     """Finite settings for one immutable project-local source build."""
 
     platform: ArtifactPlatform
-    allow_network: bool = False
-    parallel_jobs: int = 2
-    timeout_seconds: float = 1_800.0
-    cuda_architectures: tuple[str, ...] = ()
+    allow_network: bool
+    parallel_jobs: int
+    timeout_seconds: float
+    cuda_architectures: tuple[str, ...]
 
     def __post_init__(self) -> None:
         if not isinstance(self.platform, ArtifactPlatform):

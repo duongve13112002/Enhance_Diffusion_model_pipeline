@@ -79,7 +79,6 @@ from image_correction.auto_reference_negation import (
 from image_correction.auto_reference_safety import skeleton_tokens
 from image_correction.editor_contracts import MAX_REFERENCE_SUBJECT
 from image_correction.generation_index_heads import (
-    COVERED_LANGUAGES,
     HeadForm,
     all_forms,
     german_transliteration,
@@ -87,6 +86,7 @@ from image_correction.generation_index_heads import (
 )
 from image_correction.knowledge_auto_bundles import letter_script_families
 from image_correction.knowledge_unicode import is_default_ignorable, letter_script_family
+from image_correction.language_tables import KeywordGateTables, active_keyword_gate_tables
 
 # Safety-bound allowlist (R3-FIX-282 F2): letter-script families the local embedding
 # tokenizers cover (docs/note/N083). Lexical cue lists exist only for Latin (English,
@@ -320,15 +320,14 @@ _WEAK_NOUNS = _words(
     "candidates render renders rendering renderings source sources original originals",
     "copy copies layer layers tile tiles crop crops",
 )
-_WINDOW = 2
-# Safety-bound: how many words before a waived number any veto word (index head, image
-# noun, weak noun, index marker) may sit. Four covers a two-word head plus two modifiers
-# ("ví dụ mới tốt Hai") and a one-word head plus two modifiers ("Final Big Example Two");
-# a wider reach would over-block unrelated names. After the number the reach is
-# ``_HEAD_AFTER``. ``_head_scope`` is the only place that applies them; image and weak
-# nouns also stop at a subject preposition (``_PREPOSITIONS``).
-_HEAD_REACH = 4
-_HEAD_AFTER = 2
+# Configurable (R-255, ``configs/languages/keyword_gate.json`` ``gate``; read through
+# ``_vocabulary()``): ``window`` is how many words around a token count as "nearby" for the
+# deictic and image-noun checks. ``head_reach`` is how many words before a waived number any
+# veto word (index head, image noun, weak noun, index marker) may sit. Four covers a two-word
+# head plus two modifiers ("ví dụ mới tốt Hai") and a one-word head plus two modifiers
+# ("Final Big Example Two"); a wider reach would over-block unrelated names. After the number
+# the reach is ``head_after``. ``_head_scope`` is the only place that applies them; image and
+# weak nouns also stop at a subject preposition (``Vocabulary.prepositions``).
 # Safety-bound: cardinal number words (skeleton forms) of English and the covered
 # languages; the article-like "one" forms of the other languages are left out. Only these
 # and Roman numerals may be waived by a trusted ledger sense (R-239).
@@ -966,7 +965,9 @@ def _table_key(token: _Token) -> str:
     return token.folded if _marked(token.folded) else token.skeleton
 
 
-def _index_vocabulary() -> tuple[
+def _index_vocabulary(
+    tables: KeywordGateTables,
+) -> tuple[
     frozenset[str], frozenset[str], frozenset[tuple[str, str]], frozenset[str], frozenset[str]
 ]:
     """Skeleton and exact heads, adjacent pairs and German or Dutch compound tails."""
@@ -976,8 +977,12 @@ def _index_vocabulary() -> tuple[
     pairs: set[tuple[str, str]] = set()
     tail_skeletons: set[str] = set()
     tail_exact: set[str] = set()
-    english = {_skeleton(form.text.casefold()) for form in all_forms("en")}
-    for language in COVERED_LANGUAGES:
+    # Tables without English rows (an installed override) have no English word to exclude.
+    english = {
+        _skeleton(form.text.casefold())
+        for form in (all_forms("en") if "en" in tables.languages else ())
+    }
+    for language in tables.languages:
         for form in all_forms(language):
             words = form.text.split()
             if len(words) == 2:
@@ -988,14 +993,16 @@ def _index_vocabulary() -> tuple[
             found_exact, found_skeletons = _form_keys(language, form)
             exact |= found_exact
             skeletons |= found_skeletons
-            if language in _COMPOUND_LANGUAGES:
+            if language in tables.compound_languages:
                 tail_exact |= {
-                    item for item in found_exact if len(item) >= _MIN_COMPOUND_TAIL or "ß" in item
+                    item
+                    for item in found_exact
+                    if len(item) >= tables.min_compound_tail or "ß" in item
                 }
                 tail_skeletons |= {
                     item
                     for item in found_skeletons
-                    if len(item) >= _MIN_COMPOUND_TAIL and item not in english
+                    if len(item) >= tables.min_compound_tail and item not in english
                 }
     return (
         frozenset(skeletons),
@@ -1006,34 +1013,14 @@ def _index_vocabulary() -> tuple[
     )
 
 
-# Safety-bound (R-239 veto only): nouns that number a choice, draft, step, part, size or
-# measure, derived from the concept table of ``generation_index_heads`` (every covered
-# language, singular and plural). They are not image nouns of ``auto_reference_safety`` and
-# refuse nothing by themselves; the veto reads them within ``_head_scope``. An open list:
-# an unlisted or ambiguous (``~``) index noun is residual R-10 or R-19. Regular English
-# "-s", "-es" and "-ies" plurals are also matched by ``_index_head``. German and Dutch write
-# many heads as closed compounds ("Bildnummer", "Schuhgröße", "Schoenmaat"): a word that ends
-# with such a head, after a stem of at least ``_MIN_COMPOUND_STEM`` letters, is a head too
-# (tails of at least ``_MIN_COMPOUND_TAIL`` letters, never an English table word, so
-# "Greatest" is not "test").
-_COMPOUND_LANGUAGES: Final = ("de", "nl")
-_MIN_COMPOUND_TAIL: Final = 4
-_MIN_COMPOUND_STEM: Final = 3
-(
-    _INDEX_HEADS,
-    _EXACT_INDEX_HEADS,
-    _INDEX_HEAD_PAIRS,
-    _COMPOUND_TAILS,
-    _EXACT_COMPOUND_TAILS,
-) = _index_vocabulary()
-
-
-def _preposition_vocabulary() -> tuple[frozenset[str], frozenset[str]]:
-    """Skeletons and exact marked words of ``SUBJECT_PREPOSITIONS``."""
+def _preposition_vocabulary(
+    tables: KeywordGateTables,
+) -> tuple[frozenset[str], frozenset[str]]:
+    """Skeletons and exact marked words of the subject prepositions of every table language."""
 
     skeletons: set[str] = set()
     exact: set[str] = set()
-    for language in COVERED_LANGUAGES:
+    for language in tables.languages:
         for word in subject_prepositions(language):
             found_exact, found_skeletons = _form_keys(language, word)
             exact |= found_exact
@@ -1041,10 +1028,70 @@ def _preposition_vocabulary() -> tuple[frozenset[str], frozenset[str]]:
     return frozenset(skeletons), frozenset(exact)
 
 
-# Safety-bound (R-239 veto only): words that introduce the depicted subject of an image or
-# weak noun. Matched on any language (like every list here), so a word that is also a common
-# word of another covered language is flagged ``~`` in the table and stops nothing.
-_PREPOSITIONS, _EXACT_PREPOSITIONS = _preposition_vocabulary()
+@dataclass(frozen=True)
+class Vocabulary:
+    """What the veto reads from the tables (R-255): sizes and the vocabularies of every row.
+
+    Safety-bound (R-239 veto only): index heads are nouns that number a choice, draft, step,
+    part, size or measure, derived from the concept table of ``generation_index_heads``
+    (every table language, singular and plural). They are not image nouns of
+    ``auto_reference_safety`` and refuse nothing by themselves; the veto reads them within
+    ``_head_scope``. An open list: an unlisted or ambiguous (``~``) index noun is residual
+    R-10 or R-19. Regular English "-s", "-es" and "-ies" plurals are also matched by
+    ``_index_head``. German and Dutch write many heads as closed compounds ("Bildnummer",
+    "Schuhgröße", "Schoenmaat"): a word that ends with such a head, after a stem of at least
+    ``min_compound_stem`` letters, is a head too (tails of at least ``min_compound_tail``
+    letters, never an English table word, so "Greatest" is not "test"). The compound
+    languages and both minima are configurable (``configs/languages/keyword_gate.json``).
+
+    Prepositions are the words that introduce the depicted subject of an image or weak noun
+    ("photo of Henry VIII", "ảnh của Hai"). Matched on any language (like every list here), so
+    a word that is also a common word of another language is flagged ``~`` in the table and
+    stops nothing. Every table language is read: a language switch would not be monotone (a
+    preposition both stops an index reach and makes the word before a number "not a name").
+    """
+
+    window: int
+    head_reach: int
+    head_after: int
+    min_compound_stem: int
+    index_heads: frozenset[str]
+    exact_index_heads: frozenset[str]
+    head_pairs: frozenset[tuple[str, str]]
+    compound_tails: frozenset[str]
+    exact_compound_tails: frozenset[str]
+    prepositions: frozenset[str]
+    exact_prepositions: frozenset[str]
+
+
+_VOCABULARY: tuple[KeywordGateTables, Vocabulary] | None = None
+
+
+def _vocabulary() -> Vocabulary:
+    """The vocabulary of the active tables, built at first use and after a new activation."""
+
+    global _VOCABULARY
+    tables = active_keyword_gate_tables()
+    if _VOCABULARY is None or _VOCABULARY[0] is not tables:
+        heads, exact_heads, pairs, tails, exact_tails = _index_vocabulary(tables)
+        prepositions, exact_prepositions = _preposition_vocabulary(tables)
+        _VOCABULARY = (
+            tables,
+            Vocabulary(
+                window=tables.window,
+                head_reach=tables.head_reach,
+                head_after=tables.head_after,
+                min_compound_stem=tables.min_compound_stem,
+                index_heads=heads,
+                exact_index_heads=exact_heads,
+                head_pairs=pairs,
+                compound_tails=tails,
+                exact_compound_tails=exact_tails,
+                prepositions=prepositions,
+                exact_prepositions=exact_prepositions,
+            ),
+        )
+    return _VOCABULARY[1]
 
 
 def _is_roman(skeleton: str, folded: str) -> bool:
@@ -1135,7 +1182,8 @@ def _joined_reference(words: Sequence[_Token]) -> str | None:
 
     for position, token in enumerate(words):
         if token.skeleton in _WEAK_NOUNS or token.folded in _VIETNAMESE_WEAK:
-            nearby = words[max(0, position - _WINDOW) : position + 1 + _WINDOW]
+            window = _vocabulary().window
+            nearby = words[max(0, position - window) : position + 1 + window]
             if any(
                 item.skeleton in _DEIXIS_WORDS or item.folded in _VIETNAMESE_WINDOW_DEIXIS
                 for item in nearby
@@ -1333,33 +1381,36 @@ def _plain_word(token: _Token) -> bool:
 
 
 def _subject_preposition(token: _Token) -> bool:
+    vocabulary = _vocabulary()
     if _marked(token.folded):
-        return token.folded in _EXACT_PREPOSITIONS
-    return token.skeleton in _PREPOSITIONS
+        return token.folded in vocabulary.exact_prepositions
+    return token.skeleton in vocabulary.prepositions
 
 
 def _index_head(token: _Token) -> bool:
     """A noun that numbers a choice, draft, step, part or size ("Index", "Take", "số")."""
 
+    vocabulary = _vocabulary()
     if _marked(token.folded):
         # A marked word matches an exact marked table word only ("dễ" is not "de").
         # A compound with a marked stem ends with a marked or a plain table word.
-        return token.folded in _EXACT_INDEX_HEADS or _compound_head(
-            token.folded, _EXACT_COMPOUND_TAILS | _COMPOUND_TAILS
+        return token.folded in vocabulary.exact_index_heads or _compound_head(
+            token.folded, vocabulary.exact_compound_tails | vocabulary.compound_tails
         )
     skeleton = token.skeleton
     forms = {skeleton, skeleton.removesuffix("s"), skeleton.removesuffix("es")}
     if skeleton.endswith("ies"):
         forms.add(skeleton[:-3] + "y")
-    return bool(forms & _INDEX_HEADS) or _compound_head(skeleton, _COMPOUND_TAILS)
+    return bool(forms & vocabulary.index_heads) or _compound_head(
+        skeleton, vocabulary.compound_tails
+    )
 
 
 def _compound_head(word: str, tails: frozenset[str]) -> bool:
     """A German or Dutch closed compound that ends with a head ("Bildnummer", "Schoenmaat")."""
 
-    return any(
-        word.endswith(tail) and len(word) - len(tail) >= _MIN_COMPOUND_STEM for tail in tails
-    )
+    stem = _vocabulary().min_compound_stem
+    return any(word.endswith(tail) and len(word) - len(tail) >= stem for tail in tails)
 
 
 def _head_scope(words: Sequence[_Token], position: int) -> tuple[int, int, int]:
@@ -1371,8 +1422,9 @@ def _head_scope(words: Sequence[_Token], position: int) -> tuple[int, int, int]:
     phrase and do not count; index heads and markers always count.
     """
 
-    low = max(0, position - _HEAD_REACH)
-    high = position + 1 + _HEAD_AFTER
+    vocabulary = _vocabulary()
+    low = max(0, position - vocabulary.head_reach)
+    high = position + 1 + vocabulary.head_after
     run = low
     for index in range(position - 2, low - 1, -1):
         if _subject_preposition(words[index]):
@@ -1408,8 +1460,9 @@ def _veto_scope(words: Sequence[_Token], position: int) -> bool:
         return True
     # A two-word head ("ví dụ") counts when its word nearest the number is in scope: the last
     # word before the number, the first word after it.
+    pairs = _vocabulary().head_pairs
     return any(
-        (_table_key(left), _table_key(right)) in _INDEX_HEAD_PAIRS
+        (_table_key(left), _table_key(right)) in pairs
         for left, right in itertools.pairwise(words[max(0, low - 1) : high + 1])
     )
 

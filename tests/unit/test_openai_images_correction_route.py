@@ -479,6 +479,7 @@ def resolved_for(
             "png_compress_level": 6,
             "max_feather_pixel_passes": 1073741824,
             "candidate_color_metadata": "undeclared",
+            "restore_resample": "bicubic",
             "mask_dilation_px": 0,
             "max_resolution": None,
             **(preservation or {}),
@@ -1140,7 +1141,6 @@ def test_executor_refuses_identity_drift_and_changed_controls(
     )
     for changed in (
         replace(context, service_id="other"),
-        replace(context, max_logical_calls=2),
         replace(context, retry_ambiguous_outcomes=True),
         replace(context, max_safe_transport_attempts=0),
         replace(context, capability_id="other"),
@@ -1148,6 +1148,12 @@ def test_executor_refuses_identity_drift_and_changed_controls(
     ):
         with pytest.raises(OpenAIImagesCorrectionRouteError, match="controls"):
             executor.execute(changed)
+    # Decision 322: a configurable logical-call count above the supported one is named.
+    for count in (2, 5_000):
+        with pytest.raises(
+            OpenAIImagesCorrectionRouteError, match=r"logical-call count .* not supported"
+        ):
+            executor.execute(replace(context, max_logical_calls=count))
     with pytest.raises(OpenAIImagesCorrectionRouteError, match="deadline"):
         executor.execute(replace(context, deadline_monotonic=now - 1))
     with pytest.raises(OpenAIImagesCorrectionRouteError, match="deadline"):

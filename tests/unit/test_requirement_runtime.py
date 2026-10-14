@@ -18,6 +18,7 @@ from image_correction.config import (
     load_runtime_settings,
     resolve_runtime_settings,
 )
+from image_correction.contracts import CloudLogicalCallCapabilityError
 from image_correction.gemini_call_ledger import (
     GeminiBudgetExhaustedError,
     GeminiCallLedgerError,
@@ -29,7 +30,11 @@ from image_correction.requirement_runtime import (
     requirement_audit_runtime_from_settings,
 )
 from image_correction.secrets import SecretLoader
-from tests.config_factories import managed_segmentation_settings, verification_settings
+from tests.config_factories import (
+    make_runtime_settings,
+    managed_segmentation_settings,
+    verification_settings,
+)
 
 
 @contextmanager
@@ -441,7 +446,7 @@ def test_runtime_factories_reject_invalid_resolved_settings() -> None:
 
 def test_runtime_factories_reject_an_unconfigured_planner(project_tmp: Path) -> None:
     resolved = resolve_runtime_settings(
-        RuntimeSettings(
+        make_runtime_settings(
             verification=verification_settings("model"),
             profile="no-planner",
             segmentation=managed_segmentation_settings(),
@@ -631,3 +636,28 @@ def test_default_profile_runtime_uses_observation_first_audit(project_tmp: Path)
     assert runtime.planner._include_source_image is False
     assert runtime.planner._max_atomic_excerpt_units == 4
     runtime.close()
+
+
+@pytest.mark.parametrize("fallback", [False, True])
+def test_unsupported_planner_logical_calls_are_refused_before_any_effect(
+    project_tmp: Path, fallback: bool
+) -> None:
+    # Decision 322: the one-shot generation-run and script entry points build the planner
+    # fallback here, without the correction service settings builders.
+    resolved = _resolved(project_tmp, fallback=fallback)
+    correction = resolved.settings.correction
+    assert correction is not None
+    budget = correction.cloud_budget.model_copy(update={"max_planner_logical_calls": 2})
+    resolved = replace(
+        resolved,
+        settings=resolved.settings.model_copy(
+            update={"correction": correction.model_copy(update={"cloud_budget": budget})}
+        ),
+    )
+    with pytest.raises(CloudLogicalCallCapabilityError, match="fallback planner"):
+        requirement_audit_runtime_from_settings(
+            resolved,
+            qwen_client_context=_unused_qwen_context,
+            qwen_planner_client_context=_unused_async_qwen_context,
+        )
+    assert not (project_tmp / "gemini-call-ledger.sqlite3").exists()

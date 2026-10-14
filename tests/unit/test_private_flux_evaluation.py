@@ -24,7 +24,7 @@ from image_correction.config import (
     resolve_runtime_settings,
 )
 from image_correction.editor_client import _request_metadata
-from image_correction.editor_service import EditorServiceConfig, create_editor_app
+from image_correction.editor_service import create_editor_app
 from image_correction.flux2_editor import FLUX2_RUNTIME_REVISION
 from image_correction.flux2_service_concurrency_smoke import Flux2ServiceReport
 from image_correction.flux2_smoke import Flux2QualificationReport
@@ -34,7 +34,11 @@ from image_correction.private_flux_evaluation import (
     flux_service_from_settings,
     load_flux_route_binding,
 )
-from tests.config_factories import gguf_package_identity, safetensors_package_identity
+from tests.config_factories import (
+    gguf_package_identity,
+    make_editor_service_config,
+    safetensors_package_identity,
+)
 
 FLUX_IDENTITY = gguf_package_identity("flux2_klein_native_mask")
 
@@ -57,6 +61,7 @@ def _native_ordered_routes(payload: dict[str, Any]) -> None:
             "png_compress_level": None,
             "max_feather_pixel_passes": None,
             "candidate_color_metadata": None,
+            "restore_resample": None,
         }
 
 
@@ -467,7 +472,7 @@ def test_flux_service_has_two_caller_raw_candidates_and_unloads(
     assert route_resolved.settings.editor.local is route_resolved.settings.editor.local_for_route(
         "flux2-klein"
     )
-    configured = EditorServiceConfig(
+    configured = make_editor_service_config(
         max_image_bytes=1_000_000,
         max_image_pixels=1_000_000,
         max_request_body_bytes=2_000_000,

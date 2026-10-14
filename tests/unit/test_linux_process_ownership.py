@@ -22,6 +22,7 @@ import pytest
 
 import image_correction.linux_process_ownership as ownership
 from image_correction.sam3_process_ownership import ProcessOwnershipError
+from tests.config_factories import make_editor_service_config
 from tests.support.module_view import ModuleView
 
 
@@ -1611,7 +1612,7 @@ def test_prelaunch_failure_reaches_the_service_caller_and_keeps_service_healthy_
 ) -> None:
     from test_local_editor import capabilities, make_request
 
-    from image_correction.editor_service import EditorManagedService, EditorServiceConfig
+    from image_correction.editor_service import EditorManagedService
     from image_correction.local_editor import EditorBackendRegistry
     from image_correction.paths import ProjectPathError
 
@@ -1632,7 +1633,7 @@ def test_prelaunch_failure_reaches_the_service_caller_and_keeps_service_healthy_
         return registry
 
     service = EditorManagedService(
-        EditorServiceConfig(
+        make_editor_service_config(
             max_image_bytes=1_000_000,
             max_image_pixels=1_000_000,
             max_request_body_bytes=2_000_000,

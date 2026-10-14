@@ -299,6 +299,7 @@ requirement_planner:
   gemini_call_ledger_path: ./.tmp/gemini-call-ledger.sqlite3
   gemini_ledger_busy_timeout_ms: 5000
   gemini_planner_logical_call_limit: 6
+  gemini_reference_evidence_logical_call_limit: 6
   max_attempts: 4
   gemini_fallback:
     enabled: false
@@ -548,6 +549,7 @@ correction:
     # R3-COUNT-SAME-TARGET: two counted removals sharing a SAM instance (this fraction
     # of the smaller mask) refuse; provisional, not yet calibrated on live masks.
     same_instance_min_overlap: 0.5
+    relation_envelope_fraction_ceiling: 0.4
     expected_external_sam_provenance: null
   service:
     enabled: true
@@ -632,6 +634,7 @@ correction:
       png_compress_level: null
       max_feather_pixel_passes: null
       candidate_color_metadata: null
+      restore_resample: null
       # R2 WP12-A2 decisions 30 and 35: no mask dilation and no
       # downscale; non-default values need deterministic_composite.
       mask_dilation_px: 0

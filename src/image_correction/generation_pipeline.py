@@ -218,9 +218,6 @@ _ITEM_CANDIDATE: Final = "candidate_bytes"
 _MAX_STORED_CAPS: Final = 128
 # Protocol-bound: record fields that carry charged-call and generator-cause evidence between writes.
 _CALL_EVIDENCE_KEYS: Final = ("cloud_generation", "generator_errors")
-# Safety-bound: random draws a ``new_seed`` count-reseed round makes for a start disjoint from
-# the planned seeds before it stops ``seed_range_exhausted`` (bounds the loop, decision 295 F3).
-_NEW_SEED_DRAWS: Final = 8
 
 
 class GenerationPipelineError(RuntimeError):
@@ -2560,7 +2557,9 @@ class GenerationPipelineService:
             if size < 1:
                 stopped = "candidate_limit"
                 break
-            first = _reseed_first_seed(reseed.seed_policy, limits.seed_range, used, size)
+            first = _reseed_first_seed(
+                reseed.seed_policy, limits.seed_range, used, size, reseed.max_seed_draws
+            )
             if first is None:
                 stopped = (
                     "seed_range_unknown" if limits.seed_range is None else "seed_range_exhausted"
@@ -4001,12 +4000,14 @@ def _reseed_first_seed(
     seed_range: tuple[int, int] | None,
     used: Sequence[tuple[int, int]],
     size: int,
+    max_draws: int,
 ) -> int | None:
     """The first seed of a count-reseed round of ``size`` consecutive seeds, disjoint from
     every ``(seed, n)`` run already planned; None when the range is unknown or exhausted.
 
     ``next_candidate`` continues after the highest planned seed (reproducible from the job
-    seed); ``new_seed`` draws a uniformly random start from the generator's seed range.
+    seed); ``new_seed`` draws a uniformly random start from the generator's seed range, at most
+    ``max_draws`` times.
     """
 
     if policy == "next_candidate":
@@ -4020,7 +4021,7 @@ def _reseed_first_seed(
     starts = high - size + 2 - low
     if starts < 1:
         return None
-    for _ in range(_NEW_SEED_DRAWS):
+    for _ in range(max_draws):
         first = low + secrets.randbelow(starts)
         if all(first + size <= seed or first >= seed + n for seed, n in used):
             return first

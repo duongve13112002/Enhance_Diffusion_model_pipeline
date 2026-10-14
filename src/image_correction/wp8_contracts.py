@@ -103,10 +103,9 @@ QWEN_REQUALIFICATION_FAILED = "requalification_failed"
 MAX_SETTINGS_BYTES = 262_144
 MAX_RUBRIC_BYTES = 262_144
 MAX_JSON_DEPTH = 64
-# Safety-bound ceilings of decision 53 (PM per-generation interpretation): a profile may
-# tighten the 900 s generation deadline and the 3x slowdown factor, never relax them.
-MAX_GENERATION_TIMEOUT_SECONDS = 900.0
-MAX_STEP_SLOWDOWN_FACTOR = 3.0
+# The generation deadline and the step slowdown factor are required profile values
+# (R3-DAY-CEILING G2): the 900 s and 3x of decision 53 are the committed profile numbers, not
+# source ceilings. The deadline is bounded only by ``MAX_RUNTIME_SECONDS`` below.
 # Protocol-bound ceiling of any accumulated WP8 runtime bound (one week).
 MAX_RUNTIME_SECONDS = 604_800.0
 
@@ -509,12 +508,10 @@ class GenerationSettings(_Strict):
         _positive_finite(
             self.generation_timeout_seconds,
             "generation_timeout_seconds",
-            upper=MAX_GENERATION_TIMEOUT_SECONDS,
+            upper=MAX_RUNTIME_SECONDS,
         )
-        if not math.isfinite(self.step_slowdown_factor) or not (
-            1.0 < self.step_slowdown_factor <= MAX_STEP_SLOWDOWN_FACTOR
-        ):
-            raise ValueError("step_slowdown_factor must be above 1 and at most 3")
+        if not math.isfinite(self.step_slowdown_factor) or not self.step_slowdown_factor > 1.0:
+            raise ValueError("step_slowdown_factor must be finite and above 1")
         return self
 
 
@@ -1634,8 +1631,8 @@ class WatchdogEvidence(_Strict):
             raise ValueError("an owned stop escalates only an unacknowledged cancel")
         if (self.baseline_status == "frozen") != (self.baseline_sha256 is not None):
             raise ValueError("a frozen baseline names its digest; a calibration has none")
-        if not 1.0 < self.step_slowdown_factor <= MAX_STEP_SLOWDOWN_FACTOR:
-            raise ValueError("watchdog slowdown factor is outside its decision-53 bound")
+        if not math.isfinite(self.step_slowdown_factor) or not self.step_slowdown_factor > 1.0:
+            raise ValueError("watchdog slowdown factor must be finite and above 1")
         if self.total_steps is not None and self.steps_completed > self.total_steps:
             raise ValueError("watchdog steps exceed the generation total")
         return self
@@ -1848,12 +1845,10 @@ __all__ = [
     "GROUNDING_SCHEMA",
     "KEPT_HOST_DECISION",
     "MANIFEST_SCHEMA",
-    "MAX_GENERATION_TIMEOUT_SECONDS",
     "MAX_JSON_DEPTH",
     "MAX_RUBRIC_BYTES",
     "MAX_RUNTIME_SECONDS",
     "MAX_SETTINGS_BYTES",
-    "MAX_STEP_SLOWDOWN_FACTOR",
     "NO_VERIFICATION_REPLAY_SEAM",
     "OWNER_SCHEMA",
     "PHASE_NOT_REACHED",

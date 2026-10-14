@@ -6,20 +6,31 @@ from collections.abc import Callable
 from functools import cache
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import yaml
+from fastapi import FastAPI
 
 from image_correction.config import (
     FLUX2_KLEIN_COMPONENT_MANIFEST_SHA256,
     FLUX2_KLEIN_REVISION,
     QWEN21_METADATA_MANIFEST_SHA256,
     QWEN21_REVISION,
+    SAM3_ARTIFACT_MANIFEST_PATH,
+    SAM3_MODEL_SNAPSHOT_PATH,
+    SAM3_REPOSITORY,
+    SAM3_REVISION,
+    ExecutionSettings,
     GpuSharingSettings,
     ManagedServiceApiSettings,
+    RuntimeSettings,
     SegmentationSettings,
     ServiceTlsSettings,
     VisionSettings,
 )
+from image_correction.correction_api import CorrectionApiLimits, create_correction_app
+from image_correction.editor_client import EditorExternalClientConfig
+from image_correction.editor_contracts import MAX_CANDIDATE_IMAGE_BYTES
 from image_correction.editor_package_identity import (
     PACKAGE_IDENTITY_SCHEMA,
     EditorPackageIdentity,
@@ -29,9 +40,27 @@ from image_correction.editor_safetensors import (
     SAFETENSORS_PROVIDER_ID,
     SAFETENSORS_RUNTIME_REVISION,
 )
-from image_correction.model_artifacts import APPROVED_QWEN_MODEL_ID
+from image_correction.editor_service import EditorServiceConfig
+from image_correction.flux2_editor import Flux2BackendConfig
+from image_correction.gemini_editor import (
+    GEMINI_FLASH_LITE_IMAGE_MODEL,
+    GeminiEditorSettings,
+)
+from image_correction.gemini_flash_lite_planner import (
+    GEMINI_FLASH_LITE_PLANNER_MODEL,
+    GeminiFlashLitePlannerSettings,
+)
+from image_correction.llama_build import LlamaBuildConfig
+from image_correction.local_editor import SdxlBackendConfig
+from image_correction.model_artifacts import APPROVED_QWEN_MODEL_ID, ArtifactPlatform
 from image_correction.paths import ProjectPaths
 from image_correction.qwen_client import QwenClientConfig as RuntimeQwenClientConfig
+from image_correction.qwen_service import QwenServerConfig
+from image_correction.requirement_planner import (
+    MAX_PLANNER_RESPONSE_BYTES,
+    RequirementPlannerService,
+)
+from image_correction.sam3_client import Sam3ExternalClientConfig
 from image_correction.vlm_evidence import EvidenceWriteFailurePolicy, VlmCompletionEvidenceSink
 from image_correction.vlm_runtime import VlmRequestParameters
 
@@ -101,6 +130,13 @@ class TestQwenClientConfig(RuntimeQwenClientConfig):
 
     def __init__(self, **kwargs: object) -> None:
         remote = kwargs.get("allow_remote_endpoint") is True
+        # R-255: the production type has no defaults; these are the test-owned values.
+        kwargs.setdefault("timeout_seconds", 60.0)
+        kwargs.setdefault("max_response_bytes", 1_048_576)
+        kwargs.setdefault("max_image_bytes", 16_777_216)
+        kwargs.setdefault("max_total_image_bytes", 67_108_864)
+        kwargs.setdefault("transport_retries", 0)
+        kwargs.setdefault("allow_remote_endpoint", False)
         kwargs.setdefault("structured_output", "json_schema")
         kwargs.setdefault("runtime", "llama_cpp")
         kwargs.setdefault("stage_role", "base")
@@ -122,6 +158,185 @@ class TestQwenClientConfig(RuntimeQwenClientConfig):
                     request_values[new_name] = kwargs.pop(old_name)
             kwargs["request"] = vlm_request_parameters(**request_values)
         super().__init__(**kwargs)  # type: ignore[arg-type]
+
+
+_REFERENCE_FREE = {
+    "reference_evaluation_enabled": False,
+    "reference_hard_limit": 0,
+    "reference_soft_limit": 0,
+    "reference_overflow_mode": "strict",
+    "max_total_reference_pixels": 1,
+}
+
+
+def _filled(kwargs: dict[str, Any], defaults: dict[str, Any]) -> dict[str, Any]:
+    return {**defaults, **kwargs}
+
+
+def make_sam3_external_client_config(**kwargs: Any) -> Sam3ExternalClientConfig:
+    """Test-owned values for the settings the production types require (R-255)."""
+
+    return Sam3ExternalClientConfig(
+        **_filled(
+            kwargs,
+            {
+                "timeout_seconds": 120.0,
+                "max_image_bytes": 16_777_216,
+                "max_image_pixels": 16_777_216,
+                "max_request_body_bytes": 33_554_432,
+                "max_response_bytes": 134_217_728,
+            },
+        )
+    )
+
+
+def make_correction_api_limits(**kwargs: Any) -> CorrectionApiLimits:
+    return CorrectionApiLimits(
+        **_filled(
+            kwargs,
+            {
+                "max_metadata_bytes": 2 * 1024 * 1024,
+                "max_image_bytes": 32 * 1024 * 1024,
+                "max_total_body_bytes": 256 * 1024 * 1024,
+                "max_image_pixels": 67_108_864,
+                "max_parts": 68,
+                "max_deadline_seconds": 3_600.0,
+                "cleanup_timeout_seconds": 5.0,
+            },
+        )
+    )
+
+
+def make_correction_app(**kwargs: Any) -> FastAPI:
+    kwargs.setdefault("limits", make_correction_api_limits())
+    return create_correction_app(**kwargs)
+
+
+def make_editor_external_client_config(**kwargs: Any) -> EditorExternalClientConfig:
+    return EditorExternalClientConfig(
+        **_filled(
+            kwargs,
+            {
+                "max_concurrent_requests": 2,
+                "max_prompt_characters": 16_384,
+                "reference_contract_version": "0.1",
+                "reference_hard_limit": 0,
+                "max_total_reference_pixels": 1,
+            },
+        )
+    )
+
+
+def make_editor_service_config(**kwargs: Any) -> EditorServiceConfig:
+    return EditorServiceConfig(
+        **_filled(kwargs, {"shutdown_timeout_seconds": 5.0, **_REFERENCE_FREE})
+    )
+
+
+def make_flux2_backend_config(**kwargs: Any) -> Flux2BackendConfig:
+    return Flux2BackendConfig(
+        **_filled(kwargs, {"max_prompt_characters": 16_384, **_REFERENCE_FREE})
+    )
+
+
+def make_sdxl_backend_config(**kwargs: Any) -> SdxlBackendConfig:
+    return SdxlBackendConfig(**_filled(kwargs, {"max_prompt_characters": 16_384}))
+
+
+def make_llama_build_config(platform: ArtifactPlatform, **kwargs: Any) -> LlamaBuildConfig:
+    return LlamaBuildConfig(
+        platform,
+        **_filled(
+            kwargs,
+            {
+                "allow_network": False,
+                "parallel_jobs": 2,
+                "timeout_seconds": 1_800.0,
+                "cuda_architectures": (),
+            },
+        ),
+    )
+
+
+def make_qwen_server_config(**kwargs: Any) -> QwenServerConfig:
+    return QwenServerConfig(
+        **_filled(
+            kwargs,
+            {
+                "host": "127.0.0.1",
+                "port": 8080,
+                "model_alias": APPROVED_QWEN_MODEL_ID,
+                "context_size": 16_384,
+                "parallel_slots": 2,
+                "gpu_layers": 99,
+                "device": "CUDA0",
+                "image_min_tokens": 1_024,
+                "image_max_tokens": 1_024,
+                "startup_timeout_seconds": 120.0,
+                "shutdown_timeout_seconds": 10.0,
+                "poll_interval_seconds": 0.1,
+                "probe_timeout_seconds": 2.0,
+                "mmproj_offload": True,
+            },
+        )
+    )
+
+
+def make_gemini_editor_settings(**kwargs: Any) -> GeminiEditorSettings:
+    return GeminiEditorSettings(
+        **_filled(
+            kwargs,
+            {
+                "model_id": GEMINI_FLASH_LITE_IMAGE_MODEL,
+                "secret_path": ".secrets/gemini.api-key",
+                "thinking_level": "minimal",
+                "output_resolution": 1024,
+                "timeout_seconds": 120.0,
+                "max_concurrency": 2,
+                "max_reference_images": 4,
+                "max_input_image_bytes": 16_777_216,
+                "max_candidate_bytes": MAX_CANDIDATE_IMAGE_BYTES,
+                "max_output_pixels": 4_194_304,
+                "max_total_input_bytes": 256 * 1024 * 1024,
+                "max_safe_transport_attempts": 1,
+            },
+        )
+    )
+
+
+def make_gemini_planner_settings(**kwargs: Any) -> GeminiFlashLitePlannerSettings:
+    return GeminiFlashLitePlannerSettings(
+        **_filled(
+            kwargs,
+            {
+                "model_id": GEMINI_FLASH_LITE_PLANNER_MODEL,
+                "secret_path": ".secrets/gemini.api-key",
+                "timeout_seconds": 120.0,
+                "max_response_bytes": MAX_PLANNER_RESPONSE_BYTES,
+                "sampling_temperature": None,
+            },
+        )
+    )
+
+
+def make_requirement_planner_service[PlannerT: RequirementPlannerService](
+    service_class: type[PlannerT] = RequirementPlannerService,  # type: ignore[assignment]
+    /,
+    **kwargs: Any,
+) -> PlannerT:
+    return service_class(
+        **_filled(
+            kwargs,
+            {
+                "fallback_enabled": False,
+                "max_concurrency": 2,
+                "max_queue_size": 8,
+                "timeout_seconds": 120.0,
+                "cleanup_timeout_seconds": 25.0,
+                "max_response_bytes": MAX_PLANNER_RESPONSE_BYTES,
+            },
+        )
+    )
 
 
 # The reviewed transformer manifests the tracked profiles bind for each GGUF package.
@@ -265,10 +480,68 @@ def host_lease_sharing(
     )
 
 
+def make_execution_settings(**kwargs: Any) -> ExecutionSettings:
+    """Test-owned execution values: the profile declares them, the type has no defaults (R-255)."""
+
+    return ExecutionSettings.model_validate(
+        {
+            "gpu_ids": (0,),
+            "gpu_count": 1,
+            "max_gpu_workers": 1,
+            "max_concurrent_requests": 1,
+            "max_edit_rounds": 1,
+            "max_extra_vlm_calls": 1,
+            "save_artifacts": True,
+        }
+        | kwargs
+    )
+
+
+def make_runtime_settings(**kwargs: Any) -> RuntimeSettings:
+    """Build a full single-host profile that declares ``execution`` like a committed one."""
+
+    kwargs.setdefault("execution", make_execution_settings())
+    return RuntimeSettings(**kwargs)
+
+
 def managed_segmentation_settings() -> SegmentationSettings:
     """Build the formerly implicit SAM service profile for bounded unit tests."""
 
     return SegmentationSettings(
+        backend="transformers_sam3",
+        deployment_mode="managed_local",
+        base_url="http://127.0.0.1:8090/v1",
+        allow_remote_endpoint=False,
+        service_api_key_file=None,
+        artifact_repository=SAM3_REPOSITORY,
+        artifact_revision=SAM3_REVISION,
+        artifact_manifest_path=SAM3_ARTIFACT_MANIFEST_PATH,
+        model_snapshot_path=SAM3_MODEL_SNAPSHOT_PATH,
+        device="cuda",
+        dtype="bfloat16",
+        attention_backend="sdpa",
+        instance_threshold=0.5,
+        mask_threshold=0.5,
+        reuse_vision_features=True,
+        max_queries_per_request=16,
+        max_query_bytes=4_096,
+        max_image_bytes=16_777_216,
+        max_image_pixels=16_777_216,
+        max_request_body_bytes=33_554_432,
+        max_queue_depth=32,
+        max_batch_size=2,
+        max_concurrent_requests=2,
+        batch_window_milliseconds=10,
+        request_deadline_seconds=120.0,
+        gpu_ids=(0,),
+        gpu_count=1,
+        max_gpu_workers=1,
+        max_cpu_workers=1,
+        worker_shutdown_seconds=2.0,
+        worker_kill_seconds=2.0,
+        worker_max_frame_bytes=134_217_728,
+        worker_max_response_bytes=134_217_728,
+        worker_cpu_threads=1,
         allow_tf32=False,
         worker_startup_timeout_seconds=180.0,
         tls_ca_bundle_file=None,

@@ -34,6 +34,9 @@ from image_correction.qwen_service import (
 )
 from image_correction.vlm_selection import VlmSelectionSettings
 from tests.config_factories import (
+    make_execution_settings,
+    make_qwen_server_config,
+    make_runtime_settings,
     managed_segmentation_settings,
     managed_vision_payload,
     managed_vision_settings,
@@ -99,7 +102,7 @@ def service_config(project_tmp: Path) -> QwenServerConfig:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as candidate:
         candidate.bind(("127.0.0.1", 0))
         port = candidate.getsockname()[1]
-    return QwenServerConfig(
+    return make_qwen_server_config(
         executable_path=executable,
         model_path=model,
         mmproj_path=mmproj,
@@ -394,14 +397,14 @@ def test_config_rejects_unsafe_or_coerced_settings(
     values = {field: getattr(base, field) for field in base.__dataclass_fields__}
     values.update(override)
     with pytest.raises(ValueError):
-        QwenServerConfig(**values).validate(project_paths(base))  # type: ignore[arg-type]
+        make_qwen_server_config(**values).validate(project_paths(base))  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize("parallel_slots", (2, 16))
 def test_config_accepts_bounded_parallel_slots(project_tmp: Path, parallel_slots: int) -> None:
     base = service_config(project_tmp)
     values = {field: getattr(base, field) for field in base.__dataclass_fields__}
-    candidate = QwenServerConfig(  # type: ignore[arg-type]
+    candidate = make_qwen_server_config(  # type: ignore[arg-type]
         **(values | {"parallel_slots": parallel_slots})
     )
     config = candidate.validate(project_paths(base))
@@ -416,7 +419,7 @@ def test_managed_factory_selects_current_windows_runtime(
 ) -> None:
     root = project_tmp / "managed-factory"
     root.mkdir(exist_ok=True)
-    settings = RuntimeSettings(
+    settings = make_runtime_settings(
         verification=verification_settings("model"),
         profile="managed-factory",
         segmentation=managed_segmentation_settings(),
@@ -448,6 +451,7 @@ def test_managed_factory_honors_cpu_placement(
     settings = RuntimeSettings.model_validate(
         {
             "verification": verification_settings("model"),
+            "execution": make_execution_settings(),
             "profile": "managed-cpu-factory",
             "segmentation": managed_segmentation_settings().model_dump(mode="python"),
             "vlm": vlm_selection_payload(),
@@ -495,7 +499,9 @@ def test_managed_factory_builds_all_replicas_without_starting_them(
                 "readiness_poll_interval_seconds": 0.25,
                 "readiness_probe_timeout_seconds": 3.5,
             },
-            "execution": {"gpu_ids": (0, 1), "gpu_count": 2, "max_gpu_workers": 2},
+            "execution": make_execution_settings(
+                gpu_ids=(0, 1), gpu_count=2, max_gpu_workers=2
+            ).model_dump(mode="python"),
         }
     )
     resolved = resolve_runtime_settings(settings, root)
@@ -535,7 +541,7 @@ def test_managed_factory_rejects_external_and_cross_os_profiles(
         managed_qwen_server_config(external)
 
     resolved = resolve_runtime_settings(
-        RuntimeSettings(
+        make_runtime_settings(
             verification=verification_settings("model"),
             profile="cross-os",
             segmentation=managed_segmentation_settings(),
@@ -572,7 +578,7 @@ def test_config_rejects_invalid_image_range_device_and_timeout(project_tmp: Path
         {"mmproj_offload": 1},
     ):
         with pytest.raises(ValueError):
-            QwenServerConfig(**(values | override)).validate(  # type: ignore[arg-type]
+            make_qwen_server_config(**(values | override)).validate(  # type: ignore[arg-type]
                 project_paths(base)
             )
 
@@ -584,7 +590,7 @@ def test_managed_factory_rejects_unknown_os_and_missing_components(
     root = project_tmp / "managed-invalid-host"
     root.mkdir(exist_ok=True)
     resolved = resolve_runtime_settings(
-        RuntimeSettings(
+        make_runtime_settings(
             verification=verification_settings("model"),
             profile="invalid-host",
             segmentation=managed_segmentation_settings(),
