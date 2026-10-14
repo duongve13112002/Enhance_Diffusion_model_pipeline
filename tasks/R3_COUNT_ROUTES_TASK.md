@@ -966,3 +966,18 @@ Ignored inputs (local, by design): `SamCountRouteReader.read` ignores `planner_p
 - **What the next agent must do:** the PM decides P2 and P4 with the user; a live SAM run (and the agreement `combine`) under a guarded run-only profile before any sam/agreement binding; Windows/Ubuntu CI.
 - **What must not be repeated:** the 11 mutants, lint and mypy on these bytes; the guard preview (its file exists and must not be overwritten); rescoring pre-guard sam reports to bind them (the route differs).
 - Docs: `docs/verification.md`, `configs/README.md`, `prompts/README.md`, `scripts/README.md`, `tasks/R3_GPU_BATCH_RUNBOOK.md` 5a, `implementation-notes.md`.
+
+## Integration after dc56fc63 (PM msg: merge the batch, bind the default vlm report; opus-count-routes)
+
+- **Merge:** `r3-batch-20261011` (`d9dc30b9`, decisions 325-331, note, STATUS) merged as `d5021e61`, no conflict.
+- **Binding report-vlm-v2 (decision 328): stopped, not committed.**
+  - Evidence: `report_sha256` `fb54a6e21a32f518f893f127bf477d6f66113d76beb0534e11abb90cde81e017`, set `8bdbd36412337b4cc3426091141f755cacad8aaab02e83098060c577932ed958`, thresholds 60/1/0.95. The route identity equals `configs/dev.yaml`, `r3-gen-8gb.example.yaml` and `r3-gen-8gb-correction.example.yaml` exactly (`route_differences` empty).
+  - In-memory binding (`use: attest`, that set digest, path, digest) verifies against the main checkout root. It is refused against any root without the file (`report path is refused: Required project path does not exist`), and `runs/` is gitignored (`.gitignore:28`). `resolve_runtime_settings` checks the report at every load, so a committed binding breaks every load on CI and in worktrees.
+  - E/B/C are ignored `*.local.yaml` files (`.gitignore:20`), not committed. Under this code they do not load. Keys they need before the binding:
+    - add the top-level `count_verification` block (copy `configs/services/correction.example.yaml`, then `use: attest`, `qualification.set_sha256`/`report_path`/`report_sha256` as above);
+    - remove `correction.review.count_verifier_qualification` and `relative_count_method`;
+    - add `claude.approved_model_ids` and `claude.escalation.roles.count.enabled`.
+  - PM decision needed: bind only in the local E/B/C (the runbook 5a procedure), or commit the report.
+- **Decision 333 (default source counter `vlm`): not applied.** With the default route `vlm` (328), `relative_count.source_counter: vlm` is refused: "relative_count source_counter must differ from the route and its agreement members (decision 317(3))". All 13 committed profiles with the block keep `cross_check` + `sam`; `qwen-image-2-1.example.yaml` keeps `unverified`. A missing value is refused: no `relative_count` block (missing); `cross_check` without a counter ("source_counter belongs exactly to method cross_check"). The user decides between 333 and 317(3), for example `claude` (paid), `sam`, `unverified`, or an exception to 317(3).
+- **Checks:** AGENTS.md is byte-identical to CLAUDE.md. `repin_golden.py` on the golden test's 9 keys: all digests unchanged, no diff. `ruff format --check` "885 files already formatted"; `ruff check` "All checks passed!"; flake8 exit 0; mypy `src` win32 and linux "Success: no issues found in 288 source files". Focused pytest (`test_slot.py`, `-n 2`, 55 files: count, sam, agreement, relative, coordinator, claude count, config, golden): 4096 passed.
+- **Docs:** none changed. Tracked profiles stay `route: vlm`, `use: qualify_only`, consistent with 328 and `docs/verification.md` ("Default off").
