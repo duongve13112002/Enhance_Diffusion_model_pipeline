@@ -28,7 +28,6 @@ from uuid import uuid4
 from image_correction import claude_usd_budget as usd_budget
 from image_correction.claude_settings import (
     CLAUDE_ESCALATION_CALL_ROLES,
-    CLAUDE_ESCALATION_DAY_SECONDS,
     CLAUDE_ESCALATION_TRIGGERS,
     CLAUDE_ROLES,
     ClaudeCallRole,
@@ -245,10 +244,12 @@ class ClaudeCallLedger:
 
     def _budget_hash(self) -> str:
         # Connection policy is operational, not a budget reset authority. Preserve
-        # the pre-driver-selection hash so changing drivers cannot reset history.
+        # the pre-driver-selection hash so changing drivers cannot reset history. The rolling
+        # window length was a source constant before it was configurable, so it stays out too.
         value = self._settings.model_dump(
             exclude={
                 "path",
+                "escalation_window_seconds",
                 "busy_timeout_ms",
                 "sqlite_driver",
                 "sqlite_minimum_version",
@@ -372,7 +373,7 @@ class ClaudeCallLedger:
         ):
             raise ClaudeLedgerError()
         now = self._now()
-        since = now - CLAUDE_ESCALATION_DAY_SECONDS
+        since = now - self._settings.escalation_window_seconds
         zone, worst_case = self._usd_bound(budget.usd, usd_call)
         with self._transaction() as connection:
             existing = connection.execute(
@@ -635,7 +636,7 @@ class ClaudeCallLedger:
 
         if job_id is not None and not _IDENTIFIER.fullmatch(job_id):
             raise ClaudeLedgerError()
-        since = self._now() - CLAUDE_ESCALATION_DAY_SECONDS
+        since = self._now() - self._settings.escalation_window_seconds
         with self._transaction() as connection:
             rows = connection.execute(
                 "SELECT state, job_id, reserved_at, call_id IN "

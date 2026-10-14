@@ -20,8 +20,7 @@ import pytest
 
 from image_correction.commit_identity import commit_token_table_statements
 from image_correction.gemini_call_ledger import (
-    GEMINI_IMAGE_EDIT_CALL_LIMIT,
-    GEMINI_PLANNER_CALL_LIMIT,
+    GEMINI_CALL_LIMIT_STORAGE_BOUND,
     GeminiBudgetExhaustedError,
     GeminiCallLedger,
     GeminiCallLedgerError,
@@ -29,6 +28,10 @@ from image_correction.gemini_call_ledger import (
     GeminiCallRole,
 )
 from tests.sqlite_support import TEST_SQLITE_POLICY
+
+# Test-only: the limits the ledger tests configure (formerly the source constants 5 and 6).
+IMAGE_EDIT_LIMIT = 5
+PLANNER_LIMIT = 6
 
 
 @pytest.mark.asyncio
@@ -38,7 +41,11 @@ async def test_ledger_thread_mutation_drains_before_repeated_cancellation(
     monkeypatch,
 ) -> None:
     ledger = GeminiCallLedger(
-        project_root, project_tmp / "gemini-cancel.sqlite3", sqlite_policy=TEST_SQLITE_POLICY
+        project_root,
+        project_tmp / "gemini-cancel.sqlite3",
+        sqlite_policy=TEST_SQLITE_POLICY,
+        image_edit_limit=5,
+        planner_limit=6,
     )
     reservation = await ledger.reserve(GeminiCallRole.IMAGE_EDIT, "cancelled-settlement")
     assert await ledger.claim_transport_attempt(reservation)
@@ -80,7 +87,13 @@ def _cold_start_reserve_worker(
     async def reserve() -> str:
         if start_barrier is not None:
             start_barrier.wait(timeout=10)
-        ledger = GeminiCallLedger(project_root, ledger_path, sqlite_policy=TEST_SQLITE_POLICY)
+        ledger = GeminiCallLedger(
+            project_root,
+            ledger_path,
+            sqlite_policy=TEST_SQLITE_POLICY,
+            image_edit_limit=5,
+            planner_limit=6,
+        )
         try:
             await ledger.reserve(GeminiCallRole(role), logical_call_id)
         except GeminiBudgetExhaustedError:
@@ -110,7 +123,13 @@ def _claim_then_crash_worker(project_root: str, ledger_path: str, logical_call_i
     """Exit after the durable dispatch claim, as a process crash would."""
 
     async def claim() -> None:
-        ledger = GeminiCallLedger(project_root, ledger_path, sqlite_policy=TEST_SQLITE_POLICY)
+        ledger = GeminiCallLedger(
+            project_root,
+            ledger_path,
+            sqlite_policy=TEST_SQLITE_POLICY,
+            image_edit_limit=5,
+            planner_limit=6,
+        )
         reservation = await ledger.reserve(GeminiCallRole.IMAGE_EDIT, logical_call_id)
         assert await ledger.claim_transport_attempt(reservation)
 
@@ -148,14 +167,154 @@ def _seed_legacy_three_planner_four_image_calls(path: Path) -> None:
             )
 
 
+def test_role_limits_are_required_keywords_without_source_defaults(
+    project_root, project_tmp
+) -> None:
+    """Decision 314(1): the image-edit and planner limits are the caller's configured values."""
+
+    with pytest.raises(TypeError, match="image_edit_limit"):
+        GeminiCallLedger(  # type: ignore[call-arg]
+            project_root,
+            project_tmp / "missing.sqlite3",
+            sqlite_policy=TEST_SQLITE_POLICY,
+            planner_limit=6,
+        )
+    with pytest.raises(TypeError, match="planner_limit"):
+        GeminiCallLedger(  # type: ignore[call-arg]
+            project_root,
+            project_tmp / "missing.sqlite3",
+            sqlite_policy=TEST_SQLITE_POLICY,
+            image_edit_limit=5,
+        )
+
+
+@pytest.mark.parametrize("role_keyword", ["image_edit_limit", "planner_limit"])
+@pytest.mark.parametrize("value", [0, -1, GEMINI_CALL_LIMIT_STORAGE_BOUND + 1, True, 5.0, "5"])
+def test_role_limits_refuse_invalid_values(project_root, project_tmp, role_keyword, value) -> None:
+    limits: dict[str, Any] = {"image_edit_limit": 5, "planner_limit": 6}
+    limits[role_keyword] = value
+    with pytest.raises(
+        ValueError, match=f"limit must be between one and {GEMINI_CALL_LIMIT_STORAGE_BOUND}"
+    ):
+        GeminiCallLedger(
+            project_root,
+            project_tmp / "invalid.sqlite3",
+            sqlite_policy=TEST_SQLITE_POLICY,
+            **limits,
+        )
+
+
+@pytest.mark.asyncio
+async def test_limits_above_the_former_source_ceilings_are_honoured(
+    project_root, project_tmp
+) -> None:
+    """Non-default override: 40 image-edit, 20 planner and 60 diagnostic calls were refused."""
+
+    path = project_tmp / "raised.sqlite3"
+    ledger = GeminiCallLedger(
+        project_root,
+        path,
+        sqlite_policy=TEST_SQLITE_POLICY,
+        image_edit_limit=40,
+        planner_limit=20,
+        diagnostic_limit=60,
+        reference_evidence_limit=9,
+    )
+    assert [ledger.limit_for(role) for role in GeminiCallRole if role.value != "generation"] == [
+        40,
+        20,
+        60,
+        9,
+    ]
+    for index in range(7):
+        await ledger.reserve(GeminiCallRole.IMAGE_EDIT, f"image-{index}")
+    for index in range(9):
+        await ledger.reserve(GeminiCallRole.REFERENCE_EVIDENCE, f"reference-{index}")
+    with pytest.raises(GeminiBudgetExhaustedError):
+        await ledger.reserve(GeminiCallRole.REFERENCE_EVIDENCE, "reference-over")
+
+
+@pytest.mark.asyncio
+async def test_limits_up_to_the_storage_bound_are_accepted(project_root, project_tmp) -> None:
+    """F1: no policy ceiling; 5000 and the signed 64-bit maximum bind and admit calls."""
+
+    ledger = GeminiCallLedger(
+        project_root,
+        project_tmp / "wide.sqlite3",
+        sqlite_policy=TEST_SQLITE_POLICY,
+        image_edit_limit=5_000,
+        planner_limit=GEMINI_CALL_LIMIT_STORAGE_BOUND,
+    )
+    assert ledger.limit_for(GeminiCallRole.IMAGE_EDIT) == 5_000
+    assert ledger.limit_for(GeminiCallRole.PLANNER) == GEMINI_CALL_LIMIT_STORAGE_BOUND
+    for role, key in ((GeminiCallRole.IMAGE_EDIT, "edit"), (GeminiCallRole.PLANNER, "plan")):
+        reservation = await ledger.reserve(role, key)
+        assert await ledger.claim_transport_attempt(reservation)
+
+
+@pytest.mark.asyncio
+async def test_a_role_without_a_limit_is_refused(project_root, project_tmp) -> None:
+    ledger = GeminiCallLedger(
+        project_root,
+        project_tmp / "no-edit.sqlite3",
+        sqlite_policy=TEST_SQLITE_POLICY,
+        image_edit_limit=None,
+        planner_limit=None,
+        generation_limit=2,
+    )
+    for role in (GeminiCallRole.IMAGE_EDIT, GeminiCallRole.PLANNER):
+        with pytest.raises(GeminiCallLedgerError, match="no configured limit"):
+            await ledger.reserve(role, "call")
+    await ledger.reserve(GeminiCallRole.GENERATION, "generation")
+
+
+@pytest.mark.asyncio
+async def test_inactive_planner_history_is_unbounded_but_never_reusable(
+    project_root, project_tmp
+) -> None:
+    """With the fallback off, any recorded planner count reopens; a lowered limit still refuses."""
+
+    path = project_tmp / "history.sqlite3"
+    ledger = GeminiCallLedger(
+        project_root,
+        path,
+        sqlite_policy=TEST_SQLITE_POLICY,
+        image_edit_limit=5,
+        planner_limit=14,
+    )
+    for index in range(14):
+        await ledger.reserve(GeminiCallRole.PLANNER, f"planner-{index}")
+    with pytest.raises(GeminiBudgetExhaustedError):
+        GeminiCallLedger(
+            project_root,
+            path,
+            sqlite_policy=TEST_SQLITE_POLICY,
+            image_edit_limit=5,
+            planner_limit=6,
+        )
+    inactive = GeminiCallLedger(
+        project_root,
+        path,
+        sqlite_policy=TEST_SQLITE_POLICY,
+        image_edit_limit=5,
+        planner_limit=6,
+        allow_inactive_planner_history=True,
+    )
+    assert await inactive.used(GeminiCallRole.PLANNER) == 14
+    with pytest.raises(GeminiBudgetExhaustedError):
+        await inactive.reserve(GeminiCallRole.PLANNER, "planner-over")
+
+
 @pytest.mark.asyncio
 async def test_ledger_has_separate_durable_hard_role_ceilings(project_root, project_tmp) -> None:
     path = project_tmp / "gemini-call-ledger.sqlite3"
-    ledger = GeminiCallLedger(project_root, path, sqlite_policy=TEST_SQLITE_POLICY)
+    ledger = GeminiCallLedger(
+        project_root, path, sqlite_policy=TEST_SQLITE_POLICY, image_edit_limit=5, planner_limit=6
+    )
 
-    for index in range(GEMINI_IMAGE_EDIT_CALL_LIMIT):
+    for index in range(IMAGE_EDIT_LIMIT):
         await ledger.reserve(GeminiCallRole.IMAGE_EDIT, f"image-logical-call-{index}")
-    for index in range(GEMINI_PLANNER_CALL_LIMIT):
+    for index in range(PLANNER_LIMIT):
         await ledger.reserve(GeminiCallRole.PLANNER, f"planner-logical-call-{index}")
 
     with pytest.raises(GeminiBudgetExhaustedError):
@@ -163,9 +322,11 @@ async def test_ledger_has_separate_durable_hard_role_ceilings(project_root, proj
     with pytest.raises(GeminiBudgetExhaustedError):
         await ledger.reserve(GeminiCallRole.PLANNER, "planner-over-limit")
 
-    restarted = GeminiCallLedger(project_root, path, sqlite_policy=TEST_SQLITE_POLICY)
-    assert await restarted.used(GeminiCallRole.IMAGE_EDIT) == GEMINI_IMAGE_EDIT_CALL_LIMIT
-    assert await restarted.used(GeminiCallRole.PLANNER) == GEMINI_PLANNER_CALL_LIMIT
+    restarted = GeminiCallLedger(
+        project_root, path, sqlite_policy=TEST_SQLITE_POLICY, image_edit_limit=5, planner_limit=6
+    )
+    assert await restarted.used(GeminiCallRole.IMAGE_EDIT) == IMAGE_EDIT_LIMIT
+    assert await restarted.used(GeminiCallRole.PLANNER) == PLANNER_LIMIT
     raw = path.read_bytes()
     assert b"image-logical-call" not in raw
     assert b"planner-logical-call" not in raw
@@ -178,7 +339,7 @@ async def test_explicit_eleven_planner_limit_preserves_nine_call_history_and_ima
 ) -> None:
     path = project_tmp / "gemini-sprint5-two-extra.sqlite3"
     initial = GeminiCallLedger(
-        project_root, path, planner_limit=9, sqlite_policy=TEST_SQLITE_POLICY
+        project_root, path, planner_limit=9, sqlite_policy=TEST_SQLITE_POLICY, image_edit_limit=5
     )
     for index in range(1, 10):
         reservation = await initial.reserve(GeminiCallRole.PLANNER, f"sprint5-planner-{index}")
@@ -195,7 +356,7 @@ async def test_explicit_eleven_planner_limit_preserves_nine_call_history_and_ima
         await initial.reserve(GeminiCallRole.PLANNER, "sprint5-planner-10")
 
     extended = GeminiCallLedger(
-        project_root, path, planner_limit=11, sqlite_policy=TEST_SQLITE_POLICY
+        project_root, path, planner_limit=11, sqlite_policy=TEST_SQLITE_POLICY, image_edit_limit=5
     )
     old = await extended.reserve(GeminiCallRole.PLANNER, "sprint5-planner-9")
     assert not old.created and old.sequence_number == 9
@@ -214,7 +375,7 @@ async def test_explicit_eleven_planner_limit_preserves_nine_call_history_and_ima
         await extended.reserve(GeminiCallRole.IMAGE_EDIT, "sprint5-image-6")
 
     reopened = GeminiCallLedger(
-        project_root, path, planner_limit=11, sqlite_policy=TEST_SQLITE_POLICY
+        project_root, path, planner_limit=11, sqlite_policy=TEST_SQLITE_POLICY, image_edit_limit=5
     )
     assert await reopened.used(GeminiCallRole.PLANNER) == 11
     assert await reopened.used(GeminiCallRole.IMAGE_EDIT) == 5
@@ -231,7 +392,13 @@ async def test_explicit_eleven_planner_limit_preserves_nine_call_history_and_ima
     assert final_planner_rows[:9] == original_planner_rows
     assert new_attempts == [(10, 1), (11, 1)]
     with pytest.raises(GeminiCallLedgerError, match="planner durable usage"):
-        GeminiCallLedger(project_root, path, sqlite_policy=TEST_SQLITE_POLICY)
+        GeminiCallLedger(
+            project_root,
+            path,
+            sqlite_policy=TEST_SQLITE_POLICY,
+            image_edit_limit=5,
+            planner_limit=6,
+        )
     assert await reopened.used(GeminiCallRole.PLANNER) == 11
 
 
@@ -242,12 +409,12 @@ async def test_two_extra_planner_slots_are_atomic_under_three_concurrent_reserva
 ) -> None:
     path = project_tmp / "gemini-sprint5-concurrent-extension.sqlite3"
     initial = GeminiCallLedger(
-        project_root, path, planner_limit=9, sqlite_policy=TEST_SQLITE_POLICY
+        project_root, path, planner_limit=9, sqlite_policy=TEST_SQLITE_POLICY, image_edit_limit=5
     )
     for index in range(9):
         await initial.reserve(GeminiCallRole.PLANNER, f"existing-{index}")
     extended = GeminiCallLedger(
-        project_root, path, planner_limit=11, sqlite_policy=TEST_SQLITE_POLICY
+        project_root, path, planner_limit=11, sqlite_policy=TEST_SQLITE_POLICY, image_edit_limit=5
     )
     outcomes = await asyncio.gather(
         *(extended.reserve(GeminiCallRole.PLANNER, f"concurrent-{index}") for index in range(3)),
@@ -268,7 +435,7 @@ async def test_one_approved_twelfth_planner_slot_preserves_eleven_call_history(
 ) -> None:
     path = project_tmp / "gemini-sprint5-one-extra.sqlite3"
     initial = GeminiCallLedger(
-        project_root, path, planner_limit=11, sqlite_policy=TEST_SQLITE_POLICY
+        project_root, path, planner_limit=11, sqlite_policy=TEST_SQLITE_POLICY, image_edit_limit=5
     )
     for index in range(1, 12):
         prior = await initial.reserve(GeminiCallRole.PLANNER, f"prior-planner-{index}")
@@ -285,7 +452,7 @@ async def test_one_approved_twelfth_planner_slot_preserves_eleven_call_history(
         ).fetchall()
 
     extended = GeminiCallLedger(
-        project_root, path, planner_limit=12, sqlite_policy=TEST_SQLITE_POLICY
+        project_root, path, planner_limit=12, sqlite_policy=TEST_SQLITE_POLICY, image_edit_limit=5
     )
     outcomes = await asyncio.gather(
         *(extended.reserve(GeminiCallRole.PLANNER, f"final-{index}") for index in range(2)),
@@ -305,7 +472,7 @@ async def test_one_approved_twelfth_planner_slot_preserves_eleven_call_history(
     with pytest.raises(GeminiBudgetExhaustedError):
         await extended.reserve(GeminiCallRole.PLANNER, "thirteenth")
     reopened = GeminiCallLedger(
-        project_root, path, planner_limit=12, sqlite_policy=TEST_SQLITE_POLICY
+        project_root, path, planner_limit=12, sqlite_policy=TEST_SQLITE_POLICY, image_edit_limit=5
     )
     assert await reopened.used(GeminiCallRole.PLANNER) == 12
     assert await reopened.used(GeminiCallRole.IMAGE_EDIT) == 4
@@ -317,13 +484,20 @@ async def test_one_approved_twelfth_planner_slot_preserves_eleven_call_history(
     assert final_rows[:11] == old_rows
     assert final_rows[11][1:] == (12, "completed", 1)
     with pytest.raises(GeminiCallLedgerError, match="planner durable usage"):
-        GeminiCallLedger(project_root, path, planner_limit=11, sqlite_policy=TEST_SQLITE_POLICY)
+        GeminiCallLedger(
+            project_root,
+            path,
+            planner_limit=11,
+            sqlite_policy=TEST_SQLITE_POLICY,
+            image_edit_limit=5,
+        )
     inactive = GeminiCallLedger(
         project_root,
         path,
         planner_limit=6,
         allow_inactive_planner_history=True,
         sqlite_policy=TEST_SQLITE_POLICY,
+        image_edit_limit=5,
     )
     assert await inactive.used(GeminiCallRole.PLANNER) == 12
     with pytest.raises(GeminiBudgetExhaustedError):
@@ -337,7 +511,7 @@ async def test_inactive_planner_history_opens_but_cannot_dispatch_over_local_lim
 ) -> None:
     path = project_tmp / "gemini-inactive-history.sqlite3"
     extended = GeminiCallLedger(
-        project_root, path, planner_limit=12, sqlite_policy=TEST_SQLITE_POLICY
+        project_root, path, planner_limit=12, sqlite_policy=TEST_SQLITE_POLICY, image_edit_limit=5
     )
     for index in range(1, 13):
         await extended.reserve(GeminiCallRole.PLANNER, f"history-{index}")
@@ -345,13 +519,20 @@ async def test_inactive_planner_history_opens_but_cannot_dispatch_over_local_lim
     assert twelfth.sequence_number == 12 and twelfth.state == "reserved"
 
     with pytest.raises(GeminiCallLedgerError, match="planner durable usage"):
-        GeminiCallLedger(project_root, path, planner_limit=6, sqlite_policy=TEST_SQLITE_POLICY)
+        GeminiCallLedger(
+            project_root,
+            path,
+            planner_limit=6,
+            sqlite_policy=TEST_SQLITE_POLICY,
+            image_edit_limit=5,
+        )
     inactive = GeminiCallLedger(
         project_root,
         path,
         planner_limit=6,
         allow_inactive_planner_history=True,
         sqlite_policy=TEST_SQLITE_POLICY,
+        image_edit_limit=5,
     )
     assert await inactive.used(GeminiCallRole.PLANNER) == 12
     old = await inactive.reserve(GeminiCallRole.PLANNER, "history-12")
@@ -359,34 +540,6 @@ async def test_inactive_planner_history_opens_but_cannot_dispatch_over_local_lim
     assert not await inactive.claim_transport_attempt(old)
     with pytest.raises(GeminiBudgetExhaustedError):
         await inactive.reserve(GeminiCallRole.PLANNER, "unauthorized-13")
-
-
-@pytest.mark.asyncio
-async def test_inactive_planner_history_rejects_more_than_approved_global_maximum(
-    project_root: Path,
-    project_tmp: Path,
-) -> None:
-    path = project_tmp / "gemini-inactive-history-tampered.sqlite3"
-    extended = GeminiCallLedger(
-        project_root, path, planner_limit=12, sqlite_policy=TEST_SQLITE_POLICY
-    )
-    for index in range(1, 13):
-        await extended.reserve(GeminiCallRole.PLANNER, f"history-{index}")
-    with closing(sqlite3.connect(path)) as connection, connection:
-        connection.execute(
-            "INSERT INTO gemini_call_reservations "
-            "(role, logical_call_sha256, sequence_number, state, attempt_count) "
-            "VALUES (?, ?, ?, 'reserved', 0)",
-            (GeminiCallRole.PLANNER.value, hashlib.sha256(b"tampered-13").hexdigest(), 13),
-        )
-    with pytest.raises(GeminiCallLedgerError, match="planner durable usage"):
-        GeminiCallLedger(
-            project_root,
-            path,
-            planner_limit=6,
-            allow_inactive_planner_history=True,
-            sqlite_policy=TEST_SQLITE_POLICY,
-        )
 
 
 def test_inactive_history_mode_rejects_non_boolean_values(
@@ -399,7 +552,9 @@ def test_inactive_history_mode_rejects_non_boolean_values(
             project_root,
             path,
             allow_inactive_planner_history=1,
-            sqlite_policy=TEST_SQLITE_POLICY,  # type: ignore[arg-type]
+            sqlite_policy=TEST_SQLITE_POLICY,
+            image_edit_limit=5,
+            planner_limit=6,  # type: ignore[arg-type]
         )
 
 
@@ -409,12 +564,16 @@ async def test_ledger_idempotency_and_crash_resume_fail_closed_after_dispatch(
     project_tmp,
 ) -> None:
     path = project_tmp / "gemini-call-ledger.sqlite3"
-    first = GeminiCallLedger(project_root, path, sqlite_policy=TEST_SQLITE_POLICY)
+    first = GeminiCallLedger(
+        project_root, path, sqlite_policy=TEST_SQLITE_POLICY, image_edit_limit=5, planner_limit=6
+    )
     reservation = await first.reserve(GeminiCallRole.IMAGE_EDIT, "stable-logical-call")
     assert reservation.created
     assert await first.claim_transport_attempt(reservation)
 
-    restarted = GeminiCallLedger(project_root, path, sqlite_policy=TEST_SQLITE_POLICY)
+    restarted = GeminiCallLedger(
+        project_root, path, sqlite_policy=TEST_SQLITE_POLICY, image_edit_limit=5, planner_limit=6
+    )
     replay = await restarted.reserve(GeminiCallRole.IMAGE_EDIT, "stable-logical-call")
     assert not replay.created
     assert replay.sequence_number == reservation.sequence_number
@@ -428,7 +587,11 @@ async def test_ledger_counts_each_safe_retry_attempt_and_still_fails_closed(
     project_tmp: Path,
 ) -> None:
     ledger = GeminiCallLedger(
-        project_root, project_tmp / "gemini-safe-retry.sqlite3", sqlite_policy=TEST_SQLITE_POLICY
+        project_root,
+        project_tmp / "gemini-safe-retry.sqlite3",
+        sqlite_policy=TEST_SQLITE_POLICY,
+        image_edit_limit=5,
+        planner_limit=6,
     )
     reservation = await ledger.reserve(GeminiCallRole.PLANNER, "safe-retry")
 
@@ -450,7 +613,11 @@ async def test_ledger_rejects_ambiguous_retry_and_attempt_limits(
     project_tmp: Path,
 ) -> None:
     ledger = GeminiCallLedger(
-        project_root, project_tmp / "gemini-ambiguous.sqlite3", sqlite_policy=TEST_SQLITE_POLICY
+        project_root,
+        project_tmp / "gemini-ambiguous.sqlite3",
+        sqlite_policy=TEST_SQLITE_POLICY,
+        image_edit_limit=5,
+        planner_limit=6,
     )
     reservation = await ledger.reserve(GeminiCallRole.IMAGE_EDIT, "ambiguous")
     assert await ledger.claim_transport_attempt(reservation, max_attempts=3)
@@ -490,7 +657,9 @@ async def test_schema_one_ledger_migrates_without_reopening_ambiguous_dispatch(
             (GeminiCallRole.IMAGE_EDIT.value, digest),
         )
 
-    ledger = GeminiCallLedger(project_root, path, sqlite_policy=TEST_SQLITE_POLICY)
+    ledger = GeminiCallLedger(
+        project_root, path, sqlite_policy=TEST_SQLITE_POLICY, image_edit_limit=5, planner_limit=6
+    )
     reservation = GeminiCallReservation(
         role=GeminiCallRole.IMAGE_EDIT,
         logical_call_sha256=digest,
@@ -565,7 +734,13 @@ def test_legacy_usage_above_configured_limit_rejects_without_migration(
     _seed_legacy_three_planner_four_image_calls(path)
 
     with pytest.raises(GeminiCallLedgerError, match="planner durable usage"):
-        GeminiCallLedger(project_root, path, planner_limit=2, sqlite_policy=TEST_SQLITE_POLICY)
+        GeminiCallLedger(
+            project_root,
+            path,
+            planner_limit=2,
+            sqlite_policy=TEST_SQLITE_POLICY,
+            image_edit_limit=5,
+        )
     with closing(sqlite3.connect(path)) as connection, connection:
         assert connection.execute(
             "SELECT schema_version FROM gemini_call_ledger_meta"
@@ -592,6 +767,7 @@ def test_legacy_wal_bootstrap_respects_nondefault_busy_deadline(
                 planner_limit=6,
                 busy_timeout_ms=80,
                 sqlite_policy=TEST_SQLITE_POLICY,
+                image_edit_limit=5,
             )
         elapsed = time.monotonic() - started
         assert elapsed < 0.5
@@ -626,6 +802,7 @@ def test_legacy_wal_bootstrap_waits_only_within_configured_budget(
                 planner_limit=6,
                 busy_timeout_ms=500,
                 sqlite_policy=TEST_SQLITE_POLICY,
+                image_edit_limit=5,
             )
 
         with ThreadPoolExecutor(max_workers=1) as pool:
@@ -647,7 +824,11 @@ def test_wal_bootstrap_does_not_retry_non_busy_sqlite_failure(
     project_tmp: Path,
 ) -> None:
     ledger = GeminiCallLedger(
-        project_root, project_tmp / "gemini-nonbusy.sqlite3", sqlite_policy=TEST_SQLITE_POLICY
+        project_root,
+        project_tmp / "gemini-nonbusy.sqlite3",
+        sqlite_policy=TEST_SQLITE_POLICY,
+        image_edit_limit=5,
+        planner_limit=6,
     )
     calls = 0
 
@@ -671,13 +852,15 @@ async def test_expanded_planner_slot_remains_charged_after_ambiguous_dispatch(
 ) -> None:
     path = project_tmp / "gemini-legacy-crash.sqlite3"
     _seed_legacy_three_planner_four_image_calls(path)
-    first = GeminiCallLedger(project_root, path, planner_limit=6, sqlite_policy=TEST_SQLITE_POLICY)
+    first = GeminiCallLedger(
+        project_root, path, planner_limit=6, sqlite_policy=TEST_SQLITE_POLICY, image_edit_limit=5
+    )
     fourth = await first.reserve(GeminiCallRole.PLANNER, "new-planner-4")
     assert fourth.sequence_number == 4
     assert await first.claim_transport_attempt(fourth)
 
     restarted = GeminiCallLedger(
-        project_root, path, planner_limit=6, sqlite_policy=TEST_SQLITE_POLICY
+        project_root, path, planner_limit=6, sqlite_policy=TEST_SQLITE_POLICY, image_edit_limit=5
     )
     replay = await restarted.reserve(GeminiCallRole.PLANNER, "new-planner-4")
     assert not replay.created and replay.state == "dispatch_started"
@@ -685,8 +868,8 @@ async def test_expanded_planner_slot_remains_charged_after_ambiguous_dispatch(
     assert await restarted.used(GeminiCallRole.PLANNER) == 4
 
 
-@pytest.mark.parametrize("invalid", [0, 13, True, 4.0])
-def test_planner_safety_maximum_rejects_invalid_direct_limit(
+@pytest.mark.parametrize("invalid", [0, GEMINI_CALL_LIMIT_STORAGE_BOUND + 1, True, 4.0])
+def test_planner_limit_rejects_invalid_direct_limit(
     project_root: Path,
     project_tmp: Path,
     invalid: object,
@@ -694,7 +877,11 @@ def test_planner_safety_maximum_rejects_invalid_direct_limit(
     path = project_tmp / "gemini-invalid-planner-limit.sqlite3"
     with pytest.raises(ValueError, match="planner limit"):
         GeminiCallLedger(
-            project_root, path, planner_limit=invalid, sqlite_policy=TEST_SQLITE_POLICY
+            project_root,
+            path,
+            planner_limit=invalid,
+            sqlite_policy=TEST_SQLITE_POLICY,
+            image_edit_limit=5,
         )  # type: ignore[arg-type]
     assert not path.exists()
 
@@ -704,7 +891,13 @@ async def test_schema_two_ledger_migrates_instance_without_resetting_budget(
     project_tmp,
 ) -> None:
     path = project_tmp / "gemini-schema-two.sqlite3"
-    ledger = GeminiCallLedger(project_tmp.parents[2], path, sqlite_policy=TEST_SQLITE_POLICY)
+    ledger = GeminiCallLedger(
+        project_tmp.parents[2],
+        path,
+        sqlite_policy=TEST_SQLITE_POLICY,
+        image_edit_limit=5,
+        planner_limit=6,
+    )
     await ledger.reserve(GeminiCallRole.PLANNER, "schema-two-budget")
     with closing(sqlite3.connect(path)) as connection, connection:
         _drop_commit_tokens(connection)
@@ -713,7 +906,13 @@ async def test_schema_two_ledger_migrates_instance_without_resetting_budget(
             "SET schema_version = 2, store_instance_id = NULL, commit_generation = NULL"
         )
 
-    migrated = GeminiCallLedger(project_tmp.parents[2], path, sqlite_policy=TEST_SQLITE_POLICY)
+    migrated = GeminiCallLedger(
+        project_tmp.parents[2],
+        path,
+        sqlite_policy=TEST_SQLITE_POLICY,
+        image_edit_limit=5,
+        planner_limit=6,
+    )
     assert await migrated.used(GeminiCallRole.PLANNER) == 1
     with closing(sqlite3.connect(path)) as connection, connection:
         meta = connection.execute(
@@ -730,7 +929,13 @@ async def test_schema_two_ledger_migrates_instance_without_resetting_budget(
 async def test_concurrent_ledgers_cannot_exceed_one_role_ceiling(project_root, project_tmp) -> None:
     path = project_tmp / "gemini-call-ledger.sqlite3"
     ledgers = [
-        GeminiCallLedger(project_root, path, image_edit_limit=2, sqlite_policy=TEST_SQLITE_POLICY)
+        GeminiCallLedger(
+            project_root,
+            path,
+            image_edit_limit=2,
+            sqlite_policy=TEST_SQLITE_POLICY,
+            planner_limit=6,
+        )
         for _ in range(4)
     ]
 
@@ -750,6 +955,7 @@ async def test_concurrent_ledgers_cannot_exceed_one_role_ceiling(project_root, p
             path,
             image_edit_limit=2,
             sqlite_policy=TEST_SQLITE_POLICY,
+            planner_limit=6,
         ).used(GeminiCallRole.IMAGE_EDIT)
         == 2
     )
@@ -769,7 +975,7 @@ def test_spawned_processes_cold_start_and_contend_without_exceeding_hard_ceiling
             target=_cold_start_reserve_worker,
             args=(str(project_root), str(path), f"spawned-{index}", queue),
         )
-        for index in range(GEMINI_IMAGE_EDIT_CALL_LIMIT + 2)
+        for index in range(IMAGE_EDIT_LIMIT + 2)
     ]
     for worker in workers:
         worker.start()
@@ -778,7 +984,7 @@ def test_spawned_processes_cold_start_and_contend_without_exceeding_hard_ceiling
         assert worker.exitcode == 0
     outcomes = [queue.get(timeout=5) for _ in workers]
 
-    assert outcomes.count("reserved") == GEMINI_IMAGE_EDIT_CALL_LIMIT
+    assert outcomes.count("reserved") == IMAGE_EDIT_LIMIT
     assert outcomes.count("exhausted") == 2, outcomes
     assert not any(outcome.startswith("error:") for outcome in outcomes), outcomes
 
@@ -836,7 +1042,9 @@ async def test_spawned_crash_after_dispatch_claim_stays_fail_closed(
     worker.join(timeout=30)
     assert worker.exitcode == 0
 
-    restarted = GeminiCallLedger(project_root, path, sqlite_policy=TEST_SQLITE_POLICY)
+    restarted = GeminiCallLedger(
+        project_root, path, sqlite_policy=TEST_SQLITE_POLICY, image_edit_limit=5, planner_limit=6
+    )
     reservation = await restarted.reserve(GeminiCallRole.IMAGE_EDIT, "crash-after-claim")
     assert not reservation.created
     assert not await restarted.claim_transport_attempt(reservation)
@@ -849,7 +1057,9 @@ def test_ledger_rejects_outside_root_before_creating_storage(project_tmp) -> Non
     outside = project_tmp / "outside" / "gemini-call-ledger.sqlite3"
 
     with pytest.raises(GeminiCallLedgerError, match="outside project storage"):
-        GeminiCallLedger(root, outside, sqlite_policy=TEST_SQLITE_POLICY)
+        GeminiCallLedger(
+            root, outside, sqlite_policy=TEST_SQLITE_POLICY, image_edit_limit=5, planner_limit=6
+        )
     assert not outside.parent.exists()
 
 
@@ -867,7 +1077,11 @@ def test_ledger_rejects_symlink_escape_before_sqlite_creation(project_tmp) -> No
 
     with pytest.raises(GeminiCallLedgerError, match="outside project storage"):
         GeminiCallLedger(
-            root, link / "gemini-call-ledger.sqlite3", sqlite_policy=TEST_SQLITE_POLICY
+            root,
+            link / "gemini-call-ledger.sqlite3",
+            sqlite_policy=TEST_SQLITE_POLICY,
+            image_edit_limit=5,
+            planner_limit=6,
         )
     assert not (outside / "gemini-call-ledger.sqlite3").exists()
 
@@ -878,7 +1092,11 @@ async def test_ledger_rejects_parent_replacement_after_startup(project_tmp) -> N
     live = root / "runs" / "live"
     live.mkdir(parents=True)
     ledger = GeminiCallLedger(
-        root, live / "gemini-call-ledger.sqlite3", sqlite_policy=TEST_SQLITE_POLICY
+        root,
+        live / "gemini-call-ledger.sqlite3",
+        sqlite_policy=TEST_SQLITE_POLICY,
+        image_edit_limit=5,
+        planner_limit=6,
     )
     moved = root / "runs" / "moved"
     live.rename(moved)
@@ -895,9 +1113,13 @@ async def test_ledger_atomic_replacement_cannot_reset_budget(project_tmp) -> Non
     root.mkdir()
     live_path = root / "runs" / "gemini-live.sqlite3"
     empty_path = root / "runs" / "gemini-empty.sqlite3"
-    ledger = GeminiCallLedger(root, live_path, sqlite_policy=TEST_SQLITE_POLICY)
+    ledger = GeminiCallLedger(
+        root, live_path, sqlite_policy=TEST_SQLITE_POLICY, image_edit_limit=5, planner_limit=6
+    )
     await ledger.reserve(GeminiCallRole.IMAGE_EDIT, "budgeted-call")
-    replacement = GeminiCallLedger(root, empty_path, sqlite_policy=TEST_SQLITE_POLICY)
+    replacement = GeminiCallLedger(
+        root, empty_path, sqlite_policy=TEST_SQLITE_POLICY, image_edit_limit=5, planner_limit=6
+    )
     assert await replacement.used(GeminiCallRole.IMAGE_EDIT) == 0
 
     os.replace(empty_path, live_path)
@@ -914,14 +1136,20 @@ def test_ledger_rejects_newer_schema_and_missing_live_database(project_tmp) -> N
     root = project_tmp / "ledger-root"
     root.mkdir()
     newer_path = root / "runs" / "gemini-newer.sqlite3"
-    newer = GeminiCallLedger(root, newer_path, sqlite_policy=TEST_SQLITE_POLICY)
+    newer = GeminiCallLedger(
+        root, newer_path, sqlite_policy=TEST_SQLITE_POLICY, image_edit_limit=5, planner_limit=6
+    )
     with closing(sqlite3.connect(newer.path)) as connection, connection:
         connection.execute("UPDATE gemini_call_ledger_meta SET schema_version = 5")
     with pytest.raises(GeminiCallLedgerError, match="schema is incompatible"):
-        GeminiCallLedger(root, newer_path, sqlite_policy=TEST_SQLITE_POLICY)
+        GeminiCallLedger(
+            root, newer_path, sqlite_policy=TEST_SQLITE_POLICY, image_edit_limit=5, planner_limit=6
+        )
 
     missing_path = root / "runs" / "gemini-missing.sqlite3"
-    missing = GeminiCallLedger(root, missing_path, sqlite_policy=TEST_SQLITE_POLICY)
+    missing = GeminiCallLedger(
+        root, missing_path, sqlite_policy=TEST_SQLITE_POLICY, image_edit_limit=5, planner_limit=6
+    )
     missing_path.unlink()
     with pytest.raises(GeminiCallLedgerError, match="changed after startup"):
         missing._used_sync(GeminiCallRole.IMAGE_EDIT)
@@ -934,12 +1162,22 @@ def test_ledger_rejects_non_regular_database_path(project_tmp) -> None:
     database_directory.mkdir(parents=True)
 
     with pytest.raises(GeminiCallLedgerError, match="regular file"):
-        GeminiCallLedger(root, database_directory, sqlite_policy=TEST_SQLITE_POLICY)
+        GeminiCallLedger(
+            root,
+            database_directory,
+            sqlite_policy=TEST_SQLITE_POLICY,
+            image_edit_limit=5,
+            planner_limit=6,
+        )
 
 
 def test_ledger_open_race_is_mapped_to_store_error(project_tmp, monkeypatch) -> None:
     ledger = GeminiCallLedger(
-        project_tmp, ".tmp/gemini-open-race.sqlite3", sqlite_policy=TEST_SQLITE_POLICY
+        project_tmp,
+        ".tmp/gemini-open-race.sqlite3",
+        sqlite_policy=TEST_SQLITE_POLICY,
+        image_edit_limit=5,
+        planner_limit=6,
     )
 
     def fail_connect(*args, **kwargs):  # type: ignore[no-untyped-def]
@@ -952,7 +1190,11 @@ def test_ledger_open_race_is_mapped_to_store_error(project_tmp, monkeypatch) -> 
 
 def test_ledger_instance_is_revalidated_after_each_use(project_tmp) -> None:
     ledger = GeminiCallLedger(
-        project_tmp, ".tmp/gemini-at-use.sqlite3", sqlite_policy=TEST_SQLITE_POLICY
+        project_tmp,
+        ".tmp/gemini-at-use.sqlite3",
+        sqlite_policy=TEST_SQLITE_POLICY,
+        image_edit_limit=5,
+        planner_limit=6,
     )
 
     with (
@@ -972,7 +1214,11 @@ async def test_same_inode_same_instance_ledger_snapshot_rollback_is_rejected(
     project_tmp,
 ) -> None:
     ledger = GeminiCallLedger(
-        project_tmp, ".tmp/gemini-generation-live.sqlite3", sqlite_policy=TEST_SQLITE_POLICY
+        project_tmp,
+        ".tmp/gemini-generation-live.sqlite3",
+        sqlite_policy=TEST_SQLITE_POLICY,
+        image_edit_limit=5,
+        planner_limit=6,
     )
     reservation = await ledger.reserve(GeminiCallRole.IMAGE_EDIT, "generation-budget")
     snapshot = project_tmp / "gemini-generation-snapshot.sqlite3"
@@ -1016,7 +1262,11 @@ async def test_schema_three_ledger_migrates_additively_and_keeps_its_budget(
     project_tmp,
 ) -> None:
     ledger = GeminiCallLedger(
-        project_tmp, ".tmp/gemini-schema-three.sqlite3", sqlite_policy=TEST_SQLITE_POLICY
+        project_tmp,
+        ".tmp/gemini-schema-three.sqlite3",
+        sqlite_policy=TEST_SQLITE_POLICY,
+        image_edit_limit=5,
+        planner_limit=6,
     )
     await ledger.reserve(GeminiCallRole.PLANNER, "schema-three-budget")
     with closing(sqlite3.connect(ledger.path)) as connection, connection:
@@ -1026,7 +1276,13 @@ async def test_schema_three_ledger_migrates_additively_and_keeps_its_budget(
             "SELECT store_instance_id, commit_generation FROM gemini_call_ledger_meta"
         ).fetchone()
 
-    migrated = GeminiCallLedger(project_tmp, ledger.path, sqlite_policy=TEST_SQLITE_POLICY)
+    migrated = GeminiCallLedger(
+        project_tmp,
+        ledger.path,
+        sqlite_policy=TEST_SQLITE_POLICY,
+        image_edit_limit=5,
+        planner_limit=6,
+    )
     assert await migrated.used(GeminiCallRole.PLANNER) == 1
     with closing(sqlite3.connect(ledger.path)) as connection, connection:
         meta = connection.execute(
@@ -1052,7 +1308,11 @@ async def test_schema_three_ledger_migrates_additively_and_keeps_its_budget(
 @pytest.mark.asyncio
 async def test_schema_four_ledger_without_its_current_token_fails_closed(project_tmp) -> None:
     ledger = GeminiCallLedger(
-        project_tmp, ".tmp/gemini-token-missing.sqlite3", sqlite_policy=TEST_SQLITE_POLICY
+        project_tmp,
+        ".tmp/gemini-token-missing.sqlite3",
+        sqlite_policy=TEST_SQLITE_POLICY,
+        image_edit_limit=5,
+        planner_limit=6,
     )
     await ledger.reserve(GeminiCallRole.PLANNER, "token-missing")
     with closing(sqlite3.connect(ledger.path)) as connection, connection:
@@ -1061,14 +1321,24 @@ async def test_schema_four_ledger_without_its_current_token_fails_closed(project
             connection.execute(statement)
 
     with pytest.raises(GeminiCallLedgerError, match="commit token is missing"):
-        GeminiCallLedger(project_tmp, ledger.path, sqlite_policy=TEST_SQLITE_POLICY)
+        GeminiCallLedger(
+            project_tmp,
+            ledger.path,
+            sqlite_policy=TEST_SQLITE_POLICY,
+            image_edit_limit=5,
+            planner_limit=6,
+        )
 
 
 def test_older_build_ledger_write_without_a_token_is_named_by_generation(project_tmp) -> None:
     """QA P3-2: a build without tokens writing after the upgrade is reported precisely."""
 
     ledger = GeminiCallLedger(
-        project_tmp, ".tmp/gemini-older-writer.sqlite3", sqlite_policy=TEST_SQLITE_POLICY
+        project_tmp,
+        ".tmp/gemini-older-writer.sqlite3",
+        sqlite_policy=TEST_SQLITE_POLICY,
+        image_edit_limit=5,
+        planner_limit=6,
     )
     asyncio.run(ledger.reserve(GeminiCallRole.PLANNER, "older-writer"))
     with closing(sqlite3.connect(ledger.path)) as connection, connection:
@@ -1082,12 +1352,22 @@ def test_older_build_ledger_write_without_a_token_is_named_by_generation(project
     with pytest.raises(GeminiCallLedgerError, match=expected):
         asyncio.run(ledger.used(GeminiCallRole.PLANNER))
     with pytest.raises(GeminiCallLedgerError, match=expected):
-        GeminiCallLedger(project_tmp, ledger.path, sqlite_policy=TEST_SQLITE_POLICY)
+        GeminiCallLedger(
+            project_tmp,
+            ledger.path,
+            sqlite_policy=TEST_SQLITE_POLICY,
+            image_edit_limit=5,
+            planner_limit=6,
+        )
 
 
 def test_ledger_commit_tokens_are_immutable(project_tmp) -> None:
     ledger = GeminiCallLedger(
-        project_tmp, ".tmp/gemini-token-immutable.sqlite3", sqlite_policy=TEST_SQLITE_POLICY
+        project_tmp,
+        ".tmp/gemini-token-immutable.sqlite3",
+        sqlite_policy=TEST_SQLITE_POLICY,
+        image_edit_limit=5,
+        planner_limit=6,
     )
     asyncio.run(ledger.reserve(GeminiCallRole.PLANNER, "token-immutable"))
     with closing(sqlite3.connect(ledger.path)) as connection, connection:
@@ -1117,7 +1397,11 @@ def test_restored_generation_reached_again_by_another_ledger_is_detected(
     # again. The counter alone cannot see the lost commits; the token at the
     # generation this process already observed differs, so the ledger fails closed.
     ledger = GeminiCallLedger(
-        project_tmp, ".tmp/gemini-generation-aba.sqlite3", sqlite_policy=TEST_SQLITE_POLICY
+        project_tmp,
+        ".tmp/gemini-generation-aba.sqlite3",
+        sqlite_policy=TEST_SQLITE_POLICY,
+        image_edit_limit=5,
+        planner_limit=6,
     )
     asyncio.run(ledger.reserve(GeminiCallRole.IMAGE_EDIT, "aba-baseline"))
     snapshot = project_tmp / f"gemini-generation-aba-{lost_commits}.sqlite3"
@@ -1129,7 +1413,13 @@ def test_restored_generation_reached_again_by_another_ledger_is_detected(
     _copy_database(snapshot, ledger.path)
     # Opening a ledger is itself a commit, so the other instance commits until it
     # reaches the generation the first ledger has already seen.
-    other = GeminiCallLedger(project_tmp, ledger.path, sqlite_policy=TEST_SQLITE_POLICY)
+    other = GeminiCallLedger(
+        project_tmp,
+        ledger.path,
+        sqlite_policy=TEST_SQLITE_POLICY,
+        image_edit_limit=5,
+        planner_limit=6,
+    )
     index = 0
     while other._max_seen_generation < seen:
         asyncio.run(other.reserve(GeminiCallRole.IMAGE_EDIT, f"aba-other-{index}"))
@@ -1149,7 +1439,11 @@ async def test_concurrent_commits_may_record_own_generations_out_of_order(
     monkeypatch,
 ) -> None:
     ledger = GeminiCallLedger(
-        project_tmp, ".tmp/gemini-generation-concurrent.sqlite3", sqlite_policy=TEST_SQLITE_POLICY
+        project_tmp,
+        ".tmp/gemini-generation-concurrent.sqlite3",
+        sqlite_policy=TEST_SQLITE_POLICY,
+        image_edit_limit=5,
+        planner_limit=6,
     )
     baseline = ledger._max_seen_generation
     first_commit_waiting = threading.Event()
@@ -1183,7 +1477,11 @@ def test_claim_validation_older_than_a_concurrent_commit_is_not_a_rollback(
     # ``dispatch_started``, and its post-commit validation read then races another
     # thread's commit. A false rollback error there consumed the attempt without dispatch.
     ledger = GeminiCallLedger(
-        project_tmp, ".tmp/gemini-generation-claim.sqlite3", sqlite_policy=TEST_SQLITE_POLICY
+        project_tmp,
+        ".tmp/gemini-generation-claim.sqlite3",
+        sqlite_policy=TEST_SQLITE_POLICY,
+        image_edit_limit=5,
+        planner_limit=6,
     )
     reservation = asyncio.run(ledger.reserve(GeminiCallRole.IMAGE_EDIT, "claim-race"))
     claim_scope = threading.local()
@@ -1240,6 +1538,8 @@ def test_ledger_consumes_nondefault_busy_timeout(project_root, project_tmp) -> N
         project_tmp / "gemini-timeout.sqlite3",
         busy_timeout_ms=321,
         sqlite_policy=TEST_SQLITE_POLICY,
+        image_edit_limit=5,
+        planner_limit=6,
     )
     with closing(ledger._connect()) as connection:
         row = connection.execute("PRAGMA busy_timeout").fetchone()
@@ -1251,4 +1551,6 @@ def test_ledger_consumes_nondefault_busy_timeout(project_root, project_tmp) -> N
             project_tmp / "gemini-timeout-invalid.sqlite3",
             busy_timeout_ms=0,
             sqlite_policy=TEST_SQLITE_POLICY,
+            image_edit_limit=5,
+            planner_limit=6,
         )

@@ -215,6 +215,7 @@ def test_driver_switch_preserves_pre_selection_budget_hash_and_history(tmp_path:
         if key
         not in {
             "path",
+            "escalation_window_seconds",
             "busy_timeout_ms",
             "sqlite_driver",
             "sqlite_minimum_version",

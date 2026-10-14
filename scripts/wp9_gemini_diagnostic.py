@@ -549,6 +549,8 @@ def _run_live(
             root,
             components["vlm_diagnostic_call_ledger"],
             sqlite_policy=diagnostic.sqlite_policy,
+            image_edit_limit=None,
+            planner_limit=None,
             diagnostic_limit=diagnostic.max_paid_calls,
             busy_timeout_ms=diagnostic.ledger_busy_timeout_ms,
         )

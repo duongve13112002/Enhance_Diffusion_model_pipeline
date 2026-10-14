@@ -45,6 +45,7 @@ from image_correction.correction_production import (
 )
 from image_correction.editor_contracts import MaskTransport, ReferenceSupport
 from image_correction.gemini_call_ledger import (
+    GEMINI_CALL_LIMIT_STORAGE_BOUND,
     GeminiBudgetExhaustedError,
     GeminiCallLedger,
     GeminiCallLedgerError,
@@ -472,6 +473,8 @@ async def test_ledger_refuses_seventh_call_and_preserves_other_role_caps(
         project_tmp / "ledger.sqlite3",
         reference_evidence_limit=6,
         sqlite_policy=TEST_SQLITE_POLICY,
+        image_edit_limit=5,
+        planner_limit=6,
     )
     for index in range(6):
         reservation = await ledger.reserve(GeminiCallRole.REFERENCE_EVIDENCE, f"probe-{index}")
@@ -485,11 +488,17 @@ async def test_ledger_refuses_seventh_call_and_preserves_other_role_caps(
         GeminiCallLedger(
             project_root,
             project_tmp / "too-many.sqlite3",
-            reference_evidence_limit=7,
+            reference_evidence_limit=GEMINI_CALL_LIMIT_STORAGE_BOUND + 1,
             sqlite_policy=TEST_SQLITE_POLICY,
+            image_edit_limit=5,
+            planner_limit=6,
         )
     inactive = GeminiCallLedger(
-        project_root, project_tmp / "inactive.sqlite3", sqlite_policy=TEST_SQLITE_POLICY
+        project_root,
+        project_tmp / "inactive.sqlite3",
+        sqlite_policy=TEST_SQLITE_POLICY,
+        image_edit_limit=5,
+        planner_limit=6,
     )
     with pytest.raises(GeminiCallLedgerError, match="no configured limit"):
         inactive.limit_for(GeminiCallRole.REFERENCE_EVIDENCE)
@@ -626,7 +635,6 @@ async def test_output_ledger_and_cloud_failure_gates_precede_provider(
 @pytest.mark.parametrize(
     "overrides",
     [
-        {"max_calls": 7},
         {"max_calls": True},
         {"max_calls": 4},
         {"diagnostics": (("slot-1", ""),)},
@@ -669,6 +677,8 @@ async def test_transport_failure_stops_without_retry_and_does_not_qualify(
         project_tmp / "retry.sqlite3",
         reference_evidence_limit=6,
         sqlite_policy=TEST_SQLITE_POLICY,
+        image_edit_limit=5,
+        planner_limit=6,
     )
     with pytest.raises(ValueError, match="prohibits transport retries"):
         GeminiEditorAdapter(
@@ -751,7 +761,6 @@ def test_cli_requires_allowance_and_refuses_out_of_range_caps_before_settings_lo
     )
     base = ["--config", "unused.yaml", "--output", "runs/d2"]
     assert module.main(base) == 1
-    assert module.main([*base, "--allow-cloud", "--max-calls", "7"]) == 1
     assert module.main([*base, "--allow-cloud", "--max-calls", "4"]) == 1
 
 
@@ -1093,13 +1102,20 @@ async def test_restart_refuses_switched_deleted_replaced_or_reset_ledger(
             module._canonical_ledger_path(resolved),
             reference_evidence_limit=6,
             sqlite_policy=TEST_SQLITE_POLICY,
+            image_edit_limit=5,
+            planner_limit=6,
         )
     elif damage == "delete":
         ledger_path.unlink()
     elif damage == "replace":
         ledger_path.unlink()
         GeminiCallLedger(
-            project_root, ledger_path, reference_evidence_limit=6, sqlite_policy=TEST_SQLITE_POLICY
+            project_root,
+            ledger_path,
+            reference_evidence_limit=6,
+            sqlite_policy=TEST_SQLITE_POLICY,
+            image_edit_limit=5,
+            planner_limit=6,
         )
     else:
         with closing(sqlite3.connect(ledger_path)) as connection, connection:
@@ -1403,6 +1419,40 @@ async def test_restart_needs_zero_reservations_and_zero_witnesses(
 
 
 @pytest.mark.asyncio
+async def test_call_option_above_the_configured_ceiling_is_refused_before_any_effect(
+    project_root: Path, project_tmp: Path
+) -> None:
+    """Decision 314(1): the ceiling is ``gemini_reference_evidence_logical_call_limit``."""
+
+    resolved = reference_profile(project_root)
+    planner = resolved.settings.requirement_planner
+    assert planner is not None and planner.gemini_reference_evidence_logical_call_limit == 6
+    with pytest.raises(GeminiReferenceError, match="exceed the configured ceiling"):
+        await run_reference_qualification(resolved, options(project_tmp, max_calls=7))
+    assert not (project_root / options(project_tmp).output_directory).exists()
+
+
+@pytest.mark.parametrize("value", [0, -1, GEMINI_CALL_LIMIT_STORAGE_BOUND + 1, True, 6.0, "6"])
+def test_reference_evidence_limit_is_required_and_validated(
+    project_root: Path, value: object
+) -> None:
+    payload = load_runtime_settings("configs/dev.yaml", project_root).settings.model_dump(
+        mode="python"
+    )
+    planner = payload["requirement_planner"]
+    assert planner["gemini_reference_evidence_logical_call_limit"] == 6
+    planner["gemini_reference_evidence_logical_call_limit"] = value
+    with pytest.raises(ValidationError):
+        RuntimeSettings.model_validate(payload)
+    planner["gemini_reference_evidence_logical_call_limit"] = 9
+    raised = RuntimeSettings.model_validate(payload).requirement_planner
+    assert raised is not None and raised.gemini_reference_evidence_logical_call_limit == 9
+    del planner["gemini_reference_evidence_logical_call_limit"]
+    with pytest.raises(ValidationError):
+        RuntimeSettings.model_validate(payload)
+
+
+@pytest.mark.asyncio
 async def test_missing_provisioning_never_creates_ledger_or_output(
     project_root: Path, project_tmp: Path
 ) -> None:
@@ -1687,7 +1737,12 @@ async def forge_same_instance_ledger(
     for suffix in ("", "-wal", "-shm"):
         Path(str(ledger_path) + suffix).unlink(missing_ok=True)
     GeminiCallLedger(
-        root, ledger_path, reference_evidence_limit=6, sqlite_policy=TEST_SQLITE_POLICY
+        root,
+        ledger_path,
+        reference_evidence_limit=6,
+        sqlite_policy=TEST_SQLITE_POLICY,
+        image_edit_limit=5,
+        planner_limit=6,
     )
     edit_ledger(target, "UPDATE gemini_call_ledger_meta SET store_instance_id = ?", (instance,))
     forged = GeminiCallLedger(
@@ -1697,6 +1752,8 @@ async def forge_same_instance_ledger(
         require_existing=True,
         expected_instance_id=instance,
         sqlite_policy=TEST_SQLITE_POLICY,
+        image_edit_limit=5,
+        planner_limit=6,
     )
     for logical in logical_ids:
         reservation = await forged.reserve(GeminiCallRole.REFERENCE_EVIDENCE, logical)

@@ -146,7 +146,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # pre-change digest).
     # R3-METHOD-METRICS (decision 304): review.relative_count_method (0a66a66f... is the
     # pre-change digest).
-    "configs/dev.yaml": "c0a0ba5985afc985968c3ff265bfe651436877583bc2d27f990b22ee17e6c0e4",
+    "configs/dev.yaml": "d7e70f85d446deb58840dc2970cd28dbd0282bedd917453f1c46054e2473991b",
     # Re-pinned for R3-H200-PROFILE a2 and its decision-271 follow-up: unqualified Klein and
     # Qwen Images Edit routes, Qwen generation and edit on one SGLang service, reference cap 2
     # (676c0444... is the pre-profile file); R3-FIX-282-A adds count_reading keys, rounds 2,
@@ -163,7 +163,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # pre-change digest).
     # R3-METHOD-METRICS (decision 304): review.relative_count_method (b941b85e... is the
     # pre-change digest).
-    "configs/linux-h200.yaml": "fd8b76949befc89f598a204f1bab3c819bbaec9d7a576c20ce111517f8af89d6",
+    "configs/linux-h200.yaml": "08c4cdfc88c8dd0e5d91c029b1d5c9f939580dd6f8370ac1082135e465595717",
     # R3-FIX-282-A: count_reading keys, candidate window 1400 s for two rounds, plural cap 128.
     # R3-COUNT-REMOVE: review.automatic_count_removal (69dab9a9... is the pre-change digest).
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (b289d6c6... is the
@@ -173,7 +173,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # R3-METHOD-METRICS (decision 304): review.relative_count_method (f6aa1c97... is the
     # pre-change digest).
     "configs/services/correction.example.yaml": (
-        "2f4f5fd5e5923c0dabe09387d140724e1327cd97b8a6af2128650a6338909e37"
+        "ea76e8f45b7730b208e3f1046ae2ad58197a3ee7d69c1462b0d01f926e1c8ba3"
     ),
     # R3-FIX-282-A (D5): plural cap 128.
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (d303feca... is the
@@ -183,7 +183,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # R3-METHOD-METRICS (decision 304): review.relative_count_method (41621404... is the
     # pre-change digest).
     "configs/external-vllm-omni-flux2-klein-9b.example.yaml": (
-        "6309b4b817db55c56c84f0e3b3641d17819dd6f4ca5433e656b225aea3bfb9b7"
+        "cdbb2b2582b9d8713a9adbfab1d6b1e109b51612b9c1f07507ae0d373598c459"
     ),
     # R3-FIX-282-A (D5): plural cap 128.
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (6e976745... is the
@@ -193,7 +193,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # R3-METHOD-METRICS (decision 304): review.relative_count_method (05c5d616... is the
     # pre-change digest).
     "configs/external-vllm-omni-flux2-klein.example.yaml": (
-        "9249825578ebd316916bddae928b64506095ee50fbe4c30fa24a6156c0c3d710"
+        "ab0c7fa0fa9b007cb9a9b098a9b4ae641251e35e11128e7386c557afc696c8e0"
     ),
     # R3-FIX-282-A: rounds 3 -> 1 (one edit per recorded route), plural cap 128.
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (e3bcf5c6... is the
@@ -203,7 +203,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # R3-METHOD-METRICS (decision 304): review.relative_count_method (67d06f2b... is the
     # pre-change digest).
     "configs/r1-c06-three-route-evaluation.example.yaml": (
-        "775f4f783e33a16561a599642778e00bbc36ddda94f610cd4ddcd8b7a70014ca"
+        "9e9d8effbc006fa0c0914b591b00f1e376fee72947bd873917fd85e1702fe090"
     ),
     # R3-FIX-282-A (D5): plural cap 128.
     # R3-COUNT-REMOVE: review.automatic_count_removal (e2318599... is the pre-change digest).
@@ -214,7 +214,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # R3-METHOD-METRICS (decision 304): review.relative_count_method (6f35ee97... is the
     # pre-change digest).
     "configs/r1-gemini-planner-e2e.example.yaml": (
-        "cde7117e389fd8bb81143847cd165491cd63e74ca48f27d997944e3cc40c28f3"
+        "7eb221c6bb2455a3851ade83b6f74ee3a67c143aab3da82c735fc83edecfa074"
     ),
     # R3-FIX-282-A: candidate window 1400 s for two rounds, plural cap 128.
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (209e4582... is the
@@ -224,7 +224,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # R3-METHOD-METRICS (decision 304): review.relative_count_method (6f071bf9... is the
     # pre-change digest).
     "configs/r1-private-flux-evaluation.example.yaml": (
-        "96173c4b34807e0abedd3e05ca5aad87889cabea103ddf0d25fe2be128ae2e32"
+        "eb9d2a852f3574809cbc6605474f6265f95e3fc5ec3d54a663cb09d8cc85ba9a"
     ),
     # R3-FIX-282-A (D5): plural cap 128.
     # R3-COUNT-REMOVE: review.automatic_count_removal (9c16a388... is the pre-change digest).
@@ -235,7 +235,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # R3-METHOD-METRICS (decision 304): review.relative_count_method (fd6c85f7... is the
     # pre-change digest).
     "configs/r1-white-mug-e2e.example.yaml": (
-        "e4e4ad0f1ab681dc2b2b555fa5087c70a873c07925a2dc952f2453fdb6d47241"
+        "e3f5b6d953029eea8d8059f84410c36b0526ad686a878e09367a4f8320bd9aa9"
     ),
 }
 # Base bytes of the existing gate fixtures (no automatic reference stage composed).

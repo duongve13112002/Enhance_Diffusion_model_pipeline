@@ -14,6 +14,7 @@ from google import genai
 from google.genai import types
 
 from image_correction.config import load_runtime_settings
+from image_correction.contracts import CloudLogicalCallCapabilityError
 from image_correction.gemini_call_ledger import (
     GeminiCallLedger,
     GeminiCallLedgerError,
@@ -56,6 +57,7 @@ def _fixture(
         project_tmp / "probe-ledger.sqlite3",
         planner_limit=9,
         sqlite_policy=TEST_SQLITE_POLICY,
+        image_edit_limit=5,
     )
     return resolved, ledger, _FakeSecretLoader()
 
@@ -316,3 +318,29 @@ async def test_minimal_probe_cancel_is_accounted_and_closes(
     assert replay.state == "cancelled"
     assert await ledger.attempts_used(replay) == 1
     assert client.closed and client.aio.closed
+
+
+@pytest.mark.asyncio
+async def test_minimal_probe_refuses_unsupported_logical_calls_before_loader(
+    project_root: Path, project_tmp: Path
+) -> None:
+    resolved, ledger, loader = _fixture(project_root, project_tmp)
+    correction = resolved.settings.correction
+    assert correction is not None
+    budget = correction.cloud_budget.model_copy(update={"max_planner_logical_calls": 2})
+    resolved = replace(
+        resolved,
+        settings=resolved.settings.model_copy(
+            update={"correction": correction.model_copy(update={"cloud_budget": budget})}
+        ),
+    )
+    with pytest.raises(CloudLogicalCallCapabilityError, match="fallback planner"):
+        await run_probe(
+            resolved,
+            "unsupported-count",
+            secret_loader=loader,  # type: ignore[arg-type]
+            client_factory=_factory([]),
+            call_ledger=ledger,
+        )
+    assert loader.paths == []
+    assert await ledger.used(GeminiCallRole.PLANNER) == 0
