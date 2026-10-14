@@ -11,7 +11,7 @@ import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal, Protocol, cast
+from typing import Any, Literal, Protocol, TypeVar, cast
 
 from PIL import Image, ImageOps
 
@@ -30,6 +30,8 @@ from .sam3_contracts import (
     SamWorkItem,
 )
 from .sam3_worker_protocol import MAX_GENERATION, result_payload_size
+
+T = TypeVar("T")
 
 SAM3_REPOSITORY = "facebook/sam3"
 SAM3_REVISION = "3c879f39826c281e95690f02c7821c4de09afae7"
@@ -195,6 +197,17 @@ class Sam3Adapter:
         """Load the model and processor now, so a worker can report readiness first."""
 
         self._ensure_loaded()
+
+    def with_runtime(self, action: Callable[[Any, Any, Any], T]) -> T:
+        """Run ``action(processor, model, torch)`` on the loaded runtime under the inference lock.
+
+        For tools that read the raw model outputs (the count dump); the model is loaded on
+        first use through the same runtime loader as ``process_batch``.
+        """
+
+        with self._inference_lock:
+            processor, model, torch_module = self._ensure_loaded()
+            return action(processor, model, torch_module)
 
     def process_batch(self, work_items: Sequence[SamWorkItem]) -> tuple[SamResponse, ...]:
         """Run one true backend batch while computing each source vision encoding once."""

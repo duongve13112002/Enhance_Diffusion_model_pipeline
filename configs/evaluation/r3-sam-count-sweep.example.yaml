@@ -1,0 +1,146 @@
+# R3-SAM-COUNT-SWEEP (R-256, decision 330/331): SAM 3 candidate dump + offline recount.
+# Validated by image_correction.sam_count_sweep_profile; every field is required (a missing
+# field is refused) and unknown fields are refused. Paths are project-relative.
+#   dump:  python scripts/sam_count_dump.py  --project-root . --config <this file> --confirm-live
+#   sweep: python scripts/sam_count_sweep.py --project-root . --config <this file>
+schema: sam-count-sweep-profile/1
+
+inputs:
+  # Supplies the SAM 3 snapshot, revision, attention backend, TF32 policy, mask threshold
+  # and count_verification.sam.max_count (the profile the sam route ran with).
+  runtime_profile: configs/evaluation/r3-gen-8gb.example.yaml
+  count_set: runs/count-verifier/count-verifier-r3/set-v2.json
+  # The stored sam report: its concept phrase per claim is the "route" variant (no VLM call).
+  source_report: runs/count-verifier/count-verifier-r3/report-sam-v2.json
+
+dump:
+  output: runs/count-verifier/count-verifier-r3/sweep/sam-count-dump-bf16.jsonl
+  # Decision 331: the live dump runs bf16 only.
+  dtype: bfloat16
+  device: cuda
+  gpu_ids: [0]
+  # Every candidate scoring above this is stored (score = sigmoid(logit) * sigmoid(presence)).
+  floor_threshold: 0.1
+  # Candidates stored per phrase and image (SamQuery allows at most 128); must exceed the
+  # route's max_count so an over-limit image still shows over_limit.
+  max_candidates: 128
+  max_queries_per_forward: 4
+  queue_depth: 4
+  max_attempts: 2
+  run_deadline_seconds: 3600.0
+  variants:
+    singular: true
+    plural: true
+    # Singular -> plural for nouns the regular English rules get wrong (last token).
+    irregular_plurals:
+      person: people
+      bus: buses
+      man: men
+      woman: women
+      child: children
+      foot: feet
+      tooth: teeth
+      mouse: mice
+      goose: geese
+      knife: knives
+      leaf: leaves
+      shelf: shelves
+      loaf: loaves
+      wolf: wolves
+    # Hand-labelled English noun per entity text of the set (the "oracle" variant removes
+    # translation noise). Empty: the oracle variant is not run. Reviewed by the PM.
+    oracle_nouns:
+      apples: apples
+      birds: birds
+      books: books
+      candles: candles
+      cars: cars
+      chairs: chairs
+      cups: cups
+      eggs: eggs
+      people: people
+      Äpfel: apples
+      りんご: apples
+      manzanas: apples
+      pommes: apples
+      táo: apples
+      Vögel: birds
+      aves: birds
+      oiseaux: birds
+      chim: birds
+      鳥: birds
+      Bücher: books
+      libros: books
+      livres: books
+      sách: books
+      本: books
+      Kerzen: candles
+      velas: candles
+      bougies: candles
+      nến: candles
+      Autos: cars
+      coches: cars
+      voitures: cars
+      xe: cars
+      車: cars
+      Stühle: chairs
+      sillas: chairs
+      chaises: chairs
+      ghế: chairs
+      椅子: chairs
+      Tassen: cups
+      tazas: cups
+      tasses: cups
+      ly: cups
+      コップ: cups
+      Eier: eggs
+      huevos: eggs
+      oeufs: eggs
+      trứng: eggs
+      卵: eggs
+      Personen: people
+      personas: people
+      personnes: people
+      người: people
+      人: people
+
+sweep:
+  dump: runs/count-verifier/count-verifier-r3/sweep/sam-count-dump-bf16.jsonl
+  output_directory: runs/count-verifier/count-verifier-r3/sweep
+  output_name: sam-count-sweep-bf16
+  # false: a dump with failed or missing images (or a torn tail) is refused.
+  allow_partial_dump: false
+  max_dump_bytes: 1073741824
+  thresholds: [0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9]
+  # Stability rule: counts at all thresholds of a band must agree, else the reading is withheld.
+  stability_bands:
+    - [0.3, 0.5, 0.7]
+    - [0.4, 0.5, 0.6]
+    - [0.5, 0.7]
+  dedupe:
+    - {metric: iou, threshold: 0.7}
+    - {metric: iou, threshold: 0.8}
+    - {metric: iou, threshold: 0.9}
+    - {metric: containment, threshold: 0.7}
+    - {metric: containment, threshold: 0.8}
+    - {metric: containment, threshold: 0.9}
+  # A policy with several kinds attests only where all its phrase variants give one count.
+  phrase_policies:
+    - {name: route, kinds: [route]}
+    - {name: singular, kinds: [singular]}
+    - {name: plural, kinds: [plural]}
+    - {name: singular_plural, kinds: [singular, plural]}
+    - {name: route_singular_plural, kinds: [route, singular, plural]}
+    - {name: oracle, kinds: [oracle]}
+  # The configuration the stored report was produced with (parity check target).
+  baseline: {policy: route, threshold: 0.5}
+  # Named group "group" over a case id: the leave-one-entity-out unit (cups-01 -> cups).
+  loeo_group_pattern: '^(?P<group>[a-z]+)-[0-9]+$'
+  # Pre-registered, ordered; the earliest configuration of the grid breaks a tie.
+  selection:
+    - {metric: false_attestations, direction: min}
+    - {metric: attested_positives, direction: max}
+    - {metric: exact, direction: max}
+    - {metric: unverifiable, direction: min}
+  max_false_attestations: 1
+  markdown_top_configs: 25
