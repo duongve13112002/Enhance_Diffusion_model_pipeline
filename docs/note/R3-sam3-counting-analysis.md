@@ -130,6 +130,21 @@ rule (a stability rule, not a tuned number) and validate leave-one-entity-out (9
 final claim needs unseen user-labelled images. The report pins counts only, so proposal 3-6 need
 the dump harness (a small script over `sam3_client`; not written).
 
+## 5. Sweep result (decisions 330, 331; experiment, dev GPU, 2026-10-14)
+
+Tool: branch `r3-sam-count-sweep-20261014` (`e3d61587`, not merged). Dump `runs/count-verifier/count-verifier-r3/sweep/sam-count-dump-bf16-r2.jsonl` (sha `b2cd180f`, 60/60 images, bf16, floor 0.1); recount `sam-count-sweep-bf16-r2.{md,json}` (420 configurations). First dump `sam-count-dump-bf16.jsonl` is failure evidence (60/60 `unsupported_precision_baseline`, tool defect fixed in `e3d61587`).
+
+| Configuration | False attestations | Attested positives | Claim exact | Unverifiable | Gate (<= 1) |
+|---|---|---|---|---|---|
+| Baseline `route/t0.5/no dedupe` | 5 | 37 | 106 | 20 | no |
+| In-sample best `singular_plural/t0.6/containment0.7` | 0 | 42 | 123 | 29 | yes (in sample) |
+| Leave-one-entity-out (held out) | 3 | 41 | 120 | 25 | no |
+
+- Overlap dedupe by containment and singular/plural agreement remove most +1 over-counts in sample; held out, the `books` and `cars` folds pick other configurations and give 1 and 2 false attestations, so the gain does not generalize yet (9 over-count images).
+- Baseline differs from the stored report on 6 claims (cause not established; batched queries per forward vs the route's one query is a candidate; see JSON `baseline_parity_differences`): the run-to-run noise is the same order as the gain.
+- 12 under-count cases remain with English phrases; translation variant `not_run` (needs the VLM).
+- Status: hint only. The route default stays `vlm` (328); any SAM setting change needs a fresh qualification on a larger set (Vast).
+
 ## Uncertainties
 
 - Appendix F.4 of the paper (prompt, presence use, threshold, NMS) was read only through a search
