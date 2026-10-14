@@ -27,6 +27,7 @@ from pydantic import ValidationError
 
 from image_correction.claude_call_ledger import ClaudeBudgetExhaustedError, ClaudeLedgerError
 from image_correction.claude_capabilities import ClaudeSetupError
+from image_correction.claude_escalation import escalation_call_id
 from image_correction.count_source import (
     CLAUDE_CROSS_CHECK,
     COUNT_SOURCE_SCHEMA,
@@ -306,14 +307,38 @@ def test_a_provider_failure_is_failed_and_the_next_target_is_still_read(tmp_path
 
 
 @pytest.mark.asyncio
-async def test_the_claude_counter_runs_inside_a_running_loop(tmp_path: Path) -> None:
-    controller = Controller([4])
-    (record,) = claude_counter(controller).count(
-        TARGETS[:1], job_id="job-1", source=source_image(tmp_path), allow_cloud=True,
+async def test_the_claude_counter_refuses_inside_a_running_loop_before_any_call(
+    tmp_path: Path,
+) -> None:
+    # A synchronous counter inside a loop would block it for the whole provider call; the
+    # refusal is a setup refusal (every target refused, nothing reserved or sent).
+    controller = Controller([4, 4])
+    records = claude_counter(controller).count(
+        TARGETS, job_id="job-1", source=source_image(tmp_path), allow_cloud=True,
         deadline_monotonic=FAR,
     )  # fmt: skip
-    assert (record.status, record.count) == ("counted", 4)
+    assert [item.status for item in records] == ["counter_refused", "counter_refused"]
+    assert [item.count for item in records] == [None, None]
+    assert controller.calls == [] and controller.replies == [4, 4]
     asyncio.get_running_loop()  # the caller's loop is untouched
+
+
+def test_the_claude_counter_runs_from_a_worker_thread_of_a_running_loop(tmp_path: Path) -> None:
+    controller = Controller([4])
+    source = source_image(tmp_path)
+
+    async def from_loop() -> tuple[CountSourceRecord, ...]:
+        return await asyncio.to_thread(
+            claude_counter(controller).count,
+            TARGETS[:1],
+            job_id="job-1",
+            source=source,
+            allow_cloud=True,
+            deadline_monotonic=FAR,
+        )
+
+    (record,) = asyncio.run(from_loop())
+    assert (record.status, record.count) == ("counted", 4)
 
 
 @pytest.mark.parametrize(
@@ -416,6 +441,117 @@ def test_a_counter_that_answers_out_of_order_is_refused(tmp_path: Path) -> None:
             allow_cloud=False,
             deadline_monotonic=FAR,
         )
+
+
+def attempt_id(*parts: str) -> str:
+    return escalation_call_id(CLAUDE_SOURCE_CALL_PREFIX, *parts)
+
+
+@pytest.mark.parametrize(
+    ("prior", "suffix"),
+    [
+        ((), ()),
+        (
+            (counter_record(identity=CLAUDE, status="counter_failed", count=None, response=None),),
+            ("attempt-1",),
+        ),
+        (
+            (
+                counter_record(identity=CLAUDE, status="counter_failed", count=None, response=None),
+                counter_record(
+                    identity=CLAUDE, status="counter_refused", count=None, response=None
+                ),
+            ),
+            ("attempt-2",),
+        ),
+        # Other jobs, sources, requirements, counters and reused copies are not attempts.
+        (
+            (
+                counter_record(
+                    identity=CLAUDE,
+                    status="counter_failed",
+                    count=None,
+                    response=None,
+                    job_id="job-2",
+                ),
+                counter_record(
+                    identity=CLAUDE,
+                    status="counter_failed",
+                    count=None,
+                    response=None,
+                    source_sha256="9" * 64,
+                ),
+                counter_record(
+                    TARGETS[1], identity=CLAUDE, status="counter_failed", count=None, response=None
+                ),
+                counter_record(identity=VLM, status="counter_failed", count=None, response=None),
+            ),
+            (),
+        ),
+    ],
+)
+def test_a_failed_claude_target_is_asked_again_under_a_new_call_id(
+    tmp_path: Path, prior: tuple[CountSourceRecord, ...], suffix: tuple[str, ...]
+) -> None:
+    controller = Controller([2])
+    source = source_image(tmp_path)
+    (record,) = run_counter_sources(
+        claude_counter(controller),
+        targets=TARGETS[:1],
+        job_id="job-1",
+        source=source,
+        allow_cloud=True,
+        deadline_monotonic=FAR,
+        prior=prior,
+    )
+    assert record.status == "counted"
+    (call,) = controller.calls
+    assert call["request"].call_id == attempt_id("job-1", source.sha256, "q1", *suffix)
+    assert call["role_cap"] == 3 and call["job_id"] == "job-1"
+
+
+def test_doubt_between_answers_is_asked_again_and_a_reused_copy_is_not_an_attempt(
+    tmp_path: Path,
+) -> None:
+    controller = Controller([2])
+    source = source_image(tmp_path)
+    first = counter_record(identity=CLAUDE)
+    other = counter_record(identity=CLAUDE, count=3, response="d" * 64)
+    run_counter_sources(
+        claude_counter(controller),
+        targets=TARGETS[:1],
+        job_id="job-1",
+        source=source,
+        allow_cloud=True,
+        deadline_monotonic=FAR,
+        prior=(first, other.model_copy(update={"reused": True})),
+    )
+    (call,) = controller.calls
+    # One spent attempt (the answered first record); the reused copy spent none.
+    assert call["request"].call_id == attempt_id("job-1", source.sha256, "q1", "attempt-1")
+
+
+def test_a_re_ask_is_a_new_reservation_under_the_same_worst_case_job_cap(
+    project_tmp: Path, tmp_path: Path
+) -> None:
+    # The real ledger: the first call id is single-use, the re-ask's id is new, and both
+    # count against the one per-job count cap (decision 321(2) worst-case reservation).
+    from tests.unit.test_claude_count_route import _reserve
+    from tests.unit.test_claude_escalation import ledger_at
+
+    store = ledger_at(project_tmp)
+    source = source_image(tmp_path)
+    first = attempt_id("job-1", source.sha256, "q1")
+    again = attempt_id("job-1", source.sha256, "q1", "attempt-1")
+    third = attempt_id("job-1", source.sha256, "q1", "attempt-2")
+    assert len({first, again, third}) == 3
+    _reserve(store, first, "job-1", "count", 2)
+    with pytest.raises(ClaudeLedgerError):
+        _reserve(store, first, "job-1", "count", 2)
+    _reserve(store, again, "job-1", "count", 2)
+    assert store.escalation_role_calls("job-1", "count") == 2
+    with pytest.raises(ClaudeBudgetExhaustedError):
+        _reserve(store, third, "job-1", "count", 2)
 
 
 # --- the record and the method (Hypothesis: the record's allowlist, decision 130) -------------

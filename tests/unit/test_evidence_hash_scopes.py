@@ -215,6 +215,30 @@ NEWLY_SCOPED = frozenset(
     }
 )
 
+# R3-COUNT-ROUTES (37f84502) added these modules to the correction path; every top scope
+# hashes them (R3-P3-FIXES: count_source_counter.py was missed by the merge).
+COUNT_ROUTE_MODULES = frozenset(
+    {
+        "claude_count_route",
+        "count_route_reading",
+        "count_source_counter",
+        "process_origin",
+        "sam_count_route",
+    }
+)
+# R3-SAM-COUNT-SWEEP (5ac383c2) is an offline tool outside every qualified path: no top
+# scope may reach, and so none may hash, its modules.
+SAM_COUNT_SWEEP_MODULES = frozenset(
+    {
+        "sam_count_dump",
+        "sam_count_dump_records",
+        "sam_count_sweep",
+        "sam_count_sweep_profile",
+        "sam_mask_rle",
+        "sam_phrase_variants",
+    }
+)
+
 TOP_SCOPES: dict[str, tuple[str, ...]] = {
     "gemini-reference": gemini_reference_smoke.IMPLEMENTATION_FILES,
     "flux-http": flux2_private_http.IMPLEMENTATION_FILES,
@@ -403,6 +427,16 @@ def test_top_scopes_hash_every_module_the_wp12_b2d_exclusions_withheld() -> None
         if name == "gemini-reference":
             continue
         assert not NEWLY_SCOPED - _stems(files), (name, sorted(NEWLY_SCOPED - _stems(files)))
+
+
+@pytest.mark.parametrize("name", sorted(TOP_SCOPES))
+def test_top_scopes_hash_the_count_route_modules_and_not_the_offline_sweep(name: str) -> None:
+    stems = _stems(TOP_SCOPES[name])
+    assert not COUNT_ROUTE_MODULES - stems, (name, sorted(COUNT_ROUTE_MODULES - stems))
+    assert not SAM_COUNT_SWEEP_MODULES & stems, (name, sorted(SAM_COUNT_SWEEP_MODULES & stems))
+    # Neither set is reached from the other side by accident: the closure of the root
+    # (above) decides, and no root imports the offline sweep.
+    assert not SAM_COUNT_SWEEP_MODULES & _closure({TOP_SCOPE_ROOTS[name], "__init__"}), name
 
 
 @pytest.mark.parametrize("stem", sorted(WITHDRAWN_B2F_EXCLUSIONS))

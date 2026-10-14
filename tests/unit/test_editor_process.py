@@ -312,12 +312,14 @@ def test_a_persistent_child_that_sends_no_report_is_not_kept(project_root: Path)
     assert_reaped(adapter)
 
 
-def test_the_persistent_flag_is_a_strict_bool_and_sdxl_only(project_root: Path) -> None:
+def test_the_persistent_flag_is_a_strict_bool_and_sdxl_only(
+    project_root: Path, project_tmp: Path
+) -> None:
     base = FixtureProcess(project_root).config
     with pytest.raises(ValueError, match="strict boolean"):
         replace(base, persistent=1)  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="SDXL"):
-        replace(base, backend=flux_backend_config(project_root), persistent=True)
+        replace(base, backend=flux_backend_config(project_tmp / "flux-persistent"), persistent=True)
 
 
 def test_the_one_shot_adapter_is_never_resident(project_root: Path) -> None:

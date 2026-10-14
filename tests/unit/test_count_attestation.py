@@ -234,19 +234,11 @@ async def test_a_typed_match_on_a_count_verified_route_passes(
     assert FINAL_COUNT_VERIFIER_ATTESTED in record["reason_codes"]
 
 
-@pytest.mark.asyncio
-# Route claude needs its reader: test_another_route_kinds_qualification_makes_no_call.
-@pytest.mark.parametrize("count_route", ["sam", "agreement"])
-async def test_a_report_of_another_route_kind_never_attests(
-    project_tmp: Path, count_route: str
-) -> None:
-    # ATK-AUTH-06 (R-256): the suite's vlm qualification under any other configured route
-    # is not that route's attestation, so the typed match ends at G17.
-    store, final = await run(
-        project_tmp, f"f4-kind-{count_route}", counted_result("j"), count_route=count_route
-    )
-    assert_g17(store, final)
-    assert FINAL_COUNT_VERIFIER_ATTESTED not in disposition(store, final.job_id)["reason_codes"]
+# ATK-AUTH-06 (R-256): the suite's vlm qualification under another configured route is not that
+# route's attestation. Routes claude, sam and agreement attest only through their reader (a
+# coordinator without one is a setup error: test_every_attesting_reader_route_needs_its_reader
+# _at_startup), so those rows live with the readers: test_another_route_kinds_qualification_
+# makes_no_call (claude) and test_sam_count_attestation (sam, agreement).
 
 
 @pytest.mark.asyncio

@@ -571,7 +571,7 @@ def test_a_sam_route_names_its_rule_concept_and_no_single_reader() -> None:
     assert sam["max_count"] == 32 and sam["attention_backend"]
     assert sam["concept"]["prompt_revision"] == "SAM_CONCEPT_EN_V01"
     assert sam["concept"]["translator"]["verification"]["provider_id"] == "qwen"
-    assert sam["concept"]["copy_guard"] == {"rule": "entity_copy_v1", "max_distance": 1}
+    assert sam["concept"]["copy_guard"] == {"rule": "entity_copy_v2", "max_distance": 1}
     # No single verifier reader: F4 holds a sam reading to the route's SAM identity instead.
     with pytest.raises(CountQualificationError, match="no single reader"):
         reader_identity(route)

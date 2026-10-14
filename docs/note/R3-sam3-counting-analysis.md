@@ -143,6 +143,7 @@ Tool: branch `r3-sam-count-sweep-20261014` (`e3d61587`, not merged). Dump `runs/
 - Overlap dedupe by containment and singular/plural agreement remove most +1 over-counts in sample; held out, the `books` and `cars` folds pick other configurations and give 1 and 2 false attestations, so the gain does not generalize yet (9 over-count images).
 - Baseline differs from the stored report on 6 claims (cause not established; batched queries per forward vs the route's one query is a candidate; see JSON `baseline_parity_differences`): the run-to-run noise is the same order as the gain.
 - 12 under-count cases remain with English phrases; translation variant `not_run` (needs the VLM).
+- Tool and re-run: [scripts/README.md](../../scripts/README.md) (SAM 3 count sweep), profile [r3-sam-count-sweep.example.yaml](../../configs/evaluation/r3-sam-count-sweep.example.yaml). After review the hand-labelled `oracle` policy no longer competes (it cannot be deployed; upper-bound row instead), so the offline re-run `sam-count-sweep-bf16-r3` on the same dump gives held out 1 false attestation, 41 attested positives, 120 claim exact, 26 unverifiable (gate met, at the limit); the held-out 3 above was the r2 run with the oracle in the selection. The baseline and in-sample rows are unchanged.
 - Status: hint only. The route default stays `vlm` (328); any SAM setting change needs a fresh qualification on a larger set (Vast).
 
 ## Uncertainties
@@ -163,3 +164,17 @@ Tool: branch `r3-sam-count-sweep-20261014` (`e3d61587`, not merged). Dump `runs/
 - [facebookresearch/sam3 `sam3_image_processor.py`](https://raw.githubusercontent.com/facebookresearch/sam3/main/sam3/model/sam3_image_processor.py) (main branch, commit not recorded)
 - [Ultralytics SAM 3 docs](https://docs.ultralytics.com/models/sam-3) (secondary numbers)
 - Project: worktree `r3-count-routes-2a` 8313c7f6 (`sam3_adapter.py`, `sam_count_route.py`, `prompts/README.md`).
+
+## Addendum: stroke and ligature letters in the copy guard (R3-P3-FIXES, 2026-10-14)
+
+- Finding: `unicodedata` NFKD does not decompose letters with a stroke, bar or ligature
+  (`đ`, `ø`, `ł`, `ħ`, `ŧ`, `ı`, `æ`, `œ`, `þ`, `ŋ` ...), so `đồ` never met `do` under `entity_copy_v1`.
+- Method (experiment, project interpreter Python 3.12.10): scan the Latin blocks U+0000-02AF,
+  U+1D00-1DBF, U+1E00-1EFF and U+2C60-2C7F for letters whose Unicode name is `... WITH ... STROKE`
+  or `... WITH BAR`, plus the named ligature and special letters (`AE`, `OE`, `ETH`, `THORN`, `ENG`,
+  `DOTLESS I/J`, `KRA`, `SHARP S`, `LONG S WITH STROKE`). The result is the explicit table in
+  `sam_count_route._STROKE_AND_LIGATURE_FOLD` (30 letters); `ß` and `ſ` are also folded by
+  `casefold`. A test repeats the scan, so a letter of these blocks that the table misses fails it.
+- Not covered: Latin Extended-D (U+A720 and up, for example `ꝁ`) and non-Latin scripts; the
+  guard is a spelling comparison, not a transliteration. The rule name moved to `entity_copy_v2`.
+- Status: verified by the tests in `tests/unit/test_sam_concept_guard.py` (CPU, no model).

@@ -1,4 +1,4 @@
-"""The sam route's concept copy guard (rule ``entity_copy_v1``; PM fix, R-256).
+"""The sam route's concept copy guard (rule ``entity_copy_v2``; PM fix, R-256).
 
 Fail-closed allowlist invariant under test: a converted English concept is sent to SAM only
 when it is not a copy of the claim's own words (casefolded, accents stripped, within the
@@ -12,6 +12,7 @@ CPU only: SAM and the VLM are labelled doubles; nothing here is live evidence.
 from __future__ import annotations
 
 import json
+import re
 import unicodedata
 from pathlib import Path
 from typing import Any
@@ -44,6 +45,7 @@ from image_correction.sam_count_route import (
     concept_copies_entity,
     concept_untranslated,
     edit_distance,
+    fold_letters,
     guarded_counts,
 )
 from image_correction.vlm_selection import identity_digest
@@ -258,6 +260,150 @@ def test_the_guard_only_removes_counts_and_never_a_non_copys(
         assert not concept_untranslated(phrase, entity, languages, distance)
 
 
+# --- letters that NFKD does not decompose (rule revision entity_copy_v2; opus 2c review F1) ----
+
+STROKE_AND_LIGATURE_COPIES = [
+    # (phrase, ENTITY word): the spellings meet at distance 0 in both directions.
+    ("do", "đồ"),  # Vietnamese d with stroke
+    ("da", "đá"),
+    ("ol", "øl"),  # Danish o with stroke
+    ("i", "ı"),  # noqa: RUF001 (Turkish dotless i)
+    ("oeufs", "œufs"),  # French ligature oe
+    ("aeble", "æble"),  # Danish ligature ae
+    ("strasse", "straße"),  # German sharp s (casefold)
+    ("lodz", "łódź"),  # Polish l with stroke
+    ("dorn", "ðorn"),  # Icelandic eth
+    ("thing", "þing"),
+    ("hat", "ħat"),
+    ("ngoma", "ŋoma"),
+]
+
+
+@pytest.mark.parametrize(("plain", "word"), STROKE_AND_LIGATURE_COPIES)
+def test_stroke_and_ligature_letters_meet_their_plain_spelling(plain: str, word: str) -> None:
+    for distance in (0, 1, 2):
+        assert concept_copies_entity(plain, word, distance)
+        assert concept_copies_entity(word, plain, distance)
+        assert concept_copies_entity(plain.upper(), word.upper(), distance)
+    assert concept_untranslated(plain, word, frozenset({"vi"}), 0)
+    assert not concept_untranslated(plain, word, frozenset({"en", "vi"}), 0)
+
+
+def test_a_one_letter_difference_still_separates_after_folding() -> None:
+    # The fold only makes spellings equal; it does not widen the distance.
+    assert not concept_copies_entity("dog", "đồ", 0)
+    assert concept_copies_entity("doll", "đồl", 1)
+    assert not concept_copies_entity("cat", "đồ", 1)
+
+
+_BARRED_OR_STROKED = re.compile(
+    r"^LATIN (?:SMALL|CAPITAL) LETTER ([A-Z]) "
+    r"(?:WITH (?:[A-Z]+ )*(?:STROKE|BAR)(?: AND [A-Z ]+)?|BAR)$"
+)
+# Blocks the rule revision covers: Latin through IPA extensions, phonetic extensions,
+# Latin Extended Additional and Latin Extended-C.
+_COVERED_BLOCKS = (
+    range(0x0000, 0x02B0),
+    range(0x1D00, 0x1DC0),
+    range(0x1E00, 0x1F00),
+    range(0x2C60, 0x2C80),
+)
+_PLAIN_BY_NAME = {
+    "LATIN SMALL LETTER AE": "ae",
+    "LATIN CAPITAL LETTER AE": "ae",
+    "LATIN SMALL LIGATURE OE": "oe",
+    "LATIN CAPITAL LIGATURE OE": "oe",
+    "LATIN SMALL LETTER ETH": "d",
+    "LATIN CAPITAL LETTER ETH": "d",
+    "LATIN SMALL LETTER THORN": "th",
+    "LATIN CAPITAL LETTER THORN": "th",
+    "LATIN SMALL LETTER ENG": "ng",
+    "LATIN CAPITAL LETTER ENG": "ng",
+    "LATIN SMALL LETTER DOTLESS I": "i",
+    "LATIN SMALL LETTER DOTLESS J": "j",
+    "LATIN SMALL LETTER KRA": "k",
+    "LATIN SMALL LETTER SHARP S": "ss",
+    "LATIN CAPITAL LETTER SHARP S": "ss",
+    "LATIN SMALL LETTER LONG S WITH DIAGONAL STROKE": "s",
+    "LATIN SMALL LETTER LONG S WITH HIGH STROKE": "s",
+}
+
+
+def _expected_plain_by_name() -> dict[str, str]:
+    expected: dict[str, str] = {}
+    for block in _COVERED_BLOCKS:
+        for code in block:
+            name = unicodedata.name(chr(code), "")
+            match = _BARRED_OR_STROKED.match(name)
+            if match:
+                expected[chr(code)] = match.group(1).lower()
+            elif name in _PLAIN_BY_NAME:
+                expected[chr(code)] = _PLAIN_BY_NAME[name]
+    return expected
+
+
+def test_every_stroked_barred_or_ligature_latin_letter_of_the_covered_blocks_folds() -> None:
+    expected = _expected_plain_by_name()
+    # Guard the scan itself: it must find the letters the review named.
+    assert {"đ", "ø", "ł", "æ", "œ", "ı", "ß"} <= set(expected)  # noqa: RUF001
+    wrong = {
+        letter: (plain, fold_letters(letter))
+        for letter, plain in expected.items()
+        if fold_letters(letter) != plain
+    }
+    assert wrong == {}
+
+
+@given(st.text(max_size=24))
+def test_folding_is_idempotent_and_leaves_no_combining_mark(text: str) -> None:
+    folded = fold_letters(text)
+    assert fold_letters(folded) == folded
+    assert not any(unicodedata.combining(char) for char in folded)
+
+
+_PLAIN_OF = {
+    "đ": "d",
+    "ø": "o",
+    "ł": "l",
+    "æ": "ae",
+    "œ": "oe",
+    "ı": "i",  # noqa: RUF001
+    "ß": "ss",
+    "ð": "d",
+    "þ": "th",
+    "ħ": "h",
+    "ŧ": "t",
+    "ŋ": "ng",
+}
+SPECIAL_WORD = st.text(alphabet="abcdlnostéèđøłæœıßðþħŧŋ", min_size=1, max_size=10)  # noqa: RUF001
+
+
+@given(SPECIAL_WORD, st.integers(min_value=0, max_value=3))
+def test_a_word_copies_its_plain_letter_spelling_in_both_directions(
+    word: str, distance: int
+) -> None:
+    plain = _plain("".join(_PLAIN_OF.get(char, char) for char in word))
+    assume(plain.isalpha())
+    assert concept_copies_entity(plain, word, distance)
+    assert concept_copies_entity(word, plain, distance)
+    assert concept_copies_entity(plain.upper(), word, distance)
+    assert concept_copies_entity(plain, word.upper(), distance)
+
+
+@given(SPECIAL_WORD, SPECIAL_WORD, st.integers(min_value=0, max_value=3))
+def test_the_guard_decides_on_the_plain_spelling_alone(
+    phrase: str, entity: str, distance: int
+) -> None:
+    spelled = {
+        text: _plain("".join(_PLAIN_OF.get(char, char) for char in text))
+        for text in (phrase, entity)
+    }
+    assume(all(plain.isalpha() for plain in spelled.values()))
+    assert concept_copies_entity(phrase, entity, distance) == concept_copies_entity(
+        spelled[phrase], spelled[entity], distance
+    )
+
+
 # --- the runner and the report ---------------------------------------------------------------
 
 
@@ -281,7 +427,7 @@ def test_the_runner_refuses_an_untranslated_concept_before_sam(project_tmp: Path
         "sam_concept_untranslated"
     }
     assert report.route["sam"]["concept"]["copy_guard"] == {
-        "rule": "entity_copy_v1",
+        "rule": "entity_copy_v2",
         "max_distance": 1,
     }
     CountQualificationReport.model_validate_json(report.model_dump_json())
@@ -338,11 +484,11 @@ def test_a_copy_zero_of_a_digit_claim_is_unverifiable_and_bound(project_tmp: Pat
 @pytest.mark.parametrize(
     "guard",
     [
-        {"rule": "entity_copy_v2", "max_distance": 1},
-        {"rule": "entity_copy_v1", "max_distance": -1},
-        {"rule": "entity_copy_v1", "max_distance": True},
-        {"rule": "entity_copy_v1"},
-        {"rule": "entity_copy_v1", "max_distance": 1, "extra": 0},
+        {"rule": "entity_copy_v1", "max_distance": 1},
+        {"rule": "entity_copy_v2", "max_distance": -1},
+        {"rule": "entity_copy_v2", "max_distance": True},
+        {"rule": "entity_copy_v2"},
+        {"rule": "entity_copy_v2", "max_distance": 1, "extra": 0},
         [1],
     ],
 )

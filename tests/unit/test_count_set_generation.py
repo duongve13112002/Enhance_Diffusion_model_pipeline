@@ -1429,6 +1429,32 @@ def test_managed_listener_reports_a_listener_that_exits(tmp_path: Path) -> None:
     assert listener.pid is None
 
 
+def test_managed_listener_child_names_this_process_package_root(tmp_path: Path) -> None:
+    # The listener is a project child (editor-serve): it must import this process's tree and
+    # refuse another one, like every other launcher (process_origin; opus 2c review F6).
+    from image_correction.process_origin import PARENT_PACKAGE_ROOT, package_root
+
+    code = (
+        "import os, sys;"
+        f"sys.stdout.write(os.environ.get({PARENT_PACKAGE_ROOT!r}, '') + '|' + "
+        "os.environ.get('PYTHONPATH', ''))"
+    )
+    listener = gen.ManagedListener(
+        [sys.executable, "-B", "-c", code],
+        cwd=tmp_path,
+        stdout=tmp_path / "out.log",
+        stderr=tmp_path / "err.log",
+        health_url=f"http://127.0.0.1:{_free_port()}/health",
+        start_timeout=30,
+        poll=0.1,
+        stop_timeout=10,
+    )
+    with pytest.raises(gen.PlanError, match="exited with code 0"):
+        asyncio.run(listener.start())
+    root = str(package_root())
+    assert (tmp_path / "out.log").read_text(encoding="utf-8") == f"{root}|{root}"
+
+
 def test_managed_listener_times_out_and_stops_the_process(tmp_path: Path) -> None:
     listener = gen.ManagedListener(
         [sys.executable, "-B", "-c", "import time; time.sleep(60)"],

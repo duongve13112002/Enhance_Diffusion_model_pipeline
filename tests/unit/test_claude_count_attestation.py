@@ -578,7 +578,7 @@ def test_an_attesting_claude_route_needs_its_reader_and_a_reader_its_route(
         count_qualification=claude_route(),
         count_route="claude",
     )
-    with pytest.raises(ValueError, match="count route reader"):
+    with pytest.raises(ValueError, match="attests with a route reader"):
         CandidateCoordinator(store=store, routes=routes, settings=attest)
     vlm = automatic_settings(SERVICE, count_route="vlm")
     reader = ClaudeCountRouteReader(counter())  # type: ignore[arg-type]

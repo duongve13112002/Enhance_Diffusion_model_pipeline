@@ -76,6 +76,7 @@ from image_correction.editor_contracts import MAX_CANDIDATE_IMAGE_BYTES
 from image_correction.image_generation import GenerationError
 from image_correction.language_tables import configure_language_data_root
 from image_correction.paths import ProjectPathError, ProjectPaths
+from image_correction.process_origin import child_origin_environment
 
 # Protocol-bound schema names written and read by this script.
 PLAN_SCHEMA: Final = "count-verifier-generation-plan/1"
@@ -999,9 +1000,11 @@ class ManagedListener:
             options["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
         else:
             options["start_new_session"] = True
+        # The child runs this process's source tree and refuses another one (process_origin).
         self._process = subprocess.Popen(
             self._argv,
             cwd=self._cwd,
+            env={**os.environ, **child_origin_environment()},
             stdin=subprocess.DEVNULL,
             stdout=self._handles[0],
             stderr=self._handles[1],
