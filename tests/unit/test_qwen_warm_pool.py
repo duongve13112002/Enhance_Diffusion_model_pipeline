@@ -7,7 +7,10 @@ approved budgets (warm_pool).
 
 from __future__ import annotations
 
+import subprocess
 import threading
+import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +25,7 @@ from image_correction.qwen_service import (
     QwenSupervisorPool,
     managed_qwen_supervisor_pool,
 )
+from image_correction.resources import ResourceState
 from tests.config_factories import (
     make_execution_settings,
     managed_segmentation_settings,
@@ -114,7 +118,7 @@ def _cpu(grace: float = 0.2, **pool: Any) -> tuple[dict[str, Any], dict[str, Any
     return execution, vision
 
 
-def _shared(**pool: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+def _shared(grace: float = 30, **pool: Any) -> tuple[dict[str, Any], dict[str, Any]]:
     """Two CUDA replicas under a warm pool that shares the host lease with a SAM 3 peer."""
 
     execution = {
@@ -122,7 +126,7 @@ def _shared(**pool: Any) -> tuple[dict[str, Any], dict[str, Any]]:
         "gpu_count": 2,
         "max_gpu_workers": 2,
         "resource_residency": "warm_pool",
-        "idle_grace_seconds": 30,
+        "idle_grace_seconds": grace,
         "allow_warm_pool": True,
         "warm_pool": _pool_block(
             **{
@@ -159,6 +163,7 @@ def _pool(
     host: _Host,
     execution: dict[str, Any],
     vision: dict[str, Any],
+    readiness_probe: Any = None,
 ) -> QwenSupervisorPool:
     root = project_tmp / "root"
     (root / "configs" / "hosts").mkdir(parents=True, exist_ok=True)
@@ -175,7 +180,7 @@ def _pool(
     return managed_qwen_supervisor_pool(
         resolved,
         process_factory=host.factory,  # type: ignore[arg-type]
-        readiness_probe=lambda _url, _alias, _timeout: True,
+        readiness_probe=readiness_probe or (lambda _url, _alias, _timeout: True),
     )
 
 
@@ -229,7 +234,12 @@ def test_closing_the_pool_stops_a_warm_replica_and_cancels_the_timer(
 
 
 def _shared_pool(
-    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, host: _Host, **pool: Any
+    project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    host: _Host,
+    grace: float = 30,
+    readiness_probe: Any = None,
+    **pool: Any,
 ) -> QwenSupervisorPool:
     root = project_tmp / "root"
     (root / "configs" / "hosts").mkdir(parents=True, exist_ok=True)
@@ -238,7 +248,7 @@ def _shared_pool(
         GpuLeasePolicy("host_lease", root / ".tmp" / "leases", 5.0, label="sam3")
     )
     peer.publish_protocol()
-    return _pool(project_tmp, monkeypatch, host, *_shared(**pool))
+    return _pool(project_tmp, monkeypatch, host, *_shared(grace, **pool), readiness_probe)
 
 
 def test_the_resident_cap_keeps_only_the_approved_number_of_replicas(
@@ -365,5 +375,245 @@ def test_the_pool_cpu_budget_decides_whether_a_drained_replica_stays(
         with pool._residency.use("qwen-replica-0"), pool._residency.use("qwen-replica-1"):
             pass
         assert [item.running for item in pool.supervisors].count(True) == 1
+    finally:
+        pool.stop()
+
+
+class _LateReapProcess:
+    """Popen double (review N1): ignores ``terminate``; ``kill`` is asynchronous and only a
+    ``wait`` reaps the child, so a zero stop budget leaves it unreaped."""
+
+    def __init__(self, stopped: threading.Event) -> None:
+        self.return_code: int | None = None
+        self.killed = False
+        self.pid = 4243
+        self._stopped = stopped
+
+    def poll(self) -> int | None:
+        return self.return_code
+
+    def terminate(self) -> None:
+        pass
+
+    def kill(self) -> None:
+        self.killed = True
+
+    def wait(self, timeout: float) -> int:
+        if not self.killed:
+            raise subprocess.TimeoutExpired("double", timeout)
+        self.return_code = -9
+        self._stopped.set()
+        return -9
+
+
+class _LateHost(_Host):
+    def factory(  # type: ignore[override]
+        self, command: tuple[str, ...], **_: object
+    ) -> _LateReapProcess:
+        self.launches += 1
+        self.stopped = threading.Event()
+        return _LateReapProcess(self.stopped)
+
+
+def _in_thread(function: Callable[[], Any]) -> tuple[threading.Thread, dict[str, Any]]:
+    outcome: dict[str, Any] = {}
+
+    def run() -> None:
+        try:
+            outcome["value"] = function()
+        except BaseException as error:
+            outcome["error"] = error
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    return thread, outcome
+
+
+def _wait_for(predicate: Callable[[], bool], timeout: float = 5.0) -> None:
+    limit = time.monotonic() + timeout
+    while not predicate():
+        assert time.monotonic() < limit, "condition not reached"
+        time.sleep(0.005)
+
+
+def _peer(project_tmp: Path) -> GpuLeaseManager:
+    leases = project_tmp / "root" / ".tmp" / "leases"
+    return GpuLeaseManager(GpuLeasePolicy("host_lease", leases, 5.0, label="sam3"))
+
+
+def _replica_state(pool: QwenSupervisorPool, index: int = 0) -> ResourceState:
+    assert pool._residency is not None
+    return pool._residency.snapshot()[f"qwen-replica-{index}"][0]
+
+
+def _lease(supervisor: QwenServerSupervisor, cancel: threading.Event | None = None) -> None:
+    with supervisor.lease(deadline=time.monotonic() + 30, cancel_event=cancel):
+        pass
+
+
+def test_an_idle_stop_after_the_request_deadline_uses_the_configured_budget(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review N1: the idle stop runs after the request's shutdown deadline has passed."""
+
+    host = _LateHost()
+    pool = _pool(project_tmp, monkeypatch, host, *_cpu(grace=0.2))
+    supervisor = pool.supervisors[0]
+    try:
+        now = time.monotonic()
+        with pool.lease(deadline=now + 5, shutdown_deadline=now + 0.05):
+            pass
+        assert supervisor.running
+        assert host.stopped.wait(5)
+        _wait_for(lambda: _replica_state(pool) is ResourceState.STOPPED)
+        assert not supervisor.running
+        with pool.lease():
+            pass
+        assert host.launches == 2
+    finally:
+        pool.stop()
+
+
+def test_a_shared_idle_stop_after_the_request_deadline_releases_the_host_lease(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host = _LateHost()
+    pool = _shared_pool(project_tmp, monkeypatch, host, grace=0.2)
+    try:
+        now = time.monotonic()
+        with pool.lease(deadline=now + 5, shutdown_deadline=now + 0.05):
+            pass
+        assert host.stopped.wait(5)
+        _wait_for(lambda: _replica_state(pool) is ResourceState.STOPPED)
+        # A SAM 3 peer gets the GPUs at once: the pool no longer holds the host lease.
+        _peer(project_tmp).acquire((0, 1), deadline=time.monotonic() + 0.5).release()
+    finally:
+        pool.stop()
+
+
+def test_stopping_a_shared_pool_releases_its_host_lease_and_withdraws_its_label(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review test gap (mutant MA): ``stop`` must close the manager, not only the replicas."""
+
+    pool = _shared_pool(project_tmp, monkeypatch, _Host())
+    residency = pool._residency
+    assert residency is not None
+    marker = project_tmp / "root" / ".tmp" / "leases" / "protocol-execution"
+    with pool.lease() as supervisor:
+        pass
+    assert supervisor.running and residency._gpu_lease is not None and marker.exists()
+    pool.stop()
+    assert residency._gpu_lease is None and not marker.exists() and not supervisor.running
+    _peer(project_tmp).acquire((0, 1), deadline=time.monotonic() + 0.5).release()
+
+
+def test_a_waiting_lease_is_bounded_by_its_own_cancel_signal_not_the_starters(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review N2: two cold leases of one replica never share start arguments."""
+
+    ready = threading.Event()
+    host = _Host()
+    pool = _pool(project_tmp, monkeypatch, host, *_cpu(grace=600), lambda *_: ready.is_set())
+    supervisor = pool.supervisors[0]
+    first_cancel, second_cancel = threading.Event(), threading.Event()
+    try:
+        first, first_out = _in_thread(lambda: _lease(supervisor, first_cancel))
+        _wait_for(lambda: host.launches == 1)
+        second, second_out = _in_thread(lambda: _lease(supervisor, second_cancel))
+        time.sleep(0.05)
+        second_cancel.set()
+        second.join(2)
+        assert not second.is_alive()
+        assert "startup was cancelled" in str(second_out["error"])
+        # The starter keeps its own cancel signal and finishes once the server is ready.
+        assert first.is_alive()
+        ready.set()
+        first.join(5)
+        assert "error" not in first_out and host.launches == 1 and supervisor.running
+    finally:
+        ready.set()
+        pool.stop()
+
+
+def test_a_waiting_lease_starts_with_its_own_arguments_after_the_starter_is_cancelled(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ready = threading.Event()
+    host = _Host()
+    pool = _pool(project_tmp, monkeypatch, host, *_cpu(grace=600), lambda *_: ready.is_set())
+    supervisor = pool.supervisors[0]
+    first_cancel = threading.Event()
+    try:
+        first, first_out = _in_thread(lambda: _lease(supervisor, first_cancel))
+        _wait_for(lambda: host.launches == 1)
+        second, second_out = _in_thread(lambda: _lease(supervisor, threading.Event()))
+        time.sleep(0.05)
+        first_cancel.set()
+        first.join(5)
+        assert "startup was cancelled" in str(first_out["error"])
+        ready.set()
+        second.join(5)
+        assert "error" not in second_out and host.launches == 2 and supervisor.running
+    finally:
+        ready.set()
+        pool.stop()
+
+
+def test_a_warm_replica_serves_while_another_replica_starts(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review N2: a replica start no longer holds the manager lock."""
+
+    gates: dict[str, threading.Event] = {}
+    host = _Host()
+    pool = _shared_pool(
+        project_tmp,
+        monkeypatch,
+        host,
+        readiness_probe=lambda url, _alias, _timeout: gates[url].is_set(),
+    )
+    first, second = pool.supervisors
+    gates[first.base_url] = threading.Event()
+    gates[second.base_url] = threading.Event()
+    gates[first.base_url].set()
+    try:
+        _lease(first)
+        assert first.running
+        starting, started = _in_thread(lambda: _lease(second))
+        _wait_for(lambda: host.launches == 2)
+        serving, served = _in_thread(lambda: _lease(first))
+        serving.join(2)
+        assert not serving.is_alive() and "error" not in served
+        assert starting.is_alive() and _replica_state(pool, 1) is ResourceState.STARTING
+        gates[second.base_url].set()
+        starting.join(5)
+        assert "error" not in started
+    finally:
+        for gate in gates.values():
+            gate.set()
+        pool.stop()
+
+
+def test_a_warm_pool_needs_an_explicit_shutdown_budget() -> None:
+    """The pooled stop budget is a profile value: the vision block refuses an implicit key."""
+
+    payload = _payload(*_cpu())
+    del payload["vision"]["shutdown_timeout_seconds"]
+    with pytest.raises(ValidationError) as error:
+        RuntimeSettings.model_validate(payload)
+    assert "vision profile must declare every setting explicitly" in str(error.value)
+
+
+def test_a_non_default_shutdown_budget_bounds_every_pooled_stop(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    execution, vision = _cpu()
+    pool = _pool(
+        project_tmp, monkeypatch, _Host(), execution, vision | {"shutdown_timeout_seconds": 3.0}
+    )
+    try:
+        assert pool.maximum_stop_seconds == 6.0
     finally:
         pool.stop()

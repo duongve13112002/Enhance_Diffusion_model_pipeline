@@ -336,7 +336,7 @@ def test_a_warm_pool_stays_loaded_without_contention_until_the_grace_ends(
 
 
 class _NeverContended:
-    def acquire(self) -> Any:
+    def acquire(self, *, deadline: float | None = None) -> Any:
         raise AssertionError("not used")
 
     async def acquire_async(self) -> Any:
@@ -367,7 +367,7 @@ class _FakeLeases(_NeverContended):
         self.held = _Held()
         self.acquired = 0
 
-    def acquire(self) -> _Held:
+    def acquire(self, *, deadline: float | None = None) -> _Held:
         self.acquired += 1
         self.held = _Held()
         return self.held

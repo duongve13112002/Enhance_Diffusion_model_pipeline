@@ -14,6 +14,7 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path
 from typing import Any, BinaryIO
 from urllib.error import HTTPError, URLError
@@ -33,6 +34,7 @@ from image_correction.paths import ProjectPaths
 from image_correction.resources import (
     ResourceFootprint,
     ResourceManager,
+    ResourceWaitError,
     residency_from_execution,
 )
 
@@ -300,8 +302,6 @@ class QwenServerSupervisor:
         # Execution warm pool (decision 320(2)): the manager owns the drain decision, so a
         # drained server stays loaded for the idle grace instead of stopping at zero leases.
         self._residency = residency
-        self._start_request: dict[str, Any] = {}
-        self._stop_deadline: float | None = None
 
     def gpu_lease_snapshot(self) -> dict[str, Any] | None:
         """Return this replica's non-sensitive lease state, or ``None`` without sharing.
@@ -389,18 +389,36 @@ class QwenServerSupervisor:
         shutdown_deadline: float | None,
         cancel_event: threading.Event | None,
     ) -> Iterator[None]:
-        """Lease through the execution pool: it starts on demand and decides stop versus stay."""
+        """Lease through the execution pool: it starts on demand and decides stop versus stay.
+
+        This caller's own ``deadline`` and ``cancel_event`` bound its start and its wait for
+        another caller's transition. Every pooled stop (drain, idle, contention, close and a
+        failed start's cleanup) may outlive the request, so it uses the configured
+        ``shutdown_timeout_seconds`` and never ``shutdown_deadline`` (review N1); the client's
+        cleanup reserve already covers ``maximum_stop_seconds``.
+        """
 
         assert self._residency is not None
         manager, name = self._residency
-        with self._lock:
-            self._start_request = {
-                "deadline": deadline,
-                "shutdown_deadline": shutdown_deadline,
-                "cancel_event": cancel_event,
-            }
-            self._stop_deadline = shutdown_deadline
-        manager.acquire(name)
+        # The manager waits on ``time.monotonic``; this supervisor's deadlines use its clock.
+        wait_deadline = None if deadline is None else time.monotonic() + deadline - self._clock()
+        try:
+            manager.acquire(
+                name,
+                start=partial(self.start, deadline=deadline, cancel_event=cancel_event),
+                deadline=wait_deadline,
+                cancel=cancel_event,
+                poll_seconds=None if cancel_event is None else self._config.poll_interval_seconds,
+            )
+        except ResourceWaitError as error:
+            # Same outcomes as this caller's own start: cancelled, or not ready in time.
+            if error.reason == "cancelled":
+                emit_failure("model_load", descendant=True, reason="startup_cancelled")
+                raise QwenServiceError("Qwen service startup was cancelled") from error
+            emit_failure("model_load", descendant=True, reason="readiness_deadline_exceeded")
+            raise QwenServiceError(
+                "Qwen service did not become ready before its deadline"
+            ) from error
         with self._lock:
             self._leases += 1
         try:
@@ -408,21 +426,13 @@ class QwenServerSupervisor:
         finally:
             with self._lock:
                 self._leases -= 1
-                self._stop_deadline = shutdown_deadline
             manager.release(name)
 
-    def resident_start(self) -> None:
-        """Pool callback: start with the deadlines of the caller that triggered the load."""
-
-        with self._lock:
-            request, self._start_request = self._start_request, {}
-        self.start(**request)
-
     def resident_stop(self) -> None:
-        """Pool callback: reap the owned server when the pool drops it or closes."""
+        """Pool callback: reap the owned server within the configured shutdown budget."""
 
         with self._lock:
-            self._stop_locked(deadline=self._stop_deadline)
+            self._stop_locked()
 
     def start(
         self,
@@ -896,7 +906,7 @@ def managed_qwen_supervisor_pool(
         for index, supervisor in enumerate(supervisors):
             residency.register(
                 f"qwen-replica-{index}",
-                start=supervisor.resident_start,
+                start=supervisor.start,
                 stop=supervisor.resident_stop,
                 footprint=footprint,
             )

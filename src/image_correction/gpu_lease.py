@@ -622,8 +622,8 @@ class ExecutionGpuLeases:
         self.gpu_ids = tuple(gpu_ids)
         self.peer_labels = None if peer_labels is None else tuple(peer_labels)
 
-    def acquire(self) -> GpuLease:
-        return self.manager.acquire(self.gpu_ids)
+    def acquire(self, *, deadline: float | None = None) -> GpuLease:
+        return self.manager.acquire(self.gpu_ids, deadline=deadline)
 
     async def acquire_async(self) -> GpuLease:
         return await self.manager.acquire_async(self.gpu_ids)
