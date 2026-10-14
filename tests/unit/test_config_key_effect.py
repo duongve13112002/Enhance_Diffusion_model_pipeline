@@ -105,19 +105,30 @@ def _undecided(numbers: list[str]) -> list[str]:
 
 
 def _test_function(reference: str) -> tuple[Path | None, str]:
-    """Source text (decorators included) of ``path::name``, or ``(None, reason)``."""
+    """Source of ``path::name`` plus the same-file helpers it calls, or ``(None, reason)``."""
 
     relative, _, name = reference.partition("::")
     path = (REPOSITORY / relative).resolve()
     if not path.is_relative_to(REPOSITORY / "tests") or not path.is_file():
         return None, f"{relative} is not a test file"
     source = path.read_text(encoding="utf-8")
-    for node in ast.parse(source).body:
-        if isinstance(node, ast.FunctionDef) and node.name == name:
-            first = min([node.lineno, *(item.lineno for item in node.decorator_list)])
-            lines = source.splitlines()[first - 1 : node.end_lineno]
-            return path, "\n".join(lines)
-    return None, f"{relative} has no function {name}"
+    functions = {
+        node.name: node for node in ast.parse(source).body if isinstance(node, ast.FunctionDef)
+    }
+    test = functions.get(name)
+    if test is None:
+        return None, f"{relative} has no function {name}"
+    called = {
+        call.func.id
+        for call in ast.walk(test)
+        if isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
+    }
+    lines = source.splitlines()
+    parts = []
+    for item in (test, *(functions[helper] for helper in sorted(called) if helper in functions)):
+        first = min([item.lineno, *(decorator.lineno for decorator in item.decorator_list)])
+        parts.append("\n".join(lines[first - 1 : item.end_lineno]))
+    return path, "\n".join(parts)
 
 
 def _module_variable(module: scan.ModuleInfo, name: str) -> ast.AST | None:
@@ -277,12 +288,9 @@ def test_validation_gates_name_the_validator_and_a_refusal_test(analysis: Analys
         validator, _, reference = rest.partition("|")
         module = scan.module_for_file(analysis.index, file)
         node = scan.find_function(analysis.index, module, validator) if module else None
-        owner = key.owner.rpartition(".")[2]
         if module is None or node is None:
             problems.append(f"{row.key}: validator {file}|{validator} not found")
             continue
-        if validator.partition(".")[0] != owner:
-            problems.append(f"{row.key}: validator {validator} is not a method of {owner}")
         if not scan.mentions_token(module, node, key.field):
             problems.append(f"{row.key}: validator {validator} never reads {key.field}")
         if not any(

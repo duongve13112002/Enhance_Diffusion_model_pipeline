@@ -114,6 +114,10 @@ class Derivation:
 
 DERIVATIONS: tuple[Derivation, ...] = (
     Derivation(
+        "image_correction.config.RequirementPlannerSettings.local_attempts",
+        "local planner provider-call count from the chain; requirement_runtime passes it on",
+    ),
+    Derivation(
         "image_correction.claude_settings.ClaudeEscalationSettings.allows",
         "gate: decides whether a role may escalate; called by claude_client and claude_escalation",
     ),
@@ -388,6 +392,9 @@ RETRIEVAL_TEST = (
     _TESTS + "test_external_openai_services.py::test_external_embedding_schema_fails_closed"
 )
 GENERATION_CLIENT_TEST = _TESTS + "test_image_generation.py::test_client_configuration_refusals"
+_GEMINI_TESTS = _TESTS + "test_gemini_model_identities.py::"
+GEMINI_APPROVAL_TEST = _GEMINI_TESTS + "test_gemini_model_id_must_be_both_approved_and_reviewed"
+GEMINI_BLOCK_TEST = _GEMINI_TESTS + "test_a_declared_gemini_model_requires_the_approval_block"
 
 GATE_REASON = (
     "the validator refuses the unsafe value at load, a safety effect; runtime never consults the "
@@ -524,27 +531,18 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         (
             "claude_settings.ClaudeSettings.max_attempts_per_call",
             "config.CorrectionCloudBudgetSettings.retry_ambiguous_outcomes",
-            "config.ExecutionSettings.allow_warm_pool",
-            "config.ExecutionSettings.idle_grace_seconds",
-            "config.ExecutionSettings.resource_residency",
             "config.ExecutionSettings.strategy",
             "config.KnowledgeIndexSettings.dense_backend",
             "config.KnowledgeIndexSettings.fusion_algorithm",
             "config.KnowledgeIndexSettings.lexical_backend",
             "config.KnowledgeStoreSettings.failed_import_blob_policy",
-            "config.LocalEditorSettings.allow_warm_pool",
-            "config.LocalEditorSettings.idle_grace_seconds",
             "config.LocalEditorSettings.mask_white_means_edit",
-            "config.LocalEditorSettings.resource_residency",
             "config.OpenAIImagesEditorSettings.backend_extension_policy",
             "config.OpenAIImagesEditorSettings.model_license_acknowledgement",
             "config.OpenAIImagesEditorSettings.transport_retries",
             "config.PathSettings.project_root",
             "config.PolicySettings.generated_region_reinsert",
             "config.PolicySettings.reference_asset_paste",
-            "config.SegmentationSettings.allow_warm_pool",
-            "config.SegmentationSettings.idle_grace_seconds",
-            "config.SegmentationSettings.resource_residency",
             "config.VisionSettings.protocol",
             "config.VisionSettings.provider",
             "config.VisionSettings.transport_retries",
@@ -573,6 +571,8 @@ EXEMPTIONS: tuple[Exemption, ...] = (
             "config.ModelSetupSettings.inference_local_only",
             "config.VisionServiceSettings.service_id",
             "config.VlmDiagnosticSettings.ledger_busy_timeout_ms",
+            "config.WarmPoolSettings.approval_decision",
+            "config.WarmPoolSettings.profile_label",
         ),
     ),
     *_exempt(
@@ -594,12 +594,15 @@ EXEMPTIONS: tuple[Exemption, ...] = (
             "config.EditorServiceSelectionSettings.http_evidence_sha256",
             "config.EditorServiceSelectionSettings.tls_ca_bundle_file",
             "config.ExecutionSettings.gpu_count",
+            "config.ExecutionSettings.resource_residency",
             "config.ExecutionSettings.save_artifacts",
             "config.KnowledgeEmbeddingSettings.allow_download",
             "config.KnowledgeEmbeddingSettings.unload_when_idle",
+            "config.LocalEditorSettings.allow_warm_pool",
             "config.LocalEditorSettings.flux_reference_ceiling",
             "config.RequirementPlannerSettings.provider",
             "config.RetrievalSettings.device",
+            "config.SegmentationSettings.allow_warm_pool",
             "config.SegmentationSettings.gpu_count",
             "generation_registry.GeminiGeneratorSettings.max_input_tokens",
             "generation_registry.GenerationPipelineSettings.host_class",
@@ -789,6 +792,18 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         "image_generation_client.py|GenerationClientSettings.endpoint",
         GENERATION_CLIENT_TEST,
     ),
+    *_gates(
+        "config.GeminiSettings",
+        "approved_models",
+        "config.py|RuntimeSettings.validate_gemini_model_identities",
+        GEMINI_APPROVAL_TEST,
+    ),
+    *_gates(
+        "config.RuntimeSettings",
+        "gemini",
+        "config.py|RuntimeSettings.validate_gemini_model_identities",
+        GEMINI_BLOCK_TEST,
+    ),
 )
 
 
@@ -885,11 +900,6 @@ PINS: tuple[Exemption, ...] = (
             "config.CorrectionServiceSettings.server_workers",
             "config.CorrectionStoreSettings.recovery_policy",
             "config.DinoApiSettings.server_workers",
-            "config.GeminiEditorSettings.model",
-            "config.GeminiEditorSettings.output_resolution",
-            "config.GeminiEditorSettings.transport_retries",
-            "config.GeminiPlannerFallbackSettings.model",
-            "config.GeminiPlannerFallbackSettings.transport_retries",
             "config.KnowledgeApiSettings.server_workers",
             "config.KnowledgeEmbeddingSettings.transport_retries",
             "config.LocalEditorSettings.weellm_cache_to_ram",
@@ -901,12 +911,8 @@ PINS: tuple[Exemption, ...] = (
             "config.SegmentationSettings.offline_only_startup",
             "config.VisionServiceSettings.server_workers",
             "config.VlmDiagnosticSettings.data_boundary",
-            "config.VlmDiagnosticSettings.max_attempts_per_call",
-            "config.VlmDiagnosticSettings.model",
             "config.VlmDiagnosticSettings.provider",
             "config.VlmDiagnosticSettings.purpose",
-            "config.VlmDiagnosticSettings.transport_retries",
-            "generation_registry.GeminiGeneratorSettings.model",
             "image_generation.FluxGenerationSettings.guidance_mode",
         ),
     ),
