@@ -28,10 +28,8 @@ models/*
 runs/
 outputs/
 logs/
-data/private/
-data/knowledge/
-data/correction/
-data/b3-*/
+# User experiment sets, reference images and private data (decision 340); never tracked.
+data/
 configs/b3-*/
 *.gguf
 *.safetensors
