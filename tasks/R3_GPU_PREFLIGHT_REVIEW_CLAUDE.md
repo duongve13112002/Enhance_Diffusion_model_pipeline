@@ -64,3 +64,35 @@
 - Mutants (scratch copy, `tests/unit/test_gpu_preflight.py`, `-x -n 2`): R1 lease policy `host_lease` with a 2 s wait: killed. R2 restore only on success (no `finally`): killed. R3 `hashed = True`: killed.
 - `not_run`: the full suite and Ruff/mypy (author-run, no suspicion; decision 111); live `nvidia-smi` and lease (no GPU); a baseline rerun of the author's tests (the mutant runs passed every other test).
 - Scratch `.tmp/rev/` deleted; nothing left running.
+
+## Round 2 (delta `git diff e8c8d7eb fe7fe9dc`, decision 112(4))
+
+### Verdict: ACCEPT
+
+| Finding | Status | Evidence (fix round) |
+|---|---|---|
+| F1 empty or wrong `gpu_ids` | fixed | `_check_binding` refuses `gpu_ids=None` for every local-GPU kind. It also refuses an empty list when the run loads a local model; the set comparison then catches a wrong index. All 5 entry points (and the standalone script) pass `runtime_gpu_ids(...)`, read from the runtime profile. The attribute names exist in config: `segmentation.gpu_ids` is required for `managed_local` (`config.py:1729`), `local.gpu_ids`, and `vision.replica_device_groups()` (`:1163`). A profile that fails to load gives `None` and is refused. The doc sentence is corrected. |
+| P3-1 resume flag | fixed (PM addition) | `generate_count_sets --resume` is off by default. A non-empty image directory is refused without it, both before the preflight and in the preflight binding (`resume=args.resume`). |
+| P3-2 unknown resident | fixed (PM addition) | A blank name or one starting with `[` fails as `gpu_process_resident: pid <pid> <name or <no name>>`. Such a name can never be allowed, because the allowlist pattern cannot start with `[`. |
+| P3-3 mixed local/remote | fixed | Any `not checked` part makes the row `not_checked`, with a `partly checked:` prefix. |
+| P3-4 credential names | fixed (PM addition) | `_CREDENTIAL_NAME` accepts `editor_route:<id>` and `openai_images_route:<id>`; an unconfigured name still fails as `credential_not_configured`. The 192-character bound is a parser limit. |
+| P3-5 crash instead of a row | fixed | An `OSError` on outputs gives `output_unreadable`; on a key file it gives `credential_missing`. |
+| P3-6 try-acquire window | not changed (residual, design approved in Q4) | — |
+| P3-7 standalone binding text | fixed | The row text now says the binding is caller-declared. The standalone script now derives its GPUs from the runtime profiles, so its binding can fail there. |
+| Gemini: `_probe_lease` release | fixed | The lease is released through `with manager.acquire(...)` (`GpuLease.__exit__` calls `release`). |
+| Gemini: compute-apps `maxsplit` | fixed | `split(",", maxsplit=len(columns) - 1)`, so a process path with a comma stays whole. |
+
+**Regression scan of the changed lines:** none blocking.
+
+- `runtime_gpu_ids` loads each runtime profile a second time. That is CPU only and bounded.
+- P3 (new, nonblocking): a `managed_local` model on the CPU device has no GPU ids, so a local-GPU kind is refused as "gpu_ids are empty". This is a false refusal, never a false pass.
+
+**Mutants** (scratch copy; `test_gpu_preflight.py` plus `test_gpu_preflight_entry_points.py`; `-x -n 2`; `test_slot.py`):
+- N1, the empty-`gpu_ids` refusal disabled: killed.
+- N2, the unknown-name check inverted to `known and ...`: killed.
+
+**`not_run`:**
+- full suite and Ruff/mypy (author-run, decision 111);
+- live GPU, lease and `nvidia-smi` (no GPU here).
+
+Scratch `.tmp/rev2/` deleted; nothing left running; no git writes.
