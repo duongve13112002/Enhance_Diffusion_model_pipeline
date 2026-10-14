@@ -149,6 +149,10 @@ Two scripts share one `sam-count-sweep-profile/1` file ([example](../configs/eva
 - `scripts/sam_count_sweep.py` needs no GPU: it recounts a complete dump over the threshold, band, dedupe and phrase-policy grid, checks the baseline against the stored report, selects by the profile's rule over the `selectable` policies only, runs leave-one-entity-out and writes `<output_name>.json` and `.md`. The hand-labelled `oracle` policy is `selectable: false`: reported as a separate upper-bound row, never selected. Exit 0 written, 2 refused (an incomplete dump is refused unless `allow_partial_dump`).
 - The run-local names (`configs/evaluation/*.local.yaml`, the `-r2`/`-r3` file names) are per run, not repository contract. The translation variant is `not_run` (it needs the VLM on a GPU); the sweep is a hint, not a qualification ([docs/verification.md](../docs/verification.md)).
 
+## GPU preflight (R3-GPU-PREFLIGHT, decision 337(2))
+
+`python scripts/gpu_preflight.py --project-root . --profile configs/preflight/<run-kind>.example.yaml --run <run-kind>` prints a pass/fail table and exits `0` (no row failed) or `2` before any GPU work. Run it first; the entry points repeat it through their `--preflight-profile` argument ([docs/gpu-execution.md](../docs/gpu-execution.md)). Run kinds: `sam_count_dump`, `count_verifier_qualification`, `generation_batch_measure`, `qwen21_generation_smoke`, `qwen21_condition_size_compare`, `wp10_vlm_live_requalification`, `wp13_qwen_live`, `wp8_editor_comparison`, `r3_e2e_generation`, `r3_e2e_count_sets`. `qwen21_condition_size_compare` and `r3_e2e/generate_count_sets` keep their CPU modes without the flag; their GPU modes refuse a missing one.
+
 ## CPU default smoke command
 
 Provide one documented entrypoint that validates configuration, paths, schemas, masks/coordinates, lifecycle, scheduling and adapter contracts on tiny fixtures within a CPU/time budget. Use only the active project virtualenv. No model download, paid call, long inference or training is allowed by default. Identify each test double and do not save mock images as genuine editor outputs.

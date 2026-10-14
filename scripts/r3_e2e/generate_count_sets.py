@@ -73,6 +73,7 @@ from image_correction.count_qualification import (
     set_digest,
 )
 from image_correction.editor_contracts import MAX_CANDIDATE_IMAGE_BYTES
+from image_correction.gpu_preflight import RunBinding, add_preflight_argument, enforce_preflight
 from image_correction.image_generation import GenerationError
 from image_correction.language_tables import configure_language_data_root
 from image_correction.paths import ProjectPathError, ProjectPaths
@@ -1896,6 +1897,9 @@ def run(args: argparse.Namespace) -> int:
     if not args.confirm_live or selection is None:
         raise PlanError("generation makes live FLUX.2 calls; pass --config and --confirm-live")
     check_claims_readable(plan)
+    refused = _preflight_refusal(paths, plan, layout, defaults, args)
+    if refused is not None:
+        return refused
     result = asyncio.run(generate_live(plan, paths, args, defaults, jobs, selection))
     _log(
         {
@@ -1913,6 +1917,50 @@ def run(args: argparse.Namespace) -> int:
         job.state == "done" or job.key in result.written for job in jobs
     )
     return 0 if complete else 1
+
+
+def _resume_identity(
+    paths: ProjectPaths, plan: Plan, layout: Layout
+) -> Callable[[Path], str | None]:
+    """The run's own meaning of "the same run": its generation manifest names this set."""
+
+    def check(images_dir: Path) -> str | None:
+        manifest = project_path(paths, layout.manifest)
+        try:
+            records = read_manifest(manifest, GENERATION_MANIFEST_SCHEMA, plan.set_id)
+        except PlanError as error:
+            return str(error)
+        if not records:
+            return f"images exist but {layout.manifest} records none of set {plan.set_id!r}"
+        return None
+
+    return check
+
+
+def _preflight_refusal(
+    paths: ProjectPaths, plan: Plan, layout: Layout, defaults: Defaults, args: argparse.Namespace
+) -> int | None:
+    """Step 1 of every live generation (decision 337(2)): the CPU preflight, before a listener."""
+
+    listener = bool(args.listener_service_id)
+    return enforce_preflight(
+        paths.root,
+        args.preflight_profile,
+        RunBinding(
+            "r3_e2e_count_sets",
+            (
+                paths.resolve(args.config, approved_directories={"configs"}, require_exists=True)
+                .relative_to(paths.root)
+                .as_posix(),
+            ),
+            (layout.images_dir,),
+            groups=("editor_local",) if listener else (),
+            gpu_ids=(defaults.gpu_index,) if listener else (),
+            # The generator resumes by SHA-256 against its manifest; no new semantics here.
+            resume=True,
+            resume_identity=_resume_identity(paths, plan, layout),
+        ),
+    )
 
 
 def _csv_path(paths: ProjectPaths, candidate: str) -> Path:
@@ -1941,6 +1989,7 @@ def _parser() -> argparse.ArgumentParser:
         "--listener-service-id", help="start and stop editor-serve for this service id"
     )
     parser.add_argument("--confirm-live", action="store_true")
+    add_preflight_argument(parser, required=False)
     parser.add_argument(
         "--limit", type=int, help="generate at most this many pending images (1..images of the run)"
     )

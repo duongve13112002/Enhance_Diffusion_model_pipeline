@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from image_correction.config import load_runtime_settings
+from image_correction.gpu_preflight import RunBinding, add_preflight_argument, enforce_preflight
 from image_correction.image_generation import GenerationError
 from image_correction.image_generation_client import AsyncImageGenerationClient
 from image_correction.paths import resolve_project_path
@@ -37,6 +38,14 @@ async def run(args: argparse.Namespace) -> int:
         raise ValueError("smoke import origin differs from selected project")
     if not 1 <= args.count <= 8:
         raise ValueError("smoke count must be 1..8")
+    # Step 1 of every GPU run (decision 337(2)): before any client call or output.
+    refused = enforce_preflight(
+        root,
+        args.preflight_profile,
+        RunBinding("qwen21_generation_smoke", tuple(args.config), (args.output,)),
+    )
+    if refused is not None:
+        return refused
     output = resolve_project_path(
         root, args.output, approved_directories={"runs"}, require_exists=False
     )
@@ -113,6 +122,7 @@ def main() -> int:
         help="registered generator id (default: generation_pipeline.default_generator)",
     )
     parser.add_argument("--count", type=int, required=True)
+    add_preflight_argument(parser)
     return asyncio.run(run(parser.parse_args()))
 
 

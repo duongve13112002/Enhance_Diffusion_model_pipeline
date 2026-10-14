@@ -102,6 +102,8 @@ def test_live_stages_require_explicit_confirmation(driver: ModuleType) -> None:
             "runs/r2-wp10-live",
             "--gpu-sample-seconds",
             "0.5",
+            "--preflight-profile",
+            "configs/preflight/test-double.yaml",
         ]
     )
     assert code == 2

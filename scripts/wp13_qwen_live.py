@@ -18,6 +18,7 @@ import yaml
 from PIL import Image
 
 from image_correction.config import load_runtime_settings
+from image_correction.gpu_preflight import RunBinding, add_preflight_argument, enforce_preflight
 from image_correction.prompt_segments import segment_prompt
 from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
 from image_correction.requirement_planner import (
@@ -381,6 +382,19 @@ def command_run(args: argparse.Namespace) -> int:
     cases_path = _inside(args.cases, ("tests/fixtures",))
     output_root = _inside(args.output_root, ("runs",))
     cases, heldout = _cases(cases_path)
+    # Step 1 of every GPU run (decision 337(2)): before any model load.
+    refused = enforce_preflight(
+        ROOT,
+        args.preflight_profile,
+        RunBinding(
+            "wp13_qwen_live",
+            (config.relative_to(ROOT).as_posix(),),
+            ((output_root / args.label).relative_to(ROOT).as_posix(),),
+            groups=("vlm_qwen_gguf",),
+        ),
+    )
+    if refused is not None:
+        return refused
     resolved = load_runtime_settings(config.relative_to(ROOT).as_posix(), ROOT)
     settings = resolved.settings
     profile = yaml.safe_load(config.read_text(encoding="utf-8"))
@@ -509,6 +523,7 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--label", required=True, type=_label)
     run.add_argument("--output-root", required=True)
     run.add_argument("--confirm-live", action="store_true")
+    add_preflight_argument(run)
     run.add_argument("--gpu-memory-tolerance-mib", required=True, type=int)
     run.set_defaults(handler=command_run)
     args = parser.parse_args(argv)

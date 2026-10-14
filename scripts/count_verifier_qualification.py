@@ -60,6 +60,14 @@ if TYPE_CHECKING:
     from image_correction.visual_verifier import VisualVerificationRequest
 
 
+# The local model artifacts each route loads (the claude route is a cloud call).
+_ROUTE_GROUPS: dict[str, tuple[str, ...]] = {
+    "vlm": ("vlm_qwen_gguf",),
+    "sam": ("sam3", "vlm_qwen_gguf"),
+    "claude": (),
+}
+
+
 def _refused(error: Exception) -> int:
     print(json.dumps({"status": "refused", "error": str(error)}), file=sys.stderr)
     return 2
@@ -165,6 +173,7 @@ def command_run(args: argparse.Namespace) -> int:
         run_qualification,
         write_report,
     )
+    from image_correction.gpu_preflight import RunBinding, enforce_preflight
     from image_correction.visual_composition import qwen_visual_verifier_from_settings
 
     if not args.confirm_live:
@@ -185,6 +194,19 @@ def command_run(args: argparse.Namespace) -> int:
             raise CountQualificationError(
                 f"--route {args.route} is not the configured count_verification.route {configured}"
             )
+        # Step 1 of every GPU run (decision 337(2)): before any server start or paid call.
+        refused = enforce_preflight(
+            args.project_root,
+            args.preflight_profile,
+            RunBinding(
+                "count_verifier_qualification",
+                (args.config,),
+                (args.output,),
+                groups=_ROUTE_GROUPS.get(args.route, ()),  # type: ignore[arg-type]
+            ),
+        )
+        if refused is not None:
+            return refused
         # Paid route: one call in flight by default (pre-mortem Flaw 4), so a refusal stops
         # the run with nothing else in flight; a local route names its concurrency.
         concurrency = args.concurrency
@@ -319,6 +341,7 @@ def _print_report(report: CountQualificationReport, path: str, digest: str) -> N
 
 def _parser() -> argparse.ArgumentParser:
     from image_correction.count_qualification import REPORT_ROUTE_KINDS
+    from image_correction.gpu_preflight import add_preflight_argument
 
     # --project-root is accepted before or after the subcommand. SUPPRESS keeps a subparser
     # from overwriting a value given before it with its own default; main requires it.
@@ -350,6 +373,7 @@ def _parser() -> argparse.ArgumentParser:
         help="calls in flight (1..64); required for local routes, default 1 for claude",
     )
     run.add_argument("--confirm-live", action="store_true")
+    add_preflight_argument(run)
     run.set_defaults(handler=command_run)
     combine = commands.add_parser(
         "combine", parents=[shared], help="build the agreement report from member reports"

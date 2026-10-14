@@ -33,6 +33,7 @@ from types import ModuleType
 from typing import NoReturn
 
 import image_correction
+from image_correction.gpu_preflight import RunBinding, add_preflight_argument, enforce_preflight
 from image_correction.paths import ProjectPathError, resolve_project_path
 from image_correction.wp8_contracts import EditorFamily, WP8ContractError, canonical_json
 from image_correction.wp8_evaluation import (
@@ -215,11 +216,37 @@ def cmd_prepare(args: argparse.Namespace, root: Path, checkout: Path) -> Mapping
     }
 
 
+def _require_preflight(args: argparse.Namespace, root: Path, run: FrozenRun) -> None:
+    """Step 1 of every GPU run (decision 337(2)): the CPU preflight, before logs or services.
+
+    The tracked source profiles of the selected routes are checked; the run's generated
+    profiles were verified against them when the run was frozen. Logs are create-only and
+    timestamped, so no output path is declared.
+    """
+
+    family = _family(args.family)
+    profiles: list[str] = []
+    for route in run.settings.active_routes:
+        if family is not None and route.family is not family:
+            continue
+        for candidate in (route.runtime_profile, route.reference_profile):
+            if candidate is not None and candidate not in profiles:
+                profiles.append(candidate)
+    refused = enforce_preflight(
+        root,
+        args.preflight_profile,
+        RunBinding("wp8_editor_comparison", tuple(profiles), groups=("sam3", "editor_local")),
+    )
+    if refused is not None:
+        raise WP8EvaluationError("the GPU preflight failed; the table above names each reason")
+
+
 def cmd_run_phase(args: argparse.Namespace, root: Path, checkout: Path) -> Mapping[str, object]:
     del checkout
     if not args.confirm_live:
         raise UsageError("run-phase starts owned services and GPU work; pass --confirm-live")
     run = _run(root, args.run_root)
+    _require_preflight(args, root, run)
     inputs = load_live_inputs(run, require_verified_fixtures=True)
     logs = _logs_directory(run, args.phase, _now())
     ctx = production_context(run, inputs, logs=logs)
@@ -355,6 +382,7 @@ def build_parser() -> argparse.ArgumentParser:
             command.add_argument("--phase", choices=LIVE_PHASES, required=True)
             command.add_argument("--family", choices=[item.value for item in EditorFamily])
             command.add_argument("--confirm-live", action="store_true")
+            add_preflight_argument(command)
         elif name == "import-baseline":
             command.add_argument("--baseline-file", required=True)
         elif name == "import-scores":

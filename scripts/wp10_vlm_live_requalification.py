@@ -39,6 +39,7 @@ from uuid import uuid4
 
 import yaml
 
+from image_correction.gpu_preflight import RunBinding, add_preflight_argument, enforce_preflight
 from image_correction.vlm_runtime import VlmStageRole
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -398,6 +399,19 @@ def command_stages(args: argparse.Namespace) -> int:
     summary_path = out / "summary.json"
     if summary_path.exists():
         raise RequalificationError(f"{summary_path} already exists; use a new label")
+    # Step 1 of every GPU run (decision 337(2)): before any model load.
+    refused = enforce_preflight(
+        ROOT,
+        args.preflight_profile,
+        RunBinding(
+            "wp10_vlm_live_requalification",
+            (config.relative_to(ROOT).as_posix(),),
+            (out.relative_to(ROOT).as_posix(),),
+            groups=("vlm_qwen_gguf",),
+        ),
+    )
+    if refused is not None:
+        return refused
     resolved = load_runtime_settings(config.relative_to(ROOT).as_posix(), ROOT)
     vision = resolved.settings.require_vision()
     if vision.deployment_mode != "managed_local":
@@ -583,6 +597,7 @@ def _parser() -> argparse.ArgumentParser:
     stages.add_argument("--output-root", required=True)
     stages.add_argument("--gpu-sample-seconds", type=float, required=True)
     stages.add_argument("--confirm-live", action="store_true")
+    add_preflight_argument(stages)
     stages.set_defaults(handler=command_stages)
 
     manifest = commands.add_parser("manifest", help="bind evidence to implementation bytes")
