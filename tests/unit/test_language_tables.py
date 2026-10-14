@@ -312,12 +312,12 @@ def test_a_link_that_leaves_the_root_is_refused(tmp_path: Path) -> None:
         load_keyword_gate_tables(root, Path("configs") / "linked" / "keyword_gate.json")
 
 
-def test_an_unconfigured_root_fails_clearly_and_a_root_without_files_changes_nothing(
+def test_an_unconfigured_root_fails_clearly_and_a_root_without_files_drops_the_old_root(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    configured = language_data_root()
+    assert language_data_root() == REPO_ROOT.resolve()
     assert not configure_language_data_root_if_present(tmp_path)
-    assert language_data_root() == configured
+    assert not tables_module.language_data_root_configured()
     root = _project(
         tmp_path / "other", numeral_data={**_numeral_data(), "enabled_languages": ["de"]}
     )
@@ -647,9 +647,7 @@ def test_an_unconfigured_root_stops_every_table_reading_identity(
 # N3 / N2: a second root, and the entry points that name the root ---------------------------
 
 
-def test_a_second_root_replaces_the_first_roots_tables_and_a_missing_one_is_logged(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
-) -> None:
+def test_a_second_root_replaces_the_first_roots_tables(tmp_path: Path) -> None:
     numeral_data = {**_numeral_data(), "enabled_languages": ["de"]}
     other = _project(tmp_path / "other", numeral_data=numeral_data)
     first = active_numeral_languages(KNOWN_READERS)
@@ -658,12 +656,29 @@ def test_a_second_root_replaces_the_first_roots_tables_and_a_missing_one_is_logg
     assert second.enabled_languages == ("de",) and second.digest != first.digest
     configure_language_data_root(REPO_ROOT)
     assert active_numeral_languages(KNOWN_READERS).digest == first.digest
+
+
+def test_a_second_root_without_table_files_stops_every_table_read_instead_of_keeping_the_first(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Root A holds its tables (and they are loaded); root B has none.
+    assert active_keyword_gate_tables() and active_numeral_languages(KNOWN_READERS)
     empty = tmp_path / "empty"
-    empty.mkdir()
+    (empty / "configs").mkdir(parents=True)
+    shutil.copy(REPO_ROOT / "configs" / "dev.yaml", empty / "configs" / "dev.yaml")
     with caplog.at_level("WARNING", logger=tables_module.__name__):
-        assert not configure_language_data_root_if_present(empty)
-    assert language_data_root() == REPO_ROOT.resolve()
-    assert "language_data_root_unchanged" in caplog.text and str(empty) in caplog.text
+        # Loading a profile never reads a table, so it still works from the table-less root.
+        assert config.load_runtime_settings("configs/dev.yaml", empty).settings is not None
+    assert "language_data_root_dropped" in caplog.text and str(empty) in caplog.text
+    for read in (
+        active_keyword_gate_tables,
+        lambda: active_numeral_languages(KNOWN_READERS),
+        lambda: read_word_numerals("two cats"),
+        lambda: language_data_binding_bytes(["count_numerals.py"]),
+        image_generation.implementation_digest,
+    ):
+        with pytest.raises(LanguageTablesError, match="not configured"):
+            read()
 
 
 def _loadable_project(tmp_path: Path) -> Path:

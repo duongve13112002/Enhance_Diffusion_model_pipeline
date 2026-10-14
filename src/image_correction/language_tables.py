@@ -363,22 +363,26 @@ def configure_language_data_root_if_present(project_root: str | Path) -> bool:
     """Configure ``project_root`` when it holds the language data files; say whether it did.
 
     The entry points (CLI, configuration loader) call this for the root they were given. A
-    root without the files leaves the configured root unchanged, and a consumer that needs
-    the tables then fails with ``LanguageTablesError`` instead of reading another location.
-    A process that already holds another root's tables keeps reading them; that is logged
-    with both roots, because a second root without its own tables is an operator mistake.
+    root without the files drops the configured root and the loaded tables, so a consumer
+    that needs the tables then fails with ``LanguageTablesError`` instead of reading another
+    root's tables; code that never reads them (profile loading) keeps working. The drop is
+    logged with both roots.
     """
 
+    global _ROOT, _KEYWORD_GATE, _NUMERALS
     try:
         _data_path(Path(project_root), KEYWORD_GATE_RELATIVE_PATH)
         _data_path(Path(project_root), NUMERALS_RELATIVE_PATH)
     except (LanguageTablesError, ProjectPathError, OSError):
         if _ROOT is not None:
             _LOGGER.warning(
-                "language_data_root_unchanged requested_root=%s configured_root=%s",
+                "language_data_root_dropped requested_root=%s configured_root=%s",
                 Path(project_root),
                 _ROOT,
             )
+        _ROOT = None
+        _KEYWORD_GATE = None
+        _NUMERALS = None
         return False
     configure_language_data_root(project_root)
     return True
