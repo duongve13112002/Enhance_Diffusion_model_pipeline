@@ -174,3 +174,89 @@ Scope: `git diff e2e4edad HEAD -- tests/support tests/unit/test_config_key_effec
 - F3: the `SweepProfile` and `WP8Settings` roots are unscanned, hiding the `Literal[1]`/`Literal[0]` caps.
 
 F4–F8 are nonblocking P3s. Fix the full list in one attempt; the re-review covers the delta only.
+
+## Round 2 (delta re-review of `git diff 9e4ad5ad cfd7c2b4`, decision 112(4))
+
+Scope: `config_effect_modules.py` (new), the scan, allowlist and test diffs, `test_config_effect_gates.py` (new), and the note/task deltas. Probes and mutants ran under `.tmp/rev2/` (deleted). The scratch copy also held `pyproject.toml`, which `_project_scripts` reads.
+
+### Round-1 findings
+
+| Finding | Status | Evidence |
+|---|---|---|
+| F1 (P2) | **fixed** | Replaying M1 (`managed_service_server.py:346` set to `images_edit=None`) now **fails** `test_every_key_is_effective_or_explained`, naming `config.LocalEditorSettings.images_edit`. Tool-named modules are never runtime (partition test). `images_edit_endpoint.from_settings` and `counters()` now have mapping/derivation rows whose consumer must be a runtime module. |
+| F2 (P2) | **fixed** | The blanket derivation is gone (20 per-function rows; 17 `RESOLVED_ENTRIES` whose consumer must be runtime and must name the output and entry). `text_encoder_artifact_manifest_path` is now a known defect. `evidence_directory`, `call_ledger_path` and `ledger_busy_timeout_ms` are now `consumed-by-tool:scripts/wp9_gemini_diagnostic.py`. |
+| F3 (P2) | **fixed** | `SweepProfile` and `WP8Settings` are roots. `discover_validated_classes` plus `test_every_validated_model_is_a_scanned_root_or_a_skipped_root` and `test_extra_roots_are_validated_by_a_discovered_loader` are in place. The WP8 `Literal[1]`/`Literal[0]` caps are known defects. |
+| F6 (P3) | fixed | The gate test requires the cited test to name the owner class or validator. `test_config_effect_gates.py` drifts one key on a bound passing report, checks the undrifted profile loads, and asserts the refusal frame. |
+| F7 (P3) | fixed | 9 new scan tests cover M2 (evidence, tool and own-validator destinations), M3 (bare expression), M4 and M5. |
+| F8 (P3) | recorded | About 31 s for `test_config_key_effect.py` (task file). |
+| F4, F5 (P3) | not addressed | Residual and nonblocking: evidence reads in `_labels`/`__repr__`; tuple element collapse. |
+
+### Questions raised in the round-2 brief
+
+**Is the evidence-module rule (`config_effect_scan.py:77-83,1070`) sound?** Yes. It can only demote a read to evidence, so it can never make a key falsely effective.
+- 3 modules match: `auto_reference_evidence`, `images_edit_served_evidence` and `vlm_evidence`, all runtime.
+- The keys it flipped (`ManagedServiceApiSettings.allow_remote_bind` and `proxy_headers_enabled`, `OpenAIImagesEditorSettings.allow_remote_endpoint`) became validation-gate rows with owner-class refusal tests. `proxy_headers_enabled` must equal `tls.mode == "proxy"` (`config.py:577`), so it is a consistency gate.
+- Residual: a future behaviour module whose name contains `evidence` would force rows. The only guard against an evidence-identity row that hides a deployment choice is the token-mention test (P3, same class as F4).
+
+**Is the reachability rule sound?**
+- Entry points: `__main__` and 13 main-guard modules.
+- Probe: also treating the diagnostic or ops entries `dino_diagnostics`, `vast_host` and `vast_remote_session` as tools flips **0** verdicts.
+- Reviewer mutants, run on a scratch copy via `test_slot.py`, `-n 2`:
+  - **R1:** let traversal pass through tool modules (`config_effect_modules.py:154,157`). **Killed** by the partition and unreachable-review tests.
+  - **R2:** drop `qualification` from `TOOL_NAME_PATTERN`. **Killed** by the stale-row, consumer-mapping and gate tests.
+
+**Spot-check of 5 new rows (random, seed 338, out of 223 new defect or tool rows).** All 5 are correct:
+
+| Row | Category | Evidence |
+|---|---|---|
+| `LauncherSettings.service_lease_timeout_seconds` | tool | `b3_cluster_smoke` |
+| `DumpSettings.dtype` | tool | `sam_count_dump.py:374,478,566` |
+| `PhrasePolicy.kinds` | tool | `sam_count_sweep.py:295,465` |
+| `VlmDiagnosticSettings.api_key_file` | tool | unreachable `vlm_diagnostic` |
+| `VlmDiagnosticStageProviders.planner` | tool | read by name, diagnostic only |
+
+The sixth sampled row, `SweepProfile.schema_id`, is a miscategorized known defect; see R2-2.
+
+### New findings (all P3, nonblocking)
+
+**R2-1: module-wide `SKIPPED_ROOTS` rows are fail-open for future roots.**
+- `_RECORD_MODULES` (`config_effect_allowlist.py:88-135`) skips every validated class in 46 modules. These include runtime modules such as `image_generation`, `openai_images_editor`, `visual_composition`, `contracts` and `sam_count_route`.
+- Today nothing is hidden. Probe: the unscanned classes these rows cover are records, apart from `gemini_reference_smoke.GeminiReferenceOptions` (smoke tool), `editor_contracts.TorchExecutionPrecision` (record), GPU samples and `WP8Rubric`. The profile model `image_generation.GenerationSettings` is scanned through the tree.
+- Risk: a new profile model added to one of these modules would be skipped silently.
+- Fix: use `module.Class` rows, keeping module-wide rows only for tool or record-only modules.
+
+**R2-2: wire schema identifiers are classed as deployment-choice defects.**
+- `SweepProfile.schema_id: Literal["sam-count-sweep-profile/1"]` (alias `schema`, `sam_count_sweep_profile.py:230`) and `WP8Settings.schema_version: Literal["r2-wp8-settings-v1"]` (`wp8_contracts.py:659`) are known defects with the reason "single-value Literal pin of a user or deployment choice".
+- They are protocol-bound schema markers, so this is a false defect: noise in the follow-up, not a false negative.
+- Fix: reclassify them as schema-pinned with a decision (the same PM question as the other markers).
+
+**R2-3: the `PathSettings` mapping names the resolver itself as consumer.**
+- The 7 `PathSettings.*_root` rows (`config_effect_allowlist.py:361-377`) are an F2-sibling the fix did not sweep.
+- No wrong verdict: `_MANAGED_PATHS` (`config.py:10008-10016`) restricts each root to the one directory section 6 mandates (safety-bound), and `cache_root`/`temp_root` are read at `managed_service_server.py:518-519`.
+- Fix: point the rows at the runtime readers.
+
+### Coverage (delta)
+
+| Dimension | Result |
+|---|---|
+| F1–F3 fixes | clean |
+| Evidence-module rule | sound (demote-only) |
+| Reachability rule | clean (R1, R2 killed; 0 flips) |
+| Root discovery | clean today; R2-1 future gap |
+| Resolved and derivation rows | clean; R2-3 |
+| Gate proofs | clean |
+| New rows (5 sampled) | clean; R2-2 |
+| Counts | reproduce 1573 keys, 1206 effective (927 runtime, 174 hop, 45 derivation, 43 mapping, 17 resolved) |
+| Regression in changed lines | none found |
+| Delta tests | 72 passed in 32.21 s via `test_slot.py -n 2` (once) |
+
+**not_run:**
+- Full suite and Ruff/mypy: no concrete suspicion; CI is canonical.
+- Linux run: no host.
+- Hypothesis explore: the delta adds no property tests.
+- Replay of M2/M3: superseded by the implementer's tracked tests.
+- `recall.py`.
+
+### Round-2 verdict
+
+**ACCEPT.** All three P2 findings are fixed and verified (M1 now killed; R1 and R2 killed). R2-1 to R2-3 and the residual F4/F5 are nonblocking P3s for the follow-up.
