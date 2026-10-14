@@ -74,6 +74,15 @@ BEHAVIOUR_NAME_PATTERN = re.compile(
 )
 
 
+# A module named for evidence only records or re-checks what a qualification or served run
+# produced; reading a key there proves nothing about the service that reads the key (F1).
+EVIDENCE_MODULE_PATTERN = re.compile(r"evidence", re.IGNORECASE)
+
+
+def is_evidence_module(module: str) -> bool:
+    return EVIDENCE_MODULE_PATTERN.search(module.rpartition(".")[2]) is not None
+
+
 def is_evidence_function(qualname: str) -> bool:
     simple = qualname.rsplit(".", 1)[-1]
     return bool(EVIDENCE_NAME_PATTERN.search(simple)) and not BEHAVIOUR_NAME_PATTERN.search(simple)
@@ -899,16 +908,18 @@ class Scanner:
     def _record_call(self, node: ast.Call, scope: Scope) -> None:
         func = node.func
         callee = self._callee(node, scope)
+        # A call from a non-runtime module never runs a derivation in production.
+        counted = None if scope.module in self.tool_modules else callee
         if (
-            callee is not None
+            counted is not None
             and not scope.is_validator
-            and not self._is_runtime_caller(callee[0], scope)
+            and not self._is_runtime_caller(counted[0], scope)
         ):
-            self.result.internal_callers[callee[0]].add(f"{scope.module}.{scope.qualname}")
-        if callee is not None and self._is_runtime_caller(callee[0], scope):
+            self.result.internal_callers[counted[0]].add(f"{scope.module}.{scope.qualname}")
+        if counted is not None and self._is_runtime_caller(counted[0], scope):
             path = self.index.modules[scope.module].path
-            self.result.callers[callee[0]].add(path)
-            owner, _, method = callee[0].rpartition(".")
+            self.result.callers[counted[0]].add(path)
+            owner, _, method = counted[0].rpartition(".")
             for qname, info in self.index.classes.items():
                 # Dynamic dispatch: a call through a base class can run any override.
                 if method in info.methods and owner in self.index.mro(qname)[1:]:
@@ -1056,7 +1067,7 @@ class Scanner:
         )
         if scope.module == f"{ROOT_PACKAGE}.config" or own_method:
             return "config-internal", None
-        if is_evidence_function(scope.qualname):
+        if is_evidence_module(scope.module) or is_evidence_function(scope.qualname):
             return "evidence", None
         hop, dead = self._flow(node, scope)
         if dead:
@@ -1213,7 +1224,7 @@ class Verdict:
 
     key: KeyRef
     status: str  # EFFECTIVE or "ignored:<why>"
-    via: str  # runtime, hop, derivation or mapping; empty when ignored
+    via: str  # runtime, hop, derivation, mapping or resolved
     sites: tuple[Site, ...]
 
     @property
@@ -1259,11 +1270,14 @@ def evaluate(
     *,
     derivations: Collection[str] = (),
     mapped: Collection[KeyRef] = (),
+    resolved: Collection[KeyRef] = (),
 ) -> dict[KeyRef, Verdict]:
     """Apply the effect rules to every key.
 
     ``derivations``: reviewed function ids (``module.qualname``) whose output runtime code uses.
     ``mapped``: keys with a reviewed consumer row for chains the tracker cannot follow.
+    ``resolved``: keys whose resolved value (an entry of the resolved settings) a runtime module
+    reads; the per-key output of ``resolve_runtime_settings`` (F2).
     """
 
     grouped = result.by_target()
@@ -1291,6 +1305,8 @@ def evaluate(
             via = "derivation"
         elif key in mapped:
             via = "mapping"
+        elif key in resolved:
+            via = "resolved"
         if via:
             verdicts[key] = Verdict(key, EFFECTIVE, via, sites)
             continue

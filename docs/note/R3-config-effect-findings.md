@@ -6,7 +6,7 @@ Task R3-CONFIG-EFFECT (decision 337(1), CLAUDE.md section 5, R-255). Evidence cl
 
 `tests/unit/test_config_key_effect.py` fails when a key validated by `config.py` (or another scanned loader root) is never read by `src/` runtime code in a way that can change behaviour, unless `tests/support/config_effect_allowlist.py` carries a reviewed row for it. The scanner is `tests/support/config_effect_scan.py`; its own tests are `tests/unit/test_config_effect_scan.py`. The test is a ratchet: it also fails when a baseline row is stale (the key is now effective or gone), so fixing a defect forces removing its `known-defect` row and its line here.
 
-Run: `python -m pytest tests/unit/test_config_key_effect.py` (about 25 s CPU; the scan runs once per module).
+Run: `python -m pytest tests/unit/test_config_key_effect.py tests/unit/test_config_effect_gates.py tests/unit/test_config_effect_scan.py`. CI cost (measured in the worktree): the scan is about 22 to 30 s CPU and runs once per test module; `test_config_key_effect.py` took about 32 s with two workers and the three files together about 33 s; through `test_slot.py` on a scratch copy the whole selection took 64 to 79 s. The Step 0 target was under 15 s; it was not met because the scan now covers 166 model classes and 1573 keys and the module graph, not only `config.py`.
 
 ## What counts as an effect
 
@@ -14,35 +14,41 @@ Run: `python -m pytest tests/unit/test_config_key_effect.py` (about 25 s CPU; th
 |---|---|
 | Ordinary runtime read through a receiver typed as the settings class | yes |
 | Copied into a contract field or own attribute, destination read at runtime (one hop) | yes |
-| Read in a reviewed derivation function (`DERIVATIONS`) that runtime code calls | yes |
+| Read in a reviewed derivation function (`DERIVATIONS`, one row per function) whose output field runtime reads | yes; a derivation with no live reader is refused (F2) |
+| Value stored by `resolve_runtime_settings` under a named entry that a runtime module reads (`RESOLVED_ENTRIES`: key, output, entry, consumer) | yes; the test checks that the consumer is a runtime module and names the output and the entry (F2) |
 | Reviewed consumer row (`CONSUMER_MAPPINGS`): chain deeper than one hop, or dynamic `getattr` | yes; the test re-checks the function and the name |
 | Validator, normaliser or `__post_init__` | no (validation is not an effect) |
 | Function whose name marks identity, digest, hash or serialization | no (evidence only) |
 | Read into a local that is never used | no |
-| Read inside a listed smoke script (`TOOL_MODULES`, 11 modules such as `qwen_smoke.py`) | no (the script drives the service; it is not the service) |
+| Read in a module whose name matches `smoke`, `probe`, `qualification`, `parity` or `comparison`, or in a module that no production entry point imports (`tests/support/config_effect_modules.py`) | no (F1: a tool drives or checks the service; it is not the service) |
+| Read in a module whose name contains `evidence` (recorded or served-report re-checks) | no (evidence only; reviewer mutant M1) |
+| A call from a non-runtime module | does not make the callee a runtime reader |
 | Name-only match with another class | never |
 
 ## Result
 
-* Scanned: 1432 keys in 143 model classes. Roots: the full `RuntimeSettings` tree (it also covers `load_service_settings` and `load_dino_service_settings`, which return `ResolvedRuntimeSettings`) plus `GenerationHttpClientSettings`, `HostServiceSet`, `LabelRoundConfig`, `LauncherSettings` and `SweepSettings`.
-* Effective: 1300 (1042 direct runtime read, 153 one hop, 65 reviewed derivation, 40 reviewed consumer row).
-* Not effective: 132, all explained: 62 `known-defect:R3-CONFIG-EFFECT-FOLLOWUP` (41 ignored, 21 ignored pins), 47 `evidence-identity`, 19 `validation-gate`, 2 `schema-pinned`, 2 `consumed-by-tool`. `documented-unused-with-decision` has no row. The retired `wire-schema` category is gone: its 30 rows became known defects (pinned choices) or `schema-pinned` markers.
-* Single-value `Literal` pins: 64 keys in the scanned roots. 18 are `schema-pinned` markers, 8 are artifact-bound identity, the rest (38) are known defects. 17 of them are effective (runtime reads the one value) and sit in the `PINS` table; the other 21 are also never read and sit in `EXEMPTIONS`.
+* Scanned: 1573 keys in 166 model classes. Roots: the full `RuntimeSettings` tree (it also covers `load_service_settings` and `load_dino_service_settings`, which return `ResolvedRuntimeSettings`) plus `GenerationHttpClientSettings`, `HostServiceSet`, `LabelRoundConfig`, `LauncherSettings`, `SweepProfile` (not only `SweepSettings`) and `WP8Settings`.
+* Effective: 1206 (927 direct runtime read, 174 one hop, 45 reviewed derivation, 43 reviewed consumer row, 17 resolved entry).
+* Not effective: 367, all explained: 106 `known-defect:R3-CONFIG-EFFECT-FOLLOWUP` (92 ignored, of which 40 are ignored pins; plus 14 effective pins in `PINS`), 47 `evidence-identity`, 30 `validation-gate`, 3 `schema-pinned` (ignored), 195 `consumed-by-tool`. The figure for non-effective keys rose from 132 to 367 because probe, qualification and unreachable modules no longer count (F1) and two more roots are scanned (F3).
+* Single-value `Literal` pins: 80 keys in the scanned roots. 18 are `schema-pinned` markers, 8 are artifact-bound identity, 54 are known defects (40 ignored, 14 effective in `PINS`). Pins of the form `Literal[0]` or `Literal[1]` in `WP8Settings` and `SweepProfile` are known defects.
+* Module rule (F1, fail closed): 14 entry modules (`[project.scripts]`, `__main__`, non-tool modules with an `if __name__ == "__main__"` guard), 255 runtime modules (imported, directly or through lazy and string references, by an entry module), 21 tool modules (name matches `smoke|probe|qualification|parity|comparison`), 20 unreachable modules. Every unreachable module is a row in `REVIEWED_UNREACHABLE` with a reason; a new unclassified module fails `test_unreachable_modules_are_reviewed_exactly`, and so does a stale row.
+* Derivations (F2): the blanket `resolve_runtime_settings` derivation is gone. 20 per-function rows remain, each listed below with the keys it makes effective and the output that runtime reads; 17 keys count through `RESOLVED_ENTRIES`; two derivations are called through `CorrectionSettings.editor_placed_mode` only. Keys whose resolved value nobody reads are known defects (for example `LocalEditorSettings.text_encoder_artifact_manifest_path`); keys that only a script reads are `consumed-by-tool` (`VlmDiagnosticSettings.evidence_directory`, `call_ledger_path` and `ledger_busy_timeout_ms`, read by `scripts/wp9_gemini_diagnostic.py`).
+* Roots (F3): `ProjectIndex` finds every `<Class>.model_validate*` receiver and every `load_*`, `parse_*` or `read_*` function that names a project class (return annotation, or the first argument of `validate_json_bounded`). A class that is neither a scanned root nor a `SKIPPED_ROOTS` row fails `test_every_validated_model_is_a_scanned_root_or_a_skipped_root`; every `EXTRA_ROOTS` entry must be found by a loader. 63 skipped rows (46 whole modules and 17 classes) each carry a reason: wire, receipt, report or evidence records, injected projections built from scanned keys, evaluation case manifests, and data fixtures. `knowledge_curator_import.CuratorImportProfile` is skipped because its keys populate payload-named functions that the scanner classes as evidence (follow-up).
 * Merge update (batch `c2b90ee6`, R3-POLICY-CHOICES): the detector failed as designed on the merged tree. 9 `PINS` rows left (the Gemini and VLM-diagnostic `model`, `transport_retries`, `output_resolution` and `max_attempts_per_call` keys are no longer single-value `Literal`s) and 6 `known-defect` rows went stale because the keys became effective (`ExecutionSettings.allow_warm_pool` and `idle_grace_seconds`; the `idle_grace_seconds` and `resource_residency` of `LocalEditorSettings` and `SegmentationSettings`). Newly classified: `RuntimeSettings.gemini` and `GeminiSettings.approved_models` (`validation-gate`, see below), `WarmPoolSettings.approval_decision` and `profile_label` (`known-defect`, no read), `RequirementPlannerSettings.chain` and `PlannerChainMember.member` and `attempts` (effective through the new derivation `RequirementPlannerSettings.local_attempts`). Three keys left the pin groups because the merge made them non-pins and they are validator-only: `ExecutionSettings.resource_residency`, `LocalEditorSettings.allow_warm_pool` and `SegmentationSettings.allow_warm_pool`. The other new keys (`policy.allow_partial_result`, `execution.allow_warm_pool`, `idle_grace_seconds`, the `warm_pool` budgets, `vision.warm_footprint`, `vision.shutdown_timeout_seconds`, the generation permissions) are effective by a direct runtime read or one hop and need no row.
 * Skipped roots: `knowledge_curator_import.CuratorImportProfile` (its keys populate the records the importer builds inside payload-named functions, which the scanner classes as evidence; that would be wrong here, so it needs a reviewed mapping first) and the evaluation case manifests (data, not settings).
 * Mutation proof (scratch copy; commands in `tasks/R3_CONFIG_EFFECT_TASK.md`): each of `policy.allow_pose_change` and `execution.max_extra_vlm_calls` is read twice in `src`: once in `correction_runtime.py` (lines 2121 and 2118) and once in `qwen_smoke.py` (lines 544 and 553). Before `qwen_smoke.py` was classed as a tool, removing only the `correction_runtime.py` read left the test green, because the smoke script's read counted as runtime. With the smoke modules listed as tools, removing the `correction_runtime.py` read alone fails `test_every_key_is_effective_or_explained` and names the key. After the merge two more mutants were run the same way and both failed that test naming the key: `policy.allow_partial_result` (its only runtime read is `correction_runtime.py:2127`, replaced by `False`; the key becomes `ignored:validator`) and `execution.allow_warm_pool` (runtime reads `qwen_service.py:865` and `resources.py:998`, both replaced by `False`; the key becomes `ignored:validator`). The unmutated tree passes the same selection.
+* Fix round 1 mutants (scratch copy, all killed): M1 `managed_service_server.py:346` `images_edit=getattr(local, "images_edit", None)` -> `images_edit=None` is killed by `test_every_key_is_effective_or_explained`, which names `config.LocalEditorSettings.images_edit [ignored:internal+evidence+tool+validator]`. M1 stayed green at first: `images_edit_served_evidence.py:1108` (`_require_served_configuration`, a `require_*` check that compares the listener with a recorded report; production reaches it by a lazy import) still read the key, so a module whose name contains `evidence` now counts only as evidence. Scan-level mutants with tracked tests: M2 (hop destination counted for any non-validator site: 2 tests), M3 (bare expression no longer dead: 1 test), M4 (evidence-module rule removed: 1 test), M5 (calls from tool modules credited: 1 test). The synthetic M1 shape (`test_a_qualification_module_read_never_keeps_a_key_effective`) fails when the service read is replaced by `None`.
 
-## Known defects (79): ignored or pinned today
+## Known defects (106): ignored or pinned today
 
 Read-site column: the first two sites the scanner found (kind in brackets). "Defined" is the field definition. An ignored key has no runtime consumer: changing it in a profile changes nothing at runtime, except that a validator may refuse it at load. A pinned key is read, but only ever holds one value, which decision 315 forbids for a user or deployment choice.
 
-### no runtime read anywhere in src (not even an evidence or validator path outside config.py) (5)
+### no runtime read anywhere in src (not even an evidence or validator path outside config.py) (4)
 
 | Key | Defined | Read sites (kind) |
 |---|---|---|
 | `config.ModelSetupSettings.inference_local_only` | src/image_correction/config.py:856 | none |
 | `config.VisionServiceSettings.service_id` | src/image_correction/config.py:992 | none |
-| `config.VlmDiagnosticSettings.ledger_busy_timeout_ms` | src/image_correction/config.py:4487 | none |
 | `config.WarmPoolSettings.approval_decision` | src/image_correction/config.py:659 | none |
 | `config.WarmPoolSettings.profile_label` | src/image_correction/config.py:660 | none |
 
@@ -158,7 +164,7 @@ Read-site column: the first two sites the scanner found (kind in brackets). "Def
 |---|---|---|
 | `config.SegmentationSettings.backend` | src/image_correction/config.py:1550 | `Literal['transformers_sam3']`; src/image_correction/sam3_smoke.py:342 (tool) |
 
-### Pinned choice that runtime reads as a constant (17)
+### Pinned choice that runtime reads as a constant (14)
 
 single-value Literal pin of a user or deployment choice (worker count, retry count, model, provider, geometry, offline mode, policy); runtime reads the one value, so it cannot be changed (decision 315; R-255).
 
@@ -177,9 +183,6 @@ single-value Literal pin of a user or deployment choice (worker count, retry cou
 | `config.SegmentationSettings.local_files_only` | src/image_correction/config.py:1561 | `Literal[True]`; src/image_correction/sam3_artifacts.py:76 (runtime); src/image_correction/sam3_parity.py:99 (runtime) |
 | `config.SegmentationSettings.offline_only_startup` | src/image_correction/config.py:1562 | `Literal[True]`; src/image_correction/cli.py:943 (runtime); src/image_correction/sam3_artifacts.py:77 (runtime) |
 | `config.VisionServiceSettings.server_workers` | src/image_correction/config.py:998 | `Literal[1]`; src/image_correction/vlm_gateway.py:612 (runtime) |
-| `config.VlmDiagnosticSettings.data_boundary` | src/image_correction/config.py:4473 | `Literal['third_party']`; src/image_correction/vlm_diagnostic.py:1116 (runtime) |
-| `config.VlmDiagnosticSettings.provider` | src/image_correction/config.py:4474 | `Literal['gemini_developer_api']`; src/image_correction/vlm_diagnostic.py:1117 (runtime) |
-| `config.VlmDiagnosticSettings.purpose` | src/image_correction/config.py:4472 | `Literal['evaluation_only']`; src/image_correction/vlm_diagnostic.py:1115 (runtime) |
 | `image_generation.FluxGenerationSettings.guidance_mode` | src/image_correction/image_generation.py:283 | `Literal['distilled']`; src/image_correction/image_generation.py:290 (config-internal) |
 
 Groups to read first:
@@ -191,35 +194,98 @@ Groups to read first:
 * Smoke-script only (1) and evidence only (1): see their tables.
 * Load-time only (4): `PreservationMetricCalibrationSettings.*`.
 
-## Validation gates (19)
+### Added by fix round 1 (F1 to F3): 31 rows (28 new keys plus 3 pins moved from the effective-pin group)
+
+These keys lost their effect when the scanner stopped counting reads in probe, qualification and unreachable modules (F1), stopped treating every `resolve_runtime_settings` read as a derivation (F2), or entered the scan with the new roots `SweepProfile` and `WP8Settings` (F3). The WP8 modules (`wp8_evaluation.py`, `wp8_report.py`, `wp8_grounding.py`) are evaluation tools that no entry point imports, so a key they alone read is ignored for production.
+
+#### ignored, not pinned (12)
+
+| Key | Defined | Read sites (kind) |
+|---|---|---|
+| `config.GenerationCorrectionSettings.max_reference_images` | src/image_correction/config.py:7826 | src/image_correction/generation_correction.py:222 (hop) |
+| `config.LocalEditorSettings.service_api_key_file` | src/image_correction/config.py:2204 | src/image_correction/config.py:2892 (validator); src/image_correction/config.py:3110 (validator) |
+| `config.LocalEditorSettings.text_encoder_artifact_manifest_path` | src/image_correction/config.py:2217 | src/image_correction/config.py:2551 (config-internal); src/image_correction/config.py:2829 (validator) |
+| `config.RetrievalSettings.embedding_model_path` | src/image_correction/config.py:5356 | src/image_correction/config.py:5431 (validator); src/image_correction/config.py:10329 (config-internal) |
+| `config.RetrievalSettings.knowledge_path` | src/image_correction/config.py:5355 | src/image_correction/config.py:10215 (config-internal) |
+| `contracts.CorrectionPolicy.max_reference_images` | src/image_correction/contracts.py:121 | src/image_correction/contracts.py:134 (config-internal); src/image_correction/contracts.py:136 (config-internal) |
+| `sam_count_sweep_profile.InputSettings.count_set` | src/image_correction/sam_count_sweep_profile.py:74 | src/image_correction/sam_count_sweep_profile.py:79 (validator) |
+| `sam_count_sweep_profile.InputSettings.runtime_profile` | src/image_correction/sam_count_sweep_profile.py:73 | src/image_correction/sam_count_sweep_profile.py:79 (validator) |
+| `wp8_contracts.PathSettings.run_root` | src/image_correction/wp8_contracts.py:417 | src/image_correction/wp8_contracts.py:454 (config-internal) |
+| `wp8_contracts.PathSettings.scratch_root` | src/image_correction/wp8_contracts.py:422 | src/image_correction/wp8_contracts.py:457 (config-internal) |
+| `wp8_contracts.ScorerIdentity.host` | src/image_correction/wp8_contracts.py:595 | src/image_correction/wp8_contracts.py:1801 (validator) |
+| `wp8_contracts.ScorerIdentity.role` | src/image_correction/wp8_contracts.py:597 | src/image_correction/wp8_contracts.py:615 (validator); src/image_correction/wp8_contracts.py:615 (validator) |
+
+#### pinned (single-value `Literal`) and never read (7)
+
+Decision 315 forbids a source pin of a deployment choice; nothing reads these at all.
+
+| Key | Defined | Read sites (kind) |
+|---|---|---|
+| `contracts.CorrectionPolicy.generated_region_reinsert` | src/image_correction/contracts.py:112 | none |
+| `contracts.CorrectionPolicy.reference_asset_paste` | src/image_correction/contracts.py:111 | none |
+| `sam_count_sweep_profile.SweepProfile.schema_id` | src/image_correction/sam_count_sweep_profile.py:230 | none |
+| `wp8_contracts.GenerationSettings.images_edit_retries` | src/image_correction/wp8_contracts.py:502 | none |
+| `wp8_contracts.GenerationSettings.quality_generations_per_row` | src/image_correction/wp8_contracts.py:501 | none |
+| `wp8_contracts.ResourceSettings.max_resident_heavy_models` | src/image_correction/wp8_contracts.py:468 | none |
+| `wp8_contracts.WP8Settings.schema_version` | src/image_correction/wp8_contracts.py:659 | none |
+
+#### pinned and read only by an evaluation or diagnostic tool (9 new, plus 3 moved here: the `VlmDiagnosticSettings` pins `data_boundary`, `provider`, `purpose`)
+
+| Key | Defined | Read sites (kind) |
+|---|---|---|
+| `wp8_contracts.AuthoritySettings.kept_host_decision` | src/image_correction/wp8_contracts.py:287 | src/image_correction/wp8_evaluation.py:1796 (tool) |
+| `wp8_contracts.AuthoritySettings.unattended_batch_decision` | src/image_correction/wp8_contracts.py:286 | src/image_correction/wp8_evaluation.py:1797 (tool) |
+| `wp8_contracts.C2Settings.accepted_revision` | src/image_correction/wp8_contracts.py:293 | src/image_correction/wp8_contracts.py:299 (validator); src/image_correction/wp8_evaluation.py:1607 (tool) |
+| `wp8_contracts.C2Settings.initial_placement_policy` | src/image_correction/wp8_contracts.py:295 | src/image_correction/wp8_evaluation.py:1000 (tool); src/image_correction/wp8_grounding.py:624 (tool) |
+| `wp8_contracts.DeliverySettings.private_delivery_mode` | src/image_correction/wp8_contracts.py:638 | src/image_correction/wp8_report.py:2023 (tool) |
+| `wp8_contracts.DilationSettings.baseline_mask_dilation_px` | src/image_correction/wp8_contracts.py:548 | src/image_correction/wp8_evaluation.py:995 (tool) |
+| `wp8_contracts.DilationSettings.defect_order` | src/image_correction/wp8_contracts.py:554 | src/image_correction/wp8_evaluation.py:3300 (tool) |
+| `wp8_contracts.DilationSettings.inner_feather_px` | src/image_correction/wp8_contracts.py:556 | src/image_correction/wp8_evaluation.py:994 (tool) |
+| `wp8_contracts.ThinkingSettings.max_regressions` | src/image_correction/wp8_contracts.py:569 | src/image_correction/wp8_report.py:1837 (tool) |
+| `config.VlmDiagnosticSettings.data_boundary` | src/image_correction/config.py:4473 | src/image_correction/vlm_diagnostic.py:1116 (tool)  |
+| `config.VlmDiagnosticSettings.provider` | src/image_correction/config.py:4474 | src/image_correction/vlm_diagnostic.py:1117 (tool)  |
+| `config.VlmDiagnosticSettings.purpose` | src/image_correction/config.py:4472 | src/image_correction/vlm_diagnostic.py:1115 (tool)  |
+
+## Validation gates (30)
 
 A `validation-gate` key is read only by a config validator that refuses a configuration which would otherwise load: a network-exposure permission (`allow_remote_bind`, `proxy_headers_enabled`, `allow_remote_endpoint`). That refusal is the safety effect. The test checks that the named validator reads the key (a method of the key's own class, or the root validator that checks a nested block, such as `RuntimeSettings.validate_gemini_model_identities` for `gemini.approved_models`), that the scan sees that read, and that the named test function exists and runs `pytest.raises`, directly or through a helper of the same file, with the key's name in its source. The two Gemini rows refuse a model the profile does not approve and a profile that declares a Gemini model without the approval block. A key validated only against its own shape or against another field stays a known defect: `DinoApiSettings.cleanup_timeout_seconds`, `ExecutionSettings.gpu_count`, `SegmentationSettings.gpu_count`, `KnowledgeEmbeddingSettings.allow_download` and `unload_when_idle` (a validator pin of a deployment choice, decision 315) and the rest of the validator-only table.
 
 | Key | Validator | Proving test |
 |---|---|---|
-| `config.CorrectionReferenceKnowledgeSettings.allow_remote_endpoint` | src/image_correction/config.py:6555 (`CorrectionReferenceKnowledgeSettings.validate_client`) | `tests/unit/test_auto_reference_config.py::test_client_url_refusals` |
-| `config.CorrectionServiceSettings.allow_remote_bind` | src/image_correction/config.py:5637 (`CorrectionServiceSettings.validate_boundary`) | `tests/unit/test_wp12_service_profiles.py::test_listener_rules_require_tls_and_key_for_remote_binds` |
-| `config.CorrectionServiceSettings.proxy_headers_enabled` | src/image_correction/config.py:5637 (`CorrectionServiceSettings.validate_boundary`) | `tests/unit/test_wp12_service_profiles.py::test_listener_rules_require_tls_and_key_for_remote_binds` |
-| `config.DinoApiSettings.allow_remote_bind` | src/image_correction/config.py:4950 (`DinoApiSettings.validate_boundary`) | `tests/unit/test_dino_service.py::test_remote_listener_refuses_plaintext` |
-| `config.DinoApiSettings.proxy_headers_enabled` | src/image_correction/config.py:4950 (`DinoApiSettings.validate_boundary`) | `tests/unit/test_wp12_service_profiles.py::test_listener_rules_require_tls_and_key_for_remote_binds` |
+| `config.CorrectionReferenceKnowledgeSettings.allow_remote_endpoint` | src/image_correction/config.py:6555 (`CorrectionReferenceKnowledgeSettings.validate_client`) | `tests/unit/test_config_effect_gates.py::test_the_knowledge_client_gates_remote_endpoints` |
+| `config.CorrectionServiceSettings.allow_remote_bind` | src/image_correction/config.py:5637 (`CorrectionServiceSettings.validate_boundary`) | `tests/unit/test_config_effect_gates.py::test_the_correction_listener_gates_remote_bind_and_proxy_headers` |
+| `config.CorrectionServiceSettings.proxy_headers_enabled` | src/image_correction/config.py:5637 (`CorrectionServiceSettings.validate_boundary`) | `tests/unit/test_config_effect_gates.py::test_the_correction_listener_gates_remote_bind_and_proxy_headers` |
+| `config.CountVerificationSettings.qualification` | src/image_correction/config.py:10106 (`_verify_count_qualification`) | `tests/unit/test_config_effect_gates.py::test_a_missing_qualification_block_is_refused_by_the_count_gate` |
+| `config.CountVerifierQualificationSettings.confidence` | src/image_correction/count_qualification.py:1433 (`thresholds_of`) | `tests/unit/test_config_effect_gates.py::test_a_drifted_confidence_is_refused_by_the_count_gate` |
+| `config.CountVerifierQualificationSettings.max_false_attestations` | src/image_correction/count_qualification.py:1433 (`thresholds_of`) | `tests/unit/test_config_effect_gates.py::test_a_drifted_max_false_attestations_is_refused_by_the_count_gate` |
+| `config.CountVerifierQualificationSettings.min_cases` | src/image_correction/count_qualification.py:1433 (`thresholds_of`) | `tests/unit/test_config_effect_gates.py::test_a_drifted_min_cases_is_refused_by_the_count_gate` |
+| `config.CountVerifierQualificationSettings.report_path` | src/image_correction/config.py:10106 (`_verify_count_qualification`) | `tests/unit/test_config_effect_gates.py::test_a_drifted_report_path_is_refused_by_the_count_gate` |
+| `config.CountVerifierQualificationSettings.report_sha256` | src/image_correction/count_qualification.py:2011 (`verified_route`) | `tests/unit/test_config_effect_gates.py::test_a_drifted_report_sha256_is_refused_by_the_count_gate` |
+| `config.CountVerifierQualificationSettings.set_sha256` | src/image_correction/count_qualification.py:2011 (`verified_route`) | `tests/unit/test_config_effect_gates.py::test_a_drifted_set_sha256_is_refused_by_the_count_gate` |
+| `config.DinoApiSettings.allow_remote_bind` | src/image_correction/config.py:4950 (`DinoApiSettings.validate_boundary`) | `tests/unit/test_config_effect_gates.py::test_the_dino_listener_gates_remote_bind_and_proxy_headers` |
+| `config.DinoApiSettings.proxy_headers_enabled` | src/image_correction/config.py:4950 (`DinoApiSettings.validate_boundary`) | `tests/unit/test_config_effect_gates.py::test_the_dino_listener_gates_remote_bind_and_proxy_headers` |
 | `config.GeminiSettings.approved_models` | src/image_correction/config.py:8147 (`RuntimeSettings.validate_gemini_model_identities`) | `tests/unit/test_gemini_model_identities.py::test_gemini_model_id_must_be_both_approved_and_reviewed` |
-| `config.GenerationDinoClientSettings.allow_remote_endpoint` | src/image_correction/config.py:6952 (`GenerationDinoClientSettings.validate_client`) | `tests/unit/test_auto_reference_config.py::test_client_url_refusals` |
-| `config.KnowledgeApiSettings.allow_remote_bind` | src/image_correction/config.py:5070 (`KnowledgeApiSettings.validate_boundary`) | `tests/unit/test_wp12_service_profiles.py::test_listener_rules_require_tls_and_key_for_remote_binds` |
-| `config.KnowledgeApiSettings.proxy_headers_enabled` | src/image_correction/config.py:5070 (`KnowledgeApiSettings.validate_boundary`) | `tests/unit/test_wp12_service_profiles.py::test_listener_rules_require_tls_and_key_for_remote_binds` |
+| `config.GenerationDinoClientSettings.allow_remote_endpoint` | src/image_correction/config.py:6952 (`GenerationDinoClientSettings.validate_client`) | `tests/unit/test_config_effect_gates.py::test_the_dino_client_gates_remote_endpoints` |
+| `config.KnowledgeApiSettings.allow_remote_bind` | src/image_correction/config.py:5070 (`KnowledgeApiSettings.validate_boundary`) | `tests/unit/test_config_effect_gates.py::test_the_knowledge_listener_gates_remote_bind_and_proxy_headers` |
+| `config.KnowledgeApiSettings.proxy_headers_enabled` | src/image_correction/config.py:5070 (`KnowledgeApiSettings.validate_boundary`) | `tests/unit/test_config_effect_gates.py::test_the_knowledge_listener_gates_remote_bind_and_proxy_headers` |
 | `config.KnowledgeEmbeddingSettings.allow_remote_endpoint` | src/image_correction/config.py:4674 (`KnowledgeEmbeddingSettings.validate_provider`) | `tests/unit/test_config_r1_edges.py::test_external_embedding_profile_rejects_ambiguous_local_or_remote_identity` |
-| `config.LocalEditorSettings.allow_remote_endpoint` | src/image_correction/config.py:2768 (`LocalEditorSettings.validate_deployment_and_limits`) | `tests/unit/test_qwen_client.py::test_remote_endpoint_requires_explicit_authorization_and_https` |
-| `config.ManagedEmbeddingApiSettings.allow_remote_bind` | src/image_correction/config.py:4868 (`ManagedEmbeddingApiSettings.validate_boundary`) | `tests/unit/test_wp12_service_profiles.py::test_listener_rules_require_tls_and_key_for_remote_binds` |
-| `config.ManagedEmbeddingApiSettings.proxy_headers_enabled` | src/image_correction/config.py:4868 (`ManagedEmbeddingApiSettings.validate_boundary`) | `tests/unit/test_wp12_service_profiles.py::test_listener_rules_require_tls_and_key_for_remote_binds` |
+| `config.LocalEditorSettings.allow_remote_endpoint` | src/image_correction/config.py:2768 (`LocalEditorSettings.validate_deployment_and_limits`) | `tests/unit/test_config_effect_gates.py::test_the_local_editor_gates_remote_endpoints` |
+| `config.ManagedEmbeddingApiSettings.allow_remote_bind` | src/image_correction/config.py:4868 (`ManagedEmbeddingApiSettings.validate_boundary`) | `tests/unit/test_config_effect_gates.py::test_the_embedding_listener_gates_remote_bind_and_proxy_headers` |
+| `config.ManagedEmbeddingApiSettings.proxy_headers_enabled` | src/image_correction/config.py:4868 (`ManagedEmbeddingApiSettings.validate_boundary`) | `tests/unit/test_config_effect_gates.py::test_the_embedding_listener_gates_remote_bind_and_proxy_headers` |
+| `config.ManagedServiceApiSettings.allow_remote_bind` | src/image_correction/config.py:807 (`ManagedServiceApiSettings.validate_bind`) | `tests/unit/test_config_effect_gates.py::test_the_managed_editor_listener_gates_remote_bind_and_proxy_headers` |
+| `config.ManagedServiceApiSettings.proxy_headers_enabled` | src/image_correction/config.py:807 (`ManagedServiceApiSettings.validate_bind`) | `tests/unit/test_config_effect_gates.py::test_the_managed_editor_listener_gates_remote_bind_and_proxy_headers` |
+| `config.OpenAIImagesEditorSettings.allow_remote_endpoint` | src/image_correction/config.py:3436 (`OpenAIImagesEditorSettings.validate_endpoint_and_bounds`) | `tests/unit/test_config_effect_gates.py::test_the_openai_images_binding_gates_remote_endpoints` |
 | `config.RetrievalSettings.allow_remote_endpoint` | src/image_correction/config.py:5405 (`RetrievalSettings.validate_backend`) | `tests/unit/test_external_openai_services.py::test_external_embedding_schema_fails_closed` |
 | `config.RuntimeSettings.gemini` | src/image_correction/config.py:8147 (`RuntimeSettings.validate_gemini_model_identities`) | `tests/unit/test_gemini_model_identities.py::test_a_declared_gemini_model_requires_the_approval_block` |
-| `config.VisionServiceSettings.allow_remote_bind` | src/image_correction/config.py:1040 (`VisionServiceSettings.validate_listener`) | `tests/unit/test_wp12_service_profiles.py::test_listener_rules_require_tls_and_key_for_remote_binds` |
-| `config.VisionServiceSettings.proxy_headers_enabled` | src/image_correction/config.py:1040 (`VisionServiceSettings.validate_listener`) | `tests/unit/test_wp12_service_profiles.py::test_listener_rules_require_tls_and_key_for_remote_binds` |
+| `config.RuntimeSettings.service_profile` | src/image_correction/config.py:10733 (`load_service_settings`) | `tests/unit/test_wp12_service_profiles.py::test_serve_loader_rejects_another_kinds_profile_but_accepts_the_full_dev_profile` |
+| `config.VisionServiceSettings.allow_remote_bind` | src/image_correction/config.py:1040 (`VisionServiceSettings.validate_listener`) | `tests/unit/test_config_effect_gates.py::test_the_vision_listener_gates_remote_bind_and_proxy_headers` |
+| `config.VisionServiceSettings.proxy_headers_enabled` | src/image_correction/config.py:1040 (`VisionServiceSettings.validate_listener`) | `tests/unit/test_config_effect_gates.py::test_the_vision_listener_gates_remote_bind_and_proxy_headers` |
 | `generation_http_client.GenerationHttpClientSettings.allow_remote_endpoint` | src/image_correction/generation_http_client.py:169 (`GenerationHttpClientSettings.validate_client`) | `tests/unit/test_generation_http_client.py::test_an_unsafe_or_incomplete_client_configuration_is_refused` |
 | `image_generation_client.GenerationClientSettings.allow_remote_endpoint` | src/image_correction/image_generation_client.py:66 (`GenerationClientSettings.endpoint`) | `tests/unit/test_image_generation.py::test_client_configuration_refusals` |
 
-The listener rule (`validate_service_listener`, `src/image_correction/config.py:550`) is shared by five service classes, so one test proves the rule and each class row proves only that its validator reads the key. That is the limit of this check: it does not prove that a class validator still calls the shared rule; the class-specific tests in `tests/unit/` do that.
+Each listener and client class has its own refusal test in `tests/unit/test_config_effect_gates.py` (fix round 1, P3): the test loads the committed profile section, changes only the key under test, and asserts that the owner class itself refuses (`pytest.raises(ValidationError, match=...)` and the owner class name in the error). The proof test must contain `raises`, the key's field name and the owner class or validator name; the test follows same-file helpers. The seven `count_verification.qualification` keys and `RuntimeSettings.service_profile` are gates of `resolve_runtime_settings` (`_verify_count_qualification` and the profile check); their tests drift exactly one key of a bound passing report and assert on the traceback that the refusal came out of `_verify_count_qualification`. The shared listener rule (`validate_service_listener`) is exercised once per owner class, so a class validator that stops calling it fails its own test.
 
-## Schema-pinned markers (18)
+## Schema-pinned markers (18: 3 ignored, 15 effective)
 
 A single-value `Literal` is kept only when it is a schema-bound presence or protocol marker and a decision in `tasks/DECISIONS_INDEX.md` covers it. Decision 315 keeps wire constants in source ("only wire/parser, artifact and real integrity limits stay"); decision 329 keeps the old planner switches. The test checks the decision numbers against the index, that the field is a single-value `Literal`, and that the named function mentions the field.
 
@@ -249,8 +315,21 @@ Candidates that are **not** markers because no decision documents them, so they 
 ## Exempt without a defect
 
 * `evidence-identity` (47): declared model, artifact or prompt-contract identity that is bound into a digest or compared whole with the running component, for example `generation_listener_digest` (`src/image_correction/managed_service_server.py:528`) and `VlmProviderDescriptor.require_supported` (`src/image_correction/vlm_selection.py:127`). The test re-checks that the named function mentions the key. The single-value ones (`SamProvenance.*`, `QwenPromptContract.processor_repository` and `processor_revision`, `FluxPromptContract.chat_template_revision`, `LocalEditorSettings.model_package_support_status`) are immutable approved artifact identity, an allowed literal under CLAUDE.md section 5. `LocalEditorSettings.local_files_only` and `offline_only_startup` left this group: an offline-load choice is not an artifact identity.
-* `validation-gate` (19) and `schema-pinned` (2 ignored, 16 effective): see their sections.
-* `consumed-by-tool` (2): `SweepSettings.dump` and `SweepSettings.max_dump_bytes`, read by `scripts/sam_count_sweep.py:58-60`.
+* `validation-gate` (30) and `schema-pinned` (3 ignored, 15 effective): see their sections.
+* `consumed-by-tool` (195): the key is read only by a tool or script that production never reaches (a path outside `src`, or a non-runtime `src` module with a scan-visible tool read; by-name reads through a config function carry that function as evidence). The test re-checks every row: the file exists, the module is non-runtime, and the tool reads the field.
+  * `scripts/sam_count_sweep.py` (2): `sam_count_sweep_profile.SweepSettings` (2)
+  * `scripts/wp9_gemini_diagnostic.py` (4): `config.RuntimeSettings` (1), `config.VlmDiagnosticSettings` (3)
+  * `src/image_correction/b3_cluster_smoke.py` (45): `b3_cluster_smoke.EditorProbeSettings` (2), `b3_cluster_smoke.JobInput` (2), `b3_cluster_smoke.LauncherSettings` (27), `b3_cluster_smoke.ProbeSettings` (5), `b3_cluster_smoke.QualificationSettings` (9)
+  * `src/image_correction/generation_http_client.py` (11): `generation_http_client.GenerationHttpClientSettings` (11)
+  * `src/image_correction/preservation_label_kit.py` (13): `preservation_label_kit.LabelRoundConfig` (7), `preservation_label_kit.RouteRound` (6)
+  * `src/image_correction/sam_count_dump.py` (19): `sam_count_sweep_profile.DumpSettings` (12), `sam_count_sweep_profile.InputSettings` (1), `sam_count_sweep_profile.SweepProfile` (2), `sam_count_sweep_profile.VariantSettings` (4)
+  * `src/image_correction/sam_count_sweep.py` (22): `sam_count_sweep_profile.Baseline` (2), `sam_count_sweep_profile.DedupeSetting` (2), `sam_count_sweep_profile.PhrasePolicy` (3), `sam_count_sweep_profile.SelectionCriterion` (2), `sam_count_sweep_profile.SweepProfile` (1), `sam_count_sweep_profile.SweepSettings` (12)
+  * `src/image_correction/vlm_diagnostic.py` (17): `config.VlmDiagnosticSettings` (14), `config.VlmDiagnosticStageProviders` (3)
+  * `src/image_correction/wp8_evaluation.py` (30): `wp8_contracts.AuthoritySettings` (1), `wp8_contracts.DilationSettings` (1), `wp8_contracts.GenerationSettings` (1), `wp8_contracts.LimitSettings` (4), `wp8_contracts.OwnedServiceSettings` (2), `wp8_contracts.PathSettings` (2), `wp8_contracts.ResourceSettings` (1), `wp8_contracts.RouteSettings` (2), `wp8_contracts.ScorerIdentity` (1), `wp8_contracts.ScoringSettings` (3), `wp8_contracts.SuiteSettings` (5), `wp8_contracts.ThinkingSettings` (2), `wp8_contracts.WP8Settings` (5)
+  * `src/image_correction/wp8_live.py` (12): `wp8_contracts.CancelProbeSettings` (1), `wp8_contracts.GenerationSettings` (2), `wp8_contracts.LimitSettings` (1), `wp8_contracts.ResourceSettings` (8)
+  * `src/image_correction/wp8_live_process.py` (1): `wp8_contracts.ResourceSettings` (1)
+  * `src/image_correction/wp8_live_runtime.py` (7): `wp8_contracts.BudgetSettings` (2), `wp8_contracts.OwnedServiceSettings` (1), `wp8_contracts.ResourceSettings` (4)
+  * `src/image_correction/wp8_report.py` (12): `wp8_contracts.DeliverySettings` (2), `wp8_contracts.LimitSettings` (1), `wp8_contracts.PathSettings` (2), `wp8_contracts.ScorerIdentity` (1), `wp8_contracts.ScoringSettings` (3), `wp8_contracts.ThinkingSettings` (2), `wp8_contracts.WP8Settings` (1)
 
 ## Decisions applied (PM answers to the open questions)
 
@@ -259,10 +338,58 @@ Candidates that are **not** markers because no decision documents them, so they 
 3. `allow_partial_result` and the execution warm-pool switch are now in the mutation proof (both fail the test and name the key).
 4. Open for the PM: whether the wire constants that cite decision 315 (`protocol_revision`, `endpoint_route`, `encoding_format`, `schema_version`, `contract`, `kind`) are the "schema-bound presence or protocol marker" you meant; no decision names them one by one.
 
+## Derivations and resolved entries (F2)
+
+| Derivation | Keys it makes effective | What runtime reads |
+|---|---|---|
+| `config.RequirementPlannerSettings.local_attempts` | `PlannerChainMember.attempts`, `PlannerChainMember.member`, `RequirementPlannerSettings.chain` | local planner provider-call count from the chain; requirement_runtime passes it on |
+| `claude_settings.ClaudeEscalationSettings.allows` | `ClaudeEscalationSettings.roles` | gate: decides whether a role may escalate; called by claude_client and claude_escalation |
+| `claude_settings.ClaudeLedgerSettings.sqlite_policy` | `ClaudeLedgerSettings.sqlite_accepted_risk`, `ClaudeLedgerSettings.sqlite_driver`, `ClaudeLedgerSettings.sqlite_minimum_version` | builds the SQLite policy the Claude call ledger opens its database with |
+| `config.AutomaticAddSettings.editor_placed_for` | `AutomaticAddSettings.placement_mode`, `AutomaticAddSettings.placement_mode_by_route` | per-route editor-placed answer; reached through CorrectionSettings.editor_placed_mode |
+| `config.CorrectionSettings.editor_placed_mode` | none (only reached by another derivation) | decides whether an automatic ADD is placed by the editor (editor_placed_exterior, candidate_coordinator) |
+| `config.CorrectionCandidatePolicySettings.route_chain` | `CorrectionCandidatePolicySettings.fallback_service_ids` | ordered route chain every candidate coordinator and production entry iterates |
+| `config.SqliteSettings.sqlite_policy` | `SqliteSettings.sqlite_accepted_risk`, `SqliteSettings.sqlite_driver`, `SqliteSettings.sqlite_minimum_version` | builds the SQLite policy every ledger and store opens its database with |
+| `config.CorrectionEditBatchingSettings.max_edits_for` | `CorrectionEditBatchingSettings.max_edits_per_request_by_route` | per-route edit cap used by reference_pass_execution when batching edits |
+| `config.VisionSettings.replica_device_groups` | `VisionSettings.placement` | GPU placement of VLM replicas, consumed by qwen_service and host_service_set |
+| `config.VisionSettings.request_parameters` | `VisionSettings.max_output_tokens`, `VisionSettings.sampling_frequency_penalty`, `VisionSettings.sampling_min_p`, `VisionSettings.sampling_presence_penalty`, `VisionSettings.sampling_repetition_penalty`, `VisionSettings.sampling_seed`, `VisionSettings.sampling_stop`, `VisionSettings.sampling_temperature`, `VisionSettings.sampling_top_k`, `VisionSettings.sampling_top_p`, `VisionSettings.stage_overrides`, `VisionSettings.thinking`, `VisionSettings.thinking_budget_tokens` | builds the sampling and thinking fields of every VLM request (qwen_client) |
+| `config.loopback_test_security_identity` | `LoopbackTestSecuritySettings.mode` | identity the loopback smoke runs bind to |
+| `config.CountVerificationSettings.counters` | `AgreementCountRouteSettings.members`, `CountVerificationSettings.agreement` | counter kinds the count route reads; correction_production builds the readers from them |
+| `config.RuntimeSettings.require_model_setup` | `RuntimeSettings.model_setup` | the artifact-acquisition policy the cli download commands pass to the acquisition code |
+| `generation_registry.GenerationPipelineSettings.resolve_count` | `GenerationPipelineSettings.n` | image count a generation request resolves to (generation_pipeline) |
+| `generation_registry.GenerationPipelineSettings.select_generator` | `GenerationPipelineSettings.default_generator` | selects the generator route (generation_pipeline, gemini_generator, image_generation_client) |
+| `image_generation.FluxGenerationSettings.geometry_divisor` | `FluxGenerationSettings.geometry_multiple` | pixel-grid multiple every generated size is validated against (image_generation, flux2_image_backend) |
+| `image_generation.FluxGenerationSettings.guidance_policy` | `FluxGenerationSettings.guidance_mode` | selects distilled versus true-CFG request rules (image_generation, flux2_image_backend) |
+| `image_generation.FluxGenerationSettings.seed_minimum` | `FluxGenerationSettings.min_seed` | lowest seed a generation request may carry (image_generation, generation_pipeline_runtime) |
+| `image_generation.GenerationEncodingSettings.parameters` | `GenerationEncodingSettings.jpeg_quality`, `GenerationEncodingSettings.jpeg_subsampling`, `GenerationEncodingSettings.png_compress_level`, `GenerationEncodingSettings.webp_lossless`, `GenerationEncodingSettings.webp_method`, `GenerationEncodingSettings.webp_quality` | encoder parameters of generated images (flux2_image_backend, reference_generation) |
+| `vlm_selection.VlmSelectionSettings.descriptor` | `VlmSelectionSettings.providers`, `VlmSelectionSettings.roles` | resolves the VLM provider descriptor used by prompt_enhancement and requirement_runtime |
+
+Resolved entries (`RESOLVED_ENTRIES`): key, output, entry, consumer. `resolve_runtime_settings` stores the resolved value in `component_paths` and a runtime module reads the entry.
+
+| Key | Entry | Consumer |
+|---|---|---|
+| `config.EditorServiceSelectionSettings.http_evidence_path` | `http_evidence` | `flux2_private_http.py` |
+| `config.GenerationStoreSettings.database_path` | `generation_database` | `generation_pipeline_runtime.py` |
+| `config.KnowledgeEmbeddingSettings.cache_path` | `knowledge_embedding_cache` | `knowledge_runtime.py` |
+| `config.KnowledgeEmbeddingSettings.capability_evidence_path` | `knowledge_embedding_capability_evidence` | `knowledge_runtime.py` |
+| `config.KnowledgeEmbeddingSettings.snapshot_path` | `knowledge_embedding_snapshot` | `knowledge_runtime.py` |
+| `config.KnowledgeEmbeddingSettings.temp_path` | `knowledge_embedding_temp` | `knowledge_runtime.py` |
+| `config.KnowledgeIndexSettings.snapshot_path` | `knowledge_index` | `knowledge_runtime.py` |
+| `config.KnowledgeStoreSettings.blob_root` | `knowledge_blob_root` | `knowledge_runtime.py` |
+| `config.KnowledgeStoreSettings.database_path` | `knowledge_database` | `knowledge_runtime.py` |
+| `config.LoopbackTestSecuritySettings.credential_project_root` | `service_credential_root` | `qwen_client.py` |
+| `config.OpenAIImagesEditorSettings.capability_evidence_path` | `openai_images_capability_evidence` | `external_openai_services.py` |
+| `config.RuntimeSettings.paths` | `cache_root` | `managed_service_server.py` |
+| `config.VisionReasoningEvidenceSettings.output_directory` | `vision_reasoning_evidence` | `qwen_client.py` |
+| `config.VisionSettings.artifact_manifest_path` | `vision_artifact_manifest` | `cli.py` |
+| `config.VisionSettings.gguf_model_path` | `vision_gguf` | `cli.py` |
+| `config.VisionSettings.mmproj_path` | `vision_mmproj` | `cli.py` |
+| `config.VisionSettings.runtime_executable_path` | `vision_runtime_executable` | `qwen_service.py` |
+
 ## Scanner limits
 
-* A read whose receiver the tracker cannot type is `unresolved` and never counted (1431 such attribute reads, mostly generic names such as `name`, `size`, `path`, `status`). A key whose only reads are unresolved shows up as ignored and needs a reviewed consumer row; the 40 rows exist for such chains.
+* A read whose receiver the tracker cannot type is `unresolved` and never counted (1431 such attribute reads, mostly generic names such as `name`, `size`, `path`, `status`). A key whose only reads are unresolved shows up as ignored and needs a reviewed consumer row; the 43 rows exist for such chains.
 * Bulk copies `Dest(**src.model_dump())` and `Dest.model_validate(src.model_dump())` count as one hop per shared field name (388 recorded).
-* Reads from `scripts/`, `tools/` and the frontend are outside the scan; they need `consumed-by-tool`.
+* Reads from `scripts/`, `tools/` and the frontend are outside the scan; they need `consumed-by-tool` (the test checks that the script reads the field by name or the named component).
+* The module graph follows imports (also lazy ones inside functions) and `image_correction.<module>` string references; a module reached only through `importlib` with a computed name is classed unreachable and needs a `REVIEWED_UNREACHABLE` row.
 * Only reads that can change behaviour count; whether the changed behaviour is the intended one is not decided here (schema validity never proves correctness).
 * Not done: fixing any key; Linux or CI timing of the scan.

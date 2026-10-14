@@ -1,7 +1,7 @@
 """Reviewed tables for the ignored-setting detector (decision 337(1), R-255).
 
-Five tables, each row justified and each row re-verified by ``tests/unit/test_config_key_effect.py``
-(a row for something that no longer exists, or that is no longer needed, fails the test):
+Each table row is justified and re-verified by ``tests/unit/test_config_key_effect.py`` (a row for
+something that no longer exists, or that is no longer needed, fails the test):
 
 * ``PARAMETER_HINTS``: parameter name -> class, for ``object``/``Any`` parameters that call-site
   inference cannot type.
@@ -10,6 +10,15 @@ Five tables, each row justified and each row re-verified by ``tests/unit/test_co
   Validators and normalisers never belong here (validation is not an effect).
 * ``CONSUMER_MAPPINGS``: a key consumed through a chain the tracker cannot follow (deeper than
   one hop, or an untypable receiver); names the consuming function, which the test re-checks.
+* ``EXTRA_ROOTS`` and ``SKIPPED_ROOTS``: loader roots beyond ``RuntimeSettings``, and every
+  validated class that is deliberately not scanned, each with its reason. A validated class in
+  neither fails the discovery test (F3).
+* ``REVIEWED_UNREACHABLE``: modules that no entry point imports. Only modules reachable from an
+  entry point count as runtime; a tool-named module (smoke, probe, qualification, parity,
+  comparison) never does, and a module whose name contains ``evidence`` classes every read as
+  evidence (F1).
+* ``RESOLVED_ENTRIES``: keys that ``resolve_runtime_settings`` stores in a component field that
+  runtime reads; each names the field. There is no blanket derivation for that function (F2).
 * ``EXEMPTIONS``: keys that are validated yet intentionally have no runtime read, or are known
   defects awaiting a fix (the ratchet baseline).
 * ``PINS``: keys that are effective but pinned by a single-value ``Literal`` (decision 315 forbids
@@ -17,16 +26,17 @@ Five tables, each row justified and each row re-verified by ``tests/unit/test_co
 
 Exemption categories (``Exemption.category``):
 
-``evidence-identity`` (artifact-bound identity), ``documented-unused-with-decision`` (evidence: the
-decision number in ``tasks/DECISIONS_INDEX.md``), ``consumed-by-tool:<path>`` (a script or tool
-outside ``src`` reads it), ``schema-pinned`` (a single-value ``Literal`` kept as a schema-bound
-presence or protocol marker; evidence ``decisions|file|target``: decision numbers found in the
-index, and the function that uses the marker), ``validation-gate`` (the config validator refuses a
-configuration that would otherwise load, a safety effect; evidence ``file|validator|test``: the
-validator that reads the key and the test that proves the refusal) and ``known-defect:<task-id>``
-(the key is ignored today, or a pinned choice; the findings note lists it with file:line; the entry
-is removed when the fix lands). A single-value ``Literal`` that is not ``schema-pinned`` or
-artifact-bound is a ``known-defect`` (decision 315).
+``evidence-identity`` (artifact-bound identity), ``documented-unused-with-decision`` (evidence:
+the decision number in ``tasks/DECISIONS_INDEX.md``), ``consumed-by-tool:<path>`` (a script, or a
+tool module in ``src`` that production never reaches, reads it), ``schema-pinned`` (a
+single-value ``Literal`` kept as a schema-bound presence or protocol marker; evidence
+``decisions|file|target``: decision numbers found in the index, and the function that uses the
+marker), ``validation-gate`` (the config validator refuses a configuration that would otherwise
+load, a safety effect; evidence ``file|validator|test``: the validator that reads the key and the
+test that proves the refusal) and ``known-defect:<task-id>`` (the key is ignored today, or a
+pinned choice; the findings note lists it with file:line; the entry is removed when the fix
+lands). A single-value ``Literal`` that is not ``schema-pinned`` or artifact-bound is a
+``known-defect`` (decision 315).
 """
 
 from __future__ import annotations
@@ -66,18 +76,131 @@ EXTRA_ROOTS: tuple[tuple[str, str, str], ...] = (
     ("host_service_set", "image_correction.host_service_set", "HostServiceSet"),
     ("label_round", "image_correction.preservation_label_kit", "LabelRoundConfig"),
     ("launcher", "image_correction.b3_cluster_smoke", "LauncherSettings"),
-    ("sam_count_sweep", "image_correction.sam_count_sweep_profile", "SweepSettings"),
+    ("sam_count_sweep", "image_correction.sam_count_sweep_profile", "SweepProfile"),
+    ("wp8_evaluation", "image_correction.wp8_contracts", "WP8Settings"),
 )
 
+# Roots that were evaluated and are not scanned (F3). ``discover_validated_classes`` finds every
+# project class that ``src`` validates from data (``<Class>.model_validate*`` receivers and the
+# return class of ``load_*``, ``parse_*``, ``read_*`` functions); a pydantic class outside the
+# scanned trees needs a row here, by module (covers all its classes) or by ``module.Class``.
 # Loaders that return ``ResolvedRuntimeSettings`` share the ``RuntimeSettings`` tree.
-# Roots that were evaluated and are not scanned, each with the reason.
+_RECORD_MODULES = (
+    "audit_service",
+    "automatic_placement",
+    "b3_cluster_smoke",
+    "contracts",
+    "correction_api",
+    "correction_gate",
+    "correction_jobs_api",
+    "correction_review_operator",
+    "count_removal",
+    "count_source_counter",
+    "deterministic_composite",
+    "editor_concurrency_smoke",
+    "editor_contracts",
+    "editor_smoke",
+    "embedding_families",
+    "evaluation_replay",
+    "flux2_private_http",
+    "flux2_service_concurrency_smoke",
+    "flux2_smoke",
+    "gemini_reference_smoke",
+    "gemini_smoke",
+    "generation_references",
+    "image_generation",
+    "knowledge_api",
+    "knowledge_auto_bundles",
+    "knowledge_contracts",
+    "openai_embeddings",
+    "openai_images_editor",
+    "preservation_label_kit",
+    "qwen21_qualification",
+    "references",
+    "requirement_ledger",
+    "requirement_reconciliation",
+    "result_gate",
+    "reviewed_placement",
+    "sam3_contracts",
+    "sam_count_route",
+    "technical_verifier",
+    "verification_contracts",
+    "visual_composition",
+    "visual_verifier",
+    "vlm_diagnostic",
+    "wp8_contracts",
+    "wp8_evaluation",
+    "wp8_grounding",
+    "wp8_report",
+)
+
+_INJECTED = (
+    "injected projection that runtime code builds from scanned RuntimeSettings keys; not loaded "
+    "from a profile file"
+)
+_RECORD = (
+    "wire, receipt, report, evidence or case record that runtime or a tool builds or parses: "
+    "data in a payload, not an operator profile; its operational values arrive through scanned "
+    "settings keys"
+)
 SKIPPED_ROOTS: tuple[tuple[str, str], ...] = (
     (
-        "image_correction.knowledge_curator_import.CuratorImportProfile",
+        "knowledge_curator_import.CuratorImportProfile",
         "its keys populate the knowledge records the importer builds inside payload-named "
         "functions, which the tracker classes as evidence; a name-only judgement would be "
         "wrong either way, so it needs a reviewed mapping first (follow-up)",
     ),
+    ("reference_bundles.ReferenceBundleSettings", _INJECTED),
+    ("knowledge_import.KnowledgeImportLimits", _INJECTED),
+    ("openai_embeddings.OpenAIEmbeddingConfig", _INJECTED),
+    (
+        "config.SqliteRuntimeIdentity",
+        "evidence identity of the SQLite runtime, recorded and compared; not an operator choice",
+    ),
+    (
+        "preservation_calibration.PreservationCalibrationManifest",
+        "calibration data manifest read by the preservation gate, not profile settings",
+    ),
+    (
+        "count_qualification.CountVerifierSet",
+        "registered count-verifier case set (data); a scanned key binds its digest",
+    ),
+    (
+        "evaluation_cases.EvaluationSuite",
+        "evaluation case manifest (data fixture), not profile settings",
+    ),
+    (
+        "vlm_diagnostic.DiagnosticCaseFile",
+        "diagnostic case file (data fixture) read by the diagnostic tool",
+    ),
+    (
+        "wp8_contracts.WP8Rubric",
+        "WP8 scoring rubric (data); its path and digest are keys of the scanned WP8Settings",
+    ),
+    ("method_comparison.ComparisonSpec", "comparison tool input (data), not profile settings"),
+    (
+        "claude_capabilities.ClaudeCapabilitySnapshot",
+        "capability snapshot of the Claude route (evidence data) that the route compares; not "
+        "profile settings",
+    ),
+    (
+        "reference_generation.ReferenceGenerationRequest",
+        "per-request wire record of reference generation, not profile settings",
+    ),
+    (
+        "method_comparison._LabelsDocument",
+        "comparison tool label file (data), not profile settings",
+    ),
+    (
+        "count_qualification.CountQualificationReport",
+        "count-qualification report (evidence data) that a scanned key binds by path and digest",
+    ),
+    (
+        "dino_settings.DinoSettings",
+        "service-admission subclass of the scanned config.DinoSettings; it adds a validator and "
+        "no key of its own",
+    ),
+    *((module, _RECORD) for module in _RECORD_MODULES),
     (
         "evaluation case manifests (tests/evaluation, runs/)",
         "data fixtures consumed by evaluation tools, not profile settings",
@@ -85,24 +208,41 @@ SKIPPED_ROOTS: tuple[tuple[str, str], ...] = (
 )
 
 
-# Smoke and live-check scripts that live in ``src`` and exercise a service from outside. A read in
-# one of them proves the script reports or forwards the key, not that the service honours it, so it
-# never makes a key effective. Reviewed list: module -> reason (tests/CPU_GPU_TEST_PLAN.md).
-TOOL_MODULES: tuple[tuple[str, str], ...] = tuple(
-    (f"image_correction.{name}", "GPU or live smoke script that drives the service from outside")
-    for name in (
-        "dino_smoke",
-        "editor_concurrency_smoke",
-        "editor_smoke",
-        "embedding_live_smoke",
-        "flux2_reference_smoke",
-        "flux2_service_concurrency_smoke",
-        "flux2_smoke",
-        "gemini_reference_smoke",
-        "gemini_smoke",
-        "qwen_smoke",
-        "sam3_smoke",
-    )
+# Modules that never count as runtime although their name carries no tool marker. The scan already
+# treats a name with smoke, probe, qualification, parity or comparison as a tool and every module
+# that production cannot reach through imports as non-runtime (``config_effect_modules``); this
+# reviewed list covers a driver that is reachable and still not a service. Module -> reason.
+EXTRA_TOOL_MODULES: tuple[tuple[str, str], ...] = ()
+
+# Modules that no production entry point reaches and whose name carries no tool marker (F1). Their
+# reads never count as effects. The test requires this list to equal the computed set: a new module
+# that nothing imports fails until it is reviewed here, and a module that becomes reachable fails
+# until its row is removed. Module (relative to the package) -> who drives it.
+_SWEEP = (
+    "driven by scripts/sam_count_dump.py and scripts/sam_count_sweep.py (offline SAM count sweep)"
+)
+_WP8 = "WP8 evaluation driver (offline suite scoring and live runs); no served path imports it"
+REVIEWED_UNREACHABLE: tuple[tuple[str, str], ...] = (
+    ("api", "Sprint 1 unconfigured discovery app; no serve command or entry point imports it"),
+    ("edit_e2e_service", "R3 end-to-end driver service, imported only by scripts/r3_e2e"),
+    ("generation_http_client", "HTTP generation client, imported only by scripts/r3_e2e drivers"),
+    ("preservation_label_kit", "driven by scripts/preservation_label_round.py (labelling kit)"),
+    ("sam_count_dump", _SWEEP),
+    ("sam_count_dump_records", _SWEEP),
+    ("sam_count_sweep", _SWEEP),
+    ("sam_count_sweep_profile", _SWEEP),
+    ("sam_mask_rle", _SWEEP),
+    ("sam_phrase_variants", _SWEEP),
+    ("sprint4_evaluation", "evaluation scoring helper imported only by the WP8 live driver"),
+    ("verifier_switch", "verifier comparison helper imported only by method_comparison"),
+    ("vlm_diagnostic", "driven by scripts/wp9_gemini_diagnostic.py; constructed only in tests"),
+    ("wp8_evaluation", _WP8),
+    ("wp8_grounding", _WP8),
+    ("wp8_live", _WP8),
+    ("wp8_live_io", _WP8),
+    ("wp8_live_process", _WP8),
+    ("wp8_live_runtime", _WP8),
+    ("wp8_report", _WP8),
 )
 
 
@@ -159,9 +299,12 @@ DERIVATIONS: tuple[Derivation, ...] = (
         "identity the loopback smoke runs bind to",
     ),
     Derivation(
-        "image_correction.config.resolve_runtime_settings",
-        "resolves every configured path and component under the project root into "
-        "ResolvedRuntimeSettings, which every runtime entry point consumes",
+        "image_correction.config.CountVerificationSettings.counters",
+        "counter kinds the count route reads; correction_production builds the readers from them",
+    ),
+    Derivation(
+        "image_correction.config.RuntimeSettings.require_model_setup",
+        "the artifact-acquisition policy the cli download commands pass to the acquisition code",
     ),
     Derivation(
         "image_correction.generation_registry.GenerationPipelineSettings.resolve_count",
@@ -338,16 +481,128 @@ CONSUMER_MAPPINGS: tuple[ConsumerRow, ...] = (
     ),
     *_mapping(
         "config.py",
-        "VlmDiagnosticStageProviders.provider_for",
+        "VisionSettings.request_parameters",
         (
-            "the stage provider is read by stage name (getattr(self, stage)); vlm_diagnostic routes"
-            " on it"
+            "the stage override slot is read by stage name (getattr(self.stage_overrides, stage)) "
+            "and replaces the base VLM request parameters"
         ),
         (
-            "config.VlmDiagnosticStageProviders.audit",
-            "config.VlmDiagnosticStageProviders.planner",
-            "config.VlmDiagnosticStageProviders.verification",
+            "config.VisionStageOverrideSet.audit",
+            "config.VisionStageOverrideSet.planner",
+            "config.VisionStageOverrideSet.verification",
         ),
+    ),
+    *_mapping(
+        "images_edit_endpoint.py",
+        "ImagesEditEndpointConfig.from_settings",
+        "from_settings(settings: Any) copies both fields into the served Images Edit endpoint",
+        (
+            "config.ManagedImagesEditSettings.extension_fields",
+            "config.ManagedImagesEditSettings.mask_encoding",
+        ),
+    ),
+    *_mapping(
+        "vlm_selection.py",
+        "role_settings",
+        "role_settings picks the stage connection by name from selection.connections",
+        ("vlm_selection.VlmSelectionSettings.connections",),
+    ),
+)
+
+
+ResolvedRow = tuple[str, str, str, str, str]
+
+# Per-key outputs of ``config.resolve_runtime_settings`` (F2): (key identifier, output field of
+# ``ResolvedRuntimeSettings``, entry token, runtime consumer file relative to src, reason). The
+# resolver reads a key and stores the resolved path under ``<output field>[<entry>]``; the key is
+# effective only while a runtime module reads that output. The test checks that the resolver reads
+# the key and names the entry, and that the consumer module is runtime and mentions both the output
+# field and the entry token. An empty entry names a plain output field.
+_ENTRY_READ = (
+    "resolve_runtime_settings stores the resolved path under component_paths[{}]; {} reads it"
+)
+
+
+def _resolved(
+    consumer: str, entry: str, keys: tuple[str, ...], output: str = "component_paths"
+) -> tuple[ResolvedRow, ...]:
+    reason = _ENTRY_READ.format(entry or output, consumer)
+    return tuple((key, output, entry, consumer, reason) for key in keys)
+
+
+RESOLVED_ENTRIES: tuple[ResolvedRow, ...] = (
+    *_resolved(
+        "flux2_private_http.py",
+        "http_evidence",
+        ("config.EditorServiceSelectionSettings.http_evidence_path",),
+    ),
+    *_resolved(
+        "generation_pipeline_runtime.py",
+        "generation_database",
+        ("config.GenerationStoreSettings.database_path",),
+    ),
+    *_resolved(
+        "knowledge_runtime.py",
+        "knowledge_embedding_cache",
+        ("config.KnowledgeEmbeddingSettings.cache_path",),
+    ),
+    *_resolved(
+        "knowledge_runtime.py",
+        "knowledge_embedding_capability_evidence",
+        ("config.KnowledgeEmbeddingSettings.capability_evidence_path",),
+    ),
+    *_resolved(
+        "knowledge_runtime.py",
+        "knowledge_embedding_snapshot",
+        ("config.KnowledgeEmbeddingSettings.snapshot_path",),
+    ),
+    *_resolved(
+        "knowledge_runtime.py",
+        "knowledge_embedding_temp",
+        ("config.KnowledgeEmbeddingSettings.temp_path",),
+    ),
+    *_resolved(
+        "knowledge_runtime.py", "knowledge_index", ("config.KnowledgeIndexSettings.snapshot_path",)
+    ),
+    *_resolved(
+        "knowledge_runtime.py", "knowledge_blob_root", ("config.KnowledgeStoreSettings.blob_root",)
+    ),
+    *_resolved(
+        "knowledge_runtime.py",
+        "knowledge_database",
+        ("config.KnowledgeStoreSettings.database_path",),
+    ),
+    *_resolved(
+        "qwen_client.py",
+        "",
+        ("config.LoopbackTestSecuritySettings.credential_project_root",),
+        "service_credential_root",
+    ),
+    *_resolved(
+        "external_openai_services.py",
+        "openai_images_capability_evidence",
+        ("config.OpenAIImagesEditorSettings.capability_evidence_path",),
+    ),
+    *_resolved(
+        "managed_service_server.py",
+        "cache_root",
+        ("config.RuntimeSettings.paths",),
+        "managed_paths",
+    ),
+    *_resolved(
+        "qwen_client.py",
+        "vision_reasoning_evidence",
+        ("config.VisionReasoningEvidenceSettings.output_directory",),
+    ),
+    *_resolved(
+        "cli.py", "vision_artifact_manifest", ("config.VisionSettings.artifact_manifest_path",)
+    ),
+    *_resolved("cli.py", "vision_gguf", ("config.VisionSettings.gguf_model_path",)),
+    *_resolved("cli.py", "vision_mmproj", ("config.VisionSettings.mmproj_path",)),
+    *_resolved(
+        "qwen_service.py",
+        "vision_runtime_executable",
+        ("config.VisionSettings.runtime_executable_path",),
     ),
 )
 
@@ -370,12 +625,6 @@ def _exempt(
 
 # Tests that prove a validation gate: each runs the refusal under ``pytest.raises`` and names it.
 _TESTS = "tests/unit/"
-LISTENER_RULES_TEST = (
-    _TESTS
-    + "test_wp12_service_profiles.py::test_listener_rules_require_tls_and_key_for_remote_binds"
-)
-DINO_LISTENER_TEST = _TESTS + "test_dino_service.py::test_remote_listener_refuses_plaintext"
-CLIENT_URL_TEST = _TESTS + "test_auto_reference_config.py::test_client_url_refusals"
 HTTP_CLIENT_TEST = (
     _TESTS
     + "test_generation_http_client.py::test_an_unsafe_or_incomplete_client_configuration_is_refused"
@@ -384,9 +633,6 @@ KNOWLEDGE_EMBEDDING_TEST = (
     _TESTS
     + "test_config_r1_edges.py::"
     + "test_external_embedding_profile_rejects_ambiguous_local_or_remote_identity"
-)
-BASE_URL_TEST = (
-    _TESTS + "test_qwen_client.py::test_remote_endpoint_requires_explicit_authorization_and_https"
 )
 RETRIEVAL_TEST = (
     _TESTS + "test_external_openai_services.py::test_external_embedding_schema_fails_closed"
@@ -402,11 +648,32 @@ GATE_REASON = (
 )
 
 
+_OWNER_GATES = _TESTS + "test_config_effect_gates.py::"
+_COUNT_GATE_TESTS = _OWNER_GATES + "test_a_{}_is_refused_by_the_count_gate"
+SERVICE_PROFILE_TEST = (
+    _TESTS
+    + "test_wp12_service_profiles.py::"
+    + "test_serve_loader_rejects_another_kinds_profile_but_accepts_the_full_dev_profile"
+)
+
+
 def _gates(owner: str, fields: str, validator: str, test: str) -> tuple[Exemption, ...]:
     return tuple(
         Exemption(f"{owner}.{name}", VALIDATION_GATE, GATE_REASON, f"{validator}|{test}")
         for name in fields.split()
     )
+
+
+_TOOL_ONLY = (
+    "read only by the tool or script named in the category, which production never "
+    "reaches (not a runtime entry point or import of one); changing it changes the "
+    "tool, not a served behaviour (F1)"
+)
+
+MARKER_REASON = (
+    "wire, version or discriminator marker: the Literal rejects a profile written for another "
+    "schema or protocol (decision 315 keeps wire constants in source)"
+)
 
 
 EXEMPTIONS: tuple[Exemption, ...] = (
@@ -570,7 +837,6 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         (
             "config.ModelSetupSettings.inference_local_only",
             "config.VisionServiceSettings.service_id",
-            "config.VlmDiagnosticSettings.ledger_busy_timeout_ms",
             "config.WarmPoolSettings.approval_decision",
             "config.WarmPoolSettings.profile_label",
         ),
@@ -718,49 +984,55 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         "config.CorrectionServiceSettings",
         "allow_remote_bind proxy_headers_enabled",
         "config.py|CorrectionServiceSettings.validate_boundary",
-        LISTENER_RULES_TEST,
+        _OWNER_GATES + "test_the_correction_listener_gates_remote_bind_and_proxy_headers",
     ),
     *_gates(
         "config.DinoApiSettings",
-        "proxy_headers_enabled",
+        "allow_remote_bind proxy_headers_enabled",
         "config.py|DinoApiSettings.validate_boundary",
-        LISTENER_RULES_TEST,
-    ),
-    *_gates(
-        "config.DinoApiSettings",
-        "allow_remote_bind",
-        "config.py|DinoApiSettings.validate_boundary",
-        DINO_LISTENER_TEST,
+        _OWNER_GATES + "test_the_dino_listener_gates_remote_bind_and_proxy_headers",
     ),
     *_gates(
         "config.KnowledgeApiSettings",
         "allow_remote_bind proxy_headers_enabled",
         "config.py|KnowledgeApiSettings.validate_boundary",
-        LISTENER_RULES_TEST,
+        _OWNER_GATES + "test_the_knowledge_listener_gates_remote_bind_and_proxy_headers",
     ),
     *_gates(
         "config.ManagedEmbeddingApiSettings",
         "allow_remote_bind proxy_headers_enabled",
         "config.py|ManagedEmbeddingApiSettings.validate_boundary",
-        LISTENER_RULES_TEST,
+        _OWNER_GATES + "test_the_embedding_listener_gates_remote_bind_and_proxy_headers",
+    ),
+    *_gates(
+        "config.ManagedServiceApiSettings",
+        "allow_remote_bind proxy_headers_enabled",
+        "config.py|ManagedServiceApiSettings.validate_bind",
+        _OWNER_GATES + "test_the_managed_editor_listener_gates_remote_bind_and_proxy_headers",
+    ),
+    *_gates(
+        "config.OpenAIImagesEditorSettings",
+        "allow_remote_endpoint",
+        "config.py|OpenAIImagesEditorSettings.validate_endpoint_and_bounds",
+        _OWNER_GATES + "test_the_openai_images_binding_gates_remote_endpoints",
     ),
     *_gates(
         "config.VisionServiceSettings",
         "allow_remote_bind proxy_headers_enabled",
         "config.py|VisionServiceSettings.validate_listener",
-        LISTENER_RULES_TEST,
+        _OWNER_GATES + "test_the_vision_listener_gates_remote_bind_and_proxy_headers",
     ),
     *_gates(
         "config.CorrectionReferenceKnowledgeSettings",
         "allow_remote_endpoint",
         "config.py|CorrectionReferenceKnowledgeSettings.validate_client",
-        CLIENT_URL_TEST,
+        _OWNER_GATES + "test_the_knowledge_client_gates_remote_endpoints",
     ),
     *_gates(
         "config.GenerationDinoClientSettings",
         "allow_remote_endpoint",
         "config.py|GenerationDinoClientSettings.validate_client",
-        CLIENT_URL_TEST,
+        _OWNER_GATES + "test_the_dino_client_gates_remote_endpoints",
     ),
     *_gates(
         "generation_http_client.GenerationHttpClientSettings",
@@ -778,7 +1050,7 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         "config.LocalEditorSettings",
         "allow_remote_endpoint",
         "config.py|LocalEditorSettings.validate_deployment_and_limits",
-        BASE_URL_TEST,
+        _OWNER_GATES + "test_the_local_editor_gates_remote_endpoints",
     ),
     *_gates(
         "config.RetrievalSettings",
@@ -804,13 +1076,413 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         "config.py|RuntimeSettings.validate_gemini_model_identities",
         GEMINI_BLOCK_TEST,
     ),
+    *_gates(
+        "config.CountVerifierQualificationSettings",
+        "report_path",
+        "config.py|_verify_count_qualification",
+        _COUNT_GATE_TESTS.format("drifted_report_path"),
+    ),
+    *_gates(
+        "config.CountVerifierQualificationSettings",
+        "report_sha256",
+        "count_qualification.py|verified_route",
+        _COUNT_GATE_TESTS.format("drifted_report_sha256"),
+    ),
+    *_gates(
+        "config.CountVerifierQualificationSettings",
+        "set_sha256",
+        "count_qualification.py|verified_route",
+        _COUNT_GATE_TESTS.format("drifted_set_sha256"),
+    ),
+    *_gates(
+        "config.CountVerifierQualificationSettings",
+        "min_cases",
+        "count_qualification.py|thresholds_of",
+        _COUNT_GATE_TESTS.format("drifted_min_cases"),
+    ),
+    *_gates(
+        "config.CountVerifierQualificationSettings",
+        "max_false_attestations",
+        "count_qualification.py|thresholds_of",
+        _COUNT_GATE_TESTS.format("drifted_max_false_attestations"),
+    ),
+    *_gates(
+        "config.CountVerifierQualificationSettings",
+        "confidence",
+        "count_qualification.py|thresholds_of",
+        _COUNT_GATE_TESTS.format("drifted_confidence"),
+    ),
+    *_gates(
+        "config.CountVerificationSettings",
+        "qualification",
+        "config.py|_verify_count_qualification",
+        _COUNT_GATE_TESTS.format("missing_qualification_block"),
+    ),
+    *_gates(
+        "config.RuntimeSettings",
+        "service_profile",
+        "config.py|load_service_settings",
+        SERVICE_PROFILE_TEST,
+    ),
+    *_exempt(
+        "consumed-by-tool:scripts/wp9_gemini_diagnostic.py",
+        _TOOL_ONLY,
+        "",
+        (
+            "config.RuntimeSettings.vlm_diagnostic",
+            "config.VlmDiagnosticSettings.evidence_directory",
+        ),
+    ),
+    *_exempt(
+        "consumed-by-tool:scripts/wp9_gemini_diagnostic.py",
+        "resolve_runtime_settings stores the ledger path as a component that only the "
+        "diagnostic script reads; production never reaches it (F1)",
+        "vlm_diagnostic_call_ledger",
+        ("config.VlmDiagnosticSettings.call_ledger_path",),
+    ),
+    *_exempt(
+        "consumed-by-tool:src/image_correction/b3_cluster_smoke.py",
+        _TOOL_ONLY,
+        "",
+        (
+            "b3_cluster_smoke.EditorProbeSettings.seed",
+            "b3_cluster_smoke.EditorProbeSettings.strength",
+            "b3_cluster_smoke.JobInput.envelope_path",
+            "b3_cluster_smoke.JobInput.source_path",
+            "b3_cluster_smoke.LauncherSettings.bind_host",
+            "b3_cluster_smoke.LauncherSettings.concurrency",
+            "b3_cluster_smoke.LauncherSettings.editor_probe",
+            "b3_cluster_smoke.LauncherSettings.gpu_memory_tolerance_mib",
+            "b3_cluster_smoke.LauncherSettings.gpu_probe_seconds",
+            "b3_cluster_smoke.LauncherSettings.gpu_return_seconds",
+            "b3_cluster_smoke.LauncherSettings.graceful_seconds",
+            "b3_cluster_smoke.LauncherSettings.health_poll_seconds",
+            "b3_cluster_smoke.LauncherSettings.job_count",
+            "b3_cluster_smoke.LauncherSettings.jobs",
+            "b3_cluster_smoke.LauncherSettings.jobs_seconds",
+            "b3_cluster_smoke.LauncherSettings.kill_seconds",
+            "b3_cluster_smoke.LauncherSettings.lease_budget_policy",
+            "b3_cluster_smoke.LauncherSettings.lease_timeout_seconds",
+            "b3_cluster_smoke.LauncherSettings.observation_interval_seconds",
+            "b3_cluster_smoke.LauncherSettings.observation_window_seconds",
+            "b3_cluster_smoke.LauncherSettings.port_release_seconds",
+            "b3_cluster_smoke.LauncherSettings.ports",
+            "b3_cluster_smoke.LauncherSettings.profile_paths",
+            "b3_cluster_smoke.LauncherSettings.qualification",
+            "b3_cluster_smoke.LauncherSettings.readiness_seconds",
+            "b3_cluster_smoke.LauncherSettings.report_path",
+            "b3_cluster_smoke.LauncherSettings.request_seconds",
+            "b3_cluster_smoke.LauncherSettings.sam_probe",
+            "b3_cluster_smoke.LauncherSettings.service_lease_timeout_seconds",
+            "b3_cluster_smoke.LauncherSettings.startup_seconds",
+            "b3_cluster_smoke.LauncherSettings.vlm_private_port_base",
+            "b3_cluster_smoke.ProbeSettings.deadline_seconds",
+            "b3_cluster_smoke.ProbeSettings.height",
+            "b3_cluster_smoke.ProbeSettings.prompt",
+            "b3_cluster_smoke.ProbeSettings.request_count",
+            "b3_cluster_smoke.ProbeSettings.width",
+            "b3_cluster_smoke.QualificationSettings.output_directory",
+            "b3_cluster_smoke.QualificationSettings.poll_milliseconds",
+            "b3_cluster_smoke.QualificationSettings.prompt",
+            "b3_cluster_smoke.QualificationSettings.rounds",
+            "b3_cluster_smoke.QualificationSettings.seed",
+            "b3_cluster_smoke.QualificationSettings.service_output_directory",
+            "b3_cluster_smoke.QualificationSettings.source_path",
+            "b3_cluster_smoke.QualificationSettings.source_sha256",
+            "b3_cluster_smoke.QualificationSettings.strength",
+        ),
+    ),
+    *_exempt(
+        "consumed-by-tool:src/image_correction/generation_http_client.py",
+        _TOOL_ONLY,
+        "",
+        (
+            "generation_http_client.GenerationHttpClientSettings.api_key_file",
+            "generation_http_client.GenerationHttpClientSettings.base_url",
+            "generation_http_client.GenerationHttpClientSettings.connect_timeout_seconds",
+            "generation_http_client.GenerationHttpClientSettings.expected_service_id",
+            "generation_http_client.GenerationHttpClientSettings.max_attempts",
+            "generation_http_client.GenerationHttpClientSettings.max_image_bytes",
+            "generation_http_client.GenerationHttpClientSettings.max_receipt_bytes",
+            "generation_http_client.GenerationHttpClientSettings.read_timeout_seconds",
+            "generation_http_client.GenerationHttpClientSettings.request_deadline_seconds",
+            "generation_http_client.GenerationHttpClientSettings.retry_backoff_seconds",
+            "generation_http_client.GenerationHttpClientSettings.tls_ca_bundle_file",
+        ),
+    ),
+    *_exempt(
+        "consumed-by-tool:src/image_correction/preservation_label_kit.py",
+        _TOOL_ONLY,
+        "",
+        (
+            "preservation_label_kit.LabelRoundConfig.confidence",
+            "preservation_label_kit.LabelRoundConfig.label_protocol_id",
+            "preservation_label_kit.LabelRoundConfig.output_directory",
+            "preservation_label_kit.LabelRoundConfig.pre_registration_path",
+            "preservation_label_kit.LabelRoundConfig.pre_registration_sha256",
+            "preservation_label_kit.LabelRoundConfig.routes",
+            "preservation_label_kit.LabelRoundConfig.selection_seed",
+            "preservation_label_kit.RouteRound.evaluation_fraction",
+            "preservation_label_kit.RouteRound.evidence_index",
+            "preservation_label_kit.RouteRound.max_image_bytes",
+            "preservation_label_kit.RouteRound.max_image_pixels",
+            "preservation_label_kit.RouteRound.metric",
+            "preservation_label_kit.RouteRound.rows",
+        ),
+    ),
+    *_exempt(
+        "consumed-by-tool:src/image_correction/sam_count_dump.py",
+        _TOOL_ONLY,
+        "",
+        (
+            "sam_count_sweep_profile.DumpSettings.device",
+            "sam_count_sweep_profile.DumpSettings.dtype",
+            "sam_count_sweep_profile.DumpSettings.floor_threshold",
+            "sam_count_sweep_profile.DumpSettings.gpu_ids",
+            "sam_count_sweep_profile.DumpSettings.max_attempts",
+            "sam_count_sweep_profile.DumpSettings.max_candidates",
+            "sam_count_sweep_profile.DumpSettings.max_queries_per_forward",
+            "sam_count_sweep_profile.DumpSettings.output",
+            "sam_count_sweep_profile.DumpSettings.queue_depth",
+            "sam_count_sweep_profile.DumpSettings.queue_poll_seconds",
+            "sam_count_sweep_profile.DumpSettings.run_deadline_seconds",
+            "sam_count_sweep_profile.DumpSettings.variants",
+            "sam_count_sweep_profile.InputSettings.source_report",
+            "sam_count_sweep_profile.SweepProfile.dump",
+            "sam_count_sweep_profile.SweepProfile.inputs",
+            "sam_count_sweep_profile.VariantSettings.irregular_plurals",
+            "sam_count_sweep_profile.VariantSettings.oracle_nouns",
+            "sam_count_sweep_profile.VariantSettings.plural",
+            "sam_count_sweep_profile.VariantSettings.singular",
+        ),
+    ),
+    *_exempt(
+        "consumed-by-tool:src/image_correction/sam_count_sweep.py",
+        _TOOL_ONLY,
+        "",
+        (
+            "sam_count_sweep_profile.Baseline.policy",
+            "sam_count_sweep_profile.Baseline.threshold",
+            "sam_count_sweep_profile.DedupeSetting.metric",
+            "sam_count_sweep_profile.DedupeSetting.threshold",
+            "sam_count_sweep_profile.PhrasePolicy.kinds",
+            "sam_count_sweep_profile.PhrasePolicy.name",
+            "sam_count_sweep_profile.PhrasePolicy.selectable",
+            "sam_count_sweep_profile.SelectionCriterion.direction",
+            "sam_count_sweep_profile.SelectionCriterion.metric",
+            "sam_count_sweep_profile.SweepProfile.sweep",
+            "sam_count_sweep_profile.SweepSettings.allow_partial_dump",
+            "sam_count_sweep_profile.SweepSettings.baseline",
+            "sam_count_sweep_profile.SweepSettings.dedupe",
+            "sam_count_sweep_profile.SweepSettings.loeo_group_pattern",
+            "sam_count_sweep_profile.SweepSettings.markdown_top_configs",
+            "sam_count_sweep_profile.SweepSettings.max_false_attestations",
+            "sam_count_sweep_profile.SweepSettings.output_directory",
+            "sam_count_sweep_profile.SweepSettings.output_name",
+            "sam_count_sweep_profile.SweepSettings.phrase_policies",
+            "sam_count_sweep_profile.SweepSettings.selection",
+            "sam_count_sweep_profile.SweepSettings.stability_bands",
+            "sam_count_sweep_profile.SweepSettings.thresholds",
+        ),
+    ),
+    *_exempt(
+        "consumed-by-tool:src/image_correction/vlm_diagnostic.py",
+        _TOOL_ONLY,
+        "",
+        (
+            "config.VlmDiagnosticSettings.api_key_file",
+            "config.VlmDiagnosticSettings.enabled",
+            "config.VlmDiagnosticSettings.max_attempts_per_call",
+            "config.VlmDiagnosticSettings.max_output_tokens",
+            "config.VlmDiagnosticSettings.max_paid_calls",
+            "config.VlmDiagnosticSettings.max_response_bytes",
+            "config.VlmDiagnosticSettings.max_total_image_bytes",
+            "config.VlmDiagnosticSettings.model",
+            "config.VlmDiagnosticSettings.request_timeout_seconds",
+            "config.VlmDiagnosticSettings.response_format_mode",
+            "config.VlmDiagnosticSettings.sampling_temperature",
+            "config.VlmDiagnosticSettings.stage_routes",
+            "config.VlmDiagnosticSettings.thinking_level",
+            "config.VlmDiagnosticSettings.transport_retries",
+        ),
+    ),
+    *_exempt(
+        "consumed-by-tool:src/image_correction/wp8_evaluation.py",
+        _TOOL_ONLY,
+        "",
+        (
+            "wp8_contracts.AuthoritySettings.qwen_selection_decision",
+            "wp8_contracts.DilationSettings.defect_min_score",
+            "wp8_contracts.GenerationSettings.generation_timeout_seconds",
+            "wp8_contracts.LimitSettings.max_manifest_bytes",
+            "wp8_contracts.LimitSettings.max_row_bytes",
+            "wp8_contracts.LimitSettings.max_rows",
+            "wp8_contracts.LimitSettings.max_score_bytes",
+            "wp8_contracts.OwnedServiceSettings.command",
+            "wp8_contracts.OwnedServiceSettings.readiness_base_url",
+            "wp8_contracts.PathSettings.manifest_name",
+            "wp8_contracts.PathSettings.score_directory",
+            "wp8_contracts.ResourceSettings.local_http_timeout_seconds",
+            "wp8_contracts.RouteSettings.owned_services",
+            "wp8_contracts.RouteSettings.reference_profile",
+            "wp8_contracts.ScorerIdentity.scorer_id",
+            "wp8_contracts.ScoringSettings.primary_scorer",
+            "wp8_contracts.ScoringSettings.rubric_path",
+            "wp8_contracts.ScoringSettings.rubric_sha256",
+            "wp8_contracts.SuiteSettings.suite_path",
+            "wp8_contracts.SuiteSettings.suite_sha256",
+            "wp8_contracts.SuiteSettings.supplement_path",
+            "wp8_contracts.SuiteSettings.supplement_policy",
+            "wp8_contracts.SuiteSettings.supplement_sha256",
+            "wp8_contracts.ThinkingSettings.max_output_tokens",
+            "wp8_contracts.ThinkingSettings.thinking_budget_tokens",
+            "wp8_contracts.WP8Settings.authority",
+            "wp8_contracts.WP8Settings.limits",
+            "wp8_contracts.WP8Settings.paths",
+            "wp8_contracts.WP8Settings.resources",
+            "wp8_contracts.WP8Settings.scoring",
+        ),
+    ),
+    *_exempt(
+        "consumed-by-tool:src/image_correction/wp8_live.py",
+        _TOOL_ONLY,
+        "",
+        (
+            "wp8_contracts.CancelProbeSettings.cancel_after_running_seconds",
+            "wp8_contracts.GenerationSettings.step_baseline_policy",
+            "wp8_contracts.GenerationSettings.step_slowdown_factor",
+            "wp8_contracts.LimitSettings.max_review_text_characters",
+            "wp8_contracts.ResourceSettings.cancel_release_timeout_seconds",
+            "wp8_contracts.ResourceSettings.cooldown_seconds",
+            "wp8_contracts.ResourceSettings.operator_command_timeout_seconds",
+            "wp8_contracts.ResourceSettings.progress_poll_interval_seconds",
+            "wp8_contracts.ResourceSettings.release_poll_interval_seconds",
+            "wp8_contracts.ResourceSettings.resource_wait_timeout_seconds",
+            "wp8_contracts.ResourceSettings.service_readiness_timeout_seconds",
+            "wp8_contracts.ResourceSettings.service_stop_timeout_seconds",
+        ),
+    ),
+    *_exempt(
+        "consumed-by-tool:src/image_correction/wp8_live_process.py",
+        _TOOL_ONLY,
+        "",
+        ("wp8_contracts.ResourceSettings.resource_probe_timeout_seconds",),
+    ),
+    *_exempt(
+        "consumed-by-tool:src/image_correction/wp8_live_runtime.py",
+        _TOOL_ONLY,
+        "",
+        (
+            "wp8_contracts.BudgetSettings.total_active_runtime_seconds",
+            "wp8_contracts.BudgetSettings.total_wall_runtime_seconds",
+            "wp8_contracts.OwnedServiceSettings.service_id",
+            "wp8_contracts.ResourceSettings.gpu_return_tolerance_mib",
+            "wp8_contracts.ResourceSettings.host_ram_return_tolerance_bytes",
+            "wp8_contracts.ResourceSettings.minimum_free_host_ram_bytes",
+            "wp8_contracts.ResourceSettings.resource_poll_interval_seconds",
+        ),
+    ),
+    *_exempt(
+        "consumed-by-tool:src/image_correction/wp8_report.py",
+        _TOOL_ONLY,
+        "",
+        (
+            "wp8_contracts.DeliverySettings.allowed_asset_formats",
+            "wp8_contracts.DeliverySettings.column_labels",
+            "wp8_contracts.LimitSettings.max_report_bytes",
+            "wp8_contracts.PathSettings.artifact_packet_directory",
+            "wp8_contracts.PathSettings.html_name",
+            "wp8_contracts.ScorerIdentity.model_id",
+            "wp8_contracts.ScoringSettings.pm_sample_fraction",
+            "wp8_contracts.ScoringSettings.pm_sample_seed",
+            "wp8_contracts.ScoringSettings.pm_scorer",
+            "wp8_contracts.ThinkingSettings.max_time_ratio",
+            "wp8_contracts.ThinkingSettings.min_fixed_failures",
+            "wp8_contracts.WP8Settings.delivery",
+        ),
+    ),
+    *_exempt(
+        DEFAULT_DEFECT,
+        (
+            "single-value Literal pin of a user or deployment choice that no runtime module "
+            "reads either (decision 315; R-255); read only by a tool or a validator"
+        ),
+        "",
+        (
+            "config.VlmDiagnosticSettings.data_boundary",
+            "config.VlmDiagnosticSettings.provider",
+            "config.VlmDiagnosticSettings.purpose",
+            "contracts.CorrectionPolicy.generated_region_reinsert",
+            "contracts.CorrectionPolicy.reference_asset_paste",
+            "sam_count_sweep_profile.SweepProfile.schema_id",
+            "wp8_contracts.AuthoritySettings.kept_host_decision",
+            "wp8_contracts.AuthoritySettings.unattended_batch_decision",
+            "wp8_contracts.C2Settings.accepted_revision",
+            "wp8_contracts.C2Settings.initial_placement_policy",
+            "wp8_contracts.DeliverySettings.private_delivery_mode",
+            "wp8_contracts.DilationSettings.baseline_mask_dilation_px",
+            "wp8_contracts.DilationSettings.defect_order",
+            "wp8_contracts.DilationSettings.inner_feather_px",
+            "wp8_contracts.GenerationSettings.images_edit_retries",
+            "wp8_contracts.GenerationSettings.quality_generations_per_row",
+            "wp8_contracts.ResourceSettings.max_resident_heavy_models",
+            "wp8_contracts.ThinkingSettings.max_regressions",
+            "wp8_contracts.WP8Settings.schema_version",
+        ),
+    ),
+    Exemption(
+        "generation_http_client.GenerationHttpClientSettings.contract",
+        SCHEMA_PINNED,
+        MARKER_REASON,
+        "315|generation_http_client.py|HttpGenerationService.start",
+    ),
+    *_exempt(
+        DEFAULT_DEFECT,
+        (
+            "no runtime module reads the value: a validator, a resolver output or a tool-free "
+            "copy is all that touches it (F2, F3)"
+        ),
+        "",
+        (
+            "config.GenerationCorrectionSettings.max_reference_images",
+            "config.LocalEditorSettings.service_api_key_file",
+            "config.LocalEditorSettings.text_encoder_artifact_manifest_path",
+            "config.RetrievalSettings.embedding_model_path",
+            "config.RetrievalSettings.knowledge_path",
+            "contracts.CorrectionPolicy.max_reference_images",
+            "sam_count_sweep_profile.InputSettings.count_set",
+            "sam_count_sweep_profile.InputSettings.runtime_profile",
+            "wp8_contracts.PathSettings.run_root",
+            "wp8_contracts.PathSettings.scratch_root",
+            "wp8_contracts.ScorerIdentity.host",
+            "wp8_contracts.ScorerIdentity.role",
+        ),
+    ),
+    *_exempt(
+        "consumed-by-tool:scripts/wp9_gemini_diagnostic.py",
+        (
+            "read only by the diagnostic script (it builds the profile and the ledger from it); "
+            "production never reaches it (F1)"
+        ),
+        "",
+        ("config.VlmDiagnosticSettings.ledger_busy_timeout_ms",),
+    ),
+    *_exempt(
+        "consumed-by-tool:src/image_correction/vlm_diagnostic.py",
+        (
+            "the stage provider is read by stage name (getattr(self, stage)) inside "
+            "config.VlmDiagnosticStageProviders.provider_for, which only the diagnostic module "
+            "calls"
+        ),
+        "config.py|VlmDiagnosticStageProviders.provider_for",
+        (
+            "config.VlmDiagnosticStageProviders.audit",
+            "config.VlmDiagnosticStageProviders.planner",
+            "config.VlmDiagnosticStageProviders.verification",
+        ),
+    ),
 )
 
-
-MARKER_REASON = (
-    "wire, version or discriminator marker: the Literal rejects a profile written for another "
-    "schema or protocol (decision 315 keeps wire constants in source)"
-)
 
 PINS: tuple[Exemption, ...] = (
     *_exempt(
@@ -834,12 +1506,6 @@ PINS: tuple[Exemption, ...] = (
             "config.KnowledgeEmbeddingSettings.endpoint_route",
             "config.KnowledgeEmbeddingSettings.protocol_revision",
         ),
-    ),
-    *_exempt(
-        SCHEMA_PINNED,
-        MARKER_REASON,
-        "315|generation_http_client.py|HttpGenerationService.start",
-        ("generation_http_client.GenerationHttpClientSettings.contract",),
     ),
     *_exempt(
         SCHEMA_PINNED,
@@ -910,9 +1576,6 @@ PINS: tuple[Exemption, ...] = (
             "config.SegmentationSettings.local_files_only",
             "config.SegmentationSettings.offline_only_startup",
             "config.VisionServiceSettings.server_workers",
-            "config.VlmDiagnosticSettings.data_boundary",
-            "config.VlmDiagnosticSettings.provider",
-            "config.VlmDiagnosticSettings.purpose",
             "image_generation.FluxGenerationSettings.guidance_mode",
         ),
     ),

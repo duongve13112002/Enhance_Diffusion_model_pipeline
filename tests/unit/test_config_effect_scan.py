@@ -8,6 +8,7 @@ from typing import Annotated, Literal
 
 import pytest
 
+from tests.support import config_effect_modules as modules
 from tests.support import config_effect_scan as scan
 
 SETTINGS = "image_correction.config.Settings"
@@ -349,3 +350,228 @@ def test_enumerate_over_a_typed_container_types_the_loop_variable() -> None:
 )
 def test_single_value_literal_detection(annotation: object, expected: bool) -> None:
     assert scan.is_single_value_literal(annotation) is expected
+
+
+def _runtime_status(runtime_body: str) -> str:
+    verdicts, _ = _run(
+        {
+            "image_correction.config": CONFIG,
+            "image_correction.runtime": f"""
+                from .config import Settings
+
+                def run(settings: Settings) -> None:
+                    {runtime_body}
+            """,
+        },
+        [(SETTINGS, "limit")],
+    )
+    return verdicts["config.Settings.limit"].status
+
+
+def test_a_bare_expression_statement_is_dead_not_runtime() -> None:
+    assert _runtime_status("settings.limit") == "ignored:dead"
+    assert _runtime_status("print(settings.limit)") == "effective"
+
+
+def test_a_hop_destination_read_only_by_an_evidence_function_is_unread() -> None:
+    watched = [(SETTINGS, "limit"), (CONTRACT, "limit")]
+    reader = (
+        "def contract_digest(contract: Contract) -> str:\n"
+        "                return str(contract.limit)"
+    )
+    verdicts, _ = _run(_hop_sources(reader), watched)
+    assert verdicts["config.Settings.limit"].status == "ignored:hop-unread"
+
+
+def test_a_hop_destination_read_only_by_a_tool_module_is_unread() -> None:
+    sources = _hop_sources("pass") | {
+        "image_correction.contract_smoke": """
+            from .contracts import Contract
+
+            def probe(contract: Contract) -> int:
+                return contract.limit
+        """
+    }
+    watched = [(SETTINGS, "limit"), (CONTRACT, "limit")]
+    verdicts, _ = _run(sources, watched, tools=["image_correction.contract_smoke"])
+    assert verdicts["config.Settings.limit"].status == "ignored:hop-unread"
+
+
+def test_a_hop_destination_read_only_by_its_own_validator_is_unread() -> None:
+    sources = _hop_sources("pass") | {
+        "image_correction.contracts": """
+            from pydantic import BaseModel, model_validator
+
+            class Contract(BaseModel):
+                limit: int
+
+                @model_validator(mode="after")
+                def check(self) -> "Contract":
+                    if self.limit < 0:
+                        raise ValueError("limit")
+                    return self
+        """
+    }
+    watched = [(SETTINGS, "limit"), (CONTRACT, "limit")]
+    verdicts, _ = _run(sources, watched)
+    assert verdicts["config.Settings.limit"].status == "ignored:hop-unread"
+
+
+EDITOR_SOURCES = {
+    "image_correction.config": """
+        class LocalEditor:
+            images_edit: bool
+    """,
+    "image_correction.contracts": """
+        class Capabilities:
+            images_edit: bool
+    """,
+    "image_correction.service": """
+        from .config import LocalEditor
+        from .contracts import Capabilities
+
+        def build(local: LocalEditor) -> Capabilities:
+            return Capabilities(images_edit=getattr(local, "images_edit", None))
+
+        def serve(caps: Capabilities) -> bool:
+            return bool(caps.images_edit)
+
+        if __name__ == "__main__":
+            serve(build(None))
+    """,
+    "image_correction.editor_qualification": """
+        from .config import LocalEditor
+
+        def qualify(local: LocalEditor) -> bool:
+            return local.images_edit
+    """,
+}
+EDITOR_KEY = ("image_correction.config.LocalEditor", "images_edit")
+
+
+def _files(sources: Mapping[str, str]) -> dict[str, tuple[str, str, bool]]:
+    return {
+        name: (f"image_correction/{name.rpartition('.')[2]}.py", textwrap.dedent(text), False)
+        for name, text in sources.items()
+    }
+
+
+def _classified(sources: Mapping[str, str], watched: list[tuple[str, str]]) -> dict[str, str]:
+    index = scan.ProjectIndex(_files(sources))
+    classes = modules.classify_modules(index, scripts={})
+    keys = [scan.KeyRef(owner, name) for owner, name in watched]
+    result = scan.Scanner(index, keys, None, classes.non_runtime).scan()
+    return {key.ident: v.status for key, v in scan.evaluate(keys, result).items()}
+
+
+def test_a_qualification_module_read_never_keeps_a_key_effective() -> None:
+    """Reviewed mutant M1: replacing the service read by ``None`` must leave the key ignored."""
+
+    watched = [EDITOR_KEY, ("image_correction.contracts.Capabilities", "images_edit")]
+    assert _classified(EDITOR_SOURCES, watched)["config.LocalEditor.images_edit"] == "effective"
+    mutated = dict(EDITOR_SOURCES)
+    mutated["image_correction.service"] = EDITOR_SOURCES["image_correction.service"].replace(
+        'getattr(local, "images_edit", None)', "None"
+    )
+    assert mutated != EDITOR_SOURCES
+    status = _classified(mutated, watched)["config.LocalEditor.images_edit"]
+    assert status == "ignored:tool"
+
+
+def test_a_module_that_no_entry_point_reaches_is_unreachable_and_never_runtime() -> None:
+    sources = {
+        "image_correction.config": CONFIG,
+        "image_correction.cli": """
+            def main() -> None:
+                pass
+
+            if __name__ == "__main__":
+                main()
+        """,
+        "image_correction.orphan": """
+            from .config import Settings
+
+            def run(settings: Settings) -> int:
+                return settings.limit
+        """,
+    }
+    classes = modules.classify_modules(scan.ProjectIndex(_files(sources)), scripts={})
+    assert classes.entry == {"image_correction.cli"}
+    assert classes.runtime == {"image_correction.cli"}
+    assert classes.unreachable == {"image_correction.orphan", "image_correction.config"}
+    assert "image_correction.orphan" in classes.non_runtime
+    status = _classified(sources, [(SETTINGS, "limit")])["config.Settings.limit"]
+    assert status == "ignored:tool"
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["b3_cluster_smoke", "qwen_probe", "count_qualification", "method_parity", "method_comparison"],
+)
+def test_tool_names_never_count_even_when_an_entry_point_imports_them(name: str) -> None:
+    sources = {
+        "image_correction.config": CONFIG,
+        "image_correction.cli": f"""
+            from . import {name}
+
+            def main() -> int:
+                return {name}.run()
+
+            if __name__ == "__main__":
+                main()
+        """,
+        f"image_correction.{name}": """
+            def run() -> int:
+                return 0
+        """,
+    }
+    classes = modules.classify_modules(scan.ProjectIndex(_files(sources)), scripts={})
+    module = f"image_correction.{name}"
+    assert module in classes.tools
+    assert module not in classes.runtime
+    assert module in classes.non_runtime
+
+
+def test_a_call_from_a_tool_module_does_not_make_a_derivation_live() -> None:
+    """Only runtime callers credit a derivation: a smoke script calling it must not."""
+
+    sources = {
+        "image_correction.config": """
+            class Settings:
+                limit: int
+
+                def capped(self) -> int:
+                    return self.limit
+        """,
+        "image_correction.service_smoke": """
+            from .config import Settings
+
+            def probe(settings: Settings) -> int:
+                return settings.capped()
+        """,
+    }
+    watched = [(SETTINGS, "limit")]
+    derivation = "image_correction.config.Settings.capped"
+    verdicts, _ = _run(sources, watched, derivations=[derivation])
+    assert verdicts["config.Settings.limit"].via == "derivation"
+    tool, _ = _run(
+        sources, watched, derivations=[derivation], tools=["image_correction.service_smoke"]
+    )
+    assert tool["config.Settings.limit"].status.startswith("ignored")
+
+
+def test_a_read_in_an_evidence_module_is_evidence_even_when_it_is_a_check() -> None:
+    """A ``require_*`` check that compares a key with a recorded report is not the service."""
+
+    sources = {
+        "image_correction.config": CONFIG,
+        "image_correction.served_evidence": """
+            from .config import Settings
+
+            def require_served_configuration(settings: Settings, served: int) -> None:
+                if served != settings.limit:
+                    raise ValueError("differs")
+        """,
+    }
+    verdicts, _ = _run(sources, [(SETTINGS, "limit")])
+    assert verdicts["config.Settings.limit"].status == "ignored:evidence"

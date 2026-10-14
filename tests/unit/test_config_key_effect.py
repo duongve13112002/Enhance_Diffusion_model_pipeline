@@ -10,6 +10,7 @@ from __future__ import annotations
 import ast
 import importlib
 import re
+import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -19,6 +20,7 @@ from pydantic import BaseModel
 import image_correction
 from image_correction.config import RuntimeSettings
 from tests.support import config_effect_allowlist as allow
+from tests.support import config_effect_modules as modules
 from tests.support import config_effect_scan as scan
 from tests.support.source_root import source_root
 
@@ -27,6 +29,7 @@ FINDINGS_NOTE = REPOSITORY / "docs" / "note" / "R3-config-effect-findings.md"
 DECISIONS_INDEX = REPOSITORY / "tasks" / "DECISIONS_INDEX.md"
 DEFECT_TASK_PATTERN = re.compile(r"^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+$")
 MIN_REASON_LENGTH = 20
+GATE_SITE_KINDS = ("validator", "config-internal", "tool")
 MIN_TREE_KEYS = 1000  # coverage guard: a broken enumeration must not pass silently
 LOCATION_PATTERN = re.compile(r"([\w./]+\.py):(\d+)")
 
@@ -35,12 +38,19 @@ LOCATION_PATTERN = re.compile(r"([\w./]+\.py):(\d+)")
 class Analysis:
     tree: scan.KeyTree
     index: scan.ProjectIndex
+    classes: modules.ModuleClasses
     result: scan.ScanResult
     by_ident: dict[str, scan.KeyRef]
     mapped: frozenset[scan.KeyRef]
+    resolved: frozenset[scan.KeyRef]
     derivations: frozenset[str]
     verdicts: dict[scan.KeyRef, scan.Verdict]
     unmapped_verdicts: dict[scan.KeyRef, scan.Verdict]
+
+
+def _project_scripts() -> dict[str, str]:
+    project = tomllib.loads((REPOSITORY / "pyproject.toml").read_text(encoding="utf-8"))
+    return dict(project["project"]["scripts"])
 
 
 def _roots() -> dict[str, type[BaseModel]]:
@@ -63,18 +73,27 @@ def analysis() -> Analysis:
     assert len(by_ident) == len(keys), "two keys share one identifier"
     index = scan.ProjectIndex.from_directory(source)
     hints = {name: target for name, (target, _) in allow.PARAMETER_HINTS.items()}
-    tool_modules = {name for name, _ in allow.TOOL_MODULES}
-    result = scan.Scanner(index, keys, hints, tool_modules).scan()
+    classes = modules.classify_modules(
+        index,
+        scripts=_project_scripts(),
+        extra_tools={name for name, _ in allow.EXTRA_TOOL_MODULES},
+    )
+    result = scan.Scanner(index, keys, hints, classes.non_runtime).scan()
     derivations = frozenset(row.function for row in allow.DERIVATIONS)
     mapped = frozenset(by_ident[row[0]] for row in allow.CONSUMER_MAPPINGS if row[0] in by_ident)
+    resolved = frozenset(by_ident[row[0]] for row in allow.RESOLVED_ENTRIES if row[0] in by_ident)
     return Analysis(
         tree=tree,
         index=index,
+        classes=classes,
         result=result,
         by_ident=by_ident,
         mapped=mapped,
+        resolved=resolved,
         derivations=derivations,
-        verdicts=scan.evaluate(keys, result, derivations=derivations, mapped=mapped),
+        verdicts=scan.evaluate(
+            keys, result, derivations=derivations, mapped=mapped, resolved=resolved
+        ),
         unmapped_verdicts=scan.evaluate(keys, result, derivations=derivations),
     )
 
@@ -105,7 +124,7 @@ def _undecided(numbers: list[str]) -> list[str]:
 
 
 def _test_function(reference: str) -> tuple[Path | None, str]:
-    """Source of ``path::name`` plus the same-file helpers it calls, or ``(None, reason)``."""
+    """Source of ``path::name`` plus the same-file helpers it reaches, or ``(None, reason)``."""
 
     relative, _, name = reference.partition("::")
     path = (REPOSITORY / relative).resolve()
@@ -118,16 +137,18 @@ def _test_function(reference: str) -> tuple[Path | None, str]:
     test = functions.get(name)
     if test is None:
         return None, f"{relative} has no function {name}"
-    called = {
-        call.func.id
-        for call in ast.walk(test)
-        if isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
-    }
     lines = source.splitlines()
-    parts = []
-    for item in (test, *(functions[helper] for helper in sorted(called) if helper in functions)):
+    pending, seen, parts = [test], {name}, []
+    while pending:
+        item = pending.pop()
         first = min([item.lineno, *(decorator.lineno for decorator in item.decorator_list)])
         parts.append("\n".join(lines[first - 1 : item.end_lineno]))
+        for call in ast.walk(item):
+            if isinstance(call, ast.Call) and isinstance(call.func, ast.Name):
+                helper = call.func.id
+                if helper in functions and helper not in seen:
+                    seen.add(helper)
+                    pending.append(functions[helper])
     return path, "\n".join(parts)
 
 
@@ -294,32 +315,71 @@ def test_validation_gates_name_the_validator_and_a_refusal_test(analysis: Analys
         if not scan.mentions_token(module, node, key.field):
             problems.append(f"{row.key}: validator {validator} never reads {key.field}")
         if not any(
-            site.kind == "validator" and site.function == validator
+            site.kind in GATE_SITE_KINDS and site.function == validator
             for site in analysis.verdicts[key].sites
         ):
-            problems.append(f"{row.key}: the scan sees no validator read in {validator}")
+            problems.append(f"{row.key}: the scan sees no gate read in {validator}")
         path, text = _test_function(reference)
+        owner = key.owner.rpartition(".")[2]
+        names = {owner, validator.rpartition(".")[2], validator.partition(".")[0]}
         if path is None:
             problems.append(f"{row.key}: {text}")
         elif "raises" not in text or key.field not in text:
             problems.append(f"{row.key}: {reference} asserts no refusal naming {key.field}")
+        elif not any(re.search(rf"\b{re.escape(name)}\b", text) for name in names):
+            problems.append(f"{row.key}: {reference} never names {owner} or {validator}")
     assert not problems, "\n".join(problems)
 
 
 def test_tool_consumers_exist_and_read_the_field(analysis: Analysis) -> None:
+    """A tool consumer is a script outside ``src`` or a non-runtime ``src`` module (F1)."""
+
     problems = []
     for row in allow.EXEMPTIONS:
         if not row.category.startswith(allow.TOOL_PREFIX):
             continue
         relative = row.category.removeprefix(allow.TOOL_PREFIX)
         path = (REPOSITORY / relative).resolve()
+        key = analysis.by_ident.get(row.key)
         field_name = row.key.rpartition(".")[2]
-        if not path.is_relative_to(REPOSITORY) or relative.startswith("src/"):
-            problems.append(f"{row.key}: {relative} is not a tool outside src")
-        elif not path.is_file():
-            problems.append(f"{row.key}: {relative} does not exist")
-        elif not re.search(rf"\.{re.escape(field_name)}\b", path.read_text(encoding="utf-8")):
-            problems.append(f"{row.key}: {relative} never reads .{field_name}")
+        if not path.is_relative_to(REPOSITORY) or not path.is_file():
+            problems.append(f"{row.key}: {relative} does not exist inside the repository")
+        elif relative.startswith("src/"):
+            inside = relative.removeprefix("src/image_correction/")
+            module = scan.module_for_file(analysis.index, inside)
+            if module is None or module.name not in analysis.classes.non_runtime:
+                problems.append(f"{row.key}: {relative} is a runtime module, not a tool")
+            elif key is not None and any(
+                site.kind == "tool" and site.module == module.name
+                for site in analysis.verdicts[key].sites
+            ):
+                continue
+            elif not row.evidence:
+                problems.append(f"{row.key}: the scan sees no tool read in {relative}")
+            else:
+                # By-name read in a config function that only this tool module calls.
+                file, _, function = row.evidence.partition("|")
+                owner_module = scan.module_for_file(analysis.index, file)
+                node = (
+                    scan.find_function(analysis.index, owner_module, function)
+                    if owner_module is not None
+                    else None
+                )
+                if owner_module is None or node is None or key is None:
+                    problems.append(f"{row.key}: evidence {row.evidence!r} names no function")
+                elif not scan.reads_field_by_name(owner_module, node, field_name, (owner_module,)):
+                    problems.append(f"{row.key}: {row.evidence} does not read {field_name!r}")
+                elif function.rpartition(".")[2] not in path.read_text(encoding="utf-8"):
+                    problems.append(f"{row.key}: {relative} never calls {function}")
+        elif row.evidence:
+            # Read through a component that ``resolve_runtime_settings`` stores under this name.
+            config_module = analysis.index.modules["image_correction.config"]
+            if row.evidence not in path.read_text("utf-8"):
+                problems.append(f"{row.key}: {relative} never reads the component {row.evidence}")
+            elif not _names_entry(config_module, row.evidence):
+                problems.append(f"{row.key}: config.py never stores the component {row.evidence}")
+        elif not re.search(rf"(?:\.|\[['\"]){re.escape(field_name)}\b", path.read_text("utf-8")):
+            problems.append(f"{row.key}: {relative} never reads {field_name}")
     assert not problems, "\n".join(problems)
 
 
@@ -365,6 +425,8 @@ def test_consumer_mappings_are_needed_and_real(analysis: Analysis) -> None:
         if module is None:
             problems.append(f"{ident}: {file} not found")
             continue
+        if module.name not in analysis.classes.runtime:
+            problems.append(f"{ident}: consumer {file} is not a runtime module (F1)")
         node = scan.find_function(analysis.index, module, function)
         if node is None:
             problems.append(f"{ident}: function {function} not found in {file}")
@@ -401,7 +463,13 @@ def test_derivations_exist_are_live_and_needed(analysis: Analysis) -> None:
             problems.append(f"{row.function}: function not found")
             continue
         without = analysis.derivations - {row.function}
-        reduced = scan.evaluate(keys, analysis.result, derivations=without, mapped=analysis.mapped)
+        reduced = scan.evaluate(
+            keys,
+            analysis.result,
+            derivations=without,
+            mapped=analysis.mapped,
+            resolved=analysis.resolved,
+        )
         flipped = [
             key.ident
             for key in keys
@@ -412,16 +480,156 @@ def test_derivations_exist_are_live_and_needed(analysis: Analysis) -> None:
     assert not problems, "\n".join(problems)
 
 
-def test_tool_modules_exist_and_hold_reads(analysis: Analysis) -> None:
+def test_extra_tool_modules_are_real_and_not_already_tools(analysis: Analysis) -> None:
     problems = []
-    seen_modules = {site.module for site in analysis.result.sites if site.kind == "tool"}
-    for name, reason in allow.TOOL_MODULES:
+    for name, reason in allow.EXTRA_TOOL_MODULES:
         if name not in analysis.index.modules:
             problems.append(f"{name}: module not found")
         elif len(reason.strip()) < MIN_REASON_LENGTH:
             problems.append(f"{name}: reason missing or too short")
-        elif name not in seen_modules:
-            problems.append(f"{name}: reads no watched key; remove it from TOOL_MODULES")
+        elif modules.is_tool_name(name):
+            problems.append(f"{name}: the name already marks a tool; remove the row")
+    assert not problems, "\n".join(problems)
+
+
+def test_module_classes_partition_the_source_and_tool_names_never_count(
+    analysis: Analysis,
+) -> None:
+    classes = analysis.classes
+    everything = set(analysis.index.modules)
+    parts = (classes.runtime, classes.tools, classes.unreachable)
+    assert set().union(*parts) == everything
+    assert sum(len(part) for part in parts) == len(everything), "a module is in two classes"
+    assert classes.entry <= classes.runtime
+    assert classes.entry, "no production entry point was found"
+    named = {name for name in everything if modules.is_tool_name(name)}
+    assert named, "no smoke, probe, qualification, parity or comparison module found"
+    assert not named & classes.runtime, (
+        f"tool-named modules counted as runtime: {named & classes.runtime}"
+    )
+    assert named <= classes.tools
+
+
+def test_unreachable_modules_are_reviewed_exactly(analysis: Analysis) -> None:
+    """F1: an unimported module never counts; a new one needs a review row."""
+
+    computed = {name.removeprefix("image_correction.") for name in analysis.classes.unreachable}
+    reviewed = {name for name, _ in allow.REVIEWED_UNREACHABLE}
+    assert len(reviewed) == len(allow.REVIEWED_UNREACHABLE), "duplicate reviewed module"
+    assert computed == reviewed, (
+        f"unreviewed unreachable modules: {sorted(computed - reviewed)}; "
+        f"reviewed but now reachable or gone: {sorted(reviewed - computed)}"
+    )
+    assert all(len(reason.strip()) >= MIN_REASON_LENGTH for _, reason in allow.REVIEWED_UNREACHABLE)
+
+
+def test_the_load_bearing_runtime_modules_are_reached(analysis: Analysis) -> None:
+    """Canaries for the import walk: the listeners and the correction runtime are runtime."""
+
+    reached = {name.removeprefix("image_correction.") for name in analysis.classes.runtime}
+    missing = {
+        "config",
+        "cli",
+        "correction_runtime",
+        "managed_service_server",
+        "qwen_service",
+        "editor_service",
+        "knowledge_runtime",
+    } - reached
+    assert not missing, f"the import walk lost runtime modules: {sorted(missing)}"
+
+
+def _real_class(qualified: str) -> type | None:
+    module, _, name = qualified.rpartition(".")
+    found = getattr(importlib.import_module(module), name, None)
+    return found if isinstance(found, type) else None
+
+
+def test_every_validated_model_is_a_scanned_root_or_a_skipped_root(analysis: Analysis) -> None:
+    """F3: search the ``model_validate`` and ``load_*`` sites for roots nobody scanned."""
+
+    scanned = set(analysis.tree.classes)
+    skipped = [name for name, _ in allow.SKIPPED_ROOTS]
+    unlisted = []
+    covered: set[str] = set()
+    for qualified, validating in modules.discover_validated_classes(analysis.index).items():
+        real = _real_class(qualified)
+        if real is None or not issubclass(real, BaseModel):
+            continue
+        if f"{real.__module__}.{real.__qualname__}" in scanned:
+            continue
+        relative = qualified.removeprefix("image_correction.")
+        hits = [name for name in skipped if relative == name or relative.startswith(name + ".")]
+        covered.update(hits)
+        if not hits:
+            unlisted.append(f"{relative} (validated in {', '.join(validating)})")
+    assert not unlisted, (
+        "a pydantic model that src validates from data is neither a scanned root "
+        "(allowlist EXTRA_ROOTS) nor a reviewed skipped root (SKIPPED_ROOTS):\n  "
+        + "\n  ".join(unlisted)
+    )
+    unused = [name for name in skipped if name not in covered and "(" not in name]
+    assert not unused, f"skipped roots that no src model matches: {unused}"
+
+
+def test_extra_roots_are_validated_by_a_discovered_loader(analysis: Analysis) -> None:
+    found = modules.discover_validated_classes(analysis.index)
+    for _label, module_name, class_name in allow.EXTRA_ROOTS:
+        assert f"{module_name}.{class_name}" in found, f"{class_name} is validated by no src loader"
+
+
+def _names_entry(module: scan.ModuleInfo, entry: str) -> bool:
+    """Whether the module names the entry, also as the tail of an f-string key ``...:entry``."""
+
+    return scan.mentions_token(module, module.tree, entry) or any(
+        isinstance(node, ast.Constant)
+        and isinstance(node.value, str)
+        and node.value.endswith(f":{entry}")
+        for node in ast.walk(module.tree)
+    )
+
+
+def test_resolved_entries_are_read_by_a_runtime_consumer(analysis: Analysis) -> None:
+    """F2: a key stored by ``resolve_runtime_settings`` counts while runtime reads it."""
+
+    config_module = analysis.index.modules["image_correction.config"]
+    resolver = scan.find_function(analysis.index, config_module, "resolve_runtime_settings")
+    keys = analysis.tree.keys()
+    without = scan.evaluate(
+        keys, analysis.result, derivations=analysis.derivations, mapped=analysis.mapped
+    )
+    problems = []
+    seen: set[str] = set()
+    for ident, output, entry, consumer, reason in allow.RESOLVED_ENTRIES:
+        key = analysis.by_ident.get(ident)
+        if ident in seen:
+            problems.append(f"{ident}: duplicate resolved row")
+        seen.add(ident)
+        if len(reason.strip()) < MIN_REASON_LENGTH:
+            problems.append(f"{ident}: reason missing or too short")
+        if key is None:
+            problems.append(f"{ident}: not a key of any scanned profile model")
+            continue
+        if without[key].effective:
+            problems.append(f"{ident}: effective without the row; remove it")
+        if ident in _exempt_by_key():
+            problems.append(f"{ident}: both resolved and exempt")
+        if not any(
+            site.function == "resolve_runtime_settings" and site.module == config_module.name
+            for site in analysis.verdicts[key].sites
+        ):
+            problems.append(f"{ident}: resolve_runtime_settings does not read it")
+        if entry and not _names_entry(config_module, entry):
+            problems.append(f"{ident}: config.py never names the entry {entry!r}")
+        module = scan.module_for_file(analysis.index, consumer)
+        if module is None or module.name not in analysis.classes.runtime:
+            problems.append(f"{ident}: consumer {consumer} is not a runtime module")
+            continue
+        if not scan.mentions_token(module, module.tree, output):
+            problems.append(f"{ident}: {consumer} never reads the output {output!r}")
+        if entry and not scan.mentions_token(module, module.tree, entry):
+            problems.append(f"{ident}: {consumer} never names the entry {entry!r}")
+    assert resolver is not None, "resolve_runtime_settings not found"
     assert not problems, "\n".join(problems)
 
 
