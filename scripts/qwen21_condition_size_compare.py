@@ -29,6 +29,12 @@ from image_correction.config import LocalEditorSettings, load_runtime_settings
 from image_correction.contracts import ImageSize
 from image_correction.editor_service import editor_resource_envelope_from_settings
 from image_correction.flux2_smoke import _resources_returned
+from image_correction.gpu_preflight import (
+    RunBinding,
+    add_preflight_argument,
+    enforce_preflight,
+    runtime_gpu_ids,
+)
 from image_correction.local_editor import EditorWorkItem
 from image_correction.qwen21_editor import Qwen21ReferenceEditBackend, _SizedImage
 from image_correction.qwen21_qualification import (
@@ -376,6 +382,9 @@ def main(argv: list[str] | None = None) -> int:
         parser.add_argument(f"--{name}")
     parser.add_argument("--seed", type=int)
     parser.add_argument("--sample-interval-seconds", type=positive_interval)
+    # Not argparse-required: --preflight-size is a CPU-only lookup; the GPU mode refuses a
+    # missing profile by name below.
+    add_preflight_argument(parser, required=False)
     arguments = parser.parse_args(argv)
     if arguments.preflight_size:
         try:
@@ -405,6 +414,20 @@ def main(argv: list[str] | None = None) -> int:
         .is_relative_to(Path(__file__).resolve().parents[1] / "src")
     ):
         raise ValueError("comparison import origin differs from the selected checkout")
+    # Step 1 of every GPU run (decision 337(2)): before any compute child starts.
+    refused = enforce_preflight(
+        arguments.project_root,
+        arguments.preflight_profile,
+        RunBinding(
+            "qwen21_condition_size_compare",
+            (arguments.config,),
+            (arguments.output_directory,),
+            groups=("editor_local",),
+            gpu_ids=runtime_gpu_ids(arguments.project_root, (arguments.config,), ("editor_local",)),
+        ),
+    )
+    if refused is not None:
+        return refused
     report = compare(arguments)
     return 0 if report["status"] == "completed" else 1
 

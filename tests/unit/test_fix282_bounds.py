@@ -115,8 +115,14 @@ def test_the_placement_constants_stay_equal_to_the_runtime_ones() -> None:
 def test_a_correction_runtime_must_state_its_edit_rounds() -> None:
     data = payload()
     assert data["execution"]["max_edit_rounds"] == 2
+    # The single-valued protocol key may be omitted; a setting may not.
+    del data["execution"]["strategy"]
+    assert RuntimeSettings.model_validate(data).execution.max_edit_rounds == 2
     del data["execution"]["max_edit_rounds"]
-    with pytest.raises(ValueError, match="execution profile must declare every setting explicitly"):
+    with pytest.raises(
+        ValueError,
+        match="execution profile must declare every setting explicitly; missing: max_edit_rounds",
+    ):
         RuntimeSettings.model_validate(data)
     data["execution"]["max_edit_rounds"] = 1
     assert RuntimeSettings.model_validate(data).execution.max_edit_rounds == 1

@@ -108,6 +108,7 @@ from image_correction.verification_contracts import (
 )
 from image_correction.vlm_selection import identity_digest
 from scripts import count_verifier_qualification as script
+from tests.unit.gpu_preflight_support import DOUBLE_PROFILE, preflight_gate_passes
 
 EXAMPLE_SET = "configs/evaluation/count-verifier-set.example.json"
 REPORT = "runs/count/report.json"
@@ -1766,8 +1767,10 @@ def test_the_script_runs_the_registered_set_and_prints_the_bound_digest(
         "qwen_visual_verifier_from_settings",
         lambda _resolved: (ScriptedVerifier(truth, lies=lies), transport),
     )
+    preflight_gate_passes(monkeypatch, script)
     argv = ["--project-root", str(project_tmp), "run", "--config", "configs/qual.yaml"]
     argv += ["--set", "data/set.json", "--output", REPORT, "--concurrency", "2", "--confirm-live"]
+    argv += ["--preflight-profile", DOUBLE_PROFILE]
     # R-256: a route other than the profile's is refused before any call or file.
     assert script.main([*argv, "--route", "sam"]) == 2
     assert "not the configured count_verification.route vlm" in capsys.readouterr().err
@@ -1792,6 +1795,7 @@ def test_the_script_refuses_without_confirmation_or_an_unregistered_set(
 ) -> None:
     argv = ["--project-root", str(project_tmp), "run", "--config", "configs/qual.yaml"]
     argv += ["--set", "data/set.json", "--output", REPORT, "--concurrency", "1", "--route", "vlm"]
+    argv += ["--preflight-profile", DOUBLE_PROFILE]
     assert script.main(argv) == 2
     assert "--confirm-live" in capsys.readouterr().err
     assert script.main(["--project-root", str(ROOT), "digest", "--set", EXAMPLE_SET]) == 2

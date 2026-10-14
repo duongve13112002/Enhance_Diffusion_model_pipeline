@@ -28,6 +28,7 @@ from pydantic import (
 )
 
 from image_correction.contracts import Sha256Digest
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 from image_correction.sam_mask_rle import RunLengthMask
 
 DUMP_SCHEMA: Final = "sam-count-dump/1"
@@ -232,7 +233,9 @@ def _no_constant(_name: str) -> Any:
 
 
 def _parse_line(line: bytes) -> BaseModel:
-    document = json.loads(line.decode("utf-8"), parse_constant=_no_constant)
+    document = loads_bounded(
+        line.decode("utf-8"), max_depth=MAX_STORED_JSON_DEPTH, parse_constant=_no_constant
+    )
     if not isinstance(document, dict):
         raise ValueError("a dump line is a JSON object")
     kind = document.get("type")

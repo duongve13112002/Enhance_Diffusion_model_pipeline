@@ -86,6 +86,10 @@ def test_every_tracked_runtime_profile_declares_the_key() -> None:
         # Generation-jobs HTTP client settings for the driver (R3-CORRECT-HTTP), not a profile.
         "r3-gen-8gb-correction-client.example.yaml",
     }
+    # Tool documents name their own schema (a runtime profile declares none): the SAM 3
+    # dump/recount settings (R3-SAM-COUNT-SWEEP) and the live-run preflight profiles
+    # (R3-GPU-PREFLIGHT). Any other declared schema is still swept.
+    tool_schemas = {"sam-count-sweep-profile/1", "gpu-preflight-profile/1"}
     profiles = [
         path
         for path in sorted((ROOT / "configs").rglob("*.yaml"))
@@ -94,12 +98,16 @@ def test_every_tracked_runtime_profile_declares_the_key() -> None:
         and path.parent.name != "overlays"
         and not path.name.endswith(".local.yaml")
     ]
-    assert len(profiles) >= 25
+    swept = 0
     for path in profiles:
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+        if raw.get("schema") in tool_schemas:
+            continue
+        swept += 1
         assert "vlm_diagnostic" in raw, path.name
         if path.name != "dev.yaml":
             assert raw["vlm_diagnostic"] is None, path.name
+    assert swept >= 25
 
 
 def test_omitting_the_key_fails_at_load(tmp_path: Path) -> None:

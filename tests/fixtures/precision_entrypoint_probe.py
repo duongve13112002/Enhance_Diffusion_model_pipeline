@@ -17,7 +17,6 @@ from uuid import uuid4
 import image_correction
 from image_correction import resources as r
 from image_correction.config import RuntimeSettings, load_runtime_settings
-from tests.config_factories import make_flux2_backend_config
 
 faulthandler.enable()
 ROOT = Path(__file__).resolve().parents[2]
@@ -110,8 +109,12 @@ if entrypoint in ("embedding_server", "knowledge_server", "cli"):
             from image_correction import embedding_server as server
 
             runtime = server.assemble_knowledge_runtime_settings(resolved)
+            # declaration=None: the double holds no gpu-lease/2 declaration to retract.
             server.compose_managed_embedding_service = lambda *args: SimpleNamespace(
-                app=None, api_settings=runtime.managed_embedding_api, security=security
+                app=None,
+                api_settings=runtime.managed_embedding_api,
+                security=security,
+                declaration=None,
             )
             server.run_listener = listener
 
@@ -122,7 +125,7 @@ if entrypoint in ("embedding_server", "knowledge_server", "cli"):
 
             runtime = server.assemble_knowledge_runtime_settings(resolved)
             server.compose_curator_service = lambda *args, **kwargs: SimpleNamespace(
-                app=None, api_settings=runtime.api, security=security
+                app=None, api_settings=runtime.api, security=security, declaration=None
             )
             server.run_listener = listener
 
@@ -396,6 +399,7 @@ elif entrypoint in {"editor_smoke", "flux2_smoke"}:
     from PIL import Image
 
     from image_correction import editor_smoke, flux2_smoke
+    from tests.config_factories import make_flux2_backend_config
     from tests.unit.test_local_editor import backend_config
 
     output = ROOT / "runs" / ("precision-startup-" + uuid4().hex)

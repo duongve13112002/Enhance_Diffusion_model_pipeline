@@ -15,7 +15,6 @@ from PIL import Image
 
 import image_correction
 from image_correction import resources as r
-from tests.config_factories import make_runtime_settings
 
 faulthandler.enable()
 ROOT = Path(__file__).resolve().parents[2]
@@ -46,7 +45,11 @@ if case == "sam3_parity":
         VerificationSettings,
         resolve_runtime_settings,
     )
-    from tests.config_factories import managed_segmentation_settings, verification_settings
+    from tests.config_factories import (
+        make_runtime_settings,
+        managed_segmentation_settings,
+        verification_settings,
+    )
 
     segmentation = managed_segmentation_settings()
     segmentation = type(segmentation).model_validate(

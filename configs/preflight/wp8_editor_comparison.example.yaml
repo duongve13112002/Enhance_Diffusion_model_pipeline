@@ -1,0 +1,23 @@
+# R3-GPU-PREFLIGHT (decision 337(2); R-254, R-255): preflight profile for the wp8_editor_comparison run.
+# Field documentation: configs/preflight/sam_count_dump.example.yaml. Copy and edit per run; the
+# entry point refuses a profile whose runtime_profiles, outputs or gpu_ids differ from its run.
+#   python scripts/gpu_preflight.py --project-root . --run wp8_editor_comparison --profile configs/preflight/wp8_editor_comparison.example.yaml
+schema: gpu-preflight-profile/1
+enabled: true
+run_kind: wp8_editor_comparison
+runtime_profiles:
+  - configs/evaluation/wp8-sdxl.local.yaml
+  - configs/evaluation/wp8-flux2.local.yaml
+artifact_groups:
+  - sam3
+  - editor_local
+artifact_check: full
+outputs: []
+required_credentials: []
+gpu:
+  gpu_ids: [0]
+  lease_directory: .tmp/gpu-leases
+  nvidia_smi: required
+  nvidia_smi_timeout_seconds: 10.0
+  max_used_memory_mib: 1024
+  allowed_resident_processes: []
