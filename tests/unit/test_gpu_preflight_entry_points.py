@@ -13,7 +13,9 @@ import ast
 import asyncio
 import importlib.util
 import json
+import shutil
 import sys
+import uuid
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -181,13 +183,14 @@ def _must_not_run(name: str) -> Any:
 def test_generation_batch_measure_refuses_without_a_profile_before_any_load(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    gate = f"runs/gate-test-{uuid.uuid4().hex}"
     script = _load("gpu_gate_batch_measure", SCRIPTS / "generation_batch_measure.py")
     monkeypatch.setattr(script, "load_runtime_settings", _must_not_run("load_runtime_settings"))
     monkeypatch.setattr(script, "AsyncImageGenerationClient", _must_not_run("client"))
     arguments = SimpleNamespace(
         project_root=str(ROOT),
         config="configs/qwen-image-2-1.example.yaml",
-        output="runs/gate-test/measure.json",
+        output=f"{gate}/measure.json",
         preflight_profile=None,
     )
     assert asyncio.run(script.run(arguments)) == gpu_preflight.EXIT_REFUSED
@@ -195,19 +198,20 @@ def test_generation_batch_measure_refuses_without_a_profile_before_any_load(
     arguments.preflight_profile = MISSING_PROFILE
     assert asyncio.run(script.run(arguments)) == gpu_preflight.EXIT_REFUSED
     assert "preflight_profile_unreadable" in capsys.readouterr().err
-    assert not (ROOT / "runs" / "gate-test").exists()
+    assert not (ROOT / gate).exists()
 
 
 def test_qwen21_generation_smoke_refuses_without_a_profile_and_creates_nothing(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    gate = f"runs/gate-test-{uuid.uuid4().hex}"
     script = _load("gpu_gate_qwen21_smoke", SCRIPTS / "qwen21_generation_smoke.py")
     monkeypatch.setattr(script, "load_runtime_settings", _must_not_run("load_runtime_settings"))
     monkeypatch.setattr(script, "AsyncImageGenerationClient", _must_not_run("client"))
     arguments = SimpleNamespace(
         project_root=str(ROOT),
         config=["configs/qwen-image-2-1.example.yaml"],
-        output="runs/gate-test/smoke",
+        output=f"{gate}/smoke",
         prompt="x",
         enhanced_prompt=None,
         generator=None,
@@ -216,16 +220,16 @@ def test_qwen21_generation_smoke_refuses_without_a_profile_and_creates_nothing(
     )
     assert asyncio.run(script.run(arguments)) == gpu_preflight.EXIT_REFUSED
     assert "preflight_profile_required" in capsys.readouterr().err
-    assert not (ROOT / "runs" / "gate-test").exists()
+    assert not (ROOT / gate).exists()
 
 
 def test_condition_size_compare_refuses_the_gpu_mode_without_a_profile_by_name(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], project_tmp: Path
 ) -> None:
     script = _load("gpu_gate_condition_size", SCRIPTS / "qwen21_condition_size_compare.py")
     monkeypatch.setattr(script, "compare", _must_not_run("compare"))
     gpu_mode = [
-        "--project-root", str(ROOT),
+        "--project-root", str(_isolated_root(project_tmp)),
         "--config", "configs/qwen-image-2-1.example.yaml",
         "--route-id", "r",
         "--source", "runs/x.png",
@@ -242,7 +246,7 @@ def test_condition_size_compare_refuses_the_gpu_mode_without_a_profile_by_name(
 
 
 def test_sam_count_dump_refuses_without_a_profile_before_the_runtime_profile_is_read(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], project_tmp: Path
 ) -> None:
     import image_correction.config as config
     import image_correction.sam_count_dump as dump
@@ -251,7 +255,7 @@ def test_sam_count_dump_refuses_without_a_profile_before_the_runtime_profile_is_
     monkeypatch.setattr(config, "load_runtime_settings", _must_not_run("load_runtime_settings"))
     monkeypatch.setattr(dump, "run_dump", _must_not_run("run_dump"))
     common = [
-        "--project-root", str(ROOT),
+        "--project-root", str(_isolated_root(project_tmp)),
         "--config", "configs/evaluation/r3-sam-count-sweep.example.yaml",
         "--confirm-live",
     ]  # fmt: skip
@@ -400,6 +404,19 @@ def test_the_preflight_refuses_a_non_empty_count_set_output_unless_resume_names_
 # --- the standalone script --------------------------------------------------------------------
 
 
+def _isolated_root(project_tmp: Path) -> Path:
+    """A throwaway project root holding only the tracked ``configs/`` tree.
+
+    The standalone script checks fresh outputs, key files and paths under its project root, so
+    running it on the repository would read whatever evidence a checkout holds (``runs/``,
+    ``models/``, ``.tmp``): the result must not depend on that state.
+    """
+
+    root = project_tmp / "isolated"
+    shutil.copytree(ROOT / "configs", root / "configs")
+    return root
+
+
 def _with_doubles(monkeypatch: pytest.MonkeyPatch, **changes: Any) -> None:
     """Labelled doubles for the artifact, GPU and lease probes; every other check is real."""
 
@@ -427,7 +444,10 @@ def _with_doubles(monkeypatch: pytest.MonkeyPatch, **changes: Any) -> None:
     ],
 )
 def test_the_script_passes_a_tracked_example_profile_with_test_doubles(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], kind: str
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    project_tmp: Path,
+    kind: str,
 ) -> None:
     from image_correction.gpu_preflight_profile import load_preflight_profile as load
 
@@ -436,18 +456,20 @@ def test_the_script_passes_a_tracked_example_profile_with_test_doubles(
         assert not name.endswith(".local.yaml"), "this example must use a tracked profile"
     _with_doubles(monkeypatch)
     script = _load("gpu_preflight_script", SCRIPTS / "gpu_preflight.py")
-    code = script.main(["--project-root", str(ROOT), "--profile", example, "--run", kind])
+    root = _isolated_root(project_tmp)
+    code = script.main(["--project-root", str(root), "--profile", example, "--run", kind])
     out = capsys.readouterr().out
     assert code == 0, out
     assert "PREFLIGHT PASS" in out and f"run={kind}" in out and "FAIL" not in out
 
 
 def test_the_script_exits_non_zero_and_names_each_failed_check(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], project_tmp: Path
 ) -> None:
     script = _load("gpu_preflight_script_fail", SCRIPTS / "gpu_preflight.py")
     example = "configs/preflight/r3_e2e_count_sets.example.yaml"
-    arguments = ["--project-root", str(ROOT), "--profile", example, "--run", "r3_e2e_count_sets"]
+    root = _isolated_root(project_tmp)
+    arguments = ["--project-root", str(root), "--profile", example, "--run", "r3_e2e_count_sets"]
     _with_doubles(monkeypatch, lease=GpuLeaseConflictError("held"))
     assert script.main(arguments) == gpu_preflight.EXIT_REFUSED
     out = capsys.readouterr().out
