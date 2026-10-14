@@ -43,13 +43,15 @@ class ClaudeVisualEscalationBinding:
 
     ``role`` is ``verification`` for a decision-236 escalation and ``count`` for the primary
     Claude count route (R-256, trigger ``primary_count_route``); the client refuses any
-    other pairing of role and trigger.
+    other pairing of role and trigger. ``role_cap`` caps the job's calls of that role
+    inside the ledger reservation (the count route's per-job cap, decision 318(1)).
     """
 
     controller: ClaudeEscalationController
     job_id: str
     trigger: ClaudeEscalationTrigger
     role: Literal["verification", "count"]
+    role_cap: int | None = None
 
 
 def claude_stage_request(
@@ -137,7 +139,11 @@ class ClaudeVisualVerifierTransport:
                 await self._client.complete(request, dict)
                 if escalation is None
                 else await escalation.controller.complete(
-                    request, dict, job_id=escalation.job_id, trigger=escalation.trigger
+                    request,
+                    dict,
+                    job_id=escalation.job_id,
+                    trigger=escalation.trigger,
+                    role_cap=escalation.role_cap,
                 )
             )
             response = OwnedRawResponse(

@@ -3301,6 +3301,17 @@ Decisions 287a, 290, 291, 297a (R-193..R-195, R-235, R-050, R-248). Settings: [R
 
 - **Approved models (316(3), N088 G5):** `claude.approved_model_ids` (required) replaces the escalation `model_id` Literal; the client, escalation and count models must each be approved and priced. Committed profiles: `[claude-haiku-5-5]`, so behaviour is unchanged. The CLAUDE.md section 10 wording "Claude Haiku 5.5 escalation" is the PM's to reconcile with 316(3).
 - **Count role (318(1)):** `claude.escalation.roles.count` with the ledger role `count`, labelled only `primary_count_route`. The pairing (CR6) is refused in the client before reservation, in the controller and in `settle`. The decision-236 triggers never route it, and a count-only escalation needs no trigger. Rejected alternative: a separate count ledger, which would duplicate the decision-321/322 caps.
-- **Attest scope:** `COUNT_ATTEST_READER_ROUTES = {vlm}`; `use: attest` with another route is refused at load until its production reader lands (slice 2a qualifies Claude only).
+- **Attest scope:** `COUNT_ATTEST_READER_ROUTES = {vlm}`; `use: attest` with another route is refused at load until its production reader lands (slice 2a qualifies Claude only). Slice 2b adds `claude`, below.
+
+## 2026-10-14 R3-COUNT-ROUTES slice 2b: the Claude count reader in correction F4 (R-256, R-073; decisions 309, 318(1), 321; pending PM acceptance)
+
+- **Shape:** one call per COUNT row in the qualification's exact `trial_request` shape. Production equals what the report measured. Rejected: one call with every row, which the qualification never measured.
+- **Per-job cap:** `role_cap` is checked inside the same ledger transaction as the escalation caps, so concurrent jobs cannot overrun it. A pre-check refuses a job whose calls left cannot read every row, because a partial reading never attests and would only spend budget.
+- **Binding:** the request id covers job, editor route, candidate and row, so equal bytes from another route never reuse a ledger call id. The planner ids are the job's verifier provenance; they set only the provenance relation, never the prompt.
+- **Scope (309):** T2 removals, multi-entity rows and generation never attest under `claude`.
+- **Residual:**
+  - Raw Claude count evidence stays in the reader's in-memory evidence store; it is not persisted as a job artifact.
+  - The claude readings are not stored with the disposition; only their reason codes are.
+  - Detail: [task](tasks/R3_COUNT_ROUTES_TASK.md).
 - **Flaw 4 preflight:** `ClaudeCallLedger.escalation_batch_capacity` uses the same SQL and windows as `reserve_escalation` plus the USD guard at the summed worst case, each priced from the trial's own rendered request. The runner refuses (exit 2) before the first call; `--concurrency` defaults to 1 for `claude`; a refused call mid-run stops it with no report (`CountRouteStopError`). Decision 321: 190 trials fit a 270 day cap with 75 spent (tested).
 - Audit, mutants, remainder (production Claude reader, SAM, agreement, source counters): [task](tasks/R3_COUNT_ROUTES_TASK.md).

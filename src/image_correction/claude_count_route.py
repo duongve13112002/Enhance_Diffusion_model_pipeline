@@ -109,9 +109,11 @@ def claude_count_verifier_settings(settings: RuntimeSettings) -> VisualVerifierS
 class ClaudeCountReader:
     """One labelled Claude count reading per request (``VisualVerifier.verify_live`` shape).
 
-    ``job_id_of`` names the ledger job of a request, so the per-job cap holds per job. A
-    budget refusal raises ``ClaudeCountBudgetRefusedError``; every other failure is the
-    verifier's ``VisualVerifierError`` (no reading).
+    ``job_id_of`` names the ledger job of a request (``verify_for_job`` names it directly),
+    so the per-job caps hold per job: the escalation budget's and ``max_calls_per_job``
+    (``count_verification.claude``) on this job's count calls, both checked inside the
+    ledger reservation. A budget refusal raises ``ClaudeCountBudgetRefusedError``; every
+    other failure is the verifier's ``VisualVerifierError`` (no reading).
     """
 
     def __init__(
@@ -122,9 +124,12 @@ class ClaudeCountReader:
         settings: VisualVerifierSettings,
         evidence_store: VisualEvidenceStore,
         job_id_of: Callable[[VisualVerificationRequest], str],
+        max_calls_per_job: int,
     ) -> None:
         if not controller.allows(CLAUDE_COUNT_ROLE):
             raise ValueError("the Claude count role is not enabled by the profile")
+        if type(max_calls_per_job) is not int or max_calls_per_job < 1:
+            raise ValueError("the Claude count per-job cap must be a positive integer")
         if (
             settings.verifier_provider_id != "claude-api"
             or settings.verifier_model_id != controller.model_id
@@ -136,24 +141,51 @@ class ClaudeCountReader:
         self._settings = settings
         self._evidence = evidence_store
         self._job_id_of = job_id_of
+        self._max_calls_per_job = max_calls_per_job
 
     @property
     def settings(self) -> VisualVerifierSettings:
         return self._settings
 
-    def _binding(self, request: VisualVerificationRequest) -> ClaudeVisualEscalationBinding:
+    @property
+    def max_calls_per_job(self) -> int:
+        return self._max_calls_per_job
+
+    def calls_spent(self, job_id: str) -> int:
+        """The job's count calls already counted toward ``max_calls_per_job`` (read-only)."""
+
+        return self._controller.ledger.escalation_role_calls(job_id, CLAUDE_COUNT_ROLE)
+
+    def _binding(self, job_id: str) -> ClaudeVisualEscalationBinding:
         return ClaudeVisualEscalationBinding(
-            self._controller, self._job_id_of(request), CLAUDE_COUNT_TRIGGER, CLAUDE_COUNT_ROLE
+            self._controller,
+            job_id,
+            CLAUDE_COUNT_TRIGGER,
+            CLAUDE_COUNT_ROLE,
+            self._max_calls_per_job,
         )
 
     async def verify_live(
         self, request: VisualVerificationRequest, *, deadline_monotonic: float | None = None
     ) -> VerificationReport:
+        return await self.verify_for_job(
+            request, job_id=self._job_id_of(request), deadline_monotonic=deadline_monotonic
+        )
+
+    async def verify_for_job(
+        self,
+        request: VisualVerificationRequest,
+        *,
+        job_id: str,
+        deadline_monotonic: float | None = None,
+    ) -> VerificationReport:
+        """One labelled count reading charged to ``job_id``."""
+
         transport = ClaudeVisualVerifierTransport(
             self._controller.client,
             self._evidence,
             allow_cloud=True,
-            escalation=self._binding(request),
+            escalation=self._binding(job_id),
         )
         try:
             verifier = VisualVerifier(self._root, self._settings, transport)
@@ -182,7 +214,7 @@ class ClaudeCountReader:
         calls: list[ClaudeUsdCall] = []
         for request in requests:
             stage = claude_stage_request(
-                verifier.build_observation_call(request), self._binding(request)
+                verifier.build_observation_call(request), self._binding(self._job_id_of(request))
             )
             _, receipt = client.prepare(stage, escalation=True)
             upper = receipt["input_tokens_upper_bound"]
@@ -244,7 +276,17 @@ def claude_count_reader_from_settings(
         settings=settings,
         evidence_store=evidence_store or VisualEvidenceStore(),
         job_id_of=job_id_of,
+        max_calls_per_job=claude_count_cap(resolved.settings),
     )
+
+
+def claude_count_cap(settings: RuntimeSettings) -> int:
+    """``count_verification.claude.max_calls_per_job`` (validated <= the escalation cap)."""
+
+    block = settings.count_verification
+    if block is None or block.claude is None:
+        raise ValueError("the claude count counter is not configured")
+    return block.claude.max_calls_per_job
 
 
 __all__ = [
@@ -252,6 +294,7 @@ __all__ = [
     "ClaudeCountBudgetRefusedError",
     "ClaudeCountReader",
     "budget_refusal",
+    "claude_count_cap",
     "claude_count_reader_from_settings",
     "claude_count_verifier_settings",
 ]

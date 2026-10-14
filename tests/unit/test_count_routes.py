@@ -430,8 +430,6 @@ def test_every_route_loads_for_qualification_and_never_attests(
 @pytest.mark.parametrize(
     ("changes", "message"),
     [
-        ({"route": "claude", "claude": CLAUDE},
-         "count route claude has no production reader in this build"),
         ({"route": "sam", "relative_count": {"method": "unverified"}},
          "count route sam has no production reader in this build"),
         ({"route": "agreement", "agreement": {"members": ["vlm", "sam"]},
@@ -451,6 +449,17 @@ def test_use_attest_is_refused_for_a_reader_this_build_lacks(
     assert block_now is not None and block_now.qualification is not None
     changed = with_block(settings, **changes)
     with pytest.raises(ConfigurationError, match=message):
+        resolve_runtime_settings(changed, project_tmp)
+
+
+def test_route_claude_attests_only_on_its_own_routes_report(project_tmp: Path) -> None:
+    # Slice 2b: the claude reader exists, so attest is no longer refused by build scope; the
+    # bound report is the vlm route's, so load refuses it by name (never mapped onto claude).
+    settings = bound_settings(load_runtime_settings(CLAUDE_PROFILE, ROOT).settings, project_tmp)
+    changed = with_block(settings, route="claude", claude=CLAUDE)
+    with pytest.raises(
+        ConfigurationError, match="the report qualified route vlm, not the configured route claude"
+    ):
         resolve_runtime_settings(changed, project_tmp)
 
 
@@ -712,3 +721,27 @@ def test_an_agreement_route_is_labelled_with_its_members() -> None:
     assert labels["count_route"] == "agreement(vlm+claude):qualify_only"
     assert labels["relative_count"] == "cross_check:sam"
     assert method_labels(with_block(dev(), **ROUTE_NONE))["count_route"] == "none"
+
+
+@pytest.mark.parametrize("revision", ["OBSERVATION_VERIFY_V04", "generation"])
+def test_generation_never_attests_under_the_claude_route(revision: str) -> None:
+    # Decision 309 (slice 2b): the claude qualification measured the SOURCE + CANDIDATE edit
+    # shape; a generation row is read by the generation verifier, never by the claude counter,
+    # so no claude qualification admits it, even one naming the generation revision.
+    _, report = _verdict(None)
+    prompt_revision = report.provenance.prompt_revision if revision == "generation" else revision
+    gate = GenerationCountGate(
+        "qualified_route",
+        "claude",
+        _generation_route(
+            report,
+            route_kind="claude",
+            provider_id="claude-api",
+            model_id="claude-haiku-5-5",
+            kinds=(QualifiedKind("total", prompt_revision, 9),),
+        ),
+    )
+    verdict, _ = _verdict(gate)
+    assert not verdict.passed
+    assert verdict.status is FinalResultStatus.COMPLETED_UNVERIFIED
+    assert (verdict.count_basis, verdict.count_unattested) == ("qualified_route", 1)

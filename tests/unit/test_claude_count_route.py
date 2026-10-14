@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import hashlib
 import json
 import shutil
 from fractions import Fraction
@@ -31,6 +32,7 @@ from hypothesis import strategies as st
 from pydantic import ValidationError
 
 from image_correction.claude_call_ledger import (
+    ClaudeBudgetExhaustedError,
     ClaudeCallLedger,
     ClaudeLedgerError,
     EscalationBatchCapacity,
@@ -41,6 +43,7 @@ from image_correction.claude_count_route import (
     CLAUDE_COUNT_PROTOCOL,
     ClaudeCountBudgetRefusedError,
     ClaudeCountReader,
+    claude_count_cap,
     claude_count_verifier_settings,
 )
 from image_correction.claude_escalation import ClaudeEscalationController
@@ -138,6 +141,7 @@ def reader_for(
         settings=claude_count_verifier_settings(settings),
         evidence_store=VisualEvidenceStore(),
         job_id_of=lambda request: f"count-qual.{request.request_id}",
+        max_calls_per_job=claude_count_cap(settings),
     )
     return reader, ledger, fake
 
@@ -569,3 +573,65 @@ def test_a_local_route_still_names_its_concurrency(
     _script_project(project_tmp, document, count_set)
     assert script.main(_argv(project_tmp, "--route", "vlm")) == 2
     assert "--concurrency (1..64) is required" in json.loads(capsys.readouterr().err)["error"]
+
+
+# --- the per-job count cap (decision 318(1)): checked inside the ledger reservation -------------
+
+
+def _reserve(store: ClaudeCallLedger, call_id: str, job: str, role: str, cap: Any) -> Any:
+    budget = ClaudeSettings.model_validate(escalation_raw()).escalation.budget
+    digest = hashlib.sha256(call_id.encode()).hexdigest()
+    return store.reserve_escalation(call_id, digest, role, job, budget, USD_CALL, cap)
+
+
+def test_the_count_cap_holds_per_job_and_role_inside_the_reservation(project_tmp: Path) -> None:
+    store = ledger_at(project_tmp)
+    budget = ClaudeSettings.model_validate(escalation_raw()).escalation.budget
+    assert budget.max_calls_per_job > 2  # the role cap, not the job cap, refuses below
+    for index in range(2):
+        _reserve(store, f"count-{index}", "job-a", CLAUDE_COUNT_ROLE, 2)
+    assert store.escalation_role_calls("job-a", CLAUDE_COUNT_ROLE) == 2
+    with pytest.raises(ClaudeBudgetExhaustedError):
+        _reserve(store, "count-2", "job-a", CLAUDE_COUNT_ROLE, 2)
+    # Another job, and another role of the same job, are outside this cap.
+    _reserve(store, "count-b", "job-b", CLAUDE_COUNT_ROLE, 2)
+    _reserve(store, "planner-a", "job-a", "planner", None)
+    assert store.escalation_role_calls("job-a", "planner") == 1
+    assert store.escalation_role_calls("job-c", CLAUDE_COUNT_ROLE) == 0
+
+
+@pytest.mark.parametrize("cap", [0, -1, True, 1.5, "1"])
+def test_an_invalid_count_cap_is_refused_before_any_reservation(
+    project_tmp: Path, cap: Any
+) -> None:
+    store = ledger_at(project_tmp)
+    with pytest.raises(ClaudeLedgerError):
+        _reserve(store, "count-bad", "job-a", CLAUDE_COUNT_ROLE, cap)
+    assert store.escalation_role_calls("job-a", CLAUDE_COUNT_ROLE) == 0
+    with pytest.raises(ClaudeSetupError):
+        ClaudeEscalationTicket("job-a", CLAUDE_COUNT_TRIGGER, cap)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(("job", "role"), [("", CLAUDE_COUNT_ROLE), ("job-a", ""), (3, "count")])
+def test_the_role_call_count_refuses_invalid_arguments(
+    project_tmp: Path, job: Any, role: Any
+) -> None:
+    with pytest.raises(ClaudeLedgerError):
+        ledger_at(project_tmp).escalation_role_calls(job, role)
+
+
+def test_the_reader_binds_the_profiles_count_cap(project_tmp: Path) -> None:
+    count_set = registered(project_tmp, 1)
+    document = claude_document(count_set)
+    document["count_verification"]["claude"]["max_calls_per_job"] = 1
+    reader, _ledger, _fake = reader_for(project_tmp, runtime(document))
+    assert reader.max_calls_per_job == 1 and reader.calls_spent("job-a") == 0
+    with pytest.raises(ValueError, match="per-job cap"):
+        ClaudeCountReader(
+            reader._controller,
+            project_root=ROOT,
+            settings=reader.settings,
+            evidence_store=VisualEvidenceStore(),
+            job_id_of=lambda request: request.request_id,
+            max_calls_per_job=0,
+        )

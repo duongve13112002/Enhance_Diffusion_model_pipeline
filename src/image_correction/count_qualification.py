@@ -153,6 +153,8 @@ REQUIREMENT_ID: Final = "count"
 _BOUND_TOLERANCE: Final = 1e-9
 
 CountKind = Literal["total", "relative"]
+# Protocol-bound: the routes whose reading is one verifier call (``CountReading`` admission).
+VERIFIER_CALL_ROUTES: Final = frozenset({"vlm", "claude"})
 # The F4 prompt revision of each kind: a total is attested from a V04 call, a relative COUNT
 # or a T2 removal from a V06 call (both SOURCE rows, wire-identical, research question 3).
 KIND_REVISIONS: Final[Mapping[str, EditRevision]] = MappingProxyType(
@@ -1265,17 +1267,17 @@ class QualifiedCountRoute:
     def admits(self, provenance: CallProvenance, readings: Iterable[CountReading]) -> bool:
         """Whether every attested reading lies inside the qualification.
 
-        The route must be the local ``vlm`` route, the call the qualified provider and model
-        with no escalation; each reading's kind must be qualified at the call's prompt
-        revision, its total must be 1 up to the kind's qualified maximum, and its claim must
-        read in exactly a language set the report's trials read in (317(2)). No reading
-        admits nothing.
+        The route must read through one verifier call (``vlm``, or the labelled ``claude``
+        count call), the call the qualified provider and model with no escalation; each
+        reading's kind must be qualified at the call's prompt revision, its total must be 1
+        up to the kind's qualified maximum, and its claim must read in exactly a language
+        set the report's trials read in (317(2)). No reading admits nothing.
         """
 
         values = tuple(readings)
         if (
             not values
-            or self.route_kind != "vlm"
+            or self.route_kind not in VERIFIER_CALL_ROUTES
             or provenance.verifier_provider_id != self.provider_id
             or provenance.verifier_model_id != self.model_id
             or provenance.escalation is not None
@@ -1343,12 +1345,15 @@ def verified_route(settings: RuntimeSettings, project_paths: ProjectPaths) -> Qu
         )
     if not report.passed:
         raise CountQualificationError("the report verdict is failed")
+    # The reader whose call provenance the attested rows must carry: the verifier for vlm,
+    # the count model for claude (each equal field by field to the configured route).
+    provider_id, model_id = reader_identity(comparable_route(report))
     return QualifiedCountRoute(
         report_sha256=block.report_sha256,
         route_sha256=report.route_sha256,
         route_kind=kind,
-        provider_id=settings.verification.provider_id,
-        model_id=settings.verification.model_id,
+        provider_id=provider_id,
+        model_id=model_id,
         kinds=tuple(
             QualifiedKind(
                 kind=item.kind, prompt_revision=item.prompt_revision, max_count=item.max_count

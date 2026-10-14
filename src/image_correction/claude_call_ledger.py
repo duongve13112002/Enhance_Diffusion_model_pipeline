@@ -385,6 +385,7 @@ class ClaudeCallLedger:
         job_id: str,
         budget: ClaudeEscalationBudget,
         usd_call: ClaudeUsdCall,
+        role_cap: int | None = None,
     ) -> ClaudeReservation:
         """Reserve one escalation call against the call caps and the monthly USD guard.
 
@@ -393,6 +394,8 @@ class ClaudeCallLedger:
         can never jointly exceed a cap. ``no_response`` rows count toward none of the call
         caps. The monthly USD credit and the day's pacing allowance (decision 297c) are
         checked in the same transaction, from the same rows, before the insert.
+        ``role_cap`` also caps this job's calls of ``role`` (the count route's
+        ``count_verification.claude.max_calls_per_job``, decision 318(1)).
         """
 
         if (
@@ -403,6 +406,7 @@ class ClaudeCallLedger:
             or not _IDENTIFIER.fullmatch(job_id)
             or not isinstance(budget, ClaudeEscalationBudget)
             or not isinstance(usd_call, ClaudeUsdCall)
+            or not (role_cap is None or (type(role_cap) is int and role_cap >= 1))
         ):
             raise ClaudeLedgerError()
         now = self._now()
@@ -436,10 +440,14 @@ class ClaudeCallLedger:
                 f"AND (reserved_at IS NULL OR reserved_at > ?) AND state IN ({held})",
                 (since, *_ERROR_HELD_STATES),
             ).fetchone()[0]
+            role_spent = (
+                0 if role_cap is None else self._job_role_spent(connection, job_id, role, spend)
+            )
             if (
                 job_spent >= budget.max_calls_per_job
                 or day_spent >= budget.max_calls_per_day
                 or errors_held >= budget.max_api_errors
+                or (role_cap is not None and role_spent >= role_cap)
             ):
                 raise ClaudeBudgetExhaustedError()
             self._admit_usd(connection, budget.usd, zone, now, worst_case)
@@ -452,6 +460,33 @@ class ClaudeCallLedger:
             )
             self._record_admission(connection, call_id, usd_call)
             return reservation
+
+    @staticmethod
+    def _job_role_spent(connection: SqliteConnection, job_id: str, role: str, spend: str) -> int:
+        """The job's escalation calls of ``role`` that count toward a cap (as ``job_spent``)."""
+
+        return int(
+            connection.execute(
+                "SELECT COUNT(*) FROM claude_call_reservations WHERE purpose='escalation' "
+                f"AND job_id=? AND role=? AND state IN ({spend}) "
+                "AND call_id NOT IN (SELECT call_id FROM claude_escalation_resumed)",
+                (job_id, role, *_SPEND_STATES),
+            ).fetchone()[0]
+        )
+
+    def escalation_role_calls(self, job_id: str, role: ClaudeCallRole) -> int:
+        """Read-only: the job's escalation calls of ``role`` counted toward its role cap."""
+
+        if (
+            not isinstance(job_id, str)
+            or not _IDENTIFIER.fullmatch(job_id)
+            or role not in CLAUDE_ESCALATION_CALL_ROLES
+        ):
+            raise ClaudeLedgerError()
+        spend = ",".join("?" for _ in _SPEND_STATES)
+        with self._transaction() as connection:
+            self._check_rows(connection)
+            return self._job_role_spent(connection, job_id, role, spend)
 
     @staticmethod
     def _usd_bound(usd: ClaudeUsdBudget, usd_call: ClaudeUsdCall) -> tuple[tzinfo, Fraction]:

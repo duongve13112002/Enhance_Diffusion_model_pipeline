@@ -134,6 +134,7 @@ from .owned_service_events import run_listener
 
 if TYPE_CHECKING:
     from image_correction.correction_review_operator import CountSelector
+    from image_correction.count_route_reading import CountRouteReader
 
 # Protocol-bound: the correction API's liveness route stays reachable without the key.
 CORRECTION_PUBLIC_PATHS = frozenset({"/health/live"})
@@ -384,6 +385,7 @@ def correction_production_from_settings(
         store=store,
         routes=candidate_routes_from_runtime(resolved, callbacks),
         settings=candidate_settings_from_runtime(resolved),
+        count_reader=_count_route_reader(resolved),
     )
 
     def pre_review_check(plan: AuditPlan, invocation: CorrectionGateInvocation) -> bool | str:
@@ -600,6 +602,29 @@ def apply_production_app_extensions(context: ProductionAppContext) -> None:
         raise CorrectionProductionError("generation_entry_not_loaded")
     for name in sorted(_APP_EXTENSIONS):
         _APP_EXTENSIONS[name](context)
+
+
+def _count_route_reader(resolved: ResolvedRuntimeSettings) -> CountRouteReader | None:
+    """R-256: the reader of an attesting ``claude`` count route, else ``None``.
+
+    Inert until a job reads (no credential, no request). Production readings name their
+    job directly (``verify_for_job``), so the request-to-job mapping is never consulted.
+    """
+
+    block = resolved.settings.count_verification
+    if block is None or block.route != "claude" or block.use != "attest":
+        return None
+    from image_correction.claude_count_route import claude_count_reader_from_settings
+    from image_correction.count_route_reading import ClaudeCountRouteReader
+
+    def unbound_job(_request: object) -> str:
+        raise CorrectionProductionError("count route readings name their job explicitly")
+
+    try:
+        reader = claude_count_reader_from_settings(resolved, job_id_of=unbound_job)
+    except ValueError as error:
+        raise CorrectionProductionError(f"claude count route is not composable: {error}") from None
+    return ClaudeCountRouteReader(reader)
 
 
 def _preview_support_from_packet(

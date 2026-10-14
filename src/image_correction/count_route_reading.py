@@ -1,0 +1,309 @@
+"""Production readings of a count route other than the verifier (R-256; R3-COUNT-ROUTES).
+
+The ``vlm`` route reads its COUNT rows inside the job's own verification. The ``claude``
+route reads each COUNT row with its own labelled call in exactly the shape the qualification
+measured (``count_qualification.trial_request``: one COUNT row, the stored requirement text,
+the one bound ENTITY text, SOURCE and CANDIDATE images; a relative row also carries the
+stored method-B source count), so production equals what the report qualified.
+
+Fail closed: a reader returns readings or a closed refusal reason and never a status; the
+caller attests each reading with the same F4 functions as every other route
+(``attested_match``, ``relative_attested``) and the bound qualification
+(``QualifiedCountRoute.admits``). A refusal is never a pass.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Final, Protocol
+
+from image_correction.count_qualification import CountKind, trial_request
+
+if TYPE_CHECKING:
+    from image_correction.claude_count_route import ClaudeCountReader
+    from image_correction.correction_jobs import CorrectionJobStore
+    from image_correction.editor_contracts import ImagePayload
+    from image_correction.verification_contracts import VerificationReport
+    from image_correction.visual_verifier import VisualVerificationRequest
+
+# Protocol-bound closed reasons a route reading adds to an unverified exit (R-256, CR5).
+COUNT_ROUTE_CLAUDE_BUDGET_REFUSED: Final = "count_route_claude_budget_refused"
+COUNT_ROUTE_CLOUD_FORBIDDEN: Final = "count_route_cloud_forbidden"
+COUNT_ROUTE_CALL_FAILED: Final = "count_route_call_failed"
+COUNT_ROUTE_ROW_UNMEASURED: Final = "count_route_row_unmeasured"
+COUNT_ROUTE_REASONS: Final = frozenset(
+    {
+        COUNT_ROUTE_CLAUDE_BUDGET_REFUSED,
+        COUNT_ROUTE_CLOUD_FORBIDDEN,
+        COUNT_ROUTE_CALL_FAILED,
+        COUNT_ROUTE_ROW_UNMEASURED,
+    }
+)
+
+
+@dataclass(frozen=True, slots=True)
+class CountRouteRow:
+    """One COUNT requirement a route reads: a total, or a relative row with its stored M."""
+
+    requirement_id: str
+    kind: CountKind
+    text: str
+    entity: str
+    source_total: int | None = None
+
+    def __post_init__(self) -> None:
+        relative = self.kind == "relative"
+        if (
+            self.kind not in ("total", "relative")
+            or not isinstance(self.requirement_id, str)
+            or not self.requirement_id
+            or not isinstance(self.text, str)
+            or not self.text
+            or not isinstance(self.entity, str)
+            or not self.entity
+            or relative != (type(self.source_total) is int and self.source_total >= 1)
+            or (not relative and self.source_total is not None)
+        ):
+            raise ValueError("count route row is invalid")
+
+
+@dataclass(frozen=True, slots=True)
+class CountRouteReading:
+    """One route call: the row it read, the exact request sent and the report returned."""
+
+    row: CountRouteRow
+    request: VisualVerificationRequest
+    report: VerificationReport
+
+
+@dataclass(frozen=True, slots=True)
+class CountRouteReadings:
+    """Every row read, or a closed refusal reason (then the readings never attest)."""
+
+    readings: tuple[CountRouteReading, ...]
+    refusal: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.refusal is not None and self.refusal not in COUNT_ROUTE_REASONS:
+            raise ValueError("count route refusal reason is invalid")
+
+
+class CountRouteReader(Protocol):
+    """A count route that reads COUNT rows with its own calls (not the job's verifier)."""
+
+    @property
+    def route_kind(self) -> str: ...
+
+    async def read(
+        self,
+        *,
+        job_id: str,
+        service_id: str,
+        rows: Sequence[CountRouteRow],
+        source: ImagePayload,
+        candidate: ImagePayload,
+        planner_provider_id: str,
+        planner_model_id: str,
+        allow_cloud: bool,
+        deadline_monotonic: float | None = None,
+    ) -> CountRouteReadings: ...
+
+
+def route_request_id(
+    job_id: str, service_id: str, candidate_sha256: str, requirement_id: str
+) -> str:
+    """Content-free request id of one row's route call: unique per job, editor route,
+    candidate and row, so another candidate of the same job (even with equal bytes from
+    another route) never reuses a ledger call id."""
+
+    digest = hashlib.sha256(
+        "\x00".join((job_id, service_id, candidate_sha256, requirement_id)).encode("utf-8")
+    ).hexdigest()
+    return f"count-route.{digest[:40]}"
+
+
+def route_row_request(
+    row: CountRouteRow,
+    *,
+    job_id: str,
+    service_id: str,
+    source: ImagePayload,
+    candidate: ImagePayload,
+    planner_provider_id: str,
+    planner_model_id: str,
+    allow_cloud: bool,
+) -> VisualVerificationRequest:
+    """The qualified request shape of one row (``trial_request``).
+
+    The planner ids are the job's own planner: they never enter the prompt, only the
+    provenance relation, so the reading's trust follows ``independence_scope`` truthfully.
+    """
+
+    return trial_request(
+        request_id=route_request_id(
+            job_id, service_id, candidate.descriptor.sha256, row.requirement_id
+        ),
+        trial_kind=row.kind,
+        claim=row.text,
+        entity=row.entity,
+        source_total=row.source_total if row.source_total is not None else 0,
+        source=source,
+        candidate=candidate,
+        provider_id=planner_provider_id,
+        model_id=planner_model_id,
+        allow_cloud=allow_cloud,
+    )
+
+
+def stored_route_inputs(
+    store: CorrectionJobStore, job_id: str, source_sha256: str
+) -> tuple[ImagePayload, bool]:
+    """The job's stored SOURCE image the verifier compared, and its ``policy.allow_cloud``.
+
+    Exactly one REQUEST and one SOURCE_IMAGE artifact; the request must name
+    ``source_sha256`` and the stored bytes must hash to it (``ImagePayload`` re-checks the
+    digest and byte count). Anything else raises ``ValueError`` (no call is made).
+    """
+
+    from image_correction.contracts import CorrectionRequest, CorrectionRequestV06
+    from image_correction.correction_jobs import CorrectionArtifactKind
+    from image_correction.editor_contracts import (
+        ImageDescriptor,
+        ImageMediaType,
+        ImagePayload,
+        ImageRole,
+    )
+    from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
+
+    artifacts = store.artifacts_for_job(job_id)
+    requests = [item for item in artifacts if item.kind is CorrectionArtifactKind.REQUEST]
+    sources = [item for item in artifacts if item.kind is CorrectionArtifactKind.SOURCE_IMAGE]
+    if len(requests) != 1 or len(sources) != 1 or sources[0].sha256 != source_sha256:
+        raise ValueError("count route inputs are not uniquely stored")
+    raw = loads_bounded(
+        store.read_artifact(requests[0].artifact_id), max_depth=MAX_STORED_JSON_DEPTH
+    )
+    if not isinstance(raw, dict):
+        raise ValueError("stored request is not an object")
+    request = (
+        CorrectionRequestV06.model_validate(raw)
+        if raw.get("schema_version") == "0.6"
+        else CorrectionRequest.model_validate(raw)
+    )
+    if request.source_sha256 != source_sha256:
+        raise ValueError("stored request names another source")
+    data = store.read_artifact(sources[0].artifact_id)
+    source = ImagePayload(
+        descriptor=ImageDescriptor(
+            image_id=request.source_image_id,
+            role=ImageRole.SOURCE,
+            sha256=source_sha256,
+            media_type=ImageMediaType(sources[0].media_type),
+            size=request.source_size,
+            byte_count=len(data),
+        ),
+        data=data,
+    )
+    return source, request.policy.allow_cloud is True
+
+
+def candidate_payload(candidate: ImagePayload) -> ImagePayload:
+    """``candidate`` in the CANDIDATE role the qualified request shape names."""
+
+    from image_correction.editor_contracts import ImagePayload, ImageRole
+
+    return ImagePayload.model_validate(
+        {
+            "descriptor": candidate.descriptor.model_dump() | {"role": ImageRole.CANDIDATE},
+            "data": candidate.data,
+        }
+    )
+
+
+class ClaudeCountRouteReader:
+    """The ``claude`` route: one labelled ``primary_count_route`` call per row, in order.
+
+    No call is made when the job forbids the cloud or when the job's count calls left
+    (``max_calls_per_job``) cannot read every row: a partial reading can never attest, so it
+    would only spend budget. A ledger refusal mid-job (any cap, the error stop or the USD
+    guard) stops the reading with ``count_route_claude_budget_refused``; a failed call stops
+    it with ``count_route_call_failed``.
+    """
+
+    def __init__(self, reader: ClaudeCountReader) -> None:
+        self._reader = reader
+
+    @property
+    def route_kind(self) -> str:
+        return "claude"
+
+    async def read(
+        self,
+        *,
+        job_id: str,
+        service_id: str,
+        rows: Sequence[CountRouteRow],
+        source: ImagePayload,
+        candidate: ImagePayload,
+        planner_provider_id: str,
+        planner_model_id: str,
+        allow_cloud: bool,
+        deadline_monotonic: float | None = None,
+    ) -> CountRouteReadings:
+        from image_correction.claude_call_ledger import ClaudeLedgerError
+        from image_correction.claude_count_route import ClaudeCountBudgetRefusedError
+        from image_correction.visual_verifier import VisualVerifierError
+
+        items = tuple(rows)
+        if not items:
+            return CountRouteReadings((), COUNT_ROUTE_ROW_UNMEASURED)
+        if allow_cloud is not True:
+            return CountRouteReadings((), COUNT_ROUTE_CLOUD_FORBIDDEN)
+        try:
+            spent = self._reader.calls_spent(job_id)
+        except ClaudeLedgerError:
+            return CountRouteReadings((), COUNT_ROUTE_CLAUDE_BUDGET_REFUSED)
+        if spent + len(items) > self._reader.max_calls_per_job:
+            return CountRouteReadings((), COUNT_ROUTE_CLAUDE_BUDGET_REFUSED)
+        readings: list[CountRouteReading] = []
+        for row in items:
+            request = route_row_request(
+                row,
+                job_id=job_id,
+                service_id=service_id,
+                source=source,
+                candidate=candidate,
+                planner_provider_id=planner_provider_id,
+                planner_model_id=planner_model_id,
+                allow_cloud=True,
+            )
+            try:
+                report = await self._reader.verify_for_job(
+                    request, job_id=job_id, deadline_monotonic=deadline_monotonic
+                )
+            except ClaudeCountBudgetRefusedError:
+                return CountRouteReadings(tuple(readings), COUNT_ROUTE_CLAUDE_BUDGET_REFUSED)
+            except VisualVerifierError:
+                return CountRouteReadings(tuple(readings), COUNT_ROUTE_CALL_FAILED)
+            readings.append(CountRouteReading(row, request, report))
+        return CountRouteReadings(tuple(readings))
+
+
+__all__ = [
+    "COUNT_ROUTE_CALL_FAILED",
+    "COUNT_ROUTE_CLAUDE_BUDGET_REFUSED",
+    "COUNT_ROUTE_CLOUD_FORBIDDEN",
+    "COUNT_ROUTE_REASONS",
+    "COUNT_ROUTE_ROW_UNMEASURED",
+    "ClaudeCountRouteReader",
+    "CountRouteReader",
+    "CountRouteReading",
+    "CountRouteReadings",
+    "CountRouteRow",
+    "candidate_payload",
+    "route_request_id",
+    "route_row_request",
+    "stored_route_inputs",
+]

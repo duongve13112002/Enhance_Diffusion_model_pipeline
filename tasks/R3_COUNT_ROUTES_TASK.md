@@ -498,3 +498,126 @@ Decision 318(1) rank-order reading in production jobs is not done (see below). T
   - Do not reintroduce the count-specific `allow_cloud` and price-row checks (unreachable, M7).
   - Do not re-pin dev/H200 digests again unless profile bytes change.
   - Do not run mutants with xdist `-x` and exit-code classification.
+
+## Phase 2, attempt 1, slice 2 remainder (PM msg 6; opus-count-routes; working notes)
+
+Sub-slices, in order, each recorded here when done:
+
+- **2b (item 1) Claude reader in correction F4.**
+  - Per-role job cap (`count_verification.claude.max_calls_per_job`) checked inside the ledger reservation.
+  - `admits` and `verified_route` for `claude`; `COUNT_ATTEST_READER_ROUTES` gains `claude`.
+  - The coordinator reads each COUNT row (total, or relative under method B) with one labelled call per row, routes in order, and checks the per-job cap. A budget refusal gives an unverified result with `count_route_claude_budget_refused`.
+  - Not measured, so never attested under `claude`: T2 removals, rows bound to several entities, and generation (no SOURCE image).
+- **2c (item 2) SAM route.**
+  - English concept (`SAM_CONCEPT_EN_V01`, `concept_timeout_seconds`, translator identity).
+  - SamProvenance `0.2` thresholds as profile values.
+  - The sam reader and runner.
+- **2d (item 3) Agreement.**
+- **2e (item 4) vlm/claude source counters.**
+
+- **2b: done** (handoff below). 2c-2e not started.
+
+### Fail-closed allowlist invariants (slice 2b)
+
+- **INV-9 (claude attest):** under route `claude`, a passing correction result attests F4 only when every COUNT row of its stored plan is read. Each row is a total or a method-B relative, bound to exactly one ENTITY, read by one labelled call in the `trial_request` shape. The request id is `route_request_id(job, editor route, retained candidate, row)`. The report answers that request's `observation_prompt` for the retained candidate and the verified source, live and trusted, with one SATISFIED `count` check. `attested_match` or `relative_attested` must hold, and the bound `claude` qualification must admit the reading. A refusal reason, a missing, duplicated or extra reading, or any other doubt keeps G17.
+- **INV-10 (no wasted call):** no call is made in any of these cases:
+  - the result could not attest (`_final_count_plan` is `None`);
+  - a T2 removal or a multi-entity row is present (`count_route_row_unmeasured`);
+  - the job's stored `policy.allow_cloud` is not true (`count_route_cloud_forbidden`);
+  - the job's count calls left cannot read every row (`count_route_claude_budget_refused`).
+- **INV-11 (per-job cap):** `count_verification.claude.max_calls_per_job` is checked inside the same ledger transaction as the escalation caps (`role_cap`).
+- **INV-12 (scope, 309):** generation rows never attest under `claude`, because no claude qualification admits a generation verifier's reading.
+
+### Research evidence (slice 2b)
+
+| Question | Source (file plus commit) | Read raw or summary | Finding | Class |
+|---|---|---|---|---|
+| Is the production request the qualified one? | `count_qualification.trial_request` (1023-1068), `visual_verifier.observation_prompt` (1362) | raw | Production builds the request with `trial_request`; the report's `prompt_sha256` is `observation_prompt(request).prompt_sha256` | source-verified |
+| Do planner ids enter the prompt? | `observation_prompt` | raw | No; they only derive the provenance relation (`verification_contracts` 457-555) | source-verified |
+| Where do the source and `allow_cloud` come from? | `correction_runtime.load_request_assets` (325-409) | raw | One REQUEST (0.5 or 0.6 schema) and one SOURCE_IMAGE per job; `stored_route_inputs` follows the same rules | source-verified |
+| Does load bind the report to the route? | `count_qualification.verified_route` (1338) | experiment | A vlm report under route `claude` is refused at load by name | experiment (CPU) |
+| Raw evidence lifetime | `visual_composition.VisualEvidenceStore` (247-265) | raw | In-memory per process; `register` refuses a duplicate request id (so ids bind the editor route) | source-verified |
+
+### Configuration audit (slice 2b)
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override or failure test | Retained-literal class |
+|---|---|---|---|---|---|
+| Claude count calls per job | `count_verification.claude.max_calls_per_job` | slice 2a (int, <= escalation per-job cap); enforced in the ledger `role_cap` and the reader pre-check | run-only profile (PM) | `test_the_reader_binds_the_profiles_count_cap` (1), `test_too_few_job_calls_left_refuse_before_any_call`, `test_the_count_cap_holds_per_job_and_role_inside_the_reservation` (2) | configurable |
+| Attest through claude | `count_verification.route: claude`, `use: attest` | the bound report must be of route kind claude (load) | none committed (qualify_only everywhere) | `test_route_claude_attests_only_on_its_own_routes_report`, `test_production_builds_no_reader_unless_claude_attests`, `test_production_composes_the_claude_reader_or_refuses_by_name` | configurable |
+| Cloud permission per job | stored request `policy.allow_cloud` | StrictBool in the request contract | per request | `test_a_job_that_forbids_the_cloud_makes_no_call`, `test_stored_inputs_read_the_jobs_source_and_cloud_policy` | configurable |
+| Relative rows | `count_verification.relative_count.method` | slice 1 | `sam_cross_check` | `test_a_method_b_relative_row_reads_with_the_stored_sam_count` | configurable |
+| Deadline | none: the reading uses the client's own timeout (`count_verification.claude.timeout_seconds`) | slice 2a | absent | not separately tested (residual) | configurable |
+
+Retained literals in the changed path:
+- **Protocol-bound:**
+  - the four `count_route_*` reasons;
+  - the `count-route.` request-id prefix with its 40-hex digest (ledger and evidence identifier);
+  - `VERIFIER_CALL_ROUTES` `{vlm, claude}`;
+  - `COUNT_ATTEST_READER_ROUTES` `{vlm, claude}` (build capability).
+- **Test-only:** the decodable 4x3 PNGs; the `Counter`/`Tampering` doubles; caps 1 and 2.
+- **Defect:** none.
+
+### Handoff (slice 2b; opus-count-routes, 2026-10-14)
+
+**Result:** sub-slice 2b (PM item 1) is done.
+- The Claude count reader runs in production correction F4:
+  - rank order: one call per row, in plan order;
+  - the per-job cap from the profile is checked atomically in the ledger;
+  - every call is labelled `count`/`primary_count_route`;
+  - a refusal gives an unverified result (G17) with a closed reason.
+- `claude` joins `COUNT_ATTEST_READER_ROUTES`.
+- Never attested under `claude` (309): T2 removals, multi-entity rows, generation.
+- Items 2-4 (SAM route, agreement, source counters) are **not started**: stopped at a coherent sub-slice, as the PM allowed, to keep context.
+
+**Changed:**
+- Source:
+  - `claude_call_ledger` (`role_cap`, `escalation_role_calls`);
+  - `claude_client`, `claude_escalation`, `claude_visual_transport` (cap plumbing);
+  - `claude_count_route` (`max_calls_per_job`, `verify_for_job`, `claude_count_cap`);
+  - `count_qualification` (`VERIFIER_CALL_ROUTES`; `verified_route` reader identity);
+  - new `count_route_reading.py`;
+  - `candidate_coordinator` (`_final_count_plan`, `_verifier_checks_attest` (vlm logic unchanged), `_route_readings_attest`, `_must_keep_held`, `_read_count_route`, `count_reader`);
+  - `correction_production` (`_count_route_reader`);
+  - `config` (attest scope).
+- Tests:
+  - new `test_claude_count_attestation.py` (35 tests);
+  - `test_claude_count_route.py` (+4 functions);
+  - `test_count_routes.py` (claude refusal row replaced; generation never attests under claude);
+  - `test_count_attestation.py` (claude row moved);
+  - `test_correction_production.py` (its doubles gain `count_verification=None`).
+- Docs: `docs/verification.md`, `configs/README.md`, `implementation-notes.md`.
+
+**Checks** (`.venv`, `test_slot.py`, `-n 2`, CPU; import origin = worktree `src`):
+- `ruff format --check`: `15 files already formatted`.
+- `ruff check`: `All checks passed!`.
+- flake8: exit 0.
+- mypy win32/linux: `Success: no issues found in 10 source files`.
+- pytest:
+  - 10 coordinator/count/claude files: `1 failed, 1052 passed` (the failure was a new test's wrong expectation, fixed);
+  - 34 related files: `2615 passed`;
+  - `test_correction_production.py`: `80 passed` (after the doubles fix).
+- Mutants (scratch copy, focused tests, no `-x`):
+- M1 (role cap `>=` to `>`), M2 (request-id binding dropped), M3 (prompt-hash binding dropped), M4 (pre-check `>` to `>=`), M5 (cloud check off), M6 (reader requirement off), M7 (multi-entity rows read), M8 (refusal reason dropped) and M10 (reading coverage unchecked): killed.
+  - M9 (stored request's source unchecked) first survived. Added `test_stored_inputs_refuse_a_request_naming_another_source`; on rerun M9 was killed (10/10).
+
+**not_run:**
+- Full suite: the Ubuntu CI is canonical.
+- Live Claude reading: no network or paid calls.
+- Windows/Ubuntu dispatch: PM.
+- Concurrency test of the role cap across processes: the cap uses the existing reservation transaction, whose cross-process test is `test_claude_escalation`'s; it was not rerun for the new branch.
+
+**Residual:**
+- Raw Claude count evidence is in-memory only, and the readings are not persisted as a job artifact; the disposition keeps only the reason codes.
+- No separate per-reading deadline beyond the client timeout.
+
+**Labels**
+- **Current status:** 2b awaits review. A job attests through `claude` only with a profile that binds a claude-route report (none committed).
+- **What was already done:** the Result, the tables above, the docs listed.
+- **What the next agent must do:**
+  - 2c: SAM `SAM_CONCEPT_EN_V01`, `concept_timeout_seconds`, translator identity bound in evidence, `SamProvenance` 0.2 thresholds as profile values; the sam reader and runner.
+  - 2d: agreement (`equal_typed_total_v1`, sam+vlm may attest non-English, disagreement gives unverified `count_route_disagreement`).
+  - 2e: vlm/claude method-B source counters (317).
+  - PM: the run-only Haiku profile (day cap 270), the CLAUDE.md/AGENTS.md section 10 wording, the lessons entry.
+- **What must not be repeated:**
+  - Do not reintroduce a single-call multi-row Claude count request (unmeasured shape).
+  - Do not drop the editor route from `route_request_id` (equal candidate bytes from two routes would collide in the ledger and evidence store).

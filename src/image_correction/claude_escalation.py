@@ -146,12 +146,13 @@ class ClaudeEscalationController:
         job_id: str,
         trigger: ClaudeEscalationTrigger,
         deadline: float | None = None,
+        role_cap: int | None = None,
     ) -> ClaudeStageCompletion[T]:
         if request.role not in CLAUDE_ESCALATION_CALL_ROLES or not self.allows(request.role):
             raise ClaudeSetupError("Claude escalation role is not admitted by the profile")
         if not escalation_label_admitted(request.role, trigger):
             raise ClaudeSetupError("Claude escalation label does not admit the call role")
-        ticket = ClaudeEscalationTicket(job_id, trigger)
+        ticket = ClaudeEscalationTicket(job_id, trigger, role_cap)
         return await self._client.complete(request, validator, deadline=deadline, escalation=ticket)
 
 

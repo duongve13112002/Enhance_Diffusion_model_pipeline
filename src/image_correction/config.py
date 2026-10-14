@@ -5538,7 +5538,7 @@ SAM_COUNT_MAX: Final = 127
 SAM_COUNT_TIMEOUT_MAX: Final = 600.0
 # Protocol-bound: the routes whose candidate reading production jobs can make today; another
 # route may be qualified (qualify_only) but not attest until its reader lands.
-COUNT_ATTEST_READER_ROUTES: Final[frozenset[str]] = frozenset({"vlm"})
+COUNT_ATTEST_READER_ROUTES: Final[frozenset[str]] = frozenset({"vlm", "claude"})
 LEGACY_COUNT_REVIEW_KEYS: Final = (
     "automatic_count_pass",
     "count_verifier_qualification",

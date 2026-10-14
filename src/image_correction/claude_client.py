@@ -349,16 +349,19 @@ class ClaudeImage:
 
 @dataclass(frozen=True, slots=True)
 class ClaudeEscalationTicket:
-    """Admission context of one escalation call: the owning job and the trigger label."""
+    """Admission context of one escalation call: the owning job, the trigger label and, for
+    the count route, the job's cap on calls of the call's role (decision 318(1))."""
 
     job_id: str
     trigger: ClaudeEscalationTrigger
+    role_cap: int | None = None
 
     def __post_init__(self) -> None:
         if (
             not isinstance(self.job_id, str)
             or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,255}", self.job_id)
             or self.trigger not in CLAUDE_ESCALATION_TRIGGERS
+            or not (self.role_cap is None or (type(self.role_cap) is int and self.role_cap >= 1))
         ):
             raise ClaudeSetupError("Claude escalation ticket is invalid")
 
@@ -737,6 +740,7 @@ class ClaudeStageClient:
                 escalation.job_id,
                 self.settings.escalation.budget,
                 usd_call,
+                escalation.role_cap,
             )
             if escalation is not None
             else asyncio.to_thread(

@@ -235,7 +235,8 @@ async def test_a_typed_match_on_a_count_verified_route_passes(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("count_route", ["claude", "sam", "agreement"])
+# Route claude needs its reader: test_another_route_kinds_qualification_makes_no_call.
+@pytest.mark.parametrize("count_route", ["sam", "agreement"])
 async def test_a_report_of_another_route_kind_never_attests(
     project_tmp: Path, count_route: str
 ) -> None:
