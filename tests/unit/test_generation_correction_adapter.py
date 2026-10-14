@@ -48,10 +48,7 @@ from image_correction.requirement_planner import (
     RequirementPlanningInvocation,
 )
 from image_correction.vlm_prompts import ImageManifestEntry
-from tests.config_factories import (
-    generation_correction_payload,
-    make_requirement_planner_service,
-)
+from tests.config_factories import generation_correction_payload, make_requirement_planner_service
 from tests.unit.auto_reference_doubles import NOW, Ref, ScriptedJudge, build_bundle
 from tests.unit.test_auto_reference_client import Service
 from tests.unit.test_auto_reference_client import _client as knowledge_client
@@ -277,6 +274,45 @@ async def test_the_request_binds_the_candidate_the_policy_and_the_reserved_job_i
     assert prior.ledger is handoff().ledger or prior.ledger.sha256 == handoff().ledger.sha256
     assert outcome.source_sha256 == SOURCE_SHA and outcome.passed is True
     assert outcome.result_sha256 == hashlib.sha256(b"corrected").hexdigest()
+
+
+@pytest.mark.asyncio
+async def test_the_request_asks_only_for_the_permissions_the_profile_states() -> None:
+    store = FakeStore()
+    dispatcher = FakeDispatcher(store, final=CorrectionJobState.COMPLETED)
+    corrector = adapter(
+        dispatcher,
+        store,
+        permissions={
+            "pose_change": True,
+            "layout_change": True,
+            "global_edit": False,
+            "partial_result": False,
+        },
+    )
+    await corrector.correct(handoff())
+    policy = dispatcher.submitted[0][0].request.policy
+    assert (policy.allow_pose_change, policy.allow_layout_change) == (True, True)
+    assert policy.allow_global_edit is False and policy.allow_partial_result is False
+
+
+@pytest.mark.asyncio
+async def test_the_request_asks_for_a_partial_result_only_when_the_profile_states_it() -> None:
+    store = FakeStore()
+    dispatcher = FakeDispatcher(store, final=CorrectionJobState.COMPLETED)
+    corrector = adapter(
+        dispatcher,
+        store,
+        permissions={
+            "pose_change": False,
+            "layout_change": False,
+            "global_edit": False,
+            "partial_result": True,
+        },
+    )
+    await corrector.correct(handoff())
+    policy = dispatcher.submitted[0][0].request.policy
+    assert policy.allow_partial_result is True and policy.allow_global_edit is False
 
 
 @pytest.mark.asyncio
@@ -612,7 +648,7 @@ def end_to_end(root: Path, clock_now: Any = NOW) -> tuple[Any, ...]:
         max_uncovered_unit_fraction=0.34,
         include_source_image=False,
         max_atomic_excerpt_units=4,
-        qwen=base._planner._qwen,
+        primary=base._planner._primary,
         primary_repair_attempts=0,
         max_attempts=4,
     )

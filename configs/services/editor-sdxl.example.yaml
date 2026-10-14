@@ -154,6 +154,7 @@ editor:
     resource_residency: unload_when_idle
     idle_grace_seconds: 0
     allow_warm_pool: false
+    warm_pool: null
     gpu_sharing:
       mode: dedicated
       lease_directory: ./.tmp/gpu-leases
@@ -284,6 +285,7 @@ editor:
       resource_residency: unload_when_idle
       idle_grace_seconds: 0
       allow_warm_pool: false
+      warm_pool: null
       gpu_sharing:
         mode: dedicated
         lease_directory: ./.tmp/gpu-leases
@@ -328,3 +330,6 @@ editor:
       resource_domain: gpu-0-editors
 # R2 WP9: evaluation-only Gemini diagnostic arm; null keeps it absent.
 vlm_diagnostic: null
+gemini:
+  approved_models:
+    - gemini-3.1-flash-lite-image

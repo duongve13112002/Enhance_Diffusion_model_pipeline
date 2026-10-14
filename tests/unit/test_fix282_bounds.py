@@ -19,8 +19,15 @@ from image_correction.automatic_placement import (
     decode_record,
 )
 from image_correction.automatic_review import AutomaticRefusal
-from image_correction.config import RuntimeSettings
-from image_correction.observation_audit import MAX_PLACEMENT_GROUPS
+from image_correction.config import (
+    PLACEMENT_GROUPS_IMPLEMENTED,
+    PLACEMENT_GROUPS_WIRE_BOUND,
+    RuntimeSettings,
+)
+from image_correction.observation_audit import (
+    MAX_AUTONOMOUS_PLACEMENT_GROUPS,
+    MAX_PLACEMENT_GROUPS,
+)
 from tests.unit.test_automatic_add_config import payload
 from tests.unit.test_automatic_add_record import automatic_job, stored_record
 
@@ -69,12 +76,40 @@ def test_a_selection_the_record_cannot_hold_is_refused_by_name(
         stored_record(value)
 
 
-@pytest.mark.parametrize("value", [0, 2, MAX_PLACEMENT_GROUPS])
-def test_placements_per_audit_stays_one(value: int) -> None:
+@pytest.mark.parametrize("value", [2, 3, MAX_PLACEMENT_GROUPS])
+def test_max_placements_per_audit_above_1_refused_with_capability_error(value: int) -> None:
+    data = payload()
+    data["placement_planning"]["max_placements_per_audit"] = value
+    with pytest.raises(ValueError, match=r"max_placements_per_audit .* is not implemented"):
+        RuntimeSettings.model_validate(data)
+
+
+@pytest.mark.parametrize("value", [0, -1, MAX_PLACEMENT_GROUPS + 1])
+def test_max_placements_per_audit_outside_the_wire_bound_is_refused(value: int) -> None:
     data = payload()
     data["placement_planning"]["max_placements_per_audit"] = value
     with pytest.raises(ValueError, match="max_placements_per_audit"):
         RuntimeSettings.model_validate(data)
+
+
+# Property (invariant I1): exactly the implemented value loads; every other integer is refused.
+@settings(max_examples=60, deadline=None)
+@given(value=st.integers(-5, MAX_PLACEMENT_GROUPS + 5))
+def test_only_the_implemented_placement_group_count_loads_property(value: int) -> None:
+    data = payload()
+    data["placement_planning"]["max_placements_per_audit"] = value
+    if value == PLACEMENT_GROUPS_IMPLEMENTED:
+        loaded = RuntimeSettings.model_validate(data)
+        assert loaded.placement_planning is not None
+        assert loaded.placement_planning.max_placements_per_audit == value
+    else:
+        with pytest.raises(ValueError, match="max_placements_per_audit"):
+            RuntimeSettings.model_validate(data)
+
+
+def test_the_placement_constants_stay_equal_to_the_runtime_ones() -> None:
+    assert PLACEMENT_GROUPS_IMPLEMENTED == MAX_AUTONOMOUS_PLACEMENT_GROUPS
+    assert PLACEMENT_GROUPS_WIRE_BOUND == MAX_PLACEMENT_GROUPS
 
 
 def test_a_correction_runtime_must_state_its_edit_rounds() -> None:

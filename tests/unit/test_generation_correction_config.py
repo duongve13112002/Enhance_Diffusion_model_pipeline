@@ -194,3 +194,90 @@ def test_the_dev_artifact_root_accepts_after_generation() -> None:
         mode="after_generation", provider_profile_id="profile-1"
     )
     assert _validate(raw).generation_pipeline is not None
+
+
+def _with_permissions(raw: dict[str, Any], **permissions: bool) -> dict[str, Any]:
+    raw["generation_pipeline"]["correction"]["permissions"].update(permissions)
+    return raw
+
+
+@pytest.mark.parametrize("profile", PROFILES)
+def test_every_committed_profile_starts_the_generation_flow_closed(profile: str) -> None:
+    settings = load_runtime_settings(profile, ROOT).settings
+    pipeline = settings.generation_pipeline
+    assert pipeline is not None
+    if pipeline.correction is not None:
+        assert pipeline.correction.permissions.model_dump() == {
+            "pose_change": False,
+            "layout_change": False,
+            "global_edit": False,
+            "partial_result": False,
+        }
+
+
+@pytest.mark.parametrize("key", ["pose_change", "layout_change", "global_edit", "partial_result"])
+def test_every_permission_must_be_declared(key: str) -> None:
+    payload = generation_correction_payload()
+    del payload["permissions"][key]  # type: ignore[attr-defined]
+    with pytest.raises(ValidationError, match="must declare every key"):
+        GenerationCorrectionSettings.model_validate(payload)
+
+
+@pytest.mark.parametrize("bad", [1, "true", None])
+def test_permissions_are_strict_booleans(bad: object) -> None:
+    payload = generation_correction_payload()
+    payload["permissions"]["global_edit"] = bad  # type: ignore[index]
+    with pytest.raises(ValidationError, match="global_edit"):
+        GenerationCorrectionSettings.model_validate(payload)
+
+
+def test_a_widening_permission_takes_effect_only_inside_the_deployment_policy() -> None:
+    raw = _with_permissions(_dev_raw(), layout_change=True, global_edit=True)
+    assert raw["policy"]["allow_layout_change"] and raw["policy"]["allow_global_edit"]
+    pipeline = _validate(raw).generation_pipeline
+    assert pipeline is not None
+    permissions = pipeline.correction.permissions
+    assert permissions.layout_change and permissions.global_edit and not permissions.pose_change
+    for key, policy_key in (
+        ("layout_change", "allow_layout_change"),
+        ("global_edit", "allow_global_edit"),
+    ):
+        wider = _with_permissions(_dev_raw(), **{key: True})
+        wider["policy"][policy_key] = False
+        with pytest.raises(ValidationError, match=f"permissions.{key} exceeds"):
+            _validate(wider)
+
+
+def test_pose_change_needs_layout_change() -> None:
+    with pytest.raises(ValidationError, match="pose_change requires layout_change"):
+        _validate(_with_permissions(_dev_raw(), pose_change=True))
+    assert _validate(_with_permissions(_dev_raw(), pose_change=True, layout_change=True))
+
+
+def test_a_partial_result_permission_stays_inside_the_deployment_policy() -> None:
+    wider = _with_permissions(_dev_raw(), partial_result=True)
+    assert not wider["policy"].get("allow_partial_result", False)
+    with pytest.raises(ValidationError, match=r"permissions\.partial_result exceeds"):
+        _validate(wider)
+    opened = _with_permissions(_dev_raw(), partial_result=True)
+    opened["policy"]["allow_partial_result"] = True
+    pipeline = _validate(opened).generation_pipeline
+    assert pipeline is not None and pipeline.correction.permissions.partial_result
+
+
+def test_a_deployment_that_permits_a_partial_result_needs_the_automatic_review_mode() -> None:
+    raw = _dev_raw()
+    raw["policy"]["allow_partial_result"] = True
+    assert _validate(raw).policy.allow_partial_result
+    for key in (
+        "automatic_protected_evidence",
+        "automatic_global_pass",
+        "automatic_count_pass",
+        "automatic_add",
+        "automatic_count_removal",
+        "count_verifier_qualification",
+    ):
+        raw["correction"]["review"].pop(key, None)
+    raw["correction"]["review"]["mode"] = "always_review"
+    with pytest.raises(ValidationError, match=r"requires correction\.review\.mode automatic"):
+        _validate(raw)

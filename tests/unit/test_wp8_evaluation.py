@@ -1455,7 +1455,8 @@ def test_non_default_supplement_policy_reaches_the_diagnostic_request(wp8_root: 
 
 
 def test_supplement_policy_cannot_request_a_partial_result(wp8_root: Path) -> None:
-    # The supplement names every policy field; a partial result is a safety invariant.
+    # The supplement names every policy field; a diagnostic run never asks for a partial
+    # result (the evaluation compares full outcomes).
     write_settings(
         wp8_root, lambda raw: raw["suite"]["supplement_policy"].update(allow_partial_result=True)
     )
@@ -1466,7 +1467,7 @@ def test_supplement_policy_cannot_request_a_partial_result(wp8_root: Path) -> No
     while error is not None:
         causes.append(str(error))
         error = error.__cause__
-    assert any("allow_partial_result" in item for item in causes), causes
+    assert any("asks for no partial result" in item for item in causes), causes
 
 
 def _slot(disposition: Disposition, *, thinking: bool = False) -> MatrixSlot:

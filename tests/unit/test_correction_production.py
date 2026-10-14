@@ -15,6 +15,8 @@ import image_correction.correction_production as production_module
 import image_correction.managed_service_server as managed_server_module
 from image_correction.candidate_coordinator import CandidateRouteCallbacks
 from image_correction.correction_production import (
+    EDITOR_BACKEND_ADAPTER_MISSING,
+    EDITOR_BACKEND_ADAPTERS,
     CorrectionProductionComposition,
     CorrectionProductionError,
     CorrectionTrustedGatewayIntegrationRequiredError,
@@ -82,7 +84,9 @@ def test_capability_loader_uses_shared_exact_evidence_verifier(monkeypatch) -> N
     resolved = SimpleNamespace(
         settings=SimpleNamespace(
             editor=SimpleNamespace(
-                services={"sdxl": SimpleNamespace(model_id="sdxl-inpaint-0.1")},
+                services={
+                    "sdxl": SimpleNamespace(model_id="sdxl-inpaint-0.1", backend="sdxl_inpainting")
+                },
                 local=local,
             )
         )
@@ -130,7 +134,9 @@ def test_capability_loader_rejects_oversized_exact_evidence(
         },
         settings=SimpleNamespace(
             editor=SimpleNamespace(
-                services={"sdxl": SimpleNamespace(model_id="sdxl-inpaint-0.1")},
+                services={
+                    "sdxl": SimpleNamespace(model_id="sdxl-inpaint-0.1", backend="sdxl_inpainting")
+                },
                 local=local,
             )
         ),
@@ -139,6 +145,84 @@ def test_capability_loader_rejects_oversized_exact_evidence(
 
     with pytest.raises(CorrectionProductionError, match="qualification evidence"):
         _load_route_capabilities(resolved, "sdxl")  # type: ignore[arg-type]
+
+
+def _registry_resolved(selected: object, local: object) -> SimpleNamespace:
+    return SimpleNamespace(
+        settings=SimpleNamespace(
+            editor=SimpleNamespace(services={"route": selected}, local=local),
+        )
+    )
+
+
+@pytest.mark.parametrize("backend", ["gemini", "not_a_backend", "", None, 7])
+def test_unknown_backend_refuses_without_sdxl_fallback(monkeypatch, backend: object) -> None:
+    called: list[object] = []
+    monkeypatch.setattr(
+        production_module, "_load_editor_capabilities", lambda *args: called.append(args)
+    )
+    resolved = _registry_resolved(
+        SimpleNamespace(model_id="sdxl-inpaint-0.1", backend=backend),
+        SimpleNamespace(service=object()),
+    )
+    with pytest.raises(CorrectionProductionError, match=EDITOR_BACKEND_ADAPTER_MISSING):
+        _load_route_capabilities(resolved, "route")  # type: ignore[arg-type]
+    assert called == []
+
+
+def test_absent_backend_attribute_refuses_instead_of_defaulting_to_sdxl(monkeypatch) -> None:
+    called: list[object] = []
+    monkeypatch.setattr(
+        production_module, "_load_editor_capabilities", lambda *args: called.append(args)
+    )
+    resolved = _registry_resolved(
+        SimpleNamespace(model_id="sdxl-inpaint-0.1"), SimpleNamespace(service=object())
+    )
+    with pytest.raises(CorrectionProductionError, match=EDITOR_BACKEND_ADAPTER_MISSING):
+        _load_route_capabilities(resolved, "route")  # type: ignore[arg-type]
+    assert called == []
+
+
+def test_backend_registry_covers_exactly_the_configurable_local_backends() -> None:
+    from typing import get_args
+
+    from image_correction.config import EditorServiceSelectionSettings
+
+    configurable = set(get_args(EditorServiceSelectionSettings.model_fields["backend"].annotation))
+    # "gemini" is served by its own protocol and never reaches the local registry.
+    assert set(EDITOR_BACKEND_ADAPTERS) == configurable - {"gemini"}
+    assert EDITOR_BACKEND_ADAPTERS["sdxl_inpainting"].expected_backend_id == "sdxl_inpaint"
+    assert EDITOR_BACKEND_ADAPTERS["external"].external is True
+    with pytest.raises(TypeError):
+        EDITOR_BACKEND_ADAPTERS["x"] = EDITOR_BACKEND_ADAPTERS["external"]  # type: ignore[index]
+
+
+def test_registry_dispatch_routes_each_backend_to_its_own_adapter(monkeypatch) -> None:
+    from dataclasses import replace
+
+    seen: list[str] = []
+
+    def fake(name: str):
+        def load(context):
+            seen.append(name)
+            return _capabilities(), context.selected.model_id
+
+        return load
+
+    patched = {
+        name: replace(adapter, load=fake(name), expected_backend_id=None)
+        for name, adapter in EDITOR_BACKEND_ADAPTERS.items()
+    }
+    monkeypatch.setattr(production_module, "EDITOR_BACKEND_ADAPTERS", patched)
+    for name in patched:
+        resolved = _registry_resolved(
+            SimpleNamespace(model_id=_capabilities().model_id, backend=name),
+            SimpleNamespace(service=object()),
+        )
+        if name == "external":
+            continue  # the external adapter additionally demands declared capacity
+        _load_route_capabilities(resolved, "route")  # type: ignore[arg-type]
+    assert seen == [name for name in patched if name != "external"]
 
 
 def test_reviewed_manifest_import_binds_actor_job_route_and_destination(monkeypatch) -> None:

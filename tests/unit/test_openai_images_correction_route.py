@@ -63,6 +63,7 @@ from image_correction.openai_images_correction_route import (
 )
 from image_correction.openai_transport_safety import FORBIDDEN_AMBIENT_OPENAI_VARIABLES
 from image_correction.qwen_prompt_tokens import QwenPromptCounter
+from image_correction.result_gate import BLOCK_OPTIONAL_CHECKS
 from image_correction.support_assembly import assemble_correction_pipeline_input
 from tests.support.images_edit_mocks import (
     VLLM_OMNI_FLUX2_KLEIN,
@@ -201,6 +202,10 @@ def qwen_dispatch(
             return SimpleNamespace(runner=runner, work=result)
 
     monkeypatch.setattr(route_module, "ReviewedCorrectionComposer", ComposerDouble)
+    # The settings double above is not a RuntimeSettings; the production helper stays strict.
+    monkeypatch.setattr(
+        route_module, "optional_check_policy_from", lambda _settings: BLOCK_OPTIONAL_CHECKS
+    )
     monkeypatch.setattr(
         route_module, "visual_pipeline_verifier_from_settings", lambda *_a, **_k: Visual()
     )

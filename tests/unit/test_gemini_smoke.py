@@ -629,3 +629,29 @@ async def test_smoke_ledger_reads_all_run_off_loop(
         call_ledger=ledger,
     )
     assert reads
+
+
+async def test_model_change_invalidates_stale_capability_evidence(
+    project_root, project_tmp, logical_clock, monkeypatch
+):
+    # Invariant M2: evidence exercised on one model is never reused for another.
+    resolved = _profile(project_root)
+    output = _output(project_tmp, "model-change")
+    await run_gemini_live_qualification(
+        resolved,
+        _cases(resolved)[:2],
+        output,
+        client_factory=FakeClientFactory(BarrierInteractions(interaction())),
+        secret_loader=FakeSecretLoader(),
+        call_ledger=_ledger(project_root, project_tmp),
+    )
+    path = project_root / output / "gemini-flash-lite-live-qualification.json"
+    assert smoke_module.load_gemini_concurrency_evidence(resolved, path) is not None
+    original = smoke_module.gemini_adapter_settings_from_runtime
+
+    def other_model(resolved_settings):
+        return original(resolved_settings).model_copy(update={"model_id": "gemini-other-image"})
+
+    monkeypatch.setattr(smoke_module, "gemini_adapter_settings_from_runtime", other_model)
+    with pytest.raises(GeminiLiveSmokeError, match="stale or unsuccessful"):
+        smoke_module.load_gemini_concurrency_evidence(resolved, path)

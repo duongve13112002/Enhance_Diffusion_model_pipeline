@@ -42,12 +42,16 @@ def main() -> int:
 def _run_generation(launch_json: str, generation: int, source: BinaryIO, wire: BinaryIO) -> int:
     """Execute one framed generation; streams are injectable only for CPU contract tests."""
 
+    from .process_memory import ProcessMemoryError, cuda_memory_facts, process_resident_bytes
     from .sam3_worker_protocol import (
+        WorkerResidencyReport,
         bounded_responses,
         envelope,
         failure_diagnostic,
         parse_batch,
         read_frame,
+        read_frame_or_eof,
+        report_frame,
         write_frame,
     )
 
@@ -65,7 +69,11 @@ def _run_generation(launch_json: str, generation: int, source: BinaryIO, wire: B
             "cpu_threads",
             "startup_timeout_seconds",
             "request_timeout_seconds",
+            "persistent",
         }:
+            raise ValueError("invalid trusted worker launch")
+        persistent = launch["persistent"]
+        if type(persistent) is not bool:
             raise ValueError("invalid trusted worker launch")
         root = Path(launch["project_root"]).resolve(strict=True)
         if (
@@ -109,22 +117,43 @@ def _run_generation(launch_json: str, generation: int, source: BinaryIO, wire: B
         # Import, weight load and device placement are complete: the parent's startup
         # deadline ends here and its inference deadline begins.
         adapter.load()
+
+        def measure() -> WorkerResidencyReport | None:
+            # A worker that cannot measure itself reports nothing; its parent then
+            # refuses to keep it warm (fail closed).
+            try:
+                cuda = cuda_memory_facts(torch, config.adapter.device)
+                rss = process_resident_bytes()
+            except ProcessMemoryError:
+                return None
+            return WorkerResidencyReport(rss, *(cuda if cuda is not None else (None,) * 3))
+
         write_frame(wire, envelope(generation, "ready"), frame_limit)
+        if persistent:
+            write_frame(wire, report_frame(generation, measure()), frame_limit)
         response_budget = config.max_response_bytes
         if response_budget is None:
             raise RuntimeError("worker response budget was not normalized")
-        responses = bounded_responses(
-            adapter.process_batch(items),
-            generation=generation,
-            max_response_bytes=response_budget,
-        )
-        result = envelope(
-            generation,
-            "result",
-            responses=[response.model_dump(mode="json") for response in responses],
-        )
-        write_frame(wire, result, frame_limit)
-        return 0
+        while True:
+            responses = bounded_responses(
+                adapter.process_batch(items),
+                generation=generation,
+                max_response_bytes=response_budget,
+            )
+            result = envelope(
+                generation,
+                "result",
+                responses=[response.model_dump(mode="json") for response in responses],
+            )
+            write_frame(wire, result, frame_limit)
+            if not persistent:
+                return 0
+            write_frame(wire, report_frame(generation, measure()), frame_limit)
+            # A persistent worker serves batches until its parent closes the pipe.
+            follow_up = read_frame_or_eof(source, frame_limit)
+            if follow_up is None:
+                return 0
+            items = parse_batch(follow_up, generation, config.max_image_bytes)
     except Exception as error:
         code = getattr(error, "code", "runtime_failed")
         if isinstance(error, MemoryError):

@@ -109,8 +109,12 @@ if entrypoint in ("embedding_server", "knowledge_server", "cli"):
             from image_correction import embedding_server as server
 
             runtime = server.assemble_knowledge_runtime_settings(resolved)
+            # declaration=None: the double holds no gpu-lease/2 declaration to retract.
             server.compose_managed_embedding_service = lambda *args: SimpleNamespace(
-                app=None, api_settings=runtime.managed_embedding_api, security=security
+                app=None,
+                api_settings=runtime.managed_embedding_api,
+                security=security,
+                declaration=None,
             )
             server.run_listener = listener
 
@@ -121,7 +125,7 @@ if entrypoint in ("embedding_server", "knowledge_server", "cli"):
 
             runtime = server.assemble_knowledge_runtime_settings(resolved)
             server.compose_curator_service = lambda *args, **kwargs: SimpleNamespace(
-                app=None, api_settings=runtime.api, security=security
+                app=None, api_settings=runtime.api, security=security, declaration=None
             )
             server.run_listener = listener
 

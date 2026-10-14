@@ -333,8 +333,14 @@ class SuiteSettings(_Strict):
         # permission so an omitted field never takes one silently.
         if set(type(policy).model_fields) - policy.model_fields_set:
             raise ValueError("supplement_policy must name every policy field")
-        if policy.allow_cloud or policy.placement_approval != "review_required":
-            raise ValueError("the diagnostic policy is cloud-off and review-required")
+        if (
+            policy.allow_cloud
+            or policy.allow_partial_result
+            or policy.placement_approval != "review_required"
+        ):
+            raise ValueError(
+                "the diagnostic policy is cloud-off, review-required and asks for no partial result"
+            )
         return self
 
 

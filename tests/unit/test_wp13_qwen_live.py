@@ -14,6 +14,7 @@ import yaml
 
 from image_correction.vlm_runtime import VlmRequestParameters, runtime_adapter
 from scripts import wp13_qwen_live as runner
+from tests.unit.gpu_preflight_support import DOUBLE_PROFILE, preflight_gate_passes
 
 
 @pytest.fixture(autouse=True)
@@ -22,6 +23,7 @@ def no_live_spawn(monkeypatch: pytest.MonkeyPatch) -> None:
         raise AssertionError("CPU test reached a live process or GPU probe")
 
     monkeypatch.setattr(runner.subprocess, "run", forbidden)
+    preflight_gate_passes(monkeypatch, runner)
 
 
 def test_profile_is_fresh_seeded_and_qwen_only() -> None:
@@ -94,6 +96,7 @@ def test_real_profile_request_seed_and_manifest_contract(
         runner.command_run(
             argparse.Namespace(
                 confirm_live=True,
+                preflight_profile=DOUBLE_PROFILE,
                 gpu_memory_tolerance_mib=64,
                 config=config.relative_to(project_tmp).as_posix(),
                 cases=cases.relative_to(project_tmp).as_posix(),
@@ -326,6 +329,7 @@ def test_run_writes_scorer_record_and_closes_owned_runtime(
         label="cpu",
         output_root="runs",
         confirm_live=True,
+        preflight_profile=DOUBLE_PROFILE,
         gpu_memory_tolerance_mib=tolerance,
     )
     # Treat the synthetic fixture as the frozen artifact for this CPU-only invocation.
@@ -419,6 +423,7 @@ def test_changed_heldout_refused_before_config_or_gpu(
         runner.command_run(
             argparse.Namespace(
                 confirm_live=True,
+                preflight_profile=DOUBLE_PROFILE,
                 gpu_memory_tolerance_mib=0,
                 label="changed",
                 config="configs/evaluation/wp13-changed.local.yaml",

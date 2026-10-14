@@ -85,6 +85,7 @@ from image_correction.sam_count_sweep_profile import (
 )
 from image_correction.sam_mask_rle import decode_runs, encode_array
 from tests.support.precision import configured_cudnn
+from tests.unit.gpu_preflight_support import DOUBLE_PROFILE, preflight_gate_passes
 
 EXAMPLE = "configs/evaluation/r3-sam-count-sweep.example.yaml"
 SIDE = 4
@@ -973,10 +974,12 @@ def test_a_refusal_names_the_subject_every_cause_and_the_failing_fields_not_thei
 
 
 def test_the_dump_script_names_the_runtime_profile_and_field_that_failed(
-    project_tmp: Path, capsys: pytest.CaptureFixture[str]
+    project_tmp: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import importlib.util
     import sys
+
+    preflight_gate_passes(monkeypatch)  # the gate has its own tests; this one reads the loader
 
     bad = project_tmp / "configs" / "evaluation" / "bad-runtime.yaml"
     bad.parent.mkdir(parents=True)
@@ -990,7 +993,15 @@ def test_the_dump_script_names_the_runtime_profile_and_field_that_failed(
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     code = module.main(
-        ["--project-root", str(project_tmp), "--config", "configs/p.yaml", "--confirm-live"]
+        [
+            "--project-root",
+            str(project_tmp),
+            "--config",
+            "configs/p.yaml",
+            "--confirm-live",
+            "--preflight-profile",
+            DOUBLE_PROFILE,
+        ]
     )
     message = json.loads(capsys.readouterr().err)["error"]
     assert code == 2

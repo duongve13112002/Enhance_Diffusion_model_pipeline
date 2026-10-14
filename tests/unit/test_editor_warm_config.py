@@ -1,0 +1,163 @@
+"""Editor warm-pool configuration: required key, SDXL-only residency, budgets (decision 320)."""
+
+from __future__ import annotations
+
+import copy
+from pathlib import Path
+from typing import Any
+
+import pytest
+from pydantic import ValidationError
+
+from image_correction.config import RuntimeSettings, load_runtime_settings
+
+ROOT = Path(__file__).resolve().parents[2]
+PROFILE = "configs/dev.yaml"
+
+
+def _pool(**overrides: Any) -> dict[str, Any]:
+    values: dict[str, Any] = {
+        "approval_decision": "275",
+        "profile_label": "h200-warm",
+        "max_resident_workers": 1,
+        "ram_budget_bytes": 8_589_934_592,
+        "vram_budget_bytes": 6_442_450_944,
+        "cpu_threads_budget": 2,
+        "shared_gpu_residency": "allow",
+        "contention_poll_seconds": 1.0,
+    }
+    values.update(overrides)
+    return values
+
+
+def _payload() -> dict[str, Any]:
+    return copy.deepcopy(load_runtime_settings(PROFILE, ROOT).settings.model_dump(mode="python"))
+
+
+def _warm(**local_overrides: Any) -> dict[str, Any]:
+    """Make the SDXL listener warm; the legacy ``local`` block mirrors its service entry."""
+
+    data = _payload()
+    for local in (data["editor"]["local"], data["editor"]["local_services"]["sdxl"]):
+        local.update(
+            resource_residency="warm_pool",
+            idle_grace_seconds=600,
+            allow_warm_pool=True,
+            warm_pool=_pool(),
+        )
+        local.update(copy.deepcopy(local_overrides))
+    return data
+
+
+def test_the_committed_choice_is_unload_when_idle_without_a_pool() -> None:
+    local = load_runtime_settings(PROFILE, ROOT).settings.editor.local
+    assert local is not None
+    assert (local.resource_residency, local.idle_grace_seconds) == ("unload_when_idle", 0)
+    assert local.allow_warm_pool is False and local.warm_pool is None
+
+
+@pytest.mark.parametrize(
+    "key", ["resource_residency", "idle_grace_seconds", "allow_warm_pool", "warm_pool"]
+)
+def test_a_missing_editor_residency_key_is_refused(key: str) -> None:
+    data = _payload()
+    del data["editor"]["local"][key]
+    with pytest.raises(ValidationError, match="must declare every setting explicitly"):
+        RuntimeSettings.model_validate(data)
+
+
+@pytest.mark.parametrize("key", ["warm_pool"])
+def test_a_missing_service_entry_key_is_refused(key: str) -> None:
+    data = _payload()
+    del data["editor"]["local_services"]["flux2-klein"][key]
+    with pytest.raises(ValidationError, match="must declare every setting explicitly"):
+        RuntimeSettings.model_validate(data)
+
+
+def test_a_warm_sdxl_editor_with_an_allowed_shared_gpu_reaches_the_settings() -> None:
+    data = _warm()
+    settings = RuntimeSettings.model_validate(data).editor.local
+    assert settings is not None and settings.warm_pool is not None
+    assert settings.resource_residency == "warm_pool"
+    assert settings.warm_pool.shared_gpu_residency == "allow"
+    assert settings.idle_grace_seconds == 600
+
+
+def test_a_non_default_pool_value_reaches_the_settings() -> None:
+    data = _warm(warm_pool=_pool(ram_budget_bytes=4_294_967_296, contention_poll_seconds=2.5))
+    settings = RuntimeSettings.model_validate(data).editor.local
+    assert settings is not None and settings.warm_pool is not None
+    assert settings.warm_pool.ram_budget_bytes == 4_294_967_296
+    assert settings.warm_pool.contention_poll_seconds == 2.5
+
+
+@pytest.mark.parametrize("backend", ["flux2_klein_native_mask", "qwen_image_2_1"])
+def test_a_single_use_compute_core_refuses_a_warm_pool(backend: str) -> None:
+    data = _payload()
+    entry = next(
+        item for item in data["editor"]["local_services"].values() if item["backend"] == backend
+    )
+    entry.update(
+        resource_residency="warm_pool",
+        idle_grace_seconds=600,
+        allow_warm_pool=True,
+        warm_pool=_pool(),
+    )
+    with pytest.raises(ValidationError, match="SDXL inpainting backend only"):
+        RuntimeSettings.model_validate(data)
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        ({"allow_warm_pool": False}, "allow_warm_pool must equal"),
+        ({"warm_pool": None}, "warm_pool block is present"),
+        ({"resource_residency": "unload_when_idle"}, "allow_warm_pool must equal"),
+        ({"idle_grace_seconds": 0}, "idle_grace_seconds"),
+        ({"warm_pool": _pool(max_resident_workers=2)}, "max_resident_workers"),
+        ({"warm_pool": _pool(cpu_threads_budget=1)}, "cpu_threads_budget"),
+        ({"warm_pool": _pool(vram_budget_bytes=None)}, "vram"),
+        (
+            {"warm_pool": _pool(shared_gpu_residency="refuse", contention_poll_seconds=None)},
+            "refus",
+        ),
+    ],
+)
+def test_an_inconsistent_editor_pool_is_refused(overrides: dict[str, Any], message: str) -> None:
+    with pytest.raises(ValidationError, match=message):
+        RuntimeSettings.model_validate(_warm(**overrides))
+
+
+def test_allow_without_a_host_lease_is_refused() -> None:
+    dedicated = {
+        "mode": "dedicated",
+        "lease_directory": ".tmp/gpu-leases",
+        "lease_timeout_seconds": None,
+        "host_service_set": "configs/hosts/gpu-host.example.yaml",
+    }
+    with pytest.raises(ValidationError, match="requires gpu_sharing host_lease"):
+        RuntimeSettings.model_validate(_warm(gpu_sharing=dedicated))
+
+
+def test_a_shared_gpu_needs_the_explicit_allow_choice() -> None:
+    pool = _pool(shared_gpu_residency="refuse", contention_poll_seconds=None)
+    with pytest.raises(ValidationError, match="warm_pool_shared_gpu_refused"):
+        RuntimeSettings.model_validate(_warm(warm_pool=pool))
+
+
+def test_an_external_listener_cannot_claim_a_pool() -> None:
+    from image_correction.config import LocalEditorSettings
+
+    local = _payload()["editor"]["local"]
+    local.update(
+        deployment_mode="external",
+        external_protocol="project_editor_v1",
+        base_url="https://editor.example:443/v1",
+        allow_remote_endpoint=True,
+        service_api_key_file=".secrets/x.key",
+        warm_pool=_pool(),
+    )
+    for name in ("gpu_sharing", "resource_residency", "idle_grace_seconds", "allow_warm_pool"):
+        local[name] = None
+    with pytest.raises(ValidationError):
+        LocalEditorSettings.model_validate(local)

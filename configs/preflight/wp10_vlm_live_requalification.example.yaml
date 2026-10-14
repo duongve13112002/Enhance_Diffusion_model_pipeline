@@ -1,0 +1,22 @@
+# R3-GPU-PREFLIGHT (decision 337(2); R-254, R-255): preflight profile for the wp10_vlm_live_requalification run.
+# Field documentation: configs/preflight/sam_count_dump.example.yaml. Copy and edit per run; the
+# entry point refuses a profile whose runtime_profiles, outputs or gpu_ids differ from its run.
+#   python scripts/gpu_preflight.py --project-root . --run wp10_vlm_live_requalification --profile configs/preflight/wp10_vlm_live_requalification.example.yaml
+schema: gpu-preflight-profile/1
+enabled: true
+run_kind: wp10_vlm_live_requalification
+runtime_profiles:
+  - configs/evaluation/wp10-requalification.local.yaml
+artifact_groups:
+  - vlm_qwen_gguf
+artifact_check: full
+outputs:
+  - runs/wp10/requalification
+required_credentials: []
+gpu:
+  gpu_ids: [0]
+  lease_directory: .tmp/gpu-leases
+  nvidia_smi: required
+  nvidia_smi_timeout_seconds: 10.0
+  max_used_memory_mib: 1024
+  allowed_resident_processes: []

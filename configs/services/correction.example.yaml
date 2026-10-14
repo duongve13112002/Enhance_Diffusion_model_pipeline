@@ -137,9 +137,13 @@ requirement_planner:
   gemini_planner_logical_call_limit: 6
   gemini_reference_evidence_logical_call_limit: 6
   max_attempts: 4
+  chain:
+    - member: local_vlm
+      attempts: 2
   gemini_fallback:
     enabled: false
     model: gemini-3.1-flash-lite
+    repair_attempts: 0
     transport_retries: 0
     sampling_temperature: null
     response_format_mode: provider_json_schema
@@ -239,6 +243,7 @@ segmentation:
   resource_residency: unload_when_idle
   idle_grace_seconds: 0
   allow_warm_pool: false
+  warm_pool: null
   gpu_sharing: null
   service: null
 editor:
@@ -325,9 +330,10 @@ editor:
       resource_domain: remote-editor
 policy:
   allow_cloud: false
-  allow_pose_change: false
-  allow_layout_change: false
-  allow_global_edit: false
+  allow_pose_change: true
+  allow_layout_change: true
+  allow_global_edit: true
+  allow_partial_result: false
   placement_approval: review_required
   preservation_mode: semantic
   require_same_size: true
@@ -345,6 +351,8 @@ execution:
   resource_residency: unload_when_idle
   idle_grace_seconds: 0
   allow_warm_pool: false
+  warm_pool: null
+  gpu_sharing: null
   save_artifacts: true
 # R-256 (R3-COUNT-ROUTES, decisions 313, 316, 317, 318): the one count verifier block of
 # generation and correction; required whenever generation_pipeline or correction is set.
@@ -479,6 +487,15 @@ correction:
     # completed_unverified_only: global edits never auto-pass.
     # structure_verified: needs a qualified, calibrated structural metric set.
     automatic_global_pass: completed_unverified_only
+    # Required (decisions 315, 319(3)): how an OPTIONAL check weighs on the final status.
+    # optional_check_policy covers a check the verifier could not read; block sends the
+    # result to review, advisory lets it pass as a labelled advisory pass
+    # (mandatory_checks_passed + optional_checks_advisory, never all_automated_checks_passed).
+    # optional_violation_policy covers an optional check that FAILED; advisory needs
+    # optional_check_policy advisory. Mandatory failures and untrusted or disagreeing
+    # verifiers are never affected. Production items are all mandatory today.
+    optional_check_policy: block
+    optional_violation_policy: block
     # R-193..R-195 (decision 264): automatic ADD placement; selections are recorded as
     # automatic, never as a human attestation; candidates end completed_unverified.
     automatic_add:
@@ -573,7 +590,6 @@ correction:
   cloud_budget:
     max_planner_logical_calls: 1
     max_editor_logical_calls: 1
-    max_safe_transport_attempts: 3
     retry_ambiguous_outcomes: false
   # Decision 301d (R-252): at most the route's maximum of plan edits per editor request
   # (an ADD of N objects is one edit); more run as the fewest balanced chained passes
@@ -673,3 +689,7 @@ vlm:
     call_timeout_seconds: 30.0
     timeout_seconds: 60.0
     max_output_tokens: 8192
+gemini:
+  approved_models:
+    - gemini-3.1-flash-lite-image
+    - gemini-3.1-flash-lite

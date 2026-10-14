@@ -48,7 +48,9 @@ async def test_planner_wrapper_drains_settlement_before_repeated_cancellation(
 
     monkeypatch.setattr(ledger, "_settle_sync", delayed_settle)
     delegate = ScriptedProvider(PlannerProviderKind.GEMINI_FLASH_LITE, [valid_payload()])
-    provider = GeminiLedgerPlannerProvider(provider=delegate, call_ledger=ledger)
+    provider = GeminiLedgerPlannerProvider(
+        provider=delegate, call_ledger=ledger, position="fallback"
+    )
     work = invocation("wrapper-cancelled-settlement")
     prompt = render_requirement_planner_prompt(
         work,
@@ -93,7 +95,9 @@ async def test_gemini_fallback_claims_and_settles_shared_planner_ledger(
         planner_limit=6,
     )
     delegate = ScriptedProvider(PlannerProviderKind.GEMINI_FLASH_LITE, [valid_payload()])
-    provider = GeminiLedgerPlannerProvider(provider=delegate, call_ledger=ledger)
+    provider = GeminiLedgerPlannerProvider(
+        provider=delegate, call_ledger=ledger, position="fallback"
+    )
     work = invocation("budgeted-planner")
     prompt = render_requirement_planner_prompt(
         work,
@@ -138,7 +142,9 @@ async def test_gemini_planner_failure_is_settled_without_a_second_transport(
         PlannerProviderKind.GEMINI_FLASH_LITE,
         [PlannerProviderError(PlannerAttemptOutcome.DEADLINE_EXCEEDED)],
     )
-    provider = GeminiLedgerPlannerProvider(provider=delegate, call_ledger=ledger)
+    provider = GeminiLedgerPlannerProvider(
+        provider=delegate, call_ledger=ledger, position="fallback"
+    )
     work = invocation("timed-out-planner")
     prompt = render_requirement_planner_prompt(
         work,
@@ -183,6 +189,7 @@ async def test_gemini_planner_retries_only_explicit_safe_provider_failures(
         provider=delegate,
         call_ledger=ledger,
         max_safe_transport_attempts=3,
+        position="fallback",
     )
     work = invocation("safe-planner-retry")
     prompt = render_requirement_planner_prompt(
@@ -233,6 +240,7 @@ async def test_gemini_planner_does_not_retry_ambiguous_deadline(
         provider=delegate,
         call_ledger=ledger,
         max_safe_transport_attempts=3,
+        position="fallback",
     )
     work = invocation("ambiguous-planner")
     prompt = render_requirement_planner_prompt(
@@ -282,6 +290,7 @@ async def test_gemini_planner_ignores_retry_safe_flag_for_provider_failure(
         provider=delegate,
         call_ledger=ledger,
         max_safe_transport_attempts=3,
+        position="fallback",
     )
     work = invocation("provider-failure-planner")
     prompt = render_requirement_planner_prompt(
@@ -322,6 +331,7 @@ async def test_gemini_accounting_adapter_rejects_non_fallback_attempt(
     provider = GeminiLedgerPlannerProvider(
         provider=delegate,
         call_ledger=ledger,
+        position="fallback",
     )
     work = invocation("invalid-non-fallback")
     prompt = render_requirement_planner_prompt(
@@ -354,6 +364,7 @@ def test_gemini_accounting_adapter_rejects_wrong_provider_kind(project_tmp: Path
                 image_edit_limit=5,
                 planner_limit=6,
             ),
+            position="fallback",
         )
 
 
@@ -378,6 +389,7 @@ async def test_gemini_ledger_settlement_is_bounded_by_absolute_deadline() -> Non
     provider = GeminiLedgerPlannerProvider(
         provider=delegate,
         call_ledger=cast(GeminiCallLedger, SlowLedger()),
+        position="fallback",
     )
     work = invocation("bounded-settlement")
     prompt = render_requirement_planner_prompt(

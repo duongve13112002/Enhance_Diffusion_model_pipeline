@@ -133,12 +133,12 @@ def variant(
 
 
 def one_attempt_profile(project_root: Path) -> ResolvedRuntimeSettings:
-    """The PM must explicitly stage the same one-attempt setting for live evidence."""
+    """The PM must explicitly stage the zero-retry setting for live evidence."""
 
     payload = load_runtime_settings("configs/dev.yaml", project_root).settings.model_dump(
         mode="python"
     )
-    payload["correction"]["cloud_budget"]["max_safe_transport_attempts"] = 1
+    payload["editor"]["gemini"]["transport_retries"] = 0
     payload["requirement_planner"]["gemini_call_ledger_path"] = ".tmp/test-canonical.sqlite3"
     return resolve_runtime_settings(RuntimeSettings.model_validate(payload), project_root)
 
@@ -1071,7 +1071,7 @@ async def test_three_attempt_profile_is_refused_before_ledger_output_or_key_acce
     bad = variant(
         resolved,
         project_root,
-        lambda p: p["correction"]["cloud_budget"].update(max_safe_transport_attempts=3),
+        lambda p: p["editor"]["gemini"].update(transport_retries=2),
     )
     monkeypatch.setattr(module, "_invocation_lock", lambda *args: pytest.fail("ledger accessed"))
     monkeypatch.setattr(module, "SecretLoader", lambda *args: pytest.fail("key accessed"))
@@ -1314,7 +1314,7 @@ def test_provisioning_refuses_a_retrying_profile_before_creating_anything(
     resolved = variant(
         one_attempt_profile(project_root),
         project_root,
-        lambda p: p["correction"]["cloud_budget"].update(max_safe_transport_attempts=3),
+        lambda p: p["editor"]["gemini"].update(transport_retries=2),
     )
     r2_ledger(resolved)
     with pytest.raises(GeminiReferenceError, match="zero retries"):
@@ -3708,7 +3708,7 @@ async def test_diagonal_zero_cost_failures_leave_ledger_and_witnesses_untouched(
         resolved = variant(
             resolved,
             project_root,
-            lambda p: p["correction"]["cloud_budget"].update(max_safe_transport_attempts=3),
+            lambda p: p["editor"]["gemini"].update(transport_retries=2),
         )
     before = ledger_state(resolved)
     directory = module._binding_directory(resolved, "diagonal-two")

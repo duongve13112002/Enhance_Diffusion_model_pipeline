@@ -13,7 +13,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import Literal
+from typing import Any, Literal
 
 import yaml
 from pydantic import Field, ValidationError, field_validator, model_validator
@@ -157,6 +157,24 @@ def load_host_service_set(project_root: Path, configured: str) -> HostServiceSet
         raise HostServiceSetError("host service set is invalid") from error
 
 
+def peer_lease_labels(
+    project_root: Path, sharing: Any | None, *, own_label: str
+) -> tuple[str, ...] | None:
+    """Return the lease labels of the other members of the declared host service set.
+
+    ``None`` means the peers are unknown (no declared set, or it cannot be loaded), which
+    a warm holder must treat as a refusal rather than a promise of no contention.
+    """
+
+    if sharing is None or sharing.host_service_set is None:
+        return None
+    try:
+        host = load_host_service_set(project_root, sharing.host_service_set)
+    except HostServiceSetError:
+        return None
+    return tuple(sorted({member.kind for member in host.members} - {own_label}))
+
+
 def validate_host_service_set(
     resolved: ResolvedRuntimeSettings,
     kind: GpuServiceKind,
@@ -220,5 +238,6 @@ __all__ = [
     "HostServiceSetError",
     "load_host_service_set",
     "member_gpu_claim",
+    "peer_lease_labels",
     "validate_host_service_set",
 ]

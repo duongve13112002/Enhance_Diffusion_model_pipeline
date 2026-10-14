@@ -1997,9 +1997,33 @@ def _project_gpu_lease(value: Any) -> dict[str, Any] | None:
     return projected
 
 
+def _check_residency(value: Any) -> None:
+    """Validate the optional warm-pool residency block; evidence never carries it."""
+
+    if (
+        not isinstance(value, Mapping)
+        or set(value) != {"mode", "warm_slots", "refusals", "evictions"}
+        or value["mode"] not in ("unload_when_idle", "warm_pool")
+        or not isinstance(value["warm_slots"], list)
+        or len(value["warm_slots"]) > _MAX_INFO_ITEMS
+        or not all(type(slot) is int for slot in value["warm_slots"])
+    ):
+        _refuse("lifecycle.residency")
+    for name in ("refusals", "evictions"):
+        counts = value[name]
+        if (
+            not isinstance(counts, Mapping)
+            or len(counts) > _MAX_INFO_ITEMS
+            or not all(isinstance(key, str) and type(item) is int for key, item in counts.items())
+        ):
+            _refuse("lifecycle.residency")
+
+
 def _project_lifecycle(value: Any) -> dict[str, Any]:
-    if not isinstance(value, Mapping) or set(value) != _INFO_LIFECYCLE_KEYS:
+    if not isinstance(value, Mapping) or set(value) - {"residency"} != _INFO_LIFECYCLE_KEYS:
         _refuse("lifecycle")
+    if "residency" in value:
+        _check_residency(value["residency"])
     if value["ownership"] != "project_managed" or not (
         value["resource_envelope"] is None or isinstance(value["resource_envelope"], Mapping)
     ):

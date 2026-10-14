@@ -28,6 +28,7 @@ from image_correction.correction_composition import (
     ReviewedCorrectionComposer,
     TechnicalVerificationProfile,
     adapt_external_sam_executor,
+    optional_check_policy_from,
 )
 from image_correction.correction_pipeline import (
     CorrectionPipelineResult,
@@ -274,7 +275,7 @@ class GeminiCorrectionRouteExecutor:
             or authorization.authorization_id != context.authorization_id
             or authorization.capability_id != context.capability_id
             or context.capability_id != self._capabilities.capability_id
-            or context.max_safe_transport_attempts != 1
+            or context.max_safe_transport_attempts != 1 + self._gemini_settings.transport_retries
             or context.retry_ambiguous_outcomes
             or context.gpu_ids != execution.gpu_ids
             or context.max_gpu_workers != execution.max_gpu_workers
@@ -470,6 +471,7 @@ class GeminiCorrectionRouteExecutor:
                 ),
                 sam_executor=adapt_external_sam_executor(sam.segment),
                 min_host_contact_fraction=placement_host_contact_fraction(self._resolved.settings),
+                optional_policy=optional_check_policy_from(self._resolved.settings),
             )
             support = replace(
                 authorization.support_request,

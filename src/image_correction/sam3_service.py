@@ -12,9 +12,9 @@ import re
 import threading
 import time
 from collections.abc import Callable, Sequence
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import asdict, dataclass, replace
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 from pydantic import ValidationError
 from starlette.requests import Request
@@ -44,9 +44,15 @@ from .sam3_artifacts import verify_sam3_snapshot
 from .sam3_client import validate_sam_response
 from .sam3_contracts import SamProvenance, SamRequest, SamResponse, SamWorkItem
 from .sam3_process import Sam3ProcessAdapter, Sam3ProcessConfig
-from .sam3_worker_protocol import failure_diagnostic
+from .sam3_worker_protocol import WorkerResidencyReport, failure_diagnostic
 
 logger = logging.getLogger(__name__)
+
+# Protocol-bound: the lease label this service publishes and waits under.
+SAM3_LEASE_LABEL = "sam3"
+# Protocol-bound: how long the warm monitor waits before it retries an eviction that was
+# deferred because a finishing batch still owns the slot (an internal hand-off window).
+_EVICT_RETRY_SECONDS = 0.05
 _MULTIPART_BOUNDARY = re.compile(rb"[0-9A-Za-z'()+_,./:=?-]{1,70}")
 _MAX_MULTIPART_HEADERS = 2
 _MAX_MULTIPART_HEADER_BYTES = 1_024
@@ -113,6 +119,63 @@ class _AdapterCleanup:
 
 
 @dataclass(frozen=True, slots=True)
+class Sam3WarmPolicy:
+    """Validated warm-pool choice of one service (R3 POLICY (b), decision 320).
+
+    A worker stays resident for ``idle_grace_seconds`` after its queue drains, but only
+    while its own memory report fits every budget here, its GPU peers speak the lease
+    protocol that lets a warm holder yield, and no peer is waiting for its GPU.
+    """
+
+    idle_grace_seconds: float
+    max_resident_workers: int
+    ram_budget_bytes: int
+    vram_budget_bytes: int | None
+    cpu_threads_budget: int
+    worker_cpu_threads: int
+    shared_gpu_residency: Literal["refuse", "allow"]
+    contention_poll_seconds: float | None
+    # Lease labels of the other services on the host; ``None`` when the profile names no
+    # host service set, which leaves a shared GPU unprovable and so never warm.
+    peer_labels: tuple[str, ...] | None = None
+
+    def __post_init__(self) -> None:
+        integers = (
+            self.max_resident_workers,
+            self.ram_budget_bytes,
+            self.cpu_threads_budget,
+            self.worker_cpu_threads,
+        )
+        if any(type(value) is not int or value < 1 for value in integers):
+            raise ValueError("SAM 3 warm-pool integer budgets must be positive")
+        if self.vram_budget_bytes is not None and (
+            type(self.vram_budget_bytes) is not int or self.vram_budget_bytes < 1
+        ):
+            raise ValueError("SAM 3 warm-pool VRAM budget must be positive")
+        for name in ("idle_grace_seconds", "contention_poll_seconds"):
+            value = getattr(self, name)
+            if value is None and name == "contention_poll_seconds":
+                continue
+            if type(value) is not float or not math.isfinite(value) or value <= 0:
+                raise ValueError(f"SAM 3 warm-pool {name} must be positive and finite")
+        if self.shared_gpu_residency not in ("refuse", "allow"):
+            raise ValueError("SAM 3 warm-pool shared GPU residency is invalid")
+        if (self.shared_gpu_residency == "allow") != (self.contention_poll_seconds is not None):
+            raise ValueError("SAM 3 warm-pool contention poll applies exactly to allow")
+        if self.cpu_threads_budget < self.worker_cpu_threads:
+            raise ValueError("SAM 3 warm-pool CPU budget is below one worker")
+
+
+@dataclass(slots=True)
+class _WarmSlot:
+    """One idle resident worker: valid only while it is the slot's current entry."""
+
+    generation: int
+    deadline: float
+    report: WorkerResidencyReport
+
+
+@dataclass(frozen=True, slots=True)
 class Sam3ServiceConfig:
     """Finite admission, batch and payload limits for one service instance."""
 
@@ -130,6 +193,7 @@ class Sam3ServiceConfig:
     max_image_pixels: int = 16_777_216
     worker_count: int = 1
     shutdown_timeout_seconds: float = 5.0
+    warm: Sam3WarmPolicy | None = None
 
     def __post_init__(self) -> None:
         integer_values = (
@@ -166,6 +230,11 @@ class Sam3ServiceConfig:
             raise ValueError("SAM 3 worker startup timeout must be in (0, 3600]")
         if not 0 < self.shutdown_timeout_seconds <= 120:
             raise ValueError("SAM 3 shutdown timeout is invalid")
+        if self.warm is not None:
+            if not isinstance(self.warm, Sam3WarmPolicy):
+                raise ValueError("SAM 3 warm policy is invalid")
+            if self.warm.max_resident_workers > self.worker_count:
+                raise ValueError("SAM 3 warm pool exceeds the configured workers")
 
     @property
     def end_to_end_deadline_seconds(self) -> float:
@@ -199,6 +268,14 @@ class Sam3ManagedService:
         self._active_callbacks = 0
         self._closed = False
         self._unhealthy = False
+        self._warm_policy = config.warm
+        self._warm: dict[int, _WarmSlot] = {}
+        self._warm_generation = 0
+        self._warm_refusals: dict[str, int] = {}
+        self._warm_evictions: dict[str, int] = {}
+        self._monitor: threading.Thread | None = None
+        self._monitor_stop = False
+        self._monitor_wake = threading.Event()
         self._scheduler = ConcurrentBatchScheduler[SamWorkItem, SamResponse, str](
             self._process_batch,
             max_queue_size=config.max_queue_size,
@@ -273,7 +350,17 @@ class Sam3ManagedService:
                     for worker in workers
                 ),
                 "workers": workers,
+                "residency": self._residency_snapshot(),
             }
+
+    def _residency_snapshot(self) -> dict[str, Any]:
+        policy = self._warm_policy
+        return {
+            "mode": "unload_when_idle" if policy is None else "warm_pool",
+            "warm_slots": sorted(self._warm),
+            "refusals": dict(sorted(self._warm_refusals.items())),
+            "evictions": dict(sorted(self._warm_evictions.items())),
+        }
 
     def _owned_process_ids(self) -> tuple[int, ...]:
         """Internal live-evidence sampler access; never included in service-info."""
@@ -323,8 +410,10 @@ class Sam3ManagedService:
 
         with self._lifecycle_lock:
             self._closed = True
+            self._monitor_stop = True
             adapters = tuple(self._adapters.items())
         errors: list[BaseException] = []
+        errors.extend(self._stop_monitor(deadline))
         operations = []
         for slot, adapter in adapters:
 
@@ -348,6 +437,8 @@ class Sam3ManagedService:
             self._unload_all(deadline=deadline)
         except BaseException as error:
             errors.append(error)
+        with self._lifecycle_lock:
+            self._warm.clear()
         try:
             scheduler = self.snapshot()
             if scheduler.active_batches or scheduler.queue_depth or scheduler.worker_count:
@@ -425,6 +516,10 @@ class Sam3ManagedService:
         leases = self._gpu_leases
         if leases is None:
             return
+        with self._lifecycle_lock:
+            if slot in self._slot_leases:
+                # A warm worker kept its GPU lease while idle.
+                return
         try:
             lease = leases.acquire(
                 slot, deadline=earliest_deadline(item.deadline_monotonic for item in work_items)
@@ -442,7 +537,12 @@ class Sam3ManagedService:
                 raise ServiceBusyError("SAM 3 service is unavailable")
             if not self._available_slots:
                 raise RuntimeError("SAM 3 worker has no configured adapter slot")
-            slot = self._available_slots.pop(0)
+            # A warm slot is reused first; taking it invalidates its idle deadline.
+            slot = next((s for s in self._available_slots if s in self._warm), None)
+            if slot is None:
+                slot = self._available_slots[0]
+            self._available_slots.remove(slot)
+            self._warm.pop(slot, None)
         # Wait for the host GPU lease outside the lifecycle lock; the wait is bounded
         # by the configured lease timeout and the batch deadline.
         self._acquire_slot_lease(slot, work_items)
@@ -460,16 +560,21 @@ class Sam3ManagedService:
                 self._adapters[slot] = adapter
             self._adapter_dirty.add(slot)
             self._active_callbacks += 1
+        completed = False
         try:
             responses = tuple(adapter.process_batch(work_items))
             if len(responses) != len(work_items):
                 raise RuntimeError("SAM 3 adapter returned the wrong response count")
             for item, response in zip(work_items, responses, strict=True):
                 validate_sam_response(response, item.request)
+            completed = True
             return responses
         finally:
             try:
-                self._release_adapter(slot)
+                # Only a fully validated batch may leave its worker resident; an error,
+                # timeout or cancellation unloads immediately.
+                if not (completed and self._arm_warm(slot, adapter)):
+                    self._release_adapter(slot)
             except BaseException:
                 with self._lifecycle_lock:
                     self._unhealthy = True
@@ -479,6 +584,182 @@ class Sam3ManagedService:
                     self._active_callbacks -= 1
                     if not self._unhealthy:
                         self._available_slots.append(slot)
+
+    def _count(self, counters: dict[str, int], name: str) -> None:
+        with self._lifecycle_lock:
+            counters[name] = counters.get(name, 0) + 1
+
+    def _warm_refusal(
+        self, slot: int, report: WorkerResidencyReport | None, *, release_proof: bool
+    ) -> str | None:
+        """Return why the idle worker must not stay resident, or ``None`` when it may."""
+
+        policy = self._warm_policy
+        assert policy is not None
+        if not release_proof:
+            # Only the exit of a worker process proves that its memory was released.
+            return "warm_refused_release_proof"
+        if report is None:
+            return "warm_refused_budget"
+        with self._lifecycle_lock:
+            others = [entry.report for other, entry in self._warm.items() if other != slot]
+        resident = [*others, report]
+        if len(resident) > policy.max_resident_workers:
+            return "warm_refused_budget"
+        if len(resident) * policy.worker_cpu_threads > policy.cpu_threads_budget:
+            return "warm_refused_budget"
+        if sum(item.rss_bytes for item in resident) > policy.ram_budget_bytes:
+            return "warm_refused_budget"
+        reserved = [item.cuda_reserved_bytes for item in resident]
+        if policy.vram_budget_bytes is None:
+            if any(value is not None for value in reserved):
+                return "warm_refused_budget"
+        elif any(value is None for value in reserved) or (
+            sum(value for value in reserved if value is not None) > policy.vram_budget_bytes
+        ):
+            return "warm_refused_budget"
+        leases = self._gpu_leases
+        if leases is not None and leases.manager.policy.mode == "host_lease":
+            if policy.shared_gpu_residency != "allow":
+                return "warm_refused_shared_gpu"
+            if policy.peer_labels is None or leases.manager.missing_protocol(policy.peer_labels):
+                return "warm_refused_peer_protocol"
+            if leases.waiting_peers(slot):
+                return "warm_refused_contention"
+        elif policy.shared_gpu_residency == "allow":
+            # Allow was chosen for a shared GPU: without the lease the peers are unknown.
+            return "warm_refused_peer_protocol"
+        return None
+
+    def _arm_warm(self, slot: int, adapter: Sam3BatchAdapter) -> bool:
+        """Keep one drained worker resident; return whether it stays (else it unloads)."""
+
+        if self._warm_policy is None:
+            return False
+        report: WorkerResidencyReport | None = None
+        report_of = getattr(adapter, "residency_report", None)
+        release_proof = getattr(
+            adapter, "releases_memory_by_process_exit", False
+        ) is True and callable(report_of)
+        try:
+            if release_proof:
+                candidate = report_of()  # type: ignore[misc]
+                report = candidate if isinstance(candidate, WorkerResidencyReport) else None
+            reason = self._warm_refusal(slot, report, release_proof=release_proof)
+        except Exception:
+            reason = "warm_refused_budget"
+        if reason is None:
+            with self._lifecycle_lock:
+                if self._closed or self._unhealthy or report is None:
+                    reason = "warm_refused_closing"
+                else:
+                    self._warm_generation += 1
+                    self._warm[slot] = _WarmSlot(
+                        self._warm_generation,
+                        time.monotonic() + self._warm_policy.idle_grace_seconds,
+                        report,
+                    )
+                    self._ensure_monitor()
+            if reason is None:
+                self._monitor_wake.set()
+                return True
+        self._count(self._warm_refusals, reason)
+        return False
+
+    def _ensure_monitor(self) -> None:
+        if self._monitor is not None and self._monitor.is_alive():
+            return
+        self._monitor = threading.Thread(
+            target=self._monitor_loop, name="sam3-warm-monitor", daemon=True
+        )
+        self._monitor.start()
+
+    def _stop_monitor(self, deadline: float) -> list[BaseException]:
+        self._monitor_wake.set()
+        monitor = self._monitor
+        if monitor is None or monitor is threading.current_thread():
+            return []
+        monitor.join(timeout=max(0.0, deadline - time.monotonic()))
+        if monitor.is_alive():
+            return [RuntimeError("SAM 3 warm-pool monitor did not stop")]
+        return []
+
+    def _monitor_loop(self) -> None:
+        policy = self._warm_policy
+        assert policy is not None
+        try:
+            while True:
+                with self._lifecycle_lock:
+                    if self._monitor_stop:
+                        return
+                    entries = dict(self._warm)
+                now = time.monotonic()
+                wake_at: list[float] = []
+                due: list[tuple[int, _WarmSlot, str]] = []
+                leases = self._gpu_leases
+                poll = policy.contention_poll_seconds
+                for slot, entry in entries.items():
+                    if entry.deadline <= now:
+                        due.append((slot, entry, "idle"))
+                        continue
+                    wake_at.append(entry.deadline)
+                    if poll is not None and leases is not None:
+                        if leases.waiting_peers(slot):
+                            # An idle holder yields its GPU: unload, then release the lease.
+                            due.append((slot, entry, "contention"))
+                        else:
+                            wake_at.append(now + poll)
+                deferred = False
+                for slot, entry, reason in due:
+                    if not self._evict(slot, entry, reason):
+                        # The slot is still owned by its finishing batch: retry after a bounded
+                        # pause instead of spinning on an entry that cannot be evicted yet.
+                        deferred = True
+                        wake_at.append(now + _EVICT_RETRY_SECONDS)
+                timeout = None if not entries else max(0.0, min(wake_at, default=now) - now)
+                if due and not deferred:
+                    timeout = 0.0
+                self._monitor_wake.wait(timeout)
+                self._monitor_wake.clear()
+        except BaseException:
+            self._monitor_failed()
+
+    def _evict(self, slot: int, entry: _WarmSlot, reason: str) -> bool:
+        """Unload one idle warm worker; ``False`` when a finishing batch still owns the slot."""
+
+        with self._lifecycle_lock:
+            if self._warm.get(slot) is not entry:
+                return True
+            stranded = slot not in self._available_slots
+            if stranded and not self._unhealthy:
+                # Arm-to-return window of a healthy batch: it re-appends the slot itself.
+                return False
+            del self._warm[slot]
+            if not stranded:
+                self._available_slots.remove(slot)
+        try:
+            self._release_adapter(slot)
+        except BaseException:
+            with self._lifecycle_lock:
+                self._unhealthy = True
+            raise
+        with self._lifecycle_lock:
+            # An unhealthy service never re-offers a slot: unloading it here is the only
+            # release of the worker and of the GPU lease it held.
+            key = "stranded" if stranded else reason
+            self._warm_evictions[key] = self._warm_evictions.get(key, 0) + 1
+            if not self._unhealthy:
+                self._available_slots.append(slot)
+        return True
+
+    def _monitor_failed(self) -> None:
+        """A monitor that stops cannot guarantee an idle unload: unhealthy and unload all."""
+
+        with self._lifecycle_lock:
+            self._unhealthy = True
+            self._warm.clear()
+        with suppress(BaseException):
+            self._unload_all()
 
     def _cleanup_operations(
         self,
@@ -604,6 +885,38 @@ def sam3_service_config_from_settings(resolved: object) -> Sam3ServiceConfig:
         max_image_pixels=settings.max_image_pixels,
         worker_count=worker_count,
         shutdown_timeout_seconds=(settings.worker_shutdown_seconds + settings.worker_kill_seconds),
+        warm=_warm_policy_from_settings(resolved, settings),
+    )
+
+
+def _warm_policy_from_settings(resolved: object, settings: Any) -> Sam3WarmPolicy | None:
+    """Build the warm-pool policy; ``None`` keeps the unload-when-idle choice."""
+
+    pool = settings.warm_pool
+    if settings.resource_residency != "warm_pool" or pool is None:
+        return None
+    return Sam3WarmPolicy(
+        idle_grace_seconds=float(settings.idle_grace_seconds),
+        max_resident_workers=pool.max_resident_workers,
+        ram_budget_bytes=pool.ram_budget_bytes,
+        vram_budget_bytes=pool.vram_budget_bytes,
+        cpu_threads_budget=pool.cpu_threads_budget,
+        worker_cpu_threads=settings.worker_cpu_threads,
+        shared_gpu_residency=pool.shared_gpu_residency,
+        contention_poll_seconds=pool.contention_poll_seconds,
+        peer_labels=_peer_lease_labels(resolved, settings),
+    )
+
+
+def _peer_lease_labels(resolved: object, settings: Any) -> tuple[str, ...] | None:
+    """Return the lease labels of the other members of the declared host service set."""
+
+    from .host_service_set import peer_lease_labels
+
+    return peer_lease_labels(
+        resolved.project_paths.root,  # type: ignore[attr-defined]
+        settings.gpu_sharing,
+        own_label=SAM3_LEASE_LABEL,
     )
 
 
@@ -630,6 +943,7 @@ def sam3_service_from_settings(resolved: object) -> Sam3ManagedService:
                 shutdown_seconds=settings.worker_shutdown_seconds,
                 kill_seconds=settings.worker_kill_seconds,
                 cpu_threads=settings.worker_cpu_threads,
+                persistent=config.warm is not None,
             )
         ),
         provenance=SamProvenance(

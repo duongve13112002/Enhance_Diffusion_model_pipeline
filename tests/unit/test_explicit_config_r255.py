@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
 from image_correction.config import RuntimeSettings, load_runtime_settings
 from image_correction.gemini_editor import GeminiEditorSettings
@@ -63,6 +64,11 @@ EXECUTION_KEYS = (
     "max_concurrent_requests",
     "max_edit_rounds",
     "max_extra_vlm_calls",
+    "resource_residency",
+    "idle_grace_seconds",
+    "allow_warm_pool",
+    "warm_pool",
+    "gpu_sharing",
     "save_artifacts",
 )
 ADD_KEYS = (
@@ -117,6 +123,28 @@ def test_a_missing_execution_key_is_refused(key: str) -> None:
     del data["execution"][key]
     with pytest.raises(ValueError, match="declare every setting explicitly"):
         RuntimeSettings.model_validate(data)
+
+
+def test_the_strategy_constant_is_the_only_omittable_execution_key() -> None:
+    data = payload()
+    del data["execution"]["strategy"]
+    assert RuntimeSettings.model_validate(data).execution.strategy == "dynamic_queue"
+
+
+def test_every_committed_profile_declares_the_residency_keys() -> None:
+    """Decision 315: today's value (unload when idle, no pool, no sharing) is written down."""
+
+    for path in sorted((ROOT / "configs").rglob("*.yaml")):
+        block = yaml.safe_load(path.read_text(encoding="utf-8")).get("execution")
+        if block is None:
+            continue
+        assert block["resource_residency"] == "unload_when_idle", path
+        assert block["idle_grace_seconds"] == 0, path
+        assert block["allow_warm_pool"] is False, path
+        assert "warm_pool" in block, path
+        assert "gpu_sharing" in block, path
+        assert block["warm_pool"] is None, path
+        assert block["gpu_sharing"] is None, path
 
 
 def test_a_full_profile_without_execution_or_service_profile_is_refused() -> None:

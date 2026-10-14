@@ -14,6 +14,7 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path
 from typing import Any, BinaryIO
 from urllib.error import HTTPError, URLError
@@ -21,6 +22,7 @@ from urllib.parse import urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
 
 from image_correction.gpu_lease import (
+    VLM_LEASE_LABEL,
     GpuLease,
     GpuLeaseConflictError,
     GpuLeaseManager,
@@ -29,6 +31,12 @@ from image_correction.gpu_lease import (
 )
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, JsonDepthError, loads_bounded
 from image_correction.paths import ProjectPaths
+from image_correction.resources import (
+    ResourceFootprint,
+    ResourceManager,
+    ResourceWaitError,
+    residency_from_execution,
+)
 
 from .owned_service_events import StartupReason, emit_failure
 
@@ -271,6 +279,7 @@ class QwenServerSupervisor:
         clock: Callable[[], float] = time.monotonic,
         wait: Callable[[float], None] = time.sleep,
         gpu_lease: tuple[GpuLeaseManager, tuple[int, ...]] | None = None,
+        residency: tuple[ResourceManager, str] | None = None,
     ) -> None:
         self._paths = paths
         self._config = config.validate(paths)
@@ -290,6 +299,9 @@ class QwenServerSupervisor:
         self._lease_state = threading.Lock()
         self._holds_gpu_lease = False
         self._stop_failed = False
+        # Execution warm pool (decision 320(2)): the manager owns the drain decision, so a
+        # drained server stays loaded for the idle grace instead of stopping at zero leases.
+        self._residency = residency
 
     def gpu_lease_snapshot(self) -> dict[str, Any] | None:
         """Return this replica's non-sensitive lease state, or ``None`` without sharing.
@@ -350,6 +362,10 @@ class QwenServerSupervisor:
     ) -> Iterator[QwenServerSupervisor]:
         """Keep one shared server alive until the last concurrent caller exits."""
 
+        if self._residency is not None:
+            with self._resident_lease(deadline, shutdown_deadline, cancel_event):
+                yield self
+            return
         with self._lock:
             if self._leases == 0:
                 self.start(
@@ -365,6 +381,58 @@ class QwenServerSupervisor:
                 self._leases -= 1
                 if self._leases == 0:
                     self._stop_locked(deadline=shutdown_deadline)
+
+    @contextmanager
+    def _resident_lease(
+        self,
+        deadline: float | None,
+        shutdown_deadline: float | None,
+        cancel_event: threading.Event | None,
+    ) -> Iterator[None]:
+        """Lease through the execution pool: it starts on demand and decides stop versus stay.
+
+        This caller's own ``deadline`` and ``cancel_event`` bound its start and its wait for
+        another caller's transition. Every pooled stop (drain, idle, contention, close and a
+        failed start's cleanup) may outlive the request, so it uses the configured
+        ``shutdown_timeout_seconds`` and never ``shutdown_deadline`` (review N1); the client's
+        cleanup reserve already covers ``maximum_stop_seconds``.
+        """
+
+        assert self._residency is not None
+        manager, name = self._residency
+        # The manager waits on ``time.monotonic``; this supervisor's deadlines use its clock.
+        wait_deadline = None if deadline is None else time.monotonic() + deadline - self._clock()
+        try:
+            manager.acquire(
+                name,
+                start=partial(self.start, deadline=deadline, cancel_event=cancel_event),
+                deadline=wait_deadline,
+                cancel=cancel_event,
+                poll_seconds=None if cancel_event is None else self._config.poll_interval_seconds,
+            )
+        except ResourceWaitError as error:
+            # Same outcomes as this caller's own start: cancelled, or not ready in time.
+            if error.reason == "cancelled":
+                emit_failure("model_load", descendant=True, reason="startup_cancelled")
+                raise QwenServiceError("Qwen service startup was cancelled") from error
+            emit_failure("model_load", descendant=True, reason="readiness_deadline_exceeded")
+            raise QwenServiceError(
+                "Qwen service did not become ready before its deadline"
+            ) from error
+        with self._lock:
+            self._leases += 1
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._leases -= 1
+            manager.release(name)
+
+    def resident_stop(self) -> None:
+        """Pool callback: reap the owned server within the configured shutdown budget."""
+
+        with self._lock:
+            self._stop_locked()
 
     def start(
         self,
@@ -640,6 +708,8 @@ class QwenSupervisorPool:
         *,
         failure_cooldown_seconds: float = 1.0,
         clock: Callable[[], float] = time.monotonic,
+        residency: ResourceManager | None = None,
+        declaration: GpuLeaseManager | None = None,
     ) -> None:
         if not supervisors:
             raise ValueError("Qwen supervisor pool cannot be empty")
@@ -657,6 +727,8 @@ class QwenSupervisorPool:
         self._failure_cooldown_seconds = float(failure_cooldown_seconds)
         self._clock = clock
         self._closed = False
+        self._residency = residency
+        self._declaration = declaration
 
     @property
     def supervisors(self) -> tuple[QwenServerSupervisor, ...]:
@@ -740,11 +812,20 @@ class QwenSupervisorPool:
             ):
                 raise QwenServiceError("Qwen supervisor pool still has active request leases")
         errors: list[BaseException] = []
+        if self._residency is not None:
+            try:
+                # Stops every warm replica and cancels its idle timer.
+                self._residency.close()
+            except BaseException as error:
+                errors.append(error)
         for supervisor in self._supervisors:
             try:
                 supervisor.stop()
             except BaseException as error:
                 errors.append(error)
+        if self._declaration is not None and not errors:
+            # The stopped VLM no longer waits on the GPU: withdraw its ``gpu-lease/2`` declaration.
+            self._declaration.retract_protocol()
         if errors:
             raise QwenServiceError("One or more Qwen replicas could not be stopped") from errors[0]
 
@@ -780,25 +861,60 @@ def managed_qwen_supervisor_pool(
     if not isinstance(cooldown, (int, float)) or isinstance(cooldown, bool):
         raise ValueError("managed Qwen failure cooldown is invalid")
     configs = managed_qwen_server_configs(resolved)
-    manager = gpu_lease_manager_from_settings(paths, getattr(vision, "gpu_sharing", None))
+    execution = getattr(settings, "execution", None)
+    pooled = execution is not None and execution.allow_warm_pool
+    # With a warm pool the pool owns the one host lease of the replicas it keeps loaded
+    # (``execution`` label); a replica then takes no lease of its own.
+    manager = (
+        None
+        if pooled
+        else gpu_lease_manager_from_settings(
+            paths, getattr(vision, "gpu_sharing", None), label=VLM_LEASE_LABEL
+        )
+    )
+    if manager is not None:
+        # The VLM writes ``gpu-lease/2`` waiter markers, so a warm peer may stay beside it.
+        manager.publish_protocol()
+    residency: ResourceManager | None = None
+    footprint = None
+    if pooled:
+        # The validated profile requires a managed vision profile, its footprint and a
+        # single host lease owner (``validate_execution_warm_pool_consumer``).
+        residency = ResourceManager(**residency_from_execution(execution, paths))
+        spec = vision.warm_footprint
+        footprint = ResourceFootprint(
+            ram_bytes=spec.ram_bytes, vram_bytes=spec.vram_bytes, cpu_threads=spec.cpu_threads
+        )
     groups: tuple[tuple[int, ...], ...] = ()
     if manager is not None:
         # Replica ``i`` occupies ``replica_device_groups()[i]`` (the config order).
         groups = vision.replica_device_groups()
         if len(groups) != len(configs):
             raise ValueError("managed Qwen GPU lease groups do not match its replicas")
-    return QwenSupervisorPool(
-        tuple(
-            QwenServerSupervisor(
-                paths,
-                config,
-                process_factory=process_factory,
-                readiness_probe=readiness_probe,
-                gpu_lease=None if manager is None else (manager, groups[index]),
+    supervisors = tuple(
+        QwenServerSupervisor(
+            paths,
+            config,
+            process_factory=process_factory,
+            readiness_probe=readiness_probe,
+            gpu_lease=None if manager is None else (manager, groups[index]),
+            residency=None if residency is None else (residency, f"qwen-replica-{index}"),
+        )
+        for index, config in enumerate(configs)
+    )
+    if residency is not None:
+        for index, supervisor in enumerate(supervisors):
+            residency.register(
+                f"qwen-replica-{index}",
+                start=supervisor.start,
+                stop=supervisor.resident_stop,
+                footprint=footprint,
             )
-            for index, config in enumerate(configs)
-        ),
+    return QwenSupervisorPool(
+        supervisors,
         failure_cooldown_seconds=float(cooldown),
+        residency=residency,
+        declaration=manager,
     )
 
 

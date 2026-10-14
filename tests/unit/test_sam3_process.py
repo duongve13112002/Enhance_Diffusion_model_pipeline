@@ -78,7 +78,7 @@ def item(index: int = 1, timeout: float = 2.0) -> SamWorkItem:
 
 
 class FixtureAdapter(Sam3ProcessAdapter):
-    def __init__(self, root: Path, mode: str = "normal") -> None:
+    def __init__(self, root: Path, mode: str = "normal", persistent: bool = False) -> None:
         super().__init__(
             Sam3ProcessConfig(
                 project_root=root,
@@ -96,6 +96,7 @@ class FixtureAdapter(Sam3ProcessAdapter):
                 request_timeout_seconds=2.0,
                 shutdown_seconds=0.1,
                 kill_seconds=0.5,
+                persistent=persistent,
             )
         )
         self.mode = mode
@@ -793,3 +794,81 @@ def test_owned_job_or_group_sampler_observes_real_fixture_allocation_and_reaps(
     assert not errors
     assert adapter._owned_process_ids() == ()
     assert_reaped(adapter)
+
+
+def test_persistent_child_serves_further_batches_without_a_restart_and_reports_memory(
+    venv_root: Path,
+) -> None:
+    adapter = FixtureAdapter(venv_root, "persistent", persistent=True)
+    try:
+        assert adapter.residency_report() is None
+        assert adapter.process_batch((item(1, timeout=CI_CHILD_DEADLINE_SECONDS),))
+        report = adapter.residency_report()
+        assert report is not None and report.rss_bytes == 48 * 1024 * 1024
+        assert adapter.releases_memory_by_process_exit
+        first = adapter.children[0]
+        assert first.poll() is None and adapter.snapshot().generation == 1
+        assert adapter.process_batch((item(2, timeout=CI_CHILD_DEADLINE_SECONDS),))
+        assert len(adapter.children) == 1 and first.poll() is None
+        assert adapter.snapshot().generation == 1
+    finally:
+        adapter.unload()
+    assert adapter.children[0].poll() is not None
+    assert adapter.residency_report() is None
+
+
+def test_persistent_unload_reaps_the_resident_child(venv_root: Path) -> None:
+    adapter = FixtureAdapter(venv_root, "persistent", persistent=True)
+    adapter.process_batch((item(timeout=CI_CHILD_DEADLINE_SECONDS),))
+    adapter.unload()
+    assert_reaped(adapter)
+    assert adapter.residency_report() is None
+
+
+def test_persistent_child_that_reports_nothing_is_resident_without_a_report(
+    venv_root: Path,
+) -> None:
+    adapter = FixtureAdapter(venv_root, "persistent_unmeasured", persistent=True)
+    try:
+        adapter.process_batch((item(timeout=CI_CHILD_DEADLINE_SECONDS),))
+        assert adapter.residency_report() is None
+        assert adapter.children[0].poll() is None
+    finally:
+        adapter.unload()
+
+
+def test_persistent_crash_on_a_resident_batch_is_reaped_and_next_batch_restarts(
+    venv_root: Path,
+) -> None:
+    adapter = FixtureAdapter(venv_root, "persistent_crash_second", persistent=True)
+    try:
+        adapter.process_batch((item(1, timeout=CI_CHILD_DEADLINE_SECONDS),))
+        with pytest.raises(WorkerProtocolError):
+            adapter.process_batch((item(2, timeout=CI_CHILD_DEADLINE_SECONDS),))
+        assert_reaped(adapter)
+        assert adapter.residency_report() is None
+        adapter.mode = "persistent"
+        adapter.process_batch((item(3, timeout=CI_CHILD_DEADLINE_SECONDS),))
+        assert len(adapter.children) == 2 and adapter.snapshot().generation == 2
+    finally:
+        adapter.unload()
+
+
+def test_persistent_hang_on_a_resident_batch_hits_the_deadline_and_kills_the_child(
+    venv_root: Path,
+) -> None:
+    adapter = FixtureAdapter(venv_root, "persistent_hang_second", persistent=True)
+    try:
+        adapter.process_batch((item(1, timeout=CI_CHILD_DEADLINE_SECONDS),))
+        with pytest.raises(ServiceDeadlineError):
+            adapter.process_batch((item(2, timeout=0.8),))
+        assert_reaped(adapter)
+        assert adapter.residency_report() is None
+    finally:
+        adapter.unload()
+
+
+def test_persistent_flag_must_be_a_strict_boolean(venv_root: Path) -> None:
+    adapter = FixtureAdapter(venv_root)
+    with pytest.raises(ValueError, match="persistent"):
+        replace(adapter.config, persistent=1)

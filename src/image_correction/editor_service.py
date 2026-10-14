@@ -12,10 +12,10 @@ import re
 import threading
 import time
 from collections.abc import Awaitable, Callable, Hashable, Iterable, Sequence
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, cast
 from uuid import uuid4
 
 from pydantic import ValidationError
@@ -155,7 +155,11 @@ from .resource_envelope import (
     validate_managed_cuda_environment,
 )
 from .resources import run_non_abandonable_thread
+from .sam3_worker_protocol import WorkerResidencyReport
 
+# Protocol-bound: pause before the warm monitor retries an eviction deferred because a finishing
+# batch still owns the slot (an internal hand-off window, as in the SAM 3 service).
+_EVICT_RETRY_SECONDS = 0.05
 _BOUNDARY = re.compile(rb"[0-9A-Za-z'()+_,./:=?-]{1,70}")
 _MAX_METADATA_BYTES = 2 * 1024 * 1024
 # Protocol-bound schema identifier of the authenticated step-telemetry route.
@@ -234,6 +238,68 @@ class EditorBatchObservation:
 EditorBatchObserver = Callable[[EditorBatchObservation], None]
 
 
+# Protocol-bound: the host-lease holder label of a managed editor service; it is also its
+# host-service-set member kind.
+EDITOR_LEASE_LABEL = "editor"
+
+
+@dataclass(frozen=True, slots=True)
+class EditorWarmPolicy:
+    """Validated warm-pool choice of one editor service (decision 320).
+
+    A compute child stays resident for ``idle_grace_seconds`` after its queue drains, but
+    only while its own memory report fits every budget here, its GPU peers speak the lease
+    protocol that lets a warm holder yield, and no peer is waiting for its GPU.
+    """
+
+    idle_grace_seconds: float
+    max_resident_workers: int
+    ram_budget_bytes: int
+    vram_budget_bytes: int | None
+    cpu_threads_budget: int
+    worker_cpu_threads: int
+    shared_gpu_residency: Literal["refuse", "allow"]
+    contention_poll_seconds: float | None
+    # Lease labels of the other services on the host; ``None`` when the profile names no
+    # host service set, which leaves a shared GPU unprovable and so never warm.
+    peer_labels: tuple[str, ...] | None = None
+
+    def __post_init__(self) -> None:
+        integers = (
+            self.max_resident_workers,
+            self.ram_budget_bytes,
+            self.cpu_threads_budget,
+            self.worker_cpu_threads,
+        )
+        if any(type(value) is not int or value < 1 for value in integers):
+            raise ValueError("editor warm-pool integer budgets must be positive")
+        if self.vram_budget_bytes is not None and (
+            type(self.vram_budget_bytes) is not int or self.vram_budget_bytes < 1
+        ):
+            raise ValueError("editor warm-pool VRAM budget must be positive")
+        for name in ("idle_grace_seconds", "contention_poll_seconds"):
+            value = getattr(self, name)
+            if value is None and name == "contention_poll_seconds":
+                continue
+            if type(value) is not float or not math.isfinite(value) or value <= 0:
+                raise ValueError(f"editor warm-pool {name} must be positive and finite")
+        if self.shared_gpu_residency not in ("refuse", "allow"):
+            raise ValueError("editor warm-pool shared GPU residency is invalid")
+        if (self.shared_gpu_residency == "allow") != (self.contention_poll_seconds is not None):
+            raise ValueError("editor warm-pool contention poll applies exactly to allow")
+        if self.cpu_threads_budget < self.worker_cpu_threads:
+            raise ValueError("editor warm-pool CPU budget is below one worker")
+
+
+@dataclass(slots=True)
+class _WarmSlot:
+    """One idle resident compute child: valid only while it is the slot's current entry."""
+
+    generation: int
+    deadline: float
+    report: WorkerResidencyReport
+
+
 @dataclass(frozen=True, slots=True)
 class EditorServiceConfig:
     max_image_bytes: int
@@ -254,6 +320,7 @@ class EditorServiceConfig:
     reference_soft_limit: int
     reference_overflow_mode: str
     max_total_reference_pixels: int
+    warm: EditorWarmPolicy | None = None
 
     def __post_init__(self) -> None:
         integers = (
@@ -300,6 +367,11 @@ class EditorServiceConfig:
             or (not self.reference_evaluation_enabled and self.reference_hard_limit != 0)
         ):
             raise ValueError("editor reference evaluation settings are invalid")
+        if self.warm is not None:
+            if not isinstance(self.warm, EditorWarmPolicy):
+                raise ValueError("editor warm policy is invalid")
+            if self.warm.max_resident_workers > self.worker_count:
+                raise ValueError("editor warm pool exceeds the configured workers")
 
     @property
     def end_to_end_deadline_seconds(self) -> float:
@@ -385,6 +457,14 @@ class EditorManagedService:
         # R2 WP12-A1 host GPU leases: held from before a batch until a successful unload.
         self._gpu_leases: SlotGpuLeases | None = None
         self._slot_leases: dict[int, GpuLease] = {}
+        self._warm_policy = config.warm
+        self._warm: dict[int, _WarmSlot] = {}
+        self._warm_generation = 0
+        self._warm_refusals: dict[str, int] = {}
+        self._warm_evictions: dict[str, int] = {}
+        self._monitor: threading.Thread | None = None
+        self._monitor_stop = False
+        self._monitor_wake = threading.Event()
         self._scheduler = ConcurrentBatchScheduler[Any, Any, Hashable](
             self._process_batch,
             max_queue_size=config.max_queue_size,
@@ -655,7 +735,17 @@ class EditorManagedService:
                     for item in workers
                 ),
                 "workers": workers,
+                "residency": self._residency_snapshot(),
             }
+
+    def _residency_snapshot(self) -> dict[str, Any]:
+        policy = self._warm_policy
+        return {
+            "mode": "unload_when_idle" if policy is None else "warm_pool",
+            "warm_slots": sorted(self._warm),
+            "refusals": dict(sorted(self._warm_refusals.items())),
+            "evictions": dict(sorted(self._warm_evictions.items())),
+        }
 
     def step_telemetry_snapshot(self) -> dict[str, Any]:
         """Live denoising-step timing of every supervised worker slot (no request data)."""
@@ -678,9 +768,12 @@ class EditorManagedService:
         effective_timeout = (
             self.config.shutdown_timeout_seconds if timeout_seconds is None else timeout_seconds
         )
+        deadline = time.monotonic() + effective_timeout
         with self._lock:
             self._closed = True
+            self._monitor_stop = True
         errors: list[BaseException] = []
+        errors.extend(self._stop_monitor(deadline))
         try:
             self._scheduler.close(timeout_seconds=effective_timeout)
         except BaseException as error:
@@ -695,6 +788,8 @@ class EditorManagedService:
                     close()
             except BaseException as error:
                 errors.append(error)
+        with self._lock:
+            self._warm.clear()
         snapshot = self.snapshot()
         if snapshot.active_batches or snapshot.queue_depth or snapshot.worker_count:
             errors.append(RuntimeError("editor scheduler cleanup is unverified"))
@@ -798,6 +893,10 @@ class EditorManagedService:
         leases = self._gpu_leases
         if leases is None:
             return
+        with self._lock:
+            if slot in self._slot_leases:
+                # A warm compute child kept its GPU lease while idle.
+                return
         try:
             lease = leases.acquire(
                 slot, deadline=earliest_deadline(item.deadline_monotonic for item in work_items)
@@ -838,7 +937,12 @@ class EditorManagedService:
         with self._lock:
             if self._closed or self._unhealthy or not self._available_slots:
                 raise ServiceBusyError("editor service has no available device worker")
-            slot = self._available_slots.pop(0)
+            # A warm slot is reused first; taking it invalidates its idle deadline.
+            slot = next((s for s in self._available_slots if s in self._warm), None)
+            if slot is None:
+                slot = self._available_slots[0]
+            self._available_slots.remove(slot)
+            self._warm.pop(slot, None)
             registry = self._registries[slot]
         self._acquire_slot_lease(slot, work_items)
         started = time.monotonic()
@@ -901,8 +1005,11 @@ class EditorManagedService:
             raise
         finally:
             try:
-                registry.unload()
-                self._release_slot_lease(slot)
+                # Only a fully validated batch may leave its child resident; an error,
+                # timeout or cancellation unloads immediately.
+                if not (outcome == "completed" and self._arm_warm(slot, registry)):
+                    registry.unload()
+                    self._release_slot_lease(slot)
             except BaseException:
                 outcome = "cleanup_failed"
                 with self._lock:
@@ -930,11 +1037,223 @@ class EditorManagedService:
                 if self._batch_observer is not None:
                     self._batch_observer(observation)
 
+    def _count(self, counters: dict[str, int], name: str) -> None:
+        with self._lock:
+            counters[name] = counters.get(name, 0) + 1
+
+    def _warm_refusal(
+        self, slot: int, report: WorkerResidencyReport | None, *, release_proof: bool
+    ) -> str | None:
+        """Return why the idle child must not stay resident, or ``None`` when it may."""
+
+        policy = self._warm_policy
+        assert policy is not None
+        if not release_proof:
+            # Only the exit of a compute child proves that its memory was released.
+            return "warm_refused_release_proof"
+        if report is None:
+            return "warm_refused_budget"
+        with self._lock:
+            others = [entry.report for other, entry in self._warm.items() if other != slot]
+        resident = [*others, report]
+        if len(resident) > policy.max_resident_workers:
+            return "warm_refused_budget"
+        if len(resident) * policy.worker_cpu_threads > policy.cpu_threads_budget:
+            return "warm_refused_budget"
+        if sum(item.rss_bytes for item in resident) > policy.ram_budget_bytes:
+            return "warm_refused_budget"
+        reserved = [item.cuda_reserved_bytes for item in resident]
+        if policy.vram_budget_bytes is None:
+            if any(value is not None for value in reserved):
+                return "warm_refused_budget"
+        elif any(value is None for value in reserved) or (
+            sum(value for value in reserved if value is not None) > policy.vram_budget_bytes
+        ):
+            return "warm_refused_budget"
+        leases = self._gpu_leases
+        if leases is not None and leases.manager.policy.mode == "host_lease":
+            if policy.shared_gpu_residency != "allow":
+                return "warm_refused_shared_gpu"
+            if policy.peer_labels is None or leases.manager.missing_protocol(policy.peer_labels):
+                return "warm_refused_peer_protocol"
+            if leases.waiting_peers(slot):
+                return "warm_refused_contention"
+        elif policy.shared_gpu_residency == "allow":
+            # Allow was chosen for a shared GPU: without the lease the peers are unknown.
+            return "warm_refused_peer_protocol"
+        return None
+
+    def _arm_warm(self, slot: int, registry: EditorBackendRegistry) -> bool:
+        """Keep one drained child resident; return whether it stays (else it unloads)."""
+
+        if self._warm_policy is None:
+            return False
+        report: WorkerResidencyReport | None = None
+        backend = registry.resolve(self.capabilities.backend_id)
+        report_of = getattr(backend, "residency_report", None)
+        release_proof = getattr(
+            backend, "releases_memory_by_process_exit", False
+        ) is True and callable(report_of)
+        try:
+            if release_proof:
+                candidate = report_of()  # type: ignore[misc]
+                report = candidate if isinstance(candidate, WorkerResidencyReport) else None
+            reason = self._warm_refusal(slot, report, release_proof=release_proof)
+        except Exception:
+            reason = "warm_refused_budget"
+        if reason is None:
+            with self._lock:
+                if self._closed or self._unhealthy or report is None:
+                    reason = "warm_refused_closing"
+                else:
+                    self._warm_generation += 1
+                    self._warm[slot] = _WarmSlot(
+                        self._warm_generation,
+                        time.monotonic() + self._warm_policy.idle_grace_seconds,
+                        report,
+                    )
+                    self._ensure_monitor()
+            if reason is None:
+                self._monitor_wake.set()
+                return True
+        self._count(self._warm_refusals, reason)
+        return False
+
+    def _ensure_monitor(self) -> None:
+        if self._monitor is not None and self._monitor.is_alive():
+            return
+        self._monitor = threading.Thread(
+            target=self._monitor_loop, name="editor-warm-monitor", daemon=True
+        )
+        self._monitor.start()
+
+    def _stop_monitor(self, deadline: float) -> list[BaseException]:
+        self._monitor_wake.set()
+        monitor = self._monitor
+        if monitor is None or monitor is threading.current_thread():
+            return []
+        monitor.join(timeout=max(0.0, deadline - time.monotonic()))
+        if monitor.is_alive():
+            return [RuntimeError("editor warm-pool monitor did not stop")]
+        return []
+
+    def _monitor_loop(self) -> None:
+        policy = self._warm_policy
+        assert policy is not None
+        try:
+            while True:
+                with self._lock:
+                    if self._monitor_stop:
+                        return
+                    entries = dict(self._warm)
+                now = time.monotonic()
+                wake_at: list[float] = []
+                due: list[tuple[int, _WarmSlot, str]] = []
+                leases = self._gpu_leases
+                poll = policy.contention_poll_seconds
+                for slot, entry in entries.items():
+                    if entry.deadline <= now:
+                        due.append((slot, entry, "idle"))
+                        continue
+                    wake_at.append(entry.deadline)
+                    if poll is not None and leases is not None:
+                        if leases.waiting_peers(slot):
+                            # An idle holder yields its GPU: unload, then release the lease.
+                            due.append((slot, entry, "contention"))
+                        else:
+                            wake_at.append(now + poll)
+                deferred = False
+                for slot, entry, reason in due:
+                    if not self._evict(slot, entry, reason):
+                        # The slot is still owned by its finishing batch: retry after a bounded
+                        # pause instead of spinning on an entry that cannot be evicted yet.
+                        deferred = True
+                        wake_at.append(now + _EVICT_RETRY_SECONDS)
+                timeout = None if not entries else max(0.0, min(wake_at, default=now) - now)
+                if due and not deferred:
+                    timeout = 0.0
+                self._monitor_wake.wait(timeout)
+                self._monitor_wake.clear()
+        except BaseException:
+            self._monitor_failed()
+
+    def _evict(self, slot: int, entry: _WarmSlot, reason: str) -> bool:
+        """Unload one idle warm child; ``False`` when a finishing batch still owns the slot."""
+
+        with self._lock:
+            if self._warm.get(slot) is not entry:
+                return True
+            stranded = slot not in self._available_slots
+            if stranded and not self._unhealthy:
+                # Arm-to-return window of a healthy batch: it re-appends the slot itself.
+                return False
+            del self._warm[slot]
+            if not stranded:
+                self._available_slots.remove(slot)
+        try:
+            self._registries[slot].unload()
+            self._release_slot_lease(slot)
+        except BaseException:
+            with self._lock:
+                self._unhealthy = True
+            raise
+        with self._lock:
+            # An unhealthy service never re-offers a slot: unloading it here is the only
+            # release of the child and of the GPU lease it held.
+            key = "stranded" if stranded else reason
+            self._warm_evictions[key] = self._warm_evictions.get(key, 0) + 1
+            if not self._unhealthy:
+                self._available_slots.append(slot)
+        return True
+
+    def _monitor_failed(self) -> None:
+        """A monitor that stops cannot guarantee an idle unload: unhealthy and unload all."""
+
+        with self._lock:
+            self._unhealthy = True
+            self._warm.clear()
+        for slot, registry in self._registries.items():
+            with suppress(BaseException):
+                registry.unload()
+                self._release_slot_lease(slot)
+
+
+def editor_capacity_wire(config: EditorServiceConfig) -> dict[str, Any]:
+    """Service-info capacity shape; the warm policy is served under lifecycle residency."""
+
+    return {key: value for key, value in asdict(config).items() if key != "warm"}
+
+
+def _warm_policy_from_settings(resolved: object, settings: Any) -> EditorWarmPolicy | None:
+    """Build the warm-pool policy; ``None`` keeps the unload-when-idle choice."""
+
+    from .host_service_set import peer_lease_labels
+
+    pool = settings.warm_pool
+    if settings.resource_residency != "warm_pool" or pool is None:
+        return None
+    return EditorWarmPolicy(
+        idle_grace_seconds=float(settings.idle_grace_seconds),
+        max_resident_workers=pool.max_resident_workers,
+        ram_budget_bytes=pool.ram_budget_bytes,
+        vram_budget_bytes=pool.vram_budget_bytes,
+        cpu_threads_budget=pool.cpu_threads_budget,
+        worker_cpu_threads=settings.worker_cpu_threads,
+        shared_gpu_residency=pool.shared_gpu_residency,
+        contention_poll_seconds=pool.contention_poll_seconds,
+        peer_labels=peer_lease_labels(
+            resolved.project_paths.root,  # type: ignore[attr-defined]
+            settings.gpu_sharing,
+            own_label=EDITOR_LEASE_LABEL,
+        ),
+    )
+
 
 def editor_service_config_from_settings(
     resolved: object,
     *,
     capabilities: EditorCapabilities | None = None,
+    qualification: bool = False,
 ) -> EditorServiceConfig:
     settings = resolved.settings.editor.local  # type: ignore[attr-defined]
     if settings is None:
@@ -970,6 +1289,7 @@ def editor_service_config_from_settings(
         reference_soft_limit=settings.reference_soft_limit,
         reference_overflow_mode=settings.reference_overflow_mode,
         max_total_reference_pixels=settings.max_total_reference_pixels,
+        warm=None if qualification else _warm_policy_from_settings(resolved, settings),
     )
     if capabilities is not None and capabilities.max_concurrent_requests == 1:
         return replace(
@@ -977,6 +1297,7 @@ def editor_service_config_from_settings(
             max_batch_size=1,
             max_concurrent_requests=1,
             worker_count=1,
+            warm=(None if config.warm is None else replace(config.warm, max_resident_workers=1)),
         )
     return config
 
@@ -1055,7 +1376,7 @@ def editor_service_for_concurrency_qualification_from_settings(
     if settings.deployment_mode != "managed_local":
         raise ValueError("external editor deployment has no managed qualification")
     require_package_capability(resolved, settings, base_capabilities, package_identity)
-    service_config = editor_service_config_from_settings(resolved)
+    service_config = editor_service_config_from_settings(resolved, qualification=True)
     if settings.max_gpu_workers != 1:
         raise ValueError("micro-batch qualification requires exactly one device worker")
     resource_envelope = editor_resource_envelope_from_settings(
@@ -1488,6 +1809,8 @@ def _registry_factory_from_settings(
                 else None
             ),
             reference_generation=reference_generation_limits(settings),
+            # The qualification service must unload after every batch.
+            persistent=settings.resource_residency == "warm_pool" and not qualification_only,
         )
         registry = EditorBackendRegistry()
         registry.register(EditorProcessAdapter(process_config))
@@ -1666,7 +1989,7 @@ def create_editor_app(
             "status": "closed" if service.closed else "configured",
             "model_resident": service.model_resident,
             "capabilities": service.capabilities.model_dump(mode="json"),
-            "capacity": asdict(service.config),
+            "capacity": editor_capacity_wire(service.config),
             "active_endpoint_requests": endpoint_admission.active,
             "concurrency": asdict(service.snapshot()),
             "gpu_lease": service.gpu_lease_snapshot(),

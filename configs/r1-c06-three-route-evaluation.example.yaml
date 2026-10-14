@@ -153,6 +153,7 @@ segmentation:
   resource_residency: unload_when_idle
   idle_grace_seconds: 0
   allow_warm_pool: false
+  warm_pool: null
   gpu_sharing:
     mode: host_lease
     lease_directory: ./.tmp/gpu-leases
@@ -294,6 +295,7 @@ editor:
     resource_residency: unload_when_idle
     idle_grace_seconds: 0
     allow_warm_pool: false
+    warm_pool: null
     gpu_sharing:
       mode: host_lease
       lease_directory: ./.tmp/gpu-leases
@@ -484,6 +486,7 @@ editor:
       resource_residency: unload_when_idle
       idle_grace_seconds: 0
       allow_warm_pool: false
+      warm_pool: null
       gpu_sharing:
         mode: host_lease
         lease_directory: ./.tmp/gpu-leases
@@ -584,9 +587,13 @@ requirement_planner:
   gemini_planner_logical_call_limit: 6
   gemini_reference_evidence_logical_call_limit: 6
   max_attempts: 4
+  chain:
+    - member: local_vlm
+      attempts: 2
   gemini_fallback:
     enabled: false
     model: gemini-3.1-flash-lite
+    repair_attempts: 0
     transport_retries: 0
     sampling_temperature: null
     response_format_mode: provider_json_schema
@@ -802,6 +809,7 @@ policy:
   allow_pose_change: false
   allow_layout_change: false
   allow_global_edit: false
+  allow_partial_result: false
   placement_approval: review_required
   preservation_mode: semantic
   require_same_size: true
@@ -820,6 +828,8 @@ execution:
   resource_residency: unload_when_idle
   idle_grace_seconds: 0
   allow_warm_pool: false
+  warm_pool: null
+  gpu_sharing: null
   save_artifacts: true
 # R-256 (R3-COUNT-ROUTES, decisions 313, 316, 317): the count verifier route of generation
 # and correction; see configs/services/correction.example.yaml. qualify_only: no route
@@ -910,6 +920,8 @@ correction:
     recovery_policy: pause_incomplete
   review:
     mode: always_review
+    optional_check_policy: block
+    optional_violation_policy: block
   # WP12-A2 (user decision 9): this order names project_editor_v1 routes, so the
   # profile loads but durable correction refuses to compose it; correction reaches an
   # editor only through an Images Edit (openai_images_edit) or Gemini route. WP8 uses
@@ -989,7 +1001,6 @@ correction:
   cloud_budget:
     max_planner_logical_calls: 1
     max_editor_logical_calls: 1
-    max_safe_transport_attempts: 1
     retry_ambiguous_outcomes: false
   # Decision 301d (R-252): each route has its own maximum of plan edits per editor
   # request; more run as the fewest balanced chained passes (see configs/dev.yaml), sized
@@ -1092,3 +1103,7 @@ vlm:
     call_timeout_seconds: 30.0
     timeout_seconds: 60.0
     max_output_tokens: 8192
+gemini:
+  approved_models:
+    - gemini-3.1-flash-lite-image
+    - gemini-3.1-flash-lite

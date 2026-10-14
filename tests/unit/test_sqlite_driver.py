@@ -300,7 +300,8 @@ def test_profile_policy_and_override(project_tmp):
             continue
         for section in ("knowledge", "correction", "requirement_planner", "vlm_diagnostic"):
             block = data.get(section)
-            if isinstance(block, dict):
+            # An overlay such as the escalation chain carries no store settings.
+            if isinstance(block, dict) and set(block) != {"chain"}:
                 owner = block["store"] if section in ("knowledge", "correction") else block
                 assert owner["sqlite_driver"] == "pysqlite3", profile
                 assert owner["sqlite_minimum_version"] == "3.51.3", profile

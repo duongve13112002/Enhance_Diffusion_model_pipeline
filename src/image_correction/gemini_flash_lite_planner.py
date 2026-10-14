@@ -19,8 +19,21 @@ from google.genai import errors as genai_errors
 from google.genai import types
 from google.genai._gaos.lib import compat_errors as nextgen_errors
 from httpx import NetworkError, TimeoutException
-from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictFloat,
+    StrictInt,
+    StrictStr,
+    field_validator,
+)
 
+from image_correction.gemini_models import (
+    GEMINI_REVIEWED_MODELS,
+    GeminiModelKind,
+    require_reviewed_gemini_model,
+)
 from image_correction.planner_wire_schema import project_planner_requirement_item_schema
 from image_correction.requirement_ledger import (
     PlannerAttemptKind,
@@ -85,14 +98,26 @@ class GeminiFlashLitePlannerSettings(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
-    # Artifact-bound: the only planner model this adapter admits.
-    model_id: Literal["gemini-3.1-flash-lite"]
+    # Artifact-bound: a reviewed text model (``GEMINI_REVIEWED_MODELS``); the profile's
+    # ``gemini.approved_models`` is enforced on the runtime settings before this is built.
+    model_id: StrictStr
     secret_path: str = Field(min_length=1, max_length=512)
     timeout_seconds: StrictFloat = Field(gt=0.0, le=600.0)
     max_response_bytes: StrictInt = Field(ge=1, le=MAX_PLANNER_RESPONSE_BYTES)
     sampling_temperature: StrictFloat | None = Field(ge=0.0, le=2.0)
     response_format_mode: Literal["provider_json_schema", "prompt_only"]
     max_output_tokens: StrictInt = Field(ge=1, le=65_536)
+
+    @field_validator("model_id")
+    @classmethod
+    def require_reviewed_text_model(cls, value: str) -> str:
+        require_reviewed_gemini_model(
+            value,
+            approved=GEMINI_REVIEWED_MODELS,
+            kind=GeminiModelKind.TEXT,
+            what="Gemini planner model_id",
+        )
+        return value
 
 
 class _AsyncModels(Protocol):
@@ -113,6 +138,15 @@ class _GeminiClient(Protocol):
     def close(self) -> None: ...
 
 
+# Protocol-bound: the chain has a primary and a fallback position (decision 319(4)).
+GeminiPlannerPosition = Literal["primary", "fallback"]
+# The attempts each position may issue: a fallback is one call; a primary may repair once.
+GEMINI_POSITION_ATTEMPTS: dict[GeminiPlannerPosition, frozenset[PlannerAttemptKind]] = {
+    "primary": frozenset({PlannerAttemptKind.NORMAL, PlannerAttemptKind.REPAIR}),
+    "fallback": frozenset({PlannerAttemptKind.FALLBACK}),
+}
+
+
 class GeminiClientFactory(Protocol):
     def __call__(
         self,
@@ -131,14 +165,18 @@ class GeminiFlashLitePlannerProvider:
         secret_loader: SecretLoader,
         descriptor: PlannerProviderDescriptor,
         *,
+        position: GeminiPlannerPosition,
         client_factory: GeminiClientFactory | None = None,
     ) -> None:
+        if position not in GEMINI_POSITION_ATTEMPTS:
+            raise ValueError("Gemini planner position must be primary or fallback")
         if not isinstance(settings, GeminiFlashLitePlannerSettings):
             raise TypeError("settings must be GeminiFlashLitePlannerSettings")
         if not isinstance(descriptor, PlannerProviderDescriptor):
             raise TypeError("descriptor must be PlannerProviderDescriptor")
         _validate_descriptor(descriptor, settings)
         self._settings = settings
+        self._position = position
         self._secret_loader = secret_loader
         self.descriptor = descriptor
         self._client_factory = client_factory or cast(GeminiClientFactory, genai.Client)
@@ -166,7 +204,7 @@ class GeminiFlashLitePlannerProvider:
         permitted transport attempt before this method is reached.
         """
 
-        source = _validate_request(invocation, prompt, attempt)
+        source = _validate_request(invocation, prompt, attempt, self._position)
         remaining = (
             self._settings.timeout_seconds
             if work_deadline is None
@@ -299,6 +337,7 @@ def _validate_request(
     invocation: RequirementPlanningInvocation,
     prompt: RenderedPlannerPrompt,
     attempt: PlannerAttemptKind,
+    position: GeminiPlannerPosition,
 ) -> PlannerImage | None:
     """Validate the request and return the SOURCE image to send, or ``None`` if text-only."""
 
@@ -306,8 +345,8 @@ def _validate_request(
         raise TypeError("invocation must be RequirementPlanningInvocation")
     if not isinstance(prompt, RenderedPlannerPrompt):
         raise TypeError("prompt must be RenderedPlannerPrompt")
-    if attempt is not PlannerAttemptKind.FALLBACK:
-        raise ValueError("Gemini Flash-Lite planner is permitted only for fallback")
+    if attempt not in GEMINI_POSITION_ATTEMPTS[position]:
+        raise ValueError(f"Gemini Flash-Lite planner does not accept {attempt.value} as {position}")
     if prompt.stage != "requirement_planning" or not isinstance(prompt.response_schema, dict):
         raise ValueError("Gemini Flash-Lite planner prompt binding is invalid")
     source = require_prompt_source_image(invocation, prompt)

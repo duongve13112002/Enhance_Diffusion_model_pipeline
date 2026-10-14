@@ -12,6 +12,10 @@ from image_correction.gemini_call_ledger import (
     GeminiCallReservation,
     GeminiCallRole,
 )
+from image_correction.gemini_flash_lite_planner import (
+    GEMINI_POSITION_ATTEMPTS,
+    GeminiPlannerPosition,
+)
 from image_correction.requirement_ledger import PlannerAttemptKind, PlannerAttemptOutcome
 from image_correction.requirement_planner import (
     PlannerProvider,
@@ -32,19 +36,29 @@ class GeminiLedgerPlannerProvider:
         *,
         provider: PlannerProvider,
         call_ledger: GeminiCallLedger,
+        position: GeminiPlannerPosition,
         max_safe_transport_attempts: int = 1,
     ) -> None:
+        if position not in GEMINI_POSITION_ATTEMPTS:
+            raise ValueError("Gemini planner position must be primary or fallback")
+        self._position = position
         if provider.descriptor.provider_kind is not PlannerProviderKind.GEMINI_FLASH_LITE:
             raise ValueError("Gemini planner accounting requires a Flash-Lite provider")
         self.descriptor = provider.descriptor
         self._provider = provider
         self._call_ledger = call_ledger
-        if (
-            type(max_safe_transport_attempts) is not int
-            or not 1 <= max_safe_transport_attempts <= 3
-        ):
-            raise ValueError("Gemini planner attempt limit must be between one and three")
+        # 1 + the profile's ``transport_retries``; the PLANNER call limit bounds the spend.
+        if type(max_safe_transport_attempts) is not int or max_safe_transport_attempts < 1:
+            raise ValueError("Gemini planner attempt count must be at least one")
         self._max_safe_transport_attempts = max_safe_transport_attempts
+
+    def _reservation_key(
+        self, invocation: RequirementPlanningInvocation, attempt: PlannerAttemptKind
+    ) -> str:
+        # The fallback key is the long-standing one; a primary reserves once per attempt.
+        if self._position == "fallback":
+            return f"{invocation.request_id}:requirement-planner-fallback"
+        return f"{invocation.request_id}:requirement-planner-primary-{attempt.value}"
 
     async def complete(
         self,
@@ -55,15 +69,15 @@ class GeminiLedgerPlannerProvider:
         deadline: float | None = None,
         work_deadline: float | None = None,
     ) -> PlannerProviderCompletion:
-        if attempt is not PlannerAttemptKind.FALLBACK:
-            raise ValueError("Gemini planner is permitted only for the fallback attempt")
+        if attempt not in GEMINI_POSITION_ATTEMPTS[self._position]:
+            raise ValueError(f"Gemini planner does not accept {attempt.value} as {self._position}")
         reservation: GeminiCallReservation | None = None
         transport_claimed = False
         ledger_outcome = "failed"
         try:
             reservation = await self._call_ledger.reserve(
                 GeminiCallRole.PLANNER,
-                f"{invocation.request_id}:requirement-planner-fallback",
+                self._reservation_key(invocation, attempt),
             )
             for attempt_index in range(self._max_safe_transport_attempts):
                 transport_claimed = (

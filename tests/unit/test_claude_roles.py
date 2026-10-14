@@ -494,6 +494,12 @@ def test_runtime_composes_claude_selected_roles_without_reading_key_or_starting_
     raw["claude"]["roles"]["verification"]["enabled"] = False
     raw["claude"]["roles"]["planner_primary"]["enabled"] = position == "primary"
     raw["claude"]["roles"]["planner_fallback"]["enabled"] = position == "fallback"
+    # The chain is the only order source; it names the Claude member where the switches do.
+    raw["requirement_planner"]["chain"] = (
+        [{"member": "claude"}]
+        if position == "primary"
+        else [{"member": "local_vlm", "attempts": 2}, {"member": "claude"}]
+    )
     loader = DummySecretLoader()
     factory = FakeFactory(FakeClient())
     resolved = resolve_runtime_settings(RuntimeSettings.model_validate(raw), tmp_path)
@@ -506,7 +512,7 @@ def test_runtime_composes_claude_selected_roles_without_reading_key_or_starting_
     )
     try:
         assert not isinstance(runtime.auditor, ClaudeAuditService)
-        provider = runtime.planner._qwen if position == "primary" else runtime.planner._fallback
+        provider = runtime.planner._primary if position == "primary" else runtime.planner._fallback
         assert isinstance(provider, ClaudeRequirementPlannerProvider)
         assert provider._client._ledger is runtime.claude_call_ledger
         assert loader.calls == 0 and not factory.calls

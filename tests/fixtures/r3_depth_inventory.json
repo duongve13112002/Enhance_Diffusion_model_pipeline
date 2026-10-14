@@ -187,6 +187,26 @@
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
   },
   {
+    "file": "automatic_review.py",
+    "function": "partial_result_requested",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(store.read_artifact(records[-1].artifact_id), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Bounded by loads_bounded(max_depth=MAX_STORED_JSON_DEPTH); the stored partial-result decision artifact of the job's own record (R3-POLICY-CHOICES)."
+  },
+  {
+    "file": "automatic_review.py",
+    "function": "read_partial_result",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(store.read_artifact(records[-1].artifact_id), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Bounded by loads_bounded(max_depth=MAX_STORED_JSON_DEPTH); the stored partial-result decision artifact of the job's own record (R3-POLICY-CHOICES)."
+  },
+  {
     "file": "b3_cluster_smoke.py",
     "function": "load_launcher_profiles",
     "parser": "yaml.safe_load",
@@ -872,7 +892,7 @@
   },
   {
     "file": "editor_worker_protocol.py",
-    "function": "read_frame",
+    "function": "_read_body",
     "parser": "loads_bounded",
     "ordinal": 1,
     "call": "loads_bounded(_read_exact(stream, size), object_pairs_hook=_unique_object, parse_constant=_reject_constant, max_depth=MAX_STORED_JSON_DEPTH)",
@@ -1271,6 +1291,16 @@
     "bounded": true,
     "class": "BOUNDED",
     "reason": "Stored resume document (request, plan, prompt; progress lives in record_json and never reaches this parser): bytes re-hashed against the sha256 in the job record (the request is first bound by its row digest, then by request_sha256) and bounded by MAX_ARTIFACT_BYTES in the store before parsing; stored depth ceiling MAX_STORED_JSON_DEPTH, a refusal ends the job failed (decision 246)."
+  },
+  {
+    "file": "gpu_preflight_profile.py",
+    "function": "load_preflight_profile",
+    "parser": "yaml.load",
+    "ordinal": 1,
+    "call": "yaml.load(encoded.decode('utf-8'), Loader=UniqueKeySafeLoader)",
+    "bounded": false,
+    "class": "YAML-separate",
+    "reason": "Operator-owned live-run preflight profile (R3-GPU-PREFLIGHT); UniqueKeySafeLoader rejects duplicates, caps container depth at 64 and refuses cycles; the reader takes at most MAX_PROFILE_BYTES + 1 and refuses above MAX_PROFILE_BYTES."
   },
   {
     "file": "host_service_set.py",
@@ -2483,7 +2513,7 @@
   },
   {
     "file": "sam3_worker_protocol.py",
-    "function": "read_frame",
+    "function": "_read_body",
     "parser": "loads_bounded",
     "ordinal": 1,
     "call": "loads_bounded(_read_exact(stream, size), object_pairs_hook=_unique_object, parse_constant=_reject_constant, max_depth=MAX_STORED_JSON_DEPTH)",

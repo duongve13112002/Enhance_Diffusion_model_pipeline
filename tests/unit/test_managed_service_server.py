@@ -337,3 +337,50 @@ def test_editor_evidence_rejects_replacement_between_validation_and_open(
         server_module._verified_evidence(resolved, api, "capability_evidence")
 
     assert replaced
+
+
+def _leased_sam_resolved(tmp_path: Path) -> SimpleNamespace:
+    return SimpleNamespace(
+        managed_paths=_managed_paths(tmp_path),
+        project_paths=ProjectPaths(tmp_path),
+        settings=SimpleNamespace(
+            segmentation=SimpleNamespace(deployment_mode="managed_local", service=_api("sam3"))
+        ),
+    )
+
+
+def _publishing_attach(directory: Path) -> object:
+    from image_correction.gpu_lease import GpuLeaseManager, GpuLeasePolicy
+
+    def attach(*_args: object, **_kwargs: object) -> GpuLeaseManager:
+        manager = GpuLeaseManager(GpuLeasePolicy("host_lease", directory, 5.0, label="sam3"))
+        manager.publish_protocol()
+        return manager
+
+    return attach
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_a_stopped_sam3_service_withdraws_its_lease_protocol_declaration(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fail: bool
+) -> None:
+    """Review P3: a decommissioned peer must not stay protocol-ready forever."""
+
+    directory = tmp_path / "leases"
+    monkeypatch.setattr(server_module, "sam3_service_from_settings", lambda _r: _Service())
+    monkeypatch.setattr(
+        server_module, "create_sam3_app", lambda _service, *, authorization_value: FastAPI()
+    )
+    monkeypatch.setattr(server_module, "_attach_gpu_leases", _publishing_attach(directory))
+
+    def run(_app: FastAPI, **_kwargs: object) -> None:
+        assert (directory / "protocol-sam3").exists()
+        if fail:
+            raise OSError("runner failed")
+
+    if fail:
+        with pytest.raises(OSError, match="runner failed"):
+            serve_sam3_service(_leased_sam_resolved(tmp_path), run_server=run)
+    else:
+        serve_sam3_service(_leased_sam_resolved(tmp_path), run_server=run)
+    assert not (directory / "protocol-sam3").exists()

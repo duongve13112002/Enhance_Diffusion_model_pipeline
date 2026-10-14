@@ -73,7 +73,7 @@ def coordinator(auditor: ScriptedAuditor, stage: Any = None) -> RequirementAudit
         max_uncovered_unit_fraction=0.34,
         include_source_image=False,
         max_atomic_excerpt_units=4,
-        qwen=base._planner._qwen,
+        primary=base._planner._primary,
         primary_repair_attempts=0,
         max_attempts=4,
     )

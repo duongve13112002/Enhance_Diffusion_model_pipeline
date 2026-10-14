@@ -36,6 +36,7 @@ from image_correction.sam3_worker_protocol import (
     check_diagnostic,
     encode_frame,
     failure_diagnostic,
+    parse_report,
     parse_responses,
     read_frame,
 )
@@ -94,6 +95,7 @@ def launch_config(root: Path) -> dict[str, object]:
         "cpu_threads": 2,
         "startup_timeout_seconds": 30.0,
         "request_timeout_seconds": 45.0,
+        "persistent": False,
     }
 
 
@@ -404,6 +406,106 @@ def test_entrypoint_establishes_ownership_and_isolates_stdout_before_runtime(
         if platform == "linux":
             assert calls[0] == ("parent_death", 42)
         assert calls[-2:] == [("dup", 1), ("redirect", 2, 1)]
+
+
+def _install_memory(monkeypatch: pytest.MonkeyPatch, rss: int | None) -> None:
+    """Labelled double of the worker's own memory counters (CPU device: no CUDA facts)."""
+
+    import image_correction.process_memory as memory
+
+    def resident() -> int:
+        if rss is None:
+            raise memory.ProcessMemoryError("unmeasurable")
+        return rss
+
+    monkeypatch.setattr(memory, "process_resident_bytes", resident)
+
+
+def _persistent_launch(root: Path) -> str:
+    return json.dumps({**launch_config(root), "persistent": True})
+
+
+def test_persistent_child_reports_after_ready_and_after_every_result_until_eof(
+    venv_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    adapter = FakeAdapter()
+    install_doubles(monkeypatch, adapter)
+    _install_memory(monkeypatch, 123)
+    batch = encode_frame(batch_payload((work_item(),), 2), 4096)
+    source = io.BytesIO(batch + batch)
+    output = io.BytesIO()
+    assert worker._run_generation(_persistent_launch(venv_root), 2, source, output) == 0
+    assert adapter.loads == 1 and adapter.closed == 1
+    output.seek(0)
+    read_ready(output, 2)
+    for index in range(3):
+        report = parse_report(read_frame(output, 4096), 2)
+        assert report is not None and report.rss_bytes == 123 and report.cuda_reserved_bytes is None
+        if index < 2:
+            assert parse_responses(read_frame(output, 4096), 2, (work_item(),))
+    assert output.read() == b""
+
+
+def test_persistent_child_that_cannot_measure_itself_reports_nothing(
+    venv_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install_doubles(monkeypatch, FakeAdapter())
+    _install_memory(monkeypatch, None)
+    source = io.BytesIO(encode_frame(batch_payload((work_item(),), 1), 4096))
+    output = io.BytesIO()
+    assert worker._run_generation(_persistent_launch(venv_root), 1, source, output) == 0
+    output.seek(0)
+    read_ready(output, 1)
+    assert parse_report(read_frame(output, 4096), 1) is None
+
+
+def test_persistent_child_failure_on_a_later_batch_reports_error_and_unloads(
+    venv_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    adapter = FakeAdapter()
+    install_doubles(monkeypatch, adapter)
+    _install_memory(monkeypatch, 5)
+    source = io.BytesIO(encode_frame(batch_payload((work_item(),), 1), 4096) + b"BAD!")
+    output = io.BytesIO()
+    assert worker._run_generation(_persistent_launch(venv_root), 1, source, output) == 1
+    assert adapter.closed == 1
+    output.seek(0)
+    read_ready(output, 1)
+    parse_report(read_frame(output, 4096), 1)
+    parse_responses(read_frame(output, 4096), 1, (work_item(),))
+    parse_report(read_frame(output, 4096), 1)
+    assert read_frame(output, 4096)["kind"] == "error"
+
+
+def test_non_boolean_persistent_launch_value_is_refused_before_load(
+    venv_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    adapter = FakeAdapter()
+    install_doubles(monkeypatch, adapter)
+    config = {**launch_config(venv_root), "persistent": "yes"}
+    output = io.BytesIO()
+    source = io.BytesIO(encode_frame(batch_payload((work_item(),), 1), 4096))
+    assert worker._run_generation(json.dumps(config), 1, source, output) == 1
+    assert adapter.loads == 0
+
+
+def test_report_frame_validation_is_strict() -> None:
+    from image_correction.sam3_worker_protocol import WorkerProtocolError, envelope
+
+    good = {"rss_bytes": 1, "cuda_reserved_bytes": 1, "cuda_free_bytes": 2, "cuda_total_bytes": 3}
+    assert parse_report(envelope(1, "report", report=good), 1) is not None
+    for bad in (
+        {**good, "rss_bytes": 0},
+        {**good, "rss_bytes": True},
+        {**good, "cuda_free_bytes": None},
+        {**good, "extra": 1},
+        {**good, "cuda_total_bytes": -1},
+        "x",
+    ):
+        with pytest.raises(WorkerProtocolError):
+            parse_report(envelope(1, "report", report=bad), 1)
+    with pytest.raises(WorkerProtocolError):
+        parse_report(envelope(2, "report", report=good), 1)
 
 
 def test_child_refuses_another_package_origin_and_logs_only_names(

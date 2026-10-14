@@ -14,6 +14,28 @@ Use a fresh freeze and refreshed single-route profiles declaring `correction.sup
 
 This is an implementation requirement, not a benchmark or a claim that distributed execution already exists. The current development and server profiles each use one GPU, while future deployments may expose multiple GPUs. Every offline/self-hosted VLM, segmentation, embedding and image-editing service must therefore scale to all explicitly selected compatible GPUs without source edits; current single-GPU evidence must not be presented as proof of that future topology.
 
+## Step 1 of every GPU run: the CPU preflight (R3-GPU-PREFLIGHT, decision 337(2); R-254, R-255)
+
+Before any model load, GPU lease or paid call, run the shared preflight. It needs no GPU and no network, loads no model and never opens a key file; it exits `2` before any GPU work when a row fails.
+
+```powershell
+.\.venv\Scripts\python.exe scripts/gpu_preflight.py --profile configs/preflight/<run-kind>.example.yaml --run <run-kind>
+```
+
+Rows (each failure names its reason): `profile` (loads, validates, `enabled: true`), `binding` (the profile names the same run kind, runtime profiles and outputs as the entry point, and the profile `gpu.gpu_ids` equal the GPUs the entry point really uses, which it reads from the managed local sections of those runtime profiles: `segmentation.gpu_ids`, the managed-local editors' `gpu_ids`, the VLM replica device groups; a run kind that loads a local model refuses an empty `gpu_ids` on either side, so the lease and resident-process checks cannot be skipped; the standalone script below derives the run's GPUs from the profile's own runtime profiles, so for it this row confirms the profile is self-consistent, not what another script starts), `runtime_profile:<p>` (loads through the production loader, under `configs/`), `paths` (every managed path inside the project root), `artifacts:<group>` (pinned size, hash and manifest through the production verifiers), `precision` (the run script itself calls `initialize_owned_torch_precision`; a test fixture never counts), `outputs` (fresh, or the same run identity under the entry point's own explicit resume flag; an unreadable path is a failed row), `credentials` (file exists; content never read; a name is `[A-Za-z0-9][A-Za-z0-9_.:-]{0,191}`, so `editor_route:<id>` and `openai_images_route:<id>` can be required and any other name is refused at profile load), `gpu_lease` (zero-wait try-acquire, released at once; held means `gpu_lease_busy`; a `dedicated` service that acquires within the same instant can see one `gpu_lease_conflict` and must be restarted, inherent to try-acquire) and `gpu_processes` (read-only `nvidia-smi` queries; a compute process on a selected GPU fails closed unless its reported name is in `allowed_resident_processes`, an unreported name included, and the detail names the pid; a missing `nvidia-smi` is `not_checked`, or a failure when the profile sets `nvidia_smi: required`). A group that only some listed runtime profiles can check (the others are external services) is `not_checked`, labelled `partly checked`, never `pass`. Nothing is stopped, stolen or deleted.
+
+Each entry point takes `--preflight-profile` (a missing, disabled or invalid profile is refused by name, never skipped) and runs the same checks before its first model load or paid call: `sam_count_dump`, `count_verifier_qualification`, `generation_batch_measure`, `qwen21_generation_smoke`, `qwen21_condition_size_compare` (GPU mode), `wp10_vlm_live_requalification`, `wp13_qwen_live`, `wp8_editor_comparison` (every live phase), `r3_e2e/run_generation_e2e` and `r3_e2e/generate_count_sets` (an image directory that already holds files is refused unless `--resume` is passed, and then its manifest must name the set). The profiles are `configs/preflight/<run-kind>.example.yaml` ([configs/README.md](../configs/README.md#gpu-preflight-profiles-r3-gpu-preflight)). `artifact_check: full` hashes every pinned file (the committed value; about 3 s for the 3.3 GB SAM snapshot on a warm cache, measured 2026-10-15); `size_and_manifest` skips the hash and labels the row `hash not verified`.
+
+The `src/` smokes below are run through `python -m image_correction ...` and are not wired (R3-GPU-PREFLIGHT wires `scripts/` only). Run the nearest kind as step 1; it checks the profile, the artifact group, outputs, lease and residents, not that smoke's own arguments.
+
+| Smoke | Step 1 `--run` |
+| --- | --- |
+| `sam3_smoke`, `sam3_parity` | `sam_count_dump` |
+| `qwen_smoke`, `qwen-live-smoke` | `wp13_qwen_live` |
+| `editor_smoke`, `editor_concurrency_smoke`, `flux2_smoke`, `flux2_reference_smoke`, `flux2_service_concurrency_smoke`, `editor-serve` | `qwen21_condition_size_compare` |
+| `dino_smoke`, `embedding_live_smoke`, `b3_cluster_smoke`, `correction-serve` | none: no artifact group exists for them (`not_run`; lease and residents can be checked with any kind whose `gpu_ids` match) |
+| `scripts/preservation_label_round.py` | none: CPU only, no model |
+
 ## Configuration, not source edits
 
 Every GPU-capable entrypoint must accept automatic discovery and/or explicit device selection, requested GPU count, worker count, worker/model strategy, per-device capacity, batch limits and execution budgets through configuration or documented CLI overrides. Report effective selections.
@@ -73,6 +95,24 @@ Services that run on one host coordinate their GPUs only through a host-local le
 - Distinct GPUs run in parallel.
 - Services that share a GPU serialize only while a model is resident, and each keeps its own bounded admission, micro-batching and deadline.
 - CPU tests show overlap on distinct GPUs, parallel SAM and editor slots, and two in-flight VLM gateway requests while a third gets 429. They also show serialization on one shared GPU. They do not show real multi-GPU execution.
+
+## Warm pool (R3 POLICY, decision 320; R-257)
+
+Residency stays `unload_when_idle` everywhere unless a profile carries a user-approved `warm_pool` block. Every committed profile declares `resource_residency: unload_when_idle`, `idle_grace_seconds: 0`, `allow_warm_pool: false` and `warm_pool: null` (the keys are required; a missing key is refused). A pool is an explicit block: `approval_decision`, `profile_label`, `max_resident_workers`, RAM, VRAM and CPU-thread budgets, `shared_gpu_residency` (`refuse | allow`) and `contention_poll_seconds`. No source ceiling applies to any of them.
+
+| Consumer | Where | Resident unit | Proof of release |
+|---|---|---|---|
+| SAM 3 service | `segmentation` | the worker child | child exit, then lease release |
+| SDXL local editor | `editor.local` (SDXL only; other editors refuse a pool) | the persistent editor child | child exit, then lease release |
+| Execution pool | `execution` plus `vision.warm_footprint` | one managed Qwen replica (`qwen-replica-<i>`) in a `ResourceManager` | replica stop, then lease release |
+
+- A worker stays resident only after a fully validated batch whose measured residency report fits the budgets; any error, timeout, cancellation, missing report or in-process adapter unloads at once. `torch.cuda.empty_cache` is never proof of release.
+- The execution pool owns the one host lease (label `execution`) while any replica is loaded; the replicas take no lease of their own. `vision.warm_footprint` (`ram_bytes`, `vram_bytes`, `cpu_threads`) is the per-replica footprint, declared per deployment because no measurement exists for a child llama.cpp process (PM decision pending user review). Load refuses: a pool without a `managed_local` vision profile or without a footprint, a footprint without a pool, a footprint above the pool budgets, VRAM set on only one side, and `execution.gpu_sharing` different from `vision.gpu_sharing`. `QwenSupervisorPool.stop` closes the manager, which stops every warm replica, cancels its idle timer, releases the host lease and retracts `protocol-execution`.
+- Stop budget: every pooled stop (drain, idle, contention, close, failed-start cleanup) uses `vision.shutdown_timeout_seconds` per terminate and kill phase, never a request's `shutdown_deadline`, because it may run after the request ends. The key is required in every vision block. A stop that still fails leaves the replica `stop_failed` and keeps the host lease, because the unreaped process may still hold VRAM. The next lease or `close` retries the reap and releases the lease once it succeeds; otherwise the lease or close fails with a clear error.
+- Starts and stops run outside the manager lock (`starting`/`stopping` states). A warm replica stays leasable while another replica starts. Each caller passes its own start arguments; a caller that waits for another caller's transition on the same replica is bounded by its own deadline and cancel signal (polled every `vision.readiness_poll_interval_seconds`). The host-lease wait is bounded by the caller's deadline and the lease timeout.
+- Shared GPU (`shared_gpu_residency: allow`, needs `gpu_sharing.mode: host_lease` with a `host_service_set`, and `contention_poll_seconds` + teardown below the lease timeout): lease protocol `gpu-lease/2`. A waiter announces itself with an OS-locked marker `gpu-<i>.want-<label>-<pid>`. The marker is created, locked, then checked to still be the file its name reaches, with up to `_MARKER_ATTEMPTS` retries, the same sequence on Windows and Linux, so a holder probing for stale markers can never unlink a live waiter's marker. A service publishes `protocol-<label>` at start and removes it on stop (`retract_protocol`; a file in another protocol version is left alone). A holder stays warm only while every other member of its host set has published the protocol and no peer waits; a waiting peer makes it stop, then release the lease. Labels: `sam3`, `editor`, `vlm`, `embedding`, `execution`.
+- The SAM and editor idle monitors run as daemon threads (close still joins them). A due entry whose slot is still owned by a finishing batch is retried after a short bounded pause (`_EVICT_RETRY_SECONDS`), not spun on; if the service is unhealthy the slot never returns, so the monitor unloads it itself (eviction reason `stranded`) and the lease is released.
+- Evidence: CPU tests with labelled doubles (`test_warm_resources*.py`, `test_sam3_warm_pool.py`, `test_editor_warm_pool.py`, `test_qwen_warm_pool.py`, `test_gpu_lease_protocol.py`). The live GPU warm run, `gpu-lease/2` across real processes and the Linux flock race are `not_run`.
 
 ## Model parallelism versus task parallelism
 

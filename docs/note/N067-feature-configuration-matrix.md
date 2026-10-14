@@ -267,3 +267,4 @@ Material defaults (cost, quality, resources, cloud use) that are source defaults
 - U8: The key name and location for decision 184a (`off`/`report`/`gate`) and for DINO selection (181) do not exist yet.
 - U9: EmbeddingGemma float16 refusal is stated in ST:286 as the plan; the config rule was not located in `I:config.py`.
 - U10: `KnowledgeAutoBundle`/A3 residuals (ST:28-33) and the 12 source conflicts of the A3 merge do not change the keys listed, but the key set may shift after the R3 batch merge.
+Update 2026-10-14 (R3-POLICY-CHOICES, decisions 319-321, 329; [task](../../tasks/R3_POLICY_CHOICES_TASK.md)): rows that changed class: the optional-check policy, planner chain and Gemini primary, widening permissions, the warm pool (SAM, SDXL editor, execution) and `policy.allow_partial_result` are now `mandatory-config` keys with the committed values documented in [configs](../../configs/README.md); the cell references above are not refreshed.

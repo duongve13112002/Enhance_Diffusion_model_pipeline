@@ -49,7 +49,7 @@ import platform
 import re
 import ssl
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Final
@@ -193,6 +193,7 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     # R2 WP12-B2c: the capped FLUX reference listener (decision 59) this driver serves, and
     # the prompt token guard the Images Edit adapter imports (decision 64).
     "private_flux_evaluation.py",
+    "process_memory.py",
     "flux_prompt_tokens.py",
     "qwen_prompt_contract.py",
     "qwen_prompt_tokens.py",
@@ -313,6 +314,7 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "evaluation_replay.py",
     "gemini_call_ledger.py",
     "gemini_flash_lite_planner.py",
+    "gemini_models.py",
     "gemini_requirement_provider.py",
     "immutables.py",
     "observation_audit.py",
@@ -1097,7 +1099,7 @@ def _require_served_configuration(
 
     # Imported on use: the editor service module loads every local adapter module, and
     # composition needs it only when it re-checks a managed listener.
-    from .editor_service import editor_service_config_from_settings
+    from .editor_service import editor_capacity_wire, editor_service_config_from_settings
     from .gpu_lease import slot_gpu_leases_from_settings
     from .images_edit_endpoint import ImagesEditEndpointConfig
 
@@ -1122,7 +1124,7 @@ def _require_served_configuration(
         )
     except (OSError, ValueError) as error:
         raise ServedReportError("the listener settings form no served configuration") from error
-    if served.get("capacity") != asdict(capacity):
+    if served.get("capacity") != editor_capacity_wire(capacity):
         raise ServedReportError("its served capacity differs from the listener's")
     recorded_lease = served.get("gpu_lease")
     expected_lease = None if leases is None else _lease_configuration(leases.snapshot())

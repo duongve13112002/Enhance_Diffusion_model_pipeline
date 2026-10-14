@@ -706,6 +706,31 @@ def test_property_a_correction_is_recorded_as_bound_only_when_all_four_digests_m
     assert ("result_sha256" in record) == bound
 
 
+def test_a_partial_result_is_recorded_beside_a_not_corrected_status() -> None:
+    handoff = _handoff(None)
+    partial = {"label": "partial", "passed": False, "unmet_requirement_ids": ["q1"]}
+    outcome = CorrectionOutcome(
+        correction_job_id="c-1",
+        state="completed_unverified",
+        reason_code="candidate_routes_exhausted",
+        source_sha256="2" * 64,
+        ledger_sha256="1" * 64,
+        bundle_id=None,
+        bundle_sha256=None,
+        result_sha256="4" * 64,
+        cap_reasons=(),
+        passed=False,
+        partial_result=partial,
+    )
+    record = GenerationPipelineService._correction_record(handoff, outcome)
+    assert record["status"] == "not_corrected" and record["passed"] is False
+    assert record["partial_result"] == partial
+    plain = GenerationPipelineService._correction_record(
+        handoff, replace(outcome, partial_result=None)
+    )
+    assert "partial_result" not in plain
+
+
 # --- property: completed needs a full pass of at least one of the two verdicts ---------------
 
 GOOD = "a" * 64

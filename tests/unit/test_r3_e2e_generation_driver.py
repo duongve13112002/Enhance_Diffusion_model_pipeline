@@ -37,6 +37,7 @@ from image_correction.generation_pipeline import (
     StageFailureError,
 )
 from image_correction.paths import ProjectPaths
+from tests.unit.gpu_preflight_support import DOUBLE_PROFILE
 
 _REPOSITORY = Path(__file__).resolve().parents[2]
 _SCRIPT = _REPOSITORY / "scripts" / "r3_e2e" / "run_generation_e2e.py"
@@ -1135,7 +1136,10 @@ def test_main_requires_confirm_live_and_reports_refusals(
         "configs/p.yaml",
         "--plan",
         "configs/x.json",
+        "--preflight-profile",
+        DOUBLE_PROFILE,
     ]
+    monkeypatch.setattr(drv, "_preflight_refusal", lambda *_args: None)  # gate: its own tests
     assert drv.main(base) == 2
     assert json.loads(capsys.readouterr().out) == {
         "status": "failed",
@@ -1177,6 +1181,7 @@ def test_main_returns_the_run_exit_code_and_a_default_run_id(
         return 1, {"cases_total": 1}
 
     monkeypatch.setattr(drv, "run_live", fake_live)
+    monkeypatch.setattr(drv, "_preflight_refusal", lambda *_args: None)  # gate: its own tests
     argv = [
         "--project-root",
         str(tmp_path),
@@ -1184,6 +1189,8 @@ def test_main_returns_the_run_exit_code_and_a_default_run_id(
         "configs/p.yaml",
         "--plan",
         "configs/x.json",
+        "--preflight-profile",
+        DOUBLE_PROFILE,
         "--confirm-live",
     ]
     assert drv.main(argv) == 1

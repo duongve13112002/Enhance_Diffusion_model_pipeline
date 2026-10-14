@@ -77,6 +77,50 @@ Ordering note: the probe-import fix was made before the inventory table was writ
 
 ## Verification (step 4)
 
+Environment: canonical `.venv` read-only, `PYTHONNOUSERSITE=1`, `PYTHONDONTWRITEBYTECODE=1`, `PYTHONPATH=<worktree>/src`, TEMP/TMP and basetemps under `.tmp/r3-batch-test-repair/`. Every pytest run went through `tools/agent-workflow/test_slot.py`.
+
+| Check | Command | Result |
+|---|---|---|
+| Full suite, final (commit `c16fa1a3` bytes) | `pytest -n 2 -m "not serial_lifecycle" -q -rfE`, then `pytest -m serial_lifecycle -q -rfE` | **31388 passed, 113 skipped, 0 failed, 0 errors** (1:42:22) + **613 passed, 34 skipped** (1:44); both exit 0 |
+| Full suite, run 1 (`a3bfc67b`) | same | 38 failed, 30712 passed, 113 skipped, 2 errors + serial 613 passed, 34 skipped |
+| ruff | `ruff check src tests scripts`; `ruff format --check src tests scripts` | All checks passed; 897 files already formatted (the four later test edits rechecked: passed, formatted) |
+| flake8 | `flake8 src tests` | exit 0 |
+| mypy | `mypy` (win32) and `mypy --platform linux`, `MYPY_CACHE_DIR` under scratch | Success: no issues found in 294 source files (both) |
+| Focused rerun before the merge fixes landed | 20 touched files | 1523 passed, 13 skipped |
+
+Mutants (scratch copy of `src tests prompts configs contracts scripts tasks` + `pyproject.toml`, focused tests, `-x`):
+
+| # | Mutant | Focused tests | Result |
+|---|---|---|---|
+| M1 | `_undeclared_settings` drops the missing-key list | fix282, precision_fix1, b3_cluster_smoke | killed |
+| M2 | segmentation `difference(value)` (no invariant exemption) | precision_fix1, b3_cluster_smoke | **survived** -> omission-accepted tests added; re-run killed (plus the execution sibling, killed) |
+| M3 | `_read_json` `loads_bounded` -> `json.loads` | language_tables, json_depth | killed |
+| M4 | `JsonDepthError` removed from `_read_json` except | language_tables | killed |
+| M5 | `_parse_line` bound x100 | sam_count_dump | killed |
+| M6 | `load_source_report` bound +10 | sam_count_dump | killed |
+
+Merge check: `git merge-tree --write-tree HEAD 024a8c2f` has one conflict, the import line of `tests/unit/test_generation_correction_adapter.py`. The policy branch made the same `make_requirement_planner_service` fix independently. Resolve by taking `024a8c2f`'s side. `config.py`, `r3_depth_inventory.json`, `test_b3_tls_qualifier.py`, `test_fix282_bounds.py` and `test_vlm_diagnostic_config.py` auto-merge.
+
+`not_run`:
+- 8 skipped `test_r3_precision_a2_fix1` children (sam3_worker, editor_worker, editor_smoke, flux2_smoke × 2 policies). They are skipped by design outside the canonical root ("requires integrated source and canonical venv in the same root"). The moved `make_flux2_backend_config` import is on the editor_smoke/flux2_smoke path. Run these from the main checkout after integration.
+- Live GPU, model and provider checks: out of scope.
+- Hypothesis explore profile: no grammar or parser logic changed (`loads_bounded` is reused unchanged).
+
+### Batch merge round (PM request, 2026-10-14)
+
+- Merged `r3-batch-20261011` at `a1eba7ec` (R3-POLICY-CHOICES, R3-PROCESS-V2, R3-GPU-PREFLIGHT).
+- One conflict, the adapter-test import. The batch made the same fix, so I took its line.
+- The merge is staged, not committed: `git commit` is denied in this permission mode.
+- Affected files rerun via `test_slot.py`, `-n 2`, with `ANTHROPIC_*` stripped and basetemp in the worktree: 16 files, 10 failed, 1288 passed, 13 skipped. All 10 failures come from the batch, not from this branch.
+
+| Test(s) | Count | Class | Root cause | Fix |
+|---|---|---|---|---|
+| `test_r3_precision_a2_fix1` embedding/knowledge server children | 8 | real regression (stale test double) | R3-POLICY-CHOICES `7092159d` added `declaration` (gpu-lease/2, default None) to both service compositions; the probe's `SimpleNamespace` composition doubles lack it | doubles declare `declaration=None`. Swept the other composition doubles: `test_knowledge_server` uses the real composition, and `test_r3_precision_a2_followup` fails before composing |
+| `test_json_depth::test_closed_capability_inventory` | 1 | real regression (inventory) | new sites `automatic_review.partial_result_requested`/`read_partial_result` (BOUNDED), `gpu_preflight_profile.load_preflight_profile` (YAML-separate: UniqueKeySafeLoader, `MAX_PROFILE_BYTES` 65536), rename `editor_worker_protocol.read_frame` -> `_read_body` | manifest rows, 271 -> 274 |
+| `test_vlm_diagnostic_config::test_every_tracked_runtime_profile_declares_the_key` | 1 | real regression (sweep scope) | the 10 new `configs/preflight/*.yaml` (`gpu-preflight-profile/1`) are swept as runtime profiles | class fix: tool documents are skipped by an explicit schema allowlist (`sam-count-sweep-profile/1`, `gpu-preflight-profile/1`; runtime profiles declare no `schema`); the filename skip for the SAM sweep was removed; at least 25 profiles must still be swept |
+
+After the fixes, the three failing files pass: 319 passed, 9 skipped. ruff, format and flake8 are clean on the changed files.
+
 ## Configuration audit
 
 No service, backend or profile changed; no setting added, removed or defaulted.
@@ -91,3 +135,31 @@ No service, backend or profile changed; no setting added, removed or defaulted.
 Evidence impact: `language_tables.py` lies in the implementation-hash scopes of `flux2_private_http`, `gemini_reference_smoke`, `images_edit_served_evidence` and `qwen21_qualification`, so stored served-evidence hashes change. The live round re-runs on the frozen batch (decision 327); requalify there.
 
 ## Handoff
+
+**Current status:**
+- Repairs committed as `c16fa1a3` (base `e2e4edad`); the final full suite on those bytes had 0 failures.
+- The batch merge (`a1eba7ec`), its three regression fixes and this record are staged but not committed, because `git commit` was denied. The PM must commit them.
+- Nothing pushed.
+
+**What was already done:**
+- 40 failures and 2 errors classified (the table above), all fixed by bug class.
+- No gate weakened and no test deleted. The cluster-smoke fallback test now asserts the stricter decision-315 refusal.
+- Four stored-JSON parses are bounded, with tracked tests.
+- Linters, mypy and the mutants pass.
+
+**What the next agent must do:**
+- PM: merge into the batch. When `024a8c2f` merges, take its side of the adapter-test import conflict.
+- Run the 8 canonical-root precision children from the main checkout.
+- Decide the class-sweep deferral, then name the omitted keys at the ~32 other sites with `_undeclared_settings` after the policy merge.
+- Requalify evidence whose scope includes `language_tables.py` in the frozen live round.
+- Lessons: `tasks/LESSONS_LEARNED.md` is at its budget (19996/20000), so it was not edited. Proposed addition to the broad per-merge set: `test_r3_precision_a2*`, `test_b3_*`, `test_dino_service`, `test_text_encoding_guard`, `test_vlm_diagnostic_config`. Each of these failed in this batch.
+
+**What must not be repeated:**
+- The baseline inventory, the full suites and the mutants.
+- The R3-P3-FIXES `evidence_hash_scopes` fix (already in the batch).
+- The `requirement_runtime` deadline failure is environment-only. It hit a wall-clock limit under `-n 2` load with other slot jobs, passed in isolation and passed in the final run. No change was made.
+
+Scratch:
+- The original `.tmp/r3-batch-test-repair/` was deleted.
+- The merge-round scratch was deleted too.
+- The cited reports are kept in `.tmp/r3-batch-test-repair-reports/` (`full1*.txt`, `full2*.txt`, `merge_run.txt`).

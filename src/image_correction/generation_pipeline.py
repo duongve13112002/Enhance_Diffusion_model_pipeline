@@ -563,6 +563,9 @@ class CorrectionOutcome:
     passed: bool
     # Why a ``completed`` correction job is not a proven pass (a precise cause), if known.
     unverified_reason: str | None = None
+    # Decision 321(3): the labelled verified part of a job that could not meet every
+    # requirement, present only when permitted and requested; it is never a pass.
+    partial_result: Mapping[str, Any] | None = None
 
 
 class GenerationCorrector(Protocol):
@@ -3627,8 +3630,14 @@ class GenerationPipelineService:
             if not verified and outcome.unverified_reason is not None
             else {}
         )
+        partial = (
+            {"partial_result": dict(outcome.partial_result)}
+            if outcome.partial_result is not None and not verified
+            else {}
+        )
         return {
             **cause,
+            **partial,
             "status": "corrected" if verified else "not_corrected",
             "reason": outcome.reason_code or unproven,
             "correction_job_id": outcome.correction_job_id,

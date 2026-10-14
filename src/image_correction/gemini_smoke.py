@@ -627,7 +627,7 @@ def load_gemini_concurrency_evidence(
     if (
         report.sqlite_identity.model_dump(mode="json") != current_sqlite
         or not report.passed
-        or report.model_id != GEMINI_FLASH_LITE_IMAGE_MODEL
+        or report.model_id != gemini_adapter_settings_from_runtime(resolved).model_id
         or report.sdk_version != genai.__version__
         or report.implementation_sha256 != _implementation_sha256()
         or report.config_sha256 != _config_sha256(resolved)
@@ -849,6 +849,7 @@ def _implementation_sha256() -> str:
         "sqlite_driver.py",
         "config.py",
         "gemini_call_ledger.py",
+        "gemini_models.py",
         "json_depth.py",
         "reference_prompt_compiler.py",
         "contracts.py",

@@ -98,7 +98,7 @@ def test_three_route_profile_is_explicit_and_does_not_load_evidence_or_secret() 
     selected = resolved.settings.editor.services["gemini-c06"]
     assert selected.evaluation_only and not selected.production_eligible
     assert selected.gemini_mask_transport == "none"
-    assert correction.cloud_budget.max_safe_transport_attempts == 1
+    assert resolved.settings.editor.gemini.transport_retries == 0
     assert correction.technical_verification["gemini-c06"].fixed_canvas_width == 1536
     assert correction.technical_verification["gemini-c06"].fixed_canvas_height == 1024
     capability = _load_route_capabilities(resolved, "gemini-c06")
@@ -438,10 +438,11 @@ def test_durable_route_changes_edit_id_and_owns_async_call(monkeypatch) -> None:
 
     class Composer:
         def __init__(  # type: ignore[no-untyped-def]
-            self, *, route_resolver, sam_executor, min_host_contact_fraction
+            self, *, route_resolver, sam_executor, min_host_contact_fraction, optional_policy
         ):
             self.route_resolver = route_resolver
             contacts.append(min_host_contact_fraction)
+            policies.append(optional_policy)
 
         def compose(self, *_args, **_kwargs):  # type: ignore[no-untyped-def]
             route = self.route_resolver(capabilities)
@@ -469,6 +470,7 @@ def test_durable_route_changes_edit_id_and_owns_async_call(monkeypatch) -> None:
     monkeypatch.setattr(route_module, "ReviewedCorrectionComposer", Composer)
     # The route hands support assembly its configured placement host contact.
     contacts: list[object] = []
+    policies: list[object] = []
     monkeypatch.setattr(
         route_module,
         "placement_host_contact_fraction",
@@ -482,6 +484,10 @@ def test_durable_route_changes_edit_id_and_owns_async_call(monkeypatch) -> None:
     monkeypatch.setattr(route_module, "SecretLoader", lambda _paths: object())
     assert executor.execute(context).job_id == "job-1"
     assert contacts == [0.37]
+    # Decision 319(3): the route hands the composer the profile's optional-check policy.
+    from image_correction.correction_composition import optional_check_policy_from
+
+    assert policies == [optional_check_policy_from(executor._resolved.settings)]
     assert seen == [gemini_logical_edit_id("job-1", "gemini-c06", 2)]
     assert registry.validations == 4
     assert closed == ["visual"]
@@ -603,7 +609,7 @@ def test_max_resolution_revalidates_the_reviewed_source(  # type: ignore[no-unty
 
     class Composer:
         def __init__(  # type: ignore[no-untyped-def]
-            self, *, route_resolver, sam_executor, min_host_contact_fraction
+            self, *, route_resolver, sam_executor, min_host_contact_fraction, optional_policy
         ):
             self.route_resolver = route_resolver
 
@@ -692,7 +698,7 @@ def test_route_cancellation_drains_async_adapter_before_releasing_ownership(monk
 
     class Composer:
         def __init__(  # type: ignore[no-untyped-def]
-            self, *, route_resolver, sam_executor, min_host_contact_fraction
+            self, *, route_resolver, sam_executor, min_host_contact_fraction, optional_policy
         ):
             self.route_resolver = route_resolver
 

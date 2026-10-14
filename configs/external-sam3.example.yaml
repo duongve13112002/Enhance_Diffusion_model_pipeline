@@ -115,9 +115,13 @@ requirement_planner:
   gemini_planner_logical_call_limit: 6
   gemini_reference_evidence_logical_call_limit: 6
   max_attempts: 4
+  chain:
+    - member: local_vlm
+      attempts: 2
   gemini_fallback:
     enabled: false
     model: gemini-3.1-flash-lite
+    repair_attempts: 0
     transport_retries: 0
     sampling_temperature: null
     response_format_mode: provider_json_schema
@@ -165,6 +169,7 @@ segmentation:
   resource_residency: unload_when_idle
   idle_grace_seconds: 0
   allow_warm_pool: false
+  warm_pool: null
   gpu_sharing: null
   service: null
 # R2 WP9: evaluation-only Gemini diagnostic arm; null keeps it absent.
@@ -231,6 +236,7 @@ vlm:
 policy:
   preservation_mode: semantic
   allow_global_edit: false
+  allow_partial_result: false
 # R-255: execution topology declared explicitly (formerly a source default).
 execution:
   strategy: dynamic_queue
@@ -243,4 +249,9 @@ execution:
   resource_residency: unload_when_idle
   idle_grace_seconds: 0
   allow_warm_pool: false
+  warm_pool: null
+  gpu_sharing: null
   save_artifacts: true
+gemini:
+  approved_models:
+    - gemini-3.1-flash-lite

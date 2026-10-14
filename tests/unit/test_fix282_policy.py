@@ -43,10 +43,15 @@ def test_request_edit_rounds_outside_the_contract_are_refused(rounds: object) ->
         CorrectionPolicy.model_validate({"max_edit_rounds": rounds})
 
 
-@pytest.mark.parametrize("value", [True, "false", 0, None])
-def test_partial_results_can_never_be_requested(value: object) -> None:
-    with pytest.raises(ValidationError, match=r"safety invariant|literal_error"):
-        CorrectionPolicy.model_validate({"allow_partial_result": value})
+def test_a_partial_result_request_is_a_strict_boolean() -> None:
+    assert CorrectionPolicy.model_validate({"allow_partial_result": True}).allow_partial_result
+    for value in ("false", "true", 0, 1, None):
+        with pytest.raises(ValidationError):
+            CorrectionPolicy.model_validate({"allow_partial_result": value})
+
+
+def test_an_unset_partial_result_request_keeps_the_stored_wire_shape() -> None:
+    assert CorrectionPolicy().model_dump()["allow_partial_result"] is False
 
 
 @pytest.mark.parametrize("value", [-1, 1_001, True, "2"])

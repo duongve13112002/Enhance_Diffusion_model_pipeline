@@ -41,6 +41,7 @@ from image_correction.editor_placed_exterior import EditorPlacedVerification
 from image_correction.preservation_metric import PreservationMetricBinding
 from image_correction.reference_downscale import ReferenceCap
 from image_correction.reference_multipass import ReferencePassExecution, retarget_pass_source
+from image_correction.result_gate import BLOCK_OPTIONAL_CHECKS, OptionalCheckPolicy
 from image_correction.sam3_contracts import SamResponse, SamWorkItem
 from image_correction.support_assembly import (
     SamSupportExecutor,
@@ -277,6 +278,19 @@ def preservation_strategy_from_settings(
     )
 
 
+def optional_check_policy_from(settings: object) -> OptionalCheckPolicy:
+    """Map ``correction.review`` optional-check settings exactly (decision 319(3))."""
+
+    from image_correction.config import RuntimeSettings
+
+    if not isinstance(settings, RuntimeSettings) or settings.correction is None:
+        raise TypeError("optional check policy needs correction runtime settings")
+    review = settings.correction.review
+    return OptionalCheckPolicy(
+        unverifiable=review.optional_check_policy, violated=review.optional_violation_policy
+    )
+
+
 def technical_profiles_from_runtime(
     resolved: object,
 ) -> dict[str, TechnicalVerificationProfile]:
@@ -431,9 +445,11 @@ class ReviewedCorrectionComposer:
         route_resolver: EditorRouteResolver,
         sam_executor: SamSupportExecutor | None = None,
         min_host_contact_fraction: float | None = None,
+        optional_policy: OptionalCheckPolicy = BLOCK_OPTIONAL_CHECKS,
     ) -> None:
         """``min_host_contact_fraction`` is the configured placement host contact
         (``placement_host_contact_fraction``); None routes hosted placements to review.
+        ``optional_policy`` is ``optional_check_policy_from(settings)`` in production.
         """
 
         if not callable(route_resolver):
@@ -441,6 +457,7 @@ class ReviewedCorrectionComposer:
         self._resolve_route = route_resolver
         self._sam_executor = sam_executor
         self._min_host_contact_fraction = min_host_contact_fraction
+        self._optional_policy = optional_policy
 
     def compose(
         self,
@@ -568,6 +585,7 @@ class ReviewedCorrectionComposer:
             size_multiple=route_size_multiple(route.source_geometry),
             reference_cap=route.reference_cap,
             editor_placed=route.editor_placed,
+            optional_policy=self._optional_policy,
         )
         return ReviewedCorrectionBinding(
             execution_id,

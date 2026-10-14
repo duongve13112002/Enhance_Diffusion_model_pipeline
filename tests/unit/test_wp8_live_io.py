@@ -76,7 +76,9 @@ def test_parity_constants_equal_the_server_code() -> None:
 
     assert worker_fields | {"slot"} == wp8_live_io._WORKER_KEYS
     assert set(CorrectionJobReceipt.model_fields) == (
-        wp8_live_io._RECEIPT_KEYS | wp8_live_io._RECEIPT_OPTIONAL_VALUES.keys()
+        wp8_live_io._RECEIPT_KEYS
+        | wp8_live_io._RECEIPT_OPTIONAL_VALUES.keys()
+        | wp8_live_io._RECEIPT_OPTIONAL_OBJECTS
     )
     for name, allowed in wp8_live_io._RECEIPT_OPTIONAL_VALUES.items():
         annotation = CorrectionJobReceipt.model_fields[name].annotation
