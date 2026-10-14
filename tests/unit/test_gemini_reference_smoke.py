@@ -45,7 +45,7 @@ from image_correction.correction_production import (
 )
 from image_correction.editor_contracts import MaskTransport, ReferenceSupport
 from image_correction.gemini_call_ledger import (
-    GEMINI_CALL_LIMIT_SANITY_BOUND,
+    GEMINI_CALL_LIMIT_STORAGE_BOUND,
     GeminiBudgetExhaustedError,
     GeminiCallLedger,
     GeminiCallLedgerError,
@@ -488,7 +488,7 @@ async def test_ledger_refuses_seventh_call_and_preserves_other_role_caps(
         GeminiCallLedger(
             project_root,
             project_tmp / "too-many.sqlite3",
-            reference_evidence_limit=GEMINI_CALL_LIMIT_SANITY_BOUND + 1,
+            reference_evidence_limit=GEMINI_CALL_LIMIT_STORAGE_BOUND + 1,
             sqlite_policy=TEST_SQLITE_POLICY,
             image_edit_limit=5,
             planner_limit=6,
@@ -1432,7 +1432,7 @@ async def test_call_option_above_the_configured_ceiling_is_refused_before_any_ef
     assert not (project_root / options(project_tmp).output_directory).exists()
 
 
-@pytest.mark.parametrize("value", [0, -1, GEMINI_CALL_LIMIT_SANITY_BOUND + 1, True, 6.0, "6"])
+@pytest.mark.parametrize("value", [0, -1, GEMINI_CALL_LIMIT_STORAGE_BOUND + 1, True, 6.0, "6"])
 def test_reference_evidence_limit_is_required_and_validated(
     project_root: Path, value: object
 ) -> None:

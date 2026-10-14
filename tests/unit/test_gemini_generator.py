@@ -50,7 +50,7 @@ from image_correction.config import (
     resolve_runtime_settings,
 )
 from image_correction.gemini_call_ledger import (
-    GEMINI_CALL_LIMIT_SANITY_BOUND,
+    GEMINI_CALL_LIMIT_STORAGE_BOUND,
     GeminiBudgetExhaustedError,
     GeminiCallAlreadyReservedError,
     GeminiCallLedger,
@@ -66,7 +66,7 @@ from image_correction.gemini_generator import (
     GeminiReference,
 )
 from image_correction.generation_registry import (
-    GEMINI_CALL_BUDGET_SANITY_BOUND,
+    GEMINI_CALL_BUDGET_STORAGE_BOUND,
     GeminiGeneratorSettings,
 )
 from image_correction.image_generation import GenerationError
@@ -150,8 +150,8 @@ VALUE_ROWS: dict[str, tuple[Any, tuple[Any, ...]]] = {
     "image_size": ("2K", ("8K", "1k", 512, None, "")),
     "aspect_ratio": ("16:9", ("7:5", "", 1)),
     "thinking_level": ("high", ("medium", "HIGH", None)),
-    "max_calls_per_job": (2, (0, GEMINI_CALL_BUDGET_SANITY_BOUND + 1, True, "2", 2.5)),
-    "max_calls_total": (30, (0, GEMINI_CALL_BUDGET_SANITY_BOUND + 1, 3, True)),
+    "max_calls_per_job": (2, (0, GEMINI_CALL_BUDGET_STORAGE_BOUND + 1, True, "2", 2.5)),
+    "max_calls_total": (5_000, (0, GEMINI_CALL_BUDGET_STORAGE_BOUND + 1, 3, True)),
     "call_ledger_path": ("./runs/gen-gemini.sqlite3", ("", 5, "x" * 513)),
     "max_transport_attempts": (3, (0, 4, True)),
     "max_concurrent_requests": (3, (0, 7, True)),
@@ -657,7 +657,7 @@ async def test_generation_limit_is_bounded_and_off_by_default(ledger_path: Path)
             ROOT,
             ledger_path,
             sqlite_policy=TEST_SQLITE_POLICY,
-            generation_limit=GEMINI_CALL_LIMIT_SANITY_BOUND + 1,
+            generation_limit=GEMINI_CALL_LIMIT_STORAGE_BOUND + 1,
             image_edit_limit=5,
             planner_limit=6,
         )

@@ -31,7 +31,7 @@ from image_correction.config import (
     VlmDiagnosticSettings,
 )
 from image_correction.gemini_call_ledger import (
-    GEMINI_CALL_LIMIT_SANITY_BOUND,
+    GEMINI_CALL_LIMIT_STORAGE_BOUND,
     GeminiBudgetExhaustedError,
     GeminiCallLedger,
     GeminiCallLedgerError,
@@ -250,7 +250,7 @@ async def test_diagnostic_role_is_refused_without_a_configured_limit(tmp_path: P
         await ledger.reserve(GeminiCallRole.DIAGNOSTIC, "call")
     with pytest.raises(GeminiCallLedgerError, match="no configured limit"):
         ledger.limit_for(GeminiCallRole.DIAGNOSTIC)
-    for value in (0, GEMINI_CALL_LIMIT_SANITY_BOUND + 1, True):
+    for value in (0, GEMINI_CALL_LIMIT_STORAGE_BOUND + 1, True):
         with pytest.raises(ValueError, match="diagnostic limit"):
             GeminiCallLedger(
                 tmp_path,

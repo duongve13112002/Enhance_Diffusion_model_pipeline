@@ -47,7 +47,7 @@ from .embedding_families import validate_embedding_family_contract
 from .embedding_inputs import base64_encoded_length
 from .flux2_operations import FluxGlobalEditSettings
 from .flux_prompt_contract import FluxPromptContract
-from .gemini_call_ledger import GEMINI_CALL_LIMIT_SANITY_BOUND
+from .gemini_call_ledger import GEMINI_CALL_LIMIT_STORAGE_BOUND
 from .generation_registry import (
     GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES as GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES,
 )
@@ -1716,8 +1716,8 @@ class GeminiEditorSettings(FrozenConfigModel):
     output_resolution: Literal[1024] = 1024
     thinking_level: Literal["minimal", "high"] = "minimal"
     # Required (decision 314(1), R-254): the image-edit call ceiling is the user's value; the
-    # ledger's protocol-bound sanity bound is the only upper limit.
-    max_calls_per_run: StrictInt = Field(ge=1, le=GEMINI_CALL_LIMIT_SANITY_BOUND)
+    # ledger's storage bound (signed 64-bit SQLite integer) is the only upper limit.
+    max_calls_per_run: StrictInt = Field(ge=1, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
     max_concurrent_requests: StrictInt = Field(default=2, ge=2, le=6)
     max_reference_images: StrictInt = Field(
         default=4, ge=0, le=GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES
@@ -4074,11 +4074,11 @@ class RequirementPlannerSettings(SqliteSettings):
     audit_protocol: Literal["observation_first_v1", "full_audit_plan_v06"]
     gemini_call_ledger_path: str = "./.tmp/gemini-call-ledger.sqlite3"
     gemini_ledger_busy_timeout_ms: StrictInt = Field(default=5_000, ge=1, le=60_000)
-    gemini_planner_logical_call_limit: StrictInt = Field(ge=1, le=GEMINI_CALL_LIMIT_SANITY_BOUND)
+    gemini_planner_logical_call_limit: StrictInt = Field(ge=1, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
     # Ceiling of the D2 reference-influence evidence role (decision 106 approved 6: the
     # five-call matrix plus one reserve call); required, no source default (decision 314(1)).
     gemini_reference_evidence_logical_call_limit: StrictInt = Field(
-        ge=1, le=GEMINI_CALL_LIMIT_SANITY_BOUND
+        ge=1, le=GEMINI_CALL_LIMIT_STORAGE_BOUND
     )
     # Most provider calls one planning request may make (normal, retry, escalation, repair).
     # Lowering it ends the sequence early into the review ledger; the evidence schema bounds it.
@@ -4158,8 +4158,8 @@ class VlmDiagnosticSettings(SqliteSettings):
     thinking_level: Literal["minimal", "low", "medium", "high"]
     api_key_file: str = Field(min_length=1, max_length=512)
     # The user's paid-call cap (decisions 18, 47, 48 approved 25); required, no source ceiling
-    # beyond the ledger's protocol-bound sanity bound (decision 314(1), R-254).
-    max_paid_calls: StrictInt = Field(ge=1, le=GEMINI_CALL_LIMIT_SANITY_BOUND)
+    # beyond the ledger's storage bound (decisions 314(1), 315; R-254).
+    max_paid_calls: StrictInt = Field(ge=1, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
     transport_retries: Literal[0]
     max_attempts_per_call: Literal[1]
     call_ledger_path: str = Field(min_length=1, max_length=512)
@@ -5796,14 +5796,13 @@ class CorrectionPreservationSettings(FrozenConfigModel):
 
 
 class CorrectionCloudBudgetSettings(FrozenConfigModel):
-    # Protocol-bound (R3-DAY-CEILING G2): the correction planner fallback and each cloud
-    # editor route execute exactly one logical call by construction (one ledger-keyed
-    # request per job or candidate, no multi-call loop; the routes and the runtime refuse
-    # any other count), so the count is a required profile value that only accepts 1. A
-    # larger value would be a knob without a consumer. Spend is bounded by the per-role
-    # ledger limits and the safe transport-attempt count below.
-    max_planner_logical_calls: Literal[1]
-    max_editor_logical_calls: Literal[1]
+    # Configurable (decisions 314, 322): required profile values with no source cap (decision
+    # 315). Every committed profile sets 1. The planner fallback and the cloud editor routes
+    # consume one reserved logical call each, so the runtime and routes refuse a larger
+    # count with CloudLogicalCallCapabilityError (capability-bound, not a policy ceiling).
+    # Spend is bounded by the per-role ledger limits and the transport-attempt count below.
+    max_planner_logical_calls: StrictInt = Field(ge=1)
+    max_editor_logical_calls: StrictInt = Field(ge=1)
     max_safe_transport_attempts: StrictInt = Field(ge=1, le=3)
     retry_ambiguous_outcomes: Literal[False]
 
@@ -7228,8 +7227,8 @@ class GenerationCountReseedSettings(FrozenConfigModel):
     deadline_share: StrictFloat = Field(gt=0.0, le=1.0, allow_inf_nan=False)
     seed_policy: Literal["next_candidate", "new_seed"]
     # Random draws a ``new_seed`` round makes for a start disjoint from the planned seeds
-    # before it stops ``seed_range_exhausted``. A draw costs no model call; the same
-    # protocol-bound parser limit keeps the synchronous loop bounded.
+    # before it stops ``seed_range_exhausted``. A draw costs no model call. Safety-bound, not a
+    # candidate index: the upper bound only keeps the synchronous CPU loop finite.
     max_seed_draws: StrictInt = Field(ge=1, le=MAX_CANDIDATES_PER_JOB)
 
     @model_validator(mode="before")

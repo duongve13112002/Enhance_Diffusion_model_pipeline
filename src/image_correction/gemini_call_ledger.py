@@ -31,11 +31,11 @@ from image_correction.sqlite_driver import (
     SqlitePolicy,
 )
 
-# Protocol-bound parser sanity bound shared by every role: each role's ceiling is the user's
-# configured value (image edit ``max_calls_per_run``, planner and reference-evidence logical
-# call limits, diagnostic ``max_paid_calls``, generator ``max_calls_total``; decision 314(1),
-# R-254, R-223), never a source constant.
-GEMINI_CALL_LIMIT_SANITY_BOUND = 1_000
+# Storage-bound: a role limit is bound as an SQLite parameter, so it must fit the signed 64-bit
+# integer. Every role's ceiling is the user's configured value (image edit ``max_calls_per_run``,
+# planner and reference-evidence logical call limits, diagnostic ``max_paid_calls``, generator
+# ``max_calls_total``; decisions 314(1), 315; R-254, R-223), never a source constant.
+GEMINI_CALL_LIMIT_STORAGE_BOUND = 2**63 - 1
 _WAL_BUSY_POLL_SECONDS = 0.01  # Bounded SQLite bootstrap polling, not a transport retry.
 
 
@@ -323,9 +323,10 @@ class GeminiCallLedger:
 
     @staticmethod
     def _validate_limit(value: int, label: str) -> int:
-        maximum = GEMINI_CALL_LIMIT_SANITY_BOUND
-        if type(value) is not int or not 1 <= value <= maximum:
-            raise ValueError(f"Gemini {label} limit must be between one and {maximum}")
+        if type(value) is not int or not 1 <= value <= GEMINI_CALL_LIMIT_STORAGE_BOUND:
+            raise ValueError(
+                f"Gemini {label} limit must be between one and {GEMINI_CALL_LIMIT_STORAGE_BOUND}"
+            )
         return value
 
     def _validate_role(self, role: GeminiCallRole) -> GeminiCallRole:

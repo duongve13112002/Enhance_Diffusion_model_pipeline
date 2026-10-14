@@ -20,6 +20,10 @@ from image_correction.config import (
     ResolvedRuntimeSettings,
     placement_host_contact_fraction,
 )
+from image_correction.contracts import (
+    CloudLogicalCallCapabilityError,
+    require_supported_cloud_logical_calls,
+)
 from image_correction.correction_composition import (
     CorrectionEditorRoute,
     ReviewedCorrectionComposer,
@@ -259,6 +263,10 @@ class GeminiCorrectionRouteExecutor:
         dispatch_cancel_requested = context.dispatch_cancel_requested
         if dispatch_cancel_requested is None:
             raise GeminiCorrectionRouteError("Gemini synchronous cancellation admission missing")
+        try:
+            require_supported_cloud_logical_calls("Gemini cloud editor", context.max_logical_calls)
+        except CloudLogicalCallCapabilityError as exc:
+            raise GeminiCorrectionRouteError(str(exc)) from exc
         authorization = self._registry.for_job_route(context.job_id, self._service_id)
         execution = self._resolved.settings.execution
         if (
@@ -267,7 +275,6 @@ class GeminiCorrectionRouteExecutor:
             or authorization.authorization_id != context.authorization_id
             or authorization.capability_id != context.capability_id
             or context.capability_id != self._capabilities.capability_id
-            or context.max_logical_calls != 1
             or context.max_safe_transport_attempts != 1
             or context.retry_ambiguous_outcomes
             or context.gpu_ids != execution.gpu_ids

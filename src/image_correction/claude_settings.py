@@ -35,6 +35,9 @@ CLAUDE_ROLES: tuple[ClaudeRole, ...] = ("planner", "audit", "verification")
 # R-254), not source constants: the budget and ledger fields below have no default and no
 # upper bound; the USD guard is the spend cap.
 CLAUDE_ESCALATION_MODEL_ID = "claude-haiku-5-5"
+# Storage-bound: the failure-rate window sizes are bound as SQLite integer parameters, so the
+# upper limit is the signed 64-bit range, not a policy ceiling (decision 315).
+CLAUDE_ESCALATION_STORAGE_BOUND = 2**63 - 1
 ClaudeEscalationRole = Literal["planner", "prompt_enhancement", "verification", "audit"]
 CLAUDE_ESCALATION_ROLES: tuple[ClaudeEscalationRole, ...] = (
     "planner",
@@ -80,7 +83,8 @@ class ClaudeRoleSwitch(ClaudeConfigModel):
 
 class ClaudePlannerPrimarySwitch(ClaudeRoleSwitch):
     # Repair calls of a primary planner (0 = none, 1 = one). Each is a normal planner
-    # call under the lifetime role and global budgets, never an escalation.
+    # call under the lifetime role and global budgets, never an escalation. Capability-bound:
+    # the provider implements at most one repair.
     repair_attempts: Annotated[StrictInt, Field(ge=0, le=1)]
 
     @model_validator(mode="after")
@@ -126,8 +130,9 @@ class ClaudeLedgerSettings(ClaudeConfigModel):
     max_api_errors: StrictInt = Field(ge=1)
     role_limits: ClaudeRoleLimits
     # Length of the rolling "per day" escalation window (seconds); operational, so it is not
-    # part of the ledger budget hash and an existing ledger keeps opening. The upper bound is the
-    # protocol-bound signed 64-bit SQLite integer the cutoff is bound as.
+    # part of the ledger budget hash and an existing ledger keeps opening. The cutoff is the float
+    # ``now - window`` compared with the REAL ``reserved_at`` column; the protocol-bound upper
+    # bound keeps that float exact and finite, not a policy ceiling.
     escalation_window_seconds: StrictInt = Field(ge=1, le=2**62)
 
     @model_validator(mode="after")
@@ -163,15 +168,17 @@ class ClaudeEscalationWindow(ClaudeConfigModel):
     """Trigger (b): route new jobs to Claude after a high local failure rate."""
 
     enabled: StrictBool
-    # Bounded parser limits; the user's values are 10 jobs, 0.5 and 10 jobs.
-    window_jobs: StrictInt = Field(ge=2, le=100)
+    # The user's values are 10 jobs, 0.5 and 10 jobs; a rate needs at least two jobs (semantic
+    # lower bound), the upper bound is only the SQLite storage range.
+    window_jobs: StrictInt = Field(ge=2, le=CLAUDE_ESCALATION_STORAGE_BOUND)
     failure_threshold: StrictFloat = Field(gt=0.0, le=1.0)
-    cooldown_jobs: StrictInt = Field(ge=1, le=100)
+    cooldown_jobs: StrictInt = Field(ge=1, le=CLAUDE_ESCALATION_STORAGE_BOUND)
 
 
 class ClaudeEscalationPerRequestSwitch(ClaudeRoleSwitch):
     # Strict Claude repairs after an untrusted escalation reply (0 = none, 1 = one,
     # decision 296b). Each is an escalation call under the per-job and per-day budgets.
+    # Capability-bound: the escalation provider implements at most one repair.
     repair_attempts: Annotated[StrictInt, Field(ge=0, le=1)]
 
     @model_validator(mode="after")

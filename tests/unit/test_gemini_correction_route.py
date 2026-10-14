@@ -740,6 +740,12 @@ def test_cloud_route_id_and_source_hash_cannot_change(monkeypatch) -> None:
         executor.execute(replace(context, service_id="other"))
     with pytest.raises(GeminiCorrectionRouteError, match="controls"):
         executor.execute(replace(context, max_safe_transport_attempts=2))
+    # Decision 322: a configurable logical-call count above the supported one is named.
+    for count in (2, 5_000):
+        with pytest.raises(
+            GeminiCorrectionRouteError, match=r"logical-call count .* not supported"
+        ):
+            executor.execute(replace(context, max_logical_calls=count))
     with pytest.raises(GeminiCorrectionRouteError, match="controls"):
         executor.execute(replace(context, capability_id="other"))
     assert hashlib.sha256(SOURCE).hexdigest() == (

@@ -28,7 +28,7 @@ from pydantic import (
     model_validator,
 )
 
-from .gemini_call_ledger import GEMINI_CALL_LIMIT_SANITY_BOUND
+from .gemini_call_ledger import GEMINI_CALL_LIMIT_STORAGE_BOUND
 from .image_generation import (
     MAX_CANDIDATES_PER_JOB,
     FluxGenerationSettings,
@@ -95,8 +95,8 @@ GEMINI_FLASH_LITE_MAX_INPUT_IMAGES = 14
 GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES = GEMINI_FLASH_LITE_MAX_INPUT_IMAGES - 1
 # Artifact-bound: the hosted Gemini image model the project's adapters are approved for.
 GEMINI_GENERATOR_MODEL = "gemini-3.1-flash-lite-image"
-# Protocol-bound parser sanity bound of the Gemini call budgets (not a product limit).
-GEMINI_CALL_BUDGET_SANITY_BOUND = GEMINI_CALL_LIMIT_SANITY_BOUND
+# Storage-bound: the generator budgets are Gemini ledger role limits (not a product limit).
+GEMINI_CALL_BUDGET_STORAGE_BOUND = GEMINI_CALL_LIMIT_STORAGE_BOUND
 # Wire values of ``response_format.image_size`` and ``.aspect_ratio`` in google-genai 2.23.0
 # (``ImageResponseFormatImageSize``, ``ImageResponseFormatAspectRatio``).
 GeminiImageSize = Literal["512", "1K", "2K", "4K"]
@@ -399,8 +399,8 @@ class GeminiGeneratorSettings(GenerationModel):
     # ``null`` sends no aspect ratio, so the provider chooses it.
     aspect_ratio: GeminiAspectRatio | None
     thinking_level: Literal["minimal", "high"]
-    max_calls_per_job: StrictInt = Field(ge=1, le=GEMINI_CALL_BUDGET_SANITY_BOUND)
-    max_calls_total: StrictInt = Field(ge=1, le=GEMINI_CALL_BUDGET_SANITY_BOUND)
+    max_calls_per_job: StrictInt = Field(ge=1, le=GEMINI_CALL_BUDGET_STORAGE_BOUND)
+    max_calls_total: StrictInt = Field(ge=1, le=GEMINI_CALL_BUDGET_STORAGE_BOUND)
     call_ledger_path: StrictStr = Field(min_length=1, max_length=512)
     # Explicit safe retries of a rate-limited call (HTTP 429 only); 1 means no retry.
     max_transport_attempts: StrictInt = Field(ge=1, le=3)

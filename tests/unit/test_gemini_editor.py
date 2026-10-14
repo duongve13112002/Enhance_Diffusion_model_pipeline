@@ -55,7 +55,7 @@ from image_correction.editor_contracts import (
     RequirementDisposition,
 )
 from image_correction.gemini_call_ledger import (
-    GEMINI_CALL_LIMIT_SANITY_BOUND,
+    GEMINI_CALL_LIMIT_STORAGE_BOUND,
     GeminiCallLedger,
     GeminiCallRole,
 )
@@ -639,11 +639,11 @@ def test_installed_interactions_api_and_retry_controls_match_adapter_contract() 
     )
     assert create_record.model == GEMINI_FLASH_LITE_IMAGE_MODEL
     assert not issubclass(nextgen_errors.APIError, genai_errors.APIError)
-    with pytest.raises(ValueError, match="one and 1000"):
+    with pytest.raises(ValueError, match=f"one and {GEMINI_CALL_LIMIT_STORAGE_BOUND}"):
         GeminiCallLedger(
             _LEDGER_ROOT.get(),
             _LEDGER_PATH.get(),
-            image_edit_limit=GEMINI_CALL_LIMIT_SANITY_BOUND + 1,
+            image_edit_limit=GEMINI_CALL_LIMIT_STORAGE_BOUND + 1,
             sqlite_policy=TEST_SQLITE_POLICY,
             planner_limit=6,
         )

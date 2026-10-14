@@ -49,6 +49,7 @@ from image_correction.claude_escalation import (
 )
 from image_correction.claude_requirement_provider import ClaudePlannerEscalation
 from image_correction.claude_settings import (
+    CLAUDE_ESCALATION_STORAGE_BOUND,
     CLAUDE_RUNTIME_REVISION,
     ClaudeEscalationSettings,
     ClaudeEscalationWindow,
@@ -280,9 +281,15 @@ def overlaid(profile_name: str) -> dict[str, Any]:
 # Configuration: every leaf has an override and a refusal (or is refusal-only by design).
 
 VALUE_ROWS: dict[str, tuple[Any, tuple[Any, ...]]] = {
-    "triggers.failure_rate_window.window_jobs": (20, (1, 101, 10.0)),
+    "triggers.failure_rate_window.window_jobs": (
+        500,
+        (1, CLAUDE_ESCALATION_STORAGE_BOUND + 1, 10.0),
+    ),
     "triggers.failure_rate_window.failure_threshold": (0.3, (0.0, 1.5, "0.5", True)),
-    "triggers.failure_rate_window.cooldown_jobs": (5, (0, 101)),
+    "triggers.failure_rate_window.cooldown_jobs": (
+        250,
+        (0, CLAUDE_ESCALATION_STORAGE_BOUND + 1),
+    ),
     # Decision 314(1): the per-job cap and API-error stop are required configuration with no
     # source ceiling, so the overrides sit above the former 3/20 clamps.
     "budget.max_calls_per_job": (7, (0, -1, True, "3", 3.0)),

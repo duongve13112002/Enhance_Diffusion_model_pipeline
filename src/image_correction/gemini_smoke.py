@@ -37,7 +37,7 @@ from image_correction.editor_contracts import (
     MaskTransport,
 )
 from image_correction.gemini_call_ledger import (
-    GEMINI_CALL_LIMIT_SANITY_BOUND,
+    GEMINI_CALL_LIMIT_STORAGE_BOUND,
     GeminiCallLedger,
     GeminiCallRole,
 )
@@ -106,7 +106,7 @@ class GeminiCallEvidence(_EvidenceModel):
     request_id: str = Field(min_length=1, max_length=128)
     request_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     mask_transport: Literal["none", "visual_hint"]
-    attempt_number: StrictInt = Field(ge=1, le=GEMINI_CALL_LIMIT_SANITY_BOUND)
+    attempt_number: StrictInt = Field(ge=1, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
     provider_started_monotonic: StrictFloat = Field(ge=0)
     provider_ended_monotonic: StrictFloat = Field(ge=0)
     provider_response_id: str | None = Field(default=None, max_length=128)
@@ -154,9 +154,9 @@ class GeminiLiveDiagnosticReport(_EvidenceModel):
     config_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     request_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     requested_output_resolution: Literal[1024]
-    image_edit_budget_max: StrictInt = Field(ge=1, le=GEMINI_CALL_LIMIT_SANITY_BOUND)
-    image_edit_budget_used_before: StrictInt = Field(ge=0, le=GEMINI_CALL_LIMIT_SANITY_BOUND - 1)
-    image_edit_budget_used_after: StrictInt = Field(ge=1, le=GEMINI_CALL_LIMIT_SANITY_BOUND)
+    image_edit_budget_max: StrictInt = Field(ge=1, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
+    image_edit_budget_used_before: StrictInt = Field(ge=0, le=GEMINI_CALL_LIMIT_STORAGE_BOUND - 1)
+    image_edit_budget_used_after: StrictInt = Field(ge=1, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
     call: GeminiCallEvidence
     clients_created: Literal[1]
     clients_closed: StrictBool
@@ -202,18 +202,18 @@ class GeminiLiveQualificationReport(_EvidenceModel):
     config_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     request_manifest_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     requested_output_resolution: Literal[1024]
-    image_edit_budget_max: StrictInt = Field(ge=2, le=GEMINI_CALL_LIMIT_SANITY_BOUND)
-    image_edit_budget_used_before: StrictInt = Field(ge=0, le=GEMINI_CALL_LIMIT_SANITY_BOUND)
-    image_edit_budget_used_this_run: StrictInt = Field(ge=2, le=GEMINI_CALL_LIMIT_SANITY_BOUND)
-    image_edit_budget_used_after: StrictInt = Field(ge=2, le=GEMINI_CALL_LIMIT_SANITY_BOUND)
+    image_edit_budget_max: StrictInt = Field(ge=2, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
+    image_edit_budget_used_before: StrictInt = Field(ge=0, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
+    image_edit_budget_used_this_run: StrictInt = Field(ge=2, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
+    image_edit_budget_used_after: StrictInt = Field(ge=2, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
     calls: tuple[GeminiCallEvidence, ...] = Field(
         min_length=2,
-        max_length=GEMINI_CALL_LIMIT_SANITY_BOUND,
+        max_length=GEMINI_CALL_LIMIT_STORAGE_BOUND,
     )
     overlap_case_ids: tuple[str, str]
     ab_case_ids: tuple[str, str] | None
     provider_overlap_seconds: StrictFloat = Field(ge=0, le=600)
-    clients_created: StrictInt = Field(ge=2, le=GEMINI_CALL_LIMIT_SANITY_BOUND)
+    clients_created: StrictInt = Field(ge=2, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
     clients_closed: StrictBool
     retries: Literal[0]
     cloud_called: Literal[True]
@@ -676,7 +676,7 @@ def _validate_cases(
     cases: Sequence[GeminiQualificationCase],
 ) -> tuple[GeminiQualificationCase, ...]:
     matrix = tuple(cases)
-    if not 2 <= len(matrix) <= GEMINI_CALL_LIMIT_SANITY_BOUND:
+    if not 2 <= len(matrix) <= GEMINI_CALL_LIMIT_STORAGE_BOUND:
         raise GeminiLiveSmokeError("Gemini qualification requires at least two reviewed cases")
     if len({item.case_id for item in matrix}) != len(matrix):
         raise GeminiLiveSmokeError("Gemini qualification case IDs must be unique")

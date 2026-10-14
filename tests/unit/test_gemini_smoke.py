@@ -11,6 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from pydantic import ValidationError
 from test_gemini_editor import (
     DUMMY_KEY,
     FakeClientFactory,
@@ -31,6 +32,7 @@ from image_correction.editor_contracts import (
 from image_correction.gemini_call_ledger import GeminiCallLedger, GeminiCallRole
 from image_correction.gemini_editor import gemini_editor_capabilities_from_settings
 from image_correction.gemini_smoke import (
+    GeminiLiveDiagnosticReport,
     GeminiLiveSmokeError,
     GeminiQualificationCase,
     run_gemini_live_diagnostic,
@@ -185,6 +187,36 @@ async def test_single_diagnostic_precedes_concurrency_and_cannot_mint_overlap_ev
     assert report["concurrency_evidence_created"] is False
     assert report["call"]["result_status"] == "completed"
     assert len(interactions.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_diagnostic_report_refuses_usage_above_its_own_budget(
+    project_root: Path,
+    project_tmp: Path,
+) -> None:
+    resolved = _profile(project_root)
+    output = _output(project_tmp, "budget-consistency")
+    await run_gemini_live_diagnostic(
+        resolved,
+        _cases(resolved)[2],
+        output,
+        client_factory=FakeClientFactory(FakeInteractions(interaction())),
+        secret_loader=FakeSecretLoader(),  # type: ignore[arg-type]
+        call_ledger=_ledger(project_root, project_tmp),
+    )
+    report = json.loads(
+        (project_root / output / "gemini-flash-lite-live-diagnostic.json").read_bytes()
+    )
+    assert GeminiLiveDiagnosticReport.model_validate(report).image_edit_budget_used_after == 1
+    # One call after four used is a consistent step, but it exceeds the report's own budget.
+    over = {
+        **report,
+        "image_edit_budget_max": 4,
+        "image_edit_budget_used_before": 4,
+        "image_edit_budget_used_after": 5,
+    }
+    with pytest.raises(ValidationError, match="call budget is inconsistent"):
+        GeminiLiveDiagnosticReport.model_validate(over)
 
 
 @pytest.mark.asyncio

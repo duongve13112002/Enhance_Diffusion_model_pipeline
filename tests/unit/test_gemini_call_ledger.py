@@ -20,7 +20,7 @@ import pytest
 
 from image_correction.commit_identity import commit_token_table_statements
 from image_correction.gemini_call_ledger import (
-    GEMINI_CALL_LIMIT_SANITY_BOUND,
+    GEMINI_CALL_LIMIT_STORAGE_BOUND,
     GeminiBudgetExhaustedError,
     GeminiCallLedger,
     GeminiCallLedgerError,
@@ -189,11 +189,13 @@ def test_role_limits_are_required_keywords_without_source_defaults(
 
 
 @pytest.mark.parametrize("role_keyword", ["image_edit_limit", "planner_limit"])
-@pytest.mark.parametrize("value", [0, -1, GEMINI_CALL_LIMIT_SANITY_BOUND + 1, True, 5.0, "5"])
+@pytest.mark.parametrize("value", [0, -1, GEMINI_CALL_LIMIT_STORAGE_BOUND + 1, True, 5.0, "5"])
 def test_role_limits_refuse_invalid_values(project_root, project_tmp, role_keyword, value) -> None:
     limits: dict[str, Any] = {"image_edit_limit": 5, "planner_limit": 6}
     limits[role_keyword] = value
-    with pytest.raises(ValueError, match="limit must be between one and 1000"):
+    with pytest.raises(
+        ValueError, match=f"limit must be between one and {GEMINI_CALL_LIMIT_STORAGE_BOUND}"
+    ):
         GeminiCallLedger(
             project_root,
             project_tmp / "invalid.sqlite3",
@@ -230,6 +232,24 @@ async def test_limits_above_the_former_source_ceilings_are_honoured(
         await ledger.reserve(GeminiCallRole.REFERENCE_EVIDENCE, f"reference-{index}")
     with pytest.raises(GeminiBudgetExhaustedError):
         await ledger.reserve(GeminiCallRole.REFERENCE_EVIDENCE, "reference-over")
+
+
+@pytest.mark.asyncio
+async def test_limits_up_to_the_storage_bound_are_accepted(project_root, project_tmp) -> None:
+    """F1: no policy ceiling; 5000 and the signed 64-bit maximum bind and admit calls."""
+
+    ledger = GeminiCallLedger(
+        project_root,
+        project_tmp / "wide.sqlite3",
+        sqlite_policy=TEST_SQLITE_POLICY,
+        image_edit_limit=5_000,
+        planner_limit=GEMINI_CALL_LIMIT_STORAGE_BOUND,
+    )
+    assert ledger.limit_for(GeminiCallRole.IMAGE_EDIT) == 5_000
+    assert ledger.limit_for(GeminiCallRole.PLANNER) == GEMINI_CALL_LIMIT_STORAGE_BOUND
+    for role, key in ((GeminiCallRole.IMAGE_EDIT, "edit"), (GeminiCallRole.PLANNER, "plan")):
+        reservation = await ledger.reserve(role, key)
+        assert await ledger.claim_transport_attempt(reservation)
 
 
 @pytest.mark.asyncio
@@ -848,7 +868,7 @@ async def test_expanded_planner_slot_remains_charged_after_ambiguous_dispatch(
     assert await restarted.used(GeminiCallRole.PLANNER) == 4
 
 
-@pytest.mark.parametrize("invalid", [0, GEMINI_CALL_LIMIT_SANITY_BOUND + 1, True, 4.0])
+@pytest.mark.parametrize("invalid", [0, GEMINI_CALL_LIMIT_STORAGE_BOUND + 1, True, 4.0])
 def test_planner_limit_rejects_invalid_direct_limit(
     project_root: Path,
     project_tmp: Path,

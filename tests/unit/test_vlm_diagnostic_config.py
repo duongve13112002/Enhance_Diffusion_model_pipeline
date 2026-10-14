@@ -16,6 +16,7 @@ from image_correction.config import (
     VlmDiagnosticSettings,
     load_runtime_settings,
 )
+from image_correction.gemini_call_ledger import GEMINI_CALL_LIMIT_STORAGE_BOUND
 from tests.config_factories import verification_settings
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -212,7 +213,7 @@ def test_attempts_per_call_must_be_exactly_one(value: object) -> None:
         VlmDiagnosticSettings.model_validate(diagnostic_block(max_attempts_per_call=value))
 
 
-@pytest.mark.parametrize("value", [0, -1, 1_001, True, 3.0, "25"])
+@pytest.mark.parametrize("value", [0, -1, GEMINI_CALL_LIMIT_STORAGE_BOUND + 1, True, 3.0, "25"])
 def test_paid_call_cap_refuses_invalid_values(value: object) -> None:
     with pytest.raises(ValidationError, match="max_paid_calls"):
         VlmDiagnosticSettings.model_validate(diagnostic_block(max_paid_calls=value))
@@ -224,10 +225,13 @@ def test_paid_call_cap_is_required_and_has_no_source_ceiling() -> None:
     del block["max_paid_calls"]
     with pytest.raises(ValidationError, match="every"):
         VlmDiagnosticSettings.model_validate(block)
-    assert (
-        VlmDiagnosticSettings.model_validate(diagnostic_block(max_paid_calls=40)).max_paid_calls
-        == 40
-    )
+    for wide in (40, 5_000, GEMINI_CALL_LIMIT_STORAGE_BOUND):
+        assert (
+            VlmDiagnosticSettings.model_validate(
+                diagnostic_block(max_paid_calls=wide)
+            ).max_paid_calls
+            == wide
+        )
 
 
 @pytest.mark.parametrize(

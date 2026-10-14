@@ -76,7 +76,7 @@ from image_correction.editor_contracts import (
     RequirementDisposition,
 )
 from image_correction.gemini_call_ledger import (
-    GEMINI_CALL_LIMIT_SANITY_BOUND,
+    GEMINI_CALL_LIMIT_STORAGE_BOUND,
     GeminiCallLedger,
     GeminiCallRole,
 )
@@ -543,7 +543,7 @@ class GeminiReferenceOptions(_StrictModel):
     """Explicit, recorded CLI choices; defaults live in the CLI parser."""
 
     experiment: Literal["diagonal-two"] | None = None
-    max_calls: StrictInt = Field(ge=1, le=GEMINI_CALL_LIMIT_SANITY_BOUND)
+    max_calls: StrictInt = Field(ge=1, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
     allow_cloud: StrictBool
     output_directory: str = Field(min_length=1, max_length=512)
     color_distance: StrictFloat = Field(gt=0.0, le=MAX_COLOR_DISTANCE)
@@ -601,7 +601,7 @@ class ReferenceCall(_StrictModel):
     # The exact ledger reservation this call consumed (digest of its nonce-bearing request
     # identifier, 1-based sequence, final state and outbound attempt count).
     logical_call_sha256: str = Field(pattern=_SHA256)
-    sequence_number: StrictInt = Field(ge=1, le=GEMINI_CALL_LIMIT_SANITY_BOUND)
+    sequence_number: StrictInt = Field(ge=1, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
     ledger_state: Literal[
         "reserved",
         "dispatch_started",
@@ -706,8 +706,8 @@ class GeminiReferenceExperimentReport(_StrictModel):
     ledger_path: str = Field(min_length=1, max_length=512)
     ledger_instance_id: str = Field(pattern=_NONCE)
     mask_transport: Literal[MaskTransport.NONE]
-    ledger_used_before: StrictInt = Field(ge=0, le=GEMINI_CALL_LIMIT_SANITY_BOUND)
-    ledger_used_after: StrictInt = Field(ge=1, le=GEMINI_CALL_LIMIT_SANITY_BOUND)
+    ledger_used_before: StrictInt = Field(ge=0, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
+    ledger_used_after: StrictInt = Field(ge=1, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
     retries: Literal[0]
     raw_candidate_retained: Literal[True]
     client_postprocessing: Literal["none"]
