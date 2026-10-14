@@ -26,6 +26,14 @@
     reports (``--member-report``, once per member, under ``runs/``) without any call. Each
     member report must be on the registered set with the profile's thresholds and a route
     equal to the member's configured identity. Prints the same JSON line as ``run``.
+``rescore``
+    Decision 326: reuse a report's readings on the ``count-verifier-set/2`` set built from
+    its ``/1`` set (accepted alternative counts), without any call or profile. Refused unless
+    the new set without its alternatives is exactly the report's set. Each row keeps its
+    reading; its flags, the summary and the verdict are re-derived; the new report keeps the
+    route and names the source report (``rescored_from``: path, digest, set digest). A
+    rescored report binds under ``use: attest`` exactly as a live one: its route must equal
+    the configured route. Prints the same JSON line as ``run``.
 
 Exit codes: 0 written and passed; 1 written and failed; 2 refused or stopped (nothing
 written). The script never reads ``.secrets/``; the ``claude`` route's project Python loads
@@ -271,6 +279,42 @@ def command_combine(args: argparse.Namespace) -> int:
     return 0 if report.passed else 1
 
 
+def command_rescore(args: argparse.Namespace) -> int:
+    from image_correction.count_qualification import (
+        REPORT_DIRECTORIES,
+        CountQualificationError,
+        load_set,
+        read_member_report,
+        rescore_report,
+        write_report,
+    )
+    from image_correction.language_tables import configure_language_data_root
+    from image_correction.paths import ProjectPathError, ProjectPaths
+
+    try:
+        # The claim grammars read this project's language tables (no profile is loaded here).
+        configure_language_data_root(args.project_root)
+        paths = ProjectPaths(args.project_root)
+        output = paths.resolve(args.output, approved_directories=REPORT_DIRECTORIES)
+        if output.exists():
+            raise CountQualificationError("the output report already exists")
+        source_path = paths.resolve(
+            args.report, approved_directories=REPORT_DIRECTORIES, require_exists=True
+        )
+        source, source_sha256 = read_member_report(paths, source_path, label="source report")
+        report = rescore_report(
+            source,
+            source_path=source_path.relative_to(paths.root).as_posix(),
+            source_sha256=source_sha256,
+            count_set=load_set(paths, args.set),
+        )
+        digest = write_report(report, output)
+    except (CountQualificationError, ProjectPathError, ValueError) as error:
+        return _refused(error)
+    _print_report(report, output.relative_to(paths.root).as_posix(), digest)
+    return 0 if report.passed else 1
+
+
 def _print_report(report: CountQualificationReport, path: str, digest: str) -> None:
     print(
         json.dumps(
@@ -335,6 +379,15 @@ def _parser() -> argparse.ArgumentParser:
     )
     combine.add_argument("--output", required=True, help="new report file under runs/")
     combine.set_defaults(handler=command_combine)
+    rescore = commands.add_parser(
+        "rescore",
+        parents=[shared],
+        help="rescore a report's readings on the /2 set built from its set (no call)",
+    )
+    rescore.add_argument("--report", required=True, help="the source report under runs/")
+    rescore.add_argument("--set", required=True, help="project-relative /2 set file")
+    rescore.add_argument("--output", required=True, help="new report file under runs/")
+    rescore.set_defaults(handler=command_rescore)
     return parser
 
 

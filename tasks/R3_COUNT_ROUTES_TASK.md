@@ -886,3 +886,37 @@ Original plan:
   - A row of an ambiguous case records `accepted` = the accepted SOURCE and CANDIDATE counts the claim held at (null when it holds at none).
   - `max_count` is taken over the matched counts.
 - `generate_count_sets.py --build-set` adds two optional CSV columns, `candidate_alternatives` and `source_alternatives`.
+
+## Decision 326: no-call rescoring (PM PRIORITY; opus-count-routes)
+
+- **Invariant:** a rescored row's reading is byte-equal to its source row's. Its judgement is exactly `row_flags`/`accepted_match` of the new trial. A rescore is refused unless `source_set(new) == report set` by digest, and that relation is re-checked on every load.
+- **Research evidence:**
+
+  | Question | Source | Finding |
+  |---|---|---|
+  | Do readings depend on the set? | `count_qualification._row`, `row_flags` | No. Only the flags and `accepted` depend on the trial; the reading is the call's. |
+  | Can a report be rebuilt without validators trusting it? | `CountQualificationReport.validate_evidence` | Yes. Rows, flags, summary and verdict are recomputed from the embedded set on every load. |
+  | Frozen route on rebuild | `deep_thaw` (count_qualification) | The route must be thawed (pydantic refuses the frozen mapping). Found by a failing test. |
+
+- **Configuration audit:** no profile setting is added. The new literals, all `protocol-bound` as format fields: `rescored_from` and its path pattern (the same as `qualification.report_path`). The `/1 -> /2 only` rule is `safety-bound` (decision 326 scope). Binding a rescored report is a PM decision pending user review (see the implementation notes).
+- **Checks:**
+  - `test_count_rescoring.py` (16, incl. 2 Hypothesis properties) and `test_agreement_count_route.py` (20) pass.
+  - Count suites: 1335 passed, 14 skipped, 2 failed. One failure was mine (a `stored_count_source` call missing `method`, fixed and rerun: passed). The other is the pre-existing `test_the_coordinator_default_is_the_safe_method`.
+  - `ruff format --check` (8 files): `8 files already formatted`. `ruff check`: `All checks passed!`. flake8: clean.
+  - mypy win32 and linux: `Success: no issues found in 289 source files`.
+- **Mutants R1-R8** (scratch copy, focused tests): 8/8 killed.
+- **not_run:** writing real rescored reports (under `runs/`, PM step); full suite (CI); Hypothesis `explore` profile (reviewer).
+
+## Slice 2e + production sam reader (PM msg after c680778d; opus-count-routes; working notes)
+
+PM decisions pending user review (logged here; the PM moves them to STATUS):
+- **P1 sam reader at F4:** `SamCountRouteReader` (in `count_route_reading`) reads every row after the job's verification: English concepts first (one VLM context, released on exit), then one SAM request on the CANDIDATE (plus one on the SOURCE for relative rows). Admission: `QualifiedCountRoute.admits_sam` (kind at `sam_count_v1`, 1 <= observed <= the kind's qualified maximum, a measured language set); the reader's SAM identity and translator digest must equal the ones bound at load (`QualifiedCountRoute.sam`).
+- **P2 vlm/claude source counter:** design section 1 says "the total request shape on the SOURCE image", but `VisualVerificationRequest` refuses a candidate equal to the source and method B needs M before the edit (F1). So the counter makes one new single-image call, `SOURCE_ENTITY_COUNT_V01` (SOURCE image + the one ENTITY text; strict JSON `{"count": int 0..999 | null}`). The call is not qualified: it can only refuse (M must still equal the route's own M). VLM: the verification Qwen client. Claude: role `count`, trigger `primary_count_route`, the same per-job count cap and ledger budget, own call-id prefix `claude-count-source`; needs the job's `allow_cloud`.
+- **P3 records:** `CountSourceRecord` gains `counter` (`vlm`/`claude`) and `counter_identity_sha256`. Both are left out of the dump for SAM, so old records keep their bytes. A record attests only when its counter and identity equal the configured counter's (F1 and F4). Method tokens: `vlm_cross_check` and `claude_cross_check` join `sam_cross_check`.
+
+Progress (paused for the PM's decision-326 rescoring priority):
+- Done, untested: `count_source.py` (tokens, `SourceCounterIdentity`, `method_admits`, record fields and validator, counter-aware `reusable`/`_bound_record`/references/`stored_count_source(method=, counter=)`). New `count_source_counter.py` (prompt, parser, identity, `VlmSourceCounter`, `ClaudeSourceCounter`, `run_counter_sources`, `verification_client_context`, `source_counter_from_settings`).
+- To do:
+  - Wiring: operator `_relative_count_sources` dispatch plus `register_automatic_plan(source_counter=)`; production composes it; F1 routes pass `source_counter_identity`; the coordinator settings carry the counter identity; drop the `config.py` refusal.
+  - The sam reader (P1).
+  - Tests, mutants, docs (prompts/README for the new revision), audit.

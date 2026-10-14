@@ -3368,5 +3368,14 @@ Decisions 287a, 290, 291, 297a (R-193..R-195, R-235, R-050, R-248). Settings: [R
   - Lists that include the registered count: ambiguous with a changed primary count.
   - Accepting alternatives only at use time: the report would not show which count matched.
   - Probing N±1 around each alternative: the ladder stays around the registered count.
-- **Residual:** reports measured on the /1 set are bound to its digest. They do not carry over to the /2 set; rescoring them without calls would need a new tool (proposed to the PM, not built).
+- **Residual:** reports measured on the /1 set are bound to its digest. They do not carry over to the /2 set without a rescore (decision 326, below).
 - **Language root (fix):** `generate_count_sets.py` and `count_verifier_qualification.py digest` load no profile, so they never configured the language tables added in 270cffb5, and `--build-set` refused non-English claims. Both now configure the project root. A test starts from a cleared root, because `tests/conftest.py` configures it process-wide and so hid the gap.
+
+## 2026-10-14 R3-COUNT-ROUTES: rescoring a report on the /2 set (R-073; decision 326; pending PM acceptance)
+
+- **Command:** `count_verifier_qualification.py rescore --report <old> --set <set /2> --output <new under runs/>`; no call and no profile (`rescore_report`, `rescore_rows`).
+- **Refusals:** the source must be live (not rescored), match its canonical digest and be on a `/1` set. The new set must be `/2`, and `source_set` of it (the same document without alternatives) must have exactly the report's set digest. This proves cases, images, claims, languages and counts are identical.
+- **Rescoring:** each row keeps its reading (outcome, code, prompt digest, status, count, latency, sam or agreement reading). `row_flags` and `accepted_match` re-judge it, and the summary and verdict are recomputed. The route, thresholds, concurrency and member references are kept.
+- **Binding:** `rescored_from` = {report path, report digest, source set digest}. Every load checks the set relation. A rescored report binds under `use: attest` like a live one. PM decision pending user review: the conservative alternative (never bindable) was rejected, because the readings are the live calls' unchanged answers and the route must still equal the configured one.
+- **Agreement:** `combine` on rescored members judges exactly as rescoring the combined report (test).
+- **Real-data preview** (in memory, nothing written): false attestations claude 4→2, sam-2 6→4, E 1→1, the same as the decision-325 dry run.

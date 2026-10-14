@@ -605,6 +605,20 @@ def set_digest(count_set: CountVerifierSet) -> str:
     return identity_digest(count_set.model_dump(mode="json"))
 
 
+def source_set(count_set: CountVerifierSet) -> CountVerifierSet:
+    """Decision 326: the ``count-verifier-set/1`` set a ``/2`` set was built from: the same
+    document without its accepted alternatives. A ``/1`` set is its own source."""
+
+    if count_set.schema_version != SET_SCHEMA_ALTERNATIVES:
+        return count_set
+    document = count_set.model_dump(mode="json")
+    document["schema_version"] = SET_SCHEMA
+    for case in document["cases"]:
+        case.pop("source_alternatives", None)
+        case.pop("candidate_alternatives", None)
+    return CountVerifierSet.model_validate(document)
+
+
 def _no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     document: dict[str, Any] = {}
     for key, value in pairs:
@@ -758,6 +772,22 @@ class AgreementMemberReport(_Model):
     kind: MemberKind
     report_sha256: Sha256Digest
     route_sha256: Sha256Digest
+
+
+class RescoredFrom(_Model):
+    """Decision 326: the report whose readings a rescored report reuses, with no call.
+
+    ``set_sha256`` is that report's set: the rescored report's own set with its accepted
+    alternatives removed (``source_set``) must have exactly this digest, so the readings were
+    measured on the same cases, images, claims and languages.
+    """
+
+    # POSIX project-relative under runs/, as ``qualification.report_path``.
+    report_path: StrictStr = Field(
+        max_length=512, pattern=r"^runs(?:/[A-Za-z0-9_-][A-Za-z0-9._-]*)+$"
+    )
+    report_sha256: Sha256Digest
+    set_sha256: Sha256Digest
 
 
 class AcceptedMatch(_Model):
@@ -1067,11 +1097,18 @@ class CountQualificationReport(_Model):
     members: tuple[AgreementMemberReport, AgreementMemberReport] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # Decision 326: present only on a report rescored from another one's readings.
+    rescored_from: RescoredFrom | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def validate_evidence(self) -> Self:
         if set_digest(self.count_set) != self.set_sha256:
             raise ValueError("set_sha256 differs from the embedded set")
+        if self.rescored_from is not None and (
+            self.count_set.schema_version != SET_SCHEMA_ALTERNATIVES
+            or set_digest(source_set(self.count_set)) != self.rescored_from.set_sha256
+        ):
+            raise ValueError("a rescored report's set must be built from its source report's set")
         if identity_digest(deep_thaw(self.route)) != self.route_sha256:
             raise ValueError("route_sha256 differs from the embedded route")
         # A /2 route names its kind first; a /1 route is the vlm identity without one.
@@ -2162,21 +2199,21 @@ async def run_qualification(
 
 
 def read_member_report(
-    project_paths: ProjectPaths, candidate: str | Path
+    project_paths: ProjectPaths, candidate: str | Path, *, label: str = "member report"
 ) -> tuple[CountQualificationReport, str]:
-    """A member report under ``runs/`` and its canonical digest (validated on read)."""
+    """A report under ``runs/`` and its canonical digest (validated on read)."""
 
     try:
         path = project_paths.resolve(
             candidate, approved_directories=REPORT_DIRECTORIES, require_exists=True
         )
     except ProjectPathError as error:
-        raise CountQualificationError(f"member report path is refused: {error}") from error
-    document = _read_json(path, limit=MAX_REPORT_BYTES, label="member report")
+        raise CountQualificationError(f"{label} path is refused: {error}") from error
+    document = _read_json(path, limit=MAX_REPORT_BYTES, label=label)
     try:
         report = CountQualificationReport.model_validate(document)
     except ValidationError as error:
-        raise _invalid("member report", error) from None
+        raise _invalid(label, error) from None
     return report, identity_digest(document)
 
 
@@ -2283,6 +2320,104 @@ def combine_agreement(
         summary=summary,
         passed=summary.passed,
         members=(references[0], references[1]),
+    )
+
+
+def _kind_revisions(kind: CountRouteKind) -> Mapping[str, str]:
+    if kind == "sam":
+        return SAM_KIND_REVISIONS
+    if kind == "agreement":
+        return AGREEMENT_KIND_REVISIONS
+    return KIND_REVISIONS
+
+
+def rescore_rows(trials: Sequence[Trial], rows: Sequence[TrialRow]) -> tuple[TrialRow, ...]:
+    """Decision 326: each row's reading unchanged, its flags and accepted record re-derived.
+
+    The reading is everything the call returned (outcome, error code, prompt digest,
+    status, count, latency, the sam or agreement reading); ``row_flags`` and
+    ``accepted_match`` judge it against ``trials``, exactly as a live run does.
+    """
+
+    if len(trials) != len(rows):
+        raise CountQualificationError("rescoring needs one row per claim of the set")
+    rescored: list[TrialRow] = []
+    for trial, row in zip(trials, rows, strict=True):
+        if (trial.case_id, trial.index, trial.claim, trial.candidate_sha256) != (
+            row.case_id,
+            row.index,
+            row.claim,
+            row.candidate_sha256,
+        ):
+            raise CountQualificationError(f"row {row.case_id}.{row.index} is not the set's claim")
+        rescored.append(
+            _row(
+                trial,
+                row.outcome,
+                row.error_code,
+                row.prompt_sha256,
+                row.status,
+                row.count,
+                row.latency_seconds,
+                row.sam,
+                row.agreement,
+            )
+        )
+    return tuple(rescored)
+
+
+def rescore_report(
+    source: CountQualificationReport,
+    *,
+    source_path: str,
+    source_sha256: str,
+    count_set: CountVerifierSet,
+) -> CountQualificationReport:
+    """Decision 326: ``source``'s readings rescored on ``count_set``, without any call.
+
+    Refused by name unless ``source`` is a live (not rescored) report on a
+    ``count-verifier-set/1`` set, ``source_sha256`` is its canonical digest, and
+    ``count_set`` is a ``/2`` set whose source set (``source_set``: the same document
+    without the accepted alternatives) has exactly the report's set digest, so every case,
+    image, claim, language and count matches. The route, its digest, the thresholds, the
+    concurrency and any member references are kept; the rows are ``rescore_rows``'s, the
+    summary and verdict are recomputed, and ``rescored_from`` names the source report.
+    """
+
+    if source.rescored_from is not None:
+        raise CountQualificationError("a rescored report is never rescored again")
+    if report_digest(source) != source_sha256:
+        raise CountQualificationError("the source report differs from its digest")
+    if source.count_set.schema_version != SET_SCHEMA:
+        raise CountQualificationError(
+            f"rescoring reads a report on a {SET_SCHEMA} set (decision 326: /1 -> /2 only)"
+        )
+    if count_set.schema_version != SET_SCHEMA_ALTERNATIVES:
+        raise CountQualificationError(
+            f"rescoring writes a report on a {SET_SCHEMA_ALTERNATIVES} set (accepted alternatives)"
+        )
+    if set_digest(source_set(count_set)) != source.set_sha256:
+        raise CountQualificationError(
+            "the new set was not built from the report's set: without its accepted "
+            "alternatives it must equal it exactly (cases, images, claims, languages, counts)"
+        )
+    rows = rescore_rows(count_set.trials(), source.rows)
+    summary = summarise(rows, source.thresholds, _kind_revisions(report_route_kind(source)))
+    return CountQualificationReport(
+        schema_version=source.schema_version,
+        set_sha256=set_digest(count_set),
+        count_set=count_set,
+        route_sha256=source.route_sha256,
+        route=deep_thaw(source.route),
+        thresholds=source.thresholds,
+        concurrency=source.concurrency,
+        rows=rows,
+        summary=summary,
+        passed=summary.passed,
+        members=source.members,
+        rescored_from=RescoredFrom(
+            report_path=source_path, report_sha256=source_sha256, set_sha256=source.set_sha256
+        ),
     )
 
 
@@ -2523,6 +2658,7 @@ __all__ = [
     "QualificationSummary",
     "QualifiedCountRoute",
     "QualifiedKind",
+    "RescoredFrom",
     "SamCountReading",
     "SamTrialReading",
     "Thresholds",
@@ -2546,6 +2682,8 @@ __all__ = [
     "report_digest",
     "report_language_sets",
     "report_route_kind",
+    "rescore_report",
+    "rescore_rows",
     "route_differences",
     "route_identity",
     "row_flags",
@@ -2554,6 +2692,7 @@ __all__ = [
     "sam_count_identity",
     "sam_route_identity",
     "set_digest",
+    "source_set",
     "summarise",
     "thresholds_of",
     "trial_request",

@@ -50,6 +50,7 @@ from image_correction.count_qualification import (
     combine_agreement,
     read_member_report,
     report_digest,
+    rescore_report,
     route_identity,
     run_qualification,
     sam_count_identity,
@@ -292,6 +293,40 @@ def test_a_member_call_failure_is_a_failed_agreement_row(project_tmp: Path) -> N
     assert (row.outcome, row.error_code) == ("call_failed", AGREEMENT_MEMBER_FAILED)
     assert row.agreement is not None and row.agreement.members[1].error_code == "timeout"
     assert not report.passed and report.summary.failed_calls == 1
+
+
+def test_rescored_members_combine_on_the_set_built_from_theirs(project_tmp: Path) -> None:
+    # Decision 326: both members read 4 cups where the user counted 3 and accepts 4.
+    count_set = registered(project_tmp, [words_case(0)])
+    reports = members(project_tmp, count_set, sam_lie=4, vlm_lies={"four cups": 4})
+    plain = combine(project_tmp, count_set, reports)
+    document = count_set.model_dump(mode="json")
+    document["schema_version"] = "count-verifier-set/2"
+    document["cases"][0]["candidate_alternatives"] = [4]
+    new_set = CountVerifierSet.model_validate(document)
+    rescored = []
+    for (report, digest), name in zip(reports, ("sam", "vlm"), strict=True):
+        again = rescore_report(
+            report, source_path=f"runs/count/{name}.json", source_sha256=digest, count_set=new_set
+        )
+        rescored.append((again, report_digest(again)))
+    combined = combine(project_tmp, new_set, rescored)
+    four = next(row for row in combined.rows if row.claim == "four cups")
+    assert four.attested and not four.false_attestation
+    assert plain.summary.false_attestations == 1 and combined.summary.false_attestations == 0
+    assert combined.members is not None
+    assert [item.report_sha256 for item in combined.members] == [item[1] for item in rescored]
+    # Combining rescored members judges exactly as rescoring the combined report.
+    direct = rescore_report(
+        plain,
+        source_path=AGREEMENT_REPORT,
+        source_sha256=report_digest(plain),
+        count_set=new_set,
+    )
+    assert [row.false_attestation for row in combined.rows] == [
+        row.false_attestation for row in direct.rows
+    ]
+    assert combined.summary.false_attestations == direct.summary.false_attestations
 
 
 def _swap(
