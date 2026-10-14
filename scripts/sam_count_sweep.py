@@ -17,8 +17,10 @@ import sys
 from pathlib import Path
 
 
-def _refused(error: Exception) -> int:
-    print(json.dumps({"status": "refused", "error": str(error)}), file=sys.stderr)
+def _refused(error: Exception, subject: str) -> int:
+    from image_correction.sam_count_sweep_profile import refusal_text
+
+    print(json.dumps({"status": "refused", "error": refusal_text(error, subject)}), file=sys.stderr)
     return 2
 
 
@@ -41,22 +43,27 @@ def command_run(args: argparse.Namespace) -> int:
         resolve_inside,
     )
 
+    step = f"sweep profile {args.config}"
     try:
         paths = ProjectPaths(args.project_root)
         loaded = load_sweep_profile(paths, args.config)
         profile = loaded.profile
         configure_language_data_root(args.project_root)
+        step = f"count set {profile.inputs.count_set}"
         count_set = load_set(paths, profile.inputs.count_set)
+        step = f"source report {profile.inputs.source_report}"
         report, report_digest = load_source_report(paths, profile.inputs.source_report)
+        step = f"dump {profile.sweep.dump}"
         dump_path = resolve_inside(
             paths, profile.sweep.dump, INPUT_DIRECTORIES, require_exists=True
         )
         dump = read_dump(dump_path, max_bytes=profile.sweep.max_dump_bytes)
+        step = "the recount"
         recounter = make_recounter(dump, count_set, loaded, report_digest)
         result = run_sweep(recounter, loaded, report, report_digest)
         targets = write_outputs(paths, loaded, result)
     except (CountQualificationError, DumpError, SweepError, SweepProfileError, ValueError) as error:
-        return _refused(error)
+        return _refused(error, f"refused at {step}")
     selected = result.document["selected_in_sample"]
     held_out = result.document["leave_one_entity_out"]
     print(

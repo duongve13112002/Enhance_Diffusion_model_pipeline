@@ -23,8 +23,10 @@ import sys
 from pathlib import Path
 
 
-def _refused(error: Exception) -> int:
-    print(json.dumps({"status": "refused", "error": str(error)}), file=sys.stderr)
+def _refused(error: Exception, subject: str = "the dump") -> int:
+    from image_correction.sam_count_sweep_profile import refusal_text
+
+    print(json.dumps({"status": "refused", "error": refusal_text(error, subject)}), file=sys.stderr)
     return 2
 
 
@@ -40,14 +42,19 @@ def command_run(args: argparse.Namespace) -> int:
         return _refused(
             ValueError("the dump runs SAM 3 on the configured devices; pass --confirm-live")
         )
+    step = f"sweep profile {args.config}"
     try:
         paths = ProjectPaths(args.project_root)
         loaded = load_sweep_profile(paths, args.config)
         inputs = loaded.profile.inputs
         configure_language_data_root(args.project_root)
+        step = f"runtime profile {inputs.runtime_profile}"
         runtime = load_runtime_settings(inputs.runtime_profile, args.project_root)
+        step = f"count set {inputs.count_set}"
         count_set = load_set(paths, inputs.count_set)
+        step = f"source report {inputs.source_report}"
         report, report_sha256 = load_source_report(paths, inputs.source_report)
+        step = "the dump run"
         outcome = run_dump(
             paths=paths,
             loaded=loaded,
@@ -63,7 +70,7 @@ def command_run(args: argparse.Namespace) -> int:
         SweepProfileError,
         ValueError,
     ) as error:
-        return _refused(error)
+        return _refused(error, f"refused at {step}")
     print(
         json.dumps(
             {

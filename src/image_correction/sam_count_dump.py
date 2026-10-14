@@ -46,6 +46,7 @@ from image_correction.count_qualification import (
 )
 from image_correction.editor_contracts import ImageRole
 from image_correction.paths import ProjectPathError, ProjectPaths
+from image_correction.resources import TorchPrecisionError, initialize_owned_torch_precision
 from image_correction.sam3_adapter import (
     Sam3Adapter,
     Sam3AdapterConfig,
@@ -57,6 +58,7 @@ from image_correction.sam3_adapter import (
 )
 from image_correction.sam_count_dump_records import (
     DUMP_SCHEMA,
+    MAX_ERROR_DETAIL,
     VARIANT_KINDS,
     CandidateRecord,
     DumpHeader,
@@ -89,8 +91,15 @@ if TYPE_CHECKING:
 
 # Setup failures that no retry fixes: the run stops instead of failing every image.
 FATAL_ADAPTER_CODES: Final = frozenset(
-    {"setup_required", "dependency_mismatch", "unsupported_precision"}
+    {
+        "setup_required",
+        "dependency_mismatch",
+        "unsupported_precision",
+        "unsupported_precision_baseline",
+    }
 )
+# Protocol-bound vocabulary of resources.PRECISION_ENTRYPOINTS: this tool is a one-shot CLI.
+PRECISION_ENTRYPOINT: Final = "cli"
 _QUEUE_POLL_SECONDS: Final = 0.25  # protocol-bound: how often a blocked put re-checks stop
 
 
@@ -135,6 +144,12 @@ class DumpOutcome:
     images_failed: int
     reason: str | None
     output: Path
+
+
+def error_detail(error: BaseException) -> str:
+    """``ExceptionClass: message``, cut to the record bound."""
+
+    return f"{type(error).__name__}: {error}"[:MAX_ERROR_DETAIL]
 
 
 def load_source_report(paths: ProjectPaths, relative: str) -> tuple[CountQualificationReport, str]:
@@ -410,7 +425,10 @@ def dump_image(
                     )
         return records
 
-    queries = adapter.with_runtime(run)
+    try:
+        queries = adapter.with_runtime(run)
+    except TorchPrecisionError as error:  # as process_batch: a typed, fatal adapter code
+        raise Sam3AdapterError(error.code, str(error)) from error
     return ImageRecord(
         type="image",
         image_sha256=work.sha256,
@@ -508,6 +526,12 @@ def run_dump(
     output = resolve_inside(paths, dump.output, DUMP_DIRECTORIES)
     if output.exists():
         raise DumpRunError("the dump output already exists")
+    # The adapter refuses to compute in a process that does not own its torch precision
+    # baseline (as sam3_worker and the CLI establish it); one policy for every worker.
+    try:
+        initialize_owned_torch_precision((configs[0].allow_tf32,), PRECISION_ENTRYPOINT)
+    except TorchPrecisionError as error:
+        raise DumpRunError(f"torch precision ownership was refused: {error}") from error
     output.parent.mkdir(parents=True, exist_ok=True)
 
     base = configs[0]
@@ -567,18 +591,18 @@ def run_dump(
             work, data = item
             width, height = sizes[work.sha256]
             code = "dump_failed"
+            detail = ""
             for attempt in range(1, dump.max_attempts + 1):
                 try:
                     record = dump_image(adapter, work, data, width, height, settings, clock)
                 except Sam3AdapterError as error:
-                    code = error.code
+                    code, detail = error.code, error_detail(error)
                     if error.code in FATAL_ADAPTER_CODES:
                         with counter_lock:
                             fatal.append(error.code)
-                        halt.set()
-                        break
-                except Exception:  # A failed image is an error line, never a crash.
-                    code = "dump_failed"
+                        halt.set()  # the failing image still gets its error line below
+                except Exception as error:  # A failed image is an error line, never a crash.
+                    code, detail = "dump_failed", error_detail(error)
                 else:
                     writer.write(record)
                     with counter_lock:
@@ -591,6 +615,7 @@ def run_dump(
                             image_sha256=work.sha256,
                             code=code,
                             attempts=attempt,
+                            detail=detail,
                         )
                     )
                     with counter_lock:
@@ -618,13 +643,14 @@ def run_dump(
                 data = read_image(
                     paths, work.path, work.sha256, work.role, segmentation.max_image_pixels
                 ).data
-            except CountQualificationError:
+            except CountQualificationError as error:
                 writer.write(
                     ImageErrorRecord(
                         type="image_error",
                         image_sha256=work.sha256,
                         code="image_unreadable",
                         attempts=1,
+                        detail=error_detail(error),
                     )
                 )
                 with counter_lock:

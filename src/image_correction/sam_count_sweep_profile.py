@@ -275,17 +275,43 @@ def load_sweep_profile(paths: ProjectPaths, candidate: str | Path) -> LoadedProf
             raise SweepProfileError("the sweep profile exceeds its size bound")
         raw: Any = yaml.load(encoded.decode("utf-8"), Loader=UniqueKeySafeLoader)
     except (OSError, ProjectPathError, UnicodeError, yaml.YAMLError) as error:
-        raise SweepProfileError(f"the sweep profile could not be loaded: {error}") from error
+        raise SweepProfileError(
+            f"the sweep profile {str(candidate)!r} could not be loaded: {error}"
+        ) from error
     try:
         profile = SweepProfile.model_validate(raw)
     except ValidationError as error:
         first = error.errors(include_input=False)[0]
         where = ".".join(str(part) for part in first["loc"]) or "document"
         raise SweepProfileError(
-            f"the sweep profile is invalid ({error.error_count()} error(s)); "
+            f"the sweep profile {str(candidate)!r} is invalid ({error.error_count()} error(s)); "
             f"first at {where}: {first['msg']}"
         ) from None
     return LoadedProfile(profile=profile, sha256=profile_sha256(profile))
+
+
+def refusal_text(error: BaseException, subject: str) -> str:
+    """A refusal naming ``subject`` (the file being loaded) and every cause in the chain.
+
+    Validation causes list their field paths and messages, never the offending input value.
+    """
+
+    parts = [f"{subject}: {error}"]
+    cause = error.__cause__ or error.__context__
+    for _ in range(4):
+        if cause is None:
+            break
+        if isinstance(cause, ValidationError):
+            found = cause.errors(include_input=False, include_url=False, include_context=False)
+            for item in found[:10]:
+                where = ".".join(str(part) for part in item["loc"]) or "document"
+                parts.append(f"field {where}: {item['msg']}")
+            if len(found) > 10:
+                parts.append(f"... {len(found) - 10} more field error(s)")
+        else:
+            parts.append(f"{type(cause).__name__}: {cause}")
+        cause = cause.__cause__ or cause.__context__
+    return "; ".join(parts)
 
 
 def resolve_inside(

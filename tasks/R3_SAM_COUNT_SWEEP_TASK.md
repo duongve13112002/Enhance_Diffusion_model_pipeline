@@ -5,8 +5,8 @@ Role `sonnet-sam-count-sweep` (Claude Sonnet 5.5, effort high). Worktree `r3-sam
 
 ## Handoff note
 
-- **Current status:** implemented and self-reviewed; CPU checks green; the live bf16 dump is `not_run` (needs the user's GPU, the PM runs it). Not committed (the footer forbids git writes).
-- **What was already done:** dump tool, offline recount, example profile, CPU tests, 8 mutants (all killed), lint and type checks, this file. Docs are NOT updated (docs once, at acceptance).
+- **Current status:** attempt 2 (fixes for the three live-run problems) implemented, self-reviewed and staged, NOT committed (the harness denied `git commit`; the PM commits); CPU checks green; the live bf16 rerun is `not_run` (the PM runs it).
+- **What was already done:** attempt 1: dump tool, offline recount, example profile, CPU tests, 8 mutants, lint and type checks (e28c7006); attempt 2: precision ownership, error text, `-r2` names (below). Docs are NOT updated (docs once, at acceptance).
 - **What the next agent (PM) must do:** review the hand-labelled `oracle_nouns` in the example profile; stop the SAM serve and any other GPU service; run the dump (below), then the sweep; read `sam-count-sweep-bf16.md`; integrate docs (a `docs/note/` entry and its index row, `docs/verification.md`).
 - **What must not be repeated:** reading `count_qualification.py` / `sam_count_route.py` / `sam3_adapter.py`; re-running the focused checks on the same bytes; an fp32 dump or a bf16-vs-fp32 comparison (decision 331: bf16 only; `dump.dtype` stays a profile value).
 - **PM message (decision 331):** the live dump runs bf16 only; the sweep reads one dump.
@@ -35,6 +35,7 @@ Role `sonnet-sam-count-sweep` (Claude Sonnet 5.5, effort high). Worktree `r3-sam
 | `src/image_correction/sam_count_dump.py` | new: plan, per-image capture, queue, workers, lifecycle |
 | `src/image_correction/sam_count_sweep.py` | new: recount, grid, leave-one-entity-out, markdown and JSON |
 | `src/image_correction/sam3_adapter.py` | `Sam3Adapter.with_runtime(action)` (+14/-1) |
+| attempt 2: `sam_count_dump.py`, `sam_count_dump_records.py`, `sam_count_sweep_profile.py`, both scripts, the example profile, `test_sam_count_dump.py` | precision ownership, `detail`, `refusal_text`, step-named refusals, `-r2` names |
 | `scripts/sam_count_dump.py`, `scripts/sam_count_sweep.py` | new CLIs |
 | `configs/evaluation/r3-sam-count-sweep.example.yaml` | new: every field |
 | `tests/unit/test_sam_mask_rle.py`, `test_sam_count_sweep_profile.py`, `test_sam_count_dump.py`, `test_sam_count_sweep.py` | new |
@@ -87,7 +88,9 @@ A missing field is refused: `test_a_missing_field_is_refused_never_defaulted` (2
 |---|---|
 | `"sam-count-dump/1"`, `"sam-count-sweep/1"`, `"sam-count-sweep-profile/1"`, variant kinds | protocol-bound (schema ids) |
 | `max_candidates <= 128` | protocol-bound (`SamQuery.max_candidates` wire limit) |
-| `FATAL_ADAPTER_CODES` {setup_required, dependency_mismatch, unsupported_precision} | safety-bound (stop instead of failing every image) |
+| `FATAL_ADAPTER_CODES` {setup_required, dependency_mismatch, unsupported_precision, unsupported_precision_baseline} | safety-bound (stop instead of failing every image) |
+| `PRECISION_ENTRYPOINT = "cli"` | protocol-bound (a member of `PRECISION_ENTRYPOINTS`; the precision policy itself is the runtime profile's `allow_tf32`) |
+| `MAX_ERROR_DETAIL = 1000` | protocol-bound (a record line stays small) |
 | `MAX_PROFILE_BYTES = 262144`, name and token regexes, `DUMP_DIRECTORIES`, `INPUT_DIRECTORIES` | safety-bound (parser and containment) |
 | `_QUEUE_POLL_SECONDS = 0.25` | safety-bound (stop latency of a blocked put; no effect on results; PM may veto) |
 | `_SIBILANT_*`, `_VOWELS` | protocol-bound (English inflection rules; irregulars live in the profile) |
@@ -97,19 +100,19 @@ A missing field is refused: `test_a_missing_field_is_refused_never_defaulted` (2
 
 ## Completion report
 
-- **Work completed:** all five deliverables.
-- **Result and evidence:** one focused run on the final bytes through `test_slot.py`, `-n 2`: `284 passed` (the four new files plus `test_sam3_adapter.py` and `test_sam_count_route.py` for the touched adapter).
+- **Work completed:** attempt 1: all five deliverables; attempt 2: the three live-run problems (below).
+- **Result and evidence (attempt 2, final bytes):** one focused run through `test_slot.py`, `-n 2`, on the four new files plus `test_sam3_adapter.py` and `test_sam_count_route.py`: `292 passed`.
 - **Checks (each once, final bytes):**
   - `ruff check`: `All checks passed!`
-  - `ruff format --check`: `15 files already formatted`
+  - `ruff format --check`: `13 files already formatted`
   - `flake8`: no output (clean)
   - `mypy`, win32 and linux: `Success: no issues found in 293 source files` (CI mypy covers `src/image_correction` only)
-- **Mutants** (scratch copy, focused tests, `-n 2`), all KILLED: m1 `>` to `>=` (strict threshold); m2 dedupe `<=` to `<`; m3 no dtype rounding; m4 band agreement dropped; m5 policy agreement dropped; m6 set binding dropped; m7 postprocessor parity check dropped; m8 truncated query reads a short count.
-- **Problems and risks:** the bf16 compare experiment ran on CPU only; the first live dump is the real test of the parity assertion (a mismatch fails the image loudly). Three claims have a concept refusal; their route variant is absent, so a policy that needs it withholds the reading.
+- **Mutants** (scratch copy, focused tests, `-n 2`), all KILLED. Attempt 1 (8): `>` to `>=`, dedupe `<=` to `<`, no dtype rounding, band agreement dropped, policy agreement dropped, set binding dropped, postprocessor parity dropped, truncated query reads short. Attempt 2 (6): n1 no `initialize_owned_torch_precision`; n2 `unsupported_precision_baseline` not fatal; n3 `detail` not written; n4 `TorchPrecisionError` not mapped to `Sam3AdapterError`; n5 fatal image without its error line; n6 refusal without the cause chain.
+- **Problems and risks:** the bf16 compare experiment ran on CPU only; the live rerun is the real test of the parity assertion (a mismatch fails the image loudly). Three claims have a concept refusal; their route variant is absent, so a policy that needs it withholds the reading. The stand-in model bypasses the real loader (`runtime_loader`) and its own precision check; the new tests cover the run-level ownership, the `torch_tf32_scope` check and the halt.
 
 ## not_run
 
-- Live dump (needs the GPU; the PM runs it, below).
+- Live dump rerun (needs the GPU; the PM runs it, below).
 - Translation variant (needs the VLM; recorded in the dump header and the markdown).
 - fp32 dump and bf16-vs-fp32 comparison (decision 331: out of scope).
 - Multi-GPU execution on real devices (CPU stands in for devices in the parallel test: scheduling only).
@@ -118,13 +121,19 @@ A missing field is refused: `test_a_missing_field_is_refused_never_defaulted` (2
 
 ## PM run command and expected run time
 
-Stop the SAM serve and any other GPU process first. From the project root, project `.venv`:
+Stop the SAM serve and any other GPU process first. The profile must sit under `configs/` of the checkout the command runs from: a `--config` under `.tmp/worktrees/` is refused (`Path is not in an approved project directory`). So copy the example to `configs/evaluation/r3-sam-count-sweep.local.yaml` in the main checkout and set its names to the `-r2` ones (`dump.output` and `sweep.dump` = `.../sam-count-dump-bf16-r2.jsonl`, `output_name: sam-count-sweep-bf16-r2`); `inputs.runtime_profile` is `configs/evaluation/r3-count-sam-run.local.yaml`. From the main project root, project `.venv`, `<W>` = the worktree path:
 
 ```
-PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src .venv/Scripts/python.exe -B scripts/sam_count_dump.py --project-root . --config configs/evaluation/r3-sam-count-sweep.example.yaml --confirm-live
-PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src .venv/Scripts/python.exe -B scripts/sam_count_sweep.py --project-root . --config configs/evaluation/r3-sam-count-sweep.example.yaml
+PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=<W>/src .venv/Scripts/python.exe -B scripts/sam_count_dump.py --project-root . --config configs/evaluation/r3-sam-count-sweep.local.yaml --confirm-live
+PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=<W>/src .venv/Scripts/python.exe -B scripts/sam_count_sweep.py --project-root . --config configs/evaluation/r3-sam-count-sweep.local.yaml
 ```
 
-The dump prints one JSON line (exit 0 complete, 1 incomplete, cancelled or failed, 2 refused) and writes `runs/count-verifier/count-verifier-r3/sweep/sam-count-dump-bf16.jsonl` (it refuses an existing file; move an old one yourself). The sweep needs no GPU and writes `sam-count-sweep-bf16.json` and `.md` beside it.
+The dump prints one JSON line (exit 0 complete, 1 incomplete, cancelled or failed, 2 refused; a refusal names the file and the failing field) and writes `runs/count-verifier/count-verifier-r3/sweep/sam-count-dump-bf16-r2.jsonl` (it refuses an existing file; the first, failed dump `sam-count-dump-bf16.jsonl` stays as evidence). The sweep needs no GPU and writes `sam-count-sweep-bf16-r2.json` and `.md` beside it. An `image_error` line now carries `detail` (`ExceptionClass: message`).
 
 Expected: 60 images and 172 queries (at most 4 queries per forward), one GPU. Model load about 0.5 to 2 min. The earlier route run took 13 to 39 s per claim, so estimate 10 to 30 min for the dump (the profile deadline is 3600 s). The sweep (420 cells, 190 claims) takes seconds to a minute on CPU. These are estimates, not measurements.
+
+## Attempt 2 log (PM live run of e28c7006 found 3 problems)
+
+1. **Root cause of 60/60 `unsupported_precision_baseline`:** the process never took torch precision ownership (`initialize_owned_torch_precision`, as `cli` and `sam3_worker` do); my tests hid it with the autouse `configured_cudnn` fixture. Fix: `run_dump` takes ownership (entrypoint `cli`, policy = the runtime profile's `allow_tf32`) before any file or adapter, refusing with `DumpRunError` if the process is owned under another policy; `dump_image` maps `TorchPrecisionError` to the typed `Sam3AdapterError`; `unsupported_precision_baseline` is fatal (the run halts at the first image, which keeps its error line). The new tests run unowned (`unowned_process`).
+2. **Error text:** `image_error` gets `detail` (class and message, at most 1000 characters; old dumps without it still read); `refusal_text` gives the subject (file), the cause chain and pydantic field paths, never input values; both scripts name the step (`refused at runtime profile <file>: ...`).
+3. **Config path:** the run command documents that the profile sits under `configs/` of the main checkout; names are `-r2`; the example `runtime_profile` is `r3-count-sam-run.local.yaml`.

@@ -173,11 +173,16 @@ class ImageRecord(_Rec):
         return self
 
 
+MAX_ERROR_DETAIL: Final = 1000  # protocol-bound: a record line stays small
+
+
 class ImageErrorRecord(_Rec):
     type: Literal["image_error"]
     image_sha256: Sha256Digest
     code: StrictStr
     attempts: StrictInt = Field(ge=1)
+    # "ExceptionClass: message" of the last attempt; absent in dumps written before the field.
+    detail: StrictStr | None = Field(default=None, max_length=MAX_ERROR_DETAIL)
 
 
 class FooterRecord(_Rec):

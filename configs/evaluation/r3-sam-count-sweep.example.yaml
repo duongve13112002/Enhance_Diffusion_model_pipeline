@@ -1,20 +1,23 @@
 # R3-SAM-COUNT-SWEEP (R-256, decision 330/331): SAM 3 candidate dump + offline recount.
 # Validated by image_correction.sam_count_sweep_profile; every field is required (a missing
 # field is refused) and unknown fields are refused. Paths are project-relative.
-#   dump:  python scripts/sam_count_dump.py  --project-root . --config <this file> --confirm-live
-#   sweep: python scripts/sam_count_sweep.py --project-root . --config <this file>
+# Run from the main checkout: copy this file to configs/ there (a --config outside the
+# project's configs/ directory, e.g. under .tmp/worktrees/, is refused), then
+#   dump:  python scripts/sam_count_dump.py  --project-root . --config <copy> --confirm-live
+#   sweep: python scripts/sam_count_sweep.py --project-root . --config <copy>
 schema: sam-count-sweep-profile/1
 
 inputs:
   # Supplies the SAM 3 snapshot, revision, attention backend, TF32 policy, mask threshold
-  # and count_verification.sam.max_count (the profile the sam route ran with).
-  runtime_profile: configs/evaluation/r3-gen-8gb.example.yaml
+  # and count_verification.sam.max_count: it must be the profile the sam route ran with
+  # (local file; the tracked 8 GB example has no sam count route).
+  runtime_profile: configs/evaluation/r3-count-sam-run.local.yaml
   count_set: runs/count-verifier/count-verifier-r3/set-v2.json
   # The stored sam report: its concept phrase per claim is the "route" variant (no VLM call).
   source_report: runs/count-verifier/count-verifier-r3/report-sam-v2.json
 
 dump:
-  output: runs/count-verifier/count-verifier-r3/sweep/sam-count-dump-bf16.jsonl
+  output: runs/count-verifier/count-verifier-r3/sweep/sam-count-dump-bf16-r2.jsonl
   # Decision 331: the live dump runs bf16 only.
   dtype: bfloat16
   device: cuda
@@ -105,9 +108,9 @@ dump:
       人: people
 
 sweep:
-  dump: runs/count-verifier/count-verifier-r3/sweep/sam-count-dump-bf16.jsonl
+  dump: runs/count-verifier/count-verifier-r3/sweep/sam-count-dump-bf16-r2.jsonl
   output_directory: runs/count-verifier/count-verifier-r3/sweep
-  output_name: sam-count-sweep-bf16
+  output_name: sam-count-sweep-bf16-r2
   # false: a dump with failed or missing images (or a torn tail) is refused.
   allow_partial_dump: false
   max_dump_bytes: 1073741824

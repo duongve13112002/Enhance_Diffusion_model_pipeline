@@ -46,6 +46,7 @@ from test_sam_count_route import (
     words_case,
 )
 
+import image_correction.resources as resources
 import image_correction.sam_count_dump as dump_module
 from image_correction.count_qualification import (
     CountQualificationError,
@@ -66,6 +67,7 @@ from image_correction.sam_count_dump import (
     run_dump,
 )
 from image_correction.sam_count_dump_records import (
+    MAX_ERROR_DETAIL,
     DumpError,
     ImageRecord,
     encode_line,
@@ -75,6 +77,7 @@ from image_correction.sam_count_sweep_profile import (
     LoadedProfile,
     VariantSettings,
     load_sweep_profile,
+    refusal_text,
 )
 from image_correction.sam_mask_rle import decode_runs, encode_array
 from tests.support.precision import configured_cudnn
@@ -701,6 +704,7 @@ def test_a_failed_image_is_retried_then_recorded_and_the_rest_is_kept(
     dump = read_dump(run.output, max_bytes=BIG)
     (error,) = dump.errors.values()
     assert (error.code, error.attempts) == ("dump_failed", 2)  # max_attempts from the profile
+    assert error.detail == "RuntimeError: labelled injected failure"
     assert not dump.complete and dump.footer is not None and dump.footer.status == "incomplete"
     assert run.unloaded == ["cpu"]
 
@@ -714,6 +718,8 @@ def test_a_setup_failure_stops_the_run_unloaded_instead_of_failing_every_image(
     assert outcome.status == "failed" and outcome.reason == "setup_required"
     dump = read_dump(run.output, max_bytes=BIG)
     assert dump.footer is not None and dump.footer.status == "failed" and not dump.complete
+    (error,) = dump.errors.values()  # the failing image keeps its evidence line
+    assert error.code == "setup_required" and (error.detail or "").startswith("Sam3AdapterError: ")
     assert run.unloaded == ["cpu"]
 
 
@@ -811,3 +817,140 @@ def test_a_runtime_profile_without_the_sam_route_is_refused(
     with pytest.raises(DumpRunError, match="does not configure the sam count route"):
         run.go()
     assert replace(adapter_config(snapshot), dtype="float32").dtype == "float32"
+
+
+# --- precision ownership: the first live dump refused every image without it ----------------
+
+
+@pytest.fixture
+def unowned_process(explicit_cudnn_test_baseline: None) -> None:
+    """A fresh process as the CLI starts it: nobody owns the torch precision baseline yet.
+
+    The autouse baseline fixture would hide a missing initialization; it restores its own
+    state afterwards.
+    """
+
+    resources._TF32_OWNER = None
+    resources._TF32_STARTED = False
+    resources._TF32_POISONED = False
+    resources._TF32_BASELINE = None
+    resources._TF32_ACTIVE = None
+    resources._TF32_LEASES = set()
+    resources._TF32_USERS = 0
+
+
+def test_the_adapter_alone_refuses_in_a_process_that_owns_no_precision_baseline(
+    unowned_process: None, snapshot: Path
+) -> None:
+    work, data = image_work(("cups",))
+    with pytest.raises(Sam3AdapterError) as error:
+        dump_image(loaded_adapter(snapshot), work, data, SIDE, SIDE, inference())
+    assert error.value.code == "unsupported_precision_baseline"
+
+
+def test_the_run_takes_precision_ownership_itself_before_any_adapter(
+    unowned_process: None, project_tmp: Path, snapshot: Path
+) -> None:
+    run = Run(project_tmp, snapshot)
+    assert resources.current_precision_ownership() is None
+    outcome = run.go()
+    assert (outcome.status, outcome.images_written, outcome.images_failed) == ("complete", 3, 0)
+    marker = resources.current_precision_ownership()
+    assert marker is not None and marker["entrypoint"] == dump_module.PRECISION_ENTRYPOINT
+    assert marker["policy"] is False  # allow_tf32 comes from the runtime profile
+
+
+def test_a_process_owned_under_another_policy_refuses_before_any_file_or_adapter(
+    unowned_process: None, project_tmp: Path, snapshot: Path
+) -> None:
+    resources.initialize_owned_torch_precision((True,), "cli", torch=torch)  # a TF32 process
+    run = Run(project_tmp, snapshot)
+    with pytest.raises(DumpRunError, match="precision ownership was refused"):
+        run.go()
+    assert not run.output.exists() and run.created == []
+
+
+def test_an_unowned_precision_stops_the_run_at_the_first_image_with_its_evidence(
+    unowned_process: None, project_tmp: Path, snapshot: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Without ownership every image would fail the same way: the run halts instead of
+    # retrying all of them, and the first image's error line says why.
+    monkeypatch.setattr(dump_module, "initialize_owned_torch_precision", lambda *a, **k: None)
+    run = Run(project_tmp, snapshot)
+    outcome = run.go()
+    assert outcome.status == "failed" and outcome.reason == "unsupported_precision_baseline"
+    assert outcome.images_failed == 1 and outcome.images_written == 0
+    dump = read_dump(run.output, max_bytes=BIG)
+    (error,) = dump.errors.values()
+    assert error.attempts == 1 and "process does not own this policy" in (error.detail or "")
+    assert run.unloaded == ["cpu"]
+
+
+# --- error text -----------------------------------------------------------------------------------
+
+
+def test_an_image_error_line_keeps_detail_within_the_record_bound(project_tmp: Path) -> None:
+    path = project_tmp / "d.jsonl"
+    error = {"type": "image_error", "image_sha256": "b" * 64, "code": "x", "attempts": 2}
+    footer = {**FOOTER, "status": "incomplete", "images_written": 0, "images_failed": 1}
+    write_dump(path, [header_document(), {**error, "detail": "ValueError: bad"}, footer])
+    assert read_dump(path, max_bytes=BIG).errors["b" * 64].detail == "ValueError: bad"
+    write_dump(path, [header_document(), {**error, "detail": "x" * (MAX_ERROR_DETAIL + 1)}, footer])
+    with pytest.raises(DumpError, match="line 2 is invalid"):
+        read_dump(path, max_bytes=BIG)
+
+
+def test_the_detail_names_the_exception_class_and_is_cut_to_the_record_bound() -> None:
+    assert dump_module.error_detail(ValueError("bad value")) == "ValueError: bad value"
+    assert len(dump_module.error_detail(RuntimeError("y" * 5000))) == MAX_ERROR_DETAIL
+
+
+def test_a_refusal_names_the_subject_every_cause_and_the_failing_fields_not_their_values() -> None:
+    from pydantic import BaseModel, ConfigDict, StrictInt, ValidationError
+
+    from image_correction.config import ConfigurationError
+
+    class Strict(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+        count: StrictInt
+
+    text = ""
+    try:
+        Strict.model_validate({"count": "SECRET-INPUT", "stray": "SECRET-EXTRA"})
+    except ValidationError as cause:
+        try:
+            raise ConfigurationError("configuration did not pass validation") from cause
+        except ConfigurationError as error:
+            text = refusal_text(error, "refused at runtime profile configs/evaluation/x.yaml")
+    assert text.startswith("refused at runtime profile configs/evaluation/x.yaml: ")
+    assert "configuration did not pass validation" in text
+    assert "field count:" in text and "field stray:" in text
+    assert "SECRET" not in text
+    assert refusal_text(ValueError("outer"), "the dump") == "the dump: outer"
+
+
+def test_the_dump_script_names_the_runtime_profile_and_field_that_failed(
+    project_tmp: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import importlib.util
+    import sys
+
+    bad = project_tmp / "configs" / "evaluation" / "bad-runtime.yaml"
+    bad.parent.mkdir(parents=True)
+    bad.write_text("schema_version: 1\nbogus_field: SECRET-INPUT\n", encoding="utf-8")
+    loaded_profile(project_tmp, inputs={"runtime_profile": "configs/evaluation/bad-runtime.yaml"})
+    spec = importlib.util.spec_from_file_location(
+        "script_sam_count_dump_bad", ROOT / "scripts" / "sam_count_dump.py"
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    code = module.main(
+        ["--project-root", str(project_tmp), "--config", "configs/p.yaml", "--confirm-live"]
+    )
+    message = json.loads(capsys.readouterr().err)["error"]
+    assert code == 2
+    assert "runtime profile configs/evaluation/bad-runtime.yaml" in message
+    assert "SECRET" not in message and message != "refused at runtime profile"
+    assert ": " in message.split("bad-runtime.yaml", 1)[1]  # the reason follows the file
