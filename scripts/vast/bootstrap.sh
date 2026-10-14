@@ -276,14 +276,15 @@ step_editor_deps() {
 step_artifacts_vlm() {
   # Downloads the pinned Qwen3.8-27B GGUF + F16 projector (hash-verified against the registry)
   # and builds llama.cpp b10883 from its pinned revision for the host GPU architecture.
-  local build_jobs cuda_arch
+  local build_jobs build_timeout cuda_arch
   build_jobs="$(host_get llama_build_jobs)"
+  build_timeout="$(host_get llama_build_timeout_seconds)"
   cuda_arch="$(host_get gpu.cuda_architecture)"
   BUILD_JOBS="${build_jobs}"
   export_project_env
   run "$(venv_python)" -m image_correction qwen-bootstrap --project-root "${ROOT}" \
     --config "${PROFILE_PATH}" --download --build-jobs "${build_jobs}" \
-    --cuda-architecture "${cuda_arch}"
+    --build-timeout-seconds "${build_timeout}" --cuda-architecture "${cuda_arch}"
 }
 
 step_artifacts_sam3() {

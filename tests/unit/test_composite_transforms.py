@@ -1063,6 +1063,35 @@ def test_resize_evidence_is_checked_against_the_strategy_and_the_candidate() -> 
         )
 
 
+@pytest.mark.parametrize("filter_name", ["lanczos", "bilinear"])
+def test_reverification_restores_with_the_recorded_filter_and_refuses_another(
+    filter_name: RestoreResample,
+) -> None:
+    ramp = Image.new("RGB", SENT)
+    ramp.putdata(
+        [
+            ((x * 3) % 256, (y * 5) % 256, (x * y) % 256)
+            for y in range(SENT[1])
+            for x in range(SENT[0])
+        ]
+    )
+    candidate = _png(ramp)
+    strategy = _strategy(max_resolution=MAX_RESOLUTION, restore_resample=filter_name)
+    outcome = deterministic_composite(
+        _inputs(candidate=candidate, mask=REVIEWED, resize=RESIZE), strategy
+    )
+    assert outcome.provenance.restore_resample == filter_name
+    inputs = _inputs(candidate=candidate, mask=REVIEWED)
+    # The stored final is re-derived with the filter its provenance names, not a fixed one.
+    assert verify_composite_outcome(inputs, outcome, max_image_pixels=PIXELS).support_pixels
+    other = "bicubic"
+    swapped = outcome.provenance.model_copy(update={"restore_resample": other})
+    with pytest.raises(CompositeRefusalError, match="composite_verification_failed"):
+        verify_composite_outcome(
+            inputs, CompositeOutcome(outcome.final_png, swapped), max_image_pixels=PIXELS
+        )
+
+
 def test_reverification_checks_the_dilation_band_and_reviewed_mask() -> None:
     outcome = deterministic_composite(
         _inputs(candidate=FULL_CANDIDATE, mask=DILATED, reviewed=REVIEWED), _strategy(dilation=2)

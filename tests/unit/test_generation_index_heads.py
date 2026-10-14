@@ -37,6 +37,7 @@ from image_correction.generation_keyword_gate import (
     number_in_name_position,
     skeleton_text,
 )
+from image_correction.language_tables import active_keyword_gate_tables
 from image_correction.prompts import PromptEnvelope
 from image_correction.requirement_ledger import RequirementLedger
 from tests.unit.test_generation_retrieval_attacks import Item, _prose, _set
@@ -598,9 +599,15 @@ def _form_skeletons(language: str, form: HeadForm) -> set[str]:
 def test_no_matched_single_word_table_form_equals_a_collision_stoplist_word() -> None:
     stop = {gate._skeleton(word) for word in _stoplist()}
     # The gate's own sets, after every table was merged into them.
-    assert not (gate._INDEX_HEADS & stop), sorted(gate._INDEX_HEADS & stop)
-    assert not (gate._PREPOSITIONS & stop), sorted(gate._PREPOSITIONS & stop)
-    assert not (gate._COMPOUND_TAILS & stop), sorted(gate._COMPOUND_TAILS & stop)
+    assert not (gate._vocabulary().index_heads & stop), sorted(
+        gate._vocabulary().index_heads & stop
+    )
+    assert not (gate._vocabulary().prepositions & stop), sorted(
+        gate._vocabulary().prepositions & stop
+    )
+    assert not (gate._vocabulary().compound_tails & stop), sorted(
+        gate._vocabulary().compound_tails & stop
+    )
     # Table level, per language, so a failure names the entry: only a flagged form (or the
     # accent-stripped spelling of a marked flagged form) may equal a stoplist word.
     for language in COVERED_LANGUAGES:
@@ -662,17 +669,18 @@ def test_a_marked_word_never_matches_an_unmarked_table_form_of_another_language(
     # not "di". Every marked spelling of every table skeleton is a head or preposition only
     # when it is an exact marked table word (or a compound that ends with one).
     checked = 0
-    for skeleton in sorted(gate._INDEX_HEADS | gate._PREPOSITIONS):
+    for skeleton in sorted(gate._vocabulary().index_heads | gate._vocabulary().prepositions):
         for variant in _marked_variants(skeleton):
             token = _token(variant)
             if token.folded != variant.casefold():
                 continue
             checked += 1
-            if token.folded not in gate._EXACT_INDEX_HEADS and not gate._compound_head(
-                token.folded, gate._EXACT_COMPOUND_TAILS | gate._COMPOUND_TAILS
+            if token.folded not in gate._vocabulary().exact_index_heads and not gate._compound_head(
+                token.folded,
+                gate._vocabulary().exact_compound_tails | gate._vocabulary().compound_tails,
             ):
                 assert not gate._index_head(token), variant
-            if token.folded not in gate._EXACT_PREPOSITIONS:
+            if token.folded not in gate._vocabulary().exact_prepositions:
                 assert not gate._subject_preposition(token), variant
     assert checked > 5000
 
@@ -793,19 +801,23 @@ def test_harden_a2_f2_a_german_or_dutch_compound_ending_in_a_head_is_vetoed(
 )
 def test_harden_a2_f2_the_compound_rule_keeps_its_stem_and_language_bounds(word: str) -> None:
     token = _token(word)
-    assert not gate._compound_head(token.skeleton, gate._COMPOUND_TAILS)
+    assert not gate._compound_head(token.skeleton, gate._vocabulary().compound_tails)
     assert not gate._index_head(token)
 
 
 def test_harden_a2_f2_the_compound_tails_are_german_and_dutch_forms_only() -> None:
-    assert {"nummer", "zahl", "maat", "groesse", "kapitel"} <= gate._COMPOUND_TAILS
-    assert "grösse" in gate._EXACT_COMPOUND_TAILS
-    assert not ({"test", "design", "index", "phase", "pose"} & gate._COMPOUND_TAILS)
+    assert {"nummer", "zahl", "maat", "groesse", "kapitel"} <= gate._vocabulary().compound_tails
+    assert "grösse" in gate._vocabulary().exact_compound_tails
+    assert not ({"test", "design", "index", "phase", "pose"} & gate._vocabulary().compound_tails)
     # Other languages are matched as whole words only ("Capítulo" is a head, "Minicapitulo" not).
     assert not (
-        {"chapitre", "capitulo", "ejemplo", "esempio", "bagian", "contoh"} & gate._COMPOUND_TAILS
+        {"chapitre", "capitulo", "ejemplo", "esempio", "bagian", "contoh"}
+        & gate._vocabulary().compound_tails
     )
-    assert all(len(tail) >= gate._MIN_COMPOUND_TAIL for tail in gate._COMPOUND_TAILS)
+    assert all(
+        len(tail) >= active_keyword_gate_tables().min_compound_tail
+        for tail in gate._vocabulary().compound_tails
+    )
 
 
 # F3, truthful residuals (observed behaviour, pinned): what is admitted when the ledger errs.

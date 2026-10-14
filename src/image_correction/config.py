@@ -74,6 +74,7 @@ from .knowledge_contracts import (
     MAX_REGIONS_PER_ASSET,
 )
 from .knowledge_text_projection import TextProjection
+from .language_tables import configure_language_data_root_if_present
 from .model_artifacts import APPROVED_QWEN_MODEL_ID, APPROVED_VLM_GGUF_IDENTITIES
 from .openai_transport_safety import validate_openai_model_identifier
 from .outbound_tls import (
@@ -9630,6 +9631,7 @@ def load_runtime_settings(
 ) -> ResolvedRuntimeSettings:
     """Load one project-local YAML file without reading either configured credential."""
 
+    configure_language_data_root_if_present(project_root)
     try:
         project_paths = ProjectPaths(Path(project_root))
         resolved_config = project_paths.resolve(

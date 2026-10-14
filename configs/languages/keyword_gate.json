@@ -1,15 +1,6 @@
 {
-  "schema": "keyword-gate-language-tables-v1",
-  "enabled_languages": [
-    "en",
-    "es",
-    "de",
-    "fr",
-    "it",
-    "nl",
-    "id",
-    "vi"
-  ],
+  "schema": "keyword-gate-language-tables-v2",
+  "digest": "f5a20511cf85a50879ad042999ee5d9fa39a5dc1ac98fa09c662133a9a1e6d0a",
   "gate": {
     "window": 2,
     "head_reach": 4,

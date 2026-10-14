@@ -5,8 +5,8 @@ Two", "Size Eight", "ví dụ Hai") makes a number word an index, never a name. 
 lists its forms in every covered language, singular and plural, so a language cannot be
 left out: the data file ``configs/languages/keyword_gate.json`` (R-255) is refused unless
 every concept has an entry for every language, and a tracked parity test
-(``tests/unit/test_generation_index_heads.py``) fails on an empty form. ``enabled_languages``
-of that file selects the languages the gate reads (``covered_languages``).
+(``tests/unit/test_generation_index_heads.py``) fails on an empty form. The gate reads every
+language of the file (``covered_languages``): no switch can drop a veto.
 
 Entry grammar: ``"singular forms | plural forms"``, forms separated by commas, each form
 one or two words; ``=`` as the plural means the language does not inflect the noun.
@@ -64,9 +64,9 @@ def german_transliteration(text: str) -> str:
 
 
 def covered_languages() -> tuple[str, ...]:
-    """The enabled languages, in the order of ``configs/languages/keyword_gate.json``."""
+    """The languages with table rows, in the order of ``configs/languages/keyword_gate.json``."""
 
-    return active_keyword_gate_tables().enabled_languages
+    return active_keyword_gate_tables().languages
 
 
 def index_concepts() -> Mapping[str, Mapping[str, str]]:

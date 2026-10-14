@@ -228,7 +228,8 @@ class GroundingThresholds(_Strict):
     min_box_area_fraction: StrictFloat
     max_box_area_fraction: StrictFloat
     max_occlusion_fraction: StrictFloat
-    # The configured ``placement_planning.host_match_min_iou`` the reviewer recorded.
+    # The anchor-host IoU bound the annotation records; nothing compares it with the profile's
+    # ``placement_planning.host_match_min_iou`` (the annotation's value is used as is).
     anchor_host_min_iou: StrictFloat
 
     @model_validator(mode="after")

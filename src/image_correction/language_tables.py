@@ -3,41 +3,58 @@
 The word tables and the window and compound sizes of the generation keyword gate, the
 reference-safety window, the retrieval overlap minima and the set of numeral languages live
 in the committed files under ``configs/languages/``, not in source. Both files are loaded
-and validated once, when the first consumer asks for them (at import of those modules, so
-at process start); a missing, malformed, unknown or out-of-range field fails with
-``LanguageTablesError`` and nothing falls back to a built-in value.
+and validated once, when the first consumer asks for them; a missing, malformed, unknown,
+out-of-range or digest-mismatching field fails with ``LanguageTablesError`` and nothing falls
+back to a built-in value.
 
-``enabled_languages`` names the languages whose index-head and subject-preposition tables
-the gate reads (keyword gate) and whose word-numeral readers run (numerals). A language
-outside the set is not read at all: its numerals stay unread, so a text in it is never
-typed, and its index heads add no veto. A consumer never reads a hidden default for a
-language; adding a language needs a table row for every concept and a parity-test run.
+The files resolve against the project root the process configured
+(``configure_language_data_root``; ``load_runtime_settings`` and the CLI do it), never against
+the import location or the working directory, and the resolved path must stay inside that
+root (links and junctions followed). Each file carries its own ``digest``: the SHA-256 of the
+canonical JSON of everything else, verified at load and bound into the implementation hashes
+of the evidence that depends on the readers (``language_data_binding_bytes``).
 
-``activate_*`` installs another validated set (tests, an operator override); the subscribed
-consumers rebuild what they derived from the previous set.
+Disabling a language only makes a check stricter (R-255, decision 314). The gate's vetoes
+(index heads, adjacent pairs, compound tails, subject prepositions) are built from every
+language that has a table row, because a switch on them is not monotone: a subject
+preposition both stops an index reach and makes the word before a number "not a plain name",
+so dropping one can admit text the full table refuses. The numeral readers keep reading
+every language; ``enabled_languages`` of ``numerals.json`` names the languages whose numerals
+may type a count, and a value found by a disabled reader leaves the reading incomplete
+(``count_numerals.read_word_numerals``), so the count stays unverified.
+
+Adding a language needs a table row for every concept and a parity-test run.
 """
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import re
-from collections.abc import Callable, Mapping
+import unicodedata
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Final
 
-LANGUAGES_DIR: Final = Path(__file__).resolve().parents[2] / "configs" / "languages"
-KEYWORD_GATE_FILE: Final = LANGUAGES_DIR / "keyword_gate.json"
-NUMERALS_FILE: Final = LANGUAGES_DIR / "numerals.json"
+from image_correction.paths import ProjectPathError, resolve_project_path
+
+# Artifact-bound: the committed data files, relative to the configured project root.
+KEYWORD_GATE_RELATIVE_PATH: Final = Path("configs") / "languages" / "keyword_gate.json"
+NUMERALS_RELATIVE_PATH: Final = Path("configs") / "languages" / "numerals.json"
 
 # Artifact-bound: the schema names the committed files; a file of another schema is refused.
-KEYWORD_GATE_SCHEMA: Final = "keyword-gate-language-tables-v1"
+KEYWORD_GATE_SCHEMA: Final = "keyword-gate-language-tables-v2"
 NUMERALS_SCHEMA: Final = "numeral-languages-v1"
+# Artifact-bound: the gate rules compare against English words (compound tails), so the
+# English rows must exist.
+REQUIRED_GATE_LANGUAGE: Final = "en"
 
 # Protocol-bound: language codes are lowercase ISO 639 codes of two or three letters.
 _LANGUAGE_CODE: Final = re.compile(r"^[a-z]{2,3}$")
+_DIGEST: Final = re.compile(r"^[0-9a-f]{64}$")
 # Protocol-bound: a table word is at most this many characters; longer text is no head.
 _MAX_FORM_CHARACTERS: Final = 64
 _MAX_CONCEPTS: Final = 256
@@ -57,12 +74,23 @@ _GATE_KEYS: Final = frozenset(
 _TOP_KEYS: Final = frozenset(
     {
         "schema",
-        "enabled_languages",
+        "digest",
         "gate",
         "reference_safety",
         "retrieval",
         "index_concepts",
         "subject_prepositions",
+    }
+)
+# Artifact-bound: which table file each evidence-hashed module reads.
+_MODULE_TABLES: Final[Mapping[str, tuple[str, ...]]] = MappingProxyType(
+    {
+        "count_numerals.py": ("numerals",),
+        "auto_reference_safety.py": ("keyword_gate",),
+        "generation_keyword_gate.py": ("keyword_gate",),
+        "generation_index_heads.py": ("keyword_gate",),
+        "generation_retrieval.py": ("keyword_gate",),
+        "language_tables.py": ("keyword_gate", "numerals"),
     }
 )
 
@@ -80,7 +108,7 @@ class HeadForm:
 
 
 def parse_word(raw: str) -> HeadForm:
-    text = raw.strip()
+    text = unicodedata.normalize("NFC", raw).strip()
     ambiguous = text.endswith("~")
     text = text.removesuffix("~").strip()
     if not text or len(text.split()) > 2 or len(text) > _MAX_FORM_CHARACTERS:
@@ -103,9 +131,12 @@ def parse_forms(entry: str) -> tuple[tuple[HeadForm, ...], tuple[HeadForm, ...]]
 
 @dataclass(frozen=True, eq=False)
 class KeywordGateTables:
-    """The validated content of ``configs/languages/keyword_gate.json``."""
+    """The validated content of ``configs/languages/keyword_gate.json``.
 
-    enabled_languages: tuple[str, ...]
+    ``languages`` are the languages with table rows; every gate rule reads all of them.
+    """
+
+    languages: tuple[str, ...]
     window: int
     head_reach: int
     head_after: int
@@ -122,7 +153,10 @@ class KeywordGateTables:
 
 @dataclass(frozen=True, eq=False)
 class NumeralLanguages:
-    """The validated content of ``configs/languages/numerals.json``."""
+    """The validated content of ``configs/languages/numerals.json``.
+
+    ``enabled_languages`` are the languages whose numerals may type a count.
+    """
 
     enabled_languages: tuple[str, ...]
     digest: str
@@ -160,7 +194,19 @@ def _languages(value: object, where: str) -> tuple[str, ...]:
     return tuple(codes)
 
 
-def _read_json(path: Path) -> tuple[dict[str, Any], str]:
+def content_digest(data: Mapping[str, Any]) -> str:
+    """The SHA-256 of the canonical JSON of ``data`` without its ``digest`` member.
+
+    Canonical JSON (sorted keys, no whitespace, UTF-8) makes the digest independent of line
+    endings, indentation and platform.
+    """
+
+    body = {key: value for key, value in data.items() if key != "digest"}
+    canonical = json.dumps(body, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _read_json(path: Path) -> dict[str, Any]:
     try:
         raw = path.read_bytes()
     except OSError as error:
@@ -178,17 +224,33 @@ def _read_json(path: Path) -> tuple[dict[str, Any], str]:
         parsed = json.loads(raw.decode("utf-8"), object_pairs_hook=refuse_duplicates)
     except (UnicodeDecodeError, json.JSONDecodeError) as error:
         raise LanguageTablesError(f"language data file is not valid JSON: {path.name}") from error
-    return _object(parsed, path.name), hashlib.sha256(raw).hexdigest()
+    data = _object(parsed, path.name)
+    declared = data.get("digest")
+    if not isinstance(declared, str) or _DIGEST.fullmatch(declared) is None:
+        raise LanguageTablesError(f"{path.name} must declare its content digest")
+    if declared != content_digest(data):
+        raise LanguageTablesError(f"{path.name} does not match its declared digest")
+    return data
 
 
-def load_keyword_gate_tables(path: Path | None = None) -> KeywordGateTables:
-    """Load and validate the gate tables (default: the committed file)."""
+def _data_path(project_root: Path, relative: Path) -> Path:
+    try:
+        return resolve_project_path(project_root, relative, require_exists=True)
+    except (ProjectPathError, OSError) as error:
+        raise LanguageTablesError(
+            f"language data file {relative.as_posix()} is missing or outside the project root"
+        ) from error
 
-    data, digest = _read_json(KEYWORD_GATE_FILE if path is None else path)
+
+def load_keyword_gate_tables(
+    project_root: Path, relative_path: Path = KEYWORD_GATE_RELATIVE_PATH
+) -> KeywordGateTables:
+    """Load and validate the gate tables below ``project_root``."""
+
+    data = _read_json(_data_path(project_root, relative_path))
     _exact_keys(data, _TOP_KEYS, "keyword gate tables")
     if data["schema"] != KEYWORD_GATE_SCHEMA:
         raise LanguageTablesError("keyword gate tables name another schema")
-    enabled = _languages(data["enabled_languages"], "enabled_languages")
     gate = _object(data["gate"], "gate")
     _exact_keys(gate, _GATE_KEYS, "gate")
     reference = _object(data["reference_safety"], "reference_safety")
@@ -196,19 +258,17 @@ def load_keyword_gate_tables(path: Path | None = None) -> KeywordGateTables:
     retrieval = _object(data["retrieval"], "retrieval")
     _exact_keys(retrieval, frozenset({"min_plural_word", "min_affix_word"}), "retrieval")
     compound = _languages(gate["compound_languages"], "gate.compound_languages")
-    if not set(compound) <= set(enabled):
-        raise LanguageTablesError("gate.compound_languages must be enabled languages")
 
     concepts_raw = _object(data["index_concepts"], "index_concepts")
     if not concepts_raw or len(concepts_raw) > _MAX_CONCEPTS:
         raise LanguageTablesError("index_concepts must hold one to 256 concepts")
     concepts: dict[str, Mapping[str, str]] = {}
-    languages: set[str] | None = None
+    languages: tuple[str, ...] | None = None
     for name, row_raw in concepts_raw.items():
         row = _object(row_raw, f"index_concepts.{name}")
         if languages is None:
-            languages = set(row)
-        elif set(row) != languages:
+            languages = tuple(row)
+        elif set(row) != set(languages):
             raise LanguageTablesError(f"index_concepts.{name} languages differ from the others")
         for language, entry in row.items():
             if _LANGUAGE_CODE.fullmatch(language) is None or not isinstance(entry, str):
@@ -216,8 +276,12 @@ def load_keyword_gate_tables(path: Path | None = None) -> KeywordGateTables:
             parse_forms(entry)
         concepts[name] = MappingProxyType(dict(row))
     assert languages is not None
+    if REQUIRED_GATE_LANGUAGE not in languages:
+        raise LanguageTablesError(f"index_concepts must hold {REQUIRED_GATE_LANGUAGE!r} rows")
+    if not set(compound) <= set(languages):
+        raise LanguageTablesError("gate.compound_languages must be languages with table rows")
     prepositions_raw = _object(data["subject_prepositions"], "subject_prepositions")
-    if set(prepositions_raw) != languages:
+    if set(prepositions_raw) != set(languages):
         raise LanguageTablesError("subject_prepositions languages differ from index_concepts")
     prepositions: dict[str, tuple[str, ...]] = {}
     for language, words in prepositions_raw.items():
@@ -231,11 +295,9 @@ def load_keyword_gate_tables(path: Path | None = None) -> KeywordGateTables:
         if all(parse_word(word).ambiguous for word in words):
             raise LanguageTablesError(f"subject_prepositions.{language} needs an unflagged word")
         prepositions[language] = tuple(words)
-    if not set(enabled) <= languages:
-        raise LanguageTablesError("enabled_languages must all have table rows")
 
     return KeywordGateTables(
-        enabled_languages=enabled,
+        languages=languages,
         window=_bounded_int(gate["window"], "gate.window", 1, 16),
         head_reach=_bounded_int(gate["head_reach"], "gate.head_reach", 1, 16),
         head_after=_bounded_int(gate["head_after"], "gate.head_after", 0, 16),
@@ -249,56 +311,98 @@ def load_keyword_gate_tables(path: Path | None = None) -> KeywordGateTables:
         min_affix_word=_bounded_int(retrieval["min_affix_word"], "retrieval.min_affix_word", 2, 16),
         index_concepts=MappingProxyType(concepts),
         subject_prepositions=MappingProxyType(prepositions),
-        digest=digest,
+        digest=str(data["digest"]),
     )
 
 
-def load_numeral_languages(known: frozenset[str], path: Path | None = None) -> NumeralLanguages:
+def load_numeral_languages(
+    known: frozenset[str],
+    project_root: Path,
+    relative_path: Path = NUMERALS_RELATIVE_PATH,
+) -> NumeralLanguages:
     """Load and validate the numeral languages; ``known`` are the readers the code has."""
 
-    data, digest = _read_json(NUMERALS_FILE if path is None else path)
-    _exact_keys(data, frozenset({"schema", "enabled_languages"}), "numeral languages")
+    data = _read_json(_data_path(project_root, relative_path))
+    _exact_keys(data, frozenset({"schema", "digest", "enabled_languages"}), "numeral languages")
     if data["schema"] != NUMERALS_SCHEMA:
         raise LanguageTablesError("numeral languages name another schema")
     enabled = _languages(data["enabled_languages"], "enabled_languages")
     unknown = sorted(set(enabled) - known)
     if unknown:
         raise LanguageTablesError(f"enabled numeral languages without a reader: {unknown}")
-    return NumeralLanguages(enabled_languages=enabled, digest=digest)
+    return NumeralLanguages(enabled_languages=enabled, digest=str(data["digest"]))
 
 
+_ROOT: Path | None = None
 _KEYWORD_GATE: KeywordGateTables | None = None
 _NUMERALS: NumeralLanguages | None = None
-_SUBSCRIBERS: list[Callable[[KeywordGateTables], None]] = []
+
+
+def configure_language_data_root(project_root: str | Path) -> None:
+    """Name the project root the language data files resolve against.
+
+    Naming a different root than before drops the loaded tables, so the next consumer reads
+    the files of the new root.
+    """
+
+    global _ROOT, _KEYWORD_GATE, _NUMERALS
+    try:
+        resolved = resolve_project_path(project_root, ".", allow_root=True)
+    except (ProjectPathError, OSError) as error:
+        raise LanguageTablesError("language data root is not a project directory") from error
+    if resolved != _ROOT:
+        _ROOT = resolved
+        _KEYWORD_GATE = None
+        _NUMERALS = None
+
+
+def configure_language_data_root_if_present(project_root: str | Path) -> bool:
+    """Configure ``project_root`` when it holds the language data files; say whether it did.
+
+    The entry points (CLI, configuration loader) call this for the root they were given. A
+    root without the files leaves the configured root unchanged, and a consumer that needs
+    the tables then fails with ``LanguageTablesError`` instead of reading another location.
+    """
+
+    try:
+        _data_path(Path(project_root), KEYWORD_GATE_RELATIVE_PATH)
+        _data_path(Path(project_root), NUMERALS_RELATIVE_PATH)
+    except (LanguageTablesError, ProjectPathError, OSError):
+        return False
+    configure_language_data_root(project_root)
+    return True
+
+
+def language_data_root() -> Path:
+    if _ROOT is None:
+        raise LanguageTablesError(
+            "language data root is not configured: call configure_language_data_root(project_root)"
+        )
+    return _ROOT
+
+
+def language_data_root_configured() -> bool:
+    return _ROOT is not None
 
 
 def active_keyword_gate_tables() -> KeywordGateTables:
     global _KEYWORD_GATE
     if _KEYWORD_GATE is None:
-        _KEYWORD_GATE = load_keyword_gate_tables()
+        _KEYWORD_GATE = load_keyword_gate_tables(language_data_root())
     return _KEYWORD_GATE
 
 
 def activate_keyword_gate_tables(tables: KeywordGateTables) -> None:
-    """Install ``tables`` and let every subscribed consumer rebuild its derived data."""
+    """Install ``tables`` (tests, an operator override); consumers read them at next use."""
 
     global _KEYWORD_GATE
     _KEYWORD_GATE = tables
-    for callback in _SUBSCRIBERS:
-        callback(tables)
-
-
-def subscribe_keyword_gate_tables(callback: Callable[[KeywordGateTables], None]) -> None:
-    """Call ``callback`` now with the active tables and again after every activation."""
-
-    _SUBSCRIBERS.append(callback)
-    callback(active_keyword_gate_tables())
 
 
 def active_numeral_languages(known: frozenset[str]) -> NumeralLanguages:
     global _NUMERALS
     if _NUMERALS is None:
-        _NUMERALS = load_numeral_languages(known)
+        _NUMERALS = load_numeral_languages(known, language_data_root())
     return _NUMERALS
 
 
@@ -307,12 +411,68 @@ def activate_numeral_languages(languages: NumeralLanguages) -> None:
     _NUMERALS = languages
 
 
+def language_data_bindings(module_names: Iterable[str]) -> dict[str, str]:
+    """Table label to content digest for the tables the listed modules read (may be empty).
+
+    ``module_names`` are file names or paths; only the base name is compared. An
+    implementation hash that lists a consumer module also binds the digest of its table, so
+    a table edit changes the evidence identity as an edit of the former in-code table did.
+    """
+
+    wanted = {table for name in module_names for table in _MODULE_TABLES.get(Path(name).name, ())}
+    bindings: dict[str, str] = {}
+    if "keyword_gate" in wanted:
+        bindings["language-data/keyword_gate"] = active_keyword_gate_tables().digest
+    if "numerals" in wanted:
+        from image_correction.count_numerals import enabled_numeral_languages
+
+        enabled_numeral_languages()
+        if _NUMERALS is not None:
+            bindings["language-data/numerals"] = _NUMERALS.digest
+    return bindings
+
+
+def language_data_binding_bytes(module_names: Iterable[str]) -> bytes:
+    """The bytes an implementation hash appends for ``module_names`` (empty without a table)."""
+
+    return b"".join(
+        label.encode("ascii") + b"\0" + digest.encode("ascii") + b"\0"
+        for label, digest in sorted(language_data_bindings(module_names).items())
+    )
+
+
+def seal_file(path: Path) -> str:
+    """Rewrite the ``digest`` member of a language data file; return the new digest."""
+
+    text = path.read_bytes().decode("utf-8")
+    digest = content_digest(json.loads(text))
+    if '"digest"' in text:
+        sealed = re.sub(r'("digest":\s*")[0-9a-f]*(")', rf"\g<1>{digest}\g<2>", text, count=1)
+    else:
+        sealed = re.sub(
+            r'(\n\s*"schema":[^\n]*\n)', rf'\g<1>  "digest": "{digest}",\n', text, count=1
+        )
+    path.write_bytes(sealed.encode("utf-8"))
+    return digest
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """``python -m image_correction.language_tables --project-root ROOT`` re-seals both files."""
+
+    parser = argparse.ArgumentParser(description="Re-seal the language data digests.")
+    parser.add_argument("--project-root", type=Path, required=True)
+    args = parser.parse_args(argv)
+    for relative in (KEYWORD_GATE_RELATIVE_PATH, NUMERALS_RELATIVE_PATH):
+        print(relative.as_posix(), seal_file(_data_path(args.project_root, relative)))
+    return 0
+
+
 __all__ = [
-    "KEYWORD_GATE_FILE",
+    "KEYWORD_GATE_RELATIVE_PATH",
     "KEYWORD_GATE_SCHEMA",
-    "LANGUAGES_DIR",
-    "NUMERALS_FILE",
+    "NUMERALS_RELATIVE_PATH",
     "NUMERALS_SCHEMA",
+    "REQUIRED_GATE_LANGUAGE",
     "HeadForm",
     "KeywordGateTables",
     "LanguageTablesError",
@@ -321,9 +481,20 @@ __all__ = [
     "activate_numeral_languages",
     "active_keyword_gate_tables",
     "active_numeral_languages",
+    "configure_language_data_root",
+    "configure_language_data_root_if_present",
+    "content_digest",
+    "language_data_binding_bytes",
+    "language_data_bindings",
+    "language_data_root",
+    "language_data_root_configured",
     "load_keyword_gate_tables",
     "load_numeral_languages",
+    "main",
     "parse_forms",
     "parse_word",
-    "subscribe_keyword_gate_tables",
+    "seal_file",
 ]
+
+if __name__ == "__main__":
+    raise SystemExit(main())

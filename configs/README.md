@@ -128,12 +128,14 @@ Adapter and client dataclasses (Qwen, SAM 3, editor, Gemini, planner, correction
 
 ### Language data files (`configs/languages/`)
 
-The keyword gate and the numeral reader load versioned, validated JSON at startup (`image_correction.language_tables`); a missing, malformed, duplicate-key or out-of-range file refuses to start.
+The keyword gate and the numeral reader load versioned, validated JSON (`image_correction.language_tables`). A missing, malformed, duplicate-key, out-of-range, unsealed or mis-sealed file, or one outside the project root, refuses to load.
 
-- `keyword_gate.json`: `enabled_languages`, the gate windows (`window`, `head_reach`, `head_after`), compound minima (`min_compound_tail`, `min_compound_stem`) and `compound_languages`, `reference_safety.window`, the retrieval word minima, and the per-language index-concept and subject-preposition tables.
-- `numerals.json`: the enabled numeral languages.
+- **Location:** `configs/languages/*.json` resolves against the project root (`--project-root`, or the root the runtime profile loads from), never the working directory or the import location, and must stay inside it after links are resolved. `python -m image_correction.language_tables --project-root ROOT` re-seals both files after an edit.
+- **Digest:** each file carries a `digest` (sha256 of its canonical JSON without that key; independent of line endings, key order and platform). It is verified at load, and it enters the implementation hash of every evidence record that lists a consumer module (FLUX private HTTP, Gemini reference smoke, images-edit served, Qwen 2.1 qualification, the WP9 diagnostic manifest), so a table edit makes earlier evidence stale as an edit of the former in-code table did. `runtime_config_sha256` and the golden profile pins do not change.
+- `keyword_gate.json` (`keyword-gate-language-tables-v2`): the gate windows (`window`, `head_reach`, `head_after`), compound minima (`min_compound_tail`, `min_compound_stem`) and `compound_languages`, `reference_safety.window`, the retrieval word minima, and the per-language index-concept and subject-preposition tables. The `en` rows are required. Words are NFC-normalized.
+- `numerals.json`: `enabled_languages`, the numeral readers whose result counts as a complete reading.
 
-A language outside `enabled_languages` stays fail-closed: its index-head vetoes are not loaded, and its numerals are not read (the text stays untyped, as for any unsupported language). The numeral lexicons for masking are kept for all languages, which is the stricter direction. The per-language word tables of the numeral reader and the cue, image-noun and deixis lists of the gate remain in code (a residual, listed in the R3-EXPLICIT-CONFIG report).
+**Disabling a language only makes a check stricter** (decision 314). The gate has no language switch: every table language contributes its vetoes, because a switch is not monotone (a preposition both stops an index reach and makes the word before a number "not a name"). A numeral language outside `enabled_languages` is still read and masked: its value is kept, but the reading is marked incomplete, so a count phrase in it is unverified with a visible reason and never a partial count marked complete. Typed claims (`phrase_value`, `numeral_prefix`) ignore the set, a typed claim being stricter than an untyped one. The per-language word tables of the numeral reader and the cue, image-noun and deixis lists of the gate remain in code (a residual, listed in the R3-EXPLICIT-CONFIG report).
 
 ## Paths and secrets
 

@@ -119,6 +119,16 @@ def test_a_missing_execution_key_is_refused(key: str) -> None:
         RuntimeSettings.model_validate(data)
 
 
+def test_a_full_profile_without_execution_or_service_profile_is_refused() -> None:
+    """A whole omitted block must not be filled by a placeholder default."""
+
+    data = payload()
+    del data["execution"]
+    assert data["service_profile"] is None
+    with pytest.raises(ValueError, match="must declare execution explicitly"):
+        RuntimeSettings.model_validate(data)
+
+
 def test_a_non_default_execution_value_reaches_the_settings() -> None:
     data = payload()
     data["execution"]["max_edit_rounds"] = 1

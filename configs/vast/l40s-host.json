@@ -242,6 +242,7 @@
     "seed_b": "12"
   },
   "llama_build_jobs": 8,
+  "llama_build_timeout_seconds": 1800,
   "optional_variants": {
     "qwen_image_turbo": {
       "enabled": false,
