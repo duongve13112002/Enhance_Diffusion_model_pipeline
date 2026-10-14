@@ -97,6 +97,10 @@ Result (all four items done; earlier checkpoints were dropped):
 - **CI cost**: the scan costs about 22 to 30 s per run; the three focused files take about 34 s through `test_slot.py` (`test_config_key_effect.py` alone: 31 s). The Step 0 target was under 15 s; the extra cost is the module-reachability pass and the larger root set.
 - **Checks (run once)**: `ruff check`, `ruff format --check`, `flake8` clean on the 6 changed files; mypy has no errors in them (17 remaining errors are in `tests/config_factories.py` and `tests/unit/test_count_qualification.py`, outside the project mypy `files`); focused tests 72 passed.
 
+## Merge update 2 (batch head `e377d74e`, PM request)
+
+Trial merge failed 2 ratchet tests: `gpu_preflight` and `gpu_preflight_profile` were unreviewed unreachable modules, and `PreflightProfile` was neither a root nor a skipped root. `git merge e377d74e` was clean. `REVIEWED_UNREACHABLE` gained both modules (driven by `scripts/gpu_preflight.py` and the live-run scripts; no served path imports them). `PreflightProfile` is a new `EXTRA_ROOTS` entry (15 keys): 14 `consumed-by-tool` (13 in `gpu_preflight.py`, 1 in `gpu_preflight_profile.py`) and 1 `validation-gate` (`schema_id`, new owner test `test_the_preflight_profile_gates_its_schema_marker`). No new known defect and no single-value `Literal`. New counts: 1588 keys, 1206 effective, 382 not effective (106 known defects, 47 evidence-identity, 31 gates, 3 schema-pinned, 209 tool). Focused run 73 passed; ruff and flake8 clean on the changed files; mypy has no error in them.
+
 ## Configuration audit
 
 | Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override or failure test | Retained-literal class |

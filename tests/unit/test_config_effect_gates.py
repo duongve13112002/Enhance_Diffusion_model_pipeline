@@ -35,9 +35,11 @@ from image_correction.config import (
     resolve_runtime_settings,
 )
 from image_correction.count_qualification import UNREGISTERED_SHA256
+from image_correction.gpu_preflight_profile import PreflightProfile
 from tests.config_factories import generation_dino_client_payload
 from tests.unit.test_auto_reference_config import _client as knowledge_client_block
 from tests.unit.test_count_qualification import _block, bind, passing_report
+from tests.unit.test_gpu_preflight import profile_document
 
 DINO = "configs/services/dino.example.yaml"
 KNOWLEDGE = "configs/services/knowledge.example.yaml"
@@ -226,3 +228,12 @@ def test_the_openai_images_binding_gates_remote_endpoints(project_root: Path) ->
     with pytest.raises(ValidationError, match="requires explicit authorization") as refusal:
         OpenAIImagesEditorSettings.model_validate(base | {"allow_remote_endpoint": False})
     assert "OpenAIImagesEditorSettings" in str(refusal.value)
+
+
+def test_the_preflight_profile_gates_its_schema_marker() -> None:
+    assert PreflightProfile.model_fields["schema_id"].alias == "schema"
+    document = profile_document()
+    PreflightProfile.model_validate(document)
+    with pytest.raises(ValidationError, match="schema must be") as refusal:
+        PreflightProfile.model_validate(document | {"schema": "gpu-preflight-profile/2"})
+    assert "PreflightProfile" in str(refusal.value)

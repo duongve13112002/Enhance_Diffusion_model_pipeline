@@ -74,6 +74,7 @@ PARAMETER_HINTS: dict[str, tuple[str, str]] = {
 EXTRA_ROOTS: tuple[tuple[str, str, str], ...] = (
     ("generation_http", "image_correction.generation_http_client", "GenerationHttpClientSettings"),
     ("host_service_set", "image_correction.host_service_set", "HostServiceSet"),
+    ("gpu_preflight", "image_correction.gpu_preflight_profile", "PreflightProfile"),
     ("label_round", "image_correction.preservation_label_kit", "LabelRoundConfig"),
     ("launcher", "image_correction.b3_cluster_smoke", "LauncherSettings"),
     ("sam_count_sweep", "image_correction.sam_count_sweep_profile", "SweepProfile"),
@@ -221,10 +222,16 @@ EXTRA_TOOL_MODULES: tuple[tuple[str, str], ...] = ()
 _SWEEP = (
     "driven by scripts/sam_count_dump.py and scripts/sam_count_sweep.py (offline SAM count sweep)"
 )
+_PREFLIGHT = (
+    "CPU live-run preflight driven by scripts/gpu_preflight.py and the live-run scripts that call "
+    "enforce_preflight; no served path imports it"
+)
 _WP8 = "WP8 evaluation driver (offline suite scoring and live runs); no served path imports it"
 REVIEWED_UNREACHABLE: tuple[tuple[str, str], ...] = (
     ("api", "Sprint 1 unconfigured discovery app; no serve command or entry point imports it"),
     ("edit_e2e_service", "R3 end-to-end driver service, imported only by scripts/r3_e2e"),
+    ("gpu_preflight", _PREFLIGHT),
+    ("gpu_preflight_profile", _PREFLIGHT),
     ("generation_http_client", "HTTP generation client, imported only by scripts/r3_e2e drivers"),
     ("preservation_label_kit", "driven by scripts/preservation_label_round.py (labelling kit)"),
     ("sam_count_dump", _SWEEP),
@@ -670,6 +677,12 @@ _TOOL_ONLY = (
     "tool, not a served behaviour (F1)"
 )
 
+_PREFLIGHT_TOOL = (
+    "read only by the CPU live-run preflight (scripts/gpu_preflight.py and the live-run scripts "
+    "that call enforce_preflight); no served path imports it, and the preflight refuses a run "
+    "before any GPU work starts (R3-GPU-PREFLIGHT)"
+)
+
 MARKER_REASON = (
     "wire, version or discriminator marker: the Literal rejects a profile written for another "
     "schema or protocol (decision 315 keeps wire constants in source)"
@@ -979,6 +992,38 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         ),
         "",
         ("config.RequirementPlannerSettings.gemini_reference_evidence_logical_call_limit",),
+    ),
+    *_gates(
+        "gpu_preflight_profile.PreflightProfile",
+        "schema_id",
+        "gpu_preflight_profile.py|PreflightProfile.validate_profile",
+        _OWNER_GATES + "test_the_preflight_profile_gates_its_schema_marker",
+    ),
+    *_exempt(
+        TOOL_PREFIX + "src/image_correction/gpu_preflight.py",
+        _PREFLIGHT_TOOL,
+        "",
+        (
+            "gpu_preflight_profile.GpuSettings.allowed_resident_processes",
+            "gpu_preflight_profile.GpuSettings.gpu_ids",
+            "gpu_preflight_profile.GpuSettings.lease_directory",
+            "gpu_preflight_profile.GpuSettings.max_used_memory_mib",
+            "gpu_preflight_profile.GpuSettings.nvidia_smi",
+            "gpu_preflight_profile.GpuSettings.nvidia_smi_timeout_seconds",
+            "gpu_preflight_profile.PreflightProfile.artifact_check",
+            "gpu_preflight_profile.PreflightProfile.artifact_groups",
+            "gpu_preflight_profile.PreflightProfile.gpu",
+            "gpu_preflight_profile.PreflightProfile.outputs",
+            "gpu_preflight_profile.PreflightProfile.required_credentials",
+            "gpu_preflight_profile.PreflightProfile.run_kind",
+            "gpu_preflight_profile.PreflightProfile.runtime_profiles",
+        ),
+    ),
+    *_exempt(
+        TOOL_PREFIX + "src/image_correction/gpu_preflight_profile.py",
+        _PREFLIGHT_TOOL,
+        "",
+        ("gpu_preflight_profile.PreflightProfile.enabled",),
     ),
     *_gates(
         "config.CorrectionServiceSettings",
