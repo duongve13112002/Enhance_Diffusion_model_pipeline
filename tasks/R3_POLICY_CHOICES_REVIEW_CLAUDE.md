@@ -116,3 +116,47 @@ warm keys); `docs/editors.md` (SDXL-only warm editor); notes N067/N068/N088; REA
 - Full suite and CI: worktree rule; Ubuntu CI is canonical.
 - `ruff format --check`, ruff and mypy: author/PM-owned; I had no concrete suspicion.
 - Batch failures named in the brief (precision a2, reader inventory, b3 setup, dino): out of scope.
+
+## Delta re-review (`git diff 024a8c2f 7092159d`, decision 112 step 4)
+
+**Verdict: RETURN.** F1, F3 and F4 are fixed. The new F2 wiring adds a P1 and a P2 in the changed lines (N1, N2).
+
+### Prior findings
+
+| Finding | Status | Evidence |
+|---|---|---|
+| F1 `allow_partial_result` | fixed | No source default (`config.py:5457`). Required by both the model validator and `load_runtime_settings` (`config.py:10618`). 24 profiles add `allow_partial_result: false`. Missing-key refusal covered. |
+| F2 execution warm pool | wired, but see N1 and N2 | `managed_qwen_supervisor_pool` builds a `ResourceManager` from `residency_from_execution`. `validate_execution_warm_pool_consumer` refuses a pool with no consumer. This is real runtime behaviour (`test_qwen_warm_pool.py`). |
+| F2 pool-off | unchanged behaviour | `pooled` is false, so supervisors take the same per-replica lease path. The only addition is the protocol retraction on `stop()`, which is the intended P3 fix. |
+| F3 marker race | fixed | `_open_locked_marker` does create, lock, then `_same_file` identity check, with a bounded 8 x 0.01 s retry on both platforms. The holder-unlinks-first and holder-locks-first interleavings both converge. |
+| F4 stranded slot | fixed | `_evict` defers a healthy slot that a batch still owns (0.05 s retry, no spin) and unloads an unhealthy stranded slot, then releases its lease (SAM and editor mirror). M3 replay (deferral removed) is killed: 2 failures. |
+| P3 planner `Literal[True]` | accepted | The user choice is planner on or off. It is expressed as `requirement_planner: <block>` or `null`, so `enabled` is a schema-bound presence marker; `enabled: false` is refused (`test_planner_chain.py`). The pre-existing `None` default of the block is unchanged code, outside this delta. |
+| P3 daemon monitors, protocol files | fixed | Monitors are daemon threads and `close()` still joins them. `retract_protocol` runs on stop for SAM, the editor, the VLM, embedding and the execution pool. Fail-closed for a same-label sibling. |
+
+### N1 - P1 - lifecycle / GPU lease - idle stop reuses an expired request deadline
+
+- **Where:** `qwen_service.py` `_resident_lease` stores the caller's absolute `shutdown_deadline` in `_stop_deadline`; `resident_stop` uses it, as do the idle timer (`resources.py` `_idle_expired`) and `close()`. `qwen_client.py:1620` passes the request's absolute deadline.
+- **Reproduction (probe, scratch copy):** CPU warm pool with `grace=0.3`. One lease with `shutdown_deadline=now+0.1`. The process double models Popen: `kill()` is asynchronous and the child is reaped only by `wait`. After 0.8 s the snapshot is `{'qwen-replica-0': STOP_FAILED}`, `supervisor.running` is True, and the next `pool.lease()` raises `ResourceLifecycleError: Resource is not available for a new lease.`
+- **Observed vs expected:** the grace normally outlives the request deadline, so `_stop_process_locked` gets a timeout of 0. It runs terminate, then kill, sees `poll()` None and raises. The record is now `STOP_FAILED` for good, so every later request fails until `close()`. Under `shared_gpu_residency: allow` the pool's `execution` host lease is never dropped (`_drop_gpu_lease` runs only on success), so SAM and editor peers on that GPU starve. Expected: an idle or close stop gets its own configured shutdown budget and succeeds. The test double's synchronous `kill()` hides this.
+- **Minimal fix:** a deferred stop (idle timer or close) must not use a request deadline. `resident_stop` should use `deadline=None` (the configured `shutdown_timeout_seconds`) unless it runs synchronously inside the releasing call. Add a regression test with an asynchronous-kill double and a grace longer than the request deadline.
+
+### N2 - P2 - concurrency - the manager lock serialises replica start-up and couples requests
+
+- **Where:** `resources.py:336-357`: `ResourceManager.acquire` holds the manager-wide `RLock` across `self._shared.leases.acquire()` (a host-lease wait) and `_run_sync(record.start)` (a full llama.cpp load, up to `startup_timeout_seconds`). `qwen_service.py` `_resident_lease` calls `manager.acquire(name)` with no deadline or cancel, and hands start arguments over in the shared `self._start_request` (last writer wins).
+- **Scenario (reasoned, full path):**
+  1. Two replicas. While replica 0 is cold-starting, a request routed to warm replica 1 blocks in `acquire`, and replica 1's releases and idle timers block too. The wait lasts the whole start, regardless of the request's own deadline, so the request can hit `deadline_exceeded` even though an idle warm replica existed. Pool-off starts outside every shared lock (`QwenSupervisorPool.lease`: "start outside the pool lock"), so this is a regression of section 8's concurrent execution on the pooled path.
+  2. With three concurrent cold requests on two replicas, A and C both target replica 0 and C overwrites A's `_start_request`. A then starts with C's deadline and `cancel_event`. If C is cancelled, A fails with "startup was cancelled", and C, its request already consumed, starts again with `{}` (no cancel, no work deadline).
+- **Pending-user-review answers:** the serialised start is a defect (above). The declared footprint is not a defect: it is an operator-declared, validated, documented deployment value checked against the budgets. Measuring it is a later improvement (P3).
+- **Minimal fix:** run start (and the host-lease wait) outside the manager-wide lock, using a per-record `STARTING` state with a condition, so other records stay usable. Pass each caller's own start arguments into its acquire (for example `acquire(name, start=partial(...))`) instead of a shared mutable field, and bound the wait by the caller's deadline and cancel. Add a two-replica test where a warm replica serves while the other starts, and a cross-cancel test.
+
+### Test gap (nonblocking)
+
+- F2 mutant MA (`QwenSupervisorPool.stop` without `self._residency.close()`) failed only through Windows temp-dir teardown, because the leaked `gpu-0.lock` handle blocked cleanup. No assertion checks that `stop()` releases the pool's host lease or retracts `protocol-execution`, so it likely survives on Linux CI. Add both assertions.
+- F2 mutant MB (each replica takes its own lease beside the pool's) is killed: 2 failures.
+
+### Checks
+
+- Import origin asserted (worktree `src`). Delta test files via `test_slot.py`, `-n 2`: 359 passed.
+- Probe N1, mutants MA and MB, and the M3 replay ran on the scratch copy, which has been deleted.
+- `not_run`: live GPU / real llama.cpp idle stop (no GPU), Linux flock interleaving (no Linux host), ruff and mypy (author/PM-owned, no concrete suspicion), full suite and CI (worktree rule).
+- Docs: `docs/gpu-execution.md`, `docs/verification.md`, `configs/README.md`, `docs/editors.md`, N067/N068/N088 and the R-257 row now describe the delta accurately. After the N1/N2 fix, the execution-pool row should state the stop budget and the per-replica start isolation.
