@@ -20,6 +20,12 @@ No pipeline run has been made on this set.
   - `generate_image/`: 3 edit sources.
 - **`infor.txt` format (user-defined):** the first line is the keyword; then one natural Vietnamese prose paragraph describing the look and all valid variants. It carries no aliases or test hints; the user called hints "bruteforce".
 - **Target:** R-261 (decision 344), intent first. Intent met on H200 at least 90% and on 8 GB at least 70%; at most one false pass; judge agreement at least 85%; quality and preservation, and cultural accuracy, at least 80%; messy-input drop at most 10 points; zero reference text leaks; H200 latency at most 1 min.
+- **User rule, decision 345, [R-262](../../tasks/REQUIREMENTS.md):** "nếu ảnh editting do user yêu có watermark hay chữ,.. thì tùy theo prompt mà chỉnh sửa nha ko dc tự ý xóa nha".
+  - Text, watermarks and logos in the user's source image are source content. They are kept unless the requested change semantically covers them; for example, a background change may lose them.
+  - Consequences:
+    - P8 and P17 must compare against the source. Source text must survive outside the permitted change.
+    - Only new text is a leak.
+    - P18 removes a mark only when the prompt asks for it.
 - **Real-use behaviour:** R-260 (decision 342). Ambiguous edits are decided from reference knowledge (decision 341).
 
 ## 2. Traps in the set (PM inspection [I])
