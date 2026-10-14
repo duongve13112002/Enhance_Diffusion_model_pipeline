@@ -3222,22 +3222,28 @@ def test_unchanged_shipped_example_dry_run_with_labelled_doubles(root: Path) -> 
 
 
 @pytest.mark.parametrize("field", ["request_deadline_seconds", "worker_startup_timeout_seconds"])
-def test_b3_omitted_optional_correction_sam_budget_uses_schema_default(
-    root: Path, settings: Any, field: str
-) -> None:
+def test_b3_omitted_correction_sam_budget_is_refused(root: Path, settings: Any, field: str) -> None:
+    """Decision 315 (R-255): an omitted SAM budget is refused, never a schema default."""
+
+    from image_correction.config import ConfigurationError
+
     path = root / settings.profile_paths["correction"]
     raw = yaml.safe_load(path.read_text(encoding="utf-8"))
     del raw["segmentation"][field]
     path.write_text(yaml.safe_dump(raw), encoding="utf-8")
-    if field == "request_deadline_seconds":
-        from image_correction.config import ConfigurationError
+    with pytest.raises(ConfigurationError) as refused:
+        driver.load_launcher_profiles(settings, root)
+    assert field in f"{refused.value} {refused.value.__cause__}"
 
-        with pytest.raises(
-            ConfigurationError,
-            match="declare request_deadline_seconds explicitly",
-        ):
-            driver.load_launcher_profiles(settings, root)
-        return
+
+def test_b3_declared_null_correction_sam_startup_budget_composes(root: Path, settings: Any) -> None:
+    """A declared null startup budget (the former omitted default) still composes."""
+
+    field = "worker_startup_timeout_seconds"
+    path = root / settings.profile_paths["correction"]
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    raw["segmentation"][field] = None
+    path.write_text(yaml.safe_dump(raw), encoding="utf-8")
     profiles = driver.load_launcher_profiles(settings, root)
     sam = profiles["correction"].settings.require_segmentation()
     assert getattr(sam, field) is None

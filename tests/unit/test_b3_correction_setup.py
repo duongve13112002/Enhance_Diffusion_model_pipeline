@@ -68,6 +68,8 @@ def overlay_inputs(tmp_path: Path, project_root: Path, monkeypatch: pytest.Monke
         destination = tmp_path / prompt_relative
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(project_root / prompt_relative, destination)
+    # The root's language data (R-255): served-report hashes bind its table digests.
+    shutil.copytree(project_root / "configs/languages", tmp_path / "configs/languages")
     settings = driver.LauncherSettings.model_validate_json(
         (project_root / "scripts/b3-launcher.example.json").read_bytes()
     )

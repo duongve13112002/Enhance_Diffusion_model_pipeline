@@ -37,6 +37,7 @@ from image_correction import language_tables as tables_module
 from image_correction.auto_reference_safety import _raw_refuses
 from image_correction.count_numerals import WORD_READERS, read_word_numerals
 from image_correction.generation_retrieval import _words
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, JsonDepthError
 from image_correction.language_tables import (
     KEYWORD_GATE_RELATIVE_PATH,
     NUMERALS_RELATIVE_PATH,
@@ -208,6 +209,19 @@ def test_keyword_gate_tables_refuse_a_missing_duplicate_or_foreign_file(tmp_path
         load_keyword_gate_tables(root)
 
 
+def test_a_table_nested_past_the_stored_bound_is_refused_before_parsing(tmp_path: Path) -> None:
+    root = _project(tmp_path)
+    path = root / KEYWORD_GATE_RELATIVE_PATH
+    deep = '{"gate": ' + "[" * MAX_STORED_JSON_DEPTH + "]" * MAX_STORED_JSON_DEPTH + "}"
+    path.write_text(deep, encoding="utf-8")
+    with pytest.raises(LanguageTablesError, match="not valid JSON") as refused:
+        load_keyword_gate_tables(root)
+    assert isinstance(refused.value.__cause__, JsonDepthError)
+    with pytest.raises(JsonDepthError):
+        tables_module.seal_file(path)
+    assert path.read_text(encoding="utf-8") == deep
+
+
 @pytest.mark.parametrize(
     "data",
     [
@@ -290,7 +304,7 @@ def test_the_files_resolve_against_the_configured_root_not_the_working_directory
 def test_a_data_path_outside_the_root_or_through_traversal_is_refused(tmp_path: Path) -> None:
     root = _project(tmp_path)
     outside = tmp_path / "outside.json"
-    outside.write_text((root / KEYWORD_GATE_RELATIVE_PATH).read_text(encoding="utf-8"))
+    outside.write_bytes((root / KEYWORD_GATE_RELATIVE_PATH).read_bytes())
     for candidate in (Path("..") / "outside.json", outside):
         with pytest.raises(LanguageTablesError, match="outside the project root"):
             load_keyword_gate_tables(root, candidate)
@@ -300,9 +314,7 @@ def test_a_link_that_leaves_the_root_is_refused(tmp_path: Path) -> None:
     root = _project(tmp_path)
     foreign = tmp_path / "foreign"
     foreign.mkdir()
-    (foreign / "keyword_gate.json").write_text(
-        (root / KEYWORD_GATE_RELATIVE_PATH).read_text(encoding="utf-8")
-    )
+    (foreign / "keyword_gate.json").write_bytes((root / KEYWORD_GATE_RELATIVE_PATH).read_bytes())
     link = root / "configs" / "linked"
     try:
         os.symlink(foreign, link, target_is_directory=True)

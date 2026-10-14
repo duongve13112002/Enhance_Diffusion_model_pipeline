@@ -195,6 +195,14 @@ def _validate_explicit_origins(
             raise ValueError(f"development {boundary_name} origins must be loopback")
 
 
+def _undeclared_settings(label: str, missing: set[str]) -> ValueError:
+    """Refuse an omitted setting by its schema name (decision 315); never a value."""
+
+    return ValueError(
+        f"{label} must declare every setting explicitly; missing: {', '.join(sorted(missing))}"
+    )
+
+
 KNOWLEDGE_IMPORT_MEDIA_TYPES = frozenset(
     {"application/json", "image/jpeg", "image/png", "image/webp", "text/plain"}
 )
@@ -1603,10 +1611,11 @@ class SegmentationSettings(FrozenConfigModel):
     @model_validator(mode="before")
     @classmethod
     def require_explicit_profile(cls, value: object) -> object:
-        if isinstance(value, Mapping) and set(cls.model_fields).difference(
-            value, _SEGMENTATION_INVARIANT_KEYS
-        ):
-            raise ValueError("segmentation profile must declare every setting explicitly")
+        if not isinstance(value, Mapping):
+            return value
+        missing = set(cls.model_fields).difference(value, _SEGMENTATION_INVARIANT_KEYS)
+        if missing:
+            raise _undeclared_settings("segmentation profile", missing)
         return value
 
     @field_validator("local_files_only", "offline_only_startup", mode="before")
@@ -5504,10 +5513,11 @@ class ExecutionSettings(FrozenConfigModel):
     @model_validator(mode="before")
     @classmethod
     def require_explicit_profile(cls, value: object) -> object:
-        if isinstance(value, Mapping) and set(cls.model_fields).difference(
-            value, _EXECUTION_INVARIANT_KEYS
-        ):
-            raise ValueError("execution profile must declare every setting explicitly")
+        if not isinstance(value, Mapping):
+            return value
+        missing = set(cls.model_fields).difference(value, _EXECUTION_INVARIANT_KEYS)
+        if missing:
+            raise _undeclared_settings("execution profile", missing)
         return value
 
     @model_validator(mode="after")

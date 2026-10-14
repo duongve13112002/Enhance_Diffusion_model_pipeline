@@ -139,6 +139,10 @@ PRODUCER_EXPECTED = Counter(
         ("method_comparison.py", "read_spec", "_resolve"): 1,
         ("method_comparison.py", "_labels", "_resolve"): 1,
         ("method_comparison.py", "load_run", "_resolve"): 2,
+        # Name collision, not a reader: the SAM count route's own ``_read`` (caller-supplied
+        # source and candidate payloads -> counts, run in a worker thread); the module
+        # imports no reference access (R3-COUNT-ROUTES, 37f84502).
+        ("count_route_reading.py", "read", "_read"): 1,
     }
 )
 RELEASE_METHODS = {"__init__", "_resolve", "hand_off", "clear", "retry_delays"}
