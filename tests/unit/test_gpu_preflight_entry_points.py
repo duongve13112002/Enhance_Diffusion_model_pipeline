@@ -19,6 +19,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+import yaml
 
 from image_correction import gpu_preflight
 from image_correction.gpu_lease import GpuLeaseConflictError
@@ -317,6 +318,85 @@ def test_the_count_set_generator_resumes_only_its_own_set(project_tmp: Path) -> 
     assert "belongs to set 'set-a'" in (other(images) or "")
 
 
+def test_the_count_set_generator_continues_an_existing_output_only_under_resume(
+    project_tmp: Path,
+) -> None:
+    script = _load("gpu_gate_count_sets_resume", SCRIPTS / "r3_e2e" / "generate_count_sets.py")
+    paths = ProjectPaths(project_tmp)
+    layout = script.layout_of(SimpleNamespace(set_id="set-a"))
+    refuse = script._require_resume_for_existing_output
+    refuse(paths, layout, SimpleNamespace(resume=False))  # an absent output is a fresh run
+    images = project_tmp / layout.images_dir
+    images.mkdir(parents=True)
+    refuse(paths, layout, SimpleNamespace(resume=False))  # an empty directory is fresh too
+    (images / "one.png").write_bytes(b"x")
+    with pytest.raises(script.PlanError, match="pass --resume"):
+        refuse(paths, layout, SimpleNamespace(resume=False))
+    refuse(paths, layout, SimpleNamespace(resume=True))
+    required = ["--project-root", ".", "--plan", "plan.csv"]
+    parser = script._parser()
+    assert parser.parse_args(required).resume is False
+    assert parser.parse_args([*required, "--resume"]).resume is True
+
+
+def test_the_preflight_refuses_a_non_empty_count_set_output_unless_resume_names_its_set(
+    project_tmp: Path,
+) -> None:
+    script = _load("gpu_gate_count_sets_fresh", SCRIPTS / "r3_e2e" / "generate_count_sets.py")
+    from tests.unit.test_gpu_preflight import Doubles, rows
+
+    plan = SimpleNamespace(set_id="set-a")
+    layout = script.layout_of(plan)
+    images = project_tmp / layout.images_dir
+    images.mkdir(parents=True)
+    (images / "one.png").write_bytes(b"x")
+    (project_tmp / "configs" / "preflight").mkdir(parents=True)
+    for relative in ("configs/services/editor-sdxl.example.yaml",):
+        (project_tmp / relative).parent.mkdir(parents=True, exist_ok=True)
+        (project_tmp / relative).write_bytes((ROOT / relative).read_bytes())
+    profile = "configs/preflight/p.yaml"
+    example = "configs/preflight/r3_e2e_count_sets.example.yaml"
+    document = load_preflight_profile(ProjectPaths(ROOT), example)
+    assert document.profile.run_kind == "r3_e2e_count_sets"
+    text = yaml.safe_load((ROOT / example).read_text(encoding="utf-8"))
+    text["outputs"] = [layout.images_dir]
+    (project_tmp / profile).write_text(yaml.safe_dump(text), encoding="utf-8")
+
+    def binding_for(resume: bool) -> gpu_preflight.RunBinding:
+        return gpu_preflight.RunBinding(
+            "r3_e2e_count_sets",
+            document.profile.runtime_profiles,
+            (layout.images_dir,),
+            groups=("editor_local",),
+            gpu_ids=gpu_preflight.runtime_gpu_ids(
+                project_tmp, document.profile.runtime_profiles, ("editor_local",)
+            ),
+            resume=resume,
+            resume_identity=script._resume_identity(ProjectPaths(project_tmp), plan, layout),
+        )
+
+    doubles = Doubles()
+    fresh = gpu_preflight.run_preflight(
+        project_tmp, profile, binding_for(False), probes=doubles.probes()
+    )
+    assert "output_not_fresh" in rows(fresh)["outputs"].detail
+    resumed = gpu_preflight.run_preflight(
+        project_tmp, profile, binding_for(True), probes=doubles.probes()
+    )
+    assert "output_resume_identity_mismatch" in rows(resumed)["outputs"].detail
+    assert "records none of set 'set-a'" in rows(resumed)["outputs"].detail
+    script.write_manifest(
+        project_tmp / layout.manifest,
+        script.GENERATION_MANIFEST_SCHEMA,
+        "set-a",
+        {"one": {"sha256": "0" * 64}},
+    )
+    own = gpu_preflight.run_preflight(
+        project_tmp, profile, binding_for(True), probes=doubles.probes()
+    )
+    assert rows(own)["outputs"].status == "pass", own.render()
+
+
 # --- the standalone script --------------------------------------------------------------------
 
 
@@ -381,3 +461,19 @@ def test_the_script_exits_non_zero_and_names_each_failed_check(
     with pytest.raises(SystemExit) as raised:
         script.main([*arguments[:-1], "not_a_run_kind"])
     assert raised.value.code == 2
+
+
+def test_every_local_gpu_entry_point_declares_the_gpus_it_runs_on() -> None:
+    """The binding must carry the run's real GPU ids; an omitted keyword skips the lease check."""
+
+    declared: dict[str, bool] = {}
+    for script in GATES:
+        for node in ast.walk(_tree(script)):
+            if _called(node) != "RunBinding":
+                continue
+            first = node.args[0] if node.args else None  # type: ignore[attr-defined]
+            if isinstance(first, ast.Constant) and RUN_KINDS[first.value].local_gpu:
+                keywords = {item.arg for item in node.keywords}  # type: ignore[attr-defined]
+                declared[first.value] = "gpu_ids" in keywords
+    local = {name for name, spec in RUN_KINDS.items() if spec.local_gpu}
+    assert declared == dict.fromkeys(local, True)

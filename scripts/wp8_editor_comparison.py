@@ -33,7 +33,12 @@ from types import ModuleType
 from typing import NoReturn
 
 import image_correction
-from image_correction.gpu_preflight import RunBinding, add_preflight_argument, enforce_preflight
+from image_correction.gpu_preflight import (
+    RunBinding,
+    add_preflight_argument,
+    enforce_preflight,
+    runtime_gpu_ids,
+)
 from image_correction.paths import ProjectPathError, resolve_project_path
 from image_correction.wp8_contracts import EditorFamily, WP8ContractError, canonical_json
 from image_correction.wp8_evaluation import (
@@ -235,7 +240,12 @@ def _require_preflight(args: argparse.Namespace, root: Path, run: FrozenRun) -> 
     refused = enforce_preflight(
         root,
         args.preflight_profile,
-        RunBinding("wp8_editor_comparison", tuple(profiles), groups=("sam3", "editor_local")),
+        RunBinding(
+            "wp8_editor_comparison",
+            tuple(profiles),
+            groups=("sam3", "editor_local"),
+            gpu_ids=runtime_gpu_ids(root, profiles, ("sam3", "editor_local")),
+        ),
     )
     if refused is not None:
         raise WP8EvaluationError("the GPU preflight failed; the table above names each reason")

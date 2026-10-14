@@ -1897,6 +1897,7 @@ def run(args: argparse.Namespace) -> int:
     if not args.confirm_live or selection is None:
         raise PlanError("generation makes live FLUX.2 calls; pass --config and --confirm-live")
     check_claims_readable(plan)
+    _require_resume_for_existing_output(paths, layout, args)
     refused = _preflight_refusal(paths, plan, layout, defaults, args)
     if refused is not None:
         return refused
@@ -1937,6 +1938,21 @@ def _resume_identity(
     return check
 
 
+def _require_resume_for_existing_output(
+    paths: ProjectPaths, layout: Layout, args: argparse.Namespace
+) -> None:
+    """A non-empty image directory is continued only on purpose (``--resume``)."""
+
+    if args.resume:
+        return
+    images = project_path(paths, layout.images_dir)
+    if images.is_symlink() or (images.exists() and (not images.is_dir() or any(images.iterdir()))):
+        raise PlanError(
+            f"{layout.images_dir} already holds files; pass --resume to continue this run "
+            "(its manifest must name this set), or use a new set id"
+        )
+
+
 def _preflight_refusal(
     paths: ProjectPaths, plan: Plan, layout: Layout, defaults: Defaults, args: argparse.Namespace
 ) -> int | None:
@@ -1956,8 +1972,9 @@ def _preflight_refusal(
             (layout.images_dir,),
             groups=("editor_local",) if listener else (),
             gpu_ids=(defaults.gpu_index,) if listener else (),
-            # The generator resumes by SHA-256 against its manifest; no new semantics here.
-            resume=True,
+            # An existing output is continued only under the explicit --resume flag; the
+            # identity check is the generator's own manifest of this set.
+            resume=args.resume,
             resume_identity=_resume_identity(paths, plan, layout),
         ),
     )
@@ -1990,6 +2007,12 @@ def _parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--confirm-live", action="store_true")
     add_preflight_argument(parser, required=False)
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="continue a run whose image directory already holds files (default: refused); "
+        "the manifest must name this set",
+    )
     parser.add_argument(
         "--limit", type=int, help="generate at most this many pending images (1..images of the run)"
     )

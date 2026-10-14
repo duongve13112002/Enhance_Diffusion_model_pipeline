@@ -29,7 +29,12 @@ from image_correction.config import LocalEditorSettings, load_runtime_settings
 from image_correction.contracts import ImageSize
 from image_correction.editor_service import editor_resource_envelope_from_settings
 from image_correction.flux2_smoke import _resources_returned
-from image_correction.gpu_preflight import RunBinding, add_preflight_argument, enforce_preflight
+from image_correction.gpu_preflight import (
+    RunBinding,
+    add_preflight_argument,
+    enforce_preflight,
+    runtime_gpu_ids,
+)
 from image_correction.local_editor import EditorWorkItem
 from image_correction.qwen21_editor import Qwen21ReferenceEditBackend, _SizedImage
 from image_correction.qwen21_qualification import (
@@ -418,6 +423,7 @@ def main(argv: list[str] | None = None) -> int:
             (arguments.config,),
             (arguments.output_directory,),
             groups=("editor_local",),
+            gpu_ids=runtime_gpu_ids(arguments.project_root, (arguments.config,), ("editor_local",)),
         ),
     )
     if refused is not None:

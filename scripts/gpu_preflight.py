@@ -8,7 +8,9 @@ read) and no GPU lease or resident process conflicts. It prints one pass/fail ta
 
 Exit codes: 0 every check passed or was reported ``not_checked``; 2 at least one check failed
 (nothing was started). The same checks run inside every GPU entry point via
-``--preflight-profile``; this script runs them alone against the profile's own bindings.
+``--preflight-profile``; this script runs them alone. Its run bindings come from the profile
+(runtime profiles, outputs, groups); the GPUs are read from those runtime profiles, so a
+profile whose ``gpu.gpu_ids`` differ from the runtime profile's GPUs is refused here too.
 """
 
 from __future__ import annotations
@@ -19,7 +21,12 @@ from pathlib import Path
 
 
 def main(argv: list[str] | None = None) -> int:
-    from image_correction.gpu_preflight import RUN_KINDS, RunBinding, run_preflight
+    from image_correction.gpu_preflight import (
+        RUN_KINDS,
+        RunBinding,
+        run_preflight,
+        runtime_gpu_ids,
+    )
     from image_correction.gpu_preflight_profile import PreflightProfileError, load_preflight_profile
     from image_correction.paths import ProjectPaths
 
@@ -31,7 +38,17 @@ def main(argv: list[str] | None = None) -> int:
     binding = RunBinding(args.run, ())
     try:
         loaded = load_preflight_profile(ProjectPaths(args.project_root), args.profile)
-        binding = RunBinding(args.run, loaded.profile.runtime_profiles, loaded.profile.outputs)
+        profile = loaded.profile
+        binding = RunBinding(
+            args.run,
+            profile.runtime_profiles,
+            profile.outputs,
+            gpu_ids=runtime_gpu_ids(
+                args.project_root, profile.runtime_profiles, profile.artifact_groups
+            )
+            if RUN_KINDS[args.run].local_gpu
+            else None,
+        )
     except (PreflightProfileError, ValueError, OSError):
         pass  # run_preflight reports the same refusal as a named table row
     report = run_preflight(args.project_root, args.profile, binding)

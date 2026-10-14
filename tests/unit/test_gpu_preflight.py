@@ -426,6 +426,11 @@ def test_a_profile_for_another_run_kind_is_refused(project_tmp: Path) -> None:
         ({"artifact_groups": []}, {}, "lack ['sam3']"),
         ({"gpu": {"gpu_ids": [1]}}, {}, "gpu_ids differ"),
         ({}, {"gpu_ids": (0, 1)}, "gpu_ids differ"),
+        # A local-GPU run binds its real GPUs: none declared, or an empty list, never passes.
+        ({}, {"gpu_ids": None}, "did not declare the GPUs"),
+        ({"gpu": {"gpu_ids": []}}, {"gpu_ids": ()}, "gpu_ids are empty for a run that loads"),
+        ({"gpu": {"gpu_ids": []}}, {}, "gpu_ids are empty for a run that loads"),
+        ({}, {"gpu_ids": ()}, "gpu_ids are empty for a run that loads"),
     ],
 )
 def test_a_profile_that_differs_from_the_entry_point_run_is_refused(
@@ -832,7 +837,66 @@ def test_a_credential_the_runtime_profile_does_not_configure_is_refused(project_
     assert_refused(report, "credentials", "credential_not_configured: gemini")
 
 
+@pytest.mark.parametrize(
+    "name", ["editor_route:flux-1.a", "openai_images_route:Route_2", "generation_gemini_x-y"]
+)
+def test_every_credential_key_the_loader_can_produce_can_be_required(
+    project_tmp: Path, name: str
+) -> None:
+    root = make_root(project_tmp)
+    loaded = load_preflight_profile(
+        ProjectPaths(root), write_profile(root, required_credentials=[name])
+    )
+    key = root / ".secrets" / "route.key"
+    key.parent.mkdir()
+    key.write_text("DUMMY", encoding="utf-8")  # owned dummy, never a real key
+    configured = SimpleNamespace(credential_paths={name: key})
+    checked = gpu_preflight._check_credentials(loaded, [configured])  # type: ignore[list-item]
+    assert checked.status == "pass"
+    key.unlink()
+    missing = gpu_preflight._check_credentials(loaded, [configured])  # type: ignore[list-item]
+    assert missing.status == "fail" and f"credential_missing: {name}" in missing.detail
+    other = SimpleNamespace(credential_paths={"gemini": key})
+    unconfigured = gpu_preflight._check_credentials(loaded, [other])  # type: ignore[list-item]
+    assert f"credential_not_configured: {name}" in unconfigured.detail
+
+
+@pytest.mark.parametrize("name", ["", ":route", "has space", "a/b", "x" * 193, "route:" + chr(233)])
+def test_a_malformed_credential_name_is_refused_at_profile_load(
+    project_tmp: Path, name: str
+) -> None:
+    root = make_root(project_tmp)
+    report = run(root, write_profile(root, required_credentials=[name]), binding())
+    assert_refused(report, "profile", "preflight_profile_refused")
+
+
 # --- GPU lease and resident processes --------------------------------------------------------
+
+
+def test_the_lease_probe_releases_the_lease_it_took(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    events: list[str] = []
+
+    class Held:
+        def __enter__(self) -> Held:
+            events.append("held")
+            return self
+
+        def __exit__(self, *_: object) -> None:
+            events.append("released")
+
+    class Manager:
+        def __init__(self, policy: object) -> None:
+            events.append("policy")
+
+        def acquire(self, gpu_ids: object) -> Held:
+            events.append(f"acquire {list(gpu_ids)}")  # type: ignore[call-overload]
+            return Held()
+
+    monkeypatch.setattr(gpu_preflight, "GpuLeaseManager", Manager)
+    gpu_preflight._probe_lease(project_tmp / "leases", (2, 3))
+    assert events == ["policy", "acquire [2, 3]", "held", "released"]
 
 
 def test_a_held_gpu_lease_is_reported_busy_without_waiting_or_stealing(project_tmp: Path) -> None:
@@ -931,15 +995,26 @@ def test_a_resident_gpu_process_is_refused_unless_the_profile_allows_it(project_
         (
             ResidentProcess("GPU-0", "123", "C:\\Program Files\\Python\\Python.exe"),
             ResidentProcess("GPU-9", "5", "other-gpu.exe"),
-            ResidentProcess("GPU-0", "6", "[N/A]"),
         ),
     )
     report = run(root, write_profile(root), binding(), Doubles(snapshot=resident))
     assert_refused(report, "gpu_processes", "gpu_process_resident: pid 123 python.exe on GPU 0")
-    detail = rows(report)["gpu_processes"].detail
-    assert "other-gpu.exe" not in detail and "pid 6" not in detail
+    assert "other-gpu.exe" not in rows(report)["gpu_processes"].detail
     allowed = write_profile(root, gpu={"allowed_resident_processes": ["Python.EXE"]})
     assert run(root, allowed, binding(), Doubles(snapshot=resident)).passed
+
+
+@pytest.mark.parametrize("reported", ["[N/A]", "[Not Found]", "", "  "])
+def test_a_resident_process_with_an_unreported_name_fails_closed(
+    project_tmp: Path, reported: str
+) -> None:
+    root = make_root(project_tmp)
+    snapshot = SmiSnapshot(idle_gpu().gpus, (ResidentProcess("GPU-0", "6", reported),))
+    # Even a profile that allows every named process cannot allow an unnamed one.
+    allowing = write_profile(root, gpu={"allowed_resident_processes": ["python.exe"]})
+    report = run(root, allowing, binding(), Doubles(snapshot=snapshot))
+    assert_refused(report, "gpu_processes", "gpu_process_resident: pid 6")
+    assert "on GPU 0" in rows(report)["gpu_processes"].detail
 
 
 # --- nvidia-smi: read-only queries, bounded, never a signal ----------------------------------
@@ -978,6 +1053,19 @@ def test_query_nvidia_smi_uses_only_the_two_read_only_queries(
     assert all(call[2] == "--format=csv,noheader,nounits" and len(call) == 3 for call in calls)
 
 
+def test_query_nvidia_smi_keeps_a_process_path_with_a_comma_whole(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(shutil, "which", lambda _name: "nvidia-smi")
+    answers = {
+        "--query-gpu=index,uuid,memory.used": "0, GPU-a, 812\n",
+        "--query-compute-apps=gpu_uuid,pid,process_name": "GPU-a, 42, D:\\Tools, Apps\\py.exe\n",
+    }
+    monkeypatch.setattr(subprocess, "run", _fake_run(answers, []))
+    snapshot = gpu_preflight.query_nvidia_smi(3.5)
+    assert snapshot.processes == (ResidentProcess("GPU-a", "42", "D:\\Tools, Apps\\py.exe"),)
+
+
 @pytest.mark.parametrize("failure", ["missing", "exit", "timeout", "oserror", "garbled"])
 def test_query_nvidia_smi_failures_are_named_not_crashes(
     monkeypatch: pytest.MonkeyPatch, failure: str
@@ -998,3 +1086,213 @@ def test_query_nvidia_smi_failures_are_named_not_crashes(
     monkeypatch.setattr(subprocess, "run", fake)
     with pytest.raises(SmiUnavailableError):
         gpu_preflight.query_nvidia_smi(1.0)
+
+
+# --- the GPUs a run really uses bind the lease and resident checks (fix round 1, F1) ----------
+
+EDITOR_PROFILE = "configs/services/editor-sdxl.example.yaml"
+VLM_PROFILE = "configs/services/vlm.example.yaml"
+EXTERNAL_PROFILE = "configs/external-qwen.example.yaml"
+
+# Every local-GPU run kind: the tracked runtime profiles and groups its entry point binds.
+LOCAL_GPU_RUNS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    "sam_count_dump": ((SAM_PROFILE,), ("sam3",)),
+    "count_verifier_qualification": ((SAM_PROFILE,), ("sam3",)),
+    "qwen21_condition_size_compare": ((EDITOR_PROFILE,), ("editor_local",)),
+    "wp10_vlm_live_requalification": ((VLM_PROFILE,), ("vlm_qwen_gguf",)),
+    "wp13_qwen_live": ((VLM_PROFILE,), ("vlm_qwen_gguf",)),
+    "wp8_editor_comparison": ((SAM_PROFILE, EDITOR_PROFILE), ("sam3", "editor_local")),
+    "r3_e2e_count_sets": ((EDITOR_PROFILE,), ("editor_local",)),
+}
+
+
+def _copy_profiles(root: Path, *profiles: str) -> None:
+    for relative in profiles:
+        target = root / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(ROOT / relative, target)
+
+
+def _entry_point_run(project_tmp: Path, kind: str) -> tuple[Path, RunBinding, tuple[int, ...]]:
+    """A root and the binding the entry point of ``kind`` builds from its runtime profiles."""
+
+    root = make_root(project_tmp)
+    profiles, groups = LOCAL_GPU_RUNS[kind]
+    _copy_profiles(root, *profiles)
+    real = gpu_preflight.runtime_gpu_ids(root, profiles, groups)
+    assert real, "the tracked runtime profiles select GPUs for this run kind"
+    return (
+        root,
+        binding(run_kind=kind, runtime_profiles=profiles, groups=groups, gpu_ids=real),
+        real,
+    )
+
+
+def _kind_profile(root: Path, run_binding: RunBinding, ids: list[int]) -> str:
+    return write_profile(
+        root,
+        run_kind=run_binding.run_kind,
+        runtime_profiles=list(run_binding.runtime_profiles),
+        artifact_groups=list(run_binding.groups or ()),
+        gpu={"gpu_ids": ids},
+    )
+
+
+def _visible(ids: tuple[int, ...]) -> SmiSnapshot:
+    return SmiSnapshot(tuple(GpuState(i, f"GPU-{i}", 0) for i in ids), ())
+
+
+def test_the_local_gpu_table_covers_every_local_gpu_run_kind() -> None:
+    local = {name for name, spec in gpu_preflight.RUN_KINDS.items() if spec.local_gpu}
+    assert set(LOCAL_GPU_RUNS) == local
+
+
+@pytest.mark.parametrize("kind", sorted(LOCAL_GPU_RUNS))
+def test_the_runtime_profiles_gpus_bind_the_lease_and_resident_checks(
+    project_tmp: Path, kind: str
+) -> None:
+    root, run_binding, real = _entry_point_run(project_tmp, kind)
+    doubles = Doubles(snapshot=_visible(real))
+    report = run(root, _kind_profile(root, run_binding, list(real)), run_binding, doubles)
+    assert rows(report)["binding"].status == "pass", report.render()
+    assert rows(report)["gpu_lease"].status == "pass", report.render()
+    assert doubles.leased[0][1] == real
+    assert rows(report)["gpu_processes"].status == "pass", report.render()
+
+
+@pytest.mark.parametrize("kind", sorted(LOCAL_GPU_RUNS))
+def test_a_local_gpu_run_with_empty_wrong_or_undeclared_gpu_ids_is_refused(
+    project_tmp: Path, kind: str
+) -> None:
+    root, run_binding, real = _entry_point_run(project_tmp, kind)
+    visible = _visible(real + tuple(index + 1 for index in real))
+    empty_profile = run(
+        root, _kind_profile(root, run_binding, []), run_binding, Doubles(snapshot=visible)
+    )
+    assert_refused(empty_profile, "binding", "gpu_ids are empty for a run that loads")
+    good = _kind_profile(root, run_binding, list(real))
+    for undeclared in (None, ()):
+        changed = binding(
+            run_kind=kind,
+            runtime_profiles=run_binding.runtime_profiles,
+            groups=run_binding.groups,
+            gpu_ids=undeclared,
+        )
+        doubles = Doubles(snapshot=visible)
+        report = run(root, good, changed, doubles)
+        assert_refused(report, "binding", "binding_mismatch")
+    # The right count on another index would lease and inspect another GPU: refused.
+    wrong = [index + 1 for index in real]
+    report = run(
+        root, _kind_profile(root, run_binding, wrong), run_binding, Doubles(snapshot=visible)
+    )
+    assert_refused(report, "binding", "gpu_ids differ")
+
+
+@pytest.mark.parametrize("kind", sorted(LOCAL_GPU_RUNS))
+def test_a_lease_held_on_the_runs_real_gpu_is_busy_for_every_local_gpu_entry_point(
+    project_tmp: Path, kind: str
+) -> None:
+    root, run_binding, real = _entry_point_run(project_tmp, kind)
+    profile = _kind_profile(root, run_binding, list(real))
+    directory = root / ".tmp" / "gpu-leases"
+    directory.mkdir(parents=True)
+    holder = GpuLeaseManager(
+        GpuLeasePolicy("dedicated", directory, None, label=DEFAULT_LEASE_LABEL)
+    )
+    snapshot = _visible(real)
+    with holder.acquire(list(real)) as lease:
+        report = run_preflight(
+            root,
+            profile,
+            run_binding,
+            probes=Probes(
+                smi=lambda _t: snapshot, group_verifiers=Doubles().probes().group_verifiers
+            ),
+        )
+        assert_refused(report, "gpu_lease", "gpu_lease_busy")
+        assert not lease.released  # nothing was stolen
+
+
+def test_a_run_that_loads_no_local_model_may_leave_its_gpu_ids_empty(project_tmp: Path) -> None:
+    root = make_root(project_tmp)
+    run_binding = binding(run_kind="generation_batch_measure", groups=(), gpu_ids=None)
+    profile = write_profile(
+        root, run_kind="generation_batch_measure", artifact_groups=[], gpu={"gpu_ids": []}
+    )
+    assert rows(run(root, profile, run_binding))["binding"].status == "pass"
+
+
+def test_runtime_gpu_ids_reads_the_managed_sections_of_the_named_groups(
+    project_tmp: Path,
+) -> None:
+    root = make_root(project_tmp)
+    _copy_profiles(root, EDITOR_PROFILE, VLM_PROFILE, EXTERNAL_PROFILE)
+    ids = gpu_preflight.runtime_gpu_ids
+    assert ids(root, (SAM_PROFILE,), ("sam3",)) == (0,)
+    assert ids(root, (VLM_PROFILE,), ("vlm_qwen_gguf",)) == (2,)
+    assert ids(root, (EDITOR_PROFILE,), ("editor_local",)) == (1,)
+    # Only the groups the run names count, and several profiles are united and sorted.
+    assert ids(root, (VLM_PROFILE,), ("sam3", "editor_local")) == ()
+    assert ids(root, (VLM_PROFILE, EDITOR_PROFILE, SAM_PROFILE), ("vlm_qwen_gguf",)) == (2,)
+    assert ids(root, (EDITOR_PROFILE, SAM_PROFILE, VLM_PROFILE), ("sam3", "editor_local")) == (
+        0,
+        1,
+    )
+    # An external VLM selects no local GPU; an unloadable profile is None (its own row explains).
+    assert ids(root, (EXTERNAL_PROFILE,), ("vlm_qwen_gguf",)) == ()
+    assert ids(root, ("configs/absent.yaml",), ("sam3",)) is None
+
+
+def test_a_group_verified_in_one_profile_and_not_checked_in_another_is_not_a_pass(
+    project_tmp: Path,
+) -> None:
+    root = make_root(project_tmp)
+    seen: list[Any] = []
+
+    def verify(resolved: Any, _hashed: bool) -> str:
+        seen.append(resolved)
+        if len(seen) == 2:
+            raise NotCheckedError("segmentation is an external service")
+        return "snapshot verified"
+
+    profile = write_profile(root, runtime_profiles=[SAM_PROFILE, TF32_PROFILE])
+    both = binding(runtime_profiles=(SAM_PROFILE, TF32_PROFILE))
+    report = run(root, profile, both, Doubles(verify=verify))
+    item = rows(report)["artifacts:sam3"]
+    assert item.status == "not_checked", report.render()
+    assert "partly checked" in item.detail and "snapshot verified" in item.detail
+    assert "external service" in item.detail
+
+
+def test_an_unreadable_output_or_key_file_becomes_a_failed_row_not_a_traceback(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = make_root(project_tmp)
+    (root / "runs" / "preflight" / "out.jsonl").mkdir(parents=True)
+    original_iterdir = Path.iterdir
+
+    def denied(self: Path) -> Any:
+        if self.name == "out.jsonl":
+            raise PermissionError("access denied")
+        return original_iterdir(self)
+
+    monkeypatch.setattr(Path, "iterdir", denied)
+    report = run(root, write_profile(root), binding())
+    assert_refused(report, "outputs", "output_unreadable")
+
+    key = root / ".secrets" / "hf.key"
+    key.parent.mkdir(parents=True)
+    key.write_text("dummy", encoding="utf-8")
+    original_is_file = Path.is_file
+
+    def hidden(self: Path) -> bool:
+        if self.name == "hf.key":
+            raise PermissionError("access denied")
+        return original_is_file(self)
+
+    monkeypatch.setattr(Path, "is_file", hidden)
+    resolved = SimpleNamespace(credential_paths={CREDENTIAL: key})
+    loaded = SimpleNamespace(profile=SimpleNamespace(required_credentials=(CREDENTIAL,)))
+    item = gpu_preflight._check_credentials(loaded, [resolved])  # type: ignore[arg-type]
+    assert item.status == "fail" and "credential_missing" in item.detail

@@ -39,7 +39,12 @@ from uuid import uuid4
 
 import yaml
 
-from image_correction.gpu_preflight import RunBinding, add_preflight_argument, enforce_preflight
+from image_correction.gpu_preflight import (
+    RunBinding,
+    add_preflight_argument,
+    enforce_preflight,
+    runtime_gpu_ids,
+)
 from image_correction.vlm_runtime import VlmStageRole
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -408,6 +413,9 @@ def command_stages(args: argparse.Namespace) -> int:
             (config.relative_to(ROOT).as_posix(),),
             (out.relative_to(ROOT).as_posix(),),
             groups=("vlm_qwen_gguf",),
+            gpu_ids=runtime_gpu_ids(
+                ROOT, (config.relative_to(ROOT).as_posix(),), ("vlm_qwen_gguf",)
+            ),
         ),
     )
     if refused is not None:

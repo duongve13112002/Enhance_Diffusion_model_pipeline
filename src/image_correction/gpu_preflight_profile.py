@@ -44,6 +44,11 @@ ArtifactCheck = Literal["full", "size_and_manifest"]
 SmiRequirement = Literal["required", "optional"]
 
 _NAME: Final = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+# Protocol-bound: the loader's credential keys (config.load_runtime_settings) include
+# ``editor_route:<service id>`` and ``openai_images_route:<route id>``, and the ids may hold
+# ``. : -`` and capitals, so every key the loader can produce is requirable; a name the
+# runtime profile does not configure fails as ``credential_not_configured``, never silently.
+_CREDENTIAL_NAME: Final = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,191}$")
 _PROCESS: Final = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._ -]{0,127}$")
 
 
@@ -98,7 +103,7 @@ class PreflightProfile(_Model):
     artifact_check: ArtifactCheck
     outputs: tuple[ProjectRelativePath, ...]
     # Names of the runtime profile's credential files whose existence (never content) is needed.
-    required_credentials: tuple[Annotated[StrictStr, Field(pattern=_NAME.pattern)], ...]
+    required_credentials: tuple[Annotated[StrictStr, Field(pattern=_CREDENTIAL_NAME.pattern)], ...]
     gpu: GpuSettings
 
     model_config = ConfigDict(

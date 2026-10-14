@@ -49,7 +49,6 @@ EXIT_REFUSED: Final = 2
 PRECISION_OWNER_CALL: Final = "initialize_owned_torch_precision"
 # Protocol-bound: the fixed vendor tool name; the profile decides whether it is required.
 NVIDIA_SMI: Final = "nvidia-smi"
-_UNKNOWN_FIELD: Final = "[N/A]"
 
 
 @dataclass(frozen=True, slots=True)
@@ -138,6 +137,8 @@ class RunBinding:
     outputs: tuple[str, ...] = ()
     # Groups this invocation needs (None: the run kind's whole set may be listed, none forced).
     groups: tuple[ArtifactGroup, ...] | None = None
+    # The GPUs this invocation really uses (``runtime_gpu_ids``); required (None is refused) for
+    # a local-GPU run kind, where it is compared with the preflight profile's list.
     gpu_ids: tuple[int, ...] | None = None
     # The entry point's own resume flag; ``resume_identity`` is its definition of "the same
     # run" for an existing output (reason string when it is not, None when it is).
@@ -180,7 +181,8 @@ def query_nvidia_smi(timeout_seconds: float) -> SmiSnapshot:
     if executable is None:
         raise SmiUnavailableError("nvidia-smi was not found on PATH")
 
-    def run(arguments: list[str]) -> list[list[str]]:
+    def run(arguments: list[str], columns: tuple[str, ...]) -> list[list[str]]:
+        # The last column (a process name) may hold a comma; it stays whole.
         try:
             completed = subprocess.run(
                 [executable, *arguments, "--format=csv,noheader,nounits"],
@@ -195,7 +197,7 @@ def query_nvidia_smi(timeout_seconds: float) -> SmiSnapshot:
         if completed.returncode != 0:
             raise SmiUnavailableError(f"nvidia-smi exited with {completed.returncode}")
         return [
-            [cell.strip() for cell in line.split(",")]
+            [cell.strip() for cell in line.split(",", maxsplit=len(columns) - 1)]
             for line in completed.stdout.splitlines()
             if line.strip()
         ]
@@ -203,11 +205,13 @@ def query_nvidia_smi(timeout_seconds: float) -> SmiSnapshot:
     try:
         gpus = tuple(
             GpuState(int(row[0]), row[1], int(float(row[2])))
-            for row in run(["--query-gpu=index,uuid,memory.used"])
+            for row in run(["--query-gpu=index,uuid,memory.used"], ("index", "uuid", "memory"))
         )
         processes = tuple(
             ResidentProcess(row[0], row[1], row[2])
-            for row in run(["--query-compute-apps=gpu_uuid,pid,process_name"])
+            for row in run(
+                ["--query-compute-apps=gpu_uuid,pid,process_name"], ("gpu_uuid", "pid", "name")
+            )
         )
     except (IndexError, ValueError):
         raise SmiUnavailableError("nvidia-smi output could not be parsed") from None
@@ -241,7 +245,9 @@ def _probe_lease(directory: Path, gpu_ids: tuple[int, ...]) -> None:
     manager = GpuLeaseManager(
         GpuLeasePolicy("dedicated", directory, None, label=DEFAULT_LEASE_LABEL)
     )
-    manager.acquire(gpu_ids).release()
+    # The context manager releases on every path, an interrupt included.
+    with manager.acquire(gpu_ids):
+        pass
 
 
 _VERIFY_FILE_LOCK = threading.Lock()
@@ -389,6 +395,47 @@ def _verify_vlm_qwen_gguf(resolved: ResolvedRuntimeSettings, hashed: bool) -> st
     return f"Qwen GGUF and projector pair ({_hash_note(hashed)})"
 
 
+def _group_gpu_ids(resolved: ResolvedRuntimeSettings, group: str) -> set[int]:
+    settings = resolved.settings
+    if group == "sam3":
+        segmentation = settings.segmentation
+        if segmentation is not None and segmentation.deployment_mode == "managed_local":
+            return set(segmentation.gpu_ids or ())
+    elif group == "editor_local":
+        return {
+            index
+            for _name, local in _local_editors(resolved)
+            if local.deployment_mode == "managed_local"
+            for index in local.gpu_ids or ()
+        }
+    elif group == "vlm_qwen_gguf":
+        vision = settings.vision
+        if vision is not None:
+            # Empty unless the VLM is managed_local on CUDA (the production placement rule).
+            return {index for group_ids in vision.replica_device_groups() for index in group_ids}
+    return set()
+
+
+def runtime_gpu_ids(
+    project_root: str | Path, runtime_profiles: Sequence[str], groups: Sequence[str]
+) -> tuple[int, ...] | None:
+    """The GPUs the managed local sections of ``groups`` use in these runtime profiles.
+
+    Entry points pass the result as ``RunBinding.gpu_ids``. ``None`` when a profile does not
+    load (its ``runtime_profile:<p>`` row names why); external sections contribute nothing.
+    """
+
+    found: set[int] = set()
+    try:
+        for name in runtime_profiles:
+            resolved = load_runtime_settings(name, Path(project_root))
+            for group in groups:
+                found |= _group_gpu_ids(resolved, group)
+    except (ConfigurationError, ValueError, OSError, ProjectPathError):
+        return None
+    return tuple(sorted(found))
+
+
 DEFAULT_GROUP_VERIFIERS: Final[Mapping[str, GroupVerifier]] = {
     "sam3": _verify_sam3,
     "editor_local": _verify_editor_local,
@@ -451,6 +498,21 @@ def _check_binding(
         problems.append(f"artifact_groups lack {sorted(missing)}, which this run needs")
     if not spec.local_gpu and profile.gpu.gpu_ids:
         problems.append("gpu.gpu_ids must be empty for a run with no local model")
+    if spec.local_gpu:
+        needs_gpu = (
+            bool(binding.groups) if binding.groups is not None else bool(profile.artifact_groups)
+        )
+        if binding.gpu_ids is None:
+            problems.append(
+                "the entry point did not declare the GPUs it runs on, so the lease and "
+                "resident-process checks could not be bound to them"
+            )
+        elif needs_gpu and not (binding.gpu_ids and profile.gpu.gpu_ids):
+            problems.append(
+                "gpu_ids are empty for a run that loads a local model (profile "
+                f"{list(profile.gpu.gpu_ids)}, run {list(binding.gpu_ids)}); the lease and "
+                "resident-process checks would not run"
+            )
     if binding.gpu_ids is not None and set(binding.gpu_ids) != set(profile.gpu.gpu_ids):
         problems.append(
             f"gpu_ids differ (profile {list(profile.gpu.gpu_ids)}, run {list(binding.gpu_ids)})"
@@ -458,7 +520,14 @@ def _check_binding(
     if problems:
         results.append(_fail("binding", "binding_mismatch", "; ".join(problems)))
     else:
-        results.append(CheckResult("binding", "pass", "profile matches what this run starts"))
+        results.append(
+            CheckResult(
+                "binding",
+                "pass",
+                "profile agrees with the binding the caller declared "
+                "(the standalone script derives its binding from the profile)",
+            )
+        )
     return results
 
 
@@ -577,8 +646,12 @@ def _check_artifacts(
                     "no listed runtime profile configures it",
                 )
             )
-        elif all(item.startswith("not checked") for item in details):
-            results.append(CheckResult(label, "not_checked", "; ".join(details)))
+        elif any(item.startswith("not checked") for item in details):
+            # Partly verified is not verified: the row says so instead of passing.
+            note = (
+                "partly checked: " if not all(i.startswith("not checked") for i in details) else ""
+            )
+            results.append(CheckResult(label, "not_checked", note + "; ".join(details)))
         else:
             results.append(CheckResult(label, "pass", "; ".join(details)))
     return results
@@ -668,9 +741,13 @@ def _check_outputs(
         except ProjectPathError as error:
             problems.append(f"output_path_refused: {name!r}: {error}")
             continue
-        if not target.exists() and not target.is_symlink():
-            continue
-        if target.is_dir() and not any(target.iterdir()):
+        try:
+            if not target.exists() and not target.is_symlink():
+                continue
+            if target.is_dir() and not any(target.iterdir()):
+                continue
+        except OSError as error:
+            problems.append(f"output_unreadable: {name!r}: {error}")
             continue
         if not binding.resume:
             problems.append(f"output_not_fresh: {name!r} exists and is not empty")
@@ -700,7 +777,11 @@ def _check_credentials(
             continue
         for path in located:
             # Existence only: the content of a key file is never opened.
-            if not path.is_file():
+            try:
+                present = path.is_file()
+            except OSError:
+                present = False
+            if not present:
                 problems.append(f"credential_missing: {name}")
                 break
     if problems:
@@ -754,12 +835,15 @@ def _check_gpu(
                 f"(limit {gpu.max_used_memory_mib})"
             )
     for process in snapshot.processes:
-        if process.gpu_uuid not in selected or process.name == _UNKNOWN_FIELD:
+        if process.gpu_uuid not in selected:
             continue
-        base = PurePosixPath(process.name.replace("\\", "/")).name.casefold()
-        if base not in allowed:
+        # Fail closed: a name the driver does not report ("[N/A]", empty) is never allowed.
+        reported = process.name.strip()
+        known = bool(reported) and not reported.startswith("[")
+        base = PurePosixPath(reported.replace("\\", "/")).name.casefold() if known else reported
+        if not known or base not in allowed:
             problems.append(
-                f"gpu_process_resident: pid {process.pid} {base} on GPU "
+                f"gpu_process_resident: pid {process.pid} {base or '<no name>'} on GPU "
                 f"{selected[process.gpu_uuid].index}"
             )
     if problems:

@@ -18,7 +18,12 @@ import yaml
 from PIL import Image
 
 from image_correction.config import load_runtime_settings
-from image_correction.gpu_preflight import RunBinding, add_preflight_argument, enforce_preflight
+from image_correction.gpu_preflight import (
+    RunBinding,
+    add_preflight_argument,
+    enforce_preflight,
+    runtime_gpu_ids,
+)
 from image_correction.prompt_segments import segment_prompt
 from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
 from image_correction.requirement_planner import (
@@ -391,6 +396,9 @@ def command_run(args: argparse.Namespace) -> int:
             (config.relative_to(ROOT).as_posix(),),
             ((output_root / args.label).relative_to(ROOT).as_posix(),),
             groups=("vlm_qwen_gguf",),
+            gpu_ids=runtime_gpu_ids(
+                ROOT, (config.relative_to(ROOT).as_posix(),), ("vlm_qwen_gguf",)
+            ),
         ),
     )
     if refused is not None:

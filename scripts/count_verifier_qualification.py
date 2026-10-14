@@ -173,7 +173,7 @@ def command_run(args: argparse.Namespace) -> int:
         run_qualification,
         write_report,
     )
-    from image_correction.gpu_preflight import RunBinding, enforce_preflight
+    from image_correction.gpu_preflight import RunBinding, enforce_preflight, runtime_gpu_ids
     from image_correction.visual_composition import qwen_visual_verifier_from_settings
 
     if not args.confirm_live:
@@ -195,6 +195,8 @@ def command_run(args: argparse.Namespace) -> int:
                 f"--route {args.route} is not the configured count_verification.route {configured}"
             )
         # Step 1 of every GPU run (decision 337(2)): before any server start or paid call.
+        # The GPUs are the profile's own managed sections for the route's groups.
+        route_groups = _ROUTE_GROUPS.get(args.route, ())
         refused = enforce_preflight(
             args.project_root,
             args.preflight_profile,
@@ -202,7 +204,8 @@ def command_run(args: argparse.Namespace) -> int:
                 "count_verifier_qualification",
                 (args.config,),
                 (args.output,),
-                groups=_ROUTE_GROUPS.get(args.route, ()),  # type: ignore[arg-type]
+                groups=route_groups,  # type: ignore[arg-type]
+                gpu_ids=runtime_gpu_ids(args.project_root, (args.config,), route_groups),
             ),
         )
         if refused is not None:
