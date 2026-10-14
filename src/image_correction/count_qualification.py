@@ -123,6 +123,7 @@ from image_correction.paths import ProjectPathError, ProjectPaths
 from image_correction.preservation_calibration import clopper_pearson_upper
 from image_correction.sam3_contracts import SamThresholds
 from image_correction.sam_count_route import (
+    CONCEPT_COPY_RULE,
     SAM_CONCEPT_REVISION,
     SAM_COUNT_RULE,
     ConceptClient,
@@ -138,6 +139,7 @@ from image_correction.sam_count_route import (
     concept_source,
     count_on_image,
     english_concept,
+    guarded_counts,
     record_sha256,
     sam_reading,
 )
@@ -1124,6 +1126,7 @@ class CountQualificationReport(_Model):
         sam_route = kind == "sam"
         agreement_route = kind == "agreement"
         order = _agreement_members(self.route, self.members) if agreement_route else ()
+        guard = _route_copy_guard(self.route, kind)
         if not agreement_route and self.members is not None:
             raise ValueError("only an agreement report names member reports")
         for trial, row in zip(trials, self.rows, strict=True):
@@ -1161,8 +1164,8 @@ class CountQualificationReport(_Model):
             if (
                 (row.sam is not None) != sam_route
                 or (row.agreement is not None) != agreement_route
-                or (sam_route and not _sam_row_consistent(trial, row))
-                or (agreement_route and not _agreement_row_consistent(trial, row, order))
+                or (sam_route and not _sam_reading_consistent(trial, row.sam, row, guard))
+                or (agreement_route and not _agreement_row_consistent(trial, row, order, guard))
             ):
                 raise ValueError(f"row {row.case_id}.{row.index} is not its route's reading")
         revisions = (
@@ -1180,18 +1183,31 @@ class CountQualificationReport(_Model):
         return self
 
 
-def _sam_row_consistent(trial: Trial, row: TrialRow) -> bool:
-    """Whether a sam row's outcome, status and count are what its stored reading gives."""
+def _route_copy_guard(route: Mapping[str, Any], kind: object) -> int | None:
+    """The copy-guard distance of a report's sam route or sam agreement member."""
 
-    return _sam_reading_consistent(trial, row.sam, row)
+    if kind == "sam":
+        return copy_guard_distance(route["sam"])
+    if kind == "agreement":
+        members = route["agreement"]["members"]
+        return copy_guard_distance(members["sam"]) if "sam" in members else None
+    return None
 
 
 def _sam_reading_consistent(
-    trial: Trial, reading: SamTrialReading | None, row: TrialRow | MemberReading
+    trial: Trial,
+    reading: SamTrialReading | None,
+    row: TrialRow | MemberReading,
+    guard: int | None,
 ) -> bool:
+    """Whether a sam row's outcome, status and count are what its stored reading gives
+    under the route's copy guard (``None``: a route qualified before the guard)."""
+
     if reading is None:
         return False
     relative = trial.kind == "relative"
+    if guard is None and reading.concept_refusal == "sam_concept_untranslated":
+        return False
     if reading.phrase is None:
         # A refused concept makes no SAM query: no counts; a failed VLM call is a failed row.
         failed = reading.concept_refusal == "sam_concept_vlm_failed"
@@ -1209,12 +1225,17 @@ def _sam_reading_consistent(
     )
     if failure is not None:
         return row.outcome == "call_failed" and row.error_code == failure
-    status, count = sam_reading(
-        trial.claim,
-        trial.entity,
+    candidate, source = guarded_counts(
         _clean(reading.candidate),
-        relative=relative,
-        source=_clean(reading.source),
+        _clean(reading.source),
+        phrase=reading.phrase,
+        concept_source=reading.concept_source,
+        entity=trial.entity,
+        languages=claim_languages(trial.claim, (trial.entity,)),
+        max_distance=guard,
+    )
+    status, count = sam_reading(
+        trial.claim, trial.entity, candidate, relative=relative, source=source
     )
     return row.outcome == "answered" and (row.status, row.count) == (status, count)
 
@@ -1240,7 +1261,7 @@ def _agreement_members(
     return tuple(item.kind for item in members)
 
 
-def _member_consistent(trial: Trial, member: MemberReading) -> bool:
+def _member_consistent(trial: Trial, member: MemberReading, guard: int | None) -> bool:
     """A member reading is its route's: a sam member by its stored counts, a vlm or claude
     member by one prompted call (a failed call carries no prompt digest or reading)."""
 
@@ -1248,7 +1269,9 @@ def _member_consistent(trial: Trial, member: MemberReading) -> bool:
     if answered != (member.error_code is None) or answered != (member.status is not None):
         return False
     if member.kind == "sam":
-        return member.prompt_sha256 is None and _sam_reading_consistent(trial, member.sam, member)
+        return member.prompt_sha256 is None and _sam_reading_consistent(
+            trial, member.sam, member, guard
+        )
     return (
         member.sam is None
         and answered == (member.prompt_sha256 is not None)
@@ -1291,11 +1314,13 @@ def agreement_reading(
     return "answered", None, RequirementStatus.UNVERIFIABLE, None
 
 
-def _agreement_row_consistent(trial: Trial, row: TrialRow, order: tuple[MemberKind, ...]) -> bool:
+def _agreement_row_consistent(
+    trial: Trial, row: TrialRow, order: tuple[MemberKind, ...], guard: int | None
+) -> bool:
     reading = row.agreement
     if reading is None or tuple(item.kind for item in reading.members) != order:
         return False
-    if not all(_member_consistent(trial, item) for item in reading.members):
+    if not all(_member_consistent(trial, item, guard) for item in reading.members):
         return False
     outcome, code, status, count = agreement_reading(trial, reading.members)
     latency = sum(item.latency_seconds for item in reading.members)
@@ -1621,8 +1646,32 @@ def sam_route_identity(settings: RuntimeSettings) -> dict[str, Any]:
             "prompt_revision": SAM_CONCEPT_REVISION,
             "prompt_sha256": concept_prompt_sha256(),
             "translator": _translator_identity(settings),
+            "copy_guard": {
+                "rule": CONCEPT_COPY_RULE,
+                "max_distance": block.sam.concept_copy_max_distance,
+            },
         },
     }
+
+
+def copy_guard_distance(sam_identity: Mapping[str, Any]) -> int | None:
+    """The copy-guard distance a sam route identity names; ``None`` for a route qualified
+    before the guard (its readings are judged without it, and never by a guarded route)."""
+
+    concept = sam_identity.get("concept")
+    guard = concept.get("copy_guard") if isinstance(concept, Mapping) else None
+    if guard is None:
+        return None
+    distance = guard.get("max_distance") if isinstance(guard, Mapping) else None
+    if (
+        not isinstance(guard, Mapping)
+        or set(guard) != {"rule", "max_distance"}
+        or guard.get("rule") != CONCEPT_COPY_RULE
+        or type(distance) is not int
+        or distance < 0
+    ):
+        raise ValueError("a sam route names its concept copy guard as {rule, max_distance}")
+    return distance
 
 
 def _member_identity(settings: RuntimeSettings, kind: str) -> dict[str, Any]:
@@ -1796,8 +1845,25 @@ class CountReading:
 
 
 @dataclass(frozen=True, slots=True)
+class QualifiedSam:
+    """The SAM counter a ``sam`` route or agreement member was qualified with: the count
+    identity every SAM answer is held to, the digest of the concept's translating VLM and
+    the concept copy-guard distance (``None`` only for a route qualified before the guard)."""
+
+    identity: SamCountIdentity
+    translator_sha256: str
+    copy_max_distance: int | None
+
+
+@dataclass(frozen=True, slots=True)
 class QualifiedCountRoute:
-    """The verified, passing qualification of the configured route, held for F4 at use."""
+    """The verified, passing qualification of the configured route, held for F4 at use.
+
+    ``provider_id`` and ``model_id`` are the reader of a ``vlm`` or ``claude`` route; a
+    ``sam`` or ``agreement`` route names its kind and rule there (it has no single reader).
+    ``member_readers`` are an agreement's vlm and claude members ``(kind, provider, model)``
+    and ``sam`` the SAM counter of a ``sam`` route or member.
+    """
 
     report_sha256: str
     route_sha256: str
@@ -1807,6 +1873,60 @@ class QualifiedCountRoute:
     kinds: tuple[QualifiedKind, ...]
     # Decision 317(2): the claim-grammar language sets the report's trials read in.
     language_sets: frozenset[frozenset[str]]
+    member_readers: tuple[tuple[str, str, str], ...] = ()
+    sam: QualifiedSam | None = None
+    # Route ``agreement`` only: its two member kinds, sorted.
+    agreement_members: tuple[str, ...] = ()
+
+    def counters(self) -> tuple[str, ...]:
+        """The counters whose readings attest: the route, or the agreement's two members
+        (none for an agreement that does not name two distinct members: it never attests)."""
+
+        if self.route_kind == "agreement":
+            members = self.agreement_members
+            return members if len(members) == 2 and len(set(members)) == 2 else ()
+        return (self.route_kind,)
+
+    def reader_admits(self, counter: str, provenance: CallProvenance, kind: str) -> bool:
+        """Whether one vlm or claude call (the route's or a member's) is the qualified
+        reader's: its provider and model, no escalation, and the kind's F4 prompt revision
+        (``KIND_REVISIONS``)."""
+
+        if counter in VERIFIER_CALL_ROUTES and counter == self.route_kind:
+            reader: tuple[str, str] | None = (self.provider_id, self.model_id)
+        else:
+            reader = next(((p, m) for k, p, m in self.member_readers if k == counter), None)
+        return (
+            reader is not None
+            and counter in VERIFIER_CALL_ROUTES
+            and provenance.verifier_provider_id == reader[0]
+            and provenance.verifier_model_id == reader[1]
+            and provenance.escalation is None
+            and provenance.prompt_revision == KIND_REVISIONS.get(kind)
+        )
+
+    def readings_admitted(self, readings: Iterable[CountReading]) -> bool:
+        """Whether every attested reading lies inside the route's qualified kinds: kind
+        measured, total 1 up to its qualified maximum, a measured language set (317(2)).
+        No reading admits nothing."""
+
+        values = tuple(readings)
+        qualified: dict[str, QualifiedKind] = {item.kind: item for item in self.kinds}
+        if not values:
+            return False
+        for reading in values:
+            if not isinstance(reading, CountReading):
+                return False
+            item = qualified.get(reading.kind)
+            observed = reading.observed
+            if (
+                item is None
+                or type(observed) is not int
+                or not 1 <= observed <= item.max_count
+                or not self.language_admitted(reading.text, reading.entities)
+            ):
+                return False
+        return True
 
     def admits(self, provenance: CallProvenance, readings: Iterable[CountReading]) -> bool:
         """Whether every attested reading lies inside the qualification.
@@ -1890,8 +2010,33 @@ def verified_route(settings: RuntimeSettings, project_paths: ProjectPaths) -> Qu
     if not report.passed:
         raise CountQualificationError("the report verdict is failed")
     # The reader whose call provenance the attested rows must carry: the verifier for vlm,
-    # the count model for claude (each equal field by field to the configured route).
-    provider_id, model_id = reader_identity(comparable_route(report))
+    # the count model for claude (each equal field by field to the configured route). A sam
+    # or agreement route has no single reader: it names its kind and rule instead, and holds
+    # its members' readers and its SAM counter (equal to the report's, compared above).
+    route = comparable_route(report)
+    members: tuple[str, ...] = ()
+    if kind in VERIFIER_CALL_ROUTES:
+        provider_id, model_id = reader_identity(route)
+        named: dict[str, Any] = {}
+    elif kind == "sam":
+        provider_id, model_id = "sam", SAM_COUNT_RULE
+        named = {"sam": route["sam"]}
+    else:
+        provider_id, model_id = "agreement", AGREEMENT_RULE
+        named = dict(route["agreement"]["members"])
+        members = tuple(sorted(named))
+    readers = tuple(
+        (member, *reader_identity({"kind": member, member: identity}))
+        for member, identity in sorted(named.items())
+        if member in VERIFIER_CALL_ROUTES
+    )
+    sam: QualifiedSam | None = None
+    if "sam" in named:
+        sam = QualifiedSam(
+            identity=sam_count_identity(settings),
+            translator_sha256=identity_digest(deep_thaw(named["sam"]["concept"]["translator"])),
+            copy_max_distance=copy_guard_distance(named["sam"]),
+        )
     return QualifiedCountRoute(
         report_sha256=block.report_sha256,
         route_sha256=report.route_sha256,
@@ -1905,6 +2050,9 @@ def verified_route(settings: RuntimeSettings, project_paths: ProjectPaths) -> Qu
             for item in report.summary.kinds
         ),
         language_sets=report_language_sets(report),
+        member_readers=readers,
+        sam=sam,
+        agreement_members=members,
     )
 
 
@@ -2481,6 +2629,7 @@ async def run_sam_qualification(
     sam_timeout = count_block.sam.timeout_seconds
     identity = sam_count_identity(settings)
     translator_sha256 = identity_digest(route["sam"]["concept"]["translator"])
+    guard = copy_guard_distance(route["sam"])
     job_id = f"count-qual-{block.set_sha256[:12]}"
 
     keys = tuple(
@@ -2499,6 +2648,7 @@ async def run_sam_qualification(
             vlm_identity_sha256=translator_sha256,
             owner_run_id=owner_run_id,
             timeout_seconds=float(concept_timeout),
+            copy_max_distance=guard,
         )
 
     converted = [key for key in keys if concept_source(key[1]) == "vlm_english_v1"]
@@ -2604,12 +2754,21 @@ async def run_sam_qualification(
         if failure is not None:
             rows.append(_failed_row(trial, failure, latency, reading))
             continue
+        guarded_candidate, guarded_source = guarded_counts(
+            clean_count(candidate),
+            clean_count(source),
+            phrase=concept.phrase,
+            concept_source=concept.concept_source,
+            entity=trial.entity,
+            languages=claim_languages(trial.claim, (trial.entity,)),
+            max_distance=guard,
+        )
         status, observation = sam_reading(
             trial.claim,
             trial.entity,
-            clean_count(candidate),
+            guarded_candidate,
             relative=trial.kind == "relative",
-            source=clean_count(source),
+            source=guarded_source,
         )
         rows.append(_row(trial, "answered", None, None, status, observation, latency, reading))
     thresholds = thresholds_of(block)
@@ -2658,6 +2817,7 @@ __all__ = [
     "QualificationSummary",
     "QualifiedCountRoute",
     "QualifiedKind",
+    "QualifiedSam",
     "RescoredFrom",
     "SamCountReading",
     "SamTrialReading",
@@ -2671,6 +2831,7 @@ __all__ = [
     "claude_route_identity",
     "combine_agreement",
     "comparable_route",
+    "copy_guard_distance",
     "load_report",
     "load_set",
     "qualification_settings",

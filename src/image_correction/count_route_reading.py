@@ -14,17 +14,27 @@ caller attests each reading with the same F4 functions as every other route
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final, Protocol
 
 from image_correction.count_qualification import CountKind, trial_request
 
 if TYPE_CHECKING:
+    from contextlib import AbstractContextManager
+
     from image_correction.claude_count_route import ClaudeCountReader
     from image_correction.correction_jobs import CorrectionJobStore
     from image_correction.editor_contracts import ImagePayload
+    from image_correction.sam_count_route import (
+        ConceptClient,
+        SamConceptRecord,
+        SamCountExecutor,
+        SamCountIdentity,
+        SamImageCount,
+    )
     from image_correction.verification_contracts import VerificationReport
     from image_correction.visual_verifier import VisualVerificationRequest
 
@@ -79,10 +89,27 @@ class CountRouteReading:
 
 
 @dataclass(frozen=True, slots=True)
-class CountRouteReadings:
-    """Every row read, or a closed refusal reason (then the readings never attest)."""
+class SamRouteReading:
+    """One row read by SAM (design 4, 4a): the SAM identity the reader held, the row's
+    English concept, and the clean-or-not CANDIDATE (and, relative, SOURCE) count records.
+    No record when the concept was refused (no SAM query is made then)."""
 
-    readings: tuple[CountRouteReading, ...]
+    row: CountRouteRow
+    identity: SamCountIdentity
+    concept: SamConceptRecord
+    candidate: SamImageCount | None
+    source: SamImageCount | None
+
+
+@dataclass(frozen=True, slots=True)
+class CountRouteReadings:
+    """Every row read, or a closed refusal reason (then the readings never attest).
+
+    An agreement holds each member's readings (a ``vlm`` member reads in the job's own
+    verification, so it has none here).
+    """
+
+    readings: tuple[CountRouteReading | SamRouteReading, ...]
     refusal: str | None = None
 
     def __post_init__(self) -> None:
@@ -293,17 +320,225 @@ class ClaudeCountRouteReader:
         return CountRouteReadings(tuple(readings))
 
 
+class SamCountRouteReader:
+    """The ``sam`` route (design 4, 4a; 316(5)): SAM 3 counts of each row's English concept.
+
+    Two phases, one heavy model at a time: first each distinct (ENTITY text, claim
+    language set) gets its concept (verbatim for an exactly-English claim, otherwise one
+    ``SAM_CONCEPT_EN_V01`` call in one owned VLM context, released on exit); then one
+    contract-0.2 request counts every accepted concept on the CANDIDATE, and one more on the
+    SOURCE when a relative row needs it. Every SAM answer is held to the qualified identity
+    (``count_on_image``). A failed concept call or SAM call is ``count_route_call_failed``;
+    a refused concept (the copy guard's included) or an unclean count is a measured reading
+    that never attests.
+    """
+
+    def __init__(
+        self,
+        *,
+        identity: SamCountIdentity,
+        translator_sha256: str,
+        executor: SamCountExecutor | None,
+        concept_client: Callable[[], AbstractContextManager[ConceptClient]] | None,
+        timeout_seconds: float,
+        concept_timeout_seconds: float,
+        copy_max_distance: int | None,
+    ) -> None:
+        self._identity = identity
+        self._translator = translator_sha256
+        self._executor = executor
+        self._concept_client = concept_client
+        self._timeout = float(timeout_seconds)
+        self._concept_timeout = float(concept_timeout_seconds)
+        self._copy_max_distance = copy_max_distance
+
+    @property
+    def route_kind(self) -> str:
+        return "sam"
+
+    async def read(
+        self,
+        *,
+        job_id: str,
+        service_id: str,
+        rows: Sequence[CountRouteRow],
+        source: ImagePayload,
+        candidate: ImagePayload,
+        planner_provider_id: str,
+        planner_model_id: str,
+        allow_cloud: bool,
+        deadline_monotonic: float | None = None,
+    ) -> CountRouteReadings:
+        del planner_provider_id, planner_model_id, allow_cloud  # Local counter, no planner.
+        items = tuple(rows)
+        if not items:
+            return CountRouteReadings((), COUNT_ROUTE_ROW_UNMEASURED)
+        return await asyncio.to_thread(
+            self._read, job_id, service_id, items, source, candidate, deadline_monotonic
+        )
+
+    def _read(
+        self,
+        job_id: str,
+        service_id: str,
+        rows: tuple[CountRouteRow, ...],
+        source: ImagePayload,
+        candidate: ImagePayload,
+        deadline_monotonic: float | None,
+    ) -> CountRouteReadings:
+        from image_correction.count_claims import claim_languages
+        from image_correction.count_qualification import SAM_FAILED_CALLS
+        from image_correction.sam_count_route import (
+            concept_source,
+            count_on_image,
+            english_concept,
+        )
+
+        keys = {row: (row.entity, claim_languages(row.text, (row.entity,))) for row in rows}
+        owner = (
+            "count-route-concept."
+            + hashlib.sha256(
+                "\x00".join((job_id, service_id, candidate.descriptor.sha256)).encode("utf-8")
+            ).hexdigest()[:40]
+        )
+        concepts: dict[tuple[str, frozenset[str]], SamConceptRecord] = {}
+
+        def concept_of(key: tuple[str, frozenset[str]], client: ConceptClient | None) -> None:
+            concepts[key] = english_concept(
+                job_id=job_id,
+                entity=key[0],
+                languages=key[1],
+                client=client,
+                vlm_identity_sha256=self._translator,
+                owner_run_id=owner,
+                timeout_seconds=self._concept_timeout,
+                copy_max_distance=self._copy_max_distance,
+            )
+
+        distinct = tuple(dict.fromkeys(keys.values()))
+        converted = [key for key in distinct if concept_source(key[1]) == "vlm_english_v1"]
+        for key in distinct:
+            if key not in converted:
+                concept_of(key, None)  # verbatim: no call
+        if converted:
+            try:
+                if self._concept_client is None:
+                    raise RuntimeError("no concept client")
+                with self._concept_client() as client:
+                    for key in converted:
+                        concept_of(key, client)
+            except Exception:  # The VLM could not start or stop: every unread concept fails.
+                for key in converted:
+                    if key not in concepts:
+                        concept_of(key, None)
+
+        def counts(image: ImagePayload, role: str, phrases: list[str]) -> dict[str, SamImageCount]:
+            if not phrases:
+                return {}
+            records = count_on_image(
+                executor=self._executor,
+                identity=self._identity,
+                request_id=route_request_id(
+                    job_id, service_id, candidate.descriptor.sha256, f"sam-{role}"
+                ),
+                image_id=f"count-route-{role}.{image.descriptor.sha256[:24]}",
+                image_sha256=image.descriptor.sha256,
+                image_bytes=image.data,
+                width=image.descriptor.size.width,
+                height=image.descriptor.size.height,
+                phrases=phrases,
+                timeout_seconds=self._timeout,
+                deadline_monotonic=deadline_monotonic,
+            )
+            return {record.phrase: record for record in records}
+
+        def phrases(relative_only: bool) -> list[str]:
+            named = (
+                concepts[keys[row]].phrase
+                for row in rows
+                if not relative_only or row.kind == "relative"
+            )
+            return list(dict.fromkeys(item for item in named if item is not None))
+
+        on_candidate = counts(candidate, "candidate", phrases(False))
+        on_source = counts(source, "source", phrases(True))
+        readings: list[CountRouteReading | SamRouteReading] = []
+        failed = any(item.refusal == "sam_concept_vlm_failed" for item in concepts.values())
+        for row in rows:
+            concept = concepts[keys[row]]
+            phrase = concept.phrase
+            found = None if phrase is None else on_candidate.get(phrase)
+            counted = None if phrase is None or row.kind != "relative" else on_source.get(phrase)
+            failed = failed or any(
+                item is not None and item.status in SAM_FAILED_CALLS for item in (found, counted)
+            )
+            readings.append(SamRouteReading(row, self._identity, concept, found, counted))
+        return CountRouteReadings(tuple(readings), COUNT_ROUTE_CALL_FAILED if failed else None)
+
+
+class AgreementCountRouteReader:
+    """The ``agreement`` route (design 5): each member reader reads every row, in turn.
+
+    A ``vlm`` member has no reader here (it reads in the job's own verification). A member
+    refusal stops the reading with that member's reason (a partial pair never attests).
+    """
+
+    def __init__(self, members: Sequence[CountRouteReader]) -> None:
+        kinds = [item.route_kind for item in members]
+        if not 1 <= len(kinds) <= 2 or len(set(kinds)) != len(kinds) or "vlm" in kinds:
+            raise ValueError("agreement member readers are one or two distinct non-vlm readers")
+        self._members = tuple(members)
+
+    @property
+    def route_kind(self) -> str:
+        return "agreement"
+
+    async def read(
+        self,
+        *,
+        job_id: str,
+        service_id: str,
+        rows: Sequence[CountRouteRow],
+        source: ImagePayload,
+        candidate: ImagePayload,
+        planner_provider_id: str,
+        planner_model_id: str,
+        allow_cloud: bool,
+        deadline_monotonic: float | None = None,
+    ) -> CountRouteReadings:
+        readings: list[CountRouteReading | SamRouteReading] = []
+        for member in self._members:
+            result = await member.read(
+                job_id=job_id,
+                service_id=service_id,
+                rows=rows,
+                source=source,
+                candidate=candidate,
+                planner_provider_id=planner_provider_id,
+                planner_model_id=planner_model_id,
+                allow_cloud=allow_cloud,
+                deadline_monotonic=deadline_monotonic,
+            )
+            readings.extend(result.readings)
+            if result.refusal is not None:
+                return CountRouteReadings(tuple(readings), result.refusal)
+        return CountRouteReadings(tuple(readings))
+
+
 __all__ = [
     "COUNT_ROUTE_CALL_FAILED",
     "COUNT_ROUTE_CLAUDE_BUDGET_REFUSED",
     "COUNT_ROUTE_CLOUD_FORBIDDEN",
     "COUNT_ROUTE_REASONS",
     "COUNT_ROUTE_ROW_UNMEASURED",
+    "AgreementCountRouteReader",
     "ClaudeCountRouteReader",
     "CountRouteReader",
     "CountRouteReading",
     "CountRouteReadings",
     "CountRouteRow",
+    "SamCountRouteReader",
+    "SamRouteReading",
     "candidate_payload",
     "route_request_id",
     "route_row_request",

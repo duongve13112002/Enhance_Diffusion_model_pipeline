@@ -133,7 +133,7 @@ Exit codes: 0 done, 1 unfinished or unresolved (rerun to resume), 2 refused (JSO
 
 ## Count-verifier qualification (R-073, decisions 308, 309)
 
-`scripts/count_verifier_qualification.py` qualifies the configured count route for `count_verification.use: attest` (R-256; this build qualifies route `vlm`, the Qwen observation-first verifier, and route `claude`, one labelled `primary_count_route` Claude call per claim; [rules](../docs/verification.md)):
+`scripts/count_verifier_qualification.py` qualifies the configured count route for `count_verification.use: attest` (R-256; route `vlm`, the Qwen observation-first verifier; route `claude`, one labelled `primary_count_route` Claude call per claim; route `sam`, English concepts then SAM 3 counts, with the concept copy guard of `sam.concept_copy_max_distance`; route `agreement`, combined from its members' reports with `combine`; [rules](../docs/verification.md)):
 
 `--project-root` goes before or after the subcommand.
 

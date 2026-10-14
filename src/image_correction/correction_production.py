@@ -135,6 +135,7 @@ from .owned_service_events import run_listener
 if TYPE_CHECKING:
     from image_correction.correction_review_operator import CountSelector
     from image_correction.count_route_reading import CountRouteReader
+    from image_correction.count_source_counter import SourceCounter
 
 # Protocol-bound: the correction API's liveness route stays reachable without the key.
 CORRECTION_PUBLIC_PATHS = frozenset({"/health/live"})
@@ -444,6 +445,7 @@ def correction_production_from_settings(
         resolved,
         pre_review_check=pre_review_check if flux_budget_routes or qwen_budget_routes else None,
     )
+    source_counter = _source_counter(resolved)
     runtime = DurableCorrectionRuntime(
         store=store,
         requirement_runtime=requirement_runtime,
@@ -453,7 +455,7 @@ def correction_production_from_settings(
             resolved, runtime, job, outcome, capability_ids
         ),
         automatic_authorizer=lambda job: _automatic_authorization(
-            composition, job.job_id, requirement_runtime
+            composition, job.job_id, requirement_runtime, source_counter
         ),
         automatic_placement_acceptor=(
             lambda job, outcome: _accept_automatic_placement(
@@ -605,26 +607,91 @@ def apply_production_app_extensions(context: ProductionAppContext) -> None:
 
 
 def _count_route_reader(resolved: ResolvedRuntimeSettings) -> CountRouteReader | None:
-    """R-256: the reader of an attesting ``claude`` count route, else ``None``.
+    """R-256: the reader of an attesting ``claude``, ``sam`` or ``agreement`` route, else
+    ``None`` (route ``vlm`` reads in the job's own verification).
 
-    Inert until a job reads (no credential, no request). Production readings name their
-    job directly (``verify_for_job``), so the request-to-job mapping is never consulted.
+    Inert until a job reads (no credential, no model start, no request). An agreement
+    reads with its non-vlm members' readers, in member order.
     """
 
     block = resolved.settings.count_verification
-    if block is None or block.route != "claude" or block.use != "attest":
+    if block is None or block.use != "attest" or block.route in ("vlm", "none"):
         return None
-    from image_correction.claude_count_route import claude_count_reader_from_settings
-    from image_correction.count_route_reading import ClaudeCountRouteReader
-
-    def unbound_job(_request: object) -> str:
-        raise CorrectionProductionError("count route readings name their job explicitly")
+    from image_correction.count_route_reading import AgreementCountRouteReader
 
     try:
-        reader = claude_count_reader_from_settings(resolved, job_id_of=unbound_job)
+        if block.route == "agreement":
+            members = [_member_reader(resolved, kind) for kind in block.counters() if kind != "vlm"]
+            return AgreementCountRouteReader(members)
+        return _member_reader(resolved, block.route)
     except ValueError as error:
-        raise CorrectionProductionError(f"claude count route is not composable: {error}") from None
-    return ClaudeCountRouteReader(reader)
+        raise CorrectionProductionError(
+            f"{block.route} count route is not composable: {error}"
+        ) from None
+
+
+def _member_reader(resolved: ResolvedRuntimeSettings, kind: str) -> CountRouteReader:
+    """One counter's production reader (``claude`` or ``sam``); ``ValueError`` otherwise."""
+
+    if kind == "claude":
+        from image_correction.claude_count_route import claude_count_reader_from_settings
+        from image_correction.count_route_reading import ClaudeCountRouteReader
+
+        def unbound_job(_request: object) -> str:
+            raise CorrectionProductionError("count route readings name their job explicitly")
+
+        # Production readings name their job directly (``verify_for_job``).
+        return ClaudeCountRouteReader(
+            claude_count_reader_from_settings(resolved, job_id_of=unbound_job)
+        )
+    if kind == "sam":
+        from image_correction.count_qualification import (
+            CountQualificationError,
+            copy_guard_distance,
+            sam_count_identity,
+            sam_route_identity,
+        )
+        from image_correction.count_route_reading import SamCountRouteReader
+        from image_correction.count_source_counter import verification_client_context
+        from image_correction.vlm_selection import identity_digest
+
+        sam = (
+            None
+            if resolved.settings.count_verification is None
+            else (resolved.settings.count_verification.sam)
+        )
+        if sam is None or sam.concept_timeout_seconds is None:
+            raise ValueError("count_verification.sam with concept_timeout_seconds is required")
+        try:
+            identity = sam_count_identity(resolved.settings)
+            route = sam_route_identity(resolved.settings)
+            translator = identity_digest(route["concept"]["translator"])
+            copy_max_distance = copy_guard_distance(route)
+        except CountQualificationError as error:
+            raise ValueError(str(error)) from None
+        return SamCountRouteReader(
+            identity=identity,
+            translator_sha256=translator,
+            # The configured segmentation service, one client per request (SAM on demand).
+            executor=_support_preview_executor(resolved),
+            concept_client=verification_client_context(resolved),
+            timeout_seconds=float(sam.timeout_seconds),
+            concept_timeout_seconds=float(sam.concept_timeout_seconds),
+            copy_max_distance=copy_max_distance,
+        )
+    raise ValueError(f"count counter {kind} has no production reader")
+
+
+def _source_counter(resolved: ResolvedRuntimeSettings) -> SourceCounter | None:
+    """Decision 317(3): method B's vlm or claude SOURCE counter under ``use: attest``."""
+
+    from image_correction.count_qualification import CountQualificationError
+    from image_correction.count_source_counter import source_counter_from_settings
+
+    try:
+        return source_counter_from_settings(resolved)
+    except (CountQualificationError, ValueError) as error:
+        raise CorrectionProductionError(f"source counter is not composable: {error}") from None
 
 
 def _preview_support_from_packet(
@@ -652,8 +719,13 @@ def _automatic_authorization(
     composition: CorrectionProductionComposition,
     job_id: str,
     requirement_runtime: RequirementAuditRuntime | None = None,
+    source_counter: SourceCounter | None = None,
 ) -> AutomaticAuthorizationResult:
-    """Production automatic-mode mint, shared with CPU contract tests (PM rule 2)."""
+    """Production automatic-mode mint, shared with CPU contract tests (PM rule 2).
+
+    ``source_counter`` is method B's vlm or claude SOURCE counter (``_source_counter``,
+    composed once with the runtime); without it such a counter records nothing.
+    """
     from .correction_review_operator import register_automatic_plan
 
     resolved = composition.resolved
@@ -669,6 +741,7 @@ def _automatic_authorization(
             if requirement_runtime is None or not _count_removal_enabled(resolved)
             else _count_selector(composition.runtime, requirement_runtime, job_id)
         ),
+        source_counter=source_counter,
     )
 
 

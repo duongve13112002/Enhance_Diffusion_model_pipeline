@@ -7,7 +7,9 @@ closed, each with a bound record:
   ``{en}`` the bound ENTITY text is the concept verbatim; otherwise the configured VLM
   converts it with the ``SAM_CONCEPT_EN_V01`` call (text only, strict JSON). Only a phrase
   ``concept_phrase`` accepts can be sent to SAM; every other outcome is a closed refusal and
-  no SAM query is made.
+  no SAM query is made. The copy guard (rule ``entity_copy_v1``, ``guarded_counts``) refuses
+  a converted phrase that copies a word of a claim that cannot be English, and keeps a copy
+  for a claim that may be English from attesting absence with a 0.
 - **Count** (``count_on_image``, rule ``sam_count_v1``): one contract-``0.2`` request per image
   with one ``selection: all`` query per concept, asking for ``max_count + 1`` candidates.
   ``detected`` with ``n <= max_count`` is a clean count ``n`` and ``not_detected`` a clean 0.
@@ -90,7 +92,14 @@ ConceptRefusal = Literal[
     "sam_concept_reply_invalid",
     "sam_concept_unavailable",
     "sam_concept_phrase_refused",
+    # The copy guard: the phrase is (nearly) a word of a non-English ENTITY text.
+    "sam_concept_untranslated",
 ]
+# Protocol-bound name of the concept copy guard (part of the sam route identity).
+CONCEPT_COPY_RULE: Final = "entity_copy_v1"
+# Protocol-bound part of rule entity_copy_v1: the letters of the shorter word an edit leaves
+# (a new value is a new rule revision; the distance itself is the profile's).
+_COPY_KEPT_LETTERS: Final = 2
 CONCEPT_REFUSALS: Final = frozenset(get_args(ConceptRefusal))
 
 SamCountStatus = Literal[
@@ -171,6 +180,72 @@ def concept_phrase(text: object) -> str | None:
     ):
         return None
     return folded
+
+
+def _letters(text: str) -> tuple[str, ...]:
+    """Casefolded words with accents stripped (NFKD, combining marks dropped)."""
+
+    decomposed = unicodedata.normalize("NFKD", text)
+    plain = "".join(char for char in decomposed if not unicodedata.combining(char)).casefold()
+    return tuple(re.findall(r"[^\W\d_]+", plain))
+
+
+def edit_distance(left: str, right: str) -> int:
+    """Levenshtein distance (insert, delete, substitute; each costs one)."""
+
+    if len(left) < len(right):
+        left, right = right, left
+    previous = list(range(len(right) + 1))
+    for row, char in enumerate(left, start=1):
+        current = [row]
+        for column, other in enumerate(right, start=1):
+            current.append(
+                min(
+                    previous[column] + 1,
+                    current[column - 1] + 1,
+                    previous[column - 1] + (char != other),
+                )
+            )
+        previous = current
+    return previous[-1]
+
+
+def concept_copies_entity(phrase: str, entity: str, max_distance: int) -> bool:
+    """Whether ``phrase`` is (nearly) a copy of a word of ``entity`` (rule ``entity_copy_v1``).
+
+    Words are compared casefolded with accents stripped; each phrase word and the whole
+    phrase against each entity word and the whole entity text. A pair of words is a copy
+    when their edit distance is at most ``max_distance`` and leaves at least
+    ``_COPY_KEPT_LETTERS`` letters of the shorter word, so a two-letter word is a copy only
+    when equal (``de`` is one edit from many unrelated words, e.g. ``red``). The rule is
+    monotonic: a copy at one distance is a copy at every larger one.
+    """
+
+    if type(max_distance) is not int or max_distance < 0:
+        raise ValueError("the concept copy distance must be a non-negative integer")
+    phrase_words = _letters(phrase)
+    entity_words = _letters(entity)
+    left = {*phrase_words, "".join(phrase_words)} - {""}
+    right = {*entity_words, "".join(entity_words)} - {""}
+    for word in left:
+        for other in right:
+            allowed = min(max_distance, min(len(word), len(other)) - _COPY_KEPT_LETTERS)
+            if word == other or (allowed > 0 and edit_distance(word, other) <= allowed):
+                return True
+    return False
+
+
+def concept_untranslated(
+    phrase: str, entity: str, languages: frozenset[str], max_distance: int | None
+) -> bool:
+    """The copy guard's refusal: a converted concept of a claim that cannot be English
+    (``en`` not among its languages) that copies an ENTITY word. ``None``: no guard."""
+
+    return (
+        max_distance is not None
+        and "en" not in languages
+        and concept_copies_entity(phrase, entity, max_distance)
+    )
 
 
 def concept_source(languages: frozenset[str]) -> ConceptSource:
@@ -297,13 +372,15 @@ def english_concept(
     vlm_identity_sha256: str,
     owner_run_id: str,
     timeout_seconds: float,
+    copy_max_distance: int | None,
 ) -> SamConceptRecord:
     """The concept record of ``entity`` for a claim read in ``languages`` (316(5)).
 
     No call for an exactly-English claim. Otherwise one call with no structural repair:
     an unavailable client or a failed call is ``sam_concept_vlm_failed``, a reply that does
-    not validate ``sam_concept_reply_invalid``, ``null`` ``sam_concept_unavailable`` and a
-    phrase ``concept_phrase`` refuses ``sam_concept_phrase_refused``.
+    not validate ``sam_concept_reply_invalid``, ``null`` ``sam_concept_unavailable``, a
+    phrase ``concept_phrase`` refuses ``sam_concept_phrase_refused`` and a phrase the copy
+    guard refuses (``concept_untranslated``, ``None``: no guard) ``sam_concept_untranslated``.
     """
 
     from image_correction.qwen_client import QwenClientError
@@ -372,6 +449,8 @@ def english_concept(
     phrase = concept_phrase(value)
     if phrase is None:
         return refused("sam_concept_phrase_refused", response)
+    if concept_untranslated(phrase, entity, languages, copy_max_distance):
+        return refused("sam_concept_untranslated", response)
     return SamConceptRecord(**common, **call, phrase=phrase, refusal=None, response_sha256=response)
 
 
@@ -610,8 +689,35 @@ def clean_count(record: SamImageCount | None) -> int | None:
     return record.count
 
 
+def guarded_counts(
+    candidate: int | None,
+    source: int | None,
+    *,
+    phrase: str,
+    concept_source: ConceptSource,
+    entity: str,
+    languages: frozenset[str],
+    max_distance: int | None,
+) -> tuple[int | None, int | None]:
+    """The clean counts a reading may use under the copy guard (``None``: no guard).
+
+    A converted phrase the guard refuses gives no count at all; one that copies an ENTITY
+    word of a claim that may be English keeps its counts, but a 0 never attests absence
+    (the concept step alone cannot show that SAM was asked for the right object).
+    """
+
+    if max_distance is None or concept_source != "vlm_english_v1":
+        return candidate, source
+    if concept_untranslated(phrase, entity, languages, max_distance):
+        return None, None
+    if concept_copies_entity(phrase, entity, max_distance):
+        return (None if candidate == 0 else candidate), (None if source == 0 else source)
+    return candidate, source
+
+
 __all__ = [
     "CLEAN_SAM_COUNTS",
+    "CONCEPT_COPY_RULE",
     "CONCEPT_MAX_CHARACTERS",
     "CONCEPT_MAX_TOKENS",
     "CONCEPT_REFUSALS",
@@ -626,11 +732,15 @@ __all__ = [
     "SamCountIdentity",
     "SamImageCount",
     "clean_count",
+    "concept_copies_entity",
     "concept_phrase",
     "concept_prompt_sha256",
     "concept_source",
+    "concept_untranslated",
     "count_on_image",
+    "edit_distance",
     "english_concept",
+    "guarded_counts",
     "parse_concept_reply",
     "record_sha256",
     "render_concept_prompt",

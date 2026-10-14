@@ -81,7 +81,12 @@ PROFILE = "configs/evaluation/r3-gen-8gb.example.yaml"
 # Test-only thresholds of the tiny sets here (the profiles use decision 308b: 60 and 1).
 LENIENT = {"min_cases": 1, "max_false_attestations": 0, "confidence": 0.95}
 # Test-only sam block values (non-default: the profile's source counter uses 127 and 300 s).
-SAM_BLOCK = {"max_count": 32, "timeout_seconds": 60.0, "concept_timeout_seconds": 30.0}
+SAM_BLOCK = {
+    "max_count": 32,
+    "timeout_seconds": 60.0,
+    "concept_timeout_seconds": 30.0,
+    "concept_copy_max_distance": 1,
+}
 REPORT = "runs/count/sam.json"
 SIDE = 4
 COC = "cốc"  # Vietnamese "cup", kept verbatim as multilingual fixture text
@@ -274,7 +279,9 @@ def test_only_a_claim_read_in_exactly_english_is_verbatim() -> None:
         assert concept_source(languages) == "vlm_english_v1"
 
 
-def concept(client: Any, entity: str, languages: frozenset[str]) -> SamConceptRecord:
+def concept(
+    client: Any, entity: str, languages: frozenset[str], copy_max_distance: int | None = 1
+) -> SamConceptRecord:
     return english_concept(
         job_id="job-1",
         entity=entity,
@@ -283,6 +290,7 @@ def concept(client: Any, entity: str, languages: frozenset[str]) -> SamConceptRe
         vlm_identity_sha256="d" * 64,
         owner_run_id="run-1",
         timeout_seconds=30.0,
+        copy_max_distance=copy_max_distance,
     )
 
 
@@ -494,12 +502,19 @@ def test_the_reading_is_the_applications(
 def test_the_concept_timeout_belongs_exactly_to_a_reading_sam_route() -> None:
     document = sam_document()
     runtime(document)
+    for field in ("concept_timeout_seconds", "concept_copy_max_distance"):
+        missing = copy.deepcopy(document)
+        missing["count_verification"]["sam"].pop(field)
+        with pytest.raises(ValidationError, match="concept_copy_max_distance belongs exactly"):
+            runtime(missing)
+    document["count_verification"]["sam"].pop("concept_copy_max_distance")
     document["count_verification"]["sam"].pop("concept_timeout_seconds")
     with pytest.raises(ValidationError, match="concept_timeout_seconds"):
         runtime(document)
-    # Method B's SAM SOURCE counter makes no concept call: the field is refused there.
+    # Method B's SAM SOURCE counter makes no concept call: the fields are refused there.
     source_only = yaml.safe_load((ROOT / PROFILE).read_text(encoding="utf-8"))
     source_only["count_verification"]["sam"]["concept_timeout_seconds"] = 30.0
+    source_only["count_verification"]["sam"]["concept_copy_max_distance"] = 1
     with pytest.raises(ValidationError, match="concept_timeout_seconds"):
         runtime(source_only)
 
@@ -528,6 +543,11 @@ def test_a_sam_route_converts_with_the_local_qwen_verifier_only() -> None:
         (("count_verification", "sam", "max_count"), 16, "sam.max_count"),
         (("vision", "image_min_tokens"), 512, "sam.concept.translator.vision.image_min_tokens"),
         (("segmentation", "attention_backend"), "eager", "sam.attention_backend"),
+        (
+            ("count_verification", "sam", "concept_copy_max_distance"),
+            2,
+            "sam.concept.copy_guard.max_distance",
+        ),
     ],
 )
 def test_every_identity_field_changes_the_route(
@@ -544,14 +564,15 @@ def test_every_identity_field_changes_the_route(
     assert field in route_differences(before, after)
 
 
-def test_a_sam_route_names_its_rule_concept_and_cannot_attest_yet() -> None:
+def test_a_sam_route_names_its_rule_concept_and_no_single_reader() -> None:
     route = route_identity(runtime(sam_document()))
     sam = route["sam"]
     assert route["kind"] == "sam" and sam["rule"] == "sam_count_v1"
     assert sam["max_count"] == 32 and sam["attention_backend"]
     assert sam["concept"]["prompt_revision"] == "SAM_CONCEPT_EN_V01"
     assert sam["concept"]["translator"]["verification"]["provider_id"] == "qwen"
-    # The production sam reader lands in a later sub-slice: attestation is refused by name.
+    assert sam["concept"]["copy_guard"] == {"rule": "entity_copy_v1", "max_distance": 1}
+    # No single verifier reader: F4 holds a sam reading to the route's SAM identity instead.
     with pytest.raises(CountQualificationError, match="no single reader"):
         reader_identity(route)
 
