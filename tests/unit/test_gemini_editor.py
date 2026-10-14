@@ -25,7 +25,7 @@ from google.genai._gaos.lib import compat_errors as nextgen_errors
 from PIL import Image
 from pydantic import ValidationError
 
-from image_correction.contracts import ImageSize
+from image_correction.contracts import CloudLogicalCallCapabilityError, ImageSize
 from image_correction.edit_compiler import compile_edit_instruction
 from image_correction.editor_contracts import (
     CancellationSupport,
@@ -55,7 +55,7 @@ from image_correction.editor_contracts import (
     RequirementDisposition,
 )
 from image_correction.gemini_call_ledger import (
-    GEMINI_IMAGE_EDIT_CALL_LIMIT,
+    GEMINI_CALL_LIMIT_STORAGE_BOUND,
     GeminiCallLedger,
     GeminiCallRole,
 )
@@ -362,7 +362,11 @@ def adapter(
 ) -> tuple[GeminiEditorAdapter, FakeClientFactory, FakeSecretLoader, GeminiCallLedger]:
     actual_loader = loader or FakeSecretLoader()
     actual_ledger = ledger or GeminiCallLedger(
-        _LEDGER_ROOT.get(), _LEDGER_PATH.get(), sqlite_policy=TEST_SQLITE_POLICY
+        _LEDGER_ROOT.get(),
+        _LEDGER_PATH.get(),
+        sqlite_policy=TEST_SQLITE_POLICY,
+        image_edit_limit=5,
+        planner_limit=6,
     )
     factory = FakeClientFactory(interactions_client)
     instance = GeminiEditorAdapter(
@@ -383,7 +387,11 @@ async def test_settlement_failure_cannot_return_a_successful_candidate_or_retry(
     request = edit_request()
     transport = FakeInteractions(interaction())
     ledger = FailingSettlementLedger(
-        _LEDGER_ROOT.get(), _LEDGER_PATH.get(), sqlite_policy=TEST_SQLITE_POLICY
+        _LEDGER_ROOT.get(),
+        _LEDGER_PATH.get(),
+        sqlite_policy=TEST_SQLITE_POLICY,
+        image_edit_limit=5,
+        planner_limit=6,
     )
     instance, _, _, _ = adapter(transport, ledger=ledger)
 
@@ -410,7 +418,11 @@ async def test_pre_dispatch_rights_expiry_after_claim_charges_without_provider_s
     request = edit_request()
     transport = FakeInteractions(interaction())
     ledger = ExpiringLedger(
-        _LEDGER_ROOT.get(), _LEDGER_PATH.get(), sqlite_policy=TEST_SQLITE_POLICY
+        _LEDGER_ROOT.get(),
+        _LEDGER_PATH.get(),
+        sqlite_policy=TEST_SQLITE_POLICY,
+        image_edit_limit=5,
+        planner_limit=6,
     )
     instance, factory, _, _ = adapter(transport, ledger=ledger)
 
@@ -454,6 +466,8 @@ async def test_preflight_reports_local_refusals_without_key_ledger_or_dispatch()
             _LEDGER_ROOT.get(),
             _LEDGER_PATH.get().with_name("tiny.sqlite3"),
             sqlite_policy=TEST_SQLITE_POLICY,
+            image_edit_limit=5,
+            planner_limit=6,
         ),
         settings=make_gemini_editor_settings(max_input_image_bytes=1),
     )
@@ -494,7 +508,11 @@ async def test_any_unverified_sdk_transport_close_retains_raw_but_fails_candidat
                 raise RuntimeError("test-owned sync close failure")
 
     ledger = GeminiCallLedger(
-        _LEDGER_ROOT.get(), _LEDGER_PATH.get(), sqlite_policy=TEST_SQLITE_POLICY
+        _LEDGER_ROOT.get(),
+        _LEDGER_PATH.get(),
+        sqlite_policy=TEST_SQLITE_POLICY,
+        image_edit_limit=5,
+        planner_limit=6,
     )
     instance = GeminiEditorAdapter(
         make_gemini_editor_settings(),
@@ -537,7 +555,11 @@ async def test_cancellation_during_sdk_close_attempts_both_and_keeps_charge() ->
             sync_closed.append(True)
 
     ledger = GeminiCallLedger(
-        _LEDGER_ROOT.get(), _LEDGER_PATH.get(), sqlite_policy=TEST_SQLITE_POLICY
+        _LEDGER_ROOT.get(),
+        _LEDGER_PATH.get(),
+        sqlite_policy=TEST_SQLITE_POLICY,
+        image_edit_limit=5,
+        planner_limit=6,
     )
     instance = GeminiEditorAdapter(
         make_gemini_editor_settings(),
@@ -574,7 +596,11 @@ async def test_cancellation_waits_for_ledger_settlement_without_second_send() ->
     request = edit_request()
     transport = FakeInteractions(interaction())
     ledger = SlowSettlementLedger(
-        _LEDGER_ROOT.get(), _LEDGER_PATH.get(), sqlite_policy=TEST_SQLITE_POLICY
+        _LEDGER_ROOT.get(),
+        _LEDGER_PATH.get(),
+        sqlite_policy=TEST_SQLITE_POLICY,
+        image_edit_limit=5,
+        planner_limit=6,
     )
     instance, _, _, _ = adapter(transport, ledger=ledger)
     task = asyncio.create_task(instance.edit(request, compile_gemini_instruction(request)))
@@ -614,12 +640,13 @@ def test_installed_interactions_api_and_retry_controls_match_adapter_contract() 
     )
     assert create_record.model == GEMINI_FLASH_LITE_IMAGE_MODEL
     assert not issubclass(nextgen_errors.APIError, genai_errors.APIError)
-    with pytest.raises(ValueError, match="one and 5"):
+    with pytest.raises(ValueError, match=f"one and {GEMINI_CALL_LIMIT_STORAGE_BOUND}"):
         GeminiCallLedger(
             _LEDGER_ROOT.get(),
             _LEDGER_PATH.get(),
-            image_edit_limit=GEMINI_IMAGE_EDIT_CALL_LIMIT + 1,
+            image_edit_limit=GEMINI_CALL_LIMIT_STORAGE_BOUND + 1,
             sqlite_policy=TEST_SQLITE_POLICY,
+            planner_limit=6,
         )
 
 
@@ -996,7 +1023,11 @@ async def test_shared_budget_is_atomic_while_two_provider_calls_overlap() -> Non
     )
     interactions_client = FakeInteractions(interaction(), overlap_barrier_size=2)
     shared_ledger = GeminiCallLedger(
-        _LEDGER_ROOT.get(), _LEDGER_PATH.get(), image_edit_limit=2, sqlite_policy=TEST_SQLITE_POLICY
+        _LEDGER_ROOT.get(),
+        _LEDGER_PATH.get(),
+        image_edit_limit=2,
+        sqlite_policy=TEST_SQLITE_POLICY,
+        planner_limit=6,
     )
     instance, factory, _, _ = adapter(interactions_client, ledger=shared_ledger)
 
@@ -1486,3 +1517,21 @@ async def test_safe_retry_repeats_preparation_and_final_admission():
     assert len(factory.clients) == 2
     assert all(client.closed and client.aio.closed for client in factory.clients)
     assert await ledger.used(GeminiCallRole.IMAGE_EDIT) == 1
+
+
+def test_unsupported_editor_logical_calls_are_refused_by_settings_builder(
+    project_root: Path,
+) -> None:
+    from image_correction.config import (
+        RuntimeSettings,
+        load_runtime_settings,
+        resolve_runtime_settings,
+    )
+
+    payload = load_runtime_settings("configs/dev.yaml", project_root).settings.model_dump(
+        mode="python"
+    )
+    payload["correction"]["cloud_budget"]["max_editor_logical_calls"] = 2
+    resolved = resolve_runtime_settings(RuntimeSettings.model_validate(payload), project_root)
+    with pytest.raises(CloudLogicalCallCapabilityError, match="Gemini cloud editor"):
+        gemini_adapter_settings_from_runtime(resolved)

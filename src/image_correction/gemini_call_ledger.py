@@ -31,16 +31,11 @@ from image_correction.sqlite_driver import (
     SqlitePolicy,
 )
 
-GEMINI_IMAGE_EDIT_CALL_LIMIT = 5
-GEMINI_PLANNER_CALL_LIMIT = 6
-GEMINI_PLANNER_CALL_SAFETY_MAXIMUM = 12
-# User decisions 18, 47 and 48 (R2 WP9): at most 25 logical diagnostic calls.
-GEMINI_DIAGNOSTIC_CALL_SAFETY_MAXIMUM = 25
-# Decision 106: D2 reference-influence evidence has its own six-call budget.
-GEMINI_REFERENCE_EVIDENCE_CALL_LIMIT = 6
-# Protocol-bound parser sanity bound of the generation role's configured ceiling; the
-# ceiling itself is the user-approved ``max_calls_total`` of the Gemini generator (R-223).
-GEMINI_GENERATION_CALL_SAFETY_MAXIMUM = 1_000
+# Storage-bound: a role limit is bound as an SQLite parameter, so it must fit the signed 64-bit
+# integer. Every role's ceiling is the user's configured value (image edit ``max_calls_per_run``,
+# planner and reference-evidence logical call limits, diagnostic ``max_paid_calls``, generator
+# ``max_calls_total``; decisions 314(1), 315; R-254, R-223), never a source constant.
+GEMINI_CALL_LIMIT_STORAGE_BOUND = 2**63 - 1
 _WAL_BUSY_POLL_SECONDS = 0.01  # Bounded SQLite bootstrap polling, not a transport retry.
 
 
@@ -111,8 +106,8 @@ class GeminiCallLedger:
         path: str | Path,
         *,
         sqlite_policy: SqlitePolicy,
-        image_edit_limit: int = GEMINI_IMAGE_EDIT_CALL_LIMIT,
-        planner_limit: int = GEMINI_PLANNER_CALL_LIMIT,
+        image_edit_limit: int | None,
+        planner_limit: int | None,
         allow_inactive_planner_history: bool = False,
         busy_timeout_ms: int = 5_000,
         diagnostic_limit: int | None = None,
@@ -137,37 +132,17 @@ class GeminiCallLedger:
             raise GeminiCallLedgerError(
                 "Gemini call ledger path is outside project storage"
             ) from error
-        self._limits = {
-            GeminiCallRole.IMAGE_EDIT: self._validate_limit(
-                image_edit_limit,
-                GEMINI_IMAGE_EDIT_CALL_LIMIT,
-                "image-edit",
-            ),
-            GeminiCallRole.PLANNER: self._validate_limit(
-                planner_limit,
-                GEMINI_PLANNER_CALL_SAFETY_MAXIMUM,
-                "planner",
-            ),
-        }
-        if diagnostic_limit is not None:
-            # Without a configured limit the diagnostic role is refused outright.
-            self._limits[GeminiCallRole.DIAGNOSTIC] = self._validate_limit(
-                diagnostic_limit,
-                GEMINI_DIAGNOSTIC_CALL_SAFETY_MAXIMUM,
-                "diagnostic",
-            )
-        if reference_evidence_limit is not None:
-            self._limits[GeminiCallRole.REFERENCE_EVIDENCE] = self._validate_limit(
-                reference_evidence_limit,
-                GEMINI_REFERENCE_EVIDENCE_CALL_LIMIT,
-                "reference-evidence",
-            )
-        if generation_limit is not None:
-            self._limits[GeminiCallRole.GENERATION] = self._validate_limit(
-                generation_limit,
-                GEMINI_GENERATION_CALL_SAFETY_MAXIMUM,
-                "generation",
-            )
+        # A role without a configured limit is refused outright (``_validate_role``).
+        self._limits: dict[GeminiCallRole, int] = {}
+        for role, configured, label in (
+            (GeminiCallRole.IMAGE_EDIT, image_edit_limit, "image-edit"),
+            (GeminiCallRole.PLANNER, planner_limit, "planner"),
+            (GeminiCallRole.DIAGNOSTIC, diagnostic_limit, "diagnostic"),
+            (GeminiCallRole.REFERENCE_EVIDENCE, reference_evidence_limit, "reference-evidence"),
+            (GeminiCallRole.GENERATION, generation_limit, "generation"),
+        ):
+            if configured is not None:
+                self._limits[role] = self._validate_limit(configured, label)
         if type(allow_inactive_planner_history) is not bool:
             raise ValueError("Inactive planner history mode must be a boolean")
         self._allow_inactive_planner_history = allow_inactive_planner_history
@@ -347,9 +322,11 @@ class GeminiCallLedger:
         await run_non_abandonable_thread(self._settle_sync, reservation, outcome)
 
     @staticmethod
-    def _validate_limit(value: int, maximum: int, label: str) -> int:
-        if type(value) is not int or not 1 <= value <= maximum:
-            raise ValueError(f"Gemini {label} limit must be between one and {maximum}")
+    def _validate_limit(value: int, label: str) -> int:
+        if type(value) is not int or not 1 <= value <= GEMINI_CALL_LIMIT_STORAGE_BOUND:
+            raise ValueError(
+                f"Gemini {label} limit must be between one and {GEMINI_CALL_LIMIT_STORAGE_BOUND}"
+            )
         return value
 
     def _validate_role(self, role: GeminiCallRole) -> GeminiCallRole:
@@ -704,9 +681,7 @@ class GeminiCallLedger:
                     ).fetchone()
                     observed = int(used[0]) if used is not None else -1
                     permitted_inactive_history = (
-                        role is GeminiCallRole.PLANNER
-                        and self._allow_inactive_planner_history
-                        and observed <= GEMINI_PLANNER_CALL_SAFETY_MAXIMUM
+                        role is GeminiCallRole.PLANNER and self._allow_inactive_planner_history
                     )
                     if observed < 0:
                         raise GeminiCallLedgerError(

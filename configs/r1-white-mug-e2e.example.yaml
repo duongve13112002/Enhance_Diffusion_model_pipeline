@@ -353,6 +353,7 @@ requirement_planner:
   gemini_call_ledger_path: ./.tmp/gemini-call-ledger.sqlite3
   gemini_ledger_busy_timeout_ms: 5000
   gemini_planner_logical_call_limit: 6
+  gemini_reference_evidence_logical_call_limit: 6
   max_attempts: 4
   gemini_fallback:
     enabled: false

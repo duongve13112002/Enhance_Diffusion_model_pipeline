@@ -257,6 +257,8 @@ class GeminiGenerator:
                 generator.call_ledger_path,
                 sqlite_policy=planner.sqlite_policy,
                 busy_timeout_ms=planner.gemini_ledger_busy_timeout_ms,
+                image_edit_limit=None,
+                planner_limit=None,
                 generation_limit=generator.max_calls_total,
             )
         except GeminiBudgetExhaustedError:

@@ -138,7 +138,7 @@ Configuration keys (proposal; every key declared in the profile, no hidden sourc
 | `prompt_cache` | `off / system` | `off` | usage fields recorded either way |
 | `capability_snapshot_path` + `_sha256` | project-contained file, paired | profile | pattern of `gemini_*_evidence_path/sha256` (`config.py:2989-2993`) |
 | `ledger.path`, `ledger.busy_timeout_ms` | as Gemini | `./.tmp/claude-call-ledger.sqlite3` | own file, never the Gemini ledger |
-| `ledger.max_successful_calls` | int 1..60 (safety-bound ceiling, user rule) | profile | global across roles |
+| `ledger.max_successful_calls` | required int at least 1 (profile value, no source ceiling; decisions 312c, 315; committed 60) | profile | global across roles |
 | `ledger.role_limits.{role}` | ints, sum may exceed global; each <= global | profile | |
 | `ledger.max_api_errors` | int | profile | stops a failing loop |
 | `roles.{planner_fallback,audit,verification,enhancement,comparison,draft_rater}.enabled` | bool, per role | all `false` | like `VlmDiagnosticStageProviders` (`config.py:3486-3512`) |

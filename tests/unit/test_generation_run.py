@@ -296,3 +296,39 @@ def test_the_summary_is_printed_as_utf8_json_and_the_exit_code_is_returned(
     monkeypatch.setattr(run_module, "run_generation", fake)
     assert entry_module.main(argv(tmp_path, "--confirm-live", "--n", "3", "--seed", "7")) == 1
     assert json.loads(capsys.readouterr().out)["note"] == "ảnh"
+
+
+@pytest.mark.asyncio
+async def test_generation_run_refuses_unsupported_planner_logical_calls_before_service(
+    monkeypatch: pytest.MonkeyPatch, project_root: Path, project_tmp: Path
+) -> None:
+    # Decision 322: the real planner-fallback builder runs here (no stub), so a configured
+    # count the fallback cannot consume stops the one-shot run before any service is composed.
+    from dataclasses import replace
+
+    from image_correction.config import (
+        RuntimeSettings,
+        load_runtime_settings,
+        resolve_runtime_settings,
+    )
+    from image_correction.contracts import CloudLogicalCallCapabilityError
+
+    payload = load_runtime_settings("configs/dev.yaml", project_root).settings.model_dump(
+        mode="python"
+    )
+    payload["correction"]["cloud_budget"]["max_planner_logical_calls"] = 2
+    resolved = resolve_runtime_settings(RuntimeSettings.model_validate(payload), project_root)
+    # model_copy skips validation: the enabled pipeline block comes from the shared double.
+    resolved = replace(
+        resolved,
+        settings=resolved.settings.model_copy(update={"generation_pipeline": pipeline_settings()}),
+    )
+    prompt = project_tmp / "prompt.txt"
+    prompt.write_bytes(b"entity:cat")
+
+    def service_must_not_start(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("service composed despite an unsupported logical-call count")
+
+    monkeypatch.setattr(run_module, "generation_service_from_runtime", service_must_not_start)
+    with pytest.raises(CloudLogicalCallCapabilityError, match="fallback planner"):
+        await run_generation(resolved, request(project_root, prompt.relative_to(project_root)))

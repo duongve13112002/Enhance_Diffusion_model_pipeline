@@ -116,6 +116,8 @@ claude:
     busy_timeout_ms: 5000
     max_successful_calls: 60
     max_api_errors: 20
+    # Rolling window (seconds) of the per-day escalation counts: 86400 = 24 h.
+    escalation_window_seconds: 86400
     role_limits:
       planner: 60
       audit: 60
@@ -159,6 +161,8 @@ claude:
         cooldown_jobs: 10
     budget:
       max_calls_per_job: 3
+      # Per-key rolling 24 h ceiling (decision 312c); this host share below must not exceed it.
+      max_calls_per_key_per_day: 25
       max_calls_per_day: 15
       max_api_errors: 20
       # Decision 297c: monthly USD guard. Credit and pacing are per ledger (per host).

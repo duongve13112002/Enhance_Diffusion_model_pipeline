@@ -957,7 +957,11 @@ async def test_raw_transport_only_accepts_fallback_and_is_ledger_wrappable(
     from image_correction.gemini_call_ledger import GeminiCallLedger, GeminiCallRole
 
     ledger = GeminiCallLedger(
-        project_tmp, ".tmp/gemini-planner.sqlite3", sqlite_policy=TEST_SQLITE_POLICY
+        project_tmp,
+        ".tmp/gemini-planner.sqlite3",
+        sqlite_policy=TEST_SQLITE_POLICY,
+        image_edit_limit=5,
+        planner_limit=6,
     )
     wrapped = GeminiLedgerPlannerProvider(
         provider=raw,
@@ -1001,7 +1005,11 @@ async def test_prompt_only_response_keeps_strict_planner_review_gate(
         ),
     )
     ledger = GeminiCallLedger(
-        project_tmp, ".tmp/gemini-prompt-only-review.sqlite3", sqlite_policy=TEST_SQLITE_POLICY
+        project_tmp,
+        ".tmp/gemini-prompt-only-review.sqlite3",
+        sqlite_policy=TEST_SQLITE_POLICY,
+        image_edit_limit=5,
+        planner_limit=6,
     )
     service = make_requirement_planner_service(
         min_blocking_uncovered_run_units=1,

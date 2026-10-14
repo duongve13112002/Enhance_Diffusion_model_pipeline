@@ -22,6 +22,7 @@ from image_correction.automatic_review import (
     record_automatic_pass,
     settle_automatic_exit,
 )
+from image_correction.contracts import require_supported_cloud_logical_calls
 from image_correction.correction_jobs import (
     PLACEMENT_REPLAN_REQUIRED,
     AutoReferenceRevokedError,
@@ -371,8 +372,7 @@ class CandidateCoordinatorSettings:
             raise ValueError("candidate shutdown timeout must fit inside its stage timeout")
         if self.support_timeout_seconds >= self.candidate_timeout_seconds:
             raise ValueError("support timeout must fit inside candidate timeout")
-        if type(self.max_editor_logical_calls) is not int or self.max_editor_logical_calls != 1:
-            raise ValueError("each cloud editor route permits one logical call")
+        require_supported_cloud_logical_calls("cloud editor", self.max_editor_logical_calls)
         if (
             type(self.max_safe_transport_attempts) is not int
             or not 1 <= self.max_safe_transport_attempts <= 3

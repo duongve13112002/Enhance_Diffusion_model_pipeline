@@ -45,12 +45,10 @@ from image_correction.config import (
     ResolvedRuntimeSettings,
     project_service_secret_loader,
 )
+from image_correction.contracts import require_supported_cloud_logical_calls
 from image_correction.correction_gate import CorrectionGateInvocation, RequirementAuditCoordinator
 from image_correction.count_removal import CountRemovalLimits
-from image_correction.gemini_call_ledger import (
-    GEMINI_IMAGE_EDIT_CALL_LIMIT,
-    GeminiCallLedger,
-)
+from image_correction.gemini_call_ledger import GeminiCallLedger
 from image_correction.gemini_flash_lite_planner import (
     GeminiClientFactory,
     GeminiFlashLitePlannerProvider,
@@ -170,11 +168,8 @@ def gemini_call_ledger_from_runtime(resolved: ResolvedRuntimeSettings) -> Gemini
     if planner is None:
         raise ValueError("requirement planning is not configured")
     gemini = resolved.settings.editor.gemini
-    # Safety-bound: with no Gemini editor configured nothing charges an image edit, so the
-    # ledger keeps its fixed image-edit ceiling only to validate existing history (R-255).
-    image_edit_limit = (
-        gemini.max_calls_per_run if gemini is not None else GEMINI_IMAGE_EDIT_CALL_LIMIT
-    )
+    # Without a configured Gemini editor the image-edit role has no limit and is refused.
+    image_edit_limit = gemini.max_calls_per_run if gemini is not None else None
     return GeminiCallLedger(
         resolved.project_paths.root,
         planner.gemini_call_ledger_path,
@@ -217,6 +212,12 @@ def requirement_audit_runtime_from_settings(
         raise ValueError("requirement planning is not configured")
     if not planner_settings.enabled:
         raise ValueError("requirement planning is disabled")
+    # Decision 322: the planner fallback executes one reserved logical call, so a larger
+    # configured count is refused before any effect (one-shot runs skip the correction service).
+    if settings.correction is not None:
+        require_supported_cloud_logical_calls(
+            "fallback planner", settings.correction.cloud_budget.max_planner_logical_calls
+        )
     resolved = role_settings(resolved, "planner")
     settings = resolved.settings
     vision = settings.require_vision()

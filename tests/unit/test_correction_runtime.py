@@ -249,7 +249,11 @@ def composed_runtime(
         planner=planner,
         auditor=active_auditor,  # type: ignore[arg-type]
         gemini_call_ledger=GeminiCallLedger(
-            project_tmp.parents[2], project_tmp / "gemini.sqlite3", sqlite_policy=TEST_SQLITE_POLICY
+            project_tmp.parents[2],
+            project_tmp / "gemini.sqlite3",
+            sqlite_policy=TEST_SQLITE_POLICY,
+            image_edit_limit=5,
+            planner_limit=6,
         ),
     )
 
@@ -1085,7 +1089,11 @@ def test_configuration_factories_consume_non_default_operational_values(
         ({"reference_timeout_seconds": 10.0}, "fit job timeout"),
         ({"max_request_bytes": 0}, "request byte bound"),
         ({"max_source_image_pixels": 0}, "source-image pixel bound"),
-        ({"max_planner_logical_calls": 2}, "one fallback planner"),
+        (
+            {"max_planner_logical_calls": 2},
+            "fallback planner logical-call count 2 is not supported",
+        ),
+        ({"max_planner_logical_calls": 0}, "positive integer"),
         ({"max_edit_rounds": 0}, "edit-round limit"),
         ({"max_extra_vlm_calls": -1}, "extra-VLM-call limit"),
         ({"allow_cloud": 1}, "must be a boolean"),

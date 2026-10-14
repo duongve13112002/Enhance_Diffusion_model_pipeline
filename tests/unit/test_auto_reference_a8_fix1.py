@@ -676,6 +676,8 @@ def test_gemini_pre_h_refusal_spends_no_reference_evidence_or_attempt(
         tmp_path / ".tmp/ledger.sqlite3",
         sqlite_policy=TEST_SQLITE_POLICY,
         reference_evidence_limit=1,
+        image_edit_limit=5,
+        planner_limit=6,
     )
     role = GeminiCallRole.REFERENCE_EVIDENCE
     adapter = GeminiEditorAdapter(

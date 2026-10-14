@@ -30,7 +30,7 @@ from image_correction.config import (
     GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES,
     GEMINI_FLASH_LITE_MAX_INPUT_IMAGES,
 )
-from image_correction.contracts import ImageSize
+from image_correction.contracts import ImageSize, require_supported_cloud_logical_calls
 from image_correction.edit_compiler import CompiledEditorInstruction
 from image_correction.editor_contracts import (
     MAX_CANDIDATE_IMAGE_BYTES,
@@ -803,6 +803,11 @@ def gemini_adapter_settings_from_runtime(resolved: object) -> GeminiEditorSettin
         raise ValueError("Gemini runtime identity or retry policy changed")
     secret_path = Path(configured.api_key_file).as_posix().removeprefix("./")
     correction = resolved.settings.correction  # type: ignore[attr-defined]
+    if correction is not None:
+        # Decision 322: the Gemini editor reserves one logical call per candidate.
+        require_supported_cloud_logical_calls(
+            "Gemini cloud editor", correction.cloud_budget.max_editor_logical_calls
+        )
     return GeminiEditorSettings(
         model_id=configured.model,
         secret_path=secret_path,
