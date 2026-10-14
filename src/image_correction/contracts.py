@@ -113,16 +113,15 @@ class CorrectionPolicy(ContractModel):
     # Same-editor edit rounds this request allows (decision 282c); None means the
     # deployment maximum ``execution.max_edit_rounds``, a larger value is refused.
     max_edit_rounds: StrictInt | None = Field(default=None, ge=1, le=100)
-    # Safety-bound and retained only so stored request hashes keep their wire shape: a
-    # partial result is never delivered as success (rule 5, AUDIT-EDIT cleanup).
-    allow_partial_result: Literal[False] = False
+    # R3-POLICY-CHOICES (decision 321(3)): asks for the verified part of a job that cannot
+    # meet every requirement, labelled partial. It never turns a result into a pass and is
+    # refused unless the deployment permits it (``policy.allow_partial_result``).
+    allow_partial_result: StrictBool = False
     # None follows the selected route's declared reference capability (audit D7).
     max_reference_images: StrictInt | None = Field(default=None, ge=0, le=1_000)
     max_extra_vlm_calls: StrictInt = Field(default=1, ge=0, le=100)
 
-    @field_validator(
-        "reference_asset_paste", "generated_region_reinsert", "allow_partial_result", mode="before"
-    )
+    @field_validator("reference_asset_paste", "generated_region_reinsert", mode="before")
     @classmethod
     def require_exact_false(cls, value: object) -> object:
         if value is not False:

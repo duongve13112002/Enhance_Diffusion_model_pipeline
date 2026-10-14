@@ -7,6 +7,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Literal, cast
 from urllib.parse import urlsplit
 
@@ -1411,89 +1412,154 @@ def _load_route_capabilities(
     )
     if local is None:
         raise CorrectionProductionError("editor route has no exact local settings binding")
-    backend = getattr(selected, "backend", "sdxl_inpainting")
+    # Decision 319 / R3-POLICY-CHOICES (g): a backend runs only through its registered
+    # adapter; an unknown or absent backend is a named refusal, never an SDXL catch-all.
+    backend = getattr(selected, "backend", None)
+    adapter = EDITOR_BACKEND_ADAPTERS.get(backend) if isinstance(backend, str) else None
+    if adapter is None:
+        raise CorrectionProductionError(EDITOR_BACKEND_ADAPTER_MISSING)
     route_resolved = resolved
     if isinstance(resolved, ResolvedRuntimeSettings) and settings.editor.local is not local:
         route_settings = settings.model_copy(
             update={"editor": settings.editor.model_copy(update={"local": local})}
         )
         route_resolved = resolve_runtime_settings(route_settings, resolved.project_paths.root)
-    if backend == "flux2_klein_native_mask":
-        if not isinstance(route_resolved, ResolvedRuntimeSettings):
-            raise CorrectionProductionError("FLUX requires exact resolved route settings")
-        if selected.reference_evaluation_enabled:
-            # Correction sends references only through a served Images Edit route, whose
-            # per-reference rights checks live in support_assembly; never through /v1/edit.
-            raise CorrectionProductionError(
-                "FLUX references reach correction only through a served Images Edit route"
-            )
-        try:
-            from .flux2_private_http import (
-                FluxHttpError,
-                validate_flux_http_report,
-            )
-
-            binding = load_flux_route_binding(route_resolved, service_id)
-            validate_flux_http_report(route_resolved, binding)
-            capabilities = binding.capabilities
-        except (FluxRouteError, FluxHttpError) as error:
-            raise CorrectionProductionError(
-                "FLUX route evidence is unavailable or stale"
-            ) from error
-        expected_model_id = _package_model_id(route_resolved, local)
-    elif backend == "qwen_image_2_1":
-        if not isinstance(route_resolved, ResolvedRuntimeSettings):
-            raise CorrectionProductionError("Qwen-Image requires exact resolved route settings")
-        if selected.reference_evaluation_enabled:
-            # Correction sends references only through a served Images Edit route, whose
-            # per-reference rights checks live in support_assembly; never through /v1/edit.
-            raise CorrectionProductionError(
-                "Qwen-Image references reach correction only through a served Images Edit route"
-            )
-        from .qwen21_qualification import (
-            Qwen21QualificationError,
-            load_qwen21_route_binding,
-            validate_qwen21_http_report,
+    loaded, expected_model_id = adapter.load(
+        _RouteBackendContext(
+            resolved=resolved,
+            route_resolved=route_resolved,
+            service_id=service_id,
+            selected=selected,
+            local=local,
         )
-
-        try:
-            qwen_binding = load_qwen21_route_binding(route_resolved, service_id)
-            validate_qwen21_http_report(route_resolved, qwen_binding)
-            capabilities = qwen_binding.capabilities
-        except Qwen21QualificationError as error:
-            raise CorrectionProductionError(
-                "Qwen-Image route evidence is unavailable or stale"
-            ) from error
-        expected_model_id = _package_model_id(route_resolved, local)
-    if backend == "external":
-        capabilities = _load_external_route_capabilities(resolved, service_id)
-        expected_model_id = selected.model_id
-    elif backend not in {"flux2_klein_native_mask", "qwen_image_2_1"}:
-        if local.service is None or selected.model_id != SDXL_INPAINT_MODEL_ID:
-            raise CorrectionProductionError("SDXL route capability evidence is unavailable")
-        try:
-            capabilities = _load_editor_capabilities(route_resolved, local, local.service)
-        except ManagedServiceServerError as error:
-            raise CorrectionProductionError("editor qualification evidence is invalid") from error
-        expected_model_id = selected.model_id
-    if not isinstance(capabilities, EditorCapabilities):
+    )
+    if not isinstance(loaded, EditorCapabilities):
         raise CorrectionProductionError("editor qualification capability is invalid")
-    expected_backend = {
-        "sdxl_inpainting": "sdxl_inpaint",
-        "flux2_klein_native_mask": FLUX2_BACKEND_ID,
-        "qwen_image_2_1": QWEN21_BACKEND_ID,
-    }.get(backend)
+    capabilities = loaded
     if isinstance(resolved, ResolvedRuntimeSettings) and (
         capabilities.model_id != expected_model_id
-        or (expected_backend is not None and capabilities.backend_id != expected_backend)
+        or (
+            adapter.expected_backend_id is not None
+            and capabilities.backend_id != adapter.expected_backend_id
+        )
         or (
             capabilities.max_concurrent_requests != 1
             and capabilities.max_concurrent_requests < local.max_concurrent_requests
         )
-        or (backend == "external" and capabilities.max_concurrent_requests == 1)
+        or (adapter.external and capabilities.max_concurrent_requests == 1)
     ):
         raise CorrectionProductionError("editor route capability identity or capacity differs")
     return capabilities
+
+
+@dataclass(frozen=True, slots=True)
+class _RouteBackendContext:
+    """Everything one backend adapter may read to load a route's qualified capabilities."""
+
+    resolved: ResolvedRuntimeSettings
+    route_resolved: ResolvedRuntimeSettings
+    service_id: str
+    selected: Any
+    local: LocalEditorSettings
+
+
+@dataclass(frozen=True, slots=True)
+class EditorBackendAdapter:
+    """One reviewed local editor backend (protocol-bound registry entry).
+
+    ``load`` returns the qualified capabilities and the model id they must carry;
+    ``expected_backend_id`` pins ``EditorCapabilities.backend_id`` (None: not pinned);
+    ``external`` marks an operator-run endpoint whose capacity must be declared.
+    """
+
+    load: Callable[[_RouteBackendContext], tuple[object, str]]
+    expected_backend_id: str | None
+    external: bool = False
+
+
+EDITOR_BACKEND_ADAPTER_MISSING = "editor_backend_adapter_missing"
+
+
+def _require_resolved(context: _RouteBackendContext, label: str) -> ResolvedRuntimeSettings:
+    if not isinstance(context.route_resolved, ResolvedRuntimeSettings):
+        raise CorrectionProductionError(f"{label} requires exact resolved route settings")
+    return context.route_resolved
+
+
+def _load_flux_backend(context: _RouteBackendContext) -> tuple[object, str]:
+    route_resolved = _require_resolved(context, "FLUX")
+    if context.selected.reference_evaluation_enabled:
+        # Correction sends references only through a served Images Edit route, whose
+        # per-reference rights checks live in support_assembly; never through /v1/edit.
+        raise CorrectionProductionError(
+            "FLUX references reach correction only through a served Images Edit route"
+        )
+    try:
+        from .flux2_private_http import (
+            FluxHttpError,
+            validate_flux_http_report,
+        )
+
+        binding = load_flux_route_binding(route_resolved, context.service_id)
+        validate_flux_http_report(route_resolved, binding)
+        capabilities = binding.capabilities
+    except (FluxRouteError, FluxHttpError) as error:
+        raise CorrectionProductionError("FLUX route evidence is unavailable or stale") from error
+    return capabilities, _package_model_id(route_resolved, context.local)
+
+
+def _load_qwen21_backend(context: _RouteBackendContext) -> tuple[object, str]:
+    route_resolved = _require_resolved(context, "Qwen-Image")
+    if context.selected.reference_evaluation_enabled:
+        # Correction sends references only through a served Images Edit route, whose
+        # per-reference rights checks live in support_assembly; never through /v1/edit.
+        raise CorrectionProductionError(
+            "Qwen-Image references reach correction only through a served Images Edit route"
+        )
+    from .qwen21_qualification import (
+        Qwen21QualificationError,
+        load_qwen21_route_binding,
+        validate_qwen21_http_report,
+    )
+
+    try:
+        qwen_binding = load_qwen21_route_binding(route_resolved, context.service_id)
+        validate_qwen21_http_report(route_resolved, qwen_binding)
+        capabilities = qwen_binding.capabilities
+    except Qwen21QualificationError as error:
+        raise CorrectionProductionError(
+            "Qwen-Image route evidence is unavailable or stale"
+        ) from error
+    return capabilities, _package_model_id(route_resolved, context.local)
+
+
+def _load_sdxl_backend(context: _RouteBackendContext) -> tuple[object, str]:
+    local, selected = context.local, context.selected
+    if local.service is None or selected.model_id != SDXL_INPAINT_MODEL_ID:
+        raise CorrectionProductionError("SDXL route capability evidence is unavailable")
+    try:
+        capabilities = _load_editor_capabilities(context.route_resolved, local, local.service)
+    except ManagedServiceServerError as error:
+        raise CorrectionProductionError("editor qualification evidence is invalid") from error
+    return capabilities, selected.model_id
+
+
+def _load_external_backend(context: _RouteBackendContext) -> tuple[object, str]:
+    capabilities = _load_external_route_capabilities(context.resolved, context.service_id)
+    return capabilities, context.selected.model_id
+
+
+# Protocol-bound: the reviewed local editor backends. Which of them a deployment runs is
+# ``correction.candidate_policy`` (a profile value); a backend named in a profile without
+# an entry here is refused by name.
+EDITOR_BACKEND_ADAPTERS: Mapping[str, EditorBackendAdapter] = MappingProxyType(
+    {
+        "sdxl_inpainting": EditorBackendAdapter(_load_sdxl_backend, "sdxl_inpaint"),
+        "flux2_klein_native_mask": EditorBackendAdapter(_load_flux_backend, FLUX2_BACKEND_ID),
+        "qwen_image_2_1": EditorBackendAdapter(_load_qwen21_backend, QWEN21_BACKEND_ID),
+        "external": EditorBackendAdapter(_load_external_backend, None, external=True),
+    }
+)
 
 
 def _package_model_id(resolved: ResolvedRuntimeSettings, local: LocalEditorSettings) -> str:

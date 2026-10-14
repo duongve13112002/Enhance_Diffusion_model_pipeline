@@ -283,6 +283,7 @@ IMPLEMENTATION_FILES = (
     "gemini_correction_route.py",
     "gemini_editor.py",
     "gemini_flash_lite_planner.py",
+    "gemini_models.py",
     "gemini_reference_smoke.py",
     "gemini_requirement_provider.py",
     "gemini_smoke.py",
@@ -327,6 +328,7 @@ IMPLEMENTATION_FILES = (
     "planner_schema_diagnostics.py",
     "planner_wire_schema.py",
     "private_flux_evaluation.py",
+    "process_memory.py",
     "production_prompt_formats.py",
     "prompt_segments.py",
     "prompts.py",
@@ -2167,6 +2169,7 @@ def load_gemini_reference_evidence(
         or report.sdk_version != genai.__version__
         or report.implementation_sha256 != _implementation_hash()
         or report.config_sha256 != _config_hash(resolved)
+        or report.model_id != gemini_adapter_settings_from_runtime(resolved).model_id
     ):
         raise GeminiReferenceError("Gemini reference report is stale, non-live or unsuccessful")
     _verify_portable_accounting(resolved, report)

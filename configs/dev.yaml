@@ -155,6 +155,7 @@ segmentation:
   resource_residency: unload_when_idle
   idle_grace_seconds: 0
   allow_warm_pool: false
+  warm_pool: null
   gpu_sharing:
     mode: host_lease
     lease_directory: ./.tmp/gpu-leases
@@ -633,6 +634,7 @@ editor:
     resource_residency: unload_when_idle
     idle_grace_seconds: 0
     allow_warm_pool: false
+    warm_pool: null
     gpu_sharing:
       mode: host_lease
       lease_directory: ./.tmp/gpu-leases
@@ -829,6 +831,7 @@ editor:
       resource_residency: unload_when_idle
       idle_grace_seconds: 0
       allow_warm_pool: false
+      warm_pool: null
       gpu_sharing:
         mode: host_lease
         lease_directory: ./.tmp/gpu-leases
@@ -989,6 +992,7 @@ editor:
       resource_residency: unload_when_idle
       idle_grace_seconds: 0
       allow_warm_pool: false
+      warm_pool: null
       gpu_sharing:
         mode: host_lease
         lease_directory: ./.tmp/gpu-leases
@@ -1181,6 +1185,7 @@ editor:
       resource_residency: unload_when_idle
       idle_grace_seconds: 0
       allow_warm_pool: false
+      warm_pool: null
       gpu_sharing:
         mode: host_lease
         lease_directory: ./.tmp/gpu-leases
@@ -1402,9 +1407,13 @@ requirement_planner:
   gemini_planner_logical_call_limit: 6
   gemini_reference_evidence_logical_call_limit: 6
   max_attempts: 4
+  chain:
+    - member: local_vlm
+      attempts: 2
   gemini_fallback:
     enabled: false
     model: gemini-3.1-flash-lite
+    repair_attempts: 0
     transport_retries: 0
     sampling_temperature: null
     response_format_mode: provider_json_schema
@@ -1784,6 +1793,13 @@ generation_pipeline:
     max_edit_rounds: 2
     max_reference_images: 4
     max_extra_vlm_calls: 1
+    # Decision 319(6): what the generation-to-editing handoff may ask for; each needs the
+    # matching policy.allow_*. The flow starts closed.
+    permissions:
+      pose_change: false
+      layout_change: false
+      global_edit: false
+      partial_result: false
   generators:
     flux2-klein:
       kind: openai_images
@@ -2015,8 +2031,8 @@ generation_pipeline:
     max_identity_extra_calls: 1
 policy:
   allow_cloud: false
-  allow_pose_change: false
-  allow_layout_change: false
+  allow_pose_change: true
+  allow_layout_change: true
   allow_global_edit: true
   placement_approval: review_required
   # Global auto-pass requires exhaustive unchanged counts, protected identity and layout.
@@ -2037,6 +2053,8 @@ execution:
   resource_residency: unload_when_idle
   idle_grace_seconds: 0
   allow_warm_pool: false
+  warm_pool: null
+  gpu_sharing: null
   save_artifacts: true
 correction:
   support_preview:
@@ -2115,6 +2133,8 @@ correction:
     automatic_global_pass: completed_unverified_only
     # Decision 304: production method B; see configs/services/correction.example.yaml.
     relative_count_method: sam_cross_check
+    optional_check_policy: block
+    optional_violation_policy: block
     # R-193..R-195 (decision 264): automatic ADD placement; selections are recorded as
     # automatic, never as a human attestation; candidates end completed_unverified.
     automatic_add:
@@ -2287,7 +2307,6 @@ correction:
   cloud_budget:
     max_planner_logical_calls: 1
     max_editor_logical_calls: 1
-    max_safe_transport_attempts: 3
     retry_ambiguous_outcomes: false
   # Decision 301d (R-252): at most the route's maximum of plan edits per editor request
   # (an ADD of N objects is one edit); more run as the fewest balanced chained passes
@@ -2510,3 +2529,7 @@ vlm:
     timeout_seconds: 300.0
     deadline_margin_seconds: 30.0
     max_output_tokens: 8192
+gemini:
+  approved_models:
+    - gemini-3.1-flash-lite-image
+    - gemini-3.1-flash-lite

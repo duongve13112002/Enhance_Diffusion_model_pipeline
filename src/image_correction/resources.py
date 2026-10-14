@@ -5,14 +5,16 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
+import math
 import os
 import re
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterator, Mapping
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from enum import StrEnum
-from threading import RLock
-from typing import Any
+from threading import RLock, Timer
+from typing import Any, Protocol
 from uuid import uuid4
 
 LifecycleCallback = Callable[[], Awaitable[None] | None]
@@ -62,12 +64,183 @@ class ResourceLifecycleError(RuntimeError):
     """Raised for invalid resource registrations or cleanup failures."""
 
 
+def _positive_int(value: object, name: str, *, allow_none: bool = False) -> None:
+    if value is None and allow_none:
+        return
+    if type(value) is not int or value < 1:
+        raise ValueError(f"{name} must be a positive integer")
+
+
+@dataclass(frozen=True, slots=True)
+class ResourceFootprint:
+    """What one loaded resource occupies; ``vram_bytes`` is ``None`` for a CPU-only resource."""
+
+    ram_bytes: int
+    vram_bytes: int | None
+    cpu_threads: int
+
+    def __post_init__(self) -> None:
+        _positive_int(self.ram_bytes, "ram_bytes")
+        _positive_int(self.vram_bytes, "vram_bytes", allow_none=True)
+        _positive_int(self.cpu_threads, "cpu_threads")
+
+
+@dataclass(frozen=True, slots=True)
+class WarmBudgets:
+    """The explicit RAM, VRAM and CPU budgets a warm pool must stay within (CLAUDE.md 8).
+
+    ``vram_budget_bytes`` is ``None`` when no resident resource may hold GPU memory.
+    """
+
+    max_resident: int
+    ram_budget_bytes: int
+    vram_budget_bytes: int | None
+    cpu_threads_budget: int
+
+    def __post_init__(self) -> None:
+        _positive_int(self.max_resident, "max_resident")
+        _positive_int(self.ram_budget_bytes, "ram_budget_bytes")
+        _positive_int(self.vram_budget_bytes, "vram_budget_bytes", allow_none=True)
+        _positive_int(self.cpu_threads_budget, "cpu_threads_budget")
+
+    def admits(self, resident: Collection[ResourceFootprint]) -> bool:
+        """Whether this resident set fits every budget."""
+
+        if len(resident) > self.max_resident:
+            return False
+        if sum(item.ram_bytes for item in resident) > self.ram_budget_bytes:
+            return False
+        if sum(item.cpu_threads for item in resident) > self.cpu_threads_budget:
+            return False
+        gpu = [item.vram_bytes for item in resident if item.vram_bytes is not None]
+        if self.vram_budget_bytes is None:
+            return not gpu
+        return sum(gpu) <= self.vram_budget_bytes
+
+
+class HostGpuLease(Protocol):
+    """One held host lease on the shared GPUs; ``release`` is idempotent."""
+
+    def release(self) -> None: ...
+
+
+class SharedGpuLeases(Protocol):
+    """What a warm pool needs from the host-lease protocol (decision 320(2))."""
+
+    def acquire(self) -> HostGpuLease: ...
+
+    async def acquire_async(self) -> HostGpuLease: ...
+
+    def peers_ready(self) -> bool: ...
+
+    def contended(self) -> bool: ...
+
+
+@dataclass(frozen=True, slots=True)
+class SharedGpu:
+    """A warm pool that shares its GPUs with other services through a host lease.
+
+    The pool holds the lease while any pooled resource is loaded, stays warm only while
+    every peer writes lease waiter markers, and releases at once when a peer waits.
+    """
+
+    leases: SharedGpuLeases
+    poll_seconds: float
+
+    def __post_init__(self) -> None:
+        if (
+            isinstance(self.poll_seconds, bool)
+            or not isinstance(self.poll_seconds, (int, float))
+            or not math.isfinite(self.poll_seconds)
+            or self.poll_seconds <= 0
+        ):
+            raise ValueError("poll_seconds must be finite and positive")
+
+
+def _validate_residency(
+    allow_warm_pool: object,
+    idle_grace_seconds: object,
+    budgets: WarmBudgets | None,
+    shared_gpu: SharedGpu | None = None,
+) -> None:
+    """Check that the three residency inputs describe one state."""
+
+    if (
+        type(allow_warm_pool) is not bool
+        or not isinstance(idle_grace_seconds, (int, float))
+        or isinstance(idle_grace_seconds, bool)
+    ):
+        raise TypeError("Resource residency settings must use exact boolean/numeric types.")
+    if not math.isfinite(idle_grace_seconds) or idle_grace_seconds < 0:
+        raise ValueError("idle_grace_seconds must be finite and non-negative")
+    if allow_warm_pool != (idle_grace_seconds > 0):
+        raise ValueError("A warm pool needs a positive idle_grace_seconds, and only a warm pool.")
+    if allow_warm_pool != (budgets is not None):
+        raise ValueError(
+            "A warm pool needs explicit RAM, VRAM and CPU budgets, and only a warm pool."
+        )
+    if shared_gpu is not None and not allow_warm_pool:
+        raise ValueError("A shared-GPU lease policy applies to a warm pool only.")
+
+
 @dataclass(slots=True)
 class _ResourceRecord:
     start: LifecycleCallback
     stop: LifecycleCallback
+    footprint: ResourceFootprint | None = None
     state: ResourceState = ResourceState.STOPPED
     leases: int = 0
+    # Warm pool: a pending idle stop. The generation invalidates a stop that fired late.
+    idle_generation: int = 0
+    idle_timer: Timer | None = None
+    idle_task: asyncio.Task[None] | None = None
+
+
+def _warm_may_stay(records: Mapping[str, _ResourceRecord], name: str, budgets: WarmBudgets) -> bool:
+    """Whether ``name`` may stay resident beside every other running resource."""
+
+    resident: list[ResourceFootprint] = []
+    for other, record in records.items():
+        if other != name and record.state is not ResourceState.RUNNING:
+            continue
+        if record.footprint is None:
+            return False
+        resident.append(record.footprint)
+    return budgets.admits(resident)
+
+
+def _shared_gpu_admits(shared: SharedGpu | None) -> bool:
+    """Whether a drained resource may stay loaded beside the peers of a shared GPU."""
+
+    if shared is None:
+        return True
+    try:
+        return shared.leases.peers_ready() and not shared.leases.contended()
+    except Exception:
+        # An unreadable lease directory proves nothing: yield the GPU.
+        logging.getLogger(__name__).exception("Shared GPU contention probe failed")
+        return False
+
+
+def _shared_gpu_contended(shared: SharedGpu | None) -> bool:
+    if shared is None:
+        return False
+    try:
+        return shared.leases.contended()
+    except Exception:
+        logging.getLogger(__name__).exception("Shared GPU contention probe failed")
+        return True
+
+
+def _all_stopped(records: Mapping[str, _ResourceRecord]) -> bool:
+    return all(record.state is ResourceState.STOPPED for record in records.values())
+
+
+def _require_footprint(footprint: ResourceFootprint | None, budgets: WarmBudgets | None) -> None:
+    if budgets is not None and footprint is None:
+        raise ResourceLifecycleError("A warm pool resource must declare its footprint.")
+    if footprint is not None and not isinstance(footprint, ResourceFootprint):
+        raise ResourceLifecycleError("Resource footprint has the wrong type.")
 
 
 def _run_sync(callback: LifecycleCallback) -> None:
@@ -119,30 +292,51 @@ class ResourceLease:
 
 
 class ResourceManager:
-    """Synchronously start owned resources on demand and stop them at zero leases."""
+    """Synchronously start owned resources on demand and stop them at zero leases.
 
-    def __init__(self, *, allow_warm_pool: bool = False, idle_grace_seconds: float = 0) -> None:
-        if (
-            type(allow_warm_pool) is not bool
-            or not isinstance(idle_grace_seconds, (int, float))
-            or isinstance(idle_grace_seconds, bool)
-        ):
-            raise TypeError("Resource residency settings must use exact boolean/numeric types.")
-        if allow_warm_pool or idle_grace_seconds != 0:
-            raise ValueError("Warm resource residency is not enabled by the default profile.")
+    With an approved warm pool (``allow_warm_pool``, a positive ``idle_grace_seconds`` and
+    explicit ``budgets``) a resource whose last lease ends stays loaded for the idle grace
+    when it fits the budgets, and is stopped by a timer; otherwise it stops at once.
+    """
+
+    def __init__(
+        self,
+        *,
+        allow_warm_pool: bool = False,
+        idle_grace_seconds: float = 0,
+        budgets: WarmBudgets | None = None,
+        shared_gpu: SharedGpu | None = None,
+    ) -> None:
+        _validate_residency(allow_warm_pool, idle_grace_seconds, budgets, shared_gpu)
+        self._warm = allow_warm_pool
+        self._idle_grace = float(idle_grace_seconds)
+        self._budgets = budgets
+        self._shared = shared_gpu
+        self._gpu_lease: HostGpuLease | None = None
         self._records: dict[str, _ResourceRecord] = {}
         self._lock = RLock()
 
-    def register(self, name: str, *, start: LifecycleCallback, stop: LifecycleCallback) -> None:
+    def register(
+        self,
+        name: str,
+        *,
+        start: LifecycleCallback,
+        stop: LifecycleCallback,
+        footprint: ResourceFootprint | None = None,
+    ) -> None:
+        _require_footprint(footprint, self._budgets)
         with self._lock:
             if not name or name in self._records:
                 raise ResourceLifecycleError("Resource name must be non-empty and unique.")
-            self._records[name] = _ResourceRecord(start=start, stop=stop)
+            self._records[name] = _ResourceRecord(start=start, stop=stop, footprint=footprint)
 
     def acquire(self, name: str) -> ResourceLease:
         with self._lock:
             record = self._record(name)
+            self._cancel_idle(record)
             if record.state is ResourceState.STOPPED:
+                if self._shared is not None and self._gpu_lease is None:
+                    self._gpu_lease = self._shared.leases.acquire()
                 record.state = ResourceState.STARTING
                 try:
                     _run_sync(record.start)
@@ -156,12 +350,20 @@ class ResourceManager:
                         ) from stop_error
                     else:
                         record.state = ResourceState.STOPPED
+                    self._drop_gpu_lease()
                     raise start_error
                 record.state = ResourceState.RUNNING
             if record.state is not ResourceState.RUNNING:
                 raise ResourceLifecycleError("Resource is not available for a new lease.")
             record.leases += 1
         return ResourceLease(self, name)
+
+    def _drop_gpu_lease(self) -> None:
+        """Release the host lease once no pooled resource may still hold GPU memory."""
+
+        if self._gpu_lease is not None and _all_stopped(self._records):
+            lease, self._gpu_lease = self._gpu_lease, None
+            lease.release()
 
     def release(self, name: str) -> None:
         with self._lock:
@@ -173,6 +375,15 @@ class ResourceManager:
             record.leases -= 1
             if record.leases:
                 return
+            if (
+                self._warm
+                and self._budgets is not None
+                and record.state is ResourceState.RUNNING
+                and _warm_may_stay(self._records, name, self._budgets)
+                and _shared_gpu_admits(self._shared)
+            ):
+                self._arm_idle(name, record)
+                return
             record.state = ResourceState.STOPPING
             try:
                 _run_sync(record.stop)
@@ -181,6 +392,61 @@ class ResourceManager:
                 raise
             else:
                 record.state = ResourceState.STOPPED
+            self._drop_gpu_lease()
+
+    def _arm_idle(self, name: str, record: _ResourceRecord) -> None:
+        record.idle_generation += 1
+        self._schedule_idle(
+            name, record, record.idle_generation, time.monotonic() + self._idle_grace
+        )
+
+    def _schedule_idle(
+        self, name: str, record: _ResourceRecord, generation: int, deadline: float
+    ) -> None:
+        # A shared GPU wakes every poll interval to look for a waiting peer.
+        delay = max(0.0, deadline - time.monotonic())
+        if self._shared is not None:
+            delay = min(delay, self._shared.poll_seconds)
+        timer = Timer(delay, self._idle_expired, (name, generation, deadline))
+        timer.daemon = True
+        record.idle_timer = timer
+        timer.start()
+
+    @staticmethod
+    def _cancel_idle(record: _ResourceRecord) -> None:
+        record.idle_generation += 1
+        timer, record.idle_timer = record.idle_timer, None
+        if timer is not None:
+            timer.cancel()
+
+    def _idle_expired(self, name: str, generation: int, deadline: float) -> None:
+        with self._lock:
+            record = self._records.get(name)
+            if (
+                record is None
+                or record.idle_generation != generation
+                or record.state is not ResourceState.RUNNING
+                or record.leases
+            ):
+                return
+            due = self._shared is None or time.monotonic() >= deadline
+            if not due and not _shared_gpu_contended(self._shared):
+                self._schedule_idle(name, record, generation, deadline)
+                return
+            record.idle_timer = None
+            record.state = ResourceState.STOPPING
+            try:
+                _run_sync(record.stop)
+            except BaseException:
+                # No caller is waiting: keep the failure visible; ``close`` stops it again.
+                record.state = ResourceState.STOP_FAILED
+                logging.getLogger(__name__).exception("Idle resource stop failed: %s", name)
+            else:
+                record.state = ResourceState.STOPPED
+                try:
+                    self._drop_gpu_lease()
+                except BaseException:
+                    logging.getLogger(__name__).exception("Idle GPU lease release failed")
 
     @contextmanager
     def use(self, name: str) -> Iterator[ResourceLease]:
@@ -197,6 +463,7 @@ class ResourceManager:
         with self._lock:
             for record in self._records.values():
                 record.leases = 0
+                self._cancel_idle(record)
                 if record.state is ResourceState.STOPPED:
                     continue
                 record.state = ResourceState.STOPPING
@@ -207,6 +474,10 @@ class ResourceManager:
                     errors.append(error)
                 else:
                     record.state = ResourceState.STOPPED
+            try:
+                self._drop_gpu_lease()
+            except BaseException as error:
+                errors.append(error)
         if errors:
             raise ResourceLifecycleError("One or more resources failed to stop.") from errors[0]
 
@@ -265,17 +536,22 @@ class AsyncResourceLease:
 
 
 class AsyncResourceManager:
-    """Asynchronous counterpart with cancellation-safe lease cleanup."""
+    """Asynchronous counterpart with cancellation-safe lease cleanup and the same warm pool."""
 
-    def __init__(self, *, allow_warm_pool: bool = False, idle_grace_seconds: float = 0) -> None:
-        if (
-            type(allow_warm_pool) is not bool
-            or not isinstance(idle_grace_seconds, (int, float))
-            or isinstance(idle_grace_seconds, bool)
-        ):
-            raise TypeError("Resource residency settings must use exact boolean/numeric types.")
-        if allow_warm_pool or idle_grace_seconds != 0:
-            raise ValueError("Warm resource residency is not enabled by the default profile.")
+    def __init__(
+        self,
+        *,
+        allow_warm_pool: bool = False,
+        idle_grace_seconds: float = 0,
+        budgets: WarmBudgets | None = None,
+        shared_gpu: SharedGpu | None = None,
+    ) -> None:
+        _validate_residency(allow_warm_pool, idle_grace_seconds, budgets, shared_gpu)
+        self._warm = allow_warm_pool
+        self._idle_grace = float(idle_grace_seconds)
+        self._budgets = budgets
+        self._shared = shared_gpu
+        self._gpu_lease: HostGpuLease | None = None
         self._records: dict[str, _ResourceRecord] = {}
         self._lock = asyncio.Lock()
 
@@ -285,16 +561,21 @@ class AsyncResourceManager:
         *,
         start: LifecycleCallback,
         stop: LifecycleCallback,
+        footprint: ResourceFootprint | None = None,
     ) -> None:
+        _require_footprint(footprint, self._budgets)
         async with self._lock:
             if not name or name in self._records:
                 raise ResourceLifecycleError("Resource name must be non-empty and unique.")
-            self._records[name] = _ResourceRecord(start=start, stop=stop)
+            self._records[name] = _ResourceRecord(start=start, stop=stop, footprint=footprint)
 
     async def acquire(self, name: str) -> AsyncResourceLease:
         async with self._lock:
             record = self._record(name)
+            self._cancel_idle(record)
             if record.state is ResourceState.STOPPED:
+                if self._shared is not None and self._gpu_lease is None:
+                    self._gpu_lease = await self._shared.leases.acquire_async()
                 record.state = ResourceState.STARTING
                 try:
                     await _run_async(record.start)
@@ -308,12 +589,20 @@ class AsyncResourceManager:
                         ) from stop_error
                     else:
                         record.state = ResourceState.STOPPED
+                    self._drop_gpu_lease()
                     raise start_error
                 record.state = ResourceState.RUNNING
             if record.state is not ResourceState.RUNNING:
                 raise ResourceLifecycleError("Resource is not available for a new lease.")
             record.leases += 1
         return AsyncResourceLease(self, name)
+
+    def _drop_gpu_lease(self) -> None:
+        """Release the host lease once no pooled resource may still hold GPU memory."""
+
+        if self._gpu_lease is not None and _all_stopped(self._records):
+            lease, self._gpu_lease = self._gpu_lease, None
+            lease.release()
 
     async def release(self, name: str) -> None:
         async with self._lock:
@@ -325,6 +614,15 @@ class AsyncResourceManager:
             record.leases -= 1
             if record.leases:
                 return
+            if (
+                self._warm
+                and self._budgets is not None
+                and record.state is ResourceState.RUNNING
+                and _warm_may_stay(self._records, name, self._budgets)
+                and await asyncio.to_thread(_shared_gpu_admits, self._shared)
+            ):
+                self._arm_idle(name, record)
+                return
             record.state = ResourceState.STOPPING
             try:
                 await _run_async_cleanup(record.stop)
@@ -333,6 +631,60 @@ class AsyncResourceManager:
                 raise
             else:
                 record.state = ResourceState.STOPPED
+            self._drop_gpu_lease()
+
+    def _arm_idle(self, name: str, record: _ResourceRecord) -> None:
+        record.idle_generation += 1
+        record.idle_task = asyncio.get_running_loop().create_task(
+            self._idle_stop(name, record.idle_generation)
+        )
+
+    @staticmethod
+    def _cancel_idle(record: _ResourceRecord) -> None:
+        record.idle_generation += 1
+        task, record.idle_task = record.idle_task, None
+        if task is not None and task is not asyncio.current_task():
+            task.cancel()
+
+    async def _idle_stop(self, name: str, generation: int) -> None:
+        deadline = time.monotonic() + self._idle_grace
+        while True:
+            delay = max(0.0, deadline - time.monotonic())
+            if self._shared is not None:
+                # A shared GPU wakes every poll interval to look for a waiting peer.
+                delay = min(delay, self._shared.poll_seconds)
+            await asyncio.sleep(delay)
+            async with self._lock:
+                record = self._records.get(name)
+                if (
+                    record is None
+                    or record.idle_generation != generation
+                    or record.state is not ResourceState.RUNNING
+                    or record.leases
+                ):
+                    return
+                due = self._shared is None or time.monotonic() >= deadline
+                if not due and not await asyncio.to_thread(_shared_gpu_contended, self._shared):
+                    continue
+                record.idle_task = None
+                record.state = ResourceState.STOPPING
+                try:
+                    await _run_async_cleanup(record.stop)
+                except asyncio.CancelledError:
+                    # The cleanup is shielded and has finished by the time the cancellation arrives.
+                    record.state = ResourceState.STOPPED
+                    self._drop_gpu_lease()
+                    raise
+                except BaseException:
+                    record.state = ResourceState.STOP_FAILED
+                    logging.getLogger(__name__).exception("Idle resource stop failed: %s", name)
+                else:
+                    record.state = ResourceState.STOPPED
+                    try:
+                        self._drop_gpu_lease()
+                    except BaseException:
+                        logging.getLogger(__name__).exception("Idle GPU lease release failed")
+                return
 
     @asynccontextmanager
     async def use(self, name: str) -> AsyncIterator[AsyncResourceLease]:
@@ -346,6 +698,10 @@ class AsyncResourceManager:
         """Stop all resources even if callers abandoned outstanding leases."""
 
         errors: list[BaseException] = []
+        pending = [item.idle_task for item in self._records.values() if item.idle_task]
+        for record in self._records.values():
+            self._cancel_idle(record)
+        await asyncio.gather(*pending, return_exceptions=True)
         async with self._lock:
             for record in self._records.values():
                 record.leases = 0
@@ -359,6 +715,10 @@ class AsyncResourceManager:
                     errors.append(error)
                 else:
                     record.state = ResourceState.STOPPED
+            try:
+                self._drop_gpu_lease()
+            except BaseException as error:
+                errors.append(error)
         if errors:
             raise ResourceLifecycleError("One or more resources failed to stop.") from errors[0]
 
@@ -377,6 +737,59 @@ class AsyncResourceManager:
 
     async def __aexit__(self, *_: object) -> None:
         await self.aclose()
+
+
+def residency_from_execution(execution: Any, project_paths: object = None) -> dict[str, Any]:
+    """Manager keyword arguments for one validated ``ExecutionSettings`` residency choice.
+
+    ``execution.warm_pool`` is the user-approved block: its budgets and the profile's
+    ``idle_grace_seconds`` are the only source of a warm pool; an unload profile yields none.
+    A pool that shares its GPUs (``shared_gpu_residency allow``) needs the resolved
+    ``project_paths`` to place the host lease and read the declared peers.
+    """
+
+    pool = execution.warm_pool
+    shared_gpu = None
+    if pool is not None and pool.shared_gpu_residency == "allow":
+        from .gpu_lease import (
+            EXECUTION_LEASE_LABEL,
+            ExecutionGpuLeases,
+            gpu_lease_manager_from_settings,
+        )
+        from .host_service_set import peer_lease_labels
+        from .paths import ProjectPaths
+
+        if not isinstance(project_paths, ProjectPaths) or pool.contention_poll_seconds is None:
+            raise ResourceLifecycleError("A shared-GPU warm pool needs resolved project paths.")
+        manager = gpu_lease_manager_from_settings(
+            project_paths, execution.gpu_sharing, label=EXECUTION_LEASE_LABEL
+        )
+        if manager is None:
+            raise ResourceLifecycleError("A shared-GPU warm pool needs host-lease settings.")
+        manager.publish_protocol()
+        shared_gpu = SharedGpu(
+            ExecutionGpuLeases(
+                manager,
+                execution.gpu_ids,
+                peer_lease_labels(
+                    project_paths.root, execution.gpu_sharing, own_label=EXECUTION_LEASE_LABEL
+                ),
+            ),
+            pool.contention_poll_seconds,
+        )
+    return {
+        "shared_gpu": shared_gpu,
+        "allow_warm_pool": execution.allow_warm_pool,
+        "idle_grace_seconds": execution.idle_grace_seconds,
+        "budgets": None
+        if pool is None
+        else WarmBudgets(
+            max_resident=pool.max_resident_workers,
+            ram_budget_bytes=pool.ram_budget_bytes,
+            vram_budget_bytes=pool.vram_budget_bytes,
+            cpu_threads_budget=pool.cpu_threads_budget,
+        ),
+    }
 
 
 # Process-global Torch flags are leased only across actual load/compute operations.

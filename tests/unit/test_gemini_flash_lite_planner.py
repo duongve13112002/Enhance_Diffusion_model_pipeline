@@ -214,6 +214,7 @@ def provider(
             actual_loader,  # type: ignore[arg-type]
             provider_descriptor or descriptor(),
             client_factory=factory,
+            position="fallback",
         ),
         factory,
         actual_loader,
@@ -229,6 +230,31 @@ def fallback_prompt() -> tuple[Any, Any]:
         include_source_image=True,
         max_atomic_excerpt_units=4,
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("position", "refused"),
+    [("fallback", PlannerAttemptKind.NORMAL), ("primary", PlannerAttemptKind.FALLBACK)],
+)
+async def test_the_adapter_refuses_an_attempt_its_position_does_not_issue(
+    position: str, refused: PlannerAttemptKind
+) -> None:
+    loader = FakeSecretLoader()
+    factory = FakeClientFactory(FakeModels([]))
+    transport = GeminiFlashLitePlannerProvider(
+        make_gemini_planner_settings(
+            response_format_mode="provider_json_schema", max_output_tokens=8192
+        ),
+        loader,  # type: ignore[arg-type]
+        descriptor(),
+        client_factory=factory,
+        position=position,  # type: ignore[arg-type]
+    )
+    work, prompt = fallback_prompt()
+    with pytest.raises(ValueError, match=f"does not accept {refused.value} as {position}"):
+        await transport.complete(invocation=work, prompt=prompt, attempt=refused)
+    assert loader.calls == 0 and factory.clients == []
 
 
 def test_installed_sdk_surface_and_single_attempt_policy_match_transport() -> None:
@@ -368,6 +394,7 @@ async def test_cleanup_is_cancelled_at_absolute_planner_deadline(
         FakeSecretLoader(),  # type: ignore[arg-type]
         descriptor(),
         client_factory=factory,
+        position="fallback",
     )
     loop = asyncio.get_running_loop()
     deadline = loop.time() + 0.03
@@ -474,7 +501,8 @@ async def test_real_sdk_sends_audited_json_schema_before_transport(
         ),
         FakeSecretLoader(),  # type: ignore[arg-type]
         descriptor(),
-        client_factory=factory,  # type: ignore[arg-type]
+        client_factory=factory,  # type: ignore[arg-type],
+        position="fallback",
     )
 
     completion = await planner.complete(
@@ -936,6 +964,7 @@ def test_provider_model_and_fallback_binding_are_strict() -> None:
             ),
             FakeSecretLoader(),  # type: ignore[arg-type]
             descriptor(model_id="other-model"),
+            position="fallback",
         )
     wrong_descriptor = descriptor().model_copy(update={"provider_kind": PlannerProviderKind.QWEN})
     with pytest.raises(ValueError, match="provider kind"):
@@ -945,6 +974,7 @@ def test_provider_model_and_fallback_binding_are_strict() -> None:
             ),
             FakeSecretLoader(),  # type: ignore[arg-type]
             wrong_descriptor,
+            position="fallback",
         )
 
 
@@ -966,6 +996,7 @@ async def test_raw_transport_only_accepts_fallback_and_is_ledger_wrappable(
     wrapped = GeminiLedgerPlannerProvider(
         provider=raw,
         call_ledger=ledger,
+        position="fallback",
     )
     completion = await wrapped.complete(
         invocation=work,
@@ -1017,7 +1048,7 @@ async def test_prompt_only_response_keeps_strict_planner_review_gate(
         include_source_image=False,
         max_atomic_excerpt_units=4,
         qwen=qwen,
-        fallback=GeminiLedgerPlannerProvider(provider=raw, call_ledger=ledger),
+        fallback=GeminiLedgerPlannerProvider(provider=raw, call_ledger=ledger, position="fallback"),
         fallback_enabled=True,
         primary_repair_attempts=0,
         max_attempts=4,

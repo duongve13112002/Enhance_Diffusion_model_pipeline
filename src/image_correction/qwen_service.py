@@ -21,6 +21,7 @@ from urllib.parse import urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
 
 from image_correction.gpu_lease import (
+    VLM_LEASE_LABEL,
     GpuLease,
     GpuLeaseConflictError,
     GpuLeaseManager,
@@ -780,7 +781,12 @@ def managed_qwen_supervisor_pool(
     if not isinstance(cooldown, (int, float)) or isinstance(cooldown, bool):
         raise ValueError("managed Qwen failure cooldown is invalid")
     configs = managed_qwen_server_configs(resolved)
-    manager = gpu_lease_manager_from_settings(paths, getattr(vision, "gpu_sharing", None))
+    manager = gpu_lease_manager_from_settings(
+        paths, getattr(vision, "gpu_sharing", None), label=VLM_LEASE_LABEL
+    )
+    if manager is not None:
+        # The VLM writes ``gpu-lease/2`` waiter markers, so a warm peer may stay beside it.
+        manager.publish_protocol()
     groups: tuple[tuple[int, ...], ...] = ()
     if manager is not None:
         # Replica ``i`` occupies ``replica_device_groups()[i]`` (the config order).

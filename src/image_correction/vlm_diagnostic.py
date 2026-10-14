@@ -1248,6 +1248,27 @@ class GeminiDiagnosticStageClient:
         result = await self._dispatch(request, case_id, api_key, projected, reservation, validator)
         return self._record(request, result)
 
+    async def _claim_rate_limit_retry(
+        self,
+        failure: tuple[DiagnosticOutcome, str] | None,
+        reservation: GeminiCallReservation,
+    ) -> bool:
+        """Claim one more counted attempt after a recorded 429, if the budget allows it."""
+
+        if failure is None or failure[0] is not DiagnosticOutcome.RATE_LIMITED:
+            return False
+        limit = self._settings.max_attempts_per_call
+        try:
+            if await self._ledger.attempts_used(reservation) >= limit:
+                return False
+            if not await self._ledger.mark_retryable_failure(reservation, "rate_limited"):
+                return False
+            return await self._ledger.claim_transport_attempt(reservation, max_attempts=limit)
+        except GeminiBudgetExhaustedError:
+            return False
+        except GeminiCallLedgerError as error:
+            raise VlmDiagnosticError("the diagnostic call ledger failed closed") from error
+
     async def _dispatch(
         self,
         request: VlmStageRequest,
@@ -1269,58 +1290,65 @@ class GeminiDiagnosticStageClient:
         # The reserved slot is spent either way (conservative accounting).
         dispatched = False
         started = time.monotonic()
-        try:
-            contents = gemini_contents(request)
-            config = types.GenerateContentConfig(
-                system_instruction=request.system_text,
-                response_mime_type=("application/json" if projected is not None else None),
-                response_json_schema=None if projected is None else projected.schema,
-                temperature=settings.sampling_temperature,
-                max_output_tokens=settings.max_output_tokens,
-                thinking_config=types.ThinkingConfig(
-                    thinking_level=types.ThinkingLevel[settings.thinking_level.upper()],
-                    include_thoughts=False,
-                ),
-                automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
-                http_options=http_options,
-            )
-            client = self._client_factory(api_key=api_key, http_options=http_options)
-            dispatched = True
-            response = await asyncio.wait_for(
-                client.aio.models.generate_content(
-                    model=settings.model, contents=contents, config=config
-                ),
-                timeout=timeout,
-            )
-            ledger_state = "completed"
-        except (TimeoutError, TimeoutException):
-            failure = (DiagnosticOutcome.TIMEOUT, "deadline_exceeded")
-            ledger_state = "timed_out"
-        except (genai_errors.APIError, nextgen_errors.APIError) as error:
-            status = _api_status(error)
-            _LOGGER.warning("vlm_diagnostic_http_failure http_status=%s", status)
-            provider_error = provider_error_evidence(error, api_key)
-            if status == 429:
-                failure = (DiagnosticOutcome.RATE_LIMITED, "http_429")
-            elif status in {408, 504}:
-                failure = (DiagnosticOutcome.TIMEOUT, f"http_{status}")
-            else:
-                failure = (DiagnosticOutcome.PROVIDER_FAILURE, f"http_{status}")
-        except NetworkError:
-            failure = (DiagnosticOutcome.PROVIDER_FAILURE, "network")
-        except asyncio.CancelledError:
-            with suppress(GeminiCallLedgerError):
-                await self._ledger.settle(reservation, "cancelled")
-            raise
-        except Exception:
-            _LOGGER.warning("vlm_diagnostic_local_failure")
-            failure = (
-                DiagnosticOutcome.PROVIDER_FAILURE,
-                "local_transport_error" if dispatched else "local_request_error",
-            )
-        finally:
-            if client is not None:
-                await _close_client(client)
+        while True:
+            try:
+                contents = gemini_contents(request)
+                config = types.GenerateContentConfig(
+                    system_instruction=request.system_text,
+                    response_mime_type=("application/json" if projected is not None else None),
+                    response_json_schema=None if projected is None else projected.schema,
+                    temperature=settings.sampling_temperature,
+                    max_output_tokens=settings.max_output_tokens,
+                    thinking_config=types.ThinkingConfig(
+                        thinking_level=types.ThinkingLevel[settings.thinking_level.upper()],
+                        include_thoughts=False,
+                    ),
+                    automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
+                    http_options=http_options,
+                )
+                client = self._client_factory(api_key=api_key, http_options=http_options)
+                dispatched = True
+                response = await asyncio.wait_for(
+                    client.aio.models.generate_content(
+                        model=settings.model, contents=contents, config=config
+                    ),
+                    timeout=timeout,
+                )
+                ledger_state = "completed"
+            except (TimeoutError, TimeoutException):
+                failure = (DiagnosticOutcome.TIMEOUT, "deadline_exceeded")
+                ledger_state = "timed_out"
+            except (genai_errors.APIError, nextgen_errors.APIError) as error:
+                status = _api_status(error)
+                _LOGGER.warning("vlm_diagnostic_http_failure http_status=%s", status)
+                provider_error = provider_error_evidence(error, api_key)
+                if status == 429:
+                    failure = (DiagnosticOutcome.RATE_LIMITED, "http_429")
+                elif status in {408, 504}:
+                    failure = (DiagnosticOutcome.TIMEOUT, f"http_{status}")
+                else:
+                    failure = (DiagnosticOutcome.PROVIDER_FAILURE, f"http_{status}")
+            except NetworkError:
+                failure = (DiagnosticOutcome.PROVIDER_FAILURE, "network")
+            except asyncio.CancelledError:
+                with suppress(GeminiCallLedgerError):
+                    await self._ledger.settle(reservation, "cancelled")
+                raise
+            except Exception:
+                _LOGGER.warning("vlm_diagnostic_local_failure")
+                failure = (
+                    DiagnosticOutcome.PROVIDER_FAILURE,
+                    "local_transport_error" if dispatched else "local_request_error",
+                )
+            finally:
+                if client is not None:
+                    await _close_client(client)
+            if not await self._claim_rate_limit_retry(failure, reservation):
+                break
+            # A recorded 429 is the only retry-safe outcome; the next dispatch is a fresh,
+            # separately claimed paid attempt (decision 319(7)).
+            response, failure, provider_error = None, None, None
+            ledger_state, client = "failed", None
         latency = time.monotonic() - started
         try:
             await self._ledger.settle(reservation, ledger_state)

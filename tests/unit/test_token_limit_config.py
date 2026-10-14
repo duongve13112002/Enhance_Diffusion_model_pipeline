@@ -66,7 +66,8 @@ def test_every_committed_profile_declares_8192_output_limits() -> None:
             assert thinking["max_output_tokens"] == TOKEN_LIMIT, name
             checked += 1
         planner = raw.get("requirement_planner")
-        if isinstance(planner, dict):
+        # Overlays carry only the chain; full profiles declare the attempt cap and limits.
+        if isinstance(planner, dict) and "gemini_fallback" in planner:
             assert planner["max_attempts"] == 4, name
             assert planner["gemini_fallback"]["max_output_tokens"] == TOKEN_LIMIT, name
             checked += 1
@@ -126,11 +127,15 @@ def test_enhancer_output_limit_override_and_refusals() -> None:
 def test_planner_attempt_cap_override_and_refusals() -> None:
     payload = _payload("configs/dev.yaml")
     assert payload["requirement_planner"]["max_attempts"] == 4
-    for allowed in (1, 2, 3):
+    for allowed in (2, 3):
         payload["requirement_planner"]["max_attempts"] = allowed
         configured = RuntimeSettings.model_validate(payload)
         assert configured.requirement_planner is not None
         assert configured.requirement_planner.max_attempts == allowed
+    # The dev chain makes two local attempts: a cap of one would leave a member unreachable.
+    payload["requirement_planner"]["max_attempts"] = 1
+    with pytest.raises(ValueError, match="unreachable"):
+        RuntimeSettings.model_validate(payload)
 
     for invalid in (0, -1, PLANNER_ATTEMPT_PROTOCOL_LIMIT + 1, True, 4.0, "4", None):
         payload = _payload("configs/dev.yaml")

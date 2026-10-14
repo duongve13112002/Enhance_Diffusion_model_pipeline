@@ -262,3 +262,264 @@ Handoff: design revision 2, design only. Current status: decisions 319 and 320 a
 - **Q-P4:** keep the four `r1-*` evaluation profiles frozen (evidence digests).
 
 - **Decision 321 (user, supersedes the Q-U8/Q-U9 PM defaults):** Q-U8: `sdk_max_retries` becomes configurable too (default 0); a value above 0 makes the ledger reserve the worst case (1 + retries calls) per logical call before sending, so invisible SDK retries can never over-spend; design this in phase 2. Q-U9 confirmed: the profile permits a widening permission, the request must still ask for it. 8 editing profile digest changes accepted.
+
+## Phase 2 implementation log (attempt 1, `sonnet-policy-choices`)
+
+Scratch: `.tmp/policy/` (runner `t.sh`, `addkeys.py`); delete before handoff. Slices follow the design order; each is tested before the next.
+
+### Slice 1 (a) - DONE
+- `config.py`: `PLACEMENT_GROUPS_IMPLEMENTED = 1` (safety-bound I1), `PLACEMENT_GROUPS_WIRE_BOUND = 8` (protocol-bound); `max_placements_per_audit: ge=1, le=8` and validator `placement_groups_are_implemented` refuses > 1 as "not implemented". Comment in `observation_audit.py` updated.
+- Tests: `test_fix282_bounds.py` (capability error, wire bound, Hypothesis, constants equal), `test_automatic_add_config.py` (sweep: every automatic-review profile uses `vlm_reading` + `one_pass`).
+
+### Slice 2 (c) - DONE
+- `result_gate.py`: `OptionalCheckPolicy(unverifiable, violated)`, `BLOCK_OPTIONAL_CHECKS` (safety-bound fail-closed default for constructors), required `ResultGateInput.optional_policy`, `FULL_PASS_REASONS` / `ADVISORY_PASS_REASONS` / `OPTIONAL_VIOLATED_REASON`, `FinalResultDecision.advisory_check_ids` (omitted when empty; validator: pass = exactly full or advisory reasons).
+- `config.py`: required `correction.review.optional_check_policy` / `optional_violation_policy` (+ `optional_policy_inconsistent` refusal); all 12 profiles (incl. r1-*, keys only) state `block`/`block`.
+- Plumbing: `CorrectionPipeline(optional_policy=)`, `ReviewedCorrectionComposer(optional_policy=)`, `optional_check_policy_from(settings)` used by the Gemini and OpenAI-Images routes. Coordinator re-gate stays all-mandatory/block (an advisory pass never re-gates equal: fail closed, documented in code).
+- Tests: `tests/unit/test_optional_check_policy.py` (57), existing gate tests updated.
+- Golden digests of 9 profiles change (repin at the end).
+
+### Slice 3 (g) - DONE
+- `correction_production.py`: `_load_route_capabilities` dispatches through `EDITOR_BACKEND_ADAPTERS` (sdxl_inpainting, flux2_klein_native_mask, qwen_image_2_1, external); an unknown or absent `backend` refuses with `editor_backend_adapter_missing` (no SDXL fallback); post-load identity/capacity checks unchanged.
+- Tests: `test_correction_production.py` (unknown/absent backend, registry coverage, per-backend routing); route tests patch `optional_check_policy_from` where their settings double is not a `RuntimeSettings`.
+
+### Slice 4 (f) Gemini counted retries - DONE; (e) Gemini identities - NEXT
+- **Dependency finding (PM decision pending user review):** R3-COUNT-ROUTES (`.tmp/worktrees/r3-count-routes`, 47f7e451, unmerged) already implements `claude.approved_model_ids`, `claude.sdk_max_retries: StrictInt >= 0` with `ClaudeUsdCall.attempts = 1 + retries` and ledger worst-case reservation (`claude_settings.py:387-498`, `claude_call_ledger.py`). It is NOT duplicated here (guaranteed merge conflicts). Claude `max_attempts_per_call` stays `Literal[1]` (decision 321 made `sdk_max_retries` the Claude retry knob). So the Claude half of (e) and of retries is DELIVERED BY R3-COUNT-ROUTES; the PM merges it; remaining Claude work here: none.
+- Done in src: `gemini_call_ledger.py` (paid-dispatch UNITS = reservations + extra claimed attempts; reserve/reserve_batch/claim retry refuse with `GeminiBudgetExhaustedError` when over the role limit; claim bound no longer 1..3); `config.py` (`GeminiEditorSettings.transport_retries`, `GeminiPlannerFallbackSettings.transport_retries`, `VlmDiagnosticSettings.transport_retries` + `max_attempts_per_call == 1 + retries`, all StrictInt >= 0; `CorrectionCloudBudgetSettings.max_safe_transport_attempts` RETIRED and refused by name); `gemini_editor.py`, `candidate_coordinator.py`, `gemini_correction_route.py`, `requirement_runtime.py`, `gemini_requirement_provider.py`, probes (derive `1 + transport_retries`), `vlm_diagnostic.py` (`_claim_rate_limit_retry` loop after a recorded 429). 12 profiles: `max_safe_transport_attempts` line removed (today 3 in 8 profiles, 1 in 2; all profiles state `transport_retries: 0`: PM to confirm "default 0" (319(7)) over the old 3).
+- Tests: existing suites repaired and green (ledger, editor, generator, reference_smoke, correction_route, candidate_coordinator, requirement_provider, vlm_diagnostic[_config], config_r1_edges); new `tests/unit/test_gemini_counted_retries.py` (unit per retry, role-limit refusal without dispatch, no retry after timeout, per-call bound, Hypothesis units<=limit, retired key refused) and 6 diagnostic retry tests in `test_vlm_diagnostic.py` (429 then ok, bound, zero retries, 500/504/timeout never retried, paid cap blocks retry). Digest goldens (`test_auto_reference_*`) repinned at the end. Slice 4 retries: DONE.
+- Remaining: model identities (Gemini approved ∩ reviewed), then slices (h), (d), (b), goldens repin, lint/mypy/mutants, handoff.
+
+### Slice 5 (e) Gemini identities - DONE (code + tests); Slice 6 (h) permissions - IN PROGRESS
+- (e): new leaf `gemini_models.py` (`GEMINI_REVIEWED_MODELS`, `require_reviewed_gemini_model`, `require_output_resolution`); top-level `gemini.approved_models` (`GeminiSettings`, optional field like `claude`, standalone optional section for correction+editor); `editor.gemini.model`/`output_resolution`, planner `gemini_fallback.model`, `vlm_diagnostic.model`, generator `model` are validated `str`/`int` (reviewed+kind at block level; approved at `RuntimeSettings.validate_gemini_model_identities`); adapters (`gemini_editor`, `gemini_flash_lite_planner`, `gemini_generator`) check reviewed+kind; smoke evidence loaders compare `report.model_id` with the configured model (M2); generator `max_transport_attempts` source cap `le=3` lifted to the ledger storage bound (decision 315). 23 profiles got `gemini.approved_models` (the models each declares). Tests: `test_gemini_model_identities.py` (10), `test_gemini_smoke.py::test_model_change_invalidates_stale_capability_evidence`. Smoke/probe modules keep `GEMINI_FLASH_LITE_*_MODEL` constants (artifact-bound: they exercise that exact model).
+- (h) so far: `GenerationCorrectionPermissions` (`pose_change/layout_change/global_edit/partial_result`, all required, pose needs layout, partial_result true refused "not implemented") as `generation_pipeline.correction.permissions`; deployment `PolicySettings.allow_partial_result` (default false, true refused by name: partial delivery is NOT implemented, PM decision pending); `RuntimeSettings.validate_generation_permissions_within_deployment` (G1); `generation_correction.py` passes the three flags into `CorrectionPolicy`; profiles: `permissions` all false in dev/linux-h200/r3-gen-8gb{,-correction}; deployment `policy.allow_pose_change/layout/global` true in dev, linux-h200, correction.example, external-sglang, external-vllm-omni-flux2-klein{,-9b}, r3-gen-8gb{,-correction}. NOT done: no default-filling of omitted request fields (321(3): the request must ask; `default_request_permissions` of rev 2 is dropped by 321(3)); tests for the above (config factories need `permissions`), partial-result delivery (not built; refused).
+- (h) tests: `test_generation_correction_config.py`, `test_generation_correction_adapter.py::test_the_request_asks_only_for_the_permissions_the_profile_states`, factories carry `permissions`. Slice 5 and 6 (config/plumbing): DONE.
+
+### Slice 7 (d) Planner chain and Gemini primary - DONE (PM decision pending user review on the form)
+- Done: `requirement_planner.chain` (required, 1..2 members `local_vlm{attempts 1..2}` | `gemini` | `claude` | `claude_escalation`; allowlist `PLANNER_CHAIN_COMBINATIONS` = the six reachable orders + `[gemini]`, `[gemini, local_vlm]`; duplicates and other orders refused `chain_combination_unsupported`); `gemini_fallback.repair_attempts` (0..1, implemented for a Gemini primary only, refused elsewhere by name); `RuntimeSettings.validate_planner_chain` (chain equals the order the Claude switches give, Gemini-first excludes every Claude planner switch, cloud member needs `policy.allow_cloud`, attempts sum incl. Gemini/Claude/escalation repairs <= `max_attempts`, `correction.cloud_budget.max_planner_logical_calls` >= Gemini calls). Service: `qwen=` renamed `primary=`, new required `local_attempts` (1..2, retry branch), repair generalised to a Claude or Gemini primary, `_plan_gemini_first` (cloud boundary per request: no allow_cloud -> straight to the local member, or review `planner_cloud_not_permitted` with no attempt record; local member after Gemini only for `_FALLBACK_TRIGGER_OUTCOMES`). Adapters: required `position: primary | fallback` on `GeminiFlashLitePlannerProvider` / `GeminiLedgerPlannerProvider`; primary accepts NORMAL and REPAIR, fallback FALLBACK only; reservation key unchanged for fallback, `{request}:requirement-planner-primary-{attempt}` for primary (one PLANNER logical call per attempt). Runtime builds primary/fallback from the chain. 20 profiles carry `chain` and `gemini_fallback.repair_attempts: 0`; the Claude escalation overlay carries the chain.
+- **Deviation (PM decision pending user review):** the legacy switches (`gemini_fallback.enabled`, `claude.roles.planner_*`, `claude.escalation.roles.planner`) are NOT refused by name. Refusing them would rewrite `claude_settings.py`, which R3-COUNT-ROUTES (unmerged) edits, and rename `gemini_fallback` in ~100 files. They stay as role-permission switches and the chain must agree with them (load refuses a disagreement, so the chain is the only order source in effect). The `gemini_fallback` key is not renamed to `gemini`. Also no `cloud_primary_skipped` diagnostic on a successful local run (it would change a complete ledger's content); the attempt list shows no Gemini attempt.
+- Tests: `tests/unit/test_planner_chain.py` (24, incl. Hypothesis allowlist property); existing planner/Claude suites updated for `primary=`, `local_attempts`, `position=`, and chain edits where tests flip Claude switches; the 2 stale `test_generation_correction_adapter` planner tests are repaired. Live Gemini-primary test (<= 5 calls) NOT run (needs the user's key and approval).
+
+
+### Slice 8 (b) Warm pool - IN PROGRESS
+- **Scope cut, SUPERSEDED by Slice 10 (PM rejected it):** this slice built the SAM warm pool; Slice 10 adds the `ResourceManager` delayed stop with an execution warm choice and the VLM/embedding lease publication. `editor.local` still has no residency implementation and keeps its unload-only invariant (PM decision pending user review: no warm editor was requested).
+- **Finding:** `Sam3ProcessAdapter` today is one child per micro-batch (child exits after its result), so a warm worker needs a persistent-child mode (worker protocol bump `sam3-worker-2`: `ready` and `result` frames carry a memory `report`; child loops on `run` frames until stdin EOF; parent keeps the process after a clean batch; `unload()` kills it as before).
+- B1 DONE: `WarmPoolSettings`, `SegmentationSettings.{resource_residency,idle_grace_seconds,allow_warm_pool,warm_pool}` all required (the three residency keys are no longer optional invariants); validators `_validate_warm_residency`, `SegmentationSettings._validate_warm_pool` (messages `warm_pool_shared_gpu_refused`, ...); 27 profile files carry `warm_pool: null` (11 profiles got the four keys added); `tests/unit/test_warm_pool_config.py` (39 pass). `shared_gpu_residency: allow` requires `host_lease`; peers/protocol check at runtime (below).
+- B4 DONE: `gpu_lease.py` protocol `gpu-lease/2` (waiter markers `gpu-<i>.want-<label>-<pid>`, `waiting_peers`, `publish_protocol`, `missing_protocol`, `GpuLeasePolicy.label`); `tests/unit/test_gpu_lease_protocol.py` (15 pass); existing lease tests green.
+- B5 DONE: `sam3_worker.py` persistent loop (launch key `persistent`; `ready`, `report`, then `result`+`report` per batch until stdin EOF; protocol version unchanged, a new `report` frame kind), `sam3_worker_protocol.py` (`WorkerResidencyReport`, `parse_report`, `read_frame_or_eof`), `process_memory.py` (fail-closed RSS/CUDA facts), `Sam3ProcessConfig.persistent`, `Sam3ProcessAdapter` resident-child reuse, `residency_report()`, `releases_memory_by_process_exit`; tests `test_sam3_worker.py`, `test_sam3_process.py` (real fixture child: reuse, crash, hang, unmeasured), `test_process_memory.py`. 76+22 pass.
+- B3 DONE: `sam3_service.py` `Sam3WarmPolicy` + `Sam3ServiceConfig.warm`, `_WarmSlot` entries (identity + generation) under `_lifecycle_lock`, monitor thread (Event wake, idle deadline + contention poll, non-daemon, joined by `close`), `_arm_warm`/`_warm_refusal` (release proof, own report vs RAM/VRAM/CPU/pool budgets, shared-GPU `allow` needs peer protocol + no waiter), `_evict` (process exit, then lease release), failed/cancelled batch unloads at once, monitor failure -> unhealthy + unload, `lifecycle_snapshot()['residency']`; wiring (`sam3_service_config_from_settings`, factory `persistent`, `managed_service_server` labels `sam3`/`editor` + `publish_protocol`); `tests/unit/test_sam3_warm_pool.py` (41 pass). Unknown peer set (no `host_service_set`) is a runtime refusal (`warm_refused_peer_protocol`), not a config error.
+- REMAINDER of (b) was closed in Slice 10 (B2 `ResourceManager` delayed stop, VLM/embedding `gpu-lease/2`); no live GPU warm run (`not_run`).
+
+### Slice 9 Fallout triage and final checks - DONE
+
+- Fixed (test-side): `test_verifier_select` (`agree_planner_chain`), `test_requirement_runtime`, `test_claude_config`, `test_token_limit_config` (overlays carry only `chain`; a cap of 1 is "unreachable" with two local attempts), `test_planner_contract_v3` (message), `test_sqlite_driver` (overlay), `test_r3_gen_8gb_profile` (chain), `test_semantic_default` (dev already allows pose change), `test_missing_object_placement` (">1" is now a named "is not implemented" refusal; the schema `le` is the wire bound 8), `test_openai_images_production_and_geometry` (`optional_policy`), `test_config` (planner fallback needs the matching chain), `tests/fixtures/r3_depth_inventory.json` (`sam3_worker_protocol._read_body`). Source: `gemini_reference_smoke.load_gemini_reference_evidence` compares `model_id` after the SDK/implementation/config checks (SDK drift still reports "stale").
+- Digest goldens (9 pins in `test_auto_reference_off_golden.py`) repinned with `repin_golden.py`; the four `r1-*` profiles change only by the new required keys.
+- Pre-existing at HEAD (full HEAD copy run, same failures; NOT caused by this change): `test_dino_service::test_absent_block_preserves_old_serialization`, `test_b3_cluster_smoke::..._uses_schema_default[worker_startup_timeout_seconds]`, `test_b3_tls_qualifier[flux2-klein-images-edit-external_listener]`, `test_b3_correction_setup` (2 errors), `test_r3_precision_fix1::..omission..`, `test_r3_precision_a2_followup` (5), `test_relative_count_method::test_the_coordinator_default_is_the_safe_method`, `test_json_depth::test_closed_capability_inventory` (two `language_tables.py` rows).
+- Broad run (208 files plus all changed/new test files, `-n 2`): 59 failed / 17935 passed / 46 skipped / 2 errors before the fixes above. Every one of the 59 + 2 is fixed (re-run green per file) or in the pre-existing list. Not re-run as one broad run after the fixes. `ruff format/check` and `flake8` clean; `mypy --platform win32` and `linux`: 285 files clean (each once). Profile sweep: the same 7 non-profile files fail legitimately.
+- Mutants (scratch copy, focused tests): M1 placement gate +1, M2 chain attempt sum +1, M3 generation permission ceiling off, M4 Gemini ledger unit limit +1, M5 advisory ids dropped, M6 Gemini adapter position check off, M7 warm RAM budget x2, M8 warm contention check off, M9 `_evict` identity check off, M10 release-proof check off: 10/10 KILLED. M6 survived first (the adapter's own position check had no test); `test_the_adapter_refuses_an_attempt_its_position_does_not_issue` was added and then killed it.
+
+### Configuration impact
+
+Every setting below is a validated profile value at today's number, required explicitly (a missing field is refused) and present in all committed profiles (the r1-* profiles only gain required keys, values unchanged).
+
+### Configuration audit
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override or failure test | Retained-literal class |
+|---|---|---|---|---|---|
+| Placements per audit (a) | `placement_planning.max_placements_per_audit` | `ge=1, le=8`; >1 refused "not implemented" | all placement profiles: 1 | `test_fix282_bounds.py`, `test_missing_object_placement.py` (+ Hypothesis) | `PLACEMENT_GROUPS_IMPLEMENTED=1` safety-bound (I1); `PLACEMENT_GROUPS_WIRE_BOUND=8` protocol-bound |
+| Warm pool residency (b) | `segmentation.resource_residency / idle_grace_seconds / allow_warm_pool / warm_pool{budgets, idle timeout, shared_gpu_residency}` | required; RAM/VRAM/CPU/pool budgets; `allow` only with `gpu_sharing.mode: host_lease` | 27 profile files: `warm_pool: null` (pool off) | `test_warm_pool_config.py` (39), `test_sam3_warm_pool.py` (41), `test_gpu_lease_protocol.py` (15), `test_sam3_process.py`, `test_sam3_worker.py` | `gpu-lease/2`, `sam3-worker-1` frames protocol-bound; the editor warm choice is refused (Slice 10 built the execution one) |
+| Optional-check pass policy (c) | `correction.review.optional_check_policy / optional_violation_policy` | `block` or `advisory`; violation advisory needs check advisory | 12 profiles: block/block | `test_optional_check_policy.py` (57) | `BLOCK_OPTIONAL_CHECKS` constructor default safety-bound |
+| Planner chain (d) | `requirement_planner.chain`, `gemini_fallback.repair_attempts` | 1..2 members, allowlist, agrees with Claude switches, cloud needs `allow_cloud`, attempts sum <= `max_attempts` | 20 profiles | `test_planner_chain.py` (24 + Hypothesis), `test_requirement_runtime.py` | `PLANNER_CHAIN_COMBINATIONS`, chain length 2 protocol-bound |
+| Gemini model identities (e) | `gemini.approved_models`, `editor.gemini.model/output_resolution`, `gemini_fallback.model`, `vlm_diagnostic.model`, generator `model` | reviewed AND approved; evidence `model_id` must match | 23 profiles | `test_gemini_model_identities.py`, `test_gemini_smoke.py` | `GEMINI_REVIEWED_MODELS` artifact-bound |
+| Counted retries (f) | `editor.gemini / gemini_fallback / vlm_diagnostic .transport_retries`, `max_attempts_per_call == 1+retries`; `max_safe_transport_attempts` retired | `StrictInt >= 0`, ledger units | all profiles 0 | `test_gemini_counted_retries.py`, `test_vlm_diagnostic.py` | SDK `max_retries=0`, `HttpRetryOptions(attempts=1)` safety-bound |
+| Backend registry (g) | route `backend` resolved through `EDITOR_BACKEND_ADAPTERS` | unknown or absent refused `editor_backend_adapter_missing` | route profiles | `test_correction_production.py` | adapter table protocol-bound |
+| Widening permissions (h) | `generation_pipeline.correction.permissions.*`, `policy.allow_partial_result` | within the deployment ceiling; partial result accepted (Slice 10) only with `review.mode: automatic`; the request must still ask | dev, h200, r3-gen-8gb: all false | `test_generation_correction_config.py`, `test_generation_correction_adapter.py` | none retained |
+
+### Literal classification (changed path)
+
+- configurable: every row above.
+- protocol-bound: `PLACEMENT_GROUPS_WIRE_BOUND`, `PLANNER_CHAIN_COMBINATIONS`, `gpu-lease/2`, `sam3-worker-1`, report frame fields.
+- artifact-bound: `GEMINI_REVIEWED_MODELS`, smoke `GEMINI_FLASH_LITE_*_MODEL`.
+- safety-bound: `PLACEMENT_GROUPS_IMPLEMENTED`, `BLOCK_OPTIONAL_CHECKS`, SDK retries 0.
+- test-only: fixtures and doubles. defect: none known.
+
+### Research evidence
+
+| Question | Source | Read | Finding | Class |
+|---|---|---|---|---|
+| `empty_cache` does not release a CUDA context | torch 2.14.0 `torch/cuda/memory.py:217-229` | raw | frees unoccupied cache only; process exit is the release proof used | documented |
+| RSS / CUDA facts | Linux `/proc/self/statm`, Windows `GetProcessMemoryInfo`, `torch.cuda.memory_reserved`, `mem_get_info` | code + unit tests with doubles | fail closed on any unreadable value | source-verified (no live GPU run) |
+| Anthropic SDK retries | anthropic 1.12.1 `_base_client.py` | raw | retries invisibly to the ledger, so stay 0 here; the Claude knob is R3-COUNT-ROUTES | documented |
+| google-genai retries | `gemini_flash_lite_planner.py:412-421` (2.23.0) | raw | `attempts=1` means no SDK retry | source-verified |
+| Lease semantics | `gpu_lease.py` | raw | the OS lock is dropped at process exit | source-verified |
+
+### Ignored `*.local.yaml` keys that become required
+
+`correction.review.optional_check_policy` / `optional_violation_policy`; `requirement_planner.chain` and `gemini_fallback.repair_attempts`; `transport_retries` on `editor.gemini`, `gemini_fallback`, `vlm_diagnostic` (`max_attempts_per_call == 1+retries`); top-level `gemini.approved_models`; `generation_pipeline.correction.permissions`; segmentation `resource_residency`, `idle_grace_seconds`, `allow_warm_pool`, `warm_pool`. Removed and now refused: `correction.cloud_budget.max_safe_transport_attempts`. Implementation hashes changed, so served/Gemini evidence reports must be regenerated.
+
+### Handoff
+
+- **Current status:** slices (a)-(h) and Slice 10 (partial result, warm pool beyond SAM) implemented and tested; docs NOT updated (acceptance only). Live Gemini-primary test (<= 5 calls) and any live GPU warm run: `not_run`.
+- **What was already done:** slices 1-9 above; lint and mypy once; 10 mutants killed.
+- **What the next agent must do:** PM review of the "PM decision pending user review" items (Claude retries/model ids left to R3-COUNT-ROUTES; 8 profiles at `transport_retries: 0` instead of the old 3; no default-filling of request permissions; legacy planner switches kept and agreeing with the chain; partial result and warm pool now built, see Slice 10); merge R3-COUNT-ROUTES; update docs once (configs/README.md, docs/editors.md, docs/gpu-execution.md, docs/verification.md, N067/N068/N088); run the Ubuntu CI; run the user-approved live Gemini-primary test; B2 and the VLM/embedding `gpu-lease/2` publishing were built in Slice 10.
+- **What must not be repeated:** triage of the pre-existing HEAD failures listed in Slice 9; the mutant set; the design verification.
+
+## Slice 10 (PM follow-up: 321(3) partial result, 320 warm pool beyond SAM) - DONE (attempt 1, same worktree)
+
+PM rejected both scope cuts (decision 298d: every approved feature before the GPU round). Not committed.
+
+**1. Partial result (321(3)).** Deployment `policy.allow_partial_result` (StrictBool, needs `correction.review.mode: automatic`,
+`RuntimeSettings.validate_partial_result_needs_automatic_review`) and `generation_pipeline.correction.permissions.partial_result`
+(bounded by the policy) accept true; `CorrectionRuntimeSettings.allow_partial_result` refuses a request ask the deployment
+did not open ("partial result permission exceeds"). `automatic_review.settle_automatic_exit` writes `partial_result` into the
+AUTOMATIC_DISPOSITION record only when the stored request asked (`partial_result_requested`): `label` `partial`
+(trusted verifier, at least one verified requirement) or `nothing_verified`, `verified_requirement_ids`, every
+`unmet_requirement_ids` and `unmet_preservation_ids`, `passed` constant false; the job ends `completed_unverified` and
+`write_disposition` refuses a partial record on a pass or a non-`completed_unverified` job. Status API `partial_result`
+(absent otherwise); generation record `correction.partial_result`. Not permitted: refusal at submit. Tests:
+`tests/unit/test_partial_result.py` (permitted+requested, permitted+not requested, not permitted, untrusted verifier,
+never-pass, Hypothesis partition invariant, status response). PM decision pending user review: delivery rides the
+automatic review mode only; only the status response (not the submit/cancel replies) carries the label.
+
+**2. Warm pool beyond SAM (320).**
+- `gpu_lease.py`: labels `VLM_LEASE_LABEL = "vlm"`, `EMBEDDING_LEASE_LABEL = "embedding"` (the host-service-set member
+  kinds, so a SAM warm policy's `peer_labels` match); `leased_embedding_backend_factory` and
+  `qwen_service.managed_qwen_supervisor_pool` build their manager under that label and `publish_protocol()` (`gpu-lease/2`)
+  when `gpu_sharing` is set. A warm SAM with `shared_gpu_residency: allow` beside a VLM and an embedding service of its
+  `host_service_set` now finds `protocol-vlm` and `protocol-embedding` and may stay resident (otherwise
+  `warm_refused_peer_protocol`).
+- `resources.py`: `ResourceFootprint`, `WarmBudgets` (max resident, RAM, VRAM or none, CPU threads), `ResourceManager` and
+  `AsyncResourceManager` take `allow_warm_pool`, `idle_grace_seconds` and `budgets`; a warm pool needs a positive grace and
+  budgets (and only then); each resource declares its footprint; at zero leases a resource that fits the budgets beside every
+  running resource stays loaded and is stopped by a timer (thread timer / asyncio task, generation-checked) after the grace;
+  an acquire inside the grace cancels the stop; over budget stops at once; a failed idle stop is `STOP_FAILED` (logged), refuses
+  new leases, and `close`/`aclose` stops it again; close cancels timers and stops exactly once; a failed start is cleaned up.
+  `residency_from_execution(execution)` builds the manager arguments from the profile.
+- `config.ExecutionSettings`: `resource_residency` (`unload_when_idle | warm_pool`), `idle_grace_seconds`, `allow_warm_pool`
+  and optional `warm_pool` (the SAM `WarmPoolSettings` block: approval decision, label, budgets) validated by
+  `_validate_warm_residency`; SUPERSEDED by Slice 11: `allow` under `host_lease` with contention
+  release is now accepted, the keys are required, and the goldens were repinned. No committed profile enables a warm pool; the
+  non-default example is `tests/unit/test_warm_resources.py::_execution`.
+- Tests: `test_warm_resources.py` (27: refusals, footprint, Hypothesis budget invariant, sync/async idle stop, reacquire
+  cancels the stop, over budget, close once, failed idle stop, failed start, cancelled holder, profile to manager, config
+  refusals); `test_gpu_lease.py` (embedding label and protocol), `test_qwen_service.py` (VLM protocol), `test_resources.py`
+  unchanged refusals still pass.
+
+**Checks (once, on the final bytes).** ruff format/check and flake8 on the 97 changed `.py` files clean (14 changed files were
+reformatted); mypy win32 and linux 285 files clean. Focused regression 893 passed, 1 skipped (Linux mount table, `not_run`
+locally): partial_result, warm_resources, resources, config, warm_pool_config, auto_reference_off_golden,
+evidence_hash_scopes, automatic_mode, correction_runtime, fix282_policy, generation_correction_{config,adapter,stage},
+wp8_evaluation, gpu_lease{,_protocol}, qwen_service, sam3_service, managed_service_server. No new evidence-manifest entry
+(no new src module). Mutants (in-place, restored, focused tests): M1 resident cap `>=`, M2 grace/budget coupling dropped,
+M3 late stop not invalidated, M4 async ignores the budget, M5 embedding keeps the default label, M6 VLM does not publish,
+M7 resident cap lost in the profile factory, M8 execution allows a shared-GPU pool: 8/8 KILLED. Not run: live GPU warm run,
+Ubuntu CI.
+
+**Configuration audit rows (Slice 10).**
+
+| Item | Setting | Validation | Profile | Override test | Literal class |
+|---|---|---|---|---|---|
+| Partial result | `policy.allow_partial_result`, `generation_pipeline.correction.permissions.partial_result`, request `policy.allow_partial_result` | needs automatic review; permission within the policy; request within the deployment | all false in committed profiles | `test_partial_result.py`, `test_generation_correction_config.py` | `PARTIAL_RESULT_*` labels and schema `protocol-bound`; `passed` false `safety-bound` |
+| Execution warm pool | `execution.resource_residency / idle_grace_seconds / allow_warm_pool / warm_pool{budgets}` | triple/block consistency, finite positive budgets, no source ceiling (`refuse`-only superseded by Slice 11) | off in every profile (keys required since Slice 11) | `test_warm_resources.py` (`_execution`, `residency_from_execution`) | defaults `safety-bound` (off) |
+| Lease labels | `vlm`, `embedding` | `_LABEL_PATTERN` | n/a | `test_gpu_lease.py`, `test_qwen_service.py` | `protocol-bound` (host-service-set kinds) |
+
+**Handoff.** Current status: items 1 and 2 implemented and tested; docs not updated (acceptance only: `docs/gpu-execution.md`
+residency and lease-label text, `configs/README.md` execution keys, `docs/verification.md` partial result). What the next agent
+must do: PM review of the "PM decision pending user review" items; update docs once; run the Ubuntu CI; no live GPU warm run
+or Windows+Ubuntu dispatch yet. What must not be repeated: the focused regression and mutants above on these bytes.
+
+## Slice 11 (PM round 2: required execution keys, execution `allow` with contention release, editor warm option) - DONE (attempt 1, same worktree)
+
+PM accepted the partial-result scope. Three items fixed in one attempt; committed locally in the worktree (no push). Supersedes the
+Slice 10 statements "keys stay optional" and "`refuse` only" for the execution block.
+
+**Item 1: required keys (decision 315).** `ExecutionSettings.resource_residency / idle_grace_seconds / allow_warm_pool / warm_pool` and the
+new `gpu_sharing` are required (only `strategy` is omittable); `LocalEditorSettings.warm_pool` is required too (editor
+`resource_residency / idle_grace_seconds / allow_warm_pool` were already required, now typed `unload_when_idle | warm_pool`, int|float, bool).
+Today's off values are in the 24 committed profiles (`unload_when_idle`, `0`, `false`, `null`, `null`; editor `warm_pool: null` in
+`editor.local` and every `local_services` entry, also the external listeners). A missing key is refused:
+`test_explicit_config_r255.py` (execution keys parametrised, strategy-only omittable, committed profiles declare off),
+`test_editor_warm_config.py::test_a_missing_editor_residency_key_is_refused` and `::test_a_missing_service_entry_key_is_refused`.
+Goldens repinned twice in this attempt (nine pins in item 1; the six profiles with an editor block again for `warm_pool`).
+
+**Item 2: execution `allow` with contention release (320(2)).** `resources.py` `SharedGpu` / `SharedGpuLeases` on both managers: one host
+lease is held for the configured GPUs while any pooled resource is loaded; at release the pool stays warm only if `peers_ready()` (every
+peer speaks `gpu-lease/2`) and no peer waits; an idle poll (`contention_poll_seconds`) stops the resources when a peer waits (stop first,
+then release the lease), a probe error yields the GPU, close releases after the stop. `gpu_lease.py` `EXECUTION_LEASE_LABEL`,
+`ExecutionGpuLeases`; `host_service_set.py` `peer_lease_labels` (SAM delegates). Config: `allow` needs `gpu_sharing: host_lease` with a
+host service set and poll + teardown < lease timeout; `refuse` under `host_lease`, `allow` without it and sharing without a pool are
+refused. Tests: `test_warm_resources_shared_gpu.py` (contention release sync and async, refusal without `host_lease`, unknown peers),
+`test_warm_resources.py`, `test_warm_pool_config.py`.
+
+**Item 3: editor warm option (SDXL inpainting only).** Config: `LocalEditorSettings.warm_pool` + `_validate_editor_warm_pool` (shared
+`_validate_worker_warm_pool` with segmentation: GPU needs a VRAM budget, pool <= workers, CPU budget >= worker threads, `host_lease`
+needs `allow`, `allow` needs `host_lease`, poll + teardown < lease timeout). Child: `editor_worker.py` launch key `persistent`
+(strict bool, SDXL only) and a serve loop that writes a measured residency `report` frame after each result and exits on EOF;
+`editor_worker_protocol.py` `read_frame_or_eof / report_frame / parse_report`; `editor_process.py` `EditorProcessConfig.persistent`,
+`_reusable_child / _keep_resident / residency_report / releases_memory_by_process_exit` (a resident child is reused only if alive and
+proven; any failure, missing report or stop kills it). Service: `editor_service.py` `EditorWarmPolicy`, `_WarmSlot`, `_arm_warm`
+(only after a fully validated batch; budgets, process-exit proof, peer protocol, no waiter), idle/contention monitor, `_evict`
+(unload, then release the lease), `close` stops the monitor, `lifecycle_snapshot["residency"]`; the qualification service never warms.
+Evidence projections include `warm_pool` (`managed_service_server.py`, `editor_concurrency_smoke.py`). Related parity fix:
+`wp8_live_io` receipt parser accepts the Slice 10 `partial_result` key (a test-parity gap from Slice 10).
+
+**Fallout found by the wide run (87 files, 4379 passed first time) and fixed.** The editor service-info `capacity` and
+`lifecycle` are strict qualification wire shapes: the new `EditorServiceConfig.warm` and `lifecycle.residency` broke 44 tests
+(`images_edit_qualification`, capacity-one, `b3_tls_qualifier`, `reference_generation`). Fix: `editor_service.editor_capacity_wire`
+(capacity without the warm policy; used by the service, `images_edit_served_evidence` and the test fixture) and
+`images_edit_qualification._check_residency` (optional `lifecycle.residency`, shape validated, never copied into evidence).
+`editor_worker` keeps the original diagnostic message and gives a persistent launch its own refusal message. Tests:
+`test_editor_warm_pool.py::test_the_service_info_capacity_wire_omits_the_warm_policy`,
+`::test_the_qualifier_refuses_a_malformed_lifecycle_residency`, `::test_the_qualifier_accepts_the_served_lifecycle_residency`.
+
+**Failures present at the branch base, not touched** (read, not run at HEAD: the failing code and tests are unchanged by this diff, so
+`reasoned`, not `reproduced`): `test_relative_count_method.py::test_the_coordinator_default_is_the_safe_method` (field already
+required at HEAD), `test_r3_precision_fix1.py::test_precision_identity_omission_refuses_at_construction` and
+`test_b3_cluster_smoke.py::...sam_budget_uses_schema_default[worker_startup_timeout_seconds]` (segmentation "must declare every
+setting explicitly" at HEAD), `test_b3_correction_setup.py` 2 errors (language data root not configured), and
+`test_b3_tls_qualifier.py::test_rehashed_listener_tampering_is_refused_through_composition[flux2-klein-images-edit-external_listener]`
+(`flux_reference_ceiling` is required for a FLUX listener and absent from the test's external fixture).
+
+**Technical limit, reported with evidence (not a silent cut).** FLUX.2 and Qwen-Image editors cannot stay warm: their compute cores are
+single-use and raise `lifecycle_reuse_unsupported` on a second inference (`flux2_editor.py:448-453`, `qwen21_editor.py:535,678,806`,
+`flux2_image_backend.py:320`, `_inference_consumed`); `SdxlDiffusersBackend` caches its pipeline and has no such flag. Config refuses
+`warm_pool` for them with "editor warm pool is supported for the SDXL inpainting backend only" (tests
+`test_a_single_use_compute_core_refuses_a_warm_pool`, `EditorProcessConfig` and the worker refuse `persistent` for them as well). Making
+them reusable is a separate compute-core change. PM decision pending user review: SDXL-only editor warm pool; the warm monitor logic
+is duplicated from `sam3_service.py` (a shared base is a possible follow-up).
+
+**Checks (once, on the final bytes).** `ruff format` + `ruff check --fix` + `flake8` on the 113 changed `.py` files clean; mypy
+win32 and linux 285 files clean. Focused tests: `test_editor_warm_pool.py` 45, `test_editor_warm_config.py` 21,
+`test_editor_process.py` 30 (the real-process tests need the project-root `.venv`: run against a temporary scratch venv layout that was
+removed afterwards), `test_editor_worker.py` 22, `test_warm_resources*.py`, `test_explicit_config_r255.py`, `test_config.py`,
+`test_warm_pool_config.py`, `test_auto_reference_off_golden.py`, `test_wp8_*` (193 + live_io 124), plus the wide run: 87 files, 4379 passed first time, then the 44 service-info failures fixed and the affected files re-run green (qualification, capacity-one, served evidence, tls qualifier, generation fix round, reference generation).
+Mutants (in-place, restored, focused tests, 14/14 KILLED; the last two cover the service-info fix): editor `_evict` order (release before unload), warm after a failed batch, no
+contention refusal, held lease re-acquired, dead resident child reused, pool larger than workers, `allow` without lease, shared GPU
+without `allow`, editor warm for Qwen; execution `peers_ready` dropped, contention release dropped, lease dropped early; capacity wire keeps `warm`, residency mode unchecked.
+Not run: a live SDXL warm run on a GPU (the worker serve loop is covered at the protocol/launch level and, in the parent, by a real
+child process fixture; the loop with a real SDXL pipeline is `not_run`), Ubuntu CI, the Windows+Ubuntu dispatch.
+
+**Configuration audit rows (Slice 11).**
+
+| Operational value | Validated configuration path | Validation | Profile | Override / failure test | Literal class |
+|---|---|---|---|---|---|
+| Execution residency, idle grace, warm flag, pool, GPU sharing | `execution.*` | required keys, triple/block consistency, `allow` iff `host_lease` | all 24 committed profiles: off / null | `test_explicit_config_r255.py`, `test_warm_pool_config.py`, `test_warm_resources.py` | configurable |
+| Execution contention poll, shared-GPU choice | `execution.warm_pool.contention_poll_seconds / shared_gpu_residency` | poll > 0, poll + teardown < lease timeout | null | `test_warm_resources_shared_gpu.py` | configurable |
+| Execution lease label `execution` | `EXECUTION_LEASE_LABEL` | `_LABEL_PATTERN` | n/a | `test_gpu_lease.py`, `test_warm_resources_shared_gpu.py` | protocol-bound |
+| Editor residency, idle grace, flag, pool | `editor.local[*]`, `editor.local_services.*` | required `warm_pool`, SDXL only, budgets, `host_lease` rule | all committed editors: off / null | `test_editor_warm_config.py` | configurable |
+| Editor service warm policy (grace, budgets, shared-GPU choice, peers) | `EditorServiceConfig.warm` from the profile | positive finite values, pool <= workers | built only for a warm profile | `test_editor_warm_pool.py` (validation, wiring, sum of reports) | configurable |
+| Editor persistent child | launch key `persistent` | strict bool, SDXL only, never with generation or diagnostic | false | `test_editor_worker.py`, `test_editor_process.py` | protocol-bound |
+| Editor lease label `editor` | `EDITOR_LEASE_LABEL` | host-service-set member kind | n/a | `test_editor_warm_pool.py::test_the_editor_peer_labels_come_from_the_other_members_of_the_host_service_set` | protocol-bound |
+| Residency report frame / measurement | `report_frame`, `_measure_residency` | strict wire fields; a child that cannot measure reports none and is never kept | n/a | `test_editor_worker.py` | protocol-bound |
+| `partial_result` receipt key (live harness) | `wp8_live_io._RECEIPT_OPTIONAL_OBJECTS` | object with `passed` false | n/a | `test_wp8_live_io.py::test_parity_constants_equal_the_server_code` | protocol-bound |
+
+**Ignored `*.local.yaml` keys that become required (not edited; 141 of 150 files in `configs/` and `configs/evaluation/`).** Add, with
+today's value: `execution.warm_pool: null`, `execution.gpu_sharing: null` (the other three execution keys already exist);
+`segmentation.warm_pool: null` (Slice 10); `editor.local.warm_pool: null` and `editor.local_services.<id>.warm_pool: null` for every listed
+service (`sdxl`, `flux2-klein`, `qwen-image`, `qwen-image-2048`). Counts by missing set: 1 file lacks only the execution + segmentation keys,
+2 only the SDXL editor keys, 4 only segmentation + FLUX editor keys, and 134 lack execution, segmentation and the editor keys of the services they declare. Regenerate
+the per-file list from the profile: a run of `load_runtime_settings` on each local file names the missing key.
+
+**Handoff.** Current status: items 1-3 implemented, tested and committed locally; docs touched only where they contradicted the code
+(`configs/README.md` execution/segmentation/residency text); `docs/gpu-execution.md` and `docs/verification.md` still need their
+acceptance update. What the next agent must do: PM review of the "PM decision pending user review" items; update the remaining docs once;
+fix the local profiles listed above; run the Ubuntu CI and the Windows+Ubuntu dispatch; a live SDXL warm run. What must not be repeated:
+the mutants, lint and focused tests above on these bytes.

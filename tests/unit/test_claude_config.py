@@ -310,6 +310,8 @@ def test_cloud_role_security_and_exclusive_fallbacks() -> None:
     raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
     raw["claude"] = profile()
     raw["claude"]["roles"]["audit"]["enabled"] = False
+    # The enabled Claude planner primary role makes the chain a Claude chain.
+    raw["requirement_planner"]["chain"] = [{"member": "claude"}]
     # The enabled verification role is only valid with the matching claude-api selection.
     raw["verification"] = verification_settings(
         "trust_all",
@@ -325,6 +327,11 @@ def test_cloud_role_security_and_exclusive_fallbacks() -> None:
     raw["claude"]["roles"]["planner_primary"]["enabled"] = False
     raw["claude"]["roles"]["planner_fallback"]["enabled"] = True
     raw["requirement_planner"]["gemini_fallback"]["enabled"] = True
+    # Three planner members are not a chain, so only the exclusivity rule can refuse this.
+    raw["requirement_planner"]["chain"] = [
+        {"member": "local_vlm", "attempts": 1},
+        {"member": "gemini"},
+    ]
     with pytest.raises(ValidationError, match="only one"):
         RuntimeSettings.model_validate(raw)
 

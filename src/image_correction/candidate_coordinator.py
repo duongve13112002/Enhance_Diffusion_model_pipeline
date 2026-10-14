@@ -373,11 +373,12 @@ class CandidateCoordinatorSettings:
         if self.support_timeout_seconds >= self.candidate_timeout_seconds:
             raise ValueError("support timeout must fit inside candidate timeout")
         require_supported_cloud_logical_calls("cloud editor", self.max_editor_logical_calls)
+        # The count is the profile's 1 + transport_retries; the role call limit bounds spend.
         if (
             type(self.max_safe_transport_attempts) is not int
-            or not 1 <= self.max_safe_transport_attempts <= 3
+            or self.max_safe_transport_attempts < 1
         ):
-            raise ValueError("safe transport-attempt ceiling is invalid")
+            raise ValueError("safe transport-attempt count is invalid")
         if type(self.retry_ambiguous_outcomes) is not bool or self.retry_ambiguous_outcomes:
             raise ValueError("ambiguous provider outcomes cannot be retried")
         if len(self.gpu_ids) != len(set(self.gpu_ids)) or any(
@@ -2172,6 +2173,7 @@ class CandidateCoordinator:
             # Reapply the unchanged mandatory coverage/preservation gate to the
             # registry's frozen goals, rather than trusting a success-shaped status.
             from image_correction.result_gate import (
+                BLOCK_OPTIONAL_CHECKS,
                 CandidateExecutionStatus,
                 ResultGateInput,
                 apply_result_gate,
@@ -2189,6 +2191,9 @@ class CandidateCoordinator:
                     ),
                     preservation_goals=goals,
                     preservation_mode="semantic",
+                    # Every production item is mandatory, so the policy cannot change this
+                    # re-gate; an advisory pass therefore never re-gates equal (fail closed).
+                    optional_policy=BLOCK_OPTIONAL_CHECKS,
                     require_global_structure=True,
                     technical_report=technical,
                     visual_report=visual,
@@ -2494,6 +2499,7 @@ def candidate_settings_from_runtime(resolved: object) -> CandidateCoordinatorSet
         raise ValueError("correction runtime is not configured")
     service = correction.service
     cloud = correction.cloud_budget
+    gemini_editor = resolved.settings.editor.gemini
     qualification = None
     if correction.review.automatic_count_pass == "count_verified":
         # Verified again at composition: the report may have changed since load (R-073).
@@ -2513,7 +2519,11 @@ def candidate_settings_from_runtime(resolved: object) -> CandidateCoordinatorSet
         candidate_timeout_seconds=service.candidate_timeout_seconds,
         shutdown_timeout_seconds=service.cleanup_timeout_seconds,
         max_editor_logical_calls=cloud.max_editor_logical_calls,
-        max_safe_transport_attempts=cloud.max_safe_transport_attempts,
+        # Counted attempts of the paid editor transport: 1 + the Gemini editor's
+        # ``transport_retries``; routes without a counted retry mechanism only require >= 1.
+        max_safe_transport_attempts=(
+            1 + gemini_editor.transport_retries if gemini_editor is not None else 1
+        ),
         retry_ambiguous_outcomes=cloud.retry_ambiguous_outcomes,
         gpu_ids=resolved.settings.execution.gpu_ids,
         max_gpu_workers=resolved.settings.execution.max_gpu_workers,

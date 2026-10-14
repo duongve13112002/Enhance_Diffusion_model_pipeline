@@ -330,6 +330,9 @@ _RECEIPT_OPTIONAL_VALUES: dict[str, frozenset[str]] = {
     "preservation_mode_source": frozenset({"request", "deployment_default"}),
     "candidate_review_mode": frozenset({"automatic", "always_review", "policy_selectable"}),
 }
+# Decision 321(3): a labelled partial result is an object whose ``passed`` is the constant
+# false. The diagnostic suite never asks for one, so the parser only checks that shape.
+_RECEIPT_OPTIONAL_OBJECTS = frozenset({"partial_result"})
 
 
 def _strict_object(data: bytes, *, max_bytes: int, label: str) -> dict[str, object]:
@@ -355,8 +358,14 @@ def parse_job_receipt(data: bytes, *, expected_job_id: str, max_bytes: int) -> J
 
     value = _strict_object(data, max_bytes=max_bytes, label="job receipt")
     keys = set(value)
-    if not keys >= _RECEIPT_KEYS or not keys <= _RECEIPT_KEYS | _RECEIPT_OPTIONAL_VALUES.keys():
+    optional = _RECEIPT_OPTIONAL_VALUES.keys() | _RECEIPT_OPTIONAL_OBJECTS
+    if not keys >= _RECEIPT_KEYS or not keys <= _RECEIPT_KEYS | optional:
         raise WP8LiveError("job receipt fields differ from the protocol")
+    partial = value.get("partial_result")
+    if "partial_result" in value and (
+        not isinstance(partial, dict) or partial.get("passed") is not False
+    ):
+        raise WP8LiveError("job receipt partial result is invalid")
     for name, allowed in _RECEIPT_OPTIONAL_VALUES.items():
         if name in value and (not isinstance(value[name], str) or value[name] not in allowed):
             raise WP8LiveError(f"job receipt {name} is invalid")

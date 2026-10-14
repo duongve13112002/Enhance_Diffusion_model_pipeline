@@ -71,6 +71,26 @@ def test_committed_profiles_declare_every_automatic_add_value(path: str) -> None
     assert declared.review_page_name == "add-review.html"
 
 
+def test_every_automatic_review_profile_adds_several_objects_through_the_reading_planner() -> None:
+    # R3-POLICY-CHOICES (decision 319(1)): several objects per edit stay the default, since
+    # the closed grammar places one group per audit (invariant I1).
+    swept = []
+    for path in sorted((ROOT / "configs").rglob("*.yaml")):
+        if path.name.endswith(".local.yaml"):
+            continue
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+        review = (raw.get("correction") or {}).get("review") if isinstance(raw, dict) else None
+        if not isinstance(review, dict) or review.get("mode") != "automatic":
+            continue
+        block = review.get("automatic_add")
+        if block is None or block.get("enabled") is not True:
+            continue
+        swept.append(path.name)
+        assert block["count_reading"] == "vlm_reading", path
+        assert block["multi_kind_mode"] == "one_pass", path
+    assert len(swept) >= len(PROFILES)
+
+
 @pytest.mark.parametrize("field", FIELDS)
 def test_a_missing_value_is_refused_not_defaulted(field: str) -> None:
     data = payload()
@@ -282,7 +302,7 @@ def test_the_object_kind_setting_stays_one_with_the_count_reading() -> None:
     assert data["placement_planning"]["max_placements_per_audit"] == 1
     assert automatic_add(data)["count_reading"] == "vlm_reading"
     data["placement_planning"]["max_placements_per_audit"] = 2
-    with pytest.raises(ValueError, match="less than or equal to 1"):
+    with pytest.raises(ValueError, match="is not implemented"):
         RuntimeSettings.model_validate(data)
 
 

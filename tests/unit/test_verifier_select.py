@@ -62,12 +62,26 @@ def dev_raw() -> dict[str, Any]:
     return raw
 
 
+def agree_planner_chain(raw: dict[str, Any]) -> None:
+    """The enabled Claude planner roles decide the planner chain; the chain must agree."""
+
+    roles = raw["claude"]["roles"]
+    members = ["claude" if roles["planner_primary"]["enabled"] else "local_vlm"]
+    if roles["planner_fallback"]["enabled"]:
+        members.append("claude")
+    raw["requirement_planner"]["chain"] = [
+        {"member": "local_vlm", "attempts": 2} if kind == "local_vlm" else {"member": kind}
+        for kind in members
+    ]
+
+
 def claude_api_raw() -> dict[str, Any]:
     """A fully agreeing claude-api selection (the committed switch edit, test-owned)."""
 
     raw = dev_raw()
     raw["claude"] = profile()
     raw["claude"]["roles"]["audit"]["enabled"] = False
+    agree_planner_chain(raw)
     raw["policy"]["allow_cloud"] = True
     raw["verification"] = verification_settings(
         "trust_all",
@@ -485,6 +499,7 @@ def test_property_no_accepted_profile_selects_a_disagreeing_provider(
         raw["claude"] = profile()
         raw["claude"]["roles"]["audit"]["enabled"] = False
         raw["claude"]["roles"]["verification"]["enabled"] = role
+        agree_planner_chain(raw)
     else:
         raw["claude"] = None
     raw["verification"] = verification_settings(

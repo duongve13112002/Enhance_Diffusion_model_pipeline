@@ -485,7 +485,9 @@ def test_m6_rejects_stale_configuration_even_with_permission() -> None:
         resolved,
         settings=resolved.settings.model_copy(
             update={
-                "policy": resolved.settings.policy.model_copy(update={"allow_pose_change": True})
+                "policy": resolved.settings.policy.model_copy(
+                    update={"allow_pose_change": not resolved.settings.policy.allow_pose_change}
+                )
             }
         ),
     )
@@ -597,6 +599,7 @@ async def test_r8_automatic_global_completes_through_durable_registry(
         if technical_review or base_review:
             from image_correction.correction_pipeline import _map_final_status
             from image_correction.result_gate import (
+                BLOCK_OPTIONAL_CHECKS,
                 CandidateExecutionStatus,
                 ResultGateInput,
                 apply_result_gate,
@@ -622,6 +625,7 @@ async def test_r8_automatic_global_completes_through_durable_registry(
                     requirements=binding.work.requirements,
                     preservation_goals=binding.work.preservation_goals,
                     preservation_mode="semantic",
+                    optional_policy=BLOCK_OPTIONAL_CHECKS,
                     require_global_structure=True,
                     technical_report=technical,
                     visual_report=visual_report,

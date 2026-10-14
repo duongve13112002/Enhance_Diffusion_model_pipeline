@@ -10,6 +10,14 @@
 # the local failure evidence; R-237 asks for a Qwen-only first live run.
 policy:
   allow_cloud: true
+# The chain is the only planner order (decision 319(4)): enabling the planner escalation adds
+# the claude_escalation member directly after local_vlm (two local attempts, one escalation
+# call, one repair: four attempts, the committed max_attempts).
+requirement_planner:
+  chain:
+    - member: local_vlm
+      attempts: 2
+    - member: claude_escalation
 claude:
   enabled: true
   model_id: claude-haiku-5-5

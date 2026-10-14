@@ -2453,7 +2453,7 @@
   },
   {
     "file": "sam3_worker_protocol.py",
-    "function": "read_frame",
+    "function": "_read_body",
     "parser": "loads_bounded",
     "ordinal": 1,
     "call": "loads_bounded(_read_exact(stream, size), object_pairs_hook=_unique_object, parse_constant=_reject_constant, max_depth=MAX_STORED_JSON_DEPTH)",

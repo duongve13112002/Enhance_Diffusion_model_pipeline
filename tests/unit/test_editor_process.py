@@ -37,9 +37,12 @@ from image_correction.editor_worker_protocol import (
     parse_requests,
     progress_payload,
     read_frame,
+    read_frame_or_eof,
+    report_frame,
     result_payload,
     write_frame,
 )
+from image_correction.sam3_worker_protocol import WorkerResidencyReport
 mode = sys.argv[1]
 generation = int(sys.argv[2])
 limit = 1048576
@@ -77,16 +80,31 @@ if mode == 'progress':
 if mode == 'hang':
     time.sleep(10)
     raise SystemExit(0)
-results = [
-    EditorResult(
-        request_id=item.request_id,
-        capability_id=item.capabilities.capability_id,
-        status=EditorResultStatus.FAILED,
-        reason_codes=('fixture_result',),
+while True:
+    results = [
+        EditorResult(
+            request_id=item.request_id,
+            capability_id=item.capabilities.capability_id,
+            status=EditorResultStatus.FAILED,
+            reason_codes=('fixture_result',),
+        )
+        for item in requests
+    ]
+    write_frame(sys.stdout.buffer, result_payload(results, generation), limit)
+    if mode not in {'persistent', 'persistent_no_report'}:
+        break
+    if mode == 'persistent':
+        report = WorkerResidencyReport(4096, None, None, None)
+        write_frame(sys.stdout.buffer, report_frame(generation, report), limit)
+    follow_up = read_frame_or_eof(sys.stdin.buffer, limit)
+    if follow_up is None:
+        break
+    requests = parse_requests(
+        follow_up,
+        generation,
+        max_image_bytes=1000000,
+        max_request_body_bytes=2000000,
     )
-    for item in requests
-]
-write_frame(sys.stdout.buffer, result_payload(results, generation), limit)
 """
 
 CI_NORMAL_CHILD_DEADLINE_SECONDS = 12.0
@@ -104,7 +122,7 @@ _OWNED_DESCENDANT_PROGRAM = (
 
 
 class FixtureProcess(EditorProcessAdapter):
-    def __init__(self, root: Path, mode: str = "normal") -> None:
+    def __init__(self, root: Path, mode: str = "normal", *, persistent: bool = False) -> None:
         super().__init__(
             EditorProcessConfig(
                 project_root=root,
@@ -119,6 +137,7 @@ class FixtureProcess(EditorProcessAdapter):
                 shutdown_seconds=0.1,
                 kill_seconds=CI_CHILD_CLEANUP_SECONDS,
                 cpu_threads=1,
+                persistent=persistent,
             )
         )
         self.mode = mode
@@ -234,6 +253,77 @@ def test_transient_process_reaps_each_generation_and_recovers(project_root: Path
         assert adapter.children[0].pid != adapter.children[1].pid
     finally:
         adapter.unload()
+
+
+@pytest.mark.usefixtures("requires_project_venv")
+def test_a_persistent_child_serves_two_batches_then_exits_on_unload(project_root: Path) -> None:
+    adapter = FixtureProcess(project_root, "persistent", persistent=True)
+    adapter.config = replace(
+        adapter.config, request_timeout_seconds=CI_NORMAL_CHILD_DEADLINE_SECONDS
+    )
+    try:
+        assert adapter.residency_report() is None and not adapter.resident
+        assert adapter.edit_batch((work(),))[0].reason_codes == ("fixture_result",)
+        report = adapter.residency_report()
+        assert report is not None and report.rss_bytes == 4096
+        assert report.cuda_reserved_bytes is None
+        assert adapter.resident
+        first = adapter.children[0]
+        assert first.poll() is None
+        assert adapter.edit_batch((work(2),))[0].request_id == "request-2"
+        assert len(adapter.children) == 1 and adapter.snapshot().generation == 1
+    finally:
+        adapter.unload()
+    assert first.poll() is not None
+    assert adapter.residency_report() is None and not adapter.resident
+    assert_reaped(adapter)
+
+
+@pytest.mark.usefixtures("requires_project_venv")
+def test_a_resident_child_that_died_is_replaced_by_a_fresh_one(project_root: Path) -> None:
+    adapter = FixtureProcess(project_root, "persistent", persistent=True)
+    adapter.config = replace(
+        adapter.config, request_timeout_seconds=CI_NORMAL_CHILD_DEADLINE_SECONDS
+    )
+    try:
+        adapter.edit_batch((work(),))
+        first = adapter.children[0]
+        first.kill()
+        first.wait(timeout=CI_CHILD_CLEANUP_SECONDS)
+        assert not adapter.resident
+        adapter.edit_batch((work(2),))
+        assert len(adapter.children) == 2 and adapter.snapshot().generation == 2
+        assert adapter.resident
+    finally:
+        adapter.unload()
+    assert_reaped(adapter)
+
+
+@pytest.mark.usefixtures("requires_project_venv")
+def test_a_persistent_child_that_sends_no_report_is_not_kept(project_root: Path) -> None:
+    adapter = FixtureProcess(project_root, "persistent_no_report", persistent=True)
+    adapter.config = replace(adapter.config, request_timeout_seconds=2.0)
+    try:
+        with pytest.raises((LocalEditorError, EditorWorkerProtocolError, ServiceDeadlineError)):
+            adapter.edit_batch((work(),))
+        assert not adapter.resident and adapter.residency_report() is None
+    finally:
+        adapter.unload()
+    assert_reaped(adapter)
+
+
+def test_the_persistent_flag_is_a_strict_bool_and_sdxl_only(project_root: Path) -> None:
+    base = FixtureProcess(project_root).config
+    with pytest.raises(ValueError, match="strict boolean"):
+        replace(base, persistent=1)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="SDXL"):
+        replace(base, backend=flux_backend_config(project_root), persistent=True)
+
+
+def test_the_one_shot_adapter_is_never_resident(project_root: Path) -> None:
+    adapter = FixtureProcess(project_root)
+    assert adapter.releases_memory_by_process_exit is True
+    assert not adapter.resident and adapter.residency_report() is None
 
 
 def test_process_config_reserves_entire_base64_result_batch(project_root: Path) -> None:

@@ -1304,6 +1304,7 @@ _MANAGED_ONLY_FIELDS = [
     "strength",
     "qwen_image",
     "gpu_sharing",
+    "warm_pool",
     "flux_prompt_contract",
     "qwen_prompt_contract",
 ]

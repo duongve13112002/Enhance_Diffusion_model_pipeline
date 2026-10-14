@@ -68,10 +68,12 @@ from image_correction.gemini_editor import (
     _response_has_error,
     _safe_provider_response_id,
 )
-from image_correction.generation_registry import (
-    GEMINI_GENERATOR_MODEL,
-    GeminiGeneratorSettings,
+from image_correction.gemini_models import (
+    GEMINI_REVIEWED_MODELS,
+    GeminiModelKind,
+    require_reviewed_gemini_model,
 )
+from image_correction.generation_registry import GeminiGeneratorSettings
 from image_correction.image_headers import read_encoded_image_header
 from image_correction.knowledge_auto_bundles import AutoBundleRights, may_send_to_cloud
 from image_correction.reference_prompt_compiler import prompt_image_indexes
@@ -102,7 +104,7 @@ def gemini_generator_identity(settings: GeminiGeneratorSettings) -> dict[str, st
     return {
         "provider_id": GEMINI_GENERATOR_PROVIDER_ID,
         "model": settings.model,
-        "model_revision": GEMINI_GENERATOR_MODEL_REVISION,
+        "model_revision": GEMINI_REVIEWED_MODELS[settings.model].hosted_revision,
         "runtime_revision": GEMINI_RUNTIME_REVISION,
     }
 
@@ -202,8 +204,16 @@ class GeminiGenerator:
             raise GeminiGeneratorError("cloud_not_allowed")
         if not settings.enabled:
             raise GeminiGeneratorError("generator_disabled")
-        if settings.model != GEMINI_GENERATOR_MODEL:
-            raise GeminiGeneratorError("gemini_model_unsupported")
+        try:
+            # Approval (``gemini.approved_models``) is enforced on the runtime settings.
+            require_reviewed_gemini_model(
+                settings.model,
+                approved=GEMINI_REVIEWED_MODELS,
+                kind=GeminiModelKind.IMAGE,
+                what="Gemini generator model",
+            )
+        except ValueError as error:
+            raise GeminiGeneratorError("gemini_model_unsupported") from error
         # The ledger's generation ceiling is the approved total budget; a larger ceiling
         # would let a stale ledger file outspend the configuration.
         if call_ledger.limit_for(GeminiCallRole.GENERATION) != settings.max_calls_total:

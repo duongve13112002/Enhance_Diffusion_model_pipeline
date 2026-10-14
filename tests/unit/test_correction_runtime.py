@@ -204,6 +204,7 @@ def runtime_settings() -> CorrectionRuntimeSettings:
         allow_pose_change=False,
         allow_layout_change=False,
         allow_global_edit=False,
+        allow_partial_result=False,
         preservation_mode="semantic",
         allow_approved_placement=False,
         require_same_size=True,
@@ -232,6 +233,7 @@ def composed_runtime(
     *,
     auditor: ScriptedAuditor | None = None,
     allow_cloud: bool = False,
+    allow_partial_result: bool = False,
 ) -> DurableCorrectionRuntime:
     store = durable_store(project_tmp)
     planner = make_requirement_planner_service(
@@ -281,7 +283,9 @@ def composed_runtime(
         store=store,
         requirement_runtime=requirement_runtime,
         candidates=candidates,
-        settings=replace(runtime_settings(), allow_cloud=allow_cloud),
+        settings=replace(
+            runtime_settings(), allow_cloud=allow_cloud, allow_partial_result=allow_partial_result
+        ),
     )
 
 

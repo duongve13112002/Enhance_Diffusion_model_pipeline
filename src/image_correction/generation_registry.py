@@ -29,6 +29,7 @@ from pydantic import (
 )
 
 from .gemini_call_ledger import GEMINI_CALL_LIMIT_STORAGE_BOUND
+from .gemini_models import GEMINI_REVIEWED_MODELS, GeminiModelKind, require_reviewed_gemini_model
 from .image_generation import (
     MAX_CANDIDATES_PER_JOB,
     FluxGenerationSettings,
@@ -93,8 +94,6 @@ def prompt_budget_route_refusal(rule: str, runtime: str) -> str | None:
 # Moved here from ``config`` (which re-exports them) so the registry can bound its settings.
 GEMINI_FLASH_LITE_MAX_INPUT_IMAGES = 14
 GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES = GEMINI_FLASH_LITE_MAX_INPUT_IMAGES - 1
-# Artifact-bound: the hosted Gemini image model the project's adapters are approved for.
-GEMINI_GENERATOR_MODEL = "gemini-3.1-flash-lite-image"
 # Storage-bound: the generator budgets are Gemini ledger role limits (not a product limit).
 GEMINI_CALL_BUDGET_STORAGE_BOUND = GEMINI_CALL_LIMIT_STORAGE_BOUND
 # Wire values of ``response_format.image_size`` and ``.aspect_ratio`` in google-genai 2.23.0
@@ -393,7 +392,8 @@ class GeminiGeneratorSettings(GenerationModel):
 
     kind: Literal["gemini"]
     enabled: StrictBool
-    model: Literal["gemini-3.1-flash-lite-image"]
+    # Valid iff approved AND reviewed as an image model (checked on the runtime settings).
+    model: StrictStr
     api_key_file: StrictStr
     image_size: GeminiImageSize
     # ``null`` sends no aspect ratio, so the provider chooses it.
@@ -403,7 +403,7 @@ class GeminiGeneratorSettings(GenerationModel):
     max_calls_total: StrictInt = Field(ge=1, le=GEMINI_CALL_BUDGET_STORAGE_BOUND)
     call_ledger_path: StrictStr = Field(min_length=1, max_length=512)
     # Explicit safe retries of a rate-limited call (HTTP 429 only); 1 means no retry.
-    max_transport_attempts: StrictInt = Field(ge=1, le=3)
+    max_transport_attempts: StrictInt = Field(ge=1, le=GEMINI_CALL_BUDGET_STORAGE_BOUND)
     max_concurrent_requests: StrictInt = Field(ge=1, le=6)
     request_timeout_seconds: StrictFloat = Field(gt=0, le=600)
     max_candidate_bytes: StrictInt = Field(ge=1, le=67_108_864)
@@ -434,6 +434,17 @@ class GeminiGeneratorSettings(GenerationModel):
             parts = parts[1:]
         if len(parts) != 2 or parts[0] != ".secrets" or parts[1] in {".", ".."}:
             raise ValueError("the Gemini generator credential must be a direct .secrets child")
+        return value
+
+    @field_validator("model")
+    @classmethod
+    def require_reviewed_image_model(cls, value: str) -> str:
+        require_reviewed_gemini_model(
+            value,
+            approved=GEMINI_REVIEWED_MODELS,
+            kind=GeminiModelKind.IMAGE,
+            what="Gemini generator model",
+        )
         return value
 
     @model_validator(mode="after")

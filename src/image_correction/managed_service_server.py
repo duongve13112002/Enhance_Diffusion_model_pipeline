@@ -29,7 +29,12 @@ from .private_flux_evaluation import (
     load_flux_route_binding,
 )
 from .r1_cli_manifests import R1ManifestError
-from .sam3_service import Sam3ManagedService, create_sam3_app, sam3_service_from_settings
+from .sam3_service import (
+    SAM3_LEASE_LABEL,
+    Sam3ManagedService,
+    create_sam3_app,
+    sam3_service_from_settings,
+)
 from .service_boundary import (
     InboundSecurity,
     ServiceBoundaryError,
@@ -105,7 +110,7 @@ def serve_sam3_service(
     with managed_runtime_environment(resolved, _required_attr(api, "service_id")):
         service = sam3_service_from_settings(resolved)
         try:
-            _attach_gpu_leases(resolved, segmentation, service)
+            _attach_gpu_leases(resolved, segmentation, service, label=SAM3_LEASE_LABEL)
             composition = ManagedServiceComposition(
                 app=wrap_inbound_app(
                     create_sam3_app(service, authorization_value=security.raw_authorization()),
@@ -124,9 +129,16 @@ def serve_sam3_service(
 
 
 def _attach_gpu_leases(
-    resolved: object, section: object, service: Sam3ManagedService | EditorManagedService
+    resolved: object,
+    section: object,
+    service: Sam3ManagedService | EditorManagedService,
+    *,
+    label: str,
 ) -> None:
-    """Bind worker slot ``i`` to ``gpu_ids[i]`` under the section's host GPU lease."""
+    """Bind worker slot ``i`` to ``gpu_ids[i]`` under the section's host GPU lease.
+
+    The service also publishes ``gpu-lease/2``, so a warm peer may stay resident beside it.
+    """
 
     sharing = getattr(section, "gpu_sharing", None)
     if sharing is None:
@@ -136,8 +148,10 @@ def _attach_gpu_leases(
         sharing,
         gpu_ids=getattr(section, "gpu_ids", None),
         worker_count=service.config.worker_count,
+        label=label,
     )
     if leases is not None:
+        leases.manager.publish_protocol()
         service.attach_gpu_leases(leases)
 
 
@@ -282,7 +296,7 @@ def serve_editor_service(
             capabilities = _load_editor_capabilities(resolved, local, api)
             service = editor_service_from_settings(resolved, capabilities=capabilities)
         try:
-            _attach_gpu_leases(resolved, local, service)
+            _attach_gpu_leases(resolved, local, service, label="editor")
             generation_options: dict[str, Any] = {}
             generation_settings = getattr(local, "images_generations", None)
             if (
@@ -599,6 +613,7 @@ def generation_listener_digest(local: Any) -> str:
         "resource_residency",
         "idle_grace_seconds",
         "allow_warm_pool",
+        "warm_pool",
         "gpu_sharing",
         "concurrency_mode",
     }

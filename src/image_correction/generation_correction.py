@@ -31,7 +31,10 @@ from image_correction.auto_reference_client import (
     parse_stored_bundle,
 )
 from image_correction.auto_reference_stage import FrozenBundleInput
-from image_correction.automatic_review import AUTOMATIC_DISPOSITION_SCHEMA
+from image_correction.automatic_review import (
+    AUTOMATIC_DISPOSITION_SCHEMA,
+    read_partial_result,
+)
 from image_correction.config import GenerationCorrectionSettings
 from image_correction.contracts import CorrectionPolicy, CorrectionRequest, ImageSize
 from image_correction.correction_gate import PriorGenerationMaterial
@@ -210,6 +213,10 @@ class InProcessGenerationCorrector:
             explicit_reference_ids=(),
             policy=CorrectionPolicy(
                 allow_cloud=handoff.allow_cloud,
+                allow_pose_change=settings.permissions.pose_change,
+                allow_layout_change=settings.permissions.layout_change,
+                allow_global_edit=settings.permissions.global_edit,
+                allow_partial_result=settings.permissions.partial_result,
                 preservation_mode=settings.preservation_mode,
                 max_edit_rounds=settings.max_edit_rounds,
                 max_reference_images=settings.max_reference_images,
@@ -361,6 +368,7 @@ class InProcessGenerationCorrector:
             # (never a bare ``completed`` state, which a human review could also reach).
             passed=delivered is not None and not caps,
             unverified_reason=cause,
+            partial_result=None if delivered is not None else read_partial_result(self._store, job),
         )
 
 

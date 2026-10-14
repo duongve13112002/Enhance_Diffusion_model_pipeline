@@ -211,7 +211,7 @@ class GeminiCallLedger:
         return self._limits[self._validate_role(role)]
 
     async def used(self, role: GeminiCallRole) -> int:
-        """Return durable reservations, including ambiguous dispatches."""
+        """Return durable paid-dispatch units: reservations plus claimed retries."""
 
         return await run_non_abandonable_thread(
             self._used_sync,
@@ -276,8 +276,13 @@ class GeminiCallLedger:
 
         if not isinstance(reservation, GeminiCallReservation):
             raise TypeError("reservation must be a GeminiCallReservation")
-        if type(max_attempts) is not int or not 1 <= max_attempts <= 3:
-            raise ValueError("Gemini transport attempt limit must be between one and three")
+        # The attempt count is the role's configured 1 + transport_retries (a profile value);
+        # the role ceiling, not a source constant, bounds the paid dispatches.
+        if (
+            type(max_attempts) is not int
+            or not 1 <= max_attempts <= GEMINI_CALL_LIMIT_STORAGE_BOUND
+        ):
+            raise ValueError("Gemini transport attempt limit must be at least one")
         return await run_non_abandonable_thread(
             self._claim_transport_attempt_sync,
             reservation,
@@ -723,15 +728,26 @@ class GeminiCallLedger:
                     raise GeminiCallLedgerError("Gemini call ledger WAL bootstrap failed")
                 return
 
-    def _used_sync(self, role: GeminiCallRole) -> int:
-        with self._connection() as connection:
-            row = connection.execute(
-                "SELECT COUNT(*) FROM gemini_call_reservations WHERE role = ?",
-                (role.value,),
-            ).fetchone()
+    @staticmethod
+    def _units_used(connection: SqliteConnection, role: GeminiCallRole) -> int:
+        """Count paid-dispatch units: a reservation is one, each extra claimed attempt another.
+
+        A retry is a second paid dispatch, so it consumes the role's call limit exactly like a
+        reservation does (decision 319(7): every retry is counted in the budget).
+        """
+
+        row = connection.execute(
+            "SELECT COALESCE(SUM(CASE WHEN attempt_count > 1 THEN attempt_count ELSE 1 END), 0) "
+            "FROM gemini_call_reservations WHERE role = ?",
+            (role.value,),
+        ).fetchone()
         if row is None:
             raise GeminiCallLedgerError("Gemini call ledger count is unavailable")
         return int(row[0])
+
+    def _used_sync(self, role: GeminiCallRole) -> int:
+        with self._connection() as connection:
+            return self._units_used(connection, role)
 
     def _reserve_sync(
         self,
@@ -774,7 +790,7 @@ class GeminiCallLedger:
                     raise GeminiCallLedgerError(
                         "Gemini call sequence does not match the expected slot"
                     )
-                if sequence_number > self.limit_for(role):
+                if self._units_used(connection, role) + 1 > self.limit_for(role):
                     raise GeminiBudgetExhaustedError(
                         f"Gemini {role.value} call budget is exhausted"
                     )
@@ -825,7 +841,9 @@ class GeminiCallLedger:
                 if used is None:
                     raise GeminiCallLedgerError("Gemini call ledger count is unavailable")
                 first = int(used[0]) + 1
-                if first + len(logical_call_digests) - 1 > self.limit_for(role):
+                if self._units_used(connection, role) + len(logical_call_digests) > self.limit_for(
+                    role
+                ):
                     raise GeminiBudgetExhaustedError(
                         f"Gemini {role.value} call budget is exhausted"
                     )
@@ -862,6 +880,25 @@ class GeminiCallLedger:
         with self._connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
             try:
+                prior = connection.execute(
+                    """
+                    SELECT attempt_count FROM gemini_call_reservations
+                    WHERE role = ? AND logical_call_sha256 = ?
+                      AND state IN ('reserved', 'retryable') AND attempt_count < ?
+                    """,
+                    (reservation.role.value, reservation.logical_call_sha256, max_attempts),
+                ).fetchone()
+                # The reservation's own unit covers the first dispatch; every retry is one more
+                # paid dispatch and must still fit the role ceiling before it is claimed.
+                if (
+                    prior is not None
+                    and int(prior[0]) >= 1
+                    and self._units_used(connection, reservation.role) + 1
+                    > self.limit_for(reservation.role)
+                ):
+                    raise GeminiBudgetExhaustedError(
+                        f"Gemini {reservation.role.value} call budget is exhausted"
+                    )
                 changed = connection.execute(
                     """
                     UPDATE gemini_call_reservations
