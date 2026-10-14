@@ -19,6 +19,7 @@ from uuid import uuid4
 
 from .concurrency import ServiceDeadlineError, WorkerStartupTimeoutError
 from .paths import resolve_project_path, resolve_project_root
+from .process_origin import child_origin_environment, package_root
 from .sam3_adapter import Sam3AdapterConfig, Sam3AdapterError
 from .sam3_contracts import SamResponse, SamWorkItem
 from .sam3_process_ownership import (
@@ -119,7 +120,7 @@ def worker_package_root() -> Path:
     install instead, and any contract difference fails every batch as ``runtime_failed``.
     """
 
-    return Path(__file__).resolve().parents[1]
+    return package_root()
 
 
 def project_worker_environment(config: Sam3ProcessConfig) -> dict[str, str]:
@@ -161,7 +162,7 @@ def project_worker_environment(config: Sam3ProcessConfig) -> dict[str, str]:
     environment.update(
         PATH=os.pathsep.join(search_path),
         PYTHONNOUSERSITE="1",
-        PYTHONPATH=str(worker_package_root()),
+        **child_origin_environment(),
         PYTHONUNBUFFERED="1",
         PYTHONUTF8="1",
         HF_HUB_OFFLINE="1",

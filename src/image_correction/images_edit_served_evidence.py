@@ -275,6 +275,7 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "claude_count_route.py",
     "count_route_reading.py",
     "sam_count_route.py",
+    "process_origin.py",
     "method_comparison.py",
     "verifier_switch.py",
     "automatic_placement.py",

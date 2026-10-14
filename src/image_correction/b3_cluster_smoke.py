@@ -86,6 +86,7 @@ from .owned_service_diagnostics import (
 )
 from .owned_service_events import EVENTS
 from .paths import ProjectPaths
+from .process_origin import child_origin_environment
 from .sam3_client import validate_sam_response
 from .sam3_contracts import SamQuery, SamRequest, SamResponse
 from .sam3_process_ownership import WindowsJob
@@ -1460,9 +1461,8 @@ class SystemRuntime:
             str(settings.health_poll_seconds),
         ]
         environment = dict(os.environ)
-        source = Path(__file__).resolve().parents[1]
         environment.update(
-            PYTHONPATH=str(source),
+            **child_origin_environment(),
             PYTHONNOUSERSITE="1",
             PYTHONDONTWRITEBYTECODE="1",
             TMP=str(owned.run),

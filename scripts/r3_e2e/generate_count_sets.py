@@ -14,7 +14,8 @@ cycle) and the edit sources that no count image can serve. Modes (exclusive; def
 ``--review``
     Write ``review.csv`` (counts EMPTY) and ``review.html`` so the user confirms every count.
 ``--build-set``
-    Read the filled CSV and write the ``count-verifier-set/1`` file; true counts come only from it.
+    Read the filled CSV and write the ``count-verifier-set/1`` file (``/2`` when the CSV lists
+    accepted alternative counts, decision 325); true counts come only from it.
 ``--resolve-edit``
     Copy confirmed count images to the edit sources they serve and report what needs a fallback.
 
@@ -63,6 +64,8 @@ from pydantic import (
 from image_correction.add_counts import COUNT_VALUE_MAX
 from image_correction.count_claims import CLAIM_LANGUAGES
 from image_correction.count_qualification import (
+    SET_SCHEMA,
+    SET_SCHEMA_ALTERNATIVES,
     CountQualificationError,
     CountVerifierSet,
     load_set,
@@ -71,6 +74,7 @@ from image_correction.count_qualification import (
 )
 from image_correction.editor_contracts import MAX_CANDIDATE_IMAGE_BYTES
 from image_correction.image_generation import GenerationError
+from image_correction.language_tables import configure_language_data_root
 from image_correction.paths import ProjectPathError, ProjectPaths
 
 # Protocol-bound schema names written and read by this script.
@@ -103,6 +107,9 @@ COUNT_COLUMNS: Final = (
     "candidate_sha256",
     "unusable_images",
 )
+# Protocol-bound optional trailing columns (decision 325): counts the user also accepts for an
+# ambiguous image, ';'-separated, ascending, without the registered count; blank for none.
+ALTERNATIVE_COLUMNS: Final = ("source_alternatives", "candidate_alternatives")
 EDIT_COLUMNS: Final = (
     "case_id",
     "source_image",
@@ -1104,17 +1111,34 @@ def parse_count(text: str, label: str) -> int:
     return value
 
 
-def read_csv_rows(path: Path, columns: Sequence[str], label: str) -> list[dict[str, str]]:
+def parse_alternatives(text: str, label: str) -> tuple[int, ...]:
+    """Accepted alternative counts (decision 325): blank, or ';'-separated whole numbers."""
+
+    if not text.strip():
+        return ()
+    return tuple(parse_count(item.strip(), label) for item in text.split(";"))
+
+
+def read_csv_rows(
+    path: Path, columns: Sequence[str], label: str, optional: Sequence[str] = ()
+) -> list[dict[str, str]]:
+    """The rows of a CSV with exactly ``columns``, or ``columns`` then all of ``optional``
+    (absent optional columns read as blank)."""
+
     text = _bounded_read(path, MAX_CSV_BYTES, label).decode("utf-8-sig", errors="strict")
     reader = csv.DictReader(io.StringIO(text, newline=""), strict=True)
-    if reader.fieldnames is None or tuple(reader.fieldnames) != tuple(columns):
-        raise PlanError(f"{label} needs exactly these columns in order: {', '.join(columns)}")
+    names = None if reader.fieldnames is None else tuple(reader.fieldnames)
+    if names not in {tuple(columns), (*columns, *optional)}:
+        tail = f" (optionally followed by {', '.join(optional)})" if optional else ""
+        raise PlanError(f"{label} needs exactly these columns in order: {', '.join(columns)}{tail}")
     rows: list[dict[str, str]] = []
     try:
         for row in reader:
             if None in row or None in row.values():
                 raise PlanError(f"{label} line {reader.line_num} has the wrong number of fields")
-            rows.append({key: value for key, value in row.items() if key is not None})
+            rows.append(
+                {**dict.fromkeys(optional, ""), **{k: v for k, v in row.items() if k is not None}}
+            )
     except csv.Error as error:
         raise PlanError(f"{label} is not valid CSV: {error}") from error
     return rows
@@ -1134,7 +1158,8 @@ def carried_counts(path: Path | None) -> dict[str, int]:
     if path is None:
         return {}
     carried: dict[str, int] = {}
-    for row in read_csv_rows(path, COUNT_COLUMNS, "previous CSV"):
+    # Accepted alternative counts are not carried: a new review asks for them again.
+    for row in read_csv_rows(path, COUNT_COLUMNS, "previous CSV", ALTERNATIVE_COLUMNS):
         for side in ("source", "candidate"):
             text = row[f"{side}_count"].strip()
             if text == "" or row[f"{side}_sha256"] == "":
@@ -1351,6 +1376,8 @@ class Confirmed:
 
     counts: Mapping[str, int]
     hashes: Mapping[str, str]
+    # Decision 325: image id -> the counts the user also accepts (none for most images).
+    alternatives: Mapping[str, tuple[int, ...]] = field(default_factory=dict)
 
 
 def load_confirmed(plan: Plan, paths: ProjectPaths, csv_path: Path) -> Confirmed:
@@ -1358,7 +1385,7 @@ def load_confirmed(plan: Plan, paths: ProjectPaths, csv_path: Path) -> Confirmed
 
     layout = layout_of(plan)
     current = finished_hashes(plan, layout, paths)
-    rows = read_csv_rows(csv_path, COUNT_COLUMNS, "filled CSV")
+    rows = read_csv_rows(csv_path, COUNT_COLUMNS, "filled CSV", ALTERNATIVE_COLUMNS)
     expected = {row["case_id"]: row for row in count_rows(plan, layout)}
     if [row["case_id"] for row in rows if row["case_id"] in expected] != list(expected) or len(
         rows
@@ -1366,6 +1393,7 @@ def load_confirmed(plan: Plan, paths: ProjectPaths, csv_path: Path) -> Confirmed
         raise PlanError("the CSV rows must be exactly the plan's cases, once each")
     cases = {case.case_id: case for case in plan_cases(plan)}
     counts: dict[str, int] = {}
+    alternatives: dict[str, tuple[int, ...]] = {}
     unusable: list[str] = []
     for row in rows:
         case = cases[row["case_id"]]
@@ -1384,18 +1412,27 @@ def load_confirmed(plan: Plan, paths: ProjectPaths, csv_path: Path) -> Confirmed
             value = parse_count(row[f"{side}_count"].strip(), f"{row['case_id']} {side}_count")
             if counts.setdefault(image.image_id, value) != value:
                 raise PlanError(f"image {image.image_id} was given two different counts")
+            accepted = parse_alternatives(
+                row[f"{side}_alternatives"], f"{row['case_id']} {side}_alternatives"
+            )
+            # One image, one decision: every row that shows it lists the same alternatives.
+            if alternatives.setdefault(image.image_id, accepted) != accepted:
+                raise PlanError(
+                    f"image {image.image_id} was given two different alternative counts; "
+                    "list them on every row that shows it"
+                )
     if unusable:
         raise PlanError(
             "unusable image(s) need regeneration (generate --regenerate), then a new review: "
             + ", ".join(sorted(set(unusable)))
         )
-    return Confirmed(counts, current)
+    return Confirmed(counts, current, {key: value for key, value in alternatives.items() if value})
 
 
 def build_set(
     plan: Plan, paths: ProjectPaths, csv_path: Path, output: str | None
 ) -> dict[str, Any]:
-    """Write the ``count-verifier-set/1`` file from the user's confirmed counts."""
+    """Write the count set file from the user's confirmed counts (``/2`` with alternatives)."""
 
     layout = layout_of(plan)
     confirmed = load_confirmed(plan, paths, csv_path)
@@ -1412,6 +1449,11 @@ def build_set(
                 f"{case.case_id}: no claim can be made for the confirmed counts "
                 f"({source_count} -> {candidate_count}); regenerate the source or the candidate"
             )
+        accepted = {
+            f"{side}_alternatives": list(confirmed.alternatives[image.image_id])
+            for side, image in (("source", case.source), ("candidate", case.candidate))
+            if image.image_id in confirmed.alternatives
+        }
         cases.append(
             {
                 "case_id": case.case_id,
@@ -1424,9 +1466,11 @@ def build_set(
                 "candidate_sha256": confirmed.hashes[case.candidate.image_id],
                 "candidate_count": candidate_count,
                 "claims": claims,
+                **accepted,
             }
         )
-    document = {"schema_version": "count-verifier-set/1", "set_id": plan.set_id, "cases": cases}
+    schema = SET_SCHEMA_ALTERNATIVES if confirmed.alternatives else SET_SCHEMA
+    document = {"schema_version": schema, "set_id": plan.set_id, "cases": cases}
     try:
         count_set = CountVerifierSet.model_validate(document)
     except ValidationError as error:
@@ -1784,6 +1828,8 @@ def profile_check(plan: Plan, selection: Selection, defaults: Defaults) -> dict[
 
 def run(args: argparse.Namespace) -> int:
     paths = ProjectPaths(args.project_root)
+    # The claim grammars read this project's language tables (no profile loads them here).
+    configure_language_data_root(paths.root)
     plan = load_plan(paths, args.plan)
     defaults = _override(plan.defaults, args)
     plan = plan.model_copy(update={"defaults": defaults})

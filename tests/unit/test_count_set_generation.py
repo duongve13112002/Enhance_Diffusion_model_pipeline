@@ -14,6 +14,7 @@ import importlib.util
 import io
 import json
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -26,6 +27,7 @@ from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 from PIL import Image
 
+import image_correction.language_tables as language_tables
 from image_correction.count_qualification import load_set, read_claim, set_digest
 from image_correction.image_generation import GenerationError
 from image_correction.paths import ProjectPaths
@@ -93,6 +95,8 @@ def project(tmp_path: Path) -> Path:
     target = tmp_path / PLAN_PATH
     target.parent.mkdir(parents=True)
     target.write_text(json.dumps(document, ensure_ascii=False), encoding="utf-8")
+    # A project root holds its language tables; the scripts read them from there.
+    shutil.copytree(_SCRIPTS.parent / "configs" / "languages", tmp_path / "configs" / "languages")
     return tmp_path
 
 
@@ -981,6 +985,144 @@ def test_build_set_refuses_a_wrong_header(reviewed: tuple[Path, Any]) -> None:
     path.write_text("case_id,language\r\nx,en\r\n", encoding="utf-8")
     with pytest.raises(gen.PlanError, match="exactly these columns"):
         gen.build_set(plan, ProjectPaths(project), path, None)
+
+
+def _with_alternatives(project: Path, plan: Any, name: str, edit: Any) -> tuple[str, str, str]:
+    """A filled CSV with the decision-325 columns; ``edit(rows, first, second)`` fills them for
+    a case whose CANDIDATE image is the SOURCE image of the next case."""
+
+    base = write_filled_csv(project, plan, planned_counts(plan), name)
+    path = project / base
+    rows = gen.read_csv_rows(path, gen.COUNT_COLUMNS, "csv", gen.ALTERNATIVE_COLUMNS)
+    first, second = next(
+        (one, two) for one in rows for two in rows if two["source_image"] == one["candidate_image"]
+    )
+    edit(rows, first, second)
+    path.write_bytes(gen.write_csv(rows, (*gen.COUNT_COLUMNS, *gen.ALTERNATIVE_COLUMNS)))
+    return base, first["case_id"], second["case_id"]
+
+
+def _accept_one_less(rows: list[dict[str, str]], first: dict[str, str], second: Any) -> None:
+    accepted = str(int(first["candidate_count"]) - 1)
+    first["candidate_alternatives"] = accepted
+    second["source_alternatives"] = accepted
+
+
+def test_build_set_writes_accepted_alternatives_per_image(reviewed: tuple[Path, Any]) -> None:
+    """Decision 325: the CSV's accepted counts of one image reach every case that shows it."""
+
+    project, plan = reviewed
+    plain = write_filled_csv(project, plan, planned_counts(plan), "plain.csv")
+    plain_set = gen.build_set(plan, ProjectPaths(project), project / plain, "runs/plain.json")
+    filled, first, second = _with_alternatives(project, plan, "accepted.csv", _accept_one_less)
+    summary = gen.build_set(plan, ProjectPaths(project), project / filled, None)
+    loaded = load_set(ProjectPaths(project), summary["set"])
+    assert loaded.schema_version == "count-verifier-set/2"
+    cases = {case.case_id: case for case in loaded.cases}
+    accepted = (cases[first].candidate_count - 1,)
+    assert cases[first].candidate_alternatives == accepted
+    assert cases[second].source_alternatives == accepted
+    assert cases[first].source_alternatives is None
+    assert cases[second].candidate_alternatives is None
+    others = [case for case in loaded.cases if case.case_id not in {first, second}]
+    assert all(c.source_alternatives is c.candidate_alternatives is None for c in others)
+    # The claims and the plain set are unchanged; only the alternatives and the schema differ.
+    plain_loaded = load_set(ProjectPaths(project), plain_set["set"])
+    assert plain_loaded.schema_version == "count-verifier-set/1"
+    assert [c.claims for c in plain_loaded.cases] == [c.claims for c in loaded.cases]
+    assert summary["set_sha256"] != plain_set["set_sha256"]
+
+
+@pytest.mark.parametrize(
+    ("edit", "message"),
+    [
+        # One image, one decision: the next case's SOURCE must list the same alternatives.
+        (
+            lambda rows, first, second: first.update(candidate_alternatives="1"),
+            "two different alternative counts",
+        ),
+        (
+            lambda rows, first, second: (
+                first.update(candidate_alternatives="1;"),
+                second.update(source_alternatives="1;"),
+            ),
+            "not a whole number",
+        ),
+        (
+            lambda rows, first, second: (
+                first.update(candidate_alternatives="-1"),
+                second.update(source_alternatives="-1"),
+            ),
+            "not a whole number",
+        ),
+        (
+            lambda rows, first, second: (
+                first.update(candidate_alternatives=first["candidate_count"]),
+                second.update(source_alternatives=first["candidate_count"]),
+            ),
+            "the registered count is always accepted",
+        ),
+        (
+            lambda rows, first, second: (
+                first.update(candidate_alternatives="3;1"),
+                second.update(source_alternatives="3;1"),
+            ),
+            "distinct and ascending",
+        ),
+    ],
+)
+def test_build_set_refuses_invalid_alternatives(
+    reviewed: tuple[Path, Any], edit: Any, message: str
+) -> None:
+    project, plan = reviewed
+    filled, _first, _second = _with_alternatives(project, plan, "bad-accepted.csv", edit)
+    with pytest.raises(gen.PlanError, match=message):
+        gen.build_set(plan, ProjectPaths(project), project / filled, None)
+    assert not (project / gen.layout_of(plan).set_file).exists()
+
+
+def test_build_set_needs_both_alternative_columns(reviewed: tuple[Path, Any]) -> None:
+    project, plan = reviewed
+    base = write_filled_csv(project, plan, planned_counts(plan), "one-column.csv")
+    path = project / base
+    rows = gen.read_csv_rows(path, gen.COUNT_COLUMNS, "csv")
+    columns = (*gen.COUNT_COLUMNS, "candidate_alternatives")
+    path.write_bytes(
+        gen.write_csv([{**row, "candidate_alternatives": ""} for row in rows], columns)
+    )
+    with pytest.raises(gen.PlanError, match="optionally followed by source_alternatives"):
+        gen.build_set(plan, ProjectPaths(project), path, None)
+
+
+def _forget_language_root(monkeypatch: pytest.MonkeyPatch) -> None:
+    # As a fresh process: no root configured and no tables loaded.
+    for name in ("_ROOT", "_KEYWORD_GATE", "_NUMERALS"):
+        monkeypatch.setattr(language_tables, name, None)
+
+
+def test_the_entry_points_read_the_project_language_tables(
+    reviewed: tuple[Path, Any], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """``--build-set`` and ``digest`` load no profile, so each names the root itself."""
+
+    project, plan = reviewed
+    filled = write_filled_csv(project, plan, planned_counts(plan))
+    _forget_language_root(monkeypatch)
+    arguments = [
+        "--project-root",
+        str(project),
+        "--plan",
+        PLAN_PATH,
+        "--build-set",
+        "--csv",
+        filled,
+    ]
+    assert gen.main(arguments) == 0
+    _forget_language_root(monkeypatch)
+    set_file = gen.layout_of(plan).set_file
+    capsys.readouterr()
+    assert qualification.main(["digest", "--project-root", str(project), "--set", set_file]) == 0
+    assert json.loads(capsys.readouterr().out)["cases"] == 60
 
 
 def test_build_set_refuses_a_missing_or_changed_image(reviewed: tuple[Path, Any]) -> None:

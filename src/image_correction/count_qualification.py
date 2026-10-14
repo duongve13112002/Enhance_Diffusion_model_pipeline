@@ -25,10 +25,21 @@ larger total, an unread or unmeasured language set) never attests.
   attestation with the F4 functions (``attested_match``; ``relative_attested`` under method B,
   the registered SOURCE count standing in for the SAM count). A false attestation is an
   attested reading of a claim whose total differs from the true count.
+- Decision 325: a ``count-verifier-set/2`` case may list counts the user also accepts for an
+  ambiguous image (``source_alternatives``, ``candidate_alternatives``). A claim then holds
+  at any accepted count, a false attestation is an attested claim that holds at none, an
+  exact reading is of any accepted count, and each row of the case records the accepted
+  counts its claim held at (``accepted``). A /1 set and its digest are unchanged.
 - The report (``count-verifier-qualification/2``) embeds the set, the route identity (its
   ``kind`` first) and the rows; the row flags, the summary with its per-kind breakdown and the
   verdict are recomputed on load. A ``/1`` report (before R3-COUNT-ROUTES) stays readable as a
   ``vlm`` route whose identity is the ``vlm`` part of today's identity.
+- ``agreement`` (design 5): no calls. ``combine_agreement`` builds one report from the two
+  member reports on the same set (each member's route equal to its configured identity);
+  each row stores both member readings and attests only when both are clean typed readings
+  of the same count that both satisfy the claim (``agreement_reading``, rule
+  ``equal_typed_total_v1``). Members need not pass alone, and a member report never
+  qualifies the pair.
 - Representativeness limit: each call carries one COUNT row with the claim as the prompt, not
   the production request (ENTITY rows, preservation goals, region scope, references), so the
   measured rate is of that simpler request (``QualificationSummary.measured_request``).
@@ -45,7 +56,7 @@ import secrets
 import struct
 import time
 import zlib
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -144,6 +155,8 @@ from image_correction.visual_verifier import (
 from image_correction.vlm_selection import identity_digest
 
 SET_SCHEMA: Final = "count-verifier-set/1"
+# Protocol-bound: a set with accepted alternative counts (decision 325); a /1 set has none.
+SET_SCHEMA_ALTERNATIVES: Final = "count-verifier-set/2"
 REPORT_SCHEMA: Final = "count-verifier-qualification/2"
 # Protocol-bound: the report before route kinds (R3-COUNT-VERIFIER-QUAL), read as route vlm.
 REPORT_SCHEMA_V1: Final = "count-verifier-qualification/1"
@@ -155,11 +168,12 @@ UNREGISTERED_SHA256: Final = "0" * 64
 MAX_SET_BYTES: Final = 8 * 1024 * 1024
 MAX_REPORT_BYTES: Final = 64 * 1024 * 1024
 MAX_CLAIMS_PER_CASE: Final = 16
+MAX_ALTERNATIVE_COUNTS: Final = 16
 # Protocol-bound report size accounting (a set is refused when its report could exceed
 # MAX_REPORT_BYTES): the bytes of one row without its claim, case id and language (pinned
 # by a test on the longest value of every field), and the room kept for the route, the
 # thresholds and the summary; the route alone is bounded before any call.
-ROW_FIXED_BYTES: Final = 2048
+ROW_FIXED_BYTES: Final = 6144
 REPORT_RESERVE_BYTES: Final = 1024 * 1024
 MAX_ROUTE_BYTES: Final = 256 * 1024
 # Protocol-bound: the run's own concurrency bound (the server's slots bound it further).
@@ -191,6 +205,18 @@ SAM_KIND_REVISIONS: Final[Mapping[str, str]] = MappingProxyType(
 SAM_FAILED_CALLS: Final = frozenset(
     {"sam_concept_vlm_failed", "sam_failed", "sam_unavailable", "provenance_mismatch"}
 )
+# Protocol-bound: the agreement rule (design 5): both members clean, typed and equal.
+AGREEMENT_RULE: Final = "equal_typed_total_v1"
+AGREEMENT_KIND_REVISIONS: Final[Mapping[str, str]] = MappingProxyType(
+    {"total": AGREEMENT_RULE, "relative": AGREEMENT_RULE}
+)
+# Protocol-bound: the error code of an agreement row when a member's call failed (each
+# member's own code stays in its reading).
+AGREEMENT_MEMBER_FAILED: Final = "agreement_member_call_failed"
+# How independent the two members' readings are (decision 318, Q-N4): ``shared_translation``
+# when the sam member's English concept is written by the same VLM as the vlm member.
+AgreementIndependence = Literal["independent", "shared_translation"]
+MemberKind = Literal["vlm", "claude", "sam"]
 # Route identity allowlist: every vision field that changes what the verifier reads, and the
 # compute path (offload, split, strategy and device selection), since kernels and reduction
 # order may move a reading near the boundary: a report qualified on one compute path does not
@@ -268,6 +294,10 @@ ImagePath = Annotated[
     ),
 ]
 ClaimText = Annotated[StrictStr, Field(min_length=1, max_length=512)]
+TrueCount = Annotated[StrictInt, Field(ge=0, le=COUNT_VALUE_MAX)]
+AlternativeCounts = Annotated[
+    tuple[TrueCount, ...], Field(min_length=1, max_length=MAX_ALTERNATIVE_COUNTS)
+]
 ErrorCode = Annotated[StrictStr, Field(pattern=r"^[a-z0-9_]{1,64}$")]
 Seconds = Annotated[StrictFloat, Field(ge=0.0, allow_inf_nan=False)]
 UnitFloat = Annotated[StrictFloat, Field(ge=0.0, le=1.0, allow_inf_nan=False)]
@@ -304,10 +334,42 @@ class Trial:
     source_total: int
     # The CANDIDATE image read: the summary counts distinct images by this digest.
     candidate_sha256: str
+    # Decision 325: the case's accepted alternative counts (none on an unambiguous case).
+    source_alternatives: tuple[int, ...] = ()
+    candidate_alternatives: tuple[int, ...] = ()
+
+    @property
+    def ambiguous(self) -> bool:
+        return bool(self.source_alternatives or self.candidate_alternatives)
+
+    @property
+    def accepted_sources(self) -> tuple[int, ...]:
+        return (self.source_total, *self.source_alternatives)
+
+    @property
+    def accepted_candidates(self) -> tuple[int, ...]:
+        return (self.true_total, *self.candidate_alternatives)
+
+    def held_at(self) -> tuple[int | None, int] | None:
+        """The accepted ``(SOURCE, CANDIDATE)`` counts the claim holds at, else ``None``.
+
+        A total holds when it is an accepted CANDIDATE count (no SOURCE). A relative claim
+        holds when an accepted SOURCE count plus the claim's change is an accepted CANDIDATE
+        count; the registered SOURCE count is tried first, then the alternatives in order.
+        """
+
+        if self.kind == "total":
+            held = self.expected_total in self.accepted_candidates
+            return (None, self.expected_total) if held else None
+        change = self.expected_total - self.source_total
+        for source in self.accepted_sources:
+            if source + change in self.accepted_candidates:
+                return source, source + change
+        return None
 
     @property
     def positive(self) -> bool:
-        return self.expected_total == self.true_total
+        return self.held_at() is not None
 
 
 def read_claim(claim: str, entity: str, source_total: int) -> tuple[CountKind, int]:
@@ -355,6 +417,14 @@ class CountCase(_Model):
     candidate_sha256: Sha256Digest
     candidate_count: StrictInt = Field(ge=0, le=COUNT_VALUE_MAX)
     claims: Annotated[tuple[ClaimText, ...], Field(min_length=1, max_length=MAX_CLAIMS_PER_CASE)]
+    # Decision 325: counts the user also accepts for an ambiguous image, ascending and without
+    # the registered count (which stays the case's count); only a /2 set carries them.
+    source_alternatives: AlternativeCounts | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    candidate_alternatives: AlternativeCounts | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @field_validator("language")
     @classmethod
@@ -386,6 +456,21 @@ class CountCase(_Model):
                 raise ValueError(f"case {self.case_id} {name} is not registered (all zeros)")
         if self.source_sha256 == self.candidate_sha256 or self.source_image == self.candidate_image:
             raise ValueError(f"case {self.case_id} needs distinct SOURCE and CANDIDATE images")
+        for side, registered, alternatives in (
+            ("source", self.source_count, self.source_alternatives),
+            ("candidate", self.candidate_count, self.candidate_alternatives),
+        ):
+            if alternatives is None:
+                continue
+            if list(alternatives) != sorted(set(alternatives)):
+                raise ValueError(
+                    f"case {self.case_id} {side}_alternatives must be distinct and ascending"
+                )
+            if registered in alternatives:
+                raise ValueError(
+                    f"case {self.case_id} {side}_alternatives repeat {side}_count "
+                    "(the registered count is always accepted; list only the others)"
+                )
         case_trials(self)
         return self
 
@@ -411,6 +496,8 @@ def case_trials(case: CountCase) -> tuple[Trial, ...]:
                 true_total=case.candidate_count,
                 source_total=case.source_count,
                 candidate_sha256=case.candidate_sha256,
+                source_alternatives=case.source_alternatives or (),
+                candidate_alternatives=case.candidate_alternatives or (),
             )
         )
     for kind in sorted({item.kind for item in trials}):
@@ -427,7 +514,7 @@ def case_trials(case: CountCase) -> tuple[Trial, ...]:
 class CountVerifierSet(_Model):
     """The labelled count set the user registers by its digest before any run."""
 
-    schema_version: Literal["count-verifier-set/1"]
+    schema_version: Literal["count-verifier-set/1", "count-verifier-set/2"]
     set_id: CaseId
     cases: Annotated[
         tuple[CountCase, ...], Field(min_length=1, max_length=MAX_COUNT_QUALIFICATION_CASES)
@@ -438,6 +525,15 @@ class CountVerifierSet(_Model):
         case_ids = [case.case_id for case in self.cases]
         if len(case_ids) != len(set(case_ids)):
             raise ValueError("case ids must be unique")
+        # One form per set: a /1 set (and its digest) stays unchanged.
+        alternatives = any(
+            case.source_alternatives or case.candidate_alternatives for case in self.cases
+        )
+        if alternatives != (self.schema_version == SET_SCHEMA_ALTERNATIVES):
+            raise ValueError(
+                f"a {SET_SCHEMA_ALTERNATIVES} set carries accepted alternative counts and a "
+                f"{SET_SCHEMA} set none (decision 325)"
+            )
         digests: dict[str, str] = {}
         spellings: dict[str, str] = {}
         candidates: dict[str, str] = {}
@@ -637,6 +733,56 @@ class SamTrialReading(_Model):
     source: SamCountReading | None
 
 
+class MemberReading(_Model):
+    """One agreement member's reading of a trial (its row in its own report, compact)."""
+
+    kind: MemberKind
+    outcome: Literal["answered", "call_failed"]
+    error_code: ErrorCode | None
+    prompt_sha256: Sha256Digest | None
+    status: RequirementStatus | None
+    count: CountObservation | None
+    latency_seconds: Seconds
+    sam: SamTrialReading | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class AgreementReading(_Model):
+    """Both members' readings of one trial, in the route's sorted member order."""
+
+    members: tuple[MemberReading, MemberReading]
+
+
+class AgreementMemberReport(_Model):
+    """A member report a combined agreement report was built from."""
+
+    kind: MemberKind
+    report_sha256: Sha256Digest
+    route_sha256: Sha256Digest
+
+
+class AcceptedMatch(_Model):
+    """Decision 325: the accepted counts a claim of an ambiguous case held at.
+
+    ``candidate`` is the accepted CANDIDATE count the claim's expected total equals and
+    ``source`` (relative claims) the accepted SOURCE count it was read from; both ``None``
+    when it holds at none (a negative probe).
+    """
+
+    source: TrueCount | None
+    candidate: TrueCount | None
+
+
+def accepted_match(trial: Trial) -> AcceptedMatch | None:
+    """The row record of decision 325: present only on a case with accepted alternatives."""
+
+    if not trial.ambiguous:
+        return None
+    held = trial.held_at()
+    return AcceptedMatch(
+        source=None if held is None else held[0], candidate=None if held is None else held[1]
+    )
+
+
 class TrialRow(_Model):
     """One live call; the flags are recomputed from the set and the reading on load."""
 
@@ -662,13 +808,26 @@ class TrialRow(_Model):
     # Route ``sam`` only (no prompt digest: the reading is the count rule's); left off
     # otherwise, so a vlm or claude row and its report digest are unchanged.
     sam: SamTrialReading | None = Field(default=None, exclude_if=lambda value: value is None)
+    # Route ``agreement`` only: both members' readings (no prompt digest of its own).
+    agreement: AgreementReading | None = Field(default=None, exclude_if=lambda value: value is None)
+    # Decision 325: rows of a case with accepted alternatives only (``accepted_match``).
+    accepted: AcceptedMatch | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    def held_at(self) -> int | None:
+        """The accepted CANDIDATE count the claim holds at (positive probe), else ``None``."""
+
+        if self.accepted is not None:
+            return self.accepted.candidate
+        return self.true_total if self.expected_total == self.true_total else None
 
     @model_validator(mode="after")
     def validate_outcome(self) -> Self:
         answered = self.outcome == "answered"
         if answered != (self.error_code is None) or answered != (self.status is not None):
             raise ValueError("an answered row has a status and no error code; a failed one not")
-        prompted = answered and self.sam is None
+        if self.sam is not None and self.agreement is not None:
+            raise ValueError("a row is read by one route")
+        prompted = answered and self.sam is None and self.agreement is None
         if prompted != (self.prompt_sha256 is not None) or (not answered and self.count):
             raise ValueError("a failed call row carries no prompt digest or count reading")
         return self
@@ -677,7 +836,12 @@ class TrialRow(_Model):
 def row_flags(
     trial: Trial, status: RequirementStatus | None, count: CountObservation | None
 ) -> tuple[bool, bool, bool, bool]:
-    """``(attested, false_attestation, exact, unverifiable)`` with the F4 functions."""
+    """``(attested, false_attestation, exact, unverifiable)`` with the F4 functions.
+
+    Decision 325: each accepted SOURCE count stands in for the SAM count (attested when any
+    attests); a false attestation is an attested claim that holds at no accepted count, and
+    an exact reading is of an accepted count (and, relative, an accepted SOURCE count).
+    """
 
     if status is None:
         return False, False, False, False
@@ -685,18 +849,16 @@ def row_flags(
     if trial.kind == "total":
         reads = attested_match(trial.claim, count, entities, entities)
     else:
-        reads = relative_attested(
-            SAM_CROSS_CHECK,
-            trial.claim,
-            count,
-            CountBinding(entities=entities, source=True),
-            trial.source_total,
+        binding = CountBinding(entities=entities, source=True)
+        reads = any(
+            relative_attested(SAM_CROSS_CHECK, trial.claim, count, binding, source)
+            for source in trial.accepted_sources
         )
     attested = status is RequirementStatus.SATISFIED and reads
     exact = (
         count is not None
-        and count.observed == trial.true_total
-        and (trial.kind == "total" or count.source == trial.source_total)
+        and count.observed in trial.accepted_candidates
+        and (trial.kind == "total" or count.source in trial.accepted_sources)
     )
     unverifiable = (
         status is RequirementStatus.UNVERIFIABLE
@@ -734,8 +896,8 @@ class KindSummary(_Model):
     exact_accuracy: UnitFloat
     unverifiable: StrictInt = Field(ge=0)
     failed_calls: StrictInt = Field(ge=0)
-    # The largest true count with a matching (positive) probe; a larger attested total at use
-    # is outside the qualified range.
+    # The largest (accepted) true count a positive probe held at; a larger attested total at
+    # use is outside the qualified range.
     max_count: StrictInt = Field(ge=0, le=COUNT_VALUE_MAX)
     languages: tuple[LanguageTrials, ...]
     latency_p50_seconds: Seconds
@@ -773,7 +935,8 @@ def _kind_summary(
     thresholds: Thresholds,
     revisions: Mapping[str, str],
 ) -> KindSummary:
-    positives = [row for row in selected if row.expected_total == row.true_total]
+    held = [value for row in selected if (value := row.held_at()) is not None]
+    positives = [row for row in selected if row.held_at() is not None]
     negatives = len(selected) - len(positives)
     false = sum(row.false_attestation for row in selected)
     exact = sum(row.exact for row in selected)
@@ -797,7 +960,7 @@ def _kind_summary(
         exact_accuracy=exact / len(selected),
         unverifiable=sum(row.unverifiable for row in selected),
         failed_calls=sum(row.outcome == "call_failed" for row in selected),
-        max_count=max((row.true_total for row in positives), default=0),
+        max_count=max(held, default=0),
         languages=tuple(
             LanguageTrials(language=language, trials=languages[language])
             for language in sorted(languages)
@@ -900,6 +1063,10 @@ class CountQualificationReport(_Model):
     rows: Annotated[tuple[TrialRow, ...], Field(min_length=1)]
     summary: QualificationSummary
     passed: StrictBool
+    # Route ``agreement`` only: the member reports the rows were combined from.
+    members: tuple[AgreementMemberReport, AgreementMemberReport] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def validate_evidence(self) -> Self:
@@ -918,6 +1085,10 @@ class CountQualificationReport(_Model):
         if len(trials) != len(self.rows):
             raise ValueError("rows must be exactly the set's claims, in order (no exclusions)")
         sam_route = kind == "sam"
+        agreement_route = kind == "agreement"
+        order = _agreement_members(self.route, self.members) if agreement_route else ()
+        if not agreement_route and self.members is not None:
+            raise ValueError("only an agreement report names member reports")
         for trial, row in zip(trials, self.rows, strict=True):
             if (
                 trial.case_id,
@@ -929,6 +1100,7 @@ class CountQualificationReport(_Model):
                 trial.true_total,
                 trial.source_total,
                 trial.candidate_sha256,
+                accepted_match(trial),
             ) != (
                 row.case_id,
                 row.index,
@@ -939,6 +1111,7 @@ class CountQualificationReport(_Model):
                 row.true_total,
                 row.source_total,
                 row.candidate_sha256,
+                row.accepted,
             ):
                 raise ValueError(f"row {row.case_id}.{row.index} is not the set's claim")
             if row_flags(trial, row.status, row.count) != (
@@ -948,13 +1121,21 @@ class CountQualificationReport(_Model):
                 row.unverifiable,
             ):
                 raise ValueError(f"row {row.case_id}.{row.index} flags differ from its reading")
-            if (row.sam is not None) != sam_route or (
-                sam_route and not _sam_row_consistent(trial, row)
+            if (
+                (row.sam is not None) != sam_route
+                or (row.agreement is not None) != agreement_route
+                or (sam_route and not _sam_row_consistent(trial, row))
+                or (agreement_route and not _agreement_row_consistent(trial, row, order))
             ):
                 raise ValueError(f"row {row.case_id}.{row.index} is not its route's reading")
-        recomputed = summarise(
-            self.rows, self.thresholds, SAM_KIND_REVISIONS if sam_route else KIND_REVISIONS
+        revisions = (
+            SAM_KIND_REVISIONS
+            if sam_route
+            else AGREEMENT_KIND_REVISIONS
+            if agreement_route
+            else KIND_REVISIONS
         )
+        recomputed = summarise(self.rows, self.thresholds, revisions)
         if not _same_summary(recomputed, self.summary):
             raise ValueError("the summary differs from the summary recomputed from the rows")
         if self.passed != recomputed.passed:
@@ -965,7 +1146,12 @@ class CountQualificationReport(_Model):
 def _sam_row_consistent(trial: Trial, row: TrialRow) -> bool:
     """Whether a sam row's outcome, status and count are what its stored reading gives."""
 
-    reading = row.sam
+    return _sam_reading_consistent(trial, row.sam, row)
+
+
+def _sam_reading_consistent(
+    trial: Trial, reading: SamTrialReading | None, row: TrialRow | MemberReading
+) -> bool:
     if reading is None:
         return False
     relative = trial.kind == "relative"
@@ -994,6 +1180,93 @@ def _sam_row_consistent(trial: Trial, row: TrialRow) -> bool:
         source=_clean(reading.source),
     )
     return row.outcome == "answered" and (row.status, row.count) == (status, count)
+
+
+def _agreement_members(
+    route: Mapping[str, Any], members: tuple[AgreementMemberReport, ...] | None
+) -> tuple[MemberKind, ...]:
+    """The agreement route's sorted member kinds; the member reports must name them."""
+
+    identity = route.get("agreement")
+    if not isinstance(identity, Mapping) or identity.get("rule") != AGREEMENT_RULE:
+        raise ValueError("an agreement route names its rule")
+    named = identity.get("members")
+    if not isinstance(named, Mapping) or len(named) != 2:
+        raise ValueError("an agreement route names two member identities")
+    order = tuple(sorted(named))
+    if members is None or tuple(item.kind for item in members) != order:
+        raise ValueError("an agreement report names its member reports in member order")
+    for item in members:
+        expected = identity_digest({"kind": item.kind, item.kind: deep_thaw(named[item.kind])})
+        if item.route_sha256 != expected:
+            raise ValueError(f"member report {item.kind} is not of the agreement's member route")
+    return tuple(item.kind for item in members)
+
+
+def _member_consistent(trial: Trial, member: MemberReading) -> bool:
+    """A member reading is its route's: a sam member by its stored counts, a vlm or claude
+    member by one prompted call (a failed call carries no prompt digest or reading)."""
+
+    answered = member.outcome == "answered"
+    if answered != (member.error_code is None) or answered != (member.status is not None):
+        return False
+    if member.kind == "sam":
+        return member.prompt_sha256 is None and _sam_reading_consistent(trial, member.sam, member)
+    return (
+        member.sam is None
+        and answered == (member.prompt_sha256 is not None)
+        and (answered or member.count is None)
+    )
+
+
+def agreement_reading(
+    trial: Trial, members: Sequence[MemberReading]
+) -> tuple[Literal["answered", "call_failed"], str | None, RequirementStatus | None, Any]:
+    """Rule ``equal_typed_total_v1`` (design 5, CR7): ``(outcome, code, status, count)``.
+
+    A failed member call fails the row. Both members SATISFIED with clean typed readings of
+    the same count (and, for a relative claim, the same SOURCE count) is SATISFIED; both
+    VIOLATED with the same clean reading is VIOLATED; anything else (one member unverifiable,
+    a disagreement, differing statuses) is UNVERIFIABLE. The first member's observation is
+    the row's; one member alone never decides.
+    """
+
+    if len(members) != 2 or any(item.outcome == "call_failed" for item in members):
+        return "call_failed", AGREEMENT_MEMBER_FAILED, None, None
+    first, second = members
+    readings = (first.count, second.count)
+    clean = all(
+        item.status in (RequirementStatus.SATISFIED, RequirementStatus.VIOLATED)
+        and item.count is not None
+        and item.count.typed
+        and item.count.observed is not None
+        for item in members
+    )
+    if (
+        clean
+        and first.status is second.status
+        and readings[0] is not None
+        and readings[1] is not None
+        and readings[0].observed == readings[1].observed
+        and (trial.kind == "total" or readings[0].source == readings[1].source)
+    ):
+        return "answered", None, first.status, readings[0]
+    return "answered", None, RequirementStatus.UNVERIFIABLE, None
+
+
+def _agreement_row_consistent(trial: Trial, row: TrialRow, order: tuple[MemberKind, ...]) -> bool:
+    reading = row.agreement
+    if reading is None or tuple(item.kind for item in reading.members) != order:
+        return False
+    if not all(_member_consistent(trial, item) for item in reading.members):
+        return False
+    outcome, code, status, count = agreement_reading(trial, reading.members)
+    latency = sum(item.latency_seconds for item in reading.members)
+    return (
+        row.prompt_sha256 is None
+        and (row.outcome, row.error_code, row.status, row.count) == (outcome, code, status, count)
+        and row.latency_seconds == latency
+    )
 
 
 def _clean(reading: SamCountReading | None) -> int | None:
@@ -1211,9 +1484,8 @@ def route_identity(settings: RuntimeSettings) -> dict[str, Any]:
     """The configured count route: ``{"kind": <route>, <route>: <identity>}`` (R-256).
 
     Every configured value that changes the count reading is in the identity. ``none`` has
-    no identity (it never attests). The ``sam`` and ``agreement`` readers are not in this
-    build, so their qualification is refused by name rather than measured with another
-    route's reader.
+    no identity (it never attests). An ``agreement`` identity holds both members' full
+    identities (``agreement_route_identity``).
     """
 
     block = settings.count_verification
@@ -1227,6 +1499,8 @@ def route_identity(settings: RuntimeSettings) -> dict[str, Any]:
         return {"kind": "claude", "claude": claude_route_identity(settings)}
     if block.route == "sam":
         return {"kind": "sam", "sam": sam_route_identity(settings)}
+    if block.route == "agreement":
+        return {"kind": "agreement", "agreement": agreement_route_identity(settings)}
     raise CountQualificationError(
         f"count route {block.route} cannot be qualified by this build "
         "(R3-COUNT-ROUTES slice 2: its reader is not implemented)"
@@ -1312,6 +1586,40 @@ def sam_route_identity(settings: RuntimeSettings) -> dict[str, Any]:
             "translator": _translator_identity(settings),
         },
     }
+
+
+def _member_identity(settings: RuntimeSettings, kind: str) -> dict[str, Any]:
+    if kind == "vlm":
+        return vlm_route_identity(settings)
+    if kind == "claude":
+        return claude_route_identity(settings)
+    if kind == "sam":
+        return sam_route_identity(settings)
+    raise CountQualificationError(f"agreement member {kind} is not a counter")
+
+
+def agreement_route_identity(settings: RuntimeSettings) -> dict[str, Any]:
+    """The agreement pair (design 2, 5): the rule, each member's full route identity keyed
+    by kind, and the pair's ``independence_scope`` (decision 318, Q-N4):
+    ``shared_translation`` when the sam member's English concept is written by the same VLM
+    (verification provider, model and vision fields) as the vlm member, else
+    ``independent``."""
+
+    block = settings.count_verification
+    if block is None or block.agreement is None:
+        raise CountQualificationError("the agreement count route is not configured")
+    members = {kind: _member_identity(settings, kind) for kind in sorted(block.agreement.members)}
+    scope: AgreementIndependence = "independent"
+    sam, vlm = members.get("sam"), members.get("vlm")
+    if sam is not None and vlm is not None:
+        translator = sam["concept"]["translator"]
+        same_model = all(
+            translator["verification"][name] == vlm["verification"][name]
+            for name in ("provider_id", "model_id")
+        )
+        if same_model and translator["vision"] == vlm["vision"]:
+            scope = "shared_translation"
+    return {"rule": AGREEMENT_RULE, "independence_scope": scope, "members": members}
 
 
 def claude_route_identity(settings: RuntimeSettings) -> dict[str, Any]:
@@ -1615,6 +1923,7 @@ def _row(
     count: CountObservation | None,
     latency: float,
     sam: SamTrialReading | None = None,
+    agreement: AgreementReading | None = None,
 ) -> TrialRow:
     attested, false, exact, unverifiable = row_flags(trial, status, count)
     return TrialRow(
@@ -1638,6 +1947,8 @@ def _row(
         unverifiable=unverifiable,
         latency_seconds=float(latency),
         sam=sam,
+        agreement=agreement,
+        accepted=accepted_match(trial),
     )
 
 
@@ -1850,6 +2161,131 @@ async def run_qualification(
     )
 
 
+def read_member_report(
+    project_paths: ProjectPaths, candidate: str | Path
+) -> tuple[CountQualificationReport, str]:
+    """A member report under ``runs/`` and its canonical digest (validated on read)."""
+
+    try:
+        path = project_paths.resolve(
+            candidate, approved_directories=REPORT_DIRECTORIES, require_exists=True
+        )
+    except ProjectPathError as error:
+        raise CountQualificationError(f"member report path is refused: {error}") from error
+    document = _read_json(path, limit=MAX_REPORT_BYTES, label="member report")
+    try:
+        report = CountQualificationReport.model_validate(document)
+    except ValidationError as error:
+        raise _invalid("member report", error) from None
+    return report, identity_digest(document)
+
+
+def _member_reading(kind: MemberKind, row: TrialRow) -> MemberReading:
+    return MemberReading(
+        kind=kind,
+        outcome=row.outcome,
+        error_code=row.error_code,
+        prompt_sha256=row.prompt_sha256,
+        status=row.status,
+        count=row.count,
+        latency_seconds=row.latency_seconds,
+        sam=row.sam,
+    )
+
+
+def combine_agreement(
+    settings: RuntimeSettings,
+    count_set: CountVerifierSet,
+    members: Sequence[tuple[CountQualificationReport, str]],
+) -> CountQualificationReport:
+    """The agreement report of two member reports, without any call (design 5, 6).
+
+    Refused by name unless the configured route is ``agreement``, the set is the registered
+    one, and there is exactly one report per member kind, each on that set with the
+    profile's thresholds, with its stated digest, and with a route equal field by field to
+    the member's configured identity (a ``/1`` report reads as ``vlm``). Each row holds both
+    member readings and its status is ``agreement_reading``'s; the verdict is recomputed from
+    the combined rows (a member need not pass alone).
+    """
+
+    block = qualification_settings(settings)
+    if block.set_sha256 == UNREGISTERED_SHA256:
+        raise CountQualificationError("set_sha256 is not registered (all zeros)")
+    if set_digest(count_set) != block.set_sha256:
+        raise CountQualificationError("the count set digest differs from set_sha256")
+    route = route_identity(settings)
+    if route["kind"] != "agreement":
+        raise CountQualificationError("the configured count route is not agreement")
+    if len(_report_text({"route": route}).encode("utf-8")) > MAX_ROUTE_BYTES:
+        raise CountQualificationError(f"the route identity exceeds {MAX_ROUTE_BYTES} bytes")
+    identities = route["agreement"]["members"]
+    thresholds = thresholds_of(block)
+    by_kind: dict[str, tuple[CountQualificationReport, str]] = {}
+    for report, digest in members:
+        kind = report_route_kind(report)
+        if kind not in identities or kind in by_kind:
+            raise CountQualificationError(
+                f"member report of route {kind} is not one of the members {sorted(identities)}"
+                " (one report per member)"
+            )
+        if report_digest(report) != digest:
+            raise CountQualificationError(f"member report {kind} differs from its digest")
+        if report.set_sha256 != block.set_sha256:
+            raise CountQualificationError(f"member report {kind} is of another set")
+        if report.thresholds != thresholds:
+            raise CountQualificationError(f"member report {kind} has other thresholds")
+        expected = {"kind": kind, kind: identities[kind]}
+        differences = route_differences(comparable_route(report), expected)
+        if differences:
+            raise CountQualificationError(
+                f"member report {kind} was qualified on another route: " + ", ".join(differences)
+            )
+        by_kind[kind] = (report, digest)
+    order = tuple(sorted(identities))
+    if tuple(sorted(by_kind)) != order:
+        raise CountQualificationError(f"the agreement needs one report of each member {order}")
+    trials = count_set.trials()
+    rows: list[TrialRow] = []
+    for index, trial in enumerate(trials):
+        readings = tuple(_member_reading(kind, by_kind[kind][0].rows[index]) for kind in order)
+        outcome, code, status, count = agreement_reading(trial, readings)
+        rows.append(
+            _row(
+                trial,
+                outcome,
+                code,
+                None,
+                status,
+                count,
+                sum(item.latency_seconds for item in readings),
+                agreement=AgreementReading(members=(readings[0], readings[1])),
+            )
+        )
+    summary = summarise(rows, thresholds, AGREEMENT_KIND_REVISIONS)
+    references = tuple(
+        AgreementMemberReport(
+            kind=kind,
+            report_sha256=by_kind[kind][1],
+            route_sha256=identity_digest({"kind": kind, kind: identities[kind]}),
+        )
+        for kind in order
+    )
+    return CountQualificationReport(
+        schema_version="count-verifier-qualification/2",
+        set_sha256=block.set_sha256,
+        count_set=count_set,
+        route_sha256=identity_digest(route),
+        route=route,
+        thresholds=thresholds,
+        # The members ran separately; the larger of their concurrencies is reported.
+        concurrency=max(item[0].concurrency for item in by_kind.values()),
+        rows=tuple(rows),
+        summary=summary,
+        passed=summary.passed,
+        members=(references[0], references[1]),
+    )
+
+
 ConceptClientContext = Callable[[], AbstractContextManager[ConceptClient]]
 
 
@@ -2058,15 +2494,23 @@ async def run_sam_qualification(
 
 
 __all__ = [
+    "AGREEMENT_KIND_REVISIONS",
+    "AGREEMENT_MEMBER_FAILED",
+    "AGREEMENT_RULE",
     "CLAUDE_ROUTE_FIELDS",
     "KIND_REVISIONS",
+    "MAX_ALTERNATIVE_COUNTS",
     "REPORT_ROUTE_KINDS",
     "REPORT_SCHEMA",
     "REPORT_SCHEMA_V1",
     "SAM_FAILED_CALLS",
     "SAM_KIND_REVISIONS",
     "SET_SCHEMA",
+    "SET_SCHEMA_ALTERNATIVES",
     "UNREGISTERED_SHA256",
+    "AcceptedMatch",
+    "AgreementMemberReport",
+    "AgreementReading",
     "CountCase",
     "CountQualificationError",
     "CountQualificationReport",
@@ -2075,6 +2519,7 @@ __all__ = [
     "CountVerifier",
     "CountVerifierSet",
     "KindSummary",
+    "MemberReading",
     "QualificationSummary",
     "QualifiedCountRoute",
     "QualifiedKind",
@@ -2083,14 +2528,19 @@ __all__ = [
     "Thresholds",
     "Trial",
     "TrialRow",
+    "accepted_match",
+    "agreement_reading",
+    "agreement_route_identity",
     "case_trials",
     "claude_route_identity",
+    "combine_agreement",
     "comparable_route",
     "load_report",
     "load_set",
     "qualification_settings",
     "read_claim",
     "read_image",
+    "read_member_report",
     "reader_identity",
     "report_bytes_bound",
     "report_digest",

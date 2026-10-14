@@ -14,6 +14,7 @@ from typing import Any, BinaryIO, TextIO
 
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 
+from .process_origin import require_parent_origin
 from .sam3_process_ownership import establish_linux_parent_death
 
 # Bounds for the stderr failure diagnostic. The log is project-local and never returned to
@@ -188,8 +189,8 @@ def _run_generation(
         ):
             raise ValueError("editor worker interpreter is not the project virtual environment")
         project_editor_python(root)
-        if not Path(__file__).resolve().is_relative_to(root / "src"):
-            raise ValueError("editor worker import origin differs from its project source")
+        # The parent's code, not the venv's editable install of another tree.
+        require_parent_origin()
         raw_backend = launch["backend"]
         raw_backend["project_root"] = root
         backend_id = launch["backend_id"]

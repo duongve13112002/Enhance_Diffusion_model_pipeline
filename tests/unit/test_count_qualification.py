@@ -70,11 +70,14 @@ from image_correction.count_qualification import (
     KIND_REVISIONS,
     SET_SCHEMA,
     UNREGISTERED_SHA256,
+    AcceptedMatch,
+    AgreementReading,
     CountKind,
     CountQualificationError,
     CountQualificationReport,
     CountReading,
     CountVerifierSet,
+    MemberReading,
     QualifiedCountRoute,
     QualifiedKind,
     SamCountReading,
@@ -1215,6 +1218,24 @@ def _longest_row(answered: bool) -> dict[str, Any]:
     }
     assert set(sam) == set(SamTrialReading.model_fields)
     row["sam"] = sam
+    # The agreement route's two member readings at their longest (an upper bound: a row
+    # holds either ``sam`` or ``agreement``, never both).
+    member = {
+        "kind": max(("vlm", "claude", "sam"), key=len),
+        "outcome": row["outcome"],
+        "error_code": row["error_code"],
+        "prompt_sha256": "a" * 64,
+        "status": row["status"],
+        "count": row["count"],
+        "latency_seconds": row["latency_seconds"],
+        "sam": sam,
+    }
+    assert set(member) == set(MemberReading.model_fields)
+    row["agreement"] = {"members": [member, member]}
+    assert set(row["agreement"]) == set(AgreementReading.model_fields)
+    # Decision 325: the accepted counts a claim of an ambiguous case held at.
+    row["accepted"] = {"source": 999, "candidate": 999}
+    assert set(row["accepted"]) == set(AcceptedMatch.model_fields)
     assert set(row) == set(TrialRow.model_fields)
     return row
 
@@ -1663,6 +1684,8 @@ def test_the_script_digest_is_the_profile_pin(
     (project_tmp / "data/set.json").write_text(
         count_set.model_dump_json(indent=2), encoding="utf-8"
     )
+    # ``digest`` reads the claim grammars' tables from the project root it is given.
+    shutil.copytree(ROOT / "configs" / "languages", project_tmp / "configs" / "languages")
     assert (
         script.main(["--project-root", str(project_tmp), "digest", "--set", "data/set.json"]) == 0
     )
@@ -1679,6 +1702,7 @@ def test_the_project_root_is_accepted_before_or_after_the_subcommand(
 ) -> None:
     count_set, _truth = registered(project_tmp, [cups_case(0)])
     (project_tmp / "data/set.json").write_text(count_set.model_dump_json(), encoding="utf-8")
+    shutil.copytree(ROOT / "configs" / "languages", project_tmp / "configs" / "languages")
     root = str(project_tmp)
     for argv in (
         ["--project-root", root, "digest", "--set", "data/set.json"],

@@ -21,6 +21,7 @@ from image_correction import qwen21_acquisition as acquisition
 from image_correction import qwen21_artifacts
 from image_correction.model_artifacts import ArtifactRole, DownloadAuthentication
 from image_correction.paths import ProjectPaths
+from image_correction.process_origin import PARENT_PACKAGE_ROOT, package_root
 from image_correction.qwen21_artifacts import (
     Qwen21AcquisitionSettings,
     Qwen21Component,
@@ -313,6 +314,8 @@ def test_child_entry_point_reports_disabled_download(
     project_tmp: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     owners = _stub_linux_ownership(monkeypatch)
+    # As launched: the parent names its package root.
+    monkeypatch.setenv(PARENT_PACKAGE_ROOT, str(package_root()))
     settings = _settings(project_tmp)
     profile = _write_profile(settings)
     (project_tmp / ".tmp").mkdir()
@@ -698,6 +701,7 @@ def test_child_entry_point_maps_package_and_bootstrap_failures(
     project_tmp: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _stub_linux_ownership(monkeypatch)
+    monkeypatch.setenv(PARENT_PACKAGE_ROOT, str(package_root()))
     settings = _settings(project_tmp)
     profile = _write_profile(settings)
     (project_tmp / ".tmp").mkdir()

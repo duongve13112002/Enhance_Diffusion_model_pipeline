@@ -765,3 +765,124 @@ No new user or deployment setting; `None` configuration impact otherwise (no mod
 - Checks: focused `test_sam3_worker`, `test_sam3_count_request_path` (new), `test_sam3_process`, `test_sam3_service`, `test_sam3_adapter`, `test_sam3_client`, `test_sam3_smoke`, `test_sam_count_route` with `-n 2`: 232 passed; after formatting, the first three: 70 passed. `ruff format --check`: "9 files already formatted"; `ruff check`: "All checks passed!"; flake8 0; mypy `src/image_correction` win32 and linux: "Success: no issues found in 286 source files".
 - Mutants (scratch copy, `test_sam3_worker` + `test_sam3_count_request_path` + `test_sam3_process`, `-n 2`, baseline 70 passed): M1 origin unchecked, M2 child PYTHONPATH not pinned, M3 launch names the project root, M4 frame diagnostic not required, M5 diagnostic drops cause, M6 adapter failure not logged, M7 any diagnostic accepted, M8 worker log line removed: 8/8 killed.
 - not_run: full suite (worktree rule); live GPU run (PM); Hypothesis explore (reviewer); CI (PM).
+
+## Phase 2, attempt 1: process-origin sweep + agreement route (PM msg after af2e1a6f; opus-count-routes)
+
+### Fail-closed allowlist invariants
+
+- Process origin: a project-Python child runs only when it imports from the package root its parent named (`IMAGE_CORRECTION_PARENT_PACKAGE_ROOT`); a missing or different root is refused before any work. Only `python -m image_correction` (also run by people directly) skips the check when no root is named.
+- Agreement: a row attests only when both members are SATISFIED with clean typed equal readings (equal SOURCE for relative); the report combines exactly one report per configured member, each equal to its configured identity, set, thresholds and digest.
+
+### Sweep record (bug class: parent and child run different code)
+
+| Launcher (env builder) | Child entry | Before | Now |
+|---|---|---|---|
+| `sam3_process` | `sam3_worker` | fixed in af2e1a6f (launch `package_root`) | + shared env helper |
+| `editor_process.project_editor_environment` | `editor_worker` | `PYTHONPATH=<root>/src`; child required `<root>/src` | parent root; `require_parent_origin` (`setup_required`) |
+| `editor_smoke`, `flux2_smoke`, `flux2_reference_smoke`, `flux2_private_http`, `qwen21_qualification`, `images_edit_qualification` (all via the editor env) | their `--*child` mains, `owned_service_diagnostics` | `<root>/src` (images_edit: parent root) | parent root; `child_origin_refusal` |
+| `wp8_live_process` | `python -m image_correction` (serve CLIs) | `<root>/src` | parent root; CLI checks when named |
+| `qwen21_acquisition` | its `--child` | no `PYTHONPATH` (editable install) | parent root; `child_origin_refusal` |
+| `linux_process_ownership` | guardian main, then the worker | parent root, unchecked | + variable; guardian `require_parent_origin` |
+| `b3_cluster_smoke` | `--serve-child` | parent root + exact `PYTHONPATH` check | shared env helper; check kept |
+| `vast_remote` | `vast_host` over SSH | remote checkout | out of class (another machine) |
+| VLM `qwen_service`, `llama_build`, DINO/embedding/qwen smokes, `resource_envelope`, `secrets`, `knowledge_curator_pin` | `llama-server`, cmake, `nvidia-smi`, PowerShell | native | out of class (no project Python) |
+
+DINO, embedding and knowledge servers run in-process (no project child).
+
+### Research evidence
+
+| Question | Source | Kind | Finding |
+|---|---|---|---|
+| Which children run project Python? | `rg '"-m",\s*"image_correction'` and every `subprocess`/`spawn_project_python` site in `src` | code inspection | table above |
+| Do the served scopes hash the new module? | `test_evidence_hash_scopes` closure tests | test | yes: 5 scopes needed `process_origin.py` (added) |
+| Is the agreement lineage rule reachable? | `vlm_route_identity` (qwen only), design 2/CR7 | code inspection | holds by construction |
+
+### Configuration audit
+
+| Item | Value / source | Class | Test |
+|---|---|---|---|
+| `IMAGE_CORRECTION_PARENT_PACKAGE_ROOT`, child `PYTHONPATH` | the parent's import root | safety-bound (code identity) | `test_process_origin.py` (unit, real child, sweep guards) |
+| `process_origin_refused:` line, exit 2 | child refusal form | protocol-bound | `test_refusal_is_exit_two_with_one_named_line` |
+| `AGREEMENT_RULE`, `AGREEMENT_KIND_REVISIONS`, `AGREEMENT_MEMBER_FAILED` | rule and code names | protocol-bound | `test_agreement_count_route.py` |
+| `ROW_FIXED_BYTES` 6144 | longest row with two member readings | protocol-bound | `test_the_row_byte_bound_covers_the_longest_row` |
+| `count_verification.agreement.members` | existing profile field (R-255) | configurable | identity tests (`sam+vlm`, `sam+claude`) |
+| Combined `concurrency` = max of members | report field | artifact-bound | combine test |
+
+Configuration impact: no new user or deployment setting.
+
+### PM lessons (LESSONS_LEARNED is at budget; for the PM to archive and add)
+
+- Symptom: a worktree server failed every SAM request with HTTP 500 while the smoke passed. Root cause: its child processes imported the venv's editable checkout, not the parent's tree, and the contract differed. Prevention: every project-Python child gets `process_origin.child_origin_environment()` and its entry point refuses another origin; a live run states one source tree for every process it starts; `test_process_origin.py` guards new launchers.
+- Symptom: a failing child left empty logs. Prevention: every child failure path writes one named line (class and code, no payload) before its error frame.
+- Symptom: `--build-set` and `digest` refused every non-English claim after the language tables landed, while every test passed. Root cause: `tests/conftest.py` configures the language root for the whole process, so no test saw an entry point that never configured it. Prevention: every entry point that reads claims without loading a profile calls `configure_language_data_root(<project root>)`, and one test per entry point starts from a cleared root.
+
+### Checks (sweep + agreement)
+
+- Affected-files run (77 files, before the late test fixes): 78 failed, 5163 passed. Rerunning the 32 failing files on the current tree versus a HEAD (af2e1a6f) copy showed 13 failures caused by the sweep. All are fixed: in-process editor-worker tests now set the parent root instead of patching `__file__`; child-entry tests assert the refusal and then set the root; `images_edit_qualification` pins the origin at its spawn site, not only through the editor env. The 9 files rerun: 632 passed, 3 skipped.
+- Pre-existing at HEAD, not from this change: `test_json_depth::test_closed_capability_inventory`, `test_language_tables` (2), `test_b3_correction_setup` (2 errors), `test_b3_cluster_smoke` (1), `test_b3_tls_qualifier` (1), `test_flux2_generation_a2` (1), `test_r3_precision_a2_fix1`/`_followup` (35; fixture `ModuleNotFoundError: tests`, segmentation profile).
+- Mutants (scratch copy, focused tests, `-n 2`): P1-P4 (origin) and A1-A10 (agreement), 14/14 killed.
+
+## Decision 325: accepted alternative counts (PM msg; opus-count-routes)
+
+### Fail-closed allowlist invariant (325)
+
+- A claim counts as correct only at counts the user registered or accepted for that image. Each row of an ambiguous case records the counts its claim held at, and reload refuses a row whose record, flags or summary differ from the recomputation.
+- A set has one form: a `/1` set without alternatives (digest unchanged) or a `/2` set with them.
+
+### Research evidence (325)
+
+| Question | Source | Kind | Finding |
+|---|---|---|---|
+| Are the ambiguous images shared by two cases? | `runs/.../filled-v3.csv` rows apples-06/07, birds-06/07 (read only) | evidence | yes: CANDIDATE of `-06` = SOURCE of `-07`, so alternatives are keyed per image |
+| Does a plain rebuild keep the registered digest? | in-memory `build_set` on `filled-v3.csv` (nothing written) | experiment | yes: `8061c34d…` = `set.json` |
+| Effect on existing readings (preview, not evidence) | `row_flags` of each report row against the /2 trials | experiment | false attestations: E 1→1, claude 4→2, sam-2 6→4 (apples-06.0, birds-06.2) |
+| Are `expected_total` changes additive? | `count_observation.expected_total` | code inspection | yes (`source + change`) |
+
+### Configuration audit (325)
+
+| Item | Value / source | Class | Test |
+|---|---|---|---|
+| `source_alternatives`, `candidate_alternatives` | the user's CSV, per image | configurable (user data, digest-bound) | `test_accepted_alternative_counts.py`, `test_count_set_generation.py` |
+| `count-verifier-set/2` (`SET_SCHEMA_ALTERNATIVES`) | schema name | protocol-bound | schema-form refusals |
+| `MAX_ALTERNATIVE_COUNTS` 16 | list bound per side | protocol-bound (bounded record, report size) | `at most` refusal |
+| `ALTERNATIVE_COLUMNS` | two trailing CSV columns | protocol-bound | header test |
+| Row `accepted` | report field | artifact-bound | `ROW_FIXED_BYTES` longest-row test (still ≤ 6144) |
+
+Configuration impact: no new profile setting. The set gains optional user data, and its digest is the profile's existing `set_sha256`.
+
+### Also fixed: entry points without the language root
+
+`generate_count_sets.py` (every mode) and `count_verifier_qualification.py digest` read claims without loading a profile, so they never configured the language tables added in 270cffb5. A real `--build-set` refused every non-English case with `language data root is not configured`. Both now call `configure_language_data_root(<project root>)`. Test fixtures that make a tmp project now copy `configs/languages` there, as in a real root. New test: `test_the_entry_points_read_the_project_language_tables` (fresh-process state).
+
+### Handoff (325 + language root; opus-count-routes, 2026-10-14)
+
+- **Current status:** implemented and checked locally; pending PM review. No commit (the PM commits).
+- **What was already done:**
+  - Format, scoring, row record, builder columns and docs: `docs/verification.md`, `scripts/README.md`, runbook 5a, `implementation-notes.md`.
+  - The read-only real-data rebuild check (table above).
+- **Checks:**
+  - Count test files: 2300 + 337 + 728 passed across runs. The only failures were `test_the_row_byte_bound_covers_the_longest_row` (fixed: `accepted` added to the longest row) and two digest tests (fixed: tmp root gets the language files).
+  - Pre-existing at HEAD: `test_relative_count_method::test_the_coordinator_default_is_the_safe_method`.
+  - `ruff format --check` on the 35 changed Python files: `35 files already formatted`. `ruff check`: `All checks passed!`. flake8: no findings.
+  - mypy `--platform win32` and `linux` over `src/image_correction` and the two scripts: `Success: no issues found in 289 source files` (both).
+- **Mutants** (scratch copy, focused tests, `-n 2`): D1-D10 (325 scoring, format, builder) and D11-D12 (language root): 12/12 killed.
+- **What the next agent must do:** the PM adds the CSV columns and rebuilds (command in the reply), registers the new digest, and decides whether readings on the /1 set are rescored by a new no-call tool or rerun.
+- **What must not be repeated:** the HEAD-baseline comparison of the broad run (above); the real-data rebuild check.
+- **not_run:**
+  - Full suite (worktree rule; CI canonical).
+  - Live runs (CPU-only agent).
+  - Hypothesis `explore` profile (reviewer).
+  - CI dispatch (PM).
+  - Building the real /2 set: it would write under `runs/` (PM step).
+- **Process slip:** one test import was patched through a Python heredoc on stdin, against the LESSONS rule. The edit was verified by the test run.
+
+Original plan:
+- Add optional, ascending, distinct per-case `candidate_alternatives` and `source_alternatives` fields. They exclude the primary and stay within 0..`COUNT_VALUE_MAX`. A set carrying them is `count-verifier-set/2`; a /2 set without them is refused, and a /1 set with them is refused, so one set has one canonical form. A /1 set keeps its digest.
+- Holding and scoring:
+  - Every probe whose claim holds is positive. A claim holds when its expected total, read from an accepted SOURCE count (primary first), is an accepted CANDIDATE count.
+  - A relative claim is attested when any accepted SOURCE stands in for SAM.
+  - A false attestation is an attested claim that holds at no accepted count.
+  - A reading is exact when it is any accepted count.
+  - A row of an ambiguous case records `accepted` = the accepted SOURCE and CANDIDATE counts the claim held at (null when it holds at none).
+  - `max_count` is taken over the matched counts.
+- `generate_count_sets.py --build-set` adds two optional CSV columns, `candidate_alternatives` and `source_alternatives`.

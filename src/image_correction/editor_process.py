@@ -62,6 +62,7 @@ from .local_editor import (
     SdxlDiffusersBackend,
 )
 from .paths import resolve_project_path, resolve_project_root
+from .process_origin import child_origin_environment
 from .qwen21_editor import (
     QWEN21_BACKEND_ID,
     QWEN21_FINITE_FAILURE_CODES,
@@ -399,7 +400,7 @@ def project_editor_environment(config: EditorProcessConfig) -> dict[str, str]:
         PATH=os.pathsep.join(search_path),
         PYTHONNOUSERSITE="1",
         PYTHONDONTWRITEBYTECODE="1",
-        PYTHONPATH=str(root / "src"),
+        **child_origin_environment(),
         PYTHONUNBUFFERED="1",
         PYTHONUTF8="1",
         HF_HUB_OFFLINE="1",

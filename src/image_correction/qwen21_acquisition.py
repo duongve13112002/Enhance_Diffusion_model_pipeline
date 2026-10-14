@@ -42,6 +42,7 @@ from .model_artifacts import (
     VerifiedArtifactSet,
 )
 from .paths import ProjectPaths, resolve_project_path
+from .process_origin import child_origin_environment, child_origin_refusal
 from .qwen21_artifacts import (
     Qwen21Component,
     Qwen21PackageError,
@@ -269,6 +270,7 @@ def acquisition_child_environment(settings: Qwen21PackageSettings) -> dict[str, 
         DO_NOT_TRACK="1",
         HF_HUB_ETAG_TIMEOUT=str(settings.acquisition.head_timeout_seconds),
         HF_HUB_DOWNLOAD_TIMEOUT=str(settings.acquisition.read_idle_timeout_seconds),
+        **child_origin_environment(),
     )
     return environment
 
@@ -436,6 +438,8 @@ def _write_result(path: Path, payload: dict[str, object]) -> None:
 
 
 def _run_child(arguments: argparse.Namespace) -> int:
+    if (refused := child_origin_refusal()) is not None:
+        return refused
     if sys.platform == "linux":
         establish_linux_parent_death(arguments.parent_pid)
     paths = ProjectPaths(Path.cwd())

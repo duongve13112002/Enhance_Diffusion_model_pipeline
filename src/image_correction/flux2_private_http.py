@@ -114,6 +114,7 @@ from .private_flux_evaluation import (
     FluxRouteBinding,
     load_flux_route_binding,
 )
+from .process_origin import child_origin_refusal
 from .qwen_smoke import _gpu_memory_snapshot
 from .reference_downscale import (
     ReferenceCap,
@@ -270,6 +271,7 @@ IMPLEMENTATION_FILES = (
     "claude_count_route.py",
     "count_route_reading.py",
     "sam_count_route.py",
+    "process_origin.py",
     "method_comparison.py",
     "verifier_switch.py",
     "automatic_placement.py",
@@ -2362,6 +2364,8 @@ def main() -> int:
     args = parser.parse_args()
     if not args.serve_child:
         return 2
+    if (refused := child_origin_refusal()) is not None:
+        return refused
     if sys.platform == "linux":
         establish_linux_parent_death(args.parent_pid)
     elif sys.platform != "win32" or args.parent_pid < 1:

@@ -1,7 +1,8 @@
 """Count-verifier qualification runner (R-073, R-253, R-110, R-256; R3-COUNT-VERIFIER-QUAL).
 
 ``digest``
-    Validate a labelled count set (``count-verifier-set/1``) and print its canonical digest,
+    Validate a labelled count set (``count-verifier-set/1``, or ``/2`` with accepted
+    alternative counts) and print its canonical digest,
     which the user registers as ``count_verification.qualification.set_sha256`` once every
     true count is confirmed. The zero-digest example set is refused.
 ``run``
@@ -20,6 +21,11 @@
     the escalation ledger (rolling-day calls left, API-error stop, monthly USD guard at the
     sum of every call's worst case) and refused unless all of it fits; calls run one at a
     time unless ``--concurrency`` says otherwise; any refused call stops the run.
+``combine``
+    Route ``agreement`` (design 5, 6): build the agreement report from the two member
+    reports (``--member-report``, once per member, under ``runs/``) without any call. Each
+    member report must be on the registered set with the profile's thresholds and a route
+    equal to the member's configured identity. Prints the same JSON line as ``run``.
 
 Exit codes: 0 written and passed; 1 written and failed; 2 refused or stopped (nothing
 written). The script never reads ``.secrets/``; the ``claude`` route's project Python loads
@@ -53,9 +59,12 @@ def _refused(error: Exception) -> int:
 
 def command_digest(args: argparse.Namespace) -> int:
     from image_correction.count_qualification import CountQualificationError, load_set, set_digest
+    from image_correction.language_tables import configure_language_data_root
     from image_correction.paths import ProjectPaths
 
     try:
+        # The claim grammars read this project's language tables (no profile is loaded here).
+        configure_language_data_root(args.project_root)
         count_set = load_set(ProjectPaths(args.project_root), args.set)
         summary = {
             "set_id": count_set.set_id,
@@ -230,11 +239,44 @@ def command_run(args: argparse.Namespace) -> int:
     finally:
         if close is not None:
             close()
+    _print_report(report, output.relative_to(resolved.project_paths.root).as_posix(), digest)
+    return 0 if report.passed else 1
+
+
+def command_combine(args: argparse.Namespace) -> int:
+    from image_correction.config import ConfigurationError, load_runtime_settings
+    from image_correction.count_qualification import (
+        REPORT_DIRECTORIES,
+        CountQualificationError,
+        combine_agreement,
+        load_set,
+        read_member_report,
+        write_report,
+    )
+
+    try:
+        resolved = load_runtime_settings(args.config, args.project_root)
+        output = resolved.project_paths.resolve(
+            args.output, approved_directories=REPORT_DIRECTORIES
+        )
+        if output.exists():
+            raise CountQualificationError("the output report already exists")
+        count_set = load_set(resolved.project_paths, args.set)
+        members = [read_member_report(resolved.project_paths, item) for item in args.member_report]
+        report = combine_agreement(resolved.settings, count_set, members)
+        digest = write_report(report, output)
+    except (CountQualificationError, ConfigurationError, ValueError) as error:
+        return _refused(error)
+    _print_report(report, output.relative_to(resolved.project_paths.root).as_posix(), digest)
+    return 0 if report.passed else 1
+
+
+def _print_report(report: CountQualificationReport, path: str, digest: str) -> None:
     print(
         json.dumps(
             {
                 "status": "passed" if report.passed else "failed",
-                "report_path": output.relative_to(resolved.project_paths.root).as_posix(),
+                "report_path": path,
                 "report_sha256": digest,
                 "images": report.summary.images,
                 "trials": report.summary.trials,
@@ -244,7 +286,6 @@ def command_run(args: argparse.Namespace) -> int:
             }
         )
     )
-    return 0 if report.passed else 1
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -269,7 +310,7 @@ def _parser() -> argparse.ArgumentParser:
         "--route",
         required=True,
         choices=REPORT_ROUTE_KINDS,
-        help="the profile's count_verification.route (this build qualifies vlm, claude, sam)",
+        help="the profile's count_verification.route (run qualifies vlm, claude, sam)",
     )
     run.add_argument("--set", required=True, help="project-relative registered set file")
     run.add_argument("--output", required=True, help="new report file under runs/")
@@ -281,6 +322,19 @@ def _parser() -> argparse.ArgumentParser:
     )
     run.add_argument("--confirm-live", action="store_true")
     run.set_defaults(handler=command_run)
+    combine = commands.add_parser(
+        "combine", parents=[shared], help="build the agreement report from member reports"
+    )
+    combine.add_argument("--config", required=True, help="project-relative agreement profile")
+    combine.add_argument("--set", required=True, help="project-relative registered set file")
+    combine.add_argument(
+        "--member-report",
+        required=True,
+        action="append",
+        help="a member report under runs/ (once per member)",
+    )
+    combine.add_argument("--output", required=True, help="new report file under runs/")
+    combine.set_defaults(handler=command_combine)
     return parser
 
 
