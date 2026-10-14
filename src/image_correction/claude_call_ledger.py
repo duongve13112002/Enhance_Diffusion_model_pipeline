@@ -64,6 +64,12 @@ _DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 _IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,255}\Z")
 # Safety bound on the replacement ids one interrupted attempt can accumulate across resumes.
 _MAX_RESUME_REPLACEMENTS = 16
+# Weighted call counts (decision 321(2)): a row weighs the attempts it was admitted for, a
+# row from before the attempts column (or without an admission record) one.
+_WEIGHT = "COALESCE(SUM(COALESCE(s.attempts, 1)), 0)"
+_WEIGHTED_JOIN = (
+    "FROM claude_call_reservations r LEFT JOIN claude_escalation_spend s ON s.call_id = r.call_id "
+)
 # Protocol-bound ledger schema revision written by this module's own migration.
 _SCHEMA_VERSION = "2"
 _USAGE_KEYS = (
@@ -199,6 +205,17 @@ class ClaudeCallLedger:
             connection.execute("""CREATE TABLE IF NOT EXISTS claude_escalation_spend (
                 call_id TEXT PRIMARY KEY, model_id TEXT NOT NULL, input_tokens_upper INTEGER
                 NOT NULL, max_output_tokens INTEGER NOT NULL, us_inference INTEGER NOT NULL)""")
+            # Additive, idempotent: the attempts each call was admitted for (decision 321(2));
+            # a row written before it was one attempt.
+            spend_columns = {
+                str(item[1])
+                for item in connection.execute("PRAGMA table_info(claude_escalation_spend)")
+            }
+            if "attempts" not in spend_columns:
+                connection.execute(
+                    "ALTER TABLE claude_escalation_spend "
+                    "ADD COLUMN attempts INTEGER NOT NULL DEFAULT 1"
+                )
         self._file_identity = self._identity(self._path)
 
     @staticmethod
@@ -351,20 +368,25 @@ class ClaudeCallLedger:
             if existing is not None:
                 # No duplicate caller can reacquire an existing transport authorization.
                 raise ClaudeLedgerError()
-            rows = [
-                (stored_role, state)
-                for stored_role, state, purpose, _ in self._check_rows(connection)
-                if purpose == "evaluation"
-            ]
-            spent = sum(state in _SPEND_STATES for _, state in rows)
-            errors_held = sum(state in _ERROR_HELD_STATES for _, state in rows)
+            self._check_rows(connection)
+            # Decision 321(2): each row weighs the attempts it was admitted for.
+            rows = connection.execute(
+                "SELECT r.role, r.state, COALESCE(s.attempts, 1) "
+                + _WEIGHTED_JOIN
+                + "WHERE r.purpose='evaluation'"
+            ).fetchall()
+            weight = usd_call.attempts
+            spent = sum(int(n) for _, state, n in rows if state in _SPEND_STATES)
+            errors_held = sum(state in _ERROR_HELD_STATES for _, state, _ in rows)
             role_spent = sum(
-                state in _SPEND_STATES and stored_role == role for stored_role, state in rows
+                int(n)
+                for stored_role, state, n in rows
+                if state in _SPEND_STATES and stored_role == role
             )
             if (
-                spent >= self._settings.max_successful_calls
+                spent + weight > self._settings.max_successful_calls
                 or errors_held >= self._settings.max_api_errors
-                or role_spent >= getattr(self._settings.role_limits, role)
+                or role_spent + weight > getattr(self._settings.role_limits, role)
             ):
                 raise ClaudeBudgetExhaustedError()
             self._admit_usd(connection, usd, zone, now, worst_case)
@@ -423,18 +445,14 @@ class ClaudeCallLedger:
             held = ",".join("?" for _ in _ERROR_HELD_STATES)
             # A call a crash left in flight and a resumed job then exempted is not charged to
             # the per-job cap; the rolling-day count below still holds it (decision 246 (b)).
+            # Decision 321(2): every call cap counts admitted attempts, not rows.
             job_spent = connection.execute(
-                "SELECT COUNT(*) FROM claude_call_reservations WHERE purpose='escalation' "
-                f"AND job_id=? AND state IN ({spend}) "
-                "AND call_id NOT IN (SELECT call_id FROM claude_escalation_resumed)",
+                f"SELECT {_WEIGHT} " + _WEIGHTED_JOIN + "WHERE r.purpose='escalation' "
+                f"AND r.job_id=? AND r.state IN ({spend}) "
+                "AND r.call_id NOT IN (SELECT call_id FROM claude_escalation_resumed)",
                 (job_id, *_SPEND_STATES),
             ).fetchone()[0]
-            # A row stamped in the future (clock stepped back) stays inside the window.
-            day_spent = connection.execute(
-                "SELECT COUNT(*) FROM claude_call_reservations WHERE purpose='escalation' "
-                f"AND (reserved_at IS NULL OR reserved_at > ?) AND state IN ({spend})",
-                (since, *_SPEND_STATES),
-            ).fetchone()[0]
+            day_spent = self._day_spent(connection, since, spend)
             errors_held = connection.execute(
                 "SELECT COUNT(*) FROM claude_call_reservations WHERE purpose='escalation' "
                 f"AND (reserved_at IS NULL OR reserved_at > ?) AND state IN ({held})",
@@ -443,11 +461,12 @@ class ClaudeCallLedger:
             role_spent = (
                 0 if role_cap is None else self._job_role_spent(connection, job_id, role, spend)
             )
+            weight = usd_call.attempts
             if (
-                job_spent >= budget.max_calls_per_job
-                or day_spent >= budget.max_calls_per_day
+                job_spent + weight > budget.max_calls_per_job
+                or day_spent + weight > budget.max_calls_per_day
                 or errors_held >= budget.max_api_errors
-                or (role_cap is not None and role_spent >= role_cap)
+                or (role_cap is not None and role_spent + weight > role_cap)
             ):
                 raise ClaudeBudgetExhaustedError()
             self._admit_usd(connection, budget.usd, zone, now, worst_case)
@@ -467,10 +486,25 @@ class ClaudeCallLedger:
 
         return int(
             connection.execute(
-                "SELECT COUNT(*) FROM claude_call_reservations WHERE purpose='escalation' "
-                f"AND job_id=? AND role=? AND state IN ({spend}) "
-                "AND call_id NOT IN (SELECT call_id FROM claude_escalation_resumed)",
+                f"SELECT {_WEIGHT} " + _WEIGHTED_JOIN + "WHERE r.purpose='escalation' "
+                f"AND r.job_id=? AND r.role=? AND r.state IN ({spend}) "
+                "AND r.call_id NOT IN (SELECT call_id FROM claude_escalation_resumed)",
                 (job_id, role, *_SPEND_STATES),
+            ).fetchone()[0]
+        )
+
+    @staticmethod
+    def _day_spent(connection: SqliteConnection, since: float, spend: str) -> int:
+        """Admitted escalation attempts in the rolling window (decision 321(2)).
+
+        A row stamped in the future (clock stepped back) stays inside the window.
+        """
+
+        return int(
+            connection.execute(
+                f"SELECT {_WEIGHT} " + _WEIGHTED_JOIN + "WHERE r.purpose='escalation' "
+                f"AND (r.reserved_at IS NULL OR r.reserved_at > ?) AND r.state IN ({spend})",
+                (since, *_SPEND_STATES),
             ).fetchone()[0]
         )
 
@@ -521,13 +555,15 @@ class ClaudeCallLedger:
         connection: SqliteConnection, call_id: str, usd_call: ClaudeUsdCall
     ) -> None:
         connection.execute(
-            "INSERT INTO claude_escalation_spend VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO claude_escalation_spend (call_id, model_id, input_tokens_upper, "
+            "max_output_tokens, us_inference, attempts) VALUES (?, ?, ?, ?, ?, ?)",
             (
                 call_id,
                 usd_call.model_id,
                 usd_call.input_tokens_upper,
                 usd_call.max_output_tokens,
                 int(usd_call.us_inference),
+                usd_call.attempts,
             ),
         )
 
@@ -547,13 +583,12 @@ class ClaudeCallLedger:
 
         rows = connection.execute(
             "SELECT r.purpose, r.state, r.receipt_json, r.reserved_at, s.model_id, "
-            "s.input_tokens_upper, s.max_output_tokens, s.us_inference "
-            "FROM claude_call_reservations r "
-            "LEFT JOIN claude_escalation_spend s ON s.call_id = r.call_id"
+            "s.input_tokens_upper, s.max_output_tokens, s.us_inference, s.attempts "
+            + _WEIGHTED_JOIN
         ).fetchall()
         spends: list[UsdSpend] = []
         unpriced = 0
-        for purpose, state, receipt_json, reserved_at, model_id, upper, max_out, us in rows:
+        for purpose, state, receipt_json, reserved_at, model_id, upper, max_out, us, n in rows:
             if state in {"api_error", "cancelled"}:
                 continue
             if model_id is None:
@@ -567,7 +602,7 @@ class ClaudeCallLedger:
                     spends.append(UsdSpend(reserved_at, legacy))
                 continue
             price = usd_budget.price_for(usd, str(model_id))
-            admitted = ClaudeUsdCall(str(model_id), int(upper), int(max_out), bool(us))
+            admitted = ClaudeUsdCall(str(model_id), int(upper), int(max_out), bool(us), int(n))
             usage = _settled_usage(receipt_json) if state == "succeeded" else None
             cost = (
                 usd_budget.worst_case_cost(price, admitted)
@@ -580,6 +615,8 @@ class ClaudeCallLedger:
                     cache_read_tokens=usage[3],
                     us_inference=admitted.us_inference,
                 )
+                # Decision 321(2): the usage is the last attempt's; earlier ones stay held.
+                + usd_budget.retry_reserve_cost(price, admitted)
             )
             spends.append(UsdSpend(reserved_at, cost))
         return spends, unpriced
@@ -615,31 +652,27 @@ class ClaudeCallLedger:
         now = self._now()
         since = now - self._settings.escalation_window_seconds
         zone = usd_budget.resolve_time_zone(budget.usd.time_zone)
-        total = sum(
-            (
-                usd_budget.worst_case_cost(usd_budget.price_for(budget.usd, call.model_id), call)
-                for call in calls
-            ),
-            Fraction(0),
-        )
+        costs = [
+            usd_budget.worst_case_cost(usd_budget.price_for(budget.usd, call.model_id), call)
+            for call in calls
+        ]
+        total = sum(costs, Fraction(0))
         spend = ",".join("?" for _ in _SPEND_STATES)
         held = ",".join("?" for _ in _ERROR_HELD_STATES)
         with self._transaction() as connection:
             self._check_rows(connection)
-            day_spent = connection.execute(
-                "SELECT COUNT(*) FROM claude_call_reservations WHERE purpose='escalation' "
-                f"AND (reserved_at IS NULL OR reserved_at > ?) AND state IN ({spend})",
-                (since, *_SPEND_STATES),
-            ).fetchone()[0]
+            day_spent = self._day_spent(connection, since, spend)
             errors_held = connection.execute(
                 "SELECT COUNT(*) FROM claude_call_reservations WHERE purpose='escalation' "
                 f"AND (reserved_at IS NULL OR reserved_at > ?) AND state IN ({held})",
                 (since, *_ERROR_HELD_STATES),
             ).fetchone()[0]
-            spends, unpriced = self._usd_spends(connection, budget.usd, total)
+            # A pre-guard escalation row is priced as one call, as a reservation prices it,
+            # never as the whole batch (review N1).
+            spends, unpriced = self._usd_spends(connection, budget.usd, max(costs))
         status = usd_budget.evaluate_usd(budget.usd, zone, now, spends, total, unpriced)
         return EscalationBatchCapacity(
-            calls=len(calls),
+            calls=sum(call.attempts for call in calls),
             day_calls_left=max(0, budget.max_calls_per_day - int(day_spent)),
             api_error_stop=int(errors_held) >= budget.max_api_errors,
             usd_worst_case=total,

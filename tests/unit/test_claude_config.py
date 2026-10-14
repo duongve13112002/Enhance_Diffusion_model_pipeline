@@ -104,15 +104,28 @@ def test_every_config_leaf_has_override_and_refusal(key: str) -> None:
 @pytest.mark.parametrize(
     "key,value",
     [
-        ("sdk_max_retries", 1),
+        ("sdk_max_retries", -1),
         ("sdk_max_retries", False),
+        ("sdk_max_retries", "1"),
         ("max_attempts_per_call", 2),
         ("max_attempts_per_call", True),
     ],
 )
-def test_one_attempt_no_retry_are_protocol_refusals(key: str, value: Any) -> None:
+def test_one_attempt_and_an_invalid_retry_count_are_refused(key: str, value: Any) -> None:
     raw = profile()
     raw[key] = value
+    with pytest.raises(ValidationError):
+        ClaudeSettings.model_validate(raw)
+
+
+@pytest.mark.parametrize("retries", [1, 3])
+def test_sdk_retries_are_a_profile_value_reserved_per_call(retries: int) -> None:
+    # Decision 321(2): a non-default retry count loads and every call reserves its worst case.
+    raw = profile()
+    raw["sdk_max_retries"] = retries
+    settings = ClaudeSettings.model_validate(raw)
+    assert (settings.sdk_max_retries, settings.attempts_per_call) == (retries, 1 + retries)
+    raw.pop("sdk_max_retries")
     with pytest.raises(ValidationError):
         ClaudeSettings.model_validate(raw)
 

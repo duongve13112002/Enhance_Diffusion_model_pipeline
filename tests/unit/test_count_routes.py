@@ -89,6 +89,8 @@ QUALIFICATION = {
 }
 ENFORCEMENT = {"generation": "qualified_route", "editor_placed_add": "qualified_route"}
 SAM = {"max_count": SAM_COUNT_MAX, "timeout_seconds": 300.0}
+# A SAM counter that reads (route sam or an agreement member) names its English-concept call.
+SAM_READING = SAM | {"concept_timeout_seconds": 30.0}
 CLAUDE = {"model_id": "claude-haiku-5-5", "max_calls_per_job": 1, "timeout_seconds": 60.0}
 NO_COUNT_BUDGET = r"needs claude\.escalation enabled with roles\.count"
 
@@ -144,7 +146,11 @@ def block(**changes: Any) -> dict[str, Any]:
         ({"sam": SAM | {"max_count": 0}}, "greater than or equal"),
         ({"sam": SAM | {"timeout_seconds": 600.5}}, "less than or equal"),
         ({"sam": SAM | {"timeout_seconds": 0.0}}, "greater than"),
-        ({"sam": SAM | {"concept_timeout_seconds": 5.0}}, "Extra inputs"),
+        ({"sam": SAM_READING}, "concept_timeout_seconds belongs exactly"),
+        ({"route": "sam", "relative_count": {"method": "unverified"}},
+         "concept_timeout_seconds belongs exactly"),
+        ({"sam": SAM_READING | {"concept_timeout_seconds": 0.0}}, "greater than"),
+        ({"sam": SAM_READING | {"concept_timeout_seconds": 600.5}}, "less than or equal"),
         ({"claude": CLAUDE | {"model_id": "gpt-5"}, "route": "claude"}, "pattern"),
         ({"claude": CLAUDE | {"max_calls_per_job": 0}, "route": "claude"}, "greater than"),
         ({"enforcement": {"generation": "qualified_route"}}, "editor_placed_add"),
@@ -178,6 +184,8 @@ def documents(draw: st.DrawFn) -> dict[str, Any]:
     for name, value in (("sam", SAM), ("claude", CLAUDE)):
         if draw(st.booleans()):
             document[name] = dict(value)
+    if "sam" in document and draw(st.booleans()):
+        document["sam"] = dict(SAM_READING)
     return document
 
 
@@ -213,6 +221,8 @@ def _oracle(document: dict[str, Any]) -> bool:
     if source is not None and source in counters:
         return False
     needed = counters | ({source} if source is not None else set())
+    if "sam" in document and ("concept_timeout_seconds" in document["sam"]) != ("sam" in counters):
+        return False
     return all((name in needed) == (name in document) for name in ("claude", "sam"))
 
 
@@ -356,9 +366,9 @@ def test_a_claude_counter_needs_the_labelled_count_budget() -> None:
     "changes",
     [
         {},
-        {"route": "sam", "relative_count": {"method": "unverified"}},
+        {"route": "sam", "relative_count": {"method": "unverified"}, "sam": SAM_READING},
         {"route": "agreement", "agreement": {"members": ["vlm", "sam"]},
-         "relative_count": {"method": "unverified"}},
+         "relative_count": {"method": "unverified"}, "sam": SAM_READING},
     ],
 )  # fmt: skip
 def test_the_count_role_without_a_claude_counter_is_refused(changes: dict[str, Any]) -> None:
@@ -402,7 +412,8 @@ def test_a_claude_route_needs_a_price_row() -> None:
     [
         ({**ROUTE_NONE}, ("none", None)),
         ({"route": "claude", "claude": CLAUDE}, ("claude", "qualify_only")),
-        ({"route": "sam", "relative_count": {"method": "unverified"}}, ("sam", "qualify_only")),
+        ({"route": "sam", "relative_count": {"method": "unverified"}, "sam": SAM_READING},
+         ("sam", "qualify_only")),
         ({"route": "agreement", "agreement": {"members": ["vlm", "claude"]}, "claude": CLAUDE},
          ("agreement", "qualify_only")),
         ({"relative_count": {"method": "cross_check", "source_counter": "claude"},
@@ -430,10 +441,10 @@ def test_every_route_loads_for_qualification_and_never_attests(
 @pytest.mark.parametrize(
     ("changes", "message"),
     [
-        ({"route": "sam", "relative_count": {"method": "unverified"}},
+        ({"route": "sam", "relative_count": {"method": "unverified"}, "sam": SAM_READING},
          "count route sam has no production reader in this build"),
         ({"route": "agreement", "agreement": {"members": ["vlm", "sam"]},
-          "relative_count": {"method": "unverified"}},
+          "relative_count": {"method": "unverified"}, "sam": SAM_READING},
          "count route agreement has no production reader in this build"),
         ({"relative_count": {"method": "cross_check", "source_counter": "claude"},
           "claude": CLAUDE, "sam": None}, "source_counter claude has no reader in this build"),
@@ -505,7 +516,9 @@ def test_a_vlm_report_never_binds_another_route(project_tmp: Path) -> None:
     for form in ("/2", "/1"):
         if form == "/1":
             settings = _as_v1(project_tmp, settings)
-        moved = with_block(settings, route="sam", relative_count={"method": "unverified"})
+        moved = with_block(
+            settings, route="sam", relative_count={"method": "unverified"}, sam=SAM_READING
+        )
         with pytest.raises(CountQualificationError, match="qualified route vlm, not the"):
             verified_route(moved, ProjectPaths(project_tmp))
 

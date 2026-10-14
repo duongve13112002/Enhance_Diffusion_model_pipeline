@@ -77,6 +77,8 @@ from image_correction.count_qualification import (
     CountVerifierSet,
     QualifiedCountRoute,
     QualifiedKind,
+    SamCountReading,
+    SamTrialReading,
     Thresholds,
     Trial,
     TrialRow,
@@ -1200,6 +1202,19 @@ def _longest_row(answered: bool) -> dict[str, Any]:
         "unverifiable": False,
         "latency_seconds": 1.7976931348623157e308,
     }
+    # The sam route's reading at its longest (an upper bound: a sam row has no prompt digest).
+    sam_count = {"status": "provenance_mismatch", "count": 999, "response_sha256": "c" * 64}
+    assert set(sam_count) == set(SamCountReading.model_fields)
+    sam = {
+        "concept_sha256": "b" * 64,
+        "concept_source": "vlm_english_v1",
+        "phrase": "x" * 64,
+        "concept_refusal": "sam_concept_phrase_refused",
+        "candidate": sam_count,
+        "source": sam_count,
+    }
+    assert set(sam) == set(SamTrialReading.model_fields)
+    row["sam"] = sam
     assert set(row) == set(TrialRow.model_fields)
     return row
 

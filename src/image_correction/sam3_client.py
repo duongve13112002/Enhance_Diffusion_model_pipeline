@@ -269,6 +269,8 @@ def validate_sam_response(response: SamResponse, request: SamRequest) -> None:
 
     if response.request_id != request.request_id or response.image_id != request.image_id:
         raise Sam3ClientError("invalid_response", "SAM 3 response identity does not match request.")
+    if response.schema_version != request.schema_version:
+        raise Sam3ClientError("invalid_response", "SAM 3 response contract does not match request.")
     query_ids = tuple(query.query_id for query in request.queries)
     result_ids = tuple(result.query_id for result in response.results)
     if result_ids != query_ids:

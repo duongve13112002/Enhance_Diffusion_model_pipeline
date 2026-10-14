@@ -162,7 +162,7 @@ def test_an_evaluation_row_is_stamped_and_carries_its_admission_bound(
     assert rows(store, "SELECT purpose, job_id, reserved_at FROM claude_call_reservations") == [
         ("evaluation", None, at(10))
     ]
-    assert rows(store, "SELECT * FROM claude_escalation_spend") == [("stamped", MODEL, 7, 9, 1)]
+    assert rows(store, "SELECT * FROM claude_escalation_spend") == [("stamped", MODEL, 7, 9, 1, 1)]
 
 
 def test_a_settled_evaluation_call_costs_its_usage_and_frees_the_rest(

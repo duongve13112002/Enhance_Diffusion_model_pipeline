@@ -1259,6 +1259,12 @@ def claim_languages(text: str, bound_entities: Sequence[str]) -> frozenset[str]:
     return frozenset(codes)
 
 
+def numeral_free_noun(text: str) -> bool:
+    """``text`` names a noun phrase no grammar reads a numeral or comparison in (N2)."""
+
+    return _noun_ok(_normal(text))
+
+
 __all__ = [
     "CHANGE_FORMS",
     "CLAIM_LANGUAGES",
@@ -1269,6 +1275,7 @@ __all__ = [
     "CountClaim",
     "Grammar",
     "claim_languages",
+    "numeral_free_noun",
     "read_change",
     "read_claim",
 ]

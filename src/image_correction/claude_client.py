@@ -291,8 +291,8 @@ async def official_claude_client(
     *, api_key: str, base_url: str, timeout: float, max_retries: int, max_response_bytes: int
 ) -> _OfficialClaudeClient:
     refuse_sdk_environment()
-    if type(max_retries) is not int or max_retries != 0:
-        raise ClaudeSetupError("Claude SDK retries must be zero")
+    if type(max_retries) is not int or max_retries < 0:
+        raise ClaudeSetupError("Claude SDK retries must be a non-negative integer")
     import anthropic
 
     safe_transport = safe_claude_http_transport(api_key, max_response_bytes)
@@ -545,6 +545,18 @@ class ClaudeStageClient:
             f"model={self.settings.model_id!r}, credentials=<redacted>)"
         )
 
+    def usd_call(self, input_tokens_upper: int) -> ClaudeUsdCall:
+        """The reservation bound of one logical call: this profile's model, output cap and
+        inference geography, and 1 + ``sdk_max_retries`` attempts (decision 321(2))."""
+
+        return ClaudeUsdCall(
+            self.settings.model_id,
+            input_tokens_upper,
+            self.settings.max_output_tokens,
+            self.settings.inference_geo == "us",
+            self.settings.attempts_per_call,
+        )
+
     def prepare(
         self, request: ClaudeStageRequest, *, escalation: bool = False
     ) -> tuple[dict[str, Any], dict[str, object]]:
@@ -725,12 +737,7 @@ class ClaudeStageClient:
         state: ClaudeCallState = "cancelled"
         request_sha256 = hashlib.sha256(_canonical(kwargs)).hexdigest()
         # Every call, whatever its purpose, is priced at its worst case before any network I/O.
-        usd_call = ClaudeUsdCall(
-            self.settings.model_id,
-            cast(int, receipt["input_tokens_upper_bound"]),
-            self.settings.max_output_tokens,
-            self.settings.inference_geo == "us",
-        )
+        usd_call = self.usd_call(cast(int, receipt["input_tokens_upper_bound"]))
         reserve_task = asyncio.create_task(
             asyncio.to_thread(
                 self._ledger.reserve_escalation,

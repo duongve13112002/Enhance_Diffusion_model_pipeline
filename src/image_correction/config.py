@@ -5584,14 +5584,15 @@ class ClaudeCountRouteSettings(FrozenConfigModel):
 
     # The configured Claude client model; it must be ``claude.model_id`` and priced.
     model_id: StrictStr = Field(pattern=r"^claude-[a-z0-9.-]{3,64}$")
-    # Paid count calls of one job; also bounded by the escalation ledger's per-job cap.
+    # Paid count attempts of one job (each call reserves 1 + claude.sdk_max_retries,
+    # decision 321(2)); also bounded by the escalation ledger's per-job cap.
     max_calls_per_job: StrictInt = Field(ge=1)
     timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
 
 
 class SamCountRouteSettings(FrozenConfigModel):
-    """SAM 3 instance counts (method B's SOURCE counter today; the ``sam`` route reader and
-    its English-concept call, decision 316(5), land with R3-COUNT-ROUTES slice 2).
+    """SAM 3 instance counts: method B's SOURCE counter, and the ``sam`` route's reader with
+    its English-concept call (decision 316(5), ``sam_count_route``).
 
     A count query asks for ``max_count + 1`` candidates; more than ``max_count`` detections
     is ``over_limit`` (no reading), so a truncated answer never counts.
@@ -5599,6 +5600,16 @@ class SamCountRouteSettings(FrozenConfigModel):
 
     max_count: StrictInt = Field(ge=1, le=SAM_COUNT_MAX)
     timeout_seconds: StrictFloat = Field(gt=0.0, le=SAM_COUNT_TIMEOUT_MAX, allow_inf_nan=False)
+    # The VLM English-concept call of one ENTITY text (``SAM_CONCEPT_EN_V01``). Required when
+    # SAM reads the candidate count (route ``sam`` or an agreement member); a SAM block used
+    # only as method B's SOURCE counter makes no concept call and leaves it out.
+    concept_timeout_seconds: StrictFloat | None = Field(
+        default=None,
+        gt=0.0,
+        le=SAM_COUNT_TIMEOUT_MAX,
+        allow_inf_nan=False,
+        exclude_if=lambda value: value is None,
+    )
 
 
 class AgreementCountRouteSettings(FrozenConfigModel):
@@ -5693,6 +5704,13 @@ class CountVerificationSettings(FrozenConfigModel):
                     f"the {kind} block belongs exactly to a route, agreement member or "
                     f"source counter {kind}"
                 )
+        if self.sam is not None and ("sam" in counters) != (
+            self.sam.concept_timeout_seconds is not None
+        ):
+            raise ValueError(
+                "count_verification.sam.concept_timeout_seconds belongs exactly to a sam "
+                "route or agreement member (the English-concept call, decision 316(5))"
+            )
         return self
 
 
@@ -8169,6 +8187,21 @@ class RuntimeSettings(FrozenConfigModel):
             )
         if "sam" in counters and self.segmentation is None:
             raise ValueError("a sam count counter needs the segmentation block")
+        if "sam" in block.counters():
+            # The thresholds are part of the qualified identity (design section 2), so a
+            # reading route takes them from the profile, never from a source default.
+            segmentation = self.require_segmentation()
+            if not {"instance_threshold", "mask_threshold"} <= segmentation.model_fields_set:
+                raise ValueError(
+                    "a sam count route needs segmentation.instance_threshold and "
+                    "mask_threshold stated in the profile"
+                )
+            # The English concept is converted by the configured local VLM (316(5)).
+            if self.verification.provider_id != "qwen":
+                raise ValueError(
+                    "a sam count route converts its English concept with the local qwen "
+                    "verification VLM"
+                )
         claude = self.claude
         count_role = claude is not None and claude.escalation.roles.count.enabled
         if block.claude is not None:
@@ -8188,6 +8221,12 @@ class RuntimeSettings(FrozenConfigModel):
                 raise ValueError(
                     "count_verification.claude.max_calls_per_job exceeds the Claude ledger's "
                     "per-job cap"
+                )
+            # Decision 321(2): the ledger reserves 1 + sdk_max_retries attempts per call.
+            if block.claude.max_calls_per_job < claude.attempts_per_call:
+                raise ValueError(
+                    "count_verification.claude.max_calls_per_job cannot hold one call with "
+                    "claude.sdk_max_retries"
                 )
         elif count_role:
             raise ValueError(

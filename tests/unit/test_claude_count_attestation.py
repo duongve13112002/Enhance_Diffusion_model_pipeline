@@ -47,7 +47,10 @@ from image_correction.candidate_coordinator import (
     CandidateCoordinator,
     CandidateExecutionContext,
 )
-from image_correction.claude_count_route import ClaudeCountBudgetRefusedError
+from image_correction.claude_count_route import (
+    ClaudeCountBudgetRefusedError,
+    ClaudeCountSetupRefusedError,
+)
 from image_correction.claude_settings import CLAUDE_RUNTIME_REVISION
 from image_correction.correction_jobs import CorrectionArtifactKind, CorrectionJobState
 from image_correction.correction_pipeline import CorrectionPipelineResult
@@ -129,13 +132,16 @@ def claude_route(*, max_count: int = 999) -> QualifiedCountRoute:
 class Counter:
     """A labelled double of ``ClaudeCountReader``: the scripted verifier answers each call.
 
-    ``spent`` stands for the ledger's count calls of each job; ``refuse_from`` makes every
-    call from that index on a ledger refusal (no reading).
+    ``spent`` stands for the ledger's count attempts of each job (``attempts_per_call``
+    per call, decision 321(2)); ``refuse_from`` makes every call from that index on raise
+    ``refusal`` (a ledger refusal by default; no reading).
     """
 
     verifier: ScriptedVerifier
     max_calls_per_job: int = 2
+    attempts_per_call: int = 1
     refuse_from: int | None = None
+    refusal: Callable[[], BaseException] = lambda: ClaudeCountBudgetRefusedError("job_calls")
     spent: dict[str, int] = field(default_factory=dict)
     requests: list[VisualVerificationRequest] = field(default_factory=list)
 
@@ -150,9 +156,9 @@ class Counter:
         deadline_monotonic: float | None = None,
     ) -> Any:
         if self.refuse_from is not None and len(self.requests) >= self.refuse_from:
-            raise ClaudeCountBudgetRefusedError("job_calls")
+            raise self.refusal()
         self.requests.append(request)
-        self.spent[job_id] = self.spent.get(job_id, 0) + 1
+        self.spent[job_id] = self.spent.get(job_id, 0) + self.attempts_per_call
         return await self.verifier.verify_live(request, deadline_monotonic=deadline_monotonic)
 
 
@@ -351,6 +357,47 @@ async def test_too_few_job_calls_left_refuse_before_any_call(
     )
     assert_g17(store, final)
     assert COUNT_ROUTE_CLAUDE_BUDGET_REFUSED in reasons(store, final)
+    assert double.requests == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("attempts", "rows", "called"), [(2, 2, 0), (2, 1, 1), (1, 2, 2)])
+async def test_the_job_pre_check_weighs_each_call_by_its_attempts(
+    project_tmp: Path, stored_source: dict[str, Any], attempts: int, rows: int, called: int
+) -> None:
+    # Decision 321(2): with sdk_max_retries 1 a call reserves 2 of the job's 2 attempts, so
+    # two rows cannot both be read and none is; one row still is.
+    double = counter()
+    double.attempts_per_call = attempts
+    plan = count_plan(extra_requirements=PEARS) if rows == 2 else count_plan()
+    store, final = await run_claude(
+        project_tmp,
+        f"claude-weigh-{attempts}-{rows}",
+        decodable(counted_result("j")),
+        double,
+        plan=plan,
+    )
+    assert len(double.requests) == called
+    if called == 0:
+        assert_g17(store, final)
+        assert COUNT_ROUTE_CLAUDE_BUDGET_REFUSED in reasons(store, final)
+    else:
+        assert COUNT_ROUTE_CLAUDE_BUDGET_REFUSED not in reasons(store, final)
+
+
+@pytest.mark.asyncio
+async def test_a_setup_refusal_mid_job_is_a_failed_call_never_a_reading(
+    project_tmp: Path, stored_source: dict[str, Any]
+) -> None:
+    # Review F1 / N2: a setup stop (credential, client) is a system failure, never a reading.
+    double = counter()
+    double.refuse_from = 0
+    double.refusal = ClaudeCountSetupRefusedError
+    store, final = await run_claude(
+        project_tmp, "claude-setup", decodable(counted_result("j")), double
+    )
+    assert_g17(store, final)
+    assert COUNT_ROUTE_CALL_FAILED in reasons(store, final)
     assert double.requests == []
 
 

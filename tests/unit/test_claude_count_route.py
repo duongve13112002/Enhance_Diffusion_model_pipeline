@@ -7,7 +7,10 @@ Fail-closed allowlist invariants under test:
 - the count model is one of ``claude.approved_model_ids`` with a price row;
 - a paid qualification batch runs only when the escalation budget admits all of it (rolling-day
   calls left, API-error stop, monthly USD guard at the summed worst case), checked before the
-  first call; a refused call stops the run with no report.
+  first call; a refused call stops the run with no report;
+- every ledger refusal (budget, reused call id) and every setup failure (credential, client)
+  stops the run like a budget refusal, never a provider ``call_failed`` row; each run has its
+  own ledger job ids (review F1).
 
 CPU only: every Claude client is a labelled double (no HTTP connection, no credential read);
 nothing here is live evidence.
@@ -41,8 +44,10 @@ from image_correction.claude_capabilities import ClaudeSetupError
 from image_correction.claude_client import ClaudeEscalationTicket
 from image_correction.claude_count_route import (
     CLAUDE_COUNT_PROTOCOL,
+    LEDGER_REFUSED,
     ClaudeCountBudgetRefusedError,
     ClaudeCountReader,
+    ClaudeCountSetupRefusedError,
     claude_count_cap,
     claude_count_verifier_settings,
 )
@@ -70,13 +75,15 @@ from image_correction.count_qualification import (
     set_digest,
 )
 from image_correction.paths import ProjectPaths
+from image_correction.secrets import SecretLoadError
 from image_correction.visual_composition import VisualEvidenceStore
-from image_correction.visual_verifier import VisualVerificationRequest
+from image_correction.visual_verifier import VisualVerificationRequest, VisualVerifierError
 from image_correction.vlm_selection import identity_digest
 from scripts import count_verifier_qualification as script
 from tests.unit.claude_fixtures import (
     ROOT,
     USD_CALL,
+    DummySecretLoader,
     FakeClient,
     client,
     request,
@@ -128,12 +135,15 @@ def runtime(document: dict[str, Any]) -> RuntimeSettings:
 
 
 def reader_for(
-    root: Path, settings: RuntimeSettings, fake: FakeClient | None = None
+    root: Path,
+    settings: RuntimeSettings,
+    fake: FakeClient | None = None,
+    secret: DummySecretLoader | None = None,
 ) -> tuple[ClaudeCountReader, ClaudeCallLedger, FakeClient]:
     configured = settings.claude
     assert configured is not None
     fake = fake or FakeClient()
-    stage, ledger, _factory = client(root, configured=configured, fake=fake)
+    stage, ledger, _factory = client(root, configured=configured, fake=fake, secret=secret)
     controller = ClaudeEscalationController(stage, ledger, allow_cloud=True)
     reader = ClaudeCountReader(
         controller,
@@ -476,6 +486,118 @@ def test_the_reader_raises_the_budget_stop_with_its_code(project_tmp: Path) -> N
     assert fake.calls == []
 
 
+def trial_requests(
+    root: Path, settings: RuntimeSettings, count_set: CountVerifierSet, reader: ClaudeCountReader
+) -> list[VisualVerificationRequest]:
+    seen: list[VisualVerificationRequest] = []
+
+    def keep(requests: tuple[VisualVerificationRequest, ...]) -> None:
+        seen.extend(requests)
+        raise StopBeforeCallsError
+
+    with pytest.raises(StopBeforeCallsError):
+        asyncio.run(
+            run_qualification(
+                settings, ProjectPaths(root), count_set, reader, concurrency=1, preflight=keep
+            )
+        )
+    return seen
+
+
+def test_a_reused_call_id_is_a_ledger_refusal_that_stops_the_run(project_tmp: Path) -> None:
+    # Review F1: the same trial in the same ledger job (a rerun under an old job id) is refused
+    # by the ledger; that refusal stops the run like a budget refusal, never a call_failed row.
+    count_set = registered(project_tmp, 1)
+    settings = runtime(claude_document(count_set))
+    reader, _ledger, fake = reader_for(project_tmp, settings)
+    first = trial_requests(project_tmp, settings, count_set, reader)[0]
+    with pytest.raises(VisualVerifierError):
+        asyncio.run(reader.verify_live(first))  # the double's reply is no count reading
+    assert len(fake.calls) == 1
+    with pytest.raises(ClaudeCountBudgetRefusedError) as refused:
+        asyncio.run(reader.verify_live(first))
+    assert refused.value.code == LEDGER_REFUSED
+    with pytest.raises(CountQualificationError, match="run stopped at a refused route call"):
+        asyncio.run(
+            run_qualification(settings, ProjectPaths(project_tmp), count_set, reader, concurrency=1)
+        )
+    assert len(fake.calls) == 1
+
+
+def test_a_credential_failure_is_a_setup_stop_never_a_failed_call(project_tmp: Path) -> None:
+    count_set = registered(project_tmp, 1)
+    settings = runtime(claude_document(count_set))
+    secret = DummySecretLoader(SecretLoadError())
+    reader, _ledger, fake = reader_for(project_tmp, settings, secret=secret)
+    first = trial_requests(project_tmp, settings, count_set, reader)[0]
+    with pytest.raises(ClaudeCountSetupRefusedError):
+        asyncio.run(reader.verify_live(first))
+    with pytest.raises(CountQualificationError, match="run stopped at a refused route call"):
+        asyncio.run(
+            run_qualification(settings, ProjectPaths(project_tmp), count_set, reader, concurrency=1)
+        )
+    assert fake.calls == [] and secret.calls >= 1
+
+
+def test_one_logical_call_reserves_its_retries_through_the_real_reader(project_tmp: Path) -> None:
+    # Decision 321(2): the SDK gets the profile's retries and the ledger weighs 1 + retries.
+    count_set = registered(project_tmp, 1)
+    document = claude_document(count_set, max_calls_per_job=3)
+    document["claude"]["sdk_max_retries"] = 2
+    document["count_verification"]["claude"]["max_calls_per_job"] = 3
+    settings = runtime(document)
+    reader, ledger, _fake = reader_for(project_tmp, settings)
+    assert reader.attempts_per_call == 3
+    first = trial_requests(project_tmp, settings, count_set, reader)[0]
+    with pytest.raises(VisualVerifierError):
+        asyncio.run(reader.verify_live(first))
+    job = f"count-qual.{first.request_id}"
+    assert reader.calls_spent(job) == 3
+    assert ledger.escalation_counts(job)["job_consumed_or_held"] == 1
+
+
+def test_a_count_cap_below_one_call_with_its_retries_is_refused(project_tmp: Path) -> None:
+    document = claude_document(registered(project_tmp, 1))
+    document["claude"]["sdk_max_retries"] = 1
+    with pytest.raises(ValidationError, match="cannot hold one call"):
+        runtime(document)
+    document["count_verification"]["claude"]["max_calls_per_job"] = 2
+    assert claude_count_cap(runtime(document)) == 2
+
+
+def test_the_runner_reserves_each_trials_retries_before_the_first_call(
+    project_tmp: Path,
+) -> None:
+    # F-01 at the decision-321 boundary: 190 trials fit the 195 calls left with no retry and
+    # are refused before the first call with one (380 attempts).
+    count_set = registered(project_tmp, 38)
+    document = claude_document(count_set, max_calls_per_key_per_day=270, max_calls_per_day=270)
+    document["claude"]["sdk_max_retries"] = 1
+    document["count_verification"]["claude"]["max_calls_per_job"] = 2
+    settings = runtime(document)
+    reader, ledger, fake = reader_for(project_tmp, settings)
+    assert settings.claude is not None
+    spend(ledger, settings.claude.escalation.budget, 75, state="succeeded", tag="a")
+    seen: list[EscalationBatchCapacity] = []
+    with pytest.raises(StopBeforeCallsError):
+        asyncio.run(
+            run_qualification(
+                settings,
+                ProjectPaths(project_tmp),
+                count_set,
+                reader,
+                concurrency=1,
+                preflight=capture_preflight(reader, seen),
+            )
+        )
+    assert (seen[-1].calls, seen[-1].day_calls_left, seen[-1].refusal) == (
+        380,
+        195,
+        "day_calls_short",
+    )
+    assert fake.calls == []
+
+
 # --- the runner script ------------------------------------------------------------------------
 
 
@@ -560,6 +682,44 @@ def test_the_script_preflight_with_the_real_reader_refuses_without_a_call(
     error = json.loads(capsys.readouterr().err)["error"]
     assert '"day_calls_left": 4' in error and '"refusal": "day_calls_short"' in error
     assert not (project_tmp / REPORT).exists()
+
+
+@pytest.mark.parametrize("where", ["setup", "preflight"])
+def test_two_script_runs_never_share_a_ledger_job_and_a_ledger_error_is_refused(
+    project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    where: str,
+) -> None:
+    # Review F1: each run has its own job ids; N2: a ledger error exits 2 (refused), no report.
+    import image_correction.claude_count_route as route_module
+
+    count_set = registered(project_tmp, 1)
+    _script_project(project_tmp, claude_document(count_set), count_set)
+    job_ids: list[Any] = []
+
+    class Refusing(DoubleReader):
+        def batch_capacity(self, requests: Any) -> EscalationBatchCapacity:
+            raise ClaudeLedgerError()
+
+    def factory(*_args: Any, job_id_of: Any, **_kwargs: Any) -> Any:
+        job_ids.append(job_id_of)
+        if where == "setup":
+            raise ClaudeLedgerError()
+        verifier = ScriptedVerifier({}, "claude-api", "claude-haiku-5-5")
+        return Refusing(verifier, EscalationBatchCapacity(5, 195, False, Fraction(1), None))
+
+    # Labelled double: the factory stands for the configured Claude counter.
+    monkeypatch.setattr(route_module, "claude_count_reader_from_settings", factory)
+    for _ in range(2):
+        assert script.main(_argv(project_tmp, "--route", "claude")) == 2
+        assert "error" in json.loads(capsys.readouterr().err)
+    assert not (project_tmp / REPORT).exists()
+    trial = VisualVerificationRequest.model_construct(request_id="trial-1")
+    first, second = (job_id_of(trial) for job_id_of in job_ids)
+    prefix = f"count-qual.{set_digest(count_set)[:12]}."
+    assert first != second
+    assert all(item.startswith(prefix) and item.endswith(".trial-1") for item in (first, second))
 
 
 def test_a_local_route_still_names_its_concurrency(

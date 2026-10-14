@@ -621,3 +621,108 @@ Retained literals in the changed path:
 - **What must not be repeated:**
   - Do not reintroduce a single-call multi-row Claude count request (unmeasured shape).
   - Do not drop the editor route from `route_request_id` (equal candidate bytes from two routes would collide in the ledger and evidence store).
+
+## Phase 2, attempt 1: slice 2a review fixes (PM msg 7; opus-count-routes; working notes)
+
+Reviews: [R3_COUNT_ROUTES_2A_REVIEW_GEMINI.md](R3_COUNT_ROUTES_2A_REVIEW_GEMINI.md) (F-01 P2, F-02 P3) and [R3_COUNT_ROUTES_2A_REVIEW_CLAUDE.md](R3_COUNT_ROUTES_2A_REVIEW_CLAUDE.md) (F1 P2, N1-N2 P3, N3 = 321(2) pin).
+
+Progress (working notes):
+- F-01 / N3 (321(2)): `claude.sdk_max_retries` is a StrictInt >= 0 profile value. `ClaudeUsdCall.attempts = 1 + retries`. Every call cap in the ledger (evaluation total and role caps, escalation rolling day, per job, per role) weighs the admitted attempts; the spend table gains the additive `attempts` column (default 1). USD: worst case x attempts; a settled call adds `retry_reserve_cost`. `escalation_batch_capacity.calls` is the sum of attempts. Config refuses an escalation per-job cap or `count_verification.claude.max_calls_per_job` below `attempts_per_call`. The production reader pre-check weighs rows x attempts (sibling).
+- F-02: no code change; the budget validator keeps per day <= per key; test added.
+- F1: `route_refusal` maps any `ClaudeLedgerError` in the cause chain to `ledger_refused` (a budget-class stop) and a `ClaudeSetupError`/`SecretLoadError` to `ClaudeCountSetupRefusedError` (also a run stop; production: `call_failed`). The runner job id carries a per-run `secrets.token_hex(6)` id, which is printed in the preflight record.
+- N1: legacy pre-guard escalation rows are priced at the largest single worst case of the batch. N2: the script returns exit 2 (refused) on `ClaudeLedgerError`.
+- Tests: `test_claude_retry_reservation.py` (new); updated `test_claude_client`, `test_claude_config`, `test_claude_usd_all_calls`, `test_claude_count_attestation`. Next: F1/N2 tests in `test_claude_count_route.py`, focused runs, lint, mutants, docs, then part B (2c-2e).
+
+### Fail-closed allowlist invariants (review fixes)
+
+- A logical Claude call is admitted only with `attempts = 1 + claude.sdk_max_retries` fitting every call cap, and `attempts` worst cases fitting the USD guard. Only `ClaudeStageClient.usd_call` (profile value) and the ledger's stored admission row (stored value) build a `ClaudeUsdCall`.
+- A Claude count call ends in exactly one of: a reading; a budget-class stop (`ClaudeCountBudgetRefusedError`: a budget code or `ledger_refused`); a setup stop (`ClaudeCountSetupRefusedError`); or a provider failure (`VisualVerifierError`). Only the provider failure becomes a `call_failed` row; both stops end the run with no report.
+
+### Research evidence (review fixes)
+
+| Question | Source | Finding |
+|---|---|---|
+| Does the SDK retry invisibly? | `anthropic` 1.12.1 `_base_client` (read in R3-CLAUDE-PROVIDER, N069) | `max_retries` retries 408/409/429/5xx and connection errors inside one `create` call. The caller sees one response, whose usage is the last attempt's. |
+| Is the per-key cap ever binding below the host cap? | `ClaudeEscalationBudget` validator (`claude_settings.py`) | `max_calls_per_day <= max_calls_per_key_per_day` is enforced at load (F-02). |
+| Where is a reused call id refused? | `reserve_escalation` existing-row check; `VisualVerifier` wraps it `from error` | The cause chain keeps the `ClaudeLedgerError`, so `route_refusal` can classify it. |
+
+### Configuration audit (review fixes)
+
+| Setting | Class | Validation | Profiles | Non-default test |
+|---|---|---|---|---|
+| `claude.sdk_max_retries` | configurable (was a `Literal[0]` pin, decision 315) | StrictInt >= 0, required | 0 in every committed Claude profile | `test_sdk_retries_are_a_profile_value_reserved_per_call[1,3]`; `test_official_client_..._takes_the_profile_retries[1,2]`; `test_one_logical_call_reserves_its_retries_through_the_real_reader` (2) |
+| `claude.escalation.budget.max_calls_per_job` coherence | configurable | refused below `attempts_per_call` | 3 | `test_a_per_job_cap_below_one_call_with_its_retries_is_refused` |
+| `count_verification.claude.max_calls_per_job` coherence | configurable | refused below `attempts_per_call` | none committed (run-only profile) | `test_a_count_cap_below_one_call_with_its_retries_is_refused` |
+
+Retained literals in the changed path:
+- `LEDGER_REFUSED = "ledger_refused"` and the internal `"setup"` label of `route_refusal`: protocol-bound closed labels.
+- `_WEIGHT`, `_WEIGHTED_JOIN`: protocol-bound SQL.
+- `attempts INTEGER NOT NULL DEFAULT 1`: artifact-bound (rows written before the column were one attempt).
+- `ClaudeUsdCall.attempts = 1` default: protocol-bound. A legacy row and test calls use it; no production constructor omits it (inventory: `claude_client.py:552`, `claude_call_ledger.py:605`).
+- `secrets.token_hex(6)` run id: protocol-bound. It is ledger identifier entropy (48 bits), well inside `_IDENTIFIER`'s 256 characters.
+
+## Phase 2, attempt 1: slice 2c SAM route reader + runner (PM PRIORITY; opus-count-routes; working notes)
+
+Status (in progress): review-fix code done and tested earlier (M3/M4 replay pending). SAM code written:
+`sam_count_route.py` (new), `sam3_contracts.py` (contract 0.2 + `SamThresholds`), `sam3_adapter.py`,
+`sam3_client.py` (version check), `count_claims.numeral_free_noun`, `config.py`
+(`count_verification.sam.concept_timeout_seconds`, explicit thresholds, qwen translator),
+`count_qualification.py` (`run_sam_qualification`, sam rows, sam route identity), script `--route sam`.
+Tests: `tests/unit/test_sam_count_route.py`; `_longest_row` gains `sam`.
+Next: run focused tests, lint, mutants, docs (prompts/README registry row, configs/README, runbook 5a,
+implementation-notes deviation: thresholds in `SamResponse.thresholds` not `SamProvenance`), handoff.
+Afterwards: agreement (2d), source counters (2e), SAM production reader (attest).
+
+### Fail-closed allowlist invariants (slice 2c)
+
+- SAM is queried only with a phrase `concept_phrase` accepts: the verbatim ENTITY of a claim read in exactly `{en}`, or the qwen verification VLM's reply. Every other outcome is a refusal (`sam_concept_vlm_failed`, `_reply_invalid`, `_unavailable`, `_phrase_refused`) with no SAM query.
+- A SAM count is a reading only for `detected` with <= `max_count` distinct candidates, or `not_detected`, from a contract-0.2 response whose provenance, thresholds and version equal the qualified identity. Anything else gives no reading; a failed, late, mismatched or foreign response is a failed row.
+- The observation is the application's own (`observe_count` + `count_check_status`); the report validator recomputes it from the stored compact reading (`_sam_row_consistent`).
+
+### Research evidence (slice 2c)
+
+| Question | Source | Finding | Class |
+|---|---|---|---|
+| Thresholds the server applied | `sam3_adapter.py` (post-processing config), `sam3_service.py` `/v1/segment` | The service parses `SamRequest` (accepts 0.2); the adapter reports thresholds for a 0.2 request; the client cannot see an external server's config. | code inspection |
+| Client call for the concept | `qwen_client.QwenClient.request_validated` (632-706) | `images=()` allowed; `timeout_seconds` caps below the client timeout; a validation failure raises `QwenClientError` with `raw_responses`; `prompt.stage` only labels the raw response. | code inspection |
+| Managed VLM lifecycle | `managed_qwen_client_pool_from_settings`, `ManagedQwenClientPool.lease/stop` | The pool starts no process until leased; the script stops it on context exit. | code inspection |
+| SAM executor | `correction_production._support_preview_executor`, `_sam_client` | One HTTP client per request to `segmentation.base_url`; needs a running `sam3-serve`. | code inspection |
+| Claim language sets | `count_claims.claim_languages` probe | "3 cups" reads in 9 spaced grammars; "three cups", "add one more cups" read in `{en}`; `attested_total("2 cốc")` is None. | experiment (CPU) |
+
+### Configuration audit (slice 2c)
+
+| Item | Value source | Validated | Example/profile | Non-default override test |
+|---|---|---|---|---|
+| `count_verification.sam.concept_timeout_seconds` | profile, exactly on a reading SAM counter | `StrictFloat` (0, 600]; required/refused by route | runbook 5a run-only copy (30.0 in tests) | `test_the_concept_timeout_belongs_exactly_to_a_reading_sam_route`; `test_count_routes` rows |
+| `count_verification.sam.max_count`, `timeout_seconds` | profile | 1..127; (0, 600] | 8 GB profile 127 / 300.0 | 32 / 60.0 in `test_sam_count_route` |
+| `segmentation.instance_threshold`, `mask_threshold` | profile, stated explicitly on a reading SAM route | [0, 1]; explicit-field check | 8 GB profile 0.5 / 0.5 | 0.4 / 0.6 identity tests; missing field refused |
+| Translator | `verification` provider (qwen only), `vision` route fields, verification request parameters | config validator; route identity | 8 GB profile qwen | provider change refused; `image_min_tokens` 512 changes the route |
+| `--concurrency` | CLI, required for route sam | 1..64 | runbook: at most `segmentation.max_concurrent_requests` | script test uses 2 |
+
+Retained literals (slice 2c): `SAM_COUNT_RULE`, `SAM_CONCEPT_REVISION`, `SAM_CONCEPT_SCHEMA`, `"sam-count-v1"`, contract `"0.2"` (protocol-bound); `CONCEPT_MAX_TOKENS` 5 and `CONCEPT_MAX_CHARACTERS` 64 (protocol-bound, design 4a phrase limits); `SAM_COUNT_QUERY_MAX` 127, request query max 64, request timeout 600 (protocol-bound, `SamQuery`/`SamRequest` wire limits); `_CONCEPT_REPLY_MAX` 256 (protocol-bound parser limit); `ROW_FIXED_BYTES` 2048 (artifact-bound report size bound); translator `"qwen"` (protocol-bound: the only client implementing the text call, decisions 316(5), 318); `secrets.token_hex(6)` (protocol-bound id width); test values 0.4, 0.6, 32, 60.0, 30.0 (test-only). No defect.
+
+### Handoff (slice 2a review fixes + slice 2c SAM runner; opus-count-routes, 2026-10-14)
+
+**Current status:** ready for PM commit. The working tree holds both the slice 2a review fixes (Gemini F-01/F-02, Opus F1/N1/N2) and slice 2c (SAM route qualification runner). No git writes were made.
+
+**What was already done**
+- Review fixes: retries reserved per call (`attempts = 1 + sdk_max_retries` on every call cap and USD worst case; the settled call keeps the retry reserve); a ledger refusal or setup failure stops the run (never a `call_failed` row); a per-run `run_id` in runner job ids; a legacy pre-guard row priced at the dearest single call; `ClaudeLedgerError` exits 2. F-02 needed no code (the validator keeps per day <= per key; a test proves it).
+- Slice 2c: `sam_count_route.py` (English concept, rule `sam_count_v1`, application reading); SAM contract 0.2 (`SamResponse.thresholds`); `run_sam_qualification` (VLM concept phase, then one SAM request per image on a worker pool); `--route sam` in the script; config (`concept_timeout_seconds`, explicit thresholds, qwen translator); route identity with thresholds, `max_count`, attention backend and translator.
+- Slice 2b residue fixed: the evidence-scope manifests and `tests/fixtures/r3_depth_inventory.json`.
+- Docs: runbook 5a (SAM route run), `configs/README.md` (`.sam` row), `prompts/README.md` (`SAM_CONCEPT_EN_V01`), `implementation-notes.md` (both sections), this task file.
+
+**Checks (actual)**
+- Focused pytest via `test_slot.py`, `-n 2`: 27 files `1700 passed, 23 failed` (failures were `test_count_routes` fixtures lacking `concept_timeout_seconds`, `test_support_preview_attempt2` new response field, and the pre-existing scope manifests); after fixes, the 3 files `265 passed`; 31 more dependent files `2960 passed, 15 skipped, 1 failed` (the pre-existing depth inventory), then `test_json_depth.py` `149 passed`; after formatting, 6 core files `494 passed`. `test_sam_count_route.py`: 75 tests.
+- `ruff format --check` on the 28 changed Python files: `28 files already formatted`. `ruff check`: `All checks passed!`. flake8: exit 0. mypy `--strict` on win32 and linux (17 changed src files, then the script): `Success: no issues found`.
+- Mutants (scratch copy, focused tests, `-n 2`): M3 role cap unweighted and M4 evaluation total unweighted (replays of the review-fix survivors after the strengthened tests): killed. Slice 2c: S1 verbatim for any English reading, S2 over-limit at max_count, S3 thresholds unchecked, S4 asks max_count candidates, S5 invalid reply is a failed call, S6 provenance mismatch is a reading, S7 stored sam reading not recomputed, S8 thresholds may default, S9 numeral phrase admitted, S10 client accepts another contract: all killed. Result 12/12 killed; earlier review-fix set M1-M15 13/15 killed before the replays, 15/15 after.
+
+**What the next agent must do**
+- PM: commit; run `--route sam` on the laptop GPU per runbook 5a (start `sam3-serve` first; `--concurrency` at most `segmentation.max_concurrent_requests`).
+- Then this agent: 2d agreement, 2e vlm/claude source counters (317), and the production sam reader (`use: attest`).
+- PM decision pending user review: thresholds in `SamResponse.thresholds` (contract 0.2) instead of `SamProvenance` (keeps stored support digests and reuse keys unchanged).
+
+**What must not be repeated**
+- Do not rerun the focused suites above on the same bytes; the Ubuntu CI of the push is canonical.
+- Do not use Vietnamese exact totals as qualification claims ("2 cốc" reads as no total today).
+
+**not_run:** full suite (worktree rule; CI canonical); live GPU SAM/VLM run (CPU-only agent; PM runs it); Hypothesis `explore` profile (reviewer's job); Windows/Ubuntu CI dispatch (PM).

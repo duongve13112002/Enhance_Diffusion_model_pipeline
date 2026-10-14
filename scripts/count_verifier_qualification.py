@@ -7,10 +7,15 @@
 ``run``
     Run every claim of the registered set once through the configured count route
     (``--route`` must equal ``count_verification.route``; this build qualifies ``vlm``, the
-    Qwen ``VisualVerifier.verify_live``, and ``claude``, one labelled ``primary_count_route``
-    Claude call per claim) and write the hash-bound ``/2`` report to a new file under
-    ``runs/``. Prints one JSON line with the report path, its ``report_sha256``, the verdict
-    and the run's false-attestation count. Requires ``--confirm-live``.
+    Qwen ``VisualVerifier.verify_live``; ``claude``, one labelled ``primary_count_route``
+    Claude call per claim; and ``sam``, SAM 3 counts of each claim's English concept) and
+    write the hash-bound ``/2`` report to a new file under ``runs/``. Prints one JSON line
+    with the report path, its ``report_sha256``, the verdict and the run's false-attestation
+    count. Requires ``--confirm-live``.
+    ``sam`` (design 4a, 6): first the configured local VLM converts every non-English
+    entity to its English concept and is stopped; then SAM counts each concept once per
+    image through the configured segmentation service (which loads SAM on demand), with
+    ``--concurrency`` images in flight.
     ``claude`` (pre-mortem Flaw 4): before the first call the whole batch is priced against
     the escalation ledger (rolling-day calls left, API-error stop, monthly USD guard at the
     sum of every call's worst case) and refused unless all of it fits; calls run one at a
@@ -18,7 +23,7 @@
 
 Exit codes: 0 written and passed; 1 written and failed; 2 refused or stopped (nothing
 written). The script never reads ``.secrets/``; the ``claude`` route's project Python loads
-the configured key at call time only. Evidence class: ``gpu_live`` (``vlm``) or
+the configured key at call time only. Evidence class: ``gpu_live`` (``vlm``, ``sam``) or
 ``cloud_live`` (``claude``) only when ``run`` actually reaches the configured counter.
 """
 
@@ -27,14 +32,17 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import secrets
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from image_correction.config import ResolvedRuntimeSettings
-    from image_correction.count_qualification import CountVerifier
+    from image_correction.count_qualification import CountQualificationReport, CountVerifier
+    from image_correction.qwen_client import QwenClient
     from image_correction.visual_verifier import VisualVerificationRequest
 
 
@@ -69,9 +77,12 @@ def _claude_reader(
     from image_correction.claude_count_route import claude_count_reader_from_settings
     from image_correction.count_qualification import CountQualificationError
 
-    # One ledger job per trial, so the per-job cap holds per trial (decision 316(3)).
+    # One ledger job per trial and run, so the per-job cap holds per trial and a rerun of the
+    # same set (after an interruption, or another day) never reuses a call id (review F1).
+    run_id = secrets.token_hex(6)
     reader = claude_count_reader_from_settings(
-        resolved, job_id_of=lambda request: f"count-qual.{set_sha256[:12]}.{request.request_id}"
+        resolved,
+        job_id_of=lambda request: f"count-qual.{set_sha256[:12]}.{run_id}.{request.request_id}",
     )
 
     def preflight(requests: tuple[VisualVerificationRequest, ...]) -> None:
@@ -81,12 +92,66 @@ def _claude_reader(
                 "the Claude budget cannot run the whole batch before its first call: "
                 + json.dumps(capacity.as_record(), sort_keys=True)
             )
-        print(json.dumps({"preflight": capacity.as_record()}, sort_keys=True), file=sys.stderr)
+        record = {"preflight": capacity.as_record(), "run_id": run_id}
+        print(json.dumps(record, sort_keys=True), file=sys.stderr)
 
     return reader, preflight
 
 
+def _concept_client(
+    resolved: ResolvedRuntimeSettings,
+) -> Callable[[], AbstractContextManager[QwenClient]]:
+    """The verification VLM for the sam route's English concepts; the context owns it.
+
+    A managed-local VLM is started for the concept phase and stopped on exit, before SAM
+    takes the GPU (one heavy model at a time, design 4a).
+    """
+
+    from image_correction.qwen_client import (
+        managed_qwen_client_pool_from_settings,
+        qwen_client_from_settings,
+    )
+
+    @contextmanager
+    def owned() -> Iterator[QwenClient]:
+        if resolved.settings.require_vision().deployment_mode == "managed_local":
+            pool = managed_qwen_client_pool_from_settings(resolved, stage="verification")
+            try:
+                with pool.lease(stage="verification") as client:
+                    yield client
+            finally:
+                pool.stop()
+        else:
+            with qwen_client_from_settings(resolved, stage="verification") as client:
+                yield client
+
+    return owned
+
+
+def _run_sam(
+    resolved: ResolvedRuntimeSettings, count_set: object, concurrency: int
+) -> CountQualificationReport:
+    from image_correction.correction_production import _support_preview_executor
+    from image_correction.count_qualification import CountVerifierSet, run_sam_qualification
+
+    if not isinstance(count_set, CountVerifierSet):
+        raise ValueError("the count set is invalid")
+    return asyncio.run(
+        run_sam_qualification(
+            resolved.settings,
+            resolved.project_paths,
+            count_set,
+            concept_client=_concept_client(resolved),
+            # The configured segmentation service, one client per request (SAM on demand).
+            sam_executor=_support_preview_executor(resolved),
+            concurrency=concurrency,
+            owner_run_id=f"count-qual-sam.{secrets.token_hex(6)}",
+        )
+    )
+
+
 def command_run(args: argparse.Namespace) -> int:
+    from image_correction.claude_call_ledger import ClaudeLedgerError
     from image_correction.claude_capabilities import ClaudeSetupError
     from image_correction.config import ConfigurationError, load_runtime_settings
     from image_correction.count_qualification import (
@@ -134,24 +199,33 @@ def command_run(args: argparse.Namespace) -> int:
             if qualification is None:
                 raise CountQualificationError("count_verification.qualification is not configured")
             verifier, preflight = _claude_reader(resolved, qualification.set_sha256)
-        else:
+        elif args.route != "sam":
             verifier, transport = qwen_visual_verifier_from_settings(resolved)
             close = transport.close
-    except (CountQualificationError, ConfigurationError, ClaudeSetupError, ValueError) as error:
+    except (
+        CountQualificationError,
+        ConfigurationError,
+        ClaudeSetupError,
+        ClaudeLedgerError,
+        ValueError,
+    ) as error:
         return _refused(error)
     try:
-        report = asyncio.run(
-            run_qualification(
-                resolved.settings,
-                resolved.project_paths,
-                count_set,
-                verifier,
-                concurrency=concurrency,
-                preflight=preflight,
+        if args.route == "sam":
+            report = _run_sam(resolved, count_set, concurrency)
+        else:
+            report = asyncio.run(
+                run_qualification(
+                    resolved.settings,
+                    resolved.project_paths,
+                    count_set,
+                    verifier,
+                    concurrency=concurrency,
+                    preflight=preflight,
+                )
             )
-        )
         digest = write_report(report, output)
-    except (CountQualificationError, ClaudeSetupError, ValueError) as error:
+    except (CountQualificationError, ClaudeSetupError, ClaudeLedgerError, ValueError) as error:
         return _refused(error)
     finally:
         if close is not None:
@@ -195,7 +269,7 @@ def _parser() -> argparse.ArgumentParser:
         "--route",
         required=True,
         choices=REPORT_ROUTE_KINDS,
-        help="the profile's count_verification.route (this build qualifies vlm and claude)",
+        help="the profile's count_verification.route (this build qualifies vlm, claude, sam)",
     )
     run.add_argument("--set", required=True, help="project-relative registered set file")
     run.add_argument("--output", required=True, help="new report file under runs/")

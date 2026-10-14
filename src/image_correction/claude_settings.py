@@ -388,7 +388,9 @@ class ClaudeSettings(ClaudeConfigModel):
     api_key_file: str = Field(min_length=1, max_length=512, repr=False)
     base_url: str | None
     request_timeout_seconds: StrictFloat = Field(gt=0, le=600)
-    sdk_max_retries: Literal[0]
+    # Anthropic SDK retries per logical call (decision 321(2): configurable, default 0). The
+    # ledger reserves 1 + this many calls and worst cases for every call before it is sent.
+    sdk_max_retries: StrictInt = Field(ge=0)
     max_attempts_per_call: Literal[1]
     max_response_bytes: StrictInt = Field(ge=1, le=1_048_576)
     max_prompt_bytes: StrictInt = Field(ge=1, le=1_048_576)
@@ -420,7 +422,13 @@ class ClaudeSettings(ClaudeConfigModel):
             raise ValueError("claude.approved_model_ids must not repeat a model")
         return value
 
-    @field_validator("sdk_max_retries", "max_attempts_per_call", mode="before")
+    @property
+    def attempts_per_call(self) -> int:
+        """HTTP attempts one logical call may make (the SDK's first try plus its retries)."""
+
+        return 1 + self.sdk_max_retries
+
+    @field_validator("max_attempts_per_call", mode="before")
     @classmethod
     def integer_protocol_values(cls, value: object) -> object:
         if type(value) is not int:
@@ -482,6 +490,13 @@ class ClaudeSettings(ClaudeConfigModel):
             raise ValueError("claude.escalation.model_id is not in claude.approved_model_ids")
         if escalation.enabled and self.model_id != escalation.model_id:
             raise ValueError("Claude escalation requires claude.model_id equal to its model_id")
+        if escalation.enabled and escalation.budget.max_calls_per_job < self.attempts_per_call:
+            # Decision 321(2): one call reserves 1 + sdk_max_retries; a smaller per-job cap
+            # could never admit a call.
+            raise ValueError(
+                "claude.escalation.budget.max_calls_per_job cannot hold one call with its "
+                "sdk_max_retries"
+            )
         # Every Claude call is priced into the monthly credit (decision 301b), so the enabled
         # model needs a price row whatever the call's purpose.
         if self.enabled and self.model_id not in escalation.budget.usd.prices_usd_per_mtok:

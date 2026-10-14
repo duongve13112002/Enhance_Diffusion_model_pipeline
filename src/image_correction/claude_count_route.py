@@ -6,9 +6,12 @@ approved and priced Claude model, the observation-first protocol (the only one t
 typed count), and a ledger reservation made before dispatch under the shared escalation budget
 (per job, rolling day, API-error stop, monthly USD guard).
 
-Fail-closed: a budget refusal is ``ClaudeCountBudgetRefusedError`` and never a reading; a paid batch
-(the qualification runner) is priced whole before its first call (pre-mortem Flaw 4) and stops
-at any refusal. The reading itself is judged by the same F4 functions as every other route.
+Fail-closed: a ledger refusal (any budget, a reused call id, a locked or refused ledger) is
+``ClaudeCountBudgetRefusedError`` and a setup failure (credential, client or request
+construction) ``ClaudeCountSetupRefusedError``; neither is ever a reading or a provider
+failure. A paid batch (the qualification runner) is priced whole before its first call
+(pre-mortem Flaw 4) and stops at any refusal. The reading itself is judged by the same F4
+functions as every other route.
 """
 
 from __future__ import annotations
@@ -17,7 +20,8 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
-from image_correction.claude_call_ledger import EscalationBatchCapacity
+from image_correction.claude_call_ledger import ClaudeLedgerError, EscalationBatchCapacity
+from image_correction.claude_capabilities import ClaudeSetupError
 from image_correction.claude_escalation import ClaudeEscalationController
 from image_correction.claude_settings import CLAUDE_COUNT_ROLE, CLAUDE_COUNT_TRIGGER
 from image_correction.claude_usd_budget import ClaudeUsdCall
@@ -29,6 +33,7 @@ from image_correction.claude_visual_transport import (
 from image_correction.count_qualification import CountRouteStopError
 from image_correction.requirement_ledger import PlannerEscalationFailureCode
 from image_correction.requirement_planner import PlannerProviderError
+from image_correction.secrets import SecretLoadError
 from image_correction.visual_verifier import (
     VisualVerificationRequest,
     VisualVerifier,
@@ -63,6 +68,41 @@ class ClaudeCountBudgetRefusedError(CountRouteStopError):
     def __init__(self, code: str) -> None:
         super().__init__(f"Claude count call refused by the budget: {code}")
         self.code = code
+
+
+class ClaudeCountSetupRefusedError(CountRouteStopError):
+    """A Claude count call failed before any provider answer (credential, client or request
+    setup): a system failure, never a reading and never a provider ``call_failed`` row."""
+
+    def __init__(self) -> None:
+        super().__init__("Claude count call refused by its setup")
+
+
+# Protocol-bound closed label: the ledger refused the call for a reason other than a budget.
+LEDGER_REFUSED: Final = "ledger_refused"
+
+
+def route_refusal(error: BaseException) -> str | None:
+    """Why a Claude count call was refused before any reading, else ``None``.
+
+    The closed budget label (``budget_refusal``); ``ledger_refused`` for any other ledger
+    refusal in the cause chain (a reused call id, a locked or unknown ledger); ``setup`` for
+    a credential or Claude setup failure. Anything else is a provider failure.
+    """
+
+    code = budget_refusal(error)
+    if code is not None:
+        return code
+    setup = False
+    seen: set[int] = set()
+    current: BaseException | None = error
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, ClaudeLedgerError):
+            return LEDGER_REFUSED
+        setup = setup or isinstance(current, (ClaudeSetupError, SecretLoadError))
+        current = current.__cause__ or current.__context__
+    return "setup" if setup else None
 
 
 def budget_refusal(error: BaseException) -> str | None:
@@ -151,8 +191,15 @@ class ClaudeCountReader:
     def max_calls_per_job(self) -> int:
         return self._max_calls_per_job
 
+    @property
+    def attempts_per_call(self) -> int:
+        """Attempts one call reserves against every call cap (decision 321(2))."""
+
+        return self._controller.client.settings.attempts_per_call
+
     def calls_spent(self, job_id: str) -> int:
-        """The job's count calls already counted toward ``max_calls_per_job`` (read-only)."""
+        """The job's count attempts already counted toward ``max_calls_per_job``
+        (read-only)."""
 
         return self._controller.ledger.escalation_role_calls(job_id, CLAUDE_COUNT_ROLE)
 
@@ -191,7 +238,9 @@ class ClaudeCountReader:
             verifier = VisualVerifier(self._root, self._settings, transport)
             return await verifier.verify_live(request, deadline_monotonic=deadline_monotonic)
         except VisualVerifierError as error:
-            code = budget_refusal(error)
+            code = route_refusal(error)
+            if code == "setup":
+                raise ClaudeCountSetupRefusedError() from None
             if code is not None:
                 raise ClaudeCountBudgetRefusedError(code) from None
             raise
@@ -220,14 +269,7 @@ class ClaudeCountReader:
             upper = receipt["input_tokens_upper_bound"]
             if type(upper) is not int:
                 raise ValueError("Claude request has no input token bound")
-            calls.append(
-                ClaudeUsdCall(
-                    client.settings.model_id,
-                    upper,
-                    client.settings.max_output_tokens,
-                    client.settings.inference_geo == "us",
-                )
-            )
+            calls.append(client.usd_call(upper))
         return calls
 
     def batch_capacity(

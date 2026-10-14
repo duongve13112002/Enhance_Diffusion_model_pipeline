@@ -225,11 +225,12 @@ def candidate_payload(candidate: ImagePayload) -> ImagePayload:
 class ClaudeCountRouteReader:
     """The ``claude`` route: one labelled ``primary_count_route`` call per row, in order.
 
-    No call is made when the job forbids the cloud or when the job's count calls left
-    (``max_calls_per_job``) cannot read every row: a partial reading can never attest, so it
-    would only spend budget. A ledger refusal mid-job (any cap, the error stop or the USD
-    guard) stops the reading with ``count_route_claude_budget_refused``; a failed call stops
-    it with ``count_route_call_failed``.
+    No call is made when the job forbids the cloud or when the job's count attempts left
+    (``max_calls_per_job``, each call reserving ``attempts_per_call``) cannot read every
+    row: a partial reading can never attest, so it would only spend budget. A ledger refusal
+    mid-job (any cap, the error stop, the USD guard or a reused call id) stops the reading
+    with ``count_route_claude_budget_refused``; a failed call or a setup failure stops it
+    with ``count_route_call_failed``.
     """
 
     def __init__(self, reader: ClaudeCountReader) -> None:
@@ -254,6 +255,7 @@ class ClaudeCountRouteReader:
     ) -> CountRouteReadings:
         from image_correction.claude_call_ledger import ClaudeLedgerError
         from image_correction.claude_count_route import ClaudeCountBudgetRefusedError
+        from image_correction.count_qualification import CountRouteStopError
         from image_correction.visual_verifier import VisualVerifierError
 
         items = tuple(rows)
@@ -265,7 +267,7 @@ class ClaudeCountRouteReader:
             spent = self._reader.calls_spent(job_id)
         except ClaudeLedgerError:
             return CountRouteReadings((), COUNT_ROUTE_CLAUDE_BUDGET_REFUSED)
-        if spent + len(items) > self._reader.max_calls_per_job:
+        if spent + len(items) * self._reader.attempts_per_call > self._reader.max_calls_per_job:
             return CountRouteReadings((), COUNT_ROUTE_CLAUDE_BUDGET_REFUSED)
         readings: list[CountRouteReading] = []
         for row in items:
@@ -285,7 +287,7 @@ class ClaudeCountRouteReader:
                 )
             except ClaudeCountBudgetRefusedError:
                 return CountRouteReadings(tuple(readings), COUNT_ROUTE_CLAUDE_BUDGET_REFUSED)
-            except VisualVerifierError:
+            except (CountRouteStopError, VisualVerifierError):
                 return CountRouteReadings(tuple(readings), COUNT_ROUTE_CALL_FAILED)
             readings.append(CountRouteReading(row, request, report))
         return CountRouteReadings(tuple(readings))

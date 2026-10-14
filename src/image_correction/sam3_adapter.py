@@ -18,6 +18,7 @@ from PIL import Image, ImageOps
 from .masking import encode_binary_mask, normalized_box_to_pixels, validate_mask_png
 from .resources import tf32_environment, torch_tf32_scope, validate_device_dtype
 from .sam3_contracts import (
+    SAM_THRESHOLDS_VERSION,
     PixelBox,
     SamCandidate,
     SamProvenance,
@@ -25,6 +26,7 @@ from .sam3_contracts import (
     SamQueryResult,
     SamRequest,
     SamResponse,
+    SamThresholds,
     SamWorkItem,
 )
 from .sam3_worker_protocol import MAX_GENERATION, result_payload_size
@@ -340,8 +342,17 @@ class Sam3Adapter:
                 "tf32": tf32,
             }
         )
+        # Contract 0.2 (opted into by the request) reports the thresholds applied above.
+        thresholds = SamThresholds(
+            instance_threshold=float(self.config.instance_threshold),
+            mask_threshold=float(self.config.mask_threshold),
+        )
         responses = [
             SamResponse(
+                schema_version=item.request.schema_version,
+                thresholds=(
+                    thresholds if item.request.schema_version == SAM_THRESHOLDS_VERSION else None
+                ),
                 request_id=item.request.request_id,
                 image_id=item.request.image_id,
                 tf32_environment=cast(dict[str, Literal["0", "1"] | None], precision_environment),
