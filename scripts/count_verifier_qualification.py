@@ -1,12 +1,13 @@
-"""Count-verifier qualification runner (R-073, R-253, R-110; R3-COUNT-VERIFIER-QUAL).
+"""Count-verifier qualification runner (R-073, R-253, R-110, R-256; R3-COUNT-VERIFIER-QUAL).
 
 ``digest``
     Validate a labelled count set (``count-verifier-set/1``) and print its canonical digest,
-    which the user registers as ``correction.review.count_verifier_qualification.set_sha256``
-    once every true count is confirmed. The zero-digest example set is refused.
+    which the user registers as ``count_verification.qualification.set_sha256`` once every
+    true count is confirmed. The zero-digest example set is refused.
 ``run``
-    Run every claim of the registered set once through the configured Qwen verifier route
-    (the production ``VisualVerifier.verify_live``) and write the hash-bound report to a new
+    Run every claim of the registered set once through the configured count route
+    (``--route`` must equal ``count_verification.route``; this build qualifies ``vlm``, the
+    Qwen ``VisualVerifier.verify_live``) and write the hash-bound ``/2`` report to a new
     file under ``runs/``. Prints one JSON line with the report path, its ``report_sha256``,
     the verdict and the run's false-attestation count. Requires ``--confirm-live``.
 
@@ -69,6 +70,13 @@ def command_run(args: argparse.Namespace) -> int:
         if output.exists():
             raise CountQualificationError("the output report already exists")
         count_set = load_set(resolved.project_paths, args.set)
+        # R-256: the operator names the route; it must be the profile's, never substituted.
+        block = resolved.settings.count_verification
+        configured = None if block is None else block.route
+        if args.route != configured:
+            raise CountQualificationError(
+                f"--route {args.route} is not the configured count_verification.route {configured}"
+            )
         # Refuses an unqualifiable route by name before any server starts.
         route_identity(resolved.settings)
         verifier, transport = qwen_visual_verifier_from_settings(resolved)
@@ -107,6 +115,8 @@ def command_run(args: argparse.Namespace) -> int:
 
 
 def _parser() -> argparse.ArgumentParser:
+    from image_correction.count_qualification import REPORT_ROUTE_KINDS
+
     # --project-root is accepted before or after the subcommand. SUPPRESS keeps a subparser
     # from overwriting a value given before it with its own default; main requires it.
     shared = argparse.ArgumentParser(add_help=False)
@@ -122,6 +132,12 @@ def _parser() -> argparse.ArgumentParser:
     digest.set_defaults(handler=command_digest)
     run = commands.add_parser("run", parents=[shared], help="qualify the configured verifier route")
     run.add_argument("--config", required=True, help="project-relative profile under configs/")
+    run.add_argument(
+        "--route",
+        required=True,
+        choices=REPORT_ROUTE_KINDS,
+        help="the profile's count_verification.route (this build qualifies vlm)",
+    )
     run.add_argument("--set", required=True, help="project-relative registered set file")
     run.add_argument("--output", required=True, help="new report file under runs/")
     run.add_argument("--concurrency", type=int, required=True, help="calls in flight (1..64)")

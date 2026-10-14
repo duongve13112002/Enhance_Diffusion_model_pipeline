@@ -2,11 +2,11 @@
 
 A relative COUNT ("add two more mugs") asks for M + k instances, where M is the count of
 the bound entity in the source image. The verifier reads M and the candidate count in one
-call, so its own M can never pass the row (F-A4-1). ``correction.review.
-relative_count_method`` selects how the form is verified:
+call, so its own M can never pass the row (F-A4-1). ``count_verification.relative_count``
+selects how the form is verified (``relative_count_method`` maps it to a method token):
 
-- ``sam_cross_check`` (method B, production): at automatic authorization, under
-  ``automatic_count_pass: count_verified``, one batched SAM request counts each bound
+- ``sam_cross_check`` (method B with ``source_counter: sam``, production): at automatic
+  authorization, under ``count_verification.use: attest``, one batched SAM request counts each bound
   entity (``run_count_sources``), or an earlier record of the same job whose whole key
   matches is reused (``reusable``). The records are stored in the hash-bound support
   evidence. The row passes only when the verifier's typed SOURCE count equals that SAM
@@ -65,12 +65,33 @@ from image_correction.sam3_contracts import (
 )
 
 if TYPE_CHECKING:
+    from image_correction.config import CountVerificationSettings
     from image_correction.support_assembly import SamSupportExecutor, SupportAssemblyRequest
 
-# The configured method names (``CorrectionReviewSettings.relative_count_method``).
+# The internal method tokens (``relative_count_method`` of ``count_verification``).
 SAM_CROSS_CHECK: Final = "sam_cross_check"
 UNVERIFIED: Final = "unverified"
 RELATIVE_COUNT_METHODS: Final = (SAM_CROSS_CHECK, UNVERIFIED)
+
+
+def relative_count_method(block: CountVerificationSettings | None) -> str:
+    """The method token of the configured relative COUNT verification (decisions 304, 317(3)).
+
+    ``sam_cross_check`` only for method B with the SAM source counter, the one source counter
+    this build reads; every other configuration (method A, route ``none``, a VLM or Claude
+    source counter) is ``unverified``, which never attests (fail closed). ``use: attest``
+    with another source counter is refused at load.
+    """
+
+    if (
+        block is None
+        or block.route == "none"
+        or block.relative_count.method != "cross_check"
+        or block.relative_count.source_counter != "sam"
+    ):
+        return UNVERIFIED
+    return SAM_CROSS_CHECK
+
 
 COUNT_SOURCE_SCHEMA: Final = "count-source-v1"
 # Protocol-bound: ``SamQuery.max_candidates`` accepts at most 128 per query.
@@ -628,6 +649,7 @@ __all__ = [
     "folded",
     "plan_relative_targets",
     "relative_attested",
+    "relative_count_method",
     "relative_targets",
     "request_count_source_references",
     "response_sha256",

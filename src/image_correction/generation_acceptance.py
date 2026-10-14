@@ -37,7 +37,7 @@ import time
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from enum import IntEnum
-from typing import Literal, Protocol
+from typing import TYPE_CHECKING, Literal, Protocol
 
 from image_correction.admitted_threads import run_admitted_thread
 from image_correction.audit_plan import RequirementKind, RequirementStatus
@@ -48,7 +48,7 @@ from image_correction.auto_reference_audit import (
     run_identity_judgement,
 )
 from image_correction.config import GenerationAcceptanceSettings
-from image_correction.count_observation import CountDirection
+from image_correction.count_observation import CountDirection, CountObservation
 from image_correction.dino_identity_client import (
     DinoIdentityClient,
     DinoIdentityClientError,
@@ -77,6 +77,9 @@ from image_correction.visual_verifier import (
     generation_requirements_sha256,
 )
 
+if TYPE_CHECKING:
+    from image_correction.count_qualification import QualifiedCountRoute
+
 # Protocol-bound: the identity judgement vocabulary of ``auto_reference_audit``.
 _IDENTITY_VERDICTS = frozenset({"match", "mismatch", "unknown"})
 _IDENTITY_CONSISTENCY = frozenset({"consistent", "contradicts", "unknown"})
@@ -87,6 +90,15 @@ _DIGEST = re.compile(r"[0-9a-f]{64}")
 _REASON_CODE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 # Protocol-bound: the reason of the one fully passing verdict.
 PASS_REASON = "all_automated_checks_passed"
+# R-256, decision 317(1): how the COUNT rows of a verdict were judged.
+CountBasis = Literal["no_count_requirement", "qualified_route", "verifier_status_unqualified"]
+_COUNT_BASES: frozenset[str] = frozenset(
+    {"no_count_requirement", "qualified_route", "verifier_status_unqualified"}
+)
+# Protocol-bound reason codes of a COUNT row the verifier satisfied but no route attested.
+COUNT_ROUTE_NOT_ATTESTED = "count_route_not_attested"
+COUNT_ROUTE_NONE = "count_route_none"
+COUNT_ROUTE_UNQUALIFIED = "count_route_unqualified"
 # Protocol-bound: candidates of one job; admission refuses a larger ``n`` by name
 # (``generation_registry.RequestParserBoundError``), so this never truncates.
 _MAX_CANDIDATES = MAX_CANDIDATES_PER_JOB
@@ -175,6 +187,94 @@ def _unlabelled_claude(provenance: GenerationVerificationProvenance) -> bool:
     """Claude evidence exists only as the labelled decision 236 escalation (fail closed)."""
 
     return provenance.verifier_provider_id == "claude-api" and provenance.escalation is None
+
+
+@dataclass(frozen=True, slots=True)
+class GenerationCountGate:
+    """R-256, decision 317(1): how generation judges its COUNT rows.
+
+    ``qualified_route``: a COUNT row the verifier satisfied counts as satisfied only when
+    the configured route attests it (``route`` and its load-verified ``qualification``);
+    otherwise the row is unverifiable and the verdict ``completed_unverified``.
+    ``verifier_status``: the verifier's own status decides and the verdict records
+    ``count_basis: verifier_status_unqualified``. ``judge_candidate`` without a gate uses
+    ``CLOSED_COUNT_GATE`` (qualified route, none bound: nothing attests).
+    """
+
+    enforcement: Literal["qualified_route", "verifier_status"]
+    route: str
+    qualification: QualifiedCountRoute | None = None
+
+    def __post_init__(self) -> None:
+        if self.enforcement not in ("qualified_route", "verifier_status"):
+            raise GenerationAcceptanceError("count_gate_invalid")
+        if self.route not in ("vlm", "claude", "sam", "agreement", "none"):
+            raise GenerationAcceptanceError("count_gate_invalid")
+        if self.qualification is not None:
+            from image_correction.count_qualification import QualifiedCountRoute
+
+            if not isinstance(self.qualification, QualifiedCountRoute) or self.route == "none":
+                raise GenerationAcceptanceError("count_gate_invalid")
+
+    def unattested_reasons(self) -> tuple[str, ...]:
+        if self.route == "none":
+            return (COUNT_ROUTE_NOT_ATTESTED, COUNT_ROUTE_NONE)
+        if self.qualification is None:
+            return (COUNT_ROUTE_NOT_ATTESTED, COUNT_ROUTE_UNQUALIFIED)
+        return (COUNT_ROUTE_NOT_ATTESTED,)
+
+
+# Fail closed: no configured gate is a qualified route with no bound report.
+CLOSED_COUNT_GATE: GenerationCountGate = GenerationCountGate(
+    enforcement="qualified_route", route="none"
+)
+
+
+def _count_row_attested(
+    gate: GenerationCountGate,
+    ledger: RequirementLedger,
+    requirement_id: str,
+    observation: CountObservation | None,
+    provenance: GenerationVerificationProvenance,
+) -> bool:
+    """Whether the configured route attests one satisfied generation COUNT row (CR1-CR3).
+
+    The total is the one the application reads from the ledger text, counting the recorded
+    text of the ENTITY items the row is bound to by id (I1, I3); the reading must be a typed
+    exact match, and the bound qualification must admit it (route kind, provider, model,
+    prompt revision, qualified maximum and the claim's language set, 317(2)).
+    """
+
+    from image_correction.count_observation import attested_match
+    from image_correction.count_qualification import CountReading
+
+    qualification = gate.qualification
+    if qualification is None or qualification.route_kind != gate.route:
+        return False
+    items = {item.id: item for item in ledger.requirements}
+    requirement = items.get(requirement_id)
+    if requirement is None or requirement.kind is not RequirementKind.COUNT:
+        return False
+    entity_texts = {
+        item.id: item.text for item in ledger.requirements if item.kind is RequirementKind.ENTITY
+    }
+    if not requirement.depends_on or not all(
+        target in entity_texts for target in requirement.depends_on
+    ):
+        return False
+    bound = tuple(entity_texts[target] for target in requirement.depends_on)
+    if observation is None or not attested_match(
+        requirement.text, observation, bound, tuple(entity_texts.values())
+    ):
+        return False
+    return qualification.admits(
+        provenance,
+        (
+            CountReading(
+                kind="total", observed=observation.observed, text=requirement.text, entities=bound
+            ),
+        ),
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -309,10 +409,21 @@ class CandidateVerdict:
     dino: DinoMetric
     verification: GenerationVerificationReport | None
     identity: IdentityEvidence | None
+    # R-256: how COUNT rows were judged, and how many the verifier satisfied that no route
+    # attested (counted in ``unverifiable_count``, never satisfied).
+    count_basis: CountBasis = "qualified_route"
+    count_unattested: int = 0
 
     def __post_init__(self) -> None:
         if self.status not in _TIERS:
             raise GenerationAcceptanceError("verdict_status_invalid")
+        if self.count_basis not in _COUNT_BASES or (
+            type(self.count_unattested) is not int
+            or self.count_unattested < 0
+            or (self.count_unattested and self.count_basis != "qualified_route")
+            or self.count_unattested > self.unverifiable_count
+        ):
+            raise GenerationAcceptanceError("verdict_counts_invalid")
         if (
             not isinstance(self.job_id, str)
             or not self.job_id
@@ -387,7 +498,7 @@ class CandidateVerdict:
             violated = sum(1 for item in checks if item.status is RequirementStatus.VIOLATED)
             if (len(checks), satisfied, violated) != (
                 self.mandatory_total,
-                self.mandatory_satisfied,
+                self.mandatory_satisfied + self.count_unattested,
                 self.violated_count,
             ):
                 raise GenerationAcceptanceError("verdict_binding_invalid")
@@ -855,6 +966,7 @@ def judge_candidate(
     cap_reasons: Collection[str] = (),
     dino: DinoMetric | None = None,
     escalation_failure: str | None = None,
+    count_gate: GenerationCountGate | None = None,
 ) -> CandidateVerdict:
     """Return the one verdict of one candidate.
 
@@ -878,7 +990,12 @@ def judge_candidate(
        never a digest the report merely declares; and
     8. the identity evidence is this candidate's and was produced for these references: it
        names these candidate bytes, this request id, the digest of the references held here
-       and the digest of each reference judged.
+       and the digest of each reference judged; and
+    9. under ``count_gate`` ``qualified_route`` (the default, ``CLOSED_COUNT_GATE`` when no
+       gate is given), every COUNT row the verifier satisfied is attested by the configured
+       route (R-256); an unattested row is unverifiable and the verdict
+       ``completed_unverified`` (``count_route_not_attested``). ``verifier_status`` keeps the
+       verifier's status and records ``count_basis: verifier_status_unqualified``.
 
     Anything else is ``not_completed`` (a known failure), ``needs_review`` (evidence that
     leaves an obligation uncertain) or ``completed_unverified`` (evidence that was never
@@ -900,6 +1017,18 @@ def judge_candidate(
     caps = tuple(sorted(set(cap_reasons)))
     if dino is None:
         dino = DinoMetric(status="not_configured")
+    gate = CLOSED_COUNT_GATE if count_gate is None else count_gate
+    if not isinstance(gate, GenerationCountGate):
+        raise TypeError("count_gate must be a GenerationCountGate")
+    count_ids = {item.id for item in ledger.requirements if item.kind is RequirementKind.COUNT}
+    count_basis: CountBasis = (
+        "no_count_requirement"
+        if not count_ids
+        else "qualified_route"
+        if gate.enforcement == "qualified_route"
+        else "verifier_status_unqualified"
+    )
+    count_unattested = 0
     # Byte binding first: nothing else is trusted if the bytes are not the verified bytes.
     digest = hashlib.sha256(candidate.image.data).hexdigest()
     if digest != candidate.image.descriptor.sha256 or digest != candidate.expected_sha256:
@@ -964,6 +1093,21 @@ def judge_candidate(
             hard.append("mandatory_requirement_failed")
         if unverifiable:
             soft.append("mandatory_requirement_unverifiable")
+        if count_basis == "qualified_route":
+            # R-256 (CR1): a satisfied COUNT row stands only with the route's attestation.
+            count_unattested = sum(
+                1
+                for item in checks
+                if item.requirement_id in count_ids
+                and item.status is RequirementStatus.SATISFIED
+                and not _count_row_attested(
+                    gate, ledger, item.requirement_id, item.count, provenance
+                )
+            )
+            if count_unattested:
+                satisfied -= count_unattested
+                unverifiable += count_unattested
+                absent.extend(gate.unattested_reasons())
         issues = report_used.payload.new_issues
         if any(item.severity is NewIssueSeverity.BLOCKING for item in issues):
             hard.append("blocking_new_issue")
@@ -1045,6 +1189,8 @@ def judge_candidate(
         dino=dino,
         verification=report_used,
         identity=identity,
+        count_basis=count_basis,
+        count_unattested=count_unattested,
     )
 
 
@@ -1354,6 +1500,7 @@ def _judge(
     ledger: RequirementLedger,
     refs: tuple[GenerationReferenceItem, ...],
     cap_reasons: Collection[str],
+    count_gate: GenerationCountGate | None = None,
 ) -> CandidateVerdict:
     return judge_candidate(
         job_id=job_id,
@@ -1367,6 +1514,7 @@ def _judge(
         cap_reasons=cap_reasons,
         dino=local.dino,
         escalation_failure=local.escalation_failure,
+        count_gate=count_gate,
     )
 
 
@@ -1492,6 +1640,7 @@ async def accept_generation_candidates(
     allow_cloud: bool = False,
     deadline_monotonic: float | None = None,
     escalation: GenerationEscalation | None = None,
+    count_gate: GenerationCountGate | None = None,
 ) -> GenerationAcceptanceResult:
     """Verify, judge identity, measure and rank every candidate of one job.
 
@@ -1505,6 +1654,9 @@ async def accept_generation_candidates(
     a check unverifiable get one Claude verification (merged per check, the stricter
     verdict winning); the candidate is then judged again and the job is re-ranked. Claude
     judges requirements only: reference identity and DINO stay local.
+
+    ``count_gate`` is the configured count route (R-256); absent is ``CLOSED_COUNT_GATE``,
+    so no COUNT row passes without a route's attestation.
     """
 
     if not isinstance(settings, GenerationAcceptanceSettings):
@@ -1553,7 +1705,14 @@ async def accept_generation_candidates(
         )
         locals_[candidate.index] = local
         verdicts.append(
-            _judge(local, job_id=job_id, ledger=ledger, refs=refs, cap_reasons=cap_reasons)
+            _judge(
+                local,
+                job_id=job_id,
+                ledger=ledger,
+                refs=refs,
+                cap_reasons=cap_reasons,
+                count_gate=count_gate,
+            )
         )
     if escalation is not None and allow_cloud is True and trusted:
         escalated = await _escalate(
@@ -1580,7 +1739,12 @@ async def accept_generation_candidates(
                 )
             if local is escalated or local.escalation_failure is not None:
                 verdicts[position] = _judge(
-                    local, job_id=job_id, ledger=ledger, refs=refs, cap_reasons=cap_reasons
+                    local,
+                    job_id=job_id,
+                    ledger=ledger,
+                    refs=refs,
+                    cap_reasons=cap_reasons,
+                    count_gate=count_gate,
                 )
     return rank_candidates(verdicts, identity_metric=mode)
 
@@ -1592,12 +1756,18 @@ def _remaining(deadline_monotonic: float | None) -> Callable[[], float]:
 
 
 __all__ = [
+    "CLOSED_COUNT_GATE",
+    "COUNT_ROUTE_NONE",
+    "COUNT_ROUTE_NOT_ATTESTED",
+    "COUNT_ROUTE_UNQUALIFIED",
     "PASS_REASON",
     "CandidateVerdict",
+    "CountBasis",
     "DinoMetric",
     "GenerationAcceptanceError",
     "GenerationAcceptanceResult",
     "GenerationCandidate",
+    "GenerationCountGate",
     "GenerationEscalation",
     "GenerationReferenceItem",
     "GenerationSelection",

@@ -11,7 +11,7 @@ Answered and removed: Gemini budget (257, section 6), arm C (ran in round 3), Gi
 | # | Open item | Conservative choice taken here | Needs |
 |---|---|---|---|
 | P1 | **Edit prompt set, PENDING USER APPROVAL.** The draft `.tmp/pm-state/edit-prompt-set-proposal.md` (10 relative-count cases, 3 to 6 starting objects) is not registered. It has no prompt with 6 or more edits, which step 5a-c needs. | No edit-flow run starts (steps 5a-c and 5a-d edit arm) before the user registers a set and its real source SHA-256 values replace the zeros in `configs/evaluation/r3-e2e-edit-plan.example.json` (the driver refuses zero digests). Generation-flow steps are unaffected. | User approves or edits the set; adds one or two prompts with 6+ edits. |
-| P2 | **Count-verifier qualification has no runner and no pre-registered set** in the repo (`tasks/R3_COUNT_FIX_TASK.md:155`; no script names it). | Step 5a-a stays `not_run` until the PM supplies both; `automatic_count_pass` stays unset and method B reads `undetermined`. | PM builds or registers the set and runner before the round. |
+| P2 | **Count-verifier qualification has no runner and no pre-registered set** in the repo (`tasks/R3_COUNT_FIX_TASK.md:155`; no script names it). | Step 5a-a stays `not_run` until the PM supplies both; `count_verification.use` stays `qualify_only` and method B reads `undetermined`. | PM builds or registers the set and runner before the round. |
 | P3 | The tracked dev order is `[flux2-klein-images-edit]` (`configs/dev.yaml:2166`), not the decision-302a chain `[flux2-klein-global-images-edit, flux2-klein-images-edit]`. | Step 7b qualifies the global route; the order change is a separate PM change after it passes. | PM, after 7b. |
 | P4 | SDXL rows 1-3 are not in the round (297b is FLUX-only; decision 280 reads "every other GPU step"; round 3 left them stale). | Not run; the rows stay stale on this host. | PM confirms. |
 | P5 | Profile G3 (Gemini smoke) is a copy of the pre-rebind E: stale evidence lines and a stale header comment (section 6). | Re-derive or edit it after the chain, then `doctor`. | PM. |
@@ -124,7 +124,7 @@ $tE = Apply-Flips ([IO.File]::ReadAllText("configs/evaluation/r3-gen-8gb.example
 - **E** (text-only, always): the FLUX **listener** `images_generations.mode: qualification`, `generation_pipeline.enabled`, the FLUX **client** `request.mode: qualification`, enhancement `vlm`. The reference switches stay off: the committed listener has `worker_max_frame_bytes: 134217728`, below the 179,485,360 bytes a reference batch frame needs (body 67,108,864, batch 2; `minimum_reference_request_frame_bytes`), so enabling references there fails to load.
 - **B** (reference arm) = E plus the listener `reference_generation.enabled`, the client `reference_generation.enabled`, and `worker_max_frame_bytes: 268435456` (the value the committed Qwen listener uses for the same computation, example profile comment "R2 P4a"; the minimum above is exceeded). Both reference switches and the frame size move together or not at all.
 - **Cloud (decisions 293-296, 299b, 301b):** E, B and C inherit `policy.allow_cloud: true`, `claude.enabled: true` and the Haiku 5.5 **planner** escalation: per-request trigger, one strict repair, verification, audit and enhancement roles off, `max_calls_per_job: 3`, `max_calls_per_day: 15` (the 8 GB share of 25 per API key; the H200 carries 10), `max_output_tokens: 8192`, and the USD guard (`claude.escalation.budget.usd`, even daily pacing) with `monthly_credit_usd` `'2026-10': 100.0` (one pot for dev and Vast, every request priced). From 2026-11-01 escalation is refused until a November credit row exists. The credential is a project-local file under `.secrets/` (do not open). Haiku calls therefore happen by default: read the ledger (`runs/claude-provider/call-ledger.sqlite3`) after each run and record the USD figures in `run-summary.json` `claude`. Gemini stays off (`gemini` is only in G3, section 6).
-- **Other switches:** `generation_pipeline.correction.mode: "off"` in E and B, `after_generation` in C; `generation_pipeline.retrieval.mode`: `"off"` in E and C, `auto` in B; `correction.review.relative_count_method: sam_cross_check` (method B) with `automatic_count_pass` **absent** until step 5a-a sets it; `correction.support_preview.same_instance_min_overlap: 0.5` (provisional, step 5a-b); `correction.edit_batching` `mode: batched`, 5 edits per request per route, `pass_timeout_seconds: 270.0`; managed VLM `context_size: 28672`, `max_output_tokens: 8192`.
+- **Other switches:** `generation_pipeline.correction.mode: "off"` in E and B, `after_generation` in C; `generation_pipeline.retrieval.mode`: `"off"` in E and C, `auto` in B; `count_verification` (R-256): route `vlm`, method B (`relative_count: {method: cross_check, source_counter: sam}`), both enforcement keys `qualified_route`, `use: qualify_only` until step 5a-a binds a passing report (`use: attest`); E, B and C are `.local.yaml` copies, so the old `correction.review` count keys must be replaced by this block before the round (load refuses them by name); `correction.support_preview.same_instance_min_overlap: 0.5` (provisional, step 5a-b); `correction.edit_batching` `mode: batched`, 5 edits per request per route, `pass_timeout_seconds: 270.0`; managed VLM `context_size: 28672`, `max_output_tokens: 8192`.
 - D and B are qualified under their own profile and C shares E's reports (round-3 pattern, section 2); B differs from E in the listener frame size and the reference switches, so B cannot reuse E's service, HTTP or images-edit reports.
 
 ## 5. CPU preflight and requalification chain
@@ -237,18 +237,22 @@ $plan = 'configs/evaluation/count-verifier-generation-plan.example.json'
 & $py scripts\count_verifier_qualification.py --project-root . digest --set runs/count-verifier/count-verifier-r3/set.json
 ```
 
-The driver stops only the listener it started (check the section 7 release conditions afterwards). The set is the user's labelling: the user counts what is visible and marks the rest unusable. A rerun of `--resolve-edit` re-binds every copied edit source to the current confirmation and reports `stale` (exit 1) when the count image, the copy or its confirmed count changed. An image is written before its manifest record; a crash between the two leaves a file with no record, which the next run reports as a conflict, and `--regenerate <id>` replaces it with a new seed. The manifest also records the generator id and model identity, and a resume with another generator or model is a conflict. Only after a pass, add the key to the round's profiles (E, B, C; newline-agnostic, one anchor each; rerun `doctor` on each):
+The driver stops only the listener it started (check the section 7 release conditions afterwards). The set is the user's labelling: the user counts what is visible and marks the rest unusable. A rerun of `--resolve-edit` re-binds every copied edit source to the current confirmation and reports `stale` (exit 1) when the count image, the copy or its confirmed count changed. An image is written before its manifest record; a crash between the two leaves a file with no record, which the next run reports as a conflict, and `--regenerate <id>` replaces it with a new seed. The manifest also records the generator id and model identity, and a resume with another generator or model is a conflict. Run it with `run --config <profile> --route vlm --set <set> --output <new file under runs/> --concurrency <n> --confirm-live` (`--route` must equal the profile's `count_verification.route`). Only after a pass, bind the report in the round's profiles (E, B, C; R-256 keys; newline-agnostic, one anchor each; rerun `doctor` on each; `$report` and `$digest` are the runner's printed `report_path` and `report_sha256`):
 
 ```powershell
-$utf8 = New-Object Text.UTF8Encoding($false); $rx = [regex]'(?m)^(    relative_count_method: sam_cross_check)(\r?)$'
+$utf8 = New-Object Text.UTF8Encoding($false)
+$use = [regex]'(?m)^(count_verification:\r?\n  route: vlm\r?\n  use: )qualify_only(\r?)$'
+$bind = [regex]'(?ms)^(count_verification:.*?\n    confidence: [0-9.]+)(\r?)$'
 foreach ($c in $cfgE, $cfgB, $cfgC) {
   $x = [IO.File]::ReadAllText($c)
-  if ($rx.Matches($x).Count -ne 1 -or $x.Contains('automatic_count_pass')) { throw "$c : need exactly one anchor and no existing key" }
-  [IO.File]::WriteAllText($c, $rx.Replace($x, '$1$2' + "`n    automatic_count_pass: count_verified" + '$2'), $utf8)
+  if ($use.Matches($x).Count -ne 1 -or $x.Contains('report_path')) { throw "$c : need exactly one anchor and no existing binding" }
+  $x = $use.Replace($x, '${1}attest$2')
+  $x = $bind.Replace($x, '$1$2' + "`n    report_path: $report" + '$2' + "`n    report_sha256: `"$digest`"" + '$2', 1)
+  [IO.File]::WriteAllText($c, $x, $utf8)
 }
 ```
 
-Method B (decision 304) is inactive without this key. If the qualification fails or does not run, leave the key unset and run both method arms of (d) anyway: every relative-count job ends unverified and the report must say `undetermined`, never a pass.
+Method B (decision 304) is inactive without this binding. If the qualification fails or does not run, leave `use: qualify_only` and run both method arms of (d) anyway: every relative-count job ends unverified and the report must say `undetermined`, never a pass.
 
 **(b) Calibrate `correction.support_preview.same_instance_min_overlap`** (0.5 is provisional, R3-COUNT-SAME-TARGET) on live SAM 3 masks of touching, nested and occluded objects: for each pair, the intersection over the smaller mask of the two instances SAM returns for one physical object and for two neighbouring objects. Record the measured separating value in the task file; changing the tracked default is a later PM change. Needs the SAM service on the dev GPU (one heavy model at a time, section 7) and sources with known instance counts; a small set of user-confirmed images is a PM input.
 
@@ -256,8 +260,8 @@ Method B (decision 304) is inactive without this key. If the qualification fails
 
 **(d) Method comparison (R-253, R-249).** Same prompt set under method B (default) and method A, two flows:
 
-- **Edit flow, PENDING USER APPROVAL (P1).** No edit run starts before the user registers the set (draft `.tmp/pm-state/edit-prompt-set-proposal.md`; `configs/evaluation/r3-e2e-edit-plan.example.json` refuses zero digests). The edit driver refuses a profile whose generation pipeline is enabled, so derive two edit profiles from the rebound C after the chain: X = C with `generation_pipeline.enabled: false`, XA = X with `relative_count_method: unverified`.
-- **Generation flow.** Arm C of section 7 twice on the same plan: profile C (method B) and CA = C with `relative_count_method: unverified`.
+- **Edit flow, PENDING USER APPROVAL (P1).** No edit run starts before the user registers the set (draft `.tmp/pm-state/edit-prompt-set-proposal.md`; `configs/evaluation/r3-e2e-edit-plan.example.json` refuses zero digests). The edit driver refuses a profile whose generation pipeline is enabled, so derive two edit profiles from the rebound C after the chain: X = C with `generation_pipeline.enabled: false`, XA = X with `relative_count: {method: unverified}` and no `sam` block.
+- **Generation flow.** Arm C of section 7 twice on the same plan: profile C (method B) and CA = C with `relative_count: {method: unverified}` and no `sam` block.
 
 ```powershell
 $cfgX = "configs/evaluation/r3-gen-8gb-e2e-edit.local.yaml"; $cfgXA = "configs/evaluation/r3-gen-8gb-e2e-edit-a.local.yaml"; $cfgCA = "configs/evaluation/r3-gen-8gb-e2e-correction-a.local.yaml"
@@ -267,8 +271,9 @@ function Derive([string]$From, [string]$To, [string]$Pattern, [string]$Replaceme
   [IO.File]::WriteAllText($To, $rx.Replace($x, $Replacement), (New-Object Text.UTF8Encoding($false)))
 }
 Derive $cfgC $cfgX '(?m)^(generation_pipeline:\r?\n  enabled: )true' '${1}false'
-Derive $cfgX $cfgXA '(?m)^(    relative_count_method: )sam_cross_check' '${1}unverified'
-Derive $cfgC $cfgCA '(?m)^(    relative_count_method: )sam_cross_check' '${1}unverified'
+$methodA = '(?m)^(  relative_count:\r?\n    method: )cross_check(\r?\n)    source_counter: sam\r?\n  sam:\r?\n    max_count: \d+\r?\n    timeout_seconds: [0-9.]+\r?\n'
+Derive $cfgX $cfgXA $methodA '${1}unverified$2'
+Derive $cfgC $cfgCA $methodA '${1}unverified$2'
 foreach ($c in $cfgX, $cfgXA, $cfgCA) { & $py -m image_correction doctor --project-root . --config $c }
 ```
 

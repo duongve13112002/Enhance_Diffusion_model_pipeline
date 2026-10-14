@@ -112,6 +112,7 @@ from image_correction.count_source import (
     SAM_CROSS_CHECK,
     CountSourceRecord,
     plan_relative_targets,
+    relative_count_method,
     run_count_sources,
     stored_records,
 )
@@ -274,7 +275,7 @@ def _relative_count_sources(
     sam_executor: SamSupportExecutor,
     evaluated_at: datetime,
 ) -> tuple[CountSourceRecord, ...]:
-    """Decision 304 method B: the SAM source count of each relative COUNT of the plan.
+    """Decisions 304, 317(3) method B: the SAM source count of each relative COUNT.
 
     An earlier grant of this job holds the records the key reuse may answer from
     (decision 305.3); an unreadable earlier grant offers none, so SAM is asked again.
@@ -288,6 +289,11 @@ def _relative_count_sources(
         raise OperatorReviewError("automatic authorization configuration is unavailable")
     settings = resolved.settings
     correction = resolved.settings.correction
+    count_block = settings.count_verification
+    sam_counter = None if count_block is None else count_block.sam
+    if sam_counter is None:
+        # Unreachable: method B with the SAM source counter requires the sam block (R-256).
+        raise OperatorReviewError("count_verification.sam is not configured")
     try:
         expected: SamProvenance | None = _preview_sam_provenance(
             settings.require_segmentation(), correction.support_preview
@@ -321,8 +327,9 @@ def _relative_count_sources(
         height=height,
         expected_provenance=expected,
         executor=sam_executor,
-        max_plural_candidates=correction.support_preview.max_plural_candidates,
-        timeout_seconds=float(correction.service.support_timeout_seconds),
+        # R-256: the SAM counter's own cap (cap+1 sentinel, at most 127) and deadline.
+        max_plural_candidates=sam_counter.max_count,
+        timeout_seconds=sam_counter.timeout_seconds,
         deadline_monotonic=time.monotonic() + remaining,
         prior=prior,
     )
@@ -1810,8 +1817,9 @@ def register_automatic_plan(
     count_sources: tuple[CountSourceRecord, ...] = ()
     if (
         not resumed
-        and review_settings.relative_count_method == SAM_CROSS_CHECK
-        and review_settings.automatic_count_pass == "count_verified"
+        and relative_count_method(settings.count_verification) == SAM_CROSS_CHECK
+        and settings.count_verification is not None
+        and settings.count_verification.use == "attest"
     ):
         # Decision 304 method B: only a verifier route qualified to attest a count spends
         # the SAM source count; every outcome is recorded, none refuses the grant.

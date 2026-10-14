@@ -23,6 +23,7 @@ from image_correction.config import GenerationPipelineSettings
 from image_correction.generation_acceptance import (
     GenerationAcceptanceResult,
     GenerationCandidate,
+    GenerationCountGate,
     GenerationReferenceItem,
     accept_generation_candidates,
 )
@@ -142,6 +143,8 @@ class ScriptedStages:
         self.accept_override: Callable[..., GenerationAcceptanceResult] | None = None
         # Composes a labelled escalation double behind the runtime's gate (``may_escalate``).
         self.escalation_factory: Callable[[], Any] | None = None
+        # R-256: the acceptance count gate; None is the closed default (no route attests).
+        self.count_gate: GenerationCountGate | None = None
         self.calls: dict[str, list[Any]] = {}
 
     def _log(self, name: str, context: StageContext | None = None) -> None:
@@ -373,6 +376,7 @@ class ScriptedStages:
                 if self.escalation_factory is not None and context.may_escalate
                 else None
             ),
+            count_gate=self.count_gate,
         )
 
     async def resume_job(self, job_id: str) -> None:

@@ -92,6 +92,11 @@ CANDIDATE_REVIEW_ROUTE_MISMATCH = "candidate_review_route_mismatch"
 PLACEMENT_FINAL_COUNT_REQUIRED = "placement_final_count_required"
 # Protocol-bound pass reason: a qualified verifier route attested the final count (295 F4).
 FINAL_COUNT_VERIFIER_ATTESTED = "final_count_verifier_attested"
+# Decision 317(1): an editor-placed ADD counted by the verifier's own status, not a route.
+COUNT_BASIS_VERIFIER_STATUS = "count_basis_verifier_status_unqualified"
+# R-256: why a final count could not be attested by a route (kept in the disposition).
+COUNT_ROUTE_NONE = "count_route_none"
+COUNT_ROUTE_UNQUALIFIED = "count_route_unqualified"
 # Protocol-bound reason: a placement job (F4 child or automatic ADD) runs only the primary
 # route its record binds; a configured fallback list is skipped by this name (RR1).
 PLACEMENT_FALLBACK_NOT_APPLICABLE = "fallback_not_applicable_to_placement"
@@ -309,7 +314,13 @@ class CandidateCoordinatorSettings:
     # Safety-bound: absent means a global edit is never passed automatically (rule 5).
     automatic_global_pass: str | None = None
     # Safety-bound: absent means a final count is never attested by the verifier (G17).
+    # Mapped from ``count_verification``: ``count_verified`` exactly for ``use: attest``.
     automatic_count_pass: str | None = None
+    # R-256: the configured count route (``none`` skips count checks, decision 316(2)).
+    count_route: str = "none"
+    # Decision 317(1), pre-mortem flaw 2. Safety-bound: absent means an editor-placed ADD's
+    # count also needs the qualified route; ``verifier_status`` trusts the result gate.
+    editor_placed_count: str = "qualified_route"
     # Decision 287a: ``primary_only`` keeps an ADD placement job on the first route.
     placement_fallback: str = "primary_only"
     # Safety-bound: absent means a relative COUNT is never attested (decision 304, method A);
@@ -333,6 +344,12 @@ class CandidateCoordinatorSettings:
             raise ValueError("count_verified requires a verified count qualification, and only it")
         if self.relative_count_method not in ("sam_cross_check", "unverified"):
             raise ValueError("relative count method is invalid")
+        if self.count_route not in ("vlm", "claude", "sam", "agreement", "none"):
+            raise ValueError("count route is invalid")
+        if self.automatic_count_pass == "count_verified" and self.count_route == "none":
+            raise ValueError("count route none never attests")
+        if self.editor_placed_count not in ("qualified_route", "verifier_status"):
+            raise ValueError("editor-placed count enforcement is invalid")
         if self.placement_fallback not in ("primary_only", "replan"):
             raise ValueError("automatic ADD placement fallback policy is invalid")
         if self.automatic_global_pass not in (
@@ -933,6 +950,7 @@ class CandidateCoordinator:
             # Relation and decision-148 count pauses precede every completion path,
             # including automatic unverified completion, in both modes.
             count_attested = False
+            count_unqualified = False
             if _is_reviewable(result):
                 if automatic_exits and result.relation_envelopes:
                     # No relation attestation is minted: the candidate is delivered as
@@ -944,8 +962,16 @@ class CandidateCoordinator:
                         expected_etag=current.etag,
                     )
                 # Automatic only: an editor-placed count lives in the result gate; a
-                # manual reviewer still counts by hand.
-                gate_counted = automatic_exits and self._editor_placed_counts(job_id, result)
+                # manual reviewer still counts by hand. Under qualified_route (flaw 2,
+                # decision 320(4)) a passing editor-placed result needs the route like any
+                # ADD; one that cannot pass keeps its own unverified exit (G38).
+                editor_placed = automatic_exits and self._is_editor_placed(job_id, result)
+                count_unqualified = (
+                    editor_placed and self._settings.editor_placed_count == "verifier_status"
+                )
+                gate_counted = count_unqualified or (
+                    editor_placed and result.status is not PipelineStatus.PASSED_AUTOMATED_CHECKS
+                )
                 # Decision 295 F4: a qualified verifier route attests the count itself;
                 # the editor-placed policy above keeps its own count (no double count).
                 count_attested = (
@@ -961,7 +987,11 @@ class CandidateCoordinator:
                     and not gate_counted
                 ):
                     return self._automatic_exit(
-                        job_id, "G17", PLACEMENT_FINAL_COUNT_REQUIRED, expected_etag=current.etag
+                        job_id,
+                        "G17",
+                        PLACEMENT_FINAL_COUNT_REQUIRED,
+                        expected_etag=current.etag,
+                        extra_reasons=self._count_route_reasons(),
                     )
                 if result.relation_envelopes:
                     return self._store.transition(
@@ -1133,6 +1163,7 @@ class CandidateCoordinator:
                             reason_codes=(
                                 "candidate_accepted_automatically",
                                 *((FINAL_COUNT_VERIFIER_ATTESTED,) if count_attested else ()),
+                                *((COUNT_BASIS_VERIFIER_STATUS,) if count_unqualified else ()),
                                 *result.reason_codes,
                             ),
                         )
@@ -1457,12 +1488,15 @@ class CandidateCoordinator:
             return True
         return authorization_requires_final_count(payload)
 
-    def _editor_placed_counts(self, job_id: str, result: CorrectionPipelineResult) -> bool:
-        """Decisions 291a, 295: an editor-placed ADD has no boxes to count by hand.
+    def _is_editor_placed(self, job_id: str, result: CorrectionPipelineResult) -> bool:
+        """Decisions 291a, 295, 317(1): an editor-placed ADD result, counted in its gate.
 
-        Its count is a mandatory visual requirement inside the result gate, which passes
-        only under ``visual`` with every requirement satisfied; every other outcome ends
-        through G38 or the ordinary exits. A box placement job keeps G17.
+        The count is a mandatory visual requirement inside the result gate, which passes
+        only under ``visual`` with every requirement satisfied. The caller trusts that
+        count only under ``enforcement.editor_placed_add: verifier_status`` (recorded as
+        ``count_basis_verifier_status_unqualified``); under ``qualified_route`` (pre-mortem
+        flaw 2) a passing result still needs the route's attestation (``_count_attested``).
+        A box placement job keeps G17.
         """
 
         decision = result.final_decision
@@ -1475,15 +1509,26 @@ class CandidateCoordinator:
             and not self._is_placement_job(job_id)
         )
 
+    def _count_route_reasons(self) -> tuple[str, ...]:
+        """Why no route could attest the final count, when the route itself rules it out."""
+
+        if self._settings.count_route == "none":
+            return (COUNT_ROUTE_NONE,)
+        if self._settings.automatic_count_pass != "count_verified":
+            return (COUNT_ROUTE_UNQUALIFIED,)
+        return ()
+
     def _count_attested(
         self, route: CandidateRoute, job_id: str, result: CorrectionPipelineResult
     ) -> bool:
         """Decision 295 F4 (R-073): the final count is attested by the verifier itself.
 
-        Fail-closed allowlist: the deployment declares the verifier route qualified
-        (``count_verified``) and holds the verified, passing qualification report of that
-        route, which admits every attested reading (``QualifiedCountRoute.admits``: provider,
-        model, kind revision, qualified maximum; R-073); the result passed with trusted, live,
+        Fail-closed allowlist: the deployment attests through its configured count route
+        (``count_verification.use: attest``, mapped to ``count_verified``; never route
+        ``none``) and holds the verified, passing qualification report of that route kind,
+        which admits every attested reading (``QualifiedCountRoute.admits``: route kind,
+        provider, model, kind revision, qualified maximum, the claim's language set; R-073,
+        R-256); the result passed with trusted, live,
         count-revision evidence
         bound to the retained candidate; the stored plan is not global (the G19/G20
         structure checks skip final-count jobs); every edit that introduces content names
@@ -1497,7 +1542,8 @@ class CandidateCoordinator:
         (``removal_attested``, ``stored_removal_source``, F-A4-1); every edit
         on a ``count`` region that names no COUNT item must be such a bound T2 removal. A
         COUNT item whose text reads as a change ("add two more mugs") attests only under
-        ``relative_count_method: sam_cross_check`` (decision 304): the typed SOURCE count M
+        method B with the SAM source counter (``relative_count_method`` token
+        ``sam_cross_check``, decision 304): the typed SOURCE count M
         of the same call must equal the SAM count the automatic grant stored for its one
         entity, this job and the verified source (``stored_count_source``), at least one,
         and the candidate count must be M plus the change (``relative_attested``); method
@@ -1516,6 +1562,7 @@ class CandidateCoordinator:
         from image_correction.audit_plan import RequirementKind, RequirementStatus
         from image_correction.automatic_review import AUTOMATIC_REVIEWER_ID
         from image_correction.count_observation import attested_match, attested_total
+        from image_correction.count_qualification import CountReading
         from image_correction.count_removal import (
             removal_attested,
             stored_count_bindings,
@@ -1537,7 +1584,12 @@ class CandidateCoordinator:
         )
 
         qualification = self._settings.count_qualification
-        if self._settings.automatic_count_pass != "count_verified" or qualification is None:
+        if (
+            self._settings.automatic_count_pass != "count_verified"
+            or qualification is None
+            or self._settings.count_route == "none"
+            or qualification.route_kind != self._settings.count_route
+        ):
             return False
         decision, visual = result.final_decision, result.visual_report
         # EDIT-BATCHING N1: a pass-level result of a chain is a chain too, so it never
@@ -1699,13 +1751,23 @@ class CandidateCoordinator:
             # R-073: every attested reading lies inside the bound, passing qualification of
             # the route in use: its provider and model, the kind's prompt revision (a total
             # at V04, a relative COUNT or T2 removal at V06) and qualified maximum.
+            # Decision 317(2): each reading carries its stored text and bound entities, so the
+            # claim's language set must be one the report measured.
             readings = [
-                (
-                    "total" if check.requirement_id in texts else "relative",
-                    None if check.count is None else check.count.observed,
+                CountReading(
+                    kind="total" if key in texts else "relative",
+                    observed=None if check.count is None else check.count.observed,
+                    text=(
+                        texts[key]
+                        if key in texts
+                        else relatives[key]
+                        if key in relatives
+                        else removal_texts[key]
+                    ),
+                    entities=bound[key] if key in bound else bindings[key].entities,
                 )
                 for check in visual.payload.checks
-                if check.requirement_id in matched
+                if (key := check.requirement_id) in matched
             ]
             if not qualification.admits(provenance, readings):
                 return False
@@ -2496,8 +2558,14 @@ def candidate_settings_from_runtime(resolved: object) -> CandidateCoordinatorSet
         raise ValueError("correction runtime is not configured")
     service = correction.service
     cloud = correction.cloud_budget
+    from image_correction.count_source import relative_count_method
+
+    block = resolved.settings.count_verification
+    if block is None:
+        raise ValueError("count_verification is not configured")
+    attest = block.use == "attest"
     qualification = None
-    if correction.review.automatic_count_pass == "count_verified":
+    if attest:
         # Verified again at composition: the report may have changed since load (R-073).
         from image_correction.count_qualification import CountQualificationError, verified_route
 
@@ -2521,13 +2589,15 @@ def candidate_settings_from_runtime(resolved: object) -> CandidateCoordinatorSet
         max_gpu_workers=resolved.settings.execution.max_gpu_workers,
         allow_global_edit=resolved.settings.policy.allow_global_edit,
         automatic_global_pass=correction.review.automatic_global_pass,
-        automatic_count_pass=correction.review.automatic_count_pass,
+        automatic_count_pass="count_verified" if attest else None,
+        count_route=block.route,
+        editor_placed_count=block.enforcement.editor_placed_add,
         placement_fallback=(
             "primary_only"
             if correction.review.automatic_add is None
             else correction.review.automatic_add.placement_fallback
         ),
-        relative_count_method=correction.review.relative_count_method,
+        relative_count_method=relative_count_method(block),
         count_qualification=qualification,
     )
 

@@ -270,3 +270,121 @@ Handoff: design revision 2 (decisions 316, 317); design only; no code, tests or 
 - **Q-N2 (PM default, pending user review):** Claude reads candidates in rank order; rows or candidates beyond the configured per-job cap end unverified (never a pass). The per-job cap is a profile value after R3-DAY-CEILING G2, so the user can raise it.
 - **Q-N3:** the configurable Gemini model goes to the N088 G5 task (R3-POLICY-CHOICES), not here. The configurable Claude model stays here (route `claude`).
 - **Q-N4 (PM default, pending user review):** both `sam+vlm` and `sam+claude` agreement pairs are allowed as distinct route identities; the shared VLM translation step is part of the `sam+vlm` identity and its report records `independence_scope` = shared translation; each pair qualifies separately (the end-to-end false-attestation gate measures the dependence). For an English entity no translation call is made.
+
+## Phase 2, attempt 1 (opus-count-routes, implementation)
+
+### PM adoptions of the pre-mortem flaws (2026-10-14)
+
+- Flaw 1: superseded by **decision 318** (user: "Tui nghĩ model vlm ko dịch sai dc đâu nên ko phải vấn đề nha mà server dùng qwen cao mà có phải con qwen 3.5 2B đâu nha"): `sam+vlm` agreement MAY attest non-English claims through the VLM English conversion (no English-only restriction). The translating VLM model and prompt revision are part of the `sam+vlm` identity (the 8 GB 2B and the server's larger Qwen are separate identities, each qualified separately); the report records the shared translation step (`independence_scope`); the 317(2) language scope and the end-to-end qualification still gate attestation. 318 also confirms Q-N2: Claude reads candidates in rank order, beyond the per-job cap = unverified.
+- Flaw 2: with `enforcement.editor_placed_add: qualified_route`, every COUNT row of an editor-placed ADD goes through route admission; `_editor_placed_counts` no longer short-circuits `_count_attested`.
+- Flaw 3: `claim_languages(text, entities)` runs each grammar independently; any reading language outside the passing report = unverified.
+- Flaw 4: runner preflights the whole Claude batch budget, concurrency 1 by default for paid routes, stops on any budget refusal and exits 2 with no report.
+
+### Plan (slices)
+
+- Slice 1 (this attempt first): `count_verification` block + old-key refusal + committed profile migration; `claim_languages`; route identity with `kind`, report `/2` with `/1` read compatibility; `verified_route` kind + language scope; `count_route` runtime object; coordinator (route none / qualify_only / enforcement / Flaw 2); generation enforcement; docs; R-073/R-256.
+- Slice 2: Claude ledger role `count` + trigger `primary_count_route`; Claude and SAM runner routes (+ concept conversion, SAM provenance 0.2, Flaw 4 preflight); agreement combine; production readers for claude/sam/agreement and vlm/claude source counters.
+- Until slice 2 lands, `use: attest` is accepted only for `route: vlm` (others are refused at load by name as not implemented in this build); `qualify_only` and `none` work for every route.
+
+### Progress log (slice 1; working notes, condensed into the handoff)
+
+- Done in src: config block + legacy-key refusal + `count_verification` in the correction standalone sections; `claim_languages`; report `/2` (`/1` read as vlm); `verified_route` kind + language signatures; coordinator `count_route`/`editor_placed_count` (Flaw 2); generation `GenerationCountGate` (+ runtime composition, `count_basis` in summaries); `relative_count_method(block)` in both editor routes and the operator (method B uses `sam.max_count`, `sam.timeout_seconds`); method-comparison labels `count_route`, `relative_count`, `count_enforcement`. `sam.concept_timeout_seconds` removed (slice 2 adds it with the reader).
+- Done in configs: 12 committed profiles migrated (11 via script + qwen-image-2-1 with method unverified); all full profiles load; overlays/fragments fail as before (unrelated `policy.preservation_mode`).
+- Deviation, PM decision pending user review: Flaw 3 literal "any reading language not covered" would make every spaced-digit claim (reads in 9 grammars) unattestable even for an English report; implemented the fail-closed signature rule instead: the claim's exact language set must equal a set the report's trials read in.
+- Findings to report: generation COUNT rows cannot attest until a route is qualified at `GEN_OBSERVATION_VERIFY_V02`. (Withdrawn: the suspected `max_plural_candidates + 1` overflow; both paths clamp to 128 and the SAM parser flags `review_required` at the ceiling.)
+- Decision 320(4) (PM, 2026-10-14): the route also gates automatic ADD COUNT rows (boxes and editor_placed). Boxes already reach G17 -> `_count_attested`; editor-placed: a passing result needs the route under `qualified_route`, a non-passing one keeps its G38 unverified exit (never passes); `_editor_placed_counts` became `_is_editor_placed` + caller enforcement.
+- Test migration done (doubles, 20 files; 9 golden digests re-pinned with pre-change digests in comments). Probe: main-checkout `runs/count-verifier/count-verifier-r3/report-E.json` loads as /1, kind vlm, passed, digest 54a966f1..., 9 language signatures (scratch probe, not a tracked test: runs/ is untracked).
+- Done: `tests/unit/test_count_routes.py` (ATK catalogue), docs, REQUIREMENTS, doctor (`count_verification` route/use/enforcement in its JSON).
+- The focused run found two defects in this change, both fixed and rerun:
+  - The vlm-counter verifier check refused a `qualify_only` profile with another verifier protocol (`test_generation_pipeline_config`). It now applies only under `use: attest`; `route_identity` already refuses to qualify such a verifier.
+  - Both editor routes read request evidence with no correction runtime (`test_openai_images_correction_route`). They pass no method again when `correction` is None, as before.
+- Mutants M3 (coordinator route kind) and M6 (generation gate route) survived. Fixed with `test_a_report_of_another_route_kind_never_attests` and the `other_route` row.
+
+### Fail-closed allowlist invariants (slice 1)
+
+- **INV-1 (attest):** a COUNT row passes automatically only if `count_verification.route != none`, `use == attest`, the bound report loads (digest, set, thresholds, route kind == configured route, identity field by field, recomputed pass) at load and again at composition, and `QualifiedCountRoute.admits` holds: `route_kind == vlm` (the one reader of this build), provider, model, no escalation, kind at its qualified prompt revision, typed total in 1..max, and `claim_languages(text, bound entities)` non-empty and equal to a set in `report_language_sets`. Anything else is not attested (G17 / `count_route_not_attested`).
+- **INV-2 (enforcement):** `qualified_route` has no short cut: generation demotes an unattested satisfied COUNT row to unverifiable; correction (box ADD and editor-placed ADD, decision 320(4)) reaches `_count_attested` for every passing result; a non-passing editor-placed result keeps its G38 unverified exit. `verifier_status` is the only relaxation and every pass through it records `count_basis` (`verifier_status_unqualified`).
+- **INV-3 (config):** the block admits exactly the documented combinations (Hypothesis oracle test); old keys are refused by name; each counter's service is configured; the source counter is never the route or a member; `sam.max_count + 1 <= 128`.
+- **INV-4 (method B):** the SOURCE count is read only by the `sam` counter in this build; `use: attest` with another source counter is refused at load; method A never attests.
+
+### Research evidence (phase 2)
+
+| Question | Source (URL or file plus version, commit or tag) | Read raw or summary | Finding | Class |
+|---|---|---|---|---|
+| Can a reader return every language that reads a claim? | `src/image_correction/count_claims.py` at `12eb1191` (`read_claim` 856-877, `read_change` 1199-1219) | raw | Both union per-grammar readings; split into `_claims_by_language` / `_changes_by_language` so `claim_languages` returns the keys; `read_claim`/`read_change` behaviour unchanged (grammar suites pass) | source-verified |
+| Which language sets do real claims read in? | CPU probe (scratch) over `test_count_claims._CLAIMS` and report-E | raw | Spaced digit claims read in 9 grammars (de en es fr id it pt ru vi); digit + Han noun in all 13; word claims in 1-2 (`en,fr`, `en,pt` cognates in report-E) | experiment |
+| Is report-E still loadable? | main checkout `runs/count-verifier/count-verifier-r3/report-E.json` (read only) | raw | `/1`, kind `vlm`, passed, digest `54a966f1...`, 9 signatures | experiment |
+| SAM candidate ceiling | `sam3_contracts.SamQuery.max_candidates` (le=128); `count_source.py:392-446`; `support_assembly.py:1558-1564` | raw | Both callers clamp `cap + 1` to 128; at the ceiling the parser flags `review_required`; `sam.max_count <= 127` keeps the sentinel inside the protocol | source-verified |
+| Generation prompt revision vs qualified kinds | `observation_verify.py` revisions; `generation_acceptance.py` provenance | raw | Generation calls are `GEN_OBSERVATION_VERIFY_V02`; reports qualify V04 (total) and V06 (relative), so generation never attests until a GEN-revision report exists | source-verified |
+| Claude model pin and prices | `claude_settings.py:252, 293, 423` | raw | `ClaudeEscalationSettings.model_id` is still `Literal["claude-haiku-5-5"]` (decision 315 residual, slice 2); the count route requires `model_id == claude.model_id` and a price row | source-verified |
+
+### Configuration audit (slice 1)
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override or failure test | Retained-literal class |
+|---|---|---|---|---|---|
+| Count route | `count_verification.route` | Literal of 5; required with generation/correction | all 12 profiles: `vlm` | `test_every_route_loads_for_qualification_and_never_attests`; block oracle property | configurable |
+| Attest vs qualify-only | `count_verification.use` | Literal; iff report binding; absent for none | `qualify_only` | `test_a_report_binding_requires_use_attest_and_use_attest_requires_one`; `bound_settings` attest tests | configurable |
+| Qualification thresholds and binding | `count_verification.qualification.*` | existing R-073 validators | 60 / 1 / 0.95 / zero set | `test_a_non_default_threshold_override_reaches_the_runner_and_the_report` | configurable |
+| Generation enforcement | `count_verification.enforcement.generation` | Literal | `qualified_route` | `test_verifier_status_keeps_the_verifiers_status_and_labels_the_basis`, reseed tests | configurable |
+| Editor-placed ADD enforcement | `count_verification.enforcement.editor_placed_add` | Literal | `qualified_route` | `test_an_editor_placed_count_needs_the_route_unless_relaxed`, `test_qualified_route_never_passes_an_unattested_editor_placed_count` | configurable |
+| Relative method and source counter | `count_verification.relative_count.{method,source_counter}` | Literal; counter iff cross_check; never the route or a member | `cross_check` + `sam` (qwen-image-2-1: `unverified`) | `test_a_method_override_reaches_the_coordinator`, `test_an_unknown_method_is_refused_by_the_config` | configurable |
+| SAM count cap | `count_verification.sam.max_count` | 1..127 | 127 | block refusal rows (128, 0) | configurable (bound 127 protocol-bound) |
+| SAM count timeout | `count_verification.sam.timeout_seconds` | (0, 600] | dev 300.0, H200 600.0 | block refusal rows (0, 600.5) | configurable (bound 600 protocol-bound) |
+| Claude counter | `count_verification.claude.{model_id,max_calls_per_job,timeout_seconds}` | pattern; == `claude.model_id`; price row; <= ledger per-job cap | absent | `test_a_counter_needs_its_configured_service`, `test_a_claude_route_needs_a_price_row` | configurable |
+| Agreement members | `count_verification.agreement.members` | two distinct counters; iff route agreement | absent | block refusal rows; `test_an_agreement_route_is_labelled_with_its_members` | configurable |
+| Runner route | `scripts/count_verifier_qualification.py run --route` | choices; must equal configured route | runbook 5a | `test_the_script_runs_the_registered_set_and_prints_the_bound_digest` (`--route sam` refused) | configurable |
+| Coordinator defaults without the runtime mapping | `CandidateCoordinatorSettings.count_route="none"`, `editor_placed_count="qualified_route"` | `__post_init__` | n/a (mapped from the block) | `test_route_none_and_qualify_only_never_attest_an_add_count` | safety-bound |
+| Generation gate without composition | `CLOSED_COUNT_GATE` (qualified_route, none) | dataclass validation | n/a | `test_an_unattested_generation_count_is_unverifiable_never_satisfied[None]` | safety-bound |
+
+Retained literals in the changed path: the route, use, enforcement, method and counter vocabularies and the reason codes (`count_route_not_attested`, `count_route_none`, `count_route_unqualified`, `count_basis_verifier_status_unqualified`) are protocol-bound; `SAM_COUNT_MAX = 127` and `SAM_COUNT_TIMEOUT_MAX = 600.0` protocol-bound (SAM request schema); report schemas `/1`, `/2` protocol-bound; `LEGACY_COUNT_REVIEW_KEYS` protocol-bound (migration refusal); test digests, claims and signatures test-only. No defect-class literal found.
+
+### Handoff (phase 2, attempt 1, slice 1; opus-count-routes, 2026-10-14)
+
+**Result:** slice 1 is implemented and tested. Slice 2 (below) is not started.
+
+- `count_verification` block. Committed profiles are migrated, and old keys are refused by name.
+- Report `/2` with the route `kind`; `/1` reads as `vlm`, and the main-checkout report-E still loads.
+- `claim_languages` language scope.
+- `qualified_route` / `verifier_status` enforcement for generation, box ADD and editor-placed ADD. Decision 320(4): automatic ADD COUNT rows of both flows go through route admission, covered by `test_route_none_and_qualify_only_never_attest_an_add_count` and `test_qualified_route_never_passes_an_unattested_editor_placed_count`.
+- Method A/B with a selectable source counter (only `sam` has a reader).
+- Runner `--route`.
+- Doctor prints the route.
+- Docs, the R-073 amendment, R-253 and R-256.
+
+**Checks** (worktree `.venv`, `test_slot.py`, `-n 2`):
+- `ruff format --check`: `34 files already formatted`.
+- `ruff check`: `All checks passed!`.
+- flake8: clean.
+- mypy `--platform win32` and `--platform linux`: `Success: no issues found in 13 source files`.
+- Focused pytest over 117 files: `9 failed, 7274 passed` (two defects of this change, fixed per the progress log). The failed and changed files were rerun: `574 passed`; after the M3/M6 tests, `test_count_routes` + `test_count_attestation`: `248 passed`.
+- `test_cli.py` (doctor) was in the 574 rerun.
+- Mutants (scratch copy, focused tests, `-n 2`): M1-M11 on the changed lines. M3 and M6 survived, gained tests and were replayed killed; the result is 11/11 killed.
+
+**not_run:**
+- Full suite: worktrees never run it; the Ubuntu CI of the push is canonical.
+- Live qualification of any route: no GPU, network or provider calls allowed.
+- Windows/Ubuntu dispatch: PM-owned.
+- Report-E probe as a tracked test: `runs/` is untracked, so it was a scratch probe only.
+
+**Labels**
+- **Current status:** slice 1 is done, awaiting review. `use: attest` is accepted only for `route: vlm`. Every other route loads with `qualify_only` / `none` and never attests.
+- **What was already done:** everything in Result; the invariants INV-1..INV-4, the research table and the configuration audit above; 20 test files migrated; 9 golden digests re-pinned, with the pre-change digests in comments; the new `tests/unit/test_count_routes.py`.
+- **What the next agent must do:**
+  - **PM, before any local E/B/C run:**
+    - In each local `.local.yaml`, replace `correction.review.automatic_count_pass`, `count_verifier_qualification` and `relative_count_method` with the top-level `count_verification` block. Copy the `configs/services/correction.example.yaml` block; load refuses the old keys.
+    - To bind report-E, set `use: attest` and `qualification.report_path`/`report_sha256` (digest `54a966f15d8a74f10c0eaff801698fb7121791041d90dbb5de39018e16eca462`).
+    - Runbook 5a now passes `--route vlm`.
+  - **PM, user review:** the language-signature deviation. It is logged as "PM decision pending user review" in the progress log and implementation notes.
+  - **Note:** generation COUNT rows stay unverified under `qualified_route` until a report qualifies `GEN_OBSERVATION_VERIFY_V02`.
+  - **Slice 2:**
+    - Claude ledger role `count` and trigger `primary_count_route`.
+    - An approved Claude model list replacing the `ClaudeEscalationSettings.model_id` `Literal` (decision 315 residual), plus the Gemini model.
+    - Claude, SAM and agreement readers and runner routes.
+    - VLM English concept conversion: `SAM_CONCEPT_EN_V01`, `sam.concept_timeout_seconds`, and the 318 translator identity with `independence_scope`.
+    - SAM threshold provenance 0.2.
+    - Flaw 4: batch budget preflight, concurrency 1, exit 2.
+    - `vlm`/`claude` source-counter readers.
+- **What must not be repeated:**
+  - Do not re-probe the SAM `max_count + 1` overflow; it was withdrawn (both callers clamp to 128, and the parser flags `review_required`).
+  - Do not re-pin the 9 golden digests unless the decision bytes change again.
+  - Do not reintroduce `_editor_placed_counts` short-circuiting `_count_attested` (Flaw 2).

@@ -25,6 +25,7 @@ from image_correction.audit_plan import RequirementKind
 from image_correction.config import GenerationCountReseedSettings, GenerationPipelineSettings
 from image_correction.count_observation import CountDirection
 from image_correction.generation_acceptance import (
+    GenerationCountGate,
     count_shortfall_only,
     judge_candidate,
     rank_candidates,
@@ -112,10 +113,16 @@ def count_miss(below: int) -> ScriptedTransport:
     return ScriptedTransport(per_call=per_call)
 
 
+VERIFIER_STATUS_GATE = GenerationCountGate(enforcement="verifier_status", route="vlm")
+
+
 async def run(
     tmp_path: Path, settings: GenerationPipelineSettings, transport: ScriptedTransport, **kw: Any
 ) -> tuple[Any, ScriptedStages]:
     stages = kw.pop("stages", None) or ScriptedStages(settings, transport=transport)
+    # The reseed loop is under test: a satisfied count stands on the verifier's status
+    # (enforcement verifier_status, decision 317(1)) unless the caller passes a gate.
+    stages.count_gate = kw.pop("count_gate", VERIFIER_STATUS_GATE)
     prompt, ledger = kw.pop("source", None) or count_ledger()
     stages.plan_override = PlanOutcome(ledger, None, "qwen", "qwen-planner")
     service, _, _ = make_service(tmp_path, stages, settings=settings, **kw.pop("service", {}))
@@ -194,6 +201,21 @@ async def test_a_first_round_pass_never_reseeds(tmp_path: Path) -> None:
     job, stages = await run(tmp_path, reseed_settings(), count_miss(below=0))
     assert len(_accepted(stages)) == 1 and job.state is GenerationJobState.COMPLETED
     assert job.record["count_reseed"]["stopped"] == "automatic_pass"
+    assert job.record["ranking"][0]["count_basis"] == "verifier_status_unqualified"
+
+
+@pytest.mark.asyncio
+async def test_an_unattested_count_never_passes_and_never_reseeds(tmp_path: Path) -> None:
+    # ATK-AUTH-04, decision 317(1): under the committed qualified_route with no bound report
+    # the shown count is satisfied by the verifier but not attested, so the job ends
+    # completed_unverified; an unattested row is not a count miss, so no round is spent.
+    job, stages = await run(tmp_path, reseed_settings(), count_miss(below=0), count_gate=None)
+    assert len(_accepted(stages)) == 1
+    assert job.state is GenerationJobState.COMPLETED_UNVERIFIED
+    assert job.record["result"]["passed"] is False
+    assert job.record["ranking"][0]["count_basis"] == "qualified_route"
+    assert job.record["ranking"][0]["count_unattested"] == 1
+    assert job.record["count_reseed"]["rounds"] == []
 
 
 @pytest.mark.asyncio

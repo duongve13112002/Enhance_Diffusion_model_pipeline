@@ -129,12 +129,12 @@ Exit codes: 0 done, 1 unfinished or unresolved (rerun to resume), 2 refused (JSO
 
 ## Count-verifier qualification (R-073, decisions 308, 309)
 
-`scripts/count_verifier_qualification.py` qualifies the configured Qwen verifier route for `automatic_count_pass: count_verified` ([rules](../docs/verification.md)):
+`scripts/count_verifier_qualification.py` qualifies the configured count route for `count_verification.use: attest` (R-256; this build qualifies route `vlm`, the Qwen observation-first verifier; [rules](../docs/verification.md)):
 
 `--project-root` goes before or after the subcommand.
 
 - `--project-root <root> digest --set <set.json>` validates a `count-verifier-set/1` file and prints its `set_sha256`, cases and trials; register the digest in the profile only after the user confirms every true count. The zero-digest example is refused.
-- `--project-root <root> run --config <profile> --set <set.json> --output runs/<new>.json --concurrency <1..64> --confirm-live` makes one live verifier call per claim (managed-local servers start on demand and stop at the end), writes the report once and prints its path, `report_sha256`, verdict, images, trials, `measured_request` (`single_count_row`: the representativeness limit), false attestations and bound. Exit 0 passed, 1 failed, 2 refused (nothing written, JSON on stderr). A failed run is evidence too; never rerun it to get a pass.
+- `--project-root <root> run --config <profile> --route <route> --set <set.json> --output runs/<new>.json --concurrency <1..64> --confirm-live` makes one live verifier call per claim (managed-local servers start on demand and stop at the end), refuses (exit 2) a `--route` other than the profile's `count_verification.route`, writes the `/2` report once and prints its path, `report_sha256`, verdict, images, trials, `measured_request` (`single_count_row`: the representativeness limit), false attestations and bound. Exit 0 passed, 1 failed, 2 refused (nothing written, JSON on stderr). A failed run is evidence too; never rerun it to get a pass.
 
 ## CPU default smoke command
 

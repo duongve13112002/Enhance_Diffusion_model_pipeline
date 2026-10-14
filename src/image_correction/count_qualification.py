@@ -1,17 +1,19 @@
-"""Count-verifier qualification (R-073, R-253, R-110; R3-COUNT-VERIFIER-QUAL).
+"""Count-verifier qualification (R-073, R-253, R-256, R-110; R3-COUNT-VERIFIER-QUAL, -ROUTES).
 
-``automatic_count_pass: count_verified`` lets the verifier's own typed count reading skip the
-human final count (decision 295 F4, G17). This module measures that reading on a labelled set
-the user registers, and binds the gate to the measured result.
+``count_verification.use: attest`` lets the configured count route's own typed reading skip
+the human final count (decision 295 F4, G17). This module measures that reading on a labelled
+set the user registers, and binds the gate to the measured result.
 
-Fail-closed allowlist invariant: ``count_verified`` attests a count ONLY when the configured
-verifier route (provider, model, runtime, weights, request parameters and the rendered prompt
-fingerprint) equals the route of a loaded, hash-bound report whose set digest and thresholds
-equal the profile's, whose rows recompute to a passing run-wide verdict, which measured the
-count kind used (``total`` read at V04, ``relative`` at V06), and whose qualified maximum of
-that kind covers the attested total. Anything else (no report, an unreadable or altered
-report, any differing route field, an escalated or other-revision reading, a larger total)
-never attests.
+Fail-closed allowlist invariant: a route attests a count ONLY when the configured route kind
+and identity (for ``vlm``: provider, model, runtime, weights, request parameters and the
+rendered prompt fingerprint) equal the route of a loaded, hash-bound report whose set digest
+and thresholds equal the profile's, whose rows recompute to a passing run-wide verdict, which
+measured the count kind used (``total`` read at V04, ``relative`` at V06), whose qualified
+maximum of that kind covers the attested total, and one of whose trials the claim grammars
+read in exactly the same set of languages as the attested claim (decision 317(2),
+``count_claims.claim_languages``). Anything else (no report, an unreadable or altered report,
+another route kind, any differing route field, an escalated or other-revision reading, a
+larger total, an unread or unmeasured language set) never attests.
 
 - The set (``count-verifier-set/1``) is the user's: per case a SOURCE and a CANDIDATE image
   with their SHA-256 and true counts, the counted entity text, a grammar language and the
@@ -23,9 +25,10 @@ never attests.
   attestation with the F4 functions (``attested_match``; ``relative_attested`` under method B,
   the registered SOURCE count standing in for the SAM count). A false attestation is an
   attested reading of a claim whose total differs from the true count.
-- The report (``count-verifier-qualification/1``) embeds the set, the route identity and the
-  rows; the row flags, the summary with its per-kind breakdown and the verdict are recomputed
-  on load.
+- The report (``count-verifier-qualification/2``) embeds the set, the route identity (its
+  ``kind`` first) and the rows; the row flags, the summary with its per-kind breakdown and the
+  verdict are recomputed on load. A ``/1`` report (before R3-COUNT-ROUTES) stays readable as a
+  ``vlm`` route whose identity is the ``vlm`` part of today's identity.
 - Representativeness limit: each call carries one COUNT row with the claim as the prompt, not
   the production request (ENTITY rows, preservation goals, region scope, references), so the
   measured rate is of that simpler request (``QualificationSummary.measured_request``).
@@ -66,11 +69,12 @@ from image_correction.audit_plan import RequirementKind, RequirementStatus
 from image_correction.config import (
     MAX_COUNT_QUALIFICATION_CASES,
     ConfigurationError,
+    CountRouteKind,
     CountVerifierQualificationSettings,
     RuntimeSettings,
 )
 from image_correction.contracts import FrozenJsonMapping, ImageSize, Sha256Digest
-from image_correction.count_claims import CLAIM_LANGUAGES
+from image_correction.count_claims import CLAIM_LANGUAGES, claim_languages
 from image_correction.count_observation import (
     CountObservation,
     application_change,
@@ -101,7 +105,6 @@ from image_correction.paths import ProjectPathError, ProjectPaths
 from image_correction.preservation_calibration import clopper_pearson_upper
 from image_correction.verification_contracts import (
     VerificationEvidenceSource,
-    VerificationProvenance,
     VerificationReport,
 )
 from image_correction.visual_verifier import (
@@ -114,7 +117,11 @@ from image_correction.visual_verifier import (
 from image_correction.vlm_selection import identity_digest
 
 SET_SCHEMA: Final = "count-verifier-set/1"
-REPORT_SCHEMA: Final = "count-verifier-qualification/1"
+REPORT_SCHEMA: Final = "count-verifier-qualification/2"
+# Protocol-bound: the report before route kinds (R3-COUNT-VERIFIER-QUAL), read as route vlm.
+REPORT_SCHEMA_V1: Final = "count-verifier-qualification/1"
+# Protocol-bound: the route kinds a /2 report may name (``count_verification.route``).
+REPORT_ROUTE_KINDS: Final[tuple[CountRouteKind, ...]] = ("vlm", "claude", "sam", "agreement")
 # Protocol-bound: a set digest of all zeros names no registered set (the example's value).
 UNREGISTERED_SHA256: Final = "0" * 64
 # Protocol-bound parser limits: a set and a report are bounded JSON records.
@@ -433,7 +440,7 @@ def report_bytes_bound(set_document: Mapping[str, Any], trials: Iterable[Trial])
 
 
 def set_digest(count_set: CountVerifierSet) -> str:
-    """The canonical digest the profile pins (``count_verifier_qualification.set_sha256``)."""
+    """The canonical digest the profile pins (``count_verification.qualification.set_sha256``)."""
 
     return identity_digest(count_set.model_dump(mode="json"))
 
@@ -780,7 +787,7 @@ def _same_summary(left: QualificationSummary, right: QualificationSummary) -> bo
 class CountQualificationReport(_Model):
     """Hash-bound qualification evidence of one verifier route on one registered set."""
 
-    schema_version: Literal["count-verifier-qualification/1"]
+    schema_version: Literal["count-verifier-qualification/1", "count-verifier-qualification/2"]
     set_sha256: Sha256Digest
     count_set: CountVerifierSet
     route_sha256: Sha256Digest
@@ -798,6 +805,13 @@ class CountQualificationReport(_Model):
             raise ValueError("set_sha256 differs from the embedded set")
         if identity_digest(deep_thaw(self.route)) != self.route_sha256:
             raise ValueError("route_sha256 differs from the embedded route")
+        # A /2 route names its kind first; a /1 route is the vlm identity without one.
+        kind = self.route.get("kind")
+        if self.schema_version == REPORT_SCHEMA_V1:
+            if kind is not None:
+                raise ValueError("a /1 report route names no kind (it is a vlm route)")
+        elif kind not in REPORT_ROUTE_KINDS or kind not in self.route or len(self.route) != 2:
+            raise ValueError("a /2 report route is {kind, <kind>: identity} of a known kind")
         trials = self.count_set.trials()
         if len(trials) != len(self.rows):
             raise ValueError("rows must be exactly the set's claims, in order (no exclusions)")
@@ -839,8 +853,42 @@ class CountQualificationReport(_Model):
         return self
 
 
+def report_route_kind(report: CountQualificationReport) -> CountRouteKind:
+    """The route kind a report qualified: ``vlm`` for a /1 report, else its named kind."""
+
+    kind = report.route.get("kind", "vlm")
+    for known in REPORT_ROUTE_KINDS:
+        if kind == known:
+            return known
+    # Unreachable for a validated report.
+    raise CountQualificationError("the report names no known route kind")
+
+
+def comparable_route(report: CountQualificationReport) -> dict[str, Any]:
+    """The report route in the current (/2) form, so a /1 vlm report compares field by field."""
+
+    route = deep_thaw(report.route)
+    if report.schema_version == REPORT_SCHEMA_V1:
+        return {"kind": "vlm", "vlm": route}
+    return dict(route)
+
+
+def report_language_sets(report: CountQualificationReport) -> frozenset[frozenset[str]]:
+    """Decision 317(2): the language sets the claim grammars read in the report's trials.
+
+    Recomputed from the embedded set with ``claim_languages``; an attested claim must read in
+    exactly one of these sets (an unread claim reads in none and never attests).
+    """
+
+    return frozenset(
+        languages
+        for trial in report.count_set.trials()
+        if (languages := claim_languages(trial.claim, (trial.entity,)))
+    )
+
+
 def report_digest(report: CountQualificationReport) -> str:
-    """The canonical digest a profile binds (``count_verifier_qualification.report_sha256``)."""
+    """The canonical digest a profile binds (``count_verification.qualification.report_sha256``)."""
 
     return identity_digest(report.model_dump(mode="json"))
 
@@ -891,13 +939,11 @@ def write_report(report: CountQualificationReport, path: Path) -> str:
 
 
 def qualification_settings(settings: RuntimeSettings) -> CountVerifierQualificationSettings:
-    correction = settings.correction
-    block = None if correction is None else correction.review.count_verifier_qualification
-    if block is None:
-        raise CountQualificationError(
-            "correction.review.count_verifier_qualification is not configured"
-        )
-    return block
+    block = settings.count_verification
+    qualification = None if block is None else block.qualification
+    if qualification is None:
+        raise CountQualificationError("count_verification.qualification is not configured")
+    return qualification
 
 
 def thresholds_of(block: CountVerifierQualificationSettings) -> Thresholds:
@@ -1010,10 +1056,32 @@ def _json_list(value: Any) -> Any:
 
 
 def route_identity(settings: RuntimeSettings) -> dict[str, Any]:
-    """Every configured value that changes the count reading, plus the prompt fingerprints.
+    """The configured count route: ``{"kind": <route>, <route>: <identity>}`` (R-256).
 
-    Only the Qwen observation-first route reads typed counts that F4 can attest; claude-api
-    and the full-payload protocol are refused by name.
+    Every configured value that changes the count reading is in the identity. ``none`` has
+    no identity (it never attests). The ``claude``, ``sam`` and ``agreement`` readers are
+    not in this build, so their qualification is refused by name rather than measured
+    with another route's reader.
+    """
+
+    block = settings.count_verification
+    if block is None:
+        raise CountQualificationError("count_verification is not configured")
+    if block.route == "none":
+        raise CountQualificationError("count route none has no identity and never attests")
+    if block.route != "vlm":
+        raise CountQualificationError(
+            f"count route {block.route} cannot be qualified by this build "
+            "(R3-COUNT-ROUTES slice 2: its reader is not implemented)"
+        )
+    return {"kind": "vlm", "vlm": vlm_route_identity(settings)}
+
+
+def vlm_route_identity(settings: RuntimeSettings) -> dict[str, Any]:
+    """The local VLM counter: every value that changes the reading, plus the prompt fingerprints.
+
+    Only the Qwen observation-first verifier reads typed counts that F4 can attest; claude-api
+    (route ``claude``) and the full-payload protocol are refused by name.
     """
 
     selection = settings.verification
@@ -1081,57 +1149,102 @@ class QualifiedKind:
     max_count: int
 
 
+class CallProvenance(Protocol):
+    """The provenance fields admission reads (edit and generation verification reports)."""
+
+    @property
+    def verifier_provider_id(self) -> str: ...
+    @property
+    def verifier_model_id(self) -> str: ...
+    @property
+    def prompt_revision(self) -> str: ...
+    @property
+    def escalation(self) -> object | None: ...
+
+
+@dataclass(frozen=True, slots=True)
+class CountReading:
+    """One attested COUNT reading offered to ``QualifiedCountRoute.admits``.
+
+    ``text`` is the stored requirement text and ``entities`` the recorded texts of the
+    ENTITY items it is bound to; together they give the claim's language set (317(2)).
+    """
+
+    kind: CountKind
+    observed: int | None
+    text: str
+    entities: tuple[str, ...]
+
+
 @dataclass(frozen=True, slots=True)
 class QualifiedCountRoute:
     """The verified, passing qualification of the configured route, held for F4 at use."""
 
     report_sha256: str
     route_sha256: str
+    route_kind: CountRouteKind
     provider_id: str
     model_id: str
     kinds: tuple[QualifiedKind, ...]
+    # Decision 317(2): the claim-grammar language sets the report's trials read in.
+    language_sets: frozenset[frozenset[str]]
 
-    def admits(
-        self, provenance: VerificationProvenance, readings: Iterable[tuple[str, int | None]]
-    ) -> bool:
+    def admits(self, provenance: CallProvenance, readings: Iterable[CountReading]) -> bool:
         """Whether every attested reading lies inside the qualification.
 
-        The call must be the qualified provider and model with no escalation, each reading's
-        kind must be qualified at the call's prompt revision, and its total must be 1 up to
-        the kind's qualified maximum. No reading admits nothing.
+        The route must be the local ``vlm`` route, the call the qualified provider and model
+        with no escalation; each reading's kind must be qualified at the call's prompt
+        revision, its total must be 1 up to the kind's qualified maximum, and its claim must
+        read in exactly a language set the report's trials read in (317(2)). No reading
+        admits nothing.
         """
 
         values = tuple(readings)
         if (
             not values
+            or self.route_kind != "vlm"
             or provenance.verifier_provider_id != self.provider_id
             or provenance.verifier_model_id != self.model_id
             or provenance.escalation is not None
         ):
             return False
         qualified: dict[str, QualifiedKind] = {item.kind: item for item in self.kinds}
-        for kind, observed in values:
-            item = qualified.get(kind)
+        for reading in values:
+            if not isinstance(reading, CountReading):
+                return False
+            item = qualified.get(reading.kind)
+            observed = reading.observed
             if (
                 item is None
                 or provenance.prompt_revision != item.prompt_revision
                 or type(observed) is not int
                 or not 1 <= observed <= item.max_count
+                or not self.language_admitted(reading.text, reading.entities)
             ):
                 return False
         return True
 
+    def language_admitted(self, text: str, entities: tuple[str, ...]) -> bool:
+        """Decision 317(2): the claim reads in exactly a language set the report measured."""
+
+        languages = claim_languages(text, entities)
+        return bool(languages) and languages in self.language_sets
+
 
 def verified_route(settings: RuntimeSettings, project_paths: ProjectPaths) -> QualifiedCountRoute:
-    """Load and check the bound report of ``count_verified``; refuse by name otherwise.
+    """Load and check the bound report of ``use: attest``; refuse by name otherwise.
 
     The report digest must equal ``report_sha256``, its set and thresholds the profile's,
-    its route the configured route field by field, and its recomputed verdict must pass.
+    its route kind the configured route, its route the configured route field by field, and
+    its recomputed verdict must pass.
     """
 
+    count_block = settings.count_verification
+    if count_block is None or count_block.use != "attest":
+        raise CountQualificationError("count_verification use attest is not configured")
     block = qualification_settings(settings)
     if block.report_path is None or block.report_sha256 is None:
-        raise CountQualificationError("count_verified needs report_path and report_sha256")
+        raise CountQualificationError("use attest needs report_path and report_sha256")
     if block.set_sha256 == UNREGISTERED_SHA256:
         raise CountQualificationError("set_sha256 is not registered (all zeros)")
     try:
@@ -1145,7 +1258,12 @@ def verified_route(settings: RuntimeSettings, project_paths: ProjectPaths) -> Qu
         raise CountQualificationError("the report was measured on another set than set_sha256")
     if report.thresholds != thresholds_of(block):
         raise CountQualificationError("the report thresholds differ from the profile's")
-    differing = route_differences(deep_thaw(report.route), route_identity(settings))
+    kind = report_route_kind(report)
+    if kind != count_block.route:
+        raise CountQualificationError(
+            f"the report qualified route {kind}, not the configured route {count_block.route}"
+        )
+    differing = route_differences(comparable_route(report), route_identity(settings))
     if differing:
         raise CountQualificationError(
             "the report route differs from the configured route: " + ", ".join(differing)
@@ -1155,6 +1273,7 @@ def verified_route(settings: RuntimeSettings, project_paths: ProjectPaths) -> Qu
     return QualifiedCountRoute(
         report_sha256=block.report_sha256,
         route_sha256=report.route_sha256,
+        route_kind=kind,
         provider_id=settings.verification.provider_id,
         model_id=settings.verification.model_id,
         kinds=tuple(
@@ -1163,6 +1282,7 @@ def verified_route(settings: RuntimeSettings, project_paths: ProjectPaths) -> Qu
             )
             for item in report.summary.kinds
         ),
+        language_sets=report_language_sets(report),
     )
 
 
@@ -1365,7 +1485,7 @@ async def run_qualification(
                 project_paths=project_paths,
                 case=cases[trial.case_id],
                 verifier=verifier,
-                verification=route["verification"],
+                verification=route["vlm"]["verification"],
                 max_pixels=max_pixels,
                 clock=clock,
             )
@@ -1382,7 +1502,7 @@ async def run_qualification(
     thresholds = thresholds_of(block)
     summary = summarise(finished, thresholds)
     return CountQualificationReport(
-        schema_version="count-verifier-qualification/1",
+        schema_version="count-verifier-qualification/2",
         set_sha256=block.set_sha256,
         count_set=count_set,
         route_sha256=identity_digest(route),
@@ -1397,12 +1517,15 @@ async def run_qualification(
 
 __all__ = [
     "KIND_REVISIONS",
+    "REPORT_ROUTE_KINDS",
     "REPORT_SCHEMA",
+    "REPORT_SCHEMA_V1",
     "SET_SCHEMA",
     "UNREGISTERED_SHA256",
     "CountCase",
     "CountQualificationError",
     "CountQualificationReport",
+    "CountReading",
     "CountVerifier",
     "CountVerifierSet",
     "KindSummary",
@@ -1413,6 +1536,7 @@ __all__ = [
     "Trial",
     "TrialRow",
     "case_trials",
+    "comparable_route",
     "load_report",
     "load_set",
     "qualification_settings",
@@ -1420,6 +1544,8 @@ __all__ = [
     "read_image",
     "report_bytes_bound",
     "report_digest",
+    "report_language_sets",
+    "report_route_kind",
     "route_differences",
     "route_identity",
     "row_flags",
@@ -1429,5 +1555,6 @@ __all__ = [
     "thresholds_of",
     "trial_request",
     "verified_route",
+    "vlm_route_identity",
     "write_report",
 ]

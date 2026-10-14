@@ -157,8 +157,13 @@ TRACKED = sorted(
 def test_every_tracked_profile_declares_method_b(path: str) -> None:
     # Pre-mortem 4.2: production and example profiles keep the certain default.
     resolved = load_runtime_settings(path, ROOT)
-    assert resolved.settings.correction is not None
-    assert resolved.settings.correction.review.relative_count_method == SAM_CROSS_CHECK
+    block = resolved.settings.count_verification
+    assert block is not None
+    assert (block.relative_count.method, block.relative_count.source_counter) == (
+        "cross_check",
+        "sam",
+    )
+    assert block.sam is not None and block.sam.max_count == 127
     assert candidate_settings_from_runtime(resolved).relative_count_method == SAM_CROSS_CHECK
 
 
@@ -168,7 +173,7 @@ def test_every_profile_declaring_a_method_is_checked() -> None:
         path.relative_to(ROOT).as_posix()
         for path in (ROOT / "configs").rglob("*.yaml")
         if not path.name.endswith(".local.yaml")
-        and "relative_count_method:" in path.read_text(encoding="utf-8")
+        and "method: cross_check" in path.read_text(encoding="utf-8")
     }
     assert declared == set(TRACKED)
 
@@ -176,23 +181,42 @@ def test_every_profile_declaring_a_method_is_checked() -> None:
 def test_the_method_is_required_never_a_hidden_default() -> None:
     # Pre-mortem 4.1: a profile without the key is refused, not given a source default.
     payload = _dev_payload()
-    del payload["correction"]["review"]["relative_count_method"]
-    with pytest.raises(ValidationError, match="relative_count_method"):
+    del payload["count_verification"]["relative_count"]
+    with pytest.raises(ValidationError, match="relative_count"):
+        RuntimeSettings.model_validate(payload)
+    payload = _dev_payload()
+    del payload["count_verification"]["relative_count"]["source_counter"]
+    with pytest.raises(ValidationError, match="source_counter belongs exactly"):
         RuntimeSettings.model_validate(payload)
 
 
-@pytest.mark.parametrize("value", ["", "SAM_CROSS_CHECK", "sam", "verified", None, True, 1])
+@pytest.mark.parametrize(
+    "value",
+    [
+        {"method": ""},
+        {"method": "sam_cross_check"},
+        {"method": "SAM_CROSS_CHECK"},
+        {"method": None},
+        {"method": True},
+        {"method": "unverified", "source_counter": "sam"},
+        {"method": "cross_check", "source_counter": "gemini"},
+        {"method": "cross_check", "source_counter": "vlm"},
+    ],
+)
 def test_an_unknown_method_is_refused_by_the_config(value: Any) -> None:
+    # The last row (ATK-QUANT-06, decision 317(3)): the source counter equals the route.
     payload = _dev_payload()
-    payload["correction"]["review"]["relative_count_method"] = value
-    with pytest.raises(ValidationError, match="relative_count_method"):
+    payload["count_verification"]["relative_count"] = value
+    with pytest.raises(ValidationError, match="relative_count"):
         RuntimeSettings.model_validate(payload)
 
 
 @pytest.mark.parametrize("value", [UNVERIFIED, SAM_CROSS_CHECK])
 def test_a_method_override_reaches_the_coordinator(value: str) -> None:
     payload = _dev_payload()
-    payload["correction"]["review"]["relative_count_method"] = value
+    if value == UNVERIFIED:
+        payload["count_verification"]["relative_count"] = {"method": "unverified"}
+        del payload["count_verification"]["sam"]
     resolved = replace(
         load_runtime_settings("configs/dev.yaml", ROOT),
         settings=RuntimeSettings.model_validate(payload),

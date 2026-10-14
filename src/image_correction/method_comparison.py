@@ -86,16 +86,24 @@ class MethodSetting:
 # it); a variant profile is an evaluation example only.
 METHOD_SETTINGS: Final[tuple[MethodSetting, ...]] = (
     MethodSetting(
-        "relative_count_method",
-        "correction.review.relative_count_method",
-        "sam_cross_check adds one SAM source count per relative COUNT edit; unverified skips "
-        "it and the form always ends unverified (decision 304)",
+        "count_route",
+        "count_verification.route/agreement.members/use",
+        "the count verifier route (vlm, claude, sam, agreement of two members, none) and "
+        "whether its bound "
+        "qualification attests (attest) or the route is declared for qualification only "
+        "(R-256, decisions 313, 316)",
     ),
     MethodSetting(
-        "automatic_count_pass",
-        "correction.review.automatic_count_pass",
-        "count_verified lets a verified COUNT edit pass; completed_unverified_only ends it "
-        "unverified",
+        "relative_count",
+        "count_verification.relative_count.method/source_counter",
+        "cross_check adds one independent SOURCE count per relative COUNT edit; unverified "
+        "skips it and the form always ends unverified (decisions 304, 317(3))",
+    ),
+    MethodSetting(
+        "count_enforcement",
+        "count_verification.enforcement.generation/editor_placed_add",
+        "qualified_route passes a count only through the route; verifier_status trusts the "
+        "verifier's own status (decision 317(1))",
     ),
     MethodSetting(
         "automatic_global_pass",
@@ -177,12 +185,31 @@ def method_labels(settings: RuntimeSettings) -> dict[str, str]:
     generation_correction = None if pipeline is None else pipeline.correction
     reseed = None if pipeline is None else pipeline.count_reseed
     claude = settings.claude
+    count = settings.count_verification
     labels = {
-        "relative_count_method": (
-            ABSENT if correction is None else correction.review.relative_count_method
+        "count_route": (
+            ABSENT
+            if count is None
+            else "".join(
+                (
+                    count.route,
+                    "" if count.agreement is None else f"({'+'.join(count.agreement.members)})",
+                    "" if count.use is None else f":{count.use}",
+                )
+            )
         ),
-        "automatic_count_pass": (
-            ABSENT if correction is None else _text(correction.review.automatic_count_pass)
+        "relative_count": (
+            ABSENT
+            if count is None
+            else count.relative_count.method
+            if count.relative_count.source_counter is None
+            else f"{count.relative_count.method}:{count.relative_count.source_counter}"
+        ),
+        "count_enforcement": (
+            ABSENT
+            if count is None
+            else f"generation:{count.enforcement.generation}"
+            f",editor_placed_add:{count.enforcement.editor_placed_add}"
         ),
         "automatic_global_pass": (
             ABSENT if correction is None else _text(correction.review.automatic_global_pass)

@@ -589,6 +589,21 @@ def _doctor(project_root: Path, config_path: Path) -> int:
         print(json.dumps({"status": "failed", "reason": "configuration_or_environment"}))
         return 2
 
+    # R-256: show which count route attests COUNT rows; a report binding was already
+    # re-verified by the load above.
+    count = resolved.settings.count_verification
+    count_route = (
+        None
+        if count is None
+        else {
+            "route": count.route,
+            "use": count.use,
+            "enforcement": {
+                "generation": count.enforcement.generation,
+                "editor_placed_add": count.enforcement.editor_placed_add,
+            },
+        }
+    )
     print(
         json.dumps(
             {
@@ -599,6 +614,7 @@ def _doctor(project_root: Path, config_path: Path) -> int:
                 "managed_paths_valid": True,
                 "credential_values_checked": False,
                 "models_loaded": False,
+                "count_verification": count_route,
             },
             sort_keys=True,
         )
