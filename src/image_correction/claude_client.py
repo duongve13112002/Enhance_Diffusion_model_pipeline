@@ -42,6 +42,7 @@ from image_correction.claude_settings import (
     ClaudeCallRole,
     ClaudeEscalationTrigger,
     ClaudeSettings,
+    escalation_label_admitted,
 )
 from image_correction.claude_usd_budget import ClaudeUsdCall
 from image_correction.immutables import deep_freeze
@@ -580,7 +581,7 @@ class ClaudeStageClient:
                 image,
                 model,
                 len(request.images),
-                spatial_evidence=request.role in {"audit", "verification"},
+                spatial_evidence=request.role in {"audit", "verification", "count"},
             )
             blocks.extend(({"type": "text", "text": f"IMAGE_LABEL: {image.label}"}, block))
             manifests.append(manifest)
@@ -682,6 +683,11 @@ class ClaudeStageClient:
             )
         if escalation is not None and not isinstance(escalation, ClaudeEscalationTicket):
             raise ClaudeSetupError("Claude escalation ticket is invalid")
+        # CR6: the count role only under its primary-route label, that label only for it.
+        if escalation is not None and not escalation_label_admitted(
+            request.role, escalation.trigger
+        ):
+            raise ClaudeSetupError("Claude escalation label does not admit the call role")
         kwargs, receipt = await run_non_abandonable_thread(
             lambda: self.prepare(request, escalation=escalation is not None)
         )

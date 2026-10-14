@@ -388,3 +388,113 @@ Retained literals in the changed path: the route, use, enforcement, method and c
   - Do not re-probe the SAM `max_count + 1` overflow; it was withdrawn (both callers clamp to 128, and the parser flags `review_required`).
   - Do not re-pin the 9 golden digests unless the decision bytes change again.
   - Do not reintroduce `_editor_placed_counts` short-circuiting `_count_attested` (Flaw 2).
+
+
+## Phase 2, attempt 1, slice 2a: the Claude count route (opus-count-routes, 2026-10-14)
+
+### Fail-closed allowlist invariants (slice 2a)
+
+- **INV-5 (label, CR6):** a Claude call is ledger role `count` exactly when its label is `primary_count_route` (`escalation_label_admitted`). The pairing is refused before reservation in `ClaudeStageClient.complete`, in `ClaudeEscalationController.complete` and in `ClaudeCallLedger.settle`. Neither decision-236 trigger routes the count role (`per_request`, `window_route`).
+- **INV-6 (model):** the client, escalation and count models are each in `claude.approved_model_ids` and priced; the count model equals `claude.model_id`; a claude counter needs escalation with `roles.count` (cap: the shared escalation budget); `roles.count` with no claude counter is refused.
+- **INV-7 (paid batch, Flaw 4):** the runner prices every trial from its own rendered request and runs only if `escalation_batch_capacity` admits the whole batch (day calls left >= calls, no API-error stop, USD guard at the summed worst case). Each reservation checks again. A refused call raises `ClaudeCountBudgetRefusedError` (a `CountRouteStopError`), and the run ends with no report.
+- **INV-8 (attest scope):** `use: attest` loads only for routes in `COUNT_ATTEST_READER_ROUTES = {vlm}`; route `claude` is qualify-only until its production reader lands.
+
+### Research evidence (slice 2a)
+
+| Question | Source (file plus commit) | Read raw or summary | Finding | Class |
+|---|---|---|---|---|
+| Can the preflight reuse the reservation rules? | `claude_call_ledger.py` `reserve_escalation` at `a2881068` (lines 380-454) | raw | Day count and error stop are single SQL counts over `_SPEND_STATES` / `_ERROR_HELD_STATES` in the rolling window; `escalation_batch_capacity` runs the same queries in one transaction, plus `_usd_spends` and `evaluate_usd` with the summed worst case | source-verified |
+| Where does each call's worst case come from? | `claude_client.py` `prepare` (545-662), `claude_usd_budget.worst_case_cost` (182) | raw | `prepare` renders and bounds the exact request (`input_tokens_upper_bound`) with no credential or I/O; worst case = bound + `max_output_tokens` at the price row | source-verified |
+| How does a budget refusal surface? | `claude_client.py` 817-829; `test_the_reader_raises_the_budget_stop_with_its_code` | raw plus experiment | `PlannerProviderError` with `escalation_failure_code` BUDGET_EXHAUSTED / USD_BUDGET_EXHAUSTED, chained under `VisualVerifierError`; `budget_refusal` walks the chain | experiment (CPU double) |
+| Claude provenance revision | `verification_contracts.py` 504-510; `claude_runtime.verified_claude_runtime_revision` | raw | Claude provenance must bind `anthropic-1.12.1`; the installed SDK is checked before use | source-verified |
+| Decision 321 numbers | PM msg (run-only profile, day cap 270, 75 in window, 190 trials) | summary | 270 - 75 = 195 >= 190; tested at the ledger and through the runner | user/PM decision |
+
+### Configuration audit (slice 2a)
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override or failure test | Retained-literal class |
+|---|---|---|---|---|---|
+| Approved Claude models | `claude.approved_model_ids` | tuple, at least 1, Claude id pattern, unique; client and escalation model members | all 6 Claude profiles: `[claude-haiku-5-5]` | `test_approved_model_ids_override_and_refusals` (sonnet approved) | configurable |
+| Escalation model | `claude.escalation.model_id` | pattern; approved; equals `claude.model_id` when enabled | `claude-haiku-5-5` | `test_an_approved_escalation_model_override`; refusal-only rows | configurable |
+| Count role | `claude.escalation.roles.count.enabled` | StrictBool; exactly when a claude counter exists | `false` everywhere | switch row; `test_a_claude_counter_needs_the_labelled_count_budget`, `test_the_count_role_without_a_claude_counter_is_refused`, `test_every_claude_counter_spends_the_count_budget`, `test_a_count_only_escalation_needs_no_fallback_trigger` | configurable |
+| Count model, per-job cap, timeout | `count_verification.claude.*` | equals `claude.model_id` (so approved and priced); cap <= escalation per-job cap | absent | `test_the_count_model_must_be_the_approved_client_model`, slice-1 rows | configurable |
+| Day caps for the official run (321) | `claude.escalation.budget.max_calls_per_day`, `max_calls_per_key_per_day` (merged 321/322 fields, no duplicate) | existing | run-only profile copy (runbook 5a) | `test_a_190_call_batch_fits_a_270_day_cap_with_75_spent_and_is_refused_when_short`, `test_the_runner_refuses_a_short_budget_before_the_first_call` | configurable |
+| Rolling window | `claude.ledger.escalation_window_seconds` | existing | 86400 | the 190 test advances the clock past it | configurable |
+| Runner concurrency | `run --concurrency` | 1..64; required for `vlm`; default 1 for `claude` | runbook 5a | `test_a_local_route_still_names_its_concurrency`, `test_the_script_runs_claude_one_call_at_a_time_after_its_preflight` | configurable (default 1: safety-bound, Flaw 4) |
+
+Retained literals in the changed path:
+- **Protocol-bound:**
+  - `CLAUDE_COUNT_ROLE` `count` and `CLAUDE_COUNT_TRIGGER` `primary_count_route` (ledger vocabulary);
+  - `CLAUDE_COUNT_PROTOCOL` / the route `protocol` `observation_first_v1` (the only typed-count protocol);
+  - `CLAUDE_ROUTE_FIELDS` (identity schema);
+  - `_ESCALATION_CALL_PREFIXES`;
+  - the Claude model-id pattern;
+  - `COUNT_ATTEST_READER_ROUTES` (build capability);
+  - the refusal labels `api_error_stop` / `day_calls_short`;
+  - the runner job id `count-qual.<set12>.<request_id>` (ledger identifier, one job per trial).
+- **Safety-bound:** the role/label pairing; the default concurrency 1 for a paid route.
+- **Test-only:** 190/270/75, the tight USD credits and the doubles.
+- **Defect:** none.
+
+### Handoff (slice 2a; opus-count-routes, 2026-10-14)
+
+**Result:** sub-slice 2a is done. This covers the Claude count route for qualification:
+- the approved model list (316(3), replacing the escalation `model_id` Literal);
+- the ledger role `count` and label `primary_count_route` (318(1));
+- the Claude route identity and reader;
+- the Flaw-4 whole-batch preflight, concurrency 1 by default, and stop/exit 2;
+- decision 321 shown at the ledger and runner level;
+- `use: attest` limited to `vlm` at load.
+
+Decision 318(1) rank-order reading in production jobs is not done (see below). Two other changes:
+- Removed two unreachable checks (the claude counter's `allow_cloud` and price-row checks; general validators already enforce both; found by mutant M7).
+- PM test_config conflict: the count validator now runs after `require_configured_qwen_profile`, so `vision profile` names the general check first.
+
+**Checks** (`.venv`, `test_slot.py`, `-n 2`, CPU):
+- `ruff format --check`: `18 files already formatted`.
+- `ruff check`: `All checks passed!`.
+- flake8: clean.
+- mypy win32/linux: `Success: no issues found in 11 source files`.
+- pytest:
+  - Claude + count + config files: `13 failed, 2775 passed` (intended changes; tests migrated).
+  - 206 further affected files: `6 failed, 15094 passed, 63 skipped, 4 errors`:
+    - 2 golden pins re-pinned, pre-change digests in comments;
+    - `test_verifier_select` vision-less profile given route `none`;
+    - knowledge hash-seed subprocess timeout under load, passed on rerun;
+    - the 4 errors are `tests/fixtures/precision_*_probe.py`, collected only because they were passed explicitly.
+  - Reruns: focused 6 files `756 passed`; the failed files `261 passed`; the new `tests/unit/test_claude_count_route.py` is included.
+- Mutants (scratch copy, focused tests):
+  - M1-M6 and M8-M11 killed (10/10).
+  - M7 was equivalent (unreachable check), and the check was removed.
+  - A first mutant pass was discarded: with xdist `-x` every mutant exited 2 (not classifiable), and a stray command mutated the scratch ledger during M5-M7. The rerun on a fresh copy is the evidence.
+
+**not_run:**
+- Full suite: the Ubuntu CI is canonical.
+- Live Claude qualification: no network or paid calls.
+- Windows/Ubuntu dispatch: PM.
+
+**Labels**
+- **Current status:**
+  - Slice 2a awaits review.
+  - Route `claude` can be qualified by `scripts/count_verifier_qualification.py run --route claude` from a profile with `roles.count` on.
+  - No job attests through it yet.
+- **What was already done:** everything in Result and the tables above; 6 profiles migrated (`approved_model_ids`, `roles.count: false`); docs updated:
+  - configs/README;
+  - verification;
+  - generation-pipeline;
+  - scripts/README;
+  - runbook 5a: the Claude run with the run-only 270 profile;
+  - implementation-notes.
+- **What the next agent must do:**
+  - **PM:**
+    - build the decision-321 run-only profile (route `claude`, the `claude` sub-block, `roles.count: true`, both day caps 270);
+    - reconcile the CLAUDE.md section 10 wording "Claude Haiku 5.5 escalation" with 316(3);
+    - consider the lesson (LESSONS_LEARNED is at its budget): with pytest-xdist `-x`, a first failure exits 2, so classify mutants by the summary line, not the exit code.
+  - **Slice 2 remainder:**
+    - a2: the production Claude reader in correction F4 and generation acceptance, with rank order and the per-job cap `count_verification.claude.max_calls_per_job` (318(1)); a budget refusal becomes an unverified row; then add `claude` to `COUNT_ATTEST_READER_ROUTES`.
+    - b: SAM `SAM_CONCEPT_EN_V01`, `sam.concept_timeout_seconds`, the translator identity (318(2)), provenance thresholds 0.2, and the sam reader and runner.
+    - c: the agreement combine with `independence_scope`.
+    - d: the `vlm`/`claude` method-B source counters (317(3)).
+- **What must not be repeated:**
+  - Do not reintroduce the count-specific `allow_cloud` and price-row checks (unreachable, M7).
+  - Do not re-pin dev/H200 digests again unless profile bytes change.
+  - Do not run mutants with xdist `-x` and exit-code classification.

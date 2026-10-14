@@ -66,6 +66,12 @@ from pydantic import (
 
 from image_correction.add_counts import COUNT_VALUE_MAX
 from image_correction.audit_plan import RequirementKind, RequirementStatus
+from image_correction.claude_settings import (
+    CLAUDE_COUNT_ROLE,
+    CLAUDE_COUNT_TRIGGER,
+    CLAUDE_PROVIDER_ID,
+    CLAUDE_RUNTIME_REVISION,
+)
 from image_correction.config import (
     MAX_COUNT_QUALIFICATION_CASES,
     ConfigurationError,
@@ -193,6 +199,24 @@ ROUTE_VISION_FIELDS: Final = (
     "server_gpu_devices",
     "server_main_gpu",
 )
+# Route identity allowlist of the claude counter: every Claude client setting that changes
+# what the model reads or answers (output budget, thinking, effort, sampling, response format,
+# prompt and image bounds, inference location, the capability snapshot that bounds image
+# normalisation). Budgets, timeouts, retries, the key file and the base URL are plumbing.
+CLAUDE_ROUTE_FIELDS: Final = (
+    "max_output_tokens",
+    "thinking_mode",
+    "thinking_budget_tokens",
+    "thinking_display",
+    "effort",
+    "sampling_temperature",
+    "response_format_mode",
+    "max_prompt_bytes",
+    "max_images",
+    "max_total_image_bytes",
+    "inference_geo",
+    "capability_snapshot_sha256",
+)
 # Protocol-bound fixed probe of the prompt fingerprint: a change to any rendered text changes
 # the fingerprint, and so the route.
 _PROBE_ENTITY: Final = "cups"
@@ -218,6 +242,13 @@ UnitFloat = Annotated[StrictFloat, Field(ge=0.0, le=1.0, allow_inf_nan=False)]
 
 class CountQualificationError(Exception):
     """The set, run or report cannot qualify the route; the message names the precondition."""
+
+
+class CountRouteStopError(Exception):
+    """A route refused a call before dispatch (a paid budget); the run stops with no report.
+
+    Pre-mortem Flaw 4: a refused paid call is never a failed row of a partial report.
+    """
 
 
 class _Model(BaseModel):
@@ -998,11 +1029,13 @@ def trial_request(
     candidate: ImagePayload,
     provider_id: str,
     model_id: str,
+    allow_cloud: bool = False,
 ) -> VisualVerificationRequest:
     """One COUNT row bound to the entity, as the F4 path builds it (``_count_fields``).
 
     A relative row asks the SOURCE count; the registered SOURCE count stands in for the SAM
-    count of method B (out of band, never in the prompt).
+    count of method B (out of band, never in the prompt). ``allow_cloud`` is the claude
+    route's labelled cloud call (R-256); the local routes never set it.
     """
 
     relative = trial_kind == "relative"
@@ -1029,10 +1062,11 @@ def trial_request(
             if relative
             else ()
         ),
+        allow_cloud=allow_cloud,
     )
 
 
-def _prompt_fingerprint(kind: CountKind, model_id: str) -> dict[str, str]:
+def _prompt_fingerprint(kind: CountKind, model_id: str, provider_id: str) -> dict[str, str]:
     request = trial_request(
         request_id=f"probe.{kind}",
         trial_kind=kind,
@@ -1041,7 +1075,7 @@ def _prompt_fingerprint(kind: CountKind, model_id: str) -> dict[str, str]:
         source_total=1,
         source=_payload(_probe_png(0), ImageRole.SOURCE, ImageMediaType.PNG, 1, 1),
         candidate=_payload(_probe_png(255), ImageRole.CANDIDATE, ImageMediaType.PNG, 1, 1),
-        provider_id="qwen",
+        provider_id=provider_id,
         model_id=model_id,
     )
     prompt = observation_prompt(request)
@@ -1059,9 +1093,9 @@ def route_identity(settings: RuntimeSettings) -> dict[str, Any]:
     """The configured count route: ``{"kind": <route>, <route>: <identity>}`` (R-256).
 
     Every configured value that changes the count reading is in the identity. ``none`` has
-    no identity (it never attests). The ``claude``, ``sam`` and ``agreement`` readers are
-    not in this build, so their qualification is refused by name rather than measured
-    with another route's reader.
+    no identity (it never attests). The ``sam`` and ``agreement`` readers are not in this
+    build, so their qualification is refused by name rather than measured with another
+    route's reader.
     """
 
     block = settings.count_verification
@@ -1069,12 +1103,50 @@ def route_identity(settings: RuntimeSettings) -> dict[str, Any]:
         raise CountQualificationError("count_verification is not configured")
     if block.route == "none":
         raise CountQualificationError("count route none has no identity and never attests")
-    if block.route != "vlm":
-        raise CountQualificationError(
-            f"count route {block.route} cannot be qualified by this build "
-            "(R3-COUNT-ROUTES slice 2: its reader is not implemented)"
-        )
-    return {"kind": "vlm", "vlm": vlm_route_identity(settings)}
+    if block.route == "vlm":
+        return {"kind": "vlm", "vlm": vlm_route_identity(settings)}
+    if block.route == "claude":
+        return {"kind": "claude", "claude": claude_route_identity(settings)}
+    raise CountQualificationError(
+        f"count route {block.route} cannot be qualified by this build "
+        "(R3-COUNT-ROUTES slice 2: its reader is not implemented)"
+    )
+
+
+def claude_route_identity(settings: RuntimeSettings) -> dict[str, Any]:
+    """The primary Claude counter (decision 316(3)): provider, the configured model, the
+    pinned SDK revision, the observation-first protocol, the count label, every client
+    setting that changes the reading, and the prompt fingerprints rendered for Claude."""
+
+    block = settings.count_verification
+    claude = settings.claude
+    if block is None or block.claude is None or claude is None:
+        raise CountQualificationError("the claude count counter is not configured")
+    model_id = block.claude.model_id
+    return {
+        "provider_id": CLAUDE_PROVIDER_ID,
+        "model_id": model_id,
+        "runtime_revision": CLAUDE_RUNTIME_REVISION,
+        "protocol": "observation_first_v1",
+        "label": {"role": CLAUDE_COUNT_ROLE, "trigger": CLAUDE_COUNT_TRIGGER},
+        "client": {name: _json_list(getattr(claude, name)) for name in CLAUDE_ROUTE_FIELDS},
+        "prompts": {
+            kind: _prompt_fingerprint(kind, model_id, CLAUDE_PROVIDER_ID)
+            for kind in ("total", "relative")
+        },
+    }
+
+
+def reader_identity(route: Mapping[str, Any]) -> tuple[str, str]:
+    """The provider and model whose call provenance a route's rows must carry."""
+
+    kind = route.get("kind")
+    if kind == "vlm":
+        verification = route["vlm"]["verification"]
+        return str(verification["provider_id"]), str(verification["model_id"])
+    if kind == "claude":
+        return str(route["claude"]["provider_id"]), str(route["claude"]["model_id"])
+    raise CountQualificationError(f"count route {kind} has no single reader in this build")
 
 
 def vlm_route_identity(settings: RuntimeSettings) -> dict[str, Any]:
@@ -1110,7 +1182,8 @@ def vlm_route_identity(settings: RuntimeSettings) -> dict[str, Any]:
         "vision": {name: _json_list(getattr(vision, name)) for name in ROUTE_VISION_FIELDS},
         "request_parameters": parameters,
         "prompts": {
-            kind: _prompt_fingerprint(kind, selection.model_id) for kind in ("total", "relative")
+            kind: _prompt_fingerprint(kind, selection.model_id, selection.provider_id)
+            for kind in ("total", "relative")
         },
     }
 
@@ -1360,34 +1433,25 @@ def _row(
     )
 
 
-async def _run_trial(
+def _trial_request(
     trial: Trial,
     *,
     project_paths: ProjectPaths,
     case: CountCase,
-    verifier: CountVerifier,
-    verification: Mapping[str, Any],
+    reader: tuple[str, str],
+    allow_cloud: bool,
     max_pixels: int,
-    clock: Callable[[], float],
-) -> TrialRow:
-    # Re-read per call: the bytes sent are the bytes just hashed against the registration.
-    source = await asyncio.to_thread(
-        read_image,
-        project_paths,
-        case.source_image,
-        case.source_sha256,
-        ImageRole.SOURCE,
-        max_pixels,
+) -> VisualVerificationRequest:
+    """The request of one trial; the images are re-read, so the bytes sent are the bytes just
+    hashed against the registration."""
+
+    source = read_image(
+        project_paths, case.source_image, case.source_sha256, ImageRole.SOURCE, max_pixels
     )
-    candidate = await asyncio.to_thread(
-        read_image,
-        project_paths,
-        case.candidate_image,
-        case.candidate_sha256,
-        ImageRole.CANDIDATE,
-        max_pixels,
+    candidate = read_image(
+        project_paths, case.candidate_image, case.candidate_sha256, ImageRole.CANDIDATE, max_pixels
     )
-    request = trial_request(
+    return trial_request(
         request_id=f"{trial.case_id}.{trial.index}",
         trial_kind=trial.kind,
         claim=trial.claim,
@@ -1395,8 +1459,31 @@ async def _run_trial(
         source_total=trial.source_total,
         source=source,
         candidate=candidate,
-        provider_id=verification["provider_id"],
-        model_id=verification["model_id"],
+        provider_id=reader[0],
+        model_id=reader[1],
+        allow_cloud=allow_cloud,
+    )
+
+
+async def _run_trial(
+    trial: Trial,
+    *,
+    project_paths: ProjectPaths,
+    case: CountCase,
+    verifier: CountVerifier,
+    reader: tuple[str, str],
+    allow_cloud: bool,
+    max_pixels: int,
+    clock: Callable[[], float],
+) -> TrialRow:
+    request = await asyncio.to_thread(
+        _trial_request,
+        trial,
+        project_paths=project_paths,
+        case=case,
+        reader=reader,
+        allow_cloud=allow_cloud,
+        max_pixels=max_pixels,
     )
     started = clock()
     try:
@@ -1406,8 +1493,8 @@ async def _run_trial(
     latency = clock() - started
     provenance = report.provenance
     if (
-        provenance.verifier_provider_id != verification["provider_id"]
-        or provenance.verifier_model_id != verification["model_id"]
+        provenance.verifier_provider_id != reader[0]
+        or provenance.verifier_model_id != reader[1]
         or provenance.evidence_source is not VerificationEvidenceSource.LIVE_SERVICE
         or provenance.escalation is not None
         or provenance.prompt_revision != KIND_REVISIONS[trial.kind]
@@ -1432,14 +1519,17 @@ async def run_qualification(
     *,
     concurrency: int,
     clock: Callable[[], float] = time.monotonic,
+    preflight: Callable[[tuple[VisualVerificationRequest, ...]], None] | None = None,
 ) -> CountQualificationReport:
     """Run every claim of the registered set once through ``verifier``; build the report.
 
     Refused before any call: no thresholds block, an unregistered or different set digest,
-    an unqualifiable or oversized route, or an image that does not read, hash or decode
-    (an oversized set is already refused when it is validated). Calls run on a
-    dynamic pool of ``concurrency`` workers; a failed call is a failed row (the run cannot
-    pass), and any other error aborts the run without a report.
+    an unqualifiable or oversized route, an image that does not read, hash or decode (an
+    oversized set is already refused when it is validated), or a ``preflight`` refusal of
+    the whole batch of requests (the claude route's budget, pre-mortem Flaw 4). Calls run on
+    a dynamic pool of ``concurrency`` workers; a failed call is a failed row (the run cannot
+    pass); a ``CountRouteStopError`` (a refused paid call) and any other error abort the run
+    without a report.
     """
 
     if type(concurrency) is not int or not 1 <= concurrency <= MAX_CONCURRENCY:
@@ -1473,6 +1563,22 @@ async def run_qualification(
         )
     cases = {case.case_id: case for case in count_set.cases}
     trials = count_set.trials()
+    reader = reader_identity(route)
+    allow_cloud = route["kind"] == "claude"
+    if preflight is not None:
+        preflight(
+            tuple(
+                _trial_request(
+                    trial,
+                    project_paths=project_paths,
+                    case=cases[trial.case_id],
+                    reader=reader,
+                    allow_cloud=allow_cloud,
+                    max_pixels=max_pixels,
+                )
+                for trial in trials
+            )
+        )
     rows: list[TrialRow | None] = [None] * len(trials)
     pending = iter(range(len(trials)))
 
@@ -1485,7 +1591,8 @@ async def run_qualification(
                 project_paths=project_paths,
                 case=cases[trial.case_id],
                 verifier=verifier,
-                verification=route["vlm"]["verification"],
+                reader=reader,
+                allow_cloud=allow_cloud,
                 max_pixels=max_pixels,
                 clock=clock,
             )
@@ -1495,7 +1602,12 @@ async def run_qualification(
             for _ in range(min(concurrency, len(trials))):
                 group.create_task(worker())
     except ExceptionGroup as group:
-        raise group.exceptions[0] from None
+        first = group.exceptions[0]
+        if isinstance(first, CountRouteStopError):
+            raise CountQualificationError(
+                f"the run stopped at a refused route call ({first}); no report is written"
+            ) from None
+        raise first from None
     finished = tuple(row for row in rows if row is not None)
     if len(finished) != len(trials):
         raise CountQualificationError("the run ended before every claim was called")
@@ -1516,6 +1628,7 @@ async def run_qualification(
 
 
 __all__ = [
+    "CLAUDE_ROUTE_FIELDS",
     "KIND_REVISIONS",
     "REPORT_ROUTE_KINDS",
     "REPORT_SCHEMA",
@@ -1526,6 +1639,7 @@ __all__ = [
     "CountQualificationError",
     "CountQualificationReport",
     "CountReading",
+    "CountRouteStopError",
     "CountVerifier",
     "CountVerifierSet",
     "KindSummary",
@@ -1536,12 +1650,14 @@ __all__ = [
     "Trial",
     "TrialRow",
     "case_trials",
+    "claude_route_identity",
     "comparable_route",
     "load_report",
     "load_set",
     "qualification_settings",
     "read_claim",
     "read_image",
+    "reader_identity",
     "report_bytes_bound",
     "report_digest",
     "report_language_sets",

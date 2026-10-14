@@ -3296,3 +3296,11 @@ Decisions 287a, 290, 291, 297a (R-193..R-195, R-235, R-050, R-248). Settings: [R
 - **Method B:** the SAM source count reads `sam.max_count` (<= 127, so the `max_count + 1` sentinel stays inside SAM's 128; at 128 the SAM parser's `review_required` already refused a truncated count) and `sam.timeout_seconds` instead of `support_preview.max_plural_candidates` and `support_timeout_seconds`.
 - **Runner and doctor:** `count_verifier_qualification.py run` requires `--route` equal to the configured route; `doctor` prints the route, `use` and both enforcement keys.
 - Slice 2, audit, mutants: [task](tasks/R3_COUNT_ROUTES_TASK.md).
+
+## 2026-10-14 R3-COUNT-ROUTES slice 2a: the Claude count route (R-256, R-254; decisions 316(3), 318(1), 321; pending PM acceptance)
+
+- **Approved models (316(3), N088 G5):** `claude.approved_model_ids` (required) replaces the escalation `model_id` Literal; the client, escalation and count models must each be approved and priced. Committed profiles: `[claude-haiku-5-5]`, so behaviour is unchanged. The CLAUDE.md section 10 wording "Claude Haiku 5.5 escalation" is the PM's to reconcile with 316(3).
+- **Count role (318(1)):** `claude.escalation.roles.count` with the ledger role `count`, labelled only `primary_count_route`. The pairing (CR6) is refused in the client before reservation, in the controller and in `settle`. The decision-236 triggers never route it, and a count-only escalation needs no trigger. Rejected alternative: a separate count ledger, which would duplicate the decision-321/322 caps.
+- **Attest scope:** `COUNT_ATTEST_READER_ROUTES = {vlm}`; `use: attest` with another route is refused at load until its production reader lands (slice 2a qualifies Claude only).
+- **Flaw 4 preflight:** `ClaudeCallLedger.escalation_batch_capacity` uses the same SQL and windows as `reserve_escalation` plus the USD guard at the summed worst case, each priced from the trial's own rendered request. The runner refuses (exit 2) before the first call; `--concurrency` defaults to 1 for `claude`; a refused call mid-run stops it with no report (`CountRouteStopError`). Decision 321: 190 trials fit a 270 day cap with 75 spent (tested).
+- Audit, mutants, remainder (production Claude reader, SAM, agreement, source counters): [task](tasks/R3_COUNT_ROUTES_TASK.md).

@@ -2321,6 +2321,9 @@ correction:
 claude:
   enabled: true
   model_id: claude-haiku-5-5
+  # Decision 316(3): the approved Claude identities; client, escalation and count models
+  # must each be one of these and have a USD price row.
+  approved_model_ids: [claude-haiku-5-5]
   api_key_file: ./.secrets/claude.api-key
   base_url: null
   request_timeout_seconds: 120.0
@@ -2383,6 +2386,10 @@ claude:
       prompt_enhancement:
         enabled: false
       verification:
+        enabled: false
+      # R-256 primary Claude count route (label primary_count_route); on exactly when
+      # count_verification uses claude.
+      count:
         enabled: false
       audit:
         enabled: false

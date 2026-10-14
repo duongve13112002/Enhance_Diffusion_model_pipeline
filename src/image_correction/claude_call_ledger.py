@@ -16,7 +16,7 @@ import json
 import math
 import re
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import tzinfo
@@ -35,6 +35,7 @@ from image_correction.claude_settings import (
     ClaudeEscalationWindow,
     ClaudeLedgerSettings,
     ClaudeUsdBudget,
+    escalation_label_admitted,
 )
 from image_correction.claude_usd_budget import ClaudeUsdCall, UsdRefusal, UsdSpend, UsdStatus
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
@@ -97,6 +98,38 @@ class ClaudeUsdBudgetExhaustedError(ClaudeBudgetExhaustedError):
     def __init__(self, reason: UsdRefusal) -> None:
         super().__init__()
         self.reason: UsdRefusal = reason
+
+
+@dataclass(frozen=True, slots=True)
+class EscalationBatchCapacity:
+    """The escalation budget against one planned batch (``escalation_batch_capacity``)."""
+
+    calls: int
+    day_calls_left: int
+    api_error_stop: bool
+    usd_worst_case: Fraction
+    usd_refusal: UsdRefusal | None
+
+    @property
+    def refusal(self) -> str | None:
+        """The first closed reason the batch cannot run whole, else ``None``."""
+
+        if self.api_error_stop:
+            return "api_error_stop"
+        if self.day_calls_left < self.calls:
+            return "day_calls_short"
+        return self.usd_refusal
+
+    def as_record(self) -> dict[str, object]:
+        """Content-free read-out (the USD amount as a decimal string)."""
+
+        return {
+            "calls": self.calls,
+            "day_calls_left": self.day_calls_left,
+            "api_error_stop": self.api_error_stop,
+            "usd_worst_case": f"{float(self.usd_worst_case):.6f}",
+            "refusal": self.refusal,
+        }
 
 
 @dataclass(frozen=True, slots=True)
@@ -527,6 +560,57 @@ class ClaudeCallLedger:
             spends, unpriced = self._usd_spends(connection, budget.usd, Fraction(0))
         return usd_budget.evaluate_usd(budget.usd, zone, now, spends, Fraction(0), unpriced)
 
+    def escalation_batch_capacity(
+        self, budget: ClaudeEscalationBudget, calls: Sequence[ClaudeUsdCall]
+    ) -> EscalationBatchCapacity:
+        """Whether the escalation budget admits every call of a planned batch (read-only).
+
+        Pre-mortem Flaw 4: a paid batch (the Claude count qualification) is checked whole
+        before its first call, from the same rows and windows each reservation checks: the
+        rolling-day calls left, the API-error stop and the monthly USD guard priced at the
+        sum of every call's worst case. Each reservation still checks again at dispatch.
+        """
+
+        if (
+            not isinstance(budget, ClaudeEscalationBudget)
+            or not calls
+            or any(not isinstance(call, ClaudeUsdCall) for call in calls)
+        ):
+            raise ClaudeLedgerError()
+        now = self._now()
+        since = now - self._settings.escalation_window_seconds
+        zone = usd_budget.resolve_time_zone(budget.usd.time_zone)
+        total = sum(
+            (
+                usd_budget.worst_case_cost(usd_budget.price_for(budget.usd, call.model_id), call)
+                for call in calls
+            ),
+            Fraction(0),
+        )
+        spend = ",".join("?" for _ in _SPEND_STATES)
+        held = ",".join("?" for _ in _ERROR_HELD_STATES)
+        with self._transaction() as connection:
+            self._check_rows(connection)
+            day_spent = connection.execute(
+                "SELECT COUNT(*) FROM claude_call_reservations WHERE purpose='escalation' "
+                f"AND (reserved_at IS NULL OR reserved_at > ?) AND state IN ({spend})",
+                (since, *_SPEND_STATES),
+            ).fetchone()[0]
+            errors_held = connection.execute(
+                "SELECT COUNT(*) FROM claude_call_reservations WHERE purpose='escalation' "
+                f"AND (reserved_at IS NULL OR reserved_at > ?) AND state IN ({held})",
+                (since, *_ERROR_HELD_STATES),
+            ).fetchone()[0]
+            spends, unpriced = self._usd_spends(connection, budget.usd, total)
+        status = usd_budget.evaluate_usd(budget.usd, zone, now, spends, total, unpriced)
+        return EscalationBatchCapacity(
+            calls=len(calls),
+            day_calls_left=max(0, budget.max_calls_per_day - int(day_spent)),
+            api_error_stop=int(errors_held) >= budget.max_api_errors,
+            usd_worst_case=total,
+            usd_refusal=status.refusal,
+        )
+
     def dispatch(self, reservation: ClaudeReservation) -> None:
         with self._transaction() as connection:
             updated = connection.execute(
@@ -594,8 +678,16 @@ class ClaudeCallLedger:
             if row is None:
                 raise ClaudeLedgerError()
             escalation = row[2] == "escalation"
-            if escalation != ("escalation_trigger" in record) or (
-                state == "no_response" and not escalation
+            if (
+                escalation != ("escalation_trigger" in record)
+                or (state == "no_response" and not escalation)
+                # CR6: a count call settles only under its primary-route label and vice versa.
+                or (
+                    escalation
+                    and not escalation_label_admitted(
+                        reservation.role, str(record["escalation_trigger"])
+                    )
+                )
             ):
                 raise ClaudeLedgerError()
             if row[0] in _TERMINAL_STATES:

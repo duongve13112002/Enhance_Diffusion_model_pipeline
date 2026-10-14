@@ -5536,6 +5536,9 @@ CountEnforcement = Literal["qualified_route", "verifier_status"]
 SAM_COUNT_MAX: Final = 127
 # Protocol-bound: ``SamRequest.timeout_seconds`` accepts at most 600 s.
 SAM_COUNT_TIMEOUT_MAX: Final = 600.0
+# Protocol-bound: the routes whose candidate reading production jobs can make today; another
+# route may be qualified (qualify_only) but not attest until its reader lands.
+COUNT_ATTEST_READER_ROUTES: Final[frozenset[str]] = frozenset({"vlm"})
 LEGACY_COUNT_REVIEW_KEYS: Final = (
     "automatic_count_pass",
     "count_verifier_qualification",
@@ -7527,64 +7530,6 @@ class RuntimeSettings(FrozenConfigModel):
             raise ValueError(LEGACY_GENERATION_MESSAGE)
         return value
 
-    @model_validator(mode="after")
-    def validate_count_verification(self) -> RuntimeSettings:
-        """R-256: the count route block is explicit and its counters are configured.
-
-        A ``vlm`` counter needs a vision profile and, under ``use: attest``, the local
-        observation-first verifier (``verification`` with ``qwen``, observation_first_v1; a
-        Claude verifier is route ``claude``); a ``claude`` counter is the enabled Claude
-        client's own, priced model; a ``sam`` counter needs segmentation and the vision
-        profile of its English-concept call (decision 316(5)).
-        """
-
-        block = self.count_verification
-        if block is None:
-            if self.generation_pipeline is not None or self.correction is not None:
-                raise ValueError(
-                    "count_verification is required with generation_pipeline or correction "
-                    "(route vlm | claude | sam | agreement | none)"
-                )
-            return self
-        counters = {*block.counters()}
-        source = block.source_counter()
-        if source is not None:
-            counters.add(source)
-        if ("vlm" in counters or "sam" in counters) and self.vision is None:
-            raise ValueError("a vlm or sam count counter needs the vision profile")
-        # Only an attesting vlm counter must be the observation-first verifier here; a
-        # qualify_only profile may run another verifier (the runner's route_identity
-        # refuses to qualify it, and nothing attests without a bound report).
-        if (
-            "vlm" in counters
-            and block.use == "attest"
-            and (
-                self.verification.provider_id != "qwen"
-                or self.verification.protocol != "observation_first_v1"
-            )
-        ):
-            raise ValueError(
-                "a vlm count counter is the local qwen observation_first_v1 verifier "
-                "(a Claude verifier is count route claude)"
-            )
-        if "sam" in counters and self.segmentation is None:
-            raise ValueError("a sam count counter needs the segmentation block")
-        if block.claude is not None:
-            claude = self.claude
-            if claude is None or not claude.enabled:
-                raise ValueError("a claude count counter needs the enabled claude block")
-            if block.claude.model_id != claude.model_id:
-                raise ValueError("count_verification.claude.model_id must be claude.model_id")
-            escalation = claude.escalation
-            if block.claude.model_id not in escalation.budget.usd.prices_usd_per_mtok:
-                raise ValueError("the claude count model has no USD price row")
-            if block.claude.max_calls_per_job > escalation.budget.max_calls_per_job:
-                raise ValueError(
-                    "count_verification.claude.max_calls_per_job exceeds the Claude ledger's "
-                    "per-job cap"
-                )
-        return self
-
     def enabled_generation_clients(self) -> list[GenerationClientSettings]:
         """Every registered generator that is enabled, in registry order."""
 
@@ -8178,6 +8123,77 @@ class RuntimeSettings(FrozenConfigModel):
         self._validate_generation_enhancement()
         self._validate_generation_reference_verification()
         self._validate_generation_pipeline_enabled()
+        return self
+
+    # Defined after require_configured_qwen_profile so a missing vision profile is
+    # reported by its general check first; this one names only count-route gaps.
+    @model_validator(mode="after")
+    def validate_count_verification(self) -> RuntimeSettings:
+        """R-256: the count route block is explicit and its counters are configured.
+
+        A ``vlm`` counter needs a vision profile and, under ``use: attest``, the local
+        observation-first verifier (``verification`` with ``qwen``, observation_first_v1; a
+        Claude verifier is route ``claude``); a ``claude`` counter is the enabled Claude
+        client's own, priced model; a ``sam`` counter needs segmentation and the vision
+        profile of its English-concept call (decision 316(5)).
+        """
+
+        block = self.count_verification
+        if block is None:
+            if self.generation_pipeline is not None or self.correction is not None:
+                raise ValueError(
+                    "count_verification is required with generation_pipeline or correction "
+                    "(route vlm | claude | sam | agreement | none)"
+                )
+            return self
+        counters = {*block.counters()}
+        source = block.source_counter()
+        if source is not None:
+            counters.add(source)
+        if ("vlm" in counters or "sam" in counters) and self.vision is None:
+            raise ValueError("a vlm or sam count counter needs the vision profile")
+        # Only an attesting vlm counter must be the observation-first verifier here; a
+        # qualify_only profile may run another verifier (the runner's route_identity
+        # refuses to qualify it, and nothing attests without a bound report).
+        if (
+            "vlm" in counters
+            and block.use == "attest"
+            and (
+                self.verification.provider_id != "qwen"
+                or self.verification.protocol != "observation_first_v1"
+            )
+        ):
+            raise ValueError(
+                "a vlm count counter is the local qwen observation_first_v1 verifier "
+                "(a Claude verifier is count route claude)"
+            )
+        if "sam" in counters and self.segmentation is None:
+            raise ValueError("a sam count counter needs the segmentation block")
+        claude = self.claude
+        count_role = claude is not None and claude.escalation.roles.count.enabled
+        if block.claude is not None:
+            if claude is None or not claude.enabled:
+                raise ValueError("a claude count counter needs the enabled claude block")
+            # Equal to the enabled client model, so ClaudeSettings has already checked it is
+            # approved and priced, and validate_claude_boundary that policy.allow_cloud is on.
+            if block.claude.model_id != claude.model_id:
+                raise ValueError("count_verification.claude.model_id must be claude.model_id")
+            escalation = claude.escalation
+            if not (escalation.enabled and count_role):
+                raise ValueError(
+                    "a claude count counter needs claude.escalation enabled with "
+                    "roles.count (the labelled primary_count_route budget)"
+                )
+            if block.claude.max_calls_per_job > escalation.budget.max_calls_per_job:
+                raise ValueError(
+                    "count_verification.claude.max_calls_per_job exceeds the Claude ledger's "
+                    "per-job cap"
+                )
+        elif count_role:
+            raise ValueError(
+                "claude.escalation.roles.count is on but no count route, agreement member or "
+                "source counter is claude"
+            )
         return self
 
     def _validate_generation_reference_verification(self) -> None:
@@ -9384,6 +9400,12 @@ def _verify_count_qualification(settings: RuntimeSettings, project_paths: Projec
     qualification = block.qualification
     if qualification is None or qualification.report_path is None:
         raise ConfigurationError(f"{label}: use attest requires a bound qualification report")
+    if block.route not in COUNT_ATTEST_READER_ROUTES:
+        # Never a profile that loads as attesting while no job can read its route.
+        raise ConfigurationError(
+            f"{label}: count route {block.route} has no production reader in this build "
+            "(R3-COUNT-ROUTES slice 2); use qualify_only"
+        )
     source = block.source_counter()
     if source is not None and source != "sam":
         # Never mapped to another counter: the attestation would have no source reading.

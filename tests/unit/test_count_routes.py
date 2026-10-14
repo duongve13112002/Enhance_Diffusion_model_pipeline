@@ -90,6 +90,7 @@ QUALIFICATION = {
 ENFORCEMENT = {"generation": "qualified_route", "editor_placed_add": "qualified_route"}
 SAM = {"max_count": SAM_COUNT_MAX, "timeout_seconds": 300.0}
 CLAUDE = {"model_id": "claude-haiku-5-5", "max_calls_per_job": 1, "timeout_seconds": 60.0}
+NO_COUNT_BUDGET = r"needs claude\.escalation enabled with roles\.count"
 
 
 def dev() -> RuntimeSettings:
@@ -268,7 +269,6 @@ def test_an_old_profile_fails_at_load_naming_the_new_block(
 @pytest.mark.parametrize(
     ("profile", "changes", "update", "message"),
     [
-        (DEV, ATTEST, {"verification": {"provider_id": "claude-api"}}, "local qwen observation"),
         (DEV, ATTEST, {"verification": {"protocol": "full_payload_v06"}}, "local qwen observation"),
         (DEV, {}, {"segmentation": None}, "sam count counter needs the segmentation"),
         (DEV, {}, {"vision": None}, "vision profile"),
@@ -284,12 +284,26 @@ def test_a_counter_needs_its_configured_service(
 ) -> None:
     payload = load_runtime_settings(profile, ROOT).settings.model_dump(mode="python")
     payload["count_verification"] = block(**changes)
+    if profile == CLAUDE_PROFILE:
+        count_role_on(payload)
     for section, value in update.items():
         if isinstance(value, dict) and isinstance(payload[section], dict):
             payload[section].update(value)
         else:
             payload[section] = value
     with pytest.raises(ValidationError, match=message):
+        RuntimeSettings.model_validate(payload)
+
+
+def test_an_attesting_vlm_route_refuses_a_claude_verifier() -> None:
+    # A complete Claude verifier profile passes every general check; the vlm count route
+    # still refuses to attest through it (a Claude count is route claude).
+    payload = load_runtime_settings(CLAUDE_PROFILE, ROOT).settings.model_dump(mode="python")
+    payload["count_verification"] = block(**ATTEST)
+    payload["verification"].update(provider_id="claude-api", model_id=payload["claude"]["model_id"])
+    payload["policy"]["allow_cloud"] = True
+    payload["claude"]["roles"]["verification"]["enabled"] = True
+    with pytest.raises(ValidationError, match="local qwen observation"):
         RuntimeSettings.model_validate(payload)
 
 
@@ -304,9 +318,78 @@ def test_a_qualify_only_vlm_route_loads_with_another_verifier_protocol() -> None
     assert loaded.count_verification.use == "qualify_only"
 
 
-def test_a_claude_route_needs_a_price_row() -> None:
+def count_role_on(payload: dict[str, Any]) -> dict[str, Any]:
+    """Enable the labelled ``primary_count_route`` budget role a claude counter needs."""
+
+    payload["claude"]["escalation"]["roles"]["count"]["enabled"] = True
+    return payload
+
+
+def claude_route_payload() -> dict[str, Any]:
     payload = load_runtime_settings(CLAUDE_PROFILE, ROOT).settings.model_dump(mode="python")
     payload["count_verification"] = block(route="claude", claude=CLAUDE)
+    return count_role_on(payload)
+
+
+def test_a_claude_counter_needs_the_labelled_count_budget() -> None:
+    # Decision 318(1): a Claude count call is the labelled role count under the shared
+    # escalation ledger budget, never an unbudgeted evaluation call.
+    payload = claude_route_payload()
+    loaded = RuntimeSettings.model_validate(payload)
+    assert loaded.claude is not None and loaded.claude.escalation.allows("count")
+    payload["claude"]["escalation"]["roles"]["count"]["enabled"] = False
+    with pytest.raises(ValidationError, match=NO_COUNT_BUDGET):
+        RuntimeSettings.model_validate(payload)
+    # Escalation off (an evaluation role keeps Claude itself enabled): the role cannot spend.
+    payload = claude_route_payload()
+    payload["claude"]["escalation"]["enabled"] = False
+    payload["claude"]["roles"]["planner_primary"]["enabled"] = True
+    with pytest.raises(ValidationError, match=r"needs claude\.escalation enabled"):
+        RuntimeSettings.model_validate(payload)
+    payload = claude_route_payload()
+    payload["policy"]["allow_cloud"] = False
+    with pytest.raises(ValidationError, match="allow_cloud"):
+        RuntimeSettings.model_validate(payload)
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {},
+        {"route": "sam", "relative_count": {"method": "unverified"}},
+        {"route": "agreement", "agreement": {"members": ["vlm", "sam"]},
+         "relative_count": {"method": "unverified"}},
+    ],
+)  # fmt: skip
+def test_the_count_role_without_a_claude_counter_is_refused(changes: dict[str, Any]) -> None:
+    # The role opens a budget only a claude counter spends; on without one it is a hidden,
+    # unused cloud permission (section 5), so it is refused by name.
+    payload = load_runtime_settings(CLAUDE_PROFILE, ROOT).settings.model_dump(mode="python")
+    payload["count_verification"] = block(**changes)
+    RuntimeSettings.model_validate(payload)
+    with pytest.raises(ValidationError, match=r"roles\.count is on but no count route"):
+        RuntimeSettings.model_validate(count_role_on(payload))
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"route": "agreement", "agreement": {"members": ["vlm", "claude"]}, "claude": CLAUDE},
+        {"relative_count": {"method": "cross_check", "source_counter": "claude"},
+         "claude": CLAUDE, "sam": None},
+    ],
+)  # fmt: skip
+def test_every_claude_counter_spends_the_count_budget(changes: dict[str, Any]) -> None:
+    # An agreement member or a source counter is a claude counter too: same role, same cap.
+    payload = load_runtime_settings(CLAUDE_PROFILE, ROOT).settings.model_dump(mode="python")
+    payload["count_verification"] = block(**changes)
+    with pytest.raises(ValidationError, match=NO_COUNT_BUDGET):
+        RuntimeSettings.model_validate(payload)
+    assert RuntimeSettings.model_validate(count_role_on(payload)).count_verification is not None
+
+
+def test_a_claude_route_needs_a_price_row() -> None:
+    payload = claude_route_payload()
     assert RuntimeSettings.model_validate(payload).count_verification is not None
     prices = payload["claude"]["escalation"]["budget"]["usd"]["prices_usd_per_mtok"]
     prices["claude-other-1"] = prices.pop("claude-haiku-5-5")
@@ -348,9 +431,12 @@ def test_every_route_loads_for_qualification_and_never_attests(
     ("changes", "message"),
     [
         ({"route": "claude", "claude": CLAUDE},
-         "qualified route vlm, not the configured route claude"),
+         "count route claude has no production reader in this build"),
         ({"route": "sam", "relative_count": {"method": "unverified"}},
-         "count route sam cannot be qualified|qualified route vlm, not the configured route sam"),
+         "count route sam has no production reader in this build"),
+        ({"route": "agreement", "agreement": {"members": ["vlm", "sam"]},
+          "relative_count": {"method": "unverified"}},
+         "count route agreement has no production reader in this build"),
         ({"relative_count": {"method": "cross_check", "source_counter": "claude"},
           "claude": CLAUDE, "sam": None}, "source_counter claude has no reader in this build"),
     ],

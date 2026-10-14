@@ -1,0 +1,257 @@
+"""The primary Claude count route (R-256, decisions 316(3), 318(1); R3-COUNT-ROUTES).
+
+``count_verification.route: claude`` reads a COUNT row with one labelled Claude call: role
+``count``, trigger ``primary_count_route`` (never a decision-236 fallback), the configured,
+approved and priced Claude model, the observation-first protocol (the only one that reads a
+typed count), and a ledger reservation made before dispatch under the shared escalation budget
+(per job, rolling day, API-error stop, monthly USD guard).
+
+Fail-closed: a budget refusal is ``ClaudeCountBudgetRefusedError`` and never a reading; a paid batch
+(the qualification runner) is priced whole before its first call (pre-mortem Flaw 4) and stops
+at any refusal. The reading itself is judged by the same F4 functions as every other route.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+from pathlib import Path
+from typing import TYPE_CHECKING, Final
+
+from image_correction.claude_call_ledger import EscalationBatchCapacity
+from image_correction.claude_escalation import ClaudeEscalationController
+from image_correction.claude_settings import CLAUDE_COUNT_ROLE, CLAUDE_COUNT_TRIGGER
+from image_correction.claude_usd_budget import ClaudeUsdCall
+from image_correction.claude_visual_transport import (
+    ClaudeVisualEscalationBinding,
+    ClaudeVisualVerifierTransport,
+    claude_stage_request,
+)
+from image_correction.count_qualification import CountRouteStopError
+from image_correction.requirement_ledger import PlannerEscalationFailureCode
+from image_correction.requirement_planner import PlannerProviderError
+from image_correction.visual_verifier import (
+    VisualVerificationRequest,
+    VisualVerifier,
+    VisualVerifierError,
+    VisualVerifierSettings,
+)
+
+if TYPE_CHECKING:
+    from image_correction.claude_call_ledger import ClaudeCallLedger
+    from image_correction.claude_client import ClaudeClientFactory
+    from image_correction.config import ResolvedRuntimeSettings, RuntimeSettings
+    from image_correction.secrets import SecretLoader
+    from image_correction.verification_contracts import VerificationReport
+    from image_correction.visual_composition import VisualEvidenceStore
+
+# Protocol-bound: only the observation-first protocol returns a typed count F4 can attest.
+CLAUDE_COUNT_PROTOCOL: Final = "observation_first_v1"
+_BUDGET_CODES: Final = frozenset(
+    {
+        PlannerEscalationFailureCode.BUDGET_EXHAUSTED,
+        PlannerEscalationFailureCode.USD_BUDGET_EXHAUSTED,
+    }
+)
+
+
+class ClaudeCountBudgetRefusedError(CountRouteStopError):
+    """The ledger refused a Claude count call (job, day, error stop or USD); no reading.
+
+    A qualification run stops at it with no report (``CountRouteStopError``, pre-mortem Flaw 4).
+    """
+
+    def __init__(self, code: str) -> None:
+        super().__init__(f"Claude count call refused by the budget: {code}")
+        self.code = code
+
+
+def budget_refusal(error: BaseException) -> str | None:
+    """The closed budget label in ``error``'s cause chain, else ``None``."""
+
+    seen: set[int] = set()
+    current: BaseException | None = error
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, PlannerProviderError):
+            code = current.escalation_failure_code
+            if code in _BUDGET_CODES:
+                assert code is not None
+                return code.value
+        current = current.__cause__ or current.__context__
+    return None
+
+
+def claude_count_verifier_settings(settings: RuntimeSettings) -> VisualVerifierSettings:
+    """The Claude counter's verifier settings, from ``count_verification.claude`` and the
+    validated Claude client profile (bounds, the SDK revision the runtime verified)."""
+
+    from image_correction.claude_runtime import verified_claude_runtime_revision
+
+    block = settings.count_verification
+    claude = settings.claude
+    if block is None or block.claude is None or claude is None:
+        raise ValueError("the claude count counter is not configured")
+    return VisualVerifierSettings(
+        independence_scope=settings.verification.independence_scope,
+        verifier_provider_id="claude-api",
+        verifier_model_id=block.claude.model_id,
+        verifier_runtime_revision=verified_claude_runtime_revision(),
+        protocol=CLAUDE_COUNT_PROTOCOL,
+        timeout_seconds=block.claude.timeout_seconds,
+        max_response_bytes=claude.max_response_bytes,
+        max_prompt_bytes=claude.max_prompt_bytes,
+        max_image_bytes=claude.max_total_image_bytes,
+        max_total_image_bytes=claude.max_total_image_bytes,
+        max_images=claude.max_images,
+    )
+
+
+class ClaudeCountReader:
+    """One labelled Claude count reading per request (``VisualVerifier.verify_live`` shape).
+
+    ``job_id_of`` names the ledger job of a request, so the per-job cap holds per job. A
+    budget refusal raises ``ClaudeCountBudgetRefusedError``; every other failure is the
+    verifier's ``VisualVerifierError`` (no reading).
+    """
+
+    def __init__(
+        self,
+        controller: ClaudeEscalationController,
+        *,
+        project_root: Path,
+        settings: VisualVerifierSettings,
+        evidence_store: VisualEvidenceStore,
+        job_id_of: Callable[[VisualVerificationRequest], str],
+    ) -> None:
+        if not controller.allows(CLAUDE_COUNT_ROLE):
+            raise ValueError("the Claude count role is not enabled by the profile")
+        if (
+            settings.verifier_provider_id != "claude-api"
+            or settings.verifier_model_id != controller.model_id
+            or settings.protocol != CLAUDE_COUNT_PROTOCOL
+        ):
+            raise ValueError("Claude count verifier identity mismatch")
+        self._controller = controller
+        self._root = project_root
+        self._settings = settings
+        self._evidence = evidence_store
+        self._job_id_of = job_id_of
+
+    @property
+    def settings(self) -> VisualVerifierSettings:
+        return self._settings
+
+    def _binding(self, request: VisualVerificationRequest) -> ClaudeVisualEscalationBinding:
+        return ClaudeVisualEscalationBinding(
+            self._controller, self._job_id_of(request), CLAUDE_COUNT_TRIGGER, CLAUDE_COUNT_ROLE
+        )
+
+    async def verify_live(
+        self, request: VisualVerificationRequest, *, deadline_monotonic: float | None = None
+    ) -> VerificationReport:
+        transport = ClaudeVisualVerifierTransport(
+            self._controller.client,
+            self._evidence,
+            allow_cloud=True,
+            escalation=self._binding(request),
+        )
+        try:
+            verifier = VisualVerifier(self._root, self._settings, transport)
+            return await verifier.verify_live(request, deadline_monotonic=deadline_monotonic)
+        except VisualVerifierError as error:
+            code = budget_refusal(error)
+            if code is not None:
+                raise ClaudeCountBudgetRefusedError(code) from None
+            raise
+        finally:
+            transport.close()
+
+    def usd_calls(self, requests: Sequence[VisualVerificationRequest]) -> list[ClaudeUsdCall]:
+        """The worst-case USD bound of each request, from exactly the request it would send.
+
+        Local only: renders the observation call, normalises its images and bounds its
+        tokens (``ClaudeStageClient.prepare``); no credential is read and nothing is sent.
+        """
+
+        client = self._controller.client
+        verifier = VisualVerifier(
+            self._root,
+            self._settings,
+            ClaudeVisualVerifierTransport(client, self._evidence, allow_cloud=True),
+        )
+        calls: list[ClaudeUsdCall] = []
+        for request in requests:
+            stage = claude_stage_request(
+                verifier.build_observation_call(request), self._binding(request)
+            )
+            _, receipt = client.prepare(stage, escalation=True)
+            upper = receipt["input_tokens_upper_bound"]
+            if type(upper) is not int:
+                raise ValueError("Claude request has no input token bound")
+            calls.append(
+                ClaudeUsdCall(
+                    client.settings.model_id,
+                    upper,
+                    client.settings.max_output_tokens,
+                    client.settings.inference_geo == "us",
+                )
+            )
+        return calls
+
+    def batch_capacity(
+        self, requests: Sequence[VisualVerificationRequest]
+    ) -> EscalationBatchCapacity:
+        """Pre-mortem Flaw 4: the escalation budget against every request of a paid batch."""
+
+        return self._controller.ledger.escalation_batch_capacity(
+            self._controller.client.settings.escalation.budget, self.usd_calls(requests)
+        )
+
+
+def claude_count_reader_from_settings(
+    resolved: ResolvedRuntimeSettings,
+    *,
+    job_id_of: Callable[[VisualVerificationRequest], str],
+    evidence_store: VisualEvidenceStore | None = None,
+    client_factory: ClaudeClientFactory | None = None,
+    secret_loader: SecretLoader | None = None,
+    ledger: ClaudeCallLedger | None = None,
+) -> ClaudeCountReader:
+    """Compose the Claude counter of ``count_verification``; refused when it is not configured.
+
+    Inert: no credential is read and no request is sent until a reading.
+    """
+
+    from image_correction.claude_escalation import escalation_controller_from_settings
+    from image_correction.visual_composition import VisualEvidenceStore
+
+    settings = claude_count_verifier_settings(resolved.settings)
+    controller = escalation_controller_from_settings(
+        resolved,
+        CLAUDE_COUNT_ROLE,
+        client_factory=client_factory,
+        secret_loader=secret_loader,
+        ledger=ledger,
+    )
+    if controller is None:
+        raise ValueError(
+            "the claude count route needs policy.allow_cloud, claude.enabled and "
+            "claude.escalation.roles.count"
+        )
+    return ClaudeCountReader(
+        controller,
+        project_root=resolved.project_paths.root,
+        settings=settings,
+        evidence_store=evidence_store or VisualEvidenceStore(),
+        job_id_of=job_id_of,
+    )
+
+
+__all__ = [
+    "CLAUDE_COUNT_PROTOCOL",
+    "ClaudeCountBudgetRefusedError",
+    "ClaudeCountReader",
+    "budget_refusal",
+    "claude_count_reader_from_settings",
+    "claude_count_verifier_settings",
+]

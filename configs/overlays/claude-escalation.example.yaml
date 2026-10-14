@@ -13,6 +13,9 @@ policy:
 claude:
   enabled: true
   model_id: claude-haiku-5-5
+  # Decision 316(3): the approved Claude identities; client, escalation and count models
+  # must each be one of these and have a USD price row.
+  approved_model_ids: [claude-haiku-5-5]
   # Planner replies with thinking can exceed 4096 (decision 294); thinking counts toward it.
   max_output_tokens: 8192
   escalation:
@@ -25,6 +28,10 @@ claude:
         enabled: true
       verification:
         enabled: true
+      # R-256 primary Claude count route (label primary_count_route); on exactly when
+      # count_verification uses claude.
+      count:
+        enabled: false
       # Refused at load until a provider-neutral audit receipt exists (R-093, 202j).
       audit:
         enabled: false

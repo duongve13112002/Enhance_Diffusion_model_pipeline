@@ -27,11 +27,14 @@ from image_correction.claude_client import (
     ClaudeStageRequest,
 )
 from image_correction.claude_settings import (
+    CLAUDE_COUNT_ROLE,
     CLAUDE_ESCALATION_CALL_ROLES,
     CLAUDE_PROVIDER_ID,
     CLAUDE_RUNTIME_REVISION,
     ClaudeCallRole,
     ClaudeEscalationTrigger,
+    ClaudeFallbackTrigger,
+    escalation_label_admitted,
 )
 
 if TYPE_CHECKING:
@@ -75,31 +78,37 @@ class ClaudeEscalationController:
     def client(self) -> ClaudeStageClient:
         return self._client
 
+    @property
+    def ledger(self) -> ClaudeCallLedger:
+        return self._ledger
+
     def allows(self, role: str) -> bool:
         """The role switch is on (audit is never admitted)."""
 
         return self._settings.allows(role)
 
     def per_request(self, role: str) -> bool:
-        """Trigger (a) applies to this role."""
+        """Trigger (a) applies to this role (never to the count role, which is primary)."""
 
-        return self.allows(role) and self._settings.triggers.per_request.enabled
+        return (
+            role != CLAUDE_COUNT_ROLE
+            and self.allows(role)
+            and self._settings.triggers.per_request.enabled
+        )
 
     def repair_attempts(self, role: str) -> int:
         """Strict Claude repairs the per-request trigger allows for this role (0 or 1)."""
 
         return self._settings.triggers.per_request.repair_attempts if self.per_request(role) else 0
 
-    async def window_route(
-        self, job_id: str, role: ClaudeCallRole
-    ) -> ClaudeEscalationTrigger | None:
+    async def window_route(self, job_id: str, role: ClaudeCallRole) -> ClaudeFallbackTrigger | None:
         """Trigger (b): ``failure_rate_window`` when the persisted window routes this job.
 
         A ledger refusal keeps the job local (no cloud call) and is logged without content.
         """
 
         window = self._settings.triggers.failure_rate_window
-        if not self.allows(role) or not window.enabled:
+        if role == CLAUDE_COUNT_ROLE or not self.allows(role) or not window.enabled:
             return None
         try:
             routed = await self._ledger.aroute_escalation_job(job_id, window)
@@ -140,6 +149,8 @@ class ClaudeEscalationController:
     ) -> ClaudeStageCompletion[T]:
         if request.role not in CLAUDE_ESCALATION_CALL_ROLES or not self.allows(request.role):
             raise ClaudeSetupError("Claude escalation role is not admitted by the profile")
+        if not escalation_label_admitted(request.role, trigger):
+            raise ClaudeSetupError("Claude escalation label does not admit the call role")
         ticket = ClaudeEscalationTicket(job_id, trigger)
         return await self._client.complete(request, validator, deadline=deadline, escalation=ticket)
 
@@ -202,7 +213,7 @@ class ClaudeEnhancementClient:
         controller: ClaudeEscalationController,
         *,
         job_id: str,
-        trigger: ClaudeEscalationTrigger,
+        trigger: ClaudeFallbackTrigger,
         deadline: float | None = None,
     ) -> None:
         self._controller = controller
