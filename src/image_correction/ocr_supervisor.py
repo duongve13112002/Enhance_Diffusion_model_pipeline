@@ -273,6 +273,9 @@ class WorkerChild:
         """The next frame of an allowed kind, or the failure it stands for."""
         outcome, payload = self._frames.get()
         if outcome != "frame" or payload is None:
+            # The pump ends a stream with one marker. Put it back so a second waiter on a dead
+            # stream ends too instead of waiting for a marker that never comes again.
+            self._frames.put((outcome, payload))
             raise self._broken()
         try:
             kind = wire.check_envelope(payload, self.generation, kinds | {"error"})
@@ -315,7 +318,14 @@ class WorkerChild:
         return result
 
     def close(self, timeout: float) -> Release:
-        """Ask for a clean shutdown; kill after the deadline. Always ends reaped or stranded."""
+        """Ask for a clean shutdown; kill after the deadline. Always ends reaped or stranded.
+
+        A child that has not finished its handshake is killed, never sent ``shutdown``: its
+        handshake thread is still the one reader of the frame queue, and a second reader would
+        compete for the single end-of-stream marker the kill produces.
+        """
+        if self.worker_pid is None:
+            return self.kill_release(timeout)
         timer = self._watchdog(timeout)
         allocator = reserved = -1
         reported = False
@@ -603,11 +613,14 @@ class OcrSupervisor:
             del self._children[slot]
         if not await asyncio.to_thread(child.kill):
             self._stranded.append(child)
-            self._retired += 1
+            self._retire_slot_locked()
             return
         async with self._lock:
-            if not self._started or self._stranded or self._launch is None:
+            if not self._started or self._launch is None:
                 self._retired += 1
+                return
+            if self._stranded:
+                self._retire_slot_locked()
                 return
             try:
                 successor = self._spawn(child.spec)
@@ -631,18 +644,22 @@ class OcrSupervisor:
     def _retire_slot_locked(self) -> None:
         """Count a slot that cannot be restored; with none left the instance gives up cleanly.
 
-        No slot means nothing can ever serve: the lease goes back at once (every child is
-        reaped here, or the strand keeps it), the instance reports ``failed`` and every request
+        No slot means nothing can ever serve: the instance reports ``failed`` and every request
         is refused by name; queued waiters are woken instead of running into their deadline.
+        The lease goes back at once when every child is reaped; a child that could not be
+        reaped keeps it (``cleanup_failed``), since the device may still be in use.
         """
         self._retired += 1
-        if self._retired < self._settings.resources.worker_count or self._stranded:
+        if not self._started or self._retired < self._settings.resources.worker_count:
             return
         self._started = False
         self._launch = None
-        self._failure = "reader_failed"
         self._drain_idle()
         self._idle.put_nowait(-1)
+        if self._stranded:
+            self._failure = "cleanup_failed"
+            return
+        self._failure = "reader_failed"
         lease, self._lease = self._lease, None
         if lease is not None:
             try:
@@ -681,7 +698,8 @@ class OcrSupervisor:
         self._drain_idle()
         self._idle.put_nowait(-1)  # wakes any waiter for a slot; the next start drains it
         timeout = self._settings.worker_close_timeout_seconds
-        # A child inside a batch cannot answer a shutdown frame: it is killed, not closed.
+        # A child inside a batch cannot answer a shutdown frame: it is killed, not closed (so is
+        # a child still in its handshake, which ``WorkerChild.close`` does by itself).
         evidence.releases = list(
             await asyncio.gather(
                 *(

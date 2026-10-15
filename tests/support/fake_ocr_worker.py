@@ -4,7 +4,8 @@ Runs the real ``ocr_worker_core.serve`` frame loop with a scripted adapter, load
 the production worker scripts load it. The adapter behaviour is chosen by
 ``init.config.settings["mode"]``: ``ok`` echoes image sizes, ``hang`` sleeps inside a batch,
 ``crash`` exits inside a batch, ``fail`` raises, ``oom`` reports resource exhaustion and
-``flaky`` fails the first batch then answers (state is per process).
+``flaky`` fails the first batch then answers (state is per process). ``refuse_start`` raises
+at load and ``slow_init`` sleeps inside the load (a cold model load that outlasts a stop).
 """
 
 from __future__ import annotations
@@ -48,6 +49,8 @@ class FakeAdapter:
         self._batches = 0
         if self._mode == "refuse_start":
             raise core.WorkerFailure("setup_refused", "scripted")
+        if self._mode == "slow_init":
+            time.sleep(3600)  # only a kill ends it
 
     def report(self) -> dict[str, Any]:
         return {"allocated_bytes": 0}

@@ -13,6 +13,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any, cast
@@ -22,12 +23,16 @@ import yaml
 from PIL import Image
 
 from image_correction import ocr_supervisor as sup
-from image_correction.gpu_lease import GpuLeaseTimeoutError
+from image_correction.gpu_lease import GpuLeaseError, GpuLeaseTimeoutError
 from image_correction.ocr_artifacts import VerifiedWeights
 from image_correction.ocr_contracts import OcrError
+from image_correction.ocr_environment import child_environment
 from image_correction.ocr_image import PreparedImage
+from image_correction.ocr_service import OcrService
 from image_correction.ocr_settings import OcrSettings
 from image_correction.paths import ProjectPaths
+from image_correction.sam3_process_ownership import WindowsJob
+from tests.support.fake_ocr_backend import code_of, settings_for, uri
 
 ROOT = Path(__file__).resolve().parents[2]
 FAKE = ROOT / "tests" / "support" / "fake_ocr_worker.py"
@@ -63,20 +68,27 @@ def verified(_: Path, __: Any) -> VerifiedWeights:
 
 @pytest.fixture
 def mode(monkeypatch: pytest.MonkeyPatch) -> Any:
-    """Select the fake worker's behaviour for children started afterwards."""
-    chosen = {"value": "ok"}
+    """Select the fake worker's behaviour for children started afterwards.
+
+    A list gives one behaviour per slot, in slot order (the last one repeats).
+    """
+    chosen: dict[str, Any] = {"value": "ok", "calls": 0}
     original = sup.worker_init_config
 
     def patched(settings: OcrSettings, components: Any, gpu_id: int | None) -> dict[str, Any]:
         config = original(settings, components, gpu_id)
-        config["settings"] = {**config["settings"], "mode": chosen["value"]}
+        value = chosen["value"]
+        if isinstance(value, list):
+            value = value[min(chosen["calls"], len(value) - 1)]
+            chosen["calls"] += 1
+        config["settings"] = {**config["settings"], "mode": value}
         return config
 
     monkeypatch.setattr(sup, "worker_init_config", patched)
-    monkeypatch.setattr(sup, "child_environment", _environment(sup.child_environment))
+    monkeypatch.setattr(sup, "child_environment", _environment(child_environment))
 
-    def select(value: str) -> None:
-        chosen["value"] = value
+    def select(value: str | list[str]) -> None:
+        chosen["value"], chosen["calls"] = value, 0
 
     return select
 
@@ -286,8 +298,6 @@ def cuda_free(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _cpu_env(kwargs: dict[str, Any]) -> dict[str, str]:
-    from image_correction.ocr_environment import child_environment
-
     return child_environment(**{**kwargs, "cuda": False})
 
 
@@ -450,7 +460,7 @@ def test_a_lease_that_will_not_release_when_every_slot_is_retired_is_cleanup_fai
         assert lease is not None
 
         def refuse() -> None:
-            raise sup.GpuLeaseError("scripted")
+            raise GpuLeaseError("scripted")
 
         lease.release = refuse  # type: ignore[method-assign]
         with pytest.raises(OcrError):
@@ -505,6 +515,237 @@ def test_a_worker_that_answered_shutdown_with_a_nonzero_figure_still_fails_the_c
         with pytest.raises(OcrError) as caught:
             await supervisor.stop()
         assert caught.value.code == "cleanup_failed"
+
+    asyncio.run(scenario())
+
+
+async def children_loading(
+    supervisor: sup.OcrSupervisor, count: int = 1, settle: float = 1.0
+) -> list[sup.WorkerChild]:
+    """The children a start in progress registered, once their handshake threads are waiting."""
+    async with asyncio.timeout(30.0):
+        while len(supervisor._children) < count:
+            await asyncio.sleep(0.02)
+    children = list(supervisor._children.values())
+    await asyncio.sleep(settle)
+    return children
+
+
+def unblock_and_reap(children: list[sup.WorkerChild]) -> None:
+    """A reader stuck on a frame queue must not outlive a failed assertion."""
+    for child in children:
+        for _ in range(3):
+            child._frames.put(("eof", None))
+        child.kill()
+
+
+def gpu_workers(count: int) -> OcrSettings:
+    base = profile("ocr-surya-dev-8gb")
+    resources = base.resources.model_copy(update={"workers_per_gpu": count})
+    return profile("ocr-surya-dev-8gb", resources=resources.model_dump(mode="python"))
+
+
+def test_cancelling_a_start_in_a_slow_load_ends_every_reader_and_returns_the_lease(
+    tmp_path: Path, mode: Any, cuda_free: None
+) -> None:
+    mode("slow_init")
+
+    async def scenario() -> None:
+        manager = RecordingManager([])
+        supervisor = gpu_supervisor(tmp_path, manager)
+        starting = asyncio.ensure_future(supervisor.start())
+        children = await children_loading(supervisor)
+        try:
+            starting.cancel()
+            _, pending = await asyncio.wait({starting}, timeout=20.0)
+            assert not pending, "the cancelled start never returned"
+            assert starting.cancelled()
+            assert all(child.process.poll() is not None for child in children)
+            assert manager.events == ["acquire", "release"]
+            assert supervisor.snapshot()["state"] == "idle"
+        finally:
+            unblock_and_reap(children)
+
+    asyncio.run(scenario())
+
+
+async def test_service_close_during_a_real_cold_load_is_bounded_and_ends_the_reader(
+    tmp_path: Path, mode: Any
+) -> None:
+    mode("slow_init")
+    # A close timeout far above the bound asserted below: a child sent ``shutdown`` while still
+    # loading would wait for that timeout, so only a kill without ``shutdown`` is fast enough.
+    settings = settings_for(
+        "ocr",
+        api__cleanup_timeout_seconds=0.5,
+        worker_close_timeout_seconds=30.0,
+        worker_start_timeout_seconds=20.0,
+    )
+    supervisor = make(tmp_path, settings)
+    service = OcrService(settings, supervisor)
+    reading = asyncio.ensure_future(service.read([uri()]))
+    children = await children_loading(supervisor)
+    closing = asyncio.ensure_future(service.close())
+    try:
+        _, pending = await asyncio.wait({closing}, timeout=15.0)
+        assert not pending, "close never returned during the load"
+        await closing
+        assert all(child.process.poll() is not None for child in children)
+        assert supervisor.snapshot()["state"] == "idle" and service.state == "closed"
+    finally:
+        unblock_and_reap(children)
+    assert await code_of(reading) in {"service_closed", "request_timeout"}
+
+
+def test_a_two_worker_start_where_one_refuses_while_the_other_loads_fails_bounded(
+    tmp_path: Path, mode: Any, cuda_free: None
+) -> None:
+    mode(["refuse_start", "slow_init"])
+
+    async def scenario() -> None:
+        manager = RecordingManager([])
+        supervisor = make(tmp_path, gpu_workers(2), lease_manager=manager)
+        starting = asyncio.ensure_future(supervisor.start())
+        children = await children_loading(supervisor, count=2, settle=0.2)
+        try:
+            _, pending = await asyncio.wait({starting}, timeout=20.0)
+            assert not pending, "the start never returned while a sibling was still loading"
+            error = starting.exception()
+            assert isinstance(error, OcrError) and error.code == "setup_refused"
+            assert all(child.process.poll() is not None for child in children)
+            assert manager.events == ["acquire", "release"]
+            assert supervisor.snapshot()["state"] == "idle"
+        finally:
+            unblock_and_reap(children)
+
+    asyncio.run(scenario())
+
+
+def test_a_second_waiter_on_a_dead_stream_ends_with_the_first(tmp_path: Path) -> None:
+    child = sup.WorkerChild(
+        sup.WorkerSpec(0, None, {}),
+        [sys.executable, "-c", "import time; time.sleep(600)"],
+        {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+        tmp_path,
+        generation=1,
+        frame_limit=1024,
+    )
+    codes: list[str] = []
+
+    def wait() -> None:
+        try:
+            child._receive(frozenset({"ready"}))
+        except OcrError as error:
+            codes.append(error.code)
+
+    waiters = [threading.Thread(target=wait, daemon=True) for _ in range(2)]
+    try:
+        for waiter in waiters:
+            waiter.start()
+        time.sleep(0.3)
+        assert child.kill()  # one end-of-stream marker, two waiters
+        for waiter in waiters:
+            waiter.join(timeout=10.0)
+        assert not any(waiter.is_alive() for waiter in waiters)
+        assert codes == ["worker_protocol_error"] * 2
+    finally:
+        unblock_and_reap([child])
+
+
+def test_a_worker_outside_the_job_of_its_front_is_refused_and_reaped(
+    tmp_path: Path, mode: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class EmptyJob:
+        def process_ids(self, **_: Any) -> tuple[int, ...]:
+            return ()
+
+        def close(self) -> None:
+            return None
+
+    seen: list[sup.WorkerChild] = []
+    real_handshake = sup.WorkerChild.handshake
+
+    def handshake(self: sup.WorkerChild, timeout: float) -> None:
+        seen.append(self)
+        if self._job is None:  # no Job on this platform: stand one in
+            self._job = cast(Any, EmptyJob())
+        real_handshake(self, timeout)
+
+    if sys.platform == "win32":
+        monkeypatch.setattr(WindowsJob, "process_ids", lambda self, **_: ())
+    monkeypatch.setattr(sup.WorkerChild, "handshake", handshake)
+
+    async def scenario() -> None:
+        supervisor = make(tmp_path)
+        with pytest.raises(OcrError) as caught:
+            await supervisor.start()
+        assert caught.value.code == "worker_protocol_error"
+        assert seen and all(child.process.poll() is not None for child in seen)
+        assert not any(
+            sup.process_alive(child.worker_pid) for child in seen if child.worker_pid is not None
+        )
+        assert supervisor.snapshot()["state"] == "idle"
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("unreapable", [1, 2], ids=["old_worker", "successor"])
+def test_a_strand_that_leaves_no_live_slot_refuses_waiters_by_name_and_keeps_the_lease(
+    tmp_path: Path,
+    mode: Any,
+    cuda_free: None,
+    monkeypatch: pytest.MonkeyPatch,
+    unreapable: int,
+) -> None:
+    mode("crash")
+    real_reap = sup.WorkerChild.reap
+
+    def reap(self: sup.WorkerChild) -> bool:
+        real_reap(self)  # the process really ends; only the proof is withheld
+        return self.generation != unreapable
+
+    monkeypatch.setattr(sup.WorkerChild, "reap", reap)
+
+    async def scenario() -> None:
+        manager = RecordingManager([])
+        supervisor = gpu_supervisor(tmp_path, manager)
+        await supervisor.start()
+        refuse_successors(supervisor)
+        # The second request waits for the only slot: it is refused at once, not at its deadline.
+        outcomes = await asyncio.wait_for(
+            asyncio.gather(run_one(supervisor), run_one(supervisor), return_exceptions=True), 20.0
+        )
+        codes = sorted(cast(OcrError, outcome).code for outcome in outcomes)
+        assert codes == ["cleanup_failed", "worker_protocol_error"]
+        snapshot = supervisor.snapshot()
+        assert (snapshot["state"], snapshot["failure"]) == ("stranded", "cleanup_failed")
+        assert snapshot["lease_held"] and manager.events == ["acquire"]
+        for call in (run_one(supervisor), supervisor.start()):
+            with pytest.raises(OcrError) as caught:
+                await asyncio.wait_for(call, 5.0)
+            assert caught.value.code == "cleanup_failed"
+
+    asyncio.run(scenario())
+
+
+def test_a_slot_not_restored_because_another_child_is_stranded_fails_the_instance_by_name(
+    tmp_path: Path, mode: Any, cuda_free: None
+) -> None:
+    mode("crash")
+
+    async def scenario() -> None:
+        manager = RecordingManager([])
+        supervisor = gpu_supervisor(tmp_path, manager)
+        await supervisor.start()
+        supervisor._stranded.append(supervisor._children[0])  # a child that could not be reaped
+        outcomes = await asyncio.wait_for(
+            asyncio.gather(run_one(supervisor), run_one(supervisor), return_exceptions=True), 20.0
+        )
+        codes = sorted(cast(OcrError, outcome).code for outcome in outcomes)
+        assert codes == ["cleanup_failed", "worker_protocol_error"]
+        snapshot = supervisor.snapshot()
+        assert (snapshot["state"], snapshot["failure"]) == ("stranded", "cleanup_failed")
+        assert snapshot["lease_held"] and manager.events == ["acquire"]
 
     asyncio.run(scenario())
 
