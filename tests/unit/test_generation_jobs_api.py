@@ -35,6 +35,7 @@ from tests.unit.test_generation_pipeline_failures import first_candidate_misses,
 
 ACTOR = "dev-actor"
 KEY = "key-1"
+CONTRACT = "generation-jobs/2"
 
 
 def limits(**updates: Any) -> CorrectionJobsApiLimits:
@@ -73,7 +74,7 @@ def build_app(
         service=service,
         limits=api_limits or limits(),
         authorize_request=actor_from_header,
-        identity={"contract": "generation-jobs/1"},
+        identity={"contract": CONTRACT},
     )
     return app
 
@@ -94,10 +95,16 @@ async def post(
     content_type: str = "application/json",
     path: str = ROUTE_PREFIX,
     headers: dict[str, str] | None = None,
+    versioned: bool = True,
 ) -> httpx.Response:
+    """POST ``body``; a submit object gets the contract's ``schema_version`` unless it names
+    one or ``versioned`` is false."""
+
     sent = {"content-type": content_type, **(headers or {})}
     if key is not None:
         sent["idempotency-key"] = key
+    if versioned and path == ROUTE_PREFIX and isinstance(body, dict):
+        body = {"schema_version": CONTRACT, **body}
     content = body if isinstance(body, bytes | str) else json.dumps(body)
     return await client.post(path, content=content, headers=sent)
 
@@ -522,7 +529,7 @@ async def test_service_info_is_the_mounted_identity_for_an_authenticated_caller(
     service, _, _ = make_service(tmp_path)
     async with client_for(build_app(service)) as client:
         response = await client.get(SERVICE_INFO_PATH)
-        assert (response.status_code, response.json()) == (200, {"contract": "generation-jobs/1"})
+        assert (response.status_code, response.json()) == (200, {"contract": CONTRACT})
     await service.aclose()
 
 

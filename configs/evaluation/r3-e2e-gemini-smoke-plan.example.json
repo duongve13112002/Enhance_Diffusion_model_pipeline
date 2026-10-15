@@ -1,5 +1,5 @@
 {
-  "schema": "r3-e2e-generation-plan/1",
+  "schema": "r3-e2e-generation-plan/2",
   "registered_set": "R3-E2E registered set (60 prompts); Gemini smoke cites a registered case id and copies its prompt verbatim",
   "output_root": "runs/r3-e2e-gemini-smoke",
   "job_deadline_seconds": 600,
@@ -15,7 +15,9 @@
       "n": 1,
       "generator_id": "gemini",
       "seed": null,
-      "allow_cloud": true
+      "allow_cloud": true,
+      "aspect_ratio": null,
+      "size": null
     }
   ]
 }

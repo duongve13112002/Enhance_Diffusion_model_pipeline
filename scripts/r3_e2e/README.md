@@ -402,10 +402,16 @@ in order, and writes one evidence folder per case under `runs/<output_root>/<run
 Run it only through [the batch runbook](../../tasks/R3_GPU_BATCH_RUNBOOK.md); it needs
 `--confirm-live` and the project `.venv`.
 
-- Plan: closed JSON keys, no source defaults (`output_root` under `runs/`, per-job and
+- Plan: `schema: r3-e2e-generation-plan/2` (a `/1` plan is refused `plan_schema_unsupported`),
+  closed JSON keys, no source defaults (`output_root` under `runs/`, per-job and
   run deadlines, cancel grace, poll interval, inter-job cooldown, `gemini_success_budget`,
   and the cases with `case_id`, verbatim `prompt`, `n`, `generator_id`, `seed`,
   `allow_cloud`; `null` = the profile's `admission.default_allow_cloud`). A cloud-capable case must name `n`.
+  Each case also names `aspect_ratio` (`W:H`) or `size` (`WxH`), or both `null` for the
+  generator's `output_geometry.default_aspect_ratio`; the driver checks only the grammar
+  (`plan_aspect_ratio_invalid`, `plan_size_invalid`, `plan_geometry_conflict`), and the
+  generator's table and bounds decide at submit (`generation-jobs/2`). `method_comparison`
+  still reads `/1` run evidence as the default geometry; a set geometry joins the prompt-set digest.
 - Evidence per case: `job.json`, `terminal.json` (state, caps, result, candidate files),
   `timing.json` (VLM load, GPU wait, rewrite call; decision 250b), `calls.json` (Gemini
   and Claude counts), `candidates/`, `deliverable.<ext>`. Per run: `environment.json`,

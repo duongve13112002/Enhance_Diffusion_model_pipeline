@@ -149,6 +149,10 @@ def test_overlay_applies_to_each_committed_profile(name: str) -> None:
 VALUE_ROWS: dict[str, tuple[Any, tuple[Any, ...]]] = {
     "image_size": ("2K", ("8K", "1k", 512, None, "")),
     "aspect_ratio": ("16:9", ("7:5", "", 1)),
+    "allowed_aspect_ratios": (
+        ("1:1", "16:9"),
+        (("1:1", "1:1"), ("7:5",), ("16:9 ",), "1:1", None, (1,)),
+    ),
     "thinking_level": ("high", ("medium", "HIGH", None)),
     "max_calls_per_job": (2, (0, GEMINI_CALL_BUDGET_STORAGE_BOUND + 1, True, "2", 2.5)),
     "max_calls_total": (5_000, (0, GEMINI_CALL_BUDGET_STORAGE_BOUND + 1, 3, True)),
@@ -223,6 +227,15 @@ def test_unknown_field_other_model_and_other_kind_are_refused() -> None:
 def test_per_job_budget_may_equal_the_total() -> None:
     settings = gemini_settings(max_calls_per_job=4, max_calls_total=4)
     assert settings.max_calls_per_job == settings.max_calls_total == 4
+
+
+def test_the_default_aspect_ratio_must_be_an_allowed_one_and_the_list_may_be_empty() -> None:
+    with pytest.raises(ValidationError, match="one of allowed_aspect_ratios"):
+        gemini_settings(aspect_ratio="21:9", allowed_aspect_ratios=["1:1", "16:9"])
+    with pytest.raises(ValidationError, match="one of allowed_aspect_ratios"):
+        gemini_settings(aspect_ratio="1:1", allowed_aspect_ratios=[])
+    settings = gemini_settings(aspect_ratio=None, allowed_aspect_ratios=[])
+    assert settings.allowed_aspect_ratios == ()
 
 
 def test_per_job_budget_cannot_exceed_total_and_reference_bytes_must_fit_one_image() -> None:
@@ -608,6 +621,34 @@ async def test_configured_size_ratio_and_thinking_reach_the_request(ledger_path:
         "aspect_ratio": "16:9",
     }
     assert call["generation_config"] == {"thinking_level": "high"} and call["timeout"] == 42.5
+
+
+async def test_a_request_aspect_ratio_reaches_the_call_only_when_allowed(
+    ledger_path: Path,
+) -> None:
+    generator, factory, _, ledger = build(
+        ledger_path=ledger_path, aspect_ratio="16:9", allowed_aspect_ratios=["16:9", "9:16"]
+    )
+    result = await generator.generate("a lighthouse", job_id="job-1", aspect_ratio="9:16")
+    (call,) = factory.transport.calls
+    assert call["response_format"]["aspect_ratio"] == "9:16"
+    assert result["request"]["aspect_ratio"] == "9:16"
+    for refused in ("4:3", None, "9:16 "):
+        with pytest.raises(GeminiGeneratorError) as error:
+            await generator.generate("a lighthouse", job_id="job-2", aspect_ratio=refused)
+        assert error.value.reason == "gemini_aspect_ratio_unsupported"
+    # Refused before any slot is reserved or sent.
+    assert len(factory.transport.calls) == 1
+    assert await ledger.used(GeminiCallRole.GENERATION) == 1
+    # A profile without a default sends none when the request names none.
+    plain, plain_factory, _, _ = build(
+        ledger_path=ledger_path.with_name("plain.sqlite3"),
+        aspect_ratio=None,
+        allowed_aspect_ratios=["1:1"],
+    )
+    await plain.generate("a lighthouse", job_id="job-3", aspect_ratio=None)
+    (sent,) = plain_factory.transport.calls
+    assert "aspect_ratio" not in sent["response_format"]
 
 
 async def test_refused_without_the_cloud_policy_or_an_enabled_entry(ledger_path: Path) -> None:

@@ -37,6 +37,8 @@ from .image_generation import (
     GenerationModel,
     json_digest,
     limit_detail,
+    normalize_generation,
+    parse_size,
 )
 from .image_generation import GenerationCall as GenerationCall
 from .image_generation import plan_generation_calls as plan_generation_calls
@@ -123,6 +125,10 @@ GeminiAspectRatio = Literal[
     "1:4",
     "4:1",
 ]
+# Protocol-bound grammars of a requested aspect ratio ``W:H`` and size ``WxH`` (four-digit
+# terms, like ``image_generation.parse_size``); a generator's own bounds decide what is served.
+ASPECT_RATIO_PATTERN = r"[1-9][0-9]{0,3}:[1-9][0-9]{0,3}"
+SIZE_PATTERN = r"[1-9][0-9]{0,3}x[1-9][0-9]{0,3}"
 
 
 LEGACY_GENERATION_MESSAGE = (
@@ -251,6 +257,55 @@ class GeneratorBatchSettings(GenerationModel):
         return self
 
 
+class GeneratorOutputGeometrySettings(GenerationModel):
+    """The output geometry one local generator serves per request (R3-REQUEST-V2, Q3).
+
+    ``aspect_sizes`` maps each aspect ratio a request may name (``W:H`` in lowest terms) to
+    the ``WxH`` size sent for it, which must have exactly that ratio (no rounding tolerance);
+    ``default_aspect_ratio`` (one of its keys) is served when a request names neither an
+    aspect ratio nor a size. The generator checks every size against its own request bounds
+    and the measured capacity (``size_exceeds_measured_capacity``).
+    """
+
+    default_aspect_ratio: Annotated[StrictStr, Field(pattern=f"^{ASPECT_RATIO_PATTERN}$")]
+    aspect_sizes: dict[
+        Annotated[StrictStr, Field(pattern=f"^{ASPECT_RATIO_PATTERN}$")],
+        Annotated[StrictStr, Field(pattern=f"^{SIZE_PATTERN}$")],
+    ] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def sizes_have_their_exact_ratio(self) -> Self:
+        for ratio, size in self.aspect_sizes.items():
+            ratio_width, ratio_height = (int(term) for term in ratio.split(":"))
+            if math.gcd(ratio_width, ratio_height) != 1:
+                raise ValueError(f"output_geometry aspect ratio {ratio} is not in lowest terms")
+            width, height = parse_size(size)
+            if width * ratio_height != height * ratio_width:
+                raise ValueError(f"output_geometry size {size} is not exactly {ratio}")
+        if self.default_aspect_ratio not in self.aspect_sizes:
+            raise ValueError("output_geometry.default_aspect_ratio must be a key of aspect_sizes")
+        return self
+
+    def default_size(self) -> str:
+        return self.aspect_sizes[self.default_aspect_ratio]
+
+
+def size_exceeds_measured_capacity(generator: GeneratorSettings, size: str) -> bool:
+    """Whether ``size`` has more pixels than the measured ``request.size``.
+
+    A measured ``seconds_per_call`` was timed at ``client.request.size``; it bounds the call
+    time of a size with at most as many pixels, so the deadline feasibility check stays an
+    upper bound. A provisional batch has no measured time to protect.
+    """
+
+    client, batch = generator.client, generator.batch
+    if client is None or batch is None or batch.status != "measured":
+        return False
+    width, height = parse_size(size)
+    measured_width, measured_height = parse_size(client.request.size)
+    return width * height > measured_width * measured_height
+
+
 class GeneratorPromptBudgetSettings(GenerationModel):
     """The generator's own tokenizer binding for the prompt budget (R-245).
 
@@ -312,6 +367,8 @@ class GeneratorSettings(GenerationModel):
     prompt_budget: GeneratorPromptBudgetSettings | None = None
     # Required exactly when ``client`` is defined (a reserved slot has no endpoint to batch).
     batch: GeneratorBatchSettings | None = None
+    # Required exactly when ``client`` is defined: what a request's geometry is served as.
+    output_geometry: GeneratorOutputGeometrySettings | None = None
 
     @property
     def enabled(self) -> bool:
@@ -339,6 +396,30 @@ class GeneratorSettings(GenerationModel):
                 "batch.measured_binding_sha256 does not bind this generator's runtime, endpoint, "
                 "identity and request; measure it again (scripts/generation_batch_measure.py)"
             )
+        return self
+
+    @model_validator(mode="after")
+    def output_geometry_fits_the_client(self) -> Self:
+        """Every served size passes the client's request bounds and the measured capacity."""
+
+        client, geometry = self.client, self.output_geometry
+        if (client is None) != (geometry is None):
+            raise ValueError("generator output_geometry is required exactly when client is defined")
+        if client is None or geometry is None:
+            return self
+        for ratio, size in geometry.aspect_sizes.items():
+            try:
+                normalize_generation({"prompt": "geometry-check", "size": size}, client.request)
+            except GenerationError as error:
+                raise ValueError(
+                    f"output_geometry {ratio} size {size} is outside the generator's request "
+                    f"bounds ({error.code}{': ' + error.detail if error.detail else ''})"
+                ) from None
+            if size_exceeds_measured_capacity(self, size):
+                raise ValueError(
+                    f"output_geometry {ratio} size {size} has more pixels than the measured "
+                    f"request.size {client.request.size}"
+                )
         return self
 
     @model_validator(mode="after")
@@ -404,8 +485,11 @@ class GeminiGeneratorSettings(GenerationModel):
     model: StrictStr
     api_key_file: StrictStr
     image_size: GeminiImageSize
-    # ``null`` sends no aspect ratio, so the provider chooses it.
+    # The default when a request names no aspect ratio; ``null`` sends none, so the provider
+    # chooses it. A non-null default must be one of ``allowed_aspect_ratios``.
     aspect_ratio: GeminiAspectRatio | None
+    # The aspect ratios a request may name (wire values, no duplicates); empty refuses all.
+    allowed_aspect_ratios: tuple[GeminiAspectRatio, ...]
     thinking_level: Literal["minimal", "high"]
     max_calls_per_job: StrictInt = Field(ge=1, le=GEMINI_CALL_BUDGET_STORAGE_BOUND)
     max_calls_total: StrictInt = Field(ge=1, le=GEMINI_CALL_BUDGET_STORAGE_BOUND)
@@ -465,6 +549,10 @@ class GeminiGeneratorSettings(GenerationModel):
 
     @model_validator(mode="after")
     def budgets_and_reference_limits_fit(self) -> Self:
+        if len(set(self.allowed_aspect_ratios)) != len(self.allowed_aspect_ratios):
+            raise ValueError("gemini allowed_aspect_ratios has a duplicate")
+        if self.aspect_ratio is not None and self.aspect_ratio not in self.allowed_aspect_ratios:
+            raise ValueError("gemini aspect_ratio must be one of allowed_aspect_ratios")
         if self.max_calls_per_job > self.max_calls_total:
             raise ValueError("gemini max_calls_per_job cannot exceed max_calls_total")
         if self.max_total_reference_bytes < self.max_reference_image_bytes:

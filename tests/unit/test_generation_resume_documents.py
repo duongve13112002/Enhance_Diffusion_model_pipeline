@@ -20,10 +20,12 @@ from image_correction.generation_resume import (
     PLAN_UNAVAILABLE,
     PROGRESS_UNREADABLE,
     PROMPT_UNAVAILABLE,
+    REQUEST_SCHEMA_RETIRED,
     REQUEST_UNAVAILABLE,
     ProgressCandidate,
     ResumeRefusedError,
     decode_document,
+    decode_request,
     encode_document,
     parse_plan,
     parse_progress,
@@ -38,13 +40,23 @@ from image_correction.generation_resume import (
 
 JOB = "gen-0123456789abcdef01234567"
 DIGEST = "a" * 64
-SUBMISSION: dict[str, Any] = {
-    "prompt": "a red kettle",
-    "enhanced_prompt": None,
+REQUESTED: dict[str, Any] = {
     "n": 4,
     "generator_id": "qwen-image",
-    "seed": 7,
     "allow_cloud": False,
+    "aspect_ratio": None,
+    "size": None,
+    "text_check": None,
+}
+SUBMISSION: dict[str, Any] = {
+    "contract": "generation-jobs/2",
+    "prompt": "a red kettle",
+    "enhanced_prompt": None,
+    "seed": 7,
+    "input_image": {"sha256": DIGEST, "media_type": "image/png", "label": None},
+    "user_references": [{"sha256": "b" * 64, "media_type": "image/webp", "label": "kettle"}],
+    "requested": REQUESTED,
+    "resolved": {**REQUESTED, "size": "1024x1024"},
 }
 
 
@@ -59,48 +71,79 @@ def refused(call: Any, code: str) -> None:
 
 def test_a_request_round_trips_with_exact_types() -> None:
     raw = encode_document(request_document(JOB, SUBMISSION))
-    document = decode_document(raw, schema="generation_request_v1", job_id=JOB, reason="x")
-    assert parse_request(document) == SUBMISSION
+    assert parse_request(decode_request(raw, job_id=JOB)) == SUBMISSION
+    absent = {**SUBMISSION, "input_image": None, "user_references": None}
+    assert parse_request(request_document(JOB, absent)) == absent
+
+
+def with_change(path: tuple[str | int, ...], value: Any) -> dict[str, Any]:
+    document = json.loads(json.dumps(SUBMISSION))
+    target = document
+    for key in path[:-1]:
+        target = target[key]
+    if value is KeyError:
+        del target[path[-1]]
+    else:
+        target[path[-1]] = value
+    return document
 
 
 @pytest.mark.parametrize(
-    "change",
+    ("path", "value"),
     [
-        {"n": True},
-        {"n": "4"},
-        {"seed": "7"},
-        {"seed": True},
-        {"allow_cloud": 1},
-        {"prompt": None},
-        {"enhanced_prompt": 3},
-        {"extra": 1},
+        (("requested", "n"), True),
+        (("requested", "n"), "4"),
+        (("resolved", "n"), None),
+        (("resolved", "generator_id"), None),
+        (("resolved", "allow_cloud"), None),
+        (("requested", "allow_cloud"), 1),
+        (("requested", "size"), 1024),
+        (("resolved", "text_check"), False),
+        (("seed",), "7"),
+        (("seed",), True),
+        (("prompt",), None),
+        (("contract",), None),
+        (("enhanced_prompt",), 3),
+        (("input_image",), "runs/input.png"),
+        (("input_image", "sha256"), None),
+        (("input_image", "label"), 1),
+        # Only a user reference carries a label: refused here, before any re-resolution.
+        (("input_image", "label"), "kettle"),
+        (("user_references",), {}),
+        (("user_references", 0, "media_type"), None),
+        (("user_references", 0, "extra"), 1),
+        (("requested", "extra"), 1),
+        (("extra",), 1),
+        (("requested", "generator_id"), KeyError),
+        (("resolved", "size"), KeyError),
+        (("input_image", "label"), KeyError),
+        (("user_references",), KeyError),
     ],
 )
-def test_a_request_with_a_wrong_type_or_an_extra_field_is_refused(change: dict[str, Any]) -> None:
-    document = request_document(JOB, {**SUBMISSION, **change})
+def test_a_request_with_a_wrong_type_or_an_extra_or_missing_field_is_refused(
+    path: tuple[str | int, ...], value: Any
+) -> None:
+    document = request_document(JOB, with_change(path, value))
     refused(lambda: parse_request(document), REQUEST_UNAVAILABLE)
-
-
-def test_a_request_missing_a_field_is_refused() -> None:
-    shortened = {key: value for key, value in SUBMISSION.items() if key != "generator_id"}
-    refused(lambda: parse_request(request_document(JOB, shortened)), REQUEST_UNAVAILABLE)
 
 
 def test_a_document_of_another_job_or_schema_or_shape_is_refused() -> None:
     raw = encode_document(request_document(JOB, SUBMISSION))
     other = "gen-" + "1" * 24
-    refused(
-        lambda: decode_document(raw, schema="generation_request_v1", job_id=other, reason="r"),
-        "r",
-    )
+    refused(lambda: decode_request(raw, job_id=other), REQUEST_UNAVAILABLE)
     refused(lambda: decode_document(raw, schema="generation_plan_v1", job_id=JOB, reason="r"), "r")
     for bad in (b"[]", b"not json", b"\xff\xfe", b'{"a":' * 200 + b"1" + b"}" * 200):
-        refused(
-            lambda bad=bad: decode_document(
-                bad, schema="generation_request_v1", job_id=JOB, reason="r"
-            ),
-            "r",
-        )
+        refused(lambda bad=bad: decode_request(bad, job_id=JOB), REQUEST_UNAVAILABLE)
+
+
+def test_a_request_of_the_retired_contract_is_refused_by_name() -> None:
+    v1 = {"schema": "generation_request_v1", "job_id": JOB, "submission": {"prompt": "p"}}
+    refused(lambda: decode_request(encode_document(v1), job_id=JOB), REQUEST_SCHEMA_RETIRED)
+    # Another job's retired document is not this job's request at all.
+    foreign = encode_document({**v1, "job_id": "gen-" + "1" * 24})
+    refused(lambda: decode_request(foreign, job_id=JOB), REQUEST_UNAVAILABLE)
+    unknown = encode_document({**v1, "schema": "generation_request_v9"})
+    refused(lambda: decode_request(unknown, job_id=JOB), REQUEST_UNAVAILABLE)
 
 
 def test_a_plan_round_trips_and_refuses_extra_or_mistyped_fields() -> None:

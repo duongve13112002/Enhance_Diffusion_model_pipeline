@@ -403,9 +403,10 @@ DERIVATIONS: tuple[Derivation, ...] = (
     Derivation(
         "image_correction.contracts.CorrectionPolicy.reference_budget",
         (
-            "references an edit may send: support_assembly refuses a plan above it "
-            "(reference_limit_exceeded, never trimmed); auto_references allocates within it and "
-            "a keyword whose reference is dropped caps the result at review"
+            "references an edit may send: support_assembly refuses an explicit plan above it "
+            "(reference_limit_exceeded); auto_references trims automatic references to it "
+            "(dropped_by_cap, recorded on the result, the edit still runs; decision 375) and a "
+            "keyword whose reference is dropped caps the result at review"
         ),
     ),
     Derivation(
@@ -680,7 +681,7 @@ CONSUMER_MAPPINGS: tuple[ConsumerRow, ...] = (
         (
             "settings -> CorrectionPolicy.max_reference_images (generation_correction) -> "
             "CorrectionPolicy.reference_budget (two hops); an explicit plan above it is refused "
-            "here (the automatic path is a DEFERRALS row)"
+            "here, automatic references are trimmed to it in auto_references (decision 375)"
         ),
         ("config.GenerationCorrectionSettings.max_reference_images",),
         "reference_budget",
@@ -1078,19 +1079,7 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         ),
     ),
     # Decision 369: the runtime reads batch.seconds_per_call and parallel_calls; these keys
-    # gate or name the live measurement those values came from.
-    Exemption(
-        "generation_registry.GeneratorBatchSettings.status",
-        VALIDATION_GATE,
-        (
-            "only status measured admits seconds_per_call (the deadline refusal the runtime "
-            "reads) and it requires both record digests; a provisional profile never refuses "
-            "by guess (decisions 281a, 282a)"
-        ),
-        "generation_registry.py|GeneratorBatchSettings.measurement_binds_the_values|"
-        + _TESTS
-        + "test_generation_registry.py::test_only_a_measured_status_admits_a_call_time",
-    ),
+    # gate or name the live measurement those values came from (status is read at admission).
     Exemption(
         "generation_registry.GeneratorBatchSettings.measured_binding_sha256",
         VALIDATION_GATE,
@@ -1994,17 +1983,4 @@ class Deferral:
     reason: str
 
 
-DEFERRALS: tuple[Deferral, ...] = (
-    Deferral(
-        "config.GenerationCorrectionSettings.max_reference_images",
-        DEFAULT_DEFECT_TASK,
-        "369",
-        'auto_references.py|"dropped_by_cap"',
-        (
-            "explicit references above the cap are refused now (support_assembly."
-            "_reference_bindings); automatic references are still trimmed to it "
-            "(dropped_by_cap), and their admission refusal is deferred to after the Phase A "
-            "request-v2 merge (decision 369(3): refuse, never trim)"
-        ),
-    ),
-)
+DEFERRALS: tuple[Deferral, ...] = ()

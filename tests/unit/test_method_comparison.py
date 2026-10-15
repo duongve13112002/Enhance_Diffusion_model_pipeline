@@ -64,6 +64,8 @@ CASES = [
         "generator_id": None,
         "seed": index,
         "allow_cloud": False,
+        "aspect_ratio": None,
+        "size": None,
     }
     for index in range(3)
 ]
@@ -615,6 +617,8 @@ def test_a_small_sample_is_flagged_against_the_configured_threshold(project_tmp:
         {"generator_id": "other"},
         {"allow_cloud": True},
         {"case_id": "case-9"},
+        {"aspect_ratio": "16:9"},
+        {"size": "768x1024"},
     ],
 )
 def test_runs_of_unequal_prompt_sets_are_refused(project_tmp: Path, change: dict[str, Any]) -> None:
@@ -767,6 +771,70 @@ def test_a_malformed_edit_plan_is_refused(
     assert refusal(project_tmp, {"run_directory": run}) == "plan_invalid"
 
 
+V1_CASES = [
+    {key: value for key, value in item.items() if key not in {"aspect_ratio", "size"}}
+    for item in CASES
+]
+
+
+def test_a_v1_run_is_the_same_prompt_set_as_a_v2_run_with_default_geometry(
+    project_tmp: Path,
+) -> None:
+    # Earlier evidence (/1, no geometry keys) took the profile default, as null does in /2.
+    first = write_run(
+        project_tmp, "r1", cases=V1_CASES, plan={"schema": "r3-e2e-generation-plan/1"}
+    )
+    second = write_run(project_tmp, "r2")
+    report = report_for(project_tmp, {"run_directory": first}, {"run_directory": second})
+    assert len(report["groups"]) == 1 and report["groups"][0]["jobs"] == 6
+
+
+def test_a_requested_geometry_is_bound_into_the_recorded_prompt_set_digest(
+    project_tmp: Path,
+) -> None:
+    # The report's digest is the record a later comparison relies on, so it carries the
+    # requested geometry itself, not only the equality check between runs.
+    cases = [CASES[0] | {"aspect_ratio": "16:9"}, CASES[1] | {"size": "768x1024"}, *CASES[2:]]
+    report = report_for(project_tmp, {"run_directory": write_run(project_tmp, "r1", cases=cases)})
+    expected = json.dumps(
+        [
+            [
+                item["case_id"],
+                hashlib.sha256(item["prompt"].encode("utf-8")).hexdigest(),
+                item["n"],
+                item["generator_id"],
+                item["seed"],
+                item["allow_cloud"],
+                *(
+                    ()
+                    if item["aspect_ratio"] is None and item["size"] is None
+                    else ([item["aspect_ratio"], item["size"]],)
+                ),
+            ]
+            for item in cases
+        ],
+        separators=(",", ":"),
+    )
+    assert report["prompt_set"]["sha256"] == hashlib.sha256(expected.encode("utf-8")).hexdigest()
+
+
+@pytest.mark.parametrize(
+    ("schema", "cases"),
+    [
+        ("r3-e2e-generation-plan/2", V1_CASES),
+        ("r3-e2e-generation-plan/1", CASES),
+        ("r3-e2e-generation-plan/2", [CASES[0] | {"aspect_ratio": 1}, *CASES[1:]]),
+        ("r3-e2e-generation-plan/2", [CASES[0] | {"size": ["768x1024"]}, *CASES[1:]]),
+        ("r3-e2e-generation-plan/3", CASES),
+    ],
+)
+def test_a_generation_plan_with_keys_of_another_schema_is_refused(
+    project_tmp: Path, schema: str, cases: list[dict[str, Any]]
+) -> None:
+    run = write_run(project_tmp, "r1", cases=cases, plan={"schema": schema})
+    assert refusal(project_tmp, {"run_directory": run}) == "plan_invalid"
+
+
 def test_an_edit_plan_with_generation_cases_is_refused(project_tmp: Path) -> None:
     run = write_edit_run(
         project_tmp, "r1", [row(item["case_id"], "completed") for item in CASES], cases=CASES
@@ -825,6 +893,8 @@ def _r218_cases(count: int) -> list[dict[str, Any]]:
             "generator_id": None,
             "seed": index,
             "allow_cloud": False,
+            "aspect_ratio": None,
+            "size": None,
         }
         for index in range(count)
     ]
