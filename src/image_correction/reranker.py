@@ -12,8 +12,9 @@ Scores feed fitted thresholds, so a score is only usable under the exact identit
 produced it: family, model, revision, instruction, dtype and token bound. The service names
 its identity digest in ``x-rerank-identity`` and the client refuses any other.
 
-The service process and its Transformers backend are the batch 4 step of the task; this
-module holds the validated profile (service and client blocks) and the client.
+This module holds the validated profile (service and client blocks) and the client; the
+Transformers backend is ``qwen_reranker_backend`` (the evaluation runs it in-process, the
+service process that wraps it is a later step).
 
 Endpoint rules: a loopback IP literal may use plain HTTP; every other host needs HTTPS and
 the explicit remote approval. Every received byte is bounded while streaming, and one
@@ -78,7 +79,9 @@ _MAX_ERROR_BYTES: Final = 16_384
 # Protocol-bound: Hugging Face repository ids, git revisions and device ids.
 _REPOSITORY: Final = r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$"
 _REVISION: Final = r"^[0-9a-f]{40}$"
-_DEVICE: Final = re.compile(r"cpu|cuda:(0|[1-9][0-9]{0,2})")
+# Safety-bound: the CUDA index range the host lease recognises (gpu_lease.cuda_index_of),
+# so no accepted GPU id can load outside the lease.
+_DEVICE: Final = re.compile(r"cpu|cuda:(0|[1-9][0-9]?)")
 _SHA256: Final = re.compile(r"[0-9a-f]{64}")
 # Protocol-bound: TCP port range.
 _MAX_PORT: Final = 65_535
@@ -87,6 +90,7 @@ _MAX_PROFILE_BYTES: Final = 262_144
 
 RerankerFamily = Literal["qwen3_reranker"]
 RerankerDtype = Literal["float32", "float16", "bfloat16"]
+RerankerAttention = Literal["eager", "sdpa"]
 
 
 class RerankerError(RuntimeError):
@@ -139,6 +143,8 @@ class RerankerIdentity(RerankerModel):
     revision: StrictStr = Field(pattern=_REVISION)
     instruction: StrictStr = Field(min_length=1)
     dtype: RerankerDtype
+    # TF32 matmuls change float32 scores, so the policy is part of the identity.
+    allow_tf32: StrictBool
     max_length_tokens: StrictInt = Field(ge=1)
 
     def digest(self) -> str:
@@ -210,6 +216,7 @@ class RerankerServiceSettings(RerankerModel):
     manifest_sha256: StrictStr | None
     allow_download: StrictBool
     device_ids: tuple[StrictStr, ...] = Field(min_length=1)
+    attention_implementation: RerankerAttention
     max_batch_pairs: StrictInt = Field(ge=1)
     max_documents_per_request: StrictInt = Field(ge=1)
     max_query_characters: StrictInt = Field(ge=1)
@@ -219,6 +226,7 @@ class RerankerServiceSettings(RerankerModel):
     request_timeout_seconds: StrictFloat = Field(gt=0)
     load_timeout_seconds: StrictFloat = Field(gt=0)
     close_timeout_seconds: StrictFloat = Field(gt=0)
+    resource_probe_timeout_seconds: StrictFloat = Field(gt=0)
     unload_when_idle: StrictBool
     idle_timeout_seconds: StrictFloat = Field(ge=0)
     max_ram_bytes: StrictInt = Field(ge=1)
@@ -268,6 +276,7 @@ class RerankerServiceSettings(RerankerModel):
                 self.request_timeout_seconds,
                 self.load_timeout_seconds,
                 self.close_timeout_seconds,
+                self.resource_probe_timeout_seconds,
                 self.idle_timeout_seconds,
             ),
             "reranker timeouts",

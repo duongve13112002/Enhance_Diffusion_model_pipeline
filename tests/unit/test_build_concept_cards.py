@@ -419,6 +419,7 @@ def test_accept_applies_collision_then_self_retrieval_and_records_neighbours(
     assert summary["failed"] == {"b": "language_without_name:en", "c": FAIL_NO_VALID_RESPONSE}
     records, manifest = read_bound(tmp_path / "runs/cards/set1/accepted/acc", cards.CARDS_NAME)
     assert manifest["responses_sha256"] == "c" * 64
+    assert manifest["self_retrieval_max_rank"] == 1
     by_id = {record["concept_id"]: record for record in records}
     a = by_id["a"]
     assert a["status"] == "accepted"
@@ -461,6 +462,29 @@ def test_accept_with_only_self_retrieval_skips_the_collision_rule(
     assert by_id["b"]["status"] == "accepted"
     assert by_id["b"]["names"] == {"vi": ["Cầu Vàng"], "en": ["Golden Bridge"]}
     assert by_id["a"]["neighbours"] == []
+
+
+@pytest.mark.parametrize(("max_rank", "rejected"), [(2, ["Golden bridge", "Hat"]), (3, [])])
+def test_accept_applies_the_configured_self_retrieval_rank(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, max_rank: int, rejected: list[str]
+) -> None:
+    accept_setup(tmp_path, monkeypatch)
+    settings = card_settings(
+        language_list=["vi", "en"],
+        folded_copy_languages=[],
+        max_captions_per_concept=0,
+        neighbour_count=0,
+        acceptance_rules=["self_retrieval_rank_1"],
+        self_retrieval_max_rank=max_rank,
+    )
+    monkeypatch.setattr(cards, "load_card_settings", lambda root, profile: settings)
+    cards.command_accept(arguments(tmp_path, accepted_id="acc3"))
+    records, manifest = read_bound(tmp_path / "runs/cards/set1/accepted/acc3", cards.CARDS_NAME)
+    by_id = {record["concept_id"]: record for record in records}
+    # "Golden bridge" and "Hat" rank a third (behind b and c): rank 3 keeps them.
+    assert [item["value"] for item in by_id["a"]["rejections"]] == rejected
+    assert manifest["self_retrieval_max_rank"] == max_rank
+    assert manifest["settings_sha256"] == settings.digest()
 
 
 @pytest.mark.parametrize("route", ["merged", "claude", ""])

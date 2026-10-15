@@ -466,34 +466,558 @@ Loader refuses a manifest hash mismatch, duplicate ids, unknown gold ids, gold/f
       - pytest (window_scoring, window_stage, retrieval_eval_cli, concept_mentions): 79 passed.
       - `window_scoring`/`window_stage` are scripts in no evidence closure; `test_evidence_hash_scopes.py` is unchanged.
 
-## Handoff (2026-10-15, 19:30)
+20. PM answers to the step-19 decisions (2026-10-15; PM committed steps 16-19 as `e9f9fb95`). Order of work:
+    1. Cue scope in the mention stage; the cue tables and the gate stay unchanged (decision 340).
+    2. Re-run both embedders through the fast path.
+    3. Fit an acceptance floor per embedder and per stage, as profile values fitted on the 75 % split only, and report on the 25 % split.
+    4. Make the lexical channel's weight and input settings; weight 0 must be allowed.
+    5. Add the card self-retrieval rank as a setting (committed value 1) and report what rank 3 would accept.
+    6. Run `decide_concepts` only if the best stage is within reach of section 5; then stop with a one-page report.
+    - Also: `Vinh_ha_long` is deferred (decision 349); no Haiku calls; revert the profiles on 2026-10-16.
+    - **Data read** (scratch `list_refused.py` → `refused.txt`, keep_flagged Qwen3 run): the 212 refused positives fall into 4 classes:
+      - (a) accented Vietnamese syllables hit through the English table's ASCII skeleton (`bàn`/`bán`/`bản`→ban, `nón`→non, `nô`→no);
+      - (b) unmarked Vietnamese-table forms inside a prompt written with marks (`Chân dung`, `cho nam`, `cà chua`, `Nam Vang`, `bo tròn`);
+      - (c) multi-syllable words and hyphen compounds (`không gian`, `không khí`, `trên không`, `chân không`, `thiếu nữ`, `cung cấm`, `bún chả`/`chả cá`, `ra khỏi`; `free-reed`, `grille-less`, `non-rigid`);
+      - (d) real negation that removed the whole clause (`không chiết eo`, `without overlapping buttons`, `rather than buttons`, and every negation-slice prompt).
+      - Unmarked prompts are ambiguous (`Chua Mot Cot`, `bo ao`, `khong gian`): their cues stay, and the scope limits the loss.
+    - **Gate finding (separate task, no change here):** `_word_cue` checks `_LIFTABLE_CUES` and `_ENGLISH_NEGATION` on the skeleton of every token, including marked Vietnamese syllables. This contradicts the module docstring ("Accented Vietnamese syllables are matched exactly"); the gate refuses `bàn`, `bán`, `bản`, `nón` and `nô` too.
+    - **Design `mention_cues_v1`** (mention stage only; reads the gate's `denial_cues` spans):
+      - Drop rules:
+        - D1: a marked Vietnamese syllable counts only by exact (tone-variant) membership in the marked tables.
+        - D2: in a prompt holding a Vietnamese-only letter (đ ă ơ ư ĩ ũ, U+1EA0-1EF9), the unmarked Vietnamese-table forms do not count, except the slang `ko`/`hok`.
+        - D4: listed Vietnamese multi-syllable words containing a cue syllable are not cues. Marked forms only, because unmarked spellings are ambiguous.
+      - Scope rules:
+        - S1: a cue inside a hyphen or apostrophe compound removes only that compound; the privative `không dây` and `không gỉ` likewise remove only themselves.
+        - S2: the forward-only allowlist (preposed prepositions, determiners, imperatives and Vietnamese preverbal negators) removes from the cue to the next phrase boundary.
+        - Every other cue (participles, `not`, `free`, `less`, zero words, numerals) removes the whole phrase on both sides, which is fail-closed.
+        - CJK keeps its ideograph-run scope, because topicalised objects precede the cue.
+      - Phrase boundary = a clause delimiter or an unambiguous contrast word. `and`/`và` and prepositions are not boundaries: coordination distributes negation, and prepositional attachment is ambiguous.
+    - **Configuration impact (item 1):** a new `word_windows` keyword `negation_scope` with the values `clause` (steps 1-19 behaviour) and `phrase_v1` (this design). It is a required, validated argument with no source default, exposed as the evaluator's required `--negation-scope` (window argument group; `embed` and `evaluate-windows`) and reported under `settings.negation_scope`. It will join the 3a `concept_retrieval.mention_route` row when profile keys are introduced (proposal: `phrase_v1`, after the re-run). The mirrored gate tables are safety-bound, with parity tests. The report key `excluded_clauses` becomes `excluded_spans` (`ExcludedClause` → `ExcludedSpan`).
+    - **Deviations from the design above, decided while coding:**
+      - S1 covers hyphen compounds only. An apostrophe word keeps the plain cue, because contractions and elisions govern what follows (`nothing's`, `nessun'altra`).
+      - A liftable cue inside a hyphen compound is no cue at all (`free-reed`, `grille-less`, `non-rigid`; the gate already treats `stainless` that way). A never-lifted cue removes its compound (`no-hat`).
+      - D2 uses the gate's own liftability: in a prompt with a Vietnamese-only letter, a liftable ASCII cue that is a Vietnamese syllable is no cue (`cho`, `chua`, `bo`, `dung`, `mai`, `non`, `nem`, `ga`), except `khong`, which is kept against typos.
+      - Under the same rule, the liftable `não`/`né` are no cues in such a prompt.
+      - `free`, `less`, `non` and `rather` remove their neighbour words only, extended to the phrase end before `of`/`from`/`than`.
+      - A forward cue with no word after it in its phrase, or after a Vietnamese topic `thì`, is bidirectional.
+    - **Item 1 done** (`concept_mentions.py`: `NegationScope`, `ExcludedSpan`, mirrors, `_phrase_scopes` / `_cue_scope` / `_read_as_cue` / `_Prompt`; `window_stage.py`: `WindowSettings.negation_scope`, `NEGATION_SCOPES`; evaluator `--negation-scope`, `settings.negation_scope`, `excluded_spans`):
+      - Boundary rule per script: Latin/Cyrillic/Greek/Vietnamese = whole word (letters and marks; a hyphen compound is one word); CJK = the gate's ideograph run (cue anywhere in the run, scope = run's phrase); Thai and other unspaced scripts = clause-level uncovered-script policy, unchanged.
+      - Tests: 23 measured examples, postposed negation, clause parity, contrast-in-cue boundary, mixed-view liftability (labelled double), Hypothesis properties (no cue word → no lost mention; `phrase_v1` never reads more than `clause` removes; a preposed cue's object is never a window), parity of the mirrored tables, CLI/window-stage updates.
+      - Checks: `ruff check` "All checks passed!"; `ruff format --check` "8 files already formatted"; mypy "Success: no issues found in 8 source files"; pytest (4 files) 116 passed, then 79 passed (`test_concept_mentions` + window_stage after the two killing tests).
+      - Mutants round 5 (`mutants5.out`, scratch copy, focused tests): 8/10 killed; survivors M8 (contrast word inside a cue counted as a boundary) and M10 (last view decides liftability) got the two tests above; replay `mutants5b.out`: both killed. Total 10/10.
+      - Gate finding recorded above stands (separate task; the gate is unchanged).
+    - **Plan, items 2-4 (decided 2026-10-15, reversible):**
+      - Item 2: `evaluate-windows` takes a required `--acceptance-profile` (YAML, pydantic, extra forbidden, all keys required): per-stage floors `dense`/`lexical`/`fused` bound to the run's query identity; replaces `auto_bundle.min_dense_cosine` for window stages. Per-query rows carry each stage's full order with best-window cosines, so `fit-floors` refits offline: N059 step 5 on fit-side gated rows (margin rule, else weak separation at the lowest floor whose CP one-sided bound on fit FAR <= target), step 7 cluster bootstrap SD; every procedure constant a required argument; output = an acceptance profile under `runs/retrieval-eval/acceptance/<id>/`, copied to committed `configs/evaluation/r3-window-acceptance-<embedder>.example.yaml`. Final runs report the confirm (25 %) side.
+      - Item 3: `--lexical-input windows|prompt_and_segments` (segments = the kept mention spans of `word_windows`, new `MentionPlan.segments`); `--rrf-{dense,lexical}-weight` accept 0 (`rrf_fuse`: weight >= 0, a zero-weight channel adds nothing, at least one positive). Grid inputs {windows, prompt_and_segments} x lexical weight {0, 0.5, 1}; chosen by fit-side fused recall@5 (N059 4.3: weights on ranking, floors on false accepts).
+      - Item 3 decision while coding: `rrf_fuse` (production) stays strictly positive; `window_stage.stage_rankings` drops a zero-weight channel before fusion (weight 0 = channel off, fused equals dense); at least one weight must be positive.
+      - Progress (2026-10-15 late): background embed of `phrase_v1` window texts running (`embed_windows.sh <py> <qwen3|gemma2> phrase_v1`, logs `embed-windows-<model>-phrase_v1.out`; Qwen3 first, then Gemma).
+      - Code done (items 2-4), checks pending: `MentionPlan.segments`; `window_stage.lexical_texts` / `check_channel_weights` / zero-weight fusion; new `scripts/retrieval_eval/acceptance.py` (profile `window_acceptance_v1`, `fit_floor`, `fit_items`); evaluator `--lexical-input`, `--acceptance-profile`, weights >= 0, rows `floor` / `max_order_cosine` / `gold_cosine`, subcommand `fit-floors` (writes `runs/retrieval-eval/acceptance/<id>/acceptance.yaml` bound to run id, report and per-query sha256, split sha256); card `self_retrieval_max_rank` (example 1, accept-only, manifest-bound), reason `self_retrieval_rank_above_max`.
+      - Deviations decided while coding: rows store the fit scores (`max_order_cosine`, `gold_cosine` = best cosine of a gold the stage ranks) instead of full orders; a query nothing can accept scores -inf (a miss, or a safe negative) and is kept in the fit; NaN/+inf refused.
+      - Tests added: `test_retrieval_eval_acceptance.py` (new; incl. Hypothesis property "a fitted floor honours its rule"), window_stage (zero weight, weight refusals, lexical texts), mentions (segments + property), CLI (required args, zero weight, per-stage floors, foreign/invalid profile, fit-floors bound profile, fit-floors refusals), cards (rank 2/3/4, ties against, refusals, digest unchanged, manifest binds rank). First mypy pass: 5 findings fixed (re-run pending).
+      - Canonical ignored card profile needs `self_retrieval_max_rank: 1` before `accept` runs with this code.
+      - Item 4: `ConceptCardSettings.self_retrieval_max_rank` (required, >= 1, committed 1). Acceptance-only, so it is left out of the generation digest (like the budget fields) and bound in the accepted-set manifest instead; otherwise the paid merged set `local-q2-h2` would be orphaned. The rule id `self_retrieval_rank_1` stays (stored digests bind it); reason `self_retrieval_not_rank_1` becomes `self_retrieval_rank_above_max`. Rank-3 report on fit-side card concepts; false-accept cost measured as a dense-only whole-prompt proxy with `semantic_text_v4` documents (the evaluator has no card projection).
+      - **Fit-speed defect found and fixed (self-review, 2026-10-15 21:15):**
+        - The weak-separation search called Clopper-Pearson once per candidate per bootstrap sample. The acceptance test file took 524 s; a real fit (about 1,100 candidates × 2,000 samples) would take hours.
+        - Fix: `_allowed_false_accepts(n, confidence, bound)` scans counts once (the CP upper bound grows with the count; `lru_cache`). The floor is the lowest candidate above the (allowed+1)-th highest negative, found with `bisect`.
+        - New property `test_the_weak_floor_is_the_lowest_candidate_that_bounds_the_rate` (brute force of the documented rule, -inf scores included) passes under `ci` and `explore`. The file now takes 3.5 s.
+        - Round-6 mutants were restarted on the new code: the first run was stopped by PID tree at M4 (the PM's CPU notice), and its output was lost to buffering.
+      - **Mutants round 6** (`mutants6.out`, scratch copy, focused tests): 8/11 killed. The survivors get tests: M1 (`gap > gap_minimum`, the equal-gap boundary), M5 (`not_useful` without the weak-rule condition), M10 (`gold_cosine` from any scored gold, not only ranked ones). New tests: `test_a_gap_equal_to_the_minimum_uses_the_margin_rule`, `test_the_margin_rule_is_never_marked_not_useful`, CLI `test_a_scored_gold_the_stage_does_not_rank_has_no_fit_score`. Replay `mutants6b.out`: all 3 killed. Total 11/11.
+      - **Open next steps (2026-10-15 21:30):**
+        - Gemma grid running (`grid_all.sh gemma2`, runs `w20-gemma2-{win-1,win-05,seg-1,seg-05,lex-0}`).
+        - Then `fit.sh` for Gemma, then final runs with `s20-<model>` profiles (best input and weight; keep_flagged plus exclude) reporting the confirm side.
+        - Copy the fitted values to `configs/evaluation/r3-window-acceptance-{qwen3,gemma2}.example.yaml`.
+        - Run lint, format and mypy once; replay the mutants; write the report.
+        - `decide_concepts` likely `not_run` (best fused fit r@5 0.672 vs 0.90).
+      - **Grid, Qwen3 (phrase_v1, keep_flagged, provisional floors 0.75; fit side, gated: 854 positives, 282 negatives):**
 
-- **Current status:** the PM's step-15 request is complete; the R-261 / note section 5 thresholds are not met (step 19 verdict). Uncommitted in the worktree: the changes from steps 16-19 (`git status`: 22 modified, 4 new).
+        | run | input | lexical weight | dense r@5 | lexical r@5 | fused r@5 |
+        |---|---|---|---|---|---|
+        | `w20-qwen3-win-1` | windows | 1.0 | 0.6616 | 0.1310 | 0.5650 |
+        | `w20-qwen3-win-05` | windows | 0.5 | 0.6616 | 0.1310 | 0.6393 |
+        | `w20-qwen3-seg-1` | prompt_and_segments | 1.0 | 0.6616 | 0.4680 | 0.6487 |
+        | `w20-qwen3-seg-05` | prompt_and_segments | 0.5 | 0.6616 | 0.4680 | **0.6721** |
+        | `w20-qwen3-lex-0` | windows | 0 | 0.6616 | 0.1310 | 0.6616 (= dense) |
+
+        - The item-1 cue fix lifts Qwen3 dense fit r@5 from 0.5574 (step 19, `windows-g1b-qwen3-flagged`) to 0.6616. Chosen: `prompt_and_segments`, weight 0.5 (weight 0 loses by 0.0105).
+        - `fit-floors` on `w20-qwen3-seg-05` gives `runs/retrieval-eval/acceptance/s20-qwen3/acceptance.yaml` (`fit.sh`; constants gap 0.05, placement 0.6, FAR bound 0.05, confidence 0.95, min recall 0.5, 2,000 bootstrap samples, seed 20261015, max SD 0.02). Every stage uses weak separation at floor 0.7879, with 7/282 false accepts and recall at the floor of 0.174 (lexical 0.173), and is marked **`not_useful`** (bootstrap stable, SD 0.008, p5-p95 0.774-0.808). N95 is 0.769 (lexical 0.761). P10 is `null`: more than 10 % of positives have no gold among the stage's ranked concepts (score -inf), so the margin rule cannot apply. The raw window cosine does not separate positives from negatives for Qwen3.
+      - **Grid, Gemma (same settings; fit side):**
+
+        | run | input | weight | dense r@5 | lexical r@5 | fused r@5 |
+        |---|---|---|---|---|---|
+        | `w20-gemma2-win-1` | windows | 1.0 | 0.7330 | 0.1310 | 0.6376 |
+        | `w20-gemma2-win-05` | windows | 0.5 | 0.7330 | 0.1310 | 0.6979 |
+        | `w20-gemma2-seg-1` | prompt_and_segments | 1.0 | 0.7330 | 0.4680 | 0.7203 |
+        | `w20-gemma2-seg-05` | prompt_and_segments | 0.5 | 0.7330 | 0.4680 | **0.7453** |
+        | `w20-gemma2-lex-0` | windows | 0 | 0.7330 | 0.1310 | 0.7330 (= dense) |
+
+        - Step 19 dense fit r@5 was 0.6183, now 0.7330. Chosen: `prompt_and_segments`, weight 0.5 (beats weight 0 by 0.0123).
+        - At the provisional 0.75 floor, Gemma falsely accepts 209 of 282 fit negatives (its cosines run high).
+        - `fit-floors` gives `s20-gemma2`: weak separation at 0.8262 (lexical 0.8260), with 7/282 false accepts and recall at the floor of 0.119. Every stage is **`not_useful`**; the bootstrap is stable (SD 0.002). Fused N95 is 0.821 and P10 0.690 (gap -0.132); dense and lexical P10 are `null`.
+        - The fitted values are committed as `configs/evaluation/r3-window-acceptance-{qwen3,gemma2}.example.yaml`, checked by `test_the_committed_example_profiles_hold_their_fitted_floors`.
+      - **Final runs** (`final_all.sh`: `prompt_and_segments`, weight 0.5, fitted `s20-<model>` profiles; `w20f-<model>-{keep_flagged,exclude}`; all exit 0). Confirm side (25 %, gated: 291 positives, 111 negatives; per-gold r@5):
+
+        | run | dense r@5 | fused r@5 | correct / wrong / no_concept (of 291) | false accepts (of 111) |
+        |---|---|---|---|---|
+        | `w20f-qwen3-keep_flagged` | 0.5876 | 0.6117 | 74 / 2 / 215 | 1 |
+        | `w20f-qwen3-exclude` | 0.5670 | 0.5911 | 74 / 2 / 215 | 1 |
+        | `w20f-gemma2-keep_flagged` | 0.6340 | **0.6546** | 34 / 1 / 256 | 1 |
+        | `w20f-gemma2-exclude` | 0.6065 | 0.6271 | 34 / 1 / 256 | 1 |
+
+        - Lexical r@5 on the confirm side is 0.5567 for both embedders, because it does not depend on the embedder.
+        - Outcomes are identical across stages on the confirm side: the floors are almost equal, so the same top-1 clears them.
+        - Fused confirm r@5 per slice (`confirm_slices.py`, keep_flagged; Qwen3 / Gemma; n in brackets):
+
+          | slice | Qwen3 | Gemma |
+          |---|---|---|
+          | exact (47) | 1.000 | 1.000 |
+          | negation (7) | 1.000 | 1.000 |
+          | multi_concept (22) | 0.909 | 0.886 |
+          | generic_single (41) | 0.756 | 0.707 |
+          | no_diacritics (26) | 0.654 | 0.769 |
+          | vi_paraphrase (51) | 0.588 | 0.510 |
+          | en_descriptive (73) | 0.205 | 0.342 |
+          | typo_glued (4) | 0.500 | 1.000 |
+          | xling fr/ja/ko/th/zh (4 each) | 0.75 / 0 / 0.5 / 0.75 / 0.25 | 0.75 / 0 / 1.0 / 0.75 / 0.75 |
+
+        - **Section 5 verdict (confirm side, 8 GB CPU, labelled CPU live):**
+          - recall@5 ≥ 0.90: **not met**. The best overall is 0.655. The clean `exact` slice is 1.000.
+          - Messy drop ≤ 10 points: **not met** (`no_diacritics` -35 / -23; `en_descriptive` -80 / -66).
+          - False concept used ≤ 1: **not met** if wrong accepts on positives count (1 negative false accept plus 2 wrong for Qwen3, plus 1 wrong for Gemma). Held-out negatives alone give 1.
+          - The main loss is `no_concept`: 74 % (Qwen3) and 88 % (Gemma) of positives fall below the false-accept-bounded floor.
+        - Latency, bulk scoring from cached vectors only (no embedding, no production check), per query: Qwen3 p50 0.027 s, p95 0.071 s, max 1.158 s; Gemma 0.036 / 0.083 / 0.181 s. Query embedding time is not included: vectors are cached (step 16 embeds).
+        - **`decide_concepts`: `not_run`.** The best stage (0.655 confirm, 0.745 fit) is not within reach of 0.90, and every floor is `not_useful`. The PM order runs the reranker only if the stage is within reach.
+        - **Slow first run (PM check 22:14):**
+          - PID 10820 (`w20f-qwen3-keep_flagged`) ran 21:53-22:14 at about 0 % CPU and 121 MB, then exited 0. The next three runs took 3-4 min each.
+          - The same pattern holds for the first run per embedder in the grid (15 and 21 min).
+          - Cause, by inspection and counts: `vectors.read_vector` reads one file per window text, about 74,000 files per query identity. A cold OS file cache makes the first run I/O-bound.
+          - It was not waiting on a service, a lock or input: no model is loaded, and the production check scores with the cached vector.
+          - **Finding for a separate task:** pack the window vectors into one file per identity.
+        - Checks (final bytes):
+          - `ruff check` "All checks passed!"; `ruff format --check` "10 files already formatted"; mypy "Success: no issues found in 10 source files".
+          - pytest (`test_slot`, `-n 2`, 7 files: acceptance, cli, window_stage, window_scoring, concept_mentions, concept_cards, build_concept_cards): "326 passed in 12.87s".
+      - **Item 4 evidence (model-free accept on `local-q2-h2`, no new calls):**
+        - Accepted sets: `accepted/r1-s20` (canonical profile, rank 1, sha256 `d1dba39e…`) gives 10 cards and 43 rejected names; `accepted/r3-s20` (ignored `r3-concept-cards-rank3.local.yaml`, rank 3, sha256 `efe49ddf…`) gives 12 cards and 23 rejected names.
+        - Rank 3 adds `cau_vang` (17 names, e.g. "Golden Bridge", "Cầu Vàng", "金桥") and `luc_quan_da_chien_nu` (21 generic names, e.g. "female army combat uniform", "Quân phục rằn ri nữ"; nearest neighbours `luc_quan_xuan_he_nu` and `luc_quan_da_chien_nam`). For `landmark81` it adds "Tallest Building in Vietnam", "越南最高建筑" and the wrong Thai name "ตึ้บสูงที่สุดในประเทศไทย" ("tallest building in Thailand").
+        - Proxy (`.tmp/.../card_proxy.py`; Qwen3; the fit side of split s1 gated to 854 positives and 282 negatives; dense-only whole prompt; v3 documents with `semantic_text_v4` for card concepts, 13 card docs embedded under their own v4 document identity `a96bb1b2…` in 100.5 s on CPU; floor 0.75 = the profile's whole-prompt floor):
+
+          | docs | hit@5 (any gold in the dense top 5; not the report's per-gold recall) | correct at floor | false accepts (neg) | wrong top-1 (pos) | neg top-1 on a card concept | neg top-1 cosine p95 / max |
+          |---|---|---|---|---|---|---|
+          | v3 only | 700 (0.820) | 70 | 1 | 325 | 0 | 0.683 / 0.812 |
+          | rank 1 | 698 (0.817) | 65 | 1 | 326 | 8 | 0.675 / 0.812 |
+          | rank 3 | 700 (0.820) | 62 | 1 | 324 | 12 | 0.675 / 0.812 |
+
+        - Reading: rank 3 recovers 2 hit@5 queries and adds no false accept at this floor. It does pull 4 more negatives' top-1 onto a card concept, admits names that are generic or wrong, and lowers the at-floor correct count by 3. Card text dilutes the cosine under a floor fitted on v3. Recommendation: keep rank 1 (committed); no rule change. The proxy is dense-only, so the power for false accepts is low (1 at 0.75 everywhere).
+
+21. **Step 0, next attempt (2026-10-15 23:00; awaiting the PM). Evidence:** `h21-{gemma2,qwen3}` (step-20 setting, pool 50 per channel, cached vectors), `headroom_summary.py`, `union_pool.py`, `messy_misses.py`.
+    - **Headroom** (fit side, fused, per-gold recall@5/10/20/50): Gemma ALL 0.675/0.819/0.885/**0.922**; Qwen3 0.634/0.759/0.858/**0.917**.
+      - Union of both top-20 pools: **0.930** (mean pool 29.6). Union of both top-50 pools: 0.963 (75.8).
+      - Gemma per slice at 5 → 50: `en_descriptive` 0.383 → 0.971; `no_diacritics` 0.657 → 0.864; `generic_single` 0.699 → 0.876; `xling_ja` 0.417 → 0.500 (n 12).
+      - A deeper pool changes the fused order (Gemma r@5 0.745 at 20 vs 0.675 at 50). The reranker replaces that order.
+    - **Reranker proposal (pool ≥ 0.90 at 50, and at 20 with the union):**
+      - Model: `Qwen/Qwen3-Reranker-0.6B` @`e61197ed` (R1a: 1.19 GB bf16, Apache-2.0). Pinned download into `models/` needs the PM's go. The 4B (8.04 GB bf16) does not fit 8 GB: H200 only.
+      - Run: the managed service's Transformers backend on the GPU (RTX 5070 Laptop, 8,151 MiB, idle), fp16, under the host lease, one heavy model.
+      - Pair limits are profile values: whole prompt × candidate record text, max 1,024 tokens per pair, batch 16.
+      - VRAM need: about 3 GB peak (estimate: weights 1.2 GB plus activations; measured).
+      - Latency budget on 8 GB: ≤ 5 s per prompt at pool 50 (p95 reported; stop if p95 > 10 s).
+      - Eval: fit side ≈ 1,136 gated queries × ≤ 50 pairs, in chunks of 200 queries with 60 s cool-down.
+      - Pool choice: Gemma top 50 (one embedder) or the union of both top 20s (needs both embedders per prompt). Recommendation: Gemma top 50.
+    - **`no_diacritics` (M1, CPU only):**
+      - Cause: all 19 Gemma misses at 50 are lost in the mention stage. Unaccented prompts read Vietnamese syllables as negation cues: `bo ao` (bộ), `Chua Mot Cot` (Chùa), `Cho Ben Thanh`, `Cha ca`, `Nem ran`, `Ga Dong Tao`, `Mai Chau`, `khong gian`, `khong lo`. Same class as the gate finding (queued).
+      - Plan: in a prompt with no Vietnamese mark, a cue that is also a Vietnamese syllable keeps its span as a flagged window instead of removing it. A concept supported only by a flagged span is never auto-accepted without the decision stage's negation check.
+      - Expected gain: Gemma r@50 up to about 0.944.
+      - Cost: code in `concept_mentions` and the window stage, plus tests.
+      - Risk: a true unaccented negation (`khong co non la`) enters the pool, so a false concept is possible if the decision stage misreads it. Measured on the negation slice and the negatives.
+      - Rejected: a folded-phrase lexical channel (lexical is not the loss here) and a diacritic-restoration model (a new model that can be wrong).
+    - **`en_descriptive`:** the gold is in the pool (r@50 0.971); only the order fails. The lever is the cross-lingual reranker, with no new knowledge text. English record text enters only through records the curator approves (never agents). Generated cards are not used for this.
+    - **Finish line:**
+      - On the fit split, reranked r@5 ≥ 0.90 with ≤ 1 false concept at an N059-fitted probability floor plus margin; then report the confirm side. The PM runs the sealed set.
+      - Stop rule: the ceiling is r@50, so the reranker must put ≥ 95-98 % of in-pool gold into its top 5. If the fit result is < 0.90, stop and report the per-slice evidence and the cause: the 0.6B size limit on 8 GB, and the pool ceiling (`generic_single` 0.876, `xling_ja` 0.50). No gate is relaxed. The H200 route (4B reranker, VLM mentions) covers the rest.
+
+22. **Reranker step (PM go, 2026-10-15).** Time labels in this step ran ahead of the system clock (22:59 on 2026-10-15 when checked); they were replaced by part numbers.
+    - PM answers:
+      - Reranker go: pinned `Qwen3-Reranker-0.6B` @`e61197ed` into `models/` only. Before use, a license check (Apache-2.0, else stop), sizes and sha256 in a manifest, and free disk checked.
+      - GPU fp16 under the host lease, nothing else on the GPU; chunks of 200 queries with cool-down; peak VRAM and latency per prompt; unload at the end.
+      - Pool: Gemma top 50. The pool size and the embedder are profile values. The union of both top-20 lists is reported as a measured alternative only.
+      - `no_diacritics` is a separate later step (flagged spans only add candidates; a fail-closed tracked test including a real unaccented negation).
+      - Stop and report after the reranker fit numbers.
+    - Existing pieces (code inspection):
+      - `reranker.py`: profile, client and `/v1/rerank` wire, no backend.
+      - Pattern to reuse: `qwen_embedding_backend.py` (verify snapshot, admit RAM/VRAM, `from_pretrained` local only, fp16, release with cuBLAS clear plus `empty_cache`, executor thread).
+      - `gpu_lease.py`: `GpuLeasePolicy("host_lease", dir, timeout)`, `GpuLeaseManager`.
+    - Next: disk check, then the pinned download plus manifest; then the backend (service-shaped, in-process for the eval like `embed`); then the eval subcommand reranking the pool from `h21-gemma2` rows (no re-embedding).
+    - Done (part 1):
+      - Disk: D: 235.1 GB free.
+      - License from the card metadata at the pin: `apache-2.0` (README front matter, line 2). The repository has no LICENSE file.
+      - Hub listing at `e61197ed…` via `reranker_meta.py` → `.tmp/r3-concept-retrieval/reranker_meta.json`: 14 files; `.gitattributes` is excluded from the manifest.
+      - Manifest written by `reranker_fetch.py`:
+        - `configs/artifacts/qwen3-reranker-0.6b-e61197ed….json`, 13 files, 1,207,486,774 B;
+        - file sha256 `807f80f8…0652`; canonical manifest sha256 `99602c3e…f50b`;
+        - small files are hashed locally and checked against their git blob id; the two LFS files take the Hub LFS sha256.
+      - Acquired through `ArtifactBootstrapper.ensure` (`HuggingFaceHubDownloader`, anonymous, enabled policy) into `models/rerankers/qwen3-reranker-0.6b-e61197ed…`. Result: `verified … downloaded True 13` (every sha256 re-verified, marker written).
+      - Deviation: the fetch script also wrote the manifest into the canonical `configs/artifacts/` (untracked, byte-identical, sha256 `807f80f8…`). PM notice: move it to the worktree and remove the root copy. The worktree copy exists (Write tool); `Remove-Item -LiteralPath` on the root copy is blocked by the guard, so the PM removes it. The verifier takes `manifest_root` (the code checkout) apart from `root` (which holds `models/`).
+      - Left for the PM: the shell guard blocks deletes under `.cache/`. My download caches are `.cache/models/99602c3e…` (1.21 GB, duplicate of the verified snapshot) and `.cache/huggingface-meta` (4.5 MB), both with no links.
+      - Written: `src/image_correction/qwen_reranker_artifacts.py` (offline verify of the pinned manifest digest, file set and total bytes).
+      - Card template (README lines 110-149): prefix system "Judge whether the Document meets the requirements based on the Query and the Instruct provided. Note that the answer can only be \"yes\" or \"no\"."; pair `<Instruct>: {i}\n<Query>: {q}\n<Document>: {d}`; truncation `longest_first` to max_length minus prefix and suffix; left pad; score = exp(log_softmax([no, yes]))[yes].
+    - Done (part 2):
+      - `qwen_reranker_backend.py`: factory (verify, admit RAM/VRAM, local-only `AutoModelForCausalLM`, yes/no ids checked against 9693/2152), `score(query, docs)` with card template, `use_cache=False, logits_to_keep=1` (full logits would be batch × length × 151k), truncation flags, `peak_vram_bytes`, release on `aclose`.
+      - `reranker.py`: identity `allow_tf32`; service `attention_implementation`, `resource_probe_timeout_seconds`. Device grammar narrowed to `cuda:0-99` (the lease's range): a `cuda:100` was accepted but `cuda_index_of` returns None for it, so it would load lease-free (fail-open; fixed, refusal test added).
+      - `reranker.example.yaml`: GPU fp16, pinned manifest, host lease, 3 GiB VRAM.
+      - Tests: `test_qwen_reranker_backend.py` (new), `test_reranker.py` updated: 159 passed.
+    - Done (part 3):
+      - `scripts/retrieval_eval/rerank_pool.py` + CLI `rerank-pool`:
+        - inputs: `--code-root` (committed configs and manifest) and `--project-root` (data, runs, models); `--pool-run-id`, `--side fit|confirm|all`, `--k`;
+        - profile `rerank_eval` (`configs/evaluation/r3-rerank-eval.example.yaml`): reranker profile, pool stage fused, size 50, Gemma pool embedder identity, chunk 200, cool-down 30 s, p95 stop 10 s;
+        - refusals before load: the pool run's base, query and embedder must match, pool_size ≤ the run's kept top and ≤ `max_documents_per_request`, k ≤ pool_size, one device, every text within the service bounds, and the run id must be new;
+        - runtime: the backend is leased under label `reranker`; scoring goes in chunks with a cool-down; the run stops on the cumulative p95 and still writes a partial report; unload in `finally`;
+        - report: the reranked and the pool order on the same rows (`*_metrics`), gold in pool, no-gold top scores, forbid scores; uncovered-script rows apart.
+      - Tests: 9 new in `test_retrieval_eval_cli.py` (19 with parameters), with labelled reranker doubles and the real lease. The three files gave 225 passed (`-n 2`).
+      - Ruff check and `ruff format --check` clean on 8 files after formatting (the part-2 files were unformatted). mypy: 3 src files clean; `rerank_pool.py` clean with `MYPYPATH=src --explicit-package-bases`.
+      - Mutants round 7 (`mutants7.out`, scratch `mut7`): 10/10 killed (sort sign, cool-down, p95 stop, score count, lease wrap, pool-size bound, side filter, yes index, cut flag, device grammar).
+    - Done (part 4, GPU live, fit side): run `r22-gemma2-fit`.
+      - Preflight: board 0 MiB (`r22-baseline.txt`), no lease holder, disk 249 GB free.
+      - Command: `rerank-pool --project-root R --code-root W --profile configs/evaluation/r3-rerank-eval.example.yaml --base runs/retrieval-eval/base/mock-g1 --queries runs/retrieval-eval/queries/tune-g1 --pool-run-id h21-gemma2 --run-id r22-gemma2-fit --side fit --k 1 --k 5 --k 10 --k 20 --k 50`, plus the `--real-database`/infor bounds of step 19. HF offline, `HF_HOME` under `R/.cache`.
+      - Outputs: log `r22-gemma2-fit.out`; sampler `r22-smi.csv` (2,841 samples, stopped by PID); report `R/runs/retrieval-eval/reports/r22-gemma2-fit`.
+      - Run: exit 0 in 23:55; 6 chunks, not stopped; 1,142 selected, 1,122 scored, 20 with an empty pool.
+        - load 10.7 s, unload 0.32 s;
+        - per-prompt latency p50 1.10 s, p95 1.25 s, max 18.27 s;
+        - peak reserved VRAM 1,839,202,304 B; board peak 1,906 MiB;
+        - pair tokens p95 410, max 434; 0 truncated.
+      - Teardown: run and sampler gone; board 0 MiB; no compute apps.
+      - Fit gated positives (n = 838, empty pools left out; **superseded by the corrected metric in item 23 part 4: r@5 0.877 on n 854**), reranked / pool order:
+
+        | k | 1 | 5 | 10 | 20 | 50 |
+        |---|---|---|---|---|---|
+        | reranked | 0.759 | **0.894** | 0.912 | 0.928 | 0.939 |
+        | pool | 0.420 | 0.688 | 0.835 | 0.902 | 0.939 |
+
+        MRR 0.837 / 0.558. Gold in pool 0.939, so the reranker puts 95.2 % of in-pool gold into its top 5.
+      - r@5 by slice, reranked / pool (n): `en_descriptive` 0.961 / 0.386 (207); `exact` 1.0 / 1.0 (69); `generic_single` 0.876 / 0.699 (209, = its pool ceiling); `multi_concept` 1.0 / 0.973 (56); `negation` 1.0 / 1.0 (16; r@1 0.812 vs 0.938); **`no_diacritics` 0.644 / 0.681** (135; ceiling 0.896); `typo_glued` 1.0 (12); `vi_paraphrase` 0.914 / 0.802 (81, = ceiling); xling fr/ja/ko/th/zh 1.0. Uncovered script, apart (6): r@5 1.0, r@1 0.333 vs 0.667. By language: en 0.977, vi 0.813 (pool 0.782).
+      - Misses at 5, in gold units (`rerank_causes.py` → `r22-causes.out`):
+        - 51 outside the pool: `generic_single` 26, `no_diacritics` 14, `vi_paraphrase` 7, `en_descriptive` 4;
+        - 38 inside the pool: `no_diacritics` 34, `en_descriptive` 4.
+      - Clean and messy (my computation; the task file has no formal split): clean slices (all except `no_diacritics` and `typo_glued`) ≈ 650 / 691 = 0.941; messy (147) ≈ 0.673. The drop is ≈ 27 points (> 10).
+      - Score separation (preview; not the N059 fit): the no-gold rows (278) have top score p50 0.044, p95 0.978, max 0.997 (`neg_near` 0.988, `neg_generic` 0.978, `neg_cultural` 0.945 p95). At a floor above the highest negative, only 92 / 838 positives (0.110) accept a correct top-1. Allowing 1 negative gives 0.121; allowing 5 gives 0.187. **The reranker score alone cannot gate acceptance at ≤ 1 false concept.**
+      - Negation: on 33 of 277 rows that carry a forbidden concept, the reranked top-1 is a forbidden concept (`neg_near` 26, `negation` 5, `vi_paraphrase` 1, `en_descriptive` 1). The pool order does this on 17. The cross-encoder rewards a negated mention, so a separate negation check after the reranker is required (the step-22 invariant).
+      - Union-top-20 alternative (cached vectors, `union_pool.py h21-gemma2 h21-qwen3 20` → `r22-union.out`; the script's gated count n = 854): r@20 0.930, mean pool 29.6. Weak spots: `no_diacritics` 0.836, `xling_ja` 0.500, `xling_zh` 0.917. That is below the Gemma top-50 ceiling (0.939), so it is not better as a pool.
+      - **Verdict: stop rule hit (fit r@5 0.894 < 0.90).** Proven causes (no gate relaxed):
+        1. Pool ceiling: 51 of 89 missed gold units are not in the Gemma top 50. That is `generic_single` (ceiling 0.876), `vi_paraphrase` (0.914) and `no_diacritics` (0.896). The reranker cannot recover them.
+        2. Unaccented Vietnamese: 34 in-pool misses; the reranker is worse than the pool order (0.644 vs 0.681). This is a 0.6B model limit on unaccented text and the lever of the separate `no_diacritics` step.
+        3. Excluding those causes, the reranker reaches the target: clean ≈ 0.941, and 95.2 % of in-pool gold lands in the top 5.
+        4. The false-concept target (≤ 1) is not reachable with the reranker score as the only floor (preview above). The decision stage needs another signal (negation check, mention support).
+      - P3 (not fixed, evidence would go stale): transformers warns that `max_length` is ignored by `tokenizer.pad(padding=True)`; harmless because the ids are already ≤ max_length (0 truncated, max 434 tokens).
+    - **Configuration audit (step 22):**
+
+      | Setting | Where / committed value | Validated (missing / invalid refused) | Override test | Status |
+      |---|---|---|---|---|
+      | reranker identity: family, model, revision, instruction, `dtype`, `allow_tf32`, `max_length_tokens` | `reranker.example.yaml` service and client identity: `qwen3_reranker`, `Qwen/Qwen3-Reranker-0.6B` @`e61197ed…`, float16, false, 1024 | yes / yes (`test_reranker.py` identity refusals: `allow_tf32` "false" or 0, dtype int8, length 0; off-pin identity `test_a_profile_off_the_pinned_identity_is_refused`) | `allow_tf32` true and float32 on CPU (`test_reranker.py` line 143) | pass |
+      | snapshot path, `manifest_sha256`, `allow_download` | example: `./models/rerankers/…`, `99602c3e…`, false | yes / yes (`test_a_missing_snapshot_or_manifest_is_refused`, manifest digest test) | committed manifest = pinned snapshot test | pass |
+      | `device_ids` (`cpu` or `cuda:0-99`) | example `[cuda:0]` | yes / yes (`cuda:100` refused) | CPU profile test | pass |
+      | `attention_implementation` | example `sdpa` | yes / yes (`flash_attention_2`, None) | `eager` override; backend passes it to `from_pretrained` | pass |
+      | `max_ram_bytes`, `max_vram_bytes_per_worker` | 6 GiB / 3 GiB | yes / yes (0 on GPU, −1) | backend admission refusal at a 1 GB VRAM budget | pass |
+      | `gpu_sharing` (host lease dir, timeout) | `host_lease`, `./.tmp/gpu-leases`, 60 s | yes / yes (existing lease tests) | eval holds the lease while scoring; a second manager times out | pass |
+      | `resource_probe_timeout_seconds` | 10.0 | yes / yes (0, NaN, "10") | 3.5 override | pass |
+      | `max_batch_pairs`, `max_documents_per_request`, query and document character bounds, request/load/close timeouts | 16, 64, 2000, 8192, 60/300/60 s | yes / yes (0 batch; eval refuses pool_size > max documents, over-bound texts and slow requests) | batch 2 in the backend test; tight client bounds in the eval tests | pass |
+      | `rerank_eval` profile: `reranker_profile`, `pool_stage`, `pool_size`, `pool_embedder`, `query_chunk_size`, `cool_down_seconds`, `stop_p95_seconds` | `configs/evaluation/r3-rerank-eval.example.yaml`: reranker example, fused, 50, Gemma 2 @`914f7f89…`, 200, 30 s, 10 s | yes / yes (12 parametrized refusals: missing, extra, unknown stage, 0, negative, NaN, outside `configs/`) | test profile 3 / 2 / 2.5 s / 60 s; p95 stop test | pass |
+      | CLI `--code-root`, `--side`, `--k`, `--pool-run-id`, `--run-id` | required arguments (code root defaults to the project root) | yes / yes (no split, reused run id, k > pool size, foreign embedder) | `fit` and `all` sides; both orders | pass |
+
+    - Literal classification (step 22 changed path):
+      - `PROFILE_KEY`, `RERANKER_LEASE_LABEL`, `SIDE_CHOICES`, `_MAX_PROFILE_BYTES`, report field names: `protocol-bound`.
+      - Card template text, yes/no token ids 9693/2152, manifest file set and byte total, pinned versions: `artifact-bound`.
+      - Device grammar `cuda:0-99` (the lease's range; fail-closed): `safety-bound`.
+      - Fixture numbers in tests: `test-only`. No `defect`.
+    - `not_run`: the confirm side (stop rule hit); the `no_diacritics` step (PM: separate, after these numbers); the decision stage and its N059 floor fit; the sealed set (PM only); Windows/Ubuntu CI (no push); the full suite (worktree rule); the Sonnet review (at the end).
+    - Waiting for the PM: next step after the stop; deletion of the root manifest copy and `R/.cache/models/99602c3e…` (1.21 GB) plus `R/.cache/huggingface-meta`.
+
+23. **`no_diacritics` step (PM go after step 22).**
+    - PM order:
+      1. Flagged spans only add candidates. The reranker-stage negation check is required. Fit split only, same GPU rules. Report the effect on the 14 pool misses and the 34 low-ranked in-pool misses.
+      2. Analysis only: 5 examples of why `generic_single` gold misses the Gemma top 50.
+      3. Plan only: an abstention signal with its measured cost on the fit split, for the next Step 0.
+      4. Files: keep `.cache/models/99602c3e…` and `.cache/huggingface-meta`. The manifest is in the worktree at `configs/artifacts/qwen3-reranker-0.6b-e61197ed….json` (untracked, sha256 `807f80f8…` = root copy); report the path.
+      5. Stop after step 23 and both analyses.
+    - Probe (`cue_probe.py`, fit side, prompts with no Latin mark and a `phrase_v1` scope): `khong` 27, `chua` 9, `bo` 8, `cho` 3+1 neg, `ban` 3, `cha` 3, `nem` 2, `tru`, `mai`, `dung`, `vang`, `ni`, `chang`, `ga`, `mien`, all Vietnamese syllables (mostly `no_diacritics`). `without` (10 negation, 2 `en_descriptive`) is no syllable, so it is unaffected.
+    - Design (part 1, written in `concept_mentions.py`): rule 6, setting `unaccented_cue_spans` (`exclude` | `keep_flagged`; `keep_flagged` needs `phrase_v1`). In a prompt with no Latin mark, a one-word ASCII cue that is a Vietnamese syllable still excludes its scope. The part no other cue covers is cut into `MentionPlan.ambiguous_windows` (`negation_ambiguous=True`) with spans in `MentionPlan.ambiguous`. `windows`/`excluded`/`segments`/`refusal` are unchanged. If the windows exceed the limit, none are added (`ambiguous_window_limit`).
+    - Code done (part 2):
+      - `concept_decision`: `WindowEvidence.negation_check` (required; `not_required` | `not_run` | `passed` | `failed`), `window_evidence(window, candidates, negation_check=)`, rule 6. An ambiguous window accepts only when `passed` (else `negation_check_not_passed`); it never claims, never vetoes and never silences the whole-prompt reading. No check implementation exists, so flagged-only concepts go to review.
+      - `window_stage`: `WindowSettings.unaccented_cue_spans`, `UNACCENTED_CUE_POLICIES`, `flagged_lexical_texts`; `window_texts` includes the ambiguous windows.
+      - Evaluator: `--unaccented-cue-spans` (window group; `keep_flagged` needs `phrase_v1`). A separate flagged `WindowBest` gives the row fields `flagged_top` (fused, top max k), `flagged_windows` and `ambiguous_spans`. The report records `settings.unaccented_cue_spans`, `windows.flagged_unique_texts` and `windows.ambiguous_spans`. The production check also samples flagged texts.
+      - `rerank_pool`: `flagged_pool_size` (required, ≥ 0). Flagged-only candidates are appended after the plain pool; rows carry `flagged_only`, `flagged_negation_check: not_run`, `top1_flagged_only` and `gold_only_via_flagged`. Summary: `flagged_only` and `forbidden_top1` (reranked vs pool). Refusals: no keep_flagged run, flagged count > the run's kept top, pool + flagged > `max_documents_per_request`.
+      - Example profile: `flagged_pool_size: 10` (50 + 10 ≤ 64). **PM decision pending review** (my choice; reversible).
+      - Example: "pho ga nong" also loses its scope to `ga` (a cue) in the plain plan; rule 6 re-reads it as flagged.
+      - Tests: rule-6 tracked tests (`khong co non la`: `not_run`/`failed` → `negation_check_not_passed`, `passed` → accepted); a Hypothesis property that flagged windows never change the plain decision; the oracle with rule 6; mentions properties (plain plan identical under both settings, spans inside negated scopes, window limit, marked prompt unaffected); CLI (flagged evaluate with plain rows identical, uncached flagged texts refused, clause refused, rerank flagged pool, refusals, missing key).
+    - Done (part 3, 2026-10-16):
+      - Checks: 258 focused tests passed; mypy clean on the 5 source files; ruff check and format clean.
+      - Mutants round 8 (`mutants8.out`, scratch `mut8`): 9/10 killed. Survivor M8 (`flagged_only = flagged`): no fixture flagged concept overlapped the plain pool. Fixed with q9 `a cat on a sofa, khong doi non la` (plain clause beside the flagged negation) and an overlap assertion. Replay (`mut8b`): M8 and M10 killed, so 10/10. CLI file: 75 passed.
+      - Ignored canonical profiles reverted (first turn of 2026-10-16):
+        - `r3-concept-cards{,-rank3}.local.yaml`: day cap 40 (loaded: 40/25);
+        - `r3-concept-cards-runtime-8gb.local.yaml`: 25/15, `concept_card` off, `allow_cloud` false. The `allow_cloud` value is a **PM decision pending review**.
+        - That runtime profile fails validation on drift my edit did not touch: the worktree code wants `gpu_count`/`save_artifacts`, and root `3f6a3cdd` wants `scaling.max_replicas`. So it cannot run at all, which is fail-closed.
+      - New flagged texts (`count_flagged.py`): 757 of 74,535 query texts, all uncached. Embedded with `.venv-embedding-gemma2` on CPU under the h21 identities (query `2bfecf55…`, document `5c8d4130…`; the profile device is `cpu`), 757 in 75.7 s (`embed-flagged-gemma2.out`).
+      - Analyses (cached vectors, no model): `generic_misses.py` → `generic-misses.out`, `whole_union.py` → `whole-union.out`, `abstain.py` → `abstain.out`.
+    - **Configuration audit (step 23):**
+
+      | Setting | Where / committed value | Validated (missing / invalid refused) | Override test | Status |
+      |---|---|---|---|---|
+      | `unaccented_cue_spans` (`exclude` \| `keep_flagged`; `word_windows`) | keyword-only, no default; eval CLI `--unaccented-cue-spans` in the window group | yes / yes (`include`, None; `keep_flagged` without `phrase_v1`, in the library and the CLI; the CLI group must come together) | `keep_flagged` mention, window-stage and CLI tests; plain plan identical (property) | pass |
+      | `negation_check` of `window_evidence` (`not_required` \| `not_run` \| `passed` \| `failed`) | required keyword, no default | yes / yes (unknown state; `passed` on a whole window; None or `not_required` on a flagged window; `not_run` on a plain one; a bare span) | `passed` accepts the flagged concept; `not_run`/`failed` give `negation_check_not_passed` | pass |
+      | `rerank_eval.flagged_pool_size` | `r3-rerank-eval.example.yaml`: 10 (**PM decision pending review**) | yes / yes (missing, -1, 1.0, None; > 0 without a keep_flagged run; > the run's kept top; pool + flagged > `max_documents_per_request`) | 2 in the CLI test; committed-profile test (50 + 10 ≤ 64) | pass |
+
+    - Literal classification (step 23 changed path):
+      - `AMBIGUOUS_UNACCENTED_CUE`, `NEGATION_CHECK_NOT_PASSED`, the `NegationCheck` states, `UNACCENTED_CUE_POLICIES`, `FLAGGED_NEGATION_CHECK = "not_run"` (this evaluation runs no check), report field names: `protocol-bound`.
+      - `AMBIGUOUS_WINDOW_LIMIT` (a reason code, not a number): `protocol-bound`.
+      - The Vietnamese-syllable cue membership (the cue table already in `concept_mentions`): `protocol-bound` (language data of the grammar, not a deployment choice).
+      - The fail-closed rule "flagged accepts only on `passed`": `safety-bound`.
+      - Fixture prompts and numbers in tests: `test-only`. No `defect`.
+    - `h23-gemma2` evaluate-windows (h21 settings plus `--unaccented-cue-spans keep_flagged`, cached vectors): exit 0, 00:10:38-00:14:25. `plain_equal.py h21-gemma2 h23-gemma2`: 4,638 rows, same keys, **no plain field difference** (top, accepted, outcome, windows, excluded_spans, gold_ranks, recall_at). 68 fused rows carry flagged candidates (`no_diacritics` 63, `neg_cultural` 3, `en_descriptive` 2; fit 59, confirm 9).
+    - GPU run `r23-gemma2-fit` started 00:14:57: preflight board 0 MiB, no compute app, lease idle, D: 231.8 GB free; sampler `nvidia-smi` PID 25268 → `r23-smi.csv` (stop by PID); log `r23-gemma2-fit.out`. Same command as r22 but `--pool-run-id h23-gemma2 --run-id r23-gemma2-fit`, flagged_pool_size 10.
+    - Analysis findings (for the report):
+      - `generic_single` (26 gold units outside the pool): all are long (22-30 words) Vietnamese descriptions of foreign concepts with English cards (Big Ben, Machu Picchu, koala, waffle). Whole-prompt dense rank ≤ 50 for all 26 (rank 1 for 9; median 2), but the window max-pool drops them: short windows reach cosine 0.76-0.82 on unrelated Vietnamese concepts, while the gold reaches only 0.65-0.72 on the whole prompt. Cause: the window max-pool stage design. It is not a short or generic query, not missing card text, and not an embedding limit. Examples: pm-0731 Big Ben (whole rank 15), pm-0734 Machu Picchu (43), pm-0761 waffle (1), pm-0803 elephant (2; window top-1 `chiec_quat_cay` 0.805 from "tai to như chiếc quạt"), pm-0836 guitar (18; `dan_*` concepts).
+      - Lever (proposal, no change): pool = window top 50 ∪ whole-prompt dense top k. Gold in pool on fit is 0.939 → 0.988 (k 5; mean pool 50.7, max 55), 0.990 (k 10), 0.995 (k 20). Per slice at k 5: `generic_single` 0.976, `no_diacritics` 0.970, `vi_paraphrase` 0.988. The whole prompt ignores negation scopes, so its extra candidates need the same negation check as flagged spans. Cost: one more cosine pass over 515 vectors (≈ 0 ms).
+      - Abstention (`abstain.py`; fitted and counted on fit, optimistic): at ≤ 1 false concept, score alone gives 95/838 = 0.113. Adding margin, pool agreement (pool rank ≤ r) or lexical support gives ≤ 0.113 (lexical 0.095). At ≤ 5: 0.177. None of these cheap signals separates the near-miss negatives (top-1 0.99 with a large margin). Next Step 0 candidates: an entailment-style instruction to the same reranker (cost: one rerun, about 24 min), or a card-attribute check by the local VLM (unmeasured).
+      - Lever-2 scout (decision 386; no download, STOP for the PM):
+        - `nrl-ai/vn-diacritic-vit5-base` @`30ea5a9e4a0b9436e18915fd4dbb5876eaee7325`: Apache-2.0 weights (card: treat output as CC-BY-SA-4.0); 904 MB safetensors; seq2seq; card word accuracy 94.2-99.5 %, 102-273 ms per sentence (hardware unstated).
+        - `olaverse/diacnet-1.0` @`b7bea97fb773acc315f92d1c8ae3505979123454`: Apache-2.0; ByT5-small, 1.20 GB; 10 languages; byte-level decoding, so slower (estimate).
+        - `peterhung/vietnamese-accent-marker-xlm-roberta` @`3c8f1900acd785594ba5ffbbf8079424a6a7503d`: Apache-2.0; token tagger (one forward pass, fastest); but a 2.24 GB pickle `.bin` (over 2 GB, unsafe format), so rejected unless the PM waives it.
+    - **GPU live `r23-gemma2-fit`:** exit 0, 00:14:57-00:40:03. 6 chunks, not stopped; 1,142 selected, 1,129 scored, 13 with an empty pool.
+      - load 23.4 s, unload 0.39 s; per prompt p50 1.15 s, p95 1.36 s, max 6.36 s;
+      - peak reserved VRAM 1,839,202,304 B; board peak 1,906 MiB (2,896 samples);
+      - pair tokens max 434; 0 truncated.
+      - Teardown: the sampler had exited after the stop (PID 25268 gone); board 0 MiB; no compute app or rerank process.
+      - Outputs: `r23-summary.out`, `r23-causes.out`, `r23-effect.out`, `r23-common.out`.
+    - **Finding (P2, mine, not fixed: the evidence would go stale; next attempt):** the `rerank_pool` summary leaves rows with an empty pool out of the recall denominators. Step 22 therefore reported 0.894 on n 838. Over all 854 fit gated positives (an empty pool counts as a miss; `common_recall.py`), r22 is **0.877** (clean 0.926, messy 0.651). Fix: count empty-pool positives as misses, plus a tracked test.
+    - **Results on 854 (r23 / without flagged-only credit / r22):**
+      - ALL 0.896 / 0.877 / 0.877; clean 0.929 / 0.926 / 0.926; messy 0.743 / 0.651 / 0.651; `no_diacritics` 0.721 / 0.621 / 0.621.
+      - A flagged-only gold is never accepted, because no negation check exists. The accept-eligible recall therefore stays 0.877, and the messy drop is 18.6 points at best.
+      - Of the 14 `no_diacritics` gold units outside the pool, all 14 now enter it: 9 reach the top 5, 5 rank low. Plus 7 rows that had an empty pool now have one.
+      - The 34 in-pool low-ranked `no_diacritics` units: none move. The reranker reads the same whole prompt; there are now 39 in-pool lows.
+      - Flagged-only top-1: 16 rows (15 gold, 1 wrong); 0 on negatives or negation rows. Forbidden top-1: 33 → 33 (pool 17).
+      - The `generic_single` 26 and `vi_paraphrase` 7 out-of-pool units are unchanged.
+      - Per-stage latency on 8 GB:
+        - window stage from cached vectors: p50 0.035 s, p95 0.135 s (h21: 0.021 / 0.063);
+        - live window embedding not measured on the GPU (CPU bulk ≈ 24 ms per text × about 90 windows);
+        - reranker: p50 1.15 s, p95 1.36 s.
+      - H200 estimate (reasoned, not measured): the reranker is ≤ 0.3 s for 60 pairs × ≤ 434 tokens (≈ 26k tokens in one forward pass); window embedding is ≤ 0.2 s batched. Retrieval plus reranking is well under 1 s of the 40 s budget.
+    - **Verdict: stop rule still hit.** Accept-eligible fit r@5 is 0.877 < 0.90; the messy drop is 18.6 points (> 10). Causes:
+      1. the window max-pool loses `generic_single` (lever: a whole-prompt channel, measured 0.939 → 0.988 gold in pool);
+      2. the 0.6B reranker orders unaccented prompts poorly (39 in-pool lows);
+      3. no negation check exists, so flagged-only gold cannot count.
+    - `not_run`: confirm side; decision stage and N059 fit; sealed set (PM); lever 2 download (STOP for the PM); lever 3; CI; full suite; Sonnet review.
+    - Done (part 4, 2026-10-16; PM reply to turn 10):
+      - PM: step 23, both analyses, the scout and the profile revert accepted. `allow_cloud: false` and `flagged_pool_size: 10` are approved profile values (PM decision pending user review).
+      - P2 fixed in `rerank_pool.py`:
+        - a query with an empty pool keeps its row and is never scored (`pool_order` and `reranked_order` empty, `latency_seconds` null, recall 0), so it stays in every gated denominator;
+        - a run stopped on p95 keeps the rows before the stop;
+        - `queries_scored` counts backend calls; the latency summary takes scored rows only;
+        - an empty pool never counts as a forbidden top-1.
+      - Test `test_rerank_pool_counts_a_gold_query_with_an_empty_pool_as_a_miss`:
+        - fixture q10 `không có phở bò`, gold `pho_bo`; its only mention is negated, so its pool is empty;
+        - red at the old code (rows lacked q6 and q10), green now;
+        - it also pins recall and the forbidden top-1 counts against the rows.
+        - Two step-22 tests were updated, because rows now include empty pools.
+      - Configuration impact: none. No setting was added or changed; only the report semantics changed.
+      - Checks:
+        - CLI file: 76 passed (`-n 2`);
+        - ruff check: "All checks passed!"; `ruff format --check`: "2 files already formatted";
+        - mypy (`MYPYPATH=src --explicit-package-bases`): `rerank_pool.py` clean.
+        - Mutants round 9 (`mutants9.out`, `mutants9b.out`; scratch deleted, 0 links): 4/4 killed. M2 (no forbidden-top-1 guard) survived until the test pinned those counts.
+      - Restated on the corrected metric (`corrected.py` → `corrected.out`; from the per-query rows, no rerun; n 854 fit gated positives):
+
+        | run | r@1 | r@5 | r@10 | r@20 | r@50 | MRR | gold in pool |
+        |---|---|---|---|---|---|---|---|
+        | r22 reranked | 0.745 | **0.877** | 0.895 | 0.911 | 0.922 | 0.822 | 0.922 |
+        | r22 pool order | 0.413 | 0.675 | 0.819 | 0.885 | 0.922 | 0.548 | |
+        | r23 reranked (flagged-only gold counted) | 0.762 | 0.896 | 0.913 | 0.934 | 0.946 | 0.840 | 0.946 |
+        | r23 pool order | 0.416 | 0.682 | 0.827 | 0.893 | 0.930 | 0.553 | |
+
+        - Accept-eligible r@5 (no flagged-only credit) is the same for r22 and r23: ALL **0.877**, clean 0.926 (n 702), messy 0.651 (n 152; drop 27.5 points), `no_diacritics` 0.621 (140), `generic_single` 0.876 (209), `vi_paraphrase` 0.914 (81).
+        - Whole-prompt union on the 854 rows (an empty window pool takes only the whole-prompt top k): gold in pool goes from 0.922 to 0.987 (k 5), 0.989 (k 10) and 0.995 (k 20).
+          - By slice at k 5: `generic_single` 0.876 → 0.976, `no_diacritics` 0.864 → 0.964, `vi_paraphrase` 0.914 → 0.988.
+        - Superseded: the step-22 figures on n 838 and the step-23 union figures on 838 rows (0.939 → 0.988).
+    - Next: `## Step 0 (next batch)` below; STOP for the PM.
+
+## Step 0 (next batch)
+
+PM reply to turn 10, 2026-10-16. Requirements: R-258 and R-261 (T8 latency). Decisions: 344, 383, 385, 386.
+
+**Baseline** (corrected metric, item 23 part 4):
+- Accept-eligible fit r@5 is 0.877: clean 0.926, messy 0.651, so the drop is 27.5 points.
+- False concepts at a score-only floor: ≤ 1 only at 0.113 recall.
+- Targets: r@5 ≥ 0.90, drop ≤ 10 points, ≤ 1 false concept.
+
+### 1. Unknowns and failure modes
+
+- **Fail-open negation (P0 class).** The check passes a concept the prompt negates. Possible sources:
+  - the whole-prompt channel ignores cue scopes;
+  - restoration maps a negation (`khong` → `không`) to a non-cue, or the reverse;
+  - the grammar misses a cue.
+
+  Invariant (fail-closed allowlist): a `whole_only`, `flagged_only` or `restored_only` candidate is accept-eligible only on `passed`. `passed` exists only in the cases of (a1) and (a2) below; every other state goes to review. Real negation is always refused (decision 385).
+- **Restoration fidelity is unknown on our prompts.**
+  - The card reports 89.97-99.52 % word accuracy, on its own test sets.
+  - The card says longer inputs are cut at 256 tokens. Here a prompt over the profile's token limit is refused for restoration, never truncated.
+  - The restorer may change letters, not only marks. Integrity rule: the restored text is used only if `trigram_fold(restored) == trigram_fold(original)` word by word; otherwise it is discarded and the check is `not_run`.
+- **Order.** A reranker reading the restored text also reorders plain candidates (Q1).
+- **Document cap.** Pool 50 + flagged 10 + whole 5 + restored 10 = 75, above the reranker's `max_documents_per_request` of 64 (Q3).
+- **Cold loads.** On 8 GB the reranker load took 10.7-23.4 s (measured). On-demand loads of the restorer, the reranker and the embedder cost seconds of the 40 s H200 flow. A warm pool needs a user-approved profile (CLAUDE.md section 8).
+- **Embedding identity.** The h21 query identity is `device_kind cpu`, so restored windows must be embedded on CPU under that identity (Q4).
+
+### 2. Questions (ranked; my default applies if unanswered)
+
+1. **Reranker on the restored prompt.** Should a candidate's score be the max of its original-prompt and restored-prompt scores?
+   - This reorders plain candidates, so "restored text only adds" would hold for candidates but not for the order.
+   - Without it, the 39 in-pool low-ranked `no_diacritics` units stay where they are.
+   - Default: score both and report both orders. The accept-eligible figure uses the max only after your approval.
+2. **Whole-prompt check v1 is structural.** A `whole_only` candidate gets `passed` only when the prompt has no negated and no ambiguous span; otherwise `failed`. Measured (`whole_check.py` → `whole-check.out`, h23 fit rows):
+   - 1,036 of 1,136 fit prompts pass the check.
+   - Of the gold units added by the whole top 5, 38 sit in passing prompts and 18 in refused ones (14 of those are `no_diacritics`, covered by (c)).
+   - All 11 forbidden concepts it adds are in refused `negation` prompts.
+   - 3 forbidden concepts pass (`neg_near` 2, `vi_paraphrase` 1). These are near-miss confusions without a negation, so they are the abstention stage's job.
+
+   Default: v1 as stated.
+3. **New profile values** (PM decision pending user review):
+   - `max_documents_per_request` 64 → 80 (peak VRAM was 1.84 GB of the 3 GiB budget);
+   - `whole_prompt_pool_size: 5`;
+   - `restored_pool_size: 10`.
+
+   Default: these values.
+4. **Restored-window embedding on CPU.** It runs under the h21 query identity on the profile device `cpu`. Estimate: about 140 fit prompts × about 90 windows ≈ 12k texts × 24 ms ≈ 5 min, which is long for a CPU job.
+   - Alternative: a GPU query identity, which means re-embedding the 515 documents and all windows.
+   - Default: CPU, fit only, in chunks.
+5. **Pre-mortem for the negation check** (decision 130; high-risk). It needs a fresh agent from another family, and Gemini is out until about 2026-10-17 15:45.
+   - Default: wait for Gemini (or your routing).
+   - Meanwhile only (b) without the acceptance wiring, plus the restorer download and manifest.
+
+### 3. Levers, order and finish line
+
+Order: (b) → (a1) → (c) + (a2) → one GPU rerank run that also scores (d) → report. Everything is on the fit split only, under the corrected metric. The stop rules are unchanged:
+- p95 > 10 s stops the run;
+- if accept-eligible r@5 is still < 0.90 after (a)-(d), the cause is proven and the 4B reranker becomes a separate task (PM go).
+
+| Lever | What | Expected gain (fit, accept-eligible r@5) | Basis |
+|---|---|---|---|
+| (b) whole-prompt dense top 5 | Profile `whole_prompt_pool_size`. Candidates the window pool lacks are appended after the plain and flagged pool and marked `whole_only`. An empty window pool takes them alone. | Gold in pool 0.922 → 0.987. The 38 units in prompts that pass (a1) at the reranker's ≈ 95 % in-pool top-5 rate give ≈ +0.04 (0.877 → ≈ 0.92). | Pool figures measured (`corrected.out`, `whole-check.out`); r@5 estimated |
+| (a1) structural check for `whole_only` | `passed` only if the prompt has no negated and no ambiguous span, else `failed` | Enables (b); refuses all 11 forbidden `negation` additions | Measured |
+| (c) diacritics restoration | `nrl-ai/vn-diacritic-vit5-base` @`30ea5a9e4a0b9436e18915fd4dbb5876eaee7325`. **Download approved:** pinned revision, safetensors only (pickle refused), into `models/`, with a manifest (size, sha256), on the GPU. Input: prompts with no Latin mark (the rule-6 condition). After the fold-integrity check, the restored windows add candidates marked `restored_only` (top `restored_pool_size`). | `no_diacritics` 0.621 → ≈ 0.72 without Q1 (the 14 flagged or restored gold units in the top 5 become eligible through (a2)). ≈ 0.85-0.90 with Q1. Messy drop 27.5 → ≈ 6-18 points; ALL ≈ +0.02 (no Q1) to +0.05 (Q1) | r23 flagged-only gold in the top 5 measured (14 units); the rest is an estimate |
+| (a2) restoration-based check for `flagged_only` and `restored_only` | `passed` only if integrity holds and the restored text puts a mention of the concept in a plain window (the restored cue is not a negation). `failed` if the restored text negates every mention of it. Otherwise `not_run`. | Makes the 14 units above eligible; real negation is refused | Design |
+| (d) entailment abstention | A second reranker instruction, an entailment check that the prompt asks for this concept in the image. The wording is fixed after reading the card's instruction guidance. It scores the top `entailment_top_k` only, and the floor is fitted on fit. | ≤ 1 false concept at a recall to be measured (score-only floor today: 0.113) | Unknown; measured |
+
+**Latency budget** (8 GB p50 / p95; the H200 figures are reasoned estimates against the 40 s full flow; warm models):
+
+| Stage | 8 GB p50 / p95 | H200 estimate | Basis |
+|---|---|---|---|
+| Window stage on cached vectors | 0.035 / 0.135 s | ≤ 0.05 s | Measured (r23 rows) |
+| Live window embedding (≈ 90 texts, Gemma) | ≈ 0.3 / 0.6 s on GPU | ≤ 0.1 s | Estimate; measured in the batch |
+| (b) whole-prompt top 5 (one 515 × d product; the whole-prompt vector exists already) | < 1 ms | ≈ 0 | Code inspection |
+| (a1) / (a2) checks | < 1 ms | ≈ 0 | Rules over existing spans |
+| (c) restoration, one prompt ≤ the token limit, greedy | ≈ 0.3 / 0.8 s | ≤ 0.1 s | Card: 102-273 ms per sentence, hardware unstated; measured in the batch |
+| (c) restored-window embedding | ≈ 0.3 / 0.6 s | ≤ 0.1 s | As live embedding |
+| Reranker, 75 pairs | ≈ 1.7 / 2.0 s | ≤ 0.3 s | Linear in pairs from the measured 1.15 / 1.36 s at ≤ 60 |
+| Reranker on the restored prompt (Q1; unaccented prompts only) | + ≈ 1.7 / 2.0 s | ≤ 0.3 s | As above |
+| (d) entailment pass, 5 pairs | ≈ 0.15 / 0.2 s | ≤ 0.05 s | As above |
+| Cold loads (on demand) | reranker 10.7-23.4 s (measured); restorer ≈ 3-8 s | ≈ 3-6 s in total | Measured / estimate |
+
+Warm total: about 4-6 s p95 on 8 GB and about 1 s on the H200. Cold loads dominate on 8 GB.
+
+**Tests** (tracked; the pre-mortem catalogue becomes attempt-1 tests):
+- **(a):**
+  - A `whole_only` candidate is refused in `không có phở bò`, in `a cat, không có nón lá`, and in unaccented `khong co non la` without a restoration.
+  - It passes in a prompt without a negation.
+  - A restored `không` gives `failed`. A restored `bò` (from `bo`) gives `passed` only with fold integrity.
+  - A changed base letter, a refused or over-limit input, or no restoration gives `not_run`.
+  - Hypothesis properties:
+    - the check never passes a concept whose every mention lies in a negated scope of the original or the restored text;
+    - added candidates never change plain rows or plain decisions;
+    - a restoration that changes a base letter is discarded.
+- **(b):** `whole_prompt_pool_size` is required and ≥ 0. It is refused when missing, -1, 1.0 or None, and when the pool total exceeds the cap. The plain pool order is unchanged (it only appends); an empty window pool gets the whole-prompt candidates; an override of 2 is tested.
+- **(c):** a restorer backend tested with a labelled double:
+  - manifest verification (sha256, size, file set);
+  - safetensors only: a `.bin`/`.pt`/`.pkl` in the listing or the snapshot is refused;
+  - local-only load, fp16 on the GPU profile, host lease held;
+  - unload in `finally`, also on failure and timeout;
+  - over-limit input refused, never truncated;
+  - every profile key: missing and invalid refused, plus a non-default override.
+- **(d):** `entailment_instruction` and `entailment_top_k` are required. The second pass scores only the top k and never changes the retrieval order.
+- Mutants on the changed lines (3-10). Reviews: one at the end; the high-risk second reviewer per the PM.
+
+**Configuration impact** (all required profile values, no source defaults):
+
+| Key | Where | Proposed value |
+|---|---|---|
+| `rerank_eval.whole_prompt_pool_size` | `r3-rerank-eval.example.yaml` | 5 |
+| `rerank_eval.restored_pool_size` | same | 10 |
+| `rerank_eval.entailment_instruction`, `entailment_top_k` | same | text after research; 5 |
+| `reranker.service.max_documents_per_request` | `reranker.example.yaml` | 64 → 80 |
+| Restorer profile: model, revision, manifest sha256, snapshot path, `allow_download`, `device_ids`, dtype, max input tokens, max new tokens, beams, batch size, `gpu_sharing`, RAM/VRAM budgets, load/request/close timeouts | new `configs/services/diacritics-restorer.example.yaml`, named by the eval profile | the pin above, fp16, `cuda:0`, greedy (1 beam), the rest from research |
+
+**Research required before code (primary sources):**
+- The ViT5 card and `config.json` at the pin:
+  - architecture class, tokenizer files, the 256-token limit and the recommended generation arguments;
+  - the license string;
+  - the file listing: the safetensors file must be present, and any pickle file is excluded from the manifest.
+- In the interpreter the reranker backend uses: `from_pretrained(..., use_safetensors=True, local_files_only=True)` and seq2seq `generate` arguments in that transformers version.
+- Qwen3-Reranker card: the custom-instruction guidance for the entailment wording.
+
+**GPU order:** one model at a time under the host lease (decision 383). The restorer loads, restores the fit prompts and unloads. Then the restored windows are embedded on CPU, `evaluate-windows` runs on cached vectors, and the reranker runs (chunks of 200, 30 s cool-down).
+
+**Finish line (checkable):**
+- A fit-split report on the corrected metric (n 854):
+  - accept-eligible r@5, clean/messy and the slice table;
+  - false concepts at the fitted abstention floor;
+  - per-stage p50/p95 on 8 GB with the H200 estimate;
+  - peak VRAM and teardown at 0 MiB.
+- All the tests above green and the mutants killed; the configuration audit rows filled.
+- The restorer manifest in the worktree under `configs/artifacts/`.
+- If the target is still missed, the shortfall is documented with its cause, and the 4B reranker goes to its separate task.
+
+## Handoff
+
+Dated 2026-10-16, after step 23 and the P2 fix. Under workflow D, the next batch runs in a fresh session.
+
+- **Current status:**
+  - Worktree `.tmp/worktrees/r3-concept-retrieval` on `e9f9fb95`, uncommitted. No Git writes.
+  - On the corrected metric the stop rule is hit: accept-eligible fit r@5 is 0.877 (< 0.90) and the messy drop is 27.5 points (> 10).
+  - `## Step 0 (next batch)` above waits for the PM.
+  - Nothing is running. The board was at 0 MiB at the r23 teardown.
 - **What was already done:**
-  - `tune-g1` import and audit (step 16);
-  - both embeds, including 4/6/256 windows;
-  - split `s1`;
-  - whole-prompt baselines `baseline-g1c-*`;
-  - window runs `windows-g1b-{qwen3,gemma2}-{exclude,flagged}` with a production parity check;
-  - Haiku cards: 7 calls, $0.007212;
-  - mutants (rounds 1-4, all survivors fixed);
-  - the self-retrieval and cue over-exclusion findings.
+  - Steps 1-23 (see Steps), most recently:
+    - `phrase_v1` cue scopes; rule 6 (unaccented cue spans are flagged and only add candidates);
+    - a fail-closed `WindowEvidence.negation_check`;
+    - the pinned `Qwen3-Reranker-0.6B` backend with its manifest, and `rerank-pool`;
+    - GPU runs `r22`/`r23`;
+    - the `generic_single` cause and the abstention costs;
+    - the restorer scout;
+    - the P2 empty-pool fix with its test, and the restated figures.
+  - Approved profile values, pending user review: `flagged_pool_size: 10`, and `allow_cloud: false` in the runtime local profile.
+  - The reranker manifest is in the worktree at `configs/artifacts/qwen3-reranker-0.6b-e61197ed45024b0ed8a2d74b80b4d909f1255473.json` (untracked). The root copy is also untracked; the PM cleans it up.
 - **What the next agent must do:**
-  - From 2026-10-16, revert the ignored canonical profiles: card day cap 40, runtime 25/15, `concept_card` off; the PM decides on `allow_cloud`.
-  - PM/user decisions needed:
-    - a per-embedder acceptance floor fitted on the fit split;
-    - the lexical channel design or its weight;
-    - the cue scope: diacritic-exact Vietnamese matching, word boundaries, phrase-level negation (decision 340 tables);
-    - the self-retrieval rule for cards;
-    - the `Vinh_ha_long` image above the 10 MB base64 limit.
-  - The reranker stage (`decide_concepts`) is `not_run`.
-  - The sealed set is for the PM only, after the thresholds are frozen.
-  - Docs at acceptance: `docs/knowledge-platform.md`, `docs/retrieval.md`, the prompts README registry row.
+  1. Read CLAUDE.md, the brief, Steps 21-23, `## Step 0 (next batch)` and the PM's answer to it; then follow its order.
+  2. Keep these out of this task, as separate tasks:
+     - the runtime profile no longer loads with the current code (the local-profile helper takes it, decision 386(3));
+     - the keyword-gate skeleton defect;
+     - vector packing;
+     - the 4B reranker (only if fit is still < 0.90 after (a)-(d), with a PM go).
+  3. Docs at acceptance only: `docs/knowledge-platform.md`, `docs/retrieval.md` and the prompts README registry row. Include the step-20 keys (`--negation-scope`, `--lexical-input`, `--acceptance-profile`, `fit-floors`, `self_retrieval_max_rank`) and the new ones (`--unaccented-cue-spans`, `negation_check`, `rerank-pool` and its `rerank_eval` keys).
+  4. Reviews: one Sonnet review at the end; the high-risk second reviewer per the PM.
+  5. Environment notes:
+     - Gemma embeds need `.venv-embedding-gemma2`; plain `.venv` refuses them.
+     - The shell guard refuses inline Python over 200 characters, computed command names and relative `Remove-Item`. Use scripts under `.tmp/r3-concept-retrieval/` and absolute paths.
+     - Scripts that import worktree code run with `PYTHONPATH='src;.'`.
+     - mypy for `scripts/` needs `MYPYPATH=src --explicit-package-bases`.
 - **What must not be repeated:**
-  - per-window production scoring (about 6 h per run; use `window_scoring` with `--production-check-every`);
-  - the embeds (vectors are cached by identity);
-  - the step-16 audit;
-  - the paid calls.
-  - Partial dirs `runs/retrieval-eval/index/{baseline-g1-gemma2,windows-g1-*}` are stopped-run evidence, not results.
+  - the GPU runs `r22`/`r23` (restated from their rows, `corrected.py`);
+  - the `h21`/`h23` window runs and the cached embeds (the 757 flagged texts included);
+  - the scout and the `generic_single`, abstention and whole-check analyses;
+  - the profile revert;
+  - mutant rounds 1-9;
+  - the step-20 items (handoff archived verbatim in `tasks/archive/R3_CONCEPT_RETRIEVAL-handoff-step20-to-20261016.md`);
+  - paid calls (none approved).
+- **`not_run`:**
+  - the confirm side;
+  - the decision stage and the N059 fit;
+  - the sealed set (PM only);
+  - the restorer download (approved; next batch);
+  - the 4B reranker;
+  - Windows/Ubuntu CI (no push) and the full suite (worktree rule);
+  - the Sonnet review.
 - **Pre-existing failures (not this task):** 6 `test_claude_count_route.py` and 1 `test_sam_count_route.py` script tests; `test_vlm_diagnostic_config.py` on `r3-e2e-collector.example.yaml`.
-- **Scratch kept:** `.tmp/r3-concept-retrieval/` small scripts, `*.out` logs and `probes/` (cited in 6a and step 11). Removed: mutant copies, `research/` and the canonical-root `.tmp/r3-concept-retrieval-embed`.
+- **Scratch kept:** the small scripts and `*.out` files in `.tmp/r3-concept-retrieval/` (cited above). The mutant copies were removed.

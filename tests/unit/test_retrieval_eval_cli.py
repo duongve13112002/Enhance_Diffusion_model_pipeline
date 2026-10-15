@@ -3,12 +3,14 @@
 Labelled test doubles: the profile loader returns real ``HybridRetrievalSettings`` and a
 structural embedding-settings namespace; the Qwen backend factory is a scripted double
 whose vectors follow fixed substring rules; the Torch precision baseline is a recorder;
-one test moves a production score to prove the window parity check refuses it.
+one test moves a production score to prove the window parity check refuses it; the
+``rerank-pool`` reranker and its factory are doubles, its sleep a recorder.
 The store, projection, snapshot, scorer, acceptance and report code are the real ones.
 """
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import json
 import math
@@ -19,15 +21,20 @@ from types import SimpleNamespace
 from typing import Any, ClassVar
 
 import pytest
+import yaml
 
 import image_correction.qwen_embedding_backend as qwen_backend
+import image_correction.qwen_reranker_backend as reranker_backend
 import image_correction.resources as resources
 from image_correction.concept_decision import vector_cache_path
 from image_correction.managed_embeddings import ManagedEmbeddingBackendResult
+from image_correction.qwen_reranker_backend import RerankBackendResult
 from image_correction.reference_retrieval import HybridReferenceRetriever, HybridRetrievalSettings
+from image_correction.reranker import load_reranker_profile
 from scripts.retrieval_eval import evaluate_concept_retrieval as cli
-from scripts.retrieval_eval.metrics import clopper_pearson_upper
-from scripts.retrieval_eval.store import store_root
+from scripts.retrieval_eval import rerank_pool
+from scripts.retrieval_eval.metrics import clopper_pearson_upper, rank_metrics
+from scripts.retrieval_eval.store import sha256_bytes, store_root
 from scripts.retrieval_eval.vectors import (
     VectorCacheError,
     bind_identity,
@@ -233,7 +240,22 @@ WINDOW_ARGUMENTS = (
     "64",
     "--include-whole-prompt",
     "true",
+    "--negation-scope",
+    "phrase_v1",
+    "--unaccented-cue-spans",
+    "exclude",
 )
+KEEP_FLAGGED = ("--unaccented-cue-spans", "keep_flagged")
+# Rule 6 of ``concept_mentions``: a real negation typed without accents ("không đội nón lá").
+UNACCENTED_NEGATION = query_row(
+    "q8", "khong doi non la", forbid=("non_la",), slice_name="negatives"
+)
+# A plain clause beside the unaccented negation: its plain and flagged pools overlap.
+MIXED_NEGATION = query_row(
+    "q9", "a cat on a sofa, khong doi non la", forbid=("non_la",), slice_name="negatives"
+)
+# Test-only: a gold query whose one mention sits in a negation scope, so its pool is empty.
+EMPTY_POOL_GOLD = query_row("q10", "không có phở bò", gold=("pho_bo",), slice_name="negation")
 
 
 def _embed(space: dict[str, Any], *extra: str) -> int:
@@ -364,14 +386,46 @@ def test_evaluate_refuses_without_the_uncovered_script_arguments(
     assert not (store_root(workspace["root"]) / "reports").exists()
 
 
+def _acceptance_profile(
+    space: dict[str, Any],
+    name: str = "acceptance.yaml",
+    *,
+    floors: tuple[float, float, float] = (0.9, 0.9, 0.9),
+    **changes: Any,
+) -> Path:
+    """A window acceptance profile bound to the fixture's query identity."""
+
+    settings = knowledge(space["root"])
+    query_identity, _ = score_identities(
+        settings.managed_embedding, settings.retrieval.text_projection
+    )
+    payload = {
+        "schema_id": "window_acceptance_v1",
+        "query_identity": dataclasses.asdict(query_identity),
+        "floors": dict(zip(STAGES, floors, strict=True)),
+        "fit": {"procedure": "test_fixture"},
+        **changes,
+    }
+    path: Path = space["root"] / name
+    path.write_text(yaml.safe_dump(payload), encoding="utf-8")
+    return path
+
+
 def _evaluate_windows(
-    space: dict[str, Any], run_id: str, *overrides: str, policy: str = "exclude"
+    space: dict[str, Any],
+    run_id: str,
+    *overrides: str,
+    policy: str = "exclude",
+    sides: Sequence[str] = ("--no-split",),
 ) -> int:
     # ``overrides`` come last: argparse keeps the last value of a repeated option.
+    default_profile = space["root"] / "acceptance.yaml"
+    if not default_profile.exists():
+        _acceptance_profile(space)
     return _evaluate(
         space,
         run_id,
-        "--no-split",
+        *sides,
         *WINDOW_ARGUMENTS,
         "--uncovered-script-negation",
         policy,
@@ -383,6 +437,10 @@ def _evaluate_windows(
         "1.0",
         "--rrf-lexical-weight",
         "1.0",
+        "--lexical-input",
+        "windows",
+        "--acceptance-profile",
+        str(default_profile),
         # Every window text is compared with the production scorer.
         "--production-check-every",
         "1",
@@ -421,18 +479,19 @@ def test_evaluate_windows_scores_stages_and_never_reads_a_negated_clause(
         # q6 negates its only clause: no window, so nothing is accepted (whole prompt: forbid hit).
         assert rows[("q6", stage)]["outcome"] == cli.ABSTAINED
         assert rows[("q6", stage)]["mention_refusal"] == "no_mentions"
-        assert rows[("q6", stage)]["excluded_clauses"] == ["negated_scope_excluded"]
+        assert rows[("q6", stage)]["excluded_spans"] == ["negated_scope_excluded"]
         # q5 keeps "chỉ có phở bò" and drops "không có phở gà".
-        assert rows[("q5", stage)]["excluded_clauses"] == ["negated_scope_excluded"]
+        assert rows[("q5", stage)]["excluded_spans"] == ["negated_scope_excluded"]
         assert rows[("q1", stage)]["accepted"] == "pho_bo"
+        # q4 "Nón lá trên bàn": "Nón"/"bàn" are no cues under phrase_v1 (rule D1).
+        assert rows[("q4", stage)]["excluded_spans"] == []
     assert rows[("q5", "dense")]["outcome"] == cli.CORRECT
     # Six words: 6 + 5 windows, plus the whole prompt.
     assert rows[("q1", "dense")]["windows"] == 12
     assert report["stages"]["dense"]["all"]["forbid_hit"]["count"] == 0
-    # q4 "Nón lá trên bàn" too: the cue tables match "Nón"/"bàn" on the skeletons of the
-    # foreign negators "non"/"ban" (recorded over-exclusion of the existing tables).
-    assert report["windows"]["mention_refusals"] == {"no_mentions": 2}
-    assert rows[("q4", "fused")]["outcome"] == cli.NO_CONCEPT
+    assert report["windows"]["mention_refusals"] == {"no_mentions": 1}
+    assert report["windows"]["excluded_spans"] == {"negated_scope_excluded": 2}
+    assert report["settings"]["negation_scope"] == "phrase_v1"
     assert report["settings"]["uncovered_script_negation"] == "exclude"
     assert report["settings"]["rrf_channel_weights"] == {"dense": 1.0, "lexical": 1.0}
     # Every unique window text agreed with the production scorer.
@@ -446,7 +505,10 @@ def test_evaluate_windows_applies_non_default_stage_settings(
     workspace: dict[str, Any],
 ) -> None:
     assert _embed(workspace, *WINDOW_ARGUMENTS) == 0
-    overrides = ("--per-channel-limit", "1", "--rrf-k", "7", "--rrf-lexical-weight", "0.5")
+    overrides = (
+        *("--per-channel-limit", "1", "--rrf-k", "7", "--rrf-lexical-weight", "0.5"),
+        *("--negation-scope", "clause"),
+    )
     assert _evaluate_windows(workspace, "w4", *overrides, policy="keep_flagged") == 0
     report, _ = _report(workspace, "w4")
     lines = (store_root(workspace["root"]) / "reports" / "w4" / cli.PER_QUERY_NAME).read_text(
@@ -455,6 +517,10 @@ def test_evaluate_windows_applies_non_default_stage_settings(
     rows = [json.loads(line) for line in lines.splitlines()]
     settings = report["settings"]
     assert settings["uncovered_script_negation"] == "keep_flagged"
+    # The clause scope reads the gate's skeleton hits: q4 "Nón lá trên bàn" has no mention.
+    assert settings["negation_scope"] == "clause"
+    assert report["windows"]["mention_refusals"] == {"no_mentions": 2}
+    assert {row["query_id"] for row in rows if row["mention_refusal"]} == {"q4", "q6"}
     assert (settings["per_channel_limit"], settings["rrf_k"]) == (1, 7)
     assert settings["rrf_channel_weights"] == {"dense": 1.0, "lexical": 0.5}
     # One concept per channel: dense ranks one, fusion at most one from each channel.
@@ -462,15 +528,83 @@ def test_evaluate_windows_applies_non_default_stage_settings(
     assert max(len(row["top"]) for row in rows if row["stage"] == "fused") <= 2
 
 
+def _flagged_space(space: dict[str, Any]) -> dict[str, Any]:
+    """The fixture queries plus the two unaccented negations, imported as set ``s2``."""
+
+    out = space["root"] / "gemini" / "queries-s2"
+    for name, rows in QUERIES.items():
+        extra = [UNACCENTED_NEGATION, MIXED_NEGATION] if name == "negatives.jsonl" else []
+        write_jsonl(out / name, [*rows, *extra])
+    arguments = ["import-queries", *space["common"], "--base", str(space["base"])]
+    assert cli.main([*arguments, "--gemini-out", str(out), "--set-id", "s2"]) == 0
+    return {**space, "queries": store_root(space["root"]) / "queries" / "s2"}
+
+
+def _window_rows(space: dict[str, Any], run_id: str) -> dict[tuple[str, str], dict[str, Any]]:
+    path = store_root(space["root"]) / "reports" / run_id / cli.PER_QUERY_NAME
+    rows = map(json.loads, path.read_text("utf-8").splitlines())
+    return {(row["query_id"], row["stage"]): row for row in rows}
+
+
+def test_flagged_cue_spans_only_add_candidates_apart_from_the_plain_stages(
+    workspace: dict[str, Any],
+) -> None:
+    space = _flagged_space(workspace)
+    assert _embed(space, *WINDOW_ARGUMENTS) == 0
+    # The flagged window texts are not cached yet: refused before any output.
+    assert _evaluate_windows(space, "f0", *KEEP_FLAGGED) == 2
+    assert not (store_root(space["root"]) / "reports" / "f0").exists()
+    assert _embed(space, *WINDOW_ARGUMENTS, *KEEP_FLAGGED) == 0
+    assert _evaluate_windows(space, "f1") == 0
+    assert _evaluate_windows(space, "f2", *KEEP_FLAGGED) == 0
+    plain, flagged = _window_rows(space, "f1"), _window_rows(space, "f2")
+    assert plain.keys() == flagged.keys()
+    for key, row in plain.items():
+        for field in ("top", "accepted", "outcome", "windows", "excluded_spans"):
+            assert flagged[key][field] == row[field], (key, field)
+        assert (row["flagged_top"], row["flagged_windows"], row["ambiguous_spans"]) == ([], 0, [])
+    for stage in STAGES:
+        row = flagged[("q8", stage)]
+        # No plain mention survives; the flagged windows still find the negated concept.
+        assert row["mention_refusal"] == "no_mentions" and row["outcome"] == cli.ABSTAINED
+        assert row["flagged_windows"] > 0
+        assert row["ambiguous_spans"] == ["ambiguous_unaccented_cue"]
+        assert "non_la" in [item["concept_id"] for item in row["flagged_top"]]
+        # Accented negations ("không có phở gà") stay plain exclusions.
+        assert flagged[("q5", stage)]["flagged_top"] == []
+        # q9 keeps its plain clause beside the flagged negation.
+        assert flagged[("q9", stage)]["windows"] > 0 and flagged[("q9", stage)]["flagged_top"]
+    report, _ = _report(space, "f2")
+    assert report["settings"]["unaccented_cue_spans"] == "keep_flagged"
+    assert report["windows"]["flagged_unique_texts"] > 0
+    assert report["windows"]["ambiguous_spans"] == {"ambiguous_unaccented_cue": 2}
+    check = report["production_check"]
+    assert check["texts"] > report["windows"]["unique_texts"]
+    assert check["max_raw_cosine_difference"] <= check["tolerance"]
+    assert _report(space, "f1")[0]["settings"]["unaccented_cue_spans"] == "exclude"
+
+
+def test_flagged_cue_spans_need_the_phrase_scope(workspace: dict[str, Any]) -> None:
+    clause = ("--negation-scope", "clause", *KEEP_FLAGGED)
+    assert _embed(workspace, *WINDOW_ARGUMENTS, *clause) == 2
+    assert _embed(workspace, *WINDOW_ARGUMENTS) == 0
+    assert _evaluate_windows(workspace, "f3", *clause) == 2
+    assert not (store_root(workspace["root"]) / "reports" / "f3").exists()
+
+
 @pytest.mark.parametrize(
     "arguments",
     [
         ["--per-channel-limit", "0"],
         ["--rrf-k", "0"],
-        ["--rrf-dense-weight", "0"],
+        ["--rrf-dense-weight", "-0.5"],
+        ["--rrf-dense-weight", "nan"],
         ["--rrf-lexical-weight", "inf"],
+        ["--lexical-input", "segments"],
         ["--uncovered-script-negation", "drop"],
         ["--include-whole-prompt", "yes"],
+        ["--negation-scope", "sentence"],
+        ["--unaccented-cue-spans", "include"],
         ["--max-windows-per-prompt", "0"],
         ["--production-check-every", "0"],
     ],
@@ -482,6 +616,177 @@ def test_evaluate_windows_arguments_are_validated(
     with pytest.raises(SystemExit):
         _evaluate_windows(workspace, "w5", *arguments)
     assert not (store_root(workspace["root"]) / "reports" / "w5").exists()
+
+
+def test_evaluate_windows_requires_the_lexical_input_and_acceptance_profile(
+    workspace: dict[str, Any],
+) -> None:
+    assert _embed(workspace, *WINDOW_ARGUMENTS) == 0
+    profile = str(_acceptance_profile(workspace))
+    stage: tuple[str, ...] = ("--uncovered-script-negation", "exclude", "--per-channel-limit", "4")
+    stage += ("--rrf-k", "60", "--rrf-dense-weight", "1", "--rrf-lexical-weight", "1")
+    stage += ("--production-check-every", "1")
+    for given in (("--lexical-input", "windows"), ("--acceptance-profile", profile)):
+        with pytest.raises(SystemExit):
+            _evaluate(
+                workspace,
+                "m1",
+                "--no-split",
+                *WINDOW_ARGUMENTS,
+                *stage,
+                *given,
+                command="evaluate-windows",
+            )
+    assert not (store_root(workspace["root"]) / "reports").exists()
+
+
+def test_a_zero_weight_switches_a_channel_off_and_both_zero_is_refused(
+    workspace: dict[str, Any],
+) -> None:
+    assert _embed(workspace, *WINDOW_ARGUMENTS) == 0
+    assert _evaluate_windows(workspace, "z1", "--rrf-lexical-weight", "0") == 0
+    report, _ = _report(workspace, "z1")
+    lines = (store_root(workspace["root"]) / "reports" / "z1" / cli.PER_QUERY_NAME).read_text(
+        "utf-8"
+    )
+    rows = [json.loads(line) for line in lines.splitlines()]
+    assert report["settings"]["rrf_channel_weights"] == {"dense": 1.0, "lexical": 0.0}
+    tops = {
+        (row["query_id"], row["stage"]): [item["concept_id"] for item in row["top"]] for row in rows
+    }
+    # Lexical off: the fused ranking is the dense one.
+    assert all(tops[(query, "fused")] == tops[(query, "dense")] for query, _ in tops)
+    zero = ("--rrf-dense-weight", "0", "--rrf-lexical-weight", "0")
+    assert _evaluate_windows(workspace, "z2", *zero) == 2
+    assert not (store_root(workspace["root"]) / "reports" / "z2").exists()
+
+
+def test_evaluate_windows_accepts_at_each_stage_floor_and_records_the_profile(
+    workspace: dict[str, Any],
+) -> None:
+    assert _embed(workspace, *WINDOW_ARGUMENTS) == 0
+    profile = _acceptance_profile(workspace, "floors.yaml", floors=(-1.0, 0.9, 0.9))
+    overrides = ("--acceptance-profile", str(profile), "--lexical-input", "prompt_and_segments")
+    assert _evaluate_windows(workspace, "f1", *overrides) == 0
+    report, _ = _report(workspace, "f1")
+    lines = (store_root(workspace["root"]) / "reports" / "f1" / cli.PER_QUERY_NAME).read_text(
+        "utf-8"
+    )
+    rows = {(row["query_id"], row["stage"]): row for row in map(json.loads, lines.splitlines())}
+    settings = report["settings"]
+    assert settings["acceptance_floors"] == {"dense": -1.0, "lexical": 0.9, "fused": 0.9}
+    assert settings["lexical_input"] == "prompt_and_segments"
+    assert "min_dense_cosine" not in settings
+    assert report["inputs"]["acceptance_profile"] == "floors.yaml"
+    assert len(report["inputs"]["acceptance_profile_sha256"]) == 64
+    # Floor -1 accepts the top dense concept of the unrelated negative q3; 0.9 does not.
+    assert rows[("q3", "dense")]["floor"] == -1.0
+    assert rows[("q3", "dense")]["outcome"] == cli.FALSE_ACCEPT
+    assert rows[("q3", "fused")]["floor"] == 0.9
+    top = rows[("q3", "dense")]["top"][0]
+    assert rows[("q3", "dense")]["max_order_cosine"] == top["best_window_cosine"]
+    assert rows[("q1", "dense")]["gold_cosine"] == pytest.approx(1.0)
+    assert rows[("q3", "dense")]["gold_cosine"] is None
+
+
+def test_a_scored_gold_the_stage_does_not_rank_has_no_fit_score(
+    workspace: dict[str, Any],
+) -> None:
+    assert _embed(workspace, *WINDOW_ARGUMENTS) == 0
+    # One concept per channel: a gold with a window cosine can fall outside the ranking.
+    assert _evaluate_windows(workspace, "g1", "--per-channel-limit", "1") == 0
+    lines = (store_root(workspace["root"]) / "reports" / "g1" / cli.PER_QUERY_NAME).read_text(
+        "utf-8"
+    )
+    positives = [row for row in map(json.loads, lines.splitlines()) if row["gold"]]
+    unranked = 0
+    for row in positives:
+        ranked = {item["concept_id"] for item in row["top"]} & set(row["gold"])
+        assert (row["gold_cosine"] is None) == (not ranked)
+        unranked += not ranked and not row["mention_refusal"]
+    assert unranked
+
+
+@pytest.mark.parametrize(
+    ("changes", "floors"),
+    [
+        ({"query_identity": {"family": "another"}}, (0.9, 0.9, 0.9)),
+        ({"schema_id": "window_acceptance_v0"}, (0.9, 0.9, 0.9)),
+        ({"extra": 1}, (0.9, 0.9, 0.9)),
+        ({}, (0.9, 1.5, 0.9)),
+    ],
+)
+def test_evaluate_windows_refuses_a_foreign_or_invalid_acceptance_profile(
+    workspace: dict[str, Any], changes: dict[str, Any], floors: tuple[float, float, float]
+) -> None:
+    assert _embed(workspace, *WINDOW_ARGUMENTS) == 0
+    profile = _acceptance_profile(workspace, "bad.yaml", floors=floors, **changes)
+    assert _evaluate_windows(workspace, "f2", "--acceptance-profile", str(profile)) == 2
+    assert not (store_root(workspace["root"]) / "reports" / "f2").exists()
+    assert not (store_root(workspace["root"]) / "index" / "f2").exists()
+
+
+FIT_ARGUMENTS = (
+    *("--gap-minimum", "0.05", "--placement", "0.6", "--far-upper-bound", "0.9"),
+    *("--fit-confidence", "0.95", "--min-recall", "0.5", "--bootstrap-samples", "50"),
+    *("--bootstrap-seed", "3", "--max-bootstrap-sd", "0.02"),
+)
+
+
+def _fit_floors(space: dict[str, Any], run_id: str, acceptance_id: str, *extra: str) -> int:
+    return cli.main(
+        [
+            "fit-floors",
+            "--project-root",
+            str(space["root"]),
+            "--run-id",
+            run_id,
+            "--acceptance-id",
+            acceptance_id,
+            *FIT_ARGUMENTS,
+            *extra,
+        ]
+    )
+
+
+def test_fit_floors_writes_a_bound_profile_that_evaluate_windows_accepts(
+    workspace: dict[str, Any],
+) -> None:
+    assert _embed(workspace, *WINDOW_ARGUMENTS) == 0
+    root = workspace["root"]
+    arguments = ["split", *workspace["common"], "--base", str(workspace["base"])]
+    arguments += ["--queries", str(workspace["queries"]), "--seed", "7"]
+    assert cli.main([*arguments, "--fit-fraction", "0.99", "--split-id", "p1"]) == 0
+    split = store_root(root) / "splits" / "p1" / cli.SPLIT_NAME
+    assert _evaluate_windows(workspace, "s1", sides=("--split", str(split))) == 0
+    assert _fit_floors(workspace, "s1", "a1") == 0
+    written = store_root(root) / "acceptance" / "a1" / cli.ACCEPTANCE_NAME
+    profile = yaml.safe_load(written.read_text(encoding="utf-8"))
+    run_dir = store_root(root) / "reports" / "s1"
+    report = json.loads((run_dir / cli.REPORT_NAME).read_text(encoding="utf-8"))
+    assert profile["query_identity"] == report["inputs"]["query_identity"]
+    fit = profile["fit"]
+    assert fit["procedure"] == "n059_step5_step7_v1" and fit["run_id"] == "s1"
+    assert fit["report_sha256"] == sha256_bytes((run_dir / cli.REPORT_NAME).read_bytes())
+    assert fit["split_sha256"] == report["inputs"]["split_sha256"]
+    assert (fit["placement"], fit["bootstrap_samples"], fit["bootstrap_seed"]) == (0.6, 50, 3)
+    assert profile["floors"] == {stage: fit["stages"][stage]["floor"] for stage in STAGES}
+    # The fitted profile drives a new run; an acceptance id is never reused.
+    assert _evaluate_windows(workspace, "s2", "--acceptance-profile", str(written)) == 0
+    assert _fit_floors(workspace, "s1", "a1") == 2
+
+
+def test_fit_floors_refuses_runs_without_a_split_or_stages(
+    workspace: dict[str, Any],
+) -> None:
+    assert _embed(workspace, *WINDOW_ARGUMENTS) == 0
+    assert _evaluate_windows(workspace, "n1") == 0
+    assert _fit_floors(workspace, "n1", "a2") == 2
+    assert _evaluate(workspace, "n2", "--no-split") == 0
+    assert _fit_floors(workspace, "n2", "a3") == 2
+    assert _fit_floors(workspace, "missing", "a4") == 2
+    assert _fit_floors(workspace, "n1", "a5", "--placement", "1.5") == 2
+    assert not (store_root(workspace["root"]) / "acceptance").exists()
 
 
 @pytest.mark.parametrize(
@@ -829,3 +1134,427 @@ def test_import_base_refuses_a_collision_with_a_real_keyword(
         == 2
     )
     assert not (store_root(project_tmp) / "base" / "b2").exists()
+
+
+# ``rerank-pool``: labelled reranker doubles. The scores rise with the pool position, so
+# the reranked order is the reversed pool; the pool run, profiles and lease are real.
+REPOSITORY = Path(__file__).resolve().parents[2]
+RERANK_EXAMPLE = REPOSITORY / "configs/evaluation/r3-rerank-eval.example.yaml"
+RERANKER_EXAMPLE = REPOSITORY / "configs/services/reranker.example.yaml"
+
+
+class FakeReranker:
+    def __init__(self, *, delay: float = 0.0, extra_score: bool = False, probe: Any = None):
+        self.delay, self.extra_score, self.probe = delay, extra_score, probe
+        self.calls: list[tuple[str, tuple[str, ...]]] = []
+        self.closed = False
+
+    async def score(self, query: str, documents: Sequence[str]) -> RerankBackendResult:
+        self.calls.append((query, tuple(documents)))
+        if self.probe is not None:
+            self.probe()
+        if self.delay:
+            await asyncio.sleep(self.delay)
+        count = len(documents) + int(self.extra_score)
+        return RerankBackendResult(
+            scores=tuple(index / count for index in range(count)),
+            token_counts=tuple(10 + index for index in range(count)),
+            truncated=tuple(index == 0 for index in range(count)),
+        )
+
+    def peak_vram_bytes(self) -> int:
+        return 123
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+class FakeRerankerFactory:
+    def __init__(self, backend: FakeReranker) -> None:
+        self.backend = backend
+        self.devices: list[str] = []
+
+    async def __call__(self, settings: Any, *, device_id: str) -> FakeReranker:
+        self.devices.append(device_id)
+        return self.backend
+
+
+def _pool_run(space: dict[str, Any], run_id: str = "w1", *cue_spans: str) -> dict[str, Any]:
+    """An evaluate-windows run over a fit/confirm split; returns its report."""
+
+    assert _embed(space, *WINDOW_ARGUMENTS, *cue_spans) == 0
+    arguments = ["split", *space["common"], "--base", str(space["base"])]
+    arguments += ["--queries", str(space["queries"]), "--seed", "7"]
+    assert cli.main([*arguments, "--fit-fraction", "0.5", "--split-id", "p1"]) == 0
+    split = store_root(space["root"]) / "splits" / "p1" / cli.SPLIT_NAME
+    assert _evaluate_windows(space, run_id, *cue_spans, sides=("--split", str(split))) == 0
+    return _report(space, run_id)[0]
+
+
+def _reranker_profile(space: dict[str, Any], *, gpu: bool = False, **service: Any) -> str:
+    data = yaml.safe_load(RERANKER_EXAMPLE.read_text(encoding="utf-8"))
+    block = data["reranker"]["service"]
+    if not gpu:
+        block.update(device_ids=["cpu"], gpu_sharing=None, max_vram_bytes_per_worker=0)
+    block.update(service)
+    for name in ("max_query_characters", "max_document_characters", "max_documents_per_request"):
+        data["reranker"]["client"][name] = min(data["reranker"]["client"][name], block[name])
+    path = space["root"] / "configs" / "services" / "reranker.yaml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    return "configs/services/reranker.yaml"
+
+
+def _rerank_profile(space: dict[str, Any], pool_report: dict[str, Any], **changes: Any) -> Path:
+    identity = pool_report["inputs"]["query_identity"]
+    block = {
+        "reranker_profile": _reranker_profile(space),
+        "pool_stage": "fused",
+        "pool_size": 3,
+        "flagged_pool_size": 0,
+        "pool_embedder": {key: identity[key] for key in ("family", "model", "revision")},
+        "query_chunk_size": 2,
+        "cool_down_seconds": 2.5,
+        "stop_p95_seconds": 60.0,
+        **changes,
+    }
+    path: Path = space["root"] / "configs" / "evaluation" / "rerank.yaml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(yaml.safe_dump({"rerank_eval": block}), encoding="utf-8")
+    return path
+
+
+def _rerank_arguments(space: dict[str, Any], run_id: str, *extra: str) -> list[str]:
+    return [
+        "rerank-pool",
+        *space["common"],
+        "--profile",
+        str(space["root"] / "configs" / "evaluation" / "rerank.yaml"),
+        "--base",
+        str(space["base"]),
+        "--queries",
+        str(space["queries"]),
+        "--pool-run-id",
+        "w1",
+        "--run-id",
+        run_id,
+        "--side",
+        "fit",
+        "--k",
+        "1",
+        "--k",
+        "3",
+        *extra,
+    ]
+
+
+def _rerank(
+    space: dict[str, Any], run_id: str, backend: FakeReranker, *extra: str
+) -> tuple[dict[str, Any], FakeRerankerFactory, list[float]]:
+    factory = FakeRerankerFactory(backend)
+    pauses: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        pauses.append(seconds)
+
+    arguments = cli.build_parser().parse_args(_rerank_arguments(space, run_id, *extra))
+    return rerank_pool.run(arguments, inner_factory=factory, sleep=sleep), factory, pauses
+
+
+def test_rerank_pool_reorders_one_side_and_reports_both_orders(
+    workspace: dict[str, Any],
+) -> None:
+    pool_report = _pool_run(workspace)
+    _rerank_profile(workspace, pool_report)
+    backend = FakeReranker()
+    summary, factory, pauses = _rerank(workspace, "r1", backend)
+    report, rows = _report(workspace, "r1")
+    fused = {
+        row["query_id"]: row
+        for row in map(
+            json.loads,
+            (store_root(workspace["root"]) / "reports" / "w1" / cli.PER_QUERY_NAME)
+            .read_text("utf-8")
+            .splitlines(),
+        )
+        if row["stage"] == "fused"
+    }
+    fit = {q for q, row in fused.items() if row["side"] == "fit"}
+    scored = {q for q in fit if fused[q]["top"]}
+    assert set(rows) == fit and scored and factory.devices == ["cpu"] and backend.closed
+    assert len(backend.calls) == len(scored) == report["run"]["queries_scored"]
+    assert workspace["precision"][-1] == ((False,), "cli")
+    for query_id, row in rows.items():
+        pool = [item["concept_id"] for item in fused[query_id]["top"][:3]]
+        assert row["pool_order"] == pool and row["reranked_order"] == pool[::-1]
+        if query_id in scored:
+            assert row["truncated_pairs"] == 1 and row["max_pair_tokens"] == 9 + len(pool)
+        if row["gold"]:
+            assert row["pool_metrics"]["recall_at"] == fused[query_id]["recall_at"]
+            expected = rank_metrics(pool[::-1], row["gold"], row["optional"], [1, 3])
+            assert row["reranked_metrics"] == expected
+    # Chunks of 2 with the profile's cool-down between them, never after the last.
+    assert pauses == [2.5] * ((len(fit) - 1) // 2)
+    assert report["run"]["chunks"] == (len(fit) + 1) // 2 and not report["run"]["stopped"]
+    assert report["run"]["peak_vram_reserved_bytes"] == 123
+    pool_bytes = (store_root(workspace["root"]) / "reports" / "w1" / cli.REPORT_NAME).read_bytes()
+    assert report["inputs"]["pool_report_sha256"] == sha256_bytes(pool_bytes)
+    assert report["inputs"]["split_sha256"] == pool_report["inputs"]["split_sha256"]
+    assert report["settings"]["pool_size"] == 3 and report["settings"]["side"] == "fit"
+    assert summary["all"]["queries"] == len(fit) == report["sections"]["all"]["queries"]
+
+
+def test_rerank_pool_keeps_the_pool_order_on_ties_and_runs_through_main(
+    workspace: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pool_report = _pool_run(workspace)
+    _rerank_profile(workspace, pool_report, query_chunk_size=100, cool_down_seconds=0.0)
+    built: list[tuple[Path, Path | None]] = []
+
+    class Tied(FakeReranker):
+        async def score(self, query: str, documents: Sequence[str]) -> RerankBackendResult:
+            count = len(documents)
+            return RerankBackendResult((0.5,) * count, (1,) * count, (False,) * count)
+
+    class Factory(FakeRerankerFactory):
+        def __init__(self, root: Path, *, manifest_root: Path | None = None) -> None:
+            built.append((root, manifest_root))
+            super().__init__(Tied())
+
+    monkeypatch.setattr(reranker_backend, "TransformersQwenRerankerBackendFactory", Factory)
+    code_root = ("--code-root", str(workspace["root"]))
+    assert cli.main(_rerank_arguments(workspace, "r2", *code_root)) == 0
+    _, rows = _report(workspace, "r2")
+    assert rows and all(row["reranked_order"] == row["pool_order"] for row in rows.values())
+    assert built == [(workspace["root"].resolve(), workspace["root"].resolve())]
+
+
+def test_rerank_pool_stops_on_the_p95_limit_and_still_closes(workspace: dict[str, Any]) -> None:
+    pool_report = _pool_run(workspace)
+    _rerank_profile(workspace, pool_report, query_chunk_size=1, stop_p95_seconds=1e-9)
+    backend = FakeReranker()
+    _, _, pauses = _rerank(workspace, "r3", backend)
+    report, rows = _report(workspace, "r3")
+    run = report["run"]
+    assert run["stopped"] and run["reason"] == "p95_latency_exceeded" and run["chunks"] == 1
+    assert len(rows) == run["queries_scored"] == 1 < run["queries_selected"]
+    assert pauses == [] and backend.closed
+
+
+def test_rerank_pool_counts_a_gold_query_with_an_empty_pool_as_a_miss(
+    workspace: dict[str, Any],
+) -> None:
+    out = workspace["root"] / "gemini" / "queries-s3"
+    for name, rows in QUERIES.items():
+        write_jsonl(out / name, [*rows, *([EMPTY_POOL_GOLD] if name == "negation.jsonl" else [])])
+    arguments = ["import-queries", *workspace["common"], "--base", str(workspace["base"])]
+    assert cli.main([*arguments, "--gemini-out", str(out), "--set-id", "s3"]) == 0
+    space = {**workspace, "queries": store_root(workspace["root"]) / "queries" / "s3"}
+    pool_report = _pool_run(space)
+    _rerank_profile(space, pool_report)
+    backend = FakeReranker()
+    _rerank(space, "r14", backend, "--side", "all")
+    report, rows = _report(space, "r14")
+    fused = {q: row for (q, stage), row in _window_rows(space, "w1").items() if stage == "fused"}
+    empty = {q for q, row in fused.items() if not row["top"]}
+    # Every selected query stays in the report: an empty pool is a miss, never a dropped row.
+    assert set(rows) == set(fused) and any(fused[q]["gold"] for q in empty)
+    assert len(backend.calls) == report["run"]["queries_scored"] == len(fused) - len(empty)
+    assert report["run"]["queries_with_empty_pool"] == len(empty)
+    for query_id in empty:
+        row = rows[query_id]
+        assert row["pool_order"] == row["reranked_order"] == [] and row["latency_seconds"] is None
+        if row["gold"]:
+            assert row["reranked_metrics"]["recall_at"] == {"1": 0.0, "3": 0.0}
+    gold = [row for row in rows.values() if row["gold"] and not row["uncovered_script"]]
+    section = report["sections"]["all"]
+    assert section["gold_queries"] == len(gold)
+    forbidding = [row for row in rows.values() if row["forbid"] and not row["uncovered_script"]]
+    for order in ("reranked", "pool"):
+        recall = sum(row[f"{order}_metrics"]["recall_at"]["3"] for row in gold) / len(gold)
+        assert section[order]["recall_at"]["3"] == pytest.approx(recall)
+        # An empty pool has no top-1, so it never counts as a forbidden one.
+        expected = sum(
+            1 for row in forbidding if set(row[f"{order}_order"][:1]) & set(row["forbid"])
+        )
+        assert section["forbidden_top1"][order] == expected < len(forbidding)
+
+
+def test_rerank_pool_holds_the_host_lease_while_scoring(workspace: dict[str, Any]) -> None:
+    from image_correction.gpu_lease import GpuLeaseTimeoutError, gpu_lease_manager_from_settings
+    from image_correction.paths import ProjectPaths
+
+    pool_report = _pool_run(workspace)
+    _rerank_profile(workspace, pool_report)
+    _reranker_profile(workspace, gpu=True)
+    sharing = SimpleNamespace(
+        mode="host_lease", lease_directory="./.tmp/gpu-leases", lease_timeout_seconds=0.05
+    )
+    other = gpu_lease_manager_from_settings(ProjectPaths(workspace["root"]), sharing, label="peer")
+    assert other is not None
+    refused: list[bool] = []
+
+    def probe() -> None:
+        try:
+            other.acquire((0,)).release()
+        except GpuLeaseTimeoutError:
+            refused.append(True)
+        else:
+            refused.append(False)
+
+    backend = FakeReranker(probe=probe)
+    _, factory, _ = _rerank(workspace, "r4", backend)
+    assert factory.devices == ["cuda:0"] and refused and all(refused) and backend.closed
+    # Released after the unload.
+    other.acquire((0,)).release()
+
+
+def test_rerank_pool_refuses_a_wrong_score_count_or_a_slow_request(
+    workspace: dict[str, Any],
+) -> None:
+    pool_report = _pool_run(workspace)
+    _rerank_profile(workspace, pool_report)
+    backend = FakeReranker(extra_score=True)
+    with pytest.raises(cli.EvaluationError, match="number of scores"):
+        _rerank(workspace, "r5", backend)
+    assert backend.closed
+    _reranker_profile(workspace, request_timeout_seconds=0.01)
+    slow = FakeReranker(delay=1.0)
+    with pytest.raises(cli.EvaluationError, match="request timeout"):
+        _rerank(workspace, "r6", slow)
+    assert slow.closed
+    reports = store_root(workspace["root"]) / "reports"
+    assert not (reports / "r5").exists() and not (reports / "r6").exists()
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"pool_stage": "dense_v2"}, "pool_stage must be one of"),
+        ({"pool_size": 0}, "pool_size"),
+        ({"pool_size": 4}, "keeps fewer candidates"),  # the pool run kept its top 3
+        ({"pool_size": 2}, "k exceeds pool_size"),  # --k 3
+        ({"flagged_pool_size": -1}, "flagged_pool_size"),
+        ({"flagged_pool_size": 1.0}, "flagged_pool_size"),
+        ({"flagged_pool_size": None}, "flagged_pool_size"),
+        ({"flagged_pool_size": 1}, "keep_flagged cue spans"),  # the pool run used exclude
+        ({"pool_embedder": {"family": "o", "model": "m", "revision": "r"}}, "another embedder"),
+        ({"query_chunk_size": 0}, "query_chunk_size"),
+        ({"cool_down_seconds": float("nan")}, "cool_down_seconds"),
+        ({"cool_down_seconds": -1.0}, "cool_down_seconds"),
+        ({"stop_p95_seconds": 0.0}, "stop_p95_seconds"),
+        ({"stop_p95_seconds": "10"}, "stop_p95_seconds"),
+        ({"surprise": 1}, "surprise"),
+        ({"reranker_profile": "../outside.yaml"}, "under the code root's configs"),
+    ],
+)
+def test_rerank_pool_refuses_an_invalid_profile_before_loading(
+    workspace: dict[str, Any], changes: dict[str, Any], message: str
+) -> None:
+    pool_report = _pool_run(workspace)
+    _rerank_profile(workspace, pool_report, **changes)
+    backend = FakeReranker()
+    with pytest.raises(cli.EvaluationError, match=message):
+        _rerank(workspace, "r7", backend)
+    assert not backend.calls and not (store_root(workspace["root"]) / "reports" / "r7").exists()
+
+
+def test_rerank_pool_refuses_inputs_outside_its_bounds_before_loading(
+    workspace: dict[str, Any],
+) -> None:
+    pool_report = _pool_run(workspace)
+    _rerank_profile(workspace, pool_report)
+    for service, message in (
+        ({"max_query_characters": 5}, "exceeds the reranker bounds"),
+        ({"max_document_characters": 5}, "exceeds the reranker bounds"),
+        ({"max_documents_per_request": 2}, "max_documents_per_request"),
+        ({"device_ids": ["cuda:0", "cuda:1"]}, "exactly one device"),
+    ):
+        _reranker_profile(workspace, gpu="device_ids" in service, **service)
+        factory_backend = FakeReranker()
+        with pytest.raises(cli.EvaluationError, match=message):
+            _rerank(workspace, "r8", factory_backend)
+        assert not factory_backend.calls
+    _reranker_profile(workspace)
+    # The profile must lie under the code root's configs/; a run id is never reused.
+    outside = workspace["root"] / "rerank.yaml"
+    outside.write_text("rerank_eval: {}\n", encoding="utf-8")
+    with pytest.raises(cli.EvaluationError, match="under the code root's configs"):
+        _rerank(workspace, "r9", FakeReranker(), "--profile", str(outside))
+    _rerank(workspace, "r9", FakeReranker())
+    with pytest.raises(cli.EvaluationError, match="already exists"):
+        _rerank(workspace, "r9", FakeReranker())
+    # A pool run without a split has no fit side; main maps a refusal to exit code 2.
+    assert _evaluate_windows(workspace, "w2") == 0
+    with pytest.raises(cli.EvaluationError, match="has no split"):
+        _rerank(workspace, "r10", FakeReranker(), "--pool-run-id", "w2")
+    assert cli.main(_rerank_arguments(workspace, "r10", "--pool-run-id", "w2")) == 2
+
+
+def test_rerank_pool_appends_flagged_candidates_and_never_counts_them_accepted(
+    workspace: dict[str, Any],
+) -> None:
+    space = _flagged_space(workspace)
+    pool_report = _pool_run(space, "w1", *KEEP_FLAGGED)
+    _rerank_profile(space, pool_report, flagged_pool_size=2)
+    backend = FakeReranker()
+    _rerank(space, "r11", backend, "--side", "all")
+    report, rows = _report(space, "r11")
+    fused = {q: row for (q, stage), row in _window_rows(space, "w1").items() if stage == "fused"}
+    overlaps = 0
+    for query_id, row in rows.items():
+        plain = [item["concept_id"] for item in fused[query_id]["top"][:3]]
+        flagged = [item["concept_id"] for item in fused[query_id]["flagged_top"][:2]]
+        added = [concept for concept in flagged if concept not in plain]
+        # Flagged candidates only add: the plain pool keeps its order and comes first.
+        assert row["pool_order"] == plain + added and row["flagged_only"] == added
+        assert row["flagged_negation_check"] == ("not_run" if added else None)
+        assert row["top1_flagged_only"] == any(c in added for c in row["reranked_order"][:1])
+        overlaps += len(flagged) - len(added)
+    # q9 mixes a plain clause with the negation: a flagged concept already pooled adds nothing.
+    assert overlaps and rows["q9"]["pool_order"][:3] == [
+        item["concept_id"] for item in fused["q9"]["top"][:3]
+    ]
+    # q8 has no plain mention: its pool is flagged-only, and the reversed pool puts one first.
+    q8 = rows["q8"]
+    assert q8["flagged_only"] == q8["pool_order"] and "non_la" in q8["pool_order"]
+    assert q8["top1_flagged_only"] and q8["forbid"] == ["non_la"]
+    flagged_summary = report["sections"]["all"]["flagged_only"]
+    assert flagged_summary["top1"] == sum(row["top1_flagged_only"] for row in rows.values())
+    assert flagged_summary["top1_without_gold"] >= 1
+    assert flagged_summary["queries_with_candidates"] >= 1
+    forbidden = report["sections"]["all"]["forbidden_top1"]
+    assert forbidden["queries"] == sum(1 for row in rows.values() if row["forbid"])
+    assert report["settings"]["flagged_pool_size"] == 2
+    assert report["settings"]["flagged_only_negation_check"] == "not_run"
+    # Flagged candidates count against the per-request document cap and the run's kept top.
+    _reranker_profile(space, max_documents_per_request=4)
+    with pytest.raises(cli.EvaluationError, match="max_documents_per_request"):
+        _rerank(space, "r12", FakeReranker(), "--side", "all")
+    _reranker_profile(space)
+    _rerank_profile(space, pool_report, flagged_pool_size=4)
+    with pytest.raises(cli.EvaluationError, match="fewer flagged candidates"):
+        _rerank(space, "r12", FakeReranker(), "--side", "all")
+
+
+def test_rerank_pool_refuses_a_profile_without_the_flagged_pool_size(
+    workspace: dict[str, Any],
+) -> None:
+    path = _rerank_profile(workspace, _pool_run(workspace))
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    del data["rerank_eval"]["flagged_pool_size"]
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    with pytest.raises(cli.EvaluationError, match="flagged_pool_size"):
+        _rerank(workspace, "r13", FakeReranker())
+
+
+def test_the_committed_rerank_profile_names_the_gemma_pool_and_the_reranker() -> None:
+    profile, path = rerank_pool.load_rerank_eval_profile(REPOSITORY, RERANK_EXAMPLE)
+    assert path == RERANK_EXAMPLE.resolve()
+    assert (profile.pool_stage, profile.pool_size, profile.query_chunk_size) == ("fused", 50, 200)
+    assert profile.flagged_pool_size == 10
+    assert (profile.cool_down_seconds, profile.stop_p95_seconds) == (30.0, 10.0)
+    assert profile.pool_embedder.family == "embeddinggemma2"
+    reranker = load_reranker_profile(REPOSITORY, REPOSITORY / profile.reranker_profile)
+    total = profile.pool_size + profile.flagged_pool_size
+    assert total <= reranker.service.max_documents_per_request

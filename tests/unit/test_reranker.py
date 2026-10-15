@@ -24,6 +24,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 from pydantic import ValidationError
 
+from image_correction.qwen_reranker_artifacts import QWEN3_RERANKER_MANIFEST_SHA256
 from image_correction.reranker import (
     RERANK_IDENTITY_HEADER,
     RERANK_PROTOCOL_HEADER,
@@ -58,8 +59,14 @@ def profile_with(block: str, **changes: Any) -> RerankerProfile:
 
 def test_committed_example_loads_with_its_stated_values() -> None:
     profile = load_reranker_profile(ROOT, EXAMPLE)
-    assert profile.service.identity.model == MODEL
-    assert profile.service.device_ids == ("cpu",)
+    service = profile.service
+    assert service.identity.model == MODEL
+    assert (service.identity.dtype, service.identity.allow_tf32) == ("float16", False)
+    assert service.device_ids == ("cuda:0",) and service.attention_implementation == "sdpa"
+    assert service.gpu_sharing is not None and service.max_vram_bytes_per_worker > 0
+    assert service.allow_download is False
+    assert service.manifest_sha256 == QWEN3_RERANKER_MANIFEST_SHA256
+    assert service.resource_probe_timeout_seconds == 10.0
     assert profile.client.provider == "managed_local"
     assert profile.client.identity == profile.service.identity
     assert profile.client.max_attempts == 2
@@ -84,11 +91,24 @@ def test_identity_digest_binds_every_score_relevant_field() -> None:
     changed = {
         "instruction": "Judge relevance.",
         "dtype": "bfloat16",
+        "allow_tf32": True,
         "max_length_tokens": 512,
         "revision": "0" * 40,
     }
     digests = {identity.model_copy(update={k: v}).digest() for k, v in changed.items()}
     assert identity.digest() not in digests and len(digests) == len(changed)
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [{"allow_tf32": "false"}, {"allow_tf32": 0}, {"dtype": "int8"}, {"max_length_tokens": 0}],
+)
+def test_invalid_identity_values_are_refused(changes: dict[str, Any]) -> None:
+    raw = raw_profile()
+    for block in ("service", "client"):
+        raw[block]["identity"].update(changes)
+    with pytest.raises(ValidationError):
+        RerankerProfile.model_validate(raw)
 
 
 def gpu_service(**changes: Any) -> dict[str, Any]:
@@ -106,12 +126,31 @@ def gpu_service(**changes: Any) -> dict[str, Any]:
     return values
 
 
+def test_a_cpu_downloading_profile_is_accepted() -> None:
+    raw = raw_profile()
+    raw["service"].update(
+        {
+            "device_ids": ["cpu"],
+            "gpu_sharing": None,
+            "max_vram_bytes_per_worker": 0,
+            "allow_download": True,
+            "manifest_sha256": None,
+            "attention_implementation": "eager",
+            "resource_probe_timeout_seconds": 3.5,
+        }
+    )
+    for block in ("service", "client"):
+        raw[block]["identity"].update({"dtype": "float32", "allow_tf32": True})
+    service = RerankerProfile.model_validate(raw).service
+    assert service.device_ids == ("cpu",) and service.attention_implementation == "eager"
+    assert service.resource_probe_timeout_seconds == 3.5 and service.identity.allow_tf32
+
+
 def test_non_default_service_and_client_values_are_accepted() -> None:
     raw = raw_profile()
     raw["service"].update(gpu_service())
     raw["service"].update(
         {
-            "allow_download": False,
             "manifest_sha256": "a" * 64,
             "unload_when_idle": False,
             "idle_timeout_seconds": 120.0,
@@ -138,11 +177,11 @@ def test_non_default_service_and_client_values_are_accepted() -> None:
         }
     )
     for block in ("service", "client"):
-        raw[block]["identity"]["dtype"] = "float16"
+        raw[block]["identity"]["dtype"] = "bfloat16"
     profile = RerankerProfile.model_validate(raw)
     assert profile.service.device_ids == ("cuda:0", "cuda:1")
     assert profile.client.provider == "external"
-    assert profile.client.identity.dtype == "float16"
+    assert profile.client.identity.dtype == "bfloat16"
 
 
 @pytest.mark.parametrize(
@@ -152,13 +191,21 @@ def test_non_default_service_and_client_values_are_accepted() -> None:
         {"device_ids": ["gpu"]},
         {"device_ids": ["cpu", "cuda:0"]},
         {"device_ids": ["cuda:0", "cuda:0"]},
-        {"device_ids": ["cuda:0"]},
+        # Beyond the lease's index range, so it could load outside the lease.
+        {"device_ids": ["cuda:100"]},
+        {"device_ids": ["cuda:01"]},
+        {"device_ids": ["cpu"]},
         gpu_service(gpu_sharing=None),
         gpu_service(max_vram_bytes_per_worker=0),
-        {"max_vram_bytes_per_worker": 1},
-        {"manifest_sha256": "a" * 64},
-        {"allow_download": False},
-        {"manifest_sha256": "A" * 64, "allow_download": False},
+        {"max_vram_bytes_per_worker": -1},
+        {"manifest_sha256": None},
+        {"allow_download": True},
+        {"manifest_sha256": "A" * 64},
+        {"attention_implementation": "flash_attention_2"},
+        {"attention_implementation": None},
+        {"resource_probe_timeout_seconds": 0.0},
+        {"resource_probe_timeout_seconds": float("nan")},
+        {"resource_probe_timeout_seconds": "10"},
         {"snapshot_path": "./models"},
         {"snapshot_path": "../models/x"},
         {"snapshot_path": "/models/x"},

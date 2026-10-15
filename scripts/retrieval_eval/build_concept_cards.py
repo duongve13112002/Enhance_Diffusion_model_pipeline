@@ -487,7 +487,9 @@ def command_accept(arguments: argparse.Namespace) -> dict[str, Any]:
                     for name in names
                 }
                 content, dropped = apply_rejections(
-                    content, self_retrieval_rejections(concept_id, scores), REJECT_SELF_RETRIEVAL
+                    content,
+                    self_retrieval_rejections(concept_id, scores, settings.self_retrieval_max_rank),
+                    REJECT_SELF_RETRIEVAL,
                 )
                 rejections = (*rejections, *dropped)
             failure = card_failure(content, settings)
@@ -526,6 +528,8 @@ def command_accept(arguments: argparse.Namespace) -> dict[str, Any]:
             "settings_sha256": settings.digest(),
             "base": str(inside(root, arguments.base)),
             "acceptance_rules": list(settings.acceptance_rules),
+            # Accept-only: outside ``settings_sha256`` (``ConceptCardSettings.digest``).
+            "self_retrieval_max_rank": settings.self_retrieval_max_rank,
         },
     )
     return {

@@ -1,8 +1,9 @@
 # Reranker service and its caller (R3-CONCEPT-RETRIEVAL; R-258, R-261). Every key is
 # required; validated by image_correction.reranker.load_reranker_profile.
-# PM decision pending user review: Qwen3-Reranker-0.6B on CPU for the 8 GB host; the
-# service process and backend come in batch 4 (no weights under models/ yet, so the
-# snapshot is downloaded once from the pinned revision and its manifest pinned then).
+# Qwen3-Reranker-0.6B (Apache-2.0) in float16 on one 8 GB GPU under the host lease
+# (PM step 22; decision 383: one heavy model at a time). The snapshot is verified offline
+# against configs/artifacts/qwen3-reranker-0.6b-<revision>.json; nothing is downloaded.
+# The evaluation runs the backend in-process; the service process is a later step.
 reranker:
   service:
     identity:
@@ -11,12 +12,14 @@ reranker:
       revision: e61197ed45024b0ed8a2d74b80b4d909f1255473
       # Provisional; part of the score identity, so thresholds are refitted on a change.
       instruction: Given an image prompt, judge whether the document describes a concept the prompt names
-      dtype: float32
+      dtype: float16
+      allow_tf32: false
       max_length_tokens: 1024
-    snapshot_path: ./models/reranker/qwen3-reranker-0.6b-e61197ed45024b0ed8a2d74b80b4d909f1255473
-    manifest_sha256: null
-    allow_download: true
-    device_ids: [cpu]
+    snapshot_path: ./models/rerankers/qwen3-reranker-0.6b-e61197ed45024b0ed8a2d74b80b4d909f1255473
+    manifest_sha256: 99602c3e094ccd481ffd7ad4064bb542759c70bdc8f899602e8927027884f50b
+    allow_download: false
+    device_ids: [cuda:0]
+    attention_implementation: sdpa
     max_batch_pairs: 16
     max_documents_per_request: 64
     max_query_characters: 2000
@@ -26,11 +29,15 @@ reranker:
     request_timeout_seconds: 60.0
     load_timeout_seconds: 300.0
     close_timeout_seconds: 60.0
+    resource_probe_timeout_seconds: 10.0
     unload_when_idle: true
     idle_timeout_seconds: 0.0
     max_ram_bytes: 6442450944
-    max_vram_bytes_per_worker: 0
-    gpu_sharing: null
+    max_vram_bytes_per_worker: 3221225472
+    gpu_sharing:
+      mode: host_lease
+      lease_directory: ./.tmp/gpu-leases
+      lease_timeout_seconds: 60.0
     cache_path: ./.cache/reranker
     temp_path: ./.tmp/reranker
     api:
@@ -53,7 +60,8 @@ reranker:
       model: Qwen/Qwen3-Reranker-0.6B
       revision: e61197ed45024b0ed8a2d74b80b4d909f1255473
       instruction: Given an image prompt, judge whether the document describes a concept the prompt names
-      dtype: float32
+      dtype: float16
+      allow_tf32: false
       max_length_tokens: 1024
     max_documents_per_request: 64
     max_query_characters: 2000

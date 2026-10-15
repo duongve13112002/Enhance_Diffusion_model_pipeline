@@ -1,0 +1,97 @@
+# Window acceptance profile (schema window_acceptance_v1) for evaluate-windows --acceptance-profile.
+# Fitted by `evaluate_concept_retrieval fit-floors` on the fit side (75 %) of split s1 (tune set
+# tune-g1) of run w20-qwen3-seg-05 (phrase_v1, prompt_and_segments, lexical weight 0.5).
+# Every key is required. Verdict: weak separation, not_useful at every stage (recall at the
+# floor 0.17 < min_recall 0.5); the floors bound false accepts but do not reach R-261.
+fit:
+  bootstrap_samples: 2000
+  bootstrap_seed: 20261015
+  confidence: 0.95
+  far_upper_bound: 0.05
+  gap_minimum: 0.05
+  max_bootstrap_sd: 0.02
+  min_recall: 0.5
+  per_query_sha256: a14a8e7bb17f1c14ec54d6bd52c19ffd96f099841d3006525157daee52c2c0e0
+  placement: 0.6
+  procedure: n059_step5_step7_v1
+  report_sha256: 3a22fbb50f66e077ad6ecc176135a2891bcd77d28c200a30f15a644bd93a6ff4
+  run_id: w20-qwen3-seg-05
+  split_sha256: 183b51a2d50d29cb18712f9f2e5c1027ae02b29dac459b8748ad78dc0605dc3a
+  stages:
+    dense:
+      bootstrap:
+        median: 0.7878856931456889
+        p5: 0.7738460197192806
+        p95: 0.8076618653635244
+        refused: 0
+        samples: 2000
+        sd: 0.008168447081517732
+        stable: true
+      false_accepts_at_floor: 7
+      far_upper_at_floor: 0.0461171320499237
+      floor: 0.7878856931456889
+      gap: null
+      n95: 0.7688736751413277
+      negatives: 282
+      not_useful: true
+      p10: null
+      positives: 854
+      recall_at_floor: 0.17447306791569087
+      rule: weak_separation
+    fused:
+      bootstrap:
+        median: 0.7878856931456889
+        p5: 0.7738460197192806
+        p95: 0.8076618653635244
+        refused: 0
+        samples: 2000
+        sd: 0.008168447081517732
+        stable: true
+      false_accepts_at_floor: 7
+      far_upper_at_floor: 0.0461171320499237
+      floor: 0.7878856931456889
+      gap: null
+      n95: 0.7688736751413277
+      negatives: 282
+      not_useful: true
+      p10: null
+      positives: 854
+      recall_at_floor: 0.17447306791569087
+      rule: weak_separation
+    lexical:
+      bootstrap:
+        median: 0.7878856931456889
+        p5: 0.7716382531383562
+        p95: 0.8076618653635244
+        refused: 0
+        samples: 2000
+        sd: 0.009586720477823633
+        stable: true
+      false_accepts_at_floor: 7
+      far_upper_at_floor: 0.0461171320499237
+      floor: 0.7878856931456889
+      gap: null
+      n95: 0.7610661699102408
+      negatives: 282
+      not_useful: true
+      p10: null
+      positives: 854
+      recall_at_floor: 0.17330210772833723
+      rule: weak_separation
+floors:
+  dense: 0.7878856931456889
+  fused: 0.7878856931456889
+  lexical: 0.7878856931456889
+query_identity:
+  allow_tf32: false
+  device_kind: cpu
+  dimensions: 1024
+  dtype: float32
+  family: qwen3_embedding
+  input_kind: query
+  instruction_sha256: 71a1b8192c4bda7904ca80506ab08c191a3111418a1774fc92f7a2d42ae26879
+  max_length_tokens: 8192
+  model: Qwen/Qwen3-Embedding-0.6B
+  revision: 97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3
+  text_form: prompt_nfc_v1
+schema_id: window_acceptance_v1

@@ -292,7 +292,7 @@ def test_self_retrieval_keeps_only_unique_rank_one_names() -> None:
         "missing": {"other": 0.8},
         "nan": {"own": 0.9, "other": float("nan")},
     }
-    assert self_retrieval_rejections("own", scores) == {"tie", "lost", "missing", "nan"}
+    assert self_retrieval_rejections("own", scores, 1) == {"tie", "lost", "missing", "nan"}
     content, rejected = apply_rejections(
         content_of(en=("good", "tie")), {"tie"}, REJECT_SELF_RETRIEVAL
     )
@@ -300,6 +300,35 @@ def test_self_retrieval_keeps_only_unique_rank_one_names() -> None:
     assert [item.as_record() for item in rejected] == [
         {"field": "names.en", "value": "tie", "reason": REJECT_SELF_RETRIEVAL}
     ]
+
+
+def test_self_retrieval_max_rank_counts_ties_against_the_name() -> None:
+    scores = {
+        "second": {"own": 0.7, "a": 0.8, "b": 0.6},
+        "third_tied": {"own": 0.7, "a": 0.8, "b": 0.7},
+        "fourth": {"own": 0.5, "a": 0.8, "b": 0.7, "c": 0.6},
+        "missing": {"a": 0.8},
+    }
+    assert self_retrieval_rejections("own", scores, 2) == {"third_tied", "fourth", "missing"}
+    assert self_retrieval_rejections("own", scores, 3) == {"fourth", "missing"}
+    assert self_retrieval_rejections("own", scores, 4) == {"missing"}
+    for bad in (0, True, 1.0):
+        with pytest.raises(ValueError):
+            self_retrieval_rejections("own", scores, bad)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("value", [0, -1, True, 1.5, "3"])
+def test_invalid_self_retrieval_max_rank_is_refused(value: Any) -> None:
+    with pytest.raises(ValidationError):
+        settings(self_retrieval_max_rank=value)
+
+
+def test_the_self_retrieval_rank_is_accept_only() -> None:
+    assert settings().self_retrieval_max_rank == 1
+    changed = settings(self_retrieval_max_rank=3)
+    assert changed.self_retrieval_max_rank == 3
+    # Bound by the accepted manifest instead, so it never orphans generated cards.
+    assert changed.digest() == settings().digest()
 
 
 def test_card_failure_names_the_first_language_without_a_name() -> None:

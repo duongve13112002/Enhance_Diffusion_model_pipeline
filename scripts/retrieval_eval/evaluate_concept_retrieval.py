@@ -13,10 +13,15 @@ Subcommands:
   pool whose raw cosine reaches ``auto_bundle.min_dense_cosine``).
 - ``evaluate-windows``: the same inputs scored per ``word_windows`` mention window, with
   the dense, lexical and RRF-fused stages of ``window_stage`` and its provisional
-  acceptance (no reranker yet). Windows are scored in bulk by ``window_scoring`` and
+  acceptance (no reranker yet) at the per-stage floors of an ``acceptance`` profile bound
+  to the query score identity. Windows are scored in bulk by ``window_scoring`` and
   every ``--production-check-every``-th unique text is compared with the production
   scorer. ``embed`` with the window arguments fills those vectors.
+- ``fit-floors``: ``acceptance.fit_floor`` per stage on the fit side of one
+  ``evaluate-windows`` run; writes ``acceptance/<id>/acceptance.yaml`` bound to the run.
 - ``leak-check``: word n-grams shared by a reference text file and generated rows.
+- ``rerank-pool``: the reranker over one stage's candidate pool of an ``evaluate-windows``
+  run, in-process under the host GPU lease (``rerank_pool``).
 
 Every path is resolved and must stay inside the project root; every written file lives
 under ``runs/retrieval-eval/``, and an existing output directory is never overwritten.
@@ -39,6 +44,16 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from .acceptance import (
+    ACCEPTANCE_SCHEMA,
+    AcceptanceProfile,
+    FitSettings,
+    fit_floor,
+    fit_items,
+    fit_record,
+    load_acceptance_profile,
+    profile_text,
+)
 from .metrics import (
     clopper_pearson_upper,
     concept_clusters,
@@ -75,11 +90,19 @@ from .store import (
     write_bound,
 )
 from .window_stage import (
+    FUSED,
+    LEXICAL_INPUTS,
     NEGATION_POLICIES,
+    NEGATION_SCOPES,
     STAGES,
+    UNACCENTED_CUE_POLICIES,
+    LexicalInput,
     WindowBest,
     WindowSettings,
     accept,
+    check_channel_weights,
+    flagged_lexical_texts,
+    lexical_texts,
     plan_windows,
     stage_rankings,
     window_texts,
@@ -92,6 +115,7 @@ SPLIT_NAME = "split.json"
 REPORT_NAME = "report.json"
 PER_QUERY_NAME = "per_query.jsonl"
 SNAPSHOT_NAME = "snapshot.sqlite3"
+ACCEPTANCE_NAME = "acceptance.yaml"
 SIDES = ("fit", "confirm")
 # Protocol-bound outcome labels of one query under single top-1 acceptance.
 CORRECT = "correct"
@@ -146,6 +170,13 @@ def _positive_float(value: str) -> float:
     return parsed
 
 
+def _non_negative_float(value: str) -> float:
+    parsed = float(value)
+    if not parsed >= 0.0 or parsed == float("inf"):
+        raise argparse.ArgumentTypeError("must be a finite number >= 0")
+    return parsed
+
+
 def _boolean(value: str) -> bool:
     if value not in ("true", "false"):
         raise argparse.ArgumentTypeError("must be true or false")
@@ -160,13 +191,19 @@ def _window_settings(arguments: argparse.Namespace) -> WindowSettings | None:
         arguments.window_max_unspaced_characters,
         arguments.max_windows_per_prompt,
         arguments.include_whole_prompt,
+        arguments.negation_scope,
+        arguments.unaccented_cue_spans,
     )
     if all(value is None for value in values):
         return None
     if any(value is None for value in values):
         raise EvaluationError(
-            "--window-max-words, --window-max-unspaced-characters, --max-windows-per-prompt "
-            "and --include-whole-prompt go together"
+            "--window-max-words, --window-max-unspaced-characters, --max-windows-per-prompt, "
+            "--include-whole-prompt, --negation-scope and --unaccented-cue-spans go together"
+        )
+    if arguments.unaccented_cue_spans == "keep_flagged" and arguments.negation_scope != "phrase_v1":
+        raise EvaluationError(
+            "--unaccented-cue-spans keep_flagged needs --negation-scope phrase_v1"
         )
     return WindowSettings(*values)
 
@@ -922,23 +959,27 @@ async def _score_windows(
     scoring: _Scoring,
     plans: Mapping[str, Any],
     deadline_seconds: float,
-) -> list[tuple[Query, WindowBest, float]]:
-    """Bulk scores per query; each sampled text is also scored by production and compared."""
+    lexical_input: LexicalInput,
+) -> list[tuple[Query, WindowBest, WindowBest, float]]:
+    """Bulk scores per query, plain and rule-6 flagged windows apart; each sampled text is
+    also scored by production and compared."""
 
     from .vectors import read_vector
 
-    sampled = check.sample([w.text for plan in plans.values() for w in plan.windows])
-    scored = []
-    for query in scoring.queries:
-        started = time.perf_counter()
-        texts = [window.text for window in plans[query.query_id].windows]
+    sampled = check.sample(
+        [w.text for plan in plans.values() for w in plan.windows + plan.ambiguous_windows]
+    )
+
+    async def best_of(
+        texts: Sequence[str], lexical_inputs: Sequence[str]
+    ) -> tuple[WindowBest, float]:
+        """The best scores over ``texts`` and the time spent on production comparisons."""
+
         if not texts:
-            scored.append((query, WindowBest.empty(), time.perf_counter() - started))
-            continue
+            return WindowBest.empty(), 0.0
         vectors = [read_vector(scoring.vectors_root, scoring.query_identity, t) for t in texts]
         cosines = scorer.cosines(vectors)
-        lexical = [scorer.lexical(text) for text in texts]
-        # The latency covers the bulk scoring only, not the production comparison.
+        lexical = [scorer.lexical(text) for text in lexical_inputs]
         checking = 0.0
         for index, text in enumerate(texts):
             if text in sampled:
@@ -948,12 +989,26 @@ async def _score_windows(
                     text, vectors[index], deadline_monotonic=time.monotonic() + deadline_seconds
                 )
                 check.compare(
-                    scorer.record_ids, cosines[index].tolist(), lexical[index], result.records
+                    scorer.record_ids, cosines[index].tolist(), scorer.lexical(text), result.records
                 )
                 checking += time.perf_counter() - check_started
         best_cosine = dict(zip(scorer.record_ids, cosines.max(axis=0).tolist(), strict=True))
-        best = WindowBest.of(best_cosine, lexical)
-        scored.append((query, best, time.perf_counter() - started - checking))
+        return WindowBest.of(best_cosine, lexical), checking
+
+    scored = []
+    for query in scoring.queries:
+        started = time.perf_counter()
+        plan = plans[query.query_id]
+        best, checking = await best_of(
+            [window.text for window in plan.windows], lexical_texts(plan, lexical_input)
+        )
+        flagged, flagged_checking = await best_of(
+            [window.text for window in plan.ambiguous_windows],
+            flagged_lexical_texts(plan, lexical_input),
+        )
+        # The latency covers the bulk scoring only, not the production comparison.
+        latency = time.perf_counter() - started - checking - flagged_checking
+        scored.append((query, best, flagged, latency))
     if sampled:
         raise EvaluationError("some sampled window texts were never checked against production")
     return scored
@@ -965,28 +1020,43 @@ def command_evaluate_windows(arguments: argparse.Namespace) -> dict[str, Any]:
     from .vectors import read_vector
     from .window_scoring import WINDOW_SCORING, ProductionCheck, WindowScorer
 
-    scoring = _prepare(arguments)
     windows = _window_settings(arguments)
     if windows is None:
         raise EvaluationError("the window arguments are required")
     weights = {"dense": arguments.rrf_dense_weight, "lexical": arguments.rrf_lexical_weight}
+    check_channel_weights(weights)
+    scoring = _prepare(arguments)
+    profile_path = inside(scoring.root, arguments.acceptance_profile)
+    acceptance = load_acceptance_profile(profile_path)
+    if acceptance.query_identity != asdict(scoring.query_identity):
+        raise EvaluationError("the acceptance profile was fitted with another query identity")
+    floors = acceptance.floors.model_dump()
     plans = {
         query.query_id: plan_windows(query.text, windows, arguments.uncovered_script_negation)
         for query in scoring.queries
     }
+    all_texts = {
+        window.text for plan in plans.values() for window in plan.windows + plan.ambiguous_windows
+    }
     # Every window vector must be cached before the snapshot exists (the read is discarded).
-    for text in sorted({window.text for plan in plans.values() for window in plan.windows}):
+    for text in sorted(all_texts):
         read_vector(scoring.vectors_root, scoring.query_identity, text)
     retrieval, snapshot, retriever = _activate(scoring)
     check = ProductionCheck(arguments.production_check_every)
     with WindowScorer(snapshot, retrieval) as scorer:
         scored = asyncio.run(
             _score_windows(
-                retriever, scorer, check, scoring, plans, arguments.query_deadline_seconds
+                retriever,
+                scorer,
+                check,
+                scoring,
+                plans,
+                arguments.query_deadline_seconds,
+                arguments.lexical_input,
             )
         )
     stage_rows: dict[str, list[dict[str, Any]]] = {stage: [] for stage in STAGES}
-    for query, best, latency in scored:
+    for query, best, flagged, latency in scored:
         plan = plans[query.query_id]
         rankings = stage_rankings(
             best,
@@ -994,9 +1064,24 @@ def command_evaluate_windows(arguments: argparse.Namespace) -> dict[str, Any]:
             rrf_k=arguments.rrf_k,
             channel_weights=weights,
         )
+        # Rule 6: candidates of the flagged windows only, never merged into the plain stages.
+        flagged_order = stage_rankings(
+            flagged,
+            per_channel_limit=arguments.per_channel_limit,
+            rrf_k=arguments.rrf_k,
+            channel_weights=weights,
+        )[FUSED]
+        flagged_top = [
+            {
+                "concept_id": concept,
+                "best_window_cosine": flagged.cosine[concept],
+                "best_window_lexical": flagged.lexical.get(concept, 0.0),
+            }
+            for concept in flagged_order[: max(scoring.ks)]
+        ]
         for stage in STAGES:
             order = rankings[stage]
-            accepted = accept(order, best.cosine, scoring.floor)
+            accepted = accept(order, best.cosine, floors[stage])
             row = _query_row(
                 scoring,
                 arguments,
@@ -1006,6 +1091,13 @@ def command_evaluate_windows(arguments: argparse.Namespace) -> dict[str, Any]:
                 None if accepted is None else best.cosine[accepted],
             )
             row["stage"] = stage
+            row["floor"] = floors[stage]
+            # The fit scores of ``acceptance.fit_floor``: only a ranked concept can be
+            # accepted, so a gold the stage does not rank scores None (a miss at any floor).
+            row["max_order_cosine"] = max((best.cosine[c] for c in order), default=None)
+            row["gold_cosine"] = max(
+                (best.cosine[g] for g in query.gold if g in order), default=None
+            )
             row["top"] = [
                 {
                     "concept_id": concept,
@@ -1016,14 +1108,23 @@ def command_evaluate_windows(arguments: argparse.Namespace) -> dict[str, Any]:
             ]
             row["windows"] = len(plan.windows)
             row["mention_refusal"] = plan.refusal
-            row["excluded_clauses"] = [clause.reason for clause in plan.excluded]
+            row["excluded_spans"] = [span.reason for span in plan.excluded]
+            row["flagged_windows"] = len(plan.ambiguous_windows)
+            row["ambiguous_spans"] = [span.reason for span in plan.ambiguous]
+            row["flagged_top"] = flagged_top
             row["latency_seconds"] = latency
             stage_rows[stage].append(row)
     counts = [float(len(plan.windows)) for plan in plans.values()]
     report = _report_head(scoring, arguments, retrieval, snapshot)
+    # Window stages accept by the profile's per-stage floors, not ``auto_bundle``.
+    del report["settings"]["min_dense_cosine"]
+    report["inputs"]["acceptance_profile"] = profile_path.relative_to(scoring.root).as_posix()
+    report["inputs"]["acceptance_profile_sha256"] = _file_sha256(profile_path)
     report["settings"].update(
         {
             "acceptance": "provisional_best_window_cosine_floor_top1",
+            "acceptance_floors": floors,
+            "lexical_input": arguments.lexical_input,
             "mention_route": "word_windows_v1",
             "window_scoring": WINDOW_SCORING,
             # Per query: bulk scoring only; not a production latency.
@@ -1032,6 +1133,8 @@ def command_evaluate_windows(arguments: argparse.Namespace) -> dict[str, Any]:
             "window_max_unspaced_characters": windows.max_unspaced_characters,
             "max_windows_per_prompt": windows.max_windows,
             "include_whole_prompt": windows.include_whole_prompt,
+            "negation_scope": windows.negation_scope,
+            "unaccented_cue_spans": windows.unaccented_cue_spans,
             "uncovered_script_negation": arguments.uncovered_script_negation,
             "per_channel_limit": arguments.per_channel_limit,
             "fusion_algorithm": "rrf_v1",
@@ -1053,11 +1156,17 @@ def command_evaluate_windows(arguments: argparse.Namespace) -> dict[str, Any]:
         "mention_refusals": dict(
             sorted(Counter(plan.refusal for plan in plans.values() if plan.refusal).items())
         ),
-        "excluded_clauses": dict(
+        "excluded_spans": dict(
             sorted(
-                Counter(
-                    clause.reason for plan in plans.values() for clause in plan.excluded
-                ).items()
+                Counter(span.reason for plan in plans.values() for span in plan.excluded).items()
+            )
+        ),
+        "flagged_unique_texts": len(
+            {w.text for plan in plans.values() for w in plan.ambiguous_windows}
+        ),
+        "ambiguous_spans": dict(
+            sorted(
+                Counter(span.reason for plan in plans.values() for span in plan.ambiguous).items()
             )
         ),
     }
@@ -1070,6 +1179,66 @@ def command_evaluate_windows(arguments: argparse.Namespace) -> dict[str, Any]:
     return {
         "report": str(scoring.report_dir / REPORT_NAME),
         "all": {stage: report["stages"][stage]["all"] for stage in STAGES},
+    }
+
+
+def command_fit_floors(arguments: argparse.Namespace) -> dict[str, Any]:
+    """Fit one floor per window stage on the fit side of an ``evaluate-windows`` run."""
+
+    root = resolve_root(arguments.project_root)
+    run_dir = inside(root, store_root(root) / "reports" / arguments.run_id, base=store_root(root))
+    target = inside(
+        root, store_root(root) / "acceptance" / arguments.acceptance_id, base=store_root(root)
+    )
+    if target.exists():
+        raise EvaluationError(f"acceptance profile {arguments.acceptance_id} already exists")
+    settings = FitSettings(
+        gap_minimum=arguments.gap_minimum,
+        placement=arguments.placement,
+        far_upper_bound=arguments.far_upper_bound,
+        confidence=arguments.fit_confidence,
+        min_recall=arguments.min_recall,
+        bootstrap_samples=arguments.bootstrap_samples,
+        bootstrap_seed=arguments.bootstrap_seed,
+        max_bootstrap_sd=arguments.max_bootstrap_sd,
+    )
+    report_bytes = (run_dir / REPORT_NAME).read_bytes()
+    rows_bytes = (run_dir / PER_QUERY_NAME).read_bytes()
+    report = json.loads(report_bytes)
+    if not isinstance(report, dict) or "stages" not in report:
+        raise EvaluationError(f"run {arguments.run_id} is not an evaluate-windows run")
+    if report["inputs"]["split_sha256"] is None:
+        raise EvaluationError(f"run {arguments.run_id} has no fit split")
+    rows = parse_jsonl(rows_bytes, str(run_dir / PER_QUERY_NAME))
+    stats = {stage: fit_floor(fit_items(rows, stage), settings) for stage in STAGES}
+    profile = AcceptanceProfile.model_validate(
+        {
+            "schema_id": ACCEPTANCE_SCHEMA,
+            "query_identity": report["inputs"]["query_identity"],
+            "floors": {stage: stats[stage]["floor"] for stage in STAGES},
+            "fit": {
+                **fit_record(settings),
+                "run_id": arguments.run_id,
+                "report_sha256": sha256_bytes(report_bytes),
+                "per_query_sha256": sha256_bytes(rows_bytes),
+                "split_sha256": report["inputs"]["split_sha256"],
+                "stages": stats,
+            },
+        }
+    )
+    target.mkdir(parents=True, exist_ok=False)
+    (target / ACCEPTANCE_NAME).write_text(profile_text(profile), encoding="utf-8")
+    return {
+        "acceptance_profile": str(target / ACCEPTANCE_NAME),
+        "stages": {
+            stage: {
+                key: stats[stage][key]
+                for key in ("floor", "rule", "recall_at_floor", "false_accepts_at_floor")
+            }
+            | {"not_useful": stats[stage]["not_useful"]}
+            | {"stable": stats[stage]["bootstrap"]["stable"]}
+            for stage in STAGES
+        },
     }
 
 
@@ -1116,6 +1285,11 @@ def _window_arguments(parser: argparse.ArgumentParser, *, required: bool) -> Non
     parser.add_argument("--window-max-unspaced-characters", type=_positive_int, required=required)
     parser.add_argument("--max-windows-per-prompt", type=_positive_int, required=required)
     parser.add_argument("--include-whole-prompt", type=_boolean, required=required)
+    parser.add_argument("--negation-scope", choices=NEGATION_SCOPES, required=required)
+    # Rule 6 of ``concept_mentions``: keep_flagged scores ambiguous unaccented-cue scopes apart.
+    parser.add_argument(
+        "--unaccented-cue-spans", choices=UNACCENTED_CUE_POLICIES, required=required
+    )
 
 
 def _scoring_arguments(parser: argparse.ArgumentParser) -> None:
@@ -1189,11 +1363,31 @@ def build_parser() -> argparse.ArgumentParser:
     windows.add_argument("--uncovered-script-negation", choices=NEGATION_POLICIES, required=True)
     windows.add_argument("--per-channel-limit", type=_positive_int, required=True)
     windows.add_argument("--rrf-k", type=_positive_int, required=True)
-    windows.add_argument("--rrf-dense-weight", type=_positive_float, required=True)
-    windows.add_argument("--rrf-lexical-weight", type=_positive_float, required=True)
+    # A weight of 0 switches its channel off; at least one must be positive.
+    windows.add_argument("--rrf-dense-weight", type=_non_negative_float, required=True)
+    windows.add_argument("--rrf-lexical-weight", type=_non_negative_float, required=True)
+    windows.add_argument("--lexical-input", choices=LEXICAL_INPUTS, required=True)
+    windows.add_argument("--acceptance-profile", type=Path, required=True)
     # Every N-th unique window text (sorted) is also scored by production and compared.
     windows.add_argument("--production-check-every", type=_positive_int, required=True)
     windows.set_defaults(handler=command_evaluate_windows)
+
+    fit = commands.add_parser(
+        "fit-floors", help="fit per-stage floors on the fit side of an evaluate-windows run"
+    )
+    fit.add_argument("--project-root", type=Path, required=True)
+    fit.add_argument("--run-id", type=_identifier, required=True)
+    fit.add_argument("--acceptance-id", type=_identifier, required=True)
+    # The N059 section 8 constants (``acceptance.FitSettings`` validates them).
+    fit.add_argument("--gap-minimum", type=float, required=True)
+    fit.add_argument("--placement", type=float, required=True)
+    fit.add_argument("--far-upper-bound", type=float, required=True)
+    fit.add_argument("--fit-confidence", type=float, required=True)
+    fit.add_argument("--min-recall", type=float, required=True)
+    fit.add_argument("--bootstrap-samples", type=_positive_int, required=True)
+    fit.add_argument("--bootstrap-seed", type=int, required=True)
+    fit.add_argument("--max-bootstrap-sd", type=float, required=True)
+    fit.set_defaults(handler=command_fit_floors)
 
     leak = commands.add_parser("leak-check", help="shared word n-grams with a reference file")
     leak.add_argument("--project-root", type=Path, required=True)
@@ -1205,6 +1399,25 @@ def build_parser() -> argparse.ArgumentParser:
     leak.add_argument("--leak-ngram-words", type=_positive_int, required=True)
     leak.add_argument("--run-id", type=_identifier, required=True)
     leak.set_defaults(handler=command_leak_check)
+
+    # Imported here: ``rerank_pool`` imports this module's helpers.
+    from .rerank_pool import SIDE_CHOICES, command_rerank_pool
+
+    rerank = commands.add_parser(
+        "rerank-pool", help="rerank one stage's candidate pool of an evaluate-windows run"
+    )
+    _base_arguments(rerank)
+    # Committed configs and the artifact manifest; data, runs and models stay under
+    # --project-root. Defaults to the project root.
+    rerank.add_argument("--code-root", type=Path)
+    rerank.add_argument("--profile", type=Path, required=True)
+    rerank.add_argument("--base", type=Path, required=True)
+    rerank.add_argument("--queries", type=Path, required=True)
+    rerank.add_argument("--pool-run-id", type=_identifier, required=True)
+    rerank.add_argument("--run-id", type=_identifier, required=True)
+    rerank.add_argument("--side", choices=SIDE_CHOICES, required=True)
+    rerank.add_argument("--k", type=_positive_int, action="append", required=True)
+    rerank.set_defaults(handler=command_rerank_pool)
     return parser
 
 

@@ -84,10 +84,13 @@ _BUDGET_ONLY_FIELDS: Final = (
     "max_cloud_calls_per_calendar_day",
     "calendar_day_zone",
 )
+# Card settings read only by ``accept``, after generation; the accepted manifest binds them
+# instead of the digest, so they never orphan generated cards.
+_ACCEPT_ONLY_FIELDS: Final = ("self_retrieval_max_rank",)
 
 # Protocol-bound rejection and failure reasons.
 REJECT_FOLDED_COLLISION: Final = "folded_collision"
-REJECT_SELF_RETRIEVAL: Final = "self_retrieval_not_rank_1"
+REJECT_SELF_RETRIEVAL: Final = "self_retrieval_rank_above_max"
 FAIL_NO_VALID_RESPONSE: Final = "no_valid_response"
 FAIL_LANGUAGE_WITHOUT_NAME: Final = "language_without_name"
 
@@ -134,6 +137,8 @@ class ConceptCardSettings(BaseModel):
     max_caption_characters: StrictInt = Field(ge=1)
     neighbour_count: StrictInt = Field(ge=0)
     acceptance_rules: tuple[AcceptanceRule, ...] = Field(min_length=1)
+    # Rule ``self_retrieval_rank_1`` keeps a name whose own concept ranks at most this high.
+    self_retrieval_max_rank: StrictInt = Field(ge=1)
     prompt_revision: StrictStr
     local_attempts: StrictInt = Field(ge=1)
     deadline_seconds: StrictFloat = Field(gt=0)
@@ -225,10 +230,11 @@ class ConceptCardSettings(BaseModel):
         """Binds stored cards to every setting that shapes their content.
 
         The cloud call caps and their calendar zone only meter spend, so a day-only cap change
-        (decision 372) does not orphan cards generated under the same content settings.
+        (decision 372) does not orphan cards generated under the same content settings; the
+        accept-only fields are bound by the accepted manifest.
         """
 
-        payload = self.model_dump(mode="json", exclude=set(_BUDGET_ONLY_FIELDS))
+        payload = self.model_dump(mode="json", exclude={*_BUDGET_ONLY_FIELDS, *_ACCEPT_ONLY_FIELDS})
         payload["rights_class_uses"] = {
             name: sorted(item.value for item in uses)
             for name, uses in sorted(self.rights_class_uses.items())
@@ -446,14 +452,17 @@ def reject_folded_collisions(
 
 
 def self_retrieval_rejections(
-    concept_id: str, scores: Mapping[str, Mapping[str, float]]
+    concept_id: str, scores: Mapping[str, Mapping[str, float]], max_rank: int
 ) -> frozenset[str]:
-    """Names whose best-scored concept is not uniquely ``concept_id`` (Doc2Query-- filter).
+    """Names whose own concept ranks below ``max_rank`` (Doc2Query-- filter).
 
-    ``scores`` maps each name to its score per base concept. A missing own score, a
-    non-finite score or a tie at the top rejects the name.
+    ``scores`` maps each name to its score per base concept. The own rank counts every other
+    concept scoring at least as high, so a tie ranks against the name; ``max_rank`` 1 keeps
+    only a unique best. A missing own score or a non-finite score rejects the name.
     """
 
+    if isinstance(max_rank, bool) or not isinstance(max_rank, int) or max_rank < 1:
+        raise ValueError("max_rank must be a positive integer")
     rejected: set[str] = set()
     for name, per_concept in scores.items():
         values = dict(per_concept)
@@ -461,7 +470,8 @@ def self_retrieval_rejections(
         if own is None or any(not math.isfinite(value) for value in values.values()):
             rejected.add(name)
             continue
-        if any(value >= own for other, value in values.items() if other != concept_id):
+        ahead = sum(1 for other, value in values.items() if other != concept_id and value >= own)
+        if ahead >= max_rank:
             rejected.add(name)
     return frozenset(rejected)
 

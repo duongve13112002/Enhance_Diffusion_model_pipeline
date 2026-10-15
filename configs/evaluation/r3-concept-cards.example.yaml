@@ -14,6 +14,9 @@ concept_cards:
   # Nearest other concepts by document cosine, kept as reranker hard negatives.
   neighbour_count: 5
   acceptance_rules: [no_folded_collision, self_retrieval_rank_1]
+  # self_retrieval_rank_1 keeps a name whose own concept ranks at most this high among the
+  # base concepts (ties count against it). Read by accept only, bound in its manifest.
+  self_retrieval_max_rank: 1
   prompt_revision: CONCEPT_CARD_V01
   local_attempts: 1
   deadline_seconds: 120.0

@@ -18,6 +18,11 @@ word window (not vetoed) shows all of the following:
    its reranker top when that reaches ``min_rerank_probability``, together with every
    candidate within ``min_rerank_margin`` of it, whatever the cosine gate says; a longer
    span that the reranker reads as another concept is evidence against the shorter one.
+6. the window is not an ambiguous unaccented-cue window (``concept_mentions`` rule 6), or
+   its ``negation_check`` is ``passed``. An ambiguous window only adds candidates: it never
+   claims, so it vetoes nothing and never hides the whole-prompt fallback. ``window_evidence``
+   binds the check to the mention window, so an ambiguous window cannot be marked
+   ``not_required``.
 
 The whole-prompt window is a fallback. It is read only when no word window claims any
 concept, and then under rules 1-4. A reranker failure, more accepted concepts than
@@ -33,12 +38,15 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Final, Literal
+from typing import Final, Literal, get_args
+
+from image_correction.concept_mentions import MentionWindow
 
 # Protocol-bound reason codes of the decision stage, in the priority order used when
 # nothing is accepted.
 RERANKER_UNAVAILABLE: Final = "reranker_unavailable"
 CONCEPT_LIMIT_EXCEEDED: Final = "concept_limit_exceeded"
+NEGATION_CHECK_NOT_PASSED: Final = "negation_check_not_passed"
 COMPETING_CONCEPT_MARGIN_TOO_LOW: Final = "competing_concept_margin_too_low"
 CONTAINED_MENTION_VETOED: Final = "contained_mention_vetoed"
 DENSE_COSINE_BELOW_FLOOR: Final = "dense_cosine_below_floor"
@@ -47,6 +55,7 @@ SCORE_MISSING: Final = "score_missing"
 NO_CANDIDATES: Final = "no_candidates"
 NO_MENTIONS: Final = "no_mentions"
 _REASON_PRIORITY: Final = (
+    NEGATION_CHECK_NOT_PASSED,
     COMPETING_CONCEPT_MARGIN_TOO_LOW,
     CONTAINED_MENTION_VETOED,
     DENSE_COSINE_BELOW_FLOOR,
@@ -55,6 +64,10 @@ _REASON_PRIORITY: Final = (
     NO_CANDIDATES,
 )
 _SHA256: Final = re.compile(r"[0-9a-f]{64}")
+# Protocol-bound negation-check states of one window (rule 6): ``not_required`` for a plain
+# window; an ambiguous window is ``not_run`` until a check reports ``passed`` or ``failed``.
+NegationCheck = Literal["not_required", "not_run", "passed", "failed"]
+NEGATION_CHECKS: Final = get_args(NegationCheck)
 
 
 def rrf_fuse(
@@ -135,15 +148,48 @@ class WindowEvidence:
     end: int
     kind: Literal["words", "characters", "whole"]
     candidates: tuple[ScoredCandidate, ...]
+    negation_check: NegationCheck
 
     def __post_init__(self) -> None:
         if not 0 <= self.start < self.end:
             raise ValueError("window span must be non-empty and non-negative")
         if self.kind not in ("words", "characters", "whole"):
             raise ValueError("window kind is unknown")
+        if self.negation_check not in NEGATION_CHECKS:
+            raise ValueError("window negation check is unknown")
+        if self.kind == "whole" and self.negation_check != "not_required":
+            raise ValueError("the whole-prompt window is never an ambiguous window")
         ids = [candidate.concept_id for candidate in self.candidates]
         if len(set(ids)) != len(ids):
             raise ValueError("a window lists one concept once")
+
+    @property
+    def ambiguous(self) -> bool:
+        return self.negation_check != "not_required"
+
+
+def window_evidence(
+    window: MentionWindow,
+    candidates: Sequence[ScoredCandidate],
+    *,
+    negation_check: Literal["not_run", "passed", "failed"] | None,
+) -> WindowEvidence:
+    """Evidence of one mention window; the check state follows ``negation_ambiguous``.
+
+    A plain window takes no check (None); an ambiguous one must name its check state.
+    """
+
+    if not isinstance(window, MentionWindow):
+        raise TypeError("window must be a MentionWindow")
+    if window.negation_ambiguous:
+        if negation_check not in ("not_run", "passed", "failed"):
+            raise ValueError("an ambiguous window needs a negation check state")
+        state: NegationCheck = negation_check
+    elif negation_check is not None:
+        raise ValueError("a plain window takes no negation check")
+    else:
+        state = "not_required"
+    return WindowEvidence(window.start, window.end, window.kind, tuple(candidates), state)
 
 
 @dataclass(frozen=True)
@@ -252,9 +298,15 @@ def decide_concepts(
         if status.accepted is None:
             reasons.add(status.reason or NO_CANDIDATES)
             continue
+        if window.ambiguous and window.negation_check != "passed":
+            reasons.add(NEGATION_CHECK_NOT_PASSED)
+            continue
         concept = status.accepted.concept_id
         vetoing = any(
-            _contains(outer, window) and statuses[id(outer)].claimed - {concept} for outer in words
+            _contains(outer, window)
+            and not outer.ambiguous
+            and statuses[id(outer)].claimed - {concept}
+            for outer in words
         )
         if vetoing:
             vetoed.append(
@@ -263,7 +315,7 @@ def decide_concepts(
             reasons.add(CONTAINED_MENTION_VETOED)
             continue
         hits.append((window, status.accepted, status.margin))
-    if not any(statuses[id(window)].claimed for window in words):
+    if not any(statuses[id(window)].claimed for window in words if not window.ambiguous):
         for window in windows:
             if window.kind != "whole":
                 continue
@@ -366,6 +418,8 @@ __all__ = [
     "CONCEPT_LIMIT_EXCEEDED",
     "CONTAINED_MENTION_VETOED",
     "DENSE_COSINE_BELOW_FLOOR",
+    "NEGATION_CHECKS",
+    "NEGATION_CHECK_NOT_PASSED",
     "NO_CANDIDATES",
     "NO_MENTIONS",
     "RERANKER_UNAVAILABLE",
@@ -374,6 +428,7 @@ __all__ = [
     "AbstentionPolicy",
     "AcceptedConcept",
     "ConceptDecision",
+    "NegationCheck",
     "ScoreIdentity",
     "ScoredCandidate",
     "VetoedMention",
@@ -382,4 +437,5 @@ __all__ = [
     "rrf_fuse",
     "score_identity_digest",
     "vector_cache_path",
+    "window_evidence",
 ]
