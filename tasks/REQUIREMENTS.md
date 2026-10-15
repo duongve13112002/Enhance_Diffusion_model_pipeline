@@ -146,7 +146,7 @@ Built 2026-10-09 by an independent requirements audit; decisions through 278. Pr
 | Id | Requirement | Decision | Status | Owner |
 |---|---|---|---|---|
 | R-160 | Automatic mode ON by default in committed profiles now; unverifiable results return `completed_unverified`, never passed. | 202a (199d over 192/196) | met (CPU): AUTO-MODE accepted | R3-AUTO-MODE |
-| R-161 | R3-E2E has 60 prompts so the 198a criterion (k=0 needs N >= 59 auto-passed) is attainable. | 202b | in-progress: collector built; e2e run 2 judged | R3-E2E collector |
+| R-161 | R3-E2E has 60 prompts so the 198a criterion (k=0 needs N >= 59 auto-passed) is attainable. | 202b | in-progress: collector merged into the batch 2026-10-15 (`b9721b0a`); e2e run 2 judged | R3-E2E collector |
 | R-162 | Haiku's 60 calls are for evaluation only; the production verifier stays Qwen; the 198a bound is reported honestly. | 202c | met (CPU): VERIFIER-SELECT a2 | R3-VERIFIER-SELECT |
 | R-163 | Missing-object (ADD) cases in automatic mode end `completed_unverified`; the user verifies them on a simple HTML review page. | 202d | met (CPU): `correction.review.automatic_add.review_page_enabled` (ADD-REVIEW-PAGE `1db6c8ba`) | R3-ADD-REVIEW-PAGE |
 | R-164 | On the 8 GB machine large runs use one image model type, FLUX.2 Klein (lighter, less heat): E2E generation and dev editing order FLUX.2 first; Qwen-Image-2.1 stays implemented and selectable. | 202e (supersedes 200a, 169a on dev), 224d | met (CPU): `ordered_service_ids` FLUX first, `default_generator: flux2-klein` (R164 `058def84`) | R3-GEN-CONFIG |
