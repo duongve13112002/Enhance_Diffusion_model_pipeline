@@ -84,12 +84,21 @@ Services that run on one host coordinate their GPUs only through a host-local le
   - SAM: `gpu_ids[:max_gpu_workers]`;
   - editor: the route's `gpu_ids[:max_gpu_workers]`;
   - VLM: the replica device groups;
-  - embedding: the CUDA device indices.
+  - embedding, DINO, OCR: the CUDA indices of their `resources` block, each charged `workers_per_gpu x (budget + reserve)`.
 - It fails closed in any of these cases:
   - a GPU claimed by a `dedicated` member is claimed by another member;
+  - a member uses a GPU the file does not declare, or the members' charges exceed a GPU total (`host-resources/1`, configs README);
   - the serving process is not a member;
   - a member uses another lease directory or host set.
 - The check compares configured CUDA indices, so every service on the host must see the same device numbering. Do not remap devices per service with `CUDA_VISIBLE_DEVICES`.
+
+**Budgeted co-residency (`gpu-lease/3`, B2; R-254, decisions 364, 366):**
+- `resources.share: budgeted` (DINO, OCR) lets members hold one GPU together while their budgets fit. The lease directory gains `ledger.json` (protocol `gpu-lease/3`, at most 1 MiB), its mutex `ledger.lock`, and one `holder-<token>.lock` per live entry. Budgeted holders take `gpu-<i>.lock` shared; `host_lease` and `dedicated` holders take it exclusive, so whole-GPU phases and the budgeted group never overlap.
+- Admission runs under `ledger.lock`: the entry fits when the live needs on each GPU plus the new need stay within the GPU's capacity (the host total minus what non-budgeted members keep resident while idle). A ledger whose total or capacity differs from the service's host profile is refused. A full GPU waits up to `lease_timeout_seconds`.
+- Liveness is the holder lock, never a PID probe (U4): an entry whose holder lock can be taken belongs to a dead process and is pruned at the next admission. Release writes nothing; the OS drops the lock with the handle. Windows may release a killed process's lock late ("depending on available system resources"), so a dead entry can block until the OS drops it.
+- Locality: the lease, ledger and store-instance lock directories must sit on a local filesystem (Linux: `btrfs`, `ext2/3/4`, `f2fs`, `overlay`, `tmpfs`, `xfs`, `zfs`; Windows: removable, fixed or RAM drive, no UNC path). A network or cluster filesystem is refused on every platform, because its locks may not exclude.
+- Enforcement: each worker still applies its own cap (allocator fraction) and refuses a device whose real total is below the host profile's declared total. The OCR front re-decides each CUDA worker's report with the shared `allocator_fraction`/`admit_free` rule (F-S4).
+- Evidence: CPU and real multi-process tests on Windows (`test_gpu_ledger.py`, `test_local_filesystem.py`, `test_host_service_set_b2.py`, `test_ocr_device_admission.py`). The Linux `flock` rows run in Ubuntu CI and are `not_run` locally; no GPU run.
 
 **Concurrency is unchanged by leasing:**
 - Distinct GPUs run in parallel.

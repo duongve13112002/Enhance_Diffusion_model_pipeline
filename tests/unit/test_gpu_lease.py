@@ -674,81 +674,10 @@ def test_editor_service_releases_the_lease_when_binding_fails(project_tmp: Path)
         managed.close()
 
 
-# Attempt 5 (Opus P3-2): a Linux lease directory must be on a local filesystem.
-MOUNTINFO = "\n".join(
-    [
-        "22 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw",
-        "40 22 0:50 / /srv/project rw - nfs4 server:/export rw",
-        "41 40 8:2 / /srv/project/.tmp rw - ext4 /dev/sdb1 rw",
-        r"42 22 0:51 / /mnt/with\040space rw - cifs //host/share rw",
-        "43 22 0:52 / /srv/cluster rw - fuse.sshfs host:/data rw",
-    ]
-)
-
-
-def test_mount_lookup_uses_the_longest_containing_mount_point() -> None:
-    from image_correction.gpu_lease import mount_filesystem_type
-
-    assert mount_filesystem_type("/srv/project/.tmp/gpu-leases", MOUNTINFO) == "ext4"
-    assert mount_filesystem_type("/srv/project/models", MOUNTINFO) == "nfs4"
-    assert mount_filesystem_type("/srv/project", MOUNTINFO) == "nfs4"
-    assert mount_filesystem_type("/srv/projectx/leases", MOUNTINFO) == "ext4"  # Per component.
-    assert mount_filesystem_type("/mnt/with space/leases", MOUNTINFO) == "cifs"
-    overmount = MOUNTINFO + "\n44 22 0:53 / /srv/project rw - ext4 /dev/sdc1 rw"
-    assert mount_filesystem_type("/srv/project/models", overmount) == "ext4"
-    for malformed in ("garbage", "1 2 3 - ext4 x", "22 1 8:1 / / rw - ", ""):
-        with pytest.raises(ValueError):
-            mount_filesystem_type("/srv/project", malformed)
-    with pytest.raises(ValueError, match="absolute"):
-        mount_filesystem_type("relative/leases", MOUNTINFO)
-
-
-@pytest.mark.parametrize(
-    "directory,refused",
-    [
-        ("/srv/project/.tmp/gpu-leases", None),
-        ("/srv/project/gpu-leases", "nfs4"),
-        ("/mnt/with space/gpu-leases", "cifs"),
-        ("/srv/cluster/gpu-leases", "fuse.sshfs"),
-    ],
-)
-def test_lease_directory_on_a_network_filesystem_is_refused(
-    monkeypatch: pytest.MonkeyPatch, directory: str, refused: str | None
-) -> None:
-    from pathlib import PurePosixPath
-
-    from image_correction.gpu_lease import require_local_lease_directory
-
-    monkeypatch.setattr(lease_module, "_read_mountinfo", lambda: MOUNTINFO)
-    if refused is None:
-        require_local_lease_directory(PurePosixPath(directory))  # type: ignore[arg-type]
-        return
-    with pytest.raises(ValueError, match=f"local filesystem, not {refused}"):
-        require_local_lease_directory(PurePosixPath(directory))  # type: ignore[arg-type]
-
-
-@pytest.mark.parametrize("failure", [OSError("test-owned procfs denied"), "malformed"])
-def test_unverifiable_lease_directory_locality_fails_closed(
-    monkeypatch: pytest.MonkeyPatch, failure: object
-) -> None:
-    from pathlib import PurePosixPath
-
-    from image_correction.gpu_lease import require_local_lease_directory
-
-    def read() -> str:
-        if isinstance(failure, BaseException):
-            raise failure
-        return "garbage"
-
-    monkeypatch.setattr(lease_module, "_read_mountinfo", read)
-    directory = PurePosixPath("/srv/project/.tmp/gpu-leases")
-    with pytest.raises(ValueError, match="cannot be verified as local"):
-        require_local_lease_directory(directory)  # type: ignore[arg-type]
-
-
-@pytest.mark.parametrize("platform,checked", [("linux", True), ("win32", False)])
-def test_settings_check_lease_directory_locality_only_on_linux(
-    monkeypatch: pytest.MonkeyPatch, platform: str, checked: bool
+# Attempt 5 (Opus P3-2), B2: a lease (and ledger) directory must be on a local filesystem on
+# every platform; the allowlist itself is tested in test_local_filesystem.py.
+def test_settings_check_lease_directory_locality_on_every_platform(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls: list[Path] = []
 
@@ -756,16 +685,11 @@ def test_settings_check_lease_directory_locality_only_on_linux(
         calls.append(directory)
         raise ValueError("test-owned network filesystem")
 
-    monkeypatch.setattr(lease_module, "sys", SimpleNamespace(platform=platform))
     monkeypatch.setattr(lease_module, "require_local_lease_directory", refuse)
     sharing = host_lease_sharing(lease_timeout_seconds=12.5)
-    if checked:
-        with pytest.raises(ValueError, match="network filesystem"):
-            gpu_lease_manager_from_settings(ProjectPaths(ROOT), sharing)
-        assert calls == [ROOT / ".tmp" / "gpu-leases"]
-    else:
-        assert gpu_lease_manager_from_settings(ProjectPaths(ROOT), sharing) is not None
-        assert calls == []
+    with pytest.raises(ValueError, match="network filesystem"):
+        gpu_lease_manager_from_settings(ProjectPaths(ROOT), sharing)
+    assert calls == [ROOT / ".tmp" / "gpu-leases"]
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux CPU CI mount table; locally not_run")

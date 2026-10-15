@@ -22,7 +22,8 @@ from fastapi.responses import JSONResponse, Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from .config import ResolvedRuntimeSettings
-from .gpu_lease import gpu_lease_manager_from_settings
+from .gpu_lease import OCR_LEASE_LABEL, gpu_lease_manager_from_settings
+from .host_service_set import budgeted_lease_claim
 from .ocr_contracts import (
     ERROR_STATUS,
     WIRE_VERSION,
@@ -319,7 +320,12 @@ def build_backend(resolved: ResolvedRuntimeSettings, settings: OcrSettings) -> O
     """The reader backend of a profile: bounded VLM calls, or the worker supervisor."""
     if settings.reader == "vlm":
         return vlm_backend_from_settings(resolved, settings)
-    manager = gpu_lease_manager_from_settings(resolved.project_paths, settings.gpu_sharing)
+    # The declared host set is checked (membership, exclusivity, byte admission); a budgeted
+    # share also takes its ledger claim from it.
+    claim = budgeted_lease_claim(resolved, "ocr")
+    manager = gpu_lease_manager_from_settings(
+        resolved.project_paths, settings.gpu_sharing, label=OCR_LEASE_LABEL, budget=claim
+    )
     return OcrSupervisor(
         settings,
         resolved.project_paths,

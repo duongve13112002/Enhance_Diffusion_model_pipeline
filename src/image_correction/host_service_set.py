@@ -1,97 +1,76 @@
-"""Declared GPU service set of one host (R2 WP12-A1).
+"""Declared GPU service set of one host (R2 WP12-A1; ``host-resources/1`` since B2).
 
-A ``configs/hosts/*.yaml`` file lists the standalone GPU service profiles that run on
-one host. Before a GPU service serves, it loads that file and every member profile,
-computes each member's GPU claims from its own validated settings and rejects the set
-when a GPU claimed by a ``dedicated`` member is also claimed by another member. The
-serving process must itself be a member, so an undeclared service cannot use the
-declaration of another one. The file never holds credentials.
+A ``configs/hosts/*.yaml`` file (``resource_admission.HostResourceProfile``) names the host's
+GPUs with their board totals, the shared lease directory and the standalone GPU service
+profiles that run on it. Before a GPU service serves, it loads that file and every member
+profile, computes each member's GPU claims from its own validated settings and refuses the
+set when:
+
+* a member profile is invalid, uses another lease directory or declares another host file;
+* a GPU claimed by a ``dedicated`` (``exclusive``) member is also claimed by another member;
+* a member claims a GPU the host does not declare;
+* the members that carry a ``resources`` block do not fit the board totals
+  (``resource_admission.admit_static``: per-worker budget plus reserve, phases, idle bytes);
+* a ``budgeted`` member shares a GPU with a member that has no ``resources`` block (its
+  bytes are unknown; SAM 3, editor and VLM until batch B3; PM answer Q2);
+* a ``reranker`` member is listed (no reranker service exists until batch B4; Q3).
+
+The serving process must itself be a member, so an undeclared service cannot use the
+declaration of another one. A ``budgeted`` service also obtains its ledger claim here
+(:func:`budgeted_lease_claim`): its per-GPU need and each GPU's budgeted capacity. The file
+never holds credentials. The ``0.1`` schema (no GPU totals) is refused by name.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import Any, Literal
+from typing import Any
 
 import yaml
-from pydantic import Field, ValidationError, field_validator, model_validator
+from pydantic import ValidationError
 
 from .config import (
     ConfigurationError,
-    FrozenConfigModel,
     GpuSharingSettings,
     ResolvedRuntimeSettings,
     RuntimeSettings,
     load_service_settings,
 )
+from .gpu_ledger import BudgetedClaim, GpuCapacity
 from .paths import ProjectPathError
+from .resource_admission import (
+    AdmissionError,
+    GpuBudgetClaim,
+    HostMember,
+    HostResourceProfile,
+    HostServiceKind,
+    admit_static,
+    budgeted_capacity,
+    claim_from_resources,
+)
+from .resource_settings import ResourceSettings
 
-# Parser-bound: one host declares a bounded number of GPU services.
-MAX_HOST_SERVICE_MEMBERS = 32
-# Parser-bound: a host service set is a small YAML document.
+# Parser-bound: a host profile is a small YAML document.
 MAX_HOST_SERVICE_SET_BYTES = 65_536
-
-GpuServiceKind = Literal["sam3", "editor", "vlm", "embedding"]
+# The host-file vocabulary; kept under the historic names for existing callers.
+GpuServiceKind = HostServiceKind
+HostServiceMember = HostMember
+HostServiceSet = HostResourceProfile
 
 
 class HostServiceSetError(ConfigurationError):
     """The declared host service set is missing, invalid or contradicts a member."""
 
 
-class HostServiceMember(FrozenConfigModel):
-    profile: str = Field(min_length=1, max_length=512)
-    kind: GpuServiceKind
-    service_id: str | None = Field(min_length=1, max_length=128)
-
-    @field_validator("profile")
-    @classmethod
-    def validate_profile(cls, value: str) -> str:
-        path = PurePosixPath(value.replace("\\", "/"))
-        if (
-            path.is_absolute()
-            or ":" in value
-            or not path.parts
-            or path.parts[0] != "configs"
-            or any(part in {"", ".", ".."} for part in path.parts)
-            or path.suffix != ".yaml"
-        ):
-            raise ValueError("host service member must name a configs/*.yaml profile")
-        return value
-
-    @model_validator(mode="after")
-    def validate_route(self) -> HostServiceMember:
-        if (self.kind == "editor") != (self.service_id is not None):
-            raise ValueError("exactly editor members name their editor route")
-        return self
-
-
-class HostServiceSet(FrozenConfigModel):
-    schema_version: Literal["0.1"]
-    # The lease directory is the host-local key the members share; there is no separate host ID.
-    lease_directory: str = Field(min_length=1, max_length=512)
-    members: tuple[HostServiceMember, ...] = Field(
-        min_length=1, max_length=MAX_HOST_SERVICE_MEMBERS
-    )
-
-    @model_validator(mode="after")
-    def validate_members(self) -> HostServiceSet:
-        keys = [
-            (PurePosixPath(member.profile.replace("\\", "/")), member.service_id)
-            for member in self.members
-        ]
-        if len(set(keys)) != len(keys):
-            raise ValueError("host service set names one member twice")
-        return self
-
-
 @dataclass(frozen=True, slots=True)
 class GpuClaim:
-    """One member's GPU indices and sharing policy, computed from its own profile."""
+    """One member's GPU indices, sharing policy and (if declared) resource block."""
 
-    member: HostServiceMember
+    member: HostMember
     sharing: GpuSharingSettings
     gpu_ids: frozenset[int]
+    resources: ResourceSettings | None = None
 
 
 def member_gpu_claim(
@@ -99,12 +78,19 @@ def member_gpu_claim(
 ) -> tuple[GpuSharingSettings | None, frozenset[int]]:
     """Return the sharing block and CUDA indices this service can occupy."""
 
+    sharing, gpu_ids, _ = _member_claim(settings, kind, service_id)
+    return sharing, gpu_ids
+
+
+def _member_claim(
+    settings: RuntimeSettings, kind: GpuServiceKind, service_id: str | None
+) -> tuple[GpuSharingSettings | None, frozenset[int], ResourceSettings | None]:
     if kind == "sam3":
         segmentation = settings.require_segmentation()
         workers = segmentation.max_gpu_workers or 0
         gpus = segmentation.gpu_ids or ()
         used = gpus[:workers] if segmentation.device == "cuda" else ()
-        return segmentation.gpu_sharing, frozenset(used)
+        return segmentation.gpu_sharing, frozenset(used), None
     if kind == "editor":
         local = (
             settings.editor.local_services.get(service_id)
@@ -115,19 +101,36 @@ def member_gpu_claim(
             raise HostServiceSetError("editor member names no configured editor route")
         workers = local.max_gpu_workers or 0
         used_ids = (local.gpu_ids or ())[:workers] if local.device == "cuda" else ()
-        return local.gpu_sharing, frozenset(used_ids)
+        return local.gpu_sharing, frozenset(used_ids), None
     if kind == "vlm":
         vision = settings.require_vision()
         groups = vision.replica_device_groups()
-        return vision.gpu_sharing, frozenset(index for group in groups for index in group)
-    binding = settings.served_embedding_binding()
-    if binding is None:
-        raise HostServiceSetError("embedding member has no embedding section")
-    return binding.gpu_sharing, frozenset(binding.cuda_device_indices())
+        return vision.gpu_sharing, frozenset(index for group in groups for index in group), None
+    if kind == "embedding":
+        binding = settings.served_embedding_binding()
+        if binding is None:
+            raise HostServiceSetError("embedding member has no embedding section")
+        return binding.gpu_sharing, frozenset(binding.cuda_device_indices()), binding.resources
+    if kind == "dino":
+        dino = settings.dino
+        if dino is None:
+            raise HostServiceSetError("dino member has no dino section")
+        return dino.gpu_sharing, _cuda_ids(dino.resources), dino.resources
+    if kind == "ocr":
+        ocr = settings.ocr
+        if ocr is None:
+            raise HostServiceSetError("ocr member has no ocr section")
+        return ocr.gpu_sharing, _cuda_ids(ocr.resources), ocr.resources
+    # The vocabulary names it so a host file can be written ahead; no service exists yet.
+    raise HostServiceSetError("reranker members are refused: no reranker service exists (B4)")
 
 
-def load_host_service_set(project_root: Path, configured: str) -> HostServiceSet:
-    """Load one host service set without following links outside ``configs/hosts``."""
+def _cuda_ids(resources: ResourceSettings) -> frozenset[int]:
+    return frozenset(resources.gpu_ids) if resources.device == "cuda" else frozenset()
+
+
+def load_host_service_set(project_root: Path, configured: str) -> HostResourceProfile:
+    """Load one host profile without following links outside ``configs/hosts``."""
 
     from .paths import resolve_project_path
 
@@ -144,8 +147,16 @@ def load_host_service_set(project_root: Path, configured: str) -> HostServiceSet
         raise HostServiceSetError("host service set exceeds its size bound")
     try:
         payload = yaml.safe_load(raw.decode("utf-8"))
-        return HostServiceSet.model_validate(payload)
-    except (UnicodeError, yaml.YAMLError, ValidationError) as error:
+    except (UnicodeError, yaml.YAMLError) as error:
+        raise HostServiceSetError("host service set is invalid") from error
+    if isinstance(payload, dict) and payload.get("schema_version") == "0.1":
+        raise HostServiceSetError(
+            "host service set schema 0.1 is replaced by host-resources/1: declare "
+            "gpus [{id, vram_total_bytes}] (R3-SERVICE-RESOURCES B2)"
+        )
+    try:
+        return HostResourceProfile.model_validate(payload)
+    except ValidationError as error:
         raise HostServiceSetError("host service set is invalid") from error
 
 
@@ -178,9 +189,32 @@ def validate_host_service_set(
     A service without GPU sharing or without a declared host set returns no claims.
     """
 
-    own_sharing, _ = member_gpu_claim(resolved.settings, kind, service_id)
+    return _validate(resolved, kind, service_id)[0]
+
+
+def budgeted_lease_claim(
+    resolved: ResolvedRuntimeSettings,
+    kind: GpuServiceKind,
+    *,
+    service_id: str | None = None,
+) -> BudgetedClaim | None:
+    """The ledger claim of a ``budgeted`` service; ``None`` for any other share.
+
+    Validates the whole host set first (the capacity is only meaningful for a consistent,
+    admitted set).
+    """
+
+    return _validate(resolved, kind, service_id)[1]
+
+
+def _validate(
+    resolved: ResolvedRuntimeSettings, kind: GpuServiceKind, service_id: str | None
+) -> tuple[tuple[GpuClaim, ...], BudgetedClaim | None]:
+    own_sharing, _, own_resources = _member_claim(resolved.settings, kind, service_id)
     if own_sharing is None or own_sharing.host_service_set is None:
-        return ()
+        if own_sharing is not None and own_sharing.mode == "budgeted":
+            raise HostServiceSetError("a budgeted service requires a declared host profile")
+        return (), None
     root = resolved.project_paths.root
     host = load_host_service_set(root, own_sharing.host_service_set)
     if _normal(host.lease_directory) != _normal(own_sharing.lease_directory):
@@ -189,14 +223,18 @@ def validate_host_service_set(
         raise HostServiceSetError("host service set validation requires a loaded profile")
     own_profile = resolved.config_path.resolve()
     claims: list[GpuClaim] = []
-    is_member = False
+    own: GpuClaim | None = None
     for member in host.members:
+        if member.kind == "reranker":
+            raise HostServiceSetError(
+                "reranker members are refused: no reranker service exists (B4)"
+            )
         member_path = (root / member.profile).resolve()
         try:
-            member_settings = load_service_settings(member.profile, root, member.kind)
+            member_settings = _load_member(root, member)
         except ConfigurationError as error:
             raise HostServiceSetError("a host service set member profile is invalid") from error
-        sharing, gpu_ids = member_gpu_claim(
+        sharing, gpu_ids, resources = _member_claim(
             member_settings.settings, member.kind, member.service_id
         )
         if sharing is None or not gpu_ids:
@@ -207,16 +245,85 @@ def validate_host_service_set(
             own_sharing.host_service_set
         ):
             raise HostServiceSetError("a host service set member declares another host set")
-        claims.append(GpuClaim(member=member, sharing=sharing, gpu_ids=gpu_ids))
+        claim = GpuClaim(member=member, sharing=sharing, gpu_ids=gpu_ids, resources=resources)
+        claims.append(claim)
         if member_path == own_profile and member.kind == kind and member.service_id == service_id:
-            is_member = True
-    if not is_member:
+            own = claim
+    if own is None:
         raise HostServiceSetError("this service is not a member of its declared host service set")
+    if own_resources is not None and own.resources != own_resources:
+        raise HostServiceSetError("this service's resources differ from its host member profile")
+    budget_claims = _check_gpus(host, claims)
+    if own_sharing.mode != "budgeted":
+        return tuple(claims), None
+    assert own.resources is not None  # only a resources block maps to budgeted
+    own_budget = claim_from_resources(_label(own.member), own.resources)
+    assert own_budget is not None
+    totals = host.vram_totals()
+    try:
+        capacity = {
+            gpu: GpuCapacity(totals[gpu], budgeted_capacity(totals[gpu], gpu, budget_claims))
+            for gpu in own_budget.budgets
+        }
+        ledger_claim = BudgetedClaim(
+            need_bytes={gpu: own_budget.need_bytes(gpu) for gpu in own_budget.budgets},
+            capacity=capacity,
+        )
+    except (AdmissionError, ValueError) as error:
+        raise HostServiceSetError(str(error)) from error
+    return tuple(claims), ledger_claim
+
+
+def _load_member(root: Path, member: HostMember) -> ResolvedRuntimeSettings:
+    """Load a member so its claim obeys the rules its own service applies.
+
+    The OCR resource rules live in its owned loader. The DINO ones run in the shared shape,
+    so this module never imports a DINO module (qualified evidence scopes stay DINO-free).
+    """
+
+    if member.kind == "ocr":
+        from .ocr_settings import load_ocr_service_settings
+
+        return load_ocr_service_settings(member.profile, root)
+    if member.kind == "reranker":  # refused by the caller; no loader exists until B4
+        raise HostServiceSetError("reranker members are refused: no reranker service exists (B4)")
+    return load_service_settings(member.profile, root, member.kind)
+
+
+def _check_gpus(host: HostResourceProfile, claims: list[GpuClaim]) -> list[GpuBudgetClaim]:
+    """Every GPU is declared; exclusivity, legacy co-tenancy and the byte admission hold."""
+
+    totals = host.vram_totals()
+    budget_claims: list[GpuBudgetClaim] = []
+    for claim in claims:
+        if claim.resources is None:
+            continue
+        converted = claim_from_resources(_label(claim.member), claim.resources)
+        if converted is not None:
+            budget_claims.append(converted)
     for gpu in sorted({gpu for claim in claims for gpu in claim.gpu_ids}):
+        if gpu not in totals:
+            raise HostServiceSetError(f"GPU {gpu} is not declared by the host profile")
         claimants = [claim for claim in claims if gpu in claim.gpu_ids]
         if len(claimants) > 1 and any(claim.sharing.mode == "dedicated" for claim in claimants):
             raise HostServiceSetError(f"dedicated GPU {gpu} is claimed by more than one service")
-    return tuple(claims)
+        if any(claim.sharing.mode == "budgeted" for claim in claimants) and any(
+            claim.resources is None for claim in claimants
+        ):
+            raise HostServiceSetError(
+                f"budgeted GPU {gpu} is also claimed by a member without a resources block, "
+                "whose bytes cannot be admitted"
+            )
+    try:
+        admit_static(totals, budget_claims)
+    except AdmissionError as error:
+        raise HostServiceSetError(str(error)) from error
+    return budget_claims
+
+
+def _label(member: HostMember) -> str:
+    suffix = "" if member.service_id is None else f"#{member.service_id}"
+    return f"{member.kind}:{_normal(member.profile)}{suffix}"
 
 
 def _normal(value: str) -> str:
@@ -225,9 +332,11 @@ def _normal(value: str) -> str:
 
 __all__ = [
     "GpuClaim",
+    "GpuServiceKind",
     "HostServiceMember",
     "HostServiceSet",
     "HostServiceSetError",
+    "budgeted_lease_claim",
     "load_host_service_set",
     "member_gpu_claim",
     "peer_lease_labels",

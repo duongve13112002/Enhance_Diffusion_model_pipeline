@@ -29,7 +29,7 @@ from test_correction_runtime import composed_runtime
 from test_generation_jobs_api import build_app as build_generation_app
 from test_generation_jobs_api import limits as generation_api_limits
 
-from image_correction import gpu_lease
+from image_correction import gpu_lease, local_filesystem
 from image_correction import store_instance as instance_module
 from image_correction.candidate_coordinator import CandidateReviewDecision
 from image_correction.claude_call_ledger import ClaudeCallLedger
@@ -51,9 +51,7 @@ from image_correction.store_instance import (
     StoreLocalityError,
     ensure_store_instance,
     hold_store_instance,
-    require_local_linux_mount,
     require_local_store_directory,
-    require_local_windows_volume,
 )
 from image_correction.store_interfaces import (
     BudgetLedger,
@@ -797,142 +795,28 @@ async def test_a_failed_stage_close_still_releases_the_generation_lock(
 
 # --- class 12: the store directory must be local ------------------------------------------
 
-MOUNTINFO = "\n".join(
-    [
-        "22 1 8:1 / / rw - ext4 /dev/sda1 rw",
-        "40 22 0:50 / /srv/project rw - ext4 /dev/sdb1 rw",
-        "41 22 0:51 / /srv/project/runs rw - {kind} server:/export rw",
-    ]
-)
 
-
-@pytest.mark.parametrize("kind", sorted(gpu_lease._NETWORK_FILESYSTEMS))
-def test_every_network_filesystem_is_refused_for_a_store(
-    monkeypatch: pytest.MonkeyPatch, kind: str
-) -> None:
-    monkeypatch.setattr(gpu_lease, "_read_mountinfo", lambda: MOUNTINFO.format(kind=kind))
-    with pytest.raises(StoreLocalityError, match=f"local filesystem, not {kind}"):
-        require_local_linux_mount("/srv/project/runs/correction")
-    require_local_linux_mount("/srv/project/.tmp/correction")
-
-
+# The allowlist, share and drive-type rules are tested once, for every lock directory, in
+# test_local_filesystem.py; here the store wrapper keeps its error type.
 @pytest.mark.parametrize(
-    "kind",
+    "platform,patch",
     [
-        # Review S4 F3: FUSE, virtual and unknown types were admitted by the denylist.
-        "fuse.rclone",
-        "fuse.s3fs",
-        "fuse.juicefs",
-        "fuse.ceph-fuse",
-        "fuse.gcsfuse",
-        "fuse.sshfs",
-        "fuse",
-        "fuseblk",
-        "virtiofs",
-        "9p",
-        "vboxsf",
-        "lustre",
-        "made-up-fs",
-        "EXT4",
-        "ext4.x",
+        ("linux", ("read_mountinfo", lambda: "22 1 0:9 / / rw - nfs4 s:/ rw")),
+        ("win32", ("windows_drive_type", lambda _: 4)),
     ],
 )
-def test_a_store_on_any_type_outside_the_local_allowlist_is_refused(
-    monkeypatch: pytest.MonkeyPatch, kind: str
+def test_a_remote_store_directory_is_a_store_locality_error(
+    monkeypatch: pytest.MonkeyPatch, platform: str, patch: tuple[str, Any]
 ) -> None:
-    monkeypatch.setattr(gpu_lease, "_read_mountinfo", lambda: MOUNTINFO.format(kind=kind))
-    with pytest.raises(StoreLocalityError, match="local filesystem, not "):
-        require_local_linux_mount("/srv/project/runs/correction")
-
-
-@pytest.mark.parametrize("kind", sorted(instance_module._LOCAL_LINUX_FILESYSTEMS))
-def test_every_allowlisted_local_type_is_admitted(
-    monkeypatch: pytest.MonkeyPatch, kind: str
-) -> None:
-    monkeypatch.setattr(gpu_lease, "_read_mountinfo", lambda: MOUNTINFO.format(kind=kind))
-    require_local_linux_mount("/srv/project/runs/correction")
-
-
-def test_the_local_allowlist_shares_no_type_with_the_network_list() -> None:
-    assert not instance_module._LOCAL_LINUX_FILESYSTEMS & gpu_lease._NETWORK_FILESYSTEMS
-    assert not any(kind.startswith("fuse") for kind in instance_module._LOCAL_LINUX_FILESYSTEMS)
-
-
-@pytest.mark.parametrize("failure", ["unreadable", "malformed", "empty"])
-def test_unverifiable_linux_store_locality_fails_closed(
-    monkeypatch: pytest.MonkeyPatch, failure: str
-) -> None:
-    def read() -> str:
-        if failure == "unreadable":
-            raise OSError("test-owned procfs denied")
-        return "garbage" if failure == "malformed" else ""
-
-    monkeypatch.setattr(gpu_lease, "_read_mountinfo", read)
-    with pytest.raises(StoreLocalityError, match="cannot be verified"):
-        require_local_linux_mount("/srv/project/runs")
-
-
-@pytest.mark.parametrize(
-    "target",
-    [
-        "\\\\server\\share\\runs",
-        "\\\\?\\UNC\\server\\share\\runs",
-        "\\\\?\\unc\\server\\share\\runs",
-        "//server/share/runs",
-        # Gemini review case B: mixed separators after the prefix are still a share.
-        "\\\\?\\UNC/server/share/runs",
-        "//?/UNC/server/share/runs",
-        "\\\\.\\UNC\\server\\share\\runs",
-    ],
-)
-def test_windows_network_share_is_refused_without_a_volume_lookup(
-    monkeypatch: pytest.MonkeyPatch, target: str
-) -> None:
-    def lookup(_: str) -> int:
-        raise AssertionError("a share must be refused before any volume lookup")
-
-    monkeypatch.setattr(instance_module, "windows_drive_type", lookup)
-    with pytest.raises(StoreLocalityError, match="network share"):
-        require_local_windows_volume(target)
-
-
-@pytest.mark.parametrize(
-    "drive_type, local",
-    [(0, False), (1, False), (2, True), (3, True), (4, False), (5, False), (6, True)],
-)
-def test_windows_store_volume_must_be_local(
-    monkeypatch: pytest.MonkeyPatch, drive_type: int, local: bool
-) -> None:
-    seen: list[str] = []
-
-    def lookup(target: str) -> int:
-        seen.append(target)
-        return drive_type
-
-    monkeypatch.setattr(instance_module, "windows_drive_type", lookup)
-    if local:
-        # Gemini review case A: the "\\?\" prefix reaches the Win32 call, which needs it
-        # for a path longer than MAX_PATH.
-        require_local_windows_volume("\\\\?\\D:\\project\\runs")
-        require_local_windows_volume("D:/project/runs")
-        assert seen == ["\\\\?\\D:\\project\\runs", "D:\\project\\runs"]
-        return
-    with pytest.raises(StoreLocalityError, match="local volume"):
-        require_local_windows_volume("D:\\project\\runs")
-
-
-def test_windows_volume_lookup_failure_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
-    def lookup(_: str) -> int:
-        raise OSError("test-owned lookup failure")
-
-    monkeypatch.setattr(instance_module, "windows_drive_type", lookup)
-    with pytest.raises(StoreLocalityError, match="cannot be verified"):
-        require_local_windows_volume("D:\\project\\runs")
+    monkeypatch.setattr(local_filesystem.sys, "platform", platform)
+    monkeypatch.setattr(local_filesystem, *patch)
+    with pytest.raises(StoreLocalityError, match="store directory"):
+        require_local_store_directory(Path("/srv/project/runs"))
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="real Win32 volume lookup")
 def test_the_real_windows_volume_of_a_test_store_is_local(tmp_path: Path) -> None:
-    assert instance_module.windows_drive_type(str(tmp_path)) in {2, 3, 6}
+    assert local_filesystem.windows_drive_type(str(tmp_path)) in {2, 3, 6}
     require_local_store_directory(tmp_path)
     # Case A: a long path is only reachable with the prefix, which must survive the check.
     top = Path("\\\\?\\" + str(tmp_path)) / ("d" * 120)
@@ -940,8 +824,8 @@ def test_the_real_windows_volume_of_a_test_store_is_local(tmp_path: Path) -> Non
     os.makedirs(deep)
     try:
         assert len(str(deep)) > 260
-        assert instance_module.windows_drive_type(str(deep)) in {2, 3, 6}
-        require_local_windows_volume(str(deep))
+        assert local_filesystem.windows_drive_type(str(deep)) in {2, 3, 6}
+        require_local_store_directory(deep)
     finally:
         # Removed here: a cleanup without the prefix may not reach a path this long.
         for level in (deep, deep.parent, top):
@@ -991,9 +875,11 @@ def test_a_remote_store_is_refused_before_any_lock_file_exists(
 ) -> None:
     database = _database(tmp_path)
     if sys.platform == "win32":
-        monkeypatch.setattr(instance_module, "windows_drive_type", lambda _: 4)
+        monkeypatch.setattr(local_filesystem, "windows_drive_type", lambda _: 4)
     else:
-        monkeypatch.setattr(gpu_lease, "_read_mountinfo", lambda: "22 1 0:9 / / rw - nfs4 s:/ rw")
+        monkeypatch.setattr(
+            local_filesystem, "read_mountinfo", lambda: "22 1 0:9 / / rw - nfs4 s:/ rw"
+        )
     with pytest.raises(StoreLocalityError):
         hold_store_instance(database)
     assert not (database.parent / f"{database.name}{INSTANCE_LOCK_SUFFIX}").exists()

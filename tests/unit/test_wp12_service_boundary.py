@@ -836,6 +836,11 @@ def test_host_set_rejects_non_members_and_contradictions(
     with pytest.raises(HostServiceSetError, match="lease directory differs"):
         validate_member(root, "sam3")
     (root / HOST_SET).write_text("schema_version: '0.1'\nmembers: []\n", encoding="utf-8")
+    with pytest.raises(HostServiceSetError, match=r"schema 0\.1 is replaced by host-resources/1"):
+        validate_member(root, "sam3")
+    (root / HOST_SET).write_text(
+        "schema_version: host-resources/1\nmembers: []\n", encoding="utf-8"
+    )
     with pytest.raises(HostServiceSetError, match="is invalid"):
         validate_member(root, "sam3")
     (root / HOST_SET).unlink()

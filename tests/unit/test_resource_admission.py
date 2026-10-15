@@ -18,6 +18,7 @@ from image_correction.resource_admission import (
     admit_free,
     admit_static,
     allocator_fraction,
+    budgeted_capacity,
     check_warm_binding,
     claim_from_resources,
 )
@@ -62,7 +63,6 @@ def _host(**overrides: Any) -> dict[str, Any]:
     value: dict[str, Any] = {
         "schema_version": "host-resources/1",
         "lease_directory": ".tmp/gpu-leases",
-        "lease_timeout_seconds": 30.0,
         "gpus": [{"id": 0, "vram_total_bytes": 8 * GIB}],
         "members": [{"profile": "configs/sam3.yaml", "kind": "sam3", "service_id": None}],
     }
@@ -156,16 +156,27 @@ def test_heavy_model_capabilities_refuse_non_exclusive_share() -> None:
 def test_host_profile_accepts_override_values() -> None:
     host = HostResourceProfile.model_validate(
         _host(
-            lease_timeout_seconds=7_200.0,  # above the gpu-lease/2 3600 s ceiling (U10)
-            gpus=[{"id": 0, "vram_total_bytes": 8 * GIB}, {"id": 3, "vram_total_bytes": 48 * GIB}],
+            lease_directory="./.tmp/other-leases",  # the "./" form the service blocks use
+            gpus=[
+                {"id": 0, "vram_total_bytes": 8 * GIB},
+                {"id": 3, "vram_total_bytes": 48 * GIB},
+                {"id": 99, "vram_total_bytes": 141_000_000_000},
+            ],
             members=[
                 {"profile": "configs/editor.yaml", "kind": "editor", "service_id": "sdxl"},
                 {"profile": "configs/dino.yaml", "kind": "dino", "service_id": None},
                 {"profile": "configs/ocr.yaml", "kind": "ocr", "service_id": None},
+                {"profile": "configs/reranker.yaml", "kind": "reranker", "service_id": None},
             ],
         )
     )
-    assert host.vram_totals() == {0: 8 * GIB, 3: 48 * GIB}
+    assert host.vram_totals() == {0: 8 * GIB, 3: 48 * GIB, 99: 141_000_000_000}
+    # B2: no source member cap; the loader's byte bound bounds the document.
+    many = [
+        {"profile": f"configs/s{index}.yaml", "kind": "sam3", "service_id": None}
+        for index in range(40)
+    ]
+    assert len(HostResourceProfile.model_validate(_host(members=many)).members) == 40
 
 
 @pytest.mark.parametrize(
@@ -177,9 +188,14 @@ def test_host_profile_accepts_override_values() -> None:
         {"lease_directory": ".tmp"},
         {"lease_directory": ".tmp/../x"},
         {"lease_directory": "runs/leases"},
-        {"lease_timeout_seconds": 0.0},
-        {"lease_timeout_seconds": float("inf")},
-        {"lease_timeout_seconds": True},
+        # B2: the lease timeout is each service's gpu_lease value, not a host key.
+        {"lease_timeout_seconds": 30.0},
+        {"schema_version": "0.1"},
+        {"gpus": []},
+        {"members": []},
+        {"gpus": [{"id": 100, "vram_total_bytes": GIB}]},
+        {"gpus": [{"id": 0, "vram_total_bytes": 0}]},
+        {"gpus": [{"id": 0}]},
         {"gpus": [{"id": 1, "vram_total_bytes": GIB}, {"id": 0, "vram_total_bytes": GIB}]},
         {"gpus": [{"id": 0, "vram_total_bytes": GIB}, {"id": 0, "vram_total_bytes": GIB}]},
         {"gpus": [{"id": 0, "vram_total_bytes": 8.0 * GIB}]},
@@ -368,6 +384,50 @@ def test_budgeted_phase_counts_idle_time_shared_contexts() -> None:
         admit_static({0: 7 * GIB - 1}, [editor, dino])
     report = admit_static({0: 7 * GIB}, [editor, dino])[0]
     assert (report.time_shared_peak_bytes, report.budgeted_sum_bytes) == (4 * GIB, 7 * GIB)
+
+
+def test_budgeted_capacity_subtracts_only_idle_bytes_of_members_outside_the_group() -> None:
+    # B2: the ledger capacity of a GPU is its total minus what non-budgeted members keep
+    # resident while idle; budgeted members and other GPUs do not reduce it.
+    claims = [
+        _claim("editor", "time_shared", {0: 2 * GIB}, reserve=GIB, workers=2, idle="context"),
+        _claim("warm", "time_shared", {0: 3 * GIB}, reserve=GIB, idle="model"),
+        _claim("gone", "time_shared", {0: 5 * GIB}, reserve=GIB, idle="none"),
+        _claim("dino", "budgeted", {0: 5 * GIB}, reserve=GIB, idle="context"),
+        _claim("other", "time_shared", {1: 5 * GIB}, reserve=GIB, idle="model"),
+    ]
+    assert budgeted_capacity(16 * GIB, 0, claims) == 16 * GIB - 2 * GIB - 4 * GIB
+    assert budgeted_capacity(16 * GIB, 2, claims) == 16 * GIB
+    with pytest.raises(AdmissionError, match="no capacity"):
+        budgeted_capacity(6 * GIB, 0, claims)
+    for bad in (0, -1, True, 8.0 * GIB):
+        with pytest.raises(AdmissionError):
+            budgeted_capacity(bad, 0, claims)  # type: ignore[arg-type]
+
+
+@given(totals=st.integers(1, 40), claims=st.data())
+def test_budgeted_capacity_admits_exactly_what_static_admission_admits(
+    totals: int, claims: st.DataObject
+) -> None:
+    # Property: the budgeted members of an admitted set fit the ledger capacity, so the
+    # runtime ledger never refuses the declared group that static admission accepted.
+    drawn = claims.draw(_claims)
+    on_gpu = [claim for claim in drawn if 0 in claim.budgets]
+    try:
+        admit_static({0: totals, **{g: 40 for c in drawn for g in c.budgets if g}}, drawn)
+    except AdmissionError:
+        return
+    try:
+        capacity = budgeted_capacity(totals, 0, on_gpu)
+    except AdmissionError:
+        assert not any(claim.share == "budgeted" for claim in on_gpu)
+        return
+    need = sum(
+        (c.budgets[0] + c.reserve_bytes) * c.workers_per_gpu
+        for c in on_gpu
+        if c.share == "budgeted"
+    )
+    assert need <= capacity
 
 
 def test_exclusive_member_must_be_alone() -> None:

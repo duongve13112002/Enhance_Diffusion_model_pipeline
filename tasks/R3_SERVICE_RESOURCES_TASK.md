@@ -97,12 +97,12 @@ Tier 3-4 also covered in A1 (cheap, pure): 13 local in-flight subtracts from `re
 | # | Question | Batch | Status |
 |---|---|---|---|
 | R1 | uvicorn 0.52.4 SIGTERM/lifespan order | S2 (design input now) | **Answered (source-verified):** `uvicorn/server.py:36-41` handles SIGINT, SIGTERM, Windows SIGBREAK; `handle_exit` (342-347) sets `should_exit`; `shutdown` (272-302) closes listeners and connections, waits for tasks (`timeout_graceful_shutdown`, default `None`, `config.py:231,279`), then `lifespan.shutdown()`. |
-| R2 | `msvcrt.locking` / `fcntl.flock`: release on process death, inheritance, NFS behaviour | B2, S4 | Open; existing use `gpu_lease.py:147-189` (byte-0 `LK_NBLCK`, `LOCK_EX|LOCK_NB`). Sources: CPython 3.12 `msvcrt` and `fcntl` docs, Microsoft `LockFileEx`/`_locking` docs, Linux `flock(2)`. |
+| R2 | `msvcrt.locking` / `fcntl.flock`: release on process death, inheritance, NFS behaviour | B2, S4 | **Answered (B2 Step 0: docs + Windows experiment)**, see "B2 research evidence". |
 | R3 | pydantic 2.13.5 (core 2.46.5): `StrictInt` refuses `bool`; `StrictFloat` accepts `int`?; `Mapping[int, int]` key coercion; frozen model with mapping field | A1 | **Answered (experiment, scratch probe):** StrictInt refuses `bool`/`float`; StrictFloat accepts `int` (600 -> 600.0); lax `Mapping[int,int]` coerces `True`/`1.0` to 1 (OCR's `type(x) is int` before-validator required); frozen model with a mapping field is unhashable; JSON dump stringifies int keys, reload gives ints. |
 | R4 | `Retry-After` grammar (RFC 9110 section 10.2.3: HTTP-date or delay-seconds) | A1 | **Answered (code inspection; RFC not re-read, network barred):** repo precedent `scripts/r3_e2e/collect_references.py:2260` (delay-seconds or IMF-fixdate, 128-char bound). `parse_retry_after` takes ASCII delay-seconds only; HTTP-date -> `None` -> profile `cooldown_seconds` (documented narrowing; our services send delay-seconds). |
 | R5 | WeeLLM `vram_budget_gb` unit (10^9 vs 2^30) and its use | B3 | Open; WeeLLM 0.1.0 `weebasepipeline.py:289-371` (N039). |
 | R6 | Installed torch `set_per_process_memory_fraction` semantics and version | B3 | Open; audit marks version unchecked. |
-| R7 | Windows per-process VRAM via `nvidia-smi`; Windows console control events in Python | B5, S2 | Open. |
+| R7 | Windows per-process VRAM via `nvidia-smi`; Windows console control events in Python | B5, S2 | **Answered (B2 Step 0, docs)**, see "B2 research evidence"; no B2 code depends on it. |
 | R8 | Pinned vLLM/SGLang versions, `/health` status codes | S5 | Open (scaling note section 12 gaps). |
 | R9 | OCR `ocr-v1` capacity keys | A1 | **Answered (CI):** `ocr_service.py:104-127`, `ocr_server.py:224-266` at `4db16e03`. |
 | R10 | Hypothesis 6.168.3 profiles in `tests/conftest.py` (`ci` derandomized, `explore`) | A1 | **Answered (code inspection):** `tests/conftest.py` `ci` derandomized, no database, `deadline=None`; `explore` 2000 examples. |
@@ -742,18 +742,305 @@ Real failures remaining: 0. Mutants: `not_run` (profile data and duplicate-entry
 
 Scratch `.tmp/sync/` deleted after the report (logs summarised above).
 
-## AUTO PROGRESS 2026-10-15T22:13:31+07:00 (PreCompact, trigger=auto)
+## Batch 4: B2 (brief 2026-10-15, Opus 5.5; head `b9ce5c14`; decisions 315, 364, 366, 371, 373; R-254, R-255, R-261)
+
+Scope: `gpu-lease/3` ledger with budget admission under a lock; `budgeted` enabled; host kinds `dino`, `reranker`, `ocr`; holder-lock liveness (U4); every network or cluster filesystem refused for lease, ledger and instance-lock directories; `le=3600` lease ceiling removed. PM sync items: F-S1 to F-S4 and the six DINO `defect` ceilings. Stop after B2.
+
+### B2 Step 0 (decision 336; no source edit yet)
+
+Recall run first (build; searches "gpu-lease ledger", "budgeted sharing", "PID probe liveness", "network filesystem lease"): nothing settled beyond 366, 371, 373, Q1-Q5, U3, U4 and the B1/sync rows.
+
+**Findings (inspection):**
+- `gpu-lease/2` (`gpu_lease.py`): one exclusive lock per GPU on `gpu-<i>.lock`. `GpuLeasePolicy` and `GpuSharingSettings` keep `<= 3600` (`gpu_lease.py:142`, `config.py:639`). Lease-directory locality is checked on Linux only, against a **denylist** (`require_local_lease_directory`, `gpu_lease.py:680`). There is no Windows check. Instance locks already use the S4 allowlist plus the Windows drive type (`store_instance.py:179-244`).
+- Lease users: DINO (`dino_backend.py:245`, sync acquire per device), embedding (`LeasedBackendFactory`), OCR front (`ocr_supervisor.py:536`, one lease for all slots, Linux guardian inherits the descriptors), and SAM 3 / editor / VLM / execution through the legacy `gpu_sharing` blocks (move in B3).
+- The host set file is schema `0.1` (`host_service_set.py`): kinds `sam3|editor|vlm|embedding`, with no GPU totals. The B0 `HostResourceProfile` (`host-resources/1`, with `gpus`) has no caller.
+- No reranker code exists (`rg reranker src`: only the B0 vocabulary).
+- **F-S1:** OCR splits one budget across workers (`ocr_settings.py:293` `budget // workers_per_gpu`). Only the two H200 profiles have `workers_per_gpu: 2` (budget 40 GiB, reserve 4 GiB). Today each H200 worker gets 20 GiB plus 4 GiB.
+- **F-S4:** the OCR worker (`ocr_worker_core.py:110-133`) runs in the reader venv and imports neither `image_correction` nor pydantic (its docstring), so it cannot call `admit_free` / `allocator_fraction` directly.
+- **F-S3:** the H200 OCR headers say "replicas add capacity", but `max_replicas: 1` is committed and the share is `time_shared`. A second replica on the same GPU would only wait on the same lease.
+- The six DINO ceilings (`config.py` `DinoSettings`) are already required fields with no default. Only their `le=` bounds are defects.
+
+**B2 research evidence (R2, R7; primary sources and one experiment):**
+
+| Question | Answer | Source |
+|---|---|---|
+| Shared lock on Windows | `msvcrt` has none: "`LK_NBRLCK` Same as `_LK_NBLCK`". `LockFileEx` without `LOCKFILE_EXCLUSIVE_LOCK` "requests a shared lock". "Exclusive locks cannot overlap an existing locked region ... Shared locks can overlap a locked region provided locks held on that region are shared locks." | MS `_locking` docs; CPython 3.12 `msvcrt` docs; MS `LockFileEx` docs |
+| Interplay with existing `msvcrt.locking` peers | **Experiment** (`.tmp/b2/probe_locks.py`, Windows 11, Python 3.12.10, process pairs on byte 0). A shared lock held by `LockFileEx` refuses `msvcrt` `LK_NBLCK` (errno 13) and a `LockFileEx` exclusive lock (winerror 33). It admits another shared lock. Any exclusive lock refuses every other mode. Two shared locks on two handles in one process work, and a third handle's `LK_NBLCK` is then refused. | probe output, recorded here; probe deleted |
+| Release on death (Windows) | "If a process terminates with a portion of a file locked ... the locks are unlocked by the operating system. However, the time it takes ... depends upon available system resources." Measured: an exclusive lock was granted 0.015 s after `kill` (2 tries). A probe may therefore briefly see a dead holder as alive, which errs on the safe side. | MS `LockFileEx`; probe |
+| Per handle; inheritance (Windows) | "If the file handle is inherited by a process created by the locking process, the child process is not granted access to the locked region. If the locking process opens the file a second time, it cannot access the specified region through this second handle." Python descriptors are non-inheritable by default. | MS `LockFileEx`; CPython `os` "Inheritance of File Descriptors" |
+| Linux `flock` | Shared: "More than one process may hold a shared lock"; `LOCK_NB` gives `EWOULDBLOCK`. Locks follow the open file description ("fork(2) or dup(2) refer to the same lock"; "preserved across an execve(2)"). Separate `open()` calls "are treated independently" and may be denied by the caller's own lock. "Converting a lock ... is not guaranteed to be atomic" (we never convert). | `flock(2)` (man7); CPython `fcntl` docs (OSError, `EACCES`/`EAGAIN`) |
+| Network filesystems | NFS emulates `flock` "as fcntl(2) byte-range locks on the entire file", or as "local" with the local mount option. CIFS: "Up to Linux 5.4, flock() is not propagated over SMB". So the only safe rule is an allowlist of local types. | `flock(2)` |
+| Atomic ledger write | `os.replace`: "If successful, the renaming will be an atomic operation". | CPython `os` docs |
+| R7: Windows per-process VRAM | `nvidia-smi` per-process GPU memory is "Not available on Windows when running in WDDM mode because Windows KMD manages all the memory". This confirms that the 366(4) watcher stays refused on Windows (B5). | NVIDIA `nvidia-smi` docs |
+| R7: Windows console events | `signal.signal` accepts only `SIGABRT, SIGFPE, SIGILL, SIGINT, SIGSEGV, SIGTERM, SIGBREAK`. `CTRL_C_EVENT`/`CTRL_BREAK_EVENT` "can only be used with os.kill()" toward processes "which share a common console window". Any other `os.kill` value is `TerminateProcess`. `GenerateConsoleCtrlEvent`: CTRL+C "cannot be limited to a specific process group"; CTRL+BREAK goes to a `CREATE_NEW_PROCESS_GROUP` group. Input for S2 only. | CPython `signal`, `os` docs; MS `GenerateConsoleCtrlEvent` |
+
+**Ledger format (`gpu-lease/3`; `GPU_LEASE_PROTOCOL` bumped, so warm holders treat `gpu-lease/2` peers as missing protocol and fail closed).** All files live in the lease directory:
+
+| File | Role |
+|---|---|
+| `gpu-<i>.lock` | Phase lock, unchanged path. An **exclusive** OS lock is a `time_shared` or `exclusive` holder (the `gpu-lease/2` primitive, so B3-pending services interoperate). A **shared** lock is a `budgeted` member (Windows `LockFileEx` shared, Linux `flock LOCK_SH`). Q4 alternation is thus enforced by the OS. |
+| `ledger.lock` | Ledger mutex. Exclusive, held only for one admission or release, polled non-blocking within the caller's lease deadline. |
+| `ledger.json` | `{"protocol": "gpu-lease/3", "gpus": {"<i>": {"vram_total_bytes": N, "capacity_bytes": N, "entries": [{"holder": "<32 hex>", "label": "<lease label>", "need_bytes": N}]}}}`. Written to a temp file, then `os.replace`. Holds no PID. Has a parser size bound. |
+| `holder-<32 hex>.lock` | Liveness of one entry. The holder keeps an exclusive lock on it for the entry's lifetime. The Linux guardian inherits it together with the phase descriptors (`inheritable_descriptors`). |
+
+- **Budgeted admission (under `ledger.lock`):**
+  1. Parse the ledger. A missing ledger means empty. Malformed content, an unknown protocol or an oversized file is refused and never reset.
+  2. Prune each entry and each orphan `holder-*` file whose lock this prober **can** take, i.e. the OS released it. A lock error other than "held" counts the holder as live.
+  3. Check the recorded total and capacity against the caller's. A mismatch is refused.
+  4. Check `sum(live need) + need <= capacity_bytes` on every requested GPU. `capacity = total - idle bytes of the members outside the budgeted group`, from static admission.
+  5. Take the shared lock on every requested GPU, non-blocking and all-or-nothing.
+  6. Create and lock the holder file (`_same_file` check).
+  7. Write the ledger.
+
+  Any failure undoes every step in reverse. A refusal polls until the configured lease timeout (`budgeted` requires a finite timeout, like `host_lease`).
+- **Release:** remove the own entry under the mutex, then drop the shared lock, then unlock and unlink the holder file.
+
+**Fail-closed invariant (allowlist form):** a `budgeted` lease is granted only if all of the following hold under the ledger mutex:
+- the ledger parses as `gpu-lease/3` within its bound;
+- each requested GPU's recorded total and capacity equal the host-declared ones;
+- every counted entry's holder lock is held;
+- live needs plus the new need are at most the capacity;
+- the caller holds a shared phase lock on every requested GPU and an exclusive lock on its own holder file.
+
+Every other state refuses. An entry leaves the ledger only when its own holder releases it, or when a prober takes its holder lock. Never by PID, age or clock. Lease, ledger and instance-lock directories pass only the allowlist locality check: Linux local types (S4 `_LOCAL_LINUX_FILESYSTEMS`) and Windows non-UNC drive types {2, 3, 6}. Any other platform is refused. The check moves to one shared module used by `gpu_lease` and `store_instance`.
+
+**Questions (ranked; defaults are taken if unanswered, logged as PM decision pending user review):**
+1. **GPU totals.** Should `configs/hosts/*.yaml` move to `host-resources/1` (B0 `HostResourceProfile`, with its unused `lease_timeout_seconds` dropped because the timeout stays per service in `gpu_lease`), with `gpus` required, schema `0.1` refused by name, and a runtime refusal when a host total exceeds the device's `total_memory`? The committed `gpu-host.example.yaml` needs a real total. *Proposed:* yes. May I read `nvidia-smi --query-gpu=index,memory.total --format=csv,noheader,nounits` once? It is read-only and creates no CUDA context. Otherwise the PM supplies the value.
+2. **Budgeted preconditions.** *Proposed:* `budgeted` requires an enforced cap (`allocator_fraction` or `library_budget`; `watcher` comes in B5) and a host file. It is refused on a GPU that a member without a `resources` block also claims (SAM 3, editor and VLM until B3). DINO and OCR capability tables gain `budgeted`. Embedding (`cap: none`) stays `exclusive|time_shared`.
+3. **`reranker` kind.** No reranker service exists. *Proposed:* the kind joins the host vocabulary, and a reranker member is refused by name ("no reranker service until B4"). No stub claim.
+4. **F-S4 shape.** *Proposed:*
+   - the OCR front takes its ledger claim via `claim_from_resources` and derives the per-worker cap with the shared functions;
+   - the worker keeps its stdlib check, pinned by a Hypothesis parity property against `admit_free` and `allocator_fraction(device_total_bytes=total)`;
+   - the `ocr-worker-1` wire does not change.
+5. **F-S3.** *Proposed:* fix the text, not the value. The new text: "one replica; a second replica on this GPU waits for the time-shared lease, so replicas add capacity only on other GPUs or hosts (raise `scaling.max_replicas` by profile edit)".
+
+**Migration list:**
+- `resource_settings.py`: lift the `budgeted` refusal (CPU stays `exclusive`).
+- `config.py`:
+  - `gpu_sharing_view` maps `budgeted`; `GpuSharingSettings`/`GpuLeasePolicy` gain mode `budgeted` (reachable only through `resources`) and lose `le=3600`;
+  - `OcrSettings.gpu_sharing` becomes `gpu_lease`, and the old key is refused by name (F-S2);
+  - the six DINO `le=` bounds are removed (`ge`/`gt` kept).
+- New `local_filesystem.py`: the allowlist locality check shared by `gpu_lease` and `store_instance`.
+- `gpu_lease.py`: `gpu-lease/3`, the shared-lock primitive, ledger, holder locks, budgeted acquire/release (sync and async), inherited holder descriptor.
+- `host_service_set.py`: `host-resources/1`, kinds `dino`/`reranker`/`ocr`, `admit_static` over the resource-block members, capacity per GPU.
+- `resource_admission.py`: parser bounds on the host profile.
+- `dino_settings.py`, `ocr_settings.py`: `budgeted` added to their capability tables (Q2). OCR per-worker budget (F-S1).
+- `ocr_supervisor.py`: per-worker cap, ledger claim.
+- Profiles (each value cited in the audit):
+  - `ocr-paddle-h200` and `ocr-surya-h200`: `gpu_vram_budget_bytes` 42949672960 becomes **21474836480** (today's `budget // workers_per_gpu`). The reserve stays 4294967296. Need = 2 x 24 GiB = 48 GiB;
+  - the 7 OCR profiles: `gpu_sharing` becomes `gpu_lease` (same three values);
+  - `configs/hosts/gpu-host.example.yaml`: `host-resources/1` plus `gpus` (Q1).
+- Ignored local profiles needing the patch (list for the PM): `r3-ocr-o4-*` and any `configs/hosts/*.local.yaml`.
+- Docs at acceptance: the audit note, `configs/README.md`, `implementation-notes.md`.
+
+**Multi-process test plan (Windows locally, Linux on Ubuntu CI):**
+- **Holder helper:** `tests/support/ledger_holder.py`, started as `[sys.executable, "-I", "-X", "faulthandler", ...]` with `PYTHONPATH` set to the worktree `src`. It acquires, prints one JSON ready line and waits on stdin.
+- **Cleanup:** the fixture records every `Popen` and runs kill plus `wait(timeout)` in `finally`. Reads use a reader thread with a join timeout (pytest-timeout is not installed). `faulthandler_timeout` is never used.
+- **Cases:**
+  - co-resident fit admitted;
+  - overflow by one byte refused (and admitted at equality);
+  - killed holder reclaimed within a bounded poll;
+  - live holder kept;
+  - budgeted blocks `time_shared` and `exclusive` holders, and vice versa, including a raw `msvcrt.locking` / `flock LOCK_EX` peer (the old primitive);
+  - a holder crash between the holder lock and the ledger write leaves an orphan, which is pruned;
+  - multi-GPU all-or-nothing;
+  - corrupt or foreign-protocol ledger refused;
+  - total mismatch refused.
+- **Platform branches:** the Linux `flock` path runs for real only on CI (`not_run` locally, labelled). The dispatch for both platforms is covered on each OS with lock-function doubles.
+- **No PID probe:** an AST test proves that `gpu_lease` and `local_filesystem` never call `os.kill`, `OpenProcess` or `psutil`.
+- **Property test:** Hypothesis over acquire, release and kill sequences, using real file locks in one process (a kill is modelled as closing descriptors). Invariant: live needs never exceed capacity, and admission agrees with a brute-force oracle.
+- **Network filesystems:** `test_lease_directory_refuses_each_network_type`, parametrised over every network and FUSE type, unknown types, a malformed mountinfo, UNC paths, a remote drive type and another platform. It covers the lease, ledger and instance-lock directories.
+
+**Finish line (checkable):**
+- The multi-process tests above pass on Windows (local run, quoted counts). Linux rows are `not_run` locally and reported for the CI dispatch.
+- The `le=3600` ceiling is gone. A test proves 7200 s is accepted and 0, negative, inf and missing are refused.
+- The six DINO bounds are gone, each with an override test above the old bound and a refusal test.
+- OCR uses `gpu_lease`, and the old `gpu_sharing` key is refused by name. Both H200 profiles carry the per-worker budget, and their `need_bytes` equals today's effective use (test). The F-S3 text is fixed.
+- Every committed profile loads, and the golden digests are re-pinned with old and new prefixes (U11 list).
+- `ruff format --check`, `ruff check`, `flake8`, `mypy --platform win32` and `--platform linux` are clean.
+- 5 to 10 targeted mutants are killed.
+- The audit rows and literal classes are filled in.
+- Two fresh reviewers (high risk).
+
+**Configuration impact:** new required keys are the host file `gpus[].{id, vram_total_bytes}` (Q1) and `ocr.gpu_lease.*`. Removed and refused by name: `ocr.gpu_sharing` and host schema `0.1`. Changed meaning: OCR budget is now per worker (F-S1). Removed ceilings: lease timeout and the six DINO bounds.
+
+New literals:
+- ledger parser bound, `gpu-lease/3` and file names: `protocol-bound`;
+- local-type allowlist: `safety-bound`;
+- `_MAX_GPU_INDEX = 99`: `protocol-bound` (marker and ledger key grammar `\d{1,2}`).
+
+### B2 progress (implementer)
+
+PM approval of Step 0 (2026-10-15; PM decisions pending user review): Q1-Q5 as proposed. For Q1, the 8 GB total comes from one `nvidia-smi` read; the H200 total comes from the NVIDIA datasheet, labelled `unmeasured`. F-S1: 20 GiB per worker.
+
+1. GPU totals.
+   - `nvidia-smi --query-gpu=index,memory.total --format=csv` printed `index, memory.total [MiB]` / `0, 8151 MiB`, so the total is 8151 x 1048576 = **8546942976** bytes. This was the only GPU command run.
+   - The NVIDIA H200 page (https://www.nvidia.com/en-us/data-center/h200/), specifications table: H200 SXM and NVL "GPU Memory" "141GB". Read as decimal, this is **141000000000** bytes (`unmeasured`; the runtime refuses a host total above the device's `total_memory`).
+   - Host files: `gpu-host.example.yaml` (4-GPU server template, H200 value, unmeasured) and a new `dev-8gb.example.yaml` (GPU 0, measured; members DINO and the OCR 8 GB examples, which point back to it).
+2. New modules, written (not yet run or tested):
+   - `os_file_locks.py`: exclusive is unchanged (`msvcrt` / `flock`); shared is Windows `LockFileEx` via ctypes, Linux `LOCK_SH`.
+   - `local_filesystem.py`: the allowlist moved from `store_instance`. `store_instance.require_local_store_directory` now wraps it, and `StoreLocalityError` subclasses `LocalFilesystemError`.
+   - `gpu_ledger.py`: `GPU_LEASE_PROTOCOL = "gpu-lease/3"`, `GpuCapacity`, `BudgetedClaim`, `try_admit`, `release_hold`, `read_ledger`, `snapshot_ledger`.
+   - **Design deviation (recorded):** release writes no ledger. Dropping the holder lock makes the entry dead, and the next admission prunes it; only pruning unlinks holder files. A missing holder file for a live entry raises `LedgerError` (operator recovery).
+   - A Windows `PermissionError` on `os.replace` counts as "not now" (poll).
+3. `gpu_lease.py`, in progress:
+   - done: protocol and constants from `gpu_ledger`; `GpuLeasePolicy` gains `budgeted` and `budget`, and the timeout check is positive and finite with no `3600` ceiling; `GpuLedgerError`; the `_lock_file` / `_same_file` / `_unlock_file` wrappers; `GpuLease` hold-aware (`inheritable_descriptors` includes the holder descriptor; `release` calls `release_hold`); `_validated` checks the claim GPUs; `_try` dispatches to `_try_budgeted`.
+   - **Next:** write `_try_budgeted` (`LedgerError` becomes `GpuLedgerError`); make `_limit` / `_raise_if_exhausted` treat budgeted like host_lease; replace `require_local_lease_directory` (all platforms) and delete the mountinfo helpers; add `budget=` to `gpu_lease_manager_from_settings`.
+   - **Then:** config (`le` removal, `budgeted` in `GpuSharingSettings` and the view, `budgeted` preconditions: enforced cap and host file), `resource_settings` lift, `host_service_set` `host-resources/1`, DINO/OCR wiring (`compose_dino` partial factory with the claim; OCR `build_backend`), the OCR F-S1/F-S2/F-S4 work, profiles, DINO ceilings, then the tests.
+4. Done (source, untested):
+   - `gpu_lease` finished: `_try_budgeted`; `require_local_lease_directory` runs the allowlist on every platform; the mountinfo helpers moved to `local_filesystem`; `gpu_lease_manager_from_settings(budget=)`.
+   - `config.py`:
+     - `GpuSharingSettings` gains mode `budgeted` (needs a host file); the lease timeout has no `le`;
+     - `BUDGETED_ENFORCED_CAPS` is `{allocator_fraction, library_budget}`;
+     - the view maps `budgeted`; `_validate_gpu_sharing(allow_budgeted=False)` refuses `budgeted` in legacy blocks;
+     - the six DINO `le` bounds are removed;
+     - `OcrSettings` swaps `gpu_sharing` for `gpu_lease` and gets a `gpu_sharing` view; the old key is refused by name via `OCR_REMOVED_RESOURCE_KEYS`.
+   - `resource_settings`: the `budgeted` refusal is lifted.
+   - `dino_settings` and `ocr_settings` capability tables gain `budgeted`. OCR uses `validate_resource_lease`; `worker_vram_cap_bytes` is the per-worker budget (F-S1).
+   - `resource_admission`: `HostResourceProfile` drops `lease_timeout_seconds` and gains parser bounds (`MAX_HOST_SERVICE_MEMBERS` 32, path 512, service id 128, GPU id <= 99, `gpus` and `members` non-empty). New `budgeted_capacity()`.
+   - `host_service_set` rewritten for `host-resources/1`:
+     - `0.1` is refused by name; `HostServiceSet`/`HostServiceMember`/`GpuServiceKind` remain as aliases;
+     - kinds `dino`/`ocr` claim through `resources`; `reranker` is refused by name;
+     - `_check_gpus` refuses undeclared GPUs, dedicated conflicts, and `budgeted` beside a member without `resources`, then runs `admit_static`;
+     - `budgeted_lease_claim()` returns the `BudgetedClaim`.
+   - `ocr_supervisor.check_worker_device` re-runs `admit_free`/`allocator_fraction` on the worker's report and refuses a host total above the device total.
+   - **Next:**
+     - DINO backend lease built through `gpu_lease_manager_from_settings` with the claim (`compose_dino` gets the claim from `budgeted_lease_claim` when budgeted; it needs `credential_context`). The DINO backend must also refuse a host total above the device total.
+     - OCR `build_backend` passes the claim; the DINO and OCR serve paths validate the host set.
+     - Profiles: OCR `gpu_lease`, H200 budgets 20 GiB, F-S3 text, the host files.
+     - Then tests, lint and mypy (watch the `member.kind` Literal narrowing in `host_service_set`).
+5. Done 2026-10-16 (wiring, profiles, migration):
+   - DINO: `TransformersDinoBackend`/`load_dino_backend(lease_budget=)`; the lease uses `gpu_lease_manager_from_settings(label="dino", budget=)` (share decides the mode, locality is checked), and a host total above `total_memory` is `resource_unavailable`. `compose_dino` calls `budgeted_lease_claim(credential_context, "dino")` (this also validates the host set) and refuses budgeted without a context.
+   - OCR `build_backend`: `budgeted_lease_claim(resolved, "ocr")`, label `ocr`. New labels `DINO_LEASE_LABEL`, `OCR_LEASE_LABEL`.
+   - **Decision:** the published marker protocol stays `gpu-lease/2` (`gpu_lease.GPU_LEASE_PROTOCOL`), because the marker protocol is unchanged and old peers interoperate via the exclusive phase lock. The ledger document has its own `gpu_ledger.LEDGER_PROTOCOL = "gpu-lease/3"`.
+   - **Decision:** the host-model field caps (members 32, path 512, id 128) were dropped. Decision 315's AST guard (`test_resource_admission`) forbids them, and the 64 KiB loader bound already bounds the document. GPU id <= 99 stays as a validator check, protocol-bound (lease file grammar).
+   - A budgeted `GpuLeaseManager` checks lease directory locality at construction (defence in depth for the ledger).
+   - `ocr_worker_core.device_admits` is the worker's pure rule (F-S4 parity target); `_REPLACE_MAY_BE_REFUSED` makes the Windows replace branch testable.
+   - Profiles: 7 OCR profiles use `gpu_lease`; the H200 budgets are 21474836480 with the F-S3 header text; the dev-8gb DINO and OCR profiles point at the new `configs/hosts/dev-8gb.example.yaml`; `gpu-host.example.yaml` is `host-resources/1` (4 x 141000000000, unmeasured). Probe: all 10 DINO/OCR profiles load, and both host sets validate for every member.
+   - Evidence manifests (4 files) gain `gpu_ledger.py`, `local_filesystem.py`, `os_file_locks.py`.
+   - Tests migrated: `test_gpu_lease` (locality on every platform), `test_store_instance` (wrapper only), warm/qwen/sam3 host fixtures moved to `host-resources/1`, `test_wp12_service_boundary` (0.1 refused by name), `test_resource_admission` (host refusals, `budgeted_capacity` unit and property), `test_dino_service` (budgeted with host, composition validates the host set, six uncapped fields: above-old-bound accepted, refusals, required), `test_ocr_settings` (per-worker F-S1, H200 need 48 GiB, old key refused by name, 7200 s accepted), `test_ocr_resource_settings`, `test_ocr_supervisor` (the double has a policy; the fake worker reports CUDA facts), `test_wp12_service_profiles` (no ceiling: 3600.5 and 7200 accepted; inf, nan, 0, negative and missing refused).
+   - New: `tests/unit/test_local_filesystem.py` (166 passed, 1 Linux skip), `tests/support/ledger_holder.py`.
+   - **Pre-existing, not B2:** `test_h200_profile.py` has 9 failures because `knowledge.embedding` no longer accepts `device_ids`/`worker_count` (the B1 resources move). Reasoned: this diff does not touch that path.
+6. Done 2026-10-16 (tests, all green on Windows):
+   - `test_gpu_ledger.py`: 57 passed, 1 Linux skip (the inherit test; paired with the in-process `inheritable_descriptors` test). It covers claim and policy refusals, no ceiling, co-residence, equality, one byte over, the capacity bound, release without a write, all-or-nothing, budgeted versus exclusive and dedicated, the busy mutex, total mismatch, a missing holder file, orphans, 17 corrupt ledgers, no PID, the Windows replace branch on both values, the AST no-PID guard, a Hypothesis oracle, and 3 real-process tests (killed holder reclaimed, peers, mismatch). No leftover processes (checked with `Win32_Process`).
+   - **Fix found by a test:** `host_service_set` loaded DINO and OCR members with the structural loader, so a profile its own service refuses could add claims. `_load_member` now uses `load_dino_service_settings` / `load_ocr_service_settings`.
+   - `test_host_service_set_b2.py` (13), `test_ocr_device_admission.py` (parity property plus front check), supervisor end-to-end re-decision (5 cases), `test_dino_resources` (budgeted ledger entry, host total +1 refused, claim exactly for budgeted, compose without context refused).
+   - **Next:** ruff, flake8, mypy (win32 and linux) on everything changed; one batch rerun of all touched test files; mutants on a scratch copy; docs (`configs/README.md`, `docs/gpu-execution.md`, `docs/deployment.md`, `implementation-notes.md`, audit note); audit rows and literal classes; golden digests (U11) if any test pins them; delete `.tmp/b2`.
+7. Done 2026-10-16 (checks, fixes from the batch, mutants, docs):
+   - **Evidence-scope fix:** the progress-6 `_load_member` imported `dino_settings`, so the 5 qualified evidence scopes reached `dino_settings` and `dino_identity`. `test_qualified_scopes_do_not_import_any_dino_module` and the closure tests (25 failures) caught it. The DINO claim rules moved onto the shared `config.DinoSettings` shape: `validate_resources` covers one worker per slot, the `DINO_CUDA_CAPABILITIES`/`DINO_CPU_CAPABILITIES` tables and `validate_resource_lease`. `dino_settings.DinoSettings` keeps the service-only checks, and `_load_member` loads DINO structurally (OCR still through `load_ocr_service_settings`; `ocr_settings` was already in the scopes). An explicit `reranker` guard narrows the kind for mypy.
+   - **Config-effect allowlist:**
+     - new `Derivation` rows for `OcrSettings.gpu_sharing` and `HostResourceProfile.vram_totals`;
+     - `EXTRA_ROOTS` and the schema-pinned row moved from `HostServiceSet` (now an alias) to `resource_admission.HostResourceProfile`;
+     - two stale validation-gate rows were removed (`ResourceSettings.ram_budget_bytes`, `ResourceLifecycle.idle_timeout_seconds`; the scanner reports both effective at runtime);
+     - the `gpu_sharing_view` reason no longer says "B2 deletes it".
+   - **`test_vlm_diagnostic_config`:** the new `configs/hosts/dev-8gb.example.yaml` is not a runtime profile. The sweep now skips the `hosts/` directory, replacing the `gpu-host.example.yaml` name entry.
+   - **Mutant harness defect (my tooling, fixed):** with `-c <worktree>/pyproject.toml`, pytest resolves `pythonpath = ["src"]` against the ini directory, so the first run imported the unmutated worktree. The fixed run adds `-o pythonpath=<scratch>/src` and an origin-control mutant M0, which must be killed. Only the fixed run counts.
+   - Docs (accepted-state wording; review pending): `configs/README.md`, `docs/gpu-execution.md` (new "Budgeted co-residency" block), `docs/deployment.md` section 5/7, `docs/note/R3-service-resources-audit.md` and its index line, `implementation-notes.md`.
+
+### B2 checks (Windows 11, project `.venv`, test_slot, `-n 2`)
+
+| Check | Result |
+|---|---|
+| `ruff format --check` (39 changed and new `.py` files) | first run `4 files would be reformatted, 35 files already formatted`; fixed by hand; final `39 files already formatted`, and `4 files already formatted` for the 4 edited after |
+| `ruff check` | first run `Found 12 errors.` (I001 x4, C420 x3, RUF043 x3, E501 x2); fixed; final `All checks passed!` |
+| `flake8` | first run 2 x E501; final exit 0 |
+| `mypy` (project scope `src/image_correction`, strict) `--platform win32` and `--platform linux` | both `Success: no issues found in 329 source files` (after the `host_service_set` Literal fix). Tests are outside the project mypy scope (`files = ["src/image_correction"]`); passing them explicitly reports 171 errors, mostly in unchanged imported test modules, and was not pursued |
+| Batch 1: every touched test file (62 files) | `30 failed, 3759 passed, 54 skipped`. Failures: 9 `test_h200_profile` (pre-existing B1, below), 20 evidence-scope, 5 config-key-effect (fixed above) |
+| Rerun of the fixed areas (config-effect, evidence scopes, DINO, host set, wp12 boundary, resource admission, ledger, locality) | `984 passed, 2 skipped` |
+| Config, wp12, b3, evidence files | `1124 passed, 33 skipped` |
+| Other tests that reference lease or host config (27 files) | `1 failed, 1810 passed` (`test_vlm_diagnostic_config`, fixed above) |
+| Config sweeps over `configs/**/*.yaml` (19 files, including the fixed one) | `5656 passed, 1 skipped` |
+| Golden digests `test_auto_reference_off_golden.py` | `11 passed`: no runtime profile changed, nothing re-pinned |
+| Profile probe (scratch script under `.tmp/b2`, deleted after the run) | all 25 `configs/services/*.yaml` load through their owned loaders; the dev-8gb DINO/Surya/Paddle profiles validate the host set (3 claims each); both host files load; `failures 0` |
+| Leftover processes (`Win32_Process`, command line containing the worktree) | none besides the agent and its shell |
+
+**Pre-existing, not B2:** `test_h200_profile.py` has 9 failures. `knowledge.embedding` refuses `device_ids`/`worker_count` (B1 moved them to `resources`), and the test fixtures still write them. Reasoned: B2 changes no knowledge-embedding path; owner: B1 follow-up or PM.
+
+### B2 mutants (decision 110; scratch copy of src/tests/prompts/configs/contracts/scripts/tasks under `.tmp/b2/mut`, focused tests, `-x`, 2 workers)
+
+| Id | Mutation | Focused tests | Result |
+|---|---|---|---|
+| M0 | origin control: `raise ImportError` in `ocr_supervisor` | `test_ocr_device_admission` | killed (harness imports the scratch copy) |
+| M1 | ledger fit `>` to `>=` | `test_gpu_ledger` | killed |
+| M2 | prune keeps dead, drops live | `test_gpu_ledger` | killed |
+| M3 | total/capacity mismatch check removed | `test_gpu_ledger` | killed |
+| M4 | `_REPLACE_MAY_BE_REFUSED = False` | `test_gpu_ledger` | survived, then **killed** by new `test_only_windows_reads_a_refused_replace_as_not_now` (on Linux the mutant equals the original) |
+| M5 | worker `free >=` to `>` | `test_ocr_device_admission`, `test_ocr_worker_core` | killed |
+| M6 | front host total `>` to `>=` | `test_ocr_device_admission` | killed |
+| M7 | capacity share filter inverted | `test_resource_admission`, `test_host_service_set_b2` | killed |
+| M8 | DINO host total `>` to `>=` | `test_dino_resources` | killed |
+| M9 | OCR member loaded structurally only | `test_host_service_set_b2` | survived, then **killed** by new `test_an_ocr_member_its_own_service_would_refuse_fails_the_set` |
+| M10 | DINO shape one-worker rule removed | `test_host_service_set_b2`, `test_dino_service` | killed |
+| M11 | budgeted manager locality check removed | `test_local_filesystem` | killed |
+
+### B2 Configuration audit
+
+Each row lists its override (non-default) test and its refusal test.
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Override test / refusal test | Class |
+|---|---|---|---|---|---|
+| Share mode `budgeted` | `<section>.resources.share` (DINO, OCR) | needs an enforced cap (`BUDGETED_ENFORCED_CAPS`) and `gpu_lease.host_service_set`; CPU stays `exclusive`; embedding table excludes it | none commits `budgeted` (8 GB stays `time_shared`, Q1 default) | `test_budgeted_share_loads_with_a_host_profile_and_maps_to_the_ledger_mode`, `test_a_budgeted_member_gets_its_need_and_the_gpu_capacity` / `test_a_budgeted_profile_without_a_host_file_is_refused`, OCR refusal row `share budgeted + host null`, `test_the_ledger_claim_is_required_exactly_for_a_budgeted_profile` | configurable |
+| Lease timeout | `gpu_lease.lease_timeout_seconds`, `gpu_sharing.lease_timeout_seconds` | finite, > 0, below the deadline; no ceiling | all CUDA profiles | `test_lease_timeout_has_no_source_ceiling` (OCR 7200), wp12 3600.5/7200, `test_lease_timeout_has_no_ceiling` / 0, -1, inf, nan, missing rows (`test_lease_timeout_refusals`, OCR and wp12 refusals) | configurable |
+| Host GPU totals | `configs/hosts/*.yaml` `gpus[].{id, vram_total_bytes}` | `host-resources/1`; positive ints; id 0-99 unique; runtime refuses total > device | `dev-8gb.example.yaml` (8546942976 measured), `gpu-host.example.yaml` (4 x 141000000000 unmeasured) | `test_the_committed_dev_host_validates_for_every_member`, resource-admission override (id 99, 40 members) / `test_members_that_do_not_fit_the_declared_total_are_refused`, `test_a_member_on_an_undeclared_gpu_is_refused`, id 100 and empty-list rows, fictional-total rows in `test_dino_resources` and `test_ocr_device_admission` | configurable |
+| Host schema | `schema_version` | `host-resources/1`; `0.1` refused by name | both host files | load tests / `test_the_0_1_schema_is_refused_by_name`, wp12 boundary row | protocol-bound |
+| Host member kinds | `members[].kind` | adds `dino`, `ocr`; `reranker` refused until B4 | dev-8gb (dino, ocr x2) | dev host test / `test_a_reranker_member_is_refused_by_name_until_b4` | configurable (`reranker`: refused) |
+| Budgeted co-tenancy | host set | budgeted refused beside a member without `resources` (SAM 3, editor, VLM) | n/a | time_shared accepted in the same test / `test_a_budgeted_member_beside_a_member_without_resources_is_refused` | safety-bound (no byte budget to admit) |
+| Ledger capacity | derived: host total minus idle bytes outside the group | `budgeted_capacity` | n/a | `test_idle_residency_outside_the_group_reduces_the_capacity`, `test_budgeted_capacity_*` / `test_two_budgeted_members_must_fit_together`, idle >= total refusal | derived from configurable values |
+| Lock directory locality | `gpu_lease.lease_directory`, host `lease_directory`, store directory | allowlist on every platform | `./.tmp/gpu-leases` | `test_every_allowlisted_linux_type_is_admitted`, real Windows test / remote-type, UNC, drive-type, unknown-platform rows, `test_a_budgeted_profile_refuses_a_remote_ledger_before_any_file_exists` | safety-bound |
+| OCR per-worker budget (F-S1) | `ocr.resources.gpu_vram_budget_bytes` | per worker; need `workers_per_gpu x (budget + reserve)` | H200 21474836480 x 2 + 4 GiB reserve each | `test_h200_per_worker_budget_keeps_the_pre_b2_effective_use` (48 GiB) / existing budget refusals | configurable |
+| OCR lease block (F-S2) | `ocr.gpu_lease.*` | as DINO; old `ocr.gpu_sharing` refused by name | 7 OCR profiles | `test_lease_timeout_has_no_source_ceiling` / `test_the_pre_b2_gpu_sharing_key_is_refused_by_name` (7 profiles), lease refusal rows | configurable |
+| OCR worker device check (F-S4) | derived from `resources` | front re-decides with `allocator_fraction`/`admit_free`; worker copy pinned by property | n/a | `test_the_worker_rule_equals_the_shared_functions`, `test_the_front_re_decides_each_cuda_worker_with_the_shared_rule` / `test_an_inadmissible_device_is_refused`, malformed-report rows | safety-bound |
+| DINO deployment bounds | `dino.max_batch_size`, `batch_window_seconds`, `max_queue_depth`, `max_images_per_request`, `request_timeout_seconds`, `close_timeout_seconds` | required; `ge`/`gt` kept; non-finite refused; no `le` | DINO examples | `test_dino_bounds_above_the_removed_ceilings_are_accepted` / `test_dino_bounds_refuse_invalid_values`, `test_dino_bounds_are_required` | configurable |
+| Holder liveness | none (protocol) | holder lock only, no PID | n/a | `test_processes_co_reside_overflow_waits_and_a_killed_holder_is_reclaimed` / `test_no_lock_module_probes_process_ids` | protocol-bound |
+
+**Retained literals in the changed path:**
+- `LEDGER_PROTOCOL "gpu-lease/3"`, `LEDGER_NAME`, `LEDGER_LOCK_NAME`, the holder file grammar and `LABEL_PATTERN`: protocol-bound (ledger wire and file names).
+- `LEDGER_MAX_BYTES 1 MiB`: protocol-bound (parser bound; larger refused, never truncated).
+- `MAX_GPU_INDEX 99` and the `HostGpu` id <= 99 check: protocol-bound (`gpu-<i>` grammar `\d{1,2}`).
+- `_REPLACE_MAY_BE_REFUSED`: protocol-bound (Windows sharing-violation semantics).
+- `BUDGETED_ENFORCED_CAPS`, the DINO/OCR capability tables, `LOCAL_LINUX_FILESYSTEMS`, `LOCAL_DRIVE_TYPES`: safety-bound.
+- `DINO_LEASE_LABEL`, `OCR_LEASE_LABEL`: protocol-bound (lease label vocabulary).
+- `fake_total_bytes`/`fake_free_bytes` default `1 << 40` in `fake_ocr_worker` and the GiB sizes in tests: test-only.
+- Host totals 8546942976 and 141000000000: configurable profile values (the second is unmeasured).
+- No `defect` remains in the B2 key list.
+
+### B2 stale hash scopes (U11)
+
+- **Evidence manifests:** `flux2_private_http`, `gemini_reference_smoke`, `images_edit_served_evidence` and `qwen21_qualification` gained `gpu_ledger.py`, `local_filesystem.py` and `os_file_locks.py`. Their scope hashes changed, and `config.py`, `host_service_set.py` and `resource_admission.py` bytes changed too.
+- **Service profiles:** the eight changed profiles have a new `config_sha256`: `dino-dev-8gb` and all 7 OCR profiles.
+- **Host files:** both host files changed.
+- **Runtime golden digests:** unchanged.
+- **Requalification:** any evidence bound to these scopes or profiles needs it; none is claimed.
+
+### B2 handoff
+
+- **Current status:** the B2 finish line is met on Windows, uncommitted; awaiting two fresh reviewers. Linux `flock` rows are `not_run` locally (Ubuntu CI). No GPU run.
+- **What was already done:** progress 1-7 and the checks, mutants, audit and U11 sections above. Docs are updated.
+- **What the next agent must do:**
+  - review the high-risk surface: `gpu_ledger.py`, `os_file_locks.py`, `local_filesystem.py`, the `gpu_lease` budgeted path, `host_service_set`/`resource_admission`, the DINO/OCR wiring and the `config.DinoSettings` validator move;
+  - the PM then dispatches Ubuntu CI.
+- **What must not be repeated:** the batch runs above (record them `not_run`, superseded), and the first mutant run (invalid harness).
+- **Risk for the PM:** any earlier mutant run that used `-c <worktree>/pyproject.toml` with a scratch `src` imported the worktree, not the mutant. Only path-loaded and subprocess tests would have seen the mutation, so such a run may overstate kills. An origin-control mutant detects this. Candidate lesson for `tasks/LESSONS_LEARNED.md` (PM's call).
+- **PM decisions pending user review:** the H200 total is the datasheet figure; `reranker` is refused until B4; the marker protocol stays `gpu-lease/2`; host-file caps were removed; release writes nothing; the `test_h200_profile` B1 fixture failures.
+
+## AUTO PROGRESS 2026-10-16T00:17:33+07:00 (PreCompact, trigger=auto)
 Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
 - git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources):
   - `## r3-service-resources-20261015`
-  - `M configs/README.md`
-  - `M src/image_correction/embedding_resources.py`
-  - `M src/image_correction/managed_embeddings.py`
-  - `M tasks/R3_SERVICE_RESOURCES_TASK.md`
-  - `M tests/unit/test_b3_best_effort.py`
-  - `M tests/unit/test_b3_cluster_smoke.py`
-  - `M tests/unit/test_embedding_gemma2_config.py`
-  - `M tests/unit/test_embedding_resources.py`
-  - `M tests/unit/test_managed_embeddings.py`
-- last changed files: `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources\configs\README.md`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources\tests\unit\test_managed_embeddings.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources\tests\unit\test_embedding_resources.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources\tests\unit\test_embedding_gemma2_config.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources\tasks\R3_SERVICE_RESOURCES_TASK.md`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources\tests\unit\test_b3_best_effort.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources\tests\unit\test_b3_cluster_smoke.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources\src\image_correction\managed_embeddings.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources\src\image_correction\embedding_resources.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources\tests\unit\test_cli.py`
-- last assistant text: Fixing the docs: 'configs/README.md' line 237 and the B1 notes in 'implementation-notes.md' (line 3469).
+  - `M configs/hosts/gpu-host.example.yaml`
+  - `M configs/services/dino-dev-8gb.example.yaml`
+  - `M configs/services/ocr-paddle-cpu.example.yaml`
+  - `M configs/services/ocr-paddle-dev-8gb.example.yaml`
+  - `M configs/services/ocr-paddle-h200.example.yaml`
+  - `M configs/services/ocr-surya-dev-8gb.example.yaml`
+  - `M configs/services/ocr-surya-h200.example.yaml`
+  - `M configs/services/ocr-vlm-8gb.example.yaml`
+  - `M configs/services/ocr.example.yaml`
+  - `M src/image_correction/config.py`
+  - `M src/image_correction/dino_backend.py`
+  - `M src/image_correction/dino_server.py`
+  - `M src/image_correction/dino_settings.py`
+  - `M src/image_correction/flux2_private_http.py`
+  - `... 36 more lines`
+- last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-service-resources/tasks/R3_SERVICE_RESOURCES_TASK.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-service-resources/tests/unit/test_dino_resources.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-service-resources/tests/unit/test_ocr_device_admission.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-service-resources/tests/unit/test_ocr_supervisor.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-service-resources/tests/unit/test_host_service_set_b2.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-service-resources/src/image_correction/host_service_set.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-service-resources/tests/unit/test_gpu_ledger.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-service-resources/tests/support/ledger_holder.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-service-resources/src/image_correction/gpu_ledger.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-service-resources/tests/unit/test_local_filesystem.py`
+- last assistant text: Now the lint and type checks on everything changed:
