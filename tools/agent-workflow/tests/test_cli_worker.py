@@ -63,10 +63,11 @@ def test_workers_without_hooks_need_no_venv(monkeypatch: pytest.MonkeyPatch) -> 
         raise AssertionError("venv_python must not be called without hooks")
 
     monkeypatch.setattr(cw, "venv_python", boom)
-    assert cw.hook_settings({}) is cw.SETTINGS
+    # Workers without the tool guard (registered before it existed) keep the prefix git denies.
+    assert cw.hook_settings({}) is cw.LEGACY_SETTINGS
     assert (
         cw.hook_settings({"process_guard": False, "ctx_nudge": "off", "loop_window": 0})
-        is cw.SETTINGS
+        is cw.LEGACY_SETTINGS
     )
 
 
