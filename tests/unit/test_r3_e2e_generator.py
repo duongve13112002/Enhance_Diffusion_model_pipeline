@@ -19,13 +19,14 @@ from image_correction.image_generation_client import GenerationClientSettings
 from scripts.r3_e2e import generate_images as g
 from scripts.r3_e2e.tool_config import ToolError
 
-# Sections of the full pipeline block that the registry model does not own.
-PIPELINE_ONLY = ("retrieval", "enhancement")
+# The full pipeline block carries sections the registry model does not own (retrieval,
+# enhancement, deadlines, store, admission, ...); keep exactly the fields it declares.
+REGISTRY_FIELDS = frozenset(GenerationPipelineSettings.model_fields)
 
 
 def pipeline_for(mode: str) -> GenerationPipelineSettings:
-    raw = yaml.safe_load((REPO / "configs/qwen-image-2-1.example.yaml").read_text())
-    block = {k: v for k, v in raw["generation_pipeline"].items() if k not in PIPELINE_ONLY}
+    raw = yaml.safe_load((REPO / "configs/qwen-image-2-1.example.yaml").read_text(encoding="utf-8"))
+    block = {k: v for k, v in raw["generation_pipeline"].items() if k in REGISTRY_FIELDS}
     block["generators"]["qwen-image-2.1"]["client"]["request"]["mode"] = mode
     return GenerationPipelineSettings.model_validate(block)
 
@@ -42,7 +43,7 @@ def resolved(root: Path, *, mode: str = "qualification") -> Any:
     cfg = config().generator
     profile = root / cfg.model_profile
     profile.parent.mkdir(parents=True, exist_ok=True)
-    profile.write_text("fixture-profile: true\n")
+    profile.write_text("fixture-profile: true\n", encoding="utf-8")
     local = SimpleNamespace(
         base_url=settings.base_url,
         deployment_mode="managed_local",
@@ -147,7 +148,9 @@ async def test_generation_manifest_complete(
             == image["sha256"]
         )
     assert (
-        json.loads((tmp_path / cfg.output_directory / "run-manifest.json").read_text())["status"]
+        json.loads(
+            (tmp_path / cfg.output_directory / "run-manifest.json").read_text(encoding="utf-8")
+        )["status"]
         == "complete"
     )
     with pytest.raises(FileExistsError):
@@ -191,7 +194,9 @@ async def test_generation_receipt_binding_and_cleanup(tmp_path: Path, corrupt: s
     with pytest.raises(ToolError):
         await g.generate(tmp_path, cfg, plan, runtime, lambda _: client)
     assert client.closed
-    report = json.loads((tmp_path / cfg.output_directory / "run-manifest.json").read_text())
+    report = json.loads(
+        (tmp_path / cfg.output_directory / "run-manifest.json").read_text(encoding="utf-8")
+    )
     assert report["status"] == "failed" and report["images"] == []
     assert not list((tmp_path / cfg.output_directory).glob("*.png"))
 

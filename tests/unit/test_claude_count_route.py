@@ -89,6 +89,7 @@ from tests.unit.claude_fixtures import (
     request,
     unrestricted_usd,
 )
+from tests.unit.gpu_preflight_support import DOUBLE_PROFILE, preflight_gate_passes
 from tests.unit.test_claude_escalation import Clock, escalation_raw, ledger_at
 
 CLAUDE_PROFILE = "configs/evaluation/r3-gen-8gb.example.yaml"
@@ -610,7 +611,8 @@ def _script_project(root: Path, document: dict[str, Any], count_set: CountVerifi
 
 def _argv(root: Path, *extra: str) -> list[str]:
     argv = ["--project-root", str(root), "run", "--config", "configs/claude-qual.yaml"]
-    return [*argv, "--set", "data/set.json", "--output", REPORT, "--confirm-live", *extra]
+    argv += ["--set", "data/set.json", "--output", REPORT, "--confirm-live"]
+    return [*argv, "--preflight-profile", DOUBLE_PROFILE, *extra]
 
 
 class DoubleReader:
@@ -653,6 +655,7 @@ def test_the_script_runs_claude_one_call_at_a_time_after_its_preflight(
     )
     # Labelled double: the scripted reader stands for the configured Claude counter.
     monkeypatch.setattr(route_module, "claude_count_reader_from_settings", lambda *_a, **_k: double)
+    preflight_gate_passes(monkeypatch, script)
     code = script.main(_argv(project_tmp, "--route", "claude"))
     captured = capsys.readouterr()
     assert double.priced == [5]
@@ -671,8 +674,9 @@ def test_the_script_runs_claude_one_call_at_a_time_after_its_preflight(
 
 
 def test_the_script_preflight_with_the_real_reader_refuses_without_a_call(
-    project_tmp: Path, capsys: pytest.CaptureFixture[str]
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    preflight_gate_passes(monkeypatch, script)
     # The day share (4) is below the batch (5 trials): refused before the first call, from
     # the real ledger and the real request pricing; no credential is read.
     count_set = registered(project_tmp, 1)
@@ -711,6 +715,7 @@ def test_two_script_runs_never_share_a_ledger_job_and_a_ledger_error_is_refused(
 
     # Labelled double: the factory stands for the configured Claude counter.
     monkeypatch.setattr(route_module, "claude_count_reader_from_settings", factory)
+    preflight_gate_passes(monkeypatch, script)
     for _ in range(2):
         assert script.main(_argv(project_tmp, "--route", "claude")) == 2
         assert "error" in json.loads(capsys.readouterr().err)
@@ -723,8 +728,9 @@ def test_two_script_runs_never_share_a_ledger_job_and_a_ledger_error_is_refused(
 
 
 def test_a_local_route_still_names_its_concurrency(
-    project_tmp: Path, capsys: pytest.CaptureFixture[str]
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    preflight_gate_passes(monkeypatch, script)
     count_set = registered(project_tmp, 1)
     document = claude_document(count_set)
     document["count_verification"].update(route="vlm", claude=None)

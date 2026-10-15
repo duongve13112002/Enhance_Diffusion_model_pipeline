@@ -87,7 +87,7 @@ def test_cap_reached_still_writes_the_incomplete_report(tmp_path: Path) -> None:
     cfg = limits(3, max_total_bytes=unit * 2 + reserve + unit // 2, report_reserve_bytes=reserve)
     client = ColorClient(3)
     report = run(tmp_path / "run", cfg, client, prompts(2))
-    saved = json.loads(report_file(tmp_path / "run", cfg).read_text())
+    saved = json.loads(report_file(tmp_path / "run", cfg).read_text(encoding="utf-8"))
     assert saved["status"] == report["status"] == "incomplete"
     assert saved["cap_reached"] is True
     assert saved["total_images"] == 2
@@ -127,7 +127,9 @@ def test_rerun_at_the_cap_reuses_files_and_writes_its_report(tmp_path: Path) -> 
     report = run(tmp_path, tight, client)
     assert client.downloads == 0
     assert report["status"] == "complete" and report["total_images"] == 2
-    assert json.loads(report_file(tmp_path, tight).read_text())["status"] == "complete"
+    assert (
+        json.loads(report_file(tmp_path, tight).read_text(encoding="utf-8"))["status"] == "complete"
+    )
 
 
 def test_compact_report_when_the_evidence_exceeds_the_reserve(tmp_path: Path) -> None:
@@ -141,13 +143,13 @@ def test_compact_report_when_the_evidence_exceeds_the_reserve(tmp_path: Path) ->
     cfg = limits(2)
     run(tmp_path / "full", cfg, Noisy())
     full = report_file(tmp_path / "full", cfg)
-    assert len(json.loads(full.read_text())["rejections"]) == 8
-    before = json.loads(full.read_text())["stored_bytes_before_report"]
+    assert len(json.loads(full.read_text(encoding="utf-8"))["rejections"]) == 8
+    before = json.loads(full.read_text(encoding="utf-8"))["stored_bytes_before_report"]
     tight = cfg.model_copy(
         update={"max_total_bytes": before + full.stat().st_size - 1500, "report_reserve_bytes": 1}
     )
     report = run(tmp_path / "tight", tight, Noisy())
-    saved = json.loads(report_file(tmp_path / "tight", tight).read_text())
+    saved = json.loads(report_file(tmp_path / "tight", tight).read_text(encoding="utf-8"))
     assert saved["report_compacted"] is True and saved["status"] == "incomplete"
     assert saved["rejections"] == [] and sum(saved["rejection_reasons"].values()) == 8
     assert report["total_images"] == 1
@@ -212,7 +214,7 @@ def test_hard_case_failure_after_storage_is_reported(
     monkeypatch.setattr(c, "hard_case_selection", broken)
     cfg = limits(1)
     report = run(tmp_path, cfg, ColorClient(1), hard_cases=config().hard_cases, selection_seed=3)
-    saved = json.loads(report_file(tmp_path, cfg).read_text())
+    saved = json.loads(report_file(tmp_path, cfg).read_text(encoding="utf-8"))
     assert saved["hard_cases_failure"] == "fixture_selection_failure"
     assert saved["status"] == report["status"] == "incomplete"
     assert saved["total_images"] == 1

@@ -776,7 +776,7 @@ async def test_review_and_promote_keep_the_rendition_binding(tmp_path: Path) -> 
     promoted = c.cached_assets(tmp_path, approved, cfg.collector, require_approval=True)
     assert promoted == assets  # Every rendition field survives promotion unchanged.
     assert (approved / digest / "manifest.json").read_bytes() == manifest_bytes
-    record = json.loads((approved / digest / "approval.json").read_text())
+    record = json.loads((approved / digest / "approval.json").read_text(encoding="utf-8"))
     assert record["decision"] == "approved" and record["sha256"] == digest
     assert record["manifest_sha256"] == hashlib.sha256(manifest_bytes).hexdigest()
     # A second collection sees the approved rendition and fetches nothing new.
@@ -791,17 +791,17 @@ def test_a_tampered_rendition_binding_is_refused_on_reload(tmp_path: Path) -> No
     cfg, assets = rendition_assets(tmp_path)
     digest = next(iter(assets))
     path = tmp_path / cfg.review.quarantine_directory / digest / "manifest.json"
-    original = json.loads(path.read_text())
+    original = json.loads(path.read_text(encoding="utf-8"))
     for field, value in (
         ("rendition_width", 400),
         ("original_width", 600),
         ("download_url", ORIGINAL),
         ("scaled", False),
     ):
-        path.write_text(json.dumps({**original, field: value}))
+        path.write_text(json.dumps({**original, field: value}), encoding="utf-8")
         with pytest.raises((ValueError, ToolError)):
             c.cached_assets(tmp_path, tmp_path / cfg.review.quarantine_directory, cfg.collector)
-    path.write_text(json.dumps(original))
+    path.write_text(json.dumps(original), encoding="utf-8")
     assert (
         c.cached_assets(tmp_path, tmp_path / cfg.review.quarantine_directory, cfg.collector)
         == assets
@@ -815,7 +815,7 @@ def test_rendition_manifest_feeds_the_label_manifest_and_page(tmp_path: Path) ->
     rows = r.needs_user_manifest(tmp_path, cfg, assets, {})
     assert [row["sha256"] for row in rows] == list(assets)
     input_path = tmp_path / "reference-labels.json"
-    input_path.write_text(json.dumps(rows))
+    input_path.write_text(json.dumps(rows), encoding="utf-8")
     generate_label_page(
         input_path, 1, tmp_path / "public", "1.0", tmp_path, key_dir=tmp_path / "private"
     )
@@ -840,7 +840,7 @@ def test_label_manifest_command_accepts_renditions(
     )
     assert r.main() == 0
     path = tmp_path / cfg.review.quarantine_directory / "needs-user-label-manifest.json"
-    assert len(json.loads(path.read_text())) == len(assets)
+    assert len(json.loads(path.read_text(encoding="utf-8"))) == len(assets)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -969,7 +969,9 @@ def test_metadata_only_downloads_nothing_and_writes_only_the_report(tmp_path: Pa
     assert [p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*") if p.is_file()] == [
         REPORT
     ]
-    assert json.loads((tmp_path / REPORT).read_text()) == json.loads(json.dumps(report))
+    assert json.loads((tmp_path / REPORT).read_text(encoding="utf-8")) == json.loads(
+        json.dumps(report)
+    )
     assert (
         report["mode"] == "metadata_only" and report["total_images"] == len(report["admitted"]) == 3
     )
@@ -1032,10 +1034,10 @@ def test_metadata_only_leaves_existing_stores_untouched(tmp_path: Path) -> None:
     cfg = config().collector
     quarantine = tmp_path / cfg.output_directory
     quarantine.mkdir(parents=True)
-    (quarantine / "stray.txt").write_text("keep")
+    (quarantine / "stray.txt").write_text("keep", encoding="utf-8")
     junk = tmp_path / "data/private/r3-e2e/references/approved"
     junk.mkdir(parents=True)
-    (junk / "junk.txt").write_text("not a reference")
+    (junk / "junk.txt").write_text("not a reference", encoding="utf-8")
     before = {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
     c.collect(
         tmp_path,
@@ -1058,7 +1060,7 @@ def test_metadata_only_runs_beside_a_collector_holding_the_lock(tmp_path: Path) 
     cfg = config().collector
     quarantine = tmp_path / cfg.output_directory
     quarantine.mkdir(parents=True)
-    (quarantine / ".collector.lock").write_text("")
+    (quarantine / ".collector.lock").write_text("", encoding="utf-8")
     report = c.collect(
         tmp_path, cfg, prompts(), ReplayClient(), metadata_only=True, report_path=REPORT
     )
@@ -1178,7 +1180,7 @@ def legacy_entry(root: Path, cfg: CollectorConfig, color: str = "green", **manif
         "download_url": ORIGINAL,
         **manifest,
     }
-    (directory / "manifest.json").write_text(json.dumps(body))
+    (directory / "manifest.json").write_text(json.dumps(body), encoding="utf-8")
     return digest
 
 
@@ -1230,8 +1232,8 @@ def test_purge_marks_which_entries_carry_the_rendition_binding(tmp_path: Path) -
 
 
 def corrupt_manifest(path: Path, **change: Any) -> None:
-    body = json.loads(path.read_text())
-    path.write_text(json.dumps({**body, **change}))
+    body = json.loads(path.read_text(encoding="utf-8"))
+    path.write_text(json.dumps({**body, **change}), encoding="utf-8")
 
 
 def flip_last_byte(path: Path) -> None:
@@ -1241,7 +1243,7 @@ def flip_last_byte(path: Path) -> None:
 
 
 def add_file(directory: Path, name: str = "approval.json") -> None:
-    (directory / name).write_text("{}")
+    (directory / name).write_text("{}", encoding="utf-8")
 
 
 @pytest.mark.parametrize(
@@ -1317,21 +1319,24 @@ def add_file(directory: Path, name: str = "approval.json") -> None:
         (
             "manifest is a list",
             lambda root, cfg, bad: (root / cfg.output_directory / bad / "manifest.json").write_text(
-                "[]"
+                "[]",
+                encoding="utf-8",
             ),
             "quarantine_entry_not_collector_bound",
         ),
         (
             "duplicate keys",
             lambda root, cfg, bad: (root / cfg.output_directory / bad / "manifest.json").write_text(
-                '{"status": "quarantined", "status": "approved"}'
+                '{"status": "quarantined", "status": "approved"}',
+                encoding="utf-8",
             ),
             "duplicate_json_key",
         ),
         (
             "oversize manifest",
             lambda root, cfg, bad: (root / cfg.output_directory / bad / "manifest.json").write_text(
-                " " * (cfg.max_api_bytes + 1)
+                " " * (cfg.max_api_bytes + 1),
+                encoding="utf-8",
             ),
             "input_too_large",
         ),
@@ -1352,24 +1357,30 @@ def add_file(directory: Path, name: str = "approval.json") -> None:
         ),
         (
             "stray file",
-            lambda root, cfg, bad: (root / cfg.output_directory / "notes.txt").write_text("x"),
+            lambda root, cfg, bad: (root / cfg.output_directory / "notes.txt").write_text(
+                "x", encoding="utf-8"
+            ),
             "unexpected_reference_artifact",
         ),
         (
             "label manifest",
             lambda root, cfg, bad: (
                 root / cfg.output_directory / "needs-user-label-manifest.json"
-            ).write_text("[]"),
+            ).write_text("[]", encoding="utf-8"),
             "unexpected_reference_artifact",
         ),
         (
             "digest-named file",
-            lambda root, cfg, bad: (root / cfg.output_directory / ("a" * 64)).write_text("x"),
+            lambda root, cfg, bad: (root / cfg.output_directory / ("a" * 64)).write_text(
+                "x", encoding="utf-8"
+            ),
             "unexpected_reference_artifact",
         ),
         (
             "collector running",
-            lambda root, cfg, bad: (root / cfg.output_directory / ".collector.lock").write_text(""),
+            lambda root, cfg, bad: (root / cfg.output_directory / ".collector.lock").write_text(
+                "", encoding="utf-8"
+            ),
             "collector_already_running_or_unclean_stop",
         ),
     ],
@@ -1396,7 +1407,7 @@ def test_purge_refuses_while_review_records_exist(tmp_path: Path) -> None:
     cfg = config().collector
     digest = legacy_entry(tmp_path, cfg)
     (tmp_path / RECORDS).parent.mkdir(parents=True, exist_ok=True)
-    (tmp_path / RECORDS).write_text("[]")
+    (tmp_path / RECORDS).write_text("[]", encoding="utf-8")
     with pytest.raises(ToolError, match="review_records_present"):
         c.purge_quarantine(tmp_path, cfg, confirm=True, review_records=RECORDS)
     assert (tmp_path / cfg.output_directory / digest / "image.png").exists()
@@ -1409,7 +1420,7 @@ def test_purge_never_follows_a_link(tmp_path: Path) -> None:
     outside = tmp_path / "outside"
     outside.mkdir()
     (outside / "image.png").write_bytes(b"keep")
-    (outside / "manifest.json").write_text("{}")
+    (outside / "manifest.json").write_text("{}", encoding="utf-8")
     digest = "c" * 64
     (tmp_path / cfg.output_directory).mkdir(parents=True)
     try:

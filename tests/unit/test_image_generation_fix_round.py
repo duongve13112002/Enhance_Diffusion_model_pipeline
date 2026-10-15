@@ -44,6 +44,7 @@ from image_correction.process_origin import PARENT_PACKAGE_ROOT, package_root
 from image_correction.qwen21_editor import Qwen21ReferenceEditBackend
 from image_correction.qwen21_qualification import _base_config_sha256
 from tests.config_factories import generator_client
+from tests.unit.gpu_preflight_support import DOUBLE_PROFILE, preflight_gate_passes
 
 ROOT = Path(__file__).resolve().parents[2]
 assert Path(__import__("image_correction").__file__).resolve().is_relative_to(ROOT / "src")
@@ -221,6 +222,7 @@ async def test_smoke_distinct_seed_groups_httpx2_and_arbitrary_failure_marker(
         "from_resolved",
         lambda *args, **kwargs: ClientBoundaryDouble(),
     )
+    preflight_gate_passes(monkeypatch, module)
     status = await module.run(
         SimpleNamespace(
             project_root=ROOT,
@@ -230,6 +232,7 @@ async def test_smoke_distinct_seed_groups_httpx2_and_arbitrary_failure_marker(
             enhanced_prompt=None,
             generator=None,
             count=3,
+            preflight_profile=DOUBLE_PROFILE,
         )
     )
     report = json.loads(

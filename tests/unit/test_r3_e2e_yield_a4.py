@@ -462,7 +462,9 @@ def test_recorded_failures_never_contain_the_query_url_email_or_body(tmp_path: P
         assert set(failure) == {"prompt_id", "source", "status", "site", "query_index", "effect"}
     for rejection in report["rejections"]:
         assert set(rejection["http"]) == {"source", "status", "site"}
-    saved = (tmp_path / two_slots().output_directory / "collection-report.json").read_text()
+    saved = (tmp_path / two_slots().output_directory / "collection-report.json").read_text(
+        encoding="utf-8"
+    )
     assert "SECRET" not in saved and USER_AGENT_EMAIL not in saved
 
 

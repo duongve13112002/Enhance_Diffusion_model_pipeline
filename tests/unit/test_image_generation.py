@@ -53,6 +53,7 @@ from image_correction.image_generation_client import (
 )
 from image_correction.qwen21_editor import Qwen21ReferenceEditBackend
 from tests.config_factories import generator_client
+from tests.unit.gpu_preflight_support import DOUBLE_PROFILE, preflight_gate_passes
 
 assert (
     Path(__import__("image_correction").__file__)
@@ -1247,6 +1248,7 @@ async def test_smoke_artifacts_metadata_and_failure_with_labelled_client_double(
     )
     monkeypatch.setattr(module, "resolve_project_path", lambda *args, **kwargs: tmp_path / "owned")
     monkeypatch.setattr(module.AsyncImageGenerationClient, "from_resolved", from_resolved)
+    preflight_gate_passes(monkeypatch, module)
     result = await module.run(
         SimpleNamespace(
             project_root=root,
@@ -1256,6 +1258,7 @@ async def test_smoke_artifacts_metadata_and_failure_with_labelled_client_double(
             enhanced_prompt=None,
             generator="named-generator",
             count=3,
+            preflight_profile=DOUBLE_PROFILE,
         )
     )
     assert result == int(fail) and closed == [True]

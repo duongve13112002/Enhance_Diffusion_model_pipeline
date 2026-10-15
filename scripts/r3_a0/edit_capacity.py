@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -173,6 +174,8 @@ async def planner_stage(
 def flux_stage(
     args: argparse.Namespace, root: Path, source: Path, output: Path, prompt: str
 ) -> dict[str, object]:
+    from image_correction.process_origin import child_origin_environment
+
     command = [
         sys.executable,
         "-B",
@@ -195,7 +198,14 @@ def flux_stage(
     ]
     log = output.parent / "flux-cli.log"
     with log.open("wb") as handle:
-        child = subprocess.Popen(command, cwd=root, stdout=handle, stderr=subprocess.STDOUT)
+        # The child imports this process's package root, never another installed tree.
+        child = subprocess.Popen(
+            command,
+            cwd=root,
+            env={**os.environ, **child_origin_environment()},
+            stdout=handle,
+            stderr=subprocess.STDOUT,
+        )
         print("flux child pid", child.pid, flush=True)
         try:
             exit_code = child.wait(timeout=args.flux_timeout_seconds)
