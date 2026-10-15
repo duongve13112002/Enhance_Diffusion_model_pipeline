@@ -269,24 +269,96 @@ No `configurable` literal is left in source and no `defect` was found.
 - **What the next agent must do:** PM: commit, send to two reviewers (high risk: pass/fail semantics, gate), update docs at acceptance (list in the completion report), add the new keys to the ignored local profiles listed, and decide whether number words under a naming IDENTITY should also be admitted.
 - **What must not be repeated:** the H5 probe; Research 1-6; the Unicode probe (Step 1 table row 5); mutants M1-M10 unless their target lines change; the final targeted run on unchanged bytes.
 
-## AUTO PROGRESS 2026-10-15T19:57:51+07:00 (PreCompact, trigger=auto)
+## Fix round 1 (decisions 374, 375, 380; Sonnet implementer; reviews `R3_NAME_IDENTITY_REVIEW.md` F1-F5, Gemini READY)
+
+### Step 0
+
+- **Unknowns (ranked; all answered from code, none changes product semantics beyond decision 380):**
+  1. Under `name_numerals: refuse`, do Roman/worded names keep the pre-380 R-239 lift? **Choice (conservative, reversible; "PM decision pending user review"):** yes, exactly the old behaviour (no key, no naming IDENTITY), because `refuse` is the setting for deployments whose knowledge service cannot take a v2 request.
+  2. Does a plain-ENTITY name-form numeral ("Henry VIII" with no IDENTITY) become record-gated too? **Choice (same label):** yes under `record_match`, otherwise the planner typing the same words differently would bypass the record gate. Kinship tokens ("ba tôi") stay unkeyed.
+  3. `name-key-v1` is amended in place (branch unmerged, no shipped bytes): the key no longer needs a digit; a numeral guard replaces it.
+  4. JSON/XML syntax quotes versus user quotes: one "user view" of the raw prompt per `PromptFormat`; TAGS keeps its quotes as user text.
+  5. Server key check stays "fixpoint and contained in the compacted query" (a digit-free key is now valid); recorded as a residual, not a defect (the key only narrows candidates).
+- **Plan:** F2 `name_key` (digit-run integrity + numeral-token adjacency) -> 380 (`number_position_form`, `NumberWaiver.named`, `number_waiver(record_match, key)`, extraction key, `GenerationKeyword` invariant) -> F1 `_wholly_quoted(raw, format, item)` with the user view -> F3 digest check -> tests (pins, properties, catalogue, P4 JSON/XML/TAGS) -> ruff/mypy -> mutants -> report.
+- **Finish line:** F1/F2/380/F3/F4 tests pass through the limiter; ruff format/check and mypy clean on changed files; 3-10 mutants killed; task-file section complete.
+
+### Fix round 1 report
+
+**F1 (P2) JSON delimiters counted as quotes.**
+- Root cause: `_wholly_quoted` read the raw characters around the span, so the `"` that delimits a JSON string looked like a user quote pair. Bug class: container syntax mistaken for user content.
+- Fix (`generation_retrieval.py`): `_quote_view(raw, declared_format)` builds the text a user could have quoted, with a source span per character, and `_wholly_quoted(raw, declared_format, item)` runs the old pair logic on it.
+  - JSON: escapes decoded (`\"`, `\\`, `\/`, `\b\f\n\r\t`, `\uXXXX`); every bare `"` becomes `_SYNTAX_MARK` (not a quote, not whitespace).
+  - XML: quotes inside tags, comments and processing instructions (honouring quoted attribute values) become `_SYNTAX_MARK`; text and CDATA quotes stay.
+  - NATURAL_LANGUAGE, TAGS, OPAQUE: the raw text (no syntax quotes; TAGS keeps the quotes the user wrote).
+  - Any other format: fail-closed (nothing is quoted). A span that cuts an escape never maps, so it is not exempt.
+- Sibling sweep (tests in `test_generation_name_numerals.py`): format x quote pair matrix over TAGS, JSON, XML (quoted exempt only by profile, bare, mismatched) and natural language; JSON `{"entity": "cap", "identity": "Nike"}`, `{"identity": "Elon Musk"}`, partial and unmatched user quotes (capped); `{"identity": "\"SOUP\""}`, curly, guillemet, corner and `“..”` values (exempt); `\\` before a delimiter; XML attribute (both quote styles), comment, instruction, `>` inside an attribute; CDATA; unknown format; spans cutting escapes. The brief's `{"sign": ...}` key is `needs_review` in the real builder (untrusted, already capped `ledger_untrusted`), so tests use the `identity` key.
+- Residual (fail-closed): an XML entity (`&quot;SOUP&quot;`) is not decoded, so it caps.
+
+**F2 (P2) `name_key` merged distinct numerals.**
+- Root cause: the key dropped every space and hyphen, including one between digits. Bug class: normalisation that equates distinct identifiers.
+- Fix (`knowledge_name_match.py`): the ASCII digit runs of the raw text must equal those of the key (catches "Route 1-10", "Area 5-1", "Boeing 7 47", "Highway 1 10", and a nonspacing mark the fold removes between digits); two numeral tokens (a digit run or a Roman token of I, V, X, L) never meet across a dropped space or hyphen ("Louis X IV", "Henry V III", "Route 1 V"). Other separators (dots, slashes, every Unicode dash or space, zero-width, soft hyphen) already failed the allowlist and are now pinned for digit-separator-digit.
+- Tests: 23 no-key pins, key pins ("Route 110", "Area 51", "Boeing 747" keep theirs), pair pins, and two Hypothesis properties with an oracle that uses neither `digit_runs` nor a regex: (1) text pairs differing by inserted separators or marks never share a key unless their digit sequences agree; (2) a key keeps the digit sequence of its text.
+
+**Decision 380 (user: "OK, cho phép như đề xuất").**
+- Rule change: a cardinal number word or Roman numeral (range I-LXXXIX) in NAME form (gate rules N1-N3) is a name numeral under `name_numerals: record_match`:
+  - it is waived only if the ENTITY text has a `name-key-v1` key; the keyword then carries that key (`NumberWaiver.named`, `name_keys`), the request is v2, and the keyword counts as matched only when the service echoes the key for an approved, active label or alias; otherwise it is text-only and capped `query_unsupported`;
+  - an IDENTITY with exactly the ENTITY span and `depends_on == (entity,)` no longer vetoes it (`_SenseScope.contains(naming=True)`), so V14-style "Henry VIII" typing works.
+- Unchanged: counting phrases ("Henry VIII horses", "three kings", "VIII apples", "Two dogs", "dog two"), lower-case or mixed-case Roman ("Henry viii", "Henry Viii", all-capitals prompt), the kinship form ("ba tôi" stays requested and unkeyed), R-239 outside the name position, single-letter or out-of-range Roman tokens ("Henry I", "Prince V", "Mix tape", "Civil war", "Dim sum" are plain words), Unicode Roman code points U+2160-217F (no key, refused), mixed scripts and lookalikes (Cyrillic or Greek I, fullwidth H, NBSP, ZWSP).
+- `name_numerals: refuse` keeps the exact pre-380 behaviour (no key, no naming IDENTITY), because it is the setting for knowledge services that take only v1 requests.
+- `name-key-v1` is amended in place: the key no longer needs a digit (labels such as "Henry VIII" need one); the unreleased branch has no shipped bytes. The server still checks fixpoint and containment in the compacted query.
+- `GenerationKeyword`: a name key needs waived digits or waived number words; waived digits still need a key.
+- Choices logged as **PM decision pending user review** (conservative, reversible): (1) `refuse` stays legacy; (2) a plain-ENTITY name numeral ("Henry VIII" with no IDENTITY) is record-gated too, otherwise the planner's typing would bypass the gate; (3) an ENTITY in name form whose text has no key (an apostrophe, "O'Neil VIII") is refused and capped under `record_match`.
+
+**F3 (P3)** `check_identity_unreferenced` returns True (cap) when `ledger.original_prompt_sha256 != original.sha256` and the ledger has an identity (test `test_p4_caps_a_ledger_bound_to_another_prompt`).
+**F4 (P3)** JSON-quoted P4 tests (above); digit-separator-digit in the properties (F2). The existing fixpoint property now also pins digit-free keys. **F5** nothing.
+
+**Tests changed:** `test_generation_name_identity.py` (digit-free keys, server row, the number-word test now under `refuse`, `wholly_quoted` takes the format); new `test_generation_name_numerals.py` (172 tests).
+
+**Configuration audit delta:** no new user choice and no new key. `name_numerals` now also governs name numerals (documented in the keyword module and gate docstrings). Override test: `test_refuse_mode_keeps_the_pre_380_behaviour` and the existing `test_refuse_mode_keeps_every_digit_a_numeral_refusal`; refusal tests unchanged (`test_generation_retrieval_config.py`). Docs at acceptance: `docs/retrieval.md` (name numerals, `refuse` meaning), the keyword-gate doc (rule 4 and 5), `implementation-notes.md`, decision 380 provenance.
+
+**Literals (new, changed path):** `_DIGIT_RUN`, `_SEPARATOR_RUN`, `_NUMERAL_TOKEN` (`knowledge_name_match.py`) safety-bound (the numerals a key must keep apart; I V X L is the gate's range); `_SYNTAX_MARK` safety-bound; `_JSON_ESCAPES`, `_HEX_DIGITS` protocol-bound (RFC 8259); no `configurable` or `defect` literal.
+
+**Residuals (nonblocking):** the server accepts any fixpoint key contained in the compacted query (a defective client could send a shorter key; it only narrows candidates); worded numerals joined across a separator ("Four Teen" = "Fourteen") are not merged-guarded because the number-word table is gate-side and per language; the key folds diacritics, so "anh Ba" and "anh Bà" share a key; XML entities cap.
+
+**Targeted mutants (decision 110; scratch copy, the two focused test files, one worker; baseline 340 passed).** 10 of 10 killed:
+
+| # | Mutant | Result |
+|---|---|---|
+| M1 | `name_key`: digit-run integrity off | KILLED |
+| M2 | `name_key`: numeral adjacency off | KILLED |
+| M3 | `number_waiver`: name form needs no key | KILLED |
+| M4 | `number_waiver`: naming IDENTITY still vetoes | KILLED |
+| M5 | JSON quote view: delimiters count as quotes | KILLED |
+| M6 | XML quote view: tag quotes count as quotes | KILLED |
+| M7 | P4: prompt digest not re-checked | KILLED (first pattern matched twice; rerun with a unique pattern) |
+| M8 | waiver never marked `named` | KILLED |
+| M9 | quote view: unknown format read as plain text | KILLED |
+| M10 | `refuse` mode lifts name form like `record_match` | KILLED |
+
+**Checks (final bytes, one run each).**
+- `ruff format --check` (7 changed files): already formatted. `ruff check`: All checks passed.
+- `mypy` (7 changed files, `MYPYPATH=src`): 0 errors in the 7 changed files. The run follows imports and reports 193 errors in 12 other files (for example `generation_pipeline_doubles.py`, `test_generation_retrieval.py:164`, `test_generation_pipeline_failures.py`), none touched by this round.
+- pytest through the limiter, 12 files (`test_generation_name_numerals`, `_name_identity`, `_keyword_scripts`, `_negation_ledger`, `_number_sense`, `_index_heads`, `_retrieval`, `_retrieval_attacks`, `_retrieval_config`, `test_planner_contract_v3`, `test_requirement_planner`, `test_generation_correction_stage`): **1410 passed in 57.46s**.
+- `not_run`: full suite (CI is canonical), `test_auto_reference_client.py` and the `test_generation_pipeline*` files (no changed code path; not rerun), live knowledge service, GPU and paid calls, GitHub Actions.
+
+**Handoff.**
+- *Current status:* F1, F2, F3, F4 and decision 380 are implemented and tested in the worktree; nothing is committed (no git writes).
+- *What was already done:* the code and tests above; this section; scratch under `.tmp/r3-name-identity-fix1/` deleted.
+- *What the next agent must do:* re-review the delta only (the listed findings and the changed lines); the PM updates the acceptance docs named in the configuration audit delta, records decision 380 provenance, and answers the three "PM decision pending user review" choices.
+- *What must not be repeated:* the mutant run, the ruff/mypy run and the 1410-test run on these bytes.
+
+## AUTO PROGRESS 2026-10-15T20:53:05+07:00 (PreCompact, trigger=auto)
 Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
 - git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-name-identity):
   - `## r3-name-identity-20261015`
-  - `M configs/dev.yaml`
-  - `M configs/evaluation/r3-gen-8gb-correction.example.yaml`
-  - `M configs/evaluation/r3-gen-8gb.example.yaml`
-  - `M configs/external-sglang-qwen-image-2-1.example.yaml`
-  - `M configs/linux-h200.yaml`
-  - `M configs/qwen-image-2-1.example.yaml`
-  - `M src/image_correction/auto_reference_client.py`
-  - `M src/image_correction/config.py`
   - `M src/image_correction/generation_keyword_gate.py`
   - `M src/image_correction/generation_keywords.py`
-  - `M src/image_correction/generation_pipeline.py`
   - `M src/image_correction/generation_references.py`
   - `M src/image_correction/generation_retrieval.py`
-  - `M src/image_correction/knowledge_auto_bundles.py`
-  - `... 14 more lines`
-- last changed files: `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-name-identity\tests\unit\test_generation_name_identity.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-name-identity\.tmp\r3-name-identity\probe_p4.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-name-identity\tests\support\config_effect_allowlist.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-name-identity\tasks\R3_NAME_IDENTITY_TASK.md`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-name-identity\src\image_correction\generation_pipeline.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-name-identity\src\image_correction\generation_retrieval.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-name-identity\tests\config_factories.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-name-identity\configs\qwen-image-2-1.example.yaml`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-name-identity\configs\linux-h200.yaml`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-name-identity\configs\evaluation\r3-gen-8gb.example.yaml`
-- last assistant text: Now the runtime system text in 'requirement_planner.py'.
+  - `M src/image_correction/knowledge_name_match.py`
+  - `M tasks/R3_NAME_IDENTITY_TASK.md`
+  - `M tests/unit/test_generation_name_identity.py`
+  - `?? tasks/R3_NAME_IDENTITY_REVIEW.md`
+  - `?? tests/unit/test_generation_name_numerals.py`
+- last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-name-identity/.tmp/r3-name-identity-fix1/run_mutants.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-name-identity/tasks/R3_NAME_IDENTITY_TASK.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-name-identity/tests/unit/test_generation_name_numerals.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-name-identity/src/image_correction/generation_retrieval.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-name-identity/src/image_correction/generation_references.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-name-identity/.tmp/r3-name-identity-fix1/probe_json.py`
+- last assistant text: All 10 mutants are killed. Now the wider affected-test run, once.

@@ -23,6 +23,7 @@ text-only evidence with its reason, never a partial or guessed reference.
 
 from __future__ import annotations
 
+import bisect
 import hashlib
 import re
 import unicodedata
@@ -83,7 +84,7 @@ from image_correction.knowledge_auto_bundles import (
 )
 from image_correction.knowledge_contracts import canonical_json_bytes
 from image_correction.language_tables import active_keyword_gate_tables
-from image_correction.prompts import PromptEnvelope, PromptRole
+from image_correction.prompts import PromptEnvelope, PromptFormat, PromptRole
 from image_correction.reference_prompt_compiler import reference_subject
 from image_correction.requirement_ledger import LedgerRequirement, RequirementLedger
 from image_correction.requirement_planner import (
@@ -121,6 +122,15 @@ IDENTITY_UNREFERENCED = "identity_unreferenced"
 # guillemets, CJK corner brackets); a mismatched pair is not a quote.
 _QUOTE_PAIRS: Mapping[str, str] = MappingProxyType({'"': '"', "“": "”", "«": "»", "「": "」"})
 _QUOTE_CHARACTERS = frozenset(_QUOTE_PAIRS) | frozenset(_QUOTE_PAIRS.values())
+# Safety-bound: stands for a syntax quote (a JSON string delimiter, a quote inside an XML tag)
+# in the quote view; it is neither a quote character nor whitespace.
+_SYNTAX_MARK = "\x00"
+# Protocol-bound: the JSON string escapes (RFC 8259) the quote view decodes; ``\uXXXX`` is
+# decoded separately. A control escape reads as a space.
+_JSON_ESCAPES: Mapping[str, str] = MappingProxyType(
+    {'"': '"', "\\": "\\", "/": "/", "b": " ", "f": " ", "n": " ", "r": " ", "t": " "}
+)
+_HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
 
 
 class GenerationRetrievalDisabledError(RuntimeError):
@@ -801,6 +811,9 @@ def check_identity_unreferenced(
     identities = [item for item in ledger.requirements if item.kind is RequirementKind.IDENTITY]
     if not identities:
         return False
+    if ledger.original_prompt_sha256 != original.sha256:
+        # The spans below index ``original``; a ledger of another prompt proves nothing.
+        return True
     try:
         negative = ledger_negative_scope(ledger, original=original)
     except NegationScopeUnprovenError:
@@ -810,7 +823,9 @@ def check_identity_unreferenced(
     for item in identities:
         if item.id in negative:
             continue
-        if settings.quoted_identity_exempt and _wholly_quoted(original.raw_content, item):
+        if settings.quoted_identity_exempt and _wholly_quoted(
+            original.raw_content, original.declared_format, item
+        ):
             continue
         entities = {
             target for target in item.depends_on if kinds.get(target) is RequirementKind.ENTITY
@@ -820,23 +835,117 @@ def check_identity_unreferenced(
     return False
 
 
-def _wholly_quoted(raw: str, item: LedgerRequirement) -> bool:
-    """Whether the requirement's exact span is the inside of one matched quote pair, with or
-    without the quotes in the span; a straight ``"`` opens only at an even count."""
+def _json_quote_view(raw: str) -> tuple[str, list[int], list[int]]:
+    """The user's text of a JSON prompt: escapes decoded, every bare ``"`` (a string
+    delimiter) replaced by ``_SYNTAX_MARK``; an escaped ``\\"`` stays a user quote."""
+
+    chars: list[str] = []
+    starts: list[int] = []
+    ends: list[int] = []
+    index = 0
+    while index < len(raw):
+        char, width = raw[index], 1
+        if char == '"':
+            char = _SYNTAX_MARK
+        elif char == "\\" and index + 1 < len(raw):
+            code = raw[index + 1]
+            digits = raw[index + 2 : index + 6]
+            if code == "u" and len(digits) == 4 and _HEX_DIGITS.issuperset(digits):
+                char, width = chr(int(digits, 16)), 6
+            elif code in _JSON_ESCAPES:
+                char, width = _JSON_ESCAPES[code], 2
+        chars.append(char)
+        starts.append(index)
+        ends.append(index + width)
+        index += width
+    return "".join(chars), starts, ends
+
+
+def _xml_markup_end(raw: str, index: int) -> int:
+    """The last index of the tag, comment or instruction that opens at ``index``."""
+
+    for opener, terminator in (("<!--", "-->"), ("<?", "?>")):
+        if raw.startswith(opener, index):
+            close = raw.find(terminator, index)
+            return len(raw) - 1 if close < 0 else close + len(terminator) - 1
+    delimiter = ""
+    for position in range(index + 1, len(raw)):
+        char = raw[position]
+        if delimiter:
+            delimiter = "" if char == delimiter else delimiter
+        elif char in "\"'":
+            delimiter = char
+        elif char == ">":
+            return position
+    return len(raw) - 1
+
+
+def _xml_quote_view(raw: str) -> str:
+    """An XML prompt with every quote inside a tag, comment or instruction (attribute
+    delimiters and values) replaced by ``_SYNTAX_MARK``; text and CDATA quotes stay."""
+
+    chars = list(raw)
+    index = 0
+    while index < len(raw):
+        if raw[index] != "<":
+            index += 1
+        elif raw.startswith("<![CDATA[", index):
+            close = raw.find("]]>", index)
+            index = len(raw) if close < 0 else close + 3
+        else:
+            stop = _xml_markup_end(raw, index)
+            for position in range(index, stop + 1):
+                if raw[position] in _QUOTE_CHARACTERS:
+                    chars[position] = _SYNTAX_MARK
+            index = stop + 1
+    return "".join(chars)
+
+
+def _quote_view(raw: str, declared_format: PromptFormat) -> tuple[str, list[int], list[int]] | None:
+    """The text a user could have quoted, with the source span of every character, or None
+    for a format this check does not know (fail-closed: nothing is quoted).
+
+    Only user quotation counts: a JSON string delimiter or a quote inside an XML tag is
+    syntax, not a quote of the text between (R3-NAME-IDENTITY fix round 1, F1). Natural
+    language, tags and opaque text carry no syntax quote. An XML entity (``&quot;``) is
+    not decoded, so such text caps.
+    """
+
+    if declared_format is PromptFormat.JSON:
+        return _json_quote_view(raw)
+    if declared_format is PromptFormat.XML:
+        text = _xml_quote_view(raw)
+    elif declared_format in {PromptFormat.NATURAL_LANGUAGE, PromptFormat.TAGS, PromptFormat.OPAQUE}:
+        text = raw
+    else:
+        return None
+    return text, list(range(len(raw))), list(range(1, len(raw) + 1))
+
+
+def _wholly_quoted(raw: str, declared_format: PromptFormat, item: LedgerRequirement) -> bool:
+    """Whether the requirement's exact span is the inside of one matched quote pair of the
+    user's text, with or without the quotes in the span; a straight ``"`` opens only at an
+    even count. Syntax quotes of the declared format never count (``_quote_view``)."""
 
     start, end = item.source.start, item.source.end
-    if start is None or end is None:
+    view = _quote_view(raw, declared_format)
+    if start is None or end is None or view is None:
         return False
-    for opener, closer in ((start, end - 1), (start - 1, end)):
-        if opener < 0 or closer >= len(raw) or closer - opener < 2:
+    text, starts, ends = view
+    low = bisect.bisect_left(starts, start)
+    high = bisect.bisect_left(ends, end) + 1
+    if low >= len(starts) or starts[low] != start or high > len(ends) or ends[high - 1] != end:
+        return False
+    for opener, closer in ((low, high - 1), (low - 1, high)):
+        if opener < 0 or closer >= len(text) or closer - opener < 2:
             continue
-        mark = raw[opener]
-        inner = raw[opener + 1 : closer]
+        mark = text[opener]
+        inner = text[opener + 1 : closer]
         if (
-            _QUOTE_PAIRS.get(mark) == raw[closer]
+            _QUOTE_PAIRS.get(mark) == text[closer]
             and inner.strip()
             and not _QUOTE_CHARACTERS.intersection(inner)
-            and (mark != '"' or raw.count('"', 0, opener) % 2 == 0)
+            and (mark != '"' or text.count('"', 0, opener) % 2 == 0)
         ):
             return True
     return False

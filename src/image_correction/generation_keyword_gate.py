@@ -45,6 +45,10 @@ roster subject):
    VIII", "anh Ba") or in the closed Vietnamese kinship form ("ba tôi", "ba của em"), not
    in a counting or index position. Rules 1 and 2 are never lifted. A Roman numeral spelled
    with a mark ("VIIÌ") is a numeral token that no sense can waive (``_marked_roman``).
+   Decision 380: a name-form token is also a name numeral. Under ``record_match`` the
+   keyword then carries the ``name-key-v1`` key like rule 5 (``NumberWaiver.named``), so the
+   knowledge service must match the whole name to an approved label; the kinship form is no
+   name and stays unkeyed.
    The veto is a cross-check of the ledger, not a classifier: when the ledger binds a
    count as one ENTITY with no COUNT, the forms it still admits are listed in
    ``tasks/R3_R239_HARDEN_TASK.md`` (residuals R-6, R-8, R-10, R-19); the index-head vocabulary is
@@ -570,13 +574,18 @@ class NumberWaiver:
     waived tokens; ``words`` holds their skeletons and is read only where no offsets
     exist: the normalized query and the roster subject (the same ENTITY text). Only a
     cardinal number word or a Roman numeral is ever waived; every other refusal stands.
+    ``named`` (decision 380) says a waived token sits in name form under ``record_match``,
+    so the keyword must carry a name key and be matched to an approved label.
     """
 
     spans: tuple[frozenset[tuple[int, int]], ...]
     words: frozenset[str]
+    named: bool = False
 
     def __post_init__(self) -> None:
         _check_waiver(self.spans, self.words)
+        if type(self.named) is not bool:
+            raise TypeError("named must be a boolean")
 
 
 @dataclass(frozen=True, slots=True)
@@ -1652,7 +1661,21 @@ def number_in_name_position(
     entity: tuple[int, int],
     segment: tuple[int, int],
 ) -> bool:
-    """The deterministic R-239 veto: True only when ``raw[start:end]`` is not a count.
+    """The deterministic R-239 veto: True only when ``raw[start:end]`` is not a count
+    (``number_position_form`` names which form admitted it)."""
+
+    return number_position_form(raw, start, end, entity=entity, segment=segment) is not None
+
+
+def number_position_form(
+    raw: str,
+    start: int,
+    end: int,
+    *,
+    entity: tuple[int, int],
+    segment: tuple[int, int],
+) -> Literal["name", "kinship"] | None:
+    """The form in which ``raw[start:end]`` is not a count, or None when it may be one.
 
     An allowlist of two shapes, read on the authoritative prompt (never on a slice). Both
     need rules 1 and 2, then exactly one of the name form (N) or the kinship form (K):
@@ -1690,9 +1713,9 @@ def number_in_name_position(
     low, high = segment
     first, last = entity
     if not (0 <= low <= first <= start < end <= last <= high <= len(raw)):
-        return False
+        return None
     if any(_cuts_a_word(raw, position) for position in (first, start, end, last)):
-        return False
+        return None
     text = raw[low:high]
     words = [item for item in _tokens(text) if item.kind == "word"]
     found = [
@@ -1701,18 +1724,20 @@ def number_in_name_position(
         if (item.start + low, item.end + low) == (start, end)
     ]
     if len(found) != 1:
-        return False
+        return None
     for view in _views(text):
         view_words = [item for item in view if item.kind == "word"]
         for position, item in enumerate(view_words):
             if (item.start + low, item.end + low) != (start, end):
                 continue
             if _veto_scope(view_words, position):
-                return False
+                return None
     (index,) = found
     if _closes_clause(raw, end, high):
-        return _name_form(raw, words, index, low=low, first=first, text=text)
-    return _kinship_form(raw, words, index, low=low, high=high, entity=entity)
+        return "name" if _name_form(raw, words, index, low=low, first=first, text=text) else None
+    return (
+        "kinship" if _kinship_form(raw, words, index, low=low, high=high, entity=entity) else None
+    )
 
 
 def _cuts_a_word(raw: str, position: int) -> bool:
@@ -1876,6 +1901,7 @@ __all__ = [
     "generation_subject_refusal",
     "keyword_refusal",
     "number_in_name_position",
+    "number_position_form",
     "number_tokens",
     "skeleton_text",
 ]

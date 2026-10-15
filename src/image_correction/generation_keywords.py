@@ -52,6 +52,15 @@ Name digits (P3, decision 355): with ``name_numerals`` ``record_match``,
 key; the keyword carries that key and the knowledge service must match it exactly to an
 approved label or alias, else the keyword is capped ``query_unsupported``.
 
+Name numerals (decision 380): under ``record_match`` a number word or Roman numeral that
+rule e admits in NAME form ("Henry VIII", "Louis XIV", "Elizabeth II", "Apollo Eleven") is
+treated like a name digit: it is lifted only when the ENTITY text has a ``name-key-v1`` key
+(that key then rides on the keyword and the service must match it, else the keyword is
+capped), and an IDENTITY naming exactly the ENTITY no longer vetoes it. The kinship form is
+no name and stays unkeyed. Under ``refuse`` nothing changes from R-239 (no key, no naming
+IDENTITY), so a deployment whose knowledge service takes only v1 requests keeps its
+behaviour.
+
 The correction path keeps ``auto_reference_keywords`` and its closed vocabulary unchanged;
 this module reuses that module's span merging and COUNT rule without editing it.
 """
@@ -84,7 +93,7 @@ from image_correction.generation_keyword_gate import (
     digit_in_name_position,
     digit_runs,
     keyword_refusal,
-    number_in_name_position,
+    number_position_form,
     number_tokens,
 )
 from image_correction.generation_planning import is_trusted_generation_ledger
@@ -496,12 +505,17 @@ def number_waiver(
     spans: tuple[tuple[int, int], ...],
     segments: tuple[tuple[int, int], ...],
     negative: frozenset[str],
+    record_match: bool = False,
+    key: str | None = None,
 ) -> NumberWaiver | None:
     """The number words of ``entity``'s query whose ledger sense is proven (rules a-e).
 
     ``spans`` are the query's raw spans in ``original``; ``segments`` the planner segment
     bounds. Returns None when nothing is waived, so the gate refuses every number word.
     Trust and the prompt digest are checked again here, so no caller can skip them.
+    With ``record_match`` (decision 380) a token in name form is waived only when ``key``,
+    the ENTITY's ``name-key-v1`` key, exists, an IDENTITY naming exactly the ENTITY does not
+    veto it, and the waiver is ``named`` (the keyword must then be matched to a label).
     """
 
     scope = _sense_scope(
@@ -515,10 +529,20 @@ def number_waiver(
         for start, end, skeleton in number_tokens(raw[scope.segment[0] : scope.segment[1]])
     }
 
+    name_formed: set[str] = set()
+
     def proven(start: int, end: int, skeleton: str) -> bool:
-        if (start, end, skeleton) not in whole or not scope.contains(start, end):
+        if (start, end, skeleton) not in whole:
             return False
-        return number_in_name_position(raw, start, end, entity=scope.entity, segment=scope.segment)
+        form = number_position_form(raw, start, end, entity=scope.entity, segment=scope.segment)
+        if form is None:
+            return False
+        if form == "name" and record_match:
+            if key is None or not scope.contains(start, end, naming=True):
+                return False
+            name_formed.add(skeleton)
+            return True
+        return scope.contains(start, end)
 
     waived: list[frozenset[tuple[int, int]]] = []
     words: set[str] = set()
@@ -546,7 +570,9 @@ def number_waiver(
     words -= refused
     if not words:
         return None
-    return NumberWaiver(spans=tuple(waived), words=frozenset(words))
+    return NumberWaiver(
+        spans=tuple(waived), words=frozenset(words), named=bool(name_formed & words)
+    )
 
 
 def name_digit_waiver(
@@ -663,8 +689,18 @@ def extract_generation_keywords(
         waiver: NumberWaiver | None = None
         lift: CueWaiver | None = None
         named: tuple[NameDigitWaiver, str] | None = None
+        entity_key: str | None = None
         if reason is None:
             if query.spans:
+                if (
+                    name_numerals == "record_match"
+                    and entity.source.start is not None
+                    and entity.source.end is not None
+                ):
+                    entity_key = name_key(raw[entity.source.start : entity.source.end])
+                    if entity_key is not None and entity_key not in compact_name_text(query.text):
+                        # The service refuses a key its query does not hold; keep the refusal.
+                        entity_key = None
                 waiver = number_waiver(
                     ledger,
                     entity,
@@ -672,6 +708,8 @@ def extract_generation_keywords(
                     spans=query.spans,
                     segments=segment_bounds,
                     negative=negative,
+                    record_match=name_numerals == "record_match",
+                    key=entity_key,
                 )
                 lift = _cue_waiver(raw, spans=query.spans, segments=segment_bounds, account=account)
                 if name_numerals == "record_match":
@@ -713,6 +751,8 @@ def extract_generation_keywords(
         if status == "request" and named is not None:
             waived_digits[entity.id] = named[0].words
             name_keys[entity.id] = named[1]
+        elif status == "request" and waiver is not None and waiver.named and entity_key:
+            name_keys[entity.id] = entity_key
         candidates.append(
             KeywordCandidate(
                 keyword_id=f"K{len(candidates) + 1}",

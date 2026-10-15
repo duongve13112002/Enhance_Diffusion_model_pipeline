@@ -77,7 +77,7 @@ from image_correction.knowledge_name_match import (
     concept_name_keys,
     name_key,
 )
-from image_correction.prompts import PromptEnvelope
+from image_correction.prompts import PromptEnvelope, PromptFormat
 from image_correction.requirement_ledger import RequirementLedger
 from tests.config_factories import generation_acceptance_payload
 from tests.unit.auto_reference_doubles import JOB_ID, Ref, _concept_evidence
@@ -136,7 +136,6 @@ def test_eth_never_folds_to_d() -> None:
 @pytest.mark.parametrize(
     "text",
     [
-        "Landmark",  # no digit
         "81",  # no letter
         "Landmark #81",
         "Landmark 8.1",
@@ -174,7 +173,7 @@ def test_name_key_pins_unicode_spaces_and_dashes(separator: str) -> None:
 def test_concept_name_keys_read_only_active_concept_labels_and_aliases() -> None:
     active = Ref("lm-1", concept_labels=("Landmark 81", "Vincom-81", "Bitexco Tower"))
     document = json.dumps({"evidence": [*_concept_evidence(active), {"subject": {"x": 1}}]})
-    assert concept_name_keys(document) == {"landmark81", "vincom81"}
+    assert concept_name_keys(document) == {"landmark81", "vincom81", "bitexcotower"}
     retired = Ref("lm-2", concept_labels=("Landmark 81",), concept_state="withdrawn")
     assert concept_name_keys(json.dumps({"evidence": _concept_evidence(retired)})) == set()
     assert concept_name_keys(json.dumps({"evidence": []})) == set()
@@ -204,7 +203,7 @@ def test_name_key_is_an_ascii_digit_fixpoint_property(text: str) -> None:
     assert name_key(key) == key
     assert " " not in key and "-" not in key
     digits = [char for char in key if unicodedata.numeric(char, None) is not None]
-    assert digits and all(char in "0123456789" for char in digits)
+    assert all(char in "0123456789" for char in digits)
     assert any(unicodedata.category(char).startswith("L") for char in key)
     categories = [unicodedata.category(char) for char in key]
     assert "Me" not in categories and not categories[0].startswith("M")
@@ -371,10 +370,13 @@ def test_an_identity_over_the_digit_alone_still_vetoes_the_name() -> None:
     assert all(item.name_key is None for item in keyword_set.keywords)
 
 
-def test_number_words_still_refuse_an_identity_on_the_name() -> None:
-    # R-239 rule c is unchanged: only P3 name digits admit the naming IDENTITY.
+def test_number_words_refuse_an_identity_on_the_name_under_refuse_mode() -> None:
+    # R-239 rule c is unchanged under ``refuse``; ``record_match`` admits the naming
+    # IDENTITY for name numerals (decision 380, test_generation_name_numerals.py).
     keyword_set = _prose_set(
-        "Henry VIII.", [("entity", "Henry VIII", None), ("identity", "Henry VIII", [0])]
+        "Henry VIII.",
+        [("entity", "Henry VIII", None), ("identity", "Henry VIII", [0])],
+        name_numerals="refuse",
     )
     assert not keyword_set.requested
 
@@ -635,7 +637,7 @@ def test_a_v1_request_with_a_name_key_is_refused() -> None:
     ("query", "key", "code"),
     [
         ("Landmark 81", "Landmark81", "name_key_invalid"),  # not a fixpoint
-        ("Landmark 81", "landmark", "name_key_invalid"),  # no digit
+        ("Landmark 81", "81", "name_key_invalid"),  # no letter
         ("Landmark 81", "landmark82", "name_key_not_in_query"),
         ("cat", "landmark81", "name_key_not_in_query"),
     ],
@@ -764,7 +766,7 @@ def test_wholly_quoted_needs_one_matched_pair_around_the_exact_span(
 ) -> None:
     start = raw.index(excerpt, 4)
     item = SimpleNamespace(source=SimpleNamespace(start=start, end=start + len(excerpt)))
-    assert wholly_quoted(raw, item) is quoted  # type: ignore[arg-type]
+    assert wholly_quoted(raw, PromptFormat.NATURAL_LANGUAGE, item) is quoted  # type: ignore[arg-type]
 
 
 def test_a_quoted_identity_is_exempt_only_when_the_profile_says_so() -> None:
