@@ -26,6 +26,10 @@ No pipeline run has been made on this set.
     - P8 and P17 must compare against the source. Source text must survive outside the permitted change.
     - Only new text is a leak.
     - P18 removes a mark only when the prompt asks for it.
+- **Image sizes (decisions 346, 347, 349):**
+  - The main edit image keeps its size by default, or follows an optional long-side limit.
+  - References have their own optional long-side limit: default None, shrink only, one profile value for generation and edit and for both KB and user references. It is applied after the subject crop.
+  - A reference or source too large for the hardware refuses the job. There is no automatic shrink.
 - **Real-use behaviour:** R-260 (decision 342). Ambiguous edits are decided from reference knowledge (decision 341).
 
 ## 2. Traps in the set (PM inspection [I])
