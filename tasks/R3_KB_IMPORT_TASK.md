@@ -362,3 +362,36 @@ Retained literals in the changed path:
 ### not_run
 
 - Full suite: worktree rule (CI is canonical). Frontend tests: no frontend change. Hypothesis `explore` profile: no parser or grammar change in this round.
+
+## Integration round (merge `0ecdac8b` of batch head `01af57fc`)
+
+### Failures fixed
+
+- Class: a new module imported by the correction path is missing from the hashed evidence manifests (`test_evidence_hash_scopes.py`, 15 cases). The branch adds two modules: `rights_classes.py` is in every top-scope closure, and `knowledge_infor_import.py` is reached only by the curator CLI (in no closure). `rights_classes.py` was added to `flux2_private_http.IMPLEMENTATION_FILES`, `gemini_reference_smoke.IMPLEMENTATION_FILES`, `images_edit_served_evidence.MICRO_BATCH_IMPLEMENTATION_FILES` (capacity-one and global-edit derive from it) and `qwen21_qualification.HTTP_IMPLEMENTATION_FILES`. The direct-import scopes (`gemini_smoke`, `embedding_live_smoke`) list `config.py` but not its imports, by design; they are unchanged.
+- Broad delta set (LESSONS line 27) plus KB and every `configs/*.yaml` sweep, 122 files, limiter `-n 2`: 12490 passed, 60 failed, 50 errors. Triage:
+  - 95 were transient `0xC0000142` (`STATUS_DLL_INIT_FAILED`) subprocess launches under load: bash, git, python, and `icacls` behind the PIN `.secrets` refusal. Rerunning those 8 files alone: 464 passed, 1 failed (baseline `test_driver_import_chokepoint`).
+  - Baseline: `test_missing_object_placement` (11), `test_vlm_diagnostic_config` (1), `test_driver_import_chokepoint` (1), `test_image_generation[True]` (1).
+  - `test_image_generation[False]` has the same cause as the baseline `[True]`: `scripts/qwen21_generation_smoke.py` reads `args.preflight_profile`, which the test namespace lacks. The branch changes neither file; this is a batch-head defect, not fixed here.
+
+### Evidence scopes whose hash changes (dev requalifies FLUX.2 only, decision 280)
+
+| Scope | Why | Recorded evidence now stale |
+|---|---|---|
+| flux-http, served, capacity-one, flux-global-edit, gemini-reference, qwen-http | closure gains `rights_classes.py`; 10 hashed modules changed, plus the 4 manifest modules | every `flux2-http-qualification.json`, `images-edit-qualification.json` (FLUX, Qwen, SDXL), `gemini-reference-influence.json`, `qwen21-http-qualification.json` under `runs/` |
+| qwen-base, qwen-service | hash `qwen21_qualification.py`, which holds the HTTP list | every `qwen21-qualification.json`, `qwen21-service-concurrency.json` |
+| embedding-live-smoke, gemini-smoke | hash `config.py` (+ `knowledge_runtime.py` for embedding) | every `embedding-live-smoke-v3.json`; Gemini smoke reports |
+| flux-base, flux-service, sdxl-base, sdxl-service | no changed file | unchanged |
+
+### Ignored local profiles (main checkout)
+
+All 135 `configs/**/*.local.yaml` runtime profiles have `knowledge.index` and none declares the three keys now required: `lexical_form` (dev value `unicode61_v1`), `lexical_column_weights` (keys equal the form's columns, each 0.01-100) and `rights_class_uses` (`{}` for none). `text_projection` was already required. No local curator profile exists; a new one needs `rights_classes` and `infor_import`.
+
+### Checks
+
+- `ruff format --check` on the 4 changed modules: "4 files already formatted"; `ruff check`: "All checks passed!"; mypy: "Success: no issues found in 4 source files".
+- Docs (decision 113, at acceptance): `configs/README.md` (required `knowledge.index` keys; curator import profile entry). `docs/knowledge-platform.md` and `docs/retrieval.md` were already current from fix round 1; the notes index was not touched.
+
+### not_run
+
+- Mutants: the change is a manifest list entry, which `test_closure_equality_rejects_mutated_manifest` already mutates (drop/add per scope).
+- Full suite: worktree rule; Ubuntu CI is canonical.

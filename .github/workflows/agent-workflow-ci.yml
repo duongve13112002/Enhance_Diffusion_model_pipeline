@@ -1,0 +1,74 @@
+name: Agent workflow guard checks
+
+# R3-GUARD-HOOKS (decisions 352, 353): Ruff, the guard-hook tests and the EOL lint, Ubuntu only and only
+# when the agent tooling changes (Actions quota, decisions 270/277).
+on:
+  push:
+    branches: [main]
+    paths:
+      - "tools/agent-workflow/**"
+      - ".claude/**"
+      - ".gitattributes"
+      - ".github/workflows/agent-workflow-ci.yml"
+  pull_request:
+    paths:
+      - "tools/agent-workflow/**"
+      - ".claude/**"
+      - ".gitattributes"
+      - ".github/workflows/agent-workflow-ci.yml"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  guard-hooks:
+    name: ubuntu-24.04 / Python 3.12 / guard hooks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      PIP_REQUIRE_VIRTUALENV: "1"
+      PYTHONNOUSERSITE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1, Node 24
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0, Node 24
+        with:
+          python-version: "3.12"
+      - name: Install the pinned test tools
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path .cache/pip,.tmp | Out-Null
+          $env:TEMP = (Resolve-Path .tmp).Path
+          $env:TMP = $env:TEMP
+          $env:PIP_CACHE_DIR = (Resolve-Path .cache/pip).Path
+          python -m venv .venv
+          # Only the test tools, at the versions pinned in requirements-dev.txt (the single source of the pins);
+          # the hooks use the standard library only.
+          $pins = @(Select-String -LiteralPath requirements-dev.txt -Pattern '^(hypothesis|pytest|pytest-asyncio|pytest-xdist|ruff|sortedcontainers)==' | ForEach-Object { $_.Line })
+          if ($pins.Count -ne 6) { throw "Expected 6 pinned test tools in requirements-dev.txt, found $($pins.Count)" }
+          .venv/bin/python -m pip install --only-binary=:all: @pins
+          exit $LASTEXITCODE
+      - name: Run Ruff
+        shell: pwsh
+        run: |
+          $env:RUFF_CACHE_DIR = ".cache/ruff"
+          .venv/bin/python -m ruff check tools/agent-workflow
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .venv/bin/python -m ruff format --check tools/agent-workflow
+          exit $LASTEXITCODE
+      - name: Run the guard-hook tests
+        shell: pwsh
+        run: |
+          $env:TEMP = (Resolve-Path .tmp).Path
+          $env:TMP = $env:TEMP
+          $tests = "test_tool_guard", "test_tool_monitor", "test_guard_config", "test_guard_settings", "test_eol_check", "test_worker_progress", "test_process_guard", "test_process_guard_consumers" | ForEach-Object { "tools/agent-workflow/tests/$_.py" }
+          .venv/bin/python -m pytest -q -rfE --tb=short -n 2 -p no:cacheprovider @tests
+          exit $LASTEXITCODE
+      - name: Check line endings
+        shell: pwsh
+        run: |
+          .venv/bin/python tools/agent-workflow/eol_check.py
+          exit $LASTEXITCODE
