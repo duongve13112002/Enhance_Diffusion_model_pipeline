@@ -184,12 +184,11 @@ def test_a_zero_quantity_beside_a_marked_word_still_refuses(text: str) -> None:
     assert denial_refusal(text) == ZERO_QUANTITY, text
 
 
-@pytest.mark.parametrize(
-    "text",
-    ["nô lệ", "nó", "nơ đỏ", "nốt", "nở hoa", "nổ", "nợ", "nỗ lực", "nón lá và nô lệ"],
-)
+@pytest.mark.parametrize("text", ["nỗ lực", "nò", "nõ", "nọ hat", "nôt", "nót", "no hat", "nöt"])
 def test_the_core_negator_families_stay_refused(text: str) -> None:
-    # Decision 282g and the PM answer to Q1: "no" and "not" are never exempt.
+    # Decision 282g: "no" and "not" are never exempt as a shape. R3-GATE-NOFAMILY (decision
+    # 385), old: "nô lệ", "nó", "nơ đỏ", "nốt", "nở hoa", "nổ", "nợ" and "nón lá và nô lệ"
+    # refused here; those seven real words are admitted now (test_generation_keyword_gate_nofamily).
     assert denial_refusal(text) == NEGATION_CUE, text
 
 
@@ -378,24 +377,30 @@ def test_the_clause_proof_does_not_trust_a_stray_tone_mark(text: str) -> None:
     assert not clause_negation_proven(text, [])
 
 
-def test_every_marked_syllable_of_the_core_negators_is_refused() -> None:
+def test_every_marked_syllable_of_the_core_negators_is_refused_except_the_closed_list() -> None:
+    # Old: every marked syllable of "no"/"not" refused. Now the seven real words of
+    # ``_NO_FAMILY_WORDS`` are the only exceptions (decision 385).
     for skeleton in ("no", "not"):
         words = _marked_syllables(skeleton)
         assert words
         for word in words:
-            assert denial_refusal(word) == NEGATION_CUE, word
+            if word in gate._NO_FAMILY_WORDS:
+                assert denial_refusal(word) is None, word
+            else:
+                assert denial_refusal(word) == NEGATION_CUE, word
 
 
+# Old: "nô", "nó", "nơ" and "nốt" were cue words; they are on the closed list now (decision 385).
 _EXEMPT_WORDS = ("bàn", "bán", "bản", "bạn", "bẩn", "nón", "nôn", "nõn", "Nón", "BÀN")
+_EXEMPT_WORDS += ("nô", "nó", "nơ", "nốt")
 _PLAIN_WORDS = ("hat", "dog", "lá", "mèo", "chó", "trên", "red", "cat")
 _CUE_WORDS = (
     "no",
     "not",
     "without",
-    "nô",
-    "nó",
-    "nơ",
-    "nốt",
+    "nỗ",
+    "nò",
+    "nôt",
     "không",
     "chưa",
     "đừng",
@@ -451,9 +456,11 @@ def test_a_cue_skeleton_token_is_admitted_only_through_the_allowlist_property(to
     if gate._skeleton(folded) not in _ENGLISH_TABLES:
         return
     assert not folded.isascii(), token
-    assert gate._skeleton(folded) in _ACCENT_EXEMPT_SKELETONS, token
     assert _inventory_spelling(folded), token
     assert vietnamese_syllable(folded), token
+    if folded in gate._NO_FAMILY_WORDS:  # decision 385: the closed list of real words
+        return
+    assert gate._skeleton(folded) in _ACCENT_EXEMPT_SKELETONS, token
     assert folded not in gate._ACCENTED_CUES, token
 
 

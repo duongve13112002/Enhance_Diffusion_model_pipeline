@@ -71,7 +71,9 @@ the other covered languages reuse ``auto_reference_negation`` (``FOREIGN_NEGATOR
 ``chớ`` never refuses ``chó`` (dog); unaccented and non-Vietnamese spellings are matched on
 their ASCII skeleton, except that a marked Vietnamese syllable is no English ``ban``/``non``
 cue (``bàn``, ``nón``; ``_ACCENT_EXEMPT_SKELETONS``), while the core negators ``no``/``not``
-still refuse it (``nơ``, ``nốt``). Over-refusals are recorded in
+refuse every spelling except a closed list of seven real words (``nơ``, ``nốt``;
+``_NO_FAMILY_WORDS``, decision 385). A run of single letters is read joined, so ``n o`` and
+``n-o-t`` are the cues ``no`` and ``not``. Over-refusals are recorded in
 ``tasks/R3_VOCAB_WIDEN_TASK.md``.
 """
 
@@ -244,8 +246,15 @@ _LIFTABLE_CUES = _words(
 # ("bàn" table, "bán" sell, "bản" copy; "nón" hat, "nôn" vomit), the only skeletons a marked
 # Vietnamese syllable escapes (R3-GATE-ACCENT). An explicit allowlist, never derived from
 # ``_LIFTABLE_CUES``: a later cue is reviewed before it is exempt. The never-lifted "no" and
-# "not" ("nó", "nơ", "nốt") are absent on purpose, as the core negators.
+# "not" are absent on purpose, as the core negators; only ``_NO_FAMILY_WORDS`` frees words.
 _ACCENT_EXEMPT_SKELETONS: Final = frozenset({"ban", "non"})
+# Safety-bound (decision 385, R3-GATE-NOFAMILY): the closed list of real Vietnamese words whose
+# skeleton is the never-lifted "no" or "not" and that stop being that cue: "nô lệ" (slave),
+# "nốt" (note), "nơ" (bow), "nó" (it; still deixis for references), "nở" (bloom), "nổ" (burst),
+# "nợ" (debt). An exact NFC spelling, matched per word on the token's folded form, never a
+# syllable shape: "nò", "nõ", "nỗ", "nôt" and every look-alike or stray-mark spelling keep the
+# cue. Known residual: "nó hat", "nơ hat" and "nô hat" have no detector in this gate.
+_NO_FAMILY_WORDS: Final = _nfc(("nô", "nốt", "nơ", "nó", "nở", "nổ", "nợ"))
 # Safety-bound: zero-quantity words of English and the covered languages (skeleton forms),
 # never lifted: a zero count is the ledger's COUNT typing (``count_zero``), not an
 # affirmative span.
@@ -815,6 +824,53 @@ def _accent_exempt(token: _Token) -> bool:
     )
 
 
+def _no_family_exempt(token: _Token) -> bool:
+    """Whether ``token`` is one of the closed list of real words that read as no negation.
+
+    An exact match of the token's own folded form (NFKC, case, NFC), which still holds the
+    apostrophe of a joined view: ``nó't`` and ``n'ô`` are not on the list, ASCII ``no`` and
+    ``not`` never are, and a look-alike letter or a stray mark changes the form.
+    """
+
+    return token.folded in _NO_FAMILY_WORDS
+
+
+# Safety-bound: the English cue words a run of single letters may spell ("n o", "n-o-t",
+# "w.i.t.h.o.u.t"); every English table, because a spaced liftable cue is no ledger span either.
+_SPACED_CUES: Final = _ZERO_WORDS | _ENGLISH_NEGATION | _LIFTABLE_CUES
+_SPACED_PREFIXES: Final = frozenset(
+    cue[:length] for cue in _SPACED_CUES for length in range(1, len(cue) + 1)
+)
+
+
+def _single_letter(token: _Token) -> bool:
+    return token.kind == "word" and len(token.skeleton) == 1
+
+
+def _spaced_letter_cues(tokens: Sequence[_Token]) -> list[tuple[int, int, None]]:
+    """Cues spelled one letter per word, whatever the separators ("n o", "n-o", "n.o").
+
+    Single letters are separate tokens, so ``_word_cue`` never sees the joined word. Every
+    window of two or more consecutive single-letter tokens is joined on the ASCII skeleton and
+    looked up in the English cue tables, also inside a longer run ("a n o hat"). The cue is never
+    lifted. A window stops growing once no cue starts with its letters, so the scan is linear.
+    """
+
+    cues: list[tuple[int, int, None]] = []
+    for index, first in enumerate(tokens):
+        joined = ""
+        for position in range(index, len(tokens)):
+            last = tokens[position]
+            if not _single_letter(last):
+                break
+            joined += last.skeleton
+            if joined not in _SPACED_PREFIXES:
+                break
+            if position > index and joined in _SPACED_CUES:
+                cues.append((first.start, last.end, None))
+    return cues
+
+
 def _word_cue(token: _Token) -> tuple[str, bool] | None:
     """The denial code of one word and whether a ledger may lift it, or None (no cue).
 
@@ -825,13 +881,16 @@ def _word_cue(token: _Token) -> tuple[str, bool] | None:
     folded, skeleton = token.folded, token.skeleton
     if _unfoldable_latin(folded):
         return NEGATION_CUE, False
-    # The never-lifted English cues refuse in every spelling variant, including a Vietnamese
-    # syllable whose skeleton is "no" or "not" (documented over-refusal). The liftable
-    # skeletons "ban" and "non" are read exactly on a marked Vietnamese syllable ("bàn",
-    # "nón"); an unmarked or non-Vietnamese spelling keeps its skeleton reading.
+    # The never-lifted English cues refuse in every spelling variant; only the seven words of
+    # ``_NO_FAMILY_WORDS`` are no "no" or "not" ("nô lệ", "nơ"). The zero-word and contraction
+    # checks stay ahead of or beside it. The liftable skeletons "ban" and "non" are read
+    # exactly on a marked Vietnamese syllable ("bàn", "nón"); an unmarked or non-Vietnamese
+    # spelling keeps its skeleton reading.
     if skeleton in _ZERO_WORDS:
         return ZERO_QUANTITY, False
-    if skeleton in _ENGLISH_NEGATION or _CONTRACTION.fullmatch(folded):
+    if (skeleton in _ENGLISH_NEGATION and not _no_family_exempt(token)) or _CONTRACTION.fullmatch(
+        folded
+    ):
         return NEGATION_CUE, False
     named: list[bool] = [True] if skeleton in _LIFTABLE_CUES and not _accent_exempt(token) else []
     if folded in _ACCENTED_CUES:
@@ -888,6 +947,7 @@ def denial_cues(text: str) -> tuple[tuple[int, int, str | None], ...]:
                     cues.append((token.start, token.end, None))
             elif (cue := _word_cue(token)) is not None:
                 cues.append((token.start, token.end, token.skeleton if cue[1] else None))
+        cues.extend(_spaced_letter_cues(tokens))
         words = [token for token in tokens if token.kind == "word"]
         for left, right in itertools.pairwise(words):
             if (left.skeleton, right.skeleton) in _CUE_BIGRAMS:
