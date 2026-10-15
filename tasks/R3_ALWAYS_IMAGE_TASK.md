@@ -822,6 +822,49 @@ No test was deleted and no assert was loosened.
 
 **Cleanup.** `.tmp/b1-fix1/` (scratch copy, logs, probes) deleted; no process left running.
 
+## B1 delta re-review (fix round 1; fresh reviewer Sonnet 5.5, `git diff 1cdf7e32 f8ed0dc8`; R-261, decisions 112, 130, 344, 384)
+
+**Step 0 (read-only role).** Unknowns: whether the cap rule holds for a cap kind the tests do not name and on the edit side; whether "no offer" can serve unverified bytes as `passed`; whether the hardened AST test catches the first review's forms. No question needed. Plan: read the delta, one e2e probe per unknown, run the changed files once, `explore` on the cap property, 2 mutants.
+
+**Verdict: ACCEPT.** No P0-P2. Two P3 notes (nonblocking).
+
+| # | First review | Now | Evidence |
+|---|---|---|---|
+| F1 | P2 false pass, a cap dropped from the correction label | **fixed** | `_correction_pass_is_bound` requires `not facts.job_caps` (`generation_pipeline.py:1092`); every cap, not a list. Claim label also gets `(*caps, *claim.cap_reasons)` (`:1309-1313`). Probes below |
+| F2 | P3 AST test misses forwarded and non-literal writers | **fixed** | all 9 missed forms of the first review are fixtures of `ROGUE_FORMS` (25 forms, each also wrapped in an unlisted function); `src` scan passes. Residual: N1 |
+| F3 | P3 reason-code-only client mismatch untested | **fixed** | tests added in `test_generation_deliverable.py`; passed in the run |
+| F4 | P3 lost e2e branch | **fixed** | `test_a_record_with_no_deliverable_and_a_hidden_selected_candidate_is_incomplete` passed |
+| F5 | P3 no digest cross-check | **fixed** | claim carries `offered_sha256`; refused when it differs or is `""`, or when the claim equals the generation candidate. No offer = not a mismatch: see below |
+| F6 | P3 duplicate constant | **fixed** | `generation_correction.py:81-83` imports `DELIVERABLE_KIND_RAW`/`_COMPOSITE` from `correction_jobs` |
+| F7 + 12.4 KB header | P3 docs | B6 list (decision 113) | unchanged, recorded in the fix report |
+
+**F1 probes (reproduced, labelled doubles).**
+- Unnamed-in-e2e cap `ledger_untrusted` (the tests' e2e cover only `n_incomplete`, `retrieval_unavailable`, `reference_not_assignable`): untrusted planner ledger plus `StubCorrector(state="completed")`. Observed: the corrector ran once, state `completed_unverified` / `candidate_unverified`, no `pass_proof`, `result.passed` false, record label `unverified` with `capped_ledger_untrusted` and `ledger_untrusted`. Expected, same.
+- Edit-side sweep, one probe: the correction store claims `passed` in its own offered label (`OfferingStub(CORRECTED, CLAIMS_PASS, state="completed")`, `delivered_sha256` = result digest) on a job capped `n_incomplete`, once with `passed=False` and once `passed=True` in the outcome echo. Observed, both: `completed_unverified`, deliverable kind `generation`, label `unverified`, served label not a pass. So an edit-side `completed` label cannot lift a generation cap (the offer is demoted by `demote_unbound`, the bound claim is refused by `not facts.job_caps`). `edit_label_for` has no cap input; the first review's reading (validators refuse a pass with an automatic-reference gap, `correction_pipeline.py:707-715`) stands and is not needed for the generation flow.
+- Unit and property: `test_generation_correction_caps.py` `ALL_CAPS` (11 kinds x 2 statuses) plus `explore` Hypothesis on random cap text: 1 passed.
+
+**F5, "no offer is not a mismatch".** With the real adapter a `passed` claim exists only when `verified_automatic_pass` returned a digest, and `result_sha256 = delivered` is that digest (`generation_correction.py:359-376`); `offered_sha256` is `None` only for a job with no deliverable record, an unedited source or an unreadable record. The served bytes are `result_bytes(correction_job_id, record sha)` and `deliverable_image` re-hashes them against the record (`:2230`), so a missing offer cannot serve bytes other than the verified digest. A wrong claim digest with a present offer is refused (unit and e2e tests). Reasoned; a test double that skips the offer is trusted exactly as before (protocol-level, unchanged).
+
+**Regression (changed lines).** Tie rule (decision 384(3)) intact: mutant B below killed; both-passed tie keeps the generation image with `tie_generation_wins`; the record sha is the served sha (`_Delivery` carries one digest; `test_a_tie_keeps_the_generation_candidate_and_records_the_correction_digest` passed).
+
+**New findings.**
+- N1 (P3, reproduced): the hardened detector still misses `replace(label, label=name)` (variable value), `type(label)("passed")`, `label.__class__(name)`, `result["label"] = state` and `headers.update({"X-Image-Status": value})` (probe over 16 siblings; 11 caught, including `dataclasses.replace(label, label="passed")`, `__dict__` writes, `update(label="passed")`, `dict(x, label=...)`). No `src` site does any of these, so no wrong result today. Fix if wanted: flag `replace(...)` keyword `label=` and `type(...)(...)`/`__class__(...)` calls in `_label_findings`, and non-literal values stored under the label key outside `deliverable_label.py`.
+- N2 (P3, reasoned): `READERS` allows by file name and function name only, so a second, unrelated function with a listed name (for example a nested `_correction_image`) would be exempt. No such function exists; a duplicate-name check in the test would close it.
+
+**Checks (limiter, `-o pythonpath=<worktree>/src`, basetemp `<worktree>/.tmp/b1-review2/pt`).**
+- `test_generation_correction_caps`, `test_deliverable_label`, `test_generation_correction_stage`, `test_generation_deliverable`, `test_r3_e2e_generation_http`, once, `-n 2`: **272 passed** in 29.31 s.
+- `--hypothesis-profile=explore`, cap property: 1 passed.
+- Mutants on a scratch copy (`test_zz_origin.py` asserted `image_correction.__file__` under the scratch `src`, passed):
+
+| # | Mutant | Result |
+|---|---|---|
+| A | pass gate `not (facts.job_caps - {"bundle_expired"})` (one cap exempt) | **killed** (`...any_cap[completed_unverified-bundle_expired]`) |
+| B | `prefer_second` `>` to `>=` (tie goes to the correction) | **killed** (`test_a_tie_keeps_the_generation_candidate_and_records_the_correction_digest`) |
+
+- Not run: ruff/mypy (brief), the full suite, other test files, any server, GPU, network or paid call.
+
+**Cleanup.** `.tmp/b1-review2/` (scratch copy, probes, logs) deleted; no process left running.
+
 ## Run limit
 
 Implementation after the PM reads Step 0. Targeted tests only; full suite on CI. No GPU, no paid calls.
