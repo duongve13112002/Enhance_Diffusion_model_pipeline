@@ -166,7 +166,9 @@ OFFLINE_ARTIFACT_LOADING: Mapping[str, bool] = MappingProxyType(
     {"local_files_only": True, "offline_only_startup": True}
 )
 # Wire-bound: a decision number as written in tasks/DECISIONS_INDEX.md ("275", "188a").
-_APPROVAL_DECISION_PATTERN = r"[0-9]{3}[a-z]?"
+APPROVAL_DECISION_PATTERN = r"[0-9]{3}[a-z]?"
+# Wire-bound: the warm-pool profile label, also reported in the residency status.
+WARM_PROFILE_LABEL_PATTERN = r"[a-z0-9][a-z0-9._-]{0,63}"
 
 
 def _validate_explicit_origins(
@@ -674,8 +676,8 @@ class WarmPoolSettings(FrozenConfigModel):
     choice: there is no source ceiling, only finite positive numbers.
     """
 
-    approval_decision: str = Field(pattern=rf"^{_APPROVAL_DECISION_PATTERN}$")
-    profile_label: str = Field(pattern=r"^[a-z0-9][a-z0-9._-]{0,63}$")
+    approval_decision: str = Field(pattern=rf"^{APPROVAL_DECISION_PATTERN}$")
+    profile_label: str = Field(pattern=rf"^{WARM_PROFILE_LABEL_PATTERN}$")
     max_resident_workers: StrictInt = Field(ge=1)
     ram_budget_bytes: StrictInt = Field(ge=1)
     vram_budget_bytes: StrictInt | None = Field(ge=1)
@@ -1139,7 +1141,10 @@ class VisionSettings(FrozenConfigModel):
     shutdown_timeout_seconds: StrictFloat | None = Field(default=10.0, gt=0, le=600)
     readiness_poll_interval_seconds: StrictFloat | None = Field(default=0.1, gt=0, le=10)
     readiness_probe_timeout_seconds: StrictFloat | None = Field(default=2.0, gt=0, le=60)
-    transport_retries: Literal[0] = 0
+    # Decision 369 (Q3): the OpenAI SDK's ``max_retries`` for every VLM request (openai 3.13.0
+    # retries timeouts, connection errors, 408/409/429/5xx and ``x-should-retry``; each attempt
+    # gets the full request timeout). Required; committed profiles state 0 (no retry).
+    transport_retries: StrictInt = Field(ge=0)
     server_parallel_slots: StrictInt | None = Field(default=2, ge=2, le=16)
     server_gpu_layers: StrictInt | None = Field(default=99, ge=0, le=1_000)
     server_device: str | None = "CUDA0"
@@ -1228,13 +1233,6 @@ class VisionSettings(FrozenConfigModel):
         if self.weight_quantization is None:
             return ()
         return expected_server_quantization_arguments(self.runtime, self.weight_quantization)
-
-    @field_validator("transport_retries", mode="before")
-    @classmethod
-    def require_exact_runtime_invariants(cls, value: object, info: ValidationInfo) -> object:
-        if type(value) is not int or value != 0:
-            raise ValueError("vision runtime invariant has the wrong exact value")
-        return value
 
     @field_validator("sampling_stop", mode="before")
     @classmethod
@@ -2236,7 +2234,10 @@ class LocalEditorSettings(FrozenConfigModel):
     enable_vae_tiling: StrictBool | None = True
     enable_vae_slicing: StrictBool | None = True
     weellm_prefetch: StrictBool | None = False
-    weellm_cache_to_ram: Literal[False] | None = False
+    # WeeLLM ``cache_to_ram``: hold the full safetensors shards in host RAM. True loads
+    # only when ``weellm_ram_budget_gb`` covers those shards on disk; the worker measures
+    # them and refuses otherwise (``resources.weellm_ram_cache_fits``, decision 369).
+    weellm_cache_to_ram: StrictBool | None = False
     weellm_vram_budget_gb: StrictFloat | None = Field(default=6.0, ge=1, le=64)
     weellm_vram_reserve_gb: StrictFloat | None = Field(default=1.0, gt=0, le=16)
     weellm_ram_budget_gb: StrictFloat | None = Field(default=16.0, ge=4, le=512)
@@ -3326,7 +3327,10 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
     max_candidate_bytes: StrictInt = Field(ge=1, le=67_108_864)
     max_output_pixels: StrictInt = Field(ge=1, le=268_435_456)
     max_prompt_characters: StrictInt = Field(ge=1, le=65_536)
-    transport_retries: Literal[0]
+    # Decision 369 (Q3): the OpenAI SDK's ``max_retries`` for each Images Edit call (openai
+    # 3.13.0 also retries a timeout, so a slow edit may run again on the service). Committed
+    # profiles state 0 (no retry).
+    transport_retries: StrictInt = Field(ge=0)
     backend_extension_policy: Literal["forbid"]
     capability_evidence_path: str
     capability_evidence_sha256: str
@@ -3372,13 +3376,6 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
         if isinstance(data, dict) and data.get("reference_tag_style", "") is None:
             del data["reference_tag_style"]
         return data
-
-    @field_validator("transport_retries", mode="before")
-    @classmethod
-    def require_zero_retries(cls, value: object) -> object:
-        if type(value) is not int or value != 0:
-            raise ValueError("OpenAI Images Edit does not permit automatic retries")
-        return value
 
     @field_validator("model", mode="before")
     @classmethod
@@ -6305,9 +6302,12 @@ class CorrectionPreservationSettings(FrozenConfigModel):
     profile cannot omit a composite setting; they are null for ``native_only``.
 
     ``max_feather_pixel_passes`` bounds the CPU work of the inner seam band: the route's
-    ``inner_feather_px`` times its technical ``max_image_pixels`` must not exceed it. One
+    ``inner_feather_px + 2 * mask_dilation_px`` times its technical ``max_image_pixels``
+    must not exceed it. One
     pass costs about 17 ns per pixel on the development host (N035); the composite also
-    stops at cancellation or the candidate deadline inside the loop.
+    stops at cancellation or the candidate deadline inside the loop. Each request is
+    checked again on its own pixels before the editor call and in the composite
+    (``composite_feather_budget_exceeded``, refused, never a narrower band).
 
     ``candidate_color_metadata`` declares the colour metadata of the route's raw
     candidates (R2 WP12-A0 P3-A; PM decision pending user review). ``untagged`` means

@@ -286,10 +286,9 @@ class QwenClientConfig:
                 raise ValueError(f"{name} is outside its finite supported range")
         if self.max_total_image_bytes < self.max_image_bytes:
             raise ValueError("total image budget cannot be smaller than the per-image budget")
-        if self.transport_retries != 0:
-            raise ValueError(
-                "automatic transport retries are disabled for unknown-completion safety"
-            )
+        # The profile's ``vision.transport_retries``: the SDK's ``max_retries`` (decision 369).
+        if type(self.transport_retries) is not int or self.transport_retries < 0:
+            raise ValueError("transport_retries must be a non-negative integer")
         if not isinstance(self.allow_remote_endpoint, bool):
             raise ValueError("allow_remote_endpoint must be a boolean")
 
@@ -504,7 +503,7 @@ class _OfficialOpenAITransport:
             api_key=credential_provider or (lambda: "local-service-no-credential"),
             base_url=config.base_url,
             timeout=config.timeout_seconds,
-            max_retries=0,
+            max_retries=config.transport_retries,
             http_client=DefaultHttpxClient(
                 follow_redirects=False,
                 trust_env=False,
@@ -563,7 +562,7 @@ class _OfficialAsyncOpenAITransport:
             api_key=api_key,
             base_url=config.base_url,
             timeout=config.timeout_seconds,
-            max_retries=0,
+            max_retries=config.transport_retries,
             http_client=DefaultAsyncHttpxClient(
                 follow_redirects=False,
                 trust_env=False,

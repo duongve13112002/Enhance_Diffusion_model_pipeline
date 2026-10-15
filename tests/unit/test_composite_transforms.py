@@ -141,6 +141,7 @@ def _strategy(
         png_compress_level=6,
         max_final_bytes=BYTE_BOUND,
         max_image_pixels=PIXELS,
+        max_feather_pixel_passes=1 << 30,
         candidate_color_metadata=CandidateColorMetadata.UNTAGGED,
         restore_resample=restore_resample,
         mask_dilation_px=dilation,

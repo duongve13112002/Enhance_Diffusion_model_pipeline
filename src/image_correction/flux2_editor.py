@@ -61,7 +61,13 @@ from .local_editor import (
 )
 from .paths import resolve_project_path, resolve_project_root
 from .references import EDITOR_INPUT_ROLES
-from .resources import editor_compute_bytes, exact_weellm_dtype, tf32_environment, torch_tf32_scope
+from .resources import (
+    editor_compute_bytes,
+    exact_weellm_dtype,
+    tf32_environment,
+    torch_tf32_scope,
+    weellm_ram_cache_fits,
+)
 from .runtime_pins import (
     RuntimePinError,
     module_is_from_distribution,
@@ -270,18 +276,15 @@ class Flux2BackendConfig:
             or not 0 < self.ram_budget_gb <= 512
         ):
             raise ValueError("FLUX strength, guidance, or memory budget is invalid")
-        if (
-            any(
-                type(value) is not bool
-                for value in (
-                    self.enable_vae_tiling,
-                    self.enable_vae_slicing,
-                    self.prefetch,
-                    self.cache_to_ram,
-                    self.reference_evaluation_enabled,
-                )
+        if any(
+            type(value) is not bool
+            for value in (
+                self.enable_vae_tiling,
+                self.enable_vae_slicing,
+                self.prefetch,
+                self.cache_to_ram,
+                self.reference_evaluation_enabled,
             )
-            or self.cache_to_ram
         ):
             raise ValueError("FLUX runtime booleans or cache policy are invalid")
         if (
@@ -931,6 +934,15 @@ def _load_pinned_weellm_pipeline(
             return pipeline_name
 
     device = f"cuda:{config.gpu_id}" if config.device == "cuda" else "cpu"
+    if config.cache_to_ram and not weellm_ram_cache_fits(
+        (
+            config.component_snapshot_path,
+            config.transformer_gguf_path,
+            config.text_encoder_gguf_path,
+        ),
+        config.ram_budget_gb,
+    ):
+        raise LocalEditorError("resource_limited", "WeeLLM RAM cache exceeds weellm_ram_budget_gb.")
     with torch_tf32_scope(torch, config.allow_tf32):
         wrapper = NativeInpaintBuilder.from_pretrained(
             config.component_snapshot_path,

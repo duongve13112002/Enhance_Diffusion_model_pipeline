@@ -521,8 +521,10 @@ def test_configuration_and_evidence_are_explicit_strict_and_identity_bound() -> 
         OpenAIImagesEditConfig.model_validate({})
     with pytest.raises(ValidationError):
         config(base_url="http://remote.example:8080/v1")
-    with pytest.raises(ValidationError):
-        config(transport_retries=1)
+    for retries in (-1, True, 1.0, "1"):
+        with pytest.raises(ValidationError):
+            config(transport_retries=retries)
+    assert config(transport_retries=2).transport_retries == 2
     with pytest.raises(ValidationError):
         config(backend_extension_policy="allow")
     with pytest.raises(ValidationError):
@@ -1443,7 +1445,9 @@ async def test_official_transport_uses_exact_allowlisted_fields_and_closes(
         "DefaultAsyncHttpxClient",
         lambda **kwargs: SimpleNamespace(arguments=kwargs),
     )
-    transport = images_module._OfficialAsyncImagesEditTransport(config(), credential)
+    transport = images_module._OfficialAsyncImagesEditTransport(
+        config(transport_retries=2), credential
+    )
     image = ("000-source.png", encoded_image(), "image/png")
     mask = ("000-native-mask.png", encoded_image(color="white"), "image/png")
     assert credential_reads == 1
@@ -1482,7 +1486,8 @@ async def test_official_transport_uses_exact_allowlisted_fields_and_closes(
     await transport.close()
 
     assert credential_reads == 1
-    assert instances[0].arguments["max_retries"] == 0
+    # The configured retry count reaches the SDK's documented ``max_retries``.
+    assert instances[0].arguments["max_retries"] == 2
     assert instances[0].arguments["http_client"].arguments == {
         "follow_redirects": False,
         "trust_env": False,
@@ -1805,7 +1810,9 @@ def test_official_synchronous_images_transport_forbids_extensions_and_redirects(
         "DefaultHttpxClient",
         lambda **kwargs: SimpleNamespace(arguments=kwargs),
     )
-    transport = images_module._OfficialImagesEditTransport(config(), lambda: SECRET)
+    transport = images_module._OfficialImagesEditTransport(
+        config(transport_retries=1), lambda: SECRET
+    )
     image = ("000-source.png", encoded_image(), "image/png")
     transport.edit_image(
         images=(image,),
@@ -1819,7 +1826,8 @@ def test_official_synchronous_images_transport_forbids_extensions_and_redirects(
     )
     transport.close()
 
-    assert instances[0].arguments["max_retries"] == 0
+    # The configured retry count reaches the SDK's documented ``max_retries``.
+    assert instances[0].arguments["max_retries"] == 1
     assert instances[0].arguments["http_client"].arguments == {
         "follow_redirects": False,
         "trust_env": False,

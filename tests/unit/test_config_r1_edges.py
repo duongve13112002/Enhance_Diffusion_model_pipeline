@@ -16,6 +16,7 @@ from image_correction.config import (
     OpenAIImagesEditorSettings,
     RetrievalSettings,
     RuntimeSettings,
+    VisionSettings,
     load_runtime_settings,
 )
 
@@ -549,7 +550,8 @@ def test_gemini_editor_budget_and_retry_contracts_are_explicit(
 @pytest.mark.parametrize(
     ("overrides", "error"),
     [
-        ({"transport_retries": 1}, "does not permit automatic retries"),
+        ({"transport_retries": -1}, "greater than or equal to 0"),
+        ({"transport_retries": True}, "valid integer"),
         ({"provider_id": "bad provider"}, "provider_id is invalid"),
         ({"fixed_output_width": 1_024}, "must be configured together"),
         (
@@ -577,6 +579,20 @@ def test_openai_images_editor_rejects_unsafe_external_identity_or_geometry(
     editor.update(overrides)
     with pytest.raises(ValueError, match=error):
         OpenAIImagesEditorSettings.model_validate(editor)
+
+
+def test_vision_and_images_edit_transport_retries_are_required_profile_values() -> None:
+    # Decision 369 (Q3): the SDK's documented ``max_retries``; a non-default value is
+    # kept and a missing one is refused, never defaulted.
+    vision = _profile_payload("configs/dev.yaml")["vision"]
+    editor = _profile_payload("configs/external-openai-images.example.yaml")["editor"][
+        "openai_images"
+    ]
+    for model, payload in ((VisionSettings, vision), (OpenAIImagesEditorSettings, editor)):
+        assert model.model_validate({**payload, "transport_retries": 2}).transport_retries == 2
+        missing = {key: value for key, value in payload.items() if key != "transport_retries"}
+        with pytest.raises(ValueError, match=r"transport_retries|declare every setting"):
+            model.model_validate(missing)
 
 
 @pytest.mark.parametrize("element", [None, 7, True, "../qwen-image-images-edit"])

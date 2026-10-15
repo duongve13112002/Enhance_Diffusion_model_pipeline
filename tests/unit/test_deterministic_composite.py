@@ -34,6 +34,7 @@ from image_correction.deterministic_composite import (
     composite_source_facts,
     decode_support_mask,
     deterministic_composite,
+    feather_budget_refusal,
     route_output_color_refusal,
     verify_composite_outcome,
 )
@@ -77,6 +78,7 @@ def _strategy(
     *,
     max_bytes: int = 1 << 20,
     color: CandidateColorMetadata = CandidateColorMetadata.UNDECLARED,
+    feather_budget: int = 1 << 30,
 ) -> PreservationStrategy:
     return PreservationStrategy(
         name=PreservationStrategyName.DETERMINISTIC_COMPOSITE,
@@ -84,6 +86,7 @@ def _strategy(
         png_compress_level=6,
         max_final_bytes=max_bytes,
         max_image_pixels=PIXEL_BOUND,
+        max_feather_pixel_passes=feather_budget,
         candidate_color_metadata=color,
         restore_resample="bicubic",
     )
@@ -244,6 +247,27 @@ def test_full_mask_refuses_as_a_precall_rejection() -> None:
     code = _refusal(_inputs(SOURCE, CANDIDATE, _mask((0, 0, WIDTH, HEIGHT))))
     assert code == CompositeCode.SUPPORT_MASK_FULL.value
     assert code in COMPOSITE_PRECALL_REFUSALS
+
+
+def test_the_feather_pass_budget_bounds_each_request_and_refuses() -> None:
+    # Work = feather * pixels; the backstop refuses after the call too, never a narrower band.
+    work = 2 * WIDTH * HEIGHT
+    inputs = _inputs(SOURCE, CANDIDATE, MASK)
+    code = _refusal(inputs, _strategy(2, feather_budget=work - 1))
+    assert code == CompositeCode.FEATHER_BUDGET_EXCEEDED.value
+    assert code in COMPOSITE_PRECALL_REFUSALS
+    outcome = deterministic_composite(inputs, _strategy(2, feather_budget=work))
+    assert outcome.provenance.inner_feather_px == 2
+    # No seam pass costs nothing, so a zero budget admits a hard edge.
+    assert deterministic_composite(inputs, _strategy(0, feather_budget=0)).provenance
+    # The dilation counts twice (editor mask and the composite's check).
+    pixels = WIDTH * HEIGHT
+    dilated = replace(_strategy(0, feather_budget=2 * pixels - 1), mask_dilation_px=1)
+    assert feather_budget_refusal(dilated, pixels) is CompositeCode.FEATHER_BUDGET_EXCEEDED
+    assert (
+        feather_budget_refusal(replace(dilated, max_feather_pixel_passes=2 * pixels), pixels)
+        is None
+    )
 
 
 @pytest.mark.parametrize(
@@ -633,6 +657,7 @@ def test_strategy_validation_is_explicit() -> None:
             png_compress_level=None,
             max_final_bytes=None,
             max_image_pixels=None,
+            max_feather_pixel_passes=None,
             candidate_color_metadata=None,
             restore_resample=None,
         )
@@ -652,6 +677,12 @@ def test_strategy_validation_is_explicit() -> None:
         replace(_strategy(), png_compress_level=10)
     with pytest.raises(ValueError, match="positive"):
         replace(_strategy(), max_final_bytes=0)
+    with pytest.raises(ValueError, match="every integer"):
+        replace(_strategy(), max_feather_pixel_passes=None)
+    with pytest.raises(ValueError, match="feather pass budget"):
+        replace(_strategy(), max_feather_pixel_passes=-1)
+    with pytest.raises(ValueError, match="native_only"):
+        replace(NATIVE_ONLY_PRESERVATION, max_feather_pixel_passes=0)
     with pytest.raises(TypeError, match="name"):
         replace(_strategy(), name="deterministic_composite")  # type: ignore[arg-type]
     with pytest.raises(TypeError, match="explicit strategy"):

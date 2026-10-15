@@ -369,10 +369,6 @@ DERIVATIONS: tuple[Derivation, ...] = (
         "(image_generation, flux2_image_backend)",
     ),
     Derivation(
-        "image_correction.image_generation.FluxGenerationSettings.guidance_policy",
-        "selects distilled versus true-CFG request rules (image_generation, flux2_image_backend)",
-    ),
-    Derivation(
         "image_correction.image_generation.FluxGenerationSettings.seed_minimum",
         (
             "lowest seed a generation request may carry (image_generation, "
@@ -382,6 +378,14 @@ DERIVATIONS: tuple[Derivation, ...] = (
     Derivation(
         "image_correction.image_generation.GenerationEncodingSettings.parameters",
         "encoder parameters of generated images (flux2_image_backend, reference_generation)",
+    ),
+    Derivation(
+        "image_correction.contracts.CorrectionPolicy.reference_budget",
+        (
+            "references an edit may send: support_assembly refuses a plan above it "
+            "(reference_limit_exceeded, never trimmed); auto_references allocates within it and "
+            "a keyword whose reference is dropped caps the result at review"
+        ),
     ),
     Derivation(
         "image_correction.vlm_selection.VlmSelectionSettings.descriptor",
@@ -564,6 +568,16 @@ CONSUMER_MAPPINGS: tuple[ConsumerRow, ...] = (
         "role_settings",
         "role_settings picks the stage connection by name from selection.connections",
         ("vlm_selection.VlmSelectionSettings.connections",),
+    ),
+    *_mapping(
+        "support_assembly.py",
+        "_reference_bindings",
+        (
+            "settings -> CorrectionPolicy.max_reference_images (generation_correction) -> "
+            "CorrectionPolicy.reference_budget (two hops); a plan above it is refused here"
+        ),
+        ("config.GenerationCorrectionSettings.max_reference_images",),
+        "reference_budget",
     ),
 )
 
@@ -882,8 +896,6 @@ EXEMPTIONS: tuple[Exemption, ...] = (
             "config.KnowledgeIndexSettings.fusion_algorithm",
             "config.KnowledgeIndexSettings.lexical_backend",
             "config.KnowledgeStoreSettings.failed_import_blob_policy",
-            "config.OpenAIImagesEditorSettings.transport_retries",
-            "config.VisionSettings.transport_retries",
         ),
     ),
     # Section 10 pixel integrity (safety-bound): false is the only admitted value.
@@ -949,42 +961,80 @@ EXEMPTIONS: tuple[Exemption, ...] = (
     *_exempt(
         DEFAULT_DEFECT,
         (
-            "no runtime read anywhere in src (not even an evidence or validator path outside "
-            "config.py)"
-        ),
-        "",
-        (
-            "config.VisionServiceSettings.service_id",
-            "config.WarmPoolSettings.approval_decision",
-            "config.WarmPoolSettings.profile_label",
-        ),
-    ),
-    *_exempt(
-        DEFAULT_DEFECT,
-        (
             "read only by config validators: the profile refuses a bad value at load, but runtime "
             "never consults it"
         ),
         "",
         (
-            "config.CorrectionPreservationSettings.max_feather_pixel_passes",
-            "config.ExecutionSettings.resource_residency",
             "config.KnowledgeEmbeddingSettings.allow_download",
             "config.KnowledgeEmbeddingSettings.unload_when_idle",
-            "config.LocalEditorSettings.allow_warm_pool",
             "config.RetrievalSettings.device",
-            "config.SegmentationSettings.allow_warm_pool",
-            "generation_registry.GeminiGeneratorSettings.max_input_tokens",
-            "generation_registry.GeneratorBatchSettings.measured_binding_sha256",
-            "generation_registry.GeneratorBatchSettings.measurement_sha256",
-            "generation_registry.GeneratorBatchSettings.status",
         ),
     ),
-    *_exempt(
-        DEFAULT_DEFECT,
-        "read only to record evidence: changing it changes the evidence, not behaviour",
-        "",
-        ("config.SamCountRouteSettings.concept_copy_max_distance",),
+    # Decision 369: the runtime reads batch.seconds_per_call and parallel_calls; these keys
+    # gate or name the live measurement those values came from.
+    Exemption(
+        "generation_registry.GeneratorBatchSettings.status",
+        VALIDATION_GATE,
+        (
+            "only status measured admits seconds_per_call (the deadline refusal the runtime "
+            "reads) and it requires both record digests; a provisional profile never refuses "
+            "by guess (decisions 281a, 282a)"
+        ),
+        "generation_registry.py|GeneratorBatchSettings.measurement_binds_the_values|"
+        + _TESTS
+        + "test_generation_registry.py::test_only_a_measured_status_admits_a_call_time",
+    ),
+    Exemption(
+        "generation_registry.GeneratorBatchSettings.measured_binding_sha256",
+        VALIDATION_GATE,
+        (
+            "the measurement binds the generator's runtime, endpoint, identity and request; "
+            "batch_binds_the_client refuses the profile once that backend changes (review P3-e)"
+        ),
+        "generation_registry.py|GeneratorSettings.batch_binds_the_client|"
+        + _TESTS
+        + "test_generation_registry.py::"
+        + "test_a_stale_measured_binding_sha256_is_refused_by_batch_binds_the_client",
+    ),
+    Exemption(
+        "generation_registry.GeneratorBatchSettings.measurement_sha256",
+        EVIDENCE_IDENTITY,
+        (
+            "digest of the scripts/generation_batch_measure.py record the measured values came "
+            "from: provenance identity, required exactly when status is measured"
+        ),
+        "generation_registry.py|GeneratorBatchSettings.measurement_binds_the_values",
+    ),
+    *(
+        Exemption(
+            key,
+            VALIDATION_GATE,
+            (
+                "explicit warm-pool permission (decision 320(2)): _validate_warm_residency "
+                "refuses a profile whose permission differs from resource_residency == "
+                "warm_pool, so a pool never starts without both; runtime reads the residency"
+            ),
+            f"config.py|{validator}|{test}",
+        )
+        for key, validator, test in (
+            (
+                "config.ExecutionSettings.allow_warm_pool",
+                "ExecutionSettings.validate_warm_pool",
+                _TESTS
+                + "test_warm_resources.py::test_the_profile_refuses_an_incoherent_warm_choice",
+            ),
+            (
+                "config.LocalEditorSettings.allow_warm_pool",
+                "LocalEditorSettings._validate_editor_warm_pool",
+                _TESTS + "test_editor_warm_config.py::test_an_inconsistent_editor_pool_is_refused",
+            ),
+            (
+                "config.SegmentationSettings.allow_warm_pool",
+                "SegmentationSettings._validate_warm_pool",
+                _TESTS + "test_warm_pool_config.py::test_warm_pool_keys_consistency",
+            ),
+        )
     ),
     *(
         Exemption(
@@ -1656,10 +1706,8 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         ),
         "",
         (
-            "config.GenerationCorrectionSettings.max_reference_images",
             "config.RetrievalSettings.embedding_model_path",
             "config.RetrievalSettings.knowledge_path",
-            "contracts.CorrectionPolicy.max_reference_images",
         ),
     ),
     *_exempt(
@@ -1791,11 +1839,9 @@ PINS: tuple[Exemption, ...] = (
         (
             "config.KnowledgeApiSettings.server_workers",
             "config.KnowledgeEmbeddingSettings.transport_retries",
-            "config.LocalEditorSettings.weellm_cache_to_ram",
             "config.ManagedEmbeddingApiSettings.server_workers",
             "config.RetrievalSettings.backend_extension_policy",
             "config.RetrievalSettings.transport_retries",
-            "image_generation.FluxGenerationSettings.guidance_mode",
         ),
     ),
 )

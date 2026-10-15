@@ -505,7 +505,6 @@ editor:
       images_generations:
         mode: disabled
         geometry_multiple: 16
-        guidance_mode: distilled
         min_seed: 0
         size: 1024x1024
         num_inference_steps: 4
@@ -1397,7 +1396,6 @@ generation_pipeline:
         request:
           mode: disabled
           geometry_multiple: 16
-          guidance_mode: distilled
           min_seed: 0
           size: 1024x1024
           num_inference_steps: 4

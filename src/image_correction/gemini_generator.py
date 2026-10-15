@@ -379,6 +379,15 @@ class GeminiGenerator:
         sent, withheld = self.partition_references(tuple(references))
         if len(sent) > settings.max_reference_images:
             raise GeminiGeneratorError("gemini_reference_limit_exceeded")
+        # Refused, never trimmed: the assumed input bound (prompt characters at the assumed
+        # tokens per character plus the sent references at the assumed tokens per image) must
+        # fit the model's documented input limit.
+        input_bound = (
+            len(prompt) * settings.max_tokens_per_character
+            + len(sent) * settings.max_tokens_per_reference_image
+        )
+        if input_bound > settings.max_input_tokens:
+            raise GeminiGeneratorError("gemini_input_tokens_exceeded")
         if (
             any(len(item.data) > settings.max_reference_image_bytes for item in sent)
             or sum(len(item.data) for item in sent) > settings.max_total_reference_bytes

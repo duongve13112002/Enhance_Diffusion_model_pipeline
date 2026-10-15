@@ -519,6 +519,24 @@ def test_the_concept_timeout_belongs_exactly_to_a_reading_sam_route() -> None:
         runtime(source_only)
 
 
+@pytest.mark.parametrize("distance", [0, 2])
+def test_the_production_reader_guards_copies_at_the_configured_distance(
+    monkeypatch: pytest.MonkeyPatch, distance: int
+) -> None:
+    from types import SimpleNamespace
+
+    from image_correction import count_source_counter
+
+    # Labelled doubles: the SAM executor and the VLM client stand in for the services.
+    monkeypatch.setattr(production_module, "_support_preview_executor", lambda _resolved: None)
+    monkeypatch.setattr(count_source_counter, "verification_client_context", lambda _r: None)
+    settings = runtime(sam_document(concept_copy_max_distance=distance))
+    reader = production_module._member_reader(SimpleNamespace(settings=settings), "sam")
+    assert reader._copy_max_distance == distance  # type: ignore[attr-defined]
+    guard = route_identity(settings)["sam"]["concept"]["copy_guard"]
+    assert guard["max_distance"] == distance
+
+
 @pytest.mark.parametrize("missing", ["instance_threshold", "mask_threshold"])
 def test_a_sam_route_takes_its_thresholds_from_the_profile(missing: str) -> None:
     document = sam_document()

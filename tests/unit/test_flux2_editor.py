@@ -1254,10 +1254,14 @@ def test_backend_rejects_the_retired_private_evaluation_capability_identity(
         backend.compatibility_key(retired)
 
 
-def test_config_rejects_cache_to_ram_and_external_artifact_escape(project_tmp: Path) -> None:
+def test_config_types_cache_to_ram_and_rejects_external_artifact_escape(
+    project_tmp: Path,
+) -> None:
     config = backend_config(project_tmp)
+    # Decision 369 (Q4): true is a profile choice the loader bounds by the RAM budget.
+    assert replace(config, cache_to_ram=True).cache_to_ram is True
     with pytest.raises(ValueError, match="cache policy"):
-        replace(config, cache_to_ram=True)
+        replace(config, cache_to_ram=1)
     outside = project_tmp.parent / "outside.gguf"
     outside.write_bytes(b"outside")
     with pytest.raises(ValueError):

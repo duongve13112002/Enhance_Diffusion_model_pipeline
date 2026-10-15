@@ -702,7 +702,7 @@ def generator_prompt_budget_payload(client: dict[str, object]) -> dict[str, obje
 
     request = client["request"]
     assert isinstance(request, dict)
-    if "guidance_mode" in request:
+    if "geometry_multiple" in request:
         return {
             "rule": "flux2_klein_4b_chat",
             "tokenizer_path": "./models/editors/flux2-klein-native-mask/components/tokenizer",
@@ -759,5 +759,6 @@ def gemini_generator_payload(**changes: object) -> dict[str, object]:
         "max_input_tokens": 65_536,
         "max_tokens_per_character": 4,
         "max_prompt_characters": 8_192,
+        "max_tokens_per_reference_image": 2_240,
     }
     return {**block, **changes}

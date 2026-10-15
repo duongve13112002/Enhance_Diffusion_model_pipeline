@@ -648,7 +648,6 @@ def _member_reader(resolved: ResolvedRuntimeSettings, kind: str) -> CountRouteRe
     if kind == "sam":
         from image_correction.count_qualification import (
             CountQualificationError,
-            copy_guard_distance,
             sam_count_identity,
             sam_route_identity,
         )
@@ -667,7 +666,6 @@ def _member_reader(resolved: ResolvedRuntimeSettings, kind: str) -> CountRouteRe
             identity = sam_count_identity(resolved.settings)
             route = sam_route_identity(resolved.settings)
             translator = identity_digest(route["concept"]["translator"])
-            copy_max_distance = copy_guard_distance(route)
         except CountQualificationError as error:
             raise ValueError(str(error)) from None
         return SamCountRouteReader(
@@ -678,7 +676,9 @@ def _member_reader(resolved: ResolvedRuntimeSettings, kind: str) -> CountRouteRe
             concept_client=verification_client_context(resolved),
             timeout_seconds=float(sam.timeout_seconds),
             concept_timeout_seconds=float(sam.concept_timeout_seconds),
-            copy_max_distance=copy_max_distance,
+            # The copy guard (decisions 333(2), 339(2)); the route identity binds the same
+            # value, so a qualified report is used only with the distance it was judged at.
+            copy_max_distance=sam.concept_copy_max_distance,
         )
     raise ValueError(f"count counter {kind} has no production reader")
 

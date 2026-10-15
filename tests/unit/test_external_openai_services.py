@@ -554,7 +554,7 @@ def test_weellm_evidence_records_the_listener_budget() -> None:
         ({"managed_listener_budget": {**BUDGET, "weellm_vram_budget_gb": 0.5}}, "range"),
         ({"managed_listener_budget": {**BUDGET, "weellm_vram_reserve_gb": 5.5}}, "range"),
         ({"managed_listener_budget": {**BUDGET, "weellm_ram_budget_gb": 3.0}}, "range"),
-        ({"managed_listener_budget": {**BUDGET, "weellm_cache_to_ram": True}}, "cache_to_ram"),
+        ({"managed_listener_budget": {**BUDGET, "weellm_cache_to_ram": 1}}, "cache_to_ram"),
         ({"managed_listener_budget": {**BUDGET, "weellm_prefetch": "no"}}, "weellm_prefetch"),
         ({"managed_listener_budget": {**BUDGET, "backend": "sdxl_inpainting"}}, "backend"),
     ],

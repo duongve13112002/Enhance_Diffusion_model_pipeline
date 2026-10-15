@@ -1674,7 +1674,8 @@ def test_segmentation_rejects_invalid_local_worker_limits(
 @pytest.mark.parametrize(
     "vision",
     [
-        {"transport_retries": 1},
+        {"transport_retries": -1},
+        {"transport_retries": True},
         {"image_min_tokens": 2_000, "image_max_tokens": 1_000},
         {"runtime_os": "windows", "runtime_accelerator": "rocm"},
     ],

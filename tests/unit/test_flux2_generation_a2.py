@@ -190,7 +190,7 @@ def test_flux_refuses_legacy_qwen_generation_policy(mode):
         "local_services"
     ]["flux2-klein"]
     raw["images_generations"]["mode"] = mode
-    for key in ("geometry_multiple", "guidance_mode", "min_seed"):
+    for key in ("geometry_multiple", "min_seed"):
         raw["images_generations"].pop(key)
     with pytest.raises(ValueError, match="explicit FLUX generation"):
         LocalEditorSettings.model_validate(raw)

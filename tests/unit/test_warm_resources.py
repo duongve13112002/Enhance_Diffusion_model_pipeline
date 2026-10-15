@@ -425,6 +425,16 @@ def test_the_profile_residency_builds_the_manager_it_describes() -> None:
     assert events.log == ["start:model", "stop:model"]
 
 
+def test_the_runtime_follows_resource_residency_and_the_permission_only_gates() -> None:
+    # R3-CONFIG-EFFECT-FOLLOWUP Batch 5: ``resource_residency`` drives the pool, as for the
+    # editor and SAM; ``allow_warm_pool`` is the load-time permission (320(2)). The copies
+    # skip validation only to show which key the runtime reads.
+    warm = _execution().model_copy(update={"allow_warm_pool": False})
+    assert residency_from_execution(warm)["allow_warm_pool"] is True
+    off = make_execution_settings().model_copy(update={"allow_warm_pool": True})
+    assert residency_from_execution(off)["allow_warm_pool"] is False
+
+
 @pytest.mark.parametrize(
     ("overrides", "message"),
     [

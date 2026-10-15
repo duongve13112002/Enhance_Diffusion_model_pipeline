@@ -123,7 +123,8 @@ def test_dev_profile_keeps_qwen_defined_outside_the_flux_only_chain(
     (
         ("qwen_image", "condition_resolution", 1000, "condition"),
         ("qwen_image", "max_prompt_tokens", 16, "prompt"),
-        ("local", "weellm_cache_to_ram", True, "cache"),
+        # True is a profile choice the loader bounds by the RAM budget (decision 369).
+        ("local", "weellm_cache_to_ram", 1, "cache"),
         ("local", "guidance_scale", 4.0, "guidance"),
     ),
 )
@@ -154,6 +155,8 @@ def test_qwen_route_overrides_are_consumed(project_root: Path) -> None:
     base_route["qwen_prompt_contract"]["condition_resolution"] = 768
     base_route["qwen_prompt_contract"]["max_prompt_tokens"] = 1024
     local["inference_steps"] = 12
+    # Decision 369 (Q4): a non-default RAM cache choice reaches the worker config.
+    local["weellm_cache_to_ram"] = True
     # R2 P4b: the dev listener's N = 2 is a profile value; N = 1 is consumed.
     local.update(
         reference_hard_limit=1,
@@ -195,6 +198,7 @@ def test_qwen_route_overrides_are_consumed(project_root: Path) -> None:
     finally:
         editor_service_module.Qwen21BackendConfig = original  # type: ignore[misc]
     assert captured["use_kv_cache"] is True
+    assert captured["cache_to_ram"] is True
     assert captured["condition_resolution"] == 768
     assert captured["max_prompt_tokens"] == 1024
     assert captured["inference_steps"] == 12

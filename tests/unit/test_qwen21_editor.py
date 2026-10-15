@@ -373,7 +373,7 @@ def test_position_budget_counts_text_and_condition_frames() -> None:
 @pytest.mark.parametrize(
     ("updates", "message"),
     (
-        ({"cache_to_ram": True}, "cache policy"),
+        ({"cache_to_ram": 1}, "cache policy"),
         ({"source_size_multiple": 16}, "geometry"),
         ({"condition_resolution": 1000}, "geometry"),
         ({"max_prompt_tokens": 32}, "geometry"),
@@ -830,6 +830,24 @@ def test_pinned_loader_builds_the_audited_pipeline_offline(
     assert events["vae"] == ["tiling", "no-slicing"]
     assert events["ok"] == 1
     assert torch.bfloat16 == "bf16"
+
+
+def test_ram_cache_loads_only_when_the_ram_budget_covers_the_shards(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Decision 369 (Q4): ``cache_to_ram`` is a profile choice; the loader measures the
+    # weight files it would hold and refuses before WeeLLM loads anything.
+    events = _pinned_modules(monkeypatch)
+    covered = qwen_config(project_tmp, cache_to_ram=True, ram_budget_gb=16.0)
+    qwen_editor._load_pinned_qwen21_pipeline(covered)
+    assert events["kwargs"][1]["cache_to_ram"] is True
+
+    events["kwargs"] = None
+    # About one byte of budget: every listed weight file is larger.
+    starved = qwen_config(project_tmp, cache_to_ram=True, ram_budget_gb=1e-9)
+    with pytest.raises(LocalEditorError, match="RAM cache exceeds"):
+        qwen_editor._load_pinned_qwen21_pipeline(starved)
+    assert events["kwargs"] is None
 
 
 @pytest.mark.parametrize(

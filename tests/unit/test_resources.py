@@ -1,10 +1,35 @@
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 
 import pytest
 
-from image_correction.resources import AsyncResourceManager, ResourceManager, ResourceState
+from image_correction.resources import (
+    AsyncResourceManager,
+    ResourceManager,
+    ResourceState,
+    weellm_ram_cache_bytes,
+    weellm_ram_cache_fits,
+)
+
+
+def test_weellm_ram_cache_counts_each_weight_file_once_and_bounds_the_budget(
+    project_tmp: Path,
+) -> None:
+    snapshot = project_tmp / "snapshot"
+    (snapshot / "vae").mkdir(parents=True)
+    (snapshot / "vae" / "model.safetensors").write_bytes(b"v" * 100)
+    (snapshot / "text_encoder.GGUF").write_bytes(b"t" * 30)
+    (snapshot / "config.json").write_bytes(b"c" * 1_000)
+    transformer = project_tmp / "transformer.gguf"
+    transformer.write_bytes(b"x" * 7)
+    # A file inside a listed directory and listed again is counted once; non-weight
+    # files are not counted.
+    paths = (snapshot, snapshot / "vae" / "model.safetensors", transformer)
+    assert weellm_ram_cache_bytes(paths) == 137
+    assert weellm_ram_cache_fits(paths, 137 / 1024**3)
+    assert not weellm_ram_cache_fits(paths, 136 / 1024**3)
 
 
 def test_sync_resource_starts_on_demand_and_stops_at_zero_leases() -> None:
