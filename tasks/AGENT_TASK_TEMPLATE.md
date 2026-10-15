@@ -37,6 +37,7 @@ Use this compact template for every delegated task. Remove irrelevant rows only 
 - **Expected output:** (goal, done check and scope: brief header)
 - **Constraints and security cautions:**
 - **What must not be repeated:**
+- **Ignored evidence paths:** (required for review and audit briefs, decision 353 WP-05) local, Git-ignored files the verdict depends on, such as `configs/**/*.local.yaml`, `runs/` reports and `.tmp/` evidence; write `None` with a reason.
 
 ### Research required before code
 

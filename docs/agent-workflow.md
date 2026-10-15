@@ -56,7 +56,7 @@ Full flag tables and rollback: [tools README](../tools/agent-workflow/README.md)
 
 ## Guard hooks
 
-The ideas come from an evaluation of ECC (everything-claude-code) and claude-mem. **Neither is installed**; the hooks were re-implemented here with the standard library and no copied code ([tools README](../tools/agent-workflow/README.md#guard-hooks)).
+Ideas from evaluating ECC and claude-mem; **neither is installed**; re-implemented with the standard library, no copied code ([tools README](../tools/agent-workflow/README.md#guard-hooks)).
 
 | Hook | Effect |
 |---|---|
@@ -65,7 +65,7 @@ The ideas come from an evaluation of ECC (everything-claude-code) and claude-mem
 | `precompact_snapshot.py` (PreCompact) | Appends a mechanical snapshot to the PM continuation note |
 | `session_context.py` (SessionStart) | Re-injects the user agreements and reports documents over budget |
 
-They are a safety net, not a sandbox.
+They are a safety net, not a sandbox. Approved 2026-10-15 (decisions 352-354; [tool audit](note/R3-tool-audit.md), [workflow review](note/R3-fable-workflow-review.md)): guards on shell writes, worker Git, inline Python, unslotted pytest and broken Bash, plus memory hooks; progress in [STATUS](../tasks/STATUS.md).
 
 ## Hard rules
 
