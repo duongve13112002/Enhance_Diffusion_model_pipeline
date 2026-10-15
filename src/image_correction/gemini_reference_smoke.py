@@ -373,6 +373,7 @@ IMPLEMENTATION_FILES = (
     "reviewed_ledger.py",
     "reviewed_placement.py",
     "reviewed_plan_lineage.py",
+    "rights_classes.py",
     "runtime_pins.py",
     "safe_artifact_io.py",
     "sam3_adapter.py",
