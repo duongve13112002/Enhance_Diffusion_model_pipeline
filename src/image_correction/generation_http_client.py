@@ -58,7 +58,7 @@ from image_correction.secrets import LoadedSecret, SecretLoadError
 
 # Protocol-bound: the contract version a client of this build speaks; the service-info reply
 # must name it (``generation_entry.GENERATION_CONTRACT``).
-CONTRACT: Final = "generation-jobs/1"
+CONTRACT: Final = "generation-jobs/2"
 _ROUTE_PREFIX: Final = "/v1/generation/jobs"
 _SERVICE_INFO_PATH: Final = "/v1/generation/service-info"
 # Protocol-bound: the server's identifier grammars (``generation_jobs_api``).
@@ -94,8 +94,11 @@ _IDENTITY_KEYS: Final = frozenset(
         "config_sha256",
         "correction_mode",
         "correction_provider_profile_id",
+        "unsupported_fields",
     }
 )
+# Protocol-bound: the grammar of a request field name in ``unsupported_fields``.
+_FIELD_NAME: Final = re.compile(r"[a-z][a-z0-9_]{0,63}", re.ASCII)
 _TERMINAL_STATES: Final = frozenset(
     {
         GenerationJobState.COMPLETED,
@@ -142,7 +145,7 @@ class GenerationHttpClientSettings(FrozenConfigModel):
 
     _label: ClassVar[str] = "generation service client"
 
-    contract: Literal["generation-jobs/1"]
+    contract: Literal["generation-jobs/2"]
     expected_service_id: str = Field(min_length=1, max_length=128)
     base_url: str = Field(min_length=1, max_length=2_048)
     allow_remote_endpoint: StrictBool
@@ -242,6 +245,8 @@ class ServiceIdentity:
     config_sha256: str
     correction_mode: str | None
     correction_provider_profile_id: str | None
+    # The optional request fields the service refuses by name (``<field>_unsupported``).
+    unsupported_fields: tuple[str, ...]
 
     def document(self) -> dict[str, Any]:
         return {
@@ -250,6 +255,7 @@ class ServiceIdentity:
             "config_sha256": self.config_sha256,
             "correction_mode": self.correction_mode,
             "correction_provider_profile_id": self.correction_provider_profile_id,
+            "unsupported_fields": list(self.unsupported_fields),
         }
 
 
@@ -390,12 +396,20 @@ def parse_service_identity(data: bytes) -> ServiceIdentity:
     for name in ("service_id", "correction_mode", "correction_provider_profile_id"):
         if payload[name] is not None and not isinstance(payload[name], str):
             raise _malformed()
+    unsupported = payload["unsupported_fields"]
+    if (
+        not isinstance(unsupported, list)
+        or not all(isinstance(name, str) and _FIELD_NAME.fullmatch(name) for name in unsupported)
+        or len(set(unsupported)) != len(unsupported)
+    ):
+        raise _malformed()
     return ServiceIdentity(
         contract=payload["contract"],
         service_id=payload["service_id"],
         config_sha256=digest,
         correction_mode=payload["correction_mode"],
         correction_provider_profile_id=payload["correction_provider_profile_id"],
+        unsupported_fields=tuple(unsupported),
     )
 
 
@@ -666,14 +680,26 @@ def _checked(job_id: str) -> str:
 
 
 def _encode_submission(submission: GenerationSubmission) -> bytes:
+    image = submission.input_image
+    references = submission.user_references
     return json.dumps(
         {
+            "schema_version": CONTRACT,
             "prompt": submission.prompt,
             "enhanced_prompt": submission.enhanced_prompt,
             "n": submission.n,
             "generator_id": submission.generator_id,
             "seed": submission.seed,
             "allow_cloud": submission.allow_cloud,
+            "aspect_ratio": submission.aspect_ratio,
+            "size": submission.size,
+            "text_check": submission.text_check,
+            "input_image": (
+                None if image is None else {"sha256": image.sha256, "media_type": image.media_type}
+            ),
+            "user_references": (
+                None if references is None else [item.document() for item in references]
+            ),
         },
         ensure_ascii=False,
         allow_nan=False,

@@ -1,0 +1,769 @@
+"""R3-REQUEST-V2 B1/B2: the ``generation-jobs/2`` request contract (labelled doubles, no model).
+
+Fail-closed allowlist invariant: a request is admitted only when it names the
+``generation-jobs/2`` contract, every field is known and exactly typed, every value is inside
+its named bound and every optional field is consumed by this service (otherwise refused as
+``<field>_unsupported``). The request digest covers every caller value (an absent field stays
+distinct from an explicit default), every resolved value and every declared image digest, in
+order, over the exact UTF-8 bytes; a stored request re-resolves to the same document and digest.
+
+Test names cite the pre-mortem classes of ``.tmp/pm-state/reqv2-pm-g.md`` (``AC-nn``).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import random
+import sqlite3
+import unicodedata
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from hypothesis import HealthCheck, assume, given, settings
+from hypothesis import strategies as st
+
+from image_correction.generation_entry import GENERATION_CONTRACT, _identity
+from image_correction.generation_http_client import CONTRACT as CLIENT_CONTRACT
+from image_correction.generation_jobs import GenerationJobState
+from image_correction.generation_pipeline import (
+    OPTIONAL_REQUEST_FIELDS,
+    REQUEST_CONTRACT,
+    SUPPORTED_REQUEST_FIELDS,
+    GenerationPipelineError,
+    GenerationPipelineService,
+    GenerationSubmission,
+    RequestImage,
+    ResolvedSubmission,
+    submission_from_document,
+)
+from image_correction.generation_registry import (
+    GeneratorBatchSettings,
+    GeneratorOutputGeometrySettings,
+    batch_measurement_binding,
+)
+from image_correction.generation_resume import (
+    REQUEST_SCHEMA_RETIRED,
+    REQUEST_UNAVAILABLE,
+    decode_request,
+    encode_document,
+    parse_request,
+    request_document,
+)
+from tests.unit.generation_acceptance_doubles import PROMPT_TAGS
+from tests.unit.generation_pipeline_doubles import GENERATOR, make_service, pipeline_settings
+from tests.unit.test_generation_jobs_api import CONTRACT, build_app, client_for, post
+from tests.unit.test_generation_resume_pipeline import crash, job_of, restart
+
+ALL = frozenset(OPTIONAL_REQUEST_FIELDS)
+HEX = "0123456789abcdef"
+DIGEST_A, DIGEST_B, DIGEST_C = "a" * 64, "b" * 64, "c" * 64
+JOB = "gen-0123456789abcdef01234567"
+# AC-06: the same Vietnamese words, precomposed (NFC) and decomposed (NFD).
+NFC = unicodedata.normalize("NFC", "áo dài đỏ")
+NFD = unicodedata.normalize("NFD", NFC)
+# AC-02, AC-25: look-alikes of ASCII characters (built from code points, kept out of source).
+HYPHEN = chr(0x2010)
+CYRILLIC_E = chr(0x0435)
+
+
+def fullwidth(digits: str) -> str:
+    return "".join(chr(0xFF10 + int(digit)) for digit in digits)
+
+
+def full_service(root: Path, **kwargs: Any) -> GenerationPipelineService:
+    """A service whose admission consumes every optional field (labelled: the production
+    capability set is ``SUPPORTED_REQUEST_FIELDS``)."""
+
+    return make_service(root, request_capabilities=ALL, **kwargs)[0]
+
+
+def refusal(
+    service: GenerationPipelineService, submission: GenerationSubmission
+) -> tuple[str, int]:
+    with pytest.raises(GenerationPipelineError) as refused:
+        service._resolve(submission)
+    return refused.value.code, refused.value.status
+
+
+def image(digest: str, media_type: str = "image/png", label: str | None = None) -> RequestImage:
+    return RequestImage(digest, media_type, label)
+
+
+# --- one contract identity, v1 refused by name (AC-01, AC-02, AC-03) ----------------------
+
+
+def test_the_server_pipeline_and_client_name_one_contract() -> None:
+    assert GENERATION_CONTRACT == REQUEST_CONTRACT == CLIENT_CONTRACT == CONTRACT
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"prompt": PROMPT_TAGS},
+        # AC-01: v2 fields smuggled into a body without the v2 discriminator.
+        {"prompt": PROMPT_TAGS, "aspect_ratio": "16:9", "text_check": "strict"},
+        {"schema_version": "generation-jobs/1", "prompt": PROMPT_TAGS},
+        {"schema_version": "generation-jobs/3", "prompt": PROMPT_TAGS},
+        {"schema_version": "generation-jobs/0", "prompt": PROMPT_TAGS},
+        {"schema_version": "GENERATION-JOBS/2", "prompt": PROMPT_TAGS},
+        {"schema_version": "generation-jobs/2 ", "prompt": PROMPT_TAGS},
+        {"schema_version": f"generation{HYPHEN}jobs/2", "prompt": PROMPT_TAGS},
+        {"schema_version": 2, "prompt": PROMPT_TAGS},
+        {"schema_version": None, "prompt": PROMPT_TAGS},
+        {"schema_version": ["generation-jobs/2"], "prompt": PROMPT_TAGS},
+    ],
+)
+@pytest.mark.asyncio
+async def test_ac01_ac02_a_body_without_the_exact_v2_contract_is_refused_by_name(
+    tmp_path: Path, body: dict[str, Any]
+) -> None:
+    service, stages, store = make_service(tmp_path, request_capabilities=ALL)
+    async with client_for(build_app(service)) as client:
+        response = await post(client, body, versioned=False)
+    assert (response.status_code, response.json()) == (
+        400,
+        {"error": "generation_contract_unsupported"},
+    )
+    assert stages.events == [] and store.count_open() == 0
+    await service.aclose()
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        # AC-03: v2 discriminator with fields of another shape or name.
+        {"aspect": "16:9"},
+        {"output_size": {"width": 1024, "height": 1024}},
+        {"text_check_mode": "strict"},
+        {"size": {"width": 1024, "height": 1024}},
+        {"size": 1024},
+        {"aspect_ratio": 1.5},
+        # AC-11: the wire carries digests, never a path.
+        {"input_image": "runs/input.png"},
+        {"input_image": "../../.secrets/key.txt"},
+        {"input_image": {"path": "../x.png", "media_type": "image/png"}},
+        {"input_image": {"sha256": DIGEST_A, "media_type": "image/png", "path": "x.png"}},
+        {"input_image": {"sha256": DIGEST_A, "media_type": "image/png", "label": "x"}},
+        {"input_image": {"sha256": DIGEST_A}},
+        {"user_references": {"sha256": DIGEST_A, "media_type": "image/png"}},
+        {"user_references": [DIGEST_A]},
+        {"user_references": [{"sha256": DIGEST_A, "media_type": "image/png", "url": "x"}]},
+        # AC-24, AC-25: a closed, exact, lowercase ASCII enum.
+        {"text_check": "bypass"},
+        {"text_check": "false"},
+        {"text_check": ""},
+        {"text_check": 123},
+        {"text_check": True},
+        {"text_check": "Strict"},
+        {"text_check": "STRICT"},
+        {"text_check": f"l{CYRILLIC_E}nient"},
+        {"text_check": "strict "},
+        # AC-31: permissions and review settings are profile values only.
+        {"placement_approval": "automatic"},
+        {"preservation_mode": "semantic"},
+        {"permitted_change_kinds": ["*"]},
+        {"selection": "automatic"},
+        {"max_reference_images": 99},
+        # AC-26: n is a strict integer.
+        {"n": "2"},
+        {"n": 1.0},
+    ],
+)
+@pytest.mark.asyncio
+async def test_ac03_ac11_ac24_ac25_ac31_a_mistyped_or_unknown_v2_field_is_422(
+    tmp_path: Path, extra: dict[str, Any]
+) -> None:
+    service, stages, store = make_service(tmp_path, request_capabilities=ALL)
+    async with client_for(build_app(service)) as client:
+        response = await post(client, {"prompt": PROMPT_TAGS, **extra})
+    assert (response.status_code, response.json()) == (422, {"error": "generation_request_invalid"})
+    assert stages.events == [] and store.count_open() == 0
+    await service.aclose()
+
+
+@pytest.mark.parametrize(
+    ("n", "code"),
+    [
+        (0, "inference_setting_out_of_bounds"),
+        (-1, "inference_setting_out_of_bounds"),
+        (10_001, "n_exceeds_request_parser_bound"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_ac26_n_outside_its_named_bounds_is_refused(
+    tmp_path: Path, n: int, code: str
+) -> None:
+    service, stages, store = make_service(tmp_path, request_capabilities=ALL)
+    async with client_for(build_app(service)) as client:
+        response = await post(client, {"prompt": PROMPT_TAGS, "n": n})
+    assert (response.status_code, response.json()["error"]) == (400, code)
+    assert stages.events == [] and store.count_open() == 0
+    await service.aclose()
+
+
+# --- the capability gate: refused by name, never ignored ---------------------------------
+
+
+VALID_OPTIONAL: dict[str, Any] = {
+    "aspect_ratio": "16:9",
+    "size": "768x1024",
+    "text_check": "strict",
+    "input_image": image(DIGEST_A),
+    "user_references": (image(DIGEST_B, label="garment"),),
+}
+
+
+def test_the_production_service_refuses_exactly_the_fields_it_does_not_consume(
+    tmp_path: Path,
+) -> None:
+    service = make_service(tmp_path)[0]
+    assert service.unsupported_request_fields == tuple(
+        field for field in OPTIONAL_REQUEST_FIELDS if field not in SUPPORTED_REQUEST_FIELDS
+    )
+    for name in service.unsupported_request_fields:
+        submission = GenerationSubmission(PROMPT_TAGS, **{name: VALID_OPTIONAL[name]})
+        assert refusal(service, submission) == (f"{name}_unsupported", 400)
+
+
+@pytest.mark.parametrize("name", OPTIONAL_REQUEST_FIELDS)
+def test_a_field_outside_the_capability_set_is_refused_by_name_even_when_valid(
+    tmp_path: Path, name: str
+) -> None:
+    service = make_service(tmp_path, request_capabilities=ALL - {name})[0]
+    assert service.unsupported_request_fields == (name,)
+    submission = GenerationSubmission(PROMPT_TAGS, **{name: VALID_OPTIONAL[name]})
+    assert refusal(service, submission) == (f"{name}_unsupported", 400)
+    # The gate runs first: an invalid value of a refused field is still refused by name.
+    invalid = GenerationSubmission(PROMPT_TAGS, **{name: "?"})
+    assert refusal(service, invalid) == (f"{name}_unsupported", 400)
+
+
+@pytest.mark.asyncio
+async def test_the_http_route_refuses_an_unsupported_field_before_any_work(tmp_path: Path) -> None:
+    service, stages, store = make_service(tmp_path, request_capabilities=ALL - {"text_check"})
+    async with client_for(build_app(service)) as client:
+        response = await post(client, {"prompt": PROMPT_TAGS, "text_check": "strict"})
+    assert (response.status_code, response.json()) == (400, {"error": "text_check_unsupported"})
+    assert stages.events == [] and store.count_open() == 0
+    await service.aclose()
+
+
+def test_service_info_lists_the_refused_fields_in_contract_order(tmp_path: Path) -> None:
+    service = make_service(tmp_path, request_capabilities=frozenset({"size", "input_image"}))[0]
+    assert service.unsupported_request_fields == ("aspect_ratio", "text_check", "user_references")
+    context = SimpleNamespace(
+        resolved=SimpleNamespace(
+            settings=SimpleNamespace(generation_pipeline=None, correction=None)
+        ),
+        config_sha256="c" * 64,
+    )
+    identity = _identity(context, service)  # type: ignore[arg-type]
+    assert identity["contract"] == REQUEST_CONTRACT
+    assert identity["unsupported_fields"] == ["aspect_ratio", "text_check", "user_references"]
+    every = full_service(tmp_path / "all")
+    assert _identity(context, every)["unsupported_fields"] == []  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    "capabilities",
+    [
+        {"size"},  # a set, not a frozenset
+        frozenset({"size", "output_size"}),
+        frozenset({"Size"}),
+        ("size",),
+    ],
+)
+def test_an_invalid_capability_set_is_refused_at_construction(
+    tmp_path: Path, capabilities: Any
+) -> None:
+    with pytest.raises(ValueError):
+        make_service(tmp_path, request_capabilities=capabilities)
+
+
+# --- value refusals inside admission ------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("fields", "code"),
+    [
+        ({"aspect_ratio": "16/9"}, "aspect_ratio_invalid"),
+        ({"aspect_ratio": "0:1"}, "aspect_ratio_invalid"),
+        ({"aspect_ratio": "16:9 "}, "aspect_ratio_invalid"),
+        ({"aspect_ratio": f"{fullwidth('16')}:9"}, "aspect_ratio_invalid"),
+        ({"aspect_ratio": "16:9\n"}, "aspect_ratio_invalid"),
+        ({"aspect_ratio": "10000:1"}, "aspect_ratio_invalid"),
+        ({"aspect_ratio": 1}, "aspect_ratio_invalid"),
+        ({"size": "1024X1024"}, "size_invalid"),
+        ({"size": "01024x1024"}, "size_invalid"),
+        ({"size": "0x1024"}, "size_invalid"),
+        ({"size": "-512x512"}, "size_invalid"),
+        ({"size": "1024x1024\n"}, "size_invalid"),
+        ({"size": f"{fullwidth('1024')}x1024"}, "size_invalid"),
+        ({"size": (1024, 1024)}, "size_invalid"),
+        ({"size": "1000x1000"}, "size_geometry_unsupported"),  # not a multiple of 16
+        ({"size": "2048x512"}, "size_geometry_unsupported"),  # a side above max_side
+        ({"size": "1536x1536"}, "size_geometry_unsupported"),  # above max_pixels
+        ({"size": "1024x1024", "aspect_ratio": "1:1"}, "output_geometry_conflict"),
+        # AC-21/AC-32: only the generator's profile table serves an aspect ratio.
+        ({"aspect_ratio": "5:4"}, "aspect_ratio_unsupported_by_generator"),
+        ({"aspect_ratio": "100:1"}, "aspect_ratio_unsupported_by_generator"),
+        ({"aspect_ratio": "2:2"}, "aspect_ratio_unsupported_by_generator"),
+        ({"text_check": "Strict"}, "text_check_invalid"),
+        ({"text_check": f"l{CYRILLIC_E}nient"}, "text_check_invalid"),
+        ({"text_check": 1}, "text_check_invalid"),
+        ({"input_image": image("A" * 64)}, "input_image_invalid"),
+        ({"input_image": image("a" * 63)}, "input_image_invalid"),
+        ({"input_image": image(DIGEST_A, "image/gif")}, "input_image_invalid"),
+        ({"input_image": image(DIGEST_A, "IMAGE/PNG")}, "input_image_invalid"),
+        ({"input_image": image(DIGEST_A, label="x")}, "input_image_invalid"),
+        ({"input_image": "runs/input.png"}, "input_image_invalid"),
+        ({"input_image": {"sha256": DIGEST_A, "media_type": "image/png"}}, "input_image_invalid"),
+        ({"user_references": [image(DIGEST_A)]}, "user_references_invalid"),
+        ({"user_references": (DIGEST_A,)}, "user_references_invalid"),
+        ({"user_references": (image(DIGEST_A, label=" "),)}, "user_references_invalid"),
+        ({"user_references": (image(DIGEST_A, label="a\x00b"),)}, "user_references_invalid"),
+        ({"user_references": (image(DIGEST_A, label="\ud800"),)}, "user_references_invalid"),
+        ({"user_references": (image(DIGEST_A, label=b"x"),)}, "user_references_invalid"),  # type: ignore[arg-type]
+        # AC-09: one image is never sent twice, also not as the input image.
+        (
+            {"user_references": (image(DIGEST_A), image(DIGEST_A, "image/jpeg"))},
+            "user_reference_duplicate",
+        ),
+        (
+            {"input_image": image(DIGEST_A), "user_references": (image(DIGEST_A),)},
+            "user_reference_duplicate",
+        ),
+    ],
+)
+def test_ac09_ac19_ac24_an_out_of_contract_value_is_refused_by_name(
+    tmp_path: Path, fields: dict[str, Any], code: str
+) -> None:
+    service = full_service(tmp_path)
+    assert refusal(service, GenerationSubmission(PROMPT_TAGS, **fields)) == (code, 400)
+
+
+def test_a_label_above_the_prompt_limit_is_refused_as_too_long(tmp_path: Path) -> None:
+    service = full_service(tmp_path)
+    limit = pipeline_settings().admission.max_prompt_characters
+    long_label = (image(DIGEST_A, label="x" * (limit + 1)),)
+    assert refusal(service, GenerationSubmission(PROMPT_TAGS, user_references=long_label)) == (
+        "user_references_too_long",
+        413,
+    )
+
+
+def test_an_admitted_request_keeps_every_value_and_the_default_geometry_when_none_is_sent(
+    tmp_path: Path,
+) -> None:
+    service = full_service(tmp_path)
+    references = (image(DIGEST_B, label="garment"), image(DIGEST_C, "image/webp"))
+    resolved = service._resolve(
+        GenerationSubmission(
+            PROMPT_TAGS,
+            size="768x1024",
+            text_check="off",
+            input_image=image(DIGEST_A, "image/jpeg"),
+            user_references=references,
+        )
+    )
+    assert (resolved.size, resolved.aspect_ratio, resolved.text_check) == ("768x1024", None, "off")
+    assert resolved.input_image == image(DIGEST_A, "image/jpeg")
+    assert resolved.user_references == references
+    record = resolved.record_document()
+    assert record["contract"] == REQUEST_CONTRACT and record["input_image_sha256"] == DIGEST_A
+    assert record["user_reference_count"] == 2 and "garment" not in json.dumps(record)
+    default = service._resolve(GenerationSubmission(PROMPT_TAGS))
+    geometry = pipeline_settings().select_generator(None)[1].output_geometry  # type: ignore[union-attr]
+    assert geometry is not None
+    assert (default.aspect_ratio, default.size) == (
+        geometry.default_aspect_ratio,
+        geometry.default_size(),
+    )
+    assert default.document()["requested"]["size"] is None
+
+
+# --- B2: the generator's profile table and measured capacity (AC-20 .. AC-23, AC-32) -------
+
+
+def _with_generator(**update: Any) -> Any:
+    settings = pipeline_settings()
+    generator = settings.generators[GENERATOR].model_copy(update=update)
+    return settings.model_copy(update={"generators": {**settings.generators, GENERATOR: generator}})
+
+
+DEV_TABLE = pipeline_settings().generators[GENERATOR].output_geometry.aspect_sizes  # type: ignore[union-attr]
+
+
+@pytest.mark.parametrize(("aspect", "size"), sorted(DEV_TABLE.items()))
+def test_ac21_the_production_service_serves_each_table_aspect_as_its_exact_size(
+    tmp_path: Path, aspect: str, size: str
+) -> None:
+    service = make_service(tmp_path)[0]
+    resolved = service._resolve(GenerationSubmission(PROMPT_TAGS, aspect_ratio=aspect))
+    assert (resolved.aspect_ratio, resolved.size) == (aspect, size)
+    width, height = map(int, size.split("x"))
+    left, right = map(int, aspect.split(":"))
+    assert width * right == height * left
+
+
+def test_ac23_a_measured_batch_refuses_a_size_above_the_measured_pixels(tmp_path: Path) -> None:
+    generator = pipeline_settings().generators[GENERATOR]
+    assert generator.client is not None and generator.client.request.size == "1024x1024"
+    measured = GeneratorBatchSettings(
+        status="measured",
+        measurement_sha256=DIGEST_A,
+        measured_binding_sha256=batch_measurement_binding(generator.client),
+        parallel_calls=1,
+        seconds_per_call=1.0,
+    )
+    service = make_service(tmp_path / "m", settings=_with_generator(batch=measured))[0]
+    assert refusal(service, GenerationSubmission(PROMPT_TAGS, size="1040x1040")) == (
+        "size_exceeds_measured_capacity",
+        400,
+    )
+    for size in ("1024x1024", "1280x720", "512x512"):
+        assert service._resolve(GenerationSubmission(PROMPT_TAGS, size=size)).size == size
+    # Provisional capacity has no measured time to protect: the size bounds alone apply.
+    provisional = make_service(tmp_path / "p")[0]
+    assert provisional._resolve(GenerationSubmission(PROMPT_TAGS, size="1040x1040")).size == (
+        "1040x1040"
+    )
+
+
+def test_ac32_a_replaced_profile_table_alone_drives_admission(tmp_path: Path) -> None:
+    table = GeneratorOutputGeometrySettings(
+        default_aspect_ratio="5:4", aspect_sizes={"5:4": "1280x1024"}
+    )
+    service = make_service(tmp_path, settings=_with_generator(output_geometry=table))[0]
+    default = service._resolve(GenerationSubmission(PROMPT_TAGS))
+    assert (default.aspect_ratio, default.size) == ("5:4", "1280x1024")
+    assert refusal(service, GenerationSubmission(PROMPT_TAGS, aspect_ratio="16:9")) == (
+        "aspect_ratio_unsupported_by_generator",
+        400,
+    )
+
+
+# --- the digest (AC-05 .. AC-09) ----------------------------------------------------------
+
+
+def _digest(service: GenerationPipelineService, **fields: Any) -> str:
+    return service._resolve(GenerationSubmission(**{"prompt": PROMPT_TAGS, **fields})).sha256()
+
+
+def test_ac06_ac07_ac08_ac09_every_caller_value_and_image_byte_digest_changes_the_digest(
+    tmp_path: Path,
+) -> None:
+    service = full_service(tmp_path)
+    settings_ = pipeline_settings()
+    generator = settings_.select_generator(None)[1]
+    profile_size = generator.client.request.size  # type: ignore[union-attr]
+    default_aspect = generator.output_geometry.default_aspect_ratio  # type: ignore[union-attr]
+    refs = (image(DIGEST_B), image(DIGEST_C))
+    variants: dict[str, dict[str, Any]] = {
+        "base": {},
+        "nfc": {"prompt": f"{PROMPT_TAGS} {NFC}"},
+        "nfd": {"prompt": f"{PROMPT_TAGS} {NFD}"},
+        # AC-07: an explicit value equal to the profile default is not an absent one.
+        "n_default": {"n": settings_.n.default},
+        "allow_cloud_false": {"allow_cloud": False},
+        "generator_default": {"generator_id": settings_.select_generator(None)[0]},
+        "size_default": {"size": profile_size},
+        "aspect_default": {"aspect_ratio": default_aspect},
+        "aspect_other": {"aspect_ratio": "16:9"},
+        "text_check_off": {"text_check": "off"},
+        "text_check_lenient": {"text_check": "lenient"},
+        "size_other": {"size": "768x1024"},
+        "seed": {"seed": 7},
+        # AC-08: the declared bytes' digest and media type are bound, not a name.
+        "input_a": {"input_image": image(DIGEST_A)},
+        "input_a_jpeg": {"input_image": image(DIGEST_A, "image/jpeg")},
+        "input_b": {"input_image": image(DIGEST_B)},
+        # AC-09: order and labels of the references are part of the request.
+        "refs": {"user_references": refs},
+        "refs_reversed": {"user_references": refs[::-1]},
+        "refs_labelled": {"user_references": (image(DIGEST_B, label="hat"), refs[1])},
+        "refs_empty": {"user_references": ()},
+    }
+    digests = {name: _digest(service, **fields) for name, fields in variants.items()}
+    assert len(set(digests.values())) == len(digests), digests
+    assert NFC != NFD
+    # The resolved values of an explicit default equal the absent ones: only ``requested``
+    # tells them apart.
+    absent = service._resolve(GenerationSubmission(PROMPT_TAGS)).document()
+    explicit = service._resolve(
+        GenerationSubmission(PROMPT_TAGS, aspect_ratio=default_aspect)
+    ).document()
+    assert absent["resolved"] == explicit["resolved"]
+    assert absent["requested"] != explicit["requested"]
+    # An explicit size equal to the default entry serves the same size, but no aspect ratio.
+    sized = service._resolve(GenerationSubmission(PROMPT_TAGS, size=profile_size)).document()
+    assert sized["resolved"]["size"] == absent["resolved"]["size"] == profile_size
+    assert (sized["resolved"]["aspect_ratio"], absent["resolved"]["aspect_ratio"]) == (
+        None,
+        default_aspect,
+    )
+
+
+def _shuffled(value: Any, rng: random.Random) -> Any:
+    if isinstance(value, dict):
+        items = list(value.items())
+        rng.shuffle(items)
+        return {key: _shuffled(item, rng) for key, item in items}
+    if isinstance(value, list):
+        return [_shuffled(item, rng) for item in value]
+    return value
+
+
+digests = st.text(HEX, min_size=64, max_size=64)
+media = st.sampled_from(sorted({"image/png", "image/jpeg", "image/webp"}))
+labels = st.none() | st.sampled_from(["garment", "hat", NFC, NFD, "ảnh 2"])
+submissions = st.builds(
+    GenerationSubmission,
+    prompt=st.sampled_from([PROMPT_TAGS, f"{PROMPT_TAGS} {NFC}", f"{PROMPT_TAGS} {NFD}"])
+    | st.text(min_size=1, max_size=40).map(lambda text: f"{PROMPT_TAGS} {text}"),
+    n=st.none() | st.integers(1, 2),
+    seed=st.none() | st.integers(0, 1000),
+    allow_cloud=st.none() | st.booleans(),
+    size=st.none() | st.sampled_from(["512x512", "768x1024", "1024x768", "1024x1024"]),
+    text_check=st.none() | st.sampled_from(["lenient", "strict", "off"]),
+    input_image=st.none() | st.builds(RequestImage, digests, media),
+    user_references=st.none()
+    | st.lists(st.builds(RequestImage, digests, media, labels), max_size=4).map(tuple),
+)
+
+
+@settings(
+    max_examples=120, deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture]
+)
+@given(submission=submissions, order=st.randoms(use_true_random=False))
+def test_ac05_property_a_stored_request_re_resolves_to_the_same_document_and_digest(
+    tmp_path: Path, submission: GenerationSubmission, order: random.Random
+) -> None:
+    service = full_service(tmp_path)
+    try:
+        resolved = service._resolve(submission)
+    except GenerationPipelineError as error:
+        # Only the prompt contract and duplicate digests may refuse a drawn request.
+        assert error.code in {"prompt_invalid", "user_reference_duplicate"}
+        assume(False)
+        return
+    document = resolved.document()
+    # The digest is the canonical encoding of the document, whatever its key order...
+    shuffled = _shuffled(document, order)
+    canonical = json.dumps(shuffled, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    assert resolved.sha256() == hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    # ...and the stored document, in any key order, rebuilds the same request.
+    stored = json.dumps(request_document(JOB, shuffled), ensure_ascii=False).encode("utf-8")
+    for raw in (encode_document(request_document(JOB, document)), stored):
+        fields = parse_request(decode_request(raw, job_id=JOB))
+        again = service._resolve(submission_from_document(fields))
+        assert again.document() == fields == document
+        assert again.sha256() == resolved.sha256()
+    asyncio.run(service.aclose())
+
+
+# --- idempotency (AC-28, AC-29) -----------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_ac28_a_changed_v2_field_under_the_same_key_is_409(tmp_path: Path) -> None:
+    service, stages, _ = make_service(tmp_path, request_capabilities=ALL)
+    body = {"prompt": PROMPT_TAGS, "size": "768x1024", "text_check": "strict"}
+    async with client_for(build_app(service)) as client:
+        created = await post(client, body)
+        assert created.status_code == 202
+        for change in (
+            {"size": "1024x768"},
+            {"size": None},
+            {"text_check": "lenient"},
+            {"text_check": None},
+            {"input_image": {"sha256": DIGEST_A, "media_type": "image/png"}},
+            {"user_references": []},
+        ):
+            response = await post(client, {**body, **change})
+            assert (response.status_code, response.json()) == (
+                409,
+                {"error": "idempotency_key_reused"},
+            ), change
+        replay = await post(client, dict(reversed(list(body.items()))))
+        assert replay.status_code == 200 and replay.json()["job_id"] == created.json()["job_id"]
+    await service.wait_idle()
+    assert stages.names().count("plan") == 1
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_ac29_concurrent_identical_v2_submits_create_exactly_one_job(tmp_path: Path) -> None:
+    service, stages, _ = make_service(tmp_path, request_capabilities=ALL)
+    body = {
+        "prompt": PROMPT_TAGS,
+        "size": "768x1024",
+        "user_references": [{"sha256": DIGEST_B, "media_type": "image/png", "label": "hat"}],
+    }
+    async with client_for(build_app(service)) as client:
+        responses = await asyncio.gather(*(post(client, body) for _ in range(4)))
+    assert sorted(response.status_code for response in responses) == [200, 200, 200, 202]
+    assert len({response.json()["job_id"] for response in responses}) == 1
+    await service.wait_idle()
+    assert stages.names().count("plan") == 1
+    await service.aclose()
+
+
+# --- durable request and resume (AC-05 stored round trip; Q2 retired schema) --------------
+
+
+V2_SUBMISSION = GenerationSubmission(
+    PROMPT_TAGS,
+    n=2,
+    size="768x1024",
+    text_check="strict",
+    input_image=image(DIGEST_A),
+    user_references=(image(DIGEST_B, label=NFD), image(DIGEST_C, "image/webp")),
+)
+
+
+@pytest.mark.asyncio
+async def test_ac05_a_v2_job_stores_its_request_and_resumes_under_the_same_digest(
+    tmp_path: Path,
+) -> None:
+    crashed = await crash(
+        tmp_path, at="plan", submission=V2_SUBMISSION, service_kwargs={"request_capabilities": ALL}
+    )
+    job = job_of(crashed)
+    data, _ = crashed.store.read_artifact(crashed.job_id, "request", 0)
+    fields = parse_request(decode_request(data, job_id=crashed.job_id))
+    assert fields["requested"]["size"] == "768x1024" and fields["requested"]["n"] == 2
+    assert [item["label"] for item in fields["user_references"]] == [NFD, None]
+    service, second, _ = await restart(crashed, tmp_path, request_capabilities=ALL)
+    assert second.names()[:2] == ["resume", "plan"]
+    final = job_of(crashed)
+    assert final.state is GenerationJobState.COMPLETED
+    assert final.request_sha256 == job.request_sha256
+    assert final.record["request"]["size"] == "768x1024"
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_a_restart_that_no_longer_consumes_a_stored_field_fails_the_job_closed(
+    tmp_path: Path,
+) -> None:
+    crashed = await crash(
+        tmp_path, at="plan", submission=V2_SUBMISSION, service_kwargs={"request_capabilities": ALL}
+    )
+    service, second, recovered = await restart(
+        crashed, tmp_path, request_capabilities=ALL - {"text_check"}
+    )
+    assert recovered == ((crashed.job_id, GenerationJobState.FAILED, REQUEST_UNAVAILABLE),)
+    assert second.names() == []
+    await service.aclose()
+
+
+def _plant_request(crashed: Any, document: dict[str, Any]) -> None:
+    """Replace the stored request with ``document`` and re-index its digest, so only the
+    schema check can refuse it (labelled: simulates a job stored by the v1 build)."""
+
+    store = crashed.store
+    artifact = store.artifacts(crashed.job_id, "request")[0]
+    data = encode_document(document)
+    (store.artifact_root / artifact.relative_path).write_bytes(data)
+    with sqlite3.connect(store.database_path) as connection:
+        connection.execute(
+            "UPDATE generation_artifacts SET sha256 = ?, byte_size = ? "
+            "WHERE job_id = ? AND kind = 'request' AND ordinal = 0",
+            (hashlib.sha256(data).hexdigest(), len(data), crashed.job_id),
+        )
+    connection.close()
+
+
+V1_SUBMISSION = {
+    "prompt": PROMPT_TAGS,
+    "enhanced_prompt": None,
+    "n": 2,
+    "generator_id": "flux2-klein",
+    "seed": None,
+    "allow_cloud": False,
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("document", "cause"),
+    [
+        (
+            {"schema": "generation_request_v1", "job_id": "<job>", "submission": V1_SUBMISSION},
+            REQUEST_SCHEMA_RETIRED,
+        ),
+        (
+            {"schema": "generation_request_v1", "job_id": JOB, "submission": V1_SUBMISSION},
+            REQUEST_UNAVAILABLE,
+        ),
+        (
+            {"schema": "generation_request_v0", "job_id": "<job>", "submission": V1_SUBMISSION},
+            REQUEST_UNAVAILABLE,
+        ),
+    ],
+)
+async def test_q2_an_open_v1_job_ends_failed_with_the_retired_schema_named(
+    tmp_path: Path, document: dict[str, Any], cause: str
+) -> None:
+    crashed = await crash(tmp_path, at="plan")
+    if document["job_id"] == "<job>":
+        document = {**document, "job_id": crashed.job_id}
+    _plant_request(crashed, document)
+    service, second, recovered = await restart(crashed, tmp_path)
+    assert recovered == ((crashed.job_id, GenerationJobState.FAILED, cause),)
+    assert second.names() == []
+    final = job_of(crashed)
+    assert final.state is GenerationJobState.FAILED and final.record["failure"] == cause
+    await service.aclose()
+
+
+def test_a_stored_document_of_another_contract_never_re_verifies(tmp_path: Path) -> None:
+    service = full_service(tmp_path)
+    document = service._resolve(V2_SUBMISSION).document()
+    other = {**document, "contract": "generation-jobs/1"}
+    again = service._resolve(submission_from_document(other))
+    assert again.document() != other
+    asyncio.run(service.aclose())
+
+
+@pytest.mark.asyncio
+async def test_a_v2_route_round_trip_sends_every_field_to_admission(tmp_path: Path) -> None:
+    service, _, _ = make_service(tmp_path, request_capabilities=ALL)
+    seen: list[GenerationSubmission] = []
+    original = service._resolve
+
+    def spy(submission: GenerationSubmission) -> ResolvedSubmission:
+        seen.append(submission)
+        return original(submission)
+
+    service._resolve = spy  # type: ignore[method-assign]
+    body = {
+        "prompt": PROMPT_TAGS,
+        "size": "768x1024",
+        "text_check": "lenient",
+        "input_image": {"sha256": DIGEST_A, "media_type": "image/jpeg"},
+        "user_references": [
+            {"sha256": DIGEST_B, "media_type": "image/png", "label": "hat"},
+            {"sha256": DIGEST_C, "media_type": "image/webp"},
+        ],
+    }
+    async with client_for(build_app(service)) as client:
+        created = await post(client, body)
+    assert created.status_code == 202
+    assert seen == [
+        GenerationSubmission(
+            PROMPT_TAGS,
+            size="768x1024",
+            text_check="lenient",
+            input_image=image(DIGEST_A, "image/jpeg"),
+            user_references=(image(DIGEST_B, label="hat"), image(DIGEST_C, "image/webp")),
+        )
+    ]
+    assert created.json()["request_sha256"] == original(seen[0]).sha256()
+    await service.wait_idle()
+    await service.aclose()

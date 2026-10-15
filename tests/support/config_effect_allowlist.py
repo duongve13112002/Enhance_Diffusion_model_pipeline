@@ -975,19 +975,7 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         ),
     ),
     # Decision 369: the runtime reads batch.seconds_per_call and parallel_calls; these keys
-    # gate or name the live measurement those values came from.
-    Exemption(
-        "generation_registry.GeneratorBatchSettings.status",
-        VALIDATION_GATE,
-        (
-            "only status measured admits seconds_per_call (the deadline refusal the runtime "
-            "reads) and it requires both record digests; a provisional profile never refuses "
-            "by guess (decisions 281a, 282a)"
-        ),
-        "generation_registry.py|GeneratorBatchSettings.measurement_binds_the_values|"
-        + _TESTS
-        + "test_generation_registry.py::test_only_a_measured_status_admits_a_call_time",
-    ),
+    # gate or name the live measurement those values came from (status is read at admission).
     Exemption(
         "generation_registry.GeneratorBatchSettings.measured_binding_sha256",
         VALIDATION_GATE,

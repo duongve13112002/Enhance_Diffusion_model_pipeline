@@ -57,11 +57,12 @@ ACTOR = "dev-actor"
 CORRECTED = b"\x89PNG\r\n\x1a\ncorrected-image-bytes"
 CORRECTED_SHA = hashlib.sha256(CORRECTED).hexdigest()
 IDENTITY = {
-    "contract": "generation-jobs/1",
+    "contract": "generation-jobs/2",
     "service_id": "correction",
     "config_sha256": "c" * 64,
     "correction_mode": "after_generation",
     "correction_provider_profile_id": "profile-1",
+    "unsupported_fields": ["aspect_ratio", "size", "text_check", "input_image", "user_references"],
 }
 
 
@@ -81,7 +82,7 @@ class CorrectedStub(StubCorrector):
 
 def client_settings(**updates: Any) -> GenerationHttpClientSettings:
     values: dict[str, Any] = {
-        "contract": "generation-jobs/1",
+        "contract": "generation-jobs/2",
         "expected_service_id": "correction",
         "base_url": "http://127.0.0.1:8070",
         "allow_remote_endpoint": False,
@@ -237,7 +238,8 @@ def test_non_default_values_are_accepted_for_a_remote_https_endpoint() -> None:
         {"request_deadline_seconds": 3.0, "retry_backoff_seconds": 2.0},
         {"connect_timeout_seconds": float("inf")},
         {"read_timeout_seconds": 0.0},
-        {"contract": "generation-jobs/2"},
+        {"contract": "generation-jobs/1"},
+        {"contract": "generation-jobs/3"},
         {"max_attempts": True},
         {"unknown_setting": 1},
     ],
@@ -260,7 +262,7 @@ def test_the_loader_refuses_unreadable_oversized_and_non_mapping_files(tmp_path:
     (tmp_path / "configs" / "list.yaml").write_text("- 1\n", encoding="utf-8")
     (tmp_path / "configs" / "dup.yaml").write_text("a: 1\na: 2\n", encoding="utf-8")
     (tmp_path / "configs" / "bad.yaml").write_text("a: [", encoding="utf-8")
-    (tmp_path / "configs" / "partial.yaml").write_text("contract: generation-jobs/1\n", "utf-8")
+    (tmp_path / "configs" / "partial.yaml").write_text("contract: generation-jobs/2\n", "utf-8")
     for name in ("list", "dup", "bad", "partial", "absent"):
         with pytest.raises(ConfigurationError):
             load_generation_http_client_settings(paths, f"configs/{name}.yaml")
@@ -364,7 +366,8 @@ async def test_start_reports_the_identity_the_service_serves(tmp_path: Path) -> 
     [
         ({"service_id": "someone-else"}, "service_identity_mismatch"),
         ({"service_id": None}, "service_identity_mismatch"),
-        ({"contract": "generation-jobs/2"}, "service_contract_mismatch"),
+        ({"contract": "generation-jobs/1"}, "service_contract_mismatch"),
+        ({"contract": "generation-jobs/3"}, "service_contract_mismatch"),
     ],
 )
 async def test_start_refuses_an_endpoint_that_is_not_the_configured_service(
@@ -961,9 +964,14 @@ def test_property_arbitrary_bytes_only_ever_raise_the_fixed_malformed_error(data
     mode=st.none() | st.sampled_from(["off", "after_generation"]),
     profile=st.none() | st.text(min_size=1, max_size=20),
     service=st.none() | st.text(min_size=1, max_size=20),
+    unsupported=st.lists(st.from_regex(r"[a-z][a-z0-9_]{0,63}", fullmatch=True), unique=True),
 )
 def test_property_a_well_formed_identity_round_trips(
-    digest: str, mode: str | None, profile: str | None, service: str | None
+    digest: str,
+    mode: str | None,
+    profile: str | None,
+    service: str | None,
+    unsupported: list[str],
 ) -> None:
     body = {
         **IDENTITY,
@@ -971,6 +979,7 @@ def test_property_a_well_formed_identity_round_trips(
         "correction_mode": mode,
         "correction_provider_profile_id": profile,
         "service_id": service,
+        "unsupported_fields": unsupported,
     }
     assert parse_service_identity(json.dumps(body).encode()).document() == body
 
@@ -986,6 +995,12 @@ def test_property_a_well_formed_identity_round_trips(
         {**IDENTITY, "extra": 1},
         {k: v for k, v in IDENTITY.items() if k != "service_id"},
         {**IDENTITY, "config_sha256": None},
+        {k: v for k, v in IDENTITY.items() if k != "unsupported_fields"},
+        {**IDENTITY, "unsupported_fields": None},
+        {**IDENTITY, "unsupported_fields": "size"},
+        {**IDENTITY, "unsupported_fields": ["size", "size"]},
+        {**IDENTITY, "unsupported_fields": ["Size"]},
+        {**IDENTITY, "unsupported_fields": [1]},
     ],
 )
 def test_a_malformed_identity_is_refused(broken: dict[str, Any]) -> None:

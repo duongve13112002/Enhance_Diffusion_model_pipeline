@@ -11,6 +11,7 @@ verdicts, caps and ranking are produced by the real code. Every call is recorded
 from __future__ import annotations
 
 import asyncio
+import functools
 import hashlib
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -31,9 +32,11 @@ from image_correction.generation_jobs import GenerationJobStore, GenerationStore
 from image_correction.generation_pipeline import (
     GeneratedChunk,
     GenerationPipelineService,
+    GenerationSubmission,
     GeneratorLimits,
     PlanOutcome,
     PromptOutcome,
+    ResolvedSubmission,
     StageContext,
 )
 from image_correction.generation_reference_verification import (
@@ -411,3 +414,61 @@ def make_service(
         **kwargs,
     )
     return service, scripted, job_store
+
+
+_DEV_DEFAULT = object()
+
+
+@functools.cache
+def _dev_default_geometry(generator_id: str) -> tuple[str | None, str | None]:
+    generator = pipeline_settings().generators.get(generator_id)
+    geometry = getattr(generator, "output_geometry", None)
+    if geometry is None:
+        return None, None
+    return geometry.default_aspect_ratio, geometry.default_size()
+
+
+def resolved_submission(
+    prompt: str,
+    enhanced_prompt: str | None,
+    n: int,
+    generator_id: str,
+    seed: int | None,
+    allow_cloud: bool,
+    *,
+    aspect_ratio: str | object | None = _DEV_DEFAULT,
+    size: str | object | None = _DEV_DEFAULT,
+) -> ResolvedSubmission:
+    """A resolved request for a stage test that builds its own :class:`StageContext` (the
+    caller's submission named the same values and no geometry, so a geometry not given is
+    what admission resolves: the dev profile's ``output_geometry`` default of a local
+    generator, else none)."""
+
+    default = _dev_default_geometry(generator_id)
+    if aspect_ratio is _DEV_DEFAULT:
+        aspect_ratio = default[0]
+    if size is _DEV_DEFAULT:
+        size = default[1]
+    assert aspect_ratio is None or isinstance(aspect_ratio, str)
+    assert size is None or isinstance(size, str)
+    return ResolvedSubmission(
+        prompt=prompt,
+        enhanced_prompt=enhanced_prompt,
+        n=n,
+        generator_id=generator_id,
+        seed=seed,
+        allow_cloud=allow_cloud,
+        aspect_ratio=aspect_ratio,
+        size=size,
+        text_check=None,
+        input_image=None,
+        user_references=None,
+        requested=GenerationSubmission(
+            prompt=prompt,
+            enhanced_prompt=enhanced_prompt,
+            n=n,
+            generator_id=generator_id,
+            seed=seed,
+            allow_cloud=allow_cloud,
+        ),
+    )

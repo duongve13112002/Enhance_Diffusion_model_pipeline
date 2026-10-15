@@ -16,7 +16,7 @@ import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, FastAPI, Request
 from pydantic import BaseModel, ConfigDict, StrictBool, StrictInt, StrictStr, ValidationError
@@ -28,9 +28,11 @@ from image_correction.correction_jobs_api import (
 )
 from image_correction.generation_jobs import CANDIDATE_INDEX_DIGITS, GenerationJob
 from image_correction.generation_pipeline import (
+    REQUEST_CONTRACT,
     GenerationPipelineError,
     GenerationPipelineService,
     GenerationSubmission,
+    RequestImage,
 )
 from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded
 
@@ -46,9 +48,26 @@ class _ApiModel(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True, strict=True)
 
 
-class GenerationJobRequest(_ApiModel):
-    """The only caller-controlled fields (strict types; an unknown field is refused)."""
+class GenerationRequestImage(_ApiModel):
+    """A request image declared by the SHA-256 of its exact bytes, never by a path."""
 
+    sha256: StrictStr
+    media_type: StrictStr
+
+
+class GenerationUserReference(GenerationRequestImage):
+    label: StrictStr | None = None
+
+
+class GenerationJobRequest(_ApiModel):
+    """The only caller-controlled fields (strict types; an unknown field is refused).
+
+    ``schema_version`` names the contract and is checked before any other field. The
+    optional geometry, text-check and image fields are admitted only when the service
+    consumes them (service-info ``unsupported_fields``); values are checked by the pipeline.
+    """
+
+    schema_version: Literal["generation-jobs/2"]
     prompt: StrictStr
     enhanced_prompt: StrictStr | None = None
     n: StrictInt | None = None
@@ -56,6 +75,35 @@ class GenerationJobRequest(_ApiModel):
     seed: StrictInt | None = None
     # None takes the profile default (decision 296d).
     allow_cloud: StrictBool | None = None
+    aspect_ratio: StrictStr | None = None
+    size: StrictStr | None = None
+    text_check: Literal["lenient", "strict", "off"] | None = None
+    input_image: GenerationRequestImage | None = None
+    # Ordered: the position of a reference is part of the request (and of its digest).
+    user_references: list[GenerationUserReference] | None = None
+
+    def submission(self) -> GenerationSubmission:
+        image = self.input_image
+        references = self.user_references
+        return GenerationSubmission(
+            prompt=self.prompt,
+            enhanced_prompt=self.enhanced_prompt,
+            n=self.n,
+            generator_id=self.generator_id,
+            seed=self.seed,
+            allow_cloud=self.allow_cloud,
+            aspect_ratio=self.aspect_ratio,
+            size=self.size,
+            text_check=self.text_check,
+            input_image=None if image is None else RequestImage(image.sha256, image.media_type),
+            user_references=(
+                None
+                if references is None
+                else tuple(
+                    RequestImage(item.sha256, item.media_type, item.label) for item in references
+                )
+            ),
+        )
 
 
 class GenerationSelectionRequest(_ApiModel):
@@ -134,7 +182,12 @@ def _body_error(
     return GenerationPipelineError(code, status)
 
 
-async def _json_body[T: BaseModel](request: Request, model: type[T], limit: int) -> T:
+async def _json_body[T: BaseModel](
+    request: Request, model: type[T], limit: int, *, contract: str | None = None
+) -> T:
+    """The bounded, strictly parsed body; with ``contract``, an object body whose
+    ``schema_version`` is missing or names another contract is refused by name first."""
+
     content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().casefold()
     if content_type != "application/json":
         raise _body_error("generation_content_type_invalid", 415)
@@ -164,8 +217,15 @@ async def _json_body[T: BaseModel](request: Request, model: type[T], limit: int)
             object_pairs_hook=unique,
             max_depth=MAX_REQUEST_JSON_DEPTH,
         )
+    except (ValueError, UnicodeError):
+        raise _body_error() from None
+    if contract is not None and isinstance(payload, dict):
+        version = payload.get("schema_version")
+        if type(version) is not str or version != contract:
+            raise _body_error("generation_contract_unsupported", 400)
+    try:
         return model.model_validate(payload)
-    except (ValueError, ValidationError, UnicodeError):
+    except ValidationError:
         raise _body_error() from None
 
 
@@ -266,12 +326,14 @@ def create_generation_jobs_router(
         created_flag: list[bool] = []
 
         async def action(actor_id: str) -> GenerationJob:
-            body = await _json_body(request, GenerationJobRequest, body_limit)
+            body = await _json_body(
+                request, GenerationJobRequest, body_limit, contract=REQUEST_CONTRACT
+            )
             job, created = await operations.run(
                 service.submit(
                     actor_id=actor_id,
                     idempotency_key=key,
-                    submission=GenerationSubmission(**body.model_dump()),
+                    submission=body.submission(),
                 ),
                 timeout_seconds=timeout,
             )
