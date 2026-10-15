@@ -75,7 +75,7 @@ def exists_inside(root: Path, item: str) -> bool:
     try:
         target = (root / item).resolve()
         return target.exists() and target.is_relative_to(root.resolve())
-    except OSError:
+    except (OSError, ValueError):  # ValueError: an embedded NUL in the path
         return False
 
 

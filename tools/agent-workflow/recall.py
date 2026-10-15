@@ -395,9 +395,12 @@ def search(
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 SETTLED_ROW = re.compile(r"^\|\s*(\d+)([a-z]?)\s*\|\s*(\d{4}-\d{2}-\d{2})\s*\|([^|]*)")
 _REF = r"\d+[a-z]?(?:\(\d+\))?(?![A-Za-z0-9%])"
-# A decision id list after the verb must end the clause ("replaces 2 flaky tests" is not a supersession).
+# A decision id list after the verb must end the clause: any punctuation or the end of the cell follows it, so
+# "(supersedes 125)." and "Replaces 5 - user words" match, while "replaces 2 flaky tests" (a word follows) and
+# "replaces 1.5 seconds", "replaces 125,000 rows", "replaces 5-minute polling" (punctuation glued to a word) do not.
+_CLAUSE_END = r"(?=\s*(?:(?![.,-]\w)[^\w\s]|$))"
 SUPERSEDE = re.compile(
-    rf"\b(?:amends|supersedes|replaces)\s+(?:decisions?\s+)?({_REF}(?:\s*(?:,|/|&|and)\s*{_REF})*)(?=\s*(?:[.,;:(]|$))",
+    rf"\b(?:amends|supersedes|replaces)\s+(?:decisions?\s+)?({_REF}(?:\s*(?:,|/|&|and)\s*{_REF})*){_CLAUSE_END}",
     re.IGNORECASE,
 )
 REFERENCE = re.compile(r"(\d+)([a-z]?)(\((\d+)\))?", re.IGNORECASE)

@@ -139,3 +139,51 @@ Ubuntu CI run; a real compaction/SessionStart in a PM session; `ruff`/`mypy` (au
 ## Cleanup
 
 Scratch under `.tmp/r3-review/` (probe scripts kept as the cited evidence; logs and state removed).
+
+# Round 2 - delta re-review of fix round 1, commit `9edcf00b` (decision 112(4))
+
+Scope: `git diff a8f65b72 9edcf00b` (read-only) against the PM fix list `msg-memory-hooks-3.md`. Unchanged code not re-reviewed.
+
+## Verdict: RETURN
+
+One new P2 regression (N1) introduced by the R3 fix, on a real index row. Every listed finding is otherwise fixed. No P0/P1.
+
+## Closed findings
+
+| ID | Fixed? | Evidence |
+|---|---|---|
+| R1 | fixed | `memory_hooks.json` `note_inject_chars` 8000. Real-state replay (`probe_real.py`): 9,340 characters, the note block is whole (no `[cut at ...]`), the lower `newest decisions` block is the one cut (`[cut: newest decisions over the injection budget]`). `main()` adds a visible line when `note_inject_chars` exceeds the room left by `total_inject_chars`. Deviation recorded in the task file (Steps, line 81). |
+| R2 | fixed | `session_context.py` uses `FALLBACK_HEADINGS`/`FALLBACK_NOTE_CHARS` and a 10,000 total when the file is missing, broken or lacks the fields, plus the `not configured`/`unusable` line, and always emits the note block. The test that asserted the loss now asserts the agreements, IN-FLIGHT and NOW survive for each removed field, `{broken` and a deleted file. |
+| R3 | partly fixed -> N1 | "replaces 2 flaky tests" and "Amends 188" vs `188a` are fixed (`probe_round2.py`: no reference for `replaces 2 flaky tests`, `Amends 188 only`; suffix targets exact). But the new look-ahead breaks a real form, see N1. |
+| R4 | fixed | `decisions_default`, `decisions_max`, `decision_text_chars`, `precompact_git_timeout_seconds`, `precompact_git_status_lines` are validated fields in the committed file; the `DEFAULT/MAX_DECISIONS`, `DECISION_TEXT_CHARS`, `GIT_*` literals are gone from the hooks; `REPLACE_ATTEMPTS` is classified protocol-bound in a comment and the audit; override and refusal tests are listed in the audit rows (lines 103-104) and exist. |
+| R5 | fixed | `supervisor_events.py` stores `turns` and emits on `idle` with a larger counter, on a new or restarted idle worker with `turns >= 1`; an older state file without `turns` does not crash. Probe: `idle/0 -> idle/1` gives `Step 0 ready / turn done`; unchanged `turns` gives nothing; `error` without a prior `busy` gives nothing; busy to idle still works. |
+| R6 | fixed (one edge: N2) | Placeholders (`none`, `todo`, `yes`, `n/a`), absolute, `..` and drive paths are `malformed`; a second marker is `malformed` (first-wins is replaced by an error); `**applied:** pending` is accepted; with a root, a file that does not exist inside it is `unresolved`, and `session_context` passes `ROOT`. |
+| R8 | fixed | `PM_EVENTS_MAX_CHARS` 9000 in `ctx_nudge.py`; `inbox_max_chars` validated to at most `HARD_EVENTS_CAP` 9000; a test pins both values and checks the refusal above the maximum. |
+| R11 | fixed | `worktree_lines` lists worktrees on unmerged branches first, then the rest newest-registered first; real output now starts with `r3-a2-digest-v2` and `r3-memory-hooks`. |
+| R12 | fixed | Task file Q3 names `inbox/pm.events.md`; the Steps section records the name and the R1 value change. |
+| R7, R9, R10 | residual, recorded | Task file lines 181-183. |
+
+## New findings
+
+### N1 - P2 - The supersession look-ahead no longer matches "(supersedes 125)." - the real row 131 stopped replacing 125 - `reproduced`
+
+- **Where:** `tools/agent-workflow/recall.py:398-401` (`SUPERSEDE`, look-ahead `(?=\s*(?:[.,;:(]|$))`).
+- **Input:** the real index row 131 ("... as a separate resumable phase (supersedes 125).", live archive) and `probe_round2.py`. Before the fix `probe_settled.py` found 6 real supersessions; now 5. `_references("x (supersedes 125).") == []`.
+- **Observed:** with a large limit the settled index lists both `| 125 |` and `| 131 |`; row 125 ("WP8 excludes Qwen-Image-2.1 for that batch (superseded by 131)") is shown as a live settled decision.
+- **Expected:** 125 is dropped (or marked replaced by 131), as before the fix.
+- **Same class:** a reference closed by `)`, a quote, an em dash or a hyphen (`Replaces 5 - user words`, `Amends 5" ...`) matches nothing. The allowlist of closing characters is too small; an unlisted punctuation fails open (the old row stays live).
+- **Fix:** end the clause on any non-word, non-space character or the end of the cell: `(?=\s*(?:[^\w\s]|$))`; this still rejects `replaces 2 flaky tests` and `Amends 188 only` (a word follows). Add a test with `(supersedes 125).` and a hyphen/dash form.
+
+### N2 - P3 - `exists_inside` raises `ValueError` for a path with a NUL character - `reproduced`
+
+- **Where:** `decisions_applied.py` `exists_inside` catches only `OSError`; `PATH_ITEM` allows `\x00`.
+- **Input:** `scan("| 400 | 2026-01-01 | x applied: a\x00b.py | l |", 340, root)` -> `ValueError: stat: embedded null character in path`. The hook shields it (`Pending-decision check failed`), but the `check` CLI ends with a traceback instead of a row error.
+- **Fix:** catch `(OSError, ValueError)` and treat it as `unresolved`.
+
+## Regression check of the changed lines (no finding)
+
+`parse_options` returns `None` for a bad `--decisions` and the default comes from config; a count above `decisions_max` is clipped; `0` still turns the block off. `assemble` unchanged. `precompact_snapshot` reads the module per field (three small loads), and a missing field prints `git status skipped: not configured: ...` while the snapshot continues. `ctx_nudge` worker delivery untouched. 158 tests pass in the changed set (`test_r3_memory_hooks_session.py` + `_tools.py`, through `test_slot.py`, `-n 2`, 9.60 s). Not run: ruff, mypy, mutants, Ubuntu CI, `explore` profile (the author reports them; no suspicion).
+
+## `recall.py search` queries
+
+None in round 2 (no question to settle; the PM fix list is the authority).

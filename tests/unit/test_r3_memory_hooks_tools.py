@@ -109,11 +109,44 @@ def test_a_number_after_the_verb_that_is_not_a_decision_reference_removes_nothin
         "Amends decision 1;",
         "Replaces 1",
         "Replaces 1 (stale).",
+        "Amends 1)",  # the real row 131 form: "... (supersedes 125)."
+        "Supersedes 1\u2014user words",
+        "Replaces 1 \u2013 user words",
+        "Replaces 1 - user words",
+        'Amends 1" and more',
+        "Replaces 1!",
+        "Supersedes decision 1]",
+        "Amends 1, 2.",
     ],
 )
 def test_a_reference_ending_the_clause_still_replaces(recall, phrase) -> None:
     text = f"| 1 | 2026-01-01 | Keep the gate. | x |\n| 2 | 2026-01-02 | New gate. {phrase} | x |\n"
     assert ids_of(settled(recall, text)) == ["2"]
+
+
+def test_the_real_row_131_form_supersedes_125(recall) -> None:
+    text = (
+        "| 125 | 2026-01-01 | WP8 excludes the editor for that batch (superseded by 131). | x |\n"
+        "| 131 | 2026-01-02 | Run the edit as a separate resumable phase (supersedes 125). | x |\n"
+    )
+    assert ids_of(settled(recall, text)) == ["131"]
+    assert recall._references("x (supersedes 125).") == [(125, "", False)]
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "replaces 1.5 seconds",
+        "replaces 1,000 rows",
+        "replaces 1-minute polling",
+        "supersedes 1 old habit",
+        "amends 1st draft",
+        "amends 1%",
+        "replaces 1.5",
+    ],
+)
+def test_a_number_glued_to_a_word_or_digit_is_not_a_reference(recall, phrase) -> None:
+    assert recall._references(f"New gate, {phrase} now.") == []
 
 
 def test_a_suffixless_reference_never_touches_suffixed_rows(recall) -> None:
@@ -144,6 +177,30 @@ def test_a_number_followed_by_a_word_never_removes_that_row(n, word, verb) -> No
     lines.append(f"| 61 | 2026-01-02 | This {verb} {n} {word} in the suite. | x |")
     out = recall.settled_text(["\n".join(lines)], 100000, 90, 3, set())
     assert f" | {n} | " in out
+
+
+@given(
+    n=st.integers(min_value=1, max_value=60),
+    mark=st.sampled_from(
+        [")", '"', "\u2014", "\u2013", "-", ".", ",", ";", ":", "]", "!", "?", "'"]
+    ),
+    verb=st.sampled_from(["replaces", "supersedes", "amends", "Replaces", "AMENDS"]),
+    glued_word=st.from_regex(r"[A-Za-z0-9]{1,8}", fullmatch=True),
+)
+def test_a_reference_closed_by_any_punctuation_removes_its_row_unless_glued_to_a_word(
+    n, mark, verb, glued_word
+) -> None:
+    recall = load(TOOLS / "recall.py", "recall_prop2")
+    lines = [f"| {k} | 2026-01-01 | Rule {k} text. | x |" for k in range(1, 61)]
+
+    def kept(rule: str) -> bool:
+        text = "\n".join([*lines, f"| 61 | 2026-01-02 | {rule} | x |"])
+        return f" | {n} | " in recall.settled_text([text], 100000, 90, 3, set())
+
+    assert not kept(f"New rule ({verb} {n}{mark} then words)")  # punctuation closes the clause
+    assert not kept(f"New rule {verb} {n} {mark} then words")
+    if mark in ".,-":
+        assert kept(f"New rule {verb} {n}{mark}{glued_word} tail")  # "1.5", "1,000", "1-minute"
 
 
 def test_row_lines_are_clipped_and_long_quotes_collapse(recall) -> None:
@@ -325,6 +382,20 @@ def test_unresolved_files_are_an_error_only_with_a_root(applied, tmp_path) -> No
         "malformed",
     ]
     assert [r.state for r in applied.scan(text, 1)] == ["applied", "applied", "malformed"]
+
+
+def test_a_nul_in_a_marker_path_is_unresolved_not_a_crash(applied, tmp_path) -> None:
+    text = "| 5 | 2026-01-01 | x applied: a\x00b.py | l |\n"
+    assert [r.state for r in applied.scan(text, 1, tmp_path)] == ["unresolved"]
+    assert applied.exists_inside(tmp_path, "a\x00b.py") is False
+    index = tmp_path / "idx.md"
+    index.write_text(text, encoding="utf-8")
+    config = write_config(tmp_path / "c.json", applied_from_decision=1)
+    done = run_lint(
+        "check", "--index", str(index), "--config", str(config), "--root", str(tmp_path)
+    )
+    assert done.returncode == 1 and "decision 5: unresolved" in done.stdout
+    assert "Traceback" not in done.stderr
 
 
 def run_lint(*args: str) -> subprocess.CompletedProcess[str]:
