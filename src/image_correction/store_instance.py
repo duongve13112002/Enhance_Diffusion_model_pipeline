@@ -18,44 +18,29 @@ jobs as "interrupted".
   (and is checked) where the data really is. Hard-link aliases cannot be detected.
 * The store directory must be on a local filesystem: ``flock`` on network, cluster or FUSE
   filesystems is emulated, client-local or incoherent, and a Windows share gives no
-  host-wide exclusion either. Only known local types pass; everything else, and locality
-  that cannot be verified, is refused (fail closed).
+  host-wide exclusion either. The shared allowlist check (``local_filesystem``) admits only
+  known local types; everything else, and locality that cannot be verified, is refused.
 """
 
 from __future__ import annotations
 
 import os
-import sys
 import threading
 import weakref
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import gpu_lease
+from . import gpu_lease, local_filesystem
 
 # Protocol-bound: the lock file's name is the database file name plus this suffix.
 INSTANCE_LOCK_SUFFIX = ".instance.lock"
-# Protocol-bound: Win32 ``GetDriveTypeW`` values of local volumes (removable, fixed, RAM
-# disk). Every other value (unknown, no root, remote, CD-ROM) is refused.
-_LOCAL_DRIVE_TYPES = frozenset({2, 3, 6})
-# Protocol-bound: Win32 ``MAX_PATH``, the smallest volume-path buffer ever passed.
-_WINDOWS_MAX_PATH = 260
-# Safety-bound allowlist (review S4 F3): Linux filesystem types whose ``flock`` is the
-# kernel's own lock on a single host's disk or memory. The names are the fstype field of
-# ``/proc/self/mountinfo`` (proc_pid_mountinfo(5): ``type[.subtype]``), i.e. the
-# ``file_system_type.name`` each driver registers. Every other type is refused by name:
-# network and cluster filesystems, every FUSE type (``fuse.*``, ``fuseblk``: rclone, s3fs,
-# juicefs, ceph-fuse, gcsfuse grant the lock per client), virtiofs, 9p and unknown types.
-_LOCAL_LINUX_FILESYSTEMS = frozenset(
-    {"btrfs", "ext2", "ext3", "ext4", "f2fs", "overlay", "tmpfs", "xfs", "zfs"}
-)
 
 
 class ServiceInstanceConflictError(RuntimeError):
     """Another process already serves this store; never exposes the store path."""
 
 
-class StoreLocalityError(ValueError):
+class StoreLocalityError(local_filesystem.LocalFilesystemError):
     """The store directory is not provably on a local filesystem."""
 
 
@@ -179,66 +164,7 @@ def _release(key: str) -> None:
 def require_local_store_directory(directory: Path) -> None:
     """Refuse a store directory whose filesystem is remote or cannot be verified."""
 
-    if sys.platform == "linux":
-        require_local_linux_mount(directory.as_posix())
-    elif sys.platform == "win32":
-        require_local_windows_volume(os.fspath(directory))
-    else:
-        raise StoreLocalityError("store directory locality cannot be verified on this platform")
-
-
-def require_local_linux_mount(target: str) -> None:
-    """Admit a Linux store directory only on a known local filesystem type (allowlist)."""
-
     try:
-        kind = gpu_lease.mount_filesystem_type(target, gpu_lease._read_mountinfo())
-    except (OSError, ValueError) as error:
-        raise StoreLocalityError(
-            "store directory filesystem cannot be verified as local"
-        ) from error
-    if kind not in _LOCAL_LINUX_FILESYSTEMS:
-        raise StoreLocalityError(
-            f"store directory must be on a local filesystem, not {kind}: its lock there "
-            "is not known to exclude a second process"
-        )
-
-
-def require_local_windows_volume(target: str) -> None:
-    """Refuse a UNC path and any volume Windows does not report as local."""
-
-    # Separators are normalised for the checks and the lookup (a "\\?\UNC/..." form is a
-    # share too); a "\\?\" prefix is kept, because a path longer than MAX_PATH needs it.
-    text = target.replace("/", "\\")
-    if text.startswith("\\\\?\\"):
-        if text[4:].split("\\", 1)[0].upper() == "UNC":
-            raise StoreLocalityError("store directory must not be on a network share")
-    elif text.startswith("\\\\"):
-        raise StoreLocalityError("store directory must not be on a network share")
-    try:
-        drive_type = windows_drive_type(text)
-    except OSError as error:
-        raise StoreLocalityError("store directory volume cannot be verified as local") from error
-    if drive_type not in _LOCAL_DRIVE_TYPES:
-        raise StoreLocalityError("store directory must be on a local volume")
-
-
-def windows_drive_type(target: str) -> int:
-    """``GetDriveTypeW`` of the volume that contains ``target`` (Windows only)."""
-
-    if sys.platform != "win32":
-        raise OSError("drive types exist only on Windows")
-    import ctypes
-    from ctypes import wintypes
-
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    get_volume = kernel32.GetVolumePathNameW
-    get_volume.argtypes = (wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD)
-    get_volume.restype = wintypes.BOOL
-    get_type = kernel32.GetDriveTypeW
-    get_type.argtypes = (wintypes.LPCWSTR,)
-    get_type.restype = wintypes.UINT
-    size = max(len(target) + 1, _WINDOWS_MAX_PATH + 1)
-    buffer = ctypes.create_unicode_buffer(size)
-    if not get_volume(target, buffer, size):
-        raise ctypes.WinError(ctypes.get_last_error())
-    return int(get_type(buffer.value))
+        local_filesystem.require_local_directory(directory, purpose="store directory")
+    except local_filesystem.LocalFilesystemError as error:
+        raise StoreLocalityError(str(error)) from error

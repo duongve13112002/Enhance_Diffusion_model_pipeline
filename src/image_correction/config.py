@@ -111,7 +111,7 @@ from .qwen_prompt_contract import (
     require_supported_qwen_prompt_mapping,
 )
 from .reference_generation import REFERENCE_TOTAL_PIXELS_LIMIT, REFERENCE_WIRE_MAX_IMAGES
-from .resource_settings import ResourceSettings
+from .resource_settings import ResourceCapabilities, ResourceSettings, check_capabilities
 from .rights_classes import RightsClassUse, parse_rights_class_uses
 from .sam3_contracts import SamProvenance
 from .secrets import LoadedSecret, SecretLoader
@@ -632,11 +632,16 @@ class GpuSharingSettings(FrozenConfigModel):
     error, and the declared host service set proves exclusivity before serving.
     ``host_lease`` waits a bounded time for an OS-level per-GPU lock that is held only
     while models are resident and released on unload, crash or process exit.
+    ``budgeted`` (``gpu-lease/3``) holds that lock shared beside other budgeted members and
+    records its byte need in the host ledger; only a ``resources`` block can select it
+    (``share: budgeted``), never a legacy ``gpu_sharing`` block.
+
+    ``lease_timeout_seconds`` is a profile value with no source ceiling (decision 315).
     """
 
-    mode: Literal["dedicated", "host_lease"]
+    mode: Literal["dedicated", "host_lease", "budgeted"]
     lease_directory: str = Field(min_length=1, max_length=512)
-    lease_timeout_seconds: StrictFloat | None = Field(gt=0.0, le=3_600.0)
+    lease_timeout_seconds: StrictFloat | None = Field(gt=0.0)
     host_service_set: str | None = Field(min_length=1, max_length=512)
 
     @model_validator(mode="after")
@@ -669,15 +674,23 @@ class GpuSharingSettings(FrozenConfigModel):
         else:
             if self.lease_timeout_seconds is None or not math.isfinite(self.lease_timeout_seconds):
                 raise ValueError("host-lease GPU sharing requires a finite lease timeout")
+            if self.mode == "budgeted" and self.host_service_set is None:
+                # The host profile declares the GPU totals the ledger admits against (Q1, Q2).
+                raise ValueError("budgeted GPU sharing requires a declared host profile")
         return self
+
+
+# Safety-bound (PM answer Q2): caps that bound one budgeted member's allocations so that
+# co-resident members cannot take each other's bytes. ``none`` sizes only; ``watcher`` is B5.
+BUDGETED_ENFORCED_CAPS = frozenset({"allocator_fraction", "library_budget"})
 
 
 class GpuLeaseSettings(FrozenConfigModel):
     """Host-local lease placement of a service whose GPU use is declared by ``resources``.
 
     ``resources.share`` replaces ``GpuSharingSettings.mode`` (exclusive = dedicated,
-    time_shared = host_lease). These three keys keep their names until the host-profile batch
-    moves them there; the ``gpu-lease/2`` runtime still reads a ``GpuSharingSettings`` view.
+    time_shared = host_lease, budgeted = budgeted). The lease runtime reads a
+    ``GpuSharingSettings`` view of the pair. ``lease_timeout_seconds`` has no source ceiling.
     """
 
     lease_directory: str = Field(min_length=1, max_length=512)
@@ -688,7 +701,12 @@ class GpuLeaseSettings(FrozenConfigModel):
 def gpu_sharing_view(
     resources: ResourceSettings, lease: GpuLeaseSettings | None
 ) -> GpuSharingSettings | None:
-    """The ``gpu-lease/2`` view of one ``resources`` + ``gpu_lease`` pair (``None`` for a CPU)."""
+    """The lease view of one ``resources`` + ``gpu_lease`` pair (``None`` for a CPU).
+
+    ``share: budgeted`` co-resides under the ``gpu-lease/3`` ledger; it needs an enforced cap
+    (an allocator fraction or a library budget; the watcher cap is batch B5) because members
+    share one board, and a host profile with the GPU totals (PM answers Q1, Q2).
+    """
 
     if resources.device == "cpu":
         if lease is not None:
@@ -696,10 +714,18 @@ def gpu_sharing_view(
         return None
     if lease is None:
         raise ValueError("a cuda resource block requires an explicit gpu_lease block")
-    if resources.share == "budgeted":
-        raise ValueError("share=budgeted needs the per-GPU ledger and is not available yet")
+    if resources.share == "budgeted" and resources.cap not in BUDGETED_ENFORCED_CAPS:
+        raise ValueError(
+            "share=budgeted needs an enforced cap (allocator_fraction or library_budget), "
+            f"not cap={resources.cap}"
+        )
+    modes: dict[str, Literal["dedicated", "host_lease", "budgeted"]] = {
+        "exclusive": "dedicated",
+        "time_shared": "host_lease",
+        "budgeted": "budgeted",
+    }
     return GpuSharingSettings(
-        mode="dedicated" if resources.share == "exclusive" else "host_lease",
+        mode=modes[resources.share],
         lease_directory=lease.lease_directory,
         lease_timeout_seconds=lease.lease_timeout_seconds,
         host_service_set=lease.host_service_set,
@@ -721,6 +747,7 @@ def validate_resource_lease(
         uses_gpu=resources.device == "cuda",
         deadline_seconds=deadline_seconds,
         label=label,
+        allow_budgeted=True,
     )
     return sharing
 
@@ -843,6 +870,7 @@ def _validate_gpu_sharing(
     uses_gpu: bool,
     deadline_seconds: float,
     label: str,
+    allow_budgeted: bool = False,
 ) -> None:
     if not uses_gpu:
         if sharing is not None:
@@ -850,6 +878,9 @@ def _validate_gpu_sharing(
         return
     if sharing is None:
         raise ValueError(f"{label} on a GPU requires explicit GPU sharing settings")
+    if sharing.mode == "budgeted" and not allow_budgeted:
+        # A legacy gpu_sharing block has no byte budget for the ledger to admit.
+        raise ValueError(f"{label} gpu_sharing cannot be budgeted; use a resources block")
     if sharing.lease_timeout_seconds is not None and (
         sharing.lease_timeout_seconds >= deadline_seconds
     ):
@@ -5085,6 +5116,25 @@ DINO_REMOVED_RESOURCE_KEYS: Final[Mapping[str, str]] = MappingProxyType(
     }
 )
 
+# DINO capability tables (R-254): the allocator-fraction cap, the allocator-zero proof and one
+# worker per device slot are what the backend implements; a profile may only pick inside them.
+# A CPU block has no GPU memory to prove, so it takes the one value that claims no allocator
+# proof. ``budgeted`` (B2, PM answer Q2): the allocator-fraction cap bounds a co-resident
+# worker. They live on the shared shape so a host set checks a DINO member's claim without
+# importing any DINO module (qualified evidence scopes stay DINO-free).
+DINO_CUDA_CAPABILITIES: Final = ResourceCapabilities(
+    caps=frozenset({"allocator_fraction"}),
+    shares=frozenset({"time_shared", "budgeted"}),
+    unloads=frozenset({"on_drain"}),
+    release_proofs=frozenset({"allocator_zero"}),
+)
+DINO_CPU_CAPABILITIES: Final = ResourceCapabilities(
+    caps=frozenset({"none"}),
+    shares=frozenset({"exclusive"}),
+    unloads=frozenset({"on_drain"}),
+    release_proofs=frozenset({"process_exit"}),
+)
+
 
 class DinoSettings(FrozenConfigModel):
     """Structural DINO profile DTO; semantic validation belongs to its owned loader."""
@@ -5112,16 +5162,18 @@ class DinoSettings(FrozenConfigModel):
     rgb_mean: tuple[StrictFloat, StrictFloat, StrictFloat]
     rgb_std: tuple[StrictFloat, StrictFloat, StrictFloat]
     # Devices, workers, CPU threads, RAM and per-GPU VRAM budgets live in ``resources``; the
-    # service honours the capability table in ``dino_settings`` (one worker per device slot,
+    # shape enforces the DINO capability tables above (one worker per device slot,
     # allocator-fraction cap, unload on drain with an allocator-zero proof).
     resources: ResourceSettings
     gpu_lease: GpuLeaseSettings | None
-    max_batch_size: StrictInt = Field(ge=1, le=64)
-    batch_window_seconds: StrictFloat = Field(ge=0.0, le=1.0)
-    max_queue_depth: StrictInt = Field(ge=2, le=4096)
-    max_images_per_request: StrictInt = Field(ge=1, le=64)
-    request_timeout_seconds: StrictFloat = Field(gt=0.0, le=3600.0)
-    close_timeout_seconds: StrictFloat = Field(gt=0.0, le=3600.0)
+    # Deployment choices (decision 315; B2): required profile values with no source ceiling.
+    # The owned loader refuses non-finite deadlines and windows.
+    max_batch_size: StrictInt = Field(ge=1)
+    batch_window_seconds: StrictFloat = Field(ge=0.0)
+    max_queue_depth: StrictInt = Field(ge=2)
+    max_images_per_request: StrictInt = Field(ge=1)
+    request_timeout_seconds: StrictFloat = Field(gt=0.0)
+    close_timeout_seconds: StrictFloat = Field(gt=0.0)
     max_staging_bytes_per_worker: StrictInt = Field(ge=1)
     resource_probe_timeout_seconds: StrictFloat = Field(gt=0.0)
     max_image_pixels: StrictInt = Field(ge=1, le=67_108_864)
@@ -5137,6 +5189,24 @@ class DinoSettings(FrozenConfigModel):
     def refuse_pre_resources_keys(cls, value: object) -> object:
         refuse_removed_resource_keys(value, DINO_REMOVED_RESOURCE_KEYS, "DINO")
         return value
+
+    @model_validator(mode="after")
+    def validate_resources(self) -> DinoSettings:
+        """The resource claim rules, shared by the owned loader and host-set validation."""
+        resources = self.resources
+        # Every device slot runs one worker: the lease is one OS lock per GPU and the allocator
+        # baseline is per device, so a second worker on a slot would deadlock or fail it.
+        if resources.workers_per_gpu != 1:
+            raise ValueError("DINO runs exactly one worker per device slot (workers_per_gpu 1)")
+        cpu = resources.device == "cpu"
+        check_capabilities(resources, DINO_CPU_CAPABILITIES if cpu else DINO_CUDA_CAPABILITIES)
+        validate_resource_lease(
+            resources,
+            self.gpu_lease,
+            deadline_seconds=self.request_timeout_seconds,
+            label="DINO",
+        )
+        return self
 
     @property
     def device_ids(self) -> tuple[str, ...]:
@@ -5295,6 +5365,11 @@ class OcrVlmSettings(FrozenConfigModel):
         return self
 
 
+OCR_REMOVED_RESOURCE_KEYS: Final[Mapping[str, str]] = MappingProxyType(
+    {"gpu_sharing": "resources.share and the gpu_lease block"}
+)
+
+
 class OcrSettings(FrozenConfigModel):
     """Structural OCR profile DTO; semantic validation belongs to its owned loader.
 
@@ -5314,8 +5389,10 @@ class OcrSettings(FrozenConfigModel):
     surya: OcrSuryaSettings | None
     paddle: OcrPaddleSettings | None
     vlm: OcrVlmSettings | None
+    # Per-worker budget and reserve (decision 373, F-S1); the lease placement is the shared
+    # ``gpu_lease`` block (F-S2), read through the ``gpu_sharing`` view.
     resources: ResourceSettings
-    gpu_sharing: GpuSharingSettings | None
+    gpu_lease: GpuLeaseSettings | None
     max_long_side: StrictInt = Field(ge=1)
     exif_orientation: Literal["ignore", "apply"]
     # 8-bit channel values composited under any alpha channel (protocol-bound range).
@@ -5336,12 +5413,23 @@ class OcrSettings(FrozenConfigModel):
     temp_path: str | None = Field(min_length=1, max_length=512)
     api: OcrApiSettings
 
+    @model_validator(mode="before")
+    @classmethod
+    def refuse_pre_lease_keys(cls, value: object) -> object:
+        refuse_removed_resource_keys(value, OCR_REMOVED_RESOURCE_KEYS, "OCR")
+        return value
+
     @field_validator("alpha_background")
     @classmethod
     def channel_values(cls, value: tuple[int, int, int]) -> tuple[int, int, int]:
         if any(not 0 <= channel <= 255 for channel in value):
             raise ValueError("alpha_background channels must be 0-255")
         return value
+
+    @property
+    def gpu_sharing(self) -> GpuSharingSettings | None:
+        """The lease view of ``resources`` + ``gpu_lease`` (``None`` on the CPU)."""
+        return gpu_sharing_view(self.resources, self.gpu_lease)
 
 
 class KnowledgeCurationLimits(FrozenConfigModel):

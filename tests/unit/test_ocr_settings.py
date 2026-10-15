@@ -20,8 +20,10 @@ from image_correction.ocr_settings import (
     load_ocr_service_settings,
     require_ocr_service_settings,
 )
+from image_correction.resource_admission import claim_from_resources
 
 ROOT = Path(__file__).resolve().parents[2]
+GIB = 1 << 30
 PROFILES = (
     "ocr",
     "ocr-surya-dev-8gb",
@@ -229,14 +231,27 @@ def test_resource_topology_is_effective() -> None:
     gpu = build("ocr-surya-h200")
     assert gpu.resources.worker_count == len(gpu.resources.gpu_ids) * gpu.resources.workers_per_gpu
     first = gpu.resources.gpu_ids[0]
-    assert gpu.worker_vram_cap_bytes(first) == (
-        gpu.resources.gpu_vram_budget_bytes[first] // gpu.resources.workers_per_gpu
-    )
+    # F-S1 (decision 373): the budget is per worker, so more workers do not shrink it.
+    assert gpu.worker_vram_cap_bytes(first) == gpu.resources.gpu_vram_budget_bytes[first]
     four = build("ocr-surya-h200", resources__workers_per_gpu=4)
-    assert four.worker_vram_cap_bytes(first) == gpu.worker_vram_cap_bytes(first) // 2
+    assert four.worker_vram_cap_bytes(first) == gpu.worker_vram_cap_bytes(first)
+    other = build("ocr-surya-h200", resources__gpu_vram_budget_bytes={first: 10 * GIB})
+    assert other.worker_vram_cap_bytes(first) == 10 * GIB
     assert build(resources__cpu_threads=4).worker_cpu_threads() == 4
     doubled = build("ocr-surya-h200", resources__cpu_threads=gpu.resources.cpu_threads * 2)
     assert doubled.worker_cpu_threads() == gpu.worker_cpu_threads() * 2
+
+
+@pytest.mark.parametrize("name", ["ocr-surya-h200", "ocr-paddle-h200"])
+def test_h200_per_worker_budget_keeps_the_pre_b2_effective_use(name: str) -> None:
+    # F-S1 migration: before B2 each of the two workers got 40 GiB // 2 plus the 4 GiB
+    # reserve (48 GiB); the per-worker budget of 20 GiB charges exactly that.
+    settings = build(name)
+    claim = claim_from_resources(name, settings.resources)
+    assert claim is not None
+    assert settings.resources.workers_per_gpu == 2
+    assert settings.worker_vram_cap_bytes(0) == 20 * GIB == 42_949_672_960 // 2
+    assert claim.need_bytes(0) == 2 * (20 * GIB + 4 * GIB) == 48 * GIB
 
 
 @pytest.mark.parametrize(
@@ -262,26 +277,55 @@ def test_cpu_resource_refusals(changes: dict[str, Any]) -> None:
         {"resources__cap": "watcher"},
         {"resources__gpu_vram_budget_bytes": {}},
         {"resources__gpu_ids": []},
-        {"gpu_sharing": None},
+        {"gpu_lease": None},
+        {"gpu_lease__lease_timeout_seconds": 0.0},
+        {"gpu_lease__lease_timeout_seconds": -1.0},
+        {"gpu_lease__lease_timeout_seconds": float("inf")},
+        {"gpu_lease__lease_timeout_seconds": None},
+        # Budgeted needs its host profile (PM answer Q2).
+        {"resources__share": "budgeted", "gpu_lease__host_service_set": None},
     ],
 )
 def test_gpu_resource_refusals(changes: dict[str, Any]) -> None:
     refused("ocr-surya-dev-8gb", **changes)
 
 
+@pytest.mark.parametrize("name", PROFILES)
+def test_the_pre_b2_gpu_sharing_key_is_refused_by_name(name: str) -> None:
+    # F-S2: OCR moved to the shared resources + gpu_lease shape; the old key is named.
+    raw = raw_profile(name)
+    raw["gpu_sharing"] = raw.pop("gpu_lease")
+    with pytest.raises(ValidationError, match=r"gpu_sharing.*resources\.share and the gpu_lease"):
+        OcrSettings.model_validate(raw)
+
+
+def test_lease_timeout_has_no_source_ceiling() -> None:
+    # Decision 315: 7200 s (above the removed 3600 s bound) is accepted where the request
+    # deadline is longer; the deadline rule still applies.
+    settings = build(
+        "ocr-surya-dev-8gb",
+        gpu_lease__lease_timeout_seconds=7_200.0,
+        request_timeout_seconds=7_300.0,
+    )
+    assert settings.gpu_sharing is not None
+    assert settings.gpu_sharing.lease_timeout_seconds == 7_200.0
+
+
 def test_an_exclusive_gpu_share_is_refused_by_name_because_the_lease_is_per_load() -> None:
-    with pytest.raises(ValidationError, match="time_shared only"):
+    with pytest.raises(ValidationError, match="time_shared or budgeted"):
         build("ocr-surya-dev-8gb", resources__share="exclusive")
     assert build("ocr-surya-dev-8gb").resources.share == "time_shared"
     assert build("ocr-surya-h200").resources.share == "time_shared"
     assert build("ocr").resources.share == "exclusive"  # the CPU reader holds no GPU
+    budgeted = build("ocr-surya-dev-8gb", resources__share="budgeted")
+    assert budgeted.gpu_sharing is not None and budgeted.gpu_sharing.mode == "budgeted"
 
 
 def test_capabilities_name_exactly_what_the_front_can_honour() -> None:
     assert OCR_CAPABILITIES.caps == frozenset({"allocator_fraction", "none"})
     assert OCR_CAPABILITIES.unloads == frozenset({"on_drain"})
     assert OCR_CAPABILITIES.release_proofs == frozenset({"process_exit"})
-    assert "budgeted" not in OCR_CAPABILITIES.shares
+    assert OCR_CAPABILITIES.shares == frozenset({"exclusive", "time_shared", "budgeted"})
 
 
 def test_media_types_must_be_unique_and_nonempty() -> None:
@@ -357,7 +401,7 @@ def test_the_vlm_block_must_match_the_reader() -> None:
         {"vlm__base_url": "https://127.0.0.1:8080"},
         {"vlm__runtime": "unknown"},
         {"vlm__api_key_file": "../outside.key"},
-        {"gpu_sharing": raw_profile("ocr-surya-dev-8gb")["gpu_sharing"]},
+        {"gpu_lease": raw_profile("ocr-surya-dev-8gb")["gpu_lease"]},
         {"resources": raw_profile("ocr-surya-dev-8gb")["resources"]},
     ],
 )

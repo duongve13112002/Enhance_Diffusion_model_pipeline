@@ -106,6 +106,16 @@ def check_runtime(expected: list[Any]) -> dict[str, str]:
     return found
 
 
+def device_admits(cap: int, reserve: int, free: int, total: int) -> bool:
+    """Whether one worker with allocator cap ``cap`` and ``reserve`` may start now.
+
+    A stdlib copy of ``resource_admission.allocator_fraction`` plus ``admit_free`` (this venv
+    has no ``image_correction``); the front re-decides with those functions and a property
+    test pins the two rules together (B2 F-S4).
+    """
+    return cap + reserve <= total and free >= cap + reserve
+
+
 def prepare_device(config: dict[str, Any]) -> dict[str, Any]:
     """Pin the device, cap the allocator and refuse a GPU that cannot hold the budget."""
     import torch
@@ -119,7 +129,7 @@ def prepare_device(config: dict[str, Any]) -> dict[str, Any]:
     torch.cuda.set_device(gpu)
     free, total = torch.cuda.mem_get_info(gpu)
     cap, reserve = config["cap_bytes"], config["reserve_bytes"]
-    if cap > total or free < cap + reserve:
+    if not device_admits(cap, reserve, free, total):
         raise WorkerFailure("resource_unavailable", f"free {free} < cap {cap} + reserve {reserve}")
     torch.cuda.set_per_process_memory_fraction(cap / total, gpu)
     torch.cuda.reset_peak_memory_stats(gpu)

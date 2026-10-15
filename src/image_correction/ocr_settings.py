@@ -16,8 +16,8 @@ from .config import (
     OcrSuryaSettings,
     ResolvedRuntimeSettings,
     ServiceProfileKind,
-    _validate_gpu_sharing,
     load_service_settings,
+    validate_resource_lease,
 )
 from .config import OcrSettings as OcrProfileShape
 from .ocr_identity import ReaderIdentity, identity_sha256, reader_identity, vlm_identity_sha256
@@ -25,9 +25,11 @@ from .resource_settings import ResourceCapabilities, check_capabilities
 
 # What the OCR service can honour today (decisions 364, 366): the worker caps the CUDA
 # allocator or runs on the CPU, drains on idle, and proves release by process exit.
+# ``budgeted`` (B2, PM answer Q2): each worker's allocator-fraction cap bounds it beside
+# co-resident members; the front holds one ledger hold for all its workers.
 OCR_CAPABILITIES: Final = ResourceCapabilities(
     caps=frozenset({"allocator_fraction", "none"}),
-    shares=frozenset({"exclusive", "time_shared"}),
+    shares=frozenset({"exclusive", "time_shared", "budgeted"}),
     unloads=frozenset({"on_drain"}),
     release_proofs=frozenset({"process_exit"}),
 )
@@ -137,19 +139,17 @@ class OcrSettings(OcrProfileShape):
         if cuda and self.resources.cap != "allocator_fraction":
             raise ValueError("OCR on CUDA requires an enforced allocator cap")
         if cuda and self.resources.share == "exclusive":
-            # The supervisor takes the host lease per load and drops it on drain, which is
-            # time sharing; holding a GPU for the service's lifetime needs the per-GPU ledger.
-            raise ValueError("OCR on CUDA supports resources.share time_shared only")
+            # The supervisor takes the host lease per load and drops it on drain: time sharing
+            # or a budgeted ledger hold; a lifetime-exclusive GPU is not what it implements.
+            raise ValueError("OCR on CUDA supports resources.share time_shared or budgeted")
         if self.resources.cpu_threads < self.resources.worker_count:
             raise ValueError("OCR needs at least one CPU thread per worker")
-        _validate_gpu_sharing(
-            self.gpu_sharing,
-            uses_gpu=cuda,
+        validate_resource_lease(
+            self.resources,
+            self.gpu_lease,
             deadline_seconds=self.request_timeout_seconds,
             label="OCR",
         )
-        if self.gpu_sharing is not None and self.gpu_sharing.mode != "host_lease":
-            raise ValueError("OCR dedicated host-set qualification is unsupported")
         if self.paddle is not None:
             if self.paddle.do_sample:
                 raise ValueError("OCR sampling is not qualified; PaddleOCR-VL is measured greedy")
@@ -189,7 +189,7 @@ class OcrSettings(OcrProfileShape):
             )
         ):
             raise ValueError("the OCR vlm reader declares no weights, venv, dtype or worker fields")
-        if self.resources.device != "cpu" or self.gpu_sharing is not None:
+        if self.resources.device != "cpu" or self.gpu_lease is not None:
             # The VLM service owns its GPU; this client uses none.
             raise ValueError("the OCR vlm reader runs on the cpu resource block with no GPU lease")
         check_capabilities(self.resources, OCR_CAPABILITIES)
@@ -291,8 +291,9 @@ class OcrSettings(OcrProfileShape):
         )
 
     def worker_vram_cap_bytes(self, gpu_id: int) -> int:
-        """Per-worker allocator cap: the GPU budget split across the workers sharing it."""
-        return self.resources.gpu_vram_budget_bytes[gpu_id] // self.resources.workers_per_gpu
+        """Per-worker allocator cap: ``gpu_vram_budget_bytes`` is one worker's budget (decision
+        373, F-S1); the service needs ``workers_per_gpu * (budget + reserve)`` on the GPU."""
+        return self.resources.gpu_vram_budget_bytes[gpu_id]
 
     def worker_cpu_threads(self) -> int:
         return max(1, self.resources.cpu_threads // self.resources.worker_count)

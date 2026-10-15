@@ -12,7 +12,8 @@ import pytest
 import image_correction.dino_backend as module
 from image_correction.dino_artifacts import DinoError
 from image_correction.dino_backend import TransformersDinoBackend
-from tests.support.resource_profiles import gpu_resource_overrides
+from image_correction.gpu_ledger import BudgetedClaim, GpuCapacity, snapshot_ledger
+from tests.support.resource_profiles import gpu_resource_overrides, lease_block
 from tests.unit.test_dino_service import profile
 
 GIB = 1 << 30
@@ -69,6 +70,8 @@ def load_with(
     cuda: FakeCuda,
     resources: dict[str, Any],
     device: str,
+    lease_budget: BudgetedClaim | None = None,
+    held: list[Any] | None = None,
 ) -> tuple[DinoError | None, TransformersDinoBackend]:
     """Run ``_load_sync`` up to artifact staging, which stops the load with a sentinel."""
     matmul, cudnn = SimpleNamespace(fp32_precision="ieee"), SimpleNamespace(fp32_precision="ieee")
@@ -98,10 +101,14 @@ def load_with(
     monkeypatch.setattr(module, "validate_managed_cuda_environment", lambda: None)
 
     def stage(*_: Any) -> Any:
+        if held is not None:  # what the host ledger records while the lease is held
+            held.append(snapshot_ledger(tmp_path / ".tmp" / "leases"))
         raise DinoError(SENTINEL)
 
     settings = profile(**resources)
-    backend = TransformersDinoBackend(settings, tmp_path, device, stage=stage)
+    backend = TransformersDinoBackend(
+        settings, tmp_path, device, stage=stage, lease_budget=lease_budget
+    )
     failure: DinoError | None = None
     try:
         backend._load_sync()
@@ -171,3 +178,55 @@ def test_budget_plus_reserve_must_fit_the_device_total(
     assert failure is not None
     assert failure.code == (SENTINEL if reached else "resource_unavailable")
     assert bool(cuda.fractions) is reached
+
+
+def _budgeted() -> dict[str, Any]:
+    lease = lease_block(timeout_seconds=1.0, host_service_set="./configs/hosts/h.yaml")
+    return gpu_resource_overrides([0], vram=4 * GIB, reserve=GIB, share="budgeted", lease=lease)
+
+
+def _claim(host_total: int) -> BudgetedClaim:
+    return BudgetedClaim({0: 5 * GIB}, {0: GpuCapacity(host_total, host_total)})
+
+
+@pytest.mark.parametrize("host_delta,reached", [(0, True), (-GIB, True), (1, False)])
+def test_a_budgeted_worker_holds_a_ledger_entry_and_refuses_a_fictional_host_total(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_delta: int, reached: bool
+) -> None:
+    # B2: the ledger admits against the host profile's total; a total above the device's
+    # would admit bytes that do not exist, so the worker refuses it after the lease.
+    device_total = 16 * GIB
+    held: list[Any] = []
+    failure, backend = load_with(
+        monkeypatch,
+        tmp_path,
+        cuda=FakeCuda(total=device_total, free=device_total),
+        resources=_budgeted(),
+        device="cuda:0",
+        lease_budget=_claim(device_total + host_delta),
+        held=held,
+    )
+    assert failure is not None
+    assert failure.code == (SENTINEL if reached else "resource_unavailable")
+    if reached:
+        (records,) = held
+        assert records is not None
+        assert [entry.need_bytes for entry in records[0].entries] == [5 * GIB]
+        assert [entry.label for entry in records[0].entries] == ["dino"]
+    assert backend._lease is None  # released by the helper; nothing stays held
+
+
+def test_the_ledger_claim_is_required_exactly_for_a_budgeted_profile(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="exactly for share=budgeted"):
+        TransformersDinoBackend(profile(**_budgeted()), tmp_path, "cuda:0")
+    time_shared = profile(**gpu_resource_overrides([0], vram=4 * GIB, reserve=GIB))
+    with pytest.raises(ValueError, match="exactly for share=budgeted"):
+        TransformersDinoBackend(time_shared, tmp_path, "cuda:0", lease_budget=_claim(16 * GIB))
+
+
+def test_a_budgeted_dino_composition_needs_its_loaded_host_profile(tmp_path: Path) -> None:
+    from image_correction import dino_server
+    from image_correction.host_service_set import HostServiceSetError
+
+    with pytest.raises(HostServiceSetError, match="loaded host profile"):
+        dino_server.compose_dino(profile(**_budgeted()), tmp_path)

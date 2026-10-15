@@ -890,3 +890,23 @@ Written by the worker's PreCompact hook (mechanical); the sections above stay au
   - `... 4 more lines`
 - last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/.tmp/b1/run.sh`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/tasks/R3_ALWAYS_IMAGE_TASK.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/tests/unit/test_generation_deliverable.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/.tmp/b1/mutate.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/tests/unit/test_generation_correction_adapter.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/tests/unit/test_r3_e2e_generation_http.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/src/image_correction/generation_pipeline.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/tests/unit/test_generation_correction_lifecycle.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/tests/unit/test_deliverable_label.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/tests/unit/test_generation_correction_stage.py`
 - last assistant text: Now rewrite '_Delivery' and '_choose_deliverable'.
+
+## Batch sync before merge
+
+Merged state: `r3-batch-20261011` (`2bfa3d08`) staged, not committed. The reader inventory failed because the always-image B3a code (98fce996) changed which `correction_jobs.py` owners reference the producers. The batch's `generation_pipeline.validate_submission` row was already in the file.
+
+| Change | File | Verdict and reason |
+| --- | --- | --- |
+| `add_artifact` -> `_stage_artifact` row for `_read_stable_artifact` (replaces the old row) | `tests/unit/test_auto_reference_reader_inventory.py` | Same read, moved owner: the no-clobber publish and read-back moved into `_stage_artifact`, shared with deliverable staging (`correction_jobs.py:1770`, `:2162`). The read-back is hashed and compared against the digest, never returned (`_StagedArtifact` has no bytes). |
+| New row `current_deliverable` -> `_read_artifact_record` | same | A real reader of the shared path, not a name collision, but it reads only records filtered to `kind is DELIVERABLE` (bounded JSON record, size-checked at `:2040`, parsed by `_parse_deliverable`). `AUTO_REFERENCE_IMAGE` and the derived kinds are excluded by that filter, so no auto-reference bytes. The deliverable image bytes go through public `read_artifact`. |
+| Two `loads_bounded` rows (`_plan_candidate_deliverable`, `_parse_deliverable`), class `BOUNDED` | `tests/fixtures/r3_depth_inventory.json` | Not in the brief: `test_json_depth.py::test_closed_capability_inventory` also failed on the merged state (284 actual vs 282 expected rows). Both calls use `max_depth=MAX_STORED_JSON_DEPTH`; rows inserted in source order. |
+
+`read_auto_reference_image`, `_drain_auto_reference_images` and the `reviewed_authorizations` rows were unchanged and still match. No pattern was widened. No bypass found: every auto-reference byte read still goes through `read_auto_reference_image` (lease, issuer, grant, purge-state checks) or the existing integrity reads.
+
+Tests (through `test_slot`, `-n 2`, merged state):
+
+- 21 batch test files + `test_json_depth.py` + `test_evidence_hash_scopes.py`, first run: 1584 passed, 5 skipped, 1 failed (`test_closed_capability_inventory`, fixed above). The reader inventory passed in that run.
+- After the fixture and inventory edits, rerun of `test_json_depth.py` + `test_auto_reference_reader_inventory.py`: 184 passed.
+- `ruff check`, `ruff format --check` ("1 file already formatted") and `flake8` on `test_auto_reference_reader_inventory.py`: clean. The JSON fixture is not lintable.
+
+`not_run`: the 5 skips are OS-bound (Linux mount table, Linux flock, open-file replace on Windows) and run in Ubuntu CI. The rest of the suite was not run here (worktrees never run the full suite). No Git writes, network, GPU or paid calls; `.tmp/ai-sync/` removed.

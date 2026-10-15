@@ -449,6 +449,16 @@
   },
   {
     "file": "correction_jobs.py",
+    "function": "_plan_candidate_deliverable",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(report, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary (R3-ALWAYS-IMAGE B3a)."
+  },
+  {
+    "file": "correction_jobs.py",
     "function": "_auto_reference_purge_reasons",
     "parser": "loads_bounded",
     "ordinal": 1,
@@ -496,6 +506,16 @@
     "bounded": true,
     "class": "BOUNDED",
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "correction_jobs.py",
+    "function": "_parse_deliverable",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(data, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; the deliverable record is size-capped and hash-verified before parsing (R3-ALWAYS-IMAGE B3a)."
   },
   {
     "file": "correction_jobs.py",
@@ -1303,6 +1323,16 @@
     "reason": "Re-read of a stored request decode_document already refused, only to name a retired schema: the same store-re-hashed bytes bounded by MAX_ARTIFACT_BYTES, stored depth ceiling MAX_STORED_JSON_DEPTH; a parse failure keeps the refusal resume_request_unavailable."
   },
   {
+    "file": "gpu_ledger.py",
+    "function": "read_ledger",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(raw.decode('utf-8'), max_depth=LEDGER_MAX_JSON_DEPTH, parse_constant=_refuse_constant)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Shared host-local gpu-lease/3 ledger file read under the ledger lock, at most LEDGER_MAX_BYTES + 1 bytes; depth ceiling LEDGER_MAX_JSON_DEPTH is the schema depth (root, gpus, record, entries, entry); non-finite constants are refused and a depth refusal is a LedgerError."
+  },
+  {
     "file": "gpu_preflight_profile.py",
     "function": "load_preflight_profile",
     "parser": "yaml.load",
@@ -1525,6 +1555,16 @@
     "parser": "loads_bounded",
     "ordinal": 1,
     "call": "loads_bounded(text, object_pairs_hook=object_pairs, parse_constant=reject_constant, max_depth=_MAX_JSON_NESTING)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "knowledge_name_match.py",
+    "function": "concept_name_keys",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(evidence_document, max_depth=MAX_STORED_JSON_DEPTH)",
     "bounded": true,
     "class": "BOUNDED",
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."

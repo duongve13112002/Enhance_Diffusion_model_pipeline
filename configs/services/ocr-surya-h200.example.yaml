@@ -1,5 +1,7 @@
-# PM decision pending user review: Surya 0.17.1 on one H200; two workers share the GPU
-# budget and replicas add capacity. Starting values until the H200 round.
+# PM decision pending user review: Surya 0.17.1 on one H200; two workers, each with a 20 GiB
+# budget plus the reserve (per worker, decision 373; B2 F-S1). One replica: a second replica on
+# this GPU waits for the time-shared lease, so replicas add capacity only on other GPUs or
+# hosts (raise scaling.max_replicas by profile edit). Starting values until the H200 round.
 schema_version: '0.5'
 profile: ocr_surya_h200
 verification:
@@ -35,7 +37,7 @@ ocr:
     - 0
     workers_per_gpu: 2
     gpu_vram_budget_bytes:
-      0: 42949672960
+      0: 21474836480
     gpu_reserve_bytes: 4294967296
     ram_budget_bytes: 34359738368
     cpu_threads: 16
@@ -45,8 +47,7 @@ ocr:
       unload: on_drain
       idle_timeout_seconds: null
       release_proof: process_exit
-  gpu_sharing:
-    mode: host_lease
+  gpu_lease:
     lease_directory: ./.tmp/gpu-leases
     lease_timeout_seconds: 30.0
     host_service_set: null

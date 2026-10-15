@@ -3470,6 +3470,24 @@ Full rows: `tasks/R3_P3_FIXES_TASK.md`. Each finding is fixed at its bug class.
 - Open (PM decision pending user review): `knowledge.embedding_service` is read by no served path (`known-defect` row); the remaining `ManagedEmbeddingSettings` and DINO deployment ceilings (`max_concurrent_requests 1024`, `request_timeout 3600`, DINO `max_batch_size 64`, and others) are `defect` outside the B1 key list; F4 (`workers_per_gpu == 1` class) and F5 (CPU DINO `process_exit`) remain PM decisions.
 - Evidence manifests of the flux-http, qwen-http, served, capacity-one, global-edit and gemini-reference scopes gained 5 modules (`embedding_resources`, `resource_admission`, `resource_settings`, `service_signals`, `store_instance`); their hashes and the changed profiles' hashes are stale (list in the task file). Not run: GPU, live services, Windows/Linux dispatch, CI.
 
+## 2026-10-16 R3-SERVICE-RESOURCES Batch B2 (R-254, R-255, R-261; decisions 315, 364, 366, 371, 373; pending review)
+
+- `gpu-lease/3` ledger (`gpu_ledger.py`): `ledger.json` beside the phase locks, admitted under `ledger.lock`. Budgeted holders lock `gpu-<i>.lock` shared, whole-GPU holders exclusive. Each entry keeps a `holder-<token>.lock`, and a takeable holder lock proves death (U4; no PID probe). Release writes nothing, and the next admission prunes. The marker protocol stays `gpu-lease/2`. Rejected: PID liveness (reuse, containers) and a release-time write (a killed holder never writes).
+- `resources.share: budgeted` (PM answers Q1, Q2) is enabled for DINO and OCR only:
+  - It needs an enforced cap and a `host-resources/1` host file with declared per-GPU totals. The schema `0.1` is refused by name.
+  - Capacity is the host total minus what non-budgeted members keep resident while idle. A worker refuses a declared total above its device's real total.
+  - Host-set kinds gain `dino`, `ocr` and `reranker`; `reranker` is refused until B4 (Q3).
+  - Each member is loaded with its own service's claim rules. DINO's rules moved onto the shared `config.DinoSettings` shape, so qualified evidence scopes import no DINO module.
+- Locality (`local_filesystem.py`): lease, ledger and store-instance lock directories must sit on an allowlisted local filesystem on every platform: Linux mount types, Windows drive types 2/3/6, no UNC path. Rejected: a deny-list of network types, because an unknown type must fail closed.
+- Decision 315: the `le=3600` lease ceiling is removed (7200 s accepted; 0, negative, non-finite and missing refused). The six DINO `defect` ceilings are required, uncapped values. The host-file caps (member count, path and id lengths) were also removed; only the GPU id 0-99 lease grammar remains.
+- OCR:
+  - F-S1: the budget is per worker, and the H200 profile is 20 GiB x 2 workers + reserve, a need of 48 GiB.
+  - F-S2: OCR uses `resources` plus `gpu_lease`, and `ocr.gpu_sharing` is refused by name.
+  - F-S3: the H200 replica text is fixed, keeping `max_replicas: 1`.
+  - F-S4: the front re-decides each CUDA worker with `allocator_fraction`/`admit_free`, and a property test pins the worker's stdlib copy to them.
+- Hosts (PM decision pending user review): the dev 8 GB total is the `nvidia-smi` reading (8151 MiB). The H200 total of 141 GB is the datasheet figure, unmeasured.
+- Evidence and limits: Windows CPU and real multi-process tests, plus 11 targeted mutants run on Windows. The Linux `flock` rows are CI-only, `not_run` locally. No GPU run. Evidence manifests gained `gpu_ledger`, `local_filesystem` and `os_file_locks`, so their scope hashes and the eight changed service profiles' hashes (DINO dev-8gb, seven OCR) are stale. The runtime golden digests are unchanged. Audit: [task](tasks/R3_SERVICE_RESOURCES_TASK.md).
+
 ## 2026-10-15 R3-REQUEST-V2 (R-258, R-260, R-261; decisions 355 Phase A, 375; pending PM acceptance)
 
 - Contract `generation-jobs/2` ([generation pipeline](docs/generation-pipeline.md#request-contract-generation-jobs2-r-260-f-13-decision-355-phase-a)); v1 is refused by name, never upgraded (Q2): a body without `schema_version` is `generation_contract_unsupported`, a stored v1 document `resume_request_schema_retired`. The digest binds raw `requested` and profile-`resolved` values, so None stays distinct from a default value (AC-07).

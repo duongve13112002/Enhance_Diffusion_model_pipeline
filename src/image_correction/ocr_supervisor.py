@@ -42,6 +42,7 @@ from .ocr_identity import ReaderIdentity
 from .ocr_image import PreparedImage
 from .ocr_settings import OcrSettings, check_resolved_venv
 from .paths import ProjectPaths
+from .resource_admission import AdmissionError, admit_free, allocator_fraction
 from .sam3_process_ownership import ProcessOwnershipError, WindowsJob
 
 # Safety-bound: how much of a child's standard error is kept for diagnostics.
@@ -401,6 +402,36 @@ def worker_init_config(
     }
 
 
+def check_worker_device(
+    report: Mapping[str, Any], config: Mapping[str, Any], host_total_bytes: int | None
+) -> None:
+    """Re-decide a CUDA worker's admission with the shared functions (F-S4).
+
+    The worker runs in a reader venv without ``image_correction``, so it applies a stdlib
+    copy of the rule (``ocr_worker_core.prepare_device``; a property test pins the two
+    together). The front then checks the worker's reported device facts with
+    :func:`admit_free` and :func:`allocator_fraction`, and refuses a host profile that
+    declares more VRAM than the device has (budgeted ledger totals would be fiction).
+    """
+    if config["device"] != "cuda":
+        return
+    total, free, cap = report.get("total_bytes"), report.get("free_bytes"), report.get("cap_bytes")
+    if (
+        any(type(value) is not int or value < 0 for value in (total, free, cap))
+        or cap != config["cap_bytes"]
+    ):
+        raise OcrError("worker_protocol_error")
+    assert isinstance(total, int) and isinstance(free, int)
+    reserve = config["reserve_bytes"]
+    try:
+        allocator_fraction(cap, reserve, total, device_total_bytes=total)
+        admitted = admit_free(cap, reserve, free)
+    except AdmissionError:
+        raise OcrError("resource_unavailable") from None
+    if not admitted or (host_total_bytes is not None and host_total_bytes > total):
+        raise OcrError("resource_unavailable")
+
+
 def worker_specs(settings: OcrSettings, components: Sequence[Path]) -> list[WorkerSpec]:
     """One spec per slot: ``workers_per_gpu`` per listed GPU, or that many CPU workers."""
     resources = settings.resources
@@ -554,6 +585,15 @@ class OcrSupervisor:
                 for child in children
             )
         )
+        budget = None if self._manager is None else self._manager.policy.budget
+        for child in children:
+            gpu = child.spec.config["gpu_id"]
+            host_total = (
+                budget.capacity[gpu].vram_total_bytes
+                if budget is not None and gpu in budget.capacity
+                else None
+            )
+            check_worker_device(child.report, child.spec.config, host_total)
         for slot in self._children:
             self._idle.put_nowait(slot)
         self._started = True

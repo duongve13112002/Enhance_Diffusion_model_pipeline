@@ -319,12 +319,19 @@ def test_gpu_sharing_settings_fail_closed() -> None:
         )
     )
     assert dedicated.mode == "dedicated"
+    # Decision 315 (B2): no source ceiling; values above the removed 3600 s bound load.
+    for accepted in (3600.5, 7200.0):
+        sharing = GpuSharingSettings.model_validate(_sharing(lease_timeout_seconds=accepted))
+        assert sharing.lease_timeout_seconds == accepted
     for overrides, match in (
         ({"mode": "dedicated", "lease_timeout_seconds": None}, "declared host service set"),
         ({"mode": "dedicated", "host_service_set": "./configs/hosts/a.yaml"}, "never waits"),
         ({"lease_timeout_seconds": None}, "finite lease timeout"),
         ({"lease_timeout_seconds": 0.0}, "greater than 0"),
-        ({"lease_timeout_seconds": 3600.5}, "less than or equal"),
+        ({"lease_timeout_seconds": -1.0}, "greater than 0"),
+        ({"lease_timeout_seconds": float("inf")}, "finite lease timeout"),
+        ({"lease_timeout_seconds": float("nan")}, "greater than 0|finite lease timeout"),
+        ({"mode": "budgeted"}, "budgeted GPU sharing requires a declared host profile"),
         ({"lease_directory": "./runs/leases"}, ".tmp subdirectory"),
         ({"lease_directory": "./.tmp"}, ".tmp subdirectory"),
         ({"lease_directory": "./.tmp/../x"}, ".tmp subdirectory"),
@@ -333,6 +340,10 @@ def test_gpu_sharing_settings_fail_closed() -> None:
     ):
         with pytest.raises(ValueError, match=match):
             GpuSharingSettings.model_validate(_sharing(**overrides))
+    missing = _sharing()
+    del missing["lease_timeout_seconds"]
+    with pytest.raises(ValueError, match="lease_timeout_seconds"):
+        GpuSharingSettings.model_validate(missing)
 
 
 @pytest.mark.parametrize("section", ["segmentation", "editor", "vision", "embedding"])

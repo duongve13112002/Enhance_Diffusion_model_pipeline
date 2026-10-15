@@ -36,7 +36,8 @@ from tests.unit.test_qwen_service import vlm_selection_payload
 
 GIB = 1 << 30
 HOST_SET = (
-    "schema_version: '0.1'\nlease_directory: ./.tmp/leases\nmembers:\n"
+    "schema_version: host-resources/1\nlease_directory: ./.tmp/leases\n"
+    "gpus:\n- {id: 0, vram_total_bytes: 8589934592}\nmembers:\n"
     "- {profile: ./configs/a.yaml, kind: sam3, service_id: null}\n"
 )
 SHARING = {

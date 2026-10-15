@@ -14,33 +14,19 @@ from .config import (
     ResolvedRuntimeSettings,
     ServiceProfileKind,
     load_service_settings,
-    validate_resource_lease,
 )
 from .config import (
     DinoSettings as DinoProfileShape,
 )
 from .dino_identity import approved_dino_identity
-from .resource_settings import ResourceCapabilities, check_capabilities
-
-# Capability tables (R-254): the allocator-fraction cap, the allocator-zero proof and one worker
-# per device slot are what the backend implements; a profile may only pick inside them. A CPU
-# block has no GPU memory to prove, so it takes the one value that claims no allocator proof.
-DINO_CUDA_CAPABILITIES = ResourceCapabilities(
-    caps=frozenset({"allocator_fraction"}),
-    shares=frozenset({"time_shared"}),
-    unloads=frozenset({"on_drain"}),
-    release_proofs=frozenset({"allocator_zero"}),
-)
-DINO_CPU_CAPABILITIES = ResourceCapabilities(
-    caps=frozenset({"none"}),
-    shares=frozenset({"exclusive"}),
-    unloads=frozenset({"on_drain"}),
-    release_proofs=frozenset({"process_exit"}),
-)
 
 
 class DinoSettings(DinoProfileShape):
-    """Complete service validation; the shared DTO alone is never service admission."""
+    """Complete service validation; the shared DTO alone is never service admission.
+
+    The resource claim rules (capability tables, one worker per slot, the lease pair) run in
+    the shared shape's validator, so a host set applies them to a DINO member too.
+    """
 
     @model_validator(mode="after")
     def validate_contract(self) -> DinoSettings:
@@ -60,21 +46,10 @@ class DinoSettings(DinoProfileShape):
             raise ValueError("DINO normalization must match approved artifacts")
         resources = self.resources
         cpu = resources.device == "cpu"
-        # Every device slot runs one worker: the lease is one OS lock per GPU and the allocator
-        # baseline is per device, so a second worker on a slot would deadlock or fail it.
-        if resources.workers_per_gpu != 1:
-            raise ValueError("DINO runs exactly one worker per device slot (workers_per_gpu 1)")
-        check_capabilities(resources, DINO_CPU_CAPABILITIES if cpu else DINO_CUDA_CAPABILITIES)
         if self.max_batch_size == 1 and self.worker_count < 2:
             raise ValueError("DINO max_batch_size=1 requires worker_count >= 2; worker_count=1")
         if cpu and (self.dtype != "float32" or self.allow_tf32):
             raise ValueError("DINO CPU requires fp32 and TF32 off")
-        validate_resource_lease(
-            resources,
-            self.gpu_lease,
-            deadline_seconds=self.request_timeout_seconds,
-            label="DINO",
-        )
         if self.attention_implementation not in {"eager", "sdpa"}:
             raise ValueError("DINO attempt 1 qualifies only eager/sdpa")
         if (self.fp16_evidence_path is not None) != (self.dtype == "float16") or (

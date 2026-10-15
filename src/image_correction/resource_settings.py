@@ -4,9 +4,11 @@ This module holds the pure shape and the refusals that need no host profile: dev
 topology, per-GPU byte budgets, CPU/RAM budgets, sharing, cap kind and lifecycle. It
 imports nothing from ``config`` so the shared settings module can embed it. Checks that
 need the host profile or the GPU ledger (a GPU id listed by the host, ``budget + reserve``
-against the board total, co-resident budget sums, free memory at admission) belong to the
-host-profile and ledger batches and are not claimed here. A service narrows the shape
-further with its own capability table (``ResourceCapabilities``).
+against the board total, co-resident budget sums, free memory at admission) live in
+``host_service_set``, ``resource_admission`` and ``gpu_ledger``. ``share: budgeted`` is
+valid here; its preconditions (enforced cap, host profile) are checked with the lease block
+(``config.gpu_sharing_view``). A service narrows the shape further with its own capability
+table (``ResourceCapabilities``).
 """
 
 from __future__ import annotations
@@ -95,8 +97,6 @@ class ResourceSettings(_ResourceModel):
     def validate_resources(self) -> ResourceSettings:
         if self.ram_budget_bytes < 1 or self.cpu_threads < 1:
             raise ValueError("ram_budget_bytes and cpu_threads must be positive")
-        if self.share == "budgeted":
-            raise ValueError("share=budgeted needs the per-GPU ledger and is not available yet")
         if self.device == "cpu":
             if (
                 self.gpu_ids
