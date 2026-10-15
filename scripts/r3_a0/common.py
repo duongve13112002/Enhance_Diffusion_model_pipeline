@@ -1,0 +1,339 @@
+"""Shared helpers for the R3-PHASE-A0 measurement scripts (decisions 340-352; R-261, R-262).
+
+Standard library only, so the OCR reader venvs and the project ``.venv`` can both load it
+by path. Nothing here decides a pass: the helpers parse the user's prompt set, normalise
+text for the decision-347 lenient and strict modes, and compute rank metrics.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import shutil
+import subprocess
+import threading
+import time
+import unicodedata
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+# Edit sources named by the user's note (section III and the extra set V); protocol-bound to
+# the prompt set layout, not a deployment choice.
+EDIT_SOURCES: Mapping[str, str] = {
+    "a": "generate_image/co_gai_ao_dai.jpg",
+    "b": "generate_image/be_trai.webp",
+    "c": "generate_image/4_thieu_nien.jpg",
+}
+
+_NUMBERED = re.compile(r"^\s*(\d+)\s*[.,]\s*(.+?)\s*$")
+_SUBSECTION = re.compile(r"^\s*([a-d])\)\s*")
+_GRADER_NOTE = re.compile(r"\s*\([^()]*\)\s*$")
+_VD_PROMPT = re.compile(r"Prompt:\s*(.+)$")
+
+
+class PromptSetError(ValueError):
+    """The prompt files do not have the expected section layout."""
+
+
+@dataclass(frozen=True, slots=True)
+class PromptCase:
+    case_id: str
+    flow: str  # "generation" or "edit"
+    text: str
+    source_image: str | None  # relative to the data root; None when no source exists
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def require_inside(root: Path, path: Path) -> Path:
+    """Resolve ``path`` and refuse it unless it stays inside ``root`` (section 6)."""
+
+    resolved_root = root.resolve(strict=True)
+    resolved = path.resolve()
+    if resolved != resolved_root and resolved_root not in resolved.parents:
+        raise ValueError(f"path is outside the project root: {path}")
+    return resolved
+
+
+def target_size(width: int, height: int, max_long_side: int) -> tuple[int, int]:
+    """Shrink-only size keeping the aspect ratio; never enlarges an image."""
+
+    if width < 1 or height < 1 or max_long_side < 1:
+        raise ValueError("sizes must be positive")
+    long_side = max(width, height)
+    if long_side <= max_long_side:
+        return width, height
+    scale = max_long_side / long_side
+    return max(1, round(width * scale)), max(1, round(height * scale))
+
+
+def strip_grader_note(line: str) -> str:
+    """Drop the trailing parenthesised grader note of the extra set (never sent to a model)."""
+
+    return _GRADER_NOTE.sub("", line).strip()
+
+
+def _section(line: str) -> str | None:
+    stripped = line.strip()
+    for name in ("III.", "II.", "IV.", "V.", "I."):
+        if stripped.startswith(name):
+            return name.rstrip(".")
+    return None
+
+
+def parse_prompt_set(note_text: str, extra_text: str) -> list[PromptCase]:
+    """Parse sections II and III of ``note.txt`` and IV and V of ``extra_cases.txt``."""
+
+    cases: list[PromptCase] = []
+    for text, sections in ((note_text, {"II", "III"}), (extra_text, {"IV", "V"})):
+        section: str | None = None
+        sub: str | None = None
+        for raw in text.splitlines():
+            found = _section(raw)
+            if found is not None:
+                section, sub = found, None
+                continue
+            if section not in sections:
+                continue
+            sub_match = _SUBSECTION.match(raw)
+            if sub_match is not None:
+                sub = sub_match.group(1)
+                continue
+            numbered = _NUMBERED.match(raw)
+            if numbered is None:
+                continue
+            index, body = numbered.group(1), numbered.group(2)
+            if section in {"II", "IV"}:
+                body = strip_grader_note(body) if section == "IV" else body
+                cases.append(PromptCase(f"{section}.{index}", "generation", body, None))
+                continue
+            if sub is None:
+                raise PromptSetError(f"edit prompt outside a subsection: {raw!r}")
+            if section == "V":
+                body = strip_grader_note(body)
+            if sub == "d":
+                prompt = _VD_PROMPT.search(body)
+                if prompt is None:
+                    raise PromptSetError(f"V.d line has no 'Prompt:' field: {raw!r}")
+                cases.append(PromptCase(f"V.d.{index}", "edit", prompt.group(1).strip(), None))
+                continue
+            if sub not in EDIT_SOURCES:
+                raise PromptSetError(f"unknown edit subsection {sub!r}")
+            cases.append(PromptCase(f"{section}.{sub}.{index}", "edit", body, EDIT_SOURCES[sub]))
+    ids = [case.case_id for case in cases]
+    if len(ids) != len(set(ids)):
+        raise PromptSetError("duplicate case ids in the prompt set")
+    return cases
+
+
+def load_prompt_set(data_root: Path) -> list[PromptCase]:
+    note = (data_root / "note.txt").read_text(encoding="utf-8")
+    extra = (data_root / "extra_cases.txt").read_text(encoding="utf-8")
+    return parse_prompt_set(note, extra)
+
+
+def normalize_lenient(text: str) -> str:
+    """Decision 347 lenient form: no diacritics, case, spacing or punctuation."""
+
+    decomposed = unicodedata.normalize("NFD", text.replace("đ", "d").replace("Đ", "D"))
+    letters = (ch for ch in decomposed if not unicodedata.combining(ch))
+    return "".join(ch for ch in "".join(letters).casefold() if ch.isalnum())
+
+
+def normalize_strict(text: str) -> str:
+    """Strict form: exact characters after NFC and whitespace collapsing."""
+
+    return " ".join(unicodedata.normalize("NFC", text).split())
+
+
+def line_found(expected: str, reader_text: str, mode: str) -> bool:
+    if mode == "lenient":
+        needle = normalize_lenient(expected)
+        return bool(needle) and needle in normalize_lenient(reader_text)
+    if mode == "strict":
+        needle = normalize_strict(expected)
+        return bool(needle) and needle in normalize_strict(reader_text)
+    raise ValueError(f"unknown text mode {mode!r}")
+
+
+def levenshtein(a: str, b: str) -> int:
+    previous = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        current = [i]
+        for j, cb in enumerate(b, 1):
+            current.append(min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + (ca != cb)))
+        previous = current
+    return previous[-1]
+
+
+def score_reader(
+    ground_truth: Mapping[str, object], outputs: Mapping[str, str], mode: str
+) -> dict[str, object]:
+    """Line recall of the certain ground-truth lines in ``mode``; missing output = not found."""
+
+    per_image: list[dict[str, object]] = []
+    found_total = scored_total = 0
+    images = ground_truth["images"]
+    assert isinstance(images, list)
+    for image in images:
+        lines = [line for line in image["lines"] if line[mode] == "certain"]
+        if not lines:
+            continue
+        text = outputs.get(image["image_id"])
+        hits = [text is not None and line_found(line["text"], text, mode) for line in lines]
+        found_total += sum(hits)
+        scored_total += len(lines)
+        per_image.append(
+            {
+                "image_id": image["image_id"],
+                "scored_lines": len(lines),
+                "found": sum(hits),
+                "missed": [line["text"] for line, hit in zip(lines, hits, strict=True) if not hit],
+                "output_present": text is not None,
+            }
+        )
+    return {
+        "mode": mode,
+        "scored_lines": scored_total,
+        "found": found_total,
+        "line_recall": None if scored_total == 0 else found_total / scored_total,
+        "images": per_image,
+    }
+
+
+def parse_gold(spec: str) -> tuple[tuple[str, ...], ...]:
+    """``a, b|c`` -> ((a,), (b, c)); ``none`` -> ()."""
+
+    if spec.strip() == "none":
+        return ()
+    groups = []
+    for part in spec.split(","):
+        options = tuple(option.strip() for option in part.split("|") if option.strip())
+        if not options:
+            raise ValueError(f"empty gold group in {spec!r}")
+        groups.append(options)
+    return tuple(groups)
+
+
+def rank_metrics(
+    ranked: Sequence[tuple[str, float]],
+    gold: Sequence[Sequence[str]],
+    forbid: Iterable[str],
+    ks: Sequence[int],
+) -> dict[str, object]:
+    """Recall@k over gold groups, reciprocal rank, margin and forbidden hits for one query."""
+
+    order = [name for name, _ in ranked]
+    scores = dict(ranked)
+    forbidden = set(forbid)
+    result: dict[str, object] = {"top": order[:3], "top_score": ranked[0][1] if ranked else None}
+    if gold:
+        group_ranks = [min(order.index(name) for name in group if name in scores) for group in gold]
+        result["recall_at"] = {
+            str(k): sum(rank < k for rank in group_ranks) / len(gold) for k in ks
+        }
+        result["reciprocal_rank"] = 1.0 / (min(group_ranks) + 1)
+        gold_names = {name for group in gold for name in group}
+        best_gold = max(scores[name] for name in gold_names if name in scores)
+        others = [score for name, score in ranked if name not in gold_names]
+        result["margin"] = None if not others else best_gold - max(others)
+    k_max = max(ks)
+    result["forbid_hits"] = sorted(name for name in order[:k_max] if name in forbidden)
+    return result
+
+
+def load_json(path: Path) -> object:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def parse_gpu_sample(line: str) -> dict[str, float] | None:
+    """One ``nvidia-smi`` CSV row (memory.used MiB, temperature C, utilization %)."""
+
+    parts = [part.strip() for part in line.split(",")]
+    if len(parts) != 3:
+        return None
+    try:
+        used, temperature, utilization = (float(part) for part in parts)
+    except ValueError:
+        return None
+    return {"memory_used_mib": used, "temperature_c": temperature, "utilization_pct": utilization}
+
+
+class GpuSampler:
+    """Background ``nvidia-smi`` poller recording peak VRAM and temperature of GPU 0.
+
+    Observation only: it never sets a device or limit. When ``nvidia-smi`` is absent the
+    summary says ``unavailable`` instead of inventing a value.
+    """
+
+    _QUERY = (
+        "--query-gpu=memory.used,temperature.gpu,utilization.gpu",
+        "--format=csv,noheader,nounits",
+    )
+
+    def __init__(self, interval_seconds: float, gpu_index: int = 0) -> None:
+        if interval_seconds <= 0:
+            raise ValueError("interval_seconds must be positive")
+        self._interval = interval_seconds
+        self._gpu_index = gpu_index
+        self._executable = shutil.which("nvidia-smi")
+        self._samples: list[dict[str, float]] = []
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def sample_once(self) -> dict[str, float] | None:
+        if self._executable is None:
+            return None
+        completed = subprocess.run(
+            [self._executable, f"--id={self._gpu_index}", *self._QUERY],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        lines = completed.stdout.strip().splitlines()
+        return parse_gpu_sample(lines[0]) if completed.returncode == 0 and lines else None
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            sample = self.sample_once()
+            if sample is not None:
+                sample["t"] = time.monotonic()
+                self._samples.append(sample)
+            self._stop.wait(self._interval)
+
+    def __enter__(self) -> GpuSampler:
+        self._thread = threading.Thread(target=self._run, name="gpu-sampler", daemon=True)
+        self._thread.start()
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=15)
+
+    def summary(self) -> dict[str, object]:
+        if self._executable is None:
+            return {"status": "unavailable", "reason": "nvidia-smi not found"}
+        if not self._samples:
+            return {"status": "no_samples"}
+        return {
+            "status": "sampled",
+            "interval_seconds": self._interval,
+            "samples": len(self._samples),
+            "peak_memory_used_mib": max(s["memory_used_mib"] for s in self._samples),
+            "peak_temperature_c": max(s["temperature_c"] for s in self._samples),
+            "first_memory_used_mib": self._samples[0]["memory_used_mib"],
+        }
