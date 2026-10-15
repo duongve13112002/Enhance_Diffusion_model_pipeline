@@ -138,3 +138,51 @@ Topics searched with `recall.py search`: the rights class `rnd_noncommercial`, t
 ## Cleanup
 
 Probes under `.tmp/r3-review/kbimport/` and the scratch mutant copy were deleted after this file was written. Nothing is running.
+
+---
+
+# Round 2: delta re-review of fix round 1 (`b46ecc6a..4db8894c`, decision 112 step 4)
+
+Reviewer: Claude Sonnet 5.5 (no effort setting). Read-only: no code edit, Git write, network, GPU or paid call. Step 0 (read-only role): scope is each first-round finding plus regressions in the changed lines; plan is a scratch copy of `4db8894c` and of base `f5e1e16b`, probes, one run of the changed tests, 5 mutants; finish line is a per-finding table and a verdict.
+
+## Verdict: **ACCEPT**
+
+All ten first-round findings are fixed with evidence; no P0-P2 in the delta. Three P3 notes below, none blocking.
+
+## Per-finding status
+
+| ID | Sev | Status | Evidence |
+|---|---|---|---|
+| F1 | P2 | **fixed** | `create_bundle` refuses 422 `bundle_selection_rights_class` (count, no bundle file written) before the freeze; `build_frozen_reference_bundle(..., rights_class_uses)` is required and narrows selection (`local_vlm`), editor (`editor_reference`), cloud editor (`+cloud_editor_reference`), cloud verifier (`cloud_vlm`). Route tests pass; mutants MF (cloud editor drops the editor term) and MH (precheck removed) killed. Only caller of the builder in `src`/`scripts` is `knowledge_production.py` |
+| F-01 / F2 | P1 / P3 | **fixed** | Probe (v1, v2, v3, folded form, description `Zorbaxil..\nQuuxandra..\nLast line Vexwort..`): v1 and v2 find none of the description words and not `nquuxandra`/`nvexwort` (no `n<word>` token; evidence document has no description); v3 finds `Zorbaxil`, `Quuxandra`, `quuxandra`, `Vexwort` (text `Description: ...` on one line) and no `n<word>`. Mutant MB (description back in the evidence document) killed |
+| v1/v2 bytes unchanged | - | **verified** | Same probe test run on base `f5e1e16b` (before any description) and on `4db8894c` over the `test_knowledge_index` corpus: `(record_id, searchable_text, evidence_document)` digests are identical for `canonical_json_v1` (`828aaeb5...`) and `semantic_text_v2` (`815c7e0e...`); import origin of each tree asserted. The author's legacy payload-digest pin stays green |
+| F-02 | P2 | **fixed** | `test_every_committed_profile_with_a_knowledge_index_names_the_projection` expects `semantic_text_v3` when `rights_class_uses` is non-empty (2 profiles) and `canonical_json_v1` otherwise (>= 15); any other id is a failure by equality |
+| F3 | P3 | **fixed** | `test_source_evidence_whose_class_denies_text_index_is_refused`, with a permitted control. Mutant C of round 1 is covered by that test (author mutants only; I did not re-run C) |
+| F4 | P3 | **fixed** | `max_v3_description_characters(1024)` = 6120; `InforImportRule` refuses above it at load (6121 and 8192 refused, 6120 accepted); the exact-fit test builds the 8192-character projection with two 1024-character labels and shows 6121 fails. Mutant MI (room off by one) killed. See N2 |
+| F5 | P3 | **fixed** | `skippedRightsClass` in `IndexStatus` (API), manifest (required, `ge=0`, missing refused) and production state (default 0 for an older state); build, activate and restart tests pass. No frontend or `contracts/` schema lists the status fields, so nothing else breaks (`frontend/src/api/types.ts` ignores the extra field). See N1 |
+| F6 | P3 | **fixed** | `0.01 <= weight <= 100.0`, finite, validated at config load (`config.py:4840`) and in the retrieval settings; refusals 1e308, 100.001, 1e-300, 0.0099 and both bounds accepted. Probe at the corners `(100,100) (100,0.01) (0.01,100) (0.01,0.01)` over 43 rows: scores are finite and the exact-accent hit still ranks first (1.0 vs 0.5) |
+| F7 | P3 | **fixed** | Committed class grants exactly `index_text` + `use_as_editor_input`; the committed map of both experiment profiles permits exactly four uses (no publish, training or cloud editor) |
+| F-03 | P3 | **fixed for v3**, residual for v1 | v3 text holds keyword and description only (probe text `Wug Kind\nDescription: ...`); six locator/folder terms find nothing under v3. `canonical_json_v1` still indexes the whole evidence document; documented, and the R3 profiles use v3 |
+
+## Regression sweep (changed lines)
+
+- **Every path from a record to an editor reference, verifier/VLM input or cloud call consults the map:** index (`knowledge_index.py:442` and the source-evidence check at `:594`, skip counted); automatic bundles (`_gate_candidate`, `_validate_resolution`, unchanged); curator freeze (fixed); explicit references (`reference_pipeline.py:157` subset check, then only the projections are passed to the editor and verifier); audit `knowledge_candidates` (no producer in `src`/`scripts`; default `()`); Gemini and Claude transports (need `send_to_cloud`, which the importer denies); `retrieve` (curator output). No other builder of `FrozenReferenceBundle` in `src`/`scripts`. Counting: the index and the freeze refusal count; the per-projection narrowing in the builder is not counted (the author lists it as a residual, contract change).
+- **Config-load validation:** description bound (curator profile) and weight range (retrieval and config) refuse at load, each with a refusal and an override test.
+- **Manifest:** `knowledge-production-snapshot-v3` is itself new in `b46ecc6a` (base has v2), so a v3 manifest lacking the new count only exists on this unmerged branch; no migration is owed.
+
+## New findings (all P3, nonblocking)
+
+| ID | Sev | Where | Finding | Evidence |
+|---|---|---|---|---|
+| N1 | P3 | `knowledge_production.py:692` | The state repair at startup (state's `active_revision` differs from the loaded manifest, as after a crash after the pointer write) copies `skipped_rights_class` from the manifest, but no test covers it. Mutant MG (`0` instead of the manifest value) survived `test_knowledge_curator_review.py` (65 passed). Wrong output: `skippedRightsClass: 0` after such a recovery although records were skipped. Minimal fix: one assertion in the existing post-pointer-crash restart test (`test_restart_selects_new_complete_generation_after_post_pointer_crash`) that the status carries the manifest's count | reproduced (mutant) |
+| N2 | P3 | `references.py:166`, `knowledge_text_projection.py:131` | The 6120 room protects the importer only. `ReferenceConcept` still accepts a description up to 8192, and a hand-written record of about 8150+ characters (with its label) makes `semantic_text_v3` raise for the whole index build, the failure mode of F4. Needs a direct store write above the importer path; fail-closed. Minimal fix: lower `MAX_CONCEPT_DESCRIPTION_CHARACTERS` to the v3 room, or skip and count such a record | reasoned (round 1 reproduced the build error at 8192; a 7000-character description with a short label fits, probed) |
+| N3 | P3 (docs) | `docs/retrieval.md` ("Curator bundles"), task sweep row "Explicit references" | "Explicit editor references must be selected entries, so they inherit the gate" is true for `local_vlm` only. A record whose class lacks `editor_reference` is selected but absent from the editor projection, so an explicit reference to it passes the subset check and is silently not given to the editor. Fail-closed and the same as a record-level `use_as_editor_input` denial | reasoned (`reference_pipeline.py:157-171`) |
+
+Observation, not a finding: a curator bundle frozen before a profile narrows the class map is not re-gated when read (`get_bundle`); the same holds for record-level rights after freeze, and the bundle expires with its rights.
+
+## Checks run
+
+- Changed tests, once, through `test_slot.py`, `-n 2`, on a scratch copy of `4db8894c`: `test_reference_bundles.py`, `test_knowledge_curator_review.py`, `test_knowledge_api.py`, `test_knowledge_infor_import.py`, `test_rights_classes.py`, `test_folded_lexical_retrieval.py`, `test_knowledge_text_projection.py`, `test_r3_gen_8gb_profile.py`: **489 passed**.
+- Mutants (scratch copy, focused files, 5): MB killed, MF killed, MH killed, MI killed, **MG survived** (N1).
+- Probes: v1/v2/v3 multi-line description, digest comparison against base, weight corners, description room. Hypothesis `explore`: `not_run` (no parser or grammar change in this round). Ruff, mypy: `not_run` (author ran them once; no concrete suspicion). Full suite: `not_run` (worktree rule).
+- Cleanup: `.tmp/r3-review/kbimport2/` (probes, base and mutant copies, temp dirs) deleted; nothing is running.
