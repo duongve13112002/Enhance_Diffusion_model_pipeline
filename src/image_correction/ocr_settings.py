@@ -1,0 +1,201 @@
+"""OCR-owned configuration authority; the shared DTO alone is never service admission."""
+
+from __future__ import annotations
+
+import math
+from dataclasses import replace
+from pathlib import Path, PurePosixPath
+from typing import Final
+
+from pydantic import model_validator
+
+from .config import (
+    ConfigurationError,
+    ResolvedRuntimeSettings,
+    ServiceProfileKind,
+    _validate_gpu_sharing,
+    load_service_settings,
+)
+from .config import OcrSettings as OcrProfileShape
+from .ocr_identity import ReaderIdentity, reader_identity
+from .resource_settings import ResourceCapabilities, check_capabilities
+
+# What the OCR service can honour today (decisions 364, 366): the worker caps the CUDA
+# allocator or runs on the CPU, drains on idle, and proves release by process exit.
+OCR_CAPABILITIES: Final = ResourceCapabilities(
+    caps=frozenset({"allocator_fraction", "none"}),
+    shares=frozenset({"exclusive", "time_shared"}),
+    unloads=frozenset({"on_drain"}),
+    release_proofs=frozenset({"process_exit"}),
+)
+# Protocol-bound estimates of the PNG a worker is sent: filter byte per row, chunk framing.
+_PNG_FRAME_OVERHEAD_BYTES: Final = 64 * 1024
+# Protocol-bound: JSON carries the PNG as base64, 4 output bytes per 3 input bytes.
+_BASE64_NUMERATOR, _BASE64_DENOMINATOR = 4, 3
+# Safety-bound: project areas a reader interpreter may not live in (writable artifacts), and
+# the front's own ``.venv``, which must never double as a reader environment.
+_VENV_FORBIDDEN_PARTS: Final = frozenset({"models", ".cache", ".tmp", "runs", ".secrets", ".venv"})
+
+
+def _project_child(value: str, required: str, label: str) -> None:
+    parts = PurePosixPath(value.replace("\\", "/")).parts
+    expected = PurePosixPath(required).parts
+    if (
+        parts[: len(expected)] != expected
+        or len(parts) <= len(expected)
+        or ".." in parts
+        or ":" in value
+    ):
+        raise ValueError(f"OCR {label} requires a project-local {required} child")
+
+
+class OcrSettings(OcrProfileShape):
+    """Complete service validation of one OCR reader profile."""
+
+    @model_validator(mode="after")
+    def validate_contract(self) -> OcrSettings:
+        identity = self.identity
+        if (self.model, self.revision) != (identity.model_id, identity.revision):
+            raise ValueError("OCR approved artifact identity mismatch")
+        if (self.surya is None) != (self.reader != "surya") or (self.paddle is None) != (
+            self.reader != "paddleocr_vl"
+        ):
+            raise ValueError("OCR profile must hold exactly the settings block of its reader")
+        if self.dtype == "float16":
+            # Surya remaps float16 to bfloat16 itself and PaddleOCR-VL float16 is unmeasured.
+            raise ValueError("OCR float16 is not qualified for either reader")
+        cuda = self.resources.device == "cuda"
+        if not cuda and self.dtype != "float32":
+            raise ValueError("OCR on the CPU is qualified with float32 only")
+        check_capabilities(self.resources, OCR_CAPABILITIES)
+        if cuda and self.resources.cap != "allocator_fraction":
+            raise ValueError("OCR on CUDA requires an enforced allocator cap")
+        if self.resources.cpu_threads < self.resources.worker_count:
+            raise ValueError("OCR needs at least one CPU thread per worker")
+        _validate_gpu_sharing(
+            self.gpu_sharing,
+            uses_gpu=cuda,
+            deadline_seconds=self.request_timeout_seconds,
+            label="OCR",
+        )
+        if self.gpu_sharing is not None and self.gpu_sharing.mode != "host_lease":
+            raise ValueError("OCR dedicated host-set qualification is unsupported")
+        if self.paddle is not None:
+            if self.paddle.do_sample:
+                raise ValueError("OCR sampling is not qualified; PaddleOCR-VL is measured greedy")
+            if self.paddle.min_pixels > self.paddle.max_pixels:
+                raise ValueError("OCR min_pixels cannot exceed max_pixels")
+        if not self.allowed_image_media_types or len(set(self.allowed_image_media_types)) != len(
+            self.allowed_image_media_types
+        ):
+            raise ValueError("OCR media types must be nonempty and unique")
+        for name in (
+            "batch_window_seconds",
+            "request_timeout_seconds",
+            "worker_start_timeout_seconds",
+            "worker_close_timeout_seconds",
+        ):
+            if not math.isfinite(getattr(self, name)):
+                raise ValueError("OCR deadlines must be finite")
+        if self.paddle is not None and not math.isfinite(self.paddle.max_time_seconds):
+            raise ValueError("OCR deadlines must be finite")
+        if not math.isfinite(self.api.cleanup_timeout_seconds):
+            raise ValueError("OCR deadlines must be finite")
+        if self.api.cleanup_timeout_seconds >= self.request_timeout_seconds:
+            raise ValueError("OCR cleanup must fit inside the request deadline")
+        if self.worker_start_timeout_seconds >= self.request_timeout_seconds:
+            raise ValueError("OCR worker start must fit inside the request deadline")
+        if self.batch_window_seconds >= self.request_timeout_seconds:
+            raise ValueError("OCR batch window must fit inside the request deadline")
+        if self.worker_close_timeout_seconds >= self.api.server_graceful_shutdown_seconds:
+            raise ValueError("OCR worker close must fit inside the graceful shutdown")
+        if self.worker_frame_max_bytes < self.required_frame_bytes():
+            raise ValueError("OCR worker_frame_max_bytes cannot carry a full configured batch")
+        if self.admission_ram_bytes() > self.resources.ram_budget_bytes:
+            raise ValueError("OCR RAM budget cannot cover configured admission bounds")
+        _project_child(self.weights_path, "models/ocr", "weights_path")
+        _project_child(self.cache_path, ".cache", "cache_path")
+        _project_child(self.temp_path, ".tmp", "temp_path")
+        venv_parts = PurePosixPath(self.venv_path.replace("\\", "/")).parts
+        if (
+            not venv_parts
+            or ".." in venv_parts
+            or ":" in self.venv_path
+            or PurePosixPath(self.venv_path.replace("\\", "/")).is_absolute()
+            or venv_parts[0] in _VENV_FORBIDDEN_PARTS
+        ):
+            raise ValueError("OCR venv_path requires a project-local interpreter directory")
+        return self
+
+    @property
+    def identity(self) -> ReaderIdentity:
+        return reader_identity(self.reader)
+
+    def png_worst_case_bytes(self) -> int:
+        """Largest PNG a prepared image can occupy: raw RGB plus filter bytes and framing."""
+        side = self.max_long_side
+        return 3 * side * side + side + _PNG_FRAME_OVERHEAD_BYTES
+
+    def required_frame_bytes(self) -> int:
+        """Worst-case ``run`` frame: a full batch of base64 PNGs plus envelope text."""
+        per_image = (
+            self.png_worst_case_bytes() * _BASE64_NUMERATOR + _BASE64_DENOMINATOR - 1
+        ) // _BASE64_DENOMINATOR + _PNG_FRAME_OVERHEAD_BYTES
+        return self.max_batch_images * per_image + _PNG_FRAME_OVERHEAD_BYTES
+
+    def weights_bytes(self) -> int:
+        """Safetensors bytes one worker maps; activations are measured in the live round."""
+        return sum(
+            size
+            for pin in self.identity.components
+            for name, size, _ in pin.files
+            if name.endswith(".safetensors")
+        )
+
+    def admission_ram_bytes(self) -> int:
+        """Host RAM the front may hold at once, plus one set of weights per worker."""
+        api = self.api
+        decode = api.max_concurrent_requests * self.max_image_pixels * 7
+        queued = (
+            self.max_queue_depth + self.max_images_per_request * api.max_concurrent_requests
+        ) * self.png_worst_case_bytes()
+        buffers = api.max_concurrent_requests * (2 * api.max_request_bytes + api.max_response_bytes)
+        frames = self.resources.worker_count * 2 * self.worker_frame_max_bytes
+        return (
+            decode + queued + buffers + frames + self.resources.worker_count * self.weights_bytes()
+        )
+
+    def worker_vram_cap_bytes(self, gpu_id: int) -> int:
+        """Per-worker allocator cap: the GPU budget split across the workers sharing it."""
+        return self.resources.gpu_vram_budget_bytes[gpu_id] // self.resources.workers_per_gpu
+
+    def worker_cpu_threads(self) -> int:
+        return max(1, self.resources.cpu_threads // self.resources.worker_count)
+
+
+def load_ocr_service_settings(
+    config_path: str | Path, project_root: str | Path, kind: ServiceProfileKind = "ocr"
+) -> ResolvedRuntimeSettings:
+    """Preserve shared path/security checks, then admit every OCR semantic field."""
+    if kind != "ocr":
+        raise ConfigurationError("OCR loader requires the ocr service kind")
+    resolved = load_service_settings(config_path, project_root, kind)
+    raw = resolved.settings.ocr
+    if raw is None:
+        raise ConfigurationError("OCR service profile requires an ocr block")
+    try:
+        validated = OcrSettings.model_validate(raw.model_dump(mode="python"))
+    except ValueError as error:
+        # Keep the rejecting rule in the chain, as the shared loader does.
+        raise ConfigurationError("OCR service configuration did not pass validation") from error
+    # model_copy performs no validation: only install the freshly validated subtype.
+    settings = resolved.settings.model_copy(update={"ocr": validated})
+    return replace(resolved, settings=settings)
+
+
+def require_ocr_service_settings(resolved: ResolvedRuntimeSettings) -> OcrSettings:
+    """Refuse a structural-only settings view at OCR composition entry points."""
+    settings = resolved.settings.ocr
+    if not isinstance(settings, OcrSettings):
+        raise ConfigurationError("OCR requires its validated service settings loader")
+    return settings

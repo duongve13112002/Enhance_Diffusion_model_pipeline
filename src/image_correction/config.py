@@ -89,6 +89,7 @@ from .knowledge_text_projection import (
 )
 from .language_tables import configure_language_data_root_if_present
 from .model_artifacts import APPROVED_QWEN_MODEL_ID, APPROVED_VLM_GGUF_IDENTITIES
+from .ocr_worker_wire import MAX_FRAME_BYTES as WORKER_MAX_FRAME_BYTES
 from .openai_transport_safety import validate_openai_model_identifier
 from .outbound_tls import (
     OutboundTlsError,
@@ -109,6 +110,7 @@ from .qwen_prompt_contract import (
     require_supported_qwen_prompt_mapping,
 )
 from .reference_generation import REFERENCE_TOTAL_PIXELS_LIMIT, REFERENCE_WIRE_MAX_IMAGES
+from .resource_settings import ResourceSettings
 from .rights_classes import RightsClassUse, parse_rights_class_uses
 from .sam3_contracts import SamProvenance
 from .secrets import LoadedSecret, SecretLoader
@@ -5040,6 +5042,123 @@ class DinoSettings(FrozenConfigModel):
     api: DinoApiSettings
 
 
+class OcrApiSettings(FrozenConfigModel):
+    """Standalone OCR listener (``ocr-v1``); shared TLS and receiver-key policy.
+
+    No deployment value is capped by a source constant (decision 315): limits are profile
+    values and only the port range is a protocol bound.
+    """
+
+    bind_host: str = Field(min_length=1, max_length=253)
+    port: StrictInt = Field(ge=1, le=65_535)
+    allow_remote_bind: StrictBool
+    inbound_api_key_file: str | None
+    tls: ServiceTlsSettings
+    max_request_bytes: StrictInt = Field(ge=1)
+    max_response_bytes: StrictInt = Field(ge=1)
+    max_concurrent_requests: StrictInt = Field(ge=2)
+    cleanup_timeout_seconds: StrictFloat = Field(gt=0.0)
+    # Safety-bound: the one front process owns the admission queue and the GPU leases;
+    # capacity grows by running more replicas (service-info ``replicable``), not workers.
+    server_workers: Literal[1]
+    server_backlog: StrictInt = Field(ge=16)
+    keep_alive_timeout_seconds: StrictInt = Field(ge=1)
+    server_graceful_shutdown_seconds: StrictInt = Field(ge=1)
+    access_log_enabled: StrictBool
+    proxy_headers_enabled: StrictBool
+    server_header_enabled: StrictBool
+
+    @field_validator("server_workers", mode="before")
+    @classmethod
+    def strict_worker_process(cls, value: object) -> object:
+        if type(value) is not int:
+            raise ValueError("OCR requires exactly one integer server process")
+        return value
+
+    @model_validator(mode="after")
+    def validate_boundary(self) -> OcrApiSettings:
+        validate_service_listener(
+            label="OCR API",
+            bind_host=self.bind_host,
+            allow_remote_bind=self.allow_remote_bind,
+            tls=self.tls,
+            inbound_api_key_file=self.inbound_api_key_file,
+            proxy_headers_enabled=self.proxy_headers_enabled,
+        )
+        if not math.isfinite(self.cleanup_timeout_seconds):
+            raise ValueError("OCR cleanup timeout must be finite")
+        if self.server_graceful_shutdown_seconds < self.cleanup_timeout_seconds:
+            raise ValueError("OCR shutdown must cover cleanup")
+        return self
+
+
+class OcrSuryaSettings(FrozenConfigModel):
+    """Surya inference values; the library's own defaults are not used."""
+
+    detector_batch_size: StrictInt = Field(ge=1)
+    recognition_batch_size: StrictInt = Field(ge=1)
+    foundation_max_tokens: StrictInt = Field(ge=1)
+    math_mode: StrictBool
+    drop_repeated_text: StrictBool
+
+
+class OcrPaddleSettings(FrozenConfigModel):
+    """PaddleOCR-VL task and generation values."""
+
+    task: Literal["ocr", "spotting", "table", "formula", "chart", "seal"]
+    max_new_tokens: StrictInt = Field(ge=1)
+    # Soft per-image decode deadline handed to ``generate(max_time=...)``.
+    max_time_seconds: StrictFloat = Field(gt=0.0)
+    use_cache: StrictBool
+    do_sample: StrictBool
+    min_pixels: StrictInt = Field(ge=1)
+    max_pixels: StrictInt = Field(ge=1)
+    # Both sides below this many pixels: the image is upscaled 2x first (0 disables).
+    spotting_upscale_threshold: StrictInt = Field(ge=0)
+
+
+class OcrSettings(FrozenConfigModel):
+    """Structural OCR profile DTO; semantic validation belongs to its owned loader."""
+
+    reader: Literal["surya", "paddleocr_vl"]
+    model: str = Field(min_length=1, max_length=256)
+    revision: str = Field(min_length=1, max_length=128)
+    weights_path: str = Field(min_length=1, max_length=512)
+    venv_path: str = Field(min_length=1, max_length=512)
+    dtype: Literal["float32", "bfloat16", "float16"]
+    attention_implementation: Literal["eager", "sdpa"]
+    surya: OcrSuryaSettings | None
+    paddle: OcrPaddleSettings | None
+    resources: ResourceSettings
+    gpu_sharing: GpuSharingSettings | None
+    max_long_side: StrictInt = Field(ge=1)
+    exif_orientation: Literal["ignore", "apply"]
+    # 8-bit channel values composited under any alpha channel (protocol-bound range).
+    alpha_background: tuple[StrictInt, StrictInt, StrictInt]
+    max_lines_per_image: StrictInt = Field(ge=1)
+    max_images_per_request: StrictInt = Field(ge=1)
+    max_image_pixels: StrictInt = Field(ge=1)
+    max_image_bytes: StrictInt = Field(ge=1)
+    allowed_image_media_types: tuple[Literal["image/png", "image/jpeg", "image/webp"], ...]
+    max_queue_depth: StrictInt = Field(ge=1)
+    batch_window_seconds: StrictFloat = Field(ge=0.0)
+    max_batch_images: StrictInt = Field(ge=1)
+    request_timeout_seconds: StrictFloat = Field(gt=0.0)
+    worker_start_timeout_seconds: StrictFloat = Field(gt=0.0)
+    worker_close_timeout_seconds: StrictFloat = Field(gt=0.0)
+    worker_frame_max_bytes: StrictInt = Field(ge=1, le=WORKER_MAX_FRAME_BYTES)
+    cache_path: str = Field(min_length=1, max_length=512)
+    temp_path: str = Field(min_length=1, max_length=512)
+    api: OcrApiSettings
+
+    @field_validator("alpha_background")
+    @classmethod
+    def channel_values(cls, value: tuple[int, int, int]) -> tuple[int, int, int]:
+        if any(not 0 <= channel <= 255 for channel in value):
+            raise ValueError("alpha_background channels must be 0-255")
+        return value
+
+
 class KnowledgeCurationLimits(FrozenConfigModel):
     max_regions_per_asset: StrictInt = Field(ge=1, le=MAX_REGIONS_PER_ASSET)
     region_min_normalized_area: StrictFloat = Field(gt=0.0, le=1.0)
@@ -7179,7 +7298,7 @@ class CorrectionSettings(FrozenConfigModel):
 
 
 ServiceProfileKind = Literal[
-    "sam3", "editor", "vlm", "knowledge", "embedding", "correction", "dino"
+    "sam3", "editor", "vlm", "knowledge", "embedding", "correction", "dino", "ocr"
 ]
 SERVICE_PROFILE_KINDS: tuple[ServiceProfileKind, ...] = (
     "sam3",
@@ -7189,6 +7308,7 @@ SERVICE_PROFILE_KINDS: tuple[ServiceProfileKind, ...] = (
     "embedding",
     "correction",
     "dino",
+    "ocr",
 )
 # Top-level keys every standalone profile may declare: identity plus common paths and
 # model-setup policy. The project has no separate logging section.
@@ -7215,6 +7335,7 @@ STANDALONE_SECTIONS: Mapping[str, frozenset[str]] = MappingProxyType(
         "knowledge": frozenset({"knowledge"}),
         "embedding": frozenset({"knowledge"}),
         "dino": frozenset({"dino"}),
+        "ocr": frozenset({"ocr"}),
         "correction": frozenset(
             {
                 "correction",
@@ -8049,6 +8170,7 @@ class RuntimeSettings(FrozenConfigModel):
     )
     knowledge: KnowledgeSettings | None = None
     dino: DinoSettings | None = Field(default=None, exclude_if=lambda value: value is None)
+    ocr: OcrSettings | None = Field(default=None, exclude_if=lambda value: value is None)
     retrieval: RetrievalSettings = RetrievalSettings()
     policy: PolicySettings = PolicySettings(
         preservation_mode="semantic", allow_global_edit=False, allow_partial_result=False
@@ -8481,6 +8603,8 @@ class RuntimeSettings(FrozenConfigModel):
             listeners.append(self.correction.service)
         if self.dino is not None:
             listeners.append(self.dino.api)
+        if self.ocr is not None:
+            listeners.append(self.ocr.api)
         for listener in listeners:
             if not getattr(listener, "enabled", True):
                 continue
@@ -8957,6 +9081,9 @@ class RuntimeSettings(FrozenConfigModel):
         if kind == "dino":
             if self.dino is None:
                 raise ValueError("DINO service requires its explicit settings")
+        elif kind == "ocr":
+            if self.ocr is None:
+                raise ValueError("OCR service requires its explicit settings")
         elif kind == "sam3":
             if self.require_segmentation().deployment_mode != "managed_local":
                 raise ValueError("a SAM 3 service profile must own a managed segmentation")
@@ -10199,6 +10326,22 @@ def resolve_runtime_settings(
                     project_paths.root / "models" / "n4"
                 ):
                     raise ConfigurationError("DINO snapshot must resolve inside models/n4")
+    if settings.ocr is not None:
+        # Same rule as DINO: links and junctions resolve at load time, before any worker.
+        for name, directories in (
+            ("weights_path", {"models"}),
+            ("cache_path", {".cache"}),
+            ("temp_path", {".tmp"}),
+        ):
+            path = project_paths.resolve(
+                getattr(settings.ocr, name), approved_directories=directories
+            )
+            if name == "weights_path" and not path.is_relative_to(
+                project_paths.root / "models" / "ocr"
+            ):
+                raise ConfigurationError("OCR weights must resolve inside models/ocr")
+        # The reader venv is a project-root sibling of .venv, outside the artifact directories.
+        project_paths.resolve(settings.ocr.venv_path, approved_directories=None)
     # Reparse durable field values: model_construct and model_copy(update=...) bypass
     # Pydantic validators and cannot grant the temporary credential mode.
     if settings.loopback_test_security is not None:

@@ -1,0 +1,268 @@
+"""OCR profile validation: every deployment value is required, validated and effective."""
+
+from __future__ import annotations
+
+import copy
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+from pydantic import ValidationError
+
+from image_correction import config as config_module
+from image_correction.config import ConfigurationError
+from image_correction.ocr_identity import identity_sha256, reader_identity
+from image_correction.ocr_settings import (
+    OCR_CAPABILITIES,
+    OcrSettings,
+    load_ocr_service_settings,
+    require_ocr_service_settings,
+)
+
+ROOT = Path(__file__).resolve().parents[2]
+PROFILES = (
+    "ocr",
+    "ocr-surya-dev-8gb",
+    "ocr-surya-h200",
+    "ocr-paddle-dev-8gb",
+    "ocr-paddle-h200",
+    "ocr-paddle-cpu",
+)
+
+
+def raw_profile(name: str = "ocr") -> dict[str, Any]:
+    loaded = yaml.safe_load((ROOT / f"configs/services/{name}.example.yaml").read_text("utf-8"))
+    return copy.deepcopy(loaded["ocr"])
+
+
+def build(name: str = "ocr", **changes: Any) -> OcrSettings:
+    raw = raw_profile(name)
+    for dotted, value in changes.items():
+        target = raw
+        *parents, leaf = dotted.split("__")
+        for key in parents:
+            target = target[key]
+        target[leaf] = value
+    return OcrSettings.model_validate(raw)
+
+
+def refused(name: str = "ocr", **changes: Any) -> None:
+    with pytest.raises((ValidationError, ValueError)):
+        build(name, **changes)
+
+
+@pytest.mark.parametrize("name", PROFILES)
+def test_every_committed_profile_loads_through_the_owned_loader(name: str) -> None:
+    resolved = load_ocr_service_settings(ROOT / f"configs/services/{name}.example.yaml", ROOT)
+    settings = require_ocr_service_settings(resolved)
+    assert settings.required_frame_bytes() <= settings.worker_frame_max_bytes
+    assert settings.admission_ram_bytes() <= settings.resources.ram_budget_bytes
+
+
+def test_structural_view_is_not_accepted_at_composition() -> None:
+    resolved = load_ocr_service_settings(ROOT / "configs/services/ocr.example.yaml", ROOT)
+    structural = resolved.settings.ocr.model_dump(mode="python")  # type: ignore[union-attr]
+    stripped = resolved.settings.model_copy(
+        update={"ocr": config_module.OcrSettings.model_validate(structural)}
+    )
+    with pytest.raises(ConfigurationError):
+        require_ocr_service_settings(replace(resolved, settings=stripped))
+
+
+def test_other_service_kinds_cannot_use_the_ocr_loader() -> None:
+    with pytest.raises(ConfigurationError):
+        load_ocr_service_settings(ROOT / "configs/services/ocr.example.yaml", ROOT, "dino")  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("key", sorted(raw_profile()))
+def test_every_top_level_value_is_required(key: str) -> None:
+    raw = raw_profile()
+    del raw[key]
+    with pytest.raises(ValidationError):
+        OcrSettings.model_validate(raw)
+
+
+@pytest.mark.parametrize("key", sorted(raw_profile()["api"]))
+def test_every_api_value_is_required(key: str) -> None:
+    raw = raw_profile()
+    del raw["api"][key]
+    with pytest.raises(ValidationError):
+        OcrSettings.model_validate(raw)
+
+
+def test_unknown_keys_are_refused() -> None:
+    raw = raw_profile()
+    raw["extra"] = 1
+    with pytest.raises(ValidationError):
+        OcrSettings.model_validate(raw)
+
+
+def test_identity_is_artifact_bound_and_not_inferred_from_the_path() -> None:
+    refused(model="surya-ocr-other")
+    refused(revision="surya-9.9.9")
+    refused("ocr-paddle-cpu", model="surya-ocr")
+    settings = build(weights_path="./models/ocr/renamed")
+    assert settings.identity == reader_identity("surya")
+    assert len(identity_sha256(settings.identity)) == 64
+
+
+def test_reader_blocks_must_match_the_reader() -> None:
+    refused(paddle=raw_profile("ocr-paddle-cpu")["paddle"])
+    refused("ocr-paddle-cpu", surya=raw_profile()["surya"])
+    refused(surya=None)
+
+
+def test_dtype_rules() -> None:
+    refused(dtype="bfloat16")  # CPU is qualified with float32 only
+    refused("ocr-surya-dev-8gb", dtype="float16")
+    assert build("ocr-surya-dev-8gb", dtype="float32").dtype == "float32"
+
+
+def test_paddle_values_are_effective_and_bounded_by_validators() -> None:
+    changed = build("ocr-paddle-cpu", paddle__max_new_tokens=33, paddle__task="spotting")
+    assert changed.paddle is not None
+    assert (changed.paddle.max_new_tokens, changed.paddle.task) == (33, "spotting")
+    refused("ocr-paddle-cpu", paddle__do_sample=True)
+    refused("ocr-paddle-cpu", paddle__min_pixels=10**9)
+    refused("ocr-paddle-cpu", paddle__task="translate")
+    refused("ocr-paddle-cpu", paddle__max_time_seconds=float("inf"))
+    refused("ocr-paddle-cpu", paddle__max_new_tokens=0)
+
+
+def test_surya_values_are_effective() -> None:
+    changed = build(surya__recognition_batch_size=3, surya__math_mode=True)
+    assert changed.surya is not None
+    assert (changed.surya.recognition_batch_size, changed.surya.math_mode) == (3, True)
+    refused(surya__detector_batch_size=0)
+
+
+def test_image_geometry_drives_the_required_frame() -> None:
+    base = build()
+    larger = build(max_long_side=base.max_long_side * 2, worker_frame_max_bytes=10**9 // 2)
+    assert larger.required_frame_bytes() > base.required_frame_bytes()
+    refused(max_long_side=base.max_long_side * 8)  # the frame limit no longer carries a batch
+    refused(max_batch_images=base.max_batch_images * 100)
+    refused(max_long_side=0)
+
+
+def test_worker_frame_limit_is_bounded_by_the_protocol_only() -> None:
+    refused(worker_frame_max_bytes=512 * 1024 * 1024 + 1)
+    refused(worker_frame_max_bytes=0)
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"request_timeout_seconds": float("nan")},
+        {"request_timeout_seconds": float("inf")},
+        {"request_timeout_seconds": 0.0},
+        {"worker_start_timeout_seconds": 600.0},
+        {"batch_window_seconds": 600.0},
+        {"batch_window_seconds": -1.0},
+        {"worker_close_timeout_seconds": 600.0},
+        {"api__cleanup_timeout_seconds": 600.0},
+        {"api__server_graceful_shutdown_seconds": 1},
+        {"api__server_workers": 2},
+        {"api__max_concurrent_requests": 1},
+    ],
+)
+def test_deadlines_must_nest(changes: dict[str, Any]) -> None:
+    refused(**changes)
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"weights_path": "./models/other/surya"},
+        {"weights_path": "./models/ocr"},
+        {"weights_path": "../models/ocr/surya"},
+        {"weights_path": "C:/models/ocr/surya"},
+        {"cache_path": "./models/ocr/cache"},
+        {"temp_path": "./.cache/ocr"},
+        {"venv_path": "../.venv-ocr-surya"},
+        {"venv_path": "C:/venv"},
+        {"venv_path": "/abs/venv"},
+        {"venv_path": ".venv"},
+        {"venv_path": "./models/venv"},
+    ],
+)
+def test_paths_stay_project_local_and_in_their_directory(changes: dict[str, Any]) -> None:
+    refused(**changes)
+
+
+def test_non_default_paths_are_accepted_inside_their_directories() -> None:
+    changed = build(
+        weights_path="./models/ocr/elsewhere",
+        cache_path="./.cache/ocr-two",
+        temp_path="./.tmp/ocr-two",
+        venv_path="./.venv-ocr-alt",
+    )
+    assert changed.weights_path.endswith("elsewhere") and changed.venv_path.endswith("alt")
+
+
+def test_resource_topology_is_effective() -> None:
+    gpu = build("ocr-surya-h200")
+    assert gpu.resources.worker_count == len(gpu.resources.gpu_ids) * gpu.resources.workers_per_gpu
+    first = gpu.resources.gpu_ids[0]
+    assert gpu.worker_vram_cap_bytes(first) == (
+        gpu.resources.gpu_vram_budget_bytes[first] // gpu.resources.workers_per_gpu
+    )
+    four = build("ocr-surya-h200", resources__workers_per_gpu=4)
+    assert four.worker_vram_cap_bytes(first) == gpu.worker_vram_cap_bytes(first) // 2
+    assert build(resources__cpu_threads=4).worker_cpu_threads() == 4
+    doubled = build("ocr-surya-h200", resources__cpu_threads=gpu.resources.cpu_threads * 2)
+    assert doubled.worker_cpu_threads() == gpu.worker_cpu_threads() * 2
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"resources__cpu_threads": 0},
+        {"resources__share": "time_shared"},
+        {"resources__share": "budgeted"},
+        {"resources__lifecycle__unload": "warm"},
+        {"resources__lifecycle__release_proof": "allocator_zero"},
+        {"resources__ram_budget_bytes": 1024},
+        {"resources__workers_per_gpu": 0},
+    ],
+)
+def test_cpu_resource_refusals(changes: dict[str, Any]) -> None:
+    refused(**changes)
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"resources__cap": "none"},
+        {"resources__cap": "watcher"},
+        {"resources__gpu_vram_budget_bytes": {}},
+        {"resources__gpu_ids": []},
+        {"gpu_sharing": None},
+    ],
+)
+def test_gpu_resource_refusals(changes: dict[str, Any]) -> None:
+    refused("ocr-surya-dev-8gb", **changes)
+
+
+def test_capabilities_name_exactly_what_the_front_can_honour() -> None:
+    assert OCR_CAPABILITIES.caps == frozenset({"allocator_fraction", "none"})
+    assert OCR_CAPABILITIES.unloads == frozenset({"on_drain"})
+    assert OCR_CAPABILITIES.release_proofs == frozenset({"process_exit"})
+    assert "budgeted" not in OCR_CAPABILITIES.shares
+
+
+def test_media_types_must_be_unique_and_nonempty() -> None:
+    refused(allowed_image_media_types=[])
+    refused(allowed_image_media_types=["image/png", "image/png"])
+    assert build(allowed_image_media_types=["image/png"]).allowed_image_media_types == (
+        "image/png",
+    )
+
+
+def test_admission_ram_must_fit_the_budget() -> None:
+    base = build()
+    assert base.admission_ram_bytes() > base.weights_bytes()
+    refused(max_queue_depth=10**6)
+    refused(api__max_concurrent_requests=10_000)

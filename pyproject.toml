@@ -67,3 +67,9 @@ ignore_missing_imports = true
 # mypy still reads and checks the available Transformers types.
 module = ["transformers"]
 ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+# Reader runtimes live in their own venvs (requirements-ocr-*.txt) and are absent
+# from the project venv the type check runs in.
+module = ["surya.*"]
+ignore_missing_imports = true
