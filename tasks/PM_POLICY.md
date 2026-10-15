@@ -44,7 +44,7 @@ User words: "giờ dùng hoàn toàn claude code CIL nha"; "set theo độ khó 
 ## Workflow tools and guard hooks (decision 249)
 
 - Tooling in `tools/agent-workflow/`: [README](../tools/agent-workflow/README.md) (usage, flags, rollback); [CLAUDE_CLI_SUBAGENTS.md](../tools/agent-workflow/CLAUDE_CLI_SUBAGENTS.md) (CLI subagents, cache, usage, Gemini).
-- `cli_worker.py start` enables the hooks by default (`--process-guard on`, `--ctx-nudge 120000,150000`, `--loop-warning 5`); `off` needs a recorded reason. A guard is a safety net, not a sandbox. Compare workflow changes with `workflow_metrics.py` (baseline: the last 10 workers before the guard); `--mcp minimal` is opt-in.
+- Start workers with `cli_worker.py start --profile <role>` (dev-large, dev-medium, dev-small, review, spike, scout, helper): window, nudge and cache TTL come from `tools/agent-workflow/worker_profiles.json` (decision 379); an explicit flag overrides; change values in the file, not in code. Hooks are on by default (`--process-guard on`, `--loop-warning 5`, nudge from the profile); `off` needs a recorded reason. A guard is a safety net, not a sandbox. Compare workflow changes with `workflow_metrics.py` (baseline: the last 10 workers before the guard); `--mcp minimal` is opt-in.
 
 ## Sonnet-first mode (decision 213)
 
