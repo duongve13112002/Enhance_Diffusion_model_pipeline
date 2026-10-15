@@ -428,7 +428,7 @@ def test_explicit_flags_override_the_profile(
     msg, _ = registry
     common = ["--profile", "dev-large", "--model", "haiku", "--effort", "low"]
     # The profile's last nudge (360000) must stay below an overriding window, so a lone 350000 is refused.
-    with pytest.raises(SystemExit, match="below"):
+    with pytest.raises(SystemExit, match=r"below.*explicit lower --ctx-nudge"):
         profile_cli(monkeypatch, tmp_path, msg, *common, "--autocompact-window", "350000")
     assert not (tmp_path / "cli-workers.json").exists()
     profile_cli(
@@ -473,6 +473,10 @@ def test_start_refuses_missing_settings_and_unknown_profile(
     with pytest.raises(SystemExit, match="unknown worker profile"):
         profile_cli(
             monkeypatch, tmp_path, msg, "--profile", "nope", "--model", "haiku", "--effort", "low"
+        )
+    with pytest.raises(SystemExit, match="unknown worker profile ''"):  # empty is not "no profile"
+        profile_cli(
+            monkeypatch, tmp_path, msg, "--profile", "", "--model", "haiku", "--effort", "low"
         )
     with pytest.raises(SystemExit):  # no profile: --cache-ttl stays required
         profile_cli(monkeypatch, tmp_path, msg, "--model", "haiku", "--effort", "low")

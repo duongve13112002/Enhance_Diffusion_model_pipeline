@@ -208,7 +208,8 @@ def nudge_window_error(nudge: str, window: int | None) -> str | None:
     if window is not None and nudge != "off" and int(nudge.split(",")[-1]) >= window:
         return (
             f"--ctx-nudge {nudge} must stay below --autocompact-window {window}: "
-            "the nudge would fire only after compaction"
+            "the nudge would fire only after compaction "
+            "(a lower window than the profile's also needs an explicit lower --ctx-nudge)"
         )
     return None
 
@@ -293,7 +294,8 @@ def resolve_profile(role: str, path: Path | None = None) -> dict[str, Any]:
 
 def apply_profile(ap: argparse.ArgumentParser, a: argparse.Namespace) -> None:
     """Fill the unset start settings: explicit flag, else the --profile value, else (no profile) the legacy default."""
-    profile = resolve_profile(a.profile) if a.profile else {}
+    # An empty --profile is an unknown role (refused), never "no profile".
+    profile = resolve_profile(a.profile) if a.profile is not None else {}
     for attr in ("model", "effort", "cache_ttl", "ctx_nudge", "autocompact_window"):
         if getattr(a, attr) is None and attr in profile:
             value = profile[attr]
