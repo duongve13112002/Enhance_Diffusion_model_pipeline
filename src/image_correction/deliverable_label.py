@@ -302,25 +302,37 @@ def generation_label_for(
     return DeliverableLabel(LABEL_UNVERIFIED, reasons or (REASON_REASON_NOT_RECORDED,))
 
 
+NO_VERDICT_JOB_STATES: Final = ("failed", "timed_out")
+
+
 def failed_generation_record(
-    *, candidate_index: int, sha256: str, reason: str, cap_reasons: tuple[str, ...] = ()
+    *,
+    candidate_index: int,
+    sha256: str,
+    reason: str,
+    cap_reasons: tuple[str, ...] = (),
+    job_state: str = "failed",
 ) -> dict[str, object]:
-    """The state-bound ``deliverable`` record of a ``failed`` job that delivers its candidate.
+    """The state-bound ``deliverable`` record of a ``failed`` (or recovered ``timed_out``) job
+    that delivers its candidate.
 
     One builder for the pipeline's own delivery document and the job store's recovery write
     (a crash cannot run the pipeline), so both name the same label through
     :func:`generation_label_for`. The image is the generation candidate itself: there is no
-    correction image and no unmet list.
+    correction image and no unmet list. ``job_state`` binds the record to the state it was
+    written for (:data:`NO_VERDICT_JOB_STATES`).
     """
 
     if SHA256_HEX.fullmatch(sha256) is None or candidate_index < 0:
         raise ValueError("failed deliverable binding is invalid")
+    if job_state not in NO_VERDICT_JOB_STATES:
+        raise ValueError("failed deliverable state is invalid")
     label = generation_label_for(
         "failed", gate_passed=False, defect_reasons=(reason,), cap_reasons=cap_reasons
     )
     return {
         "kind": "generation",
-        "state": "failed",
+        "state": job_state,
         "candidate_index": candidate_index,
         "sha256": sha256,
         **label.record(),

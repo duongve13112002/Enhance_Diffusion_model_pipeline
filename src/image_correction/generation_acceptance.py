@@ -37,7 +37,7 @@ import time
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from enum import IntEnum
-from typing import TYPE_CHECKING, Literal, Protocol
+from typing import TYPE_CHECKING, Final, Literal, Protocol
 
 from image_correction.admitted_threads import run_admitted_thread
 from image_correction.audit_plan import RequirementKind, RequirementStatus
@@ -58,7 +58,7 @@ from image_correction.editor_contracts import ImagePayload, ImageRole
 from image_correction.generation_planning import is_trusted_generation_ledger
 from image_correction.image_generation import MAX_CANDIDATES_PER_JOB
 from image_correction.qwen_client import InlineImageAttachment
-from image_correction.requirement_ledger import RequirementLedger
+from image_correction.requirement_ledger import PlannerEscalationFailureCode, RequirementLedger
 from image_correction.result_gate import FinalResultStatus
 from image_correction.verification_contracts import (
     NewIssueSeverity,
@@ -953,6 +953,31 @@ def _code(value: str | None) -> str:
     return value if value is not None and _REASON_CODE.fullmatch(value) else "unknown"
 
 
+_BUDGET_REFUSAL_CODES: Final = frozenset(
+    {
+        PlannerEscalationFailureCode.BUDGET_EXHAUSTED,
+        PlannerEscalationFailureCode.USD_BUDGET_EXHAUSTED,
+    }
+)
+_CAUSE_CHAIN_LIMIT: Final = 8
+
+
+def _budget_refusal(error: BaseException) -> str | None:
+    """The closed Claude budget label (call cap or USD) in ``error``'s cause chain, else
+    ``None``. The visual verifier wraps every transport error in a generic
+    ``visual_verifier_unavailable``; the budget refusal under it keeps its own reason."""
+
+    current: BaseException | None = error
+    for _depth in range(_CAUSE_CHAIN_LIMIT):
+        if current is None:
+            return None
+        code = getattr(current, "escalation_failure_code", None)
+        if code in _BUDGET_REFUSAL_CODES:
+            return str(code.value)
+        current = current.__cause__ or current.__context__
+    return None
+
+
 def judge_candidate(
     *,
     job_id: str,
@@ -1605,7 +1630,8 @@ async def _escalate(
         cause = error.__cause__
         if cause is not None and is_release_refusal(cause):
             raise cause from None
-        target.escalation_failure = f"failed_{_code(error.code)}"
+        refusal = _budget_refusal(error)
+        target.escalation_failure = f"failed_{_code(error.code if refusal is None else refusal)}"
         return None
     except Exception as error:
         if is_release_refusal(error):

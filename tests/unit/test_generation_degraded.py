@@ -12,15 +12,18 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
+import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import httpx
 import pytest
-from hypothesis import given
+from hypothesis import given, settings
 from hypothesis import strategies as st
 
+from image_correction import generation_acceptance as acceptance_module
 from image_correction import generation_pipeline as pipeline_module
 from image_correction.deliverable_label import (
     HEADER_REASON_CODES,
@@ -36,6 +39,7 @@ from image_correction.generation_acceptance import GenerationCountGate
 from image_correction.generation_jobs import GenerationJobState
 from image_correction.generation_jobs_api import ROUTE_PREFIX
 from image_correction.generation_pipeline import (
+    CAP_ENHANCEMENT_TIMEOUT,
     CAP_ENHANCEMENT_UNAVAILABLE,
     PLANNER_UNAVAILABLE,
     GenerationPipelineError,
@@ -43,15 +47,21 @@ from image_correction.generation_pipeline import (
     StageFailureError,
     _Decision,
 )
+from image_correction.generation_planning import is_trusted_generation_ledger, planner_evidence
 from image_correction.image_generation import GenerationError
 from image_correction.prompt_enhancement import (
+    _LOCAL_MODEL_FAILURE_REASONS,
     ENHANCEMENT_OVERRUN_REASONS,
-    ENHANCEMENT_UNAVAILABLE_REASONS,
+    ENHANCEMENT_SKIPPED_REASONS,
+    REWRITE_STAGE,
     EnhancementResult,
 )
+from image_correction.qwen_client import QwenClientError
 from image_correction.requirement_ledger import PlannerAttemptOutcome, PlannerEscalationFailureCode
 from image_correction.requirement_planner import PlannerProviderError
+from image_correction.visual_verifier import VisualVerifierError
 from tests.unit.auto_reference_doubles import NOW
+from tests.unit.claude_fixtures import message
 from tests.unit.generation_acceptance_doubles import (
     PROMPT_TAGS,
     UNCLEAR,
@@ -59,10 +69,25 @@ from tests.unit.generation_acceptance_doubles import (
     png_bytes,
 )
 from tests.unit.generation_pipeline_doubles import ScriptedStages, build_store, make_service
-from tests.unit.test_claude_escalation import reserve, settle
-from tests.unit.test_generation_deliverable import tamper
+from tests.unit.test_claude_escalation import (
+    LocalEnhancerDouble,
+    controller_for,
+    enhance,
+    escalation_settings,
+    reserve,
+    settle,
+)
+from tests.unit.test_generation_count_reseed import SHORT as RESEED_SHORT
+from tests.unit.test_generation_count_reseed import _accepted as reseed_accepted
+from tests.unit.test_generation_count_reseed import (
+    count_miss_or_doubt,
+    reseed_settings,
+)
+from tests.unit.test_generation_count_reseed import run as reseed_run
+from tests.unit.test_generation_deliverable import never, tamper
 from tests.unit.test_generation_jobs import DIGEST, OTHER, create
 from tests.unit.test_generation_jobs_api import build_app, client_for
+from tests.unit.test_generation_pipeline_attempt2 import restarted, waiting_job
 from tests.unit.test_generation_pipeline_failures import (
     ACTOR,
     finished,
@@ -83,6 +108,9 @@ from tests.unit.test_generation_pipeline_runtime import (
     tags_plan,
 )
 from tests.unit.test_generation_verification_escalation import escalation_for
+from tests.unit.test_haiku_escalation import plan as plan_with
+from tests.unit.test_haiku_escalation import repair_controller
+from tests.unit.test_requirement_planner import valid_payload
 
 State = GenerationJobState
 ACTOR_HEADER = {"x-test-actor": ACTOR}
@@ -99,17 +127,24 @@ async def serve(service: Any, job_id: str) -> httpx.Response:
         return await client.get(f"{ROUTE_PREFIX}/{job_id}/deliverable", headers=ACTOR_HEADER)
 
 
-async def assert_unverified_image(service: Any, job: Any, *reasons: str) -> dict[str, Any]:
+async def assert_unverified_image(
+    service: Any, job: Any, *reasons: str, has_result: bool = True
+) -> dict[str, Any]:
     """The receipt and the route agree: one ``unverified`` image whose digest is the served one,
-    no pass proof and no unmet list."""
+    no pass proof and no unmet list. ``has_result=False`` is for a job a crash ended before any
+    result was recorded (the store writes only the receipt then)."""
 
     declared = job.record["deliverable"]
     assert declared["label"] == LABEL_UNVERIFIED and declared["kind"] == "generation"
     assert declared["state"] == job.state.value and declared["unmet_requirement_ids"] == []
     for reason in reasons:
         assert reason in declared["reason_codes"], declared
-    assert "pass_proof" not in job.record and job.record["result"]["passed"] is False
-    assert job.record["result"]["label"] == LABEL_UNVERIFIED
+    assert "pass_proof" not in job.record
+    if has_result:
+        assert job.record["result"]["passed"] is False
+        assert job.record["result"]["label"] == LABEL_UNVERIFIED
+    else:
+        assert "result" not in job.record
     response = await serve(service, job.job_id)
     assert response.status_code == 200, response.text
     assert sha(response.content) == declared["sha256"] == response.headers[HEADER_SHA256]
@@ -120,11 +155,20 @@ async def assert_unverified_image(service: Any, job: Any, *reasons: str) -> dict
     return dict(declared)
 
 
+# The exact 409 code of an imageless terminal, per state: a failed job names its missing
+# deliverable, a cancelled or timed-out one has no result at all.
+IMAGELESS_CODE = {
+    State.FAILED: "job_has_no_deliverable",
+    State.CANCELLED: "job_has_no_result",
+    State.TIMED_OUT: "job_has_no_result",
+}
+
+
 async def assert_imageless(service: Any, job: Any) -> None:
     assert not job.record.get("deliverable") and "pass_proof" not in job.record
     response = await serve(service, job.job_id)
     assert response.status_code == 409 and HEADER_STATUS not in response.headers
-    assert response.json()["error"] in {"job_has_no_deliverable", "job_has_no_result"}
+    assert response.json() == {"error": IMAGELESS_CODE[job.state]}
 
 
 # --- E13: the generator is down -> a terminal failure with a named reason, no image ----------
@@ -263,45 +307,133 @@ async def test_e3_enhancement_capped_unavailable_delivers_the_plain_image_unveri
     await service.aclose()
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("reason", sorted(ENHANCEMENT_UNAVAILABLE_REASONS))
-async def test_e3_the_runtime_caps_an_enhancer_that_could_not_serve(reason: str) -> None:
-    """The runtime side: at the base only an overrun was capped, so an enhancer that failed
-    (``enhancer_failed``, a transport refusal, a setup refusal) left a plain, passable job."""
+# Every fallback reason the enhancer can end with and this suite knows by name: the local model's
+# own vocabulary (the 30 B2-review reasons such as ``refused_truncated_response`` and
+# ``invalid_output`` among them), the infrastructure and setup refusals, the pre-call refusals
+# and the Claude escalation outcomes. The cap rule is fail closed, so a reason missing from this
+# list is still capped (see the property test below).
+SETUP_AND_PRECALL_REASONS = frozenset(
+    {
+        "enhancer_failed",
+        "refused_overloaded",
+        "refused_setup_required",
+        "refused_model_mismatch",
+        "refused_runtime_response_mismatch",
+        "refused_evidence_write_failed",
+        "refused_unknown",
+        "enhancer_instance_unavailable",
+        "enhancer_planner_not_configured",
+        "enhancer_credential_context_refused",
+        "enhancer_setup_unsupported",
+        "planner_instance_identity_mismatch",
+        "enhancer_cleanup_budget_insufficient",
+        "original_ledger_unavailable",
+        "generator_token_budget_unavailable",
+        "generator_token_budget_identity_mismatch",
+        "claude_budget_exhausted",
+        "claude_usd_budget_exhausted",
+        "claude_setup_refused",
+        "claude_ledger_refused",
+        "cancelled",
+    }
+)
+KNOWN_FALLBACK_REASONS = (
+    _LOCAL_MODEL_FAILURE_REASONS | ENHANCEMENT_OVERRUN_REASONS | SETUP_AND_PRECALL_REASONS
+)
 
-    enhancer = FakeEnhancer(result=EnhancementResult(None, {"reason": reason}))
+
+async def prepared(reason: object, enhanced: str | None = None) -> PromptOutcome:
+    """``prepare_prompt`` over a labelled enhancer double that ends with ``reason``."""
+
+    result = EnhancementResult(enhanced, {"reason": reason, "composed_prompt_fits": True})
+    enhancer = FakeEnhancer(result=result)
     built, _, _ = stages(enhancer=enhancer)
     outcome = await built.prepare_prompt(context(), tags_plan(), (), {})
-    assert enhancer.calls and outcome.enhanced_prompt is None
-    assert outcome.generator_prompt == RUNTIME_PROMPT
-    assert CAP_ENHANCEMENT_UNAVAILABLE in outcome.cap_reasons
+    assert enhancer.calls
+    return outcome
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("reason", "enhanced"),
-    [
-        ("disabled", None),
-        ("no_enhanced_prompt_supplied", None),
-        ("invalid_output", None),
-        ("candidate_requirements_differ", None),
-        ("caller_supplied_trusted", "a better horse"),
-    ],
-)
-async def test_e3_a_working_or_deliberately_skipped_enhancer_adds_no_cap(
-    reason: str, enhanced: str | None
+@pytest.mark.parametrize("reason", sorted(KNOWN_FALLBACK_REASONS - ENHANCEMENT_OVERRUN_REASONS))
+async def test_e3_the_runtime_caps_every_enhancer_fallback_that_is_not_an_overrun(
+    reason: str,
 ) -> None:
-    result = EnhancementResult(enhanced, {"reason": reason, "composed_prompt_fits": True})
-    built, _, _ = stages(enhancer=FakeEnhancer(result=result))
-    outcome = await built.prepare_prompt(context(), tags_plan(), (), {})
+    """B2 fix round 1 (F5), decision 130: the allowlist is the exemption, not the cap. An
+    enhancer that failed (``enhancer_failed``), was refused (``refused_truncated_response``),
+    or answered something the checks rejected (``invalid_output``) falls back to the plain
+    prompt and caps the job, so it can never end as a plain completion."""
+
+    outcome = await prepared(reason)
+    assert outcome.enhanced_prompt is None and outcome.generator_prompt == RUNTIME_PROMPT
+    assert CAP_ENHANCEMENT_UNAVAILABLE in outcome.cap_reasons
+    assert CAP_ENHANCEMENT_TIMEOUT not in outcome.cap_reasons
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", sorted(ENHANCEMENT_OVERRUN_REASONS))
+async def test_e3_an_overrun_keeps_its_own_cap_and_does_not_double_count(reason: str) -> None:
+    outcome = await prepared(reason)
+    assert CAP_ENHANCEMENT_TIMEOUT in outcome.cap_reasons
     assert CAP_ENHANCEMENT_UNAVAILABLE not in outcome.cap_reasons
 
 
-def test_e3_the_unavailable_set_is_disjoint_from_the_overrun_set() -> None:
-    """An overrun keeps its own cap (``enhancement_timeout``); the two never double count."""
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", sorted(ENHANCEMENT_SKIPPED_REASONS))
+async def test_e3_a_deliberate_skip_adds_no_cap(reason: str) -> None:
+    """Nothing failed: the profile or the caller chose no enhancement, so no enhancer ran."""
 
-    assert ENHANCEMENT_UNAVAILABLE_REASONS.isdisjoint(ENHANCEMENT_OVERRUN_REASONS)
-    assert all(isinstance(item, str) and item for item in ENHANCEMENT_UNAVAILABLE_REASONS)
+    outcome = await prepared(reason)
+    assert outcome.enhanced_prompt is None
+    assert not {CAP_ENHANCEMENT_UNAVAILABLE, CAP_ENHANCEMENT_TIMEOUT} & set(outcome.cap_reasons)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["caller_supplied_trusted", "ledger_equivalence_verified"])
+async def test_e3_an_accepted_enhancement_adds_no_cap(reason: str) -> None:
+    outcome = await prepared(reason, "a better horse")
+    assert outcome.enhanced_prompt == "a better horse"
+    assert not {CAP_ENHANCEMENT_UNAVAILABLE, CAP_ENHANCEMENT_TIMEOUT} & set(outcome.cap_reasons)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", [None, "", 7, ["disabled"], {"disabled"}])
+async def test_e3_a_fallback_with_no_readable_reason_is_capped(reason: object) -> None:
+    """Fail closed: a missing, empty or malformed reason is not an exemption (and an unhashable
+    one cannot crash the stage)."""
+
+    outcome = await prepared(reason)
+    assert CAP_ENHANCEMENT_UNAVAILABLE in outcome.cap_reasons
+
+
+@settings(max_examples=40, deadline=None)
+@given(
+    reason=st.one_of(
+        st.text(max_size=40),
+        st.sampled_from(sorted(KNOWN_FALLBACK_REASONS | ENHANCEMENT_SKIPPED_REASONS)),
+    )
+)
+def test_e3_property_only_the_skipped_reasons_and_an_overrun_escape_the_unavailable_cap(
+    reason: str,
+) -> None:
+    """Invariant over any reason the enhancer may ever emit: a fallback is capped unless it is
+    one of the explicit skips; an overrun is capped with its own cap."""
+
+    outcome = asyncio.run(prepared(reason))
+    caps = set(outcome.cap_reasons)
+    if reason in ENHANCEMENT_SKIPPED_REASONS:
+        assert not {CAP_ENHANCEMENT_UNAVAILABLE, CAP_ENHANCEMENT_TIMEOUT} & caps
+    elif reason in ENHANCEMENT_OVERRUN_REASONS:
+        assert CAP_ENHANCEMENT_TIMEOUT in caps and CAP_ENHANCEMENT_UNAVAILABLE not in caps
+    else:
+        assert CAP_ENHANCEMENT_UNAVAILABLE in caps and CAP_ENHANCEMENT_TIMEOUT not in caps
+
+
+def test_e3_the_exemption_set_is_closed_and_disjoint_from_the_overrun_set() -> None:
+    """The only exemptions are two deliberate skips; nothing that failed is among them."""
+
+    assert set(ENHANCEMENT_SKIPPED_REASONS) == {"disabled", "no_enhanced_prompt_supplied"}
+    assert ENHANCEMENT_SKIPPED_REASONS.isdisjoint(KNOWN_FALLBACK_REASONS)
+    assert len(_LOCAL_MODEL_FAILURE_REASONS - ENHANCEMENT_OVERRUN_REASONS) >= 30
 
 
 @pytest.mark.asyncio
@@ -359,10 +491,12 @@ async def test_e4_a_spent_budget_makes_no_cloud_call_and_delivers_unverified(
         scripted.count_gate = GenerationCountGate(enforcement="qualified_route", route=count_route)
     job = await finished(service, allow_cloud=True)
     assert job.state is State.NEEDS_REVIEW, job.record
-    declared = await assert_unverified_image(service, job)
-    # The ledger refuses the reservation before any dispatch; the verifier reports the cloud
-    # verifier as unavailable (the closed reason this path yields at the base).
-    assert "claude_escalation_failed_visual_verifier_unavailable" in declared["reason_codes"]
+    # The REAL ledger refuses the reservation before any dispatch (B2 fix round 1, F4): the
+    # verifier wraps the refusal as ``visual_verifier_unavailable``, and the acceptance step
+    # reads the closed budget code under it, so the recorded reason is the precise one.
+    precise = "claude_escalation_failed_budget_exhausted"
+    declared = await assert_unverified_image(service, job, precise)
+    assert "claude_escalation_failed_visual_verifier_unavailable" not in declared["reason_codes"]
     assert claude.calls == []  # the cloud transport spy: the budget refused before dispatch
     assert len(scripted.calls["accept"]) == 1  # the local work went on, once
     await service.aclose()
@@ -423,6 +557,109 @@ async def test_e4_without_cloud_permission_the_escalation_is_never_composed(
     await assert_unverified_image(service, job)
     assert composed == [] and claude.calls == []
     await service.aclose()
+
+
+def test_e4_the_budget_code_under_the_verifier_wrapper_is_read_and_nothing_else() -> None:
+    """The verifier wraps every transport error as ``visual_verifier_unavailable``; only a
+    closed budget code (call cap or USD) in the cause chain gives a precise reason, and a
+    cyclic or deep chain is bounded."""
+
+    def wrapped(inner: BaseException) -> VisualVerifierError:
+        wrapper = VisualVerifierError("visual_verifier_unavailable", "unavailable")
+        wrapper.__cause__ = inner
+        return wrapper
+
+    for code in (
+        PlannerEscalationFailureCode.BUDGET_EXHAUSTED,
+        PlannerEscalationFailureCode.USD_BUDGET_EXHAUSTED,
+    ):
+        refused = PlannerProviderError(
+            PlannerAttemptOutcome.RATE_LIMITED, escalation_failure_code=code
+        )
+        assert acceptance_module._budget_refusal(wrapped(refused)) == code.value
+    truncated = PlannerProviderError(
+        PlannerAttemptOutcome.RESPONSE_FAILURE,
+        escalation_failure_code=PlannerEscalationFailureCode.OUTPUT_TRUNCATED,
+    )
+    assert acceptance_module._budget_refusal(wrapped(truncated)) is None
+    assert acceptance_module._budget_refusal(wrapped(RuntimeError("down"))) is None
+    assert acceptance_module._budget_refusal(VisualVerifierError("x", "y")) is None
+    loop = RuntimeError("loop")
+    loop.__cause__ = loop
+    assert acceptance_module._budget_refusal(wrapped(loop)) is None
+
+
+@pytest.mark.asyncio
+async def test_e4_the_planner_role_over_a_real_spent_budget_makes_no_cloud_call(
+    tmp_path: Path,
+) -> None:
+    """The planner reads a Claude budget only as an escalation: with the day share spent by
+    other jobs the REAL ledger refuses before dispatch, the transport spy sees nothing, and the
+    ledger records the closed budget code. The local ledger then stands, untrusted."""
+
+    controller, store, factory = repair_controller(
+        tmp_path, message(valid_payload()), max_calls_per_day=2, max_calls_per_job=2
+    )
+    reserve(store, "other-1", job="other-job-1", role="planner")
+    reserve(store, "other-2", job="other-job-2", role="planner")
+    result, _qwen = await plan_with(controller)
+    assert factory.client.calls == [] and not is_trusted_generation_ledger(result.ledger)
+    last = result.ledger.planner_attempts[-1]
+    assert last.escalation_failure_code is PlannerEscalationFailureCode.BUDGET_EXHAUSTED
+    attribution = planner_evidence(result.ledger)["attribution"]
+    assert attribution["untrusted_reason"] == "escalation_budget_exhausted"
+
+
+@pytest.mark.asyncio
+async def test_e4_the_enhancer_role_over_a_real_spent_budget_makes_no_cloud_call(
+    tmp_path: Path,
+) -> None:
+    """The enhancer escalates only after a local model failure. With the day share spent the
+    real ledger refuses before dispatch: zero transport calls, Claude's attempt names the
+    closed budget code, and the runtime then caps the plain-prompt fallback."""
+
+    controller, store, factory = controller_for(
+        tmp_path,
+        message(),
+        configured=escalation_settings(max_calls_per_day=2, max_calls_per_job=2),
+    )
+    reserve(store, "other-1", job="other-job-1", role="prompt_enhancement")
+    reserve(store, "other-2", job="other-job-2", role="prompt_enhancement")
+    local = LocalEnhancerDouble({REWRITE_STAGE: [QwenClientError("service_unavailable", "down")]})
+    result = await enhance(controller, local)
+    assert result.enhanced_prompt is None and factory.client.calls == []
+    assert result.lineage["reason"] == "refused_service_unavailable"
+    assert result.lineage["escalation"]["status"] == "failed"
+    assert result.lineage["escalation"]["claude_attempt"]["reason"] == "claude_budget_exhausted"
+    built, _, _ = stages(enhancer=FakeEnhancer(result=result))
+    outcome = await built.prepare_prompt(context(), tags_plan(), (), {})
+    assert outcome.enhanced_prompt is None and outcome.generator_prompt == RUNTIME_PROMPT
+    assert CAP_ENHANCEMENT_UNAVAILABLE in outcome.cap_reasons
+
+
+@pytest.mark.asyncio
+async def test_e4_a_count_reseed_job_over_a_real_spent_budget_makes_no_cloud_call(
+    tmp_path: Path,
+) -> None:
+    """The reseed rounds deny the escalation by construction (decision 295 F3) and the first
+    check's one eligible call meets the REAL spent ledger: zero transport calls across all
+    three acceptance rounds, the precise budget reason on the delivered image."""
+
+    escalation, claude = spent_escalation(tmp_path / "claude")
+    profile = reseed_settings({"max_rounds": 2, "deadline_share": 1.0}, deadlines=RESEED_SHORT)
+    scripted = ScriptedStages(profile, transport=count_miss_or_doubt())
+    scripted.escalation_factory = lambda: escalation
+    job, scripted = await reseed_run(
+        tmp_path / "jobs", profile, scripted.transport, stages=scripted, allow_cloud=True
+    )
+    assert len(reseed_accepted(scripted)) == 3  # the first check and both reseed rounds ran
+    contexts = scripted.calls["accept"]
+    assert [item.may_escalate for item in contexts] == [True, False, False]
+    assert claude.calls == []
+    assert job.record["result"]["passed"] is False and "pass_proof" not in job.record
+    assert job.state is not State.COMPLETED
+    ranked = json.dumps(job.record["ranking"])
+    assert "claude_escalation_failed_budget_exhausted" in ranked
 
 
 # --- Q2: a failed job with a store-verified candidate delivers it, labelled unverified -------
@@ -866,3 +1103,309 @@ async def test_q2_a_manual_wait_keeps_its_awaiting_review_view(tmp_path: Path) -
     assert waiting.state is State.AWAITING_SELECTION
     assert waiting.record["deliverable"]["label"] == "awaiting_review"
     await service.aclose()
+
+
+# --- B2 fix round 1 (F1, F2): a restored wait that fails still delivers an intact candidate ----
+
+
+def candidate_path(store: Any, job_id: str, index: int) -> Path:
+    return store.artifact_root / store.artifacts(job_id, "candidate")[index].relative_path
+
+
+def ranked(waiting: Any) -> list[int]:
+    return [item["candidate_index"] for item in waiting.record["ranking"]]
+
+
+async def restored_failure(service: Any, store: Any, job_id: str) -> Any:
+    """The terminal row of a restored wait whose timer ran at once (``no_sleep``)."""
+
+    await until(lambda: store.get_job(job_id).state is State.FAILED)
+    return await service.get(ACTOR, job_id)
+
+
+@pytest.mark.asyncio
+async def test_f1_a_timer_default_whose_candidate_is_lost_delivers_the_next_intact_one(
+    tmp_path: Path,
+) -> None:
+    """The deadline default is the top-ranked candidate; its bytes are gone, the other is not."""
+
+    waiting, store = await waiting_job(tmp_path)
+    top, other = ranked(waiting)
+    candidate_path(store, waiting.job_id, top).unlink()
+    service, _ = restarted(tmp_path, store, clock=lambda: NOW, sleep=no_sleep)
+    await service.start()
+    final = await restored_failure(service, store, waiting.job_id)
+    assert final.reason_code == "restored_candidate_unavailable"
+    declared = await assert_unverified_image(service, final, "restored_candidate_unavailable")
+    assert declared["candidate_index"] == other and declared["state"] == "failed"
+    assert final.record["result"]["selected_candidate"] == other
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_f1_a_chosen_candidate_whose_bytes_changed_is_skipped_not_delivered(
+    tmp_path: Path,
+) -> None:
+    """Same-size damage: only the re-hash notices, and the damaged bytes are never served."""
+
+    waiting, store = await waiting_job(tmp_path)
+    flip_first_byte(candidate_path(store, waiting.job_id, 1))
+    service, _ = restarted(tmp_path, store, clock=lambda: NOW, sleep=never)
+    await service.start()
+    final = await service.select(ACTOR, waiting.job_id, 1)
+    assert final.state is State.FAILED and final.reason_code == "restored_candidate_unavailable"
+    declared = await assert_unverified_image(service, final, "restored_candidate_unavailable")
+    assert declared["candidate_index"] == 0
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["unlink", "flip"])
+async def test_f1_a_restored_wait_with_no_intact_candidate_stays_imageless(
+    tmp_path: Path, change: str
+) -> None:
+    waiting, store = await waiting_job(tmp_path)
+    for index in range(2):
+        path = candidate_path(store, waiting.job_id, index)
+        path.unlink() if change == "unlink" else flip_first_byte(path)
+    service, _ = restarted(tmp_path, store, clock=lambda: NOW, sleep=never)
+    await service.start()
+    final = await service.select(ACTOR, waiting.job_id, 0)
+    assert final.state is State.FAILED and final.reason_code == "restored_candidate_unavailable"
+    await assert_imageless(service, final)
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_f2_a_restored_wait_whose_recheck_raises_delivers_its_intact_candidate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``_restored_timer``'s exception branch (``internal_error``) is a Q2 delivery path."""
+
+    waiting, store = await waiting_job(tmp_path)
+
+    async def broken(*_args: Any) -> None:
+        raise RuntimeError("recheck exploded")
+
+    service, _ = restarted(tmp_path, store, clock=lambda: NOW, sleep=no_sleep)
+    monkeypatch.setattr(type(service), "_recheck_restored", broken)
+    await service.start()
+    final = await restored_failure(service, store, waiting.job_id)
+    assert final.reason_code == "internal_error"
+    declared = await assert_unverified_image(service, final, "internal_error")
+    assert declared["candidate_index"] == ranked(waiting)[0]
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_f2_the_exception_branch_walks_past_a_lost_top_candidate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    waiting, store = await waiting_job(tmp_path)
+    top, other = ranked(waiting)
+    candidate_path(store, waiting.job_id, top).unlink()
+
+    async def broken(*_args: Any) -> None:
+        raise RuntimeError("recheck exploded")
+
+    service, _ = restarted(tmp_path, store, clock=lambda: NOW, sleep=no_sleep)
+    monkeypatch.setattr(type(service), "_recheck_restored", broken)
+    await service.start()
+    final = await restored_failure(service, store, waiting.job_id)
+    declared = await assert_unverified_image(service, final, "internal_error")
+    assert declared["candidate_index"] == other
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_f2_the_exception_branch_never_delivers_bytes_the_store_cannot_vouch_for(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The mutant that skips the store check delivers the damaged top candidate here."""
+
+    waiting, store = await waiting_job(tmp_path)
+    for index in range(2):
+        flip_first_byte(candidate_path(store, waiting.job_id, index))
+
+    async def broken(*_args: Any) -> None:
+        raise RuntimeError("recheck exploded")
+
+    service, _ = restarted(tmp_path, store, clock=lambda: NOW, sleep=no_sleep)
+    monkeypatch.setattr(type(service), "_recheck_restored", broken)
+    await service.start()
+    final = await restored_failure(service, store, waiting.job_id)
+    assert final.reason_code == "internal_error"
+    await assert_imageless(service, final)
+    await service.aclose()
+
+
+# --- B2 fix round 1 (F3): the committed row digest is part of "intact" ----------------------
+
+
+def test_f3_a_candidate_whose_committed_digest_differs_is_not_intact(tmp_path: Path) -> None:
+    """The record digest equals the file's hash, but the store's committed row says otherwise:
+    the bytes are not what the store vouches for, so no image is delivered."""
+
+    store = build_store(tmp_path)
+    data = png_bytes("red")
+    job = correcting_job(store, data)
+    assert store.candidate_intact(job.job_id, 0, sha(data)) is True
+    with sqlite3.connect(tmp_path / "jobs.sqlite3") as connection:
+        connection.execute(
+            "UPDATE generation_artifacts SET sha256 = ? "
+            "WHERE job_id = ? AND kind = 'candidate' AND ordinal = 0",
+            ("e" * 64, job.job_id),
+        )
+    assert store.candidate_intact(job.job_id, 0, sha(data)) is False
+    assert store.candidate_intact(job.job_id, 0, "e" * 64) is False  # the file does not hash to it
+    final = recovered(store, job)
+    assert not final.record.get("deliverable") and "pass_proof" not in final.record
+
+
+# --- B2 fix round 1 (F6): a recovered timed-out job delivers an intact candidate too ---------
+
+
+def generating_job(store: Any, data: bytes) -> tuple[Any, Any]:
+    """A job a dead process left in ``generating`` with one stored candidate in its progress."""
+
+    job, _ = create(store, actor=ACTOR)
+    for step in (State.PLANNING, State.RETRIEVING, State.ENHANCING, State.GENERATING):
+        job = store.transition(job.job_id, expected_version=job.version, to_state=step)
+    artifact = store.add_artifact(job.job_id, "candidate", 0, data, media_type="image/png")
+    job = store.merge_record(
+        job.job_id,
+        expected_resumes=0,
+        record_update={
+            "progress": {
+                "candidates": [{"index": 0, "seed": 0, "sha256": artifact.sha256}],
+                "failed_seeds": [],
+                "last_failure": None,
+                "cloud_calls": [],
+            }
+        },
+    )
+    return job, artifact
+
+
+PAST_DEADLINE = NOW.replace(year=NOW.year + 1)
+
+
+def test_f6_a_recovered_timed_out_job_delivers_its_intact_candidate_unverified(
+    tmp_path: Path,
+) -> None:
+    store = build_store(tmp_path)
+    data = png_bytes("red")
+    job, artifact = generating_job(store, data)
+    outcome = store.recover_interrupted(now=PAST_DEADLINE, config_sha256=DIGEST)
+    assert outcome == ((job.job_id, State.TIMED_OUT, "deadline_exceeded"),)
+    final = store.get_job(job.job_id)
+    declared = final.record["deliverable"]
+    assert declared == failed_generation_record(
+        candidate_index=0, sha256=artifact.sha256, reason="deadline_exceeded", job_state="timed_out"
+    )
+    assert declared["state"] == "timed_out" and declared["label"] == LABEL_UNVERIFIED
+    assert "deadline_exceeded" in declared["reason_codes"] and declared["kind"] == "generation"
+    assert "pass_proof" not in final.record and final.state is State.TIMED_OUT
+
+
+@pytest.mark.parametrize("change", ["unlink", "flip"])
+def test_f6_a_recovered_timed_out_job_whose_candidate_changed_stays_imageless(
+    tmp_path: Path, change: str
+) -> None:
+    store = build_store(tmp_path)
+    job, artifact = generating_job(store, png_bytes("red"))
+    path = store._artifact_path(artifact)
+    path.unlink() if change == "unlink" else flip_first_byte(path)
+    store.recover_interrupted(now=PAST_DEADLINE, config_sha256=DIGEST)
+    final = store.get_job(job.job_id)
+    assert final.state is State.TIMED_OUT and not final.record.get("deliverable")
+
+
+def test_f6_a_resume_claimed_past_its_deadline_delivers_the_candidate(tmp_path: Path) -> None:
+    store = build_store(tmp_path, interruption_policy="resume")
+    job, artifact = generating_job(store, png_bytes("blue"))
+    claim = store.claim_resume(
+        job.job_id, expected_version=job.version, now=PAST_DEADLINE, config_sha256=DIGEST
+    )
+    assert claim.terminal == (State.TIMED_OUT, "deadline_exceeded")
+    declared = claim.job.record["deliverable"]
+    assert declared["state"] == "timed_out" and declared["sha256"] == artifact.sha256
+    assert declared["label"] == LABEL_UNVERIFIED and "pass_proof" not in claim.job.record
+
+
+def test_f6_a_cancelled_resume_claim_stays_imageless(tmp_path: Path) -> None:
+    """``cancelled`` never delivers, whatever the store holds."""
+
+    store = build_store(tmp_path, interruption_policy="resume")
+    job, _artifact = generating_job(store, png_bytes("blue"))
+    cancelling = store.request_cancel(job.job_id)
+    claim = store.claim_resume(
+        job.job_id, expected_version=cancelling.version, now=NOW, config_sha256=DIGEST
+    )
+    assert claim.terminal == (State.CANCELLED, "cancelled_by_caller")
+    assert not claim.job.record.get("deliverable")
+
+
+@pytest.mark.asyncio
+async def test_f6_the_service_serves_a_recovered_timed_out_job_with_its_label(
+    tmp_path: Path,
+) -> None:
+    store = build_store(tmp_path)
+    data = png_bytes("red")
+    job, _ = generating_job(store, data)
+    store.recover_interrupted(now=PAST_DEADLINE, config_sha256=DIGEST)
+    service, _, _ = make_service(tmp_path / "svc", store=store, sleep=no_sleep)
+    final = await service.get(ACTOR, job.job_id)
+    assert final.state is State.TIMED_OUT
+    declared = await assert_unverified_image(service, final, "deadline_exceeded", has_result=False)
+    assert declared["state"] == "timed_out"
+    image = await service.deliverable_image(ACTOR, job.job_id)
+    assert image.data == data
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_f6_a_timed_out_receipt_that_is_not_an_unverified_generation_is_refused(
+    tmp_path: Path,
+) -> None:
+    store = build_store(tmp_path)
+    job, _ = generating_job(store, png_bytes("red"))
+    store.recover_interrupted(now=PAST_DEADLINE, config_sha256=DIGEST)
+    service, _, _ = make_service(tmp_path / "svc", store=store, sleep=no_sleep)
+
+    def promote(record: dict[str, Any]) -> None:
+        record["deliverable"]["label"] = "passed"
+        record["deliverable"]["reason_codes"] = []
+
+    tamper(service, promote)
+    with pytest.raises(GenerationPipelineError) as refused:
+        await service.deliverable_image(ACTOR, job.job_id)
+    assert refused.value.code == "deliverable_label_inconsistent"
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_f6_a_timed_out_job_without_a_candidate_keeps_its_no_result_answer(
+    tmp_path: Path,
+) -> None:
+    store = build_store(tmp_path)
+    job, _ = create(store, actor=ACTOR)
+    store.transition(job.job_id, expected_version=job.version, to_state=State.PLANNING)
+    store.recover_interrupted(now=PAST_DEADLINE, config_sha256=DIGEST)
+    service, _, _ = make_service(tmp_path / "svc", store=store, sleep=no_sleep)
+    final = await service.get(ACTOR, job.job_id)
+    assert final.state is State.TIMED_OUT
+    await assert_imageless(service, final)  # 409 ``job_has_no_result``, pinned per state
+    await service.aclose()
+
+
+def test_f6_the_record_builder_binds_only_a_failed_or_timed_out_state() -> None:
+    record = failed_generation_record(
+        candidate_index=0, sha256="a" * 64, reason="deadline_exceeded", job_state="timed_out"
+    )
+    assert record["state"] == "timed_out" and record["label"] == LABEL_UNVERIFIED
+    for state in ("completed", "cancelled", "passed", ""):
+        with pytest.raises(ValueError):
+            failed_generation_record(
+                candidate_index=0, sha256="a" * 64, reason="deadline_exceeded", job_state=state
+            )

@@ -106,6 +106,7 @@ from image_correction.generation_acceptance import (
     verdict_measurement_flags,
 )
 from image_correction.generation_jobs import (
+    NO_VERDICT_STATES,
     RESUMABLE_STATES,
     TERMINAL_STATES,
     GenerationArtifactError,
@@ -2213,11 +2214,18 @@ class GenerationPipelineService:
         client never receives an image or a label the job did not declare."""
 
         job = await self.get(actor_id, job_id)
-        if job.state not in _RESULT_STATES and job.state is not GenerationJobState.FAILED:
+        no_verdict = job.state in NO_VERDICT_STATES
+        if job.state not in _RESULT_STATES and not no_verdict:
             raise GenerationPipelineError("job_has_no_result", 409)
         deliverable = deliverable_record(job)
         if deliverable is None:
-            raise GenerationPipelineError("job_has_no_deliverable", 409)
+            # A timed-out job that kept no image still has no result (its code is unchanged).
+            raise GenerationPipelineError(
+                "job_has_no_result"
+                if job.state is GenerationJobState.TIMED_OUT
+                else "job_has_no_deliverable",
+                409,
+            )
         digest = deliverable.get("sha256")
         index = deliverable.get("candidate_index")
         if (
@@ -2235,13 +2243,14 @@ class GenerationPipelineService:
             label.label == LABEL_AWAITING_REVIEW
         ) != (state_label == "awaiting_selection"):
             raise GenerationPipelineError("deliverable_label_inconsistent", 500)
-        if job.state is GenerationJobState.FAILED and (
+        if no_verdict and (
             label.label != LABEL_UNVERIFIED or deliverable.get("kind") != "generation"
         ):
-            # A failed job delivers nothing but its own candidate, labelled unverified.
+            # A failed or recovered timed-out job delivers nothing but its own candidate,
+            # labelled unverified.
             raise GenerationPipelineError("deliverable_label_inconsistent", 500)
         if deliverable.get("kind") == "generation":
-            if job.state is GenerationJobState.FAILED:
+            if no_verdict:
                 data, media_type = await self._candidate_blob(job_id, index)
             else:
                 data, media_type = await self.candidate_bytes(actor_id, job_id, index)
@@ -4483,40 +4492,47 @@ class GenerationPipelineService:
                 job_id,
                 GenerationJobState.FAILED,
                 "internal_error",
-                {**wait.record, "failure": "internal_error", **await self._restored_failed(wait)},
+                {
+                    **wait.record,
+                    "failure": "internal_error",
+                    **await self._restored_failed(wait, "internal_error"),
+                },
             )
 
-    async def _restored_failed(self, wait: _RestoredWait) -> dict[str, Any]:
-        """Q2 for a restored wait that failed: its top-ranked candidate, if the store still
-        holds it intact, as the ``unverified`` image of the failed job."""
+    async def _restored_failed(self, wait: _RestoredWait, reason: str) -> dict[str, Any]:
+        """Q2 for a restored wait that failed with ``reason``: the first ranked candidate the
+        store still holds intact (digest-bound, as for every other failed job), as the
+        ``unverified`` image of the failed job. No intact candidate: no image."""
 
-        if not wait.ranking:
-            return {}
-        index, digest = wait.ranking[0]
-        if not await self._candidate_intact(wait.job_id, index, digest):
-            return {}
         caps = wait.record.get("caps")
-        delivery = _choose_deliverable(
-            _Decision(GenerationJobState.FAILED, "internal_error"),
-            verdict=None,
-            candidate_index=index,
-            candidate_sha256=digest,
-            caps=tuple(sorted(item for item in caps if isinstance(item, str)))
+        cap_reasons = (
+            tuple(sorted(item for item in caps if isinstance(item, str)))
             if isinstance(caps, list)
-            else (),
+            else ()
         )
-        if delivery is None:
-            return {}
-        return {
-            "deliverable": delivery.document(GenerationJobState.FAILED),
-            "result": {
-                "selected_candidate": index,
-                "selection_status": "unverified_default",
-                "passed": False,
-                "reason_codes": ["internal_error"],
-                "label": delivery.label.label,
-            },
-        }
+        for index, digest in wait.ranking:
+            if not await self._candidate_intact(wait.job_id, index, digest):
+                continue
+            delivery = _choose_deliverable(
+                _Decision(GenerationJobState.FAILED, reason),
+                verdict=None,
+                candidate_index=index,
+                candidate_sha256=digest,
+                caps=cap_reasons,
+            )
+            if delivery is None:
+                return {}
+            return {
+                "deliverable": delivery.document(GenerationJobState.FAILED),
+                "result": {
+                    "selected_candidate": index,
+                    "selection_status": "unverified_default",
+                    "passed": False,
+                    "reason_codes": [reason],
+                    "label": delivery.label.label,
+                },
+            }
+        return {}
 
     async def _recheck_restored(self, wait: _RestoredWait, candidate_index: int) -> _Recheck:
         """Re-hash everything a restored pass would stand on; no state is changed here.
@@ -4589,11 +4605,18 @@ class GenerationPipelineService:
         """
 
         if recheck.failure == _ITEM_CANDIDATE:
+            # Q2: the chosen candidate is lost, another stored one may be intact.
+            reason = "restored_candidate_unavailable"
             await self._finalize(
                 wait.job_id,
                 GenerationJobState.FAILED,
-                "restored_candidate_unavailable",
-                {**wait.record, "failure": "restored_candidate_unavailable", "restored": True},
+                reason,
+                {
+                    **wait.record,
+                    "failure": reason,
+                    "restored": True,
+                    **await self._restored_failed(wait, reason),
+                },
             )
             return
         raw_caps = wait.record.get("caps")

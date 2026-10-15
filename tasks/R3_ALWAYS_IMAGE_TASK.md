@@ -1073,18 +1073,62 @@ No setting was added, so there is no new override or refusal test; the existing 
 
 **Cleanup.** `.tmp/b2-review/` (scratch copy, probes, logs) deleted; no process left running.
 
-## AUTO PROGRESS 2026-10-16T04:44:34+07:00 (PreCompact, trigger=auto)
+## B2 fix round 1 (implementer Sonnet 5.5, on `e295eb07`, not committed; R-261, decisions 112, 130, 375, 382, 388)
+
+F5 and F6 are decision 388 (user-approved PM decisions). F8 is B6 and untouched.
+
+| Finding | Fix | Tests (`test_generation_degraded.py` unless noted) |
+| --- | --- | --- |
+| F1 P2, `restored_candidate_unavailable` imageless | `_restored_failed(wait, reason)` walks `wait.ranking` and delivers the first candidate `_candidate_intact` (store-verified, digest-bound) as `unverified` with the reason; no `pass_proof`; none intact: `{}`, FAILED and imageless. `_apply_restored` and the `_restored_timer` exception branch use it (one label writer: `failed_generation_record`) | `test_f1_a_timer_default_whose_candidate_is_lost_delivers_the_next_intact_one`, same-size flipped chosen candidate skipped, no intact candidate (unlink / flip) imageless, `_recheck_restored` raising path delivers, exception path walks past a lost top candidate; `test_generation_deliverable.py` lost-chosen-candidate and no-intact tests |
+| F6 (388), recovered `timed_out` imageless | `NO_VERDICT_STATES = {failed, timed_out}` (`generation_jobs`); `_recover_one` and the `claim_resume` refusal call `_failed_update(state)`; `failed_generation_record(job_state=)` binds `failed` or `timed_out` (anything else: `ValueError`); `deliverable_image` serves `timed_out`; no image keeps `job_has_no_result`; `cancelled` stays imageless | `test_f6_*`: recovery delivers `deadline_exceeded` unverified (record equals the builder's), changed candidate imageless, `claim_resume` past deadline delivers, cancelled claim imageless, service serves it, forged `passed` timed_out receipt 500 `deliverable_label_inconsistent`, no candidate keeps `job_has_no_result`, builder refuses completed / cancelled / passed / "" |
+| F5 (388), enhancer cap fail-closed | `ENHANCEMENT_UNAVAILABLE_REASONS` removed; `ENHANCEMENT_SKIPPED_REASONS = {disabled, no_enhanced_prompt_supplied}` is the only exemption; `_prepare_prompt` caps `enhancement_timeout` for overrun reasons, else `enhancement_unavailable` unless skipped (unknown, unreadable, unhashable reasons cap) | `test_e3_*`: every non-overrun reason capped (all setup, pre-call and the 30 local-model reasons), overrun keeps `enhancement_timeout` only, skipped adds none, accepted enhancement none, None / "" / 7 / list / set cap, Hypothesis property, closed disjoint set |
+| F2 (survivor A) | `_restored_failed` intact check is pinned | `test_f2_*`: exception path with all candidates flipped stays imageless |
+| F3 (survivor B) | committed-digest comparison in `_candidate_intact` is pinned | `test_f3_a_candidate_whose_committed_digest_differs_is_not_intact` (sqlite UPDATE of the committed sha256; store `candidate_intact` false; recovered job imageless) |
+| F4, real spent budget | `generation_acceptance._budget_refusal` reads `escalation_failure_code` along `__cause__` / `__context__` (limit 8) under the verifier's generic wrapper, so the reason is `claude_escalation_failed_budget_exhausted` instead of `..._visual_verifier_unavailable` | `test_e4_*`: escalation (real ledger, zero transport calls, exact reason), wrapper reads the budget code and nothing else, planner (`escalation_budget_exhausted`, zero calls), enhancer (`claude_budget_exhausted`, zero calls, runtime caps), count-reseed (3 rounds, `may_escalate == [True, False, False]`, zero calls; it reads no Claude budget itself, its rounds deny escalation by construction, decision 295 F3) |
+| F7 | `assert_imageless` pins `IMAGELESS_CODE`: failed `job_has_no_deliverable`, cancelled / timed_out `job_has_no_result` | every imageless assertion |
+
+**S0.6 log, old -> new.** `test_a_restored_wait_with_no_candidate_bytes_has_no_deliverable` (`test_generation_deliverable.py`) asserted a restored wait whose chosen candidate was lost ends FAILED with no deliverable and 409, although candidate 0 was intact. Now `test_a_restored_wait_that_lost_the_chosen_candidate_delivers_another_intact_one` expects FAILED + `restored_candidate_unavailable` + unverified candidate 0, no `pass_proof`; `test_a_restored_wait_with_no_intact_candidate_has_no_deliverable` keeps the imageless case (both deleted, 409 `job_has_no_deliverable`).
+
+**Checks (each once, on the final bytes).** Neighbour run through `test_slot`, `-n 2`: `test_generation_*`, `test_deliverable_label`, reader inventory, `test_json_depth`, `test_json_inventory_indirection`, `test_evidence_hash_scopes`, `test_config_key_effect`, `test_prompt_enhancement_modes`, `test_r3_gen_enhance_deadline`, `test_haiku_escalation`, `test_claude_escalation`, `test_correction_deliverable_api`: 5723 passed (the two changed files alone: 177 passed). ruff check, ruff format --check, flake8 clean; mypy `--platform win32` and `--platform linux` on `src`: no issues in 330 files each.
+
+**Mutants** (scratch copy, `image_correction.__file__` asserted under the scratch `src`, focused on the two changed test files, `-n 2 -x`). All killed:
+
+| Mutant | Killed by |
+| --- | --- |
+| A `_restored_failed` without the intact check (old survivor) | `test_f1_a_timer_default_whose_candidate_is_lost_*` |
+| B store drops `artifact.sha256 != sha256` (old survivor) | `test_f3_*` |
+| C walk `continue` -> `return {}` | `test_f1_a_timer_default_*` |
+| D `timed_out` dropped from the store `NO_VERDICT_STATES` | `test_f6_a_recovered_timed_out_job_*` |
+| E runtime cap `not in` -> `in` skipped set | `test_e3_the_runtime_caps_every_enhancer_fallback_*` |
+| F `_budget_refusal` result forced None | `test_e4_a_spent_budget_makes_no_cloud_call_and_delivers_unverified` |
+| G skipped set extended with `invalid_output` | `test_e3_the_exemption_set_is_closed_*` |
+| H `job_state` validation removed | `test_f6_the_record_builder_binds_only_a_failed_or_timed_out_state` |
+| I `deliverable_image` serves only `failed` | `test_f6_the_service_serves_a_recovered_timed_out_job_*` |
+
+`not_run`: full suite (CI owns it); real Claude, GPU and network (none used); docs (B6, F8).
+
+**Configuration audit.** Configuration impact: none, no new setting. Literals: reason strings, `NO_VERDICT_STATES`, `NO_VERDICT_JOB_STATES` and `ENHANCEMENT_SKIPPED_REASONS` are `protocol-bound` (closed wire / label vocabularies; the exemption list is fail-closed, so an unknown reason caps); `_CAUSE_CHAIN_LIMIT = 8` is a `safety-bound` parser limit; no `defect`. Models, budgets, deadlines and routes are untouched profile values.
+
+**Open point for the PM (sibling probe, not fixed, outside F1-F7).** A restored wait ended `needs_review` with `config_changed` (via `_restore_wait`) or `selection_state_unreadable` has no deliverable (`job_has_no_deliverable`) although both candidates are stored and intact. That is a NEEDS_REVIEW terminal, not FAILED, so Q2 as worded does not cover it. All FAILED writers probed (`_conclude_job`, `_finalize_incident`, `_restored_timer`, `_apply_restored`, `_resume_one`, store recovery, `claim_resume`) now deliver; a cancelled restored wait stays imageless.
+
+**Handoff.**
+- **Current status:** F1-F7 fixed and tested, checks clean, mutants killed, nothing committed.
+- **What was already done:** the table above; scratch `.tmp/ai-b2fix/` deleted, no process left running.
+- **What the next agent must do:** review the delta `e295eb07` .. working tree (single pass, delta only), integrate with docs in B6 (F8 included), decide the NEEDS_REVIEW sibling.
+- **What must not be repeated:** the neighbour run and the nine mutants on these bytes; ruff / mypy.
+
+## AUTO PROGRESS 2026-10-16T05:29:55+07:00 (PreCompact, trigger=auto)
 Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
 - git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image):
   - `## r3-always-image-20261015`
   - `M src/image_correction/deliverable_label.py`
+  - `M src/image_correction/generation_acceptance.py`
   - `M src/image_correction/generation_jobs.py`
   - `M src/image_correction/generation_pipeline.py`
   - `M src/image_correction/generation_pipeline_runtime.py`
   - `M src/image_correction/prompt_enhancement.py`
   - `M tasks/R3_ALWAYS_IMAGE_TASK.md`
-  - `M tests/unit/test_deliverable_label.py`
-  - `M tests/unit/test_generation_correction_lifecycle.py`
-  - `?? tests/unit/test_generation_degraded.py`
-- last changed files: `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image\tests\unit\test_deliverable_label.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image\tests\unit\test_generation_correction_lifecycle.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image\tests\unit\test_generation_degraded.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image\tasks\R3_ALWAYS_IMAGE_TASK.md`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image\src\image_correction\generation_pipeline.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image\src\image_correction\generation_pipeline_runtime.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image\src\image_correction\prompt_enhancement.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image\src\image_correction\generation_jobs.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image\src\image_correction\deliverable_label.py`
-- last assistant text: The neighbour run is at about 47% with one failure so far. I'm waiting for it to finish before reading the failure.
+  - `M tests/unit/test_generation_degraded.py`
+  - `M tests/unit/test_generation_deliverable.py`
+- last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/.tmp/ai-b2fix/test_probe_sibling.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/.tmp/ai-b2fix/mutate.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/tests/unit/test_generation_degraded.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/tasks/R3_ALWAYS_IMAGE_TASK.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/src/image_correction/generation_pipeline.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/tests/unit/test_generation_deliverable.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/src/image_correction/generation_acceptance.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/src/image_correction/generation_pipeline_runtime.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/src/image_correction/prompt_enhancement.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/src/image_correction/generation_jobs.py`
+- last assistant text: Status: the neighbour run is at about 45% with no failures; I'm waiting for it to finish before running mutants.

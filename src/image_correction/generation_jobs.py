@@ -138,6 +138,11 @@ RESUMABLE_STATES: Final[frozenset[GenerationJobState]] = frozenset(
         GenerationJobState.VERIFYING,
     }
 )
+# Q2 (decisions 375, 378): the terminal states a store-written ending (crash recovery, refused
+# resume) may deliver an intact stored candidate for, unverified. ``cancelled`` never does.
+NO_VERDICT_STATES: Final[frozenset[GenerationJobState]] = frozenset(
+    {GenerationJobState.FAILED, GenerationJobState.TIMED_OUT}
+)
 # ``request``, ``request_image``, ``plan`` and ``prompt`` are the inputs a resume re-reads; they
 # hold prompt text or caller images, so retention purges them with the image bytes.
 ARTIFACT_KINDS: Final = frozenset(
@@ -783,8 +788,8 @@ class GenerationJobStore:
                     else:
                         state, reason = GenerationJobState.FAILED, "interrupted"
                     update["failure"] = reason
-                    if state is GenerationJobState.FAILED:
-                        update.update(self._failed_update(connection, job, reason, update))
+                    if state in NO_VERDICT_STATES:
+                        update.update(self._failed_update(connection, job, state, reason, update))
                     self._update(
                         connection,
                         job,
@@ -867,8 +872,10 @@ class GenerationJobStore:
                     if refusal is not None:
                         state, reason = refusal
                         refused: dict[str, Any] = {"failure": reason, "recovered": True}
-                        if state is GenerationJobState.FAILED:
-                            refused.update(self._failed_update(connection, job, reason, refused))
+                        if state in NO_VERDICT_STATES:
+                            refused.update(
+                                self._failed_update(connection, job, state, reason, refused)
+                            )
                         updated = self._update(
                             connection,
                             job,
@@ -1132,7 +1139,7 @@ class GenerationJobStore:
 
         try:
             with self._connection() as connection:
-                return self._failed_update(connection, job, reason, {})
+                return self._failed_update(connection, job, GenerationJobState.FAILED, reason, {})
         except (GenerationJobStoreError, OSError):
             return {}
 
@@ -1140,10 +1147,12 @@ class GenerationJobStore:
         self,
         connection: SqliteConnection,
         job: GenerationJob,
+        state: GenerationJobState,
         reason: str,
         pending: Mapping[str, Any],
     ) -> dict[str, Any]:
-        """The ``deliverable`` and ``result`` keys of a failed job that still holds a candidate.
+        """The ``deliverable`` and ``result`` keys of a ``failed`` (or recovered ``timed_out``)
+        job that still holds a candidate; ``state`` is the state the record is bound to.
 
         The candidate is named by the record (the verdict's selection, else the first stored
         candidate of ``generation`` or ``progress``), its digest must equal the record's and the
@@ -1175,6 +1184,7 @@ class GenerationJobStore:
                     sha256=digest,
                     reason=reason,
                     cap_reasons=cap_reasons,
+                    job_state=state.value,
                 )
             except ValueError:
                 return {}
