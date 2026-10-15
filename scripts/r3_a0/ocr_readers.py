@@ -4,7 +4,8 @@ Runs inside a reader's own venv (``.venv-ocr-surya`` or ``.venv-ocr-paddle``), n
 project ``.venv``, and imports nothing from ``image_correction``. Every cache and temp
 variable must already point inside the project root; the script refuses to start otherwise,
 so no library can populate the user home. Output: one JSON line per image with the raw text,
-wall time and reader identity; scoring is a separate step (``score_ocr.py``).
+per-line boxes where the reader returns them (Surya; PaddleOCR-VL's OCR task has none), wall
+time and reader identity; scoring is a separate step (``score_ocr.py``).
 """
 
 from __future__ import annotations
@@ -47,11 +48,27 @@ def surya_reader(args: argparse.Namespace):
     recognition = RecognitionPredictor(foundation)
     detection = DetectionPredictor()
 
-    def read(image) -> str:
+    def read(image) -> tuple[str, list[dict[str, object]]]:
         (result,) = recognition([image], det_predictor=detection, sort_lines=True)
-        return "\n".join(line.text for line in result.text_lines)
+        return "\n".join(line.text for line in result.text_lines), line_records(result.text_lines)
 
     return read
+
+
+def line_records(text_lines) -> list[dict[str, object]]:
+    """Surya 0.17.1 ``TextLine`` fields (``surya/recognition/schema.py:10-35``,
+    ``surya/common/polygon.py:10-57``): text, a 4-point polygon and its bbox, page-relative
+    in the pixels of the image passed in (``recognition/__init__.py:466-522``), confidence."""
+
+    return [
+        {
+            "text": line.text,
+            "polygon": [[round(x, 2), round(y, 2)] for x, y in line.polygon],
+            "bbox": [round(value, 2) for value in line.bbox],
+            "confidence": None if line.confidence is None else round(line.confidence, 4),
+        }
+        for line in text_lines
+    ]
 
 
 def paddle_reader(args: argparse.Namespace):
@@ -85,7 +102,8 @@ def paddle_reader(args: argparse.Namespace):
         with torch.inference_mode():
             output = model.generate(**inputs, max_new_tokens=args.max_new_tokens, do_sample=False)
         generated = output[0][inputs["input_ids"].shape[-1] :]
-        return processor.decode(generated, skip_special_tokens=True).strip()
+        # The OCR task returns text only; positions need the separate Spotting task.
+        return processor.decode(generated, skip_special_tokens=True).strip(), None
 
     return read
 
@@ -153,14 +171,15 @@ def main(argv: list[str] | None = None) -> int:
                 rgb = rgb.resize(size, Image.Resampling.LANCZOS)
             begin = time.perf_counter()
             try:
-                text, error = read(rgb), None
+                (text, lines), error = read(rgb), None
             except Exception as failure:  # recorded per image; the run continues
-                text, error = None, f"{type(failure).__name__}: {failure}"
+                text, lines, error = None, None, f"{type(failure).__name__}: {failure}"
             row = {
                 "kind": "image",
                 "image_id": image["image_id"],
                 "input_size": list(rgb.size),
                 "text": text,
+                "lines": lines,  # per-line boxes in input_size pixels, or None (no positions)
                 "error": error,
                 "seconds": round(time.perf_counter() - begin, 3),
             }

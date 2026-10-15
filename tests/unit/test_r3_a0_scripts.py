@@ -43,6 +43,7 @@ readers = _load("ocr_readers", "r3_a0_ocr_readers")
 agreement = _load("agreement", "r3_a0_agreement")
 review = _load("ocr_review", "r3_a0_ocr_review")
 confirm = _load("text_confirm_page", "r3_a0_text_confirm_page")
+boxes = _load("ocr_boxes", "r3_a0_ocr_boxes")
 
 NOTE = """I. Ignored
 1. not a case
@@ -1010,21 +1011,141 @@ def test_build_v3_refuses_answers_that_do_not_fit(
         review.build_v3(_GT, _confirmation(**overrides), _CANDIDATES, "g" * 64, "r" * 64)
 
 
+def _jsonl(path: Path, *rows: dict[str, object]) -> Path:
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows), "utf-8")
+    return path
+
+
+def _boxed_line(text: str, box: list[float]) -> dict[str, object]:
+    return {"text": text, "bbox": box}
+
+
+# Surya-like re-run of image p at half size (100x50 input for the 200x100 image).
+_RERUN_LINES = [
+    _boxed_line("Xuong", [10, 10, 30, 20]),
+    _boxed_line("<b>Bernie</b> KIDS", [40, 10, 60, 20]),
+    _boxed_line("Hong Hanb", [10, 30, 40, 40]),
+    _boxed_line("NEWTEXT", [50, 30, 90, 40]),
+]
+
+
+def _box_runs(tmp_path: Path) -> tuple[Path, Path]:
+    header = {"kind": "header"}
+    rerun = {"kind": "image", "image_id": "p", "input_size": [100, 50], "error": None}
+    rerun["text"] = "\n".join(line["text"] for line in _RERUN_LINES)
+    rerun["lines"] = _RERUN_LINES
+    stored = {"kind": "image", "image_id": "p", "text": "Xuong\nTANMID0\nabc\ndef\nghi"}
+    stored["text"] += "\nHong Hanb"
+    return (
+        _jsonl(tmp_path / "rerun.jsonl", header, rerun),
+        _jsonl(tmp_path / "stored.jsonl", header, {**stored, "error": None, "seconds": 1}),
+    )
+
+
+def test_line_records_keep_surya_text_box_and_confidence() -> None:
+    from types import SimpleNamespace
+
+    line = SimpleNamespace(
+        text="Phở", polygon=[[1.234, 2.0], [9.0, 2.0], [9.0, 5.555], [1.234, 5.555]]
+    )
+    line.bbox, line.confidence = [1.234, 2.0, 9.0, 5.555], 0.987654
+    blank = SimpleNamespace(text="", polygon=[[0, 0]] * 4, bbox=[0, 0, 0, 0], confidence=None)
+    assert readers.line_records([line, blank]) == [
+        {
+            "text": "Phở",
+            "polygon": [[1.23, 2.0], [9.0, 2.0], [9.0, 5.55], [1.23, 5.55]],
+            "bbox": [1.23, 2.0, 9.0, 5.55],
+            "confidence": 0.9877,
+        },
+        {"text": "", "polygon": [[0, 0]] * 4, "bbox": [0, 0, 0, 0], "confidence": None},
+    ]
+
+
+def test_boxes_match_by_reader_and_exact_text(tmp_path: Path) -> None:
+    rerun, _ = _box_runs(tmp_path)
+    boxed = {"surya": boxes.read_boxed(rerun)}
+    lines = boxed["surya"]["p"]["lines"]
+    assert boxes.boxes_for_text(lines, "Bernie KIDS") == [[40, 10, 60, 20]]  # markup removed
+    assert boxes.boxes_for_text(lines, "xuong") == []  # exact text, not the lenient form
+    twice = [*lines, _boxed_line("Xuong", [0, 0, 5, 5])]
+    assert boxes.boxes_for_text(twice, "Xuong") == [[10, 10, 30, 20], [0, 0, 5, 5]]
+    assert boxes.boxes_for_ground_truth(lines, "Bernie") == [[40, 10, 60, 20]]  # contained
+    assert boxes.boxes_for_ground_truth(lines, "Hồng Hạnh") == []
+    assert boxes.boxes_for_ground_truth(lines, "...") == []  # empty lenient form
+    located = boxes.locate(_CANDIDATES[:2], {**boxed, "absent_reader": {}})
+    assert located[0]["readers"]["surya"] == {
+        "text": "Xuong",
+        "status": "found",
+        "boxes": [[10, 10, 30, 20]],
+        "input_size": [100, 50],
+    }
+    assert located[0]["readers"]["vlm"]["status"] == "no_boxes"
+    assert located[1]["readers"]["surya"]["status"] == "not_reproduced"
+    no_lines = {"surya": {"p": {**boxed["surya"]["p"], "lines": None}}}
+    assert boxes.locate(_CANDIDATES[:1], no_lines)[0]["readers"]["surya"]["status"] == "no_boxes"
+    _jsonl(tmp_path / "dup.jsonl", *[{"kind": "image", "image_id": "p", "input_size": [1, 1]}] * 2)
+    with pytest.raises(ValueError, match="duplicate"):
+        boxes.read_boxed(tmp_path / "dup.jsonl")
+
+
+def test_drift_reports_lost_and_gained_lines_only(tmp_path: Path) -> None:
+    rerun, stored = _box_runs(tmp_path)
+    report = boxes.drift(
+        _GT,
+        "surya",
+        score.read_outputs(stored)[0],
+        boxes.read_boxed(rerun),
+        0.5,
+        {"p|xuong"},
+    )
+    assert report["images_with_changed_text"] == ["p"]
+    assert [row["text"] for row in report["lost_lines"]] == ["TANMID0", "abc", "def", "ghi"]
+    assert [row["text"] for row in report["gained_lines"]] == ["Bernie KIDS", "NEWTEXT"]
+    gained = report["gained_candidates"]
+    assert [(row["lenient_form"], row["already_listed"]) for row in gained] == [("newtext", False)]
+    same = boxes.drift(_GT, "surya", {"p": "Xuong"}, {"p": {"text": "Xuong"}}, 0.5, set())
+    assert same["images_with_changed_text"] == same["lost_lines"] == same["gained_lines"] == []
+
+
+def test_scale_box_and_crop_window_math() -> None:
+    assert boxes.scale_box([10, 10, 30, 20], [100, 50], [200, 100]) == [20, 20, 60, 40]
+    assert boxes.scale_box([10, 10, 30, 20], [100, 50], [300, 100]) == [30, 20, 90, 40]
+    # pad 0.5 x height 20 = 10 px each side; 40 px tall -> x3 to reach 120 px
+    assert boxes.crop_window([20, 20, 60, 40], (200, 100), 0.5, 120, 6) == ((10, 10, 70, 50), 3)
+    # clamped at the image edges; the cap limits the upscale
+    assert boxes.crop_window([0, 95, 30, 100], (200, 100), 1, 120, 6) == ((0, 90, 35, 100), 6)
+    # a crop already taller than the target is never shrunk
+    assert boxes.crop_window([0, 0, 50, 90], (200, 100), 0, 40, 6) == ((0, 0, 50, 90), 1)
+    # fractional box edges round outwards; a zero-height box still gets padding
+    assert boxes.crop_window([1.5, 4.0, 2.5, 4.0], (10, 10), 1, 1, 6) == ((0, 3, 4, 5), 1)
+    with pytest.raises(ValueError, match="malformed"):
+        boxes.crop_window([5, 5, 1, 9], (10, 10), 0, 1, 1)
+    with pytest.raises(ValueError, match="outside"):
+        boxes.crop_window([20, 20, 30, 30], (10, 10), 0, 1, 1)
+    image = Image.new("RGB", (200, 100), "white")
+    image.putpixel((10, 10), (255, 0, 0))
+    assert boxes.crop_image(image, (10, 10, 70, 50), 3).size == (180, 120)
+    same = boxes.crop_image(image, (10, 10, 70, 50), 1)
+    assert same.size == (60, 40) and same.getpixel((0, 0)) == (255, 0, 0)
+
+
 def test_text_confirm_page_and_apply(tmp_path: Path) -> None:
     (tmp_path / "imgs").mkdir()
-    (tmp_path / "imgs" / "q.PNG").write_bytes(b"q-bytes")
-    (tmp_path / "imgs" / "p.jpg").write_bytes(b"p-bytes")
+    Image.new("RGB", (40, 30), "blue").save(tmp_path / "imgs" / "q.PNG", format="PNG")
+    Image.new("RGB", (200, 100), "white").save(tmp_path / "imgs" / "p.jpg", format="JPEG")
+    q_bytes = (tmp_path / "imgs" / "q.PNG").read_bytes()
+    p_sha = common.sha256_file(tmp_path / "imgs" / "p.jpg")
     v2, _ = review.build_v2(_GT, {}, "v1sha", set())
     v2["image_root"] = "imgs"
     other = {
         "image_id": "q",
         "path": "q.PNG",
-        "sha256": hashlib.sha256(b"q-bytes").hexdigest(),
+        "sha256": hashlib.sha256(q_bytes).hexdigest(),
         "lines": [_gt_line("ONLY", "certain", "certain")],
     }
-    v2["images"][0].update(path="p.jpg", sha256=hashlib.sha256(b"p-bytes").hexdigest())
+    v2["images"][0].update(path="p.jpg", sha256=p_sha)
     v2["images"].insert(0, other)  # q first: the card with candidates must still come first
-    misread = {**_candidate("honghanb", r="Hong Hanb"), "nearest_ground_truth": "honghanh"}
+    misread = {**_candidate("honghanb", surya="Hong Hanb"), "nearest_ground_truth": "honghanh"}
     misread["similarity"] = 0.875
     doc = {"missing_candidates": _CANDIDATES, "likely_misreads": [misread]}
     gt_path, review_path = tmp_path / "v2.json", tmp_path / "review.json"
@@ -1034,9 +1155,23 @@ def test_text_confirm_page_and_apply(tmp_path: Path) -> None:
     base = ["--project-root", str(tmp_path), "--ground-truth", str(gt_path)]
     base += ["--ground-truth-sha256", gt_sha, "--review", str(review_path)]
     base += ["--review-sha256", review_sha]
+    rerun, stored = _box_runs(tmp_path)
+    crops = ["--crop-padding", "0.5", "--crop-min-height", "120", "--crop-max-scale", "6"]
+    runs = ["--boxed-reader", "surya", str(rerun), "--stored-reader", "surya", str(stored)]
+    runs += [*crops, "--misread-similarity", "0.5"]
     with pytest.raises(SystemExit, match="frozen sha256"):
-        confirm.main(["page", *base[:5], "0" * 64, *base[6:], "--out-dir", str(tmp_path / "x")])
-    assert confirm.main(["page", *base, "--out-dir", str(tmp_path / "page")]) == 0
+        confirm.main(
+            ["page", *base[:5], "0" * 64, *base[6:], *runs, "--out-dir", str(tmp_path / "x")]
+        )
+    for bad in (["--crop-padding", "-1"], ["--crop-max-scale", "0.5"], ["--crop-min-height", "0"]):
+        with pytest.raises(SystemExit) as raised:
+            confirm.main(["page", *base, *runs, *bad, "--out-dir", str(tmp_path / "x")])
+        assert raised.value.code == 2
+    other_reader = ["--stored-reader", "paddle", str(stored)]
+    with pytest.raises(SystemExit) as raised:
+        confirm.main(["page", *base, *runs, *other_reader, "--out-dir", str(tmp_path / "x")])
+    assert raised.value.code == 2 and not (tmp_path / "x").exists()
+    assert confirm.main(["page", *base, *runs, "--out-dir", str(tmp_path / "page")]) == 0
     raw = (tmp_path / "page" / "index.html").read_bytes()
     page = raw.decode("utf-8")
     assert b"\r\n" not in raw and "http" not in page and "<script src" not in page
@@ -1045,8 +1180,24 @@ def test_text_confirm_page_and_apply(tmp_path: Path) -> None:
     assert all(label in page for _, label in confirm.CHOICES)
     assert page.count("<details>") == 1 and "Hong Hanb" in page.split("Hồng Hạnh")[1]
     assert gt_sha in page and review_sha in page and review.CONFIRM_SCHEMA in page
-    assert "localStorage" in page and "try {" in page
-    assert (tmp_path / "page" / "images" / "q.png").read_bytes() == b"q-bytes"
+    assert "localStorage" in page and "try {" in page and 'id="import"' in page
+    assert (tmp_path / "page" / "images" / "q.png").read_bytes() == q_bytes
+    # candidate #1 found by Surya: numbered box in original pixels, crop beside the buttons
+    assert '<g class="cand c1"><rect class="cand" x="20.0" y="20.0" width="40.0" ' in page
+    assert ">1</text></g>" in page and 'src="crops/c1-1.png"' in page
+    with Image.open(tmp_path / "page" / "crops" / "c1-1.png") as crop:
+        assert crop.size == (180, 120)
+    assert page.count('<g class="cand') == 1  # #2-#5 are not in the re-run
+    assert page.count("no position (surya re-run no longer returns this text)") == 4
+    assert "no position (vlm has no boxes)" in page
+    # one reader line holds two ground-truth lines: Bernie and BERNIE KIDS
+    assert page.count('<rect class="v2"') == 2 and "in ground truth: BERNIE KIDS" in page
+    assert page.count('<rect class="mis"') == 1 and 'src="crops/m1-1.png"' in page
+    assert '<a href="images/p.jpg" target="_blank"' in page and 'viewBox="0 0 200 100"' in page
+    record = json.loads((tmp_path / "page" / "boxes.json").read_text("utf-8"))
+    assert record["review_sha256"] == review_sha and record["crop"]["min_height"] == 120
+    assert record["candidates"][0]["readers"]["surya"]["status"] == "found"
+    assert [row["lenient_form"] for row in record["drift"][0]["gained_candidates"]] == ["newtext"]
     answers = tmp_path / "answers.json"
     filled = _confirmation(ground_truth_sha256=gt_sha, review_sha256=review_sha)
     answers.write_text(json.dumps(filled, ensure_ascii=False), "utf-8")
@@ -1059,4 +1210,4 @@ def test_text_confirm_page_and_apply(tmp_path: Path) -> None:
         confirm.main(apply)
     (tmp_path / "imgs" / "q.PNG").write_bytes(b"changed")
     with pytest.raises(ValueError, match="do not match"):
-        confirm.main(["page", *base, "--out-dir", str(tmp_path / "page2")])
+        confirm.main(["page", *base, *runs, "--out-dir", str(tmp_path / "page2")])
