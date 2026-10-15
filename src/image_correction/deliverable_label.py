@@ -230,7 +230,12 @@ def _unverified_or_not_met(
 
 
 GenerationLabelState = Literal[
-    "completed", "completed_unverified", "needs_review", "not_completed", "awaiting_selection"
+    "completed",
+    "completed_unverified",
+    "needs_review",
+    "not_completed",
+    "awaiting_selection",
+    "failed",
 ]
 
 
@@ -265,7 +270,9 @@ def generation_label_for(
     each make it an unverified delivery instead. ``not_completed`` is ``not_met`` when the
     measured verdict names violated requirements and ``unverified`` otherwise (``not_met``
     needs a measured violated row); ``needs_review`` and ``completed_unverified`` are
-    ``unverified``; a manual wait is ``awaiting_review``.
+    ``unverified``; a manual wait is ``awaiting_review``. A ``failed`` job (decision 378,
+    Q2) that still holds a verified candidate delivers it as ``unverified`` with the failure
+    reason: it ended without a verdict, so nothing about the bytes is measured.
     """
 
     reasons = bounded_reasons(
@@ -293,6 +300,33 @@ def generation_label_for(
     if state == "not_completed":
         return _measured_label(reasons or (REASON_REASON_NOT_RECORDED,), violated_requirement_ids)
     return DeliverableLabel(LABEL_UNVERIFIED, reasons or (REASON_REASON_NOT_RECORDED,))
+
+
+def failed_generation_record(
+    *, candidate_index: int, sha256: str, reason: str, cap_reasons: tuple[str, ...] = ()
+) -> dict[str, object]:
+    """The state-bound ``deliverable`` record of a ``failed`` job that delivers its candidate.
+
+    One builder for the pipeline's own delivery document and the job store's recovery write
+    (a crash cannot run the pipeline), so both name the same label through
+    :func:`generation_label_for`. The image is the generation candidate itself: there is no
+    correction image and no unmet list.
+    """
+
+    if SHA256_HEX.fullmatch(sha256) is None or candidate_index < 0:
+        raise ValueError("failed deliverable binding is invalid")
+    label = generation_label_for(
+        "failed", gate_passed=False, defect_reasons=(reason,), cap_reasons=cap_reasons
+    )
+    return {
+        "kind": "generation",
+        "state": "failed",
+        "candidate_index": candidate_index,
+        "sha256": sha256,
+        **label.record(),
+        "generation_candidate_sha256": sha256,
+        "correction_result_sha256": None,
+    }
 
 
 def _measured_label(
@@ -375,6 +409,7 @@ __all__ = [
     "bounded_reasons",
     "demote_unbound",
     "edit_label_for",
+    "failed_generation_record",
     "generation_label_for",
     "label_rank",
     "prefer_second",

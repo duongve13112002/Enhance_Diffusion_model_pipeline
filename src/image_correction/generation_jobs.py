@@ -42,6 +42,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 from uuid import uuid4
 
+from image_correction.deliverable_label import SHA256_HEX, failed_generation_record
 from image_correction.image_generation import CANDIDATE_INDEX_DIGITS, MAX_CANDIDATES_PER_JOB
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded, validate_json_bounded
 from image_correction.paths import ProjectPathError, resolve_project_path, resolve_project_root
@@ -258,6 +259,23 @@ def _resume_count(record: Mapping[str, Any]) -> int:
 
     value = record.get("resumes", 0)
     return value if type(value) is int and value >= 0 else MAX_RESUMES_BOUND + 1
+
+
+def _candidate_entries(section: object) -> tuple[tuple[int, str], ...]:
+    """``(index, sha256)`` of the candidates a record section (``generation`` or ``progress``)
+    lists, in index order; a malformed entry is skipped, never repaired."""
+
+    items = section.get("candidates") if isinstance(section, Mapping) else None
+    if not isinstance(items, list):
+        return ()
+    found: dict[int, str] = {}
+    for item in items:
+        if not isinstance(item, Mapping):
+            continue
+        index, digest = item.get("index"), item.get("sha256")
+        if type(index) is int and index >= 0 and isinstance(digest, str):
+            found.setdefault(index, digest)
+    return tuple(sorted(found.items()))
 
 
 def new_job_id() -> str:
@@ -765,6 +783,8 @@ class GenerationJobStore:
                     else:
                         state, reason = GenerationJobState.FAILED, "interrupted"
                     update["failure"] = reason
+                    if state is GenerationJobState.FAILED:
+                        update.update(self._failed_update(connection, job, reason, update))
                     self._update(
                         connection,
                         job,
@@ -846,12 +866,15 @@ class GenerationJobStore:
                         refusal = None
                     if refusal is not None:
                         state, reason = refusal
+                        refused: dict[str, Any] = {"failure": reason, "recovered": True}
+                        if state is GenerationJobState.FAILED:
+                            refused.update(self._failed_update(connection, job, reason, refused))
                         updated = self._update(
                             connection,
                             job,
                             state,
                             reason,
-                            {"failure": reason, "recovered": True},
+                            refused,
                             terminal_at=now,
                             replace_record=replace,
                         )
@@ -1093,6 +1116,90 @@ class GenerationJobStore:
         if hashlib.sha256(data).hexdigest() != artifact.sha256:
             raise GenerationArtifactError("artifact_tampered")
         return data, artifact
+
+    def candidate_intact(self, job_id: str, index: int, sha256: str) -> bool:
+        """True when stored candidate ``index`` is committed with ``sha256`` and its bytes still
+        re-hash to it (a missing, purged, resized or altered file is not intact)."""
+
+        _identifier(job_id, "job_id")
+        with self._connection() as connection:
+            return self._candidate_intact(connection, job_id, index, sha256)
+
+    def failed_deliverable_update(self, job: GenerationJob, reason: str) -> dict[str, Any]:
+        """The record keys that let a job ending ``failed`` with ``reason`` deliver its candidate
+        (Q2), or ``{}`` when it has no intact one. Never raises: a store that cannot be read
+        simply leaves the job without an image."""
+
+        try:
+            with self._connection() as connection:
+                return self._failed_update(connection, job, reason, {})
+        except (GenerationJobStoreError, OSError):
+            return {}
+
+    def _failed_update(
+        self,
+        connection: SqliteConnection,
+        job: GenerationJob,
+        reason: str,
+        pending: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        """The ``deliverable`` and ``result`` keys of a failed job that still holds a candidate.
+
+        The candidate is named by the record (the verdict's selection, else the first stored
+        candidate of ``generation`` or ``progress``), its digest must equal the record's and the
+        committed artifact digest, and the bytes must re-hash to it. Anything else, a selected
+        candidate the record does not list included, leaves the job imageless. The record
+        itself is built by :func:`failed_generation_record`, so the label is the single
+        writer's. A crash cannot run the pipeline, hence the store writes it.
+        """
+
+        result = pending.get("result", job.record.get("result"))
+        selected = result.get("selected_candidate") if isinstance(result, Mapping) else None
+        entries = _candidate_entries(job.record.get("generation")) or _candidate_entries(
+            job.record.get("progress")
+        )
+        if selected is not None:
+            entries = tuple(item for item in entries if item[0] == selected)
+        caps = job.record.get("caps")
+        cap_reasons = (
+            tuple(item for item in caps if isinstance(item, str)) if isinstance(caps, list) else ()
+        )
+        for index, digest in entries:
+            if not self._candidate_intact(connection, job.job_id, index, digest):
+                if selected is not None:
+                    return {}
+                continue
+            try:
+                deliverable = failed_generation_record(
+                    candidate_index=index,
+                    sha256=digest,
+                    reason=reason,
+                    cap_reasons=cap_reasons,
+                )
+            except ValueError:
+                return {}
+            update: dict[str, Any] = {"deliverable": deliverable}
+            if isinstance(result, Mapping):
+                update["result"] = {**result, "passed": False, "label": deliverable["label"]}
+            return update
+        return {}
+
+    def _candidate_intact(
+        self, connection: SqliteConnection, job_id: str, index: int, sha256: str
+    ) -> bool:
+        if type(index) is not int or index < 0 or SHA256_HEX.fullmatch(sha256) is None:
+            return False
+        try:
+            artifact = self._artifact(connection, job_id, "candidate", index)
+        except KeyError:
+            return False
+        if artifact.purged_at is not None or artifact.sha256 != sha256:
+            return False
+        try:
+            data = self._read_file(self._artifact_path(artifact), artifact.byte_size)
+        except (OSError, GenerationJobStoreError):
+            return False
+        return hashlib.sha256(data).hexdigest() == sha256
 
     def sweep_expired(self, now: datetime) -> int:
         """Delete the bytes of every artifact whose purge time passed; rows keep the digest."""

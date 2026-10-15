@@ -574,6 +574,7 @@ GENERATION_STATES = (
     "needs_review",
     "not_completed",
     "awaiting_selection",
+    "failed",  # R3-ALWAYS-IMAGE B2 (Q2): a failed job's stored candidate, never a pass
 )
 reason_tuples = st.lists(reason_tokens, max_size=4).map(tuple)
 id_tuples = st.lists(requirement_ids, max_size=4).map(tuple)

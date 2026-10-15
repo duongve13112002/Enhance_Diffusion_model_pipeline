@@ -68,6 +68,8 @@ from image_correction.generation_acceptance import (
 from image_correction.generation_jobs import GenerationJobStore, GenerationStoreLimits
 from image_correction.generation_pipeline import (
     CAP_ENHANCEMENT_TIMEOUT,
+    CAP_ENHANCEMENT_UNAVAILABLE,
+    PLANNER_UNAVAILABLE,
     GeneratedChunk,
     GenerationCorrector,
     GenerationPipelineService,
@@ -131,6 +133,7 @@ from image_correction.knowledge_auto_bundles import AutoBundleRights
 from image_correction.prompt_enhancement import (
     ENHANCEMENT_OVERRUN_REASONS,
     ENHANCEMENT_TIMING_SINK,
+    ENHANCEMENT_UNAVAILABLE_REASONS,
     PromptEnhancer,
     prompt_budget_refusal,
 )
@@ -418,7 +421,7 @@ class ProductionGenerationStages:
         except PlannerBusyError:
             raise StageFailureError("planner_busy") from None
         except PlannerProviderError:
-            raise StageFailureError("planner_unavailable") from None
+            raise StageFailureError(PLANNER_UNAVAILABLE) from None
         except ValueError:
             raise StageFailureError("planner_request_invalid") from None
         provider_id, model_id = _planner_identity(ledger)
@@ -736,6 +739,10 @@ class ProductionGenerationStages:
                 # The enhancer ran out of time: the plain prompt is used, and the job is
                 # capped so it can never end as a plain completion.
                 caps.append(CAP_ENHANCEMENT_TIMEOUT)
+            elif enhanced is None and lineage.get("reason") in ENHANCEMENT_UNAVAILABLE_REASONS:
+                # The enhancer could not serve (decision 375, E3): the plain prompt is used and
+                # the job is capped, so it is delivered ``unverified``, never as a pass.
+                caps.append(CAP_ENHANCEMENT_UNAVAILABLE)
             shown = lineage.get("reference_images")
             if isinstance(shown, list):
                 saw = tuple(range(1, len(shown) + 1))
