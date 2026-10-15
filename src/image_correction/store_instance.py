@@ -74,8 +74,9 @@ _HELD: dict[str, _Held] = {}
 class StoreInstanceHold:
     """One holder's share of the process's store lock; ``release`` is idempotent."""
 
-    def __init__(self, key: str) -> None:
+    def __init__(self, key: str, lock_path: Path) -> None:
         self._key = key
+        self._lock_path = lock_path
         # Released at garbage collection too, so a dropped holder never pins the lock.
         self._finalizer = weakref.finalize(self, _release, key)
 
@@ -88,15 +89,26 @@ class StoreInstanceHold:
     def release(self) -> None:
         self._finalizer()
 
+    def _reusable(self) -> bool:
+        """True while held on the lock file still at its path; a replaced file is refused
+        exactly as a new share refuses it (review S4 N3)."""
+        with _REGISTRY_LOCK:
+            if not self.held:
+                return False
+            if not gpu_lease._same_file(_HELD[self._key].descriptor, self._lock_path):
+                raise ServiceInstanceConflictError("store instance lock file was replaced")
+            return True
+
 
 def ensure_store_instance(hold: StoreInstanceHold | None, database_path: Path) -> StoreInstanceHold:
     """Return ``hold`` while it still holds the lock, else take the lock again.
 
     Every recovery calls this first: an owner keeps its released hold after a close, so a
-    hold that is merely present proves nothing (review S4 F1).
+    hold that is merely present proves nothing (review S4 F1). A kept hold whose lock file
+    was replaced is refused (review S4 N3).
     """
 
-    if hold is not None and hold.held:
+    if hold is not None and hold._reusable():
         return hold
     return hold_store_instance(database_path)
 
@@ -127,7 +139,7 @@ def hold_store_instance(database_path: Path) -> StoreInstanceHold:
             if not gpu_lease._same_file(held.descriptor, lock_path):
                 # Replaced under a held lock: another process may lock the new file.
                 raise ServiceInstanceConflictError("store instance lock file was replaced")
-            return StoreInstanceHold(key)
+            return StoreInstanceHold(key, lock_path)
         except BaseException:
             _release(key)
             raise

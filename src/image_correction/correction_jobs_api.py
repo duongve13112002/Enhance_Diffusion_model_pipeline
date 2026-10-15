@@ -365,8 +365,7 @@ class DurableCorrectionDispatcher:
         prior: PriorGenerationMaterial | None,
     ) -> CorrectionSubmission:
         async with self._lock:
-            if self._closing:
-                raise CorrectionRuntimeAdmissionError("correction dispatcher is closing")
+            self._require_open_locked()
             existing = await run_non_abandonable_thread(
                 self._runtime.store.get_job,
                 envelope.request.request_id,
@@ -436,6 +435,7 @@ class DurableCorrectionDispatcher:
         relation_attestation: RelationCandidateAttestation | None = None,
     ) -> DurableCorrectionJob:
         async with self._lock:
+            self._require_open_locked()
             if decision is CandidateReviewDecision.REJECT:
                 self._require_capacity_locked(job_id)
             await self._require_owner_locked(job_id, actor_id)
@@ -458,6 +458,8 @@ class DurableCorrectionDispatcher:
         actor_id: str,
     ) -> DurableCorrectionJob:
         async with self._lock:
+            # An interrupt started now would outlive the drain and the store's lock.
+            self._require_open_locked()
             await self._require_owner_locked(job_id, actor_id)
             job = await run_non_abandonable_thread(
                 self._runtime.request_cancel,
@@ -486,9 +488,12 @@ class DurableCorrectionDispatcher:
         """Pause ambiguous work and resume only integrity-checked queued jobs."""
 
         async with self._lock:
+            # A dispatcher is single-use (review S4 N1): once close has begun nothing is
+            # recovered or started again, so close never releases the store's lock under
+            # work this dispatcher started.
+            self._require_open_locked()
             # S4: one process per local store; a second process is refused here, before its
-            # recovery could fail the first one's live jobs (held until close). A hold
-            # released by an earlier close is taken again, never trusted.
+            # recovery could fail the first one's live jobs (held until close).
             self._instance = ensure_store_instance(
                 self._instance, self._runtime.store.database_path
             )
@@ -578,13 +583,7 @@ class DurableCorrectionDispatcher:
                 self._close_owned(),
                 name="correction-dispatcher-close",
             )
-        try:
-            await wait_non_abandonable_task(self._close_task)
-        finally:
-            # A recovery after an earlier close took the lock again (review S4 F1); the
-            # drain has ended, so that hold is released here too.
-            if self._close_task.done() and self._instance is not None:
-                self._instance.release()
+        await wait_non_abandonable_task(self._close_task)
 
     async def _settle_resting_automatic_locked(self, *, allow_work: bool = True) -> None:
         """Settle every resting automatic job, one bounded store batch at a time.
@@ -799,9 +798,14 @@ class DurableCorrectionDispatcher:
         task = asyncio.create_task(interrupt(), name=f"correction-interrupt:{job_id}")
         self._interrupts[job_id] = task
 
-    def _require_capacity_locked(self, job_id: str) -> None:
-        if self._closing:
+    def _require_open_locked(self) -> None:
+        # Every entry that writes the store or starts a task calls this under ``_lock``.
+        # ``_close_task`` covers a close whose drain has not taken the lock yet.
+        if self._closing or self._close_task is not None:
             raise CorrectionRuntimeAdmissionError("correction dispatcher is closing")
+
+    def _require_capacity_locked(self, job_id: str) -> None:
+        self._require_open_locked()
         if job_id not in self._tasks and len(self._tasks) >= self._capacity:
             raise CorrectionRuntimeAdmissionError("correction dispatcher is full")
 

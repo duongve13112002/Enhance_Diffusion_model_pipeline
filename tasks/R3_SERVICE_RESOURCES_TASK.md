@@ -56,7 +56,7 @@ Recall run first (`recall.py build`, searches "resources", "366", "371", "lease"
 | 5 | **S1** | `/health`, keyed `/ready`, capacity block, `replicable`, `Retry-After`, signal routes outside the cap in DINO, embedding, SAM 3, editor, VLM gateway, correction, knowledge. | Medium | 2; **user answer `ready_public`** | Per service: saturated -> `/ready` 200 with `saturated`; draining/failed/closed -> 503; signal path not counted under a saturated cap; 429/503 carry `Retry-After`; `contracts/README.md` updated. |
 | 6 | **B3** | SAM 3, VLM, editors onto the block; editor GB floats -> bytes (WeeLLM mapping bit-compatible, R5); `allocator_fraction` in SAM/SDXL children; VLM sizing check, `cap: none`/`watcher`; B3 ceilings removed. Read `tasks/EDITOR_VLM_RULES.md` first. | Medium-high | 4 | WeeLLM argument equality test old vs new profile; allocator fraction set before load (double); heavy models refuse non-`exclusive`. |
 | 7 | **S2** | Drain: `begin_drain` everywhere, deadline, release proof on deadline. | High (classes 6, 7, 18) | 5; **user answer drain trigger** | In-flight finishes after drain; new request 503 + `Retry-After`; deadline cancellation runs cleanup; Windows event path tested or `not_run` with reason. |
-| 8 | **S3** | Client `endpoints[]` + `dispatch` + retry classes in VLM, DINO, embedding, SAM, editor, generation clients; `base_url` alias refused when both set; endpoint identity agreement (class 16). | Medium-high (classes 2, 9, 13-17, 27) | 5 | Labelled-double endpoints: least-loaded choice, stale handling, paid never re-sent, job submission pinned, all-saturated waits within deadline. |
+| 8 | **S3** | Client `endpoints[]` + `dispatch` + retry classes in VLM, DINO, embedding, SAM, editor, generation clients; `base_url` alias refused when both set; endpoint identity agreement (class 16). **Obligation (PM, fix round 3):** `dispatch.capacity_poll_seconds` (the `choose_endpoint` argument, F2) in every committed profile, with a refusal test (missing or invalid value refused). | Medium-high (classes 2, 9, 13-17, 27) | 5 | Labelled-double endpoints: least-loaded choice, stale handling, paid never re-sent, job submission pinned, all-saturated waits within deadline. |
 | 9 | **B4** | Reranker and OCR on the block (OCR via its branch); separate Paddle venv. | Low-medium | 4; OCR merge | Profiles validate; GPU live `not_run` without hardware. |
 | 10 | **S5** | `BackendAdapter` `llama_cpp`/`vllm`/`sglang`, inline-only media, identity declared, unsupported parameters refused. | High (classes 4, 10, 28) | 6, 5; **user answer run mode** | Fixture tests (labelled doubles); remote/`file://` media refused with no forward; live qualification `not_run`. |
 | 11 | **B5** | Generalised `VramWatcher` (`cap: watcher`, refused on Windows, 366(4)); 8 GB and H200 admission/release smoke. | **High** (live) | 6 | GPU smoke per `gpu-live-run` skill or `not_run`; Windows refusal test. |
@@ -434,19 +434,49 @@ Brief: PM fix round B0+S0+S4 (Opus `tasks/R3_SERVICE_RESOURCES_S4_REVIEW.md` F1-
 - Full suite (worktree rule).
 - Earlier mutants (their targets are unchanged).
 
-## AUTO PROGRESS 2026-10-15T18:51:00+07:00 (PreCompact, trigger=auto)
+### Fix round 3 (delta review)
+
+Brief: PM fix round 3 of the cap (decision 336) on the delta review `tasks/R3_SERVICE_RESOURCES_S4_DELTA_REVIEW.md` (RETURN, N1 P2; N2, N3 P3). The PM verifies the delta itself.
+
+**Result:** N1, N2 and N3 are fixed.
+- PM decision (d) of round 2 is withdrawn: the round-2 `close()` release caused N1.
+- The S3 obligation for `capacity_poll_seconds` is recorded in the S3 row of the step-3 plan. No code changed for it.
+
+| # | Bug class / root cause | Fix | Sibling sweep | Regression test (`tests/unit/test_store_instance.py`) |
+|---|---|---|---|---|
+| N1 P2 | **Capability released by a stale completion signal.** The lock's lifetime followed the cached first close task. A closed dispatcher still recovered and started tasks. | The correction dispatcher is single-use. `_require_open_locked()` refuses with `CorrectionRuntimeAdmissionError("correction dispatcher is closing")` once `_closing` is set or `_close_task` exists. It is checked under `_lock` before `ensure_store_instance` in `recover()`. `close()` is the single cached drain again; the round-2 `finally` release is removed. | Every entry that writes the store or starts a task now calls the same check: `_submit`, `authorize_candidates` and `review_candidate` REJECT (through `_require_capacity_locked`); `review_candidate` ACCEPT; `cancel`, which would start an interrupt task outside the drain. The pending-successor start already checked `_closing`. A `_close_task` covers a recovery queued on `_lock` ahead of the drain. Generation, same sequence: the restart recovers under the re-taken lock but starts no runner. `_closing` stays set, so submit is refused, and the interrupted job is not resumed because it is still in `_runs`. The second `aclose` releases with 0 live runners (confirmed by a test; no source change). | `test_a_recovery_after_close_starts_no_job_and_the_lock_never_outlives_one` (the reviewer's sequence; fails on `28440724`, mutant M9); `test_a_recovery_queued_ahead_of_the_close_drain_is_refused`; `test_a_closed_correction_dispatcher_refuses_every_store_write_and_task_start` (cancel, accept, reject, authorize); `test_a_closed_correction_dispatcher_never_recovers_or_locks_again` (replaces round 2's `test_a_restarted_correction_dispatcher_is_refused_...`); `test_a_restarted_generation_service_releases_the_lock_only_after_its_runners` |
+| N2 P3 | The ordering that makes the `RLock` safe had no test. | No source change. | n/a | `test_a_collection_while_a_new_share_is_taken_keeps_the_lock`: automatic GC is disabled, and the dropped hold sits in a reference cycle. The patched `__init__` collects first (the reviewer's probe; kills R1 as M6). |
+| N3 P3 | **A reused hold skipped the replaced-file check** that every new share makes. | `StoreInstanceHold` keeps its `lock_path`. `ensure_store_instance` reuses a hold only through `_reusable()`. `_reusable()` checks, under the registry lock: the hold is still held, and `gpu_lease._same_file(descriptor, lock_path)`; a replaced file raises `ServiceInstanceConflictError("... replaced")`. | Reuse still requires this hold's own share, not merely a registered key (M8). | `test_a_kept_hold_on_a_replaced_lock_file_is_refused` (a real replacement; Linux CI, skipped on Windows); `test_a_kept_hold_is_checked_against_its_lock_file` (a `_same_file` double, all platforms); `test_a_released_hold_is_not_reused_while_another_holder_keeps_the_lock` |
+
+**Checks** (final bytes, through `test_slot`; origin is `image_correction` from the worktree `src`):
+- Run once, `-n 2`: `test_store_instance.py` plus the correction seam files that recover or close a dispatcher (`test_correction_jobs_api`, `test_automatic_{mint,dispatch,p3_lifecycle,recovery_and_stops}`, `test_correction_in_process_submit`, `test_relation_envelope`). Result: 456 passed, 2 skipped (the Windows replaced-file cases).
+- `ruff format --check`: `3 files already formatted`.
+- `ruff check`: `All checks passed!`.
+- `flake8`: rc 0.
+- `mypy --platform win32` and `--platform linux`: no errors in the two changed `src` modules. The test file has only the two existing bare-import `import-not-found` notices.
+
+**Mutants** (scratch copy, focused tests, sequential; `.tmp/r3-service-resources/mutants-round3.txt`): 9 of 9 killed.
+- M1: `recover` without the open check.
+- M2: the check ignores a requested close.
+- M3: `cancel` without the check.
+- M4: ACCEPT review without the check.
+- M5: the capacity check without it.
+- M6: the share is counted after allocation (reviewer R1).
+- M7: reuse skips `_same_file`.
+- M8: reuse needs only a registered key.
+- M9: the whole `28440724` `correction_jobs_api.py`.
+
+**Configuration audit delta:** none. No key, default or literal was added. The new error message is protocol text.
+
+**not_run:**
+- The real replaced-file test (Linux CI).
+- The full suite (worktree rule).
+- Round-2 mutants (their targets are unchanged, except M9 of round 2, whose line is removed).
+- Hypothesis: no grammar or parser changed.
+
+## AUTO PROGRESS 2026-10-15T19:18:39+07:00 (PreCompact, trigger=auto)
 Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
 - git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources):
   - `## r3-service-resources-20261015`
-  - `M docs/note/R3-service-resources-audit.md`
-  - `M src/image_correction/correction_jobs_api.py`
-  - `M src/image_correction/generation_jobs_api.py`
-  - `M src/image_correction/generation_pipeline.py`
-  - `M src/image_correction/resource_admission.py`
-  - `M src/image_correction/service_dispatch.py`
-  - `M src/image_correction/service_signals.py`
-  - `M src/image_correction/store_instance.py`
-  - `M tasks/R3_SERVICE_RESOURCES_TASK.md`
-  - `M tests/unit/test_resource_admission.py`
-- last changed files: `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources\tests\unit\test_resource_admission.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources\docs\note\R3-service-resources-audit.md`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources\tasks\R3_SERVICE_RESOURCES_TASK.md`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources\src\image_correction\resource_admission.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources\src\image_correction\service_signals.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources\src\image_correction\service_dispatch.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources\src\image_correction\generation_jobs_api.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources\src\image_correction\generation_pipeline.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources\src\image_correction\correction_jobs_api.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources\src\image_correction\store_instance.py`
-- last assistant text: Source edits done. Now updating 'test_resource_admission.py'.
+- last changed files: `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources\tasks\R3_SERVICE_RESOURCES_TASK.md`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources\.tmp\r3-service-resources\mutate.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources\tests\unit\test_service_dispatch.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources\tests\unit\test_store_instance.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources\src\image_correction\store_instance.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources\docs\note\R3-service-resources-audit.md`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources\src\image_correction\correction_jobs_api.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources\tests\unit\test_service_signals.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources\tests\unit\test_resource_admission.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources\src\image_correction\resource_admission.py`
+- last assistant text: The S4 fix round is complete, and I've stopped here for your re-review; B1 waits for your go. - **Fixes:** all findings are fixed in one attempt: F1–F10, Gemini P1 and case A, plus a pinning test for case B. - Each finding has its bug class, root cause, sibling sweep and regression test recorded under '### Fix round 2 (S4 reviews)' in 'tasks/R3_SERVICE_RESOURCES_TASK.md'. - The F4 premise is marked "reasoned, GPU round to measure". - **Two sibling bugs, also fixed:** - Correction 'close()' did not release a lock taken again after an earlier close. - The registry lock could deadlock when garbag ...

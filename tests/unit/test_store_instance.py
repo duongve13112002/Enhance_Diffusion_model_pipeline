@@ -14,6 +14,7 @@ import subprocess
 import sys
 import threading
 import time
+import weakref
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import timedelta
@@ -30,15 +31,18 @@ from test_generation_jobs_api import limits as generation_api_limits
 
 from image_correction import gpu_lease
 from image_correction import store_instance as instance_module
+from image_correction.candidate_coordinator import CandidateReviewDecision
 from image_correction.claude_call_ledger import ClaudeCallLedger
 from image_correction.config import ConfigurationError, RuntimeSettings, load_runtime_settings
-from image_correction.correction_jobs import CorrectionJobStore
+from image_correction.correction_jobs import CorrectionJobState, CorrectionJobStore
 from image_correction.correction_jobs_api import (
     DurableCorrectionDispatcher,
     create_correction_jobs_app,
 )
+from image_correction.correction_runtime import CorrectionRuntimeAdmissionError
 from image_correction.gemini_call_ledger import GeminiCallLedger
 from image_correction.generation_jobs import GenerationJobState, GenerationJobStore
+from image_correction.generation_pipeline import GenerationPipelineError, GenerationSubmission
 from image_correction.gpu_lease import GpuLeaseManager
 from image_correction.knowledge_store import KnowledgeStore as SqliteKnowledgeStore
 from image_correction.store_instance import (
@@ -59,7 +63,12 @@ from image_correction.store_interfaces import (
     KnowledgeStore,
 )
 from tests.unit.auto_reference_doubles import NOW
-from tests.unit.generation_pipeline_doubles import build_store, make_service
+from tests.unit.generation_pipeline_doubles import (
+    ScriptedStages,
+    build_store,
+    make_service,
+    pipeline_settings,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -364,23 +373,246 @@ async def test_a_restarted_generation_service_is_refused_while_another_process_h
 
 
 @pytest.mark.asyncio
-async def test_a_restarted_correction_dispatcher_is_refused_while_another_process_holds_the_store(
+async def test_a_closed_correction_dispatcher_never_recovers_or_locks_again(
     tmp_path: Path,
 ) -> None:
+    # Review S4 N1: a dispatcher is single-use, so another process may serve the store after
+    # its close and this one never recovers over it.
     store = _RecordingStore(_database(tmp_path))
     dispatcher = _dispatcher(store)
     with pytest.raises(_RecoveryReachedError):
         await dispatcher.recover()
     await dispatcher.close()
-    with _holder(store.database_path):
-        with pytest.raises(ServiceInstanceConflictError):
-            await dispatcher.recover()
-        assert store.recoveries == 1
-    # Sibling: a recovery after the close takes the lock again; a second close releases it.
-    with pytest.raises(_RecoveryReachedError):
+    with (
+        _holder(store.database_path),
+        pytest.raises(CorrectionRuntimeAdmissionError, match="closing"),
+    ):
         await dispatcher.recover()
-    assert _probe(store.database_path) == "conflict"
+    with pytest.raises(CorrectionRuntimeAdmissionError, match="closing"):
+        await dispatcher.recover()
+    assert store.recoveries == 1
+    assert _probe(store.database_path) == "held"
     await dispatcher.close()
+    assert _probe(store.database_path) == "held"
+
+
+ACTOR = "actor-a"
+
+
+class _RestartingStore:
+    """Test double: recovery succeeds; every runnable snapshot after the first holds one
+    automatic job that is queued for candidates (the review S4 N1 input)."""
+
+    def __init__(self, database_path: Path) -> None:
+        self.database_path = database_path
+        self.recoveries = 0
+        self.snapshots = 0
+        self.job = SimpleNamespace(
+            job_id="job-restarted",
+            actor_id=ACTOR,
+            state=CorrectionJobState.CANDIDATE_QUEUED,
+            candidate_review_mode="automatic",
+            etag="etag-1",
+        )
+
+    def recover_interrupted(self, **_: object) -> tuple[object, ...]:
+        self.recoveries += 1
+        return ()
+
+    def auto_reference_purge_targets(self, **_: object) -> tuple[str, ...]:
+        return ()
+
+    def automatic_resting_jobs(self, **_: object) -> tuple[object, ...]:
+        return ()
+
+    def runnable_jobs(self) -> tuple[object, ...]:
+        self.snapshots += 1
+        return () if self.snapshots == 1 else (self.job,)
+
+    def get_job(self, job_id: str) -> object:
+        return self.job if job_id == self.job.job_id else None
+
+
+class _BlockingRuntime:
+    """Test double: candidates run until the test releases them; every store write and task
+    start of the dispatcher is recorded."""
+
+    def __init__(self, store: _RestartingStore) -> None:
+        self.store = store
+        self.settle_recovered_automatic = None
+        self.started = asyncio.Event()
+        self.finish = asyncio.Event()
+        self.running = 0
+        self.writes: list[str] = []
+
+    async def run_candidates(self, job_id: str, *, expected_etag: str) -> None:
+        self.running += 1
+        self.started.set()
+        try:
+            await self.finish.wait()
+        finally:
+            self.running -= 1
+
+    async def interrupt_cancelled(self, job_id: str) -> None:
+        self.writes.append(f"interrupt:{job_id}")
+
+    def record_background_failure(self, job_id: str) -> None:
+        self.writes.append(f"failed:{job_id}")
+
+    def request_cancel(self, job_id: str, **_: object) -> object:
+        self.writes.append(f"cancel:{job_id}")
+        return self.store.job
+
+    def review_candidate(self, job_id: str, **_: object) -> object:
+        self.writes.append(f"review:{job_id}")
+        return self.store.job
+
+    def authorize_registered_candidates(self, job_id: str, **_: object) -> object:
+        self.writes.append(f"authorize:{job_id}")
+        return self.store.job
+
+    async def close(self) -> None:
+        return None
+
+
+def _restarting_dispatcher(tmp_path: Path) -> tuple[DurableCorrectionDispatcher, _BlockingRuntime]:
+    runtime = _BlockingRuntime(_RestartingStore(_database(tmp_path)))
+    dispatcher = DurableCorrectionDispatcher(
+        runtime=cast(Any, runtime),
+        planning_factory=cast(Any, None),
+        max_concurrent_jobs=1,
+        max_queue_jobs=1,
+        shutdown_timeout_seconds=5.0,
+    )
+    return dispatcher, runtime
+
+
+@pytest.mark.asyncio
+async def test_a_recovery_after_close_starts_no_job_and_the_lock_never_outlives_one(
+    tmp_path: Path,
+) -> None:
+    # Review S4 N1 input: recover, close, recover, close. On 28440724 the second recovery
+    # took the lock again and started the queued job, and the second close released the lock
+    # while that job still ran.
+    dispatcher, runtime = _restarting_dispatcher(tmp_path)
+    database = runtime.store.database_path
+    await dispatcher.recover()
+    assert _probe(database) == "conflict"
+    await dispatcher.close()
+    assert _probe(database) == "held"
+    with pytest.raises(CorrectionRuntimeAdmissionError, match="closing"):
+        await dispatcher.recover()
+    await asyncio.sleep(0)
+    assert (runtime.store.recoveries, runtime.store.snapshots) == (1, 1)
+    assert not runtime.started.is_set() and runtime.running == 0
+    await dispatcher.close()
+    assert runtime.running == 0 and runtime.writes == []
+    assert _probe(database) == "held"
+
+
+@pytest.mark.asyncio
+async def test_a_recovery_queued_ahead_of_the_close_drain_is_refused(tmp_path: Path) -> None:
+    # Sibling of N1: close has begun but its drain waits for the dispatcher lock behind a
+    # recovery; that recovery must not run (the drain would cancel its jobs mid-start).
+    dispatcher, runtime = _restarting_dispatcher(tmp_path)
+    runtime.store.snapshots = 1  # the first snapshot already holds the queued job
+    async with dispatcher._lock:
+        recovering = asyncio.create_task(dispatcher.recover())
+        await asyncio.sleep(0)
+        closing = asyncio.create_task(dispatcher.close())
+        for _ in range(3):
+            await asyncio.sleep(0)
+    with pytest.raises(CorrectionRuntimeAdmissionError, match="closing"):
+        await recovering
+    await closing
+    assert runtime.store.recoveries == 0 and not runtime.started.is_set()
+    assert _probe(runtime.store.database_path) == "held"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("entry", ["cancel", "accept", "reject", "authorize"])
+async def test_a_closed_correction_dispatcher_refuses_every_store_write_and_task_start(
+    tmp_path: Path, entry: str
+) -> None:
+    # Sibling of N1: a cancel would start an interrupt task, a review or authorization would
+    # write the store, after the drain and without the store's lock.
+    dispatcher, runtime = _restarting_dispatcher(tmp_path)
+    await dispatcher.recover()
+    await dispatcher.close()
+    job_id, etag = runtime.store.job.job_id, runtime.store.job.etag
+    calls = {
+        "cancel": lambda: dispatcher.cancel(job_id, expected_etag=etag, actor_id=ACTOR),
+        "accept": lambda: dispatcher.review_candidate(
+            job_id, decision=CandidateReviewDecision.ACCEPT, expected_etag=etag, actor_id=ACTOR
+        ),
+        "reject": lambda: dispatcher.review_candidate(
+            job_id, decision=CandidateReviewDecision.REJECT, expected_etag=etag, actor_id=ACTOR
+        ),
+        "authorize": lambda: dispatcher.authorize_candidates(
+            job_id,
+            authorization=cast(Any, SimpleNamespace(authorization_id="authorization-1")),
+            expected_etag=etag,
+            actor_id=ACTOR,
+        ),
+    }
+    with pytest.raises(CorrectionRuntimeAdmissionError, match="closing"):
+        await calls[entry]()
+    await asyncio.sleep(0)
+    assert runtime.writes == [] and not runtime.started.is_set()
+    assert _probe(runtime.store.database_path) == "held"
+
+
+@pytest.mark.asyncio
+async def test_a_restarted_generation_service_releases_the_lock_only_after_its_runners(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Review S4 N1 sweep, the same sequence on generation: start, aclose with a running job,
+    # start, aclose. The restart recovers under a lock taken again but starts no work (the
+    # interrupted job stays open for the next process, admission stays closed), and the
+    # second aclose releases only with no runner of this service alive.
+    settings = pipeline_settings()
+    stages = ScriptedStages(settings)
+    entered = asyncio.Event()
+
+    async def stall(_context: Any, _call: Any) -> None:
+        entered.set()
+        await asyncio.Event().wait()
+
+    stages.on_generate = stall
+    store = build_store(tmp_path / "generation", interruption_policy="resume")
+    service, _, _ = make_service(
+        tmp_path, stages, settings=settings, store=store, clock=lambda: NOW
+    )
+    await service.start()
+    job, _ = await service.submit(
+        actor_id=ACTOR,
+        idempotency_key="restart-key",
+        submission=GenerationSubmission(prompt=stages.plan_text, n=4),
+    )
+    await asyncio.wait_for(entered.wait(), timeout=30)
+    await asyncio.wait_for(service.aclose(), timeout=30)
+    assert _probe(store.database_path) == "held"
+    live_at_release: list[int] = []
+    release = instance_module._release
+
+    def recording_release(key: str) -> None:
+        live_at_release.append(sum(1 for task in service._runners if not task.done()))
+        release(key)
+
+    monkeypatch.setattr(instance_module, "_release", recording_release)
+    assert await service.start() == ()
+    assert _probe(store.database_path) == "conflict"
+    with pytest.raises(GenerationPipelineError, match="service_closing"):
+        await service.submit(
+            actor_id=ACTOR,
+            idempotency_key="after-restart",
+            submission=GenerationSubmission(prompt=stages.plan_text, n=4),
+        )
+    assert not any(not task.done() for task in service._runners)
+    left = store.get_job(job.job_id)
+    assert left is not None and left.state is GenerationJobState.GENERATING
+    await asyncio.wait_for(service.aclose(), timeout=30)
+    assert live_at_release == [0]
     assert _probe(store.database_path) == "held"
 
 
@@ -407,6 +639,90 @@ def test_a_collection_inside_the_registry_lock_cannot_deadlock(tmp_path: Path) -
     assert not errors
     assert keep.held and _probe(database) == "conflict"
     keep.release()
+    assert _probe(database) == "held"
+
+
+def test_a_collection_while_a_new_share_is_taken_keeps_the_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Review S4 N2: the new share is counted before the hold object is allocated, so a
+    # collection that finalizes the only other (dropped) holder right then cannot unlock.
+    database = _database(tmp_path)
+    initialize = instance_module.StoreInstanceHold.__init__
+
+    def collect_first(self: Any, *args: Any) -> None:
+        gc.collect()
+        initialize(self, *args)
+
+    # No automatic collection may free the dropped holder before the new share is taken.
+    gc.disable()
+    try:
+        dropped = hold_store_instance(database)
+        cycle: list[object] = [dropped]
+        cycle.append(cycle)  # only a collection frees it
+        gone = weakref.ref(dropped)
+        del dropped, cycle
+        monkeypatch.setattr(instance_module.StoreInstanceHold, "__init__", collect_first)
+        fresh = hold_store_instance(database)
+    finally:
+        gc.enable()
+    assert gone() is None, "the dropped holder was collected inside the new share"
+    assert fresh.held and _probe(database) == "conflict"
+    fresh.release()
+    assert _probe(database) == "held"
+
+
+def test_a_released_hold_is_not_reused_while_another_holder_keeps_the_lock(
+    tmp_path: Path,
+) -> None:
+    # The N3 reuse check still requires this hold's own share, not only a registered lock.
+    database = _database(tmp_path)
+    first, other = ensure_store_instance(None, database), hold_store_instance(database)
+    first.release()
+    renewed = ensure_store_instance(first, database)
+    assert renewed is not first and renewed.held
+    other.release()
+    assert renewed.held and _probe(database) == "conflict"
+    renewed.release()
+    assert _probe(database) == "held"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="an open file cannot be replaced on Windows")
+def test_a_kept_hold_on_a_replaced_lock_file_is_refused(tmp_path: Path) -> None:
+    # Review S4 N3: a hold reused by a second recovery is checked like every new share.
+    database = _database(tmp_path)
+    hold = ensure_store_instance(None, database)
+    try:
+        replacement = database.parent / "replacement"
+        replacement.write_bytes(b"")
+        os.replace(replacement, database.parent / f"{database.name}{INSTANCE_LOCK_SUFFIX}")
+        with pytest.raises(ServiceInstanceConflictError, match="replaced"):
+            ensure_store_instance(hold, database)
+    finally:
+        hold.release()
+
+
+def test_a_kept_hold_is_checked_against_its_lock_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Review S4 N3 on every platform: reuse asks the same replaced-file question of the
+    # kept descriptor and the lock path (simulated here; Windows cannot replace the file).
+    database = _database(tmp_path)
+    hold = ensure_store_instance(None, database)
+    asked: list[Path] = []
+
+    def replaced(_descriptor: int, path: Path) -> bool:
+        asked.append(path)
+        return False
+
+    try:
+        monkeypatch.setattr(gpu_lease, "_same_file", replaced)
+        with pytest.raises(ServiceInstanceConflictError, match="replaced"):
+            ensure_store_instance(hold, database)
+        assert asked == [database.parent.resolve() / f"{database.name}{INSTANCE_LOCK_SUFFIX}"]
+    finally:
+        monkeypatch.undo()
+        hold.release()
     assert _probe(database) == "held"
 
 
