@@ -180,6 +180,15 @@ The binding chain is sound: `completed` needs a full, uncapped, digest-bound ver
 
 Findings added: F-25 (P1, `verified`) no curation schema for presentation, crop, mask and variant; F-26 (P1, `verified`) no prompt compiler, N058 unimplemented; F-27 (P2, `hypothesis`) place identity is not attestable by the VLM, verdict vocabulary needed; F-28 (P2, `verified`) 8 GB FLUX edit route carries `reference_hard_limit: 0`, so outfit binding and multi-pass are unqualified on the laptop; F-29 (P3, `hypothesis`) generation multi-pass cost on 8 GB.
 
+## 12. PM corrections and user answers (2026-10-15, decision 351)
+
+- **F-10 is partly wrong.** The user has already labelled the count set. The ignored local profiles `configs/**/r3-count-*-run.local.yaml` bind `set_sha256 8bdbd364...`. Fable read only the committed example profile, whose `set_sha256` is zero. Before the set run, re-check that each experiment local profile binds the qualified count report.
+- **Haiku:** 40 per day plus a 200-call set counter (Q1).
+- **Planner:** local first with Haiku escalation, and both trust rates reported (Q2).
+- **Full-flow profile:** on a rented L40S first, H200 later (Q3).
+- **T6 messy pairs:** derived by the PM (Q5).
+- **Conflicts with user decisions:** F-21 (defer the embedding comparison and the two-model memory mode) and F-23 (the reference long-side limit None refuses the two largest KB images) were raised to the user.
+
 ## 10. Checks performed and not run
 
 - Read and cross-checked: all files and lines cited above at HEAD `b3d6fb7d`; image sizes via PIL in the project `.venv` (`-I`); three edit sources viewed.
