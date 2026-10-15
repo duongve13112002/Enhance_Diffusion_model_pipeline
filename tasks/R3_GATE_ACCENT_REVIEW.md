@@ -75,3 +75,40 @@ Scope: `git diff 03dbe611 HEAD` in worktree `r3-gate-accent` (commit `b2995de0`)
 | Secrets / user text / lifecycle | clean; scratch deleted, no process left running |
 
 `not_run`: full suite (worktree rule), Windows/Ubuntu CI, Gemini supplementary pass (later, decision 243).
+
+## Delta re-review (fix round 1)
+
+Reviewer: fresh Sonnet 5.5, read-only (decisions 112, 130, 385; R-239, R-261). Delta `git diff 40b671b8 HEAD` (`auto_reference_negation.py`, `generation_keyword_gate.py`, accent tests, docs, task file). Step 0: delta re-review only; no unknowns.
+
+### Findings from the first review
+
+| Finding | Status | Evidence |
+|---|---|---|
+| F1 (P1) lax spelling check admits `bañ`, `baṇ`, `bà́n`, ... | **Fixed** | Probe (reproduced): `strict_vietnamese_syllable` vs an independently written oracle (explicit 12x5 letter table and own regex, none of the implementation's tables), 400000 random strings over ASCII, the 7 Vietnamese letters, toned letters, 5 tone and 6 foreign combining marks, `ñńḅǹð`, fullwidth, Cyrillic/Greek/dotless-i look-alikes: 0 disagreements. `_TONED_VOWELS` has 60 single-character NFC entries. |
+| F2 (P2) oracle shared the defect | **Fixed** | The test oracle is an explicit letter table; the 34-spelling enumeration (1- and 2-mark insertions, NFC and NFD) holds and is independent of the implementation. |
+| F3 (P3) docs | **Fixed** | `docs/generation-pipeline.md:133` and the `_accent_exempt` docstring state the strict rule and match the code. |
+| F4 (P3) drift-guard cap | **Fixed** | `_LONGEST_SYLLABLE = 8` equals `ngh` + 3 vowels + `ch/nh/ng`; drift test passes. |
+
+### Hunt results
+
+- **Wrongly refused (canonical forms):** probe (reproduced) enumerated 614208 Vietnamese syllables (every onset x 1-3 vowel nucleus x one tone at each vowel position x finals, NFD with canonical mark order): 0 refused. Old-style and new-style tone placement (`hoà`, `hòa`) are both admitted (no placement rule; one tone on a vowel). The 34 real marked `ban`/`non` spellings are admitted in NFC and NFD (test passes).
+- **Wrongly admitted:** none. NFD forms, `ư`/`ơ` with a second mark (`nư̂́n` refused), `ð` and `đ` look-alikes, stacked tone marks, marks on consonants: all refused. No real negation admitted (no P1).
+- **Second caller (`_word_cue`):** probe (reproduced) ran `denial_refusal` on 377460 real Vietnamese syllables (all onsets, 1-2 vowel nuclei, 5 tones, all finals) with the strict predicate and with the lax one patched in: 0 differences, so no real Vietnamese syllable is newly refused (`sẹm sìn nỉe` stay unrefused). Stray-mark foreign negators refuse (4 new tests pass).
+- **Properties:** `--hypothesis-profile=explore`, accent properties: 2 passed.
+
+### New finding
+
+| # | Sev | Where | Input / observed vs expected | Evidence | Minimal fix |
+|---|---|---|---|---|---|
+| N1 | P3 (fail-closed over-refusal, no wrong pass) | `auto_reference_negation.py:220-232` (`strict_vietnamese_syllable`, via `_folded` NFC) | `"bá̆n"` (a, acute, breve in that order; also `"bá̂n"`): observed `denial_refusal` = `negation_cue`, strict False; expected admitted like `bắn` (`"bắn"` is admitted). A grave/acute/tilde/hook mark before a breve or circumflex has the same canonical class (230), so NFC does not reorder it and leaves a stray combining mark. The lax predicate admitted it. Very rare input (composed or quality-mark-first is normal). | reproduced | Put quality marks before tone marks (reorder in NFD) before NFC inside `strict_vietnamese_syllable`; or keep as a documented residual. |
+
+### Evidence
+
+- Three gate test files once through the limiter (`-n 2`, `-o pythonpath=<worktree>/src`, basetemp under `.tmp/r3-review2/pt`): **1083 passed** (matches the fix report).
+- Mutants (scratch copy, accent file, 2 of 2): X1 `ñ` added to `_VIETNAMESE_NON_ASCII` (killed by the `bañ` row); X2 `_TONE_MARKS` added to the inventory (killed, 8 failures).
+- Regression in the changed lines: none. `ruff`/`mypy`/docs not rerun (author ran them once on these bytes, decision 111).
+- `not_run`: full suite (worktree rule), CI, Gemini pass.
+
+### Verdict: ACCEPT
+
+F1-F4 fixed, no admission of a real negation, no real Vietnamese syllable newly refused. N1 is P3 (fail-closed) and does not block; the PM may record it as a residual.
