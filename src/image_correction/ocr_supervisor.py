@@ -594,10 +594,13 @@ class OcrSupervisor:
                 self._lease = None
         elif self._lease is not None:
             evidence.lease_released = False
+        # A child that never finished its handshake owns no resident model and cannot report an
+        # allocator: its proven exit is the release (otherwise a refused start, for example
+        # resource_unavailable, would surface as cleanup_failed and strand the service).
         if self._stranded or any(
             release.allocator_bytes != 0 or release.reserved_bytes < 0
-            for release in evidence.releases
-            if self._settings.resources.device == "cuda"
+            for child, release in zip(children, evidence.releases, strict=True)
+            if self._settings.resources.device == "cuda" and child.worker_pid is not None
         ):
             raise OcrError("cleanup_failed")
         return evidence

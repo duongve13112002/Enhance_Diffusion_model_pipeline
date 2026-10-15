@@ -1743,7 +1743,6 @@ PINS: tuple[Exemption, ...] = (
             "config.LocalEditorSettings.weellm_cache_to_ram",
             "config.ManagedEmbeddingApiSettings.server_workers",
             "config.ManagedServiceApiSettings.server_workers",
-            "config.OcrApiSettings.server_workers",
             "config.RetrievalSettings.backend_extension_policy",
             "config.RetrievalSettings.transport_retries",
             "config.SegmentationSettings.local_files_only",

@@ -180,6 +180,7 @@ class Doubles:
                 "sam3": self._verify,
                 "editor_local": self._verify,
                 "vlm_qwen_gguf": self._verify,
+                "ocr_reader": self._verify,
             },
             lease_probe=self._lease,
         )
@@ -573,9 +574,15 @@ def test_a_group_with_no_verifier_or_no_configuration_is_refused(project_tmp: Pa
 def test_the_group_verifiers_are_the_shared_ones_not_copies() -> None:
     from image_correction.sam3_artifacts import verify_sam3_snapshot
 
-    assert set(gpu_preflight.DEFAULT_GROUP_VERIFIERS) == {"sam3", "editor_local", "vlm_qwen_gguf"}
+    assert set(gpu_preflight.DEFAULT_GROUP_VERIFIERS) == {
+        "sam3",
+        "editor_local",
+        "vlm_qwen_gguf",
+        "ocr_reader",
+    }
     source = Path(gpu_preflight.__file__).read_text(encoding="utf-8")
     assert "verify_sam3_snapshot(resolved)" in source and callable(verify_sam3_snapshot)
+    assert "verify_reader_weights(weights, reader_identity(ocr.reader))" in source
     assert "hashlib" not in source  # the preflight never re-implements a digest
 
 
@@ -1026,7 +1033,7 @@ def _fake_run(
     def fake(arguments: list[str], **kwargs: Any) -> Any:
         calls.append(arguments)
         assert kwargs["timeout"] == 3.5 and kwargs["capture_output"] is True
-        assert set(kwargs["env"]) <= {"PATH", "SystemRoot", "SYSTEMROOT", "LD_LIBRARY_PATH"}
+        assert set(kwargs["env"]) <= set(gpu_preflight.SMI_ENVIRONMENT_NAMES)
         query = next(item for item in arguments if item.startswith("--query"))
         return SimpleNamespace(returncode=returncode, stdout=stdout_by_query[query])
 
@@ -1051,6 +1058,19 @@ def test_query_nvidia_smi_uses_only_the_two_read_only_queries(
         "--query-compute-apps=gpu_uuid,pid,process_name",
     ]
     assert all(call[2] == "--format=csv,noheader,nounits" and len(call) == 3 for call in calls)
+
+
+def test_nvidia_smi_environment_forwards_program_files_and_nothing_secret(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Without ProgramFiles the Windows nvidia-smi cannot initialise NVML (exit 255).
+    monkeypatch.setenv("ProgramFiles", "C:\\Program Files")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "dummy-not-forwarded")
+    monkeypatch.setenv("GEMINI_API_KEY", "dummy-not-forwarded")
+    environment = gpu_preflight._smi_environment()
+    assert environment["ProgramFiles"] == "C:\\Program Files"
+    assert "ANTHROPIC_API_KEY" not in environment and "GEMINI_API_KEY" not in environment
+    assert set(environment) <= set(gpu_preflight.SMI_ENVIRONMENT_NAMES)
 
 
 def test_query_nvidia_smi_keeps_a_process_path_with_a_comma_whole(
@@ -1093,6 +1113,7 @@ def test_query_nvidia_smi_failures_are_named_not_crashes(
 EDITOR_PROFILE = "configs/services/editor-sdxl.example.yaml"
 VLM_PROFILE = "configs/services/vlm.example.yaml"
 EXTERNAL_PROFILE = "configs/external-qwen.example.yaml"
+OCR_PROFILE = "configs/services/ocr-surya-dev-8gb.example.yaml"
 
 # Every local-GPU run kind: the tracked runtime profiles and groups its entry point binds.
 LOCAL_GPU_RUNS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
@@ -1103,6 +1124,7 @@ LOCAL_GPU_RUNS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "wp13_qwen_live": ((VLM_PROFILE,), ("vlm_qwen_gguf",)),
     "wp8_editor_comparison": ((SAM_PROFILE, EDITOR_PROFILE), ("sam3", "editor_local")),
     "r3_e2e_count_sets": ((EDITOR_PROFILE,), ("editor_local",)),
+    "r3_ocr_readers_live": ((OCR_PROFILE,), ("ocr_reader",)),
 }
 
 

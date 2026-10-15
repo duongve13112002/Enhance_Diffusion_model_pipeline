@@ -7,6 +7,7 @@ import importlib.util
 import io
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -152,3 +153,42 @@ def test_cpu_device_helpers_need_no_torch(core: Any) -> None:
     core.reset_peak(config)
     core.check_peak(config)
     assert core.release_report(config) == {"allocator_bytes": 0, "reserved_bytes": 0}
+
+
+def _fake_cuda_torch(*, allocated_before_clear: int, with_clear: bool = True) -> Any:
+    """Labelled test double of the torch calls ``release_report`` makes; not live inference."""
+    state: dict[str, Any] = {"allocated": allocated_before_clear, "calls": []}
+
+    def clear() -> None:
+        state["calls"].append("clear_cublas_workspaces")
+        state["allocated"] = 0
+
+    cuda = SimpleNamespace(
+        synchronize=lambda gpu: state["calls"].append("synchronize"),
+        empty_cache=lambda: state["calls"].append("empty_cache"),
+        memory_allocated=lambda gpu: state["allocated"],
+        memory_reserved=lambda gpu: 0,
+    )
+    private = (
+        SimpleNamespace(_cuda_clearCublasWorkspaces=clear) if with_clear else SimpleNamespace()
+    )
+    return SimpleNamespace(cuda=cuda, _C=private), state
+
+
+def test_cuda_release_report_clears_the_cublas_workspace_before_measuring(
+    core: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake, state = _fake_cuda_torch(allocated_before_clear=33554432)
+    monkeypatch.setitem(sys.modules, "torch", fake)
+    report = core.release_report(init(device="cuda", gpu_id=0, cap_bytes=1))
+    assert report == {"allocator_bytes": 0, "reserved_bytes": 0}
+    assert state["calls"] == ["synchronize", "clear_cublas_workspaces", "empty_cache"]
+
+
+def test_cuda_release_report_still_reports_a_real_leak(
+    core: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake, _state = _fake_cuda_torch(allocated_before_clear=5, with_clear=False)
+    monkeypatch.setitem(sys.modules, "torch", fake)
+    report = core.release_report(init(device="cuda", gpu_id=0, cap_bytes=1))
+    assert report["allocator_bytes"] == 5

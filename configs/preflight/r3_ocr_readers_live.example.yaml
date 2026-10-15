@@ -1,0 +1,25 @@
+# R3-OCR-READERS O4 (decisions 363(2), 364, 371; R-254, R-255, R-261 T7, R-262): preflight profile
+# for the r3_ocr_readers_live run. Field documentation: configs/preflight/sam_count_dump.example.yaml.
+# Copy per run to configs/preflight/<name>.local.yaml (git-ignored) with the reader's runtime
+# profile and a fresh output directory; the entry point refuses a profile whose runtime_profiles,
+# outputs or gpu_ids differ from its run (scripts/r3_ocr/ocr_live_round.py). The vlm reader lists
+# its OCR profile and the managed Qwen runtime profile, and adds the vlm_qwen_gguf group.
+#   python scripts/gpu_preflight.py --project-root . --run r3_ocr_readers_live --profile configs/preflight/r3_ocr_readers_live.example.yaml
+schema: gpu-preflight-profile/1
+enabled: true
+run_kind: r3_ocr_readers_live
+runtime_profiles:
+  - configs/services/ocr-surya-dev-8gb.example.yaml
+artifact_groups:
+  - ocr_reader
+artifact_check: full
+outputs:
+  - runs/r3-ocr-readers/surya-gpu
+required_credentials: []
+gpu:
+  gpu_ids: [0]
+  lease_directory: .tmp/gpu-leases
+  nvidia_smi: required
+  nvidia_smi_timeout_seconds: 10.0
+  max_used_memory_mib: 1024
+  allowed_resident_processes: []

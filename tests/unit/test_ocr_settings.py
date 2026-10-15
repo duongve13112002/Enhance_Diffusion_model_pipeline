@@ -64,6 +64,21 @@ def test_every_committed_profile_loads_through_the_owned_loader(name: str) -> No
     assert settings.admission_ram_bytes() <= settings.resources.ram_budget_bytes
 
 
+@pytest.mark.parametrize("name", PROFILES)
+@pytest.mark.parametrize("value", [1, 2])
+def test_a_profile_that_still_carries_server_workers_is_refused_by_name(
+    name: str, value: int
+) -> None:
+    # One front process owns the queue and the leases (safety-bound, LISTENER_SERVER_WORKERS);
+    # capacity comes from replicas, so the old key is refused whatever its value.
+    assert "server_workers" not in config_module.OcrApiSettings.model_fields
+    raw = raw_profile(name)
+    raw["api"]["server_workers"] = value
+    with pytest.raises(ValidationError, match="Extra inputs") as refusal:
+        OcrSettings.model_validate(raw)
+    assert "server_workers" in str(refusal.value)
+
+
 def test_structural_view_is_not_accepted_at_composition() -> None:
     resolved = load_ocr_service_settings(ROOT / "configs/services/ocr.example.yaml", ROOT)
     structural = resolved.settings.ocr.model_dump(mode="python")  # type: ignore[union-attr]
@@ -167,7 +182,6 @@ def test_worker_frame_limit_is_bounded_by_the_protocol_only() -> None:
         {"worker_close_timeout_seconds": 600.0},
         {"api__cleanup_timeout_seconds": 600.0},
         {"api__server_graceful_shutdown_seconds": 1},
-        {"api__server_workers": 2},
         {"api__max_concurrent_requests": 1},
     ],
 )

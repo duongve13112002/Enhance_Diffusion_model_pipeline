@@ -311,9 +311,13 @@ def test_failed_start_releases_the_lease(tmp_path: Path, mode: Any, cuda_free: N
     async def scenario() -> None:
         manager = RecordingManager([])
         supervisor = gpu_supervisor(tmp_path, manager)
-        with pytest.raises(OcrError):
+        with pytest.raises(OcrError) as caught:
             await supervisor.start()
+        # The refusal itself surfaces (measured on the 8 GB laptop: a resource_unavailable start
+        # was reported as cleanup_failed and stranded the service); the exit proves the release.
+        assert caught.value.code == "setup_refused"
         assert manager.events == ["acquire", "release"]
+        assert supervisor.snapshot()["state"] == "idle"
 
     asyncio.run(scenario())
 

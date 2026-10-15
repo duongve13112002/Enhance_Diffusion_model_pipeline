@@ -159,6 +159,12 @@ def release_report(config: dict[str, Any]) -> dict[str, int]:
     import torch
 
     torch.cuda.synchronize(config["gpu_id"])
+    # cuBLAS keeps a per-handle workspace inside the caching allocator (32 MiB on the 8 GB
+    # RTX 5070 laptop, torch 2.14 cu130), so any matmul leaves allocated bytes with no model
+    # resident; it is released here so the report measures what the reader still holds.
+    clear_workspaces = getattr(torch._C, "_cuda_clearCublasWorkspaces", None)
+    if clear_workspaces is not None:
+        clear_workspaces()
     torch.cuda.empty_cache()
     return {
         "allocator_bytes": int(torch.cuda.memory_allocated(config["gpu_id"])),

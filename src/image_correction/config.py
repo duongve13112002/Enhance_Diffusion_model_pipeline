@@ -5058,22 +5058,12 @@ class OcrApiSettings(FrozenConfigModel):
     max_response_bytes: StrictInt = Field(ge=1)
     max_concurrent_requests: StrictInt = Field(ge=2)
     cleanup_timeout_seconds: StrictFloat = Field(gt=0.0)
-    # Safety-bound: the one front process owns the admission queue and the GPU leases;
-    # capacity grows by running more replicas (service-info ``replicable``), not workers.
-    server_workers: Literal[1]
     server_backlog: StrictInt = Field(ge=16)
     keep_alive_timeout_seconds: StrictInt = Field(ge=1)
     server_graceful_shutdown_seconds: StrictInt = Field(ge=1)
     access_log_enabled: StrictBool
     proxy_headers_enabled: StrictBool
     server_header_enabled: StrictBool
-
-    @field_validator("server_workers", mode="before")
-    @classmethod
-    def strict_worker_process(cls, value: object) -> object:
-        if type(value) is not int:
-            raise ValueError("OCR requires exactly one integer server process")
-        return value
 
     @model_validator(mode="after")
     def validate_boundary(self) -> OcrApiSettings:

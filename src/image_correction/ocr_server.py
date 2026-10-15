@@ -36,7 +36,7 @@ from .ocr_service import OcrBackend, OcrService
 from .ocr_settings import OcrSettings, load_ocr_service_settings, require_ocr_service_settings
 from .ocr_supervisor import OcrSupervisor
 from .ocr_vlm_reader import vlm_backend_from_settings
-from .owned_service_events import run_listener
+from .owned_service_events import LISTENER_SERVER_WORKERS, run_listener
 from .service_boundary import InboundSecurity, load_inbound_security, wrap_inbound_app
 
 logger = logging.getLogger(__name__)
@@ -334,7 +334,7 @@ def serve(resolved: ResolvedRuntimeSettings) -> None:
         app,
         host=api.bind_host,
         port=api.port,
-        workers=api.server_workers,
+        workers=LISTENER_SERVER_WORKERS,
         backlog=api.server_backlog,
         limit_concurrency=api.max_concurrent_requests + 1,
         timeout_keep_alive=api.keep_alive_timeout_seconds,
