@@ -52,20 +52,24 @@ flowchart LR
 | Agent and skill definitions | `.claude/agents/`, `.claude/skills/` | Worker profiles; `config-audit`, `gpu-live-run`, `handoff-report` |
 | Doc budgets | `tools/agent-workflow/doc_budgets.json` | Character limits checked at session start |
 
-Full flag tables and rollback: [tools README](../tools/agent-workflow/README.md).
+Flags and rollback: [tools README](../tools/agent-workflow/README.md).
 
 ## Guard hooks
 
-The ideas come from an evaluation of ECC (everything-claude-code) and claude-mem. **Neither is installed**; the hooks were re-implemented here with the standard library and no copied code ([tools README](../tools/agent-workflow/README.md#guard-hooks)).
+Standard-library re-implementations of ideas from ECC and claude-mem (**neither installed**); details: [tools README](../tools/agent-workflow/README.md#guard-hooks).
 
 | Hook | Effect |
 |---|---|
-| `process_guard.py` (PreToolUse) | Blocks stopping processes by name or pattern; literal PIDs pass |
-| `ctx_nudge.py` (PostToolUse) | Context nudge at token thresholds and loop warning on repeated identical calls; warns only |
-| `precompact_snapshot.py` (PreCompact) | Appends a mechanical snapshot to the PM continuation note |
-| `session_context.py` (SessionStart) | Re-injects the user agreements and reports documents over budget |
+| `process_guard.py` (PreToolUse) | Blocks process kills by name or pattern; literal PIDs pass |
+| `tool_guard.py` (PreToolUse) | Shell writes only below `.tmp/`, `runs/`; worker Git read-only (merge jobs: merge, add); pytest via `test_slot.py`; no multi-line interpreter code; read-router warnings |
+| `tool_monitor.py` (PostToolUse, Failure) | Harness-error streak: `[tool-broken]`; `[ps-error-hidden]`, `[eol-warning]` |
+| `tool_health.py` (SessionStart) | Bash probe; `reset <Tool>` |
+| `worker_progress.py` (worker PreCompact) | Task-file progress block |
+| `ctx_nudge.py` (PostToolUse) | Token nudge, loop warning (warn only) |
+| `precompact_snapshot.py` (PreCompact) | Snapshot in the PM continuation note |
+| `session_context.py` (SessionStart) | Re-injects agreements; documents over budget |
 
-They are a safety net, not a sandbox.
+`eol_check.py`: line-ending lint (also CI). A safety net, not a sandbox.
 
 ## Hard rules
 

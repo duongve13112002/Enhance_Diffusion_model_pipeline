@@ -249,8 +249,10 @@ SED_EXECUTES = (
     re.compile(r"(^|[;{}\n])\s*[\d$,]*\s*[ew]\b"),  # the `e` and `w` commands
     re.compile(r"s(.).*?\1.*?\1[A-Za-z0-9]*[ew]"),  # the `e` and `w` flags of `s`
 )
-REDIRECT = re.compile(r"^(\*|\d)*[<>]{1,2}&?\S*$")
-BARE_REDIRECT = re.compile(r"^(\*|\d)*[<>]{1,2}$")
+# A redirection word: optional stream prefix (`2`, `*`, `&`), the operator, an optional `|` (bash `>|`), then
+# `&` + stream (a stream copy, not a file) or the target glued to the operator (`>out`, `>"my file"`).
+REDIRECT = re.compile(r"^(?P<fd>[*\d&]*)(?P<op>[<>]{1,2})(?P<clobber>\|?)(?P<rest>.*)$", re.S)
+REDIRECT_PREFIX = re.compile(r"^[*\d&]*[<>]{0,2}$")  # text that a following `<`/`>` extends
 
 
 class Word(str):
@@ -271,6 +273,11 @@ class Heredoc:
         self.delim, self.strip_tabs, self.expand, self.body = delim, strip_tabs, expand, ""
 
 
+class Redirect(NamedTuple):
+    op: str  # `<`, `>` or `>>`
+    target: Word | None  # None: a stream copy (`2>&1`) or an operator without a target
+
+
 class Segment(NamedTuple):
     words: list[Word]
     piped: bool
@@ -279,6 +286,9 @@ class Segment(NamedTuple):
         str
     ]  # `$(...)` and backtick text inside double-quoted strings (they execute)
     here_strings: list[str]  # operands of `<<<`
+    redirects: list[Redirect]  # file redirections, removed from `words`
+    assigned: bool  # PowerShell: the segment was the right-hand side of an assignment (`$x = Get-Content f`)
+    after: str  # the separator before the segment ("" at the start, "(", "|", ";", "&", "{", "}", ")", newline)
 
 
 class Parsed(NamedTuple):
@@ -384,6 +394,7 @@ def _parse(text: str, shell: str, executed: bool = False) -> Parsed:
         bool
     ] = []  # open parentheses; True inside bash `((`, where `<<` is a shift, not a heredoc
     escape = {"bash": "\\", "ps": "`"}.get(shell)
+    after = ""  # separator before the segment being built
 
     def end_word() -> None:
         nonlocal cur, cur_quoted, cur_plain, in_word
@@ -391,19 +402,35 @@ def _parse(text: str, shell: str, executed: bool = False) -> Parsed:
             words.append(Word("".join(cur), cur_quoted, cur_quoted and not cur_plain))
         cur, cur_quoted, cur_plain, in_word = [], False, False, False
 
-    def end_segment(pipe: bool) -> None:
-        nonlocal words, piped, seg_heredocs, seg_subs, seg_regions
+    def end_segment(pipe: bool, sep: str) -> None:
+        nonlocal words, piped, seg_heredocs, seg_subs, seg_regions, after
         end_word()
         if words or seg_heredocs or seg_subs:
-            stripped, here_strings = _strip_redirects(words)
+            stripped, here_strings, redirects = _strip_redirects(words)
+            assigned = False
             if shell == "ps":
-                stripped = _strip_assignments(stripped)
-            segments.append(Segment(stripped, piped, seg_heredocs, seg_subs, here_strings))
+                unassigned = _strip_assignments(stripped)
+                assigned = unassigned is not stripped
+                stripped = unassigned
+            segments.append(
+                Segment(
+                    stripped,
+                    piped,
+                    seg_heredocs,
+                    seg_subs,
+                    here_strings,
+                    redirects,
+                    assigned,
+                    after,
+                )
+            )
             if _is_data_segment(stripped):
                 blank.extend(seg_regions)
             words, piped, seg_heredocs, seg_subs, seg_regions = [], pipe, [], [], []
+            after = sep
         else:
             piped = piped or pipe
+            after = sep if sep not in ("&", "|") or after in ("", "\n") else after
 
     i, n = 0, len(text)
     while i < n:
@@ -458,14 +485,14 @@ def _parse(text: str, shell: str, executed: bool = False) -> Parsed:
                         break
                     nl = text.find("\n", pos)
                     pos = n if nl < 0 else nl + 1
-                after = min(n, end + 2)
+                close = min(n, end + 2)
                 body = text[body_start:end]
                 cur.append(body)
                 cur_quoted = in_word = True
-                seg_regions.append((i, after))
+                seg_regions.append((i, close))
                 if quote == '"':
                     seg_subs += _substitutions(body, "ps")
-                i = after
+                i = close
                 continue
         if shell == "bash" and text.startswith("<<<", i):
             end_word()
@@ -507,8 +534,19 @@ def _parse(text: str, shell: str, executed: bool = False) -> Parsed:
         if c.isspace() and c != "\n":
             end_word()
         elif c == "&" and ((i > 0 and text[i - 1] in "<>") or (i + 1 < n and text[i + 1] == ">")):
+            if text[i - 1 : i] not in ("<", ">") and not REDIRECT_PREFIX.match("".join(cur)):
+                end_word()  # `cmd&>out`: the operator starts a new word
             cur.append(c)
             cur_plain = in_word = True
+        elif c in "<>" and not any(arith):
+            # An unquoted `<`/`>` is an operator, not part of the word before it (`echo hi>out`), except after a
+            # stream prefix (`2>`, `*>`, `&>`) or another operator character (`>>`).
+            if not REDIRECT_PREFIX.match("".join(cur)):
+                end_word()
+            cur.append(c)
+            cur_plain = in_word = True
+        elif c == "|" and shell == "bash" and "".join(cur) in (">", "1>", "2>"):
+            cur.append(c)  # bash `>|out` (write even with noclobber), not a pipe
         elif c in SEPARATORS:
             if shell == "bash" and c == "(":
                 arith.append(
@@ -519,7 +557,7 @@ def _parse(text: str, shell: str, executed: bool = False) -> Parsed:
             is_pipe = c == "|" and not (i + 1 < n and text[i + 1] == "|")
             if c == "|" and not is_pipe:
                 i += 1
-            end_segment(is_pipe)
+            end_segment(is_pipe, c)
             if c == "\n" and pending:
                 pos = i + 1
                 for heredoc in pending:
@@ -535,22 +573,25 @@ def _parse(text: str, shell: str, executed: bool = False) -> Parsed:
             cur.append(c)
             cur_plain = in_word = True
         i += 1
-    end_segment(False)
+    end_segment(False, "")
     return Parsed(segments, _mask(text, blank))
 
 
-def _strip_redirects(words: list[Word]) -> tuple[list[Word], list[str]]:
+def _strip_redirects(words: list[Word]) -> tuple[list[Word], list[str], list[Redirect]]:
+    """Remove redirections from a segment's words; return the words, `<<<` operands and file redirections."""
     out: list[Word] = []
     here_strings: list[str] = []
-    skip = False
+    redirects: list[Redirect] = []
+    pending: str | None = None  # operator of a bare redirection whose target is the next word
     take = False  # the next word is the operand of a bare `<<<`
     for w in words:
         if take:
             here_strings.append(str(w))
             take = False
             continue
-        if skip:
-            skip = False
+        if pending is not None:
+            redirects.append(Redirect(pending, w))
+            pending = None
             continue
         if str(w).startswith("<<<") and (not w.quoted or len(w) > 3):
             if len(w) > 3:
@@ -558,11 +599,21 @@ def _strip_redirects(words: list[Word]) -> tuple[list[Word], list[str]]:
             else:
                 take = True
             continue
-        if not w.quoted and REDIRECT.match(w):
-            skip = bool(BARE_REDIRECT.match(w))
+        match = None if w.literal else REDIRECT.match(w)
+        if match:
+            op, rest = match["op"], match["rest"]
+            if rest.startswith("&") and (rest[1:].isdigit() or rest[1:] in ("", "-")):
+                redirects.append(Redirect(op, None))  # stream copy or close: `2>&1`, `>&-`
+            elif rest:
+                rest = rest[1:] if rest.startswith("&") else rest  # bash `>&file`: both streams
+                redirects.append(Redirect(op, Word(rest, w.quoted, False)))
+            else:
+                pending = op
             continue
         out.append(w)
-    return out, here_strings
+    if pending is not None:  # `>(cmd)` process substitution or a dangling operator
+        redirects.append(Redirect(pending, None))
+    return out, here_strings, redirects
 
 
 def _command_head(words: list[Word]) -> tuple[int | None, bool]:
