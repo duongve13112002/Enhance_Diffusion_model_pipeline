@@ -85,6 +85,9 @@ def test_every_tracked_runtime_profile_declares_the_key() -> None:
         "gpu-host.example.yaml",
         # Generation-jobs HTTP client settings for the driver (R3-CORRECT-HTTP), not a profile.
         "r3-gen-8gb-correction-client.example.yaml",
+        # R3-CONCEPT-RETRIEVAL tool settings: the card runner block and the reranker service.
+        "r3-concept-cards.example.yaml",
+        "reranker.example.yaml",
     }
     # Tool documents name their own schema (a runtime profile declares none): the SAM 3
     # dump/recount settings (R3-SAM-COUNT-SWEEP) and the live-run preflight profiles

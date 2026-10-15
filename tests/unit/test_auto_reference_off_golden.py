@@ -158,7 +158,9 @@ EXPECTED_PROFILE_DIGESTS = {
     # (count_verification block, relative_count_method moved), so all nine pins are recomputed
     # from the merged settings with this test's own procedure (cc3ff20e... is the batch-branch
     # digest, c491946... the policy-branch digest).
-    "configs/dev.yaml": "c851553ea016c4d796339fd36946f944e02bdb3f9927b08fbbb9911b3b303d54",
+    # R3-CONCEPT-RETRIEVAL (decision 372): claude.escalation.roles.concept_card, off
+    # (c851553e... is the pre-change digest).
+    "configs/dev.yaml": "e3a3b157b21163bb1245deee550b885452561c10a3d948520a72cdaad14fe8eb",
     # Re-pinned for R3-H200-PROFILE a2 and its decision-271 follow-up: unqualified Klein and
     # Qwen Images Edit routes, Qwen generation and edit on one SGLang service, reference cap 2
     # (676c0444... is the pre-profile file); R3-FIX-282-A adds count_reading keys, rounds 2,
@@ -177,7 +179,9 @@ EXPECTED_PROFILE_DIGESTS = {
     # pre-change digest).
     # R3-COUNT-ROUTES slice 2a: approved_model_ids and roles.count (7894673d... is the
     # pre-change digest).
-    "configs/linux-h200.yaml": "419f2ecc277489740366e65fa4b51ccbf8402ac4c1cc1899b79c81338e34e62d",
+    # R3-CONCEPT-RETRIEVAL (decision 372): roles.concept_card, off (419f2ecc... is the
+    # pre-change digest).
+    "configs/linux-h200.yaml": "3fad574aa6bf3ed6315673bf6fef8e77a6148d27d232df0dd781394a2c74bfab",
     # R3-FIX-282-A: count_reading keys, candidate window 1400 s for two rounds, plural cap 128.
     # R3-COUNT-REMOVE: review.automatic_count_removal (69dab9a9... is the pre-change digest).
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (b289d6c6... is the

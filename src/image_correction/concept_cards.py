@@ -78,6 +78,12 @@ AcceptanceRule = Literal["no_folded_collision", "self_retrieval_rank_1"]
 CloudRoute = Literal["haiku_escalation", "none"]
 CardRoute = Literal["local_vlm", "haiku_escalation"]
 CardStatus = Literal["accepted", "failed"]
+# Card settings that meter cloud spend only; ``ConceptCardSettings.digest`` leaves them out.
+_BUDGET_ONLY_FIELDS: Final = (
+    "max_cloud_calls_per_run",
+    "max_cloud_calls_per_calendar_day",
+    "calendar_day_zone",
+)
 
 # Protocol-bound rejection and failure reasons.
 REJECT_FOLDED_COLLISION: Final = "folded_collision"
@@ -216,7 +222,13 @@ class ConceptCardSettings(BaseModel):
         return hashlib.sha256(self.prompt_text.encode("utf-8")).hexdigest()
 
     def digest(self) -> str:
-        payload = self.model_dump(mode="json")
+        """Binds stored cards to every setting that shapes their content.
+
+        The cloud call caps and their calendar zone only meter spend, so a day-only cap change
+        (decision 372) does not orphan cards generated under the same content settings.
+        """
+
+        payload = self.model_dump(mode="json", exclude=set(_BUDGET_ONLY_FIELDS))
         payload["rights_class_uses"] = {
             name: sorted(item.value for item in uses)
             for name, uses in sorted(self.rights_class_uses.items())

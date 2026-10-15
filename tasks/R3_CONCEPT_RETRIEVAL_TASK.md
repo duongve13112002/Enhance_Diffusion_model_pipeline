@@ -1,7 +1,7 @@
 # R3-CONCEPT-RETRIEVAL (decisions 359-362; R-258, R-261), high-risk
 
 - **Role:** implementer, Claude Opus 5.5 (`claude-opus-5-5`, Claude Code). Effort: not stated by the brief.
-- **Current status:** Step 0 written; STOP for PM approval and the decision-130 Gemini pre-mortem. No code, config, GPU, download, Haiku or network call yet.
+- **Current status:** the PM's step-15 request is done (import, embed, split, whole-prompt and window baselines for both embedders, `uncovered_script` apart, Haiku run 7 calls). The changes since `3975493e` are uncommitted, with no git writes. Thresholds are not met; see step 19's verdict and the handoff at the end.
 - **Sources read:** `docs/note/R3-automatic-concept-retrieval.md` (all), N059 (all), `docs/retrieval.md`, `tasks/EDITOR_VLM_RULES.md`, LESSONS digest, decisions 340-362, on branch `r3-kb-import-20261015` (`aba8074b`): `reference_retrieval.py` 60-780, `knowledge_text_projection.py` (all), `knowledge_auto_bundles.py` 639-748, `knowledge_production.py` 1490-1587, `configs/dev.yaml` 1535-1723, `gpu_lease.py` symbols; Phase A0 task file steps 12-25 (`.tmp/worktrees/r3-phase-a0`, item e done, its script `scripts/r3_a0/kb_embedding_compare.py` not yet merged). Not read: `docs/knowledge-platform.md` beyond its size, N060 and N029 beyond what note R3 cites (read in batch 1 before code).
 
 ## Step 0
@@ -296,3 +296,204 @@ Loader refuses a manifest hash mismatch, duplicate ids, unknown gold ids, gold/f
       - On a day with room, all 8 calls fit the cap of 25 per run: about USD 0.039 worst case against the 2026-10 credit of USD 100.
       - The plan is day-bound: re-run `plan-escalation` on the day of the run.
     - Tune queries: `.tmp/agy-work/tuneq-g/out/` holds only `positives_real.jsonl`, so the set is incomplete and not imported. Waiting for Gemini to deliver; then `import-queries`, query embed and the mock-g1 baseline.
+15. PM: the tune queries are ready, and the PM committed step 14 as `3975493e` (2026-10-15).
+    - Files: author `tuneq-g1`, 1546 lines (192 real, 850 mock, 80 multi, 40 negation, 384 negatives); Gemini's `counts.json` lists shortfalls (9 six-word overlaps in `exact`/`no_diacritics` from long keywords; `vinh_ha_long` labels bound to `Vinh_ha_long`).
+    - Asked:
+      - import with the screen, reporting every refused or resolved record and every spec rule broken (counts, 6-word overlap, `neg_*` absence, label disjointness), editing nothing;
+      - embed once with both embedders;
+      - the 75/25 cluster split;
+      - the mock-g1 baseline: today's whole-prompt path (`evaluate`) plus my dense and fused window stages, both embedders, with per-slice recall@k, false accept on negatives with Clopper-Pearson bounds, and `uncovered_script` reported apart (decision 370).
+    - Window-stage design (no reranker yet):
+      - per query, `normalize_query` then `word_windows`;
+      - each window goes through the production `score_records_async`, which gives the raw cosine and the lexical rank score per record;
+      - dense stage = concepts ranked by their best window cosine; lexical channel = concepts ranked by their best window lexical score; fused = `rrf_fuse` (k 60, weights 1/1);
+      - the trigram channel is `not_run`: the trigram lexical form is not built in `reference_retrieval`;
+      - acceptance = top-1 among concepts whose best window cosine is at least 0.75. This is labelled provisional, because `decide_concepts` needs the reranker (`reranker_unavailable`);
+      - xling_ja/ko/th are reported under both `exclude` and `keep_flagged`.
+    - **PM, user go (decision 372):** the Haiku card run is allowed, and today (2026-10-15) only the daily ceiling is 80 (40 again from 2026-10-16).
+      - Steps: set it in the ignored profile with a comment; regenerate plan p1; run the 8 calls (task cap 25, USD guard and ledger on); record calls, cost and results; re-run `accept` on the merged cards.
+      - Not yet done: the `concept_card` Claude role and the paid call path are not wired (step 11). They need code and tests first.
+    - Next: an audit script over the spec rules (read-only) → `import-queries --set-id tune-g1` → embed in the background → wire the Haiku route and run it → split → baseline.
+16. Progress (2026-10-15, about 15:00):
+    - **Import:** `tune-g1` holds 1546 queries (sha `4e0de0f6…`), 0 refused, 0 id-resolved (Gemini had already bound `vinh_ha_long` → `Vinh_ha_long`).
+      - Audit (`.tmp/.../query-audit.json`): the counts match the spec per slice and language; multi-concept has 32 with a real concept (≥30) and 18 near pairs (≥15).
+      - Rules broken:
+        - 56 `exact` queries carry the keyword only with a different letter case;
+        - 3 `vi_paraphrase` queries (pr-0124/0125/0136) contain 2 words of the keyword;
+        - 9 six-word description overlaps (pm-0100/0190/0250/0343/0345/0347/0375/0377/0557; Gemini declared them);
+        - pm-0303/0304 were written from the excluded mock `ao_tu_than` and resolve to the real one.
+      - Clean: no `neg_*` query names a base keyword, labels are disjoint, none/gold agree, scripts, lengths and duplicates are fine. Model-only checks are `not_run`.
+    - **Embed:** done for both embedders on CPU (Qwen3 1546 queries in 207.9 s; Gemma 57.3 s).
+    - **Split:** `split s1` with seed 20261015 and fit 0.75 gives 355 clusters, 1142 fit / 404 confirm queries, 405/110 concepts, largest cluster 39.
+    - **Baseline `evaluate`:** running as `baseline-g1-{qwen3,gemma2}`. `--split` takes the `split.json` file.
+    - **Haiku wiring (code, untested so far):**
+      - `concept_card` added to the Claude escalation and call roles, plus `claude.escalation.roles.concept_card` (off) in all 6 committed profiles and the config-effect allowlist. The golden digests in `test_auto_reference_off_golden.py` need re-pinning.
+      - `ConceptCardSettings.digest` now leaves out `max_cloud_calls_per_run`, `max_cloud_calls_per_calendar_day` and `calendar_day_zone`, so a cap change no longer orphans cards. The old `local-q1` manifest digest therefore no longer matches: the local cards must be regenerated (GPU about 1 min), then embed, accept, and plan again.
+      - `build_concept_cards.py run-escalation` checks the plan against the settings, accepted set, prompt and model, re-checks the run and day caps, and reserves each call through `ClaudeStageClient.complete` (escalation ticket per card, trigger `per_request`, USD guard). It writes a merged card set; `accept` reads each row's route.
+    - Next: tests (fake client factory) → ruff/mypy → profiles (card day cap 80, runtime claude on, `concept_card` on, decision-372 comment) → regenerate local cards (new id) → embed → accept → plan → run → accept the merged set → window-stage evaluator.
+17. Progress (2026-10-15, later):
+    - **Baseline (whole prompt, mock-g1 + tune-g1, split s1; today's keyword path plus dense and fused):**
+      - Qwen3 `baseline-g1-qwen3`: recall@1/3/5/10 0.453/0.552/0.623/0.803, MRR 0.569. False accept on negatives 1/393 (CP95 0.0001-0.0120). Wrong accept on positives 0/1153. `no_concept` on positives 1053/1153.
+      - Gemma `baseline-g1b-gemma2`: recall 0.473/0.550/0.580/0.755, MRR 0.573. False accept 28/393 (CP95 0.051-0.096, above the 0.05 target). Wrong accept 12/1153.
+      - Weakest slices: `en_descriptive` (recall@10 0.55 Qwen3 / 0.44 Gemma) and `no_diacritics` (0.75 / 0.68). xling ja/ko/th/zh reach 1.0 with Gemma.
+      - The first Gemma run hit the 10-min background limit; its partial `runs/retrieval-eval/index/baseline-g1-gemma2` stays in place (not deleted) and the rerun used a new id.
+      - The `uncovered_script` slice report is still missing.
+    - **Tests added:**
+      - `test_build_concept_cards.py`: `run-escalation` through the real `ClaudeStageClient` and ledger with a scripted Messages double. Covered: success and refusal rows, merge and manifest, the ledger day count, 7 plan-mismatch refusals, run cap, day cap with today's ledger, duplicate or unknown concept, role off, a later image change keeping the paid rows, an input change. Also the per-row route in `accept` and unknown-route refusal.
+      - `test_concept_cards.py`: the digest ignores the 3 budget fields.
+      - `test_claude_escalation.py`: the `concept_card` switch row, required field, explicit trigger, and off in the committed profiles.
+      - `test_claude_count_route.py`: the label oracle includes `concept_card`.
+      - Golden dev/H200 digests re-pinned.
+      - Gaps found from batches 1-2 and fixed: the config-effect allowlist now reviews `concept_cards`, `concept_decision`, `concept_mentions` and `reranker` as unreachable plus `RerankerProfile` as a skipped root; the VLM-diagnostic sweep skips the card and reranker examples; the 8 GB profile test documents dev's `vlm.roles.concept_cards`.
+    - **Pre-existing failures on HEAD, not this task:** 6 `test_claude_count_route.py` script tests and 1 `test_sam_count_route.py` script test (missing `--preflight-profile`; reproduced on a `git archive HEAD` copy). `test_vlm_diagnostic_config.py` fails on `r3-e2e-collector.example.yaml`.
+    - Focused suites: 3 batches, about 3300 tests; the only failures are the pre-existing ones above.
+18. Haiku card run (decision 372, user go; 2026-10-15):
+    - **Profiles (ignored, canonical root):** card day cap 80 and runtime budget 80/80 for 2026-10-15 only, with comments citing decision 372. **Revert from 2026-10-16:** card day cap 40; runtime 25/15; `concept_card` off; consider `allow_cloud` off.
+    - **Local cards `local-q2`:** `generate` exit 0, 15 parsed / 1 failed. GPU back to 0 MiB of 8151; no llama process left. `embed`, then `accept a1`: 8/16 accepted.
+    - **Plan p1:** 8 calls; ledger 39 today; worst case $0.047723.
+    - **Run 1 → `local-q2-h1`:** stopped after 4 of 8 calls (`ClaudeSetupError`).
+      - Cause, reproduced offline with no network: `Vinh_ha_long/2-4096x2430.jpg` becomes a lossless PNG over the snapshot's 10 MB base64 limit ("Claude normalized image exceeds the snapshot limits").
+      - Nothing was reserved for it. The ledger showed 4 `concept_card` successes in the window, so this was no budget refusal.
+    - **Defect in my runner, fixed:**
+      - `_run_escalation_calls` now builds and binds every planned card first and runs `ClaudeStageClient.prepare(..., escalation=True)` (offline) before the first call.
+      - A changed input refuses the run with 0 calls.
+      - A card the client refuses is written as a failed Haiku row, error `claude:request_refused_before_call` plus the closed message. It is not sent and not reserved, and is listed in `refused_before_call` (manifest and summary). `settled_calls` and `calls` count sent calls only.
+      - `plan-escalation` defers a failed card that already has a Haiku row (`already_escalated`), so a merged set never pays twice.
+      - Tests: preflight before the first call; refused card without a call (ledger count 1); abort after a settled call keeps the paid row; plan skips already-escalated cards. Results: 44 passed, plus the hash-scope tests (132 passed together). ruff check and format clean; mypy clean on changed files (claude_fixtures' 5 errors are pre-existing).
+    - **Plan p2** (on `local-q2-h1/a1`): 4 calls, 3 deferred `already_escalated`; worst case $0.026413.
+    - **Run 2 → `local-q2-h2`:** 3 calls parsed; `Vinh_ha_long` refused before the call.
+    - **Totals:** 7 Haiku calls (cap 8 and task cap 25 respected). Settled $0.003291 + $0.003921 = **$0.007212**; month to date $0.271590 → $0.278803.
+    - **`accept a1` on `local-q2-h2`:** 10/16 accepted (local 8). Haiku cards accepted: `luc_quan_xuan_he_nu`, `luc_quan_da_chien_nam`.
+    - **Finding:** the other Haiku names are correct but lose every name of one language to the acceptance rules:
+      - `cau_vang`: "Golden Bridge", "金桥", "골든 브리지" fail `self_retrieval_rank_1` against a base with many bridge neighbours (`cau_rong`, `cau_tinh_yeu_da_nang`, ...).
+      - `banh_bot_loc`: all names fail the same rule (neighbour `banh_canh_bot_loc`).
+      - `ao_ngu_than_nam`: "Áo ngũ thân" is a genuine folded collision with the `_nu` card.
+      - The bottleneck is the self-retrieval rule on the document side, not the card model. Changing the rules is a PM/user choice; not changed.
+    - **Next:** `uncovered_script` slice; window-stage evaluator for both embedders; mutants on a scratch copy; handoff.
+19. Evaluation stages (2026-10-15, evening):
+    - **`uncovered_script` (decision 370), done:**
+      - `evaluate` takes the required `--uncovered-script-languages` (an explicit empty list is allowed) and `--uncovered-script-source-slice`.
+      - A matching row gets slice `uncovered_script` (plus `source_slice` and `uncovered_script: true`) and stays out of every gated aggregate.
+      - Report key `uncovered_script`: queries, by language, `met` (abstained or no negated concept accepted) with bounds, `no_concept`, `negated_concept_accepted` with bounds and ids.
+      - Tests: rows apart, the language must match the source slice, an empty list, and refusal without the arguments.
+      - Re-scored from cached vectors as `baseline-g1c-{qwen3,gemma2}`, args `zh ja ko th` / `negation`, same split and k (script `.tmp/r3-concept-retrieval/rescore.sh`). Compared with `baseline-g1`/`g1b`, no outcome, accepted id or recall changed for either embedder.
+      - Uncovered slice: 8 queries (ng-0033…0040, 2 each of zh/ja/ko/th), all `no_concept` for both embedders. Met 8/8 (CP95 lower 0.688); negated concept accepted 0/8 (upper 0.312).
+      - Gated (1538 queries):
+        - Qwen3: recall@1/3/5/10 0.454/0.550/0.622/0.802, MRR 0.569. False accept on negatives 1/393 [0.0001, 0.0120]; wrong accept 0/1145 [0, 0.0026]; `no_concept` 1045/1145.
+        - Gemma: recall@1/3/5/10 0.470/0.547/0.577/0.753, MRR 0.570. False accept 28/393 [0.0511, 0.0964] (fails the 0.05 target); wrong accept 12/1145 [0.0061, 0.0169]; `no_concept` 803/1145.
+    - **Window stage, done (both embedders):**
+      - New `scripts/retrieval_eval/window_stage.py`: `WindowSettings`, `plan_windows`, `window_texts` (union of both negation policies = the embed set), `WindowBest` (best cosine and best positive lexical score per concept over windows), `stage_rankings` (dense, lexical, `rrf_fuse` after a per-channel cut), and `accept` (provisional: first ranked concept with best window cosine >= `min_dense_cosine`).
+      - CLI:
+        - `embed` takes the optional window group (`--window-max-words`, `--window-max-unspaced-characters`, `--max-windows-per-prompt`, `--include-whole-prompt true|false`; all or none);
+        - new `evaluate-windows` (same args as `evaluate`, plus the window group, `--uncovered-script-negation`, `--per-channel-limit`, `--rrf-k` and `--rrf-{dense,lexical}-weight`) reports `stages.{dense,lexical,fused}` sections plus window counts, mention refusals and excluded clauses;
+        - a window vector missing from the cache refuses the run before any index or report is written.
+      - Tests for the stage settings:
+        - non-default override: `keep_flagged`, per-channel limit 1, rrf-k 7, lexical weight 0.5; the settings are recorded and the stage tops are cut;
+        - refusals with nothing written: per-channel limit 0, rrf-k 0, dense weight 0, lexical weight inf, policy `drop`, whole prompt `yes`, max windows 0.
+        - Result: `-k evaluate_windows` 10 passed. ruff check and format clean; mypy clean with `MYPYPATH=src` (without it, mypy resolves the installed canonical package and reports `import-untyped`, which is environmental).
+      - Window embed `4/6/256/true`:
+        - Qwen3 done: 63,278 new query vectors in 4170 s on CPU (64,838 query texts in total), identity `4153d130…07f85a`.
+        - Gemma done: 63,292 new vectors in 1198 s (identity `2bfecf55…ecd60`). Qwen3 had 14 more texts cached beforehand (1560 rather than 1546), presumably from development probes; the total is the same 64,838.
+        - Gemma `evaluate-windows` started at 17:05, alongside the Qwen3 one.
+        - **Stopped:** the first `windows-g1-{qwen3,gemma2}-*` runs. After 2 h neither had finished its first policy: each window went through the production `score_records_async` at about 0.2 s per call (pure-Python cosine over 515 records, plus a snapshot hash and an SQLite open per call), so about 105k calls, roughly 6 h per run. I stopped my processes by PID (the loop shells and the orphaned Python children). The partial `runs/retrieval-eval/index/windows-g1-*` directories are kept; the new runs use `windows-g1b-*`.
+        - **Fast path:** new `scripts/retrieval_eval/window_scoring.py`.
+          - `WindowScorer`: NumPy unit rows times record matrix, clamped as in production. Lexical runs the production FTS5 statement (same `lexical_match_expression`, bm25 weights, order and `candidate_limit`) through the profile's `SqliteDriver` on one `ro&immutable` connection, after checking that the file bytes equal `snapshot.database_bytes`; one lexical lookup per unique text.
+          - `ProductionCheck`: required `--production-check-every N` (every N-th sorted unique text, from the first, also goes through `score_records_async`). Every record is compared: raw cosine within `COSINE_PARITY_TOLERANCE` 1e-9 (safety-bound), lexical exactly equal, same record set; any difference refuses the run (exit 2, no report).
+          - Report: `production_check` {every, texts, max difference, tolerance}; settings `window_scoring` and `latency_scope: evaluation_bulk_scoring` (the latency excludes the check time and is not a production latency).
+          - `WindowBest.of(best_cosine, lexical maps)`, with a Hypothesis property test that it equals sequential `add`.
+          - Tests: CLI parity with `--production-check-every 1` (every text, every record); drift refusals (cosine -1e-6, lexical +0.5) and acceptance of 1e-12; refusal of 0; guard tests (snapshot mismatch, sampling, compare, record set, clamp).
+          - Mutants round 4 (`mutants4.out`): 9/10 killed. The clamp mutant survived, so the clamp moved to `clamped_cosines` with a test vector whose self-cosine rounds to 1 + 2**-52. Replay (`mutants4b.out`): no clamp and a -2 lower bound, both killed. Total 11/12 killed (the survivor was fixed).
+          - The `windows-g1b-qwen3-*` run started at 18:49 on the bytes before that refactor, which moved code only and changed no behaviour. The Gemma runs used the final bytes.
+        - Configuration audit, evaluation CLI (step 19; test-only script, all arguments required, no defaults):
+
+          | Value | Path | Validation | Example | Override / refusal test | Class |
+          |---|---|---|---|---|---|
+          | uncovered-script languages and source slice | `evaluate`/`evaluate-windows --uncovered-script-languages`, `--uncovered-script-source-slice` | identifier; empty list allowed | `rescore.sh`, `windows.sh` | empty list and other slice / missing refused | configurable |
+          | window limits | `--window-max-words`, `--window-max-unspaced-characters`, `--max-windows-per-prompt`, `--include-whole-prompt` | positive int; `true`/`false` only; all or none on `embed` | 4/6/256/true | 2/3/64 in tests / 0, `yes`, partial refused | configurable |
+          | negation policy | `--uncovered-script-negation` | `NEGATION_POLICIES` | exclude, keep_flagged | keep_flagged / `drop` refused | configurable |
+          | per-channel cut, RRF k, channel weights | `--per-channel-limit`, `--rrf-k`, `--rrf-{dense,lexical}-weight` | positive int; positive finite float | 20, 60, 1.0/1.0 | 1/7/0.5 / 0, 0, 0, inf refused | configurable |
+          | production check sampling | `--production-check-every` | positive int | 50 | 5 (partial sample) / 0 refused | configurable |
+          | parity tolerance 1e-9 | `window_scoring.COSINE_PARITY_TOLERANCE` | source constant | n/a | 1e-12 accepted / 1e-6 refused | safety-bound (integrity bound of the shortcut) |
+          | labels `numpy_cosine_production_fts_v1`, `evaluation_bulk_scoring`, `provisional_best_window_cosine_floor_top1`, `word_windows_v1`, `rrf_v1`, `uncovered_script` | report constants | n/a | n/a | asserted in CLI tests | protocol-bound |
+          | acceptance floor | profile `auto_bundle.min_dense_cosine` (0.75) | profile model | local eval profiles | 0.9 in test profile | configurable |
+        - **Qwen3 window results** (`windows-g1b-qwen3-{exclude,flagged}`, 18:49-19:05, about 8 min each; windows 4/6/256/true, per-channel 20, RRF k 60, weights 1/1, floor 0.75, split s1, scratch `summarize_windows.py`):
+          - Parity: 1188 / 1291 sampled texts, every record equal, max raw-cosine difference 4.4e-16. Bulk latency per query: mean 0.058 s, p95 0.13 s.
+          - Windows: unique texts 59,393 / 64,544; per query p50 67, p95 99/103, max 238/256. Refusals: exclude `no_mentions` 341; flagged `no_mentions` 282 plus `window_limit_exceeded` 9.
+
+          | gated (1538) | recall@1/3/5/10 | MRR | FA neg (CP95) | wrong accept | no_concept |
+          |---|---|---|---|---|---|
+          | whole prompt (`baseline-g1c`) | .454/.550/.622/.802 | .569 | 1/393 [.0001,.0120] | 0/1145 | 1045 |
+          | dense, exclude | .306/.439/.505/.582 | .411 | 18/393 [.030,.067] | 12 | 938 |
+          | dense, keep_flagged | .326/.464/.535/.612 | .435 | 18/393 [.030,.067] | 12 | 938 |
+          | fused, exclude | .181/.348/.415/.534 | .307 | 18/393 | 15 | 938 |
+          | fused, keep_flagged | .200/.373/.445/.565 | .331 | 18/393 | 15 | 938 |
+          | lexical, exclude | .023/.061/.109/.204 | .077 | 13/393 [.020,.052] | 15 | 960 |
+
+          - Fused versus whole prompt, per outcome: correct rises from 100 to 192 (121 `no_concept` turn correct, 24 correct turn `no_concept`, 5 correct turn wrong); negatives get 15 new false accepts and 2 forbid hits. Lexical (FTS `1/rank` over short windows) is weak and drags the fusion below dense at 1/1 weights.
+          - FA by negative slice (dense): neg_cultural 8/128, neg_near 6/128, neg_generic 4/128. Uncovered slice: 8/8 met, 0/8 negated accepted, in all stages and both policies.
+          - keep_flagged lifts xling ko/th recall@10 from 0 to .81 and ja to .31 with no FA change; under `exclude` those three slices score 0.
+        - **Gemma window results** (`windows-g1b-gemma2-{exclude,flagged}`, 19:06-19:18, same settings as Qwen3; window texts and refusals are identical):
+          - Parity: 1188 / 1291 sampled texts, every record equal, max raw-cosine difference 6.7e-16. Bulk latency per query: mean 0.039/0.040 s, p95 0.089/0.087 s.
+
+          | gated (1538) | recall@1/3/5/10 | MRR | FA neg (CP95) | wrong accept | no_concept |
+          |---|---|---|---|---|---|
+          | whole prompt (`baseline-g1c`) | .470/.547/.577/.753 | .570 | 28/393 [.051,.096] | 12/1145 | 803 |
+          | dense, exclude | .372/.512/.564/.628 | .474 | 232/393 [.548,.632] | 296 | 446 |
+          | dense, keep_flagged | .388/.541/.595/.664 | .498 | 232/393 [.548,.632] | 306 | 419 |
+          | fused, exclude | .204/.378/.485/.587 | .337 | 232/393 | 361 | 446 |
+          | fused, keep_flagged | .221/.407/.517/.623 | .362 | 232/393 | 371 | 419 |
+          | lexical, exclude | .023/.061/.109/.204 | .077 | 184/393 [.426,.511] | 328 | 622 |
+
+          - Cause: Gemma's cosines sit higher than Qwen3's, and short windows clear the shared 0.75 floor far more often (FA by slice, dense: neg_cultural 95/128, neg_near 84/128, neg_generic 53/128). The floor is calibrated on whole prompts and not per embedder; with the window stage it is unusable for Gemma. Fused vs whole prompt: 182 `no_concept` turn correct, but 249 turn wrong and 196 abstentions turn false accepts.
+          - Uncovered slice 8/8 met, 0/8 negated accepted, in all stages and both policies. Cue cost is the same as Qwen3 (265 / 212 positives refused; 78 / 66 of them were correct on the whole prompt).
+        - **Window-stage verdict (mock-g1, both embedders):** no configuration meets note section 5. The best gated result is Qwen3 dense with keep_flagged (recall@10 .612, FA 18/393, upper bound .067 > .05), below the whole-prompt Qwen3 baseline on every metric. Prerequisites before tuning further (PM/user decisions): (1) a per-embedder, per-stage acceptance floor fitted on the 75 % tune split only; (2) lexical weight or channel redesign (FTS rank over 4-word windows adds noise); (3) the cue-scope fix below. Thresholds stay unchanged.
+        - **Cue over-exclusion measured** (existing `generation_keyword_gate.denial_cues`, decision 340, not changed; scratch `probe_cues.py`): 212 positive queries (flagged; 265 under exclude) lose every mention. Most frequent cue matches:
+          - diacritic skeletons: `bàn` 38, `nón` 14, `bán` 6, `bản` 6, `non` 5, `ban` 4, `chả`/`cha` 6, `chua` 15, `bo` 11, `dung` 10, `cho` 10, `mai` 7;
+          - Vietnamese words that contain a negator: `khong` 31 (from "khổng lồ" without diacritics), `thiếu` 6 ("thiếu nữ");
+          - English compounds: "free-reed", "less crowded", "rather than";
+          - genuine attribute negation inside the concept's own clause: `không` 22, `without` 12, `sans` 3, zh 无 (e.g. "không chiết eo" removes the whole clause, and the concept with it).
+          - By slice: generic_single 43, no_diacritics 63, vi_paraphrase 32, negation 23, exact 21. The whole prompt had answered 24 of them correctly.
+          - Cause: clause-level exclusion on a cue table built for the keyword gate. Needed (PM/user decision): diacritic-exact Vietnamese cue matching, word-boundary compounds, and negation scope limited to the negated phrase rather than the clause.
+      - `evaluate` was refactored onto the shared helpers (`_prepare`, `_activate`, `_query_row`, `_sections`, `_report_head`) with the same report shape.
+      - Real-set size at 4 words / 6 characters / 256: 63,379 unique window texts; per query p50 66, p95 102, max 255.
+    - **Defect found and fixed (own batch-2 code, `concept_mentions.word_windows`):** the whole-prompt window was skipped whenever one run spanned the prompt, even when the run was longer than `max_words` / `max_unspaced_characters`. In that case no window covers the prompt, so a single-clause prompt longer than the limit lost its whole-prompt reading.
+      - Bug class: duplicate detection by span coverage instead of window existence.
+      - Fixed for both run kinds; the test that had pinned the wrong behaviour is corrected (6-word and 8-character cases added).
+    - **Finding (existing cue tables, decision 340: no change made):** `denial_cue_spans` matches the ASCII skeletons of foreign negators on accented Vietnamese words: `Nón` → `non`, `bàn` → `ban`. So "Nón lá trên bàn" is excluded as a negated clause (`no_mentions`). The gate lifts some of these by context, but the mention stage reads the raw spans. The real-set cost will be measured as excluded positives in the window run (measured above: 212-265 positives).
+    - **Final checks (final bytes):**
+      - `ruff check`: "All checks passed!"; `ruff format --check`: "8 files already formatted".
+      - mypy `--explicit-package-bases` with `MYPYPATH=src`: "Success: no issues found in 8 source files".
+      - pytest (window_scoring, window_stage, retrieval_eval_cli, concept_mentions): 79 passed.
+      - `window_scoring`/`window_stage` are scripts in no evidence closure; `test_evidence_hash_scopes.py` is unchanged.
+
+## Handoff (2026-10-15, 19:30)
+
+- **Current status:** the PM's step-15 request is complete; the R-261 / note section 5 thresholds are not met (step 19 verdict). Uncommitted in the worktree: the changes from steps 16-19 (`git status`: 22 modified, 4 new).
+- **What was already done:**
+  - `tune-g1` import and audit (step 16);
+  - both embeds, including 4/6/256 windows;
+  - split `s1`;
+  - whole-prompt baselines `baseline-g1c-*`;
+  - window runs `windows-g1b-{qwen3,gemma2}-{exclude,flagged}` with a production parity check;
+  - Haiku cards: 7 calls, $0.007212;
+  - mutants (rounds 1-4, all survivors fixed);
+  - the self-retrieval and cue over-exclusion findings.
+- **What the next agent must do:**
+  - From 2026-10-16, revert the ignored canonical profiles: card day cap 40, runtime 25/15, `concept_card` off; the PM decides on `allow_cloud`.
+  - PM/user decisions needed:
+    - a per-embedder acceptance floor fitted on the fit split;
+    - the lexical channel design or its weight;
+    - the cue scope: diacritic-exact Vietnamese matching, word boundaries, phrase-level negation (decision 340 tables);
+    - the self-retrieval rule for cards;
+    - the `Vinh_ha_long` image above the 10 MB base64 limit.
+  - The reranker stage (`decide_concepts`) is `not_run`.
+  - The sealed set is for the PM only, after the thresholds are frozen.
+  - Docs at acceptance: `docs/knowledge-platform.md`, `docs/retrieval.md`, the prompts README registry row.
+- **What must not be repeated:**
+  - per-window production scoring (about 6 h per run; use `window_scoring` with `--production-check-every`);
+  - the embeds (vectors are cached by identity);
+  - the step-16 audit;
+  - the paid calls.
+  - Partial dirs `runs/retrieval-eval/index/{baseline-g1-gemma2,windows-g1-*}` are stopped-run evidence, not results.
+- **Pre-existing failures (not this task):** 6 `test_claude_count_route.py` and 1 `test_sam_count_route.py` script tests; `test_vlm_diagnostic_config.py` on `r3-e2e-collector.example.yaml`.
+- **Scratch kept:** `.tmp/r3-concept-retrieval/` small scripts, `*.out` logs and `probes/` (cited in 6a and step 11). Removed: mutant copies, `research/` and the canonical-root `.tmp/r3-concept-retrieval-embed`.

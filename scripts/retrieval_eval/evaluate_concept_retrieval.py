@@ -11,6 +11,11 @@ Subcommands:
   scorer are the production ``reference_retrieval`` code, and acceptance is the
   ``knowledge_auto_bundles.resolve_keyword`` rule without its rights gates (top-1 of the
   pool whose raw cosine reaches ``auto_bundle.min_dense_cosine``).
+- ``evaluate-windows``: the same inputs scored per ``word_windows`` mention window, with
+  the dense, lexical and RRF-fused stages of ``window_stage`` and its provisional
+  acceptance (no reranker yet). Windows are scored in bulk by ``window_scoring`` and
+  every ``--production-check-every``-th unique text is compared with the production
+  scorer. ``embed`` with the window arguments fills those vectors.
 - ``leak-check``: word n-grams shared by a reference text file and generated rows.
 
 Every path is resolved and must stay inside the project root; every written file lives
@@ -28,10 +33,11 @@ import json
 import platform
 import sys
 import time
+from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .metrics import (
     clopper_pearson_upper,
@@ -40,6 +46,7 @@ from .metrics import (
     jaccard,
     latency_summary,
     leak_matches,
+    nearest_rank,
     rank_metrics,
     rate_with_bounds,
     split_by_cluster,
@@ -67,6 +74,19 @@ from .store import (
     validate_queries,
     write_bound,
 )
+from .window_stage import (
+    NEGATION_POLICIES,
+    STAGES,
+    WindowBest,
+    WindowSettings,
+    accept,
+    plan_windows,
+    stage_rankings,
+    window_texts,
+)
+
+if TYPE_CHECKING:
+    from .window_scoring import ProductionCheck, WindowScorer
 
 SPLIT_NAME = "split.json"
 REPORT_NAME = "report.json"
@@ -81,6 +101,9 @@ FORBID_HIT = "forbid_hit"
 NO_CONCEPT = "no_concept"
 ABSTAINED = "abstained"
 FALSE_ACCEPT = "false_accept"
+# Protocol-bound slice name of decision 370: negation prompts in the scripts listed by
+# --uncovered-script-languages, reported apart from every gated aggregate.
+UNCOVERED_SCRIPT = "uncovered_script"
 
 
 class EvaluationError(RuntimeError):
@@ -121,6 +144,31 @@ def _positive_float(value: str) -> float:
     if not parsed > 0.0 or parsed == float("inf"):
         raise argparse.ArgumentTypeError("must be a finite positive number")
     return parsed
+
+
+def _boolean(value: str) -> bool:
+    if value not in ("true", "false"):
+        raise argparse.ArgumentTypeError("must be true or false")
+    return value == "true"
+
+
+def _window_settings(arguments: argparse.Namespace) -> WindowSettings | None:
+    """The ``word_windows`` limits, or None when no window argument was given."""
+
+    values = (
+        arguments.window_max_words,
+        arguments.window_max_unspaced_characters,
+        arguments.max_windows_per_prompt,
+        arguments.include_whole_prompt,
+    )
+    if all(value is None for value in values):
+        return None
+    if any(value is None for value in values):
+        raise EvaluationError(
+            "--window-max-words, --window-max-unspaced-characters, --max-windows-per-prompt "
+            "and --include-whole-prompt go together"
+        )
+    return WindowSettings(*values)
 
 
 def _file_sha256(path: Path) -> str:
@@ -274,10 +322,14 @@ def _texts_to_embed(
 
     concepts, _ = _load_base(arguments, root)
     documents = sorted({concept_text(concept, text_projection) for concept in concepts})
+    windows = _window_settings(arguments)
     queries: set[str] = set()
     for directory in arguments.queries:
         loaded, _ = load_queries(root, directory, concepts)
         queries |= {query.text for query in loaded}
+        # Window texts are queries too: same instruction, same score identity.
+        if windows is not None:
+            queries |= window_texts((query.text for query in loaded), windows)
     return sorted(queries), documents
 
 
@@ -535,6 +587,28 @@ def _grouped(
     return {name: summarize(groups[name]) for name in sorted(groups)}
 
 
+def _uncovered_summary(rows: Sequence[Mapping[str, Any]], confidence: float) -> dict[str, Any]:
+    """Decision 370: an uncovered-script query is met when it abstains or accepts no concept
+    it negates; never a gate and never a tuning input."""
+
+    negated = sorted(
+        row["query_id"]
+        for row in rows
+        if row["accepted"] is not None and row["accepted"] in row["forbid"]
+    )
+    languages: dict[str, int] = {}
+    for row in rows:
+        languages[row["language"]] = languages.get(row["language"], 0) + 1
+    return {
+        "queries": len(rows),
+        "by_language": dict(sorted(languages.items())),
+        "met": rate_with_bounds(len(rows) - len(negated), len(rows), confidence),
+        "no_concept": sum(1 for row in rows if row["accepted"] is None),
+        "negated_concept_accepted": rate_with_bounds(len(negated), len(rows), confidence),
+        "negated_concept_accepted_ids": negated,
+    }
+
+
 def _load_split(root: Path, path: Path, base_sha: str, query_sha: str) -> dict[str, Any]:
     split_path = inside(root, path, base=store_root(root) / "splits")
     # Hash the bytes that were parsed, so the report binds exactly the split it used.
@@ -566,20 +640,36 @@ async def _score(
     return scored
 
 
-def command_evaluate(arguments: argparse.Namespace) -> dict[str, Any]:
-    from image_correction.knowledge_auto_bundles import rank_scored_records
-    from image_correction.reference_retrieval import (
-        HybridReferenceRetriever,
-        HybridRetrievalSettings,
-        build_retrieval_snapshot,
-    )
+@dataclass
+class _Scoring:
+    """What both evaluate commands load and bind before any vector is read."""
 
-    from .vectors import read_vector, score_identities
+    root: Path
+    profile: Path
+    knowledge: Any
+    ks: list[int]
+    concepts: tuple[Concept, ...]
+    base_manifest: dict[str, Any]
+    queries: tuple[Query, ...]
+    query_manifest: dict[str, Any]
+    split: dict[str, Any] | None
+    vectors_root: Path
+    report_dir: Path
+    index_dir: Path
+    query_identity: Any
+    document_identity: Any
+    floor: float
+    clusters: Mapping[str, Any]
+    descriptions: Mapping[str, str]
+    uncovered_languages: frozenset[str]
+
+
+def _prepare(arguments: argparse.Namespace) -> _Scoring:
+    from .vectors import score_identities
 
     root = resolve_root(arguments.project_root)
     profile = inside(root, arguments.profile)
     knowledge = _knowledge_settings(root, profile)
-    ks = sorted(set(arguments.k))
     concepts, base_manifest = _load_base(arguments, root)
     queries, query_manifest = load_queries(root, arguments.queries, concepts)
     split = None
@@ -594,120 +684,122 @@ def command_evaluate(arguments: argparse.Namespace) -> dict[str, Any]:
     index_dir = inside(root, store_root(root) / "index" / arguments.run_id, base=store_root(root))
     if report_dir.exists() or index_dir.exists():
         raise EvaluationError(f"run {arguments.run_id} already exists")
-    text_projection = knowledge.retrieval.text_projection
     query_identity, document_identity = score_identities(
-        knowledge.managed_embedding, text_projection
+        knowledge.managed_embedding, knowledge.retrieval.text_projection
     )
-    records = _evaluation_records(concepts, text_projection, vectors_root, document_identity)
-    query_vectors = {
-        query.query_id: read_vector(vectors_root, query_identity, query.text) for query in queries
-    }
+    return _Scoring(
+        root=root,
+        profile=profile,
+        knowledge=knowledge,
+        ks=sorted(set(arguments.k)),
+        concepts=concepts,
+        base_manifest=base_manifest,
+        queries=queries,
+        query_manifest=query_manifest,
+        split=split,
+        vectors_root=vectors_root,
+        report_dir=report_dir,
+        index_dir=index_dir,
+        query_identity=query_identity,
+        document_identity=document_identity,
+        floor=knowledge.auto_bundle.min_dense_cosine,
+        clusters=concept_clusters(concepts, queries),
+        descriptions={concept.concept_id: concept.description for concept in concepts},
+        uncovered_languages=frozenset(arguments.uncovered_script_languages),
+    )
+
+
+def _activate(scoring: _Scoring) -> tuple[Any, Any, Any]:
+    """The production snapshot and scorer over deny-all records of the base."""
+
+    from image_correction.reference_retrieval import (
+        HybridReferenceRetriever,
+        HybridRetrievalSettings,
+        build_retrieval_snapshot,
+    )
+
+    retrieval_settings = scoring.knowledge.retrieval
+    records = _evaluation_records(
+        scoring.concepts,
+        retrieval_settings.text_projection,
+        scoring.vectors_root,
+        scoring.document_identity,
+    )
     retrieval = HybridRetrievalSettings.model_validate(
         {
-            **knowledge.retrieval.model_dump(mode="python"),
-            "snapshot_path": index_dir / SNAPSHOT_NAME,
+            **retrieval_settings.model_dump(mode="python"),
+            "snapshot_path": scoring.index_dir / SNAPSHOT_NAME,
         }
     )
     snapshot = build_retrieval_snapshot(retrieval, records)
     retriever = HybridReferenceRetriever(retrieval)
     retriever.activate(snapshot)
-    scored = asyncio.run(
-        _score(retriever, queries, query_vectors, arguments.query_deadline_seconds)
+    return retrieval, snapshot, retriever
+
+
+def _query_row(
+    scoring: _Scoring,
+    arguments: argparse.Namespace,
+    query: Query,
+    order: Sequence[str],
+    accepted: str | None,
+    accepted_cosine: float | None,
+) -> dict[str, Any]:
+    """The per-query fields both commands share; a gold outside ``order`` has rank None."""
+
+    uncovered = (
+        query.slice == arguments.uncovered_script_source_slice
+        and query.language in scoring.uncovered_languages
     )
-    floor = knowledge.auto_bundle.min_dense_cosine
-    clusters = concept_clusters(concepts, queries)
-    descriptions = {concept.concept_id: concept.description for concept in concepts}
-    rows: list[dict[str, Any]] = []
-    for query, result, latency in scored:
-        ranked = rank_scored_records(result.records)
-        order = [item.record.record_id for item in ranked]
-        pool = [item for item in ranked if item.raw_cosine >= floor]
-        accepted = pool[0].record.record_id if pool else None
-        row: dict[str, Any] = {
-            "query_id": query.query_id,
-            "slice": query.slice,
-            "language": query.language,
-            "style": query.style,
-            "mode": query.mode,
-            "gold": list(query.gold),
-            "optional": list(query.optional),
-            "forbid": list(query.forbid),
-            "side": None if split is None else split["query_side"][query.query_id],
-            "cluster": clusters[min(query.gold)] if query.gold else None,
-            "accepted": accepted,
-            "accepted_raw_cosine": pool[0].raw_cosine if pool else None,
-            "outcome": _outcome(query, accepted),
-            "top": [
-                {
-                    "concept_id": item.record.record_id,
-                    "fusion": item.fusion_score,
-                    "raw_cosine": item.raw_cosine,
-                    "lexical": item.lexical_score,
-                }
-                for item in ranked[: max(ks)]
-            ],
-            "gold_ranks": {gold: order.index(gold) + 1 for gold in query.gold},
-            "latency_seconds": latency,
-        }
-        if query.gold:
-            row.update(rank_metrics(order, query.gold, query.optional, ks))
-            words = folded_words(query.text)
-            row["description_overlap"] = max(
-                jaccard(words, folded_words(descriptions[gold])) for gold in query.gold
-            )
-        rows.append(row)
+    row: dict[str, Any] = {
+        "query_id": query.query_id,
+        "slice": UNCOVERED_SCRIPT if uncovered else query.slice,
+        "source_slice": query.slice,
+        "uncovered_script": uncovered,
+        "language": query.language,
+        "style": query.style,
+        "mode": query.mode,
+        "gold": list(query.gold),
+        "optional": list(query.optional),
+        "forbid": list(query.forbid),
+        "side": None if scoring.split is None else scoring.split["query_side"][query.query_id],
+        "cluster": scoring.clusters[min(query.gold)] if query.gold else None,
+        "accepted": accepted,
+        "accepted_raw_cosine": accepted_cosine,
+        "outcome": _outcome(query, accepted),
+        "gold_ranks": {
+            gold: order.index(gold) + 1 if gold in order else None for gold in query.gold
+        },
+    }
+    if query.gold:
+        row.update(rank_metrics(order, query.gold, query.optional, scoring.ks))
+        words = folded_words(query.text)
+        row["description_overlap"] = max(
+            jaccard(words, folded_words(scoring.descriptions[gold])) for gold in query.gold
+        )
+    return row
+
+
+def _sections(
+    rows: Sequence[Mapping[str, Any]], ks: Sequence[int], arguments: argparse.Namespace
+) -> dict[str, Any]:
+    """Every aggregate of one set of rows (decision 370: uncovered-script rows apart)."""
 
     def summarize(group: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         return _aggregate(group, ks, arguments.confidence, arguments.rate_target)
 
-    overlap = sorted(
-        row["query_id"]
-        for row in rows
-        if row.get("description_overlap", 0.0) >= arguments.overlap_jaccard
-    )
-    report = {
-        "run_id": arguments.run_id,
-        "created_utc": dt.datetime.now(dt.UTC).isoformat(timespec="seconds"),
-        "python": platform.python_version(),
-        "inputs": {
-            "profile": profile.relative_to(root).as_posix(),
-            "profile_sha256": _file_sha256(profile),
-            "base_sha256": base_manifest["sha256"],
-            "queries_sha256": query_manifest["sha256"],
-            "split_sha256": None if split is None else split["file_sha256"],
-            "snapshot_id": snapshot.descriptor.snapshot_id,
-            "records_sha256": snapshot.descriptor.records_sha256,
-            "query_identity": asdict(query_identity),
-            "document_identity": asdict(document_identity),
-        },
-        "settings": {
-            "text_projection": text_projection,
-            "lexical_form": retrieval.lexical_form,
-            "lexical_column_weights": dict(retrieval.lexical_column_weights),
-            "lexical_weight": retrieval.lexical_weight,
-            "dense_weight": retrieval.dense_weight,
-            "min_dense_cosine": floor,
-            "acceptance": "resolve_keyword_top1_without_rights_gates",
-            "ks": ks,
-            "confidence": arguments.confidence,
-            "rate_target": arguments.rate_target,
-            "minimum_trials_for_rate_target": _minimum_trials(
-                arguments.rate_target, arguments.confidence
-            ),
-            "overlap_jaccard": arguments.overlap_jaccard,
-            "query_deadline_seconds": arguments.query_deadline_seconds,
-        },
-        "concepts": {
-            "all": len(concepts),
-            "synthetic": sum(1 for concept in concepts if concept.synthetic_test_data),
-        },
-        "all": summarize(rows),
-        "by_side": _grouped(rows, lambda row: row["side"], summarize),
-        "by_slice": _grouped(rows, lambda row: row["slice"], summarize),
-        "by_language": _grouped(rows, lambda row: row["language"], summarize),
-        "by_mode": _grouped(rows, lambda row: row["mode"], summarize),
+    gated = [row for row in rows if not row["uncovered_script"]]
+    return {
+        "all": summarize(gated),
+        "by_side": _grouped(gated, lambda row: row["side"], summarize),
+        "by_slice": _grouped(gated, lambda row: row["slice"], summarize),
+        "by_language": _grouped(gated, lambda row: row["language"], summarize),
+        "by_mode": _grouped(gated, lambda row: row["mode"], summarize),
+        UNCOVERED_SCRIPT: _uncovered_summary(
+            [row for row in rows if row["uncovered_script"]], arguments.confidence
+        ),
         "by_cluster": _grouped(
-            rows,
+            gated,
             lambda row: row["cluster"],
             lambda group: {
                 "queries": len(group),
@@ -717,15 +809,268 @@ def command_evaluate(arguments: argparse.Namespace) -> dict[str, Any]:
                 else None,
             },
         ),
-        "duplicate_text_groups": duplicate_text_groups(queries),
-        "description_overlap_flagged": overlap,
     }
+
+
+def _report_head(
+    scoring: _Scoring, arguments: argparse.Namespace, retrieval: Any, snapshot: Any
+) -> dict[str, Any]:
+    """Run identity, bound inputs and the settings both commands share."""
+
+    return {
+        "run_id": arguments.run_id,
+        "created_utc": dt.datetime.now(dt.UTC).isoformat(timespec="seconds"),
+        "python": platform.python_version(),
+        "inputs": {
+            "profile": scoring.profile.relative_to(scoring.root).as_posix(),
+            "profile_sha256": _file_sha256(scoring.profile),
+            "base_sha256": scoring.base_manifest["sha256"],
+            "queries_sha256": scoring.query_manifest["sha256"],
+            "split_sha256": None if scoring.split is None else scoring.split["file_sha256"],
+            "snapshot_id": snapshot.descriptor.snapshot_id,
+            "records_sha256": snapshot.descriptor.records_sha256,
+            "query_identity": asdict(scoring.query_identity),
+            "document_identity": asdict(scoring.document_identity),
+        },
+        "settings": {
+            "text_projection": retrieval.text_projection,
+            "lexical_form": retrieval.lexical_form,
+            "lexical_column_weights": dict(retrieval.lexical_column_weights),
+            "lexical_weight": retrieval.lexical_weight,
+            "dense_weight": retrieval.dense_weight,
+            "min_dense_cosine": scoring.floor,
+            "ks": scoring.ks,
+            "confidence": arguments.confidence,
+            "rate_target": arguments.rate_target,
+            "minimum_trials_for_rate_target": _minimum_trials(
+                arguments.rate_target, arguments.confidence
+            ),
+            "overlap_jaccard": arguments.overlap_jaccard,
+            "query_deadline_seconds": arguments.query_deadline_seconds,
+            "uncovered_script_languages": sorted(scoring.uncovered_languages),
+            "uncovered_script_source_slice": arguments.uncovered_script_source_slice,
+        },
+        "concepts": {
+            "all": len(scoring.concepts),
+            "synthetic": sum(1 for concept in scoring.concepts if concept.synthetic_test_data),
+        },
+        "duplicate_text_groups": duplicate_text_groups(scoring.queries),
+    }
+
+
+def _overlap_flagged(rows: Iterable[Mapping[str, Any]], threshold: float) -> list[str]:
+    return sorted(
+        {row["query_id"] for row in rows if row.get("description_overlap", 0.0) >= threshold}
+    )
+
+
+def _write_report(report_dir: Path, report: Mapping[str, Any], rows: Iterable[Any]) -> None:
     _write_new_json(report_dir, REPORT_NAME, report)
     (report_dir / PER_QUERY_NAME).write_text(
         "".join(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n" for row in rows),
         encoding="utf-8",
     )
-    return {"report": str(report_dir / REPORT_NAME), "all": report["all"]}
+
+
+def command_evaluate(arguments: argparse.Namespace) -> dict[str, Any]:
+    from image_correction.knowledge_auto_bundles import rank_scored_records
+
+    from .vectors import read_vector
+
+    scoring = _prepare(arguments)
+    # Every query vector is read before the snapshot exists, so a cache gap writes nothing.
+    query_vectors = {
+        query.query_id: read_vector(scoring.vectors_root, scoring.query_identity, query.text)
+        for query in scoring.queries
+    }
+    retrieval, snapshot, retriever = _activate(scoring)
+    scored = asyncio.run(
+        _score(retriever, scoring.queries, query_vectors, arguments.query_deadline_seconds)
+    )
+    rows: list[dict[str, Any]] = []
+    for query, result, latency in scored:
+        ranked = rank_scored_records(result.records)
+        order = [item.record.record_id for item in ranked]
+        pool = [item for item in ranked if item.raw_cosine >= scoring.floor]
+        accepted = pool[0].record.record_id if pool else None
+        row = _query_row(
+            scoring, arguments, query, order, accepted, pool[0].raw_cosine if pool else None
+        )
+        row["top"] = [
+            {
+                "concept_id": item.record.record_id,
+                "fusion": item.fusion_score,
+                "raw_cosine": item.raw_cosine,
+                "lexical": item.lexical_score,
+            }
+            for item in ranked[: max(scoring.ks)]
+        ]
+        row["latency_seconds"] = latency
+        rows.append(row)
+    report = _report_head(scoring, arguments, retrieval, snapshot)
+    report["settings"]["acceptance"] = "resolve_keyword_top1_without_rights_gates"
+    report.update(_sections(rows, scoring.ks, arguments))
+    report["description_overlap_flagged"] = _overlap_flagged(rows, arguments.overlap_jaccard)
+    _write_report(scoring.report_dir, report, rows)
+    return {"report": str(scoring.report_dir / REPORT_NAME), "all": report["all"]}
+
+
+async def _score_windows(
+    retriever: Any,
+    scorer: WindowScorer,
+    check: ProductionCheck,
+    scoring: _Scoring,
+    plans: Mapping[str, Any],
+    deadline_seconds: float,
+) -> list[tuple[Query, WindowBest, float]]:
+    """Bulk scores per query; each sampled text is also scored by production and compared."""
+
+    from .vectors import read_vector
+
+    sampled = check.sample([w.text for plan in plans.values() for w in plan.windows])
+    scored = []
+    for query in scoring.queries:
+        started = time.perf_counter()
+        texts = [window.text for window in plans[query.query_id].windows]
+        if not texts:
+            scored.append((query, WindowBest.empty(), time.perf_counter() - started))
+            continue
+        vectors = [read_vector(scoring.vectors_root, scoring.query_identity, t) for t in texts]
+        cosines = scorer.cosines(vectors)
+        lexical = [scorer.lexical(text) for text in texts]
+        # The latency covers the bulk scoring only, not the production comparison.
+        checking = 0.0
+        for index, text in enumerate(texts):
+            if text in sampled:
+                sampled.discard(text)
+                check_started = time.perf_counter()
+                result = await retriever.score_records_async(
+                    text, vectors[index], deadline_monotonic=time.monotonic() + deadline_seconds
+                )
+                check.compare(
+                    scorer.record_ids, cosines[index].tolist(), lexical[index], result.records
+                )
+                checking += time.perf_counter() - check_started
+        best_cosine = dict(zip(scorer.record_ids, cosines.max(axis=0).tolist(), strict=True))
+        best = WindowBest.of(best_cosine, lexical)
+        scored.append((query, best, time.perf_counter() - started - checking))
+    if sampled:
+        raise EvaluationError("some sampled window texts were never checked against production")
+    return scored
+
+
+def command_evaluate_windows(arguments: argparse.Namespace) -> dict[str, Any]:
+    """Batch 2 window stages (``window_stage``) with provisional cosine-floor acceptance."""
+
+    from .vectors import read_vector
+    from .window_scoring import WINDOW_SCORING, ProductionCheck, WindowScorer
+
+    scoring = _prepare(arguments)
+    windows = _window_settings(arguments)
+    if windows is None:
+        raise EvaluationError("the window arguments are required")
+    weights = {"dense": arguments.rrf_dense_weight, "lexical": arguments.rrf_lexical_weight}
+    plans = {
+        query.query_id: plan_windows(query.text, windows, arguments.uncovered_script_negation)
+        for query in scoring.queries
+    }
+    # Every window vector must be cached before the snapshot exists (the read is discarded).
+    for text in sorted({window.text for plan in plans.values() for window in plan.windows}):
+        read_vector(scoring.vectors_root, scoring.query_identity, text)
+    retrieval, snapshot, retriever = _activate(scoring)
+    check = ProductionCheck(arguments.production_check_every)
+    with WindowScorer(snapshot, retrieval) as scorer:
+        scored = asyncio.run(
+            _score_windows(
+                retriever, scorer, check, scoring, plans, arguments.query_deadline_seconds
+            )
+        )
+    stage_rows: dict[str, list[dict[str, Any]]] = {stage: [] for stage in STAGES}
+    for query, best, latency in scored:
+        plan = plans[query.query_id]
+        rankings = stage_rankings(
+            best,
+            per_channel_limit=arguments.per_channel_limit,
+            rrf_k=arguments.rrf_k,
+            channel_weights=weights,
+        )
+        for stage in STAGES:
+            order = rankings[stage]
+            accepted = accept(order, best.cosine, scoring.floor)
+            row = _query_row(
+                scoring,
+                arguments,
+                query,
+                order,
+                accepted,
+                None if accepted is None else best.cosine[accepted],
+            )
+            row["stage"] = stage
+            row["top"] = [
+                {
+                    "concept_id": concept,
+                    "best_window_cosine": best.cosine[concept],
+                    "best_window_lexical": best.lexical.get(concept, 0.0),
+                }
+                for concept in order[: max(scoring.ks)]
+            ]
+            row["windows"] = len(plan.windows)
+            row["mention_refusal"] = plan.refusal
+            row["excluded_clauses"] = [clause.reason for clause in plan.excluded]
+            row["latency_seconds"] = latency
+            stage_rows[stage].append(row)
+    counts = [float(len(plan.windows)) for plan in plans.values()]
+    report = _report_head(scoring, arguments, retrieval, snapshot)
+    report["settings"].update(
+        {
+            "acceptance": "provisional_best_window_cosine_floor_top1",
+            "mention_route": "word_windows_v1",
+            "window_scoring": WINDOW_SCORING,
+            # Per query: bulk scoring only; not a production latency.
+            "latency_scope": "evaluation_bulk_scoring",
+            "window_max_words": windows.max_words,
+            "window_max_unspaced_characters": windows.max_unspaced_characters,
+            "max_windows_per_prompt": windows.max_windows,
+            "include_whole_prompt": windows.include_whole_prompt,
+            "uncovered_script_negation": arguments.uncovered_script_negation,
+            "per_channel_limit": arguments.per_channel_limit,
+            "fusion_algorithm": "rrf_v1",
+            "rrf_k": arguments.rrf_k,
+            "rrf_channel_weights": weights,
+        }
+    )
+    report["stages"] = {
+        stage: _sections(stage_rows[stage], scoring.ks, arguments) for stage in STAGES
+    }
+    report["production_check"] = check.summary()
+    report["windows"] = {
+        "per_query": {
+            "p50": nearest_rank(counts, 0.5),
+            "p95": nearest_rank(counts, 0.95),
+            "max": max(counts, default=None),
+        },
+        "unique_texts": len({w.text for plan in plans.values() for w in plan.windows}),
+        "mention_refusals": dict(
+            sorted(Counter(plan.refusal for plan in plans.values() if plan.refusal).items())
+        ),
+        "excluded_clauses": dict(
+            sorted(
+                Counter(
+                    clause.reason for plan in plans.values() for clause in plan.excluded
+                ).items()
+            )
+        ),
+    }
+    report["description_overlap_flagged"] = _overlap_flagged(
+        stage_rows[STAGES[0]], arguments.overlap_jaccard
+    )
+    _write_report(
+        scoring.report_dir, report, (row for stage in STAGES for row in stage_rows[stage])
+    )
+    return {
+        "report": str(scoring.report_dir / REPORT_NAME),
+        "all": {stage: report["stages"][stage]["all"] for stage in STAGES},
+    }
 
 
 def command_leak_check(arguments: argparse.Namespace) -> dict[str, Any]:
@@ -766,6 +1111,34 @@ def command_leak_check(arguments: argparse.Namespace) -> dict[str, Any]:
     return {"leak_check": str(target / "leak.json"), "matches": len(matches)}
 
 
+def _window_arguments(parser: argparse.ArgumentParser, *, required: bool) -> None:
+    parser.add_argument("--window-max-words", type=_positive_int, required=required)
+    parser.add_argument("--window-max-unspaced-characters", type=_positive_int, required=required)
+    parser.add_argument("--max-windows-per-prompt", type=_positive_int, required=required)
+    parser.add_argument("--include-whole-prompt", type=_boolean, required=required)
+
+
+def _scoring_arguments(parser: argparse.ArgumentParser) -> None:
+    _base_arguments(parser)
+    parser.add_argument("--profile", type=Path, required=True)
+    parser.add_argument("--base", type=Path, required=True)
+    parser.add_argument("--queries", type=Path, required=True)
+    parser.add_argument("--vectors-root", type=Path, required=True)
+    parser.add_argument("--run-id", type=_identifier, required=True)
+    sides = parser.add_mutually_exclusive_group(required=True)
+    sides.add_argument("--split", type=Path)
+    sides.add_argument("--no-split", action="store_true")
+    parser.add_argument("--k", type=_positive_int, action="append", required=True)
+    parser.add_argument("--confidence", type=_open_unit_float, required=True)
+    parser.add_argument("--rate-target", type=_open_unit_float, required=True)
+    parser.add_argument("--overlap-jaccard", type=_unit_float, required=True)
+    # Per retrieval call: the whole prompt, or one window.
+    parser.add_argument("--query-deadline-seconds", type=_positive_float, required=True)
+    # Decision 370 (zh ja ko th today); an explicit empty list reports no such slice.
+    parser.add_argument("--uncovered-script-languages", type=_identifier, nargs="*", required=True)
+    parser.add_argument("--uncovered-script-source-slice", type=_identifier, required=True)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
@@ -800,24 +1173,27 @@ def build_parser() -> argparse.ArgumentParser:
     # Optional: a base can be embedded before its queries exist; the cache fills only gaps.
     embed.add_argument("--queries", type=Path, action="append", default=[])
     embed.add_argument("--vectors-root", type=Path, required=True)
+    # Optional as a group: with them, every window text of the queries is embedded too.
+    _window_arguments(embed, required=False)
     embed.set_defaults(handler=command_embed)
 
-    evaluate = commands.add_parser("evaluate", help="score a query set from the cache")
-    _base_arguments(evaluate)
-    evaluate.add_argument("--profile", type=Path, required=True)
-    evaluate.add_argument("--base", type=Path, required=True)
-    evaluate.add_argument("--queries", type=Path, required=True)
-    evaluate.add_argument("--vectors-root", type=Path, required=True)
-    evaluate.add_argument("--run-id", type=_identifier, required=True)
-    sides = evaluate.add_mutually_exclusive_group(required=True)
-    sides.add_argument("--split", type=Path)
-    sides.add_argument("--no-split", action="store_true")
-    evaluate.add_argument("--k", type=_positive_int, action="append", required=True)
-    evaluate.add_argument("--confidence", type=_open_unit_float, required=True)
-    evaluate.add_argument("--rate-target", type=_open_unit_float, required=True)
-    evaluate.add_argument("--overlap-jaccard", type=_unit_float, required=True)
-    evaluate.add_argument("--query-deadline-seconds", type=_positive_float, required=True)
+    evaluate = commands.add_parser("evaluate", help="score whole prompts from the cache")
+    _scoring_arguments(evaluate)
     evaluate.set_defaults(handler=command_evaluate)
+
+    windows = commands.add_parser(
+        "evaluate-windows", help="score word windows from the cache (dense, lexical, fused)"
+    )
+    _scoring_arguments(windows)
+    _window_arguments(windows, required=True)
+    windows.add_argument("--uncovered-script-negation", choices=NEGATION_POLICIES, required=True)
+    windows.add_argument("--per-channel-limit", type=_positive_int, required=True)
+    windows.add_argument("--rrf-k", type=_positive_int, required=True)
+    windows.add_argument("--rrf-dense-weight", type=_positive_float, required=True)
+    windows.add_argument("--rrf-lexical-weight", type=_positive_float, required=True)
+    # Every N-th unique window text (sorted) is also scored by production and compared.
+    windows.add_argument("--production-check-every", type=_positive_int, required=True)
+    windows.set_defaults(handler=command_evaluate_windows)
 
     leak = commands.add_parser("leak-check", help="shared word n-grams with a reference file")
     leak.add_argument("--project-root", type=Path, required=True)

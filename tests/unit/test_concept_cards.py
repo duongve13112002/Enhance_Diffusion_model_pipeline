@@ -149,6 +149,20 @@ def test_non_default_values_reach_the_schema_and_digest() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"max_cloud_calls_per_run": 3},
+        {"max_cloud_calls_per_calendar_day": 80},
+        {"calendar_day_zone": "UTC"},
+    ],
+)
+def test_the_digest_ignores_budget_only_fields(change: dict[str, Any]) -> None:
+    # Decision 372: a one-day cap change must not orphan the cards generated before it.
+    changed = settings(**change)
+    assert changed != settings() and changed.digest() == settings().digest()
+
+
 def test_image_count_is_bounded_by_the_profile() -> None:
     card = settings(max_captions_per_concept=2)
     assert card_image_count(4, card) == 2

@@ -158,6 +158,9 @@ claude:
       # count_verification uses claude.
       count:
         enabled: false
+      # Haiku cards for failed local concept cards (R3-CONCEPT-RETRIEVAL evaluation runner).
+      concept_card:
+        enabled: false
       audit:
         enabled: false
     triggers:

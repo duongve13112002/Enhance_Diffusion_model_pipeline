@@ -313,6 +313,7 @@ SWITCH_ROWS = (
     "roles.prompt_enhancement.enabled",
     "roles.verification.enabled",
     "roles.count.enabled",
+    "roles.concept_card.enabled",
     "triggers.per_request.enabled",
     "triggers.failure_rate_window.enabled",
 )
@@ -446,6 +447,20 @@ def test_audit_and_unknown_roles_are_never_admitted() -> None:
     assert isinstance(escalation, ClaudeEscalationSettings)
     assert all(escalation.allows(role) for role in ROLES)
     assert not escalation.allows("audit") and not escalation.allows("planner_primary")
+    assert not escalation.allows("concept_card")
+
+
+def test_the_concept_card_role_is_required_and_needs_an_explicit_trigger() -> None:
+    # Decision 372: the evaluation runner's Haiku cards are their own escalation role.
+    configured = escalation_settings(roles=("concept_card",), window=False)
+    assert configured.escalation.allows("concept_card")
+    assert not any(configured.escalation.allows(role) for role in ROLES)
+    with pytest.raises(ValidationError, match="explicit trigger"):
+        escalation_settings(roles=("concept_card",), per_request=False, window=False)
+    raw = escalation_raw()
+    del raw["escalation"]["roles"]["concept_card"]
+    with pytest.raises(ValidationError, match="declare every setting explicitly"):
+        ClaudeSettings.model_validate(raw)
 
 
 EXPECTED_DAY_SHARE = {"dev": 15, "linux-h200": 10, "claude-vlm.example": 15}
@@ -462,7 +477,8 @@ def test_committed_profiles_keep_escalation_off(name: str) -> None:
     assert claude is not None
     escalation = claude.escalation
     assert not escalation.enabled and escalation.model_id == "claude-haiku-5-5"
-    assert not any(getattr(escalation.roles, role).enabled for role in (*ROLES, "audit"))
+    roles = (*ROLES, "audit", "concept_card")
+    assert not any(getattr(escalation.roles, role).enabled for role in roles)
     assert not escalation.triggers.per_request.enabled
     assert escalation.triggers.per_request.repair_attempts == 0
     window = escalation.triggers.failure_rate_window

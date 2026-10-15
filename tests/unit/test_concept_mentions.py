@@ -281,7 +281,8 @@ def test_scripts_without_cue_lists_follow_the_profile() -> None:
     assert [clause.reason for clause in excluded.excluded] == [NEGATION_UNVERIFIABLE_SCRIPT]
     flagged = _plan(japanese, uncovered_script_negation="keep_flagged")
     assert flagged.windows and all(window.negation_unverifiable for window in flagged.windows)
-    assert {window.kind for window in flagged.windows} == {"characters"}
+    # Seven characters exceed the limit of 6, so the whole prompt is a window too.
+    assert {window.kind for window in flagged.windows} == {"characters", "whole"}
     korean = _plan("\ud55c\ubcf5 \uc785\uc740", uncovered_script_negation="keep_flagged")
     assert {window.text for window in korean.windows} == {
         "\ud55c\ubcf5",
@@ -301,8 +302,14 @@ def test_whole_prompt_window_needs_no_exclusion_and_the_setting() -> None:
     assert not any(
         window.kind == "whole" for window in _plan("áo dài đỏ, không đội nón lá").windows
     )
-    # A single run already spans the whole prompt, so no duplicate whole window.
-    assert {window.kind for window in _plan("áo dài đỏ trên phố cổ").windows} == {"words"}
+    # A run within the limit already has a window equal to the prompt: no duplicate.
+    assert {window.kind for window in _plan("áo dài đỏ trên").windows} == {"words"}
+    assert {window.kind for window in _plan("水上木偶").windows} == {"characters"}
+    # Longer than the limit, no window spans it, so the whole prompt is read too.
+    long_words = [w for w in _plan("áo dài đỏ trên phố cổ").windows if w.kind == "whole"]
+    assert [(w.text, w.units) for w in long_words] == [("áo dài đỏ trên phố cổ", 6)]
+    long_chars = _plan("水上木偶戏表演吧").windows
+    assert [w.units for w in long_chars if w.kind == "whole"] == [8]
 
 
 @pytest.mark.parametrize(

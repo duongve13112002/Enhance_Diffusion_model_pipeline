@@ -292,7 +292,14 @@ def word_windows(
     if include_whole_prompt and not excluded and stripped:
         low = len(text) - len(text.lstrip())
         whole = (low, low + len(stripped))
-        if any(units[0][0] == whole[0] and units[-1][1] == whole[1] for _, units, _ in planned):
+        # Skip it only when a planned window already equals it: one run spans the prompt
+        # and fits its kind's limit (a longer run has no window of its full length).
+        if any(
+            units[0][0] == whole[0]
+            and units[-1][1] == whole[1]
+            and len(units) <= (max_words if kind == "words" else max_unspaced_characters)
+            for kind, units, _ in planned
+        ):
             whole = None
         else:
             total += 1

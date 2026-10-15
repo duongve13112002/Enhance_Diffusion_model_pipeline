@@ -203,6 +203,11 @@ SKIPPED_ROOTS: tuple[tuple[str, str], ...] = (
     ),
     *((module, _RECORD) for module in _RECORD_MODULES),
     (
+        "reranker.RerankerProfile",
+        "R3-CONCEPT-RETRIEVAL evaluation reranker profile; no served path reaches the module and "
+        "tests/unit/test_reranker.py covers its override and refusal rows",
+    ),
+    (
         "evaluation case manifests (tests/evaluation, runs/)",
         "data fixtures consumed by evaluation tools, not profile settings",
     ),
@@ -227,13 +232,18 @@ _PREFLIGHT = (
     "enforce_preflight; no served path imports it"
 )
 _WP8 = "WP8 evaluation driver (offline suite scoring and live runs); no served path imports it"
+_RETRIEVAL = "R3-CONCEPT-RETRIEVAL evaluation, driven by scripts/retrieval_eval; no served path"
 REVIEWED_UNREACHABLE: tuple[tuple[str, str], ...] = (
     ("api", "Sprint 1 unconfigured discovery app; no serve command or entry point imports it"),
+    ("concept_cards", _RETRIEVAL),
+    ("concept_decision", _RETRIEVAL),
+    ("concept_mentions", _RETRIEVAL),
     ("edit_e2e_service", "R3 end-to-end driver service, imported only by scripts/r3_e2e"),
     ("gpu_preflight", _PREFLIGHT),
     ("gpu_preflight_profile", _PREFLIGHT),
     ("generation_http_client", "HTTP generation client, imported only by scripts/r3_e2e drivers"),
     ("preservation_label_kit", "driven by scripts/preservation_label_round.py (labelling kit)"),
+    ("reranker", "R3-CONCEPT-RETRIEVAL reranker stage; only its tests construct it so far"),
     ("sam_count_dump", _SWEEP),
     ("sam_count_dump_records", _SWEEP),
     ("sam_count_sweep", _SWEEP),
@@ -410,6 +420,7 @@ CONSUMER_MAPPINGS: tuple[ConsumerRow, ...] = (
         "the role switch is read by role name (getattr(self.roles, role)) by the escalation gate",
         (
             "claude_settings.ClaudeEscalationRoles.audit",
+            "claude_settings.ClaudeEscalationRoles.concept_card",
             "claude_settings.ClaudeEscalationRoles.count",
             "claude_settings.ClaudeEscalationRoles.planner",
             "claude_settings.ClaudeEscalationRoles.prompt_enhancement",

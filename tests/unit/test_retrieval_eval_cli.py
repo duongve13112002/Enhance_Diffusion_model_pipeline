@@ -2,12 +2,14 @@
 
 Labelled test doubles: the profile loader returns real ``HybridRetrievalSettings`` and a
 structural embedding-settings namespace; the Qwen backend factory is a scripted double
-whose vectors follow fixed substring rules; the Torch precision baseline is a recorder.
+whose vectors follow fixed substring rules; the Torch precision baseline is a recorder;
+one test moves a production score to prove the window parity check refuses it.
 The store, projection, snapshot, scorer, acceptance and report code are the real ones.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import math
 import struct
@@ -22,7 +24,7 @@ import image_correction.qwen_embedding_backend as qwen_backend
 import image_correction.resources as resources
 from image_correction.concept_decision import vector_cache_path
 from image_correction.managed_embeddings import ManagedEmbeddingBackendResult
-from image_correction.reference_retrieval import HybridRetrievalSettings
+from image_correction.reference_retrieval import HybridReferenceRetriever, HybridRetrievalSettings
 from scripts.retrieval_eval import evaluate_concept_retrieval as cli
 from scripts.retrieval_eval.metrics import clopper_pearson_upper
 from scripts.retrieval_eval.store import store_root
@@ -33,6 +35,7 @@ from scripts.retrieval_eval.vectors import (
     score_identities,
     write_vector,
 )
+from scripts.retrieval_eval.window_stage import STAGES
 from tests.sqlite_support import TEST_SQLITE_POLICY
 from tests.unit.test_retrieval_eval_store import (
     LIMITS,
@@ -221,7 +224,19 @@ def workspace(project_tmp: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, A
     }
 
 
-def _embed(space: dict[str, Any]) -> int:
+WINDOW_ARGUMENTS = (
+    "--window-max-words",
+    "2",
+    "--window-max-unspaced-characters",
+    "3",
+    "--max-windows-per-prompt",
+    "64",
+    "--include-whole-prompt",
+    "true",
+)
+
+
+def _embed(space: dict[str, Any], *extra: str) -> int:
     return cli.main(
         [
             "embed",
@@ -234,14 +249,33 @@ def _embed(space: dict[str, Any]) -> int:
             str(space["queries"]),
             "--vectors-root",
             str(space["vectors"]),
+            *extra,
         ]
     )
 
 
-def _evaluate(space: dict[str, Any], run_id: str, *extra: str) -> int:
+def _evaluate(
+    space: dict[str, Any],
+    run_id: str,
+    *extra: str,
+    uncovered: Sequence[str] | None = ("zh", "ja", "ko", "th"),
+    uncovered_slice: str = "negation",
+    command: str = "evaluate",
+) -> int:
+    # ``uncovered=None`` omits both decision-370 arguments.
+    scope = (
+        []
+        if uncovered is None
+        else [
+            "--uncovered-script-languages",
+            *uncovered,
+            "--uncovered-script-source-slice",
+            uncovered_slice,
+        ]
+    )
     return cli.main(
         [
-            "evaluate",
+            command,
             *space["common"],
             "--profile",
             str(space["profile"]),
@@ -265,9 +299,231 @@ def _evaluate(space: dict[str, Any], run_id: str, *extra: str) -> int:
             "0.5",
             "--query-deadline-seconds",
             "30",
+            *scope,
             *extra,
         ]
     )
+
+
+def _report(space: dict[str, Any], run_id: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    report_dir = store_root(space["root"]) / "reports" / run_id
+    report = json.loads((report_dir / cli.REPORT_NAME).read_text(encoding="utf-8"))
+    lines = (report_dir / cli.PER_QUERY_NAME).read_text("utf-8").splitlines()
+    return report, {row["query_id"]: row for row in map(json.loads, lines)}
+
+
+def test_uncovered_script_rows_are_reported_apart_from_every_gated_aggregate(
+    workspace: dict[str, Any],
+) -> None:
+    assert _embed(workspace) == 0
+    run = _evaluate(workspace, "u1", "--no-split", uncovered=("vi",), uncovered_slice="negatives")
+    assert run == 0
+    report, rows = _report(workspace, "u1")
+    # q3 accepts an unrelated concept (met: nothing negated); q6 accepts the concept it negates.
+    assert {rows[name]["slice"] for name in ("q3", "q6")} == {cli.UNCOVERED_SCRIPT}
+    assert rows["q6"]["source_slice"] == "negatives" and rows["q6"]["uncovered_script"]
+    assert rows["q5"]["slice"] == "negation" and not rows["q5"]["uncovered_script"]
+    apart = report[cli.UNCOVERED_SCRIPT]
+    assert apart["queries"] == 2 and apart["by_language"] == {"vi": 2}
+    assert apart["met"]["count"] == 1 and apart["met"]["trials"] == 2
+    assert apart["negated_concept_accepted_ids"] == ["q6"]
+    assert apart["negated_concept_accepted"]["upper"] == pytest.approx(
+        clopper_pearson_upper(1, 2, 0.95)
+    )
+    assert apart["no_concept"] == 0
+    # No gated aggregate sees them: the negatives slice is gone and nothing false-accepts.
+    assert "negatives" not in report["by_slice"]
+    assert cli.UNCOVERED_SCRIPT not in report["by_slice"]
+    assert report["all"]["false_accept_on_negative"]["trials"] == 0
+    assert report["all"]["forbid_hit"]["trials"] == 1
+    assert report["by_language"]["vi"]["correct_top1"]["trials"] == 5
+    assert report["settings"]["uncovered_script_languages"] == ["vi"]
+    assert report["settings"]["uncovered_script_source_slice"] == "negatives"
+
+
+def test_uncovered_script_language_must_match_the_source_slice(
+    workspace: dict[str, Any],
+) -> None:
+    assert _embed(workspace) == 0
+    # A covered language, and an empty list, leave every row gated.
+    for run_id, languages in (("u2", ("zh",)), ("u3", ())):
+        assert _evaluate(workspace, run_id, "--no-split", uncovered=languages) == 0
+        report, rows = _report(workspace, run_id)
+        assert not any(row["uncovered_script"] for row in rows.values())
+        assert report[cli.UNCOVERED_SCRIPT]["queries"] == 0
+        assert report[cli.UNCOVERED_SCRIPT]["met"]["rate"] is None
+        assert report["all"]["correct_top1"]["trials"] == 5
+
+
+def test_evaluate_refuses_without_the_uncovered_script_arguments(
+    workspace: dict[str, Any],
+) -> None:
+    with pytest.raises(SystemExit) as refused:
+        _evaluate(workspace, "u4", "--no-split", uncovered=None)
+    assert refused.value.code == 2
+    assert not (store_root(workspace["root"]) / "reports").exists()
+
+
+def _evaluate_windows(
+    space: dict[str, Any], run_id: str, *overrides: str, policy: str = "exclude"
+) -> int:
+    # ``overrides`` come last: argparse keeps the last value of a repeated option.
+    return _evaluate(
+        space,
+        run_id,
+        "--no-split",
+        *WINDOW_ARGUMENTS,
+        "--uncovered-script-negation",
+        policy,
+        "--per-channel-limit",
+        "4",
+        "--rrf-k",
+        "60",
+        "--rrf-dense-weight",
+        "1.0",
+        "--rrf-lexical-weight",
+        "1.0",
+        # Every window text is compared with the production scorer.
+        "--production-check-every",
+        "1",
+        *overrides,
+        command="evaluate-windows",
+    )
+
+
+def test_embed_with_window_arguments_adds_every_window_text(
+    workspace: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _embed(workspace) == 0
+    plain = json.loads(capsys.readouterr().out)["query_texts"]
+    assert _embed(workspace, *WINDOW_ARGUMENTS) == 0
+    summary = json.loads(capsys.readouterr().out)
+    # "Một bát phở bò nóng hổi" alone adds 6 one-word and 5 two-word windows.
+    assert summary["query_texts"] >= plain + 11
+    assert summary["embedded"]["query"] == summary["query_texts"] - plain
+    # The window arguments go together.
+    assert _embed(workspace, *WINDOW_ARGUMENTS[:2]) == 2
+
+
+def test_evaluate_windows_scores_stages_and_never_reads_a_negated_clause(
+    workspace: dict[str, Any],
+) -> None:
+    assert _embed(workspace, *WINDOW_ARGUMENTS) == 0
+    assert _evaluate_windows(workspace, "w1") == 0
+    report, _ = _report(workspace, "w1")
+    lines = (store_root(workspace["root"]) / "reports" / "w1" / cli.PER_QUERY_NAME).read_text(
+        "utf-8"
+    )
+    rows = {(row["query_id"], row["stage"]): row for row in map(json.loads, lines.splitlines())}
+    assert len(rows) == 7 * len(STAGES)
+    assert set(report["stages"]) == set(STAGES)
+    for stage in STAGES:
+        # q6 negates its only clause: no window, so nothing is accepted (whole prompt: forbid hit).
+        assert rows[("q6", stage)]["outcome"] == cli.ABSTAINED
+        assert rows[("q6", stage)]["mention_refusal"] == "no_mentions"
+        assert rows[("q6", stage)]["excluded_clauses"] == ["negated_scope_excluded"]
+        # q5 keeps "chỉ có phở bò" and drops "không có phở gà".
+        assert rows[("q5", stage)]["excluded_clauses"] == ["negated_scope_excluded"]
+        assert rows[("q1", stage)]["accepted"] == "pho_bo"
+    assert rows[("q5", "dense")]["outcome"] == cli.CORRECT
+    # Six words: 6 + 5 windows, plus the whole prompt.
+    assert rows[("q1", "dense")]["windows"] == 12
+    assert report["stages"]["dense"]["all"]["forbid_hit"]["count"] == 0
+    # q4 "Nón lá trên bàn" too: the cue tables match "Nón"/"bàn" on the skeletons of the
+    # foreign negators "non"/"ban" (recorded over-exclusion of the existing tables).
+    assert report["windows"]["mention_refusals"] == {"no_mentions": 2}
+    assert rows[("q4", "fused")]["outcome"] == cli.NO_CONCEPT
+    assert report["settings"]["uncovered_script_negation"] == "exclude"
+    assert report["settings"]["rrf_channel_weights"] == {"dense": 1.0, "lexical": 1.0}
+    # Every unique window text agreed with the production scorer.
+    check = report["production_check"]
+    assert check["texts"] == report["windows"]["unique_texts"] > 0
+    assert check["max_raw_cosine_difference"] <= check["tolerance"]
+    assert report["settings"]["window_scoring"] == "numpy_cosine_production_fts_v1"
+
+
+def test_evaluate_windows_applies_non_default_stage_settings(
+    workspace: dict[str, Any],
+) -> None:
+    assert _embed(workspace, *WINDOW_ARGUMENTS) == 0
+    overrides = ("--per-channel-limit", "1", "--rrf-k", "7", "--rrf-lexical-weight", "0.5")
+    assert _evaluate_windows(workspace, "w4", *overrides, policy="keep_flagged") == 0
+    report, _ = _report(workspace, "w4")
+    lines = (store_root(workspace["root"]) / "reports" / "w4" / cli.PER_QUERY_NAME).read_text(
+        "utf-8"
+    )
+    rows = [json.loads(line) for line in lines.splitlines()]
+    settings = report["settings"]
+    assert settings["uncovered_script_negation"] == "keep_flagged"
+    assert (settings["per_channel_limit"], settings["rrf_k"]) == (1, 7)
+    assert settings["rrf_channel_weights"] == {"dense": 1.0, "lexical": 0.5}
+    # One concept per channel: dense ranks one, fusion at most one from each channel.
+    assert max(len(row["top"]) for row in rows if row["stage"] == "dense") == 1
+    assert max(len(row["top"]) for row in rows if row["stage"] == "fused") <= 2
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["--per-channel-limit", "0"],
+        ["--rrf-k", "0"],
+        ["--rrf-dense-weight", "0"],
+        ["--rrf-lexical-weight", "inf"],
+        ["--uncovered-script-negation", "drop"],
+        ["--include-whole-prompt", "yes"],
+        ["--max-windows-per-prompt", "0"],
+        ["--production-check-every", "0"],
+    ],
+)
+def test_evaluate_windows_arguments_are_validated(
+    workspace: dict[str, Any], arguments: list[str]
+) -> None:
+    assert _embed(workspace, *WINDOW_ARGUMENTS) == 0
+    with pytest.raises(SystemExit):
+        _evaluate_windows(workspace, "w5", *arguments)
+    assert not (store_root(workspace["root"]) / "reports" / "w5").exists()
+
+
+@pytest.mark.parametrize(
+    ("field", "drift", "code"),
+    [("raw_cosine", -1e-6, 2), ("lexical_score", 0.5, 2), ("raw_cosine", 1e-12, 0)],
+)
+def test_evaluate_windows_refuses_a_difference_from_the_production_scorer(
+    workspace: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    field: str,
+    drift: float,
+    code: int,
+) -> None:
+    original = HybridReferenceRetriever.score_records_async
+
+    async def drifted(self: Any, *args: Any, **kwargs: Any) -> Any:
+        # Labelled double: the production result with one record's score moved.
+        result = await original(self, *args, **kwargs)
+        first = result.records[0]
+        moved = dataclasses.replace(first, **{field: getattr(first, field) + drift})
+        return dataclasses.replace(result, records=(moved, *result.records[1:]))
+
+    monkeypatch.setattr(HybridReferenceRetriever, "score_records_async", drifted)
+    assert _embed(workspace, *WINDOW_ARGUMENTS) == 0
+    # Sampling every 5th text still reaches the first sorted text.
+    assert _evaluate_windows(workspace, "w6", "--production-check-every", "5") == code
+    assert (store_root(workspace["root"]) / "reports" / "w6").exists() == (code == 0)
+    if code == 0:
+        report, _ = _report(workspace, "w6")
+        assert report["production_check"]["every"] == 5
+        assert 0 < report["production_check"]["texts"] < report["windows"]["unique_texts"]
+
+
+def test_evaluate_windows_refuses_uncached_windows_before_any_output(
+    workspace: dict[str, Any],
+) -> None:
+    assert _embed(workspace) == 0
+    assert _evaluate_windows(workspace, "w2") == 2
+    assert not (store_root(workspace["root"]) / "index" / "w2").exists()
+    assert not (store_root(workspace["root"]) / "reports" / "w2").exists()
+    with pytest.raises(SystemExit):
+        _evaluate(workspace, "w3", "--no-split", command="evaluate-windows")
 
 
 def test_evaluate_refuses_before_the_embed_phase(workspace: dict[str, Any]) -> None:
