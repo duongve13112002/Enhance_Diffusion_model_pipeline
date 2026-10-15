@@ -1217,6 +1217,10 @@ def _keyed_editor_listener(raw: dict[str, Any]) -> None:
             "stage thinking must be off",
         ),
         (_keyed_editor_listener, "keyless loopback"),
+        (
+            lambda raw: raw["editor"]["openai_images_routes"][SDXL].update(transport_retries=1),
+            "Images Edit binding must not retry",
+        ),
     ],
     ids=[
         "automatic-review",
@@ -1227,6 +1231,7 @@ def _keyed_editor_listener(raw: dict[str, Any]) -> None:
         "qwen-service",
         "stage-thinking",
         "keyed-editor-listener",
+        "images-edit-retry",
     ],
 )
 def test_route_profile_validation_refuses_non_selected_b_profiles(

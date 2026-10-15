@@ -861,8 +861,9 @@ def validate_route_profile(
 ) -> None:
     """Refuse a runtime profile that is not this route's selected-B single route.
 
-    Transport retries and the warm pool are already schema-bound to zero/false by the
-    runtime configuration, so they are not re-checked here.
+    The warm pool is already schema-bound to false by the runtime configuration. Images
+    Edit transport retries are a profile value since Batch 5, so the binding must match
+    ``generation.images_edit_retries`` (no Images Edit retry, ever).
     """
 
     runtime = resolved.settings
@@ -891,6 +892,10 @@ def validate_route_profile(
     binding = runtime.editor.openai_images_for_route(route_id)
     _require(binding is not None, f"{route_id} profile has no Images Edit binding")
     assert binding is not None
+    _require(
+        binding.transport_retries == settings.generation.images_edit_retries,
+        f"{route_id} Images Edit binding must not retry (generation.images_edit_retries)",
+    )
     if reference:
         _require(
             route.reference_capability is ReferenceCapability.REQUIRES_REFERENCE_PROFILE

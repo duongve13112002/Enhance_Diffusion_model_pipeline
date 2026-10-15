@@ -62,6 +62,7 @@ from .local_editor import (
 from .paths import resolve_project_path, resolve_project_root
 from .references import EDITOR_INPUT_ROLES
 from .resources import (
+    WeeLLMRamCacheLinkError,
     editor_compute_bytes,
     exact_weellm_dtype,
     tf32_environment,
@@ -934,14 +935,20 @@ def _load_pinned_weellm_pipeline(
             return pipeline_name
 
     device = f"cuda:{config.gpu_id}" if config.device == "cuda" else "cpu"
-    if config.cache_to_ram and not weellm_ram_cache_fits(
-        (
-            config.component_snapshot_path,
-            config.transformer_gguf_path,
-            config.text_encoder_gguf_path,
-        ),
-        config.ram_budget_gb,
-    ):
+    try:
+        cache_fits = not config.cache_to_ram or weellm_ram_cache_fits(
+            (
+                config.component_snapshot_path,
+                config.transformer_gguf_path,
+                config.text_encoder_gguf_path,
+            ),
+            config.ram_budget_gb,
+        )
+    except WeeLLMRamCacheLinkError as error:
+        raise LocalEditorError(
+            "setup_required", "WeeLLM cache_to_ram refuses a linked artifact path."
+        ) from error
+    if not cache_fits:
         raise LocalEditorError("resource_limited", "WeeLLM RAM cache exceeds weellm_ram_budget_gb.")
     with torch_tf32_scope(torch, config.allow_tf32):
         wrapper = NativeInpaintBuilder.from_pretrained(

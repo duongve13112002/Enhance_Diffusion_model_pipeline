@@ -550,6 +550,9 @@ class OpenAIImagesEditConfig(BaseModel):
         # The profile's ``transport_retries``: the SDK's ``max_retries`` (decision 369).
         if type(self.transport_retries) is not int or self.transport_retries < 0:
             raise ValueError("transport_retries must be a non-negative integer")
+        # Safety-bound, as in the profile: an ambiguous paid third-party call is never re-sent.
+        if self.data_boundary == "third_party" and self.transport_retries > 0:
+            raise ValueError("a third-party Images Edit binding cannot set transport_retries")
         if not 1 <= self.source_size_multiple <= 256:
             raise ValueError("source_size_multiple is outside its finite supported range")
         if not math.isfinite(self.reference_max_aspect_error) or not (

@@ -849,6 +849,13 @@ def test_ram_cache_loads_only_when_the_ram_budget_covers_the_shards(
         qwen_editor._load_pinned_qwen21_pipeline(starved)
     assert events["kwargs"] is None
 
+    # A linked artifact is a setup error, refused before loading (mocked link check).
+    monkeypatch.setattr(qwen_editor.os.path, "islink", lambda _path: True)
+    with pytest.raises(LocalEditorError, match="refuses a linked artifact path") as refused:
+        qwen_editor._load_pinned_qwen21_pipeline(covered)
+    assert refused.value.code == "setup_required"
+    assert events["kwargs"] is None
+
 
 @pytest.mark.parametrize(
     ("installed", "version", "code"),

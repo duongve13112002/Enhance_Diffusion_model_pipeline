@@ -525,6 +525,21 @@ def test_configuration_and_evidence_are_explicit_strict_and_identity_bound() -> 
         with pytest.raises(ValidationError):
             config(transport_retries=retries)
     assert config(transport_retries=2).transport_retries == 2
+    paid = evidence(
+        model_variant="operator-declared",
+        data_boundary="third_party",
+        mask_transport=MaskTransport.NONE,
+        reference_support=ReferenceSupport.NONE,
+        max_reference_images=0,
+        canvas_modes=frozenset({CanvasMode.EXPLICIT_SIZE}),
+        mask_empty_full_partial_tested=False,
+        mask_source_canvas_tested=False,
+        observed_reference_images=0,
+    )
+    paid_config = {"capability_evidence": paid, "max_reference_images": 0}
+    assert config(**paid_config, transport_retries=0).transport_retries == 0
+    with pytest.raises(ValidationError, match="third-party Images Edit binding cannot set"):
+        config(**paid_config, transport_retries=1)
     with pytest.raises(ValidationError):
         config(backend_extension_policy="allow")
     with pytest.raises(ValidationError):
@@ -1837,6 +1852,33 @@ def test_official_synchronous_images_transport_forbids_extensions_and_redirects(
     assert "extra_body" not in calls[0] and "extra_query" not in calls[0]
     assert "mask" not in calls[0]
     assert instances[0].closed
+
+
+def test_official_async_images_transport_passes_the_configured_retries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Gemini review G1: the async transport forwards ``transport_retries`` as the SDK's
+    # ``max_retries`` with the same redirect and proxy settings as the sync transport.
+    instances: list[Any] = []
+
+    class FakeAsyncOpenAI:
+        def __init__(self, **kwargs: Any) -> None:
+            self.arguments = kwargs
+            instances.append(self)
+
+    monkeypatch.setattr(openai, "AsyncOpenAI", FakeAsyncOpenAI)
+    monkeypatch.setattr(
+        openai, "DefaultAsyncHttpxClient", lambda **kwargs: SimpleNamespace(arguments=kwargs)
+    )
+    images_module._OfficialAsyncImagesEditTransport(config(transport_retries=3), lambda: SECRET)
+
+    assert instances[0].arguments["max_retries"] == 3
+    assert instances[0].arguments["api_key"] == SECRET
+    assert instances[0].arguments["http_client"].arguments == {
+        "follow_redirects": False,
+        "trust_env": False,
+        "verify": True,
+    }
 
 
 def test_official_images_transports_reject_ambient_sdk_configuration(

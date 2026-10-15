@@ -3329,7 +3329,7 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
     max_prompt_characters: StrictInt = Field(ge=1, le=65_536)
     # Decision 369 (Q3): the OpenAI SDK's ``max_retries`` for each Images Edit call (openai
     # 3.13.0 also retries a timeout, so a slow edit may run again on the service). Committed
-    # profiles state 0 (no retry).
+    # profiles state 0 (no retry); a third-party binding is refused above 0 (safety-bound).
     transport_retries: StrictInt = Field(ge=0)
     backend_extension_policy: Literal["forbid"]
     capability_evidence_path: str
@@ -3542,6 +3542,14 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
             )
         if self.model_variant == "operator-declared" and self.data_boundary != "third_party":
             raise ValueError("a self-hosted Images Edit route must name a catalogued variant")
+        # Safety-bound (Batch 4 Q2, decision 369 review F1): a third-party call is paid and
+        # the SDK re-sends timeouts and 408/409/429/5xx, which are ambiguous outcomes the
+        # editor budget never counts, so it could pay twice. Self-hosted routes stay free.
+        if self.data_boundary == "third_party" and self.transport_retries > 0:
+            raise ValueError(
+                "a third-party Images Edit binding cannot set transport_retries above 0: "
+                "an ambiguous paid call is never re-sent"
+            )
         if self.production_qualification == "live_endpoint" and (
             self.data_boundary != "self_hosted"
         ):

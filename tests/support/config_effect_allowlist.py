@@ -23,6 +23,8 @@ something that no longer exists, or that is no longer needed, fails the test):
   defects awaiting a fix (the ratchet baseline).
 * ``PINS``: keys that are effective but pinned by a single-value ``Literal`` (decision 315 forbids
   pinning a user or deployment choice); an ignored pin is covered by its ``EXEMPTIONS`` row.
+* ``DEFERRALS``: effective keys whose required behaviour is partly deferred to a named step; the
+  row names the site that still holds the deferred behaviour.
 
 Exemption categories (``Exemption.category``):
 
@@ -574,7 +576,8 @@ CONSUMER_MAPPINGS: tuple[ConsumerRow, ...] = (
         "_reference_bindings",
         (
             "settings -> CorrectionPolicy.max_reference_images (generation_correction) -> "
-            "CorrectionPolicy.reference_budget (two hops); a plan above it is refused here"
+            "CorrectionPolicy.reference_budget (two hops); an explicit plan above it is refused "
+            "here (the automatic path is a DEFERRALS row)"
         ),
         ("config.GenerationCorrectionSettings.max_reference_images",),
         "reference_budget",
@@ -1842,6 +1845,39 @@ PINS: tuple[Exemption, ...] = (
             "config.ManagedEmbeddingApiSettings.server_workers",
             "config.RetrievalSettings.backend_extension_policy",
             "config.RetrievalSettings.transport_retries",
+        ),
+    ),
+)
+
+
+@dataclass(frozen=True)
+class Deferral:
+    """An effective key whose required behaviour is partly deferred to a named later step.
+
+    The detector re-checks the row: the key is effective, the task id and decision are real,
+    ``site`` (``file|token``) still holds the deferred behaviour, and the findings note cites
+    the key as deferred with a file:line. When the fix lands the token goes, and the row fails
+    as stale.
+    """
+
+    key: str
+    task: str
+    decision: str
+    site: str
+    reason: str
+
+
+DEFERRALS: tuple[Deferral, ...] = (
+    Deferral(
+        "config.GenerationCorrectionSettings.max_reference_images",
+        DEFAULT_DEFECT_TASK,
+        "369",
+        'auto_references.py|"dropped_by_cap"',
+        (
+            "explicit references above the cap are refused now (support_assembly."
+            "_reference_bindings); automatic references are still trimmed to it "
+            "(dropped_by_cap), and their admission refusal is deferred to after the Phase A "
+            "request-v2 merge (decision 369(3): refuse, never trim)"
         ),
     ),
 )

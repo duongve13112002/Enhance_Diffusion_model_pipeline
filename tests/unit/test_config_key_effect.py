@@ -702,6 +702,38 @@ def test_skipped_roots_are_explained() -> None:
         assert len(reason.strip()) >= MIN_REASON_LENGTH, name
 
 
+def test_deferrals_are_effective_recorded_and_still_pending(analysis: Analysis) -> None:
+    note = FINDINGS_NOTE.read_text(encoding="utf-8").splitlines()
+    source = source_root() / "image_correction"
+    problems = []
+    for row in allow.DEFERRALS:
+        key = analysis.by_ident.get(row.key)
+        if key is None or not analysis.verdicts[key].effective:
+            problems.append(
+                f"{row.key}: not an effective key (an ignored key is an EXEMPTIONS row)"
+            )
+        if not DEFECT_TASK_PATTERN.match(row.task):
+            problems.append(f"{row.key}: deferral needs a task id, got {row.task!r}")
+        if not row.decision.isdigit() or _undecided([row.decision]):
+            problems.append(f"{row.key}: decision {row.decision!r} is not in the index")
+        if len(row.reason.strip()) < MIN_REASON_LENGTH:
+            problems.append(f"{row.key}: reason missing or too short")
+        file, _, token = row.site.partition("|")
+        path = source / file
+        if not file or not token or not path.is_file():
+            problems.append(f"{row.key}: site {row.site!r} is not file|token in src")
+        elif token not in path.read_text(encoding="utf-8"):
+            problems.append(f"{row.key}: {token} left {file}; the deferral landed, remove the row")
+        cited = [
+            line
+            for line in note
+            if f"`{row.key}`" in line and "deferred" in line.lower() and file in line
+        ]
+        if not cited or not LOCATION_PATTERN.search(cited[0]):
+            problems.append(f"{row.key}: the findings note does not cite it as deferred at {file}")
+    assert not problems, "\n".join(problems)
+
+
 def test_findings_note_lists_every_known_defect_with_a_location(analysis: Analysis) -> None:
     note = FINDINGS_NOTE.read_text(encoding="utf-8")
     lines = note.splitlines()
