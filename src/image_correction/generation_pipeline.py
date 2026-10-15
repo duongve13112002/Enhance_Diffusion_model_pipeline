@@ -126,7 +126,6 @@ from image_correction.generation_reference_verification import (
     is_verification_of,
 )
 from image_correction.generation_references import (
-    REFERENCE_VERIFICATION_UNAVAILABLE,
     GenerationReferenceBundle,
     GenerationReferenceRecord,
     frozen_bundle_withheld,
@@ -1024,6 +1023,8 @@ class _CorrectionClaim:
     result_sha256: str
     cap_reasons: tuple[str, ...]
     passed: bool
+    # The digest the correction store itself bound to its delivered image, when it named one.
+    offered_sha256: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1077,17 +1078,21 @@ def _correction_pass_is_bound(facts: _Facts) -> bool:
     """True only for a correction that is a full automatic pass of THIS job's candidate:
     the same selected bytes, the original trusted ledger and the frozen bundle, a delivered
     image digest, and no cap or unverifiable reason (an allowlist: every field must match).
-    A job whose reference verification could not complete is never a pass (decision 286a),
-    so no correction can complete it either; nor can it complete a job capped
-    ``identity_unreferenced`` (P4 on the correction path, decision 355): the correction
-    reuses this ledger and frozen bundle, and judges identity only for sent references."""
+    A job that carries any cap is never a pass (decisions 286a, 344, 355): the correction
+    verified only its own image against this ledger and frozen bundle, so it cannot lift a
+    gap the job recorded (an incomplete batch, an unavailable retrieval or reference
+    verification, an unreferenced identity, an enhancement or timeout cap). The job then ends
+    in the generation verdict's own non-pass state and the correction image competes by
+    label. The delivered image is a different image from the generation candidate, and the
+    correction store's own digest, when it named one, equals it."""
 
     claim = facts.correction
     return (
         claim is not None
-        and REFERENCE_VERIFICATION_UNAVAILABLE not in facts.job_caps
-        and IDENTITY_UNREFERENCED not in facts.job_caps
+        and not facts.job_caps
         and claim.passed
+        and claim.result_sha256 != facts.stored_sha256
+        and claim.offered_sha256 in {None, claim.result_sha256}
         and facts.stored_sha256 is not None
         and claim.source_sha256 == facts.stored_sha256
         and claim.ledger_sha256 == facts.ledger_sha256
@@ -1299,7 +1304,13 @@ def _choose_deliverable(
     if decision.passed and decision.deliverable == "correction" and claim is not None:
         other = _CorrectionImage(
             claim.result_sha256,
-            generation_label_for(label_state, gate_passed=decision.passed),
+            # The gate refuses a capped job; the caps are passed on anyway, so a cap that
+            # reached this call can only ever make the label unverified, never a pass.
+            generation_label_for(
+                label_state,
+                gate_passed=decision.passed,
+                cap_reasons=(*caps, *claim.cap_reasons),
+            ),
             claim.correction_job_id,
         )
     # A wait is a view, not a conclusion: no other image replaces what the reviewer is shown.
@@ -4152,6 +4163,7 @@ class GenerationPipelineService:
             result_sha256=outcome.result_sha256 or "",
             cap_reasons=outcome.cap_reasons,
             passed=outcome.passed,
+            offered_sha256=outcome.delivered_sha256,
         )
 
     async def _run_correction(

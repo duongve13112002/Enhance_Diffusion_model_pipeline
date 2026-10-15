@@ -604,6 +604,38 @@ def test_the_client_refuses_a_label_that_differs_from_the_record_with_equal_reas
     _require_declared(declared, GENERATION_SHA, DeliverableLabel(LABEL_UNVERIFIED, ("why",)))
 
 
+@pytest.mark.parametrize(
+    "header_reasons",
+    [("other",), ("why", "extra"), ("extra", "why"), ("why-not",)],
+    ids=["other_code", "extra_code", "reordered_extra", "near_miss"],
+)
+def test_the_client_refuses_reason_codes_that_differ_from_the_record_at_an_equal_label(
+    header_reasons: tuple[str, ...],
+) -> None:
+    """F3: label and digest agree, only the reason codes differ (mutant R3 survived this)."""
+
+    declared = {
+        "sha256": GENERATION_SHA,
+        **DeliverableLabel(LABEL_UNVERIFIED, ("why", "more")).record(),
+    }
+    label = DeliverableLabel(LABEL_UNVERIFIED, header_reasons)
+    with pytest.raises(GenerationPipelineError) as caught:
+        _require_declared(declared, GENERATION_SHA, label)
+    assert (caught.value.code, caught.value.status) == ("deliverable_label_mismatch", 502)
+    _require_declared(declared, GENERATION_SHA, DeliverableLabel(LABEL_UNVERIFIED, ("why", "more")))
+
+
+def test_the_client_refuses_unmet_ids_that_differ_from_the_record_at_an_equal_label() -> None:
+    declared = {
+        "sha256": GENERATION_SHA,
+        **DeliverableLabel(LABEL_NOT_MET, ("why",), ("req_1", "req_2")).record(),
+    }
+    other = DeliverableLabel(LABEL_NOT_MET, ("why",), ("req_1", "req_3"))
+    with pytest.raises(GenerationPipelineError) as caught:
+        _require_declared(declared, GENERATION_SHA, other)
+    assert caught.value.code == "deliverable_label_mismatch"
+
+
 @pytest.mark.asyncio
 async def test_the_client_checks_the_headers_against_the_bytes_without_a_record(
     tmp_path: Path,

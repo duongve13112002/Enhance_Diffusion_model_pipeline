@@ -39,6 +39,8 @@ from image_correction.config import GenerationCorrectionSettings
 from image_correction.contracts import CorrectionPolicy, CorrectionRequest, ImageSize
 from image_correction.correction_gate import PriorGenerationMaterial
 from image_correction.correction_jobs import (
+    DELIVERABLE_KIND_COMPOSITE,
+    DELIVERABLE_KIND_RAW,
     CorrectionArtifactKind,
     CorrectionJobState,
     CorrectionJobStore,
@@ -76,8 +78,9 @@ _MediaType = Literal["image/png", "image/jpeg", "image/webp"]
 _RESULT_KINDS: Final = frozenset(
     {CorrectionArtifactKind.COMPOSITE_CANDIDATE, CorrectionArtifactKind.RAW_CANDIDATE}
 )
-# Protocol-bound: the ``DurableDeliverable.kind`` values that name one of those artifacts.
-_RESULT_DELIVERABLE_KINDS: Final = frozenset({"raw_candidate", "composite_candidate"})
+# Protocol-bound: the ``DurableDeliverable.kind`` values that name one of those artifacts (the
+# two image roles of the correction store's own deliverable vocabulary, not copies of them).
+_RESULT_DELIVERABLE_KINDS: Final = frozenset({DELIVERABLE_KIND_RAW, DELIVERABLE_KIND_COMPOSITE})
 
 
 class GenerationCorrectionError(RuntimeError):

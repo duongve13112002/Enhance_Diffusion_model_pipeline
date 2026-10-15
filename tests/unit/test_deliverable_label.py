@@ -275,17 +275,53 @@ def test_any_defect_input_never_yields_passed(
         assert not label.is_pass
 
 
+def _folded(node: ast.AST) -> str | None:
+    """The string a constant expression evaluates to (``"pass" + "ed"``, an f-string of
+    constants, a ``join`` of constants, ``.lower()``), else ``None``."""
+
+    if isinstance(node, ast.Constant):
+        return node.value if isinstance(node.value, str) else None
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left, right = _folded(node.left), _folded(node.right)
+        return None if left is None or right is None else left + right
+    if isinstance(node, ast.JoinedStr):
+        parts = [
+            _folded(part.value) if isinstance(part, ast.FormattedValue) else _folded(part)
+            for part in node.values
+        ]
+        return None if any(part is None for part in parts) else "".join(str(p) for p in parts)
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+        if node.func.attr == "join" and len(node.args) == 1:
+            sep, items = _folded(node.func.value), node.args[0]
+            if sep is not None and isinstance(items, ast.Tuple | ast.List):
+                texts = [_folded(item) for item in items.elts]
+                return None if any(text is None for text in texts) else sep.join(map(str, texts))
+        if node.func.attr in {"lower", "casefold"} and not node.args:
+            text = _folded(node.func.value)
+            return None if text is None else text.lower()
+    return None
+
+
 def _names_passed(node: ast.AST) -> bool:
-    """True when the subtree names the passed label by constant or by literal."""
+    """True when the subtree names the passed label by constant, literal or folded string."""
 
     for child in ast.walk(node):
         if isinstance(child, ast.Name) and child.id == "LABEL_PASSED":
             return True
         if isinstance(child, ast.Attribute) and child.attr == "LABEL_PASSED":
             return True
-        if isinstance(child, ast.Constant) and child.value == "passed":
+        if _folded(child) == "passed":
             return True
     return False
+
+
+def _is_label_key(node: ast.AST) -> bool:
+    """The record key ``label`` or the status header, as a literal, a fold or the constant."""
+
+    if isinstance(node, ast.Name | ast.Attribute):
+        return (node.id if isinstance(node, ast.Name) else node.attr) == "HEADER_STATUS"
+    text = _folded(node)
+    return text is not None and text.lower() in {"label", "x-image-status"}
 
 
 def _call_name(call: ast.Call) -> str:
@@ -295,29 +331,108 @@ def _call_name(call: ast.Call) -> str:
 
 
 def _passed_constructions(tree: ast.AST) -> list[int]:
-    """Lines that build a label naming ``passed``: any call form or a record literal."""
+    """Lines that write the passed label: a keyword, a builder call, a record or header
+    literal, a subscript store, or a ``setattr``-like call with the label key and a pass."""
 
     lines: list[int] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
+            values = (*node.args, *(keyword.value for keyword in node.keywords))
             by_keyword = any(
                 keyword.arg == "label" and _names_passed(keyword.value) for keyword in node.keywords
             )
             by_builder = _call_name(node) in {"DeliverableLabel", "from_record"} and any(
-                _names_passed(part) for part in (*node.args, *(k.value for k in node.keywords))
+                _names_passed(part) for part in values
             )
-            if by_keyword or by_builder:
+            # setattr(x, "label", "passed"), object.__setattr__, setdefault, update-like calls.
+            keyed = [index for index, part in enumerate(node.args) if _is_label_key(part)]
+            by_key_value = any(
+                _names_passed(part) for index in keyed for part in node.args[index + 1 :]
+            )
+            if by_keyword or by_builder or by_key_value:
                 lines.append(node.lineno)
         elif isinstance(node, ast.Dict):
             for key, value in zip(node.keys, node.values, strict=True):
                 if (
-                    isinstance(key, ast.Constant)
-                    and key.value == "label"
+                    key is not None
+                    and _is_label_key(key)
                     and value is not None
                     and _names_passed(value)
                 ):
                     lines.append(node.lineno)
+        elif isinstance(node, ast.Assign | ast.AnnAssign | ast.AugAssign):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            stored = node.value
+            if (
+                stored is not None
+                and _names_passed(stored)
+                and any(
+                    isinstance(target, ast.Subscript) and _is_label_key(target.slice)
+                    for target in targets
+                )
+            ):
+                lines.append(node.lineno)
     return lines
+
+
+# Reading sites of an already-built label (a stored record, a response header, a correction
+# offer): each re-validates what it reads and never decides a pass. Any other file or function
+# that names ``DeliverableLabel`` outside a type annotation is a finding (a new reader needs
+# a reviewer's decision, so it is added here by hand).
+READERS: dict[str, frozenset[str]] = {
+    "correction_jobs.py": frozenset({"_parse_deliverable"}),
+    "generation_http_client.py": frozenset({"_label_from_headers", "_require_declared"}),
+    "generation_pipeline.py": frozenset({"_correction_image", "deliverable_image"}),
+}
+
+
+def _annotation_node_ids(tree: ast.AST) -> set[int]:
+    skipped: set[int] = set()
+    for node in ast.walk(tree):
+        notes: list[ast.AST | None] = []
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            args = node.args
+            every = [*args.posonlyargs, *args.args, *args.kwonlyargs, args.vararg, args.kwarg]
+            notes = [*(arg.annotation for arg in every if arg is not None), node.returns]
+        elif isinstance(node, ast.AnnAssign):
+            notes = [node.annotation]
+        for note in notes:
+            if note is not None:
+                skipped.update(id(child) for child in ast.walk(note))
+    return skipped
+
+
+def _label_references(tree: ast.AST, filename: str) -> list[int]:
+    """Lines that name ``DeliverableLabel`` (a call, an alias, ``from_record`` as a value,
+    ``getattr``) outside an annotation and outside the file's reading functions."""
+
+    skipped = _annotation_node_ids(tree)
+    allowed = READERS.get(filename, frozenset())
+    lines: list[int] = []
+
+    def visit(node: ast.AST, function: str) -> None:
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            function = node.name
+        names_label = (
+            (isinstance(node, ast.Name) and node.id == "DeliverableLabel")
+            or (isinstance(node, ast.Attribute) and node.attr == "DeliverableLabel")
+            or (isinstance(node, ast.Constant) and node.value == "DeliverableLabel")
+            or (
+                isinstance(node, ast.ImportFrom)
+                and any(a.name == "DeliverableLabel" and a.asname for a in node.names)
+            )
+        )
+        if names_label and id(node) not in skipped and function not in allowed:
+            lines.append(node.lineno)
+        for child in ast.iter_child_nodes(node):
+            visit(child, function)
+
+    visit(tree, "<module>")
+    return lines
+
+
+def _label_findings(tree: ast.AST, filename: str) -> list[int]:
+    return sorted({*_passed_constructions(tree), *_label_references(tree, filename)})
 
 
 @pytest.mark.parametrize(
@@ -338,6 +453,45 @@ def test_the_passed_detector_catches_every_construction_form(source: str) -> Non
     assert _passed_constructions(ast.parse(source)) != []
 
 
+# B1 fix round 1 (F2): negative controls. Each form below mints or forwards a pass without a
+# plain ``DeliverableLabel("passed")``; every one must be a finding of the full detector.
+ROGUE_FORMS = [
+    'object.__setattr__(label, "label", "passed")',
+    'setattr(result, "label", "passed")',
+    'setattr(result, "la" + "bel", LABEL_PASSED)',
+    'result["label"] = "passed"',
+    'result["label"] = "pass" + "ed"',
+    "result[\"label\"] = f\"{'pa'}ss{'ed'}\"",
+    'result["label"] = "".join(("pass", "ed"))',
+    'result["label"] = "PASSED".lower()',
+    'record["lab" + "el"] = "passed"',
+    'headers["X-Image-Status"] = "passed"',
+    'headers[HEADER_STATUS] = "passed"',
+    'headers.setdefault("x-image-status", "passed")',
+    '{"X-Image-Status": "passed"}',
+    '{HEADER_STATUS: "pass" + "ed"}',
+    '{"label": "pass" "ed"}',
+    'DeliverableLabel("pass" + "ed")',
+    "DeliverableLabel(state_name)",
+    "DeliverableLabel(*arguments)",
+    "DeliverableLabel(**fields)",
+    "DeliverableLabel.from_record(offer)",
+    "from_record = DeliverableLabel.from_record",
+    "make = DeliverableLabel",
+    'getattr(module, "DeliverableLabel")',
+    "from image_correction.deliverable_label import DeliverableLabel as Maker",
+    "module.DeliverableLabel.from_record(offer)",
+]
+
+
+@pytest.mark.parametrize("source", ROGUE_FORMS)
+def test_the_label_detector_catches_every_forwarded_or_non_literal_writer(source: str) -> None:
+    assert _label_findings(ast.parse(source), "rogue.py") != []
+    # The same form inside a function is still a finding in a file that has other readers.
+    wrapped = ast.parse("def not_a_reader():\n    " + source.replace("\n", "\n    "))
+    assert _label_findings(wrapped, "generation_pipeline.py") != []
+
+
 @pytest.mark.parametrize(
     "source",
     [
@@ -352,6 +506,34 @@ def test_the_passed_detector_ignores_other_labels_and_unrelated_statuses(source:
     assert _passed_constructions(ast.parse(source)) == []
 
 
+@pytest.mark.parametrize(
+    "source",
+    [
+        'object.__setattr__(self, "label", label)',
+        'record["label"] = label',
+        'record["status"] = "passed"',
+        'headers["X-Other"] = "passed"',
+        'text = "pass" + "word"',
+        "def keep(label: DeliverableLabel) -> DeliverableLabel:\n    return label",
+        "class Holder:\n    label: DeliverableLabel",
+        "from image_correction.deliverable_label import DeliverableLabel",
+    ],
+)
+def test_the_label_detector_ignores_annotations_imports_and_unrelated_writes(source: str) -> None:
+    assert _label_findings(ast.parse(source), "rogue.py") == []
+
+
+def test_a_listed_reading_function_may_name_the_label_class_and_no_other_may() -> None:
+    reader = "def _correction_image(offer):\n    return DeliverableLabel.from_record(offer)"
+    assert _label_findings(ast.parse(reader), "generation_pipeline.py") == []
+    assert _label_findings(ast.parse(reader), "other_module.py") != []
+    other = reader.replace("_correction_image", "_somewhere_else")
+    assert _label_findings(ast.parse(other), "generation_pipeline.py") != []
+    # A listed reader that also writes a literal pass is still a finding.
+    mixed = reader + '\n    return DeliverableLabel("passed")'
+    assert _label_findings(ast.parse(mixed), "generation_pipeline.py") != []
+
+
 def test_only_the_label_function_names_passed_in_the_source_tree() -> None:
     """Single writer: no other function in ``src`` decides that a delivered image passed."""
 
@@ -360,7 +542,7 @@ def test_only_the_label_function_names_passed_in_the_source_tree() -> None:
         if path.name == "deliverable_label.py":
             continue
         tree = ast.parse(path.read_text(encoding="utf-8"))
-        offenders.extend(f"{path.name}:{line}" for line in _passed_constructions(tree))
+        offenders.extend(f"{path.name}:{line}" for line in _label_findings(tree, path.name))
         for node in ast.walk(tree):
             if isinstance(node, ast.Name) and node.id == "LABEL_PASSED":
                 offenders.append(f"{path.name}:{node.lineno}")

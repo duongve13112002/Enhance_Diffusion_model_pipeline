@@ -794,6 +794,8 @@ CLAIM_BREAKS = (
     "result",
     "caps",
     "passed",
+    "offer",
+    "candidate",
 )
 
 
@@ -838,9 +840,16 @@ def correction_case(draw: st.DrawFn) -> tuple[_Facts, _CorrectionClaim | None]:
                     ledger_sha256=OTHER if claim_break == "ledger" else GOOD,
                     bundle_id="other-bundle" if claim_break == "bundle_id" else bundle_id,
                     bundle_sha256="6" * 64 if claim_break == "bundle_sha" else bundle_sha,
-                    result_sha256="E" * 64 if claim_break == "result" else "e" * 64,
+                    result_sha256=(
+                        "E" * 64
+                        if claim_break == "result"
+                        else GOOD
+                        if claim_break == "candidate"
+                        else "e" * 64
+                    ),
                     cap_reasons=("bundle_expired",) if claim_break == "caps" else (),
                     passed=claim_break != "passed",
+                    offered_sha256="f" * 64 if claim_break == "offer" else None,
                 )
             ),
         )
@@ -849,19 +858,20 @@ def correction_case(draw: st.DrawFn) -> tuple[_Facts, _CorrectionClaim | None]:
 
 
 def claim_is_bound(facts: _Facts, claim: _CorrectionClaim | None) -> bool:
-    """Independent oracle of a bound, uncapped, verified correction pass. A job whose reference
-    verification could not complete (decision 286a) or whose identity had no sent reference
-    (P4, decision 355) is never a pass."""
+    """Independent oracle of a bound, uncapped, verified correction pass. A job that carries any
+    cap is never a pass (decision 344 false pass; S0.6 old -> new: only the two caps
+    ``reference_verification_unavailable`` and ``identity_unreferenced`` blocked it before)."""
 
     return (
         claim is not None
-        and "reference_verification_unavailable" not in facts.job_caps
-        and "identity_unreferenced" not in facts.job_caps
+        and not facts.job_caps
         and claim.passed
         and claim.source_sha256 == facts.stored_sha256
         and claim.ledger_sha256 == facts.ledger_sha256
         and (claim.bundle_id, claim.bundle_sha256) == (facts.bundle_id, facts.bundle_sha256)
         and re.fullmatch(r"[0-9a-f]{64}", claim.result_sha256) is not None
+        and claim.result_sha256 != facts.stored_sha256
+        and claim.offered_sha256 in (None, claim.result_sha256)
         and claim.cap_reasons == ()
     )
 
@@ -911,7 +921,9 @@ def verdict_is_bound(facts: _Facts) -> bool:
     )
 
 
-@pytest.mark.parametrize("cap", ["reference_verification_unavailable", "identity_unreferenced"])
+@pytest.mark.parametrize(
+    "cap", ["reference_verification_unavailable", "identity_unreferenced", "n_incomplete"]
+)
 def test_a_bound_correction_pass_never_completes_a_job_with_a_no_rescue_cap(cap: str) -> None:
     caps = frozenset({cap})
     verdict = SimpleNamespace(

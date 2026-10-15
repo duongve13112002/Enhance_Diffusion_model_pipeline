@@ -725,3 +725,63 @@ def test_a_selected_candidate_that_was_never_verified_is_incomplete_not_a_pass(
     # still incomplete and writes no deliverable (the script's old workaround is B6).
     assert terminal["deliverable_error"] == "deliverable_selection_mismatch"
     assert not list(case.glob("deliverable.*"))
+
+
+def test_a_record_with_no_deliverable_and_a_hidden_selected_candidate_is_incomplete(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """B1 fix round 1 (F4): the script's ``selected_candidate_unverified`` branch, reached by a
+    job record that declares no deliverable (a job that is imageless for now) while its
+    selected candidate was never downloaded and verified. Nothing is written as a deliverable."""
+
+    service, wiring, _runtime = _setup(
+        monkeypatch,
+        tmp_path,
+        server_pipeline=pipeline_settings(),
+        profile=_pipeline("off"),
+        identity=_identity(correction_mode="off"),
+        corrector=None,
+    )
+
+    def hide_candidates_and_deliverable(body: dict[str, Any]) -> None:
+        body["record"].pop("deliverable", None)
+        generation = body["record"].get("generation")
+        if generation is not None:
+            generation["produced"] = 0
+
+    wiring.transport = RecordRewriter(wiring.transport, hide_candidates_and_deliverable)
+    code, _summary = _http_run(tmp_path)
+    asyncio.run(service.aclose())
+    case = tmp_path / RUN_DIR / "e2e-a"
+    terminal = _read(case / "terminal.json")
+    assert code != 0 and terminal["status"] == "evidence_incomplete"
+    assert terminal["deliverable_error"] == "selected_candidate_unverified"
+    assert not list(case.glob("deliverable.*"))
+
+
+def test_a_record_with_no_deliverable_delivers_the_verified_selected_candidate(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The sibling branch: no declared deliverable, and the selected candidate was downloaded
+    and bound to the record's digest, so that candidate is the deliverable."""
+
+    service, wiring, _runtime = _setup(
+        monkeypatch,
+        tmp_path,
+        server_pipeline=pipeline_settings(),
+        profile=_pipeline("off"),
+        identity=_identity(correction_mode="off"),
+        corrector=None,
+    )
+
+    def drop_deliverable(body: dict[str, Any]) -> None:
+        body["record"].pop("deliverable", None)
+
+    wiring.transport = RecordRewriter(wiring.transport, drop_deliverable)
+    _http_run(tmp_path)
+    asyncio.run(service.aclose())
+    case = tmp_path / RUN_DIR / "e2e-a"
+    terminal = _read(case / "terminal.json")
+    assert terminal["deliverable_error"] is None and terminal["deliverable_kind"] == "generation"
+    assert len(list(case.glob("deliverable.*"))) == 1
+    assert terminal["deliverable_sha256"] == terminal["raw_candidate_sha256"] is not None
