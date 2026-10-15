@@ -1,0 +1,814 @@
+"""Concept-retrieval evaluation CLI (R3-CONCEPT-RETRIEVAL; R-258, R-261).
+
+Subcommands:
+
+- ``import-base`` / ``import-queries``: convert the Gemini output into a bound store set.
+- ``split``: a seeded cluster split into ``fit`` and ``confirm`` (N059 step 4).
+- ``embed``: run under the embedding family's own interpreter (``.venv`` for Qwen3,
+  ``.venv-embedding-gemma2`` for EmbeddingGemma 2) through the family backend factory the
+  managed embedding service wraps; it writes the vector cache and nothing else.
+- ``evaluate``: run in ``.venv``; vectors come only from the cache, the snapshot and the
+  scorer are the production ``reference_retrieval`` code, and acceptance is the
+  ``knowledge_auto_bundles.resolve_keyword`` rule without its rights gates (top-1 of the
+  pool whose raw cosine reaches ``auto_bundle.min_dense_cosine``).
+- ``leak-check``: word n-grams shared by a reference text file and generated rows.
+
+Every path is resolved and must stay inside the project root; every written file lives
+under ``runs/retrieval-eval/``, and an existing output directory is never overwritten.
+Nothing here opens a ``sealed`` set unless the operator passes its path.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import datetime as dt
+import hashlib
+import json
+import platform
+import sys
+import time
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import asdict
+from pathlib import Path
+from typing import Any
+
+from .metrics import (
+    clopper_pearson_upper,
+    concept_clusters,
+    folded_words,
+    jaccard,
+    latency_summary,
+    leak_matches,
+    rank_metrics,
+    rate_with_bounds,
+    split_by_cluster,
+)
+from .store import (
+    CONCEPTS_NAME,
+    ID_PATTERN,
+    QUERIES_NAME,
+    Concept,
+    Query,
+    convert_gemini_base,
+    convert_gemini_queries,
+    duplicate_text_groups,
+    inside,
+    load_base,
+    load_queries,
+    load_real_concepts,
+    parse_jsonl,
+    resolve_root,
+    sha256_bytes,
+    store_root,
+    validate_base,
+    validate_queries,
+    write_bound,
+)
+
+SPLIT_NAME = "split.json"
+REPORT_NAME = "report.json"
+PER_QUERY_NAME = "per_query.jsonl"
+SNAPSHOT_NAME = "snapshot.sqlite3"
+SIDES = ("fit", "confirm")
+# Protocol-bound outcome labels of one query under single top-1 acceptance.
+CORRECT = "correct"
+WRONG = "wrong"
+OPTIONAL = "optional"
+FORBID_HIT = "forbid_hit"
+NO_CONCEPT = "no_concept"
+ABSTAINED = "abstained"
+FALSE_ACCEPT = "false_accept"
+
+
+class EvaluationError(RuntimeError):
+    """The evaluation refused its inputs."""
+
+
+def _identifier(value: str) -> str:
+    if not ID_PATTERN.fullmatch(value):
+        raise argparse.ArgumentTypeError(
+            "ids are 1-128 ASCII letters, digits, '_', '.' or '-', starting alphanumeric"
+        )
+    return value
+
+
+def _positive_int(value: str) -> int:
+    parsed = int(value)
+    if parsed < 1:
+        raise argparse.ArgumentTypeError("must be a positive integer")
+    return parsed
+
+
+def _open_unit_float(value: str) -> float:
+    parsed = float(value)
+    if not 0.0 < parsed < 1.0:
+        raise argparse.ArgumentTypeError("must be a number strictly between 0 and 1")
+    return parsed
+
+
+def _unit_float(value: str) -> float:
+    parsed = float(value)
+    if not 0.0 <= parsed <= 1.0:
+        raise argparse.ArgumentTypeError("must be a number from 0 to 1")
+    return parsed
+
+
+def _positive_float(value: str) -> float:
+    parsed = float(value)
+    if not parsed > 0.0 or parsed == float("inf"):
+        raise argparse.ArgumentTypeError("must be a finite positive number")
+    return parsed
+
+
+def _file_sha256(path: Path) -> str:
+    return sha256_bytes(path.read_bytes())
+
+
+def _write_new_json(directory: Path, name: str, payload: Mapping[str, Any]) -> Path:
+    directory.mkdir(parents=True, exist_ok=False)
+    target = directory / name
+    target.write_text(
+        json.dumps(payload, ensure_ascii=False, indent=1, sort_keys=True) + "\n", encoding="utf-8"
+    )
+    return target
+
+
+def _base_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--project-root", type=Path, required=True)
+    parser.add_argument(
+        "--real-database",
+        type=Path,
+        required=True,
+        help="the keyword-folder database read through the kb-import infor.txt parser",
+    )
+    parser.add_argument("--infor-max-bytes", type=_positive_int, required=True)
+    parser.add_argument("--infor-max-description-characters", type=_positive_int, required=True)
+
+
+def _load_base(
+    arguments: argparse.Namespace, root: Path
+) -> tuple[tuple[Concept, ...], dict[str, Any]]:
+    return load_base(
+        root,
+        arguments.base,
+        arguments.real_database,
+        max_bytes=arguments.infor_max_bytes,
+        max_description_characters=arguments.infor_max_description_characters,
+    )
+
+
+def command_import_base(arguments: argparse.Namespace) -> dict[str, Any]:
+    root = resolve_root(arguments.project_root)
+    gemini_out = inside(root, arguments.gemini_out)
+    rows = convert_gemini_base(gemini_out, author=arguments.author)
+    real = load_real_concepts(
+        inside(root, arguments.real_database),
+        max_bytes=arguments.infor_max_bytes,
+        max_description_characters=arguments.infor_max_description_characters,
+    )
+    concepts = validate_base(rows, real)
+    target = inside(root, store_root(root) / "base" / arguments.base_id, base=store_root(root))
+    sources = {path.name: _file_sha256(path) for path in sorted(gemini_out.glob("*.jsonl"))}
+    manifest = write_bound(
+        target,
+        CONCEPTS_NAME,
+        rows,
+        {"base_id": arguments.base_id, "author": arguments.author, "source_sha256": sources},
+    )
+    return {
+        "base": str(target),
+        "mock_concepts": len(rows),
+        "all_concepts": len(concepts),
+        "sha256": manifest["sha256"],
+    }
+
+
+def command_import_queries(arguments: argparse.Namespace) -> dict[str, Any]:
+    root = resolve_root(arguments.project_root)
+    concepts, base_manifest = _load_base(arguments, root)
+    gemini_out = inside(root, arguments.gemini_out)
+    rows = convert_gemini_queries(gemini_out)
+    queries = validate_queries(rows, concepts)
+    target = inside(root, store_root(root) / "queries" / arguments.set_id, base=store_root(root))
+    sources = {path.name: _file_sha256(path) for path in sorted(gemini_out.glob("*.jsonl"))}
+    manifest = write_bound(
+        target,
+        QUERIES_NAME,
+        rows,
+        {
+            "set_id": arguments.set_id,
+            "base_sha256": base_manifest["sha256"],
+            "source_sha256": sources,
+        },
+    )
+    return {"queries": str(target), "count": len(queries), "sha256": manifest["sha256"]}
+
+
+def command_split(arguments: argparse.Namespace) -> dict[str, Any]:
+    root = resolve_root(arguments.project_root)
+    concepts, base_manifest = _load_base(arguments, root)
+    queries, query_manifest = load_queries(root, arguments.queries, concepts)
+    split = split_by_cluster(
+        concepts, queries, seed=arguments.seed, fit_fraction=arguments.fit_fraction
+    )
+    target = inside(root, store_root(root) / "splits" / arguments.split_id, base=store_root(root))
+    payload = {
+        "split_id": arguments.split_id,
+        "seed": arguments.seed,
+        "fit_fraction": arguments.fit_fraction,
+        "base_sha256": base_manifest["sha256"],
+        "queries_sha256": query_manifest["sha256"],
+        **asdict(split),
+    }
+    _write_new_json(target, SPLIT_NAME, payload)
+    sides = [split.query_side[query.query_id] for query in queries]
+    return {
+        "split": str(target / SPLIT_NAME),
+        "clusters": split.clusters,
+        "largest_cluster": split.largest_cluster,
+        "fit_concepts": split.fit_concepts,
+        "confirm_concepts": split.confirm_concepts,
+        "fit_queries": sides.count("fit"),
+        "confirm_queries": sides.count("confirm"),
+    }
+
+
+def _knowledge_settings(root: Path, profile: Path) -> Any:
+    from image_correction.config import load_runtime_settings
+    from image_correction.knowledge_runtime import assemble_knowledge_runtime_settings
+
+    knowledge = assemble_knowledge_runtime_settings(load_runtime_settings(profile, root))
+    if knowledge.managed_embedding is None:
+        raise EvaluationError("the profile must configure a managed_local embedding")
+    return knowledge
+
+
+def _texts_to_embed(
+    arguments: argparse.Namespace, root: Path, text_projection: str
+) -> tuple[list[str], list[str]]:
+    from .vectors import concept_text
+
+    concepts, _ = _load_base(arguments, root)
+    documents = sorted({concept_text(concept, text_projection) for concept in concepts})
+    queries: set[str] = set()
+    for directory in arguments.queries:
+        loaded, _ = load_queries(root, directory, concepts)
+        queries |= {query.text for query in loaded}
+    return sorted(queries), documents
+
+
+async def _embed(arguments: argparse.Namespace) -> dict[str, Any]:
+    from image_correction.embedding_families import EMBEDDINGGEMMA2_FAMILY, QWEN3_EMBEDDING_FAMILY
+    from image_correction.managed_embeddings import ManagedEmbeddingBackendResult
+    from image_correction.resources import initialize_owned_torch_precision
+
+    from .vectors import (
+        VectorCacheError,
+        bind_identity,
+        read_vector,
+        score_identities,
+        single_device,
+        write_vector,
+    )
+
+    root = resolve_root(arguments.project_root)
+    profile = inside(root, arguments.profile)
+    knowledge = _knowledge_settings(root, profile)
+    settings = knowledge.managed_embedding
+    vectors_root = inside(root, arguments.vectors_root, base=store_root(root))
+    query_identity, document_identity = score_identities(
+        settings, knowledge.retrieval.text_projection
+    )
+    query_texts, document_texts = _texts_to_embed(
+        arguments, root, knowledge.retrieval.text_projection
+    )
+    device_id, _ = single_device(settings)
+
+    def missing(identity: Any, texts: list[str]) -> list[str]:
+        result = []
+        for text in texts:
+            try:
+                read_vector(vectors_root, identity, text)
+            except VectorCacheError:
+                result.append(text)
+        return result
+
+    work = [
+        (query_identity, "query", missing(query_identity, query_texts)),
+        (document_identity, "document", missing(document_identity, document_texts)),
+    ]
+    summary: dict[str, Any] = {
+        "query_identity": bind_identity(vectors_root, query_identity).name,
+        "document_identity": bind_identity(vectors_root, document_identity).name,
+        "query_texts": len(query_texts),
+        "document_texts": len(document_texts),
+        "embedded": {"query": len(work[0][2]), "document": len(work[1][2])},
+        "device_id": device_id,
+    }
+    if not work[0][2] and not work[1][2]:
+        summary["seconds"] = {"query": 0.0, "document": 0.0}
+        return summary
+    # The precision baseline must be set before anything imports Torch.
+    initialize_owned_torch_precision((settings.allow_tf32,), "embedding_server")
+    if settings.family == QWEN3_EMBEDDING_FAMILY:
+        from image_correction.qwen_embedding_backend import TransformersQwenEmbeddingBackendFactory
+
+        backend: Any = await TransformersQwenEmbeddingBackendFactory()(
+            settings, device_id=device_id
+        )
+    elif settings.family == EMBEDDINGGEMMA2_FAMILY:
+        from image_correction.embedding_gemma2_backend import (
+            TransformersEmbeddingGemma2BackendFactory,
+        )
+
+        backend = await TransformersEmbeddingGemma2BackendFactory()(settings, device_id=device_id)
+    else:
+        raise EvaluationError(f"embedding family {settings.family!r} is not supported")
+    seconds: dict[str, float] = {}
+    try:
+        for identity, kind, texts in work:
+            started = time.perf_counter()
+            for offset in range(0, len(texts), settings.max_batch_inputs):
+                chunk = tuple(texts[offset : offset + settings.max_batch_inputs])
+                if settings.family == QWEN3_EMBEDDING_FAMILY:
+                    result = await backend.encode(
+                        chunk, instruction=settings.instruction if kind == "query" else None
+                    )
+                else:
+                    result = await backend.encode_role(chunk, role=kind)
+                vectors = (
+                    result.vectors if isinstance(result, ManagedEmbeddingBackendResult) else result
+                )
+                if len(vectors) != len(chunk):
+                    raise EvaluationError("the backend returned another number of vectors")
+                for text, vector in zip(chunk, vectors, strict=True):
+                    write_vector(vectors_root, identity, text, tuple(float(v) for v in vector))
+            seconds[kind] = time.perf_counter() - started
+    finally:
+        await backend.aclose()
+    summary["seconds"] = seconds
+    return summary
+
+
+def command_embed(arguments: argparse.Namespace) -> dict[str, Any]:
+    return asyncio.run(_embed(arguments))
+
+
+def _outcome(query: Query, accepted: str | None) -> str:
+    if query.gold:
+        if accepted is None:
+            return NO_CONCEPT
+        if accepted in query.gold:
+            return CORRECT
+    elif accepted is None:
+        return ABSTAINED
+    if accepted in query.optional:
+        return OPTIONAL
+    if accepted in query.forbid:
+        return FORBID_HIT
+    return WRONG if query.gold else FALSE_ACCEPT
+
+
+def _evaluation_records(
+    concepts: Sequence[Concept],
+    text_projection: str,
+    vectors_root: Path,
+    identity: Any,
+) -> tuple[Any, ...]:
+    """Deny-all records: the evaluation store grants no rights and gates nothing."""
+
+    from image_correction.reference_retrieval import RetrievalRecord
+    from image_correction.references import (
+        ApplicabilityGate,
+        BindingStrength,
+        GateName,
+        GateState,
+        ReferenceBindingCandidate,
+        ReferenceRole,
+        RightsAction,
+        RightsPolicy,
+    )
+
+    from .vectors import concept_text, read_vector
+
+    records = []
+    for concept in concepts:
+        text = concept_text(concept, text_projection)
+        document = json.dumps(
+            {
+                "concept_id": concept.concept_id,
+                "category": concept.category,
+                "synthetic_test_data": concept.synthetic_test_data,
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        policy = RightsPolicy(
+            policy_id=f"eval-deny-{concept.concept_id}",
+            version_id=f"eval-deny-{concept.concept_id}-v1",
+            permissions={},
+        )
+        candidate = ReferenceBindingCandidate(
+            binding_id=f"eval-{concept.concept_id}",
+            requirement_id="eval-query",
+            target_entity_id="eval-target",
+            reference_asset_id=f"eval-{concept.concept_id}",
+            reference_version_id=f"eval-{concept.concept_id}-v1",
+            reference_sha256=hashlib.sha256(text.encode("utf-8")).hexdigest(),
+            rights_policy_id=policy.policy_id,
+            reference_role=ReferenceRole.COMPONENT_EVIDENCE,
+            binding_strength=BindingStrength.VERIFY_ONLY,
+            applicability_gates=tuple(
+                ApplicabilityGate(name=name, state=GateState.UNKNOWN) for name in GateName
+            ),
+            required_rights_actions=frozenset({RightsAction.INDEX_TEXT}),
+        )
+        records.append(
+            RetrievalRecord(
+                record_id=concept.concept_id,
+                searchable_text=text,
+                evidence_document=document,
+                vector=read_vector(vectors_root, identity, text),
+                candidate=candidate,
+                rights_policy=policy,
+            )
+        )
+    return tuple(records)
+
+
+def _aggregate(
+    rows: Sequence[Mapping[str, Any]], ks: Sequence[int], confidence: float, rate_target: float
+) -> dict[str, Any]:
+    positives = [row for row in rows if row["gold"]]
+    negatives = [row for row in rows if not row["gold"]]
+
+    def count(items: Iterable[Mapping[str, Any]], *outcomes: str) -> int:
+        return sum(1 for item in items if item["outcome"] in outcomes)
+
+    minimum = _minimum_trials(rate_target, confidence)
+    result: dict[str, Any] = {
+        "queries": len(rows),
+        "positives": len(positives),
+        "negatives": len(negatives),
+    }
+    if positives:
+        result["recall_at"] = {
+            str(k): sum(row["recall_at"][str(k)] for row in positives) / len(positives) for k in ks
+        }
+        result["mrr"] = sum(row["reciprocal_rank"] for row in positives) / len(positives)
+    result["correct_top1"] = rate_with_bounds(count(positives, CORRECT), len(positives), confidence)
+    result["no_concept_on_positive"] = rate_with_bounds(
+        count(positives, NO_CONCEPT), len(positives), confidence
+    )
+    result["wrong_accept_on_positive"] = rate_with_bounds(
+        count(positives, WRONG, FORBID_HIT), len(positives), confidence
+    )
+    result["false_accept_on_negative"] = rate_with_bounds(
+        count(negatives, FALSE_ACCEPT, FORBID_HIT), len(negatives), confidence
+    )
+    with_forbid = [row for row in rows if row["forbid"]]
+    result["forbid_hit"] = rate_with_bounds(
+        count(with_forbid, FORBID_HIT), len(with_forbid), confidence
+    )
+    result["under_powered"] = {
+        "false_accept_on_negative": len(negatives) < minimum,
+        "wrong_accept_on_positive": len(positives) < minimum,
+    }
+    result["latency_seconds"] = latency_summary([row["latency_seconds"] for row in rows])
+    return result
+
+
+def _minimum_trials(rate_target: float, confidence: float) -> int:
+    """The smallest n whose upper bound after zero events reaches ``rate_target``."""
+
+    trials = 1
+    while clopper_pearson_upper(0, trials, confidence) > rate_target:
+        trials += 1
+    return trials
+
+
+def _grouped(
+    rows: Sequence[Mapping[str, Any]],
+    key: Callable[[Mapping[str, Any]], str | None],
+    summarize: Callable[[Sequence[Mapping[str, Any]]], dict[str, Any]],
+) -> dict[str, Any]:
+    groups: dict[str, list[Mapping[str, Any]]] = {}
+    for row in rows:
+        name = key(row)
+        if name is not None:
+            groups.setdefault(name, []).append(row)
+    return {name: summarize(groups[name]) for name in sorted(groups)}
+
+
+def _load_split(root: Path, path: Path, base_sha: str, query_sha: str) -> dict[str, Any]:
+    split_path = inside(root, path, base=store_root(root) / "splits")
+    # Hash the bytes that were parsed, so the report binds exactly the split it used.
+    data = split_path.read_bytes()
+    payload = json.loads(data.decode("utf-8"))
+    if not isinstance(payload, dict):
+        raise EvaluationError("the split file is not a JSON object")
+    if payload.get("base_sha256") != base_sha or payload.get("queries_sha256") != query_sha:
+        raise EvaluationError("the split was made for another base or query set")
+    payload["file_sha256"] = hashlib.sha256(data).hexdigest()
+    return payload
+
+
+async def _score(
+    retriever: Any,
+    queries: Sequence[Query],
+    vectors: Mapping[str, tuple[float, ...]],
+    deadline_seconds: float,
+) -> list[tuple[Query, Any, float]]:
+    scored = []
+    for query in queries:
+        started = time.perf_counter()
+        result = await retriever.score_records_async(
+            query.text,
+            vectors[query.query_id],
+            deadline_monotonic=time.monotonic() + deadline_seconds,
+        )
+        scored.append((query, result, time.perf_counter() - started))
+    return scored
+
+
+def command_evaluate(arguments: argparse.Namespace) -> dict[str, Any]:
+    from image_correction.knowledge_auto_bundles import rank_scored_records
+    from image_correction.reference_retrieval import (
+        HybridReferenceRetriever,
+        HybridRetrievalSettings,
+        build_retrieval_snapshot,
+    )
+
+    from .vectors import read_vector, score_identities
+
+    root = resolve_root(arguments.project_root)
+    profile = inside(root, arguments.profile)
+    knowledge = _knowledge_settings(root, profile)
+    ks = sorted(set(arguments.k))
+    concepts, base_manifest = _load_base(arguments, root)
+    queries, query_manifest = load_queries(root, arguments.queries, concepts)
+    split = None
+    if arguments.split is not None:
+        split = _load_split(
+            root, arguments.split, base_manifest["sha256"], query_manifest["sha256"]
+        )
+    vectors_root = inside(root, arguments.vectors_root, base=store_root(root))
+    report_dir = inside(
+        root, store_root(root) / "reports" / arguments.run_id, base=store_root(root)
+    )
+    index_dir = inside(root, store_root(root) / "index" / arguments.run_id, base=store_root(root))
+    if report_dir.exists() or index_dir.exists():
+        raise EvaluationError(f"run {arguments.run_id} already exists")
+    text_projection = knowledge.retrieval.text_projection
+    query_identity, document_identity = score_identities(
+        knowledge.managed_embedding, text_projection
+    )
+    records = _evaluation_records(concepts, text_projection, vectors_root, document_identity)
+    query_vectors = {
+        query.query_id: read_vector(vectors_root, query_identity, query.text) for query in queries
+    }
+    retrieval = HybridRetrievalSettings.model_validate(
+        {
+            **knowledge.retrieval.model_dump(mode="python"),
+            "snapshot_path": index_dir / SNAPSHOT_NAME,
+        }
+    )
+    snapshot = build_retrieval_snapshot(retrieval, records)
+    retriever = HybridReferenceRetriever(retrieval)
+    retriever.activate(snapshot)
+    scored = asyncio.run(
+        _score(retriever, queries, query_vectors, arguments.query_deadline_seconds)
+    )
+    floor = knowledge.auto_bundle.min_dense_cosine
+    clusters = concept_clusters(concepts, queries)
+    descriptions = {concept.concept_id: concept.description for concept in concepts}
+    rows: list[dict[str, Any]] = []
+    for query, result, latency in scored:
+        ranked = rank_scored_records(result.records)
+        order = [item.record.record_id for item in ranked]
+        pool = [item for item in ranked if item.raw_cosine >= floor]
+        accepted = pool[0].record.record_id if pool else None
+        row: dict[str, Any] = {
+            "query_id": query.query_id,
+            "slice": query.slice,
+            "language": query.language,
+            "style": query.style,
+            "mode": query.mode,
+            "gold": list(query.gold),
+            "optional": list(query.optional),
+            "forbid": list(query.forbid),
+            "side": None if split is None else split["query_side"][query.query_id],
+            "cluster": clusters[min(query.gold)] if query.gold else None,
+            "accepted": accepted,
+            "accepted_raw_cosine": pool[0].raw_cosine if pool else None,
+            "outcome": _outcome(query, accepted),
+            "top": [
+                {
+                    "concept_id": item.record.record_id,
+                    "fusion": item.fusion_score,
+                    "raw_cosine": item.raw_cosine,
+                    "lexical": item.lexical_score,
+                }
+                for item in ranked[: max(ks)]
+            ],
+            "gold_ranks": {gold: order.index(gold) + 1 for gold in query.gold},
+            "latency_seconds": latency,
+        }
+        if query.gold:
+            row.update(rank_metrics(order, query.gold, query.optional, ks))
+            words = folded_words(query.text)
+            row["description_overlap"] = max(
+                jaccard(words, folded_words(descriptions[gold])) for gold in query.gold
+            )
+        rows.append(row)
+
+    def summarize(group: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+        return _aggregate(group, ks, arguments.confidence, arguments.rate_target)
+
+    overlap = sorted(
+        row["query_id"]
+        for row in rows
+        if row.get("description_overlap", 0.0) >= arguments.overlap_jaccard
+    )
+    report = {
+        "run_id": arguments.run_id,
+        "created_utc": dt.datetime.now(dt.UTC).isoformat(timespec="seconds"),
+        "python": platform.python_version(),
+        "inputs": {
+            "profile": profile.relative_to(root).as_posix(),
+            "profile_sha256": _file_sha256(profile),
+            "base_sha256": base_manifest["sha256"],
+            "queries_sha256": query_manifest["sha256"],
+            "split_sha256": None if split is None else split["file_sha256"],
+            "snapshot_id": snapshot.descriptor.snapshot_id,
+            "records_sha256": snapshot.descriptor.records_sha256,
+            "query_identity": asdict(query_identity),
+            "document_identity": asdict(document_identity),
+        },
+        "settings": {
+            "text_projection": text_projection,
+            "lexical_form": retrieval.lexical_form,
+            "lexical_column_weights": dict(retrieval.lexical_column_weights),
+            "lexical_weight": retrieval.lexical_weight,
+            "dense_weight": retrieval.dense_weight,
+            "min_dense_cosine": floor,
+            "acceptance": "resolve_keyword_top1_without_rights_gates",
+            "ks": ks,
+            "confidence": arguments.confidence,
+            "rate_target": arguments.rate_target,
+            "minimum_trials_for_rate_target": _minimum_trials(
+                arguments.rate_target, arguments.confidence
+            ),
+            "overlap_jaccard": arguments.overlap_jaccard,
+            "query_deadline_seconds": arguments.query_deadline_seconds,
+        },
+        "concepts": {
+            "all": len(concepts),
+            "synthetic": sum(1 for concept in concepts if concept.synthetic_test_data),
+        },
+        "all": summarize(rows),
+        "by_side": _grouped(rows, lambda row: row["side"], summarize),
+        "by_slice": _grouped(rows, lambda row: row["slice"], summarize),
+        "by_language": _grouped(rows, lambda row: row["language"], summarize),
+        "by_mode": _grouped(rows, lambda row: row["mode"], summarize),
+        "by_cluster": _grouped(
+            rows,
+            lambda row: row["cluster"],
+            lambda group: {
+                "queries": len(group),
+                "correct": sum(1 for row in group if row["outcome"] == CORRECT),
+                "recall_at_1": sum(row["recall_at"]["1"] for row in group) / len(group)
+                if 1 in ks
+                else None,
+            },
+        ),
+        "duplicate_text_groups": duplicate_text_groups(queries),
+        "description_overlap_flagged": overlap,
+    }
+    _write_new_json(report_dir, REPORT_NAME, report)
+    (report_dir / PER_QUERY_NAME).write_text(
+        "".join(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n" for row in rows),
+        encoding="utf-8",
+    )
+    return {"report": str(report_dir / REPORT_NAME), "all": report["all"]}
+
+
+def command_leak_check(arguments: argparse.Namespace) -> dict[str, Any]:
+    root = resolve_root(arguments.project_root)
+    reference_path = inside(root, arguments.reference_file)
+    generated_path = inside(root, arguments.generated)
+    reference_rows = parse_jsonl(reference_path.read_bytes(), str(reference_path))
+    references = []
+    for number, row in enumerate(reference_rows, start=1):
+        text = row.get(arguments.reference_text_key)
+        if not isinstance(text, str):
+            raise EvaluationError(
+                f"reference line {number} has no string {arguments.reference_text_key!r}"
+            )
+        references.append(text)
+    generated: dict[str, list[str]] = {}
+    for number, row in enumerate(parse_jsonl(generated_path.read_bytes(), str(generated_path)), 1):
+        identifier = row.get(arguments.generated_id_key)
+        if not isinstance(identifier, str):
+            raise EvaluationError(f"generated line {number} has no string id")
+        for key in arguments.generated_text_key:
+            value = row.get(key)
+            if not isinstance(value, str):
+                raise EvaluationError(f"generated line {number} has no string {key!r}")
+            generated.setdefault(f"{identifier}:{key}", []).append(value)
+    matches = leak_matches(references, generated, arguments.leak_ngram_words)
+    target = inside(
+        root, store_root(root) / "leak-checks" / arguments.run_id, base=store_root(root)
+    )
+    payload = {
+        "run_id": arguments.run_id,
+        "reference_sha256": _file_sha256(reference_path),
+        "generated_sha256": _file_sha256(generated_path),
+        "ngram_words": arguments.leak_ngram_words,
+        "matches": matches,
+    }
+    _write_new_json(target, "leak.json", payload)
+    return {"leak_check": str(target / "leak.json"), "matches": len(matches)}
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    base = commands.add_parser("import-base", help="convert the Gemini mock base")
+    _base_arguments(base)
+    base.add_argument("--gemini-out", type=Path, required=True)
+    base.add_argument("--author", required=True)
+    base.add_argument("--base-id", type=_identifier, required=True)
+    base.set_defaults(handler=command_import_base)
+
+    queries = commands.add_parser("import-queries", help="convert the Gemini tune queries")
+    _base_arguments(queries)
+    queries.add_argument("--base", type=Path, required=True)
+    queries.add_argument("--gemini-out", type=Path, required=True)
+    queries.add_argument("--set-id", type=_identifier, required=True)
+    queries.set_defaults(handler=command_import_queries)
+
+    split = commands.add_parser("split", help="seeded cluster split into fit and confirm")
+    _base_arguments(split)
+    split.add_argument("--base", type=Path, required=True)
+    split.add_argument("--queries", type=Path, required=True)
+    split.add_argument("--seed", type=int, required=True)
+    split.add_argument("--fit-fraction", type=_open_unit_float, required=True)
+    split.add_argument("--split-id", type=_identifier, required=True)
+    split.set_defaults(handler=command_split)
+
+    embed = commands.add_parser("embed", help="fill the vector cache (family interpreter)")
+    _base_arguments(embed)
+    embed.add_argument("--profile", type=Path, required=True)
+    embed.add_argument("--base", type=Path, required=True)
+    embed.add_argument("--queries", type=Path, action="append", required=True)
+    embed.add_argument("--vectors-root", type=Path, required=True)
+    embed.set_defaults(handler=command_embed)
+
+    evaluate = commands.add_parser("evaluate", help="score a query set from the cache")
+    _base_arguments(evaluate)
+    evaluate.add_argument("--profile", type=Path, required=True)
+    evaluate.add_argument("--base", type=Path, required=True)
+    evaluate.add_argument("--queries", type=Path, required=True)
+    evaluate.add_argument("--vectors-root", type=Path, required=True)
+    evaluate.add_argument("--run-id", type=_identifier, required=True)
+    sides = evaluate.add_mutually_exclusive_group(required=True)
+    sides.add_argument("--split", type=Path)
+    sides.add_argument("--no-split", action="store_true")
+    evaluate.add_argument("--k", type=_positive_int, action="append", required=True)
+    evaluate.add_argument("--confidence", type=_open_unit_float, required=True)
+    evaluate.add_argument("--rate-target", type=_open_unit_float, required=True)
+    evaluate.add_argument("--overlap-jaccard", type=_unit_float, required=True)
+    evaluate.add_argument("--query-deadline-seconds", type=_positive_float, required=True)
+    evaluate.set_defaults(handler=command_evaluate)
+
+    leak = commands.add_parser("leak-check", help="shared word n-grams with a reference file")
+    leak.add_argument("--project-root", type=Path, required=True)
+    leak.add_argument("--reference-file", type=Path, required=True)
+    leak.add_argument("--reference-text-key", required=True)
+    leak.add_argument("--generated", type=Path, required=True)
+    leak.add_argument("--generated-id-key", required=True)
+    leak.add_argument("--generated-text-key", action="append", required=True)
+    leak.add_argument("--leak-ngram-words", type=_positive_int, required=True)
+    leak.add_argument("--run-id", type=_identifier, required=True)
+    leak.set_defaults(handler=command_leak_check)
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    arguments = build_parser().parse_args(argv)
+    try:
+        summary = arguments.handler(arguments)
+    # StoreError and the vector-cache error are ValueErrors; EvaluationError and the
+    # retrieval errors are RuntimeErrors.
+    except (ValueError, RuntimeError, OSError) as error:
+        print(f"refused: {error}", file=sys.stderr)
+        return 2
+    print(json.dumps(summary, ensure_ascii=False, indent=1, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
