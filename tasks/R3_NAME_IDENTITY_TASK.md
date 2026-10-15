@@ -347,6 +347,55 @@ No `configurable` literal is left in source and no `defect` was found.
 - *What the next agent must do:* re-review the delta only (the listed findings and the changed lines); the PM updates the acceptance docs named in the configuration audit delta, records decision 380 provenance, and answers the three "PM decision pending user review" choices.
 - *What must not be repeated:* the mutant run, the ruff/mypy run and the 1410-test run on these bytes.
 
+## Fix round 2 (decision 336, round 2 of 3; Sonnet implementer; reviews `R3_NAME_IDENTITY_REVIEW.md` F6, F7)
+
+### Fix round 2 report
+
+**F6 (P2, reproduced) `name-key-v1` merged Roman numerals whose boundary moved across a dropped separator.**
+- Root cause: round 1 refused two numeral tokens that meet across a dropped separator, but a Roman numeral that gives a letter to the previous word, or takes one from it, has one numeral token and the same compact text ("Hari II" / "Har III" -> `hariii`; "Hal IV" / "Hali V"; "Basil II" / "Basi LII"). Prompt `Har III` then received the reference of the approved label `Hari II` as `matched`, no cap.
+- Bug class: a token boundary lost when a separator is dropped (the F2 class, reached through letters that are also Roman letters). Siblings: digit-digit (F2, clean), digit-Roman and Roman-Roman adjacency (round 1, clean), Roman letter on either side (this finding), Roman letters beyond the gate's range (C, D, M: "Richard III" reads "Richar DIII"), a numeral token that is itself a word ("Mix", "Di"), worded numerals ("Fourteen" reads "Four Teen"), digits glued to Roman (adjacency rule), a word glued to a Roman tail (residual below).
+- **Invariant (recorded; module doc rule 3):** a `name-key-v1` key is never produced when a dropped space or hyphen leaves a Roman numeral token's boundary shiftable by characters of the adjacent token. A numeral token is a separator-delimited token that is a well-formed Roman numeral of any size; its boundary is shiftable when adjacent Roman letters (I V X L C D M), taken contiguously from the neighbouring token's near end, form with it a different well-formed Roman numeral, to the left or to the right. Of any two texts that differ only by such a shift at most one has a key (the grown reading is refused, the shrunk partner keeps the key), so no two readings share one.
+- **Choice (logged as "PM decision pending user review"):** refuse the key, not keep the boundary in the key. Reason: keeping a marker changes `name-key-v1`, the fixpoint check and the server's containment check in the compacted query, and a marker needs the same marking on the compacted query; refusal is protocol-neutral and fail-closed. Cost, measured (`name_key` on 33 names x 9 numerals II..XIV): 131 of 306 pairs lose their key; the names ending in a Roman letter: Edward, Richard, William, Adam, Ahmed, Mehmed, Eric, Ferdinand (C/D/M, as instructed), Michael, Carl, Paul, Basil, Emil, Hal (L), Hari and Gustav (partly). Henry, Louis, Charles, George, Elizabeth, Victoria, Pius, John, James, Alexander, Nicholas, Frederick, Napoleon, Peter, Leo, Ivan keep every numeral. A text-only keyword is capped, never wrongly matched. Two levers if the PM finds this too costly: drop `c d m` from `_ROMAN_LETTERS` (regains Edward, Richard, William, Adam, Ahmed, Mehmed, Eric, Ferdinand; reopens only labels that spell a numeral of 100 or more beside a name), or move to a boundary-keeping key (a `name-key-v2` and a server change).
+- Worded numerals: `number_word_overlap(text, words)` (`knowledge_name_match.py`, pure) is true when a number word of the text shares letters, at any alignment, with a different number word of the gate's tables ("Fourteen" holds "four", "Sixty" holds "six", "Su Nove" holds "uno"). `extract_generation_keywords` drops the entity key then, so the numeral is refused and capped. The table is the gate's `cardinal_number_words()` (new, `_CARDINAL_WORDS | _VIETNAMESE_CARDINALS`), folded like a key in `_CARDINAL_KEYS`; no second list. Only the prompt side can refuse; the label side holds no table. Over-refusal: -teen and -ty compounds ("Apollo Fourteen", "Route Sixty") and "tres"/"seis"/"duas"; "Eleven", "Twelve", "Thirteen", "Eight" keep their keys.
+- Residuals (nonblocking, fail-open only for a curated label): (1) a label word glued to a Roman-looking tail ("Levi", "Taxi") shares the key of the separated spelling ("Le VI"); (2) an ill-formed Roman spelling in a label ("Har IXX" against "Hari XX"); (3) a label that splits a number word at a separator ("Four Teen") when the prompt spells it whole is refused only prompt-side, so it cannot match a keyed prompt. None is reachable without an approved label of that exact odd shape.
+
+**F7 (P3, over-refusal):** no change needed; `_NUMERAL_TOKEN` (adjacency rule) is unchanged, so "Ill 5", "Lil 5", "Xi 5" are neither widened nor narrowed. The new shift guard treats a word that spells a well-formed numeral ("Di", "Mix") as a numeral token too ("Leonardo Di Caprio" and "J D Salinger" keep their keys).
+
+**Tests** (`tests/unit/test_generation_name_boundaries.py`, new, 76 tests; the 340 of round 1 are unchanged):
+- Pins: 17 ambiguous boundaries give no key (the three reviewed pairs and their mirrored, hyphenated and marked forms, "Richard III", "William III", "Marc IV"); 15 keys kept ("Har III", "Basi LII", "Alexander VI", "Henry VIII Crown", "Leonardo Di Caprio"); 7 shifted pairs never both keyed; the shrunk reading keeps the only key.
+- Hypothesis (derandomized `ci` profile) with an oracle that parses and renders Roman numerals by value and shares no regex with the module: (1) a numeral taking letters from the name, (2) a numeral giving letters to the name; the surrounding context (prefix word, trailing word, separator style) varies.
+- Worded numerals: 11 overlapping and 8 non-overlapping texts against the real tables, the pure function with custom word sets, and 5 end-to-end names (text-only and capped) against 3 keyed.
+- End to end against the real builder: `Har III` with label `Hari II`, `Basi LII` with `Basil II`, `Hari II` with `Har III` send no reference and cap `query_unsupported`; `Har III` with label `Har III` still sends it; `refuse` mode unchanged.
+
+**Targeted mutants (decision 110; scratch copy, `test_generation_name_boundaries.py` + `_name_numerals.py` + `_name_identity.py`, one worker; baseline 416 passed).** 8 of 8 killed:
+
+| # | Mutant | Result |
+|---|---|---|
+| M1 | left grow check off | KILLED |
+| M2 | right grow check off | KILLED |
+| M3 | Roman letters stop at `ivxl` (no C, D, M) | KILLED |
+| M4 | right shift counts any Roman head (no well-formedness test) | KILLED |
+| M5 | numeral token limited to `ivxl` letters | KILLED |
+| M6 | worded overlap not applied by extraction | KILLED |
+| M7 | worded overlap sees only the inside of a word (no straddle) | KILLED |
+| M8 | numeral adjacency off (round-1 rule) | KILLED |
+
+**Checks (final bytes, one run each).**
+- `ruff format --check` and `ruff check` (4 changed files): clean.
+- `mypy` (4 changed files, `MYPYPATH=src`): 0 errors in the changed files; the run reports the same 193 errors in 12 untouched files as in round 1.
+- pytest through the limiter, 14 files (`test_generation_name_boundaries`, `_name_numerals`, `_name_identity`, `_keyword_scripts`, `_negation_ledger`, `_number_sense`, `_index_heads`, `_retrieval`, `_retrieval_attacks`, `_retrieval_config`, `test_planner_contract_v3`, `test_requirement_planner`, `test_generation_correction_stage`, `test_auto_reference_client`): **1542 passed in 67.98s**.
+- `not_run`: full suite (CI is canonical), `test_generation_pipeline*` files (no changed path), live knowledge service, GPU and paid calls, GitHub Actions.
+
+**Configuration audit delta:** none. No new user choice or key; `name_numerals` behaves as in round 1 (`refuse` untouched, test above). Docs at acceptance: the `docs/retrieval.md` name-numeral section gains the boundary invariant and its cost, the module doc of `knowledge_name_match.py` already states it.
+
+**Literals (new, changed path):** `_ROMAN_LETTERS` and `_ROMAN_NUMERAL` (`knowledge_name_match.py`) safety-bound (the Roman alphabet and shape; not the gate's I-LXXXIX, because a label is ungated); `_CARDINAL_KEYS` (`generation_keywords.py`) safety-bound, derived from the gate's table; no `configurable` or `defect` literal.
+
+**Handoff.**
+- *Current status:* F6 fixed as a class (Roman, with a worded-numeral guard); F7 no change; nothing committed (no git writes).
+- *What was already done:* code in `knowledge_name_match.py`, `generation_keywords.py`, `generation_keyword_gate.py` (`cardinal_number_words`); the new test file; this section; scratch under `.tmp/r3-name-identity-fix2/` deleted.
+- *What the next agent must do:* re-review the delta only (the F6 lines above); the PM answers the over-refusal choice (letters `c d m`, boundary-keeping key) and updates the acceptance docs.
+- *What must not be repeated:* the mutant run, the ruff/mypy run and the 1542-test run on these bytes.
+
 ## AUTO PROGRESS 2026-10-15T20:53:05+07:00 (PreCompact, trigger=auto)
 Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
 - git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-name-identity):

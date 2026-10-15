@@ -1474,6 +1474,17 @@ def number_tokens(text: str) -> tuple[tuple[int, int, str], ...]:
     return tuple(sorted(found))
 
 
+def cardinal_number_words() -> frozenset[str]:
+    """Every cardinal number word the gate may waive, as written in its tables.
+
+    English and the covered languages, plus the Vietnamese cardinals with their marks. A
+    caller that folds names (the ``name-key-v1`` boundary guard of a worded numeral) folds
+    these words the same way.
+    """
+
+    return _CARDINAL_WORDS | _VIETNAMESE_CARDINALS
+
+
 def _plain_word(token: _Token) -> bool:
     """A word that names nothing a reference could point at (no number, noun or deixis)."""
 
@@ -1892,6 +1903,7 @@ __all__ = [
     "KeywordScript",
     "NameDigitWaiver",
     "NumberWaiver",
+    "cardinal_number_words",
     "denial_cue_spans",
     "denial_cues",
     "denial_refusal",

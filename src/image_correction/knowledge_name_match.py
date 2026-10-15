@@ -14,11 +14,22 @@ the same name key as the ENTITY excerpt. ``name-key-v1`` (protocol-bound;
    superscript, circled, Roman or non-ASCII digit, a numeric letter such as ``五``, an
    enclosing mark or a mark on a digit) has no key, so it never matches. The key proves no
    numeral by itself: the gate proved it on the prompt, the label side only needs equality.
-3. Distinct numerals never share a key: the ASCII digit runs of the text must equal those of
-   the key ("Route 1-10", "Area 5-1", "Boeing 7 47" and a mark between digits have no key),
-   and two numeral tokens (a digit run or a Roman token of I, V, X, L) never meet across a
-   dropped space or hyphen ("Louis X IV", "Henry V III"). Letter-letter separators are
-   dropped on purpose ("Land mark 81" is "Landmark 81").
+3. Distinct numerals never share a key (invariant: a dropped separator never leaves a numeral
+   boundary ambiguous). The ASCII digit runs of the text must equal those of the key ("Route
+   1-10", "Area 5-1", "Boeing 7 47" and a mark between digits have no key); two numeral
+   tokens (a digit run or a Roman token of I, V, X, L) never meet across a dropped space or
+   hyphen ("Louis X IV", "Henry V III"); and a Roman numeral token never has a boundary that
+   could sit one character elsewhere and read as another well-formed Roman numeral of any
+   size, the adjacent characters being Roman letters (I V X L C D M): "Hari II" (read "Har
+   III"), "Hal IV" (read "Hali V"), "Basil II" (read "Basi LII"), "Richard III" ("Richar
+   DIII"), "Henry V Iron" (read "Henry VI Ron") have no key, while "Har III", "Louis XIV",
+   "Alexander VI" and "Henry VIII Crown" keep theirs. Of any two texts that differ only by
+   such a boundary shift at most one has a key. Letter-letter separators are dropped on
+   purpose ("Land mark 81" is "Landmark 81"). Residual: a word that is itself glued to a
+   Roman-looking tail ("Levi" against "Le VI") shares the key of the separated spelling;
+   the key carries no boundary marker. A worded numeral cannot be checked here (no table):
+   ``number_word_overlap`` lets the prompt side drop the key of "Apollo Fourteen" (read
+   "Four Teen") and "Route Sixty Six"; the label side, which holds no table, cannot refuse.
 4. Exact equality only: no fuzzy, prefix or containment match ("landmak81" and
    "Landmark 81 Tower" do not match "Landmark 81").
 
@@ -31,6 +42,7 @@ from __future__ import annotations
 import itertools
 import re
 import unicodedata
+from collections.abc import Collection, Sequence
 from typing import Final
 
 from pydantic import ValidationError
@@ -57,6 +69,12 @@ _DIGIT_RUN: Final = re.compile(r"[0-9]+", re.ASCII)
 # Roman numeral token of the gate's range, I V X L).
 _SEPARATOR_RUN: Final = re.compile(r"[ \-]+")
 _NUMERAL_TOKEN: Final = re.compile(r"[0-9]+|[ivxl]+")
+# Safety-bound: the seven Roman letters and the shape of a well-formed Roman numeral of any
+# size. A boundary shift is ambiguous only when the characters it moves are Roman letters and
+# the result is such a numeral ("D" + "III", "L" + "II"); the gate's I-LXXXIX is no limit here
+# because a label side is not gated.
+_ROMAN_LETTERS: Final = frozenset("ivxlcdm")
+_ROMAN_NUMERAL: Final = re.compile(r"m{0,3}(?:cm|cd|d?c{0,3})(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3})")
 
 
 class NameMatchError(ValueError):
@@ -75,9 +93,46 @@ def compact_name_text(text: str) -> str:
     return "".join(char for char in _folded(text) if char not in _DROPPED)
 
 
+def _bare(token: str) -> str:
+    return "".join(char for char in token if unicodedata.category(char)[0] != "M")
+
+
 def _numeral_token(token: str) -> bool:
-    bare = "".join(char for char in token if unicodedata.category(char)[0] != "M")
-    return _NUMERAL_TOKEN.fullmatch(bare) is not None
+    return _NUMERAL_TOKEN.fullmatch(_bare(token)) is not None
+
+
+def _boundary_shiftable(tokens: Sequence[str]) -> bool:
+    """True when a Roman numeral token has a boundary that could read as another numeral.
+
+    The separator beside the token is dropped, so characters of the adjacent token that are
+    Roman letters may belong to the numeral ("Hari II" is "Har III"), and the numeral's own
+    letters may belong to the name. A numeral token is any separator-delimited token that is
+    a well-formed Roman numeral of any size ("Di" and "Mix" are, and are checked too). Only
+    the grown reading is refused: the shrunk partner ("Har III") then keeps the only key, so
+    no two readings share one.
+    """
+
+    bare = [_bare(token) for token in tokens]
+    for index, token in enumerate(bare):
+        if not token or not _ROMAN_LETTERS.issuperset(token) or not _ROMAN_NUMERAL.fullmatch(token):
+            continue
+        if index:
+            left = bare[index - 1]
+            for size in range(1, len(left) + 1):
+                tail = left[-size:]
+                if not _ROMAN_LETTERS.issuperset(tail):
+                    break
+                if _ROMAN_NUMERAL.fullmatch(tail + token):
+                    return True
+        if index + 1 < len(bare):
+            right = bare[index + 1]
+            for size in range(1, len(right) + 1):
+                head = right[:size]
+                if not _ROMAN_LETTERS.issuperset(head):
+                    break
+                if _ROMAN_NUMERAL.fullmatch(token + head):
+                    return True
+    return False
 
 
 def name_key(text: str) -> str | None:
@@ -108,9 +163,38 @@ def name_key(text: str) -> str | None:
     tokens = [token for token in _SEPARATOR_RUN.split(folded) if token]
     if any(
         _numeral_token(left) and _numeral_token(right) for left, right in itertools.pairwise(tokens)
-    ):
+    ) or _boundary_shiftable(tokens):
         return None
     return compact
+
+
+def number_word_overlap(text: str, words: Collection[str]) -> bool:
+    """True when a number word of ``text`` shares letters with a different number word.
+
+    ``words`` are the folded cardinal number words of the caller's tables. The compact form
+    drops the separators, so "Fourteen" also reads "Four Teen" and "Su Nove" holds "uno": a
+    worded numeral whose letters another number word overlaps, at any alignment, is
+    ambiguous, and the caller sends no key for it. The label side holds no table, so only the
+    prompt side can refuse. Number words that merely sit side by side do not overlap.
+    """
+
+    tokens = [token for token in _SEPARATOR_RUN.split(_folded(text)) if token]
+    compact = "".join(tokens)
+    spans: list[tuple[int, int]] = []
+    offset = 0
+    for token in tokens:
+        if token in words:
+            spans.append((offset, offset + len(token)))
+        offset += len(token)
+    for start, end in spans:
+        for other in words:
+            position = compact.find(other) if other else -1
+            while position != -1:
+                stop = position + len(other)
+                if position < end and stop > start and (position, stop) != (start, end):
+                    return True
+                position = compact.find(other, position + 1)
+    return False
 
 
 def concept_name_keys(evidence_document: str) -> frozenset[str]:
@@ -153,4 +237,5 @@ __all__ = [
     "compact_name_text",
     "concept_name_keys",
     "name_key",
+    "number_word_overlap",
 ]

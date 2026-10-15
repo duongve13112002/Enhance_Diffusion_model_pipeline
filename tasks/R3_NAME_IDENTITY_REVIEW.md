@@ -96,3 +96,68 @@ Verdict: **RETURN** (two P2 defects with a concrete wrong outcome; the rest is P
 | Docs / lifecycle / secrets | docs deferred to acceptance per decision 113; no process, GPU, network or secret touched |
 
 Known residual (not a finding): the standalone correction service has no P4 cap.
+
+## Delta review (fix round 1)
+
+Reviewer: Sonnet 5.5, single pass on `e835a7bb` against `8c510864`, delta only. Read-only; no source edits. Verdict: **RETURN** (one new P2, reproduced).
+
+### Evidence run
+
+- `test_generation_name_numerals.py` + `test_generation_name_identity.py` through the limiter, once: **340 passed** (11.6 s). Ruff/mypy not rerun (no concrete suspicion). Wider 1410-test run not repeated (the implementer's, same bytes).
+- Reviewer mutants (scratch copy, the two focused files, `-x`), **3 of 3 killed**:
+  1. JSON quote view: `\uXXXX` decoding off -> killed by `test_a_json_value_with_its_own_quote_marks_is_exempt_only_by_profile[...“SOUP”]`.
+  2. `name_key`: numeral-token split on spaces only (hyphen no longer a separator) -> killed by `test_two_numeral_tokens_never_meet_across_a_dropped_separator[Louis X-IV]`.
+  3. `allocate_generation_references`: drop the `resolution.status != "matched"` clause of the echo check -> killed by `test_a_missing_or_foreign_name_echo_is_no_match_and_caps[landmark81-landmark81-labels1]`.
+- Probes (deleted with the scratch tree): 19 JSON/XML/TAGS P4 inputs through the real structured builder; 100+ name-numeral extractions (Roman validity, counting phrases, capitalised forms, number words); name-key boundary pairs end to end through the `Service`/`Ref` doubles.
+
+### First-review findings
+
+| Finding | Result | Evidence |
+|---|---|---|
+| F1 JSON delimiters exempt a JSON identity | **fixed as a class** | `{"entity":"cap","identity":"Nike"}`, `{"identity":"Elon Musk"}`, `{"a":"\"","identity":"Nike"}`, escaped-backslash values: capped under the exempting profile. `\"Nike\"`, `"Nike"`, curly/guillemet/corner values: exempt (user wrote them). XML: tag/comment/attribute quotes, `&quot;`, apostrophes, a quote in a sibling element: capped; text and CDATA quotes: exempt. TAGS keeps user quotes. Unknown or `None` format: never exempt (`_quote_view` returns None). A span cutting an escape never maps (`starts`/`ends` equality). A stray earlier `\"` flips parity and over-caps (fail-closed, no false pass). |
+| F2 `name_key` merges distinct numbers | **fixed for digits, not for Roman tokens** (new F6) | `Route 1-10`, `Area 5-1`, `Boeing 7 47`, mark between digits: no key. Adjacent numeral tokens (`Louis X IV`, `Henry V III`, `Route 1 V`): no key. Raw ASCII digit runs must equal the key's, so no digit collision survived the probes. A shifted Roman boundary still collides (F6). |
+| F3 digest mismatch | **fixed** | `check_identity_unreferenced` returns True when `ledger.original_prompt_sha256 != original.sha256` and the ledger has an identity; test `test_p4_caps_a_ledger_bound_to_another_prompt`. |
+| F4 oracles | **fixed** | The two properties use an oracle written without `digit_runs`; JSON/XML/TAGS P4 cases exist. The Roman collision below shows the properties' alphabet does not reach a letter/numeral boundary shift (see F6). |
+| F5 | no change needed | fail-closed only, as in the first review. |
+
+### New findings
+
+#### F6 (P2, reproduced) `name-key-v1` merges Roman numerals whose boundary moved across a dropped separator
+
+- `src/image_correction/knowledge_name_match.py:105-113` (and `:51-58`): the guard only refuses two numeral tokens that meet across a dropped space or hyphen. A Roman numeral that gives its first letter to the previous word, or takes the last letter of it, has only one numeral token and keeps the same key.
+- Input and observed (real `name_key`, then the real extraction and `Service`/`Ref` doubles with label `Hari II` approved and active):
+  - `name_key("Hari II") == name_key("Har III") == "hariii"`; `"Hal IV"` and `"Hali V"` -> `"haliv"`; `"Basil II"` and `"Basi LII"` -> `"basilii"`; `"Alexander VI"` and `"Alexanderv I"` -> `"alexandervi"`.
+  - Prompt `entity:Har III` is a keyed request (`name_key=hariii`, waived `iii`); the service echoes the key for the concept labelled `Hari II`; result: `references == ['r-1']`, `cap_reasons == ()`. Same for prompt `Basi LII` against `Basil II` and `Hal IV` against `Hali V`.
+- Expected: two different numerals (III against II, LII against II, IV against V) never share a key, so the reference of `Hari II` is not sent for `Har III`. This is the F2 bug class (normalisation that equates distinct identifiers), reached through a letter that is also a Roman letter instead of a digit.
+- Exposure: needs an approved concept label and a user name that differ only by a Roman-letter boundary (`Basil II` / `Basi LII`, `Emil II` / `Emi LII`). Rare, but the wrong reference goes out as `matched` with no cap, the same outcome as first-review F2.
+- Minimal fix in `name_key`: refuse a key when a dropped space or hyphen has a numeral token on one side and a Roman-letter character (`i v x l`) as the adjacent character of the other token, on either side (`Hal|IV`, `Hali|V`, `Hari|II`, `Basil|II` all become unkeyed; `Har III`, `Louis XIV`, `Alexander VI`, `Pius XI` keep theirs). Then at most one of any boundary-shifted pair is keyed. Over-refusal (`Basil II`, `Emil II`) is fail-closed; if that is too costly, key the numeral token with a marker (this changes `name-key-v1` and the server containment check, a PM choice). Add pins `("Hari II", "Hal IV", "Basil II") -> None`, and extend the Hypothesis alphabet with `i v x l` plus letters so a boundary shift is generated; the property oracle: texts that share a key have the same list of all-uppercase Roman tokens.
+- Bug class: normalisation that equates distinct identifiers. Siblings probed: digit-digit (clean), digit-Roman and Roman-Roman adjacency (clean), Roman-letter boundary (this finding), number words (`Four Teen` = `Fourteen`; the prompt `Apollo Four Teen` is not waived because the numeral does not close the clause, so only a label-side collision remains; the implementer lists it as a residual, agreed), letter-letter separators (intended).
+
+#### F7 (P3, reasoned, fail-closed) Pure `ivxl` words count as numeral tokens
+
+- `_NUMERAL_TOKEN` (`knowledge_name_match.py:57`) matches any token made only of `i v x l` after folding, so `Ill 5`, `Lil 5`, `Xi 5` get no key. The key is refused, never granted: over-refusal only. No fix needed; noted so the F6 fix does not widen it.
+
+### Decision 380 hunt (clean)
+
+- Roman range and shape: `IIII`, `VX`, `IL`, `XC`, `LXXXX`, `VV`, `LL`, `IIV`, `XIIX`, `XXXX`, `IXI` stay unkeyed and unwaived; `II`, `IV`, `XL`, `LIV`, `LX`, `LXXX`, `LXXXIX` are keyed. Lower and mixed case, single letters (`Henry I`, `Prince V`, `Vitamin C`), Unicode Roman code points, Cyrillic or Greek lookalikes: refused or unkeyed (tests plus probes).
+- Counting phrases and common words: `Henry VIII horses`, `Three Kings`, `VIII apples`, `Two dogs`, `dog two`, `Group Of Five`, `Chapter/Step/Number Two`, `Fifth Avenue`, `Final Fantasy VII`, `Ocean's Eleven` stay refused and capped. Capitalised name-form phrases (`Dog Two`, `Cats Three`, `Table Five`, `Gate Nine`) become keyed requests; with no approved label they are text-only and capped `query_unsupported`, so no false pass (this is the intended design of 380).
+- Key without echo: none. A key rides on the keyword only when `status == "request"` and the ENTITY text has a key contained in the compacted query; `allocate_generation_references` needs `resolution.name_key == keyword.name_key` and `matched`; `check` at `generation_retrieval.py:738-742` caps an unmatched mandatory keyed keyword; v1 with a key is refused; mutant 3 killed. Both digit and number-word waivers use the same key; `GenerationKeyword.__post_init__` ties a key to a waived numeral.
+- `refuse` mode: `number_waiver(record_match=False)` returns `scope.contains(start, end)` as before; `test_refuse_mode_keeps_the_pre_380_behaviour` passes.
+
+### Coverage table (delta)
+
+| Dimension | Result |
+|---|---|
+| F1 JSON/XML/TAGS/NL/unknown quote view, escapes, spans that cut escapes | clean (probes, tests, mutant 1) |
+| F2 digit separators, marks, Unicode digits, width, superscripts, enclosed, non-ASCII separators | clean |
+| F2 Roman tokens across a dropped separator | **F6** |
+| Decision 380 acceptance: shape, range, case, counting phrases, kinship, lookalikes | clean |
+| Decision 380 key only with a service echo of an approved, active label | clean (mutant 3) |
+| `refuse` mode legacy | clean |
+| F3 digest check | clean |
+| F4 tests and properties | independent oracle; alphabet misses F6 |
+| Configuration audit | no new key; `name_numerals` meaning extended and documented in the module docs; override and refusal tests unchanged. Literals classified (`_DIGIT_RUN`, `_SEPARATOR_RUN`, `_NUMERAL_TOKEN`, `_SYNTAX_MARK` safety-bound; `_JSON_ESCAPES`, `_HEX_DIGITS` protocol-bound) |
+| Lifecycle / secrets / network / GPU | none touched; scratch tree deleted |
+| PM-pending choices (refuse legacy, plain-ENTITY name numeral record-gated, unkeyable name refused) | design choices, not findings |
+
+Verdict: **RETURN** for F6 only. F1, F2 (digits), F3, F4, F5 and decision 380 otherwise accepted; the fix is one guard in `name_key` plus pins and a property alphabet.

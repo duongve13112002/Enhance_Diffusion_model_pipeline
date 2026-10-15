@@ -88,6 +88,7 @@ from image_correction.generation_keyword_gate import (
     KeywordGate,
     NameDigitWaiver,
     NumberWaiver,
+    cardinal_number_words,
     denial_cues,
     denial_refusal,
     digit_in_name_position,
@@ -98,7 +99,12 @@ from image_correction.generation_keyword_gate import (
 )
 from image_correction.generation_planning import is_trusted_generation_ledger
 from image_correction.generation_references import LEDGER_UNTRUSTED
-from image_correction.knowledge_name_match import compact_name_text, name_key
+from image_correction.knowledge_name_match import (
+    compact_name_text,
+    name_key,
+    number_word_overlap,
+)
+from image_correction.knowledge_text_projection import fold_lexical_text
 from image_correction.prompt_segments import PromptSegment, PromptSegmentationError, segment_prompt
 from image_correction.prompts import ParseStatus, PromptEnvelope, PromptFormat
 from image_correction.requirement_ledger import (
@@ -111,6 +117,9 @@ from image_correction.reviewed_ledger import ReviewedLedgerError, reviewed_negat
 
 # The values of ``generation_pipeline.retrieval.name_numerals`` (config mirrors them).
 NameNumerals = Literal["record_match", "refuse"]
+# Safety-bound: the gate's cardinal number words folded like a name key, the words whose
+# overlap ``number_word_overlap`` refuses (derived from the gate's tables, no second list).
+_CARDINAL_KEYS: Final = frozenset(fold_lexical_text(word) for word in cardinal_number_words())
 # Protocol-bound exclusion and cap reason of an unproven negative scope.
 NEGATION_SCOPE_UNPROVEN: Final[ExclusionReason] = "negation_scope_unproven"
 # Safety-bound: characters ignored at the end of a segment when deciding whether a
@@ -697,9 +706,15 @@ def extract_generation_keywords(
                     and entity.source.start is not None
                     and entity.source.end is not None
                 ):
-                    entity_key = name_key(raw[entity.source.start : entity.source.end])
-                    if entity_key is not None and entity_key not in compact_name_text(query.text):
-                        # The service refuses a key its query does not hold; keep the refusal.
+                    entity_text = raw[entity.source.start : entity.source.end]
+                    entity_key = name_key(entity_text)
+                    if entity_key is not None and (
+                        entity_key not in compact_name_text(query.text)
+                        or number_word_overlap(entity_text, _CARDINAL_KEYS)
+                    ):
+                        # The service refuses a key its query does not hold, and a worded
+                        # numeral another number word overlaps ("Fourteen" is "Four Teen")
+                        # has an ambiguous boundary the label side cannot refuse.
                         entity_key = None
                 waiver = number_waiver(
                     ledger,
