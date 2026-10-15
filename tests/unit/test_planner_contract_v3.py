@@ -152,7 +152,7 @@ def is_trusted(value: RequirementLedger) -> bool:
 
 
 def test_revision_and_prompt_carry_the_two_worked_examples() -> None:
-    assert PLANNER_PROMPT_REVISION == "REQUIREMENT_LEDGER_V13"
+    assert PLANNER_PROMPT_REVISION == "REQUIREMENT_LEDGER_V14"
     prompt = render_requirement_planner_prompt(
         invocation(),
         attempt=PlannerAttemptKind.NORMAL,
@@ -162,6 +162,42 @@ def test_revision_and_prompt_carry_the_two_worked_examples() -> None:
     )
     assert "chalkboard" in prompt.system_text and "tulips" in prompt.system_text
     assert VASE not in prompt.user_text
+
+
+def test_v14_types_named_places_and_cultural_items_as_identity() -> None:
+    # Decision 374 (B6): the P4 cap and the P3 name match need these names typed identity.
+    prompt = render_requirement_planner_prompt(
+        invocation(),
+        attempt=PlannerAttemptKind.NORMAL,
+        previous_content=None,
+        include_source_image=False,
+        max_atomic_excerpt_units=4,
+    )
+    kinds = "identity = named person/character/brand/logo/design/place/landmark/insignia/"
+    assert kinds + "cultural item" in prompt.system_text
+    assert "a bare name is also its own entity, same excerpt" in prompt.system_text
+
+
+@pytest.mark.parametrize(
+    ("text", "items"),
+    [
+        ("Landmark 81", [("Landmark 81", "entity", None), ("Landmark 81", "identity", [0])]),
+        (
+            "A girl waves at Landmark 81.",
+            [
+                ("A girl", "entity", None),
+                ("waves", "event", [0]),
+                ("Landmark 81", "entity", None),
+                ("Landmark 81", "identity", [2]),
+                ("at Landmark 81", "relation", [0, 2]),
+            ],
+        ),
+    ],
+    ids=["bare", "sentence"],
+)
+def test_a_bare_name_as_entity_and_identity_is_trusted(text: str, items: list[Item]) -> None:
+    assert is_trusted(build(text, items))
+    assert blocking(text, items) == []
 
 
 @pytest.mark.parametrize(

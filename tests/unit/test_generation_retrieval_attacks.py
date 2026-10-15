@@ -531,7 +531,12 @@ def test_attack_flr_01_untrusted_ledger_stops_retrieval_and_caps() -> None:
     original, ledger = _tags("entity:golden retriever")
     untrusted = ledger.model_copy(update={"coverage_verdict": CoverageVerdict.NEEDS_REVIEW})
     extraction = extract_generation_keywords(
-        untrusted, original=original, planner_settings=PLANNER, gate=GATE, max_keywords=4
+        untrusted,
+        original=original,
+        planner_settings=PLANNER,
+        gate=GATE,
+        max_keywords=4,
+        name_numerals="record_match",
     )
     assert extraction.candidates == () and extraction.failure == LEDGER_UNTRUSTED
     keyword_set = _set(original, untrusted)
@@ -734,7 +739,12 @@ def test_no_entity_in_the_negative_scope_is_ever_admitted_property(
     scope = generation_negative_scope(ledger, original=original, planner_settings=PLANNER)
     paths = _reachable(ledger)
     extraction = extract_generation_keywords(
-        ledger, original=original, planner_settings=PLANNER, gate=GATE, max_keywords=8
+        ledger,
+        original=original,
+        planner_settings=PLANNER,
+        gate=GATE,
+        max_keywords=8,
+        name_numerals="record_match",
     )
     admitted = {item.requirement_id for item in extraction.candidates}
     assert not admitted & scope
@@ -885,7 +895,12 @@ def test_a_cue_formed_only_by_the_joined_query_excludes_with_the_denial_reason()
         ],
     )
     extraction = extract_generation_keywords(
-        ledger, original=original, planner_settings=PLANNER, gate=GATE, max_keywords=4
+        ledger,
+        original=original,
+        planner_settings=PLANNER,
+        gate=GATE,
+        max_keywords=4,
+        name_numerals="record_match",
     )
     assert extraction.candidates == ()
     assert [item.reason for item in extraction.excluded] == ["negation_scope_unproven"]
@@ -904,7 +919,12 @@ def test_the_correction_path_keeps_the_closed_vocabulary() -> None:
     assert [item.reason for item in correction.excluded] == ["negation_scope_unproven"]
     assert not subject_is_safe("golden retriever") and subject_is_safe("cat")
     generation = extract_generation_keywords(
-        ledger, original=original, planner_settings=PLANNER, gate=GATE, max_keywords=4
+        ledger,
+        original=original,
+        planner_settings=PLANNER,
+        gate=GATE,
+        max_keywords=4,
+        name_numerals="record_match",
     )
     assert [item.query for item in generation.requested] == ["golden retriever", "cat"]
 

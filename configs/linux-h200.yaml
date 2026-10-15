@@ -1477,6 +1477,7 @@ generation_pipeline:
       [latin, han, cyrillic, greek, arabic, hebrew, devanagari, bengali, tamil, thai,
       malayalam, telugu, gujarati, kannada, georgian, ethiopic, khmer, sinhala, lao, myanmar,
       armenian, gurmukhi]
+    name_numerals: record_match
     knowledge: null
     # R3-REF-VERIFY (R-250): the configured VLM checks each retrieved reference against the
     # original request and drops a conflicting or off-concept one (not a cap); a check that
@@ -1514,6 +1515,8 @@ generation_pipeline:
     dino: null
     max_identity_references_per_call: 4
     max_identity_extra_calls: 1
+    identity_without_reference: cap
+    quoted_identity_exempt: true
 # R2 WP9: evaluation-only Gemini diagnostic arm; null keeps it absent.
 vlm_diagnostic: null
 # F4: retain bounded box proposals for exact human acceptance through the W2 fork.

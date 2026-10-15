@@ -65,7 +65,7 @@ from image_correction.requirement_ledger import (
 )
 
 PLANNER_CONTRACT_VERSION: Literal["1"] = "1"
-PLANNER_PROMPT_REVISION = "REQUIREMENT_LEDGER_V13"
+PLANNER_PROMPT_REVISION = "REQUIREMENT_LEDGER_V14"
 MAX_PLANNER_RESPONSE_BYTES = 1_048_576
 # Protocol-bound diagnostic code of a repair that dropped or re-typed a first-reply item.
 REPAIR_DROPPED_REQUIREMENT_CODE = "planner_repair_dropped_requirement"
@@ -1494,8 +1494,9 @@ _PLANNER_SYSTEM_TEXT = (
     "entirely, even an empty array. Targets must exist, occur only once and name entities; "
     "bindings must not form a cycle. Omit depends_on without an explicit binding. "
     "Kinds: entity = thing/person/animal/place; attribute = property (color, material, "
-    "size, shape, style, state); count = quantity; identity = named "
-    "person/character/brand/logo/design; relation = spatial/physical relation; "
+    "size, shape, style, state); count = quantity; identity = named person/character/"
+    "brand/logo/design/place/landmark/insignia/cultural item (a bare name is also its own "
+    "entity, same excerpt); relation = spatial/physical relation; "
     "event = action; global = whole-image lighting/time/season/weather/style/"
     "view/composition; negative = must not appear. "
     "Coverage: every word of every segment must lie inside an excerpt of at most "

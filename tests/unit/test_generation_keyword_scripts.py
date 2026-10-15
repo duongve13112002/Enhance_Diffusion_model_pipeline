@@ -139,7 +139,12 @@ def test_a_cyrillic_prompt_follows_the_ledger_and_a_bound_negative_excludes() ->
         [("entity", "Кошка", []), ("negative", "без шляпы", [2]), ("entity", "шляпы", [])],
     )
     extraction = extract_generation_keywords(
-        ledger, original=original, planner_settings=PLANNER, gate=gate, max_keywords=8
+        ledger,
+        original=original,
+        planner_settings=PLANNER,
+        gate=gate,
+        max_keywords=8,
+        name_numerals="record_match",
     )
     by_id = {item.id: item.text for item in ledger.requirements}
     assert [by_id[item.requirement_id] for item in extraction.requested] == ["Кошка"]
@@ -154,7 +159,12 @@ def test_an_untyped_cyrillic_negation_is_admitted_residual() -> None:
     gate = KeywordGate(max_characters=128, scripts=frozenset({"cyrillic"}))
     original, ledger = _prose("Кошка без шляпы.", [("entity", "Кошка без шляпы", [])])
     extraction = extract_generation_keywords(
-        ledger, original=original, planner_settings=PLANNER, gate=gate, max_keywords=8
+        ledger,
+        original=original,
+        planner_settings=PLANNER,
+        gate=gate,
+        max_keywords=8,
+        name_numerals="record_match",
     )
     assert [item.query for item in extraction.requested] == ["кошка без шляпы"]
 

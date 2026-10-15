@@ -13,7 +13,7 @@ Brief: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/pm-state/briefs/
 ## Task brief
 
 - **Task name:** R3-NAME-IDENTITY. **Role:** implementer. **Model:** Opus 5.5 (`claude-opus-5-5`), Claude Code; effort not stated in the brief (not claimed).
-- **Current status:** Step 0 written; waiting for PM approval. No code changed.
+- **Current status:** B1-B6 built; waiting for PM commit and review (see Handoff).
 - **What was already done:** read the assessment note (P3, P4, H3, H5), the gap audit (H3, H5, II.6, II.7, IV.7, IV.11, IV.22), `docs/retrieval.md`, R-258/R-261, `generation_keyword_gate.py`, `generation_keywords.py`, `generation_retrieval.py`, `generation_references.py` (allocation, subject gate), `auto_reference_evidence.py` (cap map), `generation_acceptance.py` (identity judging, cap → `completed_unverified`), planner kind definitions (`requirement_planner.py:1496-1500`), ledger identity rules (`requirement_ledger.py:839-861`), `knowledge_auto_bundles.py` (request/entry shapes), `knowledge_text_projection.fold_lexical_text`, concept-retrieval brief and task file (read-only).
 - **What must not be repeated:** the H5 probe (results are in the gap audit); re-reading the files above in full.
 - **Ignored evidence paths:** None: no verdict here depends on ignored files.
@@ -118,43 +118,175 @@ Grammars and binding logic get Hypothesis properties: the name key is idempotent
 
 ### PM answers (decision 355)
 
-- Q1: `quoted_identity_exempt` profile value, committed `false` (PM decision pending user review); tests cover both values.
-- Q2: B6 deferred, **waiting for the user**; not built.
+- Q1: `quoted_identity_exempt` profile value; the user chose exempt (decision 374): committed `true`; tests cover both values.
+- Q2: the user approved B6 (decision 374); built in Step 14.
 - Q3: approved as proposed (v2 request with optional `name_key`, `knowledge_name_match.py`, `name_matched` echoed, digests bind `name_key`, stored v1 bundles resume correctly). Stay out of `reference_retrieval.py` fusion.
 - Q4: `name-key-v1` approved; the three profile values approved with committed `record_match`, `cap`, `false`; no rebase; list ignored local profiles needing the keys.
 - Q5: B5 approved under the same `identity_without_reference` value.
 
 ## Steps
 
-(empty until research is done)
+1. Research 1-6 done (table below). Design fixed in "Design" under Research evidence.
+2. Deviation (needed, minimal): the auto-bundle freeze lives in `knowledge_production.py` (not `knowledge_api.py`); only its request-digest dict is replaced by the shared helper. Next: B1.
+3. B2 built: `knowledge_name_match.py`; v2 request with `name_key` (v1 refuses a key); `_gate_candidate` drops `dropped_name_mismatch` first (unreadable concept list -> 409 `evidence_not_current`); resolution echoes `name_key` (`exclude_if` None); `auto_bundle_request_sha256` shared by service and client; client `_verify_binding` checks the echo. Existing 358 auto-bundle/client tests pass (v1 bytes unchanged).
+4. B2 deviation: the echo is `name_key` itself, not a `name_matched` bool: matched + echoed key equal to the request = name-matched; a separate bool would be a second, derivable field with its own consistency rule.
+5. B1 built: gate `NameDigitWaiver`, `digit_runs`, `_name_digit_run` (ASCII, not all zeros, no glued letter/mark/numeral, no numeral joined through one character), `digit_in_name_position` (D1-D5); `_reference_refusal` lifts only waived runs; subject gate takes `waived_digits`. `generation_keywords._sense_scope` (rules a, c, d shared with `number_waiver`), `name_digit_waiver`, extraction `waived_digits`/`name_keys` under required `name_numerals`.
+6. Config: `retrieval.name_numerals`, `acceptance.identity_without_reference`, `acceptance.quoted_identity_exempt` (refused with `uncapped`), added to the 6 tracked profiles and test factories. Next: pass `name_numerals` at `generation_retrieval` call sites + `GenerationKeyword.name_key/waived_digits`, then B3 allocation, B4, B5, tests, pre-mortem merge (file `.tmp/pm-state/name-identity-pm-g.md`).
+
+7. B3 built: `GenerationKeyword.name_key/waived_digits` (set together); v2 request when any keyword has a key; allocation treats an echo other than its own key, or an unmatched name-keyed keyword, as no match plus cap `query_unsupported`; subject lift only without image indexes. Existing 1899 gate/keyword/retrieval/auto-bundle/client/config tests pass; "Henry 8" moved out of the never-waived list (it is now the P3 record-match path).
+8. B4 built: `generation_keywords.ledger_negative_scope` (planner-typed core split out of `generation_negative_scope`, behaviour unchanged); `generation_retrieval.identity_unreferenced` + `IDENTITY_UNREFERENCED` + `_wholly_quoted` (pairs `"…"` even-count, `“…”`, `«…»`, `「…」`; span with or without the quotes); pipeline calls it once after `sent_records` (every path incl. retrieval off and resume) with `original_prompt_envelope(run.job_id, prompt)`. Deviation: the pipeline has no planner settings, so a structured prompt's reviewed ancestor-key negation is not read (over-cap, fail-closed; residual). Untrusted ledger: no extra cap (already `ledger_untrusted`). Not added to bundle `CAP_REASONS` (job cap, not a bundle cap).
+9. B5 built (PM decision pending user review): `_correction_pass_is_bound` refuses a claim when the job carries `identity_unreferenced` (correction reuses the ledger and frozen bundle; identity judged only for sent references). Standalone correction profiles have no `generation_pipeline.acceptance`, so the standalone edit service is NOT covered (would need a correction-side key; question for PM). Over-cap residual: a correction that itself sends the reference the generator dropped still cannot rescue the job. 1318 pipeline/correction/resume tests pass unchanged.
+10. Tests: `tests/unit/test_generation_name_identity.py` (163 pass): name keys (Zs/Pd/zero-width pinned, Eth vs Đ), concept keys, accepted/refused keyword lists, refuse mode, prose lift/negation/count veto, gate lift property (only numeral refusals lifted, monotone), allocation echo binding, index-noun names never reach the roster, v1 resume allocation, end-to-end client+freezer (v2 body, label/alias match, no/other/withdrawn concept caps, v1 body kept, stripped echo refused), null vs absent digest, server key refusals, P4 unit (sent vs matched, empty `depends_on`, negative scope direct and transitive, untrusted, unprovable scope, quote pairs), config keys, pipeline (retrieval off caps; generator limit 0 drops a matched reference and caps, limit 4 does not). Correction-stage property oracle and no-rescue test extended with `identity_unreferenced`.
+11. Pre-mortem finding fixed (1.4): `name_key` accepted an enclosing mark ("Landmark 8⃝" keyed `landmark8⃝`); now only Mn/Mc marks on a letter or mark. Scanner finding fixed: `identity_unreferenced` renamed `check_identity_unreferenced` (the config-effect scanner reads names with "identity" as evidence-only).
+12. PM decision 374 applied: `quoted_identity_exempt: true` in the 6 committed profiles and the test factory; tests cover both values. B6 approved: build after B1-B5 (planner V14 text, offline tests, byte-budget test; live `not_run`).
+13. Scanner row added: `references.ReferenceConcept` in `_RECORD_CLASSES` (`tests/support/config_effect_allowlist.py`), validated by `knowledge_name_match`. The earlier targeted run had 4861 passed, 2 failed (both scanner failures), 1 skipped; both scanner failures are fixed now.
+14. B6 built (decision 374):
+    - Planner text V14: identity = "named person/character/brand/logo/design/place/landmark/insignia/cultural item (a bare name is also its own entity, same excerpt)"; `PLANNER_PROMPT_REVISION` V14; two revision pins updated; prompt doc and `prompts/README.md` row updated so they match the code.
+    - Probe finding fixed: an IDENTITY on the same span as the ENTITY made rule c (`_SENSE_CONTAINERS`) veto the P3 digit, so "Landmark 81" typed V14-style lost its name key. `_SenseScope.contains(naming=True)` (P3 only) now admits an IDENTITY with exactly the ENTITY span and `depends_on == (entity,)`, not negative. Number words (R-239) are unchanged. An IDENTITY over "81" alone still vetoes. A wider span or a wrong dependency is already refused by the ledger (probe: untrusted).
+    - Byte-budget test passes. Live planner effect `not_run` (no GPU or paid calls; P5 qualification).
+15. Tests added:
+    - `test_an_identity_naming_exactly_the_entity_confirms_the_name` (bare name and sentence, plus P4 sent and not sent).
+    - `test_an_identity_over_the_digit_alone_still_vetoes_the_name`.
+    - `test_number_words_still_refuse_an_identity_on_the_name`.
+    - `test_an_all_zero_run_is_never_in_name_position`.
+    - `test_v14_types_named_places_and_cultural_items_as_identity`.
+    - `test_a_bare_name_as_entity_and_identity_is_trusted`.
+16. Mutants (decision 110), on a scratch copy, focused tests only, `-n 2`: 10 run, 10 killed.
+    - **First run:** M1-M7, M9, M10 killed. M8 survived: the gate's zero-quantity denial refuses "Landmark 0" before the lift, so `_name_digit_run`'s zero rule was a second guard with no test of its own. Added a direct `digit_in_name_position` test; the replay killed M8.
+    - **Note:** the runner first mislabelled the xdist `-x` exit code 2 as "survived". Each of those runs showed a real failure.
+
+    | Mutant | Target | Result |
+    |---|---|---|
+    | M1 | `name_key`: mark after a digit | killed |
+    | M2 | allocation ignores an echo mismatch | killed |
+    | M3 | P4: any entity counts as sent | killed |
+    | M4 | P4: negative scope ignored | killed |
+    | M5 | bound correction ignores `identity_unreferenced` | killed |
+    | M6 | straight-quote parity flipped | killed |
+    | M7 | server `name_key_not_in_query` off | killed |
+    | M8 | all-zero run waivable | killed (replay) |
+    | M9 | naming IDENTITY admitted for number words | killed |
+    | M10 | naming IDENTITY of any span | killed |
+17. Checks on the final bytes:
+    - `ruff format --check`: "24 files already formatted".
+    - `ruff check`: "All checks passed!".
+    - `mypy` (11 changed src files): "Success: no issues found in 11 source files".
+    - Final targeted pytest (71 files: `test_generation_*`, `test_knowledge_auto_bundle*`, `test_auto_reference_client`, `test_config*`, `test_planner*`, `test_requirement_planner`, `test_reference_prompt_compiler`): 5296 passed, 2 skipped (no symlinks on this host; pinned research converter absent).
+    - Full suite `not_run`: worktrees never run it; CI is canonical.
 
 ## Completion report
 
-(pending)
+- **Result:**
+  - **P3:** "Landmark 81" and "landmark81" are requested with `name_key` `landmark81` and count as matched only when the knowledge service echoes that key for an approved active concept label or alias. Otherwise the request stays text-only and is capped.
+  - **P4:** a trusted, in-scope IDENTITY with no sent reference of an entity it depends on caps the job `identity_unreferenced` → `completed_unverified`. This covers retrieval off, a dropped reference and resume. Quoted literal text is exempt per decision 374.
+  - **B5:** a bound correction cannot complete such a job.
+  - **B6:** planner V14 types named places, landmarks, insignia and named cultural items as identity.
+- **Finish table (H5):**
+  - "girl, Landmark 81" and "bird past Landmark 81" are requested and name-matched (fixture concept).
+  - With no, another or a withdrawn concept, the result is `dropped_name_mismatch` plus a cap.
+  - "image 81", "Picture 81" and "Landmark 0" are refused.
+  - "landmak81" (typo) stays refused, as before: exact match only.
+- **Pre-mortem (Gemini) triage:**
+  - **Built as tests:** top-10 items 1-10 (map in the test module docstring).
+  - **Refuted:**
+    - 5.4: B5 only affects the claim of an already-capped generation job; standalone edits are untouched.
+    - 6.3: downgrade is covered by the existing client status tests.
+    - 7.3: `MAX_NAME_KEY_CHARACTERS = 256` is a protocol bound, not a defect.
+  - **Real finding fixed:** 1.4, the enclosing mark.
+- **Residuals (not built, fail-closed or nonblocking):**
+  - Fold collisions between two approved labels give one key (both records stay curator-approved).
+  - "the Landmark 81" and "two Landmark 81 towers" are capped, not matched.
+  - "Landmark 81 Tower" (a mid-name digit) is refused.
+  - "dog 2" is requested and then capped (no concept).
+  - A tags `identity:` always caps (no binding syntax).
+  - A structured prompt's ancestor-key negation over-caps P4 (the pipeline holds no planner settings).
+  - The standalone correction service has no P4 (no `generation_pipeline.acceptance` there).
+  - A correction that sends the dropped reference cannot rescue the job.
+  - Number words under a naming IDENTITY ("Henry VIII" typed V14-style) stay refused, as under R-239 rule c. That matches today's behaviour for named persons; widening it needs a PM decision.
+- **Ignored local profiles needing the new keys** (main checkout, `generation_pipeline` present; each needs `retrieval.name_numerals` when it has `retrieval`, and `acceptance.identity_without_reference` plus `acceptance.quoted_identity_exempt`; not edited, they are ignored user files):
+  - `configs/evaluation/r3-gen-8gb.local.yaml`
+  - `r3-gen-8gb-e2e.local.yaml`, `r3-gen-8gb-e2e-reference.local.yaml`, `r3-gen-8gb-e2e-correction.local.yaml`
+  - `r3-gen-8gb-e2e-gemini.local.yaml`, `r3-gen-8gb-e2e-gemini.g3.local.yaml`
+  - `r3-e2e-knowledge-profile.local.yaml`
+  - `r3-count-{vlm,sam,claude,agreement}-run.local.yaml`
+  - `zz-2bdec-v{1-think,2-cap768,3-reppen,4-temp}.local.yaml`
+- **Docs:** at acceptance (decision 113): `docs/retrieval.md`, keyword-gate and auto-bundle protocol docs, the assessment note P3/P4/F4 status, `implementation-notes.md`, decision 374. Already changed so nothing contradicts the code: `prompts/vlm/requirement-planner.md`, `prompts/README.md`.
+- **Not run:**
+  - Live planner V14 effect, live knowledge service, GPU and paid calls (out of scope).
+  - Full suite (CI is canonical).
+  - Windows/Ubuntu CI dispatch (PM).
+
+### Retained literals (changed path)
+
+| Literal | Where | Class | Reason |
+|---|---|---|---|
+| `name-key-v1` | `knowledge_name_match.py` | protocol-bound | Key algorithm identity bound into the request digest |
+| `auto-bundle-request-v2` | `knowledge_auto_bundles.py` | protocol-bound | Wire version; v1 is still accepted |
+| `IDENTITY_UNREFERENCED = "identity_unreferenced"` | `generation_retrieval.py` | protocol-bound | Cap code in job records |
+| `dropped_name_mismatch`, `name_key_invalid`, `name_key_not_in_query` | `knowledge_auto_bundles.py` | protocol-bound | Wire codes |
+| `MAX_NAME_KEY_CHARACTERS = 256` | `knowledge_name_match.py` | protocol-bound | Parser bound on a wire field |
+| `_KEY_MARKS = {"Mn", "Mc"}` | `knowledge_name_match.py` | safety-bound | Allowlist; Me (enclosing) marks forge digit lookalikes |
+| `_ASCII_DIGITS` / `_DIGITS` | gate, name match | safety-bound | Only ASCII digits are waivable (compatibility forms refused) |
+| all-zero run rule | `generation_keyword_gate._name_digit_run` | safety-bound | Zero is a quantity, never a name |
+| `_QUOTE_PAIRS` (`"…"`, `“…”`, `«…»`, `「…」`) | `generation_retrieval.py` | safety-bound | Exact quote grammar for the exemption; a mismatched pair is not a quote |
+| naming IDENTITY rule (same span, sole dependency) | `generation_keywords._SenseScope.contains` | safety-bound | Fail-closed proof that an IDENTITY names the ENTITY |
+| `PLANNER_PROMPT_REVISION = "REQUIREMENT_LEDGER_V14"` | `requirement_planner.py` | artifact-bound | Prompt identity pinned by tests and the prompt doc |
+
+No `configurable` literal is left in source and no `defect` was found.
 
 ### Research evidence
 
 | Question | Source | Read raw or summary | Finding | Class |
 |---|---|---|---|---|
-| (filled before the first code change) |  |  |  |  |
+| 1 labels at query time | `knowledge_index.py:540-622, 709-726`; `reference_retrieval.py:168-192`; `knowledge_auto_bundles.py:820-836` | raw | Each `RetrievalRecord.evidence_document` (snapshot-bound by `records_sha256`) holds `evidence[*].subject` = the concept dump (`concept_id`, `preferred_label`, `labels`, no description) of every active approved assertion subject; `snapshot_asset` already parses it with `loads_bounded`. Name match can run per candidate inside `resolve_keyword`, no store call. | code inspection |
+| 2 versioning, digests | `knowledge_production.py:1077-1191`; `auto_reference_client.py:152-189, 522-583`; `knowledge_auto_bundles.py:200-207, 435-487` | raw | `request_sha256` is computed twice (service and client) over principal, `request_version`, job, ledger, destination and normalized keywords; idempotency keys on (principal, job, ledger, destination) and 409s on a different digest; the bundle digest covers every resolution field. v2 changes the digest by its version string; v1 digest bytes must stay identical (no `name_key` key). Client failures map to `AutoReferenceClientError` codes, generation turns them into `retrieval_unavailable` (`generation_retrieval.py:601-604`). | code inspection |
+| 3 roster index scan | `reference_prompt_compiler.py:118-121, 293-314`; `generation_references.py:851-883` | raw | `prompt_image_indexes` reads only `<imageN>` and `image/img/picture/reference` + digits, so "Image 1 shows the Landmark 81." names index 1 only; a subject such as "Reference 81" would make `compile_generation_roster` raise, so the subject lift also requires `prompt_image_indexes(subject) == ()`. | code inspection |
+| 4 retrieval off, resume | `generation_pipeline_runtime.py:425-448`; `generation_pipeline.py:2051-2076, 2363-2425` | raw | Mode `off` or an untrusted ledger: `keyword_set` is None. Resume restores the plan with `keyword_set=None` and the stored caps. `sent_records` (line 2425) is computed on every path, fresh or resumed, so the P4 check goes there once. | code inspection |
+| 5 Unicode | probe `.tmp/r3-name-identity/probe_unicode.py` (Python 3.12.10, Unicode 15.0.0) | experiment | `五` is `Lo` with numeric 5; `Ⅷ`→NFKC `VIII`, `８`/`①`/`⁸`→`8`/`1`/`8` (all NFKC-unstable, gate refuses `compatibility_form`); `٨` is a stable `Nd`; `fold_lexical_text` keeps digits, folds `Đ`→`d`, does not apply NFKC (`８` stays) and keeps NBSP. So name-key-v1 admits ASCII digits only and refuses any other numeric or non-letter character (key None). | experiment |
+| 6 lessons, tests | `tasks/LESSONS_LEARNED.md` digest; `tests/test_generation_keyword_gate.py`, `test_generation_number_sense.py` | raw (digest) | Fail-closed allowlists, class fixes, LF writes via Edit; no gate- or waiver-specific lesson. | documented |
+
+### Design (from research; binding for B1-B5)
+
+- **B1:** gate gets a `NameDigitWaiver` (same shape as `NumberWaiver`: per raw text the offsets of proven ASCII digit runs, `words` = the digit strings). Only the final "any numeric character" rule of `_reference_refusal` reads it; a run is waivable only if ASCII, not all zeros, not followed by a letter or digit-separator. `generation_keywords.name_digit_waiver` mirrors `number_waiver` rules a-d (provenance, own ENTITY span, sole ENTITY, no COUNT/ATTRIBUTE overlap, no dependent COUNT) plus the veto: a plain-word head before the run (glued or spaces only) inside the span, the run closes its clause, no index word or reference noun in `_veto_scope`. Then `name_key(raw[entity span])` must exist. Keyword status `request` with `name_key`; `GenerationKeywordSet.cap_reasons` unchanged for it.
+- **B2:** `knowledge_name_match.py`: `name_key` (fold, drop `" "`/`"-"`, allowlist letters without numeric value + ASCII digits, needs both) and `record_name_keys(record)` from the evidence document. `AutoBundleRequest.request_version` v1|v2; keyword `name_key` only in v2 (validated fixpoint, contained in the compacted query). `resolve_keyword` drops a non-matching candidate as `dropped_name_mismatch`; resolution echoes `name_key` (absent when None, `exclude_if`, so v1 bundles keep their digest). One shared request-digest helper used by service and client; v1 bytes unchanged.
+- **B3:** allocation: a name-keyed keyword counts as matched only when the echoed key equals its own and entries exist; otherwise `no_match_above_threshold` plus cap `query_unsupported`; text-only paths cap it too. Subject digit lift only for a name-matched keyword and only when `prompt_image_indexes(subject)` is empty.
+- **B4:** `identity_unreferenced_caps(ledger, sent requirement ids, settings)` in `generation_retrieval.py`, called once after `sent_records` in `generation_pipeline.py`; in scope = not on a NEGATIVE path, not overlapping a NEGATIVE span, closed over dependents; quoted exemption only when the profile says so.
 
 ### Configuration audit
 
 | Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override test and refusal test | Retained-literal class |
 |---|---|---|---|---|---|
-| (filled at handoff) |  |  |  |  |  |
+| Numerals inside names: lift by record match or always refuse | `generation_pipeline.retrieval.name_numerals` (`record_match \| refuse`) | `config.py` Literal, required (missing refused) | `record_match` in the 6 committed profiles and `tests/config_factories.py` | override: `test_refuse_mode_keeps_every_digit_a_numeral_refusal`, `test_the_keyword_gate_limits_flow_through_with_non_default_values`; refusal: `test_generation_retrieval_config.py` invalid/None rows and missing-field loop | configurable |
+| Unreferenced IDENTITY caps the job | `generation_pipeline.acceptance.identity_without_reference` (`cap \| uncapped`) | `config.py` Literal, required | `cap` in the 6 committed profiles and the factory | override: `test_p4_caps_a_job_with_retrieval_off` (`UNCAPPED` row); refusal: `test_the_acceptance_keys_are_required_and_validated` | configurable |
+| Wholly quoted literal text exempt from the cap | `generation_pipeline.acceptance.quoted_identity_exempt` (bool) | `config.py` StrictBool, required; `true` refused with `uncapped` | `true` in the 6 committed profiles and the factory (decision 374) | override: `test_a_quoted_identity_is_exempt_only_when_the_profile_says_so` (false); refusal: `test_the_acceptance_keys_are_required_and_validated` | configurable |
+| Generator reference limit dropping a matched reference | existing `reference_limit` (unchanged) | existing | existing | `test_p4_caps_a_job_whose_matched_reference_the_generator_limit_dropped` (0 caps, 4 does not) | configurable (existing) |
+| Model, device, workers, timeouts, concurrency | unchanged | n/a | n/a | n/a (pure functions plus the existing auto-bundle HTTP call) | n/a |
 
 ## Handoff
 
-- **Current status:** Step 0 done; stopped for PM approval (decision 336).
-- **What was already done:** see Task brief.
-- **What the next agent must do:** answer Q1-Q5; then build B1-B4 (B5 and B6 only if approved).
-- **What must not be repeated:** see Task brief.
+- **Current status:** B1-B6 built and self-reviewed; checks in Step 17; stopped for PM commit and two reviewers. No git writes made.
+- **What was already done:** Steps 1-17; completion report; configuration audit; retained literals; 10/10 mutants killed; scratch `.tmp/r3-name-identity/` deleted.
+- **What the next agent must do:** PM: commit, send to two reviewers (high risk: pass/fail semantics, gate), update docs at acceptance (list in the completion report), add the new keys to the ignored local profiles listed, and decide whether number words under a naming IDENTITY should also be admitted.
+- **What must not be repeated:** the H5 probe; Research 1-6; the Unicode probe (Step 1 table row 5); mutants M1-M10 unless their target lines change; the final targeted run on unchanged bytes.
 
-## AUTO PROGRESS 2026-10-15T19:07:31+07:00 (PreCompact, trigger=auto)
+## AUTO PROGRESS 2026-10-15T19:57:51+07:00 (PreCompact, trigger=auto)
 Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
 - git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-name-identity):
   - `## r3-name-identity-20261015`
-  - `?? tasks/R3_NAME_IDENTITY_TASK.md`
-- last changed files: `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-name-identity\tasks\R3_NAME_IDENTITY_TASK.md`
-- last assistant text: Research 1: where the knowledge service has concept labels and aliases at query time.
+  - `M configs/dev.yaml`
+  - `M configs/evaluation/r3-gen-8gb-correction.example.yaml`
+  - `M configs/evaluation/r3-gen-8gb.example.yaml`
+  - `M configs/external-sglang-qwen-image-2-1.example.yaml`
+  - `M configs/linux-h200.yaml`
+  - `M configs/qwen-image-2-1.example.yaml`
+  - `M src/image_correction/auto_reference_client.py`
+  - `M src/image_correction/config.py`
+  - `M src/image_correction/generation_keyword_gate.py`
+  - `M src/image_correction/generation_keywords.py`
+  - `M src/image_correction/generation_pipeline.py`
+  - `M src/image_correction/generation_references.py`
+  - `M src/image_correction/generation_retrieval.py`
+  - `M src/image_correction/knowledge_auto_bundles.py`
+  - `... 14 more lines`
+- last changed files: `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-name-identity\tests\unit\test_generation_name_identity.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-name-identity\.tmp\r3-name-identity\probe_p4.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-name-identity\tests\support\config_effect_allowlist.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-name-identity\tasks\R3_NAME_IDENTITY_TASK.md`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-name-identity\src\image_correction\generation_pipeline.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-name-identity\src\image_correction\generation_retrieval.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-name-identity\tests\config_factories.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-name-identity\configs\qwen-image-2-1.example.yaml`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-name-identity\configs\linux-h200.yaml`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-name-identity\configs\evaluation\r3-gen-8gb.example.yaml`
+- last assistant text: Now the runtime system text in 'requirement_planner.py'.

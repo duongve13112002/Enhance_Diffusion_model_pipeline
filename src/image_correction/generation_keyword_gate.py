@@ -49,6 +49,13 @@ roster subject):
    count as one ENTITY with no COUNT, the forms it still admits are listed in
    ``tasks/R3_R239_HARDEN_TASK.md`` (residuals R-6, R-8, R-10, R-19); the index-head vocabulary is
    ``generation_index_heads`` (one concept table, every covered language).
+5. Name digits (P3, decision 355), a fail-closed allowlist: rule 3 is lifted for an ASCII
+   digit run only at the offsets a ``NameDigitWaiver`` names, which ``generation_keywords``
+   derives from the trusted ledger like rule 4, and only when ``digit_in_name_position``
+   agrees ("Landmark 81"). The lifted keyword carries a ``name-key-v1`` key; the knowledge
+   service keeps only records whose approved label or alias has that exact key, else the
+   keyword is capped. Zeros, ordinal suffixes, ranges, decimals and non-ASCII digits are
+   never lifted, and no other rule is.
 
 The cue lists are safety-bound literals, not deployment choices. Provenance: the English,
 Vietnamese and Chinese cues cover the whole words of the reviewed-ledger lexicon
@@ -531,6 +538,12 @@ _KINSHIP_POSSESSIVE: Final = unicodedata.normalize("NFC", "của")
 # any other marked Roman skeleton ("viiì", "iì") is a numeral spelling and is refused, and
 # these three in capitals ("XÌ") are refused too (over-blocks all-capitals Vietnamese).
 _VIETNAMESE_ROMAN_WORDS: Final = frozenset({"vi", "xi", "li"})
+# Safety-bound (P3): the only digits a name may hold. Other decimal digits are NFKC-stable
+# but read as another number to a user of another script; they always refuse.
+_ASCII_DIGITS: Final = frozenset("0123456789")
+# Safety-bound (P3 veto): what may stand between a name head and its digit run ("Landmark
+# 81", "Landmark81", "Landmark-81"); anything else ("No. 81", "Landmark #81") vetoes.
+_NAME_DIGIT_GAPS: Final = frozenset({"", "-"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -574,6 +587,23 @@ class CueWaiver:
     their keys for the normalized query and the roster subject. Only a liftable cue (one
     with a content sense, ``denial_cues``) is ever lifted; zero-quantity and every
     never-lifted cue still refuse.
+    """
+
+    spans: tuple[frozenset[tuple[int, int]], ...]
+    words: frozenset[str]
+
+    def __post_init__(self) -> None:
+        _check_waiver(self.spans, self.words)
+
+
+@dataclass(frozen=True, slots=True)
+class NameDigitWaiver:
+    """ASCII digit runs a trusted ledger proved part of one ENTITY name (P3, decision 355).
+
+    Same shape as ``NumberWaiver``: per raw text the offsets of the waived runs, and their
+    digit strings for the normalized query and the roster subject. Only a run that
+    ``_name_digit_run`` admits is ever waived, and only its numeral refusal; the keyword
+    then carries a name key that the knowledge service must match to an approved label.
     """
 
     spans: tuple[frozenset[tuple[int, int]], ...]
@@ -1225,7 +1255,47 @@ def _waivable_number(token: _Token) -> bool:
     )
 
 
-def _reference_refusal(text: str, waived: Callable[[_Token], bool] | None = None) -> str | None:
+def _numeric(character: str) -> bool:
+    return unicodedata.numeric(character, None) is not None
+
+
+def digit_runs(text: str) -> tuple[tuple[int, int], ...]:
+    """Offsets of every maximal run of ASCII digits in ``text``."""
+
+    if not isinstance(text, str):
+        raise TypeError("text must be a string")
+    return tuple(
+        (match.start(), match.end()) for match in re.finditer(r"[0-9]+", text, flags=re.ASCII)
+    )
+
+
+def _name_digit_run(text: str, start: int, end: int) -> bool:
+    """A maximal ASCII digit run that may belong to a name (the only waivable digits).
+
+    Not all zeros (zero is a quantity, never lifted); no letter, mark or other numeral glued
+    after it ("81st", "2nd", an enclosing mark) or a mark or numeral before it; no numeral
+    joined to it through one character on either side ("81-82", "8.1", "1,000", "3/4").
+    """
+
+    run = text[start:end]
+    if not run or any(item not in _ASCII_DIGITS for item in run) or set(run) == {"0"}:
+        return False
+    after = text[end] if end < len(text) else ""
+    before = text[start - 1] if start > 0 else ""
+    if after and unicodedata.category(after)[0] in {"L", "M", "N"}:
+        return False
+    if before and unicodedata.category(before)[0] in {"M", "N"}:
+        return False
+    if after and not after.isspace() and end + 1 < len(text) and _numeric(text[end + 1]):
+        return False
+    return not (before and not before.isspace() and start >= 2 and _numeric(text[start - 2]))
+
+
+def _reference_refusal(
+    text: str,
+    waived: Callable[[_Token], bool] | None = None,
+    digits: Callable[[int, int, str], bool] | None = None,
+) -> str | None:
     if any(character in _INDEX_MARKERS for character in text):
         return IMAGE_REFERENCE
     for tokens in _views(text):
@@ -1242,8 +1312,14 @@ def _reference_refusal(text: str, waived: Callable[[_Token], bool] | None = None
         if joined is not None:
             return joined
     # Any other numeral (digits in every script, circled and fullwidth forms) can index an
-    # image; "dog 2" and "dog two" refuse alike.
-    if any(unicodedata.numeric(character, None) is not None for character in text):
+    # image; "dog 2" and "dog two" refuse alike. Only an ASCII digit run of a proven name
+    # (``NameDigitWaiver``) is lifted.
+    lifted: set[int] = set()
+    if digits is not None:
+        for start, end in digit_runs(text):
+            if _name_digit_run(text, start, end) and digits(start, end, text[start:end]):
+                lifted.update(range(start, end))
+    if any(_numeric(character) and index not in lifted for index, character in enumerate(text)):
         return NUMERAL
     return None
 
@@ -1254,6 +1330,14 @@ def _span_waiver(spans: frozenset[tuple[int, int]]) -> Callable[[_Token], bool]:
 
 def _word_waiver(words: frozenset[str]) -> Callable[[_Token], bool]:
     return lambda token: token.skeleton in words
+
+
+def _digit_span_waiver(spans: frozenset[tuple[int, int]]) -> Callable[[int, int, str], bool]:
+    return lambda start, end, _run: (start, end) in spans
+
+
+def _digit_word_waiver(words: frozenset[str]) -> Callable[[int, int, str], bool]:
+    return lambda _start, _end, run: run in words
 
 
 def _cue_span_lift(spans: frozenset[tuple[int, int]]) -> CueLift:
@@ -1272,6 +1356,7 @@ def _refusal(
     scripts: frozenset[str],
     waiver: NumberWaiver | None = None,
     cue_waiver: CueWaiver | None = None,
+    digit_waiver: NameDigitWaiver | None = None,
     raw_by_words: bool = False,
 ) -> str | None:
     for index, candidate in enumerate((*raw_texts, text)):
@@ -1305,11 +1390,19 @@ def _refusal(
             waived = (
                 _word_waiver(waiver.words) if raw_by_words else _span_waiver(waiver.spans[index])
             )
-        reference = _reference_refusal(candidate, waived)
+        digits: Callable[[int, int, str], bool] | None = None
+        if digit_waiver is not None:
+            digits = (
+                _digit_word_waiver(digit_waiver.words)
+                if raw_by_words
+                else _digit_span_waiver(digit_waiver.spans[index])
+            )
+        reference = _reference_refusal(candidate, waived, digits)
         if reference is not None:
             return reference
     query_waived = None if waiver is None else _word_waiver(waiver.words)
-    return _reference_refusal(text, query_waived)
+    query_digits = None if digit_waiver is None else _digit_word_waiver(digit_waiver.words)
+    return _reference_refusal(text, query_waived, query_digits)
 
 
 def keyword_refusal(
@@ -1319,6 +1412,7 @@ def keyword_refusal(
     *,
     waiver: NumberWaiver | None = None,
     cue_waiver: CueWaiver | None = None,
+    digit_waiver: NameDigitWaiver | None = None,
 ) -> str | None:
     """Why a normalized keyword ``query`` (from the prompt spans ``raw_texts``) is refused.
 
@@ -1326,14 +1420,20 @@ def keyword_refusal(
     denial; any other code means the query is unsupported. ``waiver`` (built only by
     ``generation_keywords`` from a trusted ledger) lifts the numeral refusal of exactly
     the cardinal and Roman tokens it names; ``cue_waiver`` (same origin) lifts exactly
-    the liftable denial cues it names. Neither lifts any other rule.
+    the liftable denial cues it names; ``digit_waiver`` (same origin) lifts exactly the
+    name digit runs it names. None lifts any other rule.
     """
 
     if not isinstance(query, str) or isinstance(raw_texts, str):
         raise TypeError("query must be a string and raw_texts a sequence of strings")
     if not all(isinstance(item, str) for item in raw_texts):
         raise TypeError("raw_texts must hold strings only")
-    for given, kind in ((waiver, NumberWaiver), (cue_waiver, CueWaiver)):
+    given_kinds: tuple[tuple[NumberWaiver | CueWaiver | NameDigitWaiver | None, type], ...] = (
+        (waiver, NumberWaiver),
+        (cue_waiver, CueWaiver),
+        (digit_waiver, NameDigitWaiver),
+    )
+    for given, kind in given_kinds:
         if given is None:
             continue
         if not isinstance(given, kind):
@@ -1347,6 +1447,7 @@ def keyword_refusal(
         scripts=gate.scripts,
         waiver=waiver,
         cue_waiver=cue_waiver,
+        digit_waiver=digit_waiver,
     )
 
 
@@ -1590,14 +1691,7 @@ def number_in_name_position(
     first, last = entity
     if not (0 <= low <= first <= start < end <= last <= high <= len(raw)):
         return False
-
-    def cuts_a_word(position: int) -> bool:
-        return 0 < position < len(raw) and all(
-            _character_class(raw[index], joined=True) != "other"
-            for index in (position - 1, position)
-        )
-
-    if any(cuts_a_word(position) for position in (first, start, end, last)):
+    if any(_cuts_a_word(raw, position) for position in (first, start, end, last)):
         return False
     text = raw[low:high]
     words = [item for item in _tokens(text) if item.kind == "word"]
@@ -1621,11 +1715,73 @@ def number_in_name_position(
     return _kinship_form(raw, words, index, low=low, high=high, entity=entity)
 
 
+def _cuts_a_word(raw: str, position: int) -> bool:
+    return 0 < position < len(raw) and all(
+        _character_class(raw[index], joined=True) != "other" for index in (position - 1, position)
+    )
+
+
+def digit_in_name_position(
+    raw: str,
+    start: int,
+    end: int,
+    *,
+    entity: tuple[int, int],
+    segment: tuple[int, int],
+) -> bool:
+    """The deterministic P3 veto: True only when the digit run ``raw[start:end]`` may be a
+    name part ("Landmark 81"), read on the authoritative prompt. An allowlist; ALL hold:
+
+    D1. ``_name_digit_run`` admits the run in its segment (ASCII, not all zeros, no ordinal
+        suffix, range, decimal or other numeral joined to it).
+    D2. The ENTITY span starts and ends on word boundaries.
+    D3. A name head: the word right before the run, inside the ENTITY span, glued to it or
+        separated by spaces only or one hyphen, is a plain word (as in N2: no number,
+        ordinal, image noun, weak noun, index marker, index head or deixis), in every view.
+    D4. No index word or reference noun in ``_head_scope`` around the run, as rule 2.
+    D5. The run closes its clause (as N1): "Landmark 81 towers" is a counting position.
+
+    No capitalization rule: a lifted keyword is only a candidate; the knowledge service must
+    still match its whole name to an approved label (``name-key-v1``), else it is capped.
+    """
+
+    low, high = segment
+    first, last = entity
+    if not (0 <= low <= first <= start < end <= last <= high <= len(raw)):
+        return False
+    text = raw[low:high]
+    if not _name_digit_run(text, start - low, end - low):
+        return False
+    if any(_cuts_a_word(raw, position) for position in (first, last)):
+        return False
+    if not _closes_clause(raw, end, high):
+        return False
+    for view in _views(text):
+        words = [item for item in view if item.kind == "word"]
+        before = [index for index, item in enumerate(words) if item.end + low <= start]
+        if not before:
+            return False
+        index = before[-1]
+        head = words[index]
+        gap = raw[head.end + low : start]
+        if head.start + low < first or not (
+            gap in _NAME_DIGIT_GAPS or _spaces_only(raw, head.end + low, start)
+        ):
+            return False
+        if not _plain_word(head):
+            return False
+        run = _Token("word", start - low, end - low, raw[start:end], "")
+        if _veto_scope([*words[: index + 1], run, *words[index + 1 :]], index + 1):
+            return False
+    return True
+
+
 def generation_subject_refusal(
     subject: object,
     *,
     waived_numbers: frozenset[str] = frozenset(),
     waived_cues: frozenset[str] = frozenset(),
+    waived_digits: frozenset[str] = frozenset(),
 ) -> str | None:
     """Why a roster subject (the ENTITY text the ledger bound) cannot name a reference.
 
@@ -1636,10 +1792,14 @@ def generation_subject_refusal(
     same ENTITY text (``GenerationKeyword.waived_numbers``); only their numeral refusal
     is lifted. ``waived_cues`` are the liftable cue skeletons the ledger accounted for in
     it (``GenerationKeyword.waived_cues``); only their denial refusal is lifted.
+    ``waived_digits`` are the name digit runs of a name-matched keyword (P3); only then may
+    the subject hold ASCII digits, and only those runs' numeral refusal is lifted.
     """
 
-    if not isinstance(waived_numbers, frozenset) or not isinstance(waived_cues, frozenset):
-        raise TypeError("waived_numbers and waived_cues must be frozensets")
+    if not all(
+        isinstance(item, frozenset) for item in (waived_numbers, waived_cues, waived_digits)
+    ):
+        raise TypeError("waived_numbers, waived_cues and waived_digits must be frozensets")
     if not isinstance(subject, str) or not subject.strip():
         return EMPTY_TEXT
     if len(subject) > MAX_REFERENCE_SUBJECT:
@@ -1649,10 +1809,13 @@ def generation_subject_refusal(
             continue
         if character in _SUBJECT_PUNCTUATION:
             continue
+        if waived_digits and character in _ASCII_DIGITS:
+            continue
         return SUBJECT_CHARACTER
     normalized = unicodedata.normalize("NFC", subject)
     waiver = NumberWaiver(spans=(frozenset(),), words=waived_numbers)
     cue_waiver = CueWaiver(spans=(frozenset(),), words=waived_cues)
+    digit_waiver = NameDigitWaiver(spans=(frozenset(),), words=waived_digits)
     return _refusal(
         (subject,),
         normalized,
@@ -1660,6 +1823,7 @@ def generation_subject_refusal(
         scripts=KEYWORD_SCRIPTS,
         waiver=waiver if waived_numbers else None,
         cue_waiver=cue_waiver if waived_cues else None,
+        digit_waiver=digit_waiver if waived_digits else None,
         raw_by_words=True,
     )
 
@@ -1669,9 +1833,15 @@ def generation_subject_is_safe(
     *,
     waived_numbers: frozenset[str] = frozenset(),
     waived_cues: frozenset[str] = frozenset(),
+    waived_digits: frozenset[str] = frozenset(),
 ) -> bool:
     return (
-        generation_subject_refusal(subject, waived_numbers=waived_numbers, waived_cues=waived_cues)
+        generation_subject_refusal(
+            subject,
+            waived_numbers=waived_numbers,
+            waived_cues=waived_cues,
+            waived_digits=waived_digits,
+        )
         is None
     )
 
@@ -1695,10 +1865,13 @@ __all__ = [
     "CueWaiver",
     "KeywordGate",
     "KeywordScript",
+    "NameDigitWaiver",
     "NumberWaiver",
     "denial_cue_spans",
     "denial_cues",
     "denial_refusal",
+    "digit_in_name_position",
+    "digit_runs",
     "generation_subject_is_safe",
     "generation_subject_refusal",
     "keyword_refusal",
