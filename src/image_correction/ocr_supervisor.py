@@ -314,21 +314,20 @@ def worker_init_config(
     settings: OcrSettings, components: Sequence[Path], gpu_id: int | None
 ) -> dict[str, Any]:
     """The ``init`` configuration of one slot; every value comes from the validated profile."""
-    block = settings.surya if settings.reader == "surya" else settings.paddle
-    assert block is not None
+    local = settings.local()
     cuda = gpu_id is not None
     return {
         "reader": settings.reader,
         "device": "cuda" if cuda else "cpu",
         "gpu_id": gpu_id,
-        "dtype": settings.dtype,
-        "attention": settings.attention_implementation,
+        "dtype": local.dtype,
+        "attention": local.attention_implementation,
         "weights": [str(path) for path in components],
         "cap_bytes": settings.worker_vram_cap_bytes(gpu_id) if gpu_id is not None else 0,
         "reserve_bytes": settings.resources.gpu_reserve_bytes,
         "cpu_threads": settings.worker_cpu_threads(),
         "runtime": [list(pin) for pin in settings.identity.runtime],
-        "settings": block.model_dump(mode="python"),
+        "settings": local.block.model_dump(mode="python"),
     }
 
 
@@ -375,6 +374,7 @@ class OcrSupervisor:
         script: Path | None = None,
     ) -> None:
         """``weights_verifier``, ``interpreter`` and ``script`` are seams for labelled tests."""
+        settings.local()  # the VLM reader has no worker processes and never reaches here
         if (settings.resources.device == "cuda") != (lease_manager is not None):
             raise ValueError("OCR GPU workers require exactly the host lease manager")
         self._verify = weights_verifier
@@ -428,12 +428,13 @@ class OcrSupervisor:
 
     async def _start_locked(self, deadline: float | None) -> None:
         settings = self._settings
-        weights = self._paths.resolve(settings.weights_path, approved_directories={"models"})
+        local = settings.local()
+        weights = self._paths.resolve(local.weights_path, approved_directories={"models"})
         verified = await asyncio.to_thread(self._verify, weights, settings.identity)
-        venv = self._paths.resolve(settings.venv_path, approved_directories=None)
+        venv = self._paths.resolve(local.venv_path, approved_directories=None)
         python = venv_python(venv) if self._interpreter is None else self._interpreter
-        cache = self._paths.resolve(settings.cache_path, approved_directories={".cache"})
-        temp = self._paths.resolve(settings.temp_path, approved_directories={".tmp"})
+        cache = self._paths.resolve(local.cache_path, approved_directories={".cache"})
+        temp = self._paths.resolve(local.temp_path, approved_directories={".tmp"})
         cache.mkdir(parents=True, exist_ok=True)
         temp.mkdir(parents=True, exist_ok=True)
         cuda = settings.resources.device == "cuda"
@@ -549,7 +550,7 @@ class OcrSupervisor:
             environment,
             cwd,
             generation=next(self._generations),
-            frame_limit=self._settings.worker_frame_max_bytes,
+            frame_limit=self._settings.local().worker_frame_max_bytes,
             pass_fds=pass_fds,
         )
 

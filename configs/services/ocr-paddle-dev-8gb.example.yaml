@@ -29,6 +29,7 @@ ocr:
     min_pixels: 112896
     max_pixels: 1605632
     spotting_upscale_threshold: 1500
+  vlm: null
   resources:
     device: cuda
     gpu_ids:

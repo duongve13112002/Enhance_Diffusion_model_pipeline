@@ -25,6 +25,7 @@ ocr:
     math_mode: false
     drop_repeated_text: true
   paddle: null
+  vlm: null
   resources:
     device: cpu
     gpu_ids: []

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from typing import Final
 
@@ -11,13 +11,15 @@ from pydantic import model_validator
 
 from .config import (
     ConfigurationError,
+    OcrPaddleSettings,
+    OcrSuryaSettings,
     ResolvedRuntimeSettings,
     ServiceProfileKind,
     _validate_gpu_sharing,
     load_service_settings,
 )
 from .config import OcrSettings as OcrProfileShape
-from .ocr_identity import ReaderIdentity, reader_identity
+from .ocr_identity import ReaderIdentity, identity_sha256, reader_identity, vlm_identity_sha256
 from .resource_settings import ResourceCapabilities, check_capabilities
 
 # What the OCR service can honour today (decisions 364, 366): the worker caps the CUDA
@@ -49,23 +51,71 @@ def _project_child(value: str, required: str, label: str) -> None:
         raise ValueError(f"OCR {label} requires a project-local {required} child")
 
 
+@dataclass(frozen=True, slots=True)
+class LocalReaderFields:
+    """The worker fields of a local reader profile, all present (the VLM reader has none)."""
+
+    weights_path: str
+    venv_path: str
+    dtype: str
+    attention_implementation: str
+    worker_frame_max_bytes: int
+    cache_path: str
+    temp_path: str
+    block: OcrSuryaSettings | OcrPaddleSettings
+
+
 class OcrSettings(OcrProfileShape):
     """Complete service validation of one OCR reader profile."""
 
     @model_validator(mode="after")
     def validate_contract(self) -> OcrSettings:
+        if (
+            (self.surya is None) != (self.reader != "surya")
+            or (self.paddle is None) != (self.reader != "paddleocr_vl")
+            or (self.vlm is None) != (self.reader != "vlm")
+        ):
+            raise ValueError("OCR profile must hold exactly the settings block of its reader")
+        if self.reader == "vlm":
+            self._validate_vlm_reader()
+        else:
+            self._validate_local_reader()
+        if not self.allowed_image_media_types or len(set(self.allowed_image_media_types)) != len(
+            self.allowed_image_media_types
+        ):
+            raise ValueError("OCR media types must be nonempty and unique")
+        for name in (
+            "batch_window_seconds",
+            "request_timeout_seconds",
+            "worker_start_timeout_seconds",
+            "worker_close_timeout_seconds",
+        ):
+            if not math.isfinite(getattr(self, name)):
+                raise ValueError("OCR deadlines must be finite")
+        if not math.isfinite(self.api.cleanup_timeout_seconds):
+            raise ValueError("OCR deadlines must be finite")
+        if self.api.cleanup_timeout_seconds >= self.request_timeout_seconds:
+            raise ValueError("OCR cleanup must fit inside the request deadline")
+        if self.worker_start_timeout_seconds >= self.request_timeout_seconds:
+            raise ValueError("OCR worker start must fit inside the request deadline")
+        if self.batch_window_seconds >= self.request_timeout_seconds:
+            raise ValueError("OCR batch window must fit inside the request deadline")
+        if self.worker_close_timeout_seconds >= self.api.server_graceful_shutdown_seconds:
+            raise ValueError("OCR worker close must fit inside the graceful shutdown")
+        if self.admission_ram_bytes() > self.resources.ram_budget_bytes:
+            raise ValueError("OCR RAM budget cannot cover configured admission bounds")
+        return self
+
+    def _validate_local_reader(self) -> None:
+        local = self.local()
         identity = self.identity
         if (self.model, self.revision) != (identity.model_id, identity.revision):
             raise ValueError("OCR approved artifact identity mismatch")
-        if (self.surya is None) != (self.reader != "surya") or (self.paddle is None) != (
-            self.reader != "paddleocr_vl"
-        ):
-            raise ValueError("OCR profile must hold exactly the settings block of its reader")
-        if self.dtype == "float16":
+        if local.dtype == "float16":
             # Surya remaps float16 to bfloat16 itself and PaddleOCR-VL float16 is unmeasured.
             raise ValueError("OCR float16 is not qualified for either reader")
         cuda = self.resources.device == "cuda"
-        if not cuda and self.dtype != "float32":
+        if not cuda and local.dtype != "float32":
             raise ValueError("OCR on the CPU is qualified with float32 only")
         check_capabilities(self.resources, OCR_CAPABILITIES)
         if cuda and self.resources.cap != "allocator_fraction":
@@ -85,51 +135,98 @@ class OcrSettings(OcrProfileShape):
                 raise ValueError("OCR sampling is not qualified; PaddleOCR-VL is measured greedy")
             if self.paddle.min_pixels > self.paddle.max_pixels:
                 raise ValueError("OCR min_pixels cannot exceed max_pixels")
-        if not self.allowed_image_media_types or len(set(self.allowed_image_media_types)) != len(
-            self.allowed_image_media_types
-        ):
-            raise ValueError("OCR media types must be nonempty and unique")
-        for name in (
-            "batch_window_seconds",
-            "request_timeout_seconds",
-            "worker_start_timeout_seconds",
-            "worker_close_timeout_seconds",
-        ):
-            if not math.isfinite(getattr(self, name)):
+            if not math.isfinite(self.paddle.max_time_seconds):
                 raise ValueError("OCR deadlines must be finite")
-        if self.paddle is not None and not math.isfinite(self.paddle.max_time_seconds):
-            raise ValueError("OCR deadlines must be finite")
-        if not math.isfinite(self.api.cleanup_timeout_seconds):
-            raise ValueError("OCR deadlines must be finite")
-        if self.api.cleanup_timeout_seconds >= self.request_timeout_seconds:
-            raise ValueError("OCR cleanup must fit inside the request deadline")
-        if self.worker_start_timeout_seconds >= self.request_timeout_seconds:
-            raise ValueError("OCR worker start must fit inside the request deadline")
-        if self.batch_window_seconds >= self.request_timeout_seconds:
-            raise ValueError("OCR batch window must fit inside the request deadline")
-        if self.worker_close_timeout_seconds >= self.api.server_graceful_shutdown_seconds:
-            raise ValueError("OCR worker close must fit inside the graceful shutdown")
-        if self.worker_frame_max_bytes < self.required_frame_bytes():
+        if local.worker_frame_max_bytes < self.required_frame_bytes():
             raise ValueError("OCR worker_frame_max_bytes cannot carry a full configured batch")
-        if self.admission_ram_bytes() > self.resources.ram_budget_bytes:
-            raise ValueError("OCR RAM budget cannot cover configured admission bounds")
-        _project_child(self.weights_path, "models/ocr", "weights_path")
-        _project_child(self.cache_path, ".cache", "cache_path")
-        _project_child(self.temp_path, ".tmp", "temp_path")
-        venv_parts = PurePosixPath(self.venv_path.replace("\\", "/")).parts
+        _project_child(local.weights_path, "models/ocr", "weights_path")
+        _project_child(local.cache_path, ".cache", "cache_path")
+        _project_child(local.temp_path, ".tmp", "temp_path")
+        venv_parts = PurePosixPath(local.venv_path.replace("\\", "/")).parts
         if (
             not venv_parts
             or ".." in venv_parts
-            or ":" in self.venv_path
-            or PurePosixPath(self.venv_path.replace("\\", "/")).is_absolute()
+            or ":" in local.venv_path
+            or PurePosixPath(local.venv_path.replace("\\", "/")).is_absolute()
             or venv_parts[0] in _VENV_FORBIDDEN_PARTS
         ):
             raise ValueError("OCR venv_path requires a project-local interpreter directory")
-        return self
+
+    def _validate_vlm_reader(self) -> None:
+        """The VLM reader is a client: no weights, worker, GPU, cache or temp tree here."""
+        vlm = self.vlm
+        assert vlm is not None
+        if any(
+            value is not None
+            for value in (
+                self.weights_path,
+                self.venv_path,
+                self.dtype,
+                self.attention_implementation,
+                self.worker_frame_max_bytes,
+                self.cache_path,
+                self.temp_path,
+            )
+        ):
+            raise ValueError("the OCR vlm reader declares no weights, venv, dtype or worker fields")
+        if self.resources.device != "cpu" or self.gpu_sharing is not None:
+            # The VLM service owns its GPU; this client uses none.
+            raise ValueError("the OCR vlm reader runs on the cpu resource block with no GPU lease")
+        check_capabilities(self.resources, OCR_CAPABILITIES)
+        if vlm.thinking:
+            raise ValueError("OCR with VLM thinking is not qualified; grounding is measured off")
+        if not all(
+            math.isfinite(value)
+            for value in (vlm.temperature, vlm.connect_timeout_seconds, vlm.call_timeout_seconds)
+        ):
+            raise ValueError("OCR deadlines must be finite")
+        if vlm.call_timeout_seconds >= self.request_timeout_seconds:
+            raise ValueError("OCR VLM call timeout must fit inside the request deadline")
+
+    def local(self) -> LocalReaderFields:
+        """The worker fields of a local reader; the VLM reader has none to give."""
+        block = self.surya if self.reader == "surya" else self.paddle
+        if (
+            block is None
+            or self.weights_path is None
+            or self.venv_path is None
+            or self.dtype is None
+            or self.attention_implementation is None
+            or self.worker_frame_max_bytes is None
+            or self.cache_path is None
+            or self.temp_path is None
+        ):
+            raise ValueError("this OCR reader has no local worker fields")
+        return LocalReaderFields(
+            weights_path=self.weights_path,
+            venv_path=self.venv_path,
+            dtype=self.dtype,
+            attention_implementation=self.attention_implementation,
+            worker_frame_max_bytes=self.worker_frame_max_bytes,
+            cache_path=self.cache_path,
+            temp_path=self.temp_path,
+            block=block,
+        )
 
     @property
     def identity(self) -> ReaderIdentity:
         return reader_identity(self.reader)
+
+    def identity_digest(self) -> str:
+        """Digest returned with every answer: the approved artifact set, or the VLM binding."""
+        if self.vlm is None:
+            return identity_sha256(self.identity)
+        return vlm_identity_sha256(
+            model=self.model,
+            revision=self.revision,
+            runtime=self.vlm.runtime,
+            model_alias=self.vlm.model_alias,
+            prompt=self.vlm.prompt,
+            thinking=self.vlm.thinking,
+            temperature=self.vlm.temperature,
+            max_output_tokens=self.vlm.max_output_tokens,
+            coordinate_scale=self.vlm.coordinate_scale,
+        )
 
     def png_worst_case_bytes(self) -> int:
         """Largest PNG a prepared image can occupy: raw RGB plus filter bytes and framing."""
@@ -138,6 +235,8 @@ class OcrSettings(OcrProfileShape):
 
     def required_frame_bytes(self) -> int:
         """Worst-case ``run`` frame: a full batch of base64 PNGs plus envelope text."""
+        if self.vlm is not None:
+            return 0
         per_image = (
             self.png_worst_case_bytes() * _BASE64_NUMERATOR + _BASE64_DENOMINATOR - 1
         ) // _BASE64_DENOMINATOR + _PNG_FRAME_OVERHEAD_BYTES
@@ -145,6 +244,8 @@ class OcrSettings(OcrProfileShape):
 
     def weights_bytes(self) -> int:
         """Safetensors bytes one worker maps; activations are measured in the live round."""
+        if self.vlm is not None:
+            return 0
         return sum(
             size
             for pin in self.identity.components
@@ -160,7 +261,11 @@ class OcrSettings(OcrProfileShape):
             self.max_queue_depth + self.max_images_per_request * api.max_concurrent_requests
         ) * self.png_worst_case_bytes()
         buffers = api.max_concurrent_requests * (2 * api.max_request_bytes + api.max_response_bytes)
-        frames = self.resources.worker_count * 2 * self.worker_frame_max_bytes
+        if self.vlm is not None:
+            # One in-flight reply per slot replaces the worker frames; no weights are mapped.
+            frames = self.resources.worker_count * self.vlm.max_response_bytes
+        else:
+            frames = self.resources.worker_count * 2 * self.local().worker_frame_max_bytes
         return (
             decode + queued + buffers + frames + self.resources.worker_count * self.weights_bytes()
         )

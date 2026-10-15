@@ -201,6 +201,20 @@ SKIPPED_ROOTS: tuple[tuple[str, str], ...] = (
         "service-admission subclass of the scanned config.DinoSettings; it adds a validator and "
         "no key of its own",
     ),
+    (
+        "ocr_settings.OcrSettings",
+        "service-admission subclass of the scanned config.OcrSettings; it adds validators and "
+        "derived views and no key of its own",
+    ),
+    (
+        "ocr_contracts.OcrRequest",
+        "per-request wire record of the ocr-v1 service (images and model label), not profile "
+        "settings",
+    ),
+    (
+        "ocr_contracts.OcrResponse",
+        "per-request wire record of the ocr-v1 service answer, not profile settings",
+    ),
     *((module, _RECORD) for module in _RECORD_MODULES),
     (
         "evaluation case manifests (tests/evaluation, runs/)",
@@ -230,6 +244,11 @@ _WP8 = "WP8 evaluation driver (offline suite scoring and live runs); no served p
 REVIEWED_UNREACHABLE: tuple[tuple[str, str], ...] = (
     ("api", "Sprint 1 unconfigured discovery app; no serve command or entry point imports it"),
     ("edit_e2e_service", "R3 end-to-end driver service, imported only by scripts/r3_e2e"),
+    (
+        "ocr_worker_core",
+        "frame loop of the OCR reader child process; the worker scripts load it by path inside "
+        "the reader venv (no package import), so no served module imports it",
+    ),
     ("gpu_preflight", _PREFLIGHT),
     ("gpu_preflight_profile", _PREFLIGHT),
     ("generation_http_client", "HTTP generation client, imported only by scripts/r3_e2e drivers"),
@@ -513,6 +532,90 @@ CONSUMER_MAPPINGS: tuple[ConsumerRow, ...] = (
         "role_settings",
         "role_settings picks the stage connection by name from selection.connections",
         ("vlm_selection.VlmSelectionSettings.connections",),
+    ),
+    *_mapping(
+        "ocr_supervisor.py",
+        "worker_init_config",
+        (
+            "settings -> OcrSettings.local() view (LocalReaderFields, one hop) -> the worker init "
+            "frame; the supervisor reads dtype and attention here for every slot"
+        ),
+        ("config.OcrSettings.attention_implementation",),
+    ),
+    *_mapping(
+        "ocr_supervisor.py",
+        "worker_init_config",
+        (
+            "settings -> OcrSettings.local() view (LocalReaderFields, one hop) -> the worker init "
+            "frame; the supervisor reads the dtype here for every slot"
+        ),
+        ("config.OcrSettings.dtype",),
+    ),
+    *_mapping(
+        "ocr_supervisor.py",
+        "worker_init_config",
+        (
+            "OcrSettings.local() hands the reader block over as LocalReaderFields.block and the "
+            "supervisor dumps it into the worker init frame"
+        ),
+        ("config.OcrSettings.surya",),
+        "block",
+    ),
+    *_mapping(
+        "ocr_supervisor.py",
+        "OcrSupervisor._start_locked",
+        (
+            "settings -> OcrSettings.local() view (one hop); the supervisor resolves each path "
+            "under the project root before any worker starts"
+        ),
+        (
+            "config.OcrSettings.cache_path",
+            "config.OcrSettings.temp_path",
+            "config.OcrSettings.venv_path",
+            "config.OcrSettings.weights_path",
+        ),
+    ),
+    *_mapping(
+        "ocr_supervisor.py",
+        "OcrSupervisor._spawn",
+        (
+            "settings -> OcrSettings.local() view (one hop); the child's frame reader is bounded "
+            "by it"
+        ),
+        ("config.OcrSettings.worker_frame_max_bytes",),
+    ),
+    *_mapping(
+        "ocr_worker_surya.py",
+        "SuryaAdapter.run",
+        (
+            "OcrSuryaSettings travels as the worker init frame's settings dict "
+            "(model_dump); the child reads each value by key when it calls Surya"
+        ),
+        (
+            "config.OcrSuryaSettings.detector_batch_size",
+            "config.OcrSuryaSettings.drop_repeated_text",
+            "config.OcrSuryaSettings.foundation_max_tokens",
+            "config.OcrSuryaSettings.math_mode",
+            "config.OcrSuryaSettings.recognition_batch_size",
+        ),
+    ),
+    *_mapping(
+        "ocr_worker_paddle.py",
+        "PaddleAdapter._answer",
+        (
+            "OcrPaddleSettings travels as the worker init frame's settings dict (model_dump); "
+            "the child reads each value by key when it calls generate"
+        ),
+        ("config.OcrPaddleSettings.max_new_tokens", "config.OcrPaddleSettings.use_cache"),
+    ),
+    *_mapping(
+        "ocr_worker_paddle.py",
+        "PaddleAdapter._prepare",
+        (
+            "OcrPaddleSettings travels as the worker init frame's settings dict (model_dump); "
+            "the child reads the upscale threshold by key before it preprocesses"
+        ),
+        ("config.OcrPaddleSettings.spotting_upscale_threshold",),
     ),
 )
 
@@ -1036,6 +1139,30 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         "allow_remote_bind proxy_headers_enabled",
         "config.py|DinoApiSettings.validate_boundary",
         _OWNER_GATES + "test_the_dino_listener_gates_remote_bind_and_proxy_headers",
+    ),
+    *_gates(
+        "config.OcrApiSettings",
+        "allow_remote_bind proxy_headers_enabled",
+        "config.py|OcrApiSettings.validate_boundary",
+        _OWNER_GATES + "test_the_ocr_listener_gates_remote_bind_and_proxy_headers",
+    ),
+    *_gates(
+        "config.OcrVlmSettings",
+        "allow_remote_endpoint",
+        "config.py|OcrVlmSettings.validate_client",
+        _OWNER_GATES + "test_the_ocr_vlm_client_gates_remote_endpoints",
+    ),
+    *_gates(
+        "resource_settings.ResourceSettings",
+        "ram_budget_bytes",
+        "ocr_settings.py|OcrSettings.validate_contract",
+        _OWNER_GATES + "test_the_ocr_ram_budget_gates_the_admission_bounds",
+    ),
+    *_gates(
+        "resource_settings.ResourceLifecycle",
+        "idle_timeout_seconds",
+        "resource_settings.py|ResourceLifecycle.validate_lifecycle",
+        _OWNER_GATES + "test_the_resource_lifecycle_gates_the_idle_timeout_on_the_unload_mode",
     ),
     *_gates(
         "config.KnowledgeApiSettings",
@@ -1616,6 +1743,7 @@ PINS: tuple[Exemption, ...] = (
             "config.LocalEditorSettings.weellm_cache_to_ram",
             "config.ManagedEmbeddingApiSettings.server_workers",
             "config.ManagedServiceApiSettings.server_workers",
+            "config.OcrApiSettings.server_workers",
             "config.RetrievalSettings.backend_extension_policy",
             "config.RetrievalSettings.transport_retries",
             "config.SegmentationSettings.local_files_only",

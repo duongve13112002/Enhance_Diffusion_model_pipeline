@@ -14,6 +14,7 @@ from typing import Any, Final
 from pydantic import ValidationError
 
 from .ocr_contracts import CoordinateFrame, OcrError, OcrImageResult, OcrLine, OcrSize
+from .ocr_grounding import GroundingError, parse_grounding
 from .ocr_identity import PADDLE_LINE_TASKS, PADDLE_TASK_PROMPTS
 from .ocr_text import (
     END_OF_SEQUENCE,
@@ -29,6 +30,8 @@ from .ocr_text import (
 Size = tuple[int, int]
 # Protocol-bound: the stop reasons a PaddleOCR-VL worker may report.
 STOP_REASONS: Final = frozenset({"eos", "token_limit", "time_limit"})
+# Protocol-bound: the OpenAI chat finish reasons that carry a usable text answer.
+VLM_FINISH_REASONS: Final = frozenset({"stop", "length"})
 
 
 def _size(value: object) -> Size:
@@ -231,6 +234,67 @@ def paddle_image_result(
     else:
         # Table, formula, chart and seal answers are markup, not lines: raw text only.
         return _finish_raw(index, original, reader_input, frame, _strip_end(answer), at_limit)
+    truncated = at_limit
+    if len(lines) > max_lines:
+        lines = lines[:max_lines]
+        truncated = True
+    return _finish(
+        index,
+        original,
+        reader_input,
+        frame,
+        lines,
+        complete=not truncated and malformed == 0,
+        truncated=truncated,
+        malformed_rows=malformed,
+    )
+
+
+def vlm_image_result(
+    index: int,
+    *,
+    original: Size,
+    reader_input: Size,
+    frame: CoordinateFrame,
+    raw: Mapping[str, Any],
+    coordinate_scale: float,
+    max_lines: int,
+) -> OcrImageResult:
+    """The VLM answers a JSON list of ``bbox_2d`` + ``text_content`` normalized to the scale.
+
+    Each box is read as a fraction of the image the model was sent (``reader_input``) and
+    mapped onto the caller's pixels. An item outside ``0..scale`` or without area is counted
+    in ``malformed_rows``, never repaired; the VLM reports no confidence and no polygon.
+    """
+    if set(raw) != {"text", "finish_reason"}:
+        raise OcrError("reader_output_invalid")
+    answer, finish = raw["text"], raw["finish_reason"]
+    if not isinstance(answer, str) or finish not in VLM_FINISH_REASONS:
+        raise OcrError("reader_output_invalid")
+    at_limit = finish != "stop"
+    try:
+        parsed = parse_grounding(answer, stopped_at_limit=at_limit)
+    except GroundingError:
+        raise OcrError("reader_output_invalid") from None
+    malformed = parsed.malformed_rows
+    lines: list[OcrLine] = []
+    for row in parsed.rows:
+        x1, y1, x2, y2 = row.box
+        if not (all(0.0 <= value <= coordinate_scale for value in row.box) and x1 < x2 and y1 < y2):
+            malformed += 1
+            continue
+        corners = [(x1, y1), (x2, y1), (x2, y2), (x1, y2)]
+        scaled = [
+            (x / coordinate_scale * reader_input[0], y / coordinate_scale * reader_input[1])
+            for x, y in corners
+        ]
+        box, _ = _geometry(scaled, reader_input, original)
+        if box is None:
+            malformed += 1
+            continue
+        lines.append(_line(row.text, plain_text(row.text), None, box, None))
+    if not lines and malformed > 0:
+        raise OcrError("reader_output_invalid")
     truncated = at_limit
     if len(lines) > max_lines:
         lines = lines[:max_lines]

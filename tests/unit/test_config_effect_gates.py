@@ -28,6 +28,8 @@ from image_correction.config import (
     LocalEditorSettings,
     ManagedEmbeddingApiSettings,
     ManagedServiceApiSettings,
+    OcrApiSettings,
+    OcrVlmSettings,
     OpenAIImagesEditorSettings,
     RuntimeSettings,
     VisionServiceSettings,
@@ -36,12 +38,17 @@ from image_correction.config import (
 )
 from image_correction.count_qualification import UNREGISTERED_SHA256
 from image_correction.gpu_preflight_profile import PreflightProfile
+from image_correction.ocr_settings import OcrSettings
+from image_correction.resource_settings import ResourceLifecycle
 from tests.config_factories import generation_dino_client_payload
+from tests.support.fake_ocr_backend import settings_for
 from tests.unit.test_auto_reference_config import _client as knowledge_client_block
 from tests.unit.test_count_qualification import _block, bind, passing_report
 from tests.unit.test_gpu_preflight import profile_document
 
 DINO = "configs/services/dino.example.yaml"
+OCR = "configs/services/ocr.example.yaml"
+OCR_VLM = "configs/services/ocr-vlm-8gb.example.yaml"
 KNOWLEDGE = "configs/services/knowledge.example.yaml"
 EMBEDDING = "configs/services/embedding.example.yaml"
 OPENAI_IMAGES = "configs/external-openai-images.example.yaml"
@@ -201,6 +208,51 @@ def test_the_knowledge_client_gates_remote_endpoints(project_root: Path) -> None
 
 def test_the_dino_client_gates_remote_endpoints(project_root: Path) -> None:
     _client_gate(GenerationDinoClientSettings, generation_dino_client_payload())
+
+
+def test_the_ocr_listener_gates_remote_bind_and_proxy_headers(project_root: Path) -> None:
+    _listener_gate(OcrApiSettings, _section(project_root, OCR, "ocr.api"))
+
+
+def test_the_ocr_ram_budget_gates_the_admission_bounds() -> None:
+    """``ram_budget_bytes`` of ``ResourceSettings`` must cover what ``OcrSettings`` admits."""
+
+    base = settings_for("ocr")
+    OcrSettings.model_validate(base.model_dump(mode="python"))
+    with pytest.raises(ValidationError, match="RAM budget cannot cover") as refusal:
+        settings_for("ocr", resources__ram_budget_bytes=base.weights_bytes())
+    assert "OcrSettings" in str(refusal.value)
+
+
+def test_the_resource_lifecycle_gates_the_idle_timeout_on_the_unload_mode() -> None:
+    """``idle_timeout_seconds`` is required exactly when ``ResourceLifecycle`` unloads warm."""
+
+    drained = {"unload": "on_drain", "idle_timeout_seconds": None, "release_proof": "process_exit"}
+    ResourceLifecycle.model_validate(drained)
+    with pytest.raises(ValidationError, match="idle_timeout_seconds is required") as stray:
+        ResourceLifecycle.model_validate(drained | {"idle_timeout_seconds": 30.0})
+    assert "ResourceLifecycle" in str(stray.value)
+    with pytest.raises(ValidationError, match="idle_timeout_seconds is required"):
+        ResourceLifecycle.model_validate(drained | {"unload": "warm"})
+    with pytest.raises(ValidationError, match="must be a positive finite"):
+        ResourceLifecycle.model_validate(drained | {"unload": "warm", "idle_timeout_seconds": 0.0})
+    # The OCR service only honours on_drain, so a warm profile never reaches it.
+    with pytest.raises(ValidationError, match="does not support unload=warm"):
+        settings_for(
+            "ocr", resources__lifecycle={**drained, "unload": "warm", "idle_timeout_seconds": 30.0}
+        )
+
+
+def test_the_ocr_vlm_client_gates_remote_endpoints(project_root: Path) -> None:
+    section = _section(project_root, OCR_VLM, "ocr.vlm")
+    base = section.model_dump(mode="python")
+    OcrVlmSettings.model_validate(base)
+    remote = base | {"base_url": REMOTE_URL, "api_key_file": ".secrets/ocr-vlm.key"}
+    with pytest.raises(ValidationError, match=r"remote|explicit") as refusal:
+        OcrVlmSettings.model_validate(remote | {"allow_remote_endpoint": False})
+    assert "OCR VLM" in str(refusal.value)
+    allowed = OcrVlmSettings.model_validate(remote | {"allow_remote_endpoint": True})
+    assert allowed.base_url == REMOTE_URL
 
 
 def test_the_local_editor_gates_remote_endpoints(project_root: Path) -> None:

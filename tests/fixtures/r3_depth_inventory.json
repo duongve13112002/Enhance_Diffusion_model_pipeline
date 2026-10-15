@@ -1690,6 +1690,57 @@
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
   },
   {
+    "file": "ocr_contracts.py",
+    "function": "parse_ocr_request",
+    "parser": "json_depth.loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(text, max_depth=MAX_OCR_REQUEST_JSON_DEPTH, object_pairs_hook=_unique_pairs, parse_constant=_reject_constant)",
+    "bounded": false,
+    "class": "BOUNDED",
+    "reason": "OCR request decoder: explicit per-family depth ceiling; the server boundary reads the body bounded by api.max_request_bytes before the parser runs. The relative json_depth spelling is not claimed as bounded=True by the static resolver."
+  },
+  {
+    "file": "ocr_grounding.py",
+    "function": "_complete_items",
+    "parser": "json.JSONDecoder.raw_decode",
+    "ordinal": 1,
+    "call": "decoder.raw_decode(body, index)",
+    "bounded": false,
+    "class": "SCANNER-PARSER",
+    "reason": "Leaf parser of the salvage path; it takes the exact text parse_grounding just guarded with require_json_depth, and the reply is already bounded by the VLM response byte cap."
+  },
+  {
+    "file": "ocr_grounding.py",
+    "function": "parse_grounding",
+    "parser": "json.loads",
+    "ordinal": 1,
+    "call": "json.loads(body, object_pairs_hook=_unique_pairs, parse_constant=_reject_constant)",
+    "bounded": false,
+    "class": "SCANNER-PARSER",
+    "reason": "Leaf parser takes the exact text just guarded by require_json_depth."
+  },
+  {
+    "file": "ocr_vlm_reader.py",
+    "function": "parse_chat_reply",
+    "parser": "json_depth.loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(raw.decode('utf-8'), max_depth=_REPLY_JSON_DEPTH)",
+    "bounded": false,
+    "class": "BOUNDED",
+    "reason": "VLM chat reply decoder: explicit depth ceiling; the reply is read under the configured vlm.max_response_bytes cap before it is decoded. The relative json_depth spelling is not claimed as bounded=True by the static resolver."
+  },
+  {
+    "file": "ocr_worker_wire.py",
+    "function": "_body",
+    "parser": "json.loads",
+    "ordinal": 1,
+    "call": "json.loads(data.decode('utf-8'), object_pairs_hook=_unique_object, parse_constant=_reject_constant)",
+    "bounded": false,
+    "class": "LIBRARY-INTERNAL",
+    "reason": "Stdlib-only worker frame decoder (the reader venv cannot import the project json_depth module): the frame size is checked against the configured worker_frame_max_bytes before it is read, a RecursionError is caught, and the parsed depth is checked after the parse. This is a post-parse depth check, not a pre-parse guard.",
+    "byte_cap": "worker_frame_max_bytes from the validated profile, checked on the length header before the body is read"
+  },
+  {
     "file": "openai_embeddings.py",
     "function": "create_embeddings",
     "parser": "self._client.embeddings.create",

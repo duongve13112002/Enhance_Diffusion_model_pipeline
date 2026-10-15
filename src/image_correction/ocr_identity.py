@@ -278,6 +278,44 @@ def identity_sha256(identity: ReaderIdentity) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
+def vlm_identity_sha256(
+    *,
+    model: str,
+    revision: str,
+    runtime: str,
+    model_alias: str,
+    prompt: str,
+    thinking: bool,
+    temperature: float,
+    max_output_tokens: int,
+    coordinate_scale: float,
+) -> str:
+    """Digest of what decides the VLM reader's answers, returned with every answer.
+
+    The weights belong to another service, so this binds the profile's own claim (model,
+    revision, runtime, wire alias) and every value that shapes the reply. The endpoint and
+    credentials are deployment, not identity, and stay out of it.
+    """
+    canonical = json.dumps(
+        {
+            "reader": "vlm",
+            "model": model,
+            "revision": revision,
+            "runtime": runtime,
+            "model_alias": model_alias,
+            "prompt": prompt,
+            "thinking": thinking,
+            "temperature": temperature,
+            "max_output_tokens": max_output_tokens,
+            "coordinate_scale": coordinate_scale,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=True,
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
 def line_boxes_status(reader: str, task: str | None) -> BoxStatus:
     """What ``service-info`` may claim about geometry for one reader and task.
 

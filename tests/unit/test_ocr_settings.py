@@ -29,6 +29,7 @@ PROFILES = (
     "ocr-paddle-dev-8gb",
     "ocr-paddle-h200",
     "ocr-paddle-cpu",
+    "ocr-vlm-8gb",
 )
 
 
@@ -57,7 +58,9 @@ def refused(name: str = "ocr", **changes: Any) -> None:
 def test_every_committed_profile_loads_through_the_owned_loader(name: str) -> None:
     resolved = load_ocr_service_settings(ROOT / f"configs/services/{name}.example.yaml", ROOT)
     settings = require_ocr_service_settings(resolved)
-    assert settings.required_frame_bytes() <= settings.worker_frame_max_bytes
+    if settings.vlm is None:
+        assert settings.worker_frame_max_bytes is not None
+        assert settings.required_frame_bytes() <= settings.worker_frame_max_bytes
     assert settings.admission_ram_bytes() <= settings.resources.ram_budget_bytes
 
 
@@ -73,7 +76,7 @@ def test_structural_view_is_not_accepted_at_composition() -> None:
 
 def test_other_service_kinds_cannot_use_the_ocr_loader() -> None:
     with pytest.raises(ConfigurationError):
-        load_ocr_service_settings(ROOT / "configs/services/ocr.example.yaml", ROOT, "dino")  # type: ignore[arg-type]
+        load_ocr_service_settings(ROOT / "configs/services/ocr.example.yaml", ROOT, "dino")
 
 
 @pytest.mark.parametrize("key", sorted(raw_profile()))
@@ -199,7 +202,8 @@ def test_non_default_paths_are_accepted_inside_their_directories() -> None:
         temp_path="./.tmp/ocr-two",
         venv_path="./.venv-ocr-alt",
     )
-    assert changed.weights_path.endswith("elsewhere") and changed.venv_path.endswith("alt")
+    assert str(changed.weights_path).endswith("elsewhere")
+    assert str(changed.venv_path).endswith("alt")
 
 
 def test_resource_topology_is_effective() -> None:
@@ -266,3 +270,141 @@ def test_admission_ram_must_fit_the_budget() -> None:
     assert base.admission_ram_bytes() > base.weights_bytes()
     refused(max_queue_depth=10**6)
     refused(api__max_concurrent_requests=10_000)
+
+
+VLM = "ocr-vlm-8gb"
+
+
+@pytest.mark.parametrize("key", sorted(raw_profile(VLM)["vlm"]))
+def test_every_vlm_value_is_required(key: str) -> None:
+    raw = raw_profile(VLM)
+    del raw["vlm"][key]
+    with pytest.raises(ValidationError):
+        OcrSettings.model_validate(raw)
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "weights_path",
+        "venv_path",
+        "dtype",
+        "attention_implementation",
+        "worker_frame_max_bytes",
+        "cache_path",
+        "temp_path",
+    ],
+)
+def test_the_vlm_reader_has_no_local_fields_and_a_local_reader_needs_them(key: str) -> None:
+    donor = raw_profile()
+    refused(VLM, **{key: donor[key]})
+    local = raw_profile()
+    local[key] = None
+    with pytest.raises((ValidationError, ValueError)):
+        OcrSettings.model_validate(local)
+
+
+def test_the_vlm_block_must_match_the_reader() -> None:
+    refused(VLM, vlm=None)
+    refused(VLM, surya=raw_profile()["surya"])
+    refused(vlm=raw_profile(VLM)["vlm"])
+    refused("ocr-paddle-cpu", vlm=raw_profile(VLM)["vlm"])
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"vlm__thinking": True},
+        {"vlm__temperature": -0.1},
+        {"vlm__temperature": float("nan")},
+        {"vlm__coordinate_scale": 0.0},
+        {"vlm__coordinate_scale": float("inf")},
+        {"vlm__max_output_tokens": 0},
+        {"vlm__max_response_bytes": 0},
+        {"vlm__call_timeout_seconds": 0.0},
+        {"vlm__call_timeout_seconds": 600.0},
+        {"vlm__connect_timeout_seconds": 121.0},
+        {"vlm__connect_timeout_seconds": float("nan")},
+        {"vlm__base_url": "http://vlm.example.test:8080"},
+        {"vlm__base_url": "http://127.0.0.1:8080/extra"},
+        {"vlm__base_url": "https://127.0.0.1:8080"},
+        {"vlm__runtime": "unknown"},
+        {"vlm__api_key_file": "../outside.key"},
+        {"gpu_sharing": raw_profile("ocr-surya-dev-8gb")["gpu_sharing"]},
+        {"resources": raw_profile("ocr-surya-dev-8gb")["resources"]},
+    ],
+)
+def test_vlm_refusals(changes: dict[str, Any]) -> None:
+    refused(VLM, **changes)
+
+
+def test_a_remote_vlm_endpoint_needs_https_a_key_and_the_explicit_switch() -> None:
+    remote = {
+        "vlm__base_url": "https://vlm.example.test:8443",
+        "vlm__allow_remote_endpoint": True,
+        "vlm__api_key_file": ".secrets/vlm.key",
+    }
+    assert build(VLM, **remote).vlm is not None
+    refused(VLM, **{**remote, "vlm__api_key_file": None})
+    refused(VLM, **{**remote, "vlm__allow_remote_endpoint": False})
+    refused(VLM, **{**remote, "vlm__base_url": "http://vlm.example.test:8443"})
+
+
+def test_vlm_values_are_effective() -> None:
+    changed = build(
+        VLM,
+        vlm__prompt="Read the text.",
+        vlm__max_output_tokens=512,
+        vlm__coordinate_scale=1.0,
+        vlm__temperature=0.25,
+        vlm__model_alias="alias-b",
+        vlm__runtime="vllm",
+    )
+    assert changed.vlm is not None
+    assert (changed.vlm.prompt, changed.vlm.max_output_tokens) == ("Read the text.", 512)
+    assert (changed.vlm.coordinate_scale, changed.vlm.temperature) == (1.0, 0.25)
+    assert (changed.vlm.model_alias, changed.vlm.runtime) == ("alias-b", "vllm")
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"vlm__prompt": "Read the text."},
+        {"vlm__coordinate_scale": 1.0},
+        {"vlm__model_alias": "alias-b"},
+        {"vlm__temperature": 0.25},
+        {"vlm__max_output_tokens": 512},
+        {"vlm__runtime": "vllm"},
+        {"revision": "0" * 40},
+    ],
+)
+def test_the_vlm_identity_digest_follows_every_output_shaping_value(
+    changes: dict[str, Any],
+) -> None:
+    assert build(VLM, **changes).identity_digest() != build(VLM).identity_digest()
+
+
+def test_the_vlm_identity_digest_ignores_the_endpoint_and_the_transport_budget() -> None:
+    same = build(
+        VLM,
+        vlm__base_url="http://127.0.0.1:9090",
+        vlm__call_timeout_seconds=90.0,
+        vlm__max_response_bytes=2_000_000,
+    )
+    assert same.identity_digest() == build(VLM).identity_digest()
+
+
+def test_vlm_admission_ram_grows_with_the_reply_bound_and_the_slots() -> None:
+    base = build(VLM)
+    bigger = build(VLM, vlm__max_response_bytes=2 * 1024 * 1024)
+    assert bigger.admission_ram_bytes() > base.admission_ram_bytes()
+    more_slots = build(VLM, resources__workers_per_gpu=3)
+    assert more_slots.admission_ram_bytes() > base.admission_ram_bytes()
+    assert base.weights_bytes() == 0 and base.required_frame_bytes() == 0
+    refused(VLM, vlm__max_response_bytes=10**10)
+
+
+def test_the_vlm_reader_has_no_local_view() -> None:
+    with pytest.raises(ValueError):
+        build(VLM).local()
+    assert build().local().block is not None

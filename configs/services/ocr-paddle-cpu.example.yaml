@@ -29,6 +29,7 @@ ocr:
     min_pixels: 112896
     max_pixels: 1003520
     spotting_upscale_threshold: 0
+  vlm: null
   resources:
     device: cpu
     gpu_ids: []

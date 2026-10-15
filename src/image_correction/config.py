@@ -5117,18 +5117,89 @@ class OcrPaddleSettings(FrozenConfigModel):
     spotting_upscale_threshold: StrictInt = Field(ge=0)
 
 
-class OcrSettings(FrozenConfigModel):
-    """Structural OCR profile DTO; semantic validation belongs to its owned loader."""
+class OcrVlmSettings(FrozenConfigModel):
+    """The configured VLM as an OCR reader: a client of an OpenAI-compatible VLM service.
 
-    reader: Literal["surya", "paddleocr_vl"]
+    The OCR service holds no weights for this reader and never starts the VLM. The origin
+    follows the project client rules (a loopback IP literal may use plain HTTP, every other
+    host needs HTTPS and the explicit remote approval); ``api_key_file`` is the receiver's
+    service key, a direct ``.secrets`` child, required for any non-loopback endpoint. There
+    is no retry setting: a chat completion of unknown outcome is never repeated.
+    """
+
+    runtime: VlmRuntime
+    base_url: str = Field(min_length=1, max_length=2_048)
+    allow_remote_endpoint: StrictBool
+    api_key_file: str | None
+    tls_ca_bundle_file: str | None
+    model_alias: str = Field(min_length=1, max_length=256)
+    prompt: str = Field(min_length=1)
+    # Sent on every request so a server launch default can never decide it.
+    thinking: StrictBool
+    temperature: StrictFloat = Field(ge=0.0)
+    max_output_tokens: StrictInt = Field(ge=1)
+    # The reply's ``bbox_2d`` values run 0..coordinate_scale across the image that was sent.
+    coordinate_scale: StrictFloat = Field(gt=0.0)
+    connect_timeout_seconds: StrictFloat = Field(gt=0.0)
+    call_timeout_seconds: StrictFloat = Field(gt=0.0)
+    max_response_bytes: StrictInt = Field(ge=1)
+
+    @field_validator("api_key_file")
+    @classmethod
+    def require_secret_child(cls, value: str | None) -> str | None:
+        if value is not None:
+            _require_direct_secret_child(value, "OCR VLM API key file")
+        return value
+
+    @model_validator(mode="after")
+    def validate_client(self) -> Self:
+        normalized = validate_knowledge_client_url(
+            self.base_url, allow_remote_endpoint=self.allow_remote_endpoint, label="OCR VLM"
+        )
+        if normalized != self.base_url:
+            raise ValueError("OCR VLM base_url must be in canonical form")
+        validate_ca_bundle_setting(self.tls_ca_bundle_file, base_url=self.base_url, label="OCR VLM")
+        if not all(
+            math.isfinite(value)
+            for value in (
+                self.temperature,
+                self.coordinate_scale,
+                self.connect_timeout_seconds,
+                self.call_timeout_seconds,
+            )
+        ):
+            raise ValueError("OCR VLM numeric values must be finite")
+        if self.connect_timeout_seconds > self.call_timeout_seconds:
+            raise ValueError("OCR VLM connect timeout cannot exceed the call timeout")
+        host = urlsplit(self.base_url).hostname or ""
+        try:
+            loopback = ipaddress.ip_address(host).is_loopback
+        except ValueError:
+            loopback = False
+        if self.api_key_file is None and not loopback:
+            raise ValueError("a non-loopback OCR VLM endpoint requires its service key file")
+        return self
+
+
+class OcrSettings(FrozenConfigModel):
+    """Structural OCR profile DTO; semantic validation belongs to its owned loader.
+
+    The local readers (``surya``, ``paddleocr_vl``) need the worker fields (weights, venv,
+    dtype, attention, frame limit, cache and temp paths and their own settings block); the
+    ``vlm`` reader needs none of them and carries the ``vlm`` block instead. The owned
+    loader refuses any mix.
+    """
+
+    reader: Literal["surya", "paddleocr_vl", "vlm"]
     model: str = Field(min_length=1, max_length=256)
     revision: str = Field(min_length=1, max_length=128)
-    weights_path: str = Field(min_length=1, max_length=512)
-    venv_path: str = Field(min_length=1, max_length=512)
-    dtype: Literal["float32", "bfloat16", "float16"]
-    attention_implementation: Literal["eager", "sdpa"]
+    weights_path: str | None = Field(min_length=1, max_length=512)
+    venv_path: str | None = Field(min_length=1, max_length=512)
+    dtype: Literal["float32", "bfloat16", "float16"] | None
+    attention_implementation: Literal["eager", "sdpa"] | None
     surya: OcrSuryaSettings | None
     paddle: OcrPaddleSettings | None
+    vlm: OcrVlmSettings | None
     resources: ResourceSettings
     gpu_sharing: GpuSharingSettings | None
     max_long_side: StrictInt = Field(ge=1)
@@ -5146,9 +5217,9 @@ class OcrSettings(FrozenConfigModel):
     request_timeout_seconds: StrictFloat = Field(gt=0.0)
     worker_start_timeout_seconds: StrictFloat = Field(gt=0.0)
     worker_close_timeout_seconds: StrictFloat = Field(gt=0.0)
-    worker_frame_max_bytes: StrictInt = Field(ge=1, le=WORKER_MAX_FRAME_BYTES)
-    cache_path: str = Field(min_length=1, max_length=512)
-    temp_path: str = Field(min_length=1, max_length=512)
+    worker_frame_max_bytes: StrictInt | None = Field(ge=1, le=WORKER_MAX_FRAME_BYTES)
+    cache_path: str | None = Field(min_length=1, max_length=512)
+    temp_path: str | None = Field(min_length=1, max_length=512)
     api: OcrApiSettings
 
     @field_validator("alpha_background")
@@ -10333,15 +10404,18 @@ def resolve_runtime_settings(
             ("cache_path", {".cache"}),
             ("temp_path", {".tmp"}),
         ):
-            path = project_paths.resolve(
-                getattr(settings.ocr, name), approved_directories=directories
-            )
+            value = getattr(settings.ocr, name)
+            # The VLM reader holds no weights, cache or temp tree (its fields are null).
+            if value is None:
+                continue
+            path = project_paths.resolve(value, approved_directories=directories)
             if name == "weights_path" and not path.is_relative_to(
                 project_paths.root / "models" / "ocr"
             ):
                 raise ConfigurationError("OCR weights must resolve inside models/ocr")
         # The reader venv is a project-root sibling of .venv, outside the artifact directories.
-        project_paths.resolve(settings.ocr.venv_path, approved_directories=None)
+        if settings.ocr.venv_path is not None:
+            project_paths.resolve(settings.ocr.venv_path, approved_directories=None)
     # Reparse durable field values: model_construct and model_copy(update=...) bypass
     # Pydantic validators and cannot grant the temporary credential mode.
     if settings.loopback_test_security is not None:
