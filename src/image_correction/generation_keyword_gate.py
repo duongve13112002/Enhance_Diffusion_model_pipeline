@@ -69,7 +69,10 @@ the other covered languages reuse ``auto_reference_negation`` (``FOREIGN_NEGATOR
 ``ACCENTED_NEGATORS``, ``VIETNAMESE_EXCLUSIONS``); image nouns and deixis follow
 ``auto_reference_safety``. Accented Vietnamese syllables are matched exactly, so the cue
 ``chớ`` never refuses ``chó`` (dog); unaccented and non-Vietnamese spellings are matched on
-their ASCII skeleton. Over-refusals are recorded in ``tasks/R3_VOCAB_WIDEN_TASK.md``.
+their ASCII skeleton, except that a marked Vietnamese syllable is no English ``ban``/``non``
+cue (``bàn``, ``nón``; ``_ACCENT_EXEMPT_SKELETONS``), while the core negators ``no``/``not``
+still refuse it (``nơ``, ``nốt``). Over-refusals are recorded in
+``tasks/R3_VOCAB_WIDEN_TASK.md``.
 """
 
 from __future__ import annotations
@@ -85,7 +88,7 @@ from image_correction.auto_reference_negation import (
     ACCENTED_NEGATORS,
     FOREIGN_NEGATORS,
     VIETNAMESE_EXCLUSIONS,
-    vietnamese_syllable,
+    strict_vietnamese_syllable,
 )
 from image_correction.auto_reference_safety import skeleton_tokens
 from image_correction.editor_contracts import MAX_REFERENCE_SUBJECT
@@ -237,6 +240,12 @@ _LIFTABLE_CUES = _words(
     "denies ban banned bans banning negative negatives negation exclusion exclusions",
     "unwanted undesired absent absence absences excepts excepted exception exceptions",
 )
+# Safety-bound: the liftable English skeletons that are also marked Vietnamese syllables
+# ("bàn" table, "bán" sell, "bản" copy; "nón" hat, "nôn" vomit), the only skeletons a marked
+# Vietnamese syllable escapes (R3-GATE-ACCENT). An explicit allowlist, never derived from
+# ``_LIFTABLE_CUES``: a later cue is reviewed before it is exempt. The never-lifted "no" and
+# "not" ("nó", "nơ", "nốt") are absent on purpose, as the core negators.
+_ACCENT_EXEMPT_SKELETONS: Final = frozenset({"ban", "non"})
 # Safety-bound: zero-quantity words of English and the covered languages (skeleton forms),
 # never lifted: a zero count is the ledger's COUNT typing (``count_zero``), not an
 # affirmative span.
@@ -788,6 +797,24 @@ def skeleton_text(text: str) -> str:
     return " ".join(words)
 
 
+def _accent_exempt(token: _Token) -> bool:
+    """Whether ``token`` is a marked Vietnamese syllable that escapes the English skeleton cues.
+
+    An allowlist: every condition must hold, else the token is read on its skeleton as before.
+    ``strict_vietnamese_syllable`` admits only Vietnamese letters with at most one tone mark,
+    on a vowel, so a look-alike letter of another script, a tone mark on a consonant and
+    stacked tone marks never qualify. The Vietnamese cue tables and the unprovable-letter
+    check are applied by ``_word_cue`` whatever this returns.
+    """
+
+    folded = token.folded
+    return (
+        not folded.isascii()
+        and token.skeleton in _ACCENT_EXEMPT_SKELETONS
+        and strict_vietnamese_syllable(folded)
+    )
+
+
 def _word_cue(token: _Token) -> tuple[str, bool] | None:
     """The denial code of one word and whether a ledger may lift it, or None (no cue).
 
@@ -798,20 +825,23 @@ def _word_cue(token: _Token) -> tuple[str, bool] | None:
     folded, skeleton = token.folded, token.skeleton
     if _unfoldable_latin(folded):
         return NEGATION_CUE, False
-    # English cues refuse in every spelling variant, including a Vietnamese syllable
-    # whose skeleton is "no" or "not" (documented over-refusal).
+    # The never-lifted English cues refuse in every spelling variant, including a Vietnamese
+    # syllable whose skeleton is "no" or "not" (documented over-refusal). The liftable
+    # skeletons "ban" and "non" are read exactly on a marked Vietnamese syllable ("bàn",
+    # "nón"); an unmarked or non-Vietnamese spelling keeps its skeleton reading.
     if skeleton in _ZERO_WORDS:
         return ZERO_QUANTITY, False
     if skeleton in _ENGLISH_NEGATION or _CONTRACTION.fullmatch(folded):
         return NEGATION_CUE, False
-    named: list[bool] = [True] if skeleton in _LIFTABLE_CUES else []
+    named: list[bool] = [True] if skeleton in _LIFTABLE_CUES and not _accent_exempt(token) else []
     if folded in _ACCENTED_CUES:
         named.append(folded not in _ACCENTED_NEVER_LIFTED)
     elif folded.isascii():
         if folded in _FOREIGN_PLAIN:
             named.append(folded not in _FOREIGN_NEVER_LIFTED)
-    elif not vietnamese_syllable(folded) and skeleton in _FOREIGN_PLAIN:
-        # A marked Vietnamese syllable is matched exactly ("chó" is not "chớ").
+    elif not strict_vietnamese_syllable(folded) and skeleton in _FOREIGN_PLAIN:
+        # A marked Vietnamese syllable is matched exactly ("chó" is not "chớ"); a tone mark
+        # on a consonant or a second tone mark ("siñ", "nè́") is no Vietnamese syllable.
         named.append(skeleton not in _FOREIGN_NEVER_LIFTED)
     return (NEGATION_CUE, all(named)) if named else None
 
