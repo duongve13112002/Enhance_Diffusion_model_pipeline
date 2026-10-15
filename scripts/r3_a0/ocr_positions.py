@@ -72,7 +72,7 @@ def parse_spotting(
         match = _SPOTTING_LINE.match(segment.strip())
         if match is None or _LOC.search(match["text"]):
             count = len(_LOC.findall(segment))
-            reason = f"{count} location tokens, not 8 after the text"
+            reason = f"{count} location tokens; need exactly 8, all after the text"
             rejected.append({"segment": segment, "reason": reason})
             continue
         text = match["text"].strip()

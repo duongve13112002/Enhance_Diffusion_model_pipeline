@@ -204,7 +204,7 @@ def main(argv: list[str] | None = None) -> int:
             raise SystemExit(f"--image-id not in the ground truth: {unknown}")
         images = [image for image in images if image["image_id"] in args.image_id]
     output.parent.mkdir(parents=True, exist_ok=True)
-    with output.open("w", encoding="utf-8") as handle:
+    with output.open("w", encoding="utf-8", newline="\n") as handle:
         header = {
             "kind": "header",
             "reader": args.reader,

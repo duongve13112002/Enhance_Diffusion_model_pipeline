@@ -1,6 +1,6 @@
 {
  "schema": "r3-a0-ocr-ground-truth-v3",
- "origin": "v2 (sha256 e2ed006c086a9d563581b9b146c308b2b93959bad95c931692c1082cee3d7668) with the user's text-confirmation answers (sha256 cb20ec3252d90515095b410c6a3025dfad57d2eca85c12ed71b0cdea2718b3bf; candidates from review sha256 4d029eba25840e22fd900474944e63bedcfca629d93fda532b9711b37dbb5eb8) interpreted per decisions 368 and 372 by scripts/r3_a0/ocr_v3.py",
+ "origin": "v2 (sha256 e2ed006c086a9d563581b9b146c308b2b93959bad95c931692c1082cee3d7668) with the user's text-confirmation answers (sha256 cb20ec3252d90515095b410c6a3025dfad57d2eca85c12ed71b0cdea2718b3bf; candidates from review sha256 4d029eba25840e22fd900474944e63bedcfca629d93fda532b9711b37dbb5eb8) interpreted per decisions 368 and 372 (interpretation sha256 9120a4808bc8b677eaba32ba384169eb357e9d301ab9b75d7f8f56d390f26ae8; reader boxes from surya runs/r3-phase-a0/b4-20261015-124712/surya.jsonl (sha256 7eab944574126a8e547e8995f94619853e524a05f59f29e46a1f94d4bde5fd2c)) by scripts/r3_a0/ocr_v3.py",
  "image_root": "data/requirement_experiment",
  "modes": {
   "lenient": "decision 347: ignore diacritics, case, spacing and punctuation; letter errors still count",

@@ -265,7 +265,7 @@ async def run(args: argparse.Namespace) -> int:
         }
         out.mkdir(parents=True, exist_ok=True)
         (out / "results.json").write_text(
-            json.dumps(report, indent=1, ensure_ascii=False), encoding="utf-8"
+            json.dumps(report, indent=1, ensure_ascii=False), encoding="utf-8", newline="\n"
         )
     print(json.dumps({k: v for k, v in report.items() if k != "cases"}, ensure_ascii=False))
     return 0

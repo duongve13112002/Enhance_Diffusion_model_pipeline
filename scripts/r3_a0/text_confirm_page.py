@@ -571,18 +571,26 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     confirmation_path = require_inside(root, args.confirmation)
     _frozen(confirmation_path, args.confirmation_sha256)
-    boxed = {name: read_boxed(require_inside(root, Path(raw))) for name, raw in args.boxed_reader}
+    boxed_paths = {name: require_inside(root, Path(raw)) for name, raw in args.boxed_reader}
+    boxed = {name: read_boxed(path) for name, path in boxed_paths.items()}
+    boxed_runs = {
+        name: {"path": path.relative_to(root).as_posix(), "sha256": sha256_file(path)}
+        for name, path in boxed_paths.items()
+    }
+    interpretation_path = require_inside(root, args.interpretation)
     candidates = list(review["missing_candidates"])  # type: ignore[index]
     v3, report = build_v3(
         v2,  # type: ignore[arg-type]
         load_json(confirmation_path),  # type: ignore[arg-type]
-        load_json(require_inside(root, args.interpretation)),  # type: ignore[arg-type]
+        load_json(interpretation_path),  # type: ignore[arg-type]
         candidates,
         locate(candidates, boxed),
         boxed,
         v2_sha256=args.ground_truth_sha256,
         review_sha256=args.review_sha256,
         confirmation_sha256=args.confirmation_sha256,
+        interpretation_sha256=sha256_file(interpretation_path),
+        boxed_runs=boxed_runs,
     )
     out.mkdir(parents=True, exist_ok=False)
     _write_json(out / "ocr-ground-truth-v3.json", v3)

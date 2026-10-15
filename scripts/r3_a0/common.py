@@ -252,6 +252,7 @@ def scoring_units(lines: Sequence[Mapping[str, object]], mode: str) -> list[Mapp
     PM ruling (step 36): a repeated pattern is one unit per distinct text per image ("GATEXCO
     20 detected"), never one per copy; a copy whose ``mode`` form equals another unit's text in
     the image (a v2 line or an earlier copy) adds nothing. Lines without the flag are untouched.
+    "Distinct" follows ``mode``: strict keeps case variants ("CO 20", "co 20") as two texts.
     """
 
     form = _mode_form(mode)

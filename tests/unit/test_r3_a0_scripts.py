@@ -587,6 +587,22 @@ def test_score_ocr_read_outputs(tmp_path: Path) -> None:
     ) == (1, 3.0, 2.0, 1)
 
 
+def test_score_ocr_cli_writes_lf_only(tmp_path: Path) -> None:
+    # review F6: report bytes must not depend on the OS (CRLF on Windows without newline="\n")
+    gt, reader, output = tmp_path / "gt.json", tmp_path / "r.jsonl", tmp_path / "score.json"
+    gt.write_text(json.dumps(_gt()), encoding="utf-8")
+    row = {"kind": "image", "image_id": "one", "text": "PHO BO\nPHO BO", "error": None}
+    reader.write_text(json.dumps(row), encoding="utf-8")
+    argv = ["--project-root", str(tmp_path), "--ground-truth", str(gt), "--output", str(output)]
+    assert score.main([*argv, "--reader", "r", str(reader)]) == 0
+    data = output.read_bytes()
+    assert b"\n" in data and b"\r" not in data
+    report = json.loads(data)
+    assert report["readers"]["r"]["repeated_output_lines"] == [
+        {"image_id": "one", "text": "PHO BO", "count": 2}
+    ]
+
+
 @given(st.integers(1, 64), st.integers(1, 64), st.integers(0, 32), st.integers(0, 32))
 def test_pad_box_centres_on_canvas(width: int, height: int, extra_w: int, extra_h: int) -> None:
     canvas = (width + extra_w, height + extra_h)
@@ -1322,12 +1338,12 @@ def test_parse_spotting_lines_and_rejections() -> None:
         }
     ]
     assert [row["reason"] for row in rejected] == [
-        "2 location tokens, not 8 after the text",
+        "2 location tokens; need exactly 8, all after the text",
         "coordinate outside 0..1000",
         "no text before the location tokens",
         "degenerate box (zero width or height)",
-        "9 location tokens, not 8 after the text",
-        "0 location tokens, not 8 after the text",
+        "9 location tokens; need exactly 8, all after the text",
+        "0 location tokens; need exactly 8, all after the text",
     ]
     assert positions.parse_spotting("</s>", (10, 10), 1000) == ([], [])
 
@@ -1628,6 +1644,9 @@ def _v3_inputs() -> tuple[dict, dict]:
     return confirmation, interpretation
 
 
+_V3_RUNS = {"surya": {"path": "runs/x/b4/surya.jsonl", "sha256": "b" * 64}}
+
+
 def _build_v3(confirmation: dict, interpretation: dict) -> tuple[dict, dict]:
     return v3mod.build_v3(
         _V3_V2,
@@ -1639,6 +1658,8 @@ def _build_v3(confirmation: dict, interpretation: dict) -> tuple[dict, dict]:
         v2_sha256="g" * 64,
         review_sha256="r" * 64,
         confirmation_sha256="c" * 64,
+        interpretation_sha256="i" * 64,
+        boxed_runs=_V3_RUNS,
     )
 
 
@@ -1670,6 +1691,11 @@ def test_build_v3_applies_the_three_field_uses() -> None:
     assert report["not_added"] == [{"candidate": "p|abs", "answer": "absent"}]
     assert report["unanswered"] == [{"candidate": "p|unans", "answer": None}]
     assert v3["schema"] == "r3-a0-ocr-ground-truth-v3" and "c" * 64 in v3["origin"]
+    # every input is bound (review F2): interpretation hash and the boxed run identity
+    assert f"interpretation sha256 {'i' * 64}" in v3["origin"]
+    assert f"surya runs/x/b4/surya.jsonl (sha256 {'b' * 64})" in v3["origin"]
+    assert report["inputs"]["interpretation_sha256"] == "i" * 64
+    assert report["inputs"]["boxed_runs"] == _V3_RUNS
     assert v3["line_fields"].startswith("base fields; text_unknown")
     assert len(_V3_V2["images"][0]["lines"]) == 3  # v2 untouched
     view = v3mod.with_flagged(v3)
@@ -1802,6 +1828,22 @@ def test_build_v3_refuses_located_rows_of_other_candidates() -> None:
             v2_sha256="g" * 64,
             review_sha256="r" * 64,
             confirmation_sha256="c" * 64,
+            interpretation_sha256="i" * 64,
+            boxed_runs=_V3_RUNS,
+        )
+    with pytest.raises(ValueError, match="boxed_runs must name exactly the boxed readers"):
+        v3mod.build_v3(
+            _V3_V2,
+            confirmation,
+            interpretation,
+            _V3_CANDIDATES,
+            boxes.locate(_V3_CANDIDATES, _V3_BOXED),
+            _V3_BOXED,
+            v2_sha256="g" * 64,
+            review_sha256="r" * 64,
+            confirmation_sha256="c" * 64,
+            interpretation_sha256="i" * 64,
+            boxed_runs={},
         )
 
 

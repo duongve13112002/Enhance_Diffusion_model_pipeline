@@ -83,7 +83,9 @@ def main(argv: list[str] | None = None) -> int:
             "strict": score_reader(gt, outputs, "strict"),
         }
     output = require_inside(root, args.output)
-    output.write_text(json.dumps(report, indent=1, ensure_ascii=False), encoding="utf-8")
+    output.write_text(
+        json.dumps(report, indent=1, ensure_ascii=False), encoding="utf-8", newline="\n"
+    )
     for name, scored in report["readers"].items():  # type: ignore[union-attr]
         print(
             name,

@@ -223,7 +223,7 @@ def main(argv: list[str] | None = None) -> int:
         uris = {image_id: image_data_uri(path) for image_id, path in rubric_images.items()}
         hashes = {image_id: sha256_file(path) for image_id, path in rubric_images.items()}
         judge_begin = time.perf_counter()
-        with (out / "judge.jsonl").open("w", encoding="utf-8") as handle:
+        with (out / "judge.jsonl").open("w", encoding="utf-8", newline="\n") as handle:
             for item in judge_questions(rubric):
                 try:
                     result = chat(
@@ -248,7 +248,7 @@ def main(argv: list[str] | None = None) -> int:
                 handle.write(json.dumps(row, ensure_ascii=False) + "\n")
         summary["judge_seconds"] = round(time.perf_counter() - judge_begin, 3)
         reader_begin = time.perf_counter()
-        with (out / "reader.jsonl").open("w", encoding="utf-8") as handle:
+        with (out / "reader.jsonl").open("w", encoding="utf-8", newline="\n") as handle:
             for image in gt["images"]:
                 path = require_inside(root, image_root / image["path"])
                 if sha256_file(path) != image["sha256"]:
@@ -281,7 +281,7 @@ def main(argv: list[str] | None = None) -> int:
     summary["gpu"] = sampler.summary()
     summary["gpu_after_stop"] = sampler.sample_once()
     (out / "summary.json").write_text(
-        json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8"
+        json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8", newline="\n"
     )
     print(json.dumps(summary, indent=2, ensure_ascii=False))
     return 0

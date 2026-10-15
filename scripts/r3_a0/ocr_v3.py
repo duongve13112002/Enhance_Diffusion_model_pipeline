@@ -103,9 +103,17 @@ def build_v3(
     v2_sha256: str,
     review_sha256: str,
     confirmation_sha256: str,
+    interpretation_sha256: str,
+    boxed_runs: Mapping[str, Mapping[str, str]],
 ) -> tuple[dict[str, object], dict[str, object]]:
-    """v3 and a change report. ``located`` is ``ocr_boxes.locate(candidates, boxed)``."""
+    """v3 and a change report. ``located`` is ``ocr_boxes.locate(candidates, boxed)``.
 
+    ``boxed_runs`` names each boxed reader's run (``path`` under the project root and
+    ``sha256``); both it and ``interpretation_sha256`` are bound in ``origin`` and the report.
+    """
+
+    if set(boxed_runs) != set(boxed):
+        raise ValueError("boxed_runs must name exactly the boxed readers")
     overlap = _check(confirmation, interpretation, v2_sha256, review_sha256, confirmation_sha256)
     answers: dict = confirmation.get("candidates", {})  # type: ignore[assignment]
     missing: dict = confirmation.get("missing_text", {})  # type: ignore[assignment]
@@ -213,10 +221,14 @@ def build_v3(
         images[image_id].setdefault("notes", []).append(note)
         report["notes"].append({"image_id": image_id, **note})
     v3["schema"] = "r3-a0-ocr-ground-truth-v3"
+    runs = ", ".join(
+        f"{name} {run['path']} (sha256 {run['sha256']})" for name, run in sorted(boxed_runs.items())
+    )
     v3["origin"] = (
         f"v2 (sha256 {v2_sha256}) with the user's text-confirmation answers (sha256 "
         f"{confirmation_sha256}; candidates from review sha256 {review_sha256}) interpreted "
-        "per decisions 368 and 372 by scripts/r3_a0/ocr_v3.py"
+        f"per decisions 368 and 372 (interpretation sha256 {interpretation_sha256}; reader "
+        f"boxes from {runs}) by scripts/r3_a0/ocr_v3.py"
     )
     v3["line_fields"] = (
         f"{v2['line_fields']}; text_unknown (text present, exact text unknown: never scored, "
@@ -224,7 +236,14 @@ def build_v3(
         "repeated text: scored only in the with-flagged view); position = reader box as "
         "fractions of the image width and height"
     )
-    return v3, report
+    inputs = {
+        "v2_sha256": v2_sha256,
+        "review_sha256": review_sha256,
+        "confirmation_sha256": confirmation_sha256,
+        "interpretation_sha256": interpretation_sha256,
+        "boxed_runs": {name: dict(run) for name, run in sorted(boxed_runs.items())},
+    }
+    return v3, {"inputs": inputs, **report}
 
 
 def _add_true_text(

@@ -85,7 +85,7 @@ def main(argv: list[str] | None = None) -> int:
     with (
         sampler,
         QwenServerSupervisor(resolved.project_paths, config) as supervisor,
-        (out / "grounding.jsonl").open("w", encoding="utf-8") as handle,
+        (out / "grounding.jsonl").open("w", encoding="utf-8", newline="\n") as handle,
     ):
         summary["server_ready_seconds"] = round(time.perf_counter() - started, 3)
         summary["server_pid"] = supervisor.owned_pid

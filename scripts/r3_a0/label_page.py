@@ -168,7 +168,7 @@ def main(argv: list[str] | None = None) -> int:
     page = build_page(
         rubric, ground_truth, args.rubric_sha256, args.ground_truth_sha256, root, page_dir
     )
-    (page_dir / "index.html").write_text(page, encoding="utf-8")
+    (page_dir / "index.html").write_text(page, encoding="utf-8", newline="\n")
     print(page_dir / "index.html")
     return 0
 

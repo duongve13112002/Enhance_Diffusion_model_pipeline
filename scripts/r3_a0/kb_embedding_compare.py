@@ -274,7 +274,9 @@ async def run(args: argparse.Namespace) -> int:
     target = out / f"{args.backend}.json"
     if target.exists():
         raise SystemExit(f"refusing to overwrite {target}")
-    target.write_text(json.dumps(report, indent=1, ensure_ascii=False), encoding="utf-8")
+    target.write_text(
+        json.dumps(report, indent=1, ensure_ascii=False), encoding="utf-8", newline="\n"
+    )
     print(json.dumps({"backend": args.backend, **report["summary"]["all"]}, ensure_ascii=False))
     return 0
 

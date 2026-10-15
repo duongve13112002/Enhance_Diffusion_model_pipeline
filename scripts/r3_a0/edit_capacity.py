@@ -333,10 +333,14 @@ def main(argv: list[str] | None = None) -> int:
         summary["gpu_after"] = GpuSampler(args.sample_seconds).sample_once()
         summary["samples"] = len(timeline.samples)
         (out / "timeline.json").write_text(
-            json.dumps({"marks": timeline.marks, "samples": timeline.samples}), encoding="utf-8"
+            json.dumps({"marks": timeline.marks, "samples": timeline.samples}),
+            encoding="utf-8",
+            newline="\n",
         )
         (out / "summary.json").write_text(
-            json.dumps(summary, indent=1, ensure_ascii=False, default=str), encoding="utf-8"
+            json.dumps(summary, indent=1, ensure_ascii=False, default=str),
+            encoding="utf-8",
+            newline="\n",
         )
     print(
         json.dumps(
