@@ -43,10 +43,9 @@ Rows to 2026-10-13: [archive/STATUS_R3_2026-10-14.md](archive/STATUS_R3_2026-10-
 
 ## PM decisions pending user review (consolidated)
 
-Closed quantity-cap (278), R3-FIX-282-B, R3-COUNT-FIX, editor-placed (300, 302a) and 355 (approved in 357) items: [archive](archive/STATUS_R3_2026-10-15.md).
+Closed quantity-cap (278), R3-FIX-282-B, R3-COUNT-FIX, editor-placed (300, 302a), 355 (approved in 357) and post-362 (approved in 363) items: [archive](archive/STATUS_R3_2026-10-15.md).
 
 
-- 2026-10-15 (user away after 362): R3-CONCEPT-RETRIEVAL concept cards try local Qwen3.5-2B first and escalate only failed cards to Haiku, at most 25 calls for the task until the user sees per-route acceptance (within 40 per day across all tasks); Phase A0 item d runs at 1536x1120 (same pixel count as 1312, profile unchanged); OCR venvs and `models/ocr/` weights kept until the reader choice; R3-CONFIG-EFFECT-FOLLOWUP removed `paths.{project_root,model_root,wheelhouse_root,build_root,secret_root}`, `host_id` and `model_setup.inference_local_only` (no runtime reader; credentials stay fixed to `.secrets/<file>`).
 
 - R3-TOKEN-CONFIG (299a; merged 2026-10-13, R-251; user-approved 301a): the managed Qwen3.5-2B VLM context rises from 16384 to 28672 in the 18 managed profiles and the Vast host JSON, so prompt + images + 8192 output fit per slot (otherwise load fails, never a silent clamp); KV-cache VRAM on the 8 GB card is measured in the GPU round.
 - Claude budgets (2026-10-13; HAIKU-ESCALATION and HAIKU-USD-BUDGET merged): one shared `max_output_tokens` 8192 on the 8 GB profiles; `MAX_PLANNER_ATTEMPTS` 3 to 4; a planner deadline after a recorded attempt reports that attempt's reason; a month without a credit row refuses escalation (from 2026-11-01 until the user gives the November credit); per-host USD credit 8 GB = 100, H200 = 0 until split; evaluation-purpose calls are not priced.
