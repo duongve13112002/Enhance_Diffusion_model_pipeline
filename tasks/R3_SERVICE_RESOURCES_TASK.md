@@ -222,9 +222,176 @@ M7-M10 were replayed after fix b. `resource_settings.py` was not mutated: it is 
 - **What the next agent must do:** PM review of attempt 1 and of the pending decisions (1)-(4); then S4 per the plan (Q answers stand). At integration, if OCR merged first, drop the `resource_settings` `REVIEWED_UNREACHABLE` row; docs (contracts README, configuration docs) are updated once at acceptance per decision 113.
 - **What must not be repeated:** Step 0 reading; R1, R3, R4, R9, R10; the attempt-1 lint, test, explore and mutant runs on these bytes.
 
-## AUTO PROGRESS 2026-10-15T16:40:03+07:00 (PreCompact, trigger=auto)
+## Batch 2: S4 (approved 2026-10-15; B0+S0 committed `c0cc78f5`, decisions (1)-(4) accepted)
+
+PM scope: store Protocols over current code; `replicable` declared in code; `scaling.max_replicas` required in every committed profile; exclusive instance lock before `recover_interrupted`; network filesystems refused. Pre-mortem classes 1, 3 and 12 become tests. Coordination:
+- `r3-request-v2` owns `generation_jobs*.py`, `generation_pipeline.py` and `generation_resume.py`: minimal edits there (lock and Protocol seams only).
+- `r3-concept-retrieval` owns knowledge/retrieval: `KnowledgeStore` stays a thin Protocol.
+
+Deliverable: the list of ignored local profiles that need `scaling.max_replicas`, for the PM patch. Stop after S4.
+
+### S4 findings (inspection)
+
+- Runtime profiles = `RuntimeSettings` YAML (`schema_version 0.5`; `service_profile` null = full single host, or `sam3|editor|vlm|knowledge|embedding|correction|dino`, `config.py:7149`). Committed set:
+  - `configs/dev.yaml`, `linux-h200.yaml`
+  - `services/*.example.yaml` (20)
+  - `external-*.example.yaml`, `vlm-*.example.yaml`, `claude-vlm`, `qwen-image-2-1`, `flux2-klein-native-mask`, `r1-*`
+  - `evaluation/r3-gen-8gb*.example.yaml` (not `-client`)
+  - Not runtime profiles: overlays (partial), host set, preflight, evaluation data.
+- Stores and recovery:
+  - `CorrectionJobStore`: built in `correction_runtime.py:2003`; recovered in `correction_jobs_api.py:483` `recover()`.
+  - `GenerationJobStore`: built in `generation_pipeline_runtime.py:1181`; recovered in `generation_pipeline.py:1250` `start()`.
+  - `KnowledgeStore`: `knowledge_server.py:172`, `knowledge_curator_cli.py:141`.
+  - `ClaudeCallLedger` / `GeminiCallLedger`: several callers. One host may share the file (DB lock), so they get no instance lock; only the `max_replicas` refusal.
+
+### S4 progress (implementer)
+
+Done:
+- `config.py`:
+  - `ScalingSettings(max_replicas: StrictInt ge=1)`.
+  - `RuntimeSettings.scaling`: the in-memory default is `max_replicas=1`, same pattern as `vlm_diagnostic`/`service_profile`; the loader refuses a YAML profile that omits `scaling.max_replicas`.
+  - `RuntimeSettings.replication()` is declared by the process kind:
+    - full/correction or a generation pipeline: JobStore + IdempotencyStore;
+    - knowledge kind, or a full profile with knowledge enabled: KnowledgeStore;
+    - full/correction with Claude enabled, a Gemini editor, a requirement planner or an enabled Gemini generator: BudgetLedger.
+  - The `validate_replicas_against_local_stores` validator calls `check_replicas`.
+- All 41 committed runtime profiles carry `scaling: {max_replicas: 1}` right after `service_profile`. A probe loaded all 41 OK:
+  - stateless: sam3, editor, vlm, embedding, dino;
+  - stateful: correction, knowledge, every full profile.
+- `store_interfaces.py`: thin runtime-checkable Protocols (`JobStore`, `IdempotencyStore`, `KnowledgeStore`, `BudgetLedger`, `GpuLedger`), with a TYPE_CHECKING conformance block checked by mypy.
+- `store_instance.py`:
+  - Process-scoped, reference-counted OS lock on `<db>.instance.lock`; `weakref.finalize` releases it at garbage collection.
+  - Store directory locality check: Linux uses mountinfo (gpu_lease network-FS set, fail closed); Windows refuses UNC paths and allows only drive types {2,3,6}; other platforms are refused.
+  - `ServiceInstanceConflictError`, `StoreLocalityError`.
+- Seams:
+  - `DurableCorrectionDispatcher.recover()` takes the lock first; `_close_owned` releases it in a `finally` after the drain.
+  - `GenerationPipelineService.start()` takes it first; `aclose()` releases it at the end. The lock is held until process exit if the close fails.
+- Decision (5), PM review: `scaling` stays in `runtime_settings_identity_payload`, so every runtime profile's `config_sha256` changes (U11).
+
+- Found while testing: `STANDALONE_COMMON_SECTIONS` gains `scaling` (a standalone profile with a non-default bound was refused as "unrelated sections"; B3 overlays now carry it too).
+- Allowlist: `scaling` and `ScalingSettings.max_replicas` are `validation-gate` rows; `store_interfaces` is a `REVIEWED_UNREACHABLE` row; the `service_signals` row is removed (config imports it now).
+
+### S4 completion report
+
+**Result.** Delivered: stateful profiles refuse `max_replicas > 1` and name their local stores; stateless kinds accept any bound >= 1. Correction and generation take the per-host instance lock before `recover_interrupted`, so a second process is refused before it can fail live jobs. Stores on network, cluster or unverifiable filesystems are refused before a lock file is created.
+
+**Checks** (worktree `src`, via `test_slot`, origin check first):
+
+| Check | Result |
+|---|---|
+| `test_store_instance.py` | 71 passed, 1 skipped (replaced-file case: Windows cannot replace an open file; runs on Linux CI) |
+| 46 focused files (correction/generation/automatic/config/profiles/gpu_lease/B0-S0/b3/reviewed authorizations), `-n 2` | 2581 passed, 3 skipped, 3 failed. 2 were S4 allowlist gaps, fixed: key-effect + scan + store tests then 135 passed. 1 is pre-existing: `test_vlm_diagnostic_config.py::test_every_tracked_runtime_profile_declares_the_key` fails on the untouched `configs/evaluation/r3-e2e-collector.example.yaml` (last changed `939cb5a0`). |
+| `ruff format --check` (7 files) | `7 files already formatted` |
+| `ruff check` | `All checks passed!` |
+| `flake8` (new files) | rc 0 |
+| `mypy` (project config, `src`) | `Success: no issues found in 306 source files` |
+
+**Mutants** (scratch copy, focused test each): 10 of 10 killed.
+- M1 loader omission check removed; M2 correction drops BudgetLedger; M3 validator ignores the bound; M4 `scaling` not a standalone section;
+- M5 lock failure tolerated; M6 first release unlocks all holders; M7 only `nfs` refused; M8 CD-ROM counted local;
+- M9 correction recovers without the lock; M10 generation never releases.
+
+**Configuration audit (S4).**
+
+| Row | Status |
+|---|---|
+| `scaling.max_replicas` | Validated `StrictInt ge=1`, no ceiling. Every one of the 41 committed profiles declares 1. Override test: 3 accepted on five stateless kinds. Refusals: missing, null, `{}` or a list (loader); 0, -1, bool, str, float, extra key (model); >1 on a stateful kind (names the stores). |
+| Replicability | Declared per process kind in `RuntimeSettings.replication()`, tested by component toggles. Not a profile value, because it is a fact about the code. |
+| Store locality / lock path | `<db>.instance.lock` next to the configured database; no new path key; containment unchanged. |
+| Lifecycle | Lock taken at start or recover, released at close (`finally`) or on garbage collection; the OS drops it when the process exits. Tested by a killed holder and by the reference count. |
+| Model / device / workers / retries | N/A (unchanged). |
+
+**Literals:**
+- `INSTANCE_LOCK_SUFFIX`, `_LOCAL_DRIVE_TYPES` {2,3,6} and `_WINDOWS_MAX_PATH` 260: `protocol-bound`.
+- In-memory default `ScalingSettings(max_replicas=1)`: `configurable`. The loader refuses its omission (same as `vlm_diagnostic`).
+- `ge=1`: `protocol-bound`.
+
+**U11 hash scopes (decision (5), PM review).** `scaling` is part of `runtime_settings_identity_payload`, so every runtime profile's `config_sha256` changes. Affected:
+- reviewed authorizations and placement proposals (re-mint needed; the pinned fixtures in `test_reviewed_authorizations.py` still pass);
+- generation job `config_sha256` (in-flight jobs fail `config_changed` on restart);
+- r1 manifests, embedding live-smoke evidence, and YAML byte hashes.
+
+**Ignored local profiles needing `scaling: {max_replicas: 1}`** (PM patch): 151 files in the main checkout, listed in `.tmp/r3-service-resources/ignored-profiles-needing-scaling.txt`:
+- `configs/claude-vlm.local.yaml`;
+- 150 `configs/evaluation/*.local.yaml`, including 4 `b3-*` service files and 2 `r3-concept-eval-*` embedding files;
+- 4 OCR-kind files (`r3-ocr-o4-*`). The OCR branch's committed profiles and its `ocr` kind also need `scaling`, plus a `replication()` decision at merge (stateless expected).
+
+**Residuals and not_run:**
+- Not built:
+  - knowledge has the refusal but no instance lock (it has no recovery);
+  - ledgers have the refusal only (sharing a host is allowed by the DB lock);
+  - the owner token is planned only;
+  - `max_replicas > 1` has no launcher consumer yet (`validation-gate`).
+- Linux mountinfo and flock subprocess paths run on Ubuntu CI only (`not_run` locally); the full suite is not run (worktree rule).
+- Docs (configuration docs, scaling note, contracts README) are deferred to acceptance (decision 113).
+
+Next: the PM fix round F1-F6 (B0+S0 Gemini review) as a separate delta.
+
+## Fix round 1 (Gemini review of `c0cc78f5`, `.tmp/pm-state/svcres-b0-rev-g.md`; one round, decision 112)
+
+**Result:** all six findings fixed in one round, as a delta on top of S4.
+
+| # | Bug class / root cause | Fix | Sibling sweep |
+|---|---|---|---|
+| F1 P1 | **False give-up.** `deadline_exceeded` came only from clock-driven changes. An endpoint whose in-flight request may complete at any moment was ignored. | `_usable_from(endpoint)` gives the earliest time it can be chosen, assuming its in-flight requests complete: `max(now, cooldown_until)`, or the reading's expiry if a fresh reading does not admit then. `deadline_exceeded` holds iff the minimum of these is >= the deadline (exclusive). This is exact both ways: a cooling endpoint whose fresh refusal outlives the cooldown no longer gives false hope either. | All four `DispatchChoice` returns: a chosen candidate or probe gives `False`. `now >= deadline` gives `True` (the deadline is exclusive). Both no-endpoint returns now use `_usable_from`. |
+| F2 P1 | **Unit mismatch across functions.** Admission charged one budget per member, but every worker process got a full `budget / total` fraction. | **Choice (PM review item):** `gpu_vram_budget_bytes` and `gpu_reserve_bytes` apply to each worker process. `need_bytes = workers_per_gpu * (budget + reserve)`, `allocator_fraction` is per process, and `admit_free` is checked at each worker start. Stated in the `ResourceSettings` and module docstrings and in the design note (`docs/note/R3-service-resources-audit.md`, the YAML block, refusals 3 and 10, the `cap` obligations, host admission, Q3). This is conservative for in-process multi-worker services: it may refuse a set that fits, never admit one that cannot. Rejected alternative: per service on that GPU (`allocator_fraction` would need `/ workers` and could not bound one process). | The three byte functions share one definition; a property ties them together. `claim_from_resources` copies per-worker values unchanged. No other caller in the tree (grep). |
+| F3 P2 | **Derived flag from the wrong rule.** `queue_free == 0` was true by construction for an unqueued service. | `saturated == (requests_free == 0 or (queue_limit > 0 and queue_free == 0))`. | OCR producer `ocr_service.py:113` (read-only branch) uses the old formula, but its `max_queue_depth >= 1`, so the two agree there. Flag at merge. `_load_key` uses `queue_free` only as a tie-break. |
+| F4 P2 | **Unchecked Literal in a plain dataclass.** | `GpuBudgetClaim` refuses an unknown `share`. | `Replication` had the same class: it now refuses a non-bool `replicable` and unknown store names. `EndpointState`: no Literal. `next_attempt` and `choose_endpoint` already check theirs. |
+| F5 P2 | **Undocumented wait contract.** | `DispatchChoice` documents three cases. If no endpoint is returned and the deadline is not exceeded, then `now < retry_at <= deadline`: wait until then or until an in-flight completion, then choose again. This is never None and never zero, so there is no busy loop. | n/a |
+| F6 P3 | **Oracles copied the implementation.** | The dispatch property uses an independent oracle with varied deadlines (10 offsets). Brute-force choice is checked at every eligibility or freshness flip before the deadline, with in-flight work completed. `deadline_exceeded` is asserted. The signals oracle states "takes one more" from raw counters. The admission oracle expands each worker process. New property: static admission, `admit_free` and `allocator_fraction` agree. | n/a |
+
+**Checks** (run on the final bytes, through `test_slot`; origin check first):
+- `test_{resource_admission,service_dispatch,service_signals,store_instance,config_key_effect}.py` (`-n 2`): 290 passed, 1 skipped (Windows replaced-file case).
+- The two test files edited after mutants (`test_service_dispatch.py`, `test_service_signals.py`): 117 passed.
+- `--hypothesis-profile=explore` on the 6 changed properties: 6 passed.
+- `ruff format --check`: `7 files already formatted`. `ruff check`: `All checks passed!`. `flake8`: rc 0.
+- `mypy` on the 4 changed `src` modules: no errors. Tests are outside the project's mypy `files`; I fixed the two errors in new test lines, and the other test hints predate this change.
+
+**Mutants** (scratch copy, focused tests): 10 of 10 killed.
+- F1-a: the fresh-refusal branch removed.
+- F1-b: `< deadline` changed to `<=`. It survived the first run (no deterministic boundary case). I added boundary asserts; the replay killed it.
+- F1-c: the original `if in_time` restored.
+- F1-d: cooldown ignored.
+- F5: `default=None`.
+- F3: the old saturated rule.
+- F2-a: the old `budget + workers * reserve`.
+- F2-b: `admit_free` drops the reserve.
+- F4: the share check removed.
+- F4 sibling: the `Replication` check removed.
+
+**Configuration audit delta:**
+- No new keys.
+- `gpu_vram_budget_bytes` and `gpu_reserve_bytes` change meaning to per worker process. No committed profile carries a `resources` block yet (B1), so no values change.
+- New literals: none.
+
+**For the PM:**
+- (a) Review the F2 meaning choice.
+- (b) The new `ResourceSettings` docstring breaks byte identity with the OCR branch's copy of `resource_settings.py` (`4db16e03`). Reconcile at merge: take this version.
+- (c) OCR `saturated` formula (F3 row).
+
+**not_run:**
+- Full suite (worktree rule).
+- Earlier S4 mutants (targets unchanged).
+- Docs beyond the design note (deferred to acceptance, decision 113).
+
+## AUTO PROGRESS 2026-10-15T17:30:30+07:00 (PreCompact, trigger=auto)
 Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
-- git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees):
-  - `## r3-batch-20261011...origin/r3-batch-20261011 [ahead 2]`
-- last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-service-resources/tests/unit/test_resource_admission.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-service-resources/src/image_correction/service_dispatch.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-service-resources/src/image_correction/service_signals.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-service-resources/tasks/R3_SERVICE_RESOURCES_TASK.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-service-resources/src/image_correction/resource_admission.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-service-resources/src/image_correction/resource_settings.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-service-resources/.tmp/r3-service-resources/probe_pydantic.py`
-- last assistant text: Step 6: tests. First 'test_resource_admission.py'.
+- git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources\.tmp\r3-service-resources):
+  - `## r3-service-resources-20261015`
+  - `M ../../configs/claude-vlm.example.yaml`
+  - `M ../../configs/dev.yaml`
+  - `M ../../configs/evaluation/r3-gen-8gb-correction.example.yaml`
+  - `M ../../configs/evaluation/r3-gen-8gb.example.yaml`
+  - `M ../../configs/external-editor.example.yaml`
+  - `M ../../configs/external-embeddings.example.yaml`
+  - `M ../../configs/external-knowledge.example.yaml`
+  - `M ../../configs/external-openai-images.example.yaml`
+  - `M ../../configs/external-qwen.example.yaml`
+  - `M ../../configs/external-sam3.example.yaml`
+  - `M ../../configs/external-sglang-qwen-image-2-1.example.yaml`
+  - `M ../../configs/external-vllm-omni-flux2-klein-9b.example.yaml`
+  - `M ../../configs/external-vllm-omni-flux2-klein.example.yaml`
+  - `M ../../configs/flux2-klein-native-mask.example.yaml`
+  - `... 39 more lines`
+- last changed files: `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources\src\image_correction\resource_settings.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources\src\image_correction\resource_admission.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources\src\image_correction\service_signals.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources\src\image_correction\service_dispatch.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources\tasks\R3_SERVICE_RESOURCES_TASK.md`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources\src\image_correction\store_interfaces.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources\tests\unit\test_store_instance.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources\tests\support\config_effect_allowlist.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources\.tmp\r3-service-resources\mutants_s4.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources\.tmp\r3-service-resources\ignored_runtime_profiles.py`
+- last assistant text: F2: 'gpu_vram_budget_bytes' becomes the budget of each worker process, and admission scales it by 'workers_per_gpu'.

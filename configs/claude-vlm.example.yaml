@@ -12,6 +12,8 @@ verification:
   timeout_seconds: 120.0
   independence_scope: trust_all
 service_profile: null
+scaling:
+  max_replicas: 1
 paths: {}
 model_setup: null
 loopback_test_security: null

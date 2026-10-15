@@ -60,8 +60,8 @@ resources:
   device: cuda                     # cpu | cuda
   gpu_ids: [0]                     # physical PCI-bus ints, unique, ascending; [] iff cpu
   workers_per_gpu: 1               # >= 1; total workers = len(gpu_ids) * workers_per_gpu
-  gpu_vram_budget_bytes: {0: 6442450944}  # keys == gpu_ids exactly; allocator-level budget per worker's GPU share
-  gpu_reserve_bytes: 1073741824    # per GPU headroom for the CUDA context and fragmentation
+  gpu_vram_budget_bytes: {0: 6442450944}  # keys == gpu_ids exactly; allocator-level budget of EACH worker process on that GPU
+  gpu_reserve_bytes: 1073741824    # per worker process headroom for its CUDA context and fragmentation
   ram_budget_bytes: 8589934592
   cpu_threads: 4
   share: time_shared               # exclusive | time_shared | budgeted
@@ -77,16 +77,16 @@ resources:
 **Refusal cases (all fail at load, before any model touches a GPU):**
 1. `device: cpu` with non-empty `gpu_ids`, non-empty budgets, `cap != none`, or `share != exclusive`; `device: cuda` with empty `gpu_ids`.
 2. `gpu_ids` duplicated, unsorted, negative, or an id not listed in the host profile; a legacy id string (`CUDA0`, `cuda:0`) is refused, adapters translate (`--device CUDAn`, `cuda:N`, Paddle `gpu:N`).
-3. `gpu_vram_budget_bytes` keys differ from `gpu_ids`, a value is <= 0, or `budget + reserve` exceeds the host-declared total of that GPU.
+3. `gpu_vram_budget_bytes` keys differ from `gpu_ids`, a value is <= 0, or `workers_per_gpu * (budget + reserve)` exceeds the host-declared total of that GPU (budget and reserve are per worker process; fix-round F2).
 4. `share: budgeted` and the sum of co-resident budgets plus reserve on a GPU exceeds its total; `share: exclusive` and any other member claims that GPU; a `time_shared` member whose own budget alone does not fit.
 5. `cap` not in the service's declared capability set (e.g. `allocator_fraction` for VLM, `library_budget` for SAM); `cap: none` is allowed only with an explicit `none` and is reported in `/v1/service-info`.
 6. `lifecycle.unload: warm` without a positive `idle_timeout_seconds`, or warm for a service whose capability table forbids it (FLUX, Qwen-Image); `release_proof` not supported by the service.
 7. Heavy-model services (FLUX.2, Qwen-Image-2.1) with `share != exclusive`.
 8. Ambient `CUDA_VISIBLE_DEVICES`/`NVIDIA_VISIBLE_DEVICES`, or `CUDA_DEVICE_ORDER` not `PCI_BUS_ID` (existing `validate_managed_cuda_environment`).
 9. `ram_budget_bytes` or `cpu_threads` missing or non-positive.
-10. At admission: a declared GPU is absent, or free memory is below `budget + reserve`.
+10. At admission: a declared GPU is absent, or free memory is below `budget + reserve` when a worker process starts (checked again for each worker).
 
-**Obligations per `cap`:** `allocator_fraction` = `budget/total` set after the lease, before load, peak checked per batch (DINO pattern); `library_budget` = value passed to WeeLLM; `watcher` = nvidia-smi sampler kills the process group on overrun (`vast_host.py:1644` generalised; Windows per-process reporting **unverified** [A]); `none` = sizing check only.
+**Obligations per `cap`:** `allocator_fraction` = `budget/total` in each worker process, set after the lease, before load, peak checked per batch (DINO pattern); `library_budget` = value passed to WeeLLM; `watcher` = nvidia-smi sampler kills the process group on overrun (`vast_host.py:1644` generalised; Windows per-process reporting **unverified** [A]); `none` = sizing check only.
 
 ### Host profile versus service profile
 
@@ -94,7 +94,7 @@ resources:
 |---|---|
 | `gpus: [{id, vram_total_bytes}]` (cross-checked against nvidia-smi); `lease_directory` (under `.tmp`); `lease_timeout_seconds`; member list (all kinds incl. `dino`, `reranker`, `ocr`) | `resources` block above; `service_profile`; `api` listener; model/artifact sections |
 | Owns the ledger: lease files `gpu-<i>.lock` plus a ledger entry (label, pid, budget bytes) written under the lock (`gpu-lease/3`) | Declares its claim only |
-| Admission per GPU: `sum(budgets) + reserves <= total`; `exclusive` claims the GPU alone | Service re-runs admission against the ledger before load |
+| Admission per GPU: sum over members of `workers_per_gpu * (budget + reserve)` <= total; `exclusive` claims the GPU alone | Service re-runs admission against the ledger before load |
 
 ### Examples (illustrative budgets, not measured; every figure needs a GPU round)
 
@@ -123,7 +123,7 @@ Runs after R3-CONFIG-EFFECT-FOLLOWUP Batches 4-5 (decision 364(4)). Each batch m
 
 1. **Add co-resident `budgeted` sharing, or keep time-sharing only?** Default: add it behind the ledger (B2); the 8 GB profile stays `time_shared`.
 2. **Units:** integer bytes only, no GB floats or suffix strings? Default: bytes only.
-3. **Budget meaning:** allocator-level budget plus a separate `gpu_reserve_bytes` for the CUDA context? Default: yes (matches DINO and `cuda_memory_facts`); admission uses `budget + reserve`.
+3. **Budget meaning:** allocator-level budget plus a separate `gpu_reserve_bytes` for the CUDA context? Default: yes (matches DINO and `cuda_memory_facts`); admission uses `budget + reserve` per worker process, `workers_per_gpu * (budget + reserve)` per service on a GPU (fix-round F2; PM review item).
 4. **Watcher as the universal fallback cap** for services without a library cap (VLM, SAM, SDXL)? Default: opt-in per profile, refused on Windows until per-process accounting is verified.
 5. **Standalone correction GPU use:** keep in-process managed-local hosting only for the full single-host profile (`dev.yaml`)? Default: yes; a `service_profile: correction` profile carries `device: cpu` and no GPU claim.
 

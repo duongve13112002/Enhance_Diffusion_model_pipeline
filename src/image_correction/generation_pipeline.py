@@ -174,6 +174,7 @@ from image_correction.json_depth import (
 from image_correction.prompts import PromptRole
 from image_correction.requirement_ledger import RequirementLedger
 from image_correction.result_gate import FinalResultStatus
+from image_correction.store_instance import StoreInstanceHold, hold_store_instance
 
 logger = logging.getLogger(__name__)
 
@@ -1230,6 +1231,7 @@ class GenerationPipelineService:
         # queue slot and every submit and lookup retries their terminal write.
         self._stranded: set[str] = set()
         self._closing = False
+        self._instance: StoreInstanceHold | None = None
 
     # --- lifecycle -------------------------------------------------------------------
 
@@ -1247,6 +1249,10 @@ class GenerationPipelineService:
         ends ``failed`` / ``correction_interrupted``.
         """
 
+        if self._instance is None:
+            # S4: one process per local store; a second process is refused here, before its
+            # recovery could fail the first one's live jobs (held until ``aclose``).
+            self._instance = hold_store_instance(self._store.database_path)
         recovered = list(
             await asyncio.to_thread(
                 self._store.recover_interrupted,
@@ -1357,6 +1363,8 @@ class GenerationPipelineService:
         if self._corrector is not None:
             await self._corrector.aclose()
         await self._stages.aclose()
+        if self._instance is not None:
+            self._instance.release()
 
     def _start_runner(self, run: _Run, point: _ResumePoint | None = None) -> None:
         task = asyncio.create_task(self._run(run, point))

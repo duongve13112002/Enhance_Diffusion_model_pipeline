@@ -18,7 +18,8 @@ Endpoint choice uses only checked ``/ready`` readings: a fresh reading that admi
 preferred; an endpoint without a fresh reading (never read, expired, or invalidated by a
 429/503) is used only when no fresh candidate exists and only with nothing in flight, which
 is also the slow start after a cooldown (classes 13 and 15). ``Retry-After`` advice is never
-shortened; when every endpoint waits past the deadline the choice says so (class 14).
+shortened; when no endpoint can become usable before the deadline the choice says so
+(class 14), and an endpoint awaiting its in-flight requests always can.
 """
 
 from __future__ import annotations
@@ -154,7 +155,14 @@ class EndpointState:
 
 @dataclass(frozen=True, slots=True)
 class DispatchChoice:
-    """An endpoint to use now, or when a re-evaluation can next change the answer."""
+    """An endpoint to use now, or when a re-evaluation can next change the answer.
+
+    * ``endpoint`` set: send the attempt there now.
+    * ``deadline_exceeded``: give up; no endpoint can become usable before the deadline.
+    * Otherwise ``retry_at`` is always set, ``now < retry_at <= deadline``: wait until then
+      or until a request in flight to an eligible endpoint completes, whichever is first,
+      and choose again. The wait is bounded by the deadline and never zero (no busy loop).
+    """
 
     endpoint: str | None
     retry_at: float | None
@@ -202,8 +210,23 @@ def choose_endpoint(
             changes.append(endpoint.cooldown_until)
         elif endpoint.read_at is not None and endpoint.is_fresh(now, ttl):
             changes.append(endpoint.read_at + ttl)
-    retry_at = min(changes, default=None)
-    return DispatchChoice(None, retry_at, retry_at is not None and retry_at > deadline)
+    in_time = [change for change in changes if change < deadline]
+    if min(_usable_from(endpoint, now, ttl) for endpoint in endpoints) < deadline:
+        return DispatchChoice(None, min(in_time, default=deadline), False)
+    return DispatchChoice(None, min(changes, default=None), True)
+
+
+def _usable_from(endpoint: EndpointState, now: float, ttl: float) -> float:
+    """Earliest time ``endpoint`` can be chosen, assuming its requests in flight complete.
+
+    Completion times are unpredictable, so an endpoint waiting only on them counts as usable
+    once it leaves cooldown; a fresh reading that does not admit blocks it until expiry.
+    """
+    start = max(now, endpoint.cooldown_until)
+    read_at = endpoint.read_at
+    if read_at is not None and endpoint.is_fresh(start, ttl) and not endpoint.admits():
+        return read_at + ttl
+    return start
 
 
 def _load_key(endpoint: EndpointState) -> tuple[Fraction, int, int]:

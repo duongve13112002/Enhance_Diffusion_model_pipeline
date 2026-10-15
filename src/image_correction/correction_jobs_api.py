@@ -54,6 +54,7 @@ from image_correction.correction_runtime import (
 from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded, require_json_depth
 from image_correction.reference_bundles import FrozenReferenceBundle
 from image_correction.resources import run_non_abandonable_thread, wait_non_abandonable_task
+from image_correction.store_instance import StoreInstanceHold, hold_store_instance
 from image_correction.support_preview import SupportPreviewError
 
 _LOGGER = logging.getLogger(__name__)
@@ -318,6 +319,7 @@ class DurableCorrectionDispatcher:
         self._priors: dict[str, PriorGenerationMaterial] = {}
         self._closing = False
         self._close_task: asyncio.Task[None] | None = None
+        self._instance: StoreInstanceHold | None = None
 
     async def submit(
         self,
@@ -484,6 +486,10 @@ class DurableCorrectionDispatcher:
         """Pause ambiguous work and resume only integrity-checked queued jobs."""
 
         async with self._lock:
+            if self._instance is None:
+                # S4: one process per local store; a second process is refused here, before
+                # its recovery could fail the first one's live jobs (held until close).
+                self._instance = hold_store_instance(self._runtime.store.database_path)
             try:
                 await run_non_abandonable_thread(
                     lambda: self._runtime.store.recover_interrupted(
@@ -614,6 +620,14 @@ class DurableCorrectionDispatcher:
                         )
 
     async def _close_owned(self) -> None:
+        try:
+            await self._drain_owned()
+        finally:
+            # Every owned task has ended here (cancelled ones were awaited).
+            if self._instance is not None:
+                self._instance.release()
+
+    async def _drain_owned(self) -> None:
         async with self._lock:
             self._closing = True
             self._pending_starts.clear()

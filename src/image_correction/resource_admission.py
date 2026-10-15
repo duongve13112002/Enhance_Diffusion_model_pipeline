@@ -4,20 +4,22 @@ The host profile names every GPU of one machine with its board total in bytes. S
 admission checks a set of per-service claims against it before any process starts:
 
 * every claimed GPU is declared by the host;
-* each claim alone fits: ``budget + reserve`` per worker process on that GPU <= total;
+* each claim alone fits: ``workers_per_gpu * (budget + reserve)`` on that GPU <= total;
 * ``exclusive`` is the only claimant of its GPU;
 * ``time_shared`` and ``budgeted`` members may share a GPU, which is then used either by one
   ``time_shared`` holder alone or by the whole ``budgeted`` group, so the static check is
   ``max(largest time_shared need, sum of budgeted needs) <= total``. The runtime ledger
   (batch B2) enforces the alternation.
 
-Every process has its own CUDA context, so each member's reserve counts separately
-(``sum(budget_k + reserve_k)``, PM answer Q3), and the reserve is charged once per worker
-process on the GPU (``workers_per_gpu``). That is conservative when a service hosts several
+``gpu_vram_budget_bytes`` is the allocator budget of ONE worker process on that GPU (fix
+round 1, review F2): each worker process sets its own allocator fraction ``budget / total``
+and has its own CUDA context, so a member needs ``workers_per_gpu * (budget + reserve)`` and
+members add up (``sum``, PM answer Q3). That is conservative when a service hosts several
 workers in one process: it may refuse a set that would fit, never admit one that cannot.
 
-The budget is allocator-level and the reserve is separate (decision 366(3)): the allocator
-fraction is ``budget / total`` and admission against free memory needs ``budget + reserve``.
+The budget is allocator-level and the reserve is separate (decision 366(3)): each worker
+process's allocator fraction is ``budget / total``, and starting one more worker needs
+``budget + reserve`` free.
 Nothing here touches a GPU, a file or a lock; it is used by later batches only.
 """
 
@@ -27,7 +29,7 @@ import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import PurePosixPath
-from typing import Literal
+from typing import Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt, model_validator
 
@@ -124,6 +126,10 @@ class GpuBudgetClaim:
     def __post_init__(self) -> None:
         if not self.member:
             raise AdmissionError("a GPU claim needs a member label")
+        # A plain dataclass is not type-checked at run time; an unknown share would match no
+        # admission rule and be admitted unchecked.
+        if self.share not in get_args(ResourceShare):
+            raise AdmissionError(f"{self.member}: unknown share {self.share!r}")
         if type(self.reserve_bytes) is not int or self.reserve_bytes < 0:
             raise AdmissionError(f"{self.member}: reserve must be a non-negative integer")
         if type(self.workers_per_gpu) is not int or self.workers_per_gpu < 1:
@@ -133,8 +139,8 @@ class GpuBudgetClaim:
                 raise AdmissionError(f"{self.member}: budgets need GPU ids and positive bytes")
 
     def need_bytes(self, gpu: int) -> int:
-        """Bytes this member can occupy on ``gpu``: budget plus one reserve per worker."""
-        return self.budgets[gpu] + self.workers_per_gpu * self.reserve_bytes
+        """Bytes this member can occupy on ``gpu``: budget plus reserve, per worker process."""
+        return self.workers_per_gpu * (self.budgets[gpu] + self.reserve_bytes)
 
 
 def claim_from_resources(member: str, resources: ResourceSettings) -> GpuBudgetClaim | None:
@@ -178,7 +184,8 @@ def admit_static(
         for claim in on_gpu:
             if claim.need_bytes(gpu) > total:
                 raise AdmissionError(
-                    f"{claim.member}: budget plus reserve exceeds the total of GPU {gpu}"
+                    f"{claim.member}: its workers' budget plus reserve exceeds the total of "
+                    f"GPU {gpu}"
                 )
         exclusive = [claim.member for claim in on_gpu if claim.share == "exclusive"]
         if exclusive and len(on_gpu) > 1:
@@ -201,7 +208,8 @@ def admit_static(
 
 
 def admit_free(budget_bytes: int, reserve_bytes: int, free_bytes: int) -> bool:
-    """Whether a GPU with ``free_bytes`` free can take one worker now (refusal 10)."""
+    """Whether a GPU with ``free_bytes`` free can start one more worker process now (refusal
+    10); ``budget_bytes`` is that worker's own budget, checked again for each worker."""
     for value in (budget_bytes, reserve_bytes, free_bytes):
         if type(value) is not int or value < 0:
             raise AdmissionError("admission needs non-negative integer byte counts")
@@ -211,7 +219,7 @@ def admit_free(budget_bytes: int, reserve_bytes: int, free_bytes: int) -> bool:
 
 
 def allocator_fraction(budget_bytes: int, reserve_bytes: int, vram_total_bytes: int) -> float:
-    """``set_per_process_memory_fraction`` value for an allocator-level budget (366(3))."""
+    """One worker process's ``set_per_process_memory_fraction`` for its own budget (366(3))."""
     for value in (budget_bytes, reserve_bytes, vram_total_bytes):
         if type(value) is not int or value < 0:
             raise AdmissionError("allocator fraction needs non-negative integer byte counts")

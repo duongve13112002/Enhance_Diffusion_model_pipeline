@@ -228,11 +228,45 @@ def test_reserve_counts_per_member_not_max() -> None:
     assert admit_static({0: 16 * GIB}, claims)[0].budgeted_sum_bytes == 16 * GIB
 
 
-def test_reserve_counts_once_per_worker_process() -> None:
-    claim = _claim("sam3", "time_shared", {0: 6 * GIB}, reserve=GIB, workers=2)
+def test_budget_and_reserve_count_once_per_worker_process() -> None:
+    # Review F2: each worker process sets allocator fraction budget/total, so two workers of
+    # 5 GiB plus a 1 GiB reserve each cannot fit an 8 GiB board.
+    claim = _claim("sam3", "time_shared", {0: 5 * GIB}, reserve=GIB, workers=2)
     with pytest.raises(AdmissionError, match="exceeds the total"):
-        admit_static({0: 7 * GIB}, [claim])
-    assert admit_static({0: 8 * GIB}, [claim])[0].time_shared_peak_bytes == 8 * GIB
+        admit_static({0: 8 * GIB}, [claim])
+    with pytest.raises(AdmissionError, match="exceeds the total"):
+        admit_static({0: 12 * GIB - 1}, [claim])
+    assert admit_static({0: 12 * GIB}, [claim])[0].time_shared_peak_bytes == 12 * GIB
+    budgeted = _claim("dino", "budgeted", {0: 2 * GIB}, reserve=GIB, workers=3)
+    with pytest.raises(AdmissionError, match="exceeds"):
+        admit_static({0: 9 * GIB - 1}, [budgeted])
+    assert admit_static({0: 9 * GIB}, [budgeted])[0].budgeted_sum_bytes == 9 * GIB
+
+
+@given(
+    budget=st.integers(1, 8),
+    reserve=st.integers(0, 3),
+    workers=st.integers(1, 4),
+    total=st.integers(1, 40),
+)
+def test_static_admission_free_admission_and_allocator_fraction_agree(
+    budget: int, reserve: int, workers: int, total: int
+) -> None:
+    # One meaning everywhere: a statically admitted claim can start all its workers one by one
+    # on an empty board, and their allocator caps plus reserves fit; a refused one cannot.
+    claim = _claim("svc", "time_shared", {0: budget * GIB}, reserve=reserve * GIB, workers=workers)
+    free = total * GIB
+    started = 0
+    while started < workers and admit_free(budget * GIB, reserve * GIB, free):
+        fraction = allocator_fraction(budget * GIB, reserve * GIB, total * GIB)
+        free -= round(fraction * total * GIB) + reserve * GIB
+        started += 1
+    try:
+        admit_static({0: total * GIB}, [claim])
+    except AdmissionError:
+        assert started < workers
+    else:
+        assert started == workers and free >= 0
 
 
 def test_exclusive_member_must_be_alone() -> None:
@@ -281,6 +315,10 @@ def test_admit_static_refusals(
         ("a", "budgeted", {0: 0}, 0, 1),
         ("a", "budgeted", {0: 1.0}, 0, 1),
         ("a", "budgeted", {-1: 1}, 0, 1),
+        # Review F4: an unknown share matched no admission rule and was admitted unchecked.
+        ("a", "dedicated", {0: 1}, 0, 1),
+        ("a", "Budgeted", {0: 1}, 0, 1),
+        ("a", None, {0: 1}, 0, 1),
     ],
 )
 def test_gpu_budget_claim_refusals(args: tuple[Any, ...]) -> None:
@@ -369,8 +407,11 @@ def _oracle_admits(totals: dict[int, int], claims: list[GpuBudgetClaim]) -> bool
         scenarios = [[claim] for claim in on_gpu if claim.share != "budgeted"]
         scenarios.append([claim for claim in on_gpu if claim.share == "budgeted"])
         for scenario in scenarios:
-            used = sum(c.budgets[gpu] + c.workers_per_gpu * c.reserve_bytes for c in scenario)
-            if used > totals[gpu]:
+            # Every worker process holds its own budget and its own reserve.
+            processes = [
+                c.budgets[gpu] + c.reserve_bytes for c in scenario for _ in range(c.workers_per_gpu)
+            ]
+            if sum(processes) > totals[gpu]:
                 return False
     return True
 

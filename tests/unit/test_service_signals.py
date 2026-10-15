@@ -108,6 +108,25 @@ def test_cold_start_figures_accept_an_integer_duration_and_a_count() -> None:
     assert snapshot.cold_start_seconds_last == 42.0
 
 
+def _takes_one_more(raw: dict[str, Any]) -> bool:
+    """Domain rule: a free request slot, plus a queue place unless the service has no queue."""
+    has_queue_place = raw["queue_limit"] == 0 or raw["queue_depth"] < raw["queue_limit"]
+    return bool(raw["requests_active"] < raw["requests_limit"] and has_queue_place)
+
+
+def test_an_unqueued_service_is_saturated_only_by_its_request_slots() -> None:
+    idle = _capacity(queue_limit=0, queue_depth=0, queue_free=0)
+    assert not CapacitySnapshot.model_validate(idle).saturated
+    full = idle | {"requests_active": 4, "requests_free": 0, "saturated": True}
+    assert CapacitySnapshot.model_validate(full).saturated
+    with pytest.raises(ValidationError, match="saturated"):
+        CapacitySnapshot.model_validate(idle | {"saturated": True})
+    queued_full = _capacity(queue_depth=8, queue_free=0)
+    with pytest.raises(ValidationError, match="saturated"):
+        CapacitySnapshot.model_validate(queued_full)
+    assert CapacitySnapshot.model_validate(queued_full | {"saturated": True}).saturated
+
+
 def _oracle_consistent(raw: dict[str, Any]) -> bool:
     """Independent restatement of the block's arithmetic from its source counters."""
     requests_free = raw["requests_limit"] - raw["requests_active"]
@@ -117,7 +136,7 @@ def _oracle_consistent(raw: dict[str, Any]) -> bool:
     return (
         raw["requests_free"] == requests_free
         and raw["queue_free"] == queue_free
-        and raw["saturated"] is (requests_free == 0 or queue_free == 0)
+        and raw["saturated"] is not _takes_one_more(raw)
         and raw["accepting"] is (raw["state"] == "serving")
         and raw["slots_busy"] <= raw["slots_total"]
     )
@@ -156,7 +175,7 @@ def test_capacity_validation_matches_arithmetic_oracle(
     if honest:
         raw["requests_free"] = max(0, limit - active)
         raw["queue_free"] = max(0, queue_limit - depth)
-        raw["saturated"] = raw["requests_free"] == 0 or raw["queue_free"] == 0
+        raw["saturated"] = not _takes_one_more(raw)
         raw["accepting"] = state == "serving"
     try:
         CapacitySnapshot.model_validate(raw)
@@ -246,7 +265,7 @@ _snapshots = st.builds(
             queue_limit=qlimit,
             queue_depth=depth,
             queue_free=max(0, qlimit - depth),
-            saturated=limit - active <= 0 or qlimit - depth <= 0,
+            saturated=limit - active <= 0 or (qlimit > 0 and qlimit - depth <= 0),
             cold_starts_total=total,
             cold_start_seconds_last=None if total == 0 else cold,
         )
@@ -295,7 +314,17 @@ def test_max_replicas_must_be_a_positive_integer(value: object) -> None:
 
 @pytest.mark.parametrize(
     "replicable, stores",
-    [(True, ("JobStore",)), (False, ()), (False, ("JobStore", "JobStore"))],
+    [
+        (True, ("JobStore",)),
+        (False, ()),
+        (False, ("JobStore", "JobStore")),
+        # Sibling of review F4: a dataclass does not check its Literal fields by itself.
+        (False, ("jobstore",)),
+        (False, ("SessionStore",)),
+        (0, ("JobStore",)),
+        (1, ()),
+        ("false", ("JobStore",)),
+    ],
 )
 def test_replication_declaration_must_name_its_stores(
     replicable: bool, stores: tuple[Any, ...]

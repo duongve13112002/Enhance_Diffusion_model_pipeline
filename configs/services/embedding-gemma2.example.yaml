@@ -18,6 +18,8 @@ verification:
   timeout_seconds: 120.0
   independence_scope: trust_all
 service_profile: embedding
+scaling:
+  max_replicas: 1
 loopback_test_security: null
 paths:
   cache_root: ./.cache

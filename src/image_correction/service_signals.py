@@ -19,7 +19,7 @@ import math
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 from pydantic import (
     BaseModel,
@@ -85,7 +85,9 @@ class CapacitySnapshot(BaseModel):
             raise ValueError("requests_free disagrees with requests_limit - requests_active")
         if self.queue_free != max(0, self.queue_limit - self.queue_depth):
             raise ValueError("queue_free disagrees with queue_limit - queue_depth")
-        if self.saturated != (self.requests_free == 0 or self.queue_free == 0):
+        # A service without a queue (queue_limit 0) is saturated only by its request slots.
+        queue_full = self.queue_limit > 0 and self.queue_free == 0
+        if self.saturated != (self.requests_free == 0 or queue_full):
             raise ValueError("saturated disagrees with the free counts")
         if self.accepting != (self.state == "serving"):
             raise ValueError("accepting must equal state == serving")
@@ -159,6 +161,11 @@ class Replication:
     local_stores: tuple[StoreInterface, ...]
 
     def __post_init__(self) -> None:
+        # A plain dataclass is not type-checked at run time (same class as review F4).
+        if type(self.replicable) is not bool or any(
+            store not in get_args(StoreInterface) for store in self.local_stores
+        ):
+            raise ValueError("replication needs a boolean and known store interfaces")
         if self.replicable == bool(self.local_stores):
             raise ValueError("a service is replicable exactly when it keeps no local store")
         if len(set(self.local_stores)) != len(self.local_stores):

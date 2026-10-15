@@ -289,7 +289,11 @@ REVIEWED_UNREACHABLE: tuple[tuple[str, str], ...] = (
     ("sam_mask_rle", _SWEEP),
     ("sam_phrase_variants", _SWEEP),
     ("service_dispatch", _SERVICE_RESOURCES),
-    ("service_signals", _SERVICE_RESOURCES),
+    (
+        "store_interfaces",
+        "R3-SERVICE-RESOURCES S4 structural Protocols, checked by mypy only; a shared store "
+        "implementation imports them (remove the row then)",
+    ),
     ("sprint4_evaluation", "evaluation scoring helper imported only by the WP8 live driver"),
     ("verifier_switch", "verifier comparison helper imported only by method_comparison"),
     ("vlm_diagnostic", "driven by scripts/wp9_gemini_diagnostic.py; constructed only in tests"),
@@ -1311,6 +1315,20 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         "service_profile",
         "config.py|load_service_settings",
         SERVICE_PROFILE_TEST,
+    ),
+    # S4: no launcher starts replicas yet; the bound's effect is refusing a stateful
+    # profile that declares more than one (replicas are deployed outside this project).
+    *_gates(
+        "config.RuntimeSettings",
+        "scaling",
+        "config.py|RuntimeSettings.validate_replicas_against_local_stores",
+        _TESTS + "test_store_instance.py::test_more_replicas_are_refused_naming_the_local_stores",
+    ),
+    *_gates(
+        "config.ScalingSettings",
+        "max_replicas",
+        "config.py|RuntimeSettings.validate_replicas_against_local_stores",
+        _TESTS + "test_store_instance.py::test_more_replicas_are_refused_naming_the_local_stores",
     ),
     *_exempt(
         "consumed-by-tool:scripts/wp9_gemini_diagnostic.py",

@@ -39,7 +39,8 @@ def _reading(
         {
             "state": state,
             "accepting": state == "serving",
-            "saturated": requests_free == 0 or queue_free == 0,
+            # An unqueued service (queue_limit 0) fills up only by its request slots.
+            "saturated": requests_free == 0 or (queue_limit > 0 and queue_free == 0),
             "requests_limit": limit,
             "requests_active": active,
             "requests_free": requests_free,
@@ -127,6 +128,8 @@ def test_service_starting_is_a_wait_not_a_failure() -> None:
     waiting = _endpoint("a", starting, age=0.0, cooldown_until=until)
     assert _choose([waiting], deadline=NOW + 30) == DispatchChoice(None, NOW + 7, False)
     assert _choose([waiting], deadline=NOW + 5).deadline_exceeded
+    # Usable exactly at the deadline is too late: the deadline is exclusive.
+    assert _choose([waiting], deadline=NOW + 7) == DispatchChoice(None, NOW + 7, True)
 
 
 def test_exhaustion_after_ambiguity_reports_unknown_outcome() -> None:
@@ -306,7 +309,53 @@ def test_reading_exactly_ttl_old_is_stale_so_retry_at_is_never_now() -> None:
     edge = _endpoint("a", _reading(state="draining"), age=TTL, cooldown_until=NOW - 3)
     assert _choose([edge]).endpoint == "a"
     busy = _endpoint("a", _reading(state="draining"), age=TTL, in_flight=1)
-    assert _choose([busy]) == DispatchChoice(None, None, False)
+    assert _choose([busy]) == DispatchChoice(None, NOW + 60, False)
+
+
+def test_an_endpoint_awaiting_its_in_flight_requests_is_not_past_the_deadline() -> None:
+    # Review F1 input: the only clock-driven change is after the deadline, but e_live becomes a
+    # probe as soon as its request completes, which may be before the deadline.
+    cooling = EndpointState("e_cool", None, None, 2_000.0, 0, 0)
+    live = EndpointState("e_live", None, None, 0.0, 1, 0)
+    choice = choose_endpoint(
+        [cooling, live], now=1_000.0, deadline=1_030.0, policy="ordered", capacity_ttl_seconds=TTL
+    )
+    assert choice == DispatchChoice(None, 1_030.0, False)
+    alone = choose_endpoint(
+        [cooling], now=1_000.0, deadline=1_030.0, policy="ordered", capacity_ttl_seconds=TTL
+    )
+    assert alone == DispatchChoice(None, 2_000.0, True)
+
+
+def test_a_fresh_refusal_outliving_the_cooldown_blocks_until_expiry() -> None:
+    # Leaving cooldown is not enough when the reading still says "not admitting" then.
+    long_ttl = 30.0
+    starting = _endpoint("a", _reading(state="starting"), age=0.0, cooldown_until=NOW + 7)
+
+    def choose(deadline: float) -> DispatchChoice:
+        return choose_endpoint(
+            [starting],
+            now=NOW,
+            deadline=deadline,
+            policy="ordered",
+            capacity_ttl_seconds=long_ttl,
+        )
+
+    assert choose(NOW + 20) == DispatchChoice(None, NOW + 7, True)
+    assert choose(NOW + 30) == DispatchChoice(None, NOW + 7, True)
+    assert choose(NOW + 31) == DispatchChoice(None, NOW + 7, False)
+
+
+def test_a_wait_is_always_bounded_and_never_zero() -> None:
+    # F5: with no endpoint and no give-up, the caller sleeps until retry_at (or a completion).
+    for endpoints in (
+        [_endpoint("a", _reading(), age=TTL + 1, in_flight=2)],
+        [_endpoint("a", in_flight=1)],
+        [_endpoint("a", _reading(limit=1, active=1), age=TTL - 1, in_flight=1)],
+    ):
+        choice = _choose(endpoints, deadline=NOW + 3)
+        assert choice.endpoint is None and not choice.deadline_exceeded
+        assert choice.retry_at is not None and NOW < choice.retry_at <= NOW + 3
 
 
 def test_all_saturated_waits_and_reports_deadline() -> None:
@@ -371,15 +420,19 @@ def test_endpoint_state_refusals(args: tuple[Any, ...]) -> None:
 
 
 def _oracle_admits(endpoint: EndpointState) -> bool:
+    # Domain rule, not the snapshot's ``saturated`` flag: a request slot must be free after the
+    # local sends, and a queued service also needs a queue place (an unqueued one has none).
     reading = endpoint.reading
     if reading is None or not reading.ready or reading.capacity.state != "serving":
         return False
     capacity = reading.capacity
-    return capacity.requests_free - endpoint.sent_since_reading > 0 and capacity.queue_free > 0
+    has_queue_place = capacity.queue_limit == 0 or capacity.queue_depth < capacity.queue_limit
+    slots = capacity.requests_limit - capacity.requests_active - endpoint.sent_since_reading
+    return slots > 0 and has_queue_place
 
 
-def _oracle_fresh(endpoint: EndpointState) -> bool:
-    return endpoint.read_at is not None and NOW - TTL < endpoint.read_at <= NOW
+def _oracle_fresh(endpoint: EndpointState, at: float = NOW) -> bool:
+    return endpoint.read_at is not None and at - TTL < endpoint.read_at <= at
 
 
 def _oracle_better(a: EndpointState, b: EndpointState) -> bool:
@@ -426,28 +479,70 @@ def _endpoints(draw: st.DrawFn) -> list[EndpointState]:
     return endpoints
 
 
-@given(endpoints=_endpoints(), policy=st.sampled_from(["least_loaded", "ordered"]))
-def test_choice_matches_brute_force_oracle(endpoints: list[EndpointState], policy: str) -> None:
-    choice = _choose(endpoints, policy=policy)
-    eligible = [e for e in endpoints if e.cooldown_until <= NOW]
-    candidates = [e for e in eligible if _oracle_fresh(e) and _oracle_admits(e)]
+def _oracle_pick(endpoints: list[EndpointState], policy: str, at: float) -> str | None:
+    """Brute-force choice at time ``at`` from the stated rules alone."""
+    eligible = [e for e in endpoints if e.cooldown_until <= at]
+    candidates = [e for e in eligible if _oracle_fresh(e, at) and _oracle_admits(e)]
     if candidates:
         if policy == "ordered":
-            expected = candidates[0]
-        else:
-            best = [c for c in candidates if not any(_oracle_better(o, c) for o in candidates)]
-            expected = best[0]
-        assert choice.endpoint == expected.name
+            return candidates[0].name
+        best = [c for c in candidates if not any(_oracle_better(o, c) for o in candidates)]
+        return best[0].name
+    probes = [e for e in eligible if not _oracle_fresh(e, at) and e.in_flight == 0]
+    return probes[0].name if probes else None
+
+
+def _completed(endpoint: EndpointState) -> EndpointState:
+    """The same endpoint after its requests in flight completed (no new reading)."""
+    return EndpointState(
+        endpoint.name,
+        endpoint.reading,
+        endpoint.read_at,
+        endpoint.cooldown_until,
+        0,
+        endpoint.sent_since_reading,
+    )
+
+
+@given(
+    endpoints=_endpoints(),
+    policy=st.sampled_from(["least_loaded", "ordered"]),
+    offset=st.sampled_from([-1.0, 0.0, 1.0, 3.0, 3.5, 4.0, 4.5, 5.0, 6.0, 60.0]),
+)
+def test_choice_matches_brute_force_oracle(
+    endpoints: list[EndpointState], policy: str, offset: float
+) -> None:
+    deadline = NOW + offset
+    choice = _choose(endpoints, policy=policy, deadline=deadline)
+    if deadline <= NOW:
+        assert choice == DispatchChoice(None, None, True)
         return
-    probes = [e for e in eligible if not _oracle_fresh(e) and e.in_flight == 0]
-    if probes:
-        assert choice.endpoint == probes[0].name
+    pick = _oracle_pick(endpoints, policy, NOW)
+    if pick is not None:
+        assert choice == DispatchChoice(pick, None, False)
         return
-    assert choice.endpoint is None
-    wakeups = [
-        e.cooldown_until if e.cooldown_until > NOW else e.read_at + TTL
-        for e in endpoints
-        if e.cooldown_until > NOW or _oracle_fresh(e)
-    ]
-    assert choice.retry_at == min(wakeups, default=None)
-    assert choice.retry_at is None or choice.retry_at > NOW
+    # Times at which a choice can change without new information; in-flight requests may
+    # complete at any moment, so the future is checked as if they all had.
+    wakeups: list[float] = []
+    for e in endpoints:
+        if e.cooldown_until > NOW:
+            wakeups.append(e.cooldown_until)
+        elif e.read_at is not None and _oracle_fresh(e):
+            wakeups.append(e.read_at + TTL)
+    # Every instant at which eligibility or freshness flips, including a cooling endpoint's
+    # expiry and a reading stamped in the future.
+    flips = [e.cooldown_until for e in endpoints]
+    for e in endpoints:
+        if e.read_at is not None:
+            flips += [e.read_at, e.read_at + TTL]
+    checkpoints = sorted({NOW, *(at for at in flips if at > NOW)})
+    completed = [_completed(e) for e in endpoints]
+    reachable = any(
+        _oracle_pick(completed, policy, at) is not None for at in checkpoints if at < deadline
+    )
+    if reachable:
+        expected_retry = min((w for w in wakeups if w < deadline), default=deadline)
+        assert choice == DispatchChoice(None, expected_retry, False)
+        assert NOW < expected_retry <= deadline
+    else:
+        assert choice == DispatchChoice(None, min(wakeups, default=None), True)

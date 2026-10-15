@@ -112,6 +112,7 @@ from .reference_generation import REFERENCE_TOTAL_PIXELS_LIMIT, REFERENCE_WIRE_M
 from .rights_classes import RightsClassUse, parse_rights_class_uses
 from .sam3_contracts import SamProvenance
 from .secrets import LoadedSecret, SecretLoader
+from .service_signals import Replication, StoreInterface, check_replicas
 from .sqlite_driver import SqlitePolicy, sqlite_version_tuple, wal_reset_fixed
 from .vlm_evidence import (
     MAX_EVIDENCE_RECORDS,
@@ -7159,12 +7160,13 @@ SERVICE_PROFILE_KINDS: tuple[ServiceProfileKind, ...] = (
     "dino",
 )
 # Top-level keys every standalone profile may declare: identity plus common paths and
-# model-setup policy. The project has no separate logging section.
+# model-setup policy and the replica bound. The project has no separate logging section.
 STANDALONE_COMMON_SECTIONS = frozenset(
     {
         "schema_version",
         "profile",
         "service_profile",
+        "scaling",
         "paths",
         "model_setup",
         "loopback_test_security",
@@ -7977,6 +7979,16 @@ class GenerationPipelineSettings(GeneratorRegistrySettings):
         return self
 
 
+class ScalingSettings(FrozenConfigModel):
+    """How many processes may serve this profile (decision 371, S4).
+
+    A deployment orchestrator reads ``max_replicas``; the profile refuses a value above one
+    when the process keeps a local store (:meth:`RuntimeSettings.replication`).
+    """
+
+    max_replicas: StrictInt = Field(ge=1)
+
+
 class RuntimeSettings(FrozenConfigModel):
     schema_version: Literal["0.5"] = "0.5"
     profile: str = Field(min_length=1, max_length=128)
@@ -8033,6 +8045,9 @@ class RuntimeSettings(FrozenConfigModel):
     # R2 WP9: evaluation-only Gemini diagnostic arm. ``load_runtime_settings``
     # requires every YAML profile to declare it (null or an explicit block).
     vlm_diagnostic: VlmDiagnosticSettings | None = None
+    # S4 (decision 371): ``load_runtime_settings`` requires every YAML profile to declare
+    # it; the in-memory default is the single process every service supports.
+    scaling: ScalingSettings = ScalingSettings(max_replicas=1)
 
     @model_validator(mode="before")
     @classmethod
@@ -8040,6 +8055,40 @@ class RuntimeSettings(FrozenConfigModel):
         if isinstance(value, Mapping) and "generation" in value:
             raise ValueError(LEGACY_GENERATION_MESSAGE)
         return value
+
+    def replication(self) -> Replication:
+        """The local stores this profile's process keeps; replicable only without any.
+
+        Declared from the components the profile's process owns, erring towards a store:
+        correction and generation keep their job and idempotency tables, the knowledge
+        service its store, and the correction process the project-local Claude and Gemini
+        budget ledgers of its routes. A full profile (``service_profile: null``) can serve
+        every kind, so it carries every store it configures. Other kinds only read these
+        blocks as clients.
+        """
+
+        stores: list[StoreInterface] = []
+        full = self.service_profile is None
+        correction = full or self.service_profile == "correction"
+        if correction or self.generation_pipeline is not None:
+            stores += ["JobStore", "IdempotencyStore"]
+        if self.service_profile == "knowledge" or (
+            full and self.knowledge is not None and self.knowledge.enabled
+        ):
+            stores.append("KnowledgeStore")
+        if correction and (
+            (self.claude is not None and self.claude.enabled)
+            or self.editor.gemini is not None
+            or self.requirement_planner is not None
+            or self.enabled_gemini_generators()
+        ):
+            stores.append("BudgetLedger")
+        return Replication(replicable=not stores, local_stores=tuple(stores))
+
+    @model_validator(mode="after")
+    def validate_replicas_against_local_stores(self) -> RuntimeSettings:
+        check_replicas(self.replication(), self.scaling.max_replicas)
+        return self
 
     def enabled_generation_clients(self) -> list[GenerationClientSettings]:
         """Every registered generator that is enabled, in registry order."""
@@ -10660,6 +10709,10 @@ def load_runtime_settings(
     # development or production profile can switch it on.
     if "vlm_diagnostic" not in raw:
         raise ConfigurationError("configuration must declare vlm_diagnostic explicitly")
+    # S4 (decision 371): the replica bound is a deployment choice, never selected by omission.
+    scaling_profile = raw.get("scaling")
+    if not isinstance(scaling_profile, dict) or "max_replicas" not in scaling_profile:
+        raise ConfigurationError("configuration must declare scaling.max_replicas explicitly")
     # C2: every correction profile states whether added-object placement is configured;
     # an explicit null disables it and such additions route to review.
     if raw.get("service_profile") in {None, "correction"} and "placement_planning" not in raw:
