@@ -16,7 +16,7 @@ import json
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Final
+from typing import Any, Final, TypeGuard
 
 from image_correction.generation_jobs import MAX_CANDIDATES_PER_JOB
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
@@ -24,10 +24,15 @@ from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 # Protocol-bound: schema names of the stored resume documents.
 PLAN_SCHEMA: Final = "generation_plan_v1"
 PROMPT_SCHEMA: Final = "generation_prompt_v1"
-REQUEST_SCHEMA: Final = "generation_request_v1"
+REQUEST_SCHEMA: Final = "generation_request_v2"
+# Request schemas of a retired request contract (``generation-jobs/1``).
+RETIRED_REQUEST_SCHEMAS: Final = frozenset({"generation_request_v1"})
 
 # Protocol-bound: the precise causes a refused resume ends with (``failed`` / ``<cause>``).
 REQUEST_UNAVAILABLE: Final = "resume_request_unavailable"
+REQUEST_SCHEMA_RETIRED: Final = "resume_request_schema_retired"
+# A declared request image whose stored bytes are missing, purged or not the declared ones.
+REQUEST_IMAGE_UNAVAILABLE: Final = "resume_request_image_unavailable"
 PLAN_UNAVAILABLE: Final = "resume_plan_unavailable"
 PROMPT_UNAVAILABLE: Final = "resume_prompt_unavailable"
 RETRIEVAL_UNAVAILABLE: Final = "resume_retrieval_unavailable"
@@ -112,27 +117,91 @@ def request_document(job_id: str, submission: Mapping[str, Any]) -> dict[str, An
     return {"schema": REQUEST_SCHEMA, "job_id": job_id, "submission": dict(submission)}
 
 
-_REQUEST_FIELDS: Final = {
-    "prompt": str,
-    "enhanced_prompt": (str, type(None)),
-    "n": int,
-    "generator_id": str,
-    "seed": (int, type(None)),
-    "allow_cloud": bool,
+def decode_request(raw: bytes, *, job_id: str) -> dict[str, Any]:
+    """A stored request of the current schema; a request this job stored under a retired
+    schema is refused by name (its digest document differs, so it can never re-verify)."""
+
+    try:
+        return decode_document(
+            raw, schema=REQUEST_SCHEMA, job_id=job_id, reason=REQUEST_UNAVAILABLE
+        )
+    except ResumeRefusedError:
+        try:
+            document = loads_bounded(raw, max_depth=MAX_STORED_JSON_DEPTH)
+        except (ValueError, RecursionError):
+            document = None
+        if (
+            isinstance(document, dict)
+            and document.get("schema") in RETIRED_REQUEST_SCHEMAS
+            and document.get("job_id") == job_id
+        ):
+            raise ResumeRefusedError(REQUEST_SCHEMA_RETIRED) from None
+        raise
+
+
+_NONE = type(None)
+_REQUEST_FIELDS: Final[Mapping[str, tuple[type, ...]]] = {
+    "contract": (str,),
+    "prompt": (str,),
+    "enhanced_prompt": (str, _NONE),
+    "seed": (int, _NONE),
+    "input_image": (dict, _NONE),
+    "user_references": (list, _NONE),
+    "requested": (dict,),
+    "resolved": (dict,),
 }
+# The caller's values as sent (None = absent) and the values the profile resolved them to.
+_REQUESTED_FIELDS: Final[Mapping[str, tuple[type, ...]]] = {
+    "n": (int, _NONE),
+    "generator_id": (str, _NONE),
+    "allow_cloud": (bool, _NONE),
+    "aspect_ratio": (str, _NONE),
+    "size": (str, _NONE),
+    "text_check": (str, _NONE),
+}
+_RESOLVED_FIELDS: Final[Mapping[str, tuple[type, ...]]] = {
+    **_REQUESTED_FIELDS,
+    "n": (int,),
+    "generator_id": (str,),
+    "allow_cloud": (bool,),
+}
+_IMAGE_FIELDS: Final[Mapping[str, tuple[type, ...]]] = {
+    "sha256": (str,),
+    "media_type": (str,),
+    "label": (str, _NONE),
+}
+# The input image never carries a label (only a user reference may).
+_INPUT_IMAGE_FIELDS: Final[Mapping[str, tuple[type, ...]]] = {**_IMAGE_FIELDS, "label": (_NONE,)}
+
+
+def _exactly_typed(
+    value: object, fields: Mapping[str, tuple[type, ...]]
+) -> TypeGuard[dict[str, Any]]:
+    return (
+        isinstance(value, dict)
+        and set(value) == set(fields)
+        and all(type(value[key]) in accepted for key, accepted in fields.items())
+    )
 
 
 def parse_request(document: Mapping[str, Any]) -> dict[str, Any]:
-    """The submission fields of a stored request, exactly typed (``bool`` is not an ``int``)."""
+    """The digest document of a stored request, exactly typed (``bool`` is not an ``int``)."""
 
     value = document.get("submission")
-    if not isinstance(value, dict) or set(value) != set(_REQUEST_FIELDS):
+    if not (
+        _exactly_typed(value, _REQUEST_FIELDS)
+        and _exactly_typed(value["requested"], _REQUESTED_FIELDS)
+        and _exactly_typed(value["resolved"], _RESOLVED_FIELDS)
+        and (
+            value["input_image"] is None
+            or _exactly_typed(value["input_image"], _INPUT_IMAGE_FIELDS)
+        )
+        and (
+            value["user_references"] is None
+            or all(_exactly_typed(item, _IMAGE_FIELDS) for item in value["user_references"])
+        )
+    ):
         raise ResumeRefusedError(REQUEST_UNAVAILABLE)
-    for key, expected in _REQUEST_FIELDS.items():
-        item = value[key]
-        accepted = expected if isinstance(expected, tuple) else (expected,)
-        if type(item) not in accepted:
-            raise ResumeRefusedError(REQUEST_UNAVAILABLE)
     return dict(value)
 
 
@@ -348,9 +417,12 @@ __all__ = [
     "PROMPT_SCHEMA",
     "PROMPT_UNAVAILABLE",
     "REFERENCE_VERIFICATION_MISSING",
+    "REQUEST_IMAGE_UNAVAILABLE",
     "REQUEST_SCHEMA",
+    "REQUEST_SCHEMA_RETIRED",
     "REQUEST_UNAVAILABLE",
     "RESUME_FAILED",
+    "RETIRED_REQUEST_SCHEMAS",
     "RETRIEVAL_EXPIRED",
     "RETRIEVAL_PARTIAL",
     "RETRIEVAL_UNAVAILABLE",
@@ -359,6 +431,7 @@ __all__ = [
     "ProgressCandidate",
     "ResumeRefusedError",
     "decode_document",
+    "decode_request",
     "encode_document",
     "parse_plan",
     "parse_progress",

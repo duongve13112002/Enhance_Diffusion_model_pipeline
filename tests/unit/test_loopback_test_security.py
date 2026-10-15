@@ -65,7 +65,7 @@ def _profile(kind: str, run_id: str = "b3-one") -> dict:
     elif kind == "editor":
         listener = raw["editor"]["local"]["service"]
     elif kind == "embedding":
-        listener = raw["knowledge"]["embedding_service"]
+        listener = raw["embedding"]["api"]
     elif kind == "knowledge":
         listener = raw["knowledge"]["api"]
     else:
@@ -115,7 +115,7 @@ def test_all_standalone_profiles_resolve_the_scoped_key_without_canonical_fallba
     assert resolved.service_credential_root == scoped
     assert project_service_secret_loader(resolved).load(".secrets/service.key").value == KEY
     assert resolved.project_paths.root == tmp_path
-    assert resolved.managed_paths["model_root"] == tmp_path / "models"
+    assert resolved.managed_paths["cache_root"] == tmp_path / ".cache"
     (scoped / ".secrets" / "service.key").unlink()
     with pytest.raises(SecretLoadError):
         project_service_secret_loader(resolved).load(".secrets/service.key")
@@ -326,7 +326,6 @@ def test_nullable_hf_token_requires_explicit_path_before_authenticated_bootstrap
     setup = ModelSetupSettings(
         download_missing=False,
         allow_network=False,
-        inference_local_only=True,
         hf_token_file=None,
         bootstrap_stale_lock_seconds=3600.0,
         bootstrap_lock_timeout_seconds=30.0,
@@ -613,7 +612,8 @@ def test_each_service_inbound_uses_scoped_dummy_key_and_tls(tmp_path: Path, kind
     elif kind == "editor":
         api = resolved.settings.editor.local.service
     elif kind == "embedding":
-        api = resolved.settings.knowledge.embedding_service
+        assert resolved.settings.embedding is not None
+        api = resolved.settings.embedding.api
     elif kind == "knowledge":
         api = resolved.settings.knowledge.api
     else:

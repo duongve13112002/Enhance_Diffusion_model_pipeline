@@ -23,7 +23,7 @@ Commands run from the canonical checkout (the scripts derive the project root fr
 ## 2. Run a worker
 
 ```text
-python -B tools/agent-workflow/cli_worker.py start --name <w> --model <alias> --effort <level> --cwd <dir> --message-file <file> --cache-ttl 1h|5m [options]
+python -B tools/agent-workflow/cli_worker.py start --name <w> --model <alias> --effort <level> --cwd <dir> --message-file <file> --profile <role> [options]   # without --profile: --cache-ttl 1h|5m is required
 python -B tools/agent-workflow/cli_worker.py send --name <w> --message-file <file> [--effort <level>] [--label <text>] [--timeout-minutes N]
 python -B tools/agent-workflow/cli_worker.py status
 python -B tools/agent-workflow/cli_worker.py notify --name <w> --message-file <file>
@@ -41,9 +41,10 @@ Run `start` and `send` in the background (the call blocks until the turn ends; d
 | `--message-file` | The brief (see below) |
 | `--label` | Task label shown by `status` |
 | `--timeout-minutes` | Per-turn limit, default 300; the launcher kills only that worker's process tree |
-| `--cache-ttl 5m\|1h` | Required (see section 3) |
-| `--process-guard`, `--ctx-nudge`, `--loop-warning` | Guard hooks, on by default ([README](README.md#guard-hooks)); the nudge is at 170K |
-| `--autocompact-window N\|off` | Per-worker auto-compact window, default 230000 so compaction fires near 200K ([README](README.md#context-policy)); fixed for the worker's life |
+| `--profile <role>` | Normal path (decision 379): `dev-large`, `dev-medium`, `dev-small`, `review`, `spike`, `scout`, `helper` from [worker_profiles.json](worker_profiles.json) set window, nudge and TTL (values: [README](README.md#starting-workers)); an explicit flag overrides the profile value |
+| `--cache-ttl 5m\|1h` | Profile value, else required (see section 3) |
+| `--process-guard`, `--ctx-nudge`, `--loop-warning` | Guard hooks, on by default ([README](README.md#guard-hooks)); the nudge is the profile value, else 170K |
+| `--autocompact-window N\|off` | Per-worker auto-compact window, profile value, else 230000 so compaction fires near 200K ([README](README.md#context-policy)); fixed for the worker's life |
 | `--mcp default\|minimal` | `minimal` removes all MCP servers (about 6% smaller first call; also removes the research connectors) |
 
 - **Message = brief + footer:** the file contains the task brief with its Configuration impact, then [tasks/AGENT_BRIEF_FOOTER.md](../../tasks/AGENT_BRIEF_FOOTER.md) verbatim. Write it as UTF-8 without BOM (a BOM is tolerated but pollutes the prompt). Put long evidence in files and reference them.

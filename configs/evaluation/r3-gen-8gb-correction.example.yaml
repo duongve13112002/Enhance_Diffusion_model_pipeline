@@ -25,19 +25,15 @@ verification:
   timeout_seconds: 120.0
   independence_scope: trust_all
 service_profile: null
+scaling:
+  max_replicas: 1
 paths:
-  project_root: .
-  model_root: ./models
   cache_root: ./.cache
   temp_root: ./.tmp
-  wheelhouse_root: ./wheelhouse
-  build_root: ./build
   output_root: ./runs
-  secret_root: ./.secrets
 model_setup:
   download_missing: true
   allow_network: true
-  inference_local_only: true
   hf_token_file: ./.secrets/huggingface.token
   bootstrap_stale_lock_seconds: 3600.0
   bootstrap_lock_timeout_seconds: 30.0
@@ -141,8 +137,6 @@ segmentation:
   artifact_revision: 3c879f39826c281e95690f02c7821c4de09afae7
   artifact_manifest_path: ./configs/artifacts/sam3-facebook-3c879f39826c281e95690f02c7821c4de09afae7.json
   model_snapshot_path: ./models/sam3/facebook-sam3-3c879f39826c281e95690f02c7821c4de09afae7
-  local_files_only: true
-  offline_only_startup: true
   device: cuda
   dtype: bfloat16
   allow_tf32: false
@@ -162,7 +156,6 @@ segmentation:
   request_deadline_seconds: 120.0
   worker_startup_timeout_seconds: 180.0
   gpu_ids: [0]
-  gpu_count: 1
   max_gpu_workers: 1
   max_cpu_workers: 1
   worker_shutdown_seconds: 2.0
@@ -184,7 +177,6 @@ segmentation:
     bind_host: 127.0.0.1
     port: 8090
     allow_remote_bind: false
-    server_workers: 1
     server_backlog: 256
     keep_alive_timeout_seconds: 5
     graceful_shutdown_seconds: 20
@@ -587,9 +579,6 @@ editor:
     text_encoder_gguf_path: null
     weellm_revision: null
     qwen_image: null
-    local_files_only: true
-    offline_only_startup: true
-    mask_white_means_edit: true
     device: cuda
     dtype: float16
     allow_tf32: false
@@ -625,7 +614,6 @@ editor:
     reference_overflow_mode: strict
     max_total_reference_pixels: 1
     max_pixels_per_reference: null
-    flux_reference_ceiling: null
     max_output_bytes: 16777216
     max_prompt_characters: 16384
     # R3-A1: an optional negative prompt sent on every SDXL call. Null sends
@@ -666,7 +654,6 @@ editor:
       bind_host: 127.0.0.1
       port: 8100
       allow_remote_bind: false
-      server_workers: 1
       server_backlog: 256
       keep_alive_timeout_seconds: 5
       graceful_shutdown_seconds: 20
@@ -706,7 +693,6 @@ editor:
       images_generations:
         mode: disabled
         geometry_multiple: 16
-        guidance_mode: distilled
         min_seed: 0
         size: 1024x1024
         num_inference_steps: 4
@@ -784,9 +770,6 @@ editor:
       text_encoder_gguf_path: ./models/editors/flux2-klein-native-mask/text-encoder/Qwen3-4B-Q5_K_M.gguf
       weellm_revision: f9330d1edf9c93424ba156b278245f153abd6cf7
       qwen_image: null
-      local_files_only: true
-      offline_only_startup: true
-      mask_white_means_edit: true
       device: cuda
       dtype: bfloat16
       allow_tf32: false
@@ -823,7 +806,6 @@ editor:
       max_total_reference_pixels: 1
       # N086 proposal 2: the largest reference_hard_limit this listener accepts
       # (1..4, BFL documents 4). 3 is the default; a higher limit needs a live report.
-      flux_reference_ceiling: 3
       max_pixels_per_reference: null
       max_output_bytes: 16777216
       max_prompt_characters: 16384
@@ -863,7 +845,6 @@ editor:
         bind_host: 127.0.0.1
         port: 8101
         allow_remote_bind: false
-        server_workers: 1
         server_backlog: 256
         keep_alive_timeout_seconds: 5
         graceful_shutdown_seconds: 20
@@ -932,9 +913,6 @@ editor:
         condition_size_policy: runtime_default
         use_kv_cache: false
         max_prompt_tokens: 2048
-      local_files_only: true
-      offline_only_startup: true
-      mask_white_means_edit: true
       device: cuda
       dtype: bfloat16
       allow_tf32: false
@@ -981,7 +959,6 @@ editor:
       reference_overflow_mode: strict
       max_total_reference_pixels: 3145728
       max_pixels_per_reference: null
-      flux_reference_ceiling: null
       max_output_bytes: 16777216
       max_prompt_characters: 16384
       max_queue_depth: 16
@@ -1064,7 +1041,6 @@ editor:
         bind_host: 127.0.0.1
         port: 8102
         allow_remote_bind: false
-        server_workers: 1
         server_backlog: 256
         keep_alive_timeout_seconds: 5
         graceful_shutdown_seconds: 20
@@ -1133,9 +1109,6 @@ editor:
         condition_size_policy: runtime_default
         use_kv_cache: false
         max_prompt_tokens: 2048
-      local_files_only: true
-      offline_only_startup: true
-      mask_white_means_edit: true
       device: cuda
       dtype: bfloat16
       allow_tf32: false
@@ -1175,7 +1148,6 @@ editor:
       reference_overflow_mode: strict
       max_total_reference_pixels: 1
       max_pixels_per_reference: null
-      flux_reference_ceiling: null
       max_output_bytes: 16777216
       max_prompt_characters: 16384
       # Capacity one (decision 56): one admitted request, no queue beyond it, no batch
@@ -1258,7 +1230,6 @@ editor:
         bind_host: 127.0.0.1
         port: 8103
         allow_remote_bind: false
-        server_workers: 1
         server_backlog: 256
         keep_alive_timeout_seconds: 5
         graceful_shutdown_seconds: 20
@@ -1548,22 +1519,16 @@ knowledge:
     revision: 97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3
     snapshot_path: ./models/embeddings/qwen3-embedding-0.6b-97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3
     allow_download: false
-    device_ids: [CUDA0]
     dtype: float16
     allow_tf32: false
     attention_implementation: sdpa
     max_length_tokens: 8192
-    worker_count: 1
     backend_close_timeout_seconds: 10.0
     batch_window_seconds: 0.01
-    idle_timeout_seconds: 0.0
-    max_ram_bytes: 8589934592
     idle_ram_tolerance_bytes: 67108864
-    max_vram_bytes_per_worker: 6442450944
     resource_probe_timeout_seconds: 10.0
     cache_path: ./.cache/embeddings
     temp_path: ./.tmp/embeddings
-    unload_when_idle: true
     protocol_revision: null
     backend_revision: null
     endpoint_route: null
@@ -1578,8 +1543,22 @@ knowledge:
     transport_retries: null
     backend_extension_policy: null
     prompt_owner: null
-    gpu_sharing:
-      mode: host_lease
+    resources:
+      device: cuda
+      gpu_ids: [0]
+      workers_per_gpu: 1
+      gpu_vram_budget_bytes:
+        0: 6442450944
+      gpu_reserve_bytes: 1073741824
+      ram_budget_bytes: 8589934592
+      cpu_threads: 4
+      share: time_shared
+      cap: none
+      lifecycle:
+        unload: on_drain
+        idle_timeout_seconds: null
+        release_proof: allocator_zero
+    gpu_lease:
       lease_directory: ./.tmp/gpu-leases
       lease_timeout_seconds: 30.0
       host_service_set: null
@@ -1824,7 +1803,6 @@ generation_pipeline:
         request:
           mode: disabled
           geometry_multiple: 16
-          guidance_mode: distilled
           min_seed: 0
           size: 1024x1024
           num_inference_steps: 4
@@ -1882,6 +1860,21 @@ generation_pipeline:
         measured_binding_sha256: null
         parallel_calls: 1
         seconds_per_call: null
+      # R3-REQUEST-V2 (Q3, PM decision pending user review): the aspect ratios a request may
+      # name and the exact size each is served as, inside client.request bounds and, while the
+      # batch is measured, not above request.size in pixels; default_aspect_ratio serves a
+      # request that names neither aspect_ratio nor size. Keys are quoted (YAML 1.1 reads 1:1
+      # as a number).
+      output_geometry:
+        default_aspect_ratio: "1:1"
+        aspect_sizes:
+          "1:1": 1024x1024
+          "4:3": 1152x864
+          "3:4": 864x1152
+          "3:2": 1152x768
+          "2:3": 768x1152
+          "16:9": 1280x720
+          "9:16": 720x1280
       # R-245: the generator's own tokenizer measures the prompt budget (no byte estimate).
       prompt_budget:
         rule: flux2_klein_4b_chat
@@ -1967,6 +1960,18 @@ generation_pipeline:
         measured_binding_sha256: null
         parallel_calls: 1
         seconds_per_call: null
+      # R3-REQUEST-V2 (Q3, PM decision pending user review): as for flux2-klein, at the
+      # Qwen-Image geometry multiple of 32.
+      output_geometry:
+        default_aspect_ratio: "1:1"
+        aspect_sizes:
+          "1:1": 1024x1024
+          "4:3": 1024x768
+          "3:4": 768x1024
+          "3:2": 960x640
+          "2:3": 640x960
+          "16:9": 1024x576
+          "9:16": 576x1024
       # R-245: the generator's own tokenizer measures the prompt budget (no byte estimate).
       prompt_budget:
         rule: qwen_image21_raw
@@ -1991,6 +1996,7 @@ generation_pipeline:
       [latin, han, cyrillic, greek, arabic, hebrew, devanagari, bengali, tamil, thai,
       malayalam, telugu, gujarati, kannada, georgian, ethiopic, khmer, sinhala, lao, myanmar,
       armenian, gurmukhi]
+    name_numerals: record_match
     knowledge: null
     # R3-REF-VERIFY (R-250): the configured VLM checks each retrieved reference against the
     # original request and drops a conflicting or off-concept one (not a cap); a check that
@@ -2020,6 +2026,8 @@ generation_pipeline:
     dino: null  # null, or the DINO client block (see configs/dev.yaml for its fields)
     max_identity_references_per_call: 4
     max_identity_extra_calls: 1
+    identity_without_reference: cap
+    quoted_identity_exempt: true
 policy:
   allow_cloud: true
   allow_pose_change: true
@@ -2034,9 +2042,7 @@ policy:
   reference_asset_paste: false
   generated_region_reinsert: false
 execution:
-  strategy: dynamic_queue
   gpu_ids: [0]
-  gpu_count: 1
   max_gpu_workers: 1
   max_concurrent_requests: 2
   # Decision 282c: same-editor edit rounds maximum.
@@ -2047,7 +2053,6 @@ execution:
   allow_warm_pool: false
   warm_pool: null
   gpu_sharing: null
-  save_artifacts: true
 # R-256 (R3-COUNT-ROUTES, decisions 313, 316, 317): the count verifier route of generation
 # and correction; see configs/services/correction.example.yaml. qualify_only: no route
 # attests until the user binds a passing report (decision 316(4)), so every COUNT
@@ -2093,7 +2098,6 @@ correction:
     allowed_origins: [http://127.0.0.1:5173]
     trusted_gateway_required: false
     development_actor_id: local-developer
-    server_workers: 1
     server_backlog: 256
     keep_alive_timeout_seconds: 5
     graceful_shutdown_seconds: 30.0
@@ -2137,7 +2141,6 @@ correction:
     retention_seconds: 604800
     handoff_max_attempts: 3
     handoff_retry_backoff_seconds: 0.05
-    recovery_policy: pause_incomplete
   review:
     placement_editor_seed: null
     # Fully automatic mode (R-070/R-071); see configs/services/correction.example.yaml.
@@ -2307,7 +2310,6 @@ correction:
   cloud_budget:
     max_planner_logical_calls: 1
     max_editor_logical_calls: 1
-    retry_ambiguous_outcomes: false
   # Decision 301d (R-252): at most the route's maximum of plan edits per editor request;
   # more run as the fewest balanced chained passes (see configs/dev.yaml).
   edit_batching:
@@ -2367,7 +2369,6 @@ claude:
   base_url: null
   request_timeout_seconds: 120.0
   sdk_max_retries: 0
-  max_attempts_per_call: 1
   max_response_bytes: 1048576
   max_prompt_bytes: 294912
   # Planner replies with thinking can exceed 4096 (decision 294); thinking counts toward it.

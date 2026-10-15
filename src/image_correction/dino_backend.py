@@ -27,13 +27,15 @@ from .dino_identity import approved_dino_identity
 from .dino_settings import DinoSettings
 from .embedding_inputs import EmbeddingImage
 from .gpu_lease import (
+    DINO_LEASE_LABEL,
     GpuLease,
     GpuLeaseConflictError,
-    GpuLeaseManager,
-    GpuLeasePolicy,
     GpuLeaseTimeoutError,
+    gpu_lease_manager_from_settings,
 )
+from .gpu_ledger import BudgetedClaim
 from .qwen_embedding_backend import _release_host_working_set
+from .resource_admission import AdmissionError, admit_free, allocator_fraction
 from .resource_envelope import discover_resource_inventory, validate_managed_cuda_environment
 
 Float32Array = NDArray[np.float32]
@@ -171,8 +173,14 @@ class TransformersDinoBackend:
         device: str,
         *,
         stage: Callable[[DinoSettings, Path], StagedDino] = stage_dino_snapshot,
+        lease_budget: BudgetedClaim | None = None,
     ) -> None:
+        """``lease_budget`` is the host ledger claim of a ``budgeted`` profile (required then,
+        refused otherwise; ``host_service_set.budgeted_lease_claim``)."""
+        if (settings.resources.share == "budgeted") != (lease_budget is not None):
+            raise ValueError("a DINO ledger claim is required exactly for share=budgeted")
         self.settings, self.root, self.device = settings, root, device
+        self._lease_budget = lease_budget
         self._stage = stage
         self._staged: StagedDino | None = None
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="dino-worker")
@@ -201,6 +209,7 @@ class TransformersDinoBackend:
             if transformers.__version__ != "5.17.0" or not torch.__version__.startswith("2.14.0"):
                 raise DinoError("runtime_incompatible")
             gpu = self.device.startswith("cuda:")
+            budget = self.settings.vram_budget_bytes(self.device)
             inventory = discover_resource_inventory(
                 self.settings.resource_probe_timeout_seconds, gpu
             )
@@ -236,13 +245,16 @@ class TransformersDinoBackend:
                 directory = dino_paths(self.settings, self.root)[2]
                 from .paths import ProjectPaths
 
-                lease_directory = ProjectPaths(self.root).resolve(
-                    sharing.lease_directory, approved_directories={".tmp"}
-                )
                 directory.mkdir(parents=True, exist_ok=True)
-                manager = GpuLeaseManager(
-                    GpuLeasePolicy("host_lease", lease_directory, sharing.lease_timeout_seconds)
+                # The profile's share decides the lease (time_shared: exclusive phase lock;
+                # budgeted: ledger hold); the lease directory must be provably local.
+                manager = gpu_lease_manager_from_settings(
+                    ProjectPaths(self.root),
+                    sharing,
+                    label=DINO_LEASE_LABEL,
+                    budget=self._lease_budget,
                 )
+                assert manager is not None
                 self._lease = manager.acquire((index,))
                 with torch.cuda.device(index):
                     if self.settings.dtype == "bfloat16" and not torch.cuda.is_bf16_supported(
@@ -257,11 +269,24 @@ class TransformersDinoBackend:
                         raise DinoError("device_unavailable")
                     self._memory_fraction = torch.cuda.get_per_process_memory_fraction(index)
                     total = torch.cuda.get_device_properties(index).total_memory
-                    if self.settings.max_vram_bytes_per_worker > total:
+                    budget_claim = self._lease_budget
+                    if (
+                        budget_claim is not None
+                        and budget_claim.capacity[index].vram_total_bytes > total
+                    ):
+                        # The host profile declares more VRAM than this device has: the
+                        # ledger's arithmetic would admit bytes that do not exist.
                         raise DinoError("resource_unavailable")
-                    torch.cuda.set_per_process_memory_fraction(
-                        self.settings.max_vram_bytes_per_worker / total, index
-                    )
+                    try:
+                        fraction = allocator_fraction(
+                            budget,
+                            self.settings.resources.gpu_reserve_bytes,
+                            total,
+                            device_total_bytes=total,
+                        )
+                    except AdmissionError:
+                        raise DinoError("resource_unavailable") from None
+                    torch.cuda.set_per_process_memory_fraction(fraction, index)
                     torch.cuda.reset_peak_memory_stats(index)
             else:
                 self.capacity = effective_dino_capacity(
@@ -270,7 +295,9 @@ class TransformersDinoBackend:
             if inventory.host.available_bytes < self.settings.max_ram_bytes:
                 raise DinoError("resource_unavailable")
             # Availability is checked after the lease, never used to reduce topology.
-            if gpu and torch.cuda.mem_get_info(index)[0] < self.settings.max_vram_bytes_per_worker:
+            if gpu and not admit_free(
+                budget, self.settings.resources.gpu_reserve_bytes, torch.cuda.mem_get_info(index)[0]
+            ):
                 raise DinoError("resource_unavailable")
             torch.set_num_threads(self.settings.cpu_threads)
             apply_precision(torch, self.settings.allow_tf32)
@@ -285,7 +312,7 @@ class TransformersDinoBackend:
             if (
                 admission_bytes + 2 * weight_bytes * self.settings.worker_count
                 > self.settings.max_ram_bytes
-                or (gpu and weight_bytes > self.settings.max_vram_bytes_per_worker)
+                or (gpu and weight_bytes > budget)
             ):
                 raise DinoError("resource_unavailable")
             model_class = (
@@ -379,7 +406,7 @@ class TransformersDinoBackend:
         # Conservative eager attention + activation envelope, before tensor allocation.
         envelope = self.settings.activation_bytes(len(images), grid[0] * grid[1])
         budget = (
-            self.settings.max_vram_bytes_per_worker
+            self.settings.vram_budget_bytes(self.device)
             if self.device.startswith("cuda:")
             else self.settings.max_ram_bytes
         )
@@ -414,7 +441,7 @@ class TransformersDinoBackend:
                 raise DinoError("backend_contract_failed")
             if self.device.startswith("cuda:"):
                 self.peak_allocated_bytes = torch.cuda.max_memory_allocated(self.device)
-                if self.peak_allocated_bytes > self.settings.max_vram_bytes_per_worker:
+                if self.peak_allocated_bytes > self.settings.vram_budget_bytes(self.device):
                     raise DinoError("resource_unavailable")
             return result
         finally:
@@ -468,8 +495,12 @@ class TransformersDinoBackend:
 
 
 async def load_dino_backend(
-    settings: DinoSettings, root: Path, device: str
+    settings: DinoSettings,
+    root: Path,
+    device: str,
+    *,
+    lease_budget: BudgetedClaim | None = None,
 ) -> TransformersDinoBackend:
     # Scheduler takes custody before the first load; failed loads clean up only at
     # global quiescence, so a peer's CUDA work cannot be disrupted by global cleanup.
-    return TransformersDinoBackend(settings, root, device)
+    return TransformersDinoBackend(settings, root, device, lease_budget=lease_budget)

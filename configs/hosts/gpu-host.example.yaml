@@ -1,9 +1,21 @@
-# One host's declared GPU service set (R2 WP12-A1). Each GPU service validates
-# this file before serving: every member's GPU claims are computed from its own
-# profile, and a GPU claimed by a dedicated member cannot be claimed by any other.
-schema_version: '0.1'
-host_id: gpu-host-example
+# One host's declared GPU service set (R2 WP12-A1; host-resources/1 since R3 B2). Each GPU
+# service validates this file before serving: every member's GPU claims are computed from
+# its own profile, a GPU claimed by a dedicated member cannot be claimed by any other, and
+# the members with a resources block must fit each GPU's declared total.
+# vram_total_bytes: the NVIDIA H200 datasheet's 141 GB per GPU; unmeasured until the H200
+# round (replace it with the measured nvidia-smi memory.total in bytes; a service refuses a
+# total above its device's).
+schema_version: host-resources/1
 lease_directory: ./.tmp/gpu-leases
+gpus:
+- id: 0
+  vram_total_bytes: 141000000000
+- id: 1
+  vram_total_bytes: 141000000000
+- id: 2
+  vram_total_bytes: 141000000000
+- id: 3
+  vram_total_bytes: 141000000000
 members:
 - profile: ./configs/services/sam3.example.yaml
   kind: sam3

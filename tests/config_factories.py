@@ -1,5 +1,6 @@
 """Explicit test-only configuration factories."""
 
+import math
 import shutil
 import time
 from collections.abc import Callable
@@ -443,6 +444,8 @@ def generation_acceptance_payload(**overrides: object) -> dict[str, object]:
         "dino": None,
         "max_identity_references_per_call": 4,
         "max_identity_extra_calls": 1,
+        "identity_without_reference": "cap",
+        "quoted_identity_exempt": True,
     }
     block.update(overrides)
     return block
@@ -490,7 +493,6 @@ def make_execution_settings(**kwargs: Any) -> ExecutionSettings:
     return ExecutionSettings.model_validate(
         {
             "gpu_ids": (0,),
-            "gpu_count": 1,
             "max_gpu_workers": 1,
             "max_concurrent_requests": 1,
             "max_edit_rounds": 1,
@@ -500,7 +502,6 @@ def make_execution_settings(**kwargs: Any) -> ExecutionSettings:
             "allow_warm_pool": False,
             "warm_pool": None,
             "gpu_sharing": None,
-            "save_artifacts": True,
         }
         | kwargs
     )
@@ -543,7 +544,6 @@ def managed_segmentation_settings() -> SegmentationSettings:
         batch_window_milliseconds=10,
         request_deadline_seconds=120.0,
         gpu_ids=(0,),
-        gpu_count=1,
         max_gpu_workers=1,
         max_cpu_workers=1,
         worker_shutdown_seconds=2.0,
@@ -566,7 +566,6 @@ def managed_segmentation_settings() -> SegmentationSettings:
             allow_remote_bind=False,
             inbound_api_key_file=None,
             tls=plaintext_loopback_tls(),
-            server_workers=1,
             server_backlog=256,
             keep_alive_timeout_seconds=5,
             graceful_shutdown_seconds=20,
@@ -661,13 +660,15 @@ def generation_pipeline_payload(
     host_scope: str = "any",
     prompt_budget: dict[str, object] | None = None,
     batch: dict[str, object] | None = None,
+    output_geometry: dict[str, object] | None = None,
 ) -> dict[str, object]:
     """A raw ``generation_pipeline`` block holding one registered generator.
 
     ``prompt_budget`` defaults to the approved tokenizer binding of the client's family,
     because an enabled generator is refused without one (R-245); a disabled-policy client
     keeps it too, so enabling a test generator is a one-field change. ``batch`` defaults to
-    the provisional block of the tracked dev profile when a client is defined.
+    the provisional block of the tracked dev profile and ``output_geometry`` to the client's
+    own ``request.size`` as the only entry when a client is defined.
     """
 
     entry: dict[str, object] = {"kind": "openai_images", "host_scope": host_scope, "client": client}
@@ -678,6 +679,11 @@ def generation_pipeline_payload(
         entry["prompt_budget"] = budget
     if client is not None:
         entry["batch"] = generator_batch_payload() if batch is None else batch
+        entry["output_geometry"] = (
+            generator_output_geometry_payload(client)
+            if output_geometry is None
+            else output_geometry
+        )
     return {
         "enabled": enabled,
         "host_class": host_class,
@@ -701,12 +707,25 @@ def generator_batch_payload(**overrides: object) -> dict[str, object]:
     return block
 
 
+def generator_output_geometry_payload(client: dict[str, object]) -> dict[str, object]:
+    """A raw ``output_geometry`` serving only the client's ``request.size`` (by default)."""
+
+    request = client["request"]
+    assert isinstance(request, dict)
+    size = request["size"]
+    assert isinstance(size, str)
+    width, height = (int(side) for side in size.split("x"))
+    divisor = math.gcd(width, height)
+    ratio = f"{width // divisor}:{height // divisor}"
+    return {"default_aspect_ratio": ratio, "aspect_sizes": {ratio: size}}
+
+
 def generator_prompt_budget_payload(client: dict[str, object]) -> dict[str, object] | None:
     """The raw approved ``prompt_budget`` of a raw client block, or ``None`` if untraced."""
 
     request = client["request"]
     assert isinstance(request, dict)
-    if "guidance_mode" in request:
+    if "geometry_multiple" in request:
         return {
             "rule": "flux2_klein_4b_chat",
             "tokenizer_path": "./models/editors/flux2-klein-native-mask/components/tokenizer",
@@ -746,6 +765,22 @@ def gemini_generator_payload(**changes: object) -> dict[str, object]:
         "api_key_file": "./.secrets/gemini.api-key",
         "image_size": "1K",
         "aspect_ratio": None,
+        "allowed_aspect_ratios": [
+            "1:1",
+            "2:3",
+            "3:2",
+            "3:4",
+            "4:3",
+            "4:5",
+            "5:4",
+            "9:16",
+            "16:9",
+            "21:9",
+            "1:8",
+            "8:1",
+            "1:4",
+            "4:1",
+        ],
         "thinking_level": "minimal",
         "max_calls_per_job": 4,
         "max_calls_total": 20,
@@ -763,5 +798,6 @@ def gemini_generator_payload(**changes: object) -> dict[str, object]:
         "max_input_tokens": 65_536,
         "max_tokens_per_character": 4,
         "max_prompt_characters": 8_192,
+        "max_tokens_per_reference_image": 2_240,
     }
     return {**block, **changes}

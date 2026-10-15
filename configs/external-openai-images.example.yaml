@@ -19,7 +19,6 @@ segmentation:
   max_queries_per_request: 16
   max_query_bytes: 4096
   gpu_ids: [0]
-  gpu_count: 1
   max_gpu_workers: 1
   max_cpu_workers: 1
   worker_shutdown_seconds: 2.0
@@ -41,7 +40,6 @@ segmentation:
     bind_host: 127.0.0.1
     port: 8090
     allow_remote_bind: false
-    server_workers: 1
     server_backlog: 256
     keep_alive_timeout_seconds: 5
     graceful_shutdown_seconds: 20
@@ -75,6 +73,8 @@ verification:
   timeout_seconds: 120.0
   independence_scope: trust_all
 service_profile: null
+scaling:
+  max_replicas: 1
 editor:
   gemini: null
   local: null
@@ -179,9 +179,7 @@ retrieval:
   backend_extension_policy: null
 # R-255: execution topology declared explicitly (formerly a source default).
 execution:
-  strategy: dynamic_queue
   gpu_ids: [0]
-  gpu_count: 1
   max_gpu_workers: 1
   max_concurrent_requests: 1
   max_edit_rounds: 1
@@ -191,4 +189,3 @@ execution:
   allow_warm_pool: false
   warm_pool: null
   gpu_sharing: null
-  save_artifacts: true

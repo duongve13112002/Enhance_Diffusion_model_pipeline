@@ -68,6 +68,7 @@ from image_correction.sam_count_sweep_profile import (
 )
 from image_correction.sam_mask_rle import encode_array
 from image_correction.sam_phrase_variants import plural_of, singular_of
+from tests.unit.gpu_preflight_support import DOUBLE_PROFILE
 
 SIDE = 16
 MAX_COUNT = 32
@@ -767,6 +768,7 @@ def test_the_dump_script_refuses_without_the_live_confirmation(
     world: World, capsys: pytest.CaptureFixture[str]
 ) -> None:
     module = load_script("sam_count_dump")
-    code = module.main(["--project-root", str(world.root), "--config", "configs/p.yaml"])
+    argv = ["--project-root", str(world.root), "--config", "configs/p.yaml"]
+    code = module.main([*argv, "--preflight-profile", DOUBLE_PROFILE])
     assert code == 2 and "--confirm-live" in capsys.readouterr().err
     assert not (world.root / "runs" / "sweep" / "dump.jsonl").exists()

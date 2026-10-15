@@ -446,6 +446,7 @@ def test_managed_factory_selects_current_windows_runtime(
 
 def test_managed_vlm_publishes_the_lease_protocol_under_its_own_label(
     project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """R3 POLICY (320): a warm SAM beside the VLM finds ``protocol-vlm`` and may share."""
 
@@ -463,6 +464,8 @@ def test_managed_vlm_publishes_the_lease_protocol_under_its_own_label(
         path = resolved.component_paths[name]
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"fixture")
+    # The profile binds vision.runtime_os=windows; the lease behaviour is OS-neutral.
+    monkeypatch.setattr(service_module.platform, "system", lambda: "Windows")
     sharing = settings.vision.gpu_sharing
     assert sharing is not None and sharing.mode == "host_lease"
     peer = GpuLeaseManager(
@@ -533,9 +536,9 @@ def test_managed_factory_builds_all_replicas_without_starting_them(
                 "readiness_poll_interval_seconds": 0.25,
                 "readiness_probe_timeout_seconds": 3.5,
             },
-            "execution": make_execution_settings(
-                gpu_ids=(0, 1), gpu_count=2, max_gpu_workers=2
-            ).model_dump(mode="python"),
+            "execution": make_execution_settings(gpu_ids=(0, 1), max_gpu_workers=2).model_dump(
+                mode="python"
+            ),
         }
     )
     resolved = resolve_runtime_settings(settings, root)

@@ -19,7 +19,6 @@ segmentation:
   max_queries_per_request: 16
   max_query_bytes: 4096
   gpu_ids: [0]
-  gpu_count: 1
   max_gpu_workers: 1
   max_cpu_workers: 1
   worker_shutdown_seconds: 2.0
@@ -41,7 +40,6 @@ segmentation:
     bind_host: 127.0.0.1
     port: 8090
     allow_remote_bind: false
-    server_workers: 1
     server_backlog: 256
     keep_alive_timeout_seconds: 5
     graceful_shutdown_seconds: 20
@@ -75,6 +73,8 @@ verification:
   timeout_seconds: 120.0
   independence_scope: trust_all
 service_profile: null
+scaling:
+  max_replicas: 1
 knowledge:
   enabled: true
   store:
@@ -131,22 +131,16 @@ knowledge:
     revision: null
     snapshot_path: null
     allow_download: null
-    device_ids: null
     dtype: null
     allow_tf32: false
     attention_implementation: null
     max_length_tokens: null
-    worker_count: null
     backend_close_timeout_seconds: null
     batch_window_seconds: null
-    idle_timeout_seconds: null
-    max_ram_bytes: null
     idle_ram_tolerance_bytes: null
-    max_vram_bytes_per_worker: null
     resource_probe_timeout_seconds: null
     cache_path: null
     temp_path: null
-    unload_when_idle: null
     protocol_revision: openai-3.13.0
     backend_revision: qwen3-embedding-service-2026-09-19
     endpoint_route: /embeddings
@@ -161,7 +155,8 @@ knowledge:
     transport_retries: 0
     backend_extension_policy: forbid
     prompt_owner: client
-    gpu_sharing: null
+    resources: null
+    gpu_lease: null
   embedding_service:
     enabled: false
     bind_host: null
@@ -323,9 +318,7 @@ policy:
   allow_partial_result: false
 # R-255: execution topology declared explicitly (formerly a source default).
 execution:
-  strategy: dynamic_queue
   gpu_ids: [0]
-  gpu_count: 1
   max_gpu_workers: 1
   max_concurrent_requests: 1
   max_edit_rounds: 1
@@ -335,4 +328,3 @@ execution:
   allow_warm_pool: false
   warm_pool: null
   gpu_sharing: null
-  save_artifacts: true

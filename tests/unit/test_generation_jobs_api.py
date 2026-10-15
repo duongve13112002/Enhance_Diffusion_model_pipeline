@@ -35,6 +35,7 @@ from tests.unit.test_generation_pipeline_failures import first_candidate_misses,
 
 ACTOR = "dev-actor"
 KEY = "key-1"
+CONTRACT = "generation-jobs/2"
 
 
 def limits(**updates: Any) -> CorrectionJobsApiLimits:
@@ -73,7 +74,7 @@ def build_app(
         service=service,
         limits=api_limits or limits(),
         authorize_request=actor_from_header,
-        identity={"contract": "generation-jobs/1"},
+        identity={"contract": CONTRACT},
     )
     return app
 
@@ -94,10 +95,16 @@ async def post(
     content_type: str = "application/json",
     path: str = ROUTE_PREFIX,
     headers: dict[str, str] | None = None,
+    versioned: bool = True,
 ) -> httpx.Response:
+    """POST ``body``; a submit object gets the contract's ``schema_version`` unless it names
+    one or ``versioned`` is false."""
+
     sent = {"content-type": content_type, **(headers or {})}
     if key is not None:
         sent["idempotency-key"] = key
+    if versioned and path == ROUTE_PREFIX and isinstance(body, dict):
+        body = {"schema_version": CONTRACT, **body}
     content = body if isinstance(body, bytes | str) else json.dumps(body)
     return await client.post(path, content=content, headers=sent)
 
@@ -522,12 +529,12 @@ async def test_service_info_is_the_mounted_identity_for_an_authenticated_caller(
     service, _, _ = make_service(tmp_path)
     async with client_for(build_app(service)) as client:
         response = await client.get(SERVICE_INFO_PATH)
-        assert (response.status_code, response.json()) == (200, {"contract": "generation-jobs/1"})
+        assert (response.status_code, response.json()) == (200, {"contract": CONTRACT})
     await service.aclose()
 
 
 @pytest.mark.asyncio
-async def test_a_deliverable_exists_only_for_a_finished_job_that_declares_one(
+async def test_a_deliverable_exists_only_for_a_job_that_has_a_result(
     tmp_path: Path,
 ) -> None:
     stages = ScriptedStages(pipeline_settings())
@@ -551,6 +558,11 @@ async def test_a_deliverable_exists_only_for_a_finished_job_that_declares_one(
     async with client_for(build_app(service)) as client:
         job_id = (await post(client, {"prompt": PROMPT_TAGS})).json()["job_id"]
         await service.wait_idle()
+        # R3-ALWAYS-IMAGE (S0.6, was 409 job_has_no_deliverable): a passing job without a
+        # correction profile serves its candidate, labelled passed, bound to the record's digest.
         off = await client.get(f"{ROUTE_PREFIX}/{job_id}/deliverable")
-        assert (off.status_code, off.json()) == (409, {"error": "job_has_no_deliverable"})
+        record = (await client.get(f"{ROUTE_PREFIX}/{job_id}")).json()["record"]
+        assert off.status_code == 200
+        assert hashlib.sha256(off.content).hexdigest() == record["deliverable"]["sha256"]
+        assert off.headers["x-image-status"] == "passed"
     await service.aclose()

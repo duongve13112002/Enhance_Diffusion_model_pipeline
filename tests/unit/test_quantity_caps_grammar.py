@@ -386,7 +386,12 @@ def test_an_ordinal_with_no_duration_reading_is_still_counted(text: str, expecte
     assert trusted_count(text, "timer", ordinal=True) == expected
 
 
-@given(st.integers(2, COUNT_GRAMMAR_MAX).filter(duration_ambiguous), st.booleans())
+# Drawn directly: filtering the full range keeps about one number in eight and trips
+# Hypothesis' filter_too_much health check (the check stays on).
+DURATION_AMBIGUOUS_COUNTS = [n for n in range(2, COUNT_GRAMMAR_MAX + 1) if duration_ambiguous(n)]
+
+
+@given(st.sampled_from(DURATION_AMBIGUOUS_COUNTS), st.booleans())
 def test_a_tens_second_ordinal_in_words_is_never_counted(n: int, hyphen: bool) -> None:
     words = ordinal_words(n, hyphen=hyphen)
     assert trusted_count(f"a {words} mug", NOUN, ordinal=True) is None

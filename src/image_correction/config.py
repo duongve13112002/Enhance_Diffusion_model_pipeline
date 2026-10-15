@@ -45,6 +45,7 @@ from .deterministic_composite import (
 from .embedding_families import approved_identity as approved_embedding_identity
 from .embedding_families import validate_embedding_family_contract
 from .embedding_inputs import base64_encoded_length
+from .embedding_resources import embedding_device_ids, validate_embedding_resources
 from .flux2_operations import FluxGlobalEditSettings
 from .flux_prompt_contract import FluxPromptContract
 from .gemini_call_ledger import GEMINI_CALL_LIMIT_STORAGE_BOUND
@@ -89,6 +90,7 @@ from .knowledge_text_projection import (
 )
 from .language_tables import configure_language_data_root_if_present
 from .model_artifacts import APPROVED_QWEN_MODEL_ID, APPROVED_VLM_GGUF_IDENTITIES
+from .ocr_worker_wire import MAX_FRAME_BYTES as WORKER_MAX_FRAME_BYTES
 from .openai_transport_safety import validate_openai_model_identifier
 from .outbound_tls import (
     OutboundTlsError,
@@ -109,9 +111,11 @@ from .qwen_prompt_contract import (
     require_supported_qwen_prompt_mapping,
 )
 from .reference_generation import REFERENCE_TOTAL_PIXELS_LIMIT, REFERENCE_WIRE_MAX_IMAGES
+from .resource_settings import ResourceCapabilities, ResourceSettings, check_capabilities
 from .rights_classes import RightsClassUse, parse_rights_class_uses
 from .sam3_contracts import SamProvenance
 from .secrets import LoadedSecret, SecretLoader
+from .service_signals import Replication, StoreInterface, check_replicas
 from .sqlite_driver import SqlitePolicy, sqlite_version_tuple, wal_reset_fixed
 from .vlm_evidence import (
     MAX_EVIDENCE_RECORDS,
@@ -157,12 +161,18 @@ MAX_QWEN_GPU_DEVICES = 16
 # Vision keys added after profiles were written (R2 WP12-A2); absent means null. The warm
 # footprint is null unless the execution warm pool is on, and then it is required.
 _OPTIONAL_VISION_KEYS = frozenset({"weight_quantization", "warm_footprint"})
-# The only execution key a profile may omit: a single-valued protocol constant.
-_EXECUTION_INVARIANT_KEYS = frozenset({"strategy"})
-# Safety-bound segmentation invariants: the only values the validators accept.
-_SEGMENTATION_INVARIANT_KEYS = frozenset({"local_files_only", "offline_only_startup"})
+# Safety-bound (section 6): the digest/CLI record of offline loading, read by
+# generation_listener_digest and the SAM 3 bootstrap in cli. Evidence that bound the former
+# profile keys records these values. The loaders do not read it: each hard-wires
+# local_files_only=True (sam3_adapter, editor_safetensors, local_editor,
+# qwen21_component_mapping).
+OFFLINE_ARTIFACT_LOADING: Mapping[str, bool] = MappingProxyType(
+    {"local_files_only": True, "offline_only_startup": True}
+)
 # Wire-bound: a decision number as written in tasks/DECISIONS_INDEX.md ("275", "188a").
-_APPROVAL_DECISION_PATTERN = r"[0-9]{3}[a-z]?"
+APPROVAL_DECISION_PATTERN = r"[0-9]{3}[a-z]?"
+# Wire-bound: the warm-pool profile label, also reported in the residency status.
+WARM_PROFILE_LABEL_PATTERN = r"[a-z0-9][a-z0-9._-]{0,63}"
 
 
 def _validate_explicit_origins(
@@ -334,7 +344,7 @@ QWEN21_ROPE_POSITION_LIMIT = 8_192
 # which include the SOURCE image, so at most nine ordered references.
 QWEN21_MAX_REFERENCE_IMAGES = 9
 # Artifact-bound: BFL documents FLUX.2 [klein] editing with up to four references (N086
-# E2). ``LocalEditorSettings.flux_reference_ceiling`` selects the operator's bound below it.
+# E2). ``LocalEditorSettings.reference_hard_limit`` selects the operator's bound below it.
 FLUX2_KLEIN_MAX_REFERENCE_IMAGES = 4
 # ``QWEN21_MAX_CONDITION_IMAGES`` (ten, no SOURCE) and the wire bounds of the reference
 # list are defined in ``reference_generation`` and imported above (``config`` imports that
@@ -622,11 +632,16 @@ class GpuSharingSettings(FrozenConfigModel):
     error, and the declared host service set proves exclusivity before serving.
     ``host_lease`` waits a bounded time for an OS-level per-GPU lock that is held only
     while models are resident and released on unload, crash or process exit.
+    ``budgeted`` (``gpu-lease/3``) holds that lock shared beside other budgeted members and
+    records its byte need in the host ledger; only a ``resources`` block can select it
+    (``share: budgeted``), never a legacy ``gpu_sharing`` block.
+
+    ``lease_timeout_seconds`` is a profile value with no source ceiling (decision 315).
     """
 
-    mode: Literal["dedicated", "host_lease"]
+    mode: Literal["dedicated", "host_lease", "budgeted"]
     lease_directory: str = Field(min_length=1, max_length=512)
-    lease_timeout_seconds: StrictFloat | None = Field(gt=0.0, le=3_600.0)
+    lease_timeout_seconds: StrictFloat | None = Field(gt=0.0)
     host_service_set: str | None = Field(min_length=1, max_length=512)
 
     @model_validator(mode="after")
@@ -659,7 +674,93 @@ class GpuSharingSettings(FrozenConfigModel):
         else:
             if self.lease_timeout_seconds is None or not math.isfinite(self.lease_timeout_seconds):
                 raise ValueError("host-lease GPU sharing requires a finite lease timeout")
+            if self.mode == "budgeted" and self.host_service_set is None:
+                # The host profile declares the GPU totals the ledger admits against (Q1, Q2).
+                raise ValueError("budgeted GPU sharing requires a declared host profile")
         return self
+
+
+# Safety-bound (PM answer Q2): caps that bound one budgeted member's allocations so that
+# co-resident members cannot take each other's bytes. ``none`` sizes only; ``watcher`` is B5.
+BUDGETED_ENFORCED_CAPS = frozenset({"allocator_fraction", "library_budget"})
+
+
+class GpuLeaseSettings(FrozenConfigModel):
+    """Host-local lease placement of a service whose GPU use is declared by ``resources``.
+
+    ``resources.share`` replaces ``GpuSharingSettings.mode`` (exclusive = dedicated,
+    time_shared = host_lease, budgeted = budgeted). The lease runtime reads a
+    ``GpuSharingSettings`` view of the pair. ``lease_timeout_seconds`` has no source ceiling.
+    """
+
+    lease_directory: str = Field(min_length=1, max_length=512)
+    lease_timeout_seconds: StrictFloat | None = Field(gt=0.0)
+    host_service_set: str | None = Field(min_length=1, max_length=512)
+
+
+def gpu_sharing_view(
+    resources: ResourceSettings, lease: GpuLeaseSettings | None
+) -> GpuSharingSettings | None:
+    """The lease view of one ``resources`` + ``gpu_lease`` pair (``None`` for a CPU).
+
+    ``share: budgeted`` co-resides under the ``gpu-lease/3`` ledger; it needs an enforced cap
+    (an allocator fraction or a library budget; the watcher cap is batch B5) because members
+    share one board, and a host profile with the GPU totals (PM answers Q1, Q2).
+    """
+
+    if resources.device == "cpu":
+        if lease is not None:
+            raise ValueError("a cpu resource block cannot configure a gpu_lease")
+        return None
+    if lease is None:
+        raise ValueError("a cuda resource block requires an explicit gpu_lease block")
+    if resources.share == "budgeted" and resources.cap not in BUDGETED_ENFORCED_CAPS:
+        raise ValueError(
+            "share=budgeted needs an enforced cap (allocator_fraction or library_budget), "
+            f"not cap={resources.cap}"
+        )
+    modes: dict[str, Literal["dedicated", "host_lease", "budgeted"]] = {
+        "exclusive": "dedicated",
+        "time_shared": "host_lease",
+        "budgeted": "budgeted",
+    }
+    return GpuSharingSettings(
+        mode=modes[resources.share],
+        lease_directory=lease.lease_directory,
+        lease_timeout_seconds=lease.lease_timeout_seconds,
+        host_service_set=lease.host_service_set,
+    )
+
+
+def validate_resource_lease(
+    resources: ResourceSettings,
+    lease: GpuLeaseSettings | None,
+    *,
+    deadline_seconds: float,
+    label: str,
+) -> GpuSharingSettings | None:
+    """Refuse an inconsistent ``resources``/``gpu_lease`` pair and return the sharing view."""
+
+    sharing = gpu_sharing_view(resources, lease)
+    _validate_gpu_sharing(
+        sharing,
+        uses_gpu=resources.device == "cuda",
+        deadline_seconds=deadline_seconds,
+        label=label,
+        allow_budgeted=True,
+    )
+    return sharing
+
+
+def refuse_removed_resource_keys(value: object, removed: Mapping[str, str], label: str) -> None:
+    """Name each pre-``resources`` key found in a raw profile and say where it moved."""
+
+    if not isinstance(value, Mapping):
+        return
+    found = sorted(key for key in removed if key in value)
+    if found:
+        moves = "; ".join(f"{key} -> {removed[key]}" for key in found)
+        raise ValueError(f"{label} no longer accepts {', '.join(found)} ({moves})")
 
 
 class WarmPoolSettings(FrozenConfigModel):
@@ -670,8 +771,8 @@ class WarmPoolSettings(FrozenConfigModel):
     choice: there is no source ceiling, only finite positive numbers.
     """
 
-    approval_decision: str = Field(pattern=rf"^{_APPROVAL_DECISION_PATTERN}$")
-    profile_label: str = Field(pattern=r"^[a-z0-9][a-z0-9._-]{0,63}$")
+    approval_decision: str = Field(pattern=rf"^{APPROVAL_DECISION_PATTERN}$")
+    profile_label: str = Field(pattern=rf"^{WARM_PROFILE_LABEL_PATTERN}$")
     max_resident_workers: StrictInt = Field(ge=1)
     ram_budget_bytes: StrictInt = Field(ge=1)
     vram_budget_bytes: StrictInt | None = Field(ge=1)
@@ -769,6 +870,7 @@ def _validate_gpu_sharing(
     uses_gpu: bool,
     deadline_seconds: float,
     label: str,
+    allow_budgeted: bool = False,
 ) -> None:
     if not uses_gpu:
         if sharing is not None:
@@ -776,6 +878,9 @@ def _validate_gpu_sharing(
         return
     if sharing is None:
         raise ValueError(f"{label} on a GPU requires explicit GPU sharing settings")
+    if sharing.mode == "budgeted" and not allow_budgeted:
+        # A legacy gpu_sharing block has no byte budget for the ledger to admit.
+        raise ValueError(f"{label} gpu_sharing cannot be budgeted; use a resources block")
     if sharing.lease_timeout_seconds is not None and (
         sharing.lease_timeout_seconds >= deadline_seconds
     ):
@@ -791,7 +896,6 @@ class ManagedServiceApiSettings(FrozenConfigModel):
     allow_remote_bind: StrictBool
     inbound_api_key_file: str | None
     tls: ServiceTlsSettings
-    server_workers: Literal[1]
     server_backlog: StrictInt = Field(ge=16, le=65_535)
     keep_alive_timeout_seconds: StrictInt = Field(ge=1, le=300)
     graceful_shutdown_seconds: StrictInt = Field(ge=1, le=600)
@@ -854,20 +958,17 @@ class ManagedServiceApiSettings(FrozenConfigModel):
 
 
 class PathSettings(FrozenConfigModel):
-    project_root: Literal["."] = "."
-    model_root: str = "./models"
+    # Only roots that runtime reads are settings. Model artifacts, credentials, wheelhouses and
+    # builds stay in the fixed project directories models/, .secrets/, wheelhouse/ and build/
+    # (safety-bound, section 6): each artifact path is resolved against its approved directory.
     cache_root: str = "./.cache"
     temp_root: str = "./.tmp"
-    wheelhouse_root: str = "./wheelhouse"
-    build_root: str = "./build"
     output_root: str = "./runs"
-    secret_root: str = "./.secrets"
 
 
 class ModelSetupSettings(FrozenConfigModel):
     download_missing: StrictBool = False
     allow_network: StrictBool = False
-    inference_local_only: StrictBool = True
     hf_token_file: str | None = "./.secrets/huggingface.token"
     # Age after which an artifact-bootstrap lock whose owner stopped heartbeating may be
     # taken over (crash recovery). A live owner refreshes the lock and fails closed
@@ -1009,7 +1110,6 @@ class VisionServiceSettings(FrozenConfigModel):
     allow_remote_bind: StrictBool
     inbound_api_key_file: str | None
     tls: ServiceTlsSettings
-    server_workers: Literal[1]
     server_backlog: StrictInt = Field(ge=16, le=65_535)
     keep_alive_timeout_seconds: StrictInt = Field(ge=1, le=300)
     graceful_shutdown_seconds: StrictInt = Field(ge=1, le=600)
@@ -1140,7 +1240,10 @@ class VisionSettings(FrozenConfigModel):
     shutdown_timeout_seconds: StrictFloat | None = Field(default=10.0, gt=0, le=600)
     readiness_poll_interval_seconds: StrictFloat | None = Field(default=0.1, gt=0, le=10)
     readiness_probe_timeout_seconds: StrictFloat | None = Field(default=2.0, gt=0, le=60)
-    transport_retries: Literal[0] = 0
+    # Decision 369 (Q3): the OpenAI SDK's ``max_retries`` for every VLM request (openai 3.13.0
+    # retries timeouts, connection errors, 408/409/429/5xx and ``x-should-retry``; each attempt
+    # gets the full request timeout). Required; committed profiles state 0 (no retry).
+    transport_retries: StrictInt = Field(ge=0)
     server_parallel_slots: StrictInt | None = Field(default=2, ge=2, le=16)
     server_gpu_layers: StrictInt | None = Field(default=99, ge=0, le=1_000)
     server_device: str | None = "CUDA0"
@@ -1229,13 +1332,6 @@ class VisionSettings(FrozenConfigModel):
         if self.weight_quantization is None:
             return ()
         return expected_server_quantization_arguments(self.runtime, self.weight_quantization)
-
-    @field_validator("transport_retries", mode="before")
-    @classmethod
-    def require_exact_runtime_invariants(cls, value: object, info: ValidationInfo) -> object:
-        if type(value) is not int or value != 0:
-            raise ValueError("vision runtime invariant has the wrong exact value")
-        return value
 
     @field_validator("sampling_stop", mode="before")
     @classmethod
@@ -1564,8 +1660,9 @@ class VisionSettings(FrozenConfigModel):
 
 
 class SegmentationSettings(FrozenConfigModel):
-    # R-255: every field except the safety-bound invariants below is declared by the
-    # profile (``require_explicit_profile``); external routes declare local fields null.
+    # R-255: every field is declared by the profile (``require_explicit_profile``); external
+    # routes declare local fields null. Offline loading is safety-bound, not a profile key: the
+    # adapter hard-wires local_files_only=True; OFFLINE_ARTIFACT_LOADING records it for digests.
     backend: Literal["transformers_sam3"]
     deployment_mode: Literal["managed_local", "external"]
     base_url: str
@@ -1577,8 +1674,6 @@ class SegmentationSettings(FrozenConfigModel):
     artifact_revision: str | None
     artifact_manifest_path: str | None
     model_snapshot_path: str | None
-    local_files_only: Literal[True] = True
-    offline_only_startup: Literal[True] = True
     device: Literal["cpu", "cuda"] | None
     dtype: Literal["float32", "float16", "bfloat16"] | None
     allow_tf32: StrictBool
@@ -1599,8 +1694,8 @@ class SegmentationSettings(FrozenConfigModel):
     # Spawn-to-ready budget of one transient SAM worker: a managed profile declares it,
     # an external profile declares null.
     worker_startup_timeout_seconds: StrictFloat | None = Field(gt=0, le=600)
+    # The selected GPU count is len(gpu_ids); a separate count field only restated it.
     gpu_ids: tuple[StrictInt, ...] | None
-    gpu_count: StrictInt | None = Field(ge=0)
     max_gpu_workers: StrictInt | None = Field(ge=0)
     max_cpu_workers: StrictInt | None = Field(ge=1, le=32)
     worker_shutdown_seconds: StrictFloat | None = Field(gt=0, le=60)
@@ -1624,16 +1719,9 @@ class SegmentationSettings(FrozenConfigModel):
     def require_explicit_profile(cls, value: object) -> object:
         if not isinstance(value, Mapping):
             return value
-        missing = set(cls.model_fields).difference(value, _SEGMENTATION_INVARIANT_KEYS)
+        missing = set(cls.model_fields).difference(value)
         if missing:
             raise _undeclared_settings("segmentation profile", missing)
-        return value
-
-    @field_validator("local_files_only", "offline_only_startup", mode="before")
-    @classmethod
-    def require_exact_local_only(cls, value: object) -> object:
-        if value is not True:
-            raise ValueError("segmentation offline-only invariant must be the boolean true")
         return value
 
     @field_validator(
@@ -1718,7 +1806,6 @@ class SegmentationSettings(FrozenConfigModel):
             self.dtype,
             self.attention_backend,
             self.gpu_ids,
-            self.gpu_count,
             self.max_gpu_workers,
             self.max_cpu_workers,
             self.worker_shutdown_seconds,
@@ -1745,28 +1832,19 @@ class SegmentationSettings(FrozenConfigModel):
                 raise ValueError("managed-local segmentation requires local execution settings")
             if self.device == "cpu" and self.dtype != "float32":
                 raise ValueError("CPU segmentation requires float32")
-            if (
-                self.gpu_ids is None
-                or self.gpu_count is None
-                or self.max_gpu_workers is None
-                or self.max_cpu_workers is None
-            ):
+            if self.gpu_ids is None or self.max_gpu_workers is None or self.max_cpu_workers is None:
                 raise ValueError("managed-local segmentation GPU settings are incomplete")
             if len(set(self.gpu_ids)) != len(self.gpu_ids):
                 raise ValueError("segmentation gpu_ids must be unique")
-            if self.gpu_count != len(self.gpu_ids):
-                raise ValueError("segmentation gpu_count must match gpu_ids")
-            if self.device == "cuda" and self.max_gpu_workers != self.gpu_count:
+            if self.device == "cuda" and self.max_gpu_workers != len(self.gpu_ids):
                 raise ValueError("CUDA segmentation requires one worker for every selected GPU")
             if self.device == "cuda" and self.max_cpu_workers != 1:
                 raise ValueError("CUDA segmentation cannot configure multiple CPU model workers")
             if self.max_gpu_workers > self.max_concurrent_requests:
                 raise ValueError("segmentation concurrency must admit every selected GPU worker")
-            if self.device == "cuda" and (self.gpu_count == 0 or self.max_gpu_workers == 0):
+            if self.device == "cuda" and (not self.gpu_ids or self.max_gpu_workers == 0):
                 raise ValueError("CUDA segmentation requires at least one GPU worker")
-            if self.device == "cpu" and (
-                self.gpu_count != 0 or self.max_gpu_workers != 0 or self.gpu_ids != ()
-            ):
+            if self.device == "cpu" and (self.max_gpu_workers != 0 or self.gpu_ids != ()):
                 raise ValueError("CPU segmentation cannot allocate GPU workers")
             if self.service is None:
                 raise ValueError("managed segmentation requires service runner settings")
@@ -2239,9 +2317,8 @@ class LocalEditorSettings(FrozenConfigModel):
     weellm_revision: str | None = WEELLM_REVISION
     # Qwen-Image-2.1-only component and inference settings; null for every other backend.
     qwen_image: QwenImageRouteSettings | None = None
-    local_files_only: Literal[True] | None = True
-    offline_only_startup: Literal[True] | None = True
-    mask_white_means_edit: Literal[True] = True
+    # Protocol-bound: white mask pixels mark the edit region on the Images Edit wire, so
+    # mask polarity is not a profile value.
     device: Literal["cpu", "cuda"] | None = "cuda"
     dtype: Literal["float32", "float16", "bfloat16"] | None = None
     allow_tf32: StrictBool = False
@@ -2261,7 +2338,10 @@ class LocalEditorSettings(FrozenConfigModel):
     enable_vae_tiling: StrictBool | None = True
     enable_vae_slicing: StrictBool | None = True
     weellm_prefetch: StrictBool | None = False
-    weellm_cache_to_ram: Literal[False] | None = False
+    # WeeLLM ``cache_to_ram``: hold the full safetensors shards in host RAM. True loads
+    # only when ``weellm_ram_budget_gb`` covers those shards on disk; the worker measures
+    # them and refuses otherwise (``resources.weellm_ram_cache_fits``, decision 369).
+    weellm_cache_to_ram: StrictBool | None = False
     weellm_vram_budget_gb: StrictFloat | None = Field(default=6.0, ge=1, le=64)
     weellm_vram_reserve_gb: StrictFloat | None = Field(default=1.0, gt=0, le=16)
     weellm_ram_budget_gb: StrictFloat | None = Field(default=16.0, ge=4, le=512)
@@ -2278,11 +2358,6 @@ class LocalEditorSettings(FrozenConfigModel):
     reference_soft_limit: StrictInt = Field(default=0, ge=0, le=64)
     reference_overflow_mode: Literal["strict", "warning"] = "strict"
     max_total_reference_pixels: StrictInt = Field(default=1, ge=1, le=67_108_864)
-    # R3-ADD-OPTIONS (N086 proposal 2): the largest ``reference_hard_limit`` a FLUX.2 Klein
-    # listener accepts. R-255: a required key with no source default, so the bound is part
-    # of every digest and of the edit evidence; null on every other backend. The route
-    # advertises only the hard limit its live report exercised (``flux2_private_http``).
-    flux_reference_ceiling: StrictInt | None = Field(ge=1, le=FLUX2_KLEIN_MAX_REFERENCE_IMAGES)
     # R2 WP12-B2c decision 59: the largest single reference a managed FLUX.2 Klein
     # reference listener admits. A larger one is refused with ``reference_too_large`` and
     # never resized by the provider. Required key with no default; null on every other
@@ -2375,20 +2450,6 @@ class LocalEditorSettings(FrozenConfigModel):
             raise ValueError("FLUX listener must declare images_generations explicitly")
         if missing:
             raise ValueError("local editor profile must declare every setting explicitly")
-        return value
-
-    @field_validator(
-        "local_files_only",
-        "offline_only_startup",
-        "mask_white_means_edit",
-        mode="before",
-    )
-    @classmethod
-    def require_true_invariants(cls, value: object) -> object:
-        if value is None:
-            return value
-        if value is not True:
-            raise ValueError("local editor invariant must be the boolean true")
         return value
 
     @field_validator("maximum_ram_fraction", "maximum_vram_fraction")
@@ -2803,11 +2864,6 @@ class LocalEditorSettings(FrozenConfigModel):
             raise ValueError("editor request budget cannot be smaller than one image")
         if self.reference_soft_limit > self.reference_hard_limit:
             raise ValueError("editor reference soft limit exceeds hard limit")
-        if (self.flux_reference_ceiling is None) != (self.backend != "flux2_klein_native_mask"):
-            raise ValueError(
-                "flux_reference_ceiling is required for a FLUX.2 Klein listener and null "
-                "on every other backend"
-            )
         if self.reference_evaluation_enabled:
             if (
                 self.backend not in WEELLM_EDITOR_BACKENDS
@@ -2817,11 +2873,12 @@ class LocalEditorSettings(FrozenConfigModel):
                 raise ValueError(
                     "editor references require a managed FLUX or Qwen-Image route with a hard limit"
                 )
+            # reference_hard_limit is the operator's honoured bound; the model card caps it.
             if (
-                self.flux_reference_ceiling is not None
-                and self.reference_hard_limit > self.flux_reference_ceiling
+                self.backend == "flux2_klein_native_mask"
+                and self.reference_hard_limit > FLUX2_KLEIN_MAX_REFERENCE_IMAGES
             ):
-                raise ValueError("reference_hard_limit exceeds the configured FLUX ceiling")
+                raise ValueError("reference_hard_limit exceeds the FLUX.2 Klein input ceiling")
             if (
                 self.backend == "qwen_image_2_1"
                 and self.reference_hard_limit > QWEN21_MAX_REFERENCE_IMAGES
@@ -2887,8 +2944,6 @@ class LocalEditorSettings(FrozenConfigModel):
             self.resource_residency,
             self.idle_grace_seconds,
             self.allow_warm_pool,
-            self.local_files_only,
-            self.offline_only_startup,
         )
         flux_execution = (
             self.weellm_prefetch,
@@ -3319,8 +3374,12 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
     data_boundary: OpenAIImagesDataBoundary
     model: str
     model_variant: OpenAIImagesModelVariant
-    # Required for a restrictively licensed variant, and null otherwise.
-    model_license_acknowledgement: Literal["flux-non-commercial-license"] | None
+    # Required for a restrictively licensed variant, and null otherwise. The accepted value is
+    # the variant's catalogued license (artifact-bound, OPENAI_IMAGES_RESTRICTED_LICENSES),
+    # checked exactly (unstripped) by validate_endpoint_and_bounds, not a source pin.
+    model_license_acknowledgement: (
+        Annotated[StrictStr, StringConstraints(strip_whitespace=False)] | None
+    )
     provider_id: str
     runtime_id: str
     runtime_revision: str
@@ -3372,7 +3431,10 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
     max_candidate_bytes: StrictInt = Field(ge=1, le=67_108_864)
     max_output_pixels: StrictInt = Field(ge=1, le=268_435_456)
     max_prompt_characters: StrictInt = Field(ge=1, le=65_536)
-    transport_retries: Literal[0]
+    # Decision 369 (Q3): the OpenAI SDK's ``max_retries`` for each Images Edit call (openai
+    # 3.13.0 also retries a timeout, so a slow edit may run again on the service). Committed
+    # profiles state 0 (no retry); a third-party binding is refused above 0 (safety-bound).
+    transport_retries: StrictInt = Field(ge=0)
     backend_extension_policy: Literal["forbid"]
     capability_evidence_path: str
     capability_evidence_sha256: str
@@ -3418,13 +3480,6 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
         if isinstance(data, dict) and data.get("reference_tag_style", "") is None:
             del data["reference_tag_style"]
         return data
-
-    @field_validator("transport_retries", mode="before")
-    @classmethod
-    def require_zero_retries(cls, value: object) -> object:
-        if type(value) is not int or value != 0:
-            raise ValueError("OpenAI Images Edit does not permit automatic retries")
-        return value
 
     @field_validator("model", mode="before")
     @classmethod
@@ -3591,6 +3646,14 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
             )
         if self.model_variant == "operator-declared" and self.data_boundary != "third_party":
             raise ValueError("a self-hosted Images Edit route must name a catalogued variant")
+        # Safety-bound (Batch 4 Q2, decision 369 review F1): a third-party call is paid and
+        # the SDK re-sends timeouts and 408/409/429/5xx, which are ambiguous outcomes the
+        # editor budget never counts, so it could pay twice. Self-hosted routes stay free.
+        if self.data_boundary == "third_party" and self.transport_retries > 0:
+            raise ValueError(
+                "a third-party Images Edit binding cannot set transport_retries above 0: "
+                "an ambiguous paid call is never re-sent"
+            )
         if self.production_qualification == "live_endpoint" and (
             self.data_boundary != "self_hosted"
         ):
@@ -4006,6 +4069,20 @@ class EditorSettings(FrozenConfigModel):
         """Return whether a route needs cloud policy and cloud reference projections."""
 
         return self.route_data_boundary(service_id) == "third_party"
+
+    @model_validator(mode="after")
+    def validate_project_route_ca_bundle(self) -> EditorSettings:
+        # The project editor client trusts its local binding's CA bundle, so a differing
+        # route copy would be silently ignored; every composition refuses it.
+        for service_id, route in self.services.items():
+            local = self.local_for_route(service_id)
+            if (
+                route.protocol == "project_editor_v1"
+                and local is not None
+                and route.tls_ca_bundle_file != local.tls_ca_bundle_file
+            ):
+                raise ValueError("project editor route CA bundle differs from its local binding")
+        return self
 
     @model_validator(mode="after")
     def validate_openai_images_route_eligibility(self) -> EditorSettings:
@@ -4596,6 +4673,19 @@ class KnowledgeStoreSettings(SqliteSettings):
     failed_import_blob_policy: Literal["retain_content_addressed"]
 
 
+EMBEDDING_REMOVED_RESOURCE_KEYS: Final[Mapping[str, str]] = MappingProxyType(
+    {
+        "device_ids": "resources.device and resources.gpu_ids",
+        "worker_count": "resources.workers_per_gpu",
+        "max_ram_bytes": "resources.ram_budget_bytes",
+        "max_vram_bytes_per_worker": "resources.gpu_vram_budget_bytes per GPU id",
+        "unload_when_idle": "resources.lifecycle.unload",
+        "idle_timeout_seconds": "resources.lifecycle.idle_timeout_seconds",
+        "gpu_sharing": "resources.share and the gpu_lease block",
+    }
+)
+
+
 class KnowledgeEmbeddingSettings(FrozenConfigModel):
     provider: Literal["managed_local", "openai_embeddings"]
     # R3-E2 (decision 160): the approved family; every shipped profile says qwen3_embedding.
@@ -4628,22 +4718,16 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
     revision: str | None
     snapshot_path: str | None
     allow_download: StrictBool | None
-    device_ids: tuple[str, ...] | None
     dtype: Literal["float32", "float16", "bfloat16"] | None
     allow_tf32: StrictBool = False
     attention_implementation: Literal["eager", "sdpa", "flash_attention_2"] | None
     max_length_tokens: StrictInt | None = Field(default=None, ge=1, le=32_768)
-    worker_count: StrictInt | None = Field(default=None, ge=1, le=64)
     backend_close_timeout_seconds: StrictFloat | None = Field(default=None, gt=0.0, le=600.0)
     batch_window_seconds: StrictFloat | None = Field(default=None, ge=0.0, le=1.0)
-    idle_timeout_seconds: StrictFloat | None = Field(default=None, ge=0.0, le=600.0)
-    max_ram_bytes: StrictInt | None = Field(default=None, ge=1)
-    idle_ram_tolerance_bytes: StrictInt | None = Field(default=None, ge=0, le=1_073_741_824)
-    max_vram_bytes_per_worker: StrictInt | None = Field(default=None, ge=0)
-    resource_probe_timeout_seconds: StrictFloat | None = Field(default=None, gt=0.0, le=60.0)
+    idle_ram_tolerance_bytes: StrictInt | None = Field(default=None, ge=0)
+    resource_probe_timeout_seconds: StrictFloat | None = Field(default=None, gt=0.0)
     cache_path: str | None
     temp_path: str | None
-    unload_when_idle: StrictBool | None
     protocol_revision: Literal["openai-3.13.0"] | None
     backend_revision: str | None
     endpoint_route: Literal["/embeddings"] | None
@@ -4660,28 +4744,45 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
     # ``input_kind_header_v1`` sends raw text plus the role header to this project's own
     # embed-serve, which applies the prompts (R3-E2 PM decision 1).
     backend_extension_policy: Literal["forbid", "input_kind_header_v1"] | None
-    # R2 WP12-A1: required for managed CUDA devices, null for CPU or external embedding.
-    gpu_sharing: GpuSharingSettings | None
+    # Managed only (null for an external service): devices, workers, RAM, per-GPU VRAM budgets
+    # and lifecycle (R-254); ``gpu_lease`` is required for a CUDA block and null otherwise.
+    resources: ResourceSettings | None
+    gpu_lease: GpuLeaseSettings | None
 
     @model_validator(mode="before")
     @classmethod
     def require_explicit_profile(cls, value: object) -> object:
         if not isinstance(value, Mapping):
             return value
+        refuse_removed_resource_keys(value, EMBEDDING_REMOVED_RESOURCE_KEYS, "knowledge embedding")
         missing = set(cls.model_fields) - set(value)
         if missing:
             raise ValueError("knowledge embedding profile must declare every setting explicitly")
         return value
 
-    def cuda_device_indices(self) -> tuple[int, ...]:
-        """Return the CUDA indices of the managed workers (``CUDA<n>`` or ``cuda:<n>``)."""
+    @property
+    def device_ids(self) -> tuple[str, ...] | None:
+        """Managed worker slots (``CUDA<n>`` per GPU or ``cpu``); ``None`` when external."""
+        return None if self.resources is None else embedding_device_ids(self.resources)
 
-        indices: list[int] = []
-        for device in self.device_ids or ():
-            matched = re.fullmatch(r"(?:CUDA|cuda:)(0|[1-9][0-9]?)", device)
-            if matched is not None:
-                indices.append(int(matched.group(1)))
-        return tuple(indices)
+    @property
+    def worker_count(self) -> int | None:
+        return None if self.resources is None else self.resources.worker_count
+
+    @property
+    def max_ram_bytes(self) -> int | None:
+        return None if self.resources is None else self.resources.ram_budget_bytes
+
+    @property
+    def gpu_sharing(self) -> GpuSharingSettings | None:
+        """The ``gpu-lease/2`` view of ``resources`` + ``gpu_lease`` (``None`` for CPU/external)."""
+        if self.resources is None:
+            return None
+        return gpu_sharing_view(self.resources, self.gpu_lease)
+
+    def cuda_device_indices(self) -> tuple[int, ...]:
+        """Return the CUDA indices of the managed workers."""
+        return () if self.resources is None else tuple(self.resources.gpu_ids)
 
     @model_validator(mode="after")
     def validate_tls_ca_bundle(self) -> KnowledgeEmbeddingSettings:
@@ -4698,21 +4799,16 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
             self.revision,
             self.snapshot_path,
             self.allow_download,
-            self.device_ids,
+            self.resources,
             self.dtype,
             self.attention_implementation,
             self.max_length_tokens,
-            self.worker_count,
             self.backend_close_timeout_seconds,
             self.batch_window_seconds,
-            self.idle_timeout_seconds,
-            self.max_ram_bytes,
             self.idle_ram_tolerance_bytes,
-            self.max_vram_bytes_per_worker,
             self.resource_probe_timeout_seconds,
             self.cache_path,
             self.temp_path,
-            self.unload_when_idle,
         )
         external = (
             self.protocol_revision,
@@ -4733,7 +4829,6 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
             "close_timeout_seconds",
             "backend_close_timeout_seconds",
             "batch_window_seconds",
-            "idle_timeout_seconds",
             "resource_probe_timeout_seconds",
         ):
             value = getattr(self, name)
@@ -4748,23 +4843,16 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
                 raise ValueError("managed embedding requires every local setting")
             if any(value is not None for value in external) or self.allow_remote_endpoint:
                 raise ValueError("managed embedding cannot claim an external endpoint")
-            if self.allow_download is not False or self.unload_when_idle is not True:
-                raise ValueError("managed embedding must be offline and unload when idle")
-            assert self.device_ids is not None
-            assert self.worker_count is not None
+            if self.allow_download is not False:
+                raise ValueError("managed embedding must be offline")
+            assert self.resources is not None
             from .resources import validate_inprocess_embedding_precision
 
-            validate_inprocess_embedding_precision(self.allow_tf32, self.worker_count)
-            if len(self.device_ids) != len(set(self.device_ids)):
-                raise ValueError("managed embedding device IDs must be unique")
-            if self.worker_count != len(self.device_ids):
-                raise ValueError("managed embedding workers must equal selected devices")
-            indices = self.cuda_device_indices()
-            if len(set(indices)) != len(indices):
-                raise ValueError("managed embedding devices name one CUDA index twice")
-            _validate_gpu_sharing(
-                self.gpu_sharing,
-                uses_gpu=bool(indices),
+            validate_embedding_resources(self.resources)
+            validate_inprocess_embedding_precision(self.allow_tf32, self.resources.worker_count)
+            validate_resource_lease(
+                self.resources,
+                self.gpu_lease,
                 deadline_seconds=self.request_timeout_seconds,
                 label="managed embedding",
             )
@@ -4772,7 +4860,7 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
             return self
         from image_correction.qwen_client import validate_base_url
 
-        if any(value is not None for value in managed) or self.gpu_sharing is not None:
+        if any(value is not None for value in managed) or self.gpu_lease is not None:
             raise ValueError("external embedding cannot claim managed model resources")
         if any(value is None for value in external):
             raise ValueError("external embedding requires every protocol setting")
@@ -4951,6 +5039,41 @@ class ManagedEmbeddingApiSettings(FrozenConfigModel):
         return self
 
 
+class EmbeddingServiceSettings(FrozenConfigModel):
+    """Standalone embedding service section (R-255, decision 364): binding plus listener.
+
+    ``engine`` is the managed binding (model, limits and ``resources``); knowledge reaches
+    this service only through its external ``knowledge.embedding`` client binding.
+    """
+
+    engine: KnowledgeEmbeddingSettings
+    api: ManagedEmbeddingApiSettings
+
+    @model_validator(mode="after")
+    def validate_service(self) -> EmbeddingServiceSettings:
+        engine, api = self.engine, self.api
+        if engine.provider != "managed_local":
+            raise ValueError("an embedding service owns a managed_local binding")
+        if not api.enabled:
+            raise ValueError("an embedding service requires its enabled HTTP listener")
+        assert api.max_concurrent_requests is not None
+        assert api.request_timeout_seconds is not None
+        assert api.max_request_bytes is not None
+        if api.max_concurrent_requests > engine.max_concurrent_requests:
+            raise ValueError("embedding HTTP admission exceeds scheduler concurrency")
+        if api.request_timeout_seconds < engine.request_timeout_seconds:
+            raise ValueError("embedding HTTP deadline cannot undercut inference deadline")
+        if "image" in engine.modalities:
+            assert engine.max_image_bytes is not None
+            required = (
+                base64_encoded_length(engine.max_image_bytes)
+                + EMBEDDING_IMAGE_REQUEST_ENVELOPE_BYTES
+            )
+            if api.max_request_bytes < required:
+                raise ValueError("embedding max_request_bytes cannot carry one maximum-size image")
+        return self
+
+
 class DinoApiSettings(FrozenConfigModel):
     """Standalone DINO listener; shared TLS and receiver-key policy."""
 
@@ -4963,20 +5086,12 @@ class DinoApiSettings(FrozenConfigModel):
     max_response_bytes: StrictInt = Field(ge=1, le=268_435_456)
     max_concurrent_requests: StrictInt = Field(ge=2, le=1_024)
     cleanup_timeout_seconds: StrictFloat = Field(gt=0.0, le=600.0)
-    server_workers: Literal[1]
     server_backlog: StrictInt = Field(ge=16, le=65_535)
     keep_alive_timeout_seconds: StrictInt = Field(ge=1, le=300)
     server_graceful_shutdown_seconds: StrictInt = Field(ge=1, le=600)
     access_log_enabled: StrictBool
     proxy_headers_enabled: StrictBool
     server_header_enabled: StrictBool
-
-    @field_validator("server_workers", mode="before")
-    @classmethod
-    def strict_worker_process(cls, value: object) -> object:
-        if type(value) is not int:
-            raise ValueError("DINO requires exactly one integer server process")
-        return value
 
     @model_validator(mode="after")
     def validate_boundary(self) -> DinoApiSettings:
@@ -4995,6 +5110,37 @@ class DinoApiSettings(FrozenConfigModel):
         return self
 
 
+DINO_REMOVED_RESOURCE_KEYS: Final[Mapping[str, str]] = MappingProxyType(
+    {
+        "device_ids": "resources.device and resources.gpu_ids",
+        "worker_count": "resources.workers_per_gpu",
+        "cpu_threads": "resources.cpu_threads",
+        "max_ram_bytes": "resources.ram_budget_bytes",
+        "max_vram_bytes_per_worker": "resources.gpu_vram_budget_bytes per GPU id",
+        "gpu_sharing": "resources.share and the gpu_lease block",
+    }
+)
+
+# DINO capability tables (R-254): the allocator-fraction cap, the allocator-zero proof and one
+# worker per device slot are what the backend implements; a profile may only pick inside them.
+# A CPU block has no GPU memory to prove, so it takes the one value that claims no allocator
+# proof. ``budgeted`` (B2, PM answer Q2): the allocator-fraction cap bounds a co-resident
+# worker. They live on the shared shape so a host set checks a DINO member's claim without
+# importing any DINO module (qualified evidence scopes stay DINO-free).
+DINO_CUDA_CAPABILITIES: Final = ResourceCapabilities(
+    caps=frozenset({"allocator_fraction"}),
+    shares=frozenset({"time_shared", "budgeted"}),
+    unloads=frozenset({"on_drain"}),
+    release_proofs=frozenset({"allocator_zero"}),
+)
+DINO_CPU_CAPABILITIES: Final = ResourceCapabilities(
+    caps=frozenset({"none"}),
+    shares=frozenset({"exclusive"}),
+    unloads=frozenset({"on_drain"}),
+    release_proofs=frozenset({"process_exit"}),
+)
+
+
 class DinoSettings(FrozenConfigModel):
     """Structural DINO profile DTO; semantic validation belongs to its owned loader."""
 
@@ -5005,11 +5151,11 @@ class DinoSettings(FrozenConfigModel):
     model: str
     revision: str
     dimensions: StrictInt = Field(ge=1, le=1536)
-    modalities: tuple[Literal["image"], ...]
+    # Artifact-bound: DINO checkpoints are image-only, so there is no modality choice.
     snapshot_path: str = Field(min_length=1, max_length=512)
     manifest_sha256: str
     dtype: Literal["float32", "bfloat16", "float16"]
-    fp16_proven_safe: StrictBool
+    # float16 is admitted by its recorded drift evidence below, not by a restating flag.
     fp16_evidence_path: str | None
     fp16_evidence_sha256: str | None
     allow_tf32: StrictBool
@@ -5020,29 +5166,275 @@ class DinoSettings(FrozenConfigModel):
     preprocessing_mode: Literal["processor", "native"]
     rgb_mean: tuple[StrictFloat, StrictFloat, StrictFloat]
     rgb_std: tuple[StrictFloat, StrictFloat, StrictFloat]
-    device_ids: tuple[str, ...] = Field(min_length=1, max_length=64)
-    worker_count: StrictInt = Field(ge=1, le=64)
-    cpu_threads: StrictInt = Field(ge=1, le=128)
-    max_batch_size: StrictInt = Field(ge=1, le=64)
-    batch_window_seconds: StrictFloat = Field(ge=0.0, le=1.0)
-    max_queue_depth: StrictInt = Field(ge=2, le=4096)
-    max_images_per_request: StrictInt = Field(ge=1, le=64)
-    request_timeout_seconds: StrictFloat = Field(gt=0.0, le=3600.0)
-    close_timeout_seconds: StrictFloat = Field(gt=0.0, le=3600.0)
-    idle_timeout_seconds: StrictFloat = Field(ge=0.0, le=0.0)
-    unload_when_idle: StrictBool
-    max_ram_bytes: StrictInt = Field(ge=1)
+    # Devices, workers, CPU threads, RAM and per-GPU VRAM budgets live in ``resources``; the
+    # shape enforces the DINO capability tables above (one worker per device slot,
+    # allocator-fraction cap, unload on drain with an allocator-zero proof).
+    resources: ResourceSettings
+    gpu_lease: GpuLeaseSettings | None
+    # Deployment choices (decision 315; B2): required profile values with no source ceiling.
+    # The owned loader refuses non-finite deadlines and windows.
+    max_batch_size: StrictInt = Field(ge=1)
+    batch_window_seconds: StrictFloat = Field(ge=0.0)
+    max_queue_depth: StrictInt = Field(ge=2)
+    max_images_per_request: StrictInt = Field(ge=1)
+    request_timeout_seconds: StrictFloat = Field(gt=0.0)
+    close_timeout_seconds: StrictFloat = Field(gt=0.0)
     max_staging_bytes_per_worker: StrictInt = Field(ge=1)
-    max_vram_bytes_per_worker: StrictInt = Field(ge=0)
-    resource_probe_timeout_seconds: StrictFloat = Field(gt=0.0, le=60.0)
+    resource_probe_timeout_seconds: StrictFloat = Field(gt=0.0)
     max_image_pixels: StrictInt = Field(ge=1, le=67_108_864)
     max_patch_tokens: StrictInt = Field(ge=1, le=65_536)
     max_image_bytes: StrictInt = Field(ge=1, le=268_435_456)
     allowed_image_media_types: tuple[Literal["image/png", "image/jpeg", "image/webp"], ...]
     cache_path: str = Field(min_length=1, max_length=512)
     temp_path: str = Field(min_length=1, max_length=512)
-    gpu_sharing: GpuSharingSettings | None
     api: DinoApiSettings
+
+    @model_validator(mode="before")
+    @classmethod
+    def refuse_pre_resources_keys(cls, value: object) -> object:
+        refuse_removed_resource_keys(value, DINO_REMOVED_RESOURCE_KEYS, "DINO")
+        return value
+
+    @model_validator(mode="after")
+    def validate_resources(self) -> DinoSettings:
+        """The resource claim rules, shared by the owned loader and host-set validation."""
+        resources = self.resources
+        # Every device slot runs one worker: the lease is one OS lock per GPU and the allocator
+        # baseline is per device, so a second worker on a slot would deadlock or fail it.
+        if resources.workers_per_gpu != 1:
+            raise ValueError("DINO runs exactly one worker per device slot (workers_per_gpu 1)")
+        cpu = resources.device == "cpu"
+        check_capabilities(resources, DINO_CPU_CAPABILITIES if cpu else DINO_CUDA_CAPABILITIES)
+        validate_resource_lease(
+            resources,
+            self.gpu_lease,
+            deadline_seconds=self.request_timeout_seconds,
+            label="DINO",
+        )
+        return self
+
+    @property
+    def device_ids(self) -> tuple[str, ...]:
+        """Worker device slots: ``("cpu",)`` or ``cuda:<id>`` per configured GPU."""
+        return tuple(f"cuda:{gpu}" for gpu in self.resources.gpu_ids) or ("cpu",)
+
+    @property
+    def worker_count(self) -> int:
+        return self.resources.worker_count
+
+    @property
+    def cpu_threads(self) -> int:
+        return self.resources.cpu_threads
+
+    @property
+    def max_ram_bytes(self) -> int:
+        return self.resources.ram_budget_bytes
+
+    @property
+    def gpu_sharing(self) -> GpuSharingSettings | None:
+        return gpu_sharing_view(self.resources, self.gpu_lease)
+
+    def vram_budget_bytes(self, device: str) -> int:
+        """The allocator budget of the worker on ``device`` (0 for the CPU slot)."""
+        if device == "cpu":
+            return 0
+        return self.resources.gpu_vram_budget_bytes[int(device.split(":")[1])]
+
+
+class OcrApiSettings(FrozenConfigModel):
+    """Standalone OCR listener (``ocr-v1``); shared TLS and receiver-key policy.
+
+    No deployment value is capped by a source constant (decision 315): limits are profile
+    values and only the port range is a protocol bound.
+    """
+
+    bind_host: str = Field(min_length=1, max_length=253)
+    port: StrictInt = Field(ge=1, le=65_535)
+    allow_remote_bind: StrictBool
+    inbound_api_key_file: str | None
+    tls: ServiceTlsSettings
+    max_request_bytes: StrictInt = Field(ge=1)
+    max_response_bytes: StrictInt = Field(ge=1)
+    max_concurrent_requests: StrictInt = Field(ge=2)
+    cleanup_timeout_seconds: StrictFloat = Field(gt=0.0)
+    server_backlog: StrictInt = Field(ge=16)
+    keep_alive_timeout_seconds: StrictInt = Field(ge=1)
+    server_graceful_shutdown_seconds: StrictInt = Field(ge=1)
+    access_log_enabled: StrictBool
+    proxy_headers_enabled: StrictBool
+    server_header_enabled: StrictBool
+
+    @model_validator(mode="after")
+    def validate_boundary(self) -> OcrApiSettings:
+        validate_service_listener(
+            label="OCR API",
+            bind_host=self.bind_host,
+            allow_remote_bind=self.allow_remote_bind,
+            tls=self.tls,
+            inbound_api_key_file=self.inbound_api_key_file,
+            proxy_headers_enabled=self.proxy_headers_enabled,
+        )
+        if not math.isfinite(self.cleanup_timeout_seconds):
+            raise ValueError("OCR cleanup timeout must be finite")
+        if self.server_graceful_shutdown_seconds < self.cleanup_timeout_seconds:
+            raise ValueError("OCR shutdown must cover cleanup")
+        return self
+
+
+class OcrSuryaSettings(FrozenConfigModel):
+    """Surya inference values; the library's own defaults are not used."""
+
+    detector_batch_size: StrictInt = Field(ge=1)
+    recognition_batch_size: StrictInt = Field(ge=1)
+    foundation_max_tokens: StrictInt = Field(ge=1)
+    math_mode: StrictBool
+    drop_repeated_text: StrictBool
+
+
+class OcrPaddleSettings(FrozenConfigModel):
+    """PaddleOCR-VL task and generation values."""
+
+    task: Literal["ocr", "spotting", "table", "formula", "chart", "seal"]
+    max_new_tokens: StrictInt = Field(ge=1)
+    # Soft per-image decode deadline handed to ``generate(max_time=...)``.
+    max_time_seconds: StrictFloat = Field(gt=0.0)
+    use_cache: StrictBool
+    do_sample: StrictBool
+    min_pixels: StrictInt = Field(ge=1)
+    max_pixels: StrictInt = Field(ge=1)
+    # Both sides below this many pixels: the image is upscaled 2x first (0 disables).
+    spotting_upscale_threshold: StrictInt = Field(ge=0)
+
+
+class OcrVlmSettings(FrozenConfigModel):
+    """The configured VLM as an OCR reader: a client of an OpenAI-compatible VLM service.
+
+    The OCR service holds no weights for this reader and never starts the VLM. The origin
+    follows the project client rules (a loopback IP literal may use plain HTTP, every other
+    host needs HTTPS and the explicit remote approval); ``api_key_file`` is the receiver's
+    service key, a direct ``.secrets`` child, required for any non-loopback endpoint. There
+    is no retry setting: a chat completion of unknown outcome is never repeated.
+    """
+
+    runtime: VlmRuntime
+    base_url: str = Field(min_length=1, max_length=2_048)
+    allow_remote_endpoint: StrictBool
+    api_key_file: str | None
+    tls_ca_bundle_file: str | None
+    model_alias: str = Field(min_length=1, max_length=256)
+    prompt: str = Field(min_length=1)
+    # Sent on every request so a server launch default can never decide it.
+    thinking: StrictBool
+    temperature: StrictFloat = Field(ge=0.0)
+    max_output_tokens: StrictInt = Field(ge=1)
+    # The reply's ``bbox_2d`` values run 0..coordinate_scale across the image that was sent.
+    coordinate_scale: StrictFloat = Field(gt=0.0)
+    connect_timeout_seconds: StrictFloat = Field(gt=0.0)
+    call_timeout_seconds: StrictFloat = Field(gt=0.0)
+    max_response_bytes: StrictInt = Field(ge=1)
+
+    @field_validator("api_key_file")
+    @classmethod
+    def require_secret_child(cls, value: str | None) -> str | None:
+        if value is not None:
+            _require_direct_secret_child(value, "OCR VLM API key file")
+        return value
+
+    @model_validator(mode="after")
+    def validate_client(self) -> Self:
+        normalized = validate_knowledge_client_url(
+            self.base_url, allow_remote_endpoint=self.allow_remote_endpoint, label="OCR VLM"
+        )
+        if normalized != self.base_url:
+            raise ValueError("OCR VLM base_url must be in canonical form")
+        validate_ca_bundle_setting(self.tls_ca_bundle_file, base_url=self.base_url, label="OCR VLM")
+        if not all(
+            math.isfinite(value)
+            for value in (
+                self.temperature,
+                self.coordinate_scale,
+                self.connect_timeout_seconds,
+                self.call_timeout_seconds,
+            )
+        ):
+            raise ValueError("OCR VLM numeric values must be finite")
+        if self.connect_timeout_seconds > self.call_timeout_seconds:
+            raise ValueError("OCR VLM connect timeout cannot exceed the call timeout")
+        host = urlsplit(self.base_url).hostname or ""
+        try:
+            loopback = ipaddress.ip_address(host).is_loopback
+        except ValueError:
+            loopback = False
+        if self.api_key_file is None and not loopback:
+            raise ValueError("a non-loopback OCR VLM endpoint requires its service key file")
+        return self
+
+
+OCR_REMOVED_RESOURCE_KEYS: Final[Mapping[str, str]] = MappingProxyType(
+    {"gpu_sharing": "resources.share and the gpu_lease block"}
+)
+
+
+class OcrSettings(FrozenConfigModel):
+    """Structural OCR profile DTO; semantic validation belongs to its owned loader.
+
+    The local readers (``surya``, ``paddleocr_vl``) need the worker fields (weights, venv,
+    dtype, attention, frame limit, cache and temp paths and their own settings block); the
+    ``vlm`` reader needs none of them and carries the ``vlm`` block instead. The owned
+    loader refuses any mix.
+    """
+
+    reader: Literal["surya", "paddleocr_vl", "vlm"]
+    model: str = Field(min_length=1, max_length=256)
+    revision: str = Field(min_length=1, max_length=128)
+    weights_path: str | None = Field(min_length=1, max_length=512)
+    venv_path: str | None = Field(min_length=1, max_length=512)
+    dtype: Literal["float32", "bfloat16", "float16"] | None
+    attention_implementation: Literal["eager", "sdpa"] | None
+    surya: OcrSuryaSettings | None
+    paddle: OcrPaddleSettings | None
+    vlm: OcrVlmSettings | None
+    # Per-worker budget and reserve (decision 373, F-S1); the lease placement is the shared
+    # ``gpu_lease`` block (F-S2), read through the ``gpu_sharing`` view.
+    resources: ResourceSettings
+    gpu_lease: GpuLeaseSettings | None
+    max_long_side: StrictInt = Field(ge=1)
+    exif_orientation: Literal["ignore", "apply"]
+    # 8-bit channel values composited under any alpha channel (protocol-bound range).
+    alpha_background: tuple[StrictInt, StrictInt, StrictInt]
+    max_lines_per_image: StrictInt = Field(ge=1)
+    max_images_per_request: StrictInt = Field(ge=1)
+    max_image_pixels: StrictInt = Field(ge=1)
+    max_image_bytes: StrictInt = Field(ge=1)
+    allowed_image_media_types: tuple[Literal["image/png", "image/jpeg", "image/webp"], ...]
+    max_queue_depth: StrictInt = Field(ge=1)
+    batch_window_seconds: StrictFloat = Field(ge=0.0)
+    max_batch_images: StrictInt = Field(ge=1)
+    request_timeout_seconds: StrictFloat = Field(gt=0.0)
+    worker_start_timeout_seconds: StrictFloat = Field(gt=0.0)
+    worker_close_timeout_seconds: StrictFloat = Field(gt=0.0)
+    worker_frame_max_bytes: StrictInt | None = Field(ge=1, le=WORKER_MAX_FRAME_BYTES)
+    cache_path: str | None = Field(min_length=1, max_length=512)
+    temp_path: str | None = Field(min_length=1, max_length=512)
+    api: OcrApiSettings
+
+    @model_validator(mode="before")
+    @classmethod
+    def refuse_pre_lease_keys(cls, value: object) -> object:
+        refuse_removed_resource_keys(value, OCR_REMOVED_RESOURCE_KEYS, "OCR")
+        return value
+
+    @field_validator("alpha_background")
+    @classmethod
+    def channel_values(cls, value: tuple[int, int, int]) -> tuple[int, int, int]:
+        if any(not 0 <= channel <= 255 for channel in value):
+            raise ValueError("alpha_background channels must be 0-255")
+        return value
+
+    @property
+    def gpu_sharing(self) -> GpuSharingSettings | None:
+        """The lease view of ``resources`` + ``gpu_lease`` (``None`` on the CPU)."""
+        return gpu_sharing_view(self.resources, self.gpu_lease)
 
 
 class KnowledgeCurationLimits(FrozenConfigModel):
@@ -5490,8 +5882,10 @@ class PolicySettings(FrozenConfigModel):
     placement_approval: Literal["review_required", "approved_scope"] = "review_required"
     preservation_mode: Literal["pixel_exact", "semantic"] = "semantic"
     require_same_size: StrictBool = True
-    reference_asset_paste: Literal[False] = False
-    generated_region_reinsert: Literal[False] = False
+    # Safety-bound (section 10, pixel integrity): stated so a profile that asks for either is
+    # refused by refuse_pixel_integrity_bypass, never silently ignored.
+    reference_asset_paste: StrictBool = False
+    generated_region_reinsert: StrictBool = False
 
     @model_validator(mode="before")
     @classmethod
@@ -5502,20 +5896,18 @@ class PolicySettings(FrozenConfigModel):
                     raise ValueError(f"policy.{key} is required explicitly")
         return value
 
-    @field_validator("reference_asset_paste", "generated_region_reinsert", mode="before")
-    @classmethod
-    def require_exact_false(cls, value: object) -> object:
-        if value is not False:
-            raise ValueError("safety invariant must be the boolean false")
-        return value
+    @model_validator(mode="after")
+    def refuse_pixel_integrity_bypass(self) -> PolicySettings:
+        if self.reference_asset_paste or self.generated_region_reinsert:
+            raise ValueError("reference pasting and generated-region reinsertion are never allowed")
+        return self
 
 
 class ExecutionSettings(FrozenConfigModel):
     # R-255, decision 315: the profile declares every setting, residency and warm pool
-    # included; only the single-valued protocol constant ``strategy`` may be omitted.
-    strategy: Literal["dynamic_queue"] = "dynamic_queue"
+    # included. Safety-bound (section 8): work is always dispatched through the dynamic
+    # queue, the GPU count is len(gpu_ids), and durable correction always retains artifacts.
     gpu_ids: tuple[StrictInt, ...]
-    gpu_count: StrictInt = Field(ge=0)
     max_gpu_workers: StrictInt = Field(ge=0)
     max_concurrent_requests: StrictInt = Field(ge=1)
     # Decision 282c: the maximum number of same-editor edit rounds per candidate route
@@ -5531,14 +5923,13 @@ class ExecutionSettings(FrozenConfigModel):
     warm_pool: WarmPoolSettings | None
     # Host-lease sharing of the execution GPUs (320(2)); required to share them.
     gpu_sharing: GpuSharingSettings | None
-    save_artifacts: StrictBool
 
     @model_validator(mode="before")
     @classmethod
     def require_explicit_profile(cls, value: object) -> object:
         if not isinstance(value, Mapping):
             return value
-        missing = set(cls.model_fields).difference(value, _EXECUTION_INVARIANT_KEYS)
+        missing = set(cls.model_fields).difference(value)
         if missing:
             raise _undeclared_settings("execution profile", missing)
         return value
@@ -5580,12 +5971,10 @@ class ExecutionSettings(FrozenConfigModel):
         return self
 
     @model_validator(mode="after")
-    def gpu_count_matches_ids(self) -> ExecutionSettings:
+    def workers_match_ids(self) -> ExecutionSettings:
         if len(set(self.gpu_ids)) != len(self.gpu_ids):
             raise ValueError("gpu_ids must be unique")
-        if self.gpu_count != len(self.gpu_ids):
-            raise ValueError("gpu_count must match gpu_ids")
-        if self.max_gpu_workers != self.gpu_count:
+        if self.max_gpu_workers != len(self.gpu_ids):
             raise ValueError("execution requires one worker budget for every selected GPU")
         return self
 
@@ -5599,7 +5988,6 @@ def _standalone_execution_placeholder() -> ExecutionSettings:
 
     return ExecutionSettings(
         gpu_ids=(0,),
-        gpu_count=1,
         max_gpu_workers=1,
         max_concurrent_requests=1,
         max_edit_rounds=1,
@@ -5609,7 +5997,6 @@ def _standalone_execution_placeholder() -> ExecutionSettings:
         allow_warm_pool=False,
         warm_pool=None,
         gpu_sharing=None,
-        save_artifacts=True,
     )
 
 
@@ -5636,7 +6023,6 @@ class CorrectionServiceSettings(FrozenConfigModel):
     development_actor_id: str | None = Field(default=None, min_length=1, max_length=128)
     # The single job owner a valid inbound key authenticates (R2 WP12-A1).
     gateway_actor_id: str | None = Field(min_length=1, max_length=128)
-    server_workers: Literal[1]
     server_backlog: StrictInt = Field(ge=16, le=65_535)
     keep_alive_timeout_seconds: StrictInt = Field(ge=1, le=300)
     graceful_shutdown_seconds: StrictFloat = Field(gt=0.0, le=600.0)
@@ -5738,7 +6124,21 @@ class CorrectionStoreSettings(SqliteSettings):
     max_transaction_records: StrictInt = Field(gt=0, le=100_000)
     max_recovery_jobs: StrictInt = Field(gt=0, le=100_000)
     retention_seconds: StrictInt = Field(ge=0, le=31_536_000)
-    recovery_policy: Literal["pause_incomplete"]
+    # Safety-bound, not a profile key: on restart an interrupted job is never re-dispatched;
+    # CorrectionJobStore.recover_interrupted settles it fail-closed.
+
+    @field_validator("max_transaction_records")
+    @classmethod
+    def _transaction_records_cover_a_deliverable(cls, value: int) -> int:
+        # Safety-bound integrity minimum, not a deployment choice: a job's state change, its
+        # event and its image deliverable commit in one transaction (three records), so a
+        # smaller bound could never conclude a job that has an image.
+        if value < 3:
+            raise ValueError(
+                "max_transaction_records must be at least 3: a state change, its event and "
+                "its deliverable record are written in one transaction"
+            )
+        return value
 
 
 AddPlacementMode = Literal["boxes", "editor_placed"]
@@ -6350,9 +6750,12 @@ class CorrectionPreservationSettings(FrozenConfigModel):
     profile cannot omit a composite setting; they are null for ``native_only``.
 
     ``max_feather_pixel_passes`` bounds the CPU work of the inner seam band: the route's
-    ``inner_feather_px`` times its technical ``max_image_pixels`` must not exceed it. One
+    ``inner_feather_px + 2 * mask_dilation_px`` times its technical ``max_image_pixels``
+    must not exceed it. One
     pass costs about 17 ns per pixel on the development host (N035); the composite also
-    stops at cancellation or the candidate deadline inside the loop.
+    stops at cancellation or the candidate deadline inside the loop. Each request is
+    checked again on its own pixels before the editor call and in the composite
+    (``composite_feather_budget_exceeded``, refused, never a narrower band).
 
     ``candidate_color_metadata`` declares the colour metadata of the route's raw
     candidates (R2 WP12-A0 P3-A; PM decision pending user review). ``untagged`` means
@@ -6425,8 +6828,8 @@ class CorrectionCloudBudgetSettings(FrozenConfigModel):
     # (``transport_retries`` of the Gemini editor, planner and diagnostic blocks).
     max_planner_logical_calls: StrictInt = Field(ge=1)
     max_editor_logical_calls: StrictInt = Field(ge=1)
-    # Safety-bound: a retry after an ambiguous outcome (timeout, lost connection) could pay twice.
-    retry_ambiguous_outcomes: Literal[False]
+    # Safety-bound, not a profile key: an ambiguous outcome (timeout, lost connection) is never
+    # retried, because a retry could pay twice (candidate_settings_from_runtime passes false).
 
     @model_validator(mode="before")
     @classmethod
@@ -6871,6 +7274,11 @@ class GenerationRetrievalSettings(FrozenConfigModel):
     names the letter-script families the surface gate admits, from its closed allowlist
     (the families the local embedding tokenizers cover). Only Latin and CJK have lexical
     negation cue lists; the other scripts rely on the planner ledger alone (decision 282g).
+
+    ``name_numerals`` (P3, decision 355): ``record_match`` lets an ASCII digit run the
+    ledger and the gate's name veto prove part of a name ("Landmark 81") reach the
+    knowledge service with a ``name-key-v1`` key, kept only when an approved label or alias
+    has that exact key (else capped); ``refuse`` keeps every digit a numeral refusal.
     """
 
     mode: Literal["off", "auto"]
@@ -6910,6 +7318,7 @@ class GenerationRetrievalSettings(FrozenConfigModel):
         ],
         ...,
     ] = Field(min_length=1, max_length=22)
+    name_numerals: Literal["record_match", "refuse"]
     knowledge: GenerationRetrievalKnowledgeSettings | None
     # R3-REF-VERIFY: applies whenever retrieval runs (``mode`` auto).
     reference_verification: GenerationReferenceVerificationSettings
@@ -7019,6 +7428,12 @@ class GenerationAcceptanceSettings(FrozenConfigModel):
     most ``selection_deadline_seconds`` and then takes the top-ranked candidate with
     ``selection_status: deadline_default`` (decision 237 (b)). Neither changes a verdict.
     No request can override the mode (``generation_acceptance.resolve_selection``).
+
+    ``identity_without_reference`` (P4, decision 355): ``cap`` ends a job whose trusted
+    ledger holds an in-scope IDENTITY requirement with no approved reference sent for it
+    ``completed_unverified`` (cap ``identity_unreferenced``); ``uncapped`` records nothing.
+    ``quoted_identity_exempt`` exempts an IDENTITY whose prompt text is wholly quoted (a
+    quoted name is text to render, not a look to match); it needs ``cap``.
     """
 
     identity_metric: Literal["off", "report", "gate"]
@@ -7028,6 +7443,8 @@ class GenerationAcceptanceSettings(FrozenConfigModel):
     # GEN-PIPELINE: bound the references and extra calls of one identity judgement.
     max_identity_references_per_call: StrictInt = Field(ge=1, le=64)
     max_identity_extra_calls: StrictInt = Field(ge=0, le=8)
+    identity_without_reference: Literal["cap", "uncapped"]
+    quoted_identity_exempt: StrictBool
 
     @model_validator(mode="before")
     @classmethod
@@ -7047,6 +7464,8 @@ class GenerationAcceptanceSettings(FrozenConfigModel):
             )
         if self.identity_metric == "off" and self.dino is not None:
             raise ValueError("a DINO client is ignored while identity_metric is off")
+        if self.identity_without_reference == "uncapped" and self.quoted_identity_exempt:
+            raise ValueError("quoted_identity_exempt is ignored while identities are uncapped")
         return self
 
 
@@ -7184,7 +7603,7 @@ class CorrectionSettings(FrozenConfigModel):
 
 
 ServiceProfileKind = Literal[
-    "sam3", "editor", "vlm", "knowledge", "embedding", "correction", "dino"
+    "sam3", "editor", "vlm", "knowledge", "embedding", "correction", "dino", "ocr"
 ]
 SERVICE_PROFILE_KINDS: tuple[ServiceProfileKind, ...] = (
     "sam3",
@@ -7194,14 +7613,16 @@ SERVICE_PROFILE_KINDS: tuple[ServiceProfileKind, ...] = (
     "embedding",
     "correction",
     "dino",
+    "ocr",
 )
 # Top-level keys every standalone profile may declare: identity plus common paths and
-# model-setup policy. The project has no separate logging section.
+# model-setup policy and the replica bound. The project has no separate logging section.
 STANDALONE_COMMON_SECTIONS = frozenset(
     {
         "schema_version",
         "profile",
         "service_profile",
+        "scaling",
         "paths",
         "model_setup",
         "loopback_test_security",
@@ -7209,17 +7630,18 @@ STANDALONE_COMMON_SECTIONS = frozenset(
     }
 )
 # The only service sections each standalone profile may (and must) declare. The
-# embedding service carries the whole knowledge section, because its settings live
-# there (PM decision pending user review). Correction knows every downstream only
-# through its external endpoint bindings in these sections.
+# embedding service has its own section (decision 364); knowledge reaches it through the
+# external client binding. Correction knows every downstream only through its external
+# endpoint bindings in these sections.
 STANDALONE_SECTIONS: Mapping[str, frozenset[str]] = MappingProxyType(
     {
         "sam3": frozenset({"segmentation"}),
         "editor": frozenset({"editor"}),
         "vlm": frozenset({"vision"}),
         "knowledge": frozenset({"knowledge"}),
-        "embedding": frozenset({"knowledge"}),
+        "embedding": frozenset({"embedding"}),
         "dino": frozenset({"dino"}),
+        "ocr": frozenset({"ocr"}),
         "correction": frozenset(
             {
                 "correction",
@@ -8014,6 +8436,16 @@ class GenerationPipelineSettings(GeneratorRegistrySettings):
         return self
 
 
+class ScalingSettings(FrozenConfigModel):
+    """How many processes may serve this profile (decision 371, S4).
+
+    A deployment orchestrator reads ``max_replicas``; the profile refuses a value above one
+    when the process keeps a local store (:meth:`RuntimeSettings.replication`).
+    """
+
+    max_replicas: StrictInt = Field(ge=1)
+
+
 class RuntimeSettings(FrozenConfigModel):
     schema_version: Literal["0.5"] = "0.5"
     profile: str = Field(min_length=1, max_length=128)
@@ -8054,6 +8486,12 @@ class RuntimeSettings(FrozenConfigModel):
     )
     knowledge: KnowledgeSettings | None = None
     dino: DinoSettings | None = Field(default=None, exclude_if=lambda value: value is None)
+    # R-255: the standalone embedding service section (R3-SERVICE-RESOURCES B1); omitted from
+    # dumps while absent so undeclared profile hashes stay put.
+    embedding: EmbeddingServiceSettings | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    ocr: OcrSettings | None = Field(default=None, exclude_if=lambda value: value is None)
     retrieval: RetrievalSettings = RetrievalSettings()
     policy: PolicySettings = PolicySettings(
         preservation_mode="semantic", allow_global_edit=False, allow_partial_result=False
@@ -8070,6 +8508,9 @@ class RuntimeSettings(FrozenConfigModel):
     # R2 WP9: evaluation-only Gemini diagnostic arm. ``load_runtime_settings``
     # requires every YAML profile to declare it (null or an explicit block).
     vlm_diagnostic: VlmDiagnosticSettings | None = None
+    # S4 (decision 371): ``load_runtime_settings`` requires every YAML profile to declare
+    # it; the in-memory default is the single process every service supports.
+    scaling: ScalingSettings = ScalingSettings(max_replicas=1)
 
     @model_validator(mode="before")
     @classmethod
@@ -8077,6 +8518,40 @@ class RuntimeSettings(FrozenConfigModel):
         if isinstance(value, Mapping) and "generation" in value:
             raise ValueError(LEGACY_GENERATION_MESSAGE)
         return value
+
+    def replication(self) -> Replication:
+        """The local stores this profile's process keeps; replicable only without any.
+
+        Declared from the components the profile's process owns, erring towards a store:
+        correction and generation keep their job and idempotency tables, the knowledge
+        service its store, and the correction process the project-local Claude and Gemini
+        budget ledgers of its routes. A full profile (``service_profile: null``) can serve
+        every kind, so it carries every store it configures. Other kinds only read these
+        blocks as clients.
+        """
+
+        stores: list[StoreInterface] = []
+        full = self.service_profile is None
+        correction = full or self.service_profile == "correction"
+        if correction or self.generation_pipeline is not None:
+            stores += ["JobStore", "IdempotencyStore"]
+        if self.service_profile == "knowledge" or (
+            full and self.knowledge is not None and self.knowledge.enabled
+        ):
+            stores.append("KnowledgeStore")
+        if correction and (
+            (self.claude is not None and self.claude.enabled)
+            or self.editor.gemini is not None
+            or self.requirement_planner is not None
+            or self.enabled_gemini_generators()
+        ):
+            stores.append("BudgetLedger")
+        return Replication(replicable=not stores, local_stores=tuple(stores))
+
+    @model_validator(mode="after")
+    def validate_replicas_against_local_stores(self) -> RuntimeSettings:
+        check_replicas(self.replication(), self.scaling.max_replicas)
+        return self
 
     def enabled_generation_clients(self) -> list[GenerationClientSettings]:
         """Every registered generator that is enabled, in registry order."""
@@ -8468,6 +8943,8 @@ class RuntimeSettings(FrozenConfigModel):
             raise ValueError("loopback test security excludes model acquisition and HF tokens")
         if self.knowledge is not None and self.knowledge.embedding.allow_download is True:
             raise ValueError("loopback test security excludes embedding acquisition")
+        if self.embedding is not None and self.embedding.engine.allow_download is True:
+            raise ValueError("loopback test security excludes embedding acquisition")
 
         listeners: list[object] = []
         if self.vision is not None and self.vision.service is not None:
@@ -8477,15 +8954,16 @@ class RuntimeSettings(FrozenConfigModel):
         for local in (self.editor.local, *self.editor.local_services.values()):
             if local is not None and local.service is not None:
                 listeners.append(local.service)
-        if self.knowledge is not None:
-            if self.service_profile == "knowledge":
-                listeners.append(self.knowledge.api)
-            elif self.service_profile == "embedding":
-                listeners.append(self.knowledge.embedding_service)
+        if self.knowledge is not None and self.service_profile == "knowledge":
+            listeners.append(self.knowledge.api)
+        if self.embedding is not None and self.service_profile == "embedding":
+            listeners.append(self.embedding.api)
         if self.correction is not None:
             listeners.append(self.correction.service)
         if self.dino is not None:
             listeners.append(self.dino.api)
+        if self.ocr is not None:
+            listeners.append(self.ocr.api)
         for listener in listeners:
             if not getattr(listener, "enabled", True):
                 continue
@@ -8962,6 +9440,9 @@ class RuntimeSettings(FrozenConfigModel):
         if kind == "dino":
             if self.dino is None:
                 raise ValueError("DINO service requires its explicit settings")
+        elif kind == "ocr":
+            if self.ocr is None:
+                raise ValueError("OCR service requires its explicit settings")
         elif kind == "sam3":
             if self.require_segmentation().deployment_mode != "managed_local":
                 raise ValueError("a SAM 3 service profile must own a managed segmentation")
@@ -8975,14 +9456,12 @@ class RuntimeSettings(FrozenConfigModel):
             vision = self.require_vision()
             if vision.deployment_mode != "managed_local" or vision.service is None:
                 raise ValueError("a VLM service profile must own a managed gateway")
-        elif kind in {"knowledge", "embedding"}:
+        elif kind == "embedding":
+            if self.embedding is None:
+                raise ValueError("an embedding service profile requires its embedding section")
+        elif kind == "knowledge":
             if self.knowledge is None or not self.knowledge.enabled:
-                raise ValueError(f"a {kind} service profile requires enabled knowledge")
-            if kind == "embedding" and (
-                self.knowledge.embedding.provider != "managed_local"
-                or not self.knowledge.embedding_service.enabled
-            ):
-                raise ValueError("an embedding service profile must own the managed service")
+                raise ValueError("a knowledge service profile requires enabled knowledge")
         elif kind == "correction":
             vision = self.require_vision()
             segmentation = self.require_segmentation()
@@ -9055,6 +9534,13 @@ class RuntimeSettings(FrozenConfigModel):
             raise ValueError("vision.warm_footprint exceeds the execution warm pool budgets")
         return self
 
+    def served_embedding_binding(self) -> KnowledgeEmbeddingSettings | None:
+        """The embedding binding this profile serves: its own section, else the knowledge one."""
+
+        if self.embedding is not None:
+            return self.embedding.engine
+        return None if self.knowledge is None else self.knowledge.embedding
+
     def _gpu_sharing_settings(self) -> tuple[GpuSharingSettings | None, ...]:
         values: list[GpuSharingSettings | None] = []
         if self.vision is not None:
@@ -9066,6 +9552,8 @@ class RuntimeSettings(FrozenConfigModel):
         values.extend(local.gpu_sharing for local in self.editor.local_services.values())
         if self.knowledge is not None:
             values.append(self.knowledge.embedding.gpu_sharing)
+        if self.embedding is not None:
+            values.append(self.embedding.engine.gpu_sharing)
         return tuple(values)
 
     @model_validator(mode="after")
@@ -9174,8 +9662,6 @@ class RuntimeSettings(FrozenConfigModel):
             raise ValueError("standalone correction orders editors only through Images Edit routes")
         if self.execution.max_concurrent_requests < correction.service.max_concurrent_jobs:
             raise ValueError("execution concurrency cannot undercut correction admission")
-        if not self.execution.save_artifacts:
-            raise ValueError("durable correction jobs require artifact retention")
         if self.requirement_planner is None:
             raise ValueError("correction runtime requires configured requirement planning")
         if (
@@ -9325,6 +9811,9 @@ class RuntimeSettings(FrozenConfigModel):
             if self.knowledge.embedding_service.enabled:
                 assert self.knowledge.embedding_service.port is not None
                 occupied_ports.add(self.knowledge.embedding_service.port)
+        if self.embedding is not None:
+            assert self.embedding.api.port is not None
+            occupied_ports.add(self.embedding.api.port)
         if correction.service.port in occupied_ports:
             raise ValueError("correction service port collides with another configured service")
         return self
@@ -9411,6 +9900,8 @@ class RuntimeSettings(FrozenConfigModel):
                         ("inbound", "knowledge-service-principal", principal_id),
                     )
                 )
+        if self.embedding is not None:
+            owned.append((self.embedding.api.inbound_api_key_file, ("inbound", "embedding")))
         if self.correction is not None:
             owned.append((self.correction.service.inbound_api_key_file, ("inbound", "correction")))
             references = self.correction.references
@@ -9711,6 +10202,8 @@ class RuntimeSettings(FrozenConfigModel):
                 sections.append((name, local.gpu_ids))
         if self.knowledge is not None and self.knowledge.embedding.provider == "managed_local":
             sections.append(("knowledge.embedding", self.knowledge.embedding.cuda_device_indices()))
+        if self.embedding is not None:
+            sections.append(("embedding.engine", self.embedding.engine.cuda_device_indices()))
         for name, ids in sections:
             if not host.issuperset(ids):
                 raise ValueError(
@@ -10039,13 +10532,9 @@ def loopback_test_security_identity(
 
 
 _MANAGED_PATHS: dict[str, tuple[str, frozenset[str]]] = {
-    "model_root": ("model_root", frozenset({"models"})),
     "cache_root": ("cache_root", frozenset({".cache"})),
     "temp_root": ("temp_root", frozenset({".tmp"})),
-    "wheelhouse_root": ("wheelhouse_root", frozenset({"wheelhouse"})),
-    "build_root": ("build_root", frozenset({"build"})),
     "output_root": ("output_root", frozenset({"runs"})),
-    "secret_root": ("secret_root", frozenset({".secrets"})),
 }
 
 
@@ -10204,6 +10693,33 @@ def resolve_runtime_settings(
                     project_paths.root / "models" / "n4"
                 ):
                     raise ConfigurationError("DINO snapshot must resolve inside models/n4")
+    if settings.ocr is not None:
+        # Same rule as DINO: links and junctions resolve at load time, before any worker.
+        for name, directories in (
+            ("weights_path", {"models"}),
+            ("cache_path", {".cache"}),
+            ("temp_path", {".tmp"}),
+        ):
+            value = getattr(settings.ocr, name)
+            # The VLM reader holds no weights, cache or temp tree (its fields are null).
+            if value is None:
+                continue
+            path = project_paths.resolve(value, approved_directories=directories)
+            if name == "weights_path" and not path.is_relative_to(
+                project_paths.root / "models" / "ocr"
+            ):
+                raise ConfigurationError("OCR weights must resolve inside models/ocr")
+        # The reader venv is a project-root sibling of .venv, outside the artifact directories.
+        if settings.ocr.venv_path is not None:
+            from .ocr_settings import check_resolved_venv  # ocr_settings imports this module
+
+            try:
+                check_resolved_venv(
+                    project_paths.root,
+                    project_paths.resolve(settings.ocr.venv_path, approved_directories=None),
+                )
+            except ValueError as error:
+                raise ConfigurationError(str(error)) from None
     # Reparse durable field values: model_construct and model_copy(update=...) bypass
     # Pydantic validators and cannot grant the temporary credential mode.
     if settings.loopback_test_security is not None:
@@ -10288,6 +10804,22 @@ def resolve_runtime_settings(
                 embedding.capability_evidence_path,
                 approved_directories={"configs", "runs"},
             )
+    if settings.embedding is not None:
+        service_engine = settings.embedding.engine
+        assert service_engine.snapshot_path is not None
+        assert service_engine.cache_path is not None
+        assert service_engine.temp_path is not None
+        components.update(
+            embedding_snapshot=project_paths.resolve(
+                service_engine.snapshot_path, approved_directories={"models"}
+            ),
+            embedding_cache=project_paths.resolve(
+                service_engine.cache_path, approved_directories={".cache"}
+            ),
+            embedding_temp=project_paths.resolve(
+                service_engine.temp_path, approved_directories={".tmp"}
+            ),
+        )
     if settings.claude is not None:
         credentials["claude"] = _resolve_direct_secret(project_paths, settings.claude.api_key_file)
         components.update(resolve_claude_storage(project_paths, settings.claude))
@@ -10703,6 +11235,10 @@ def load_runtime_settings(
     # development or production profile can switch it on.
     if "vlm_diagnostic" not in raw:
         raise ConfigurationError("configuration must declare vlm_diagnostic explicitly")
+    # S4 (decision 371): the replica bound is a deployment choice, never selected by omission.
+    scaling_profile = raw.get("scaling")
+    if not isinstance(scaling_profile, dict) or "max_replicas" not in scaling_profile:
+        raise ConfigurationError("configuration must declare scaling.max_replicas explicitly")
     # C2: every correction profile states whether added-object placement is configured;
     # an explicit null disables it and such additions route to review.
     if raw.get("service_profile") in {None, "correction"} and "placement_planning" not in raw:

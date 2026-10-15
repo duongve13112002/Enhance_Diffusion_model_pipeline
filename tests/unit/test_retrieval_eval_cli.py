@@ -521,10 +521,11 @@ def test_evaluate_windows_applies_non_default_stage_settings(
     rows = [json.loads(line) for line in lines.splitlines()]
     settings = report["settings"]
     assert settings["uncovered_script_negation"] == "keep_flagged"
-    # The clause scope reads the gate's skeleton hits: q4 "Nón lá trên bàn" has no mention.
+    # The clause scope reads the gate's cues: since R3-GATE-ACCENT the marked "Nón"/"bàn" of q4
+    # are no cues, so only q6 ("không" negates its only clause) has no mention.
     assert settings["negation_scope"] == "clause"
-    assert report["windows"]["mention_refusals"] == {"no_mentions": 2}
-    assert {row["query_id"] for row in rows if row["mention_refusal"]} == {"q4", "q6"}
+    assert report["windows"]["mention_refusals"] == {"no_mentions": 1}
+    assert {row["query_id"] for row in rows if row["mention_refusal"]} == {"q6"}
     assert (settings["per_channel_limit"], settings["rrf_k"]) == (1, 7)
     assert settings["rrf_channel_weights"] == {"dense": 1.0, "lexical": 0.5}
     # One concept per channel: dense ranks one, fusion at most one from each channel.

@@ -6,9 +6,7 @@ import argparse
 import asyncio
 import hashlib
 import json
-import sqlite3
 from collections.abc import Mapping
-from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Self
@@ -16,7 +14,11 @@ from uuid import uuid4
 
 from pydantic import Field, StrictBool, StrictInt, StrictStr, model_validator
 
-from image_correction.claude_call_ledger import _ERROR_HELD_STATES, _SPEND_STATES
+from image_correction.claude_call_ledger import (
+    _ERROR_HELD_STATES,
+    _SPEND_STATES,
+    read_ledger_state_counts,
+)
 from image_correction.claude_capabilities import resolve_claude_storage
 from image_correction.claude_client import ClaudeImage, ClaudeStageRequest
 from image_correction.claude_runtime import claude_stage_client_from_settings
@@ -268,20 +270,21 @@ def budget_remaining(resolved: Any) -> int:
     if settings is None:
         raise ToolError("claude_not_configured")
     path = resolve_claude_storage(resolved.project_paths, settings)["claude_call_ledger"]
-    rows: list[tuple[str, str]] = []
-    if path.exists():
-        # Opening the budget for preflight must never create or mutate a ledger.
-        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as connection:
-            rows = connection.execute("SELECT role, state FROM claude_call_reservations").fetchall()
+    # Opening the budget for preflight must never create or mutate a ledger.
+    rows = read_ledger_state_counts(path, settings.ledger)
     if any(
         role not in {"planner", "audit", "verification"}
         or state not in {*_SPEND_STATES, "api_error", "cancelled"}
         for role, state in rows
     ):
         raise ToolError("invalid_ledger_state")
-    global_spent = sum(state in _SPEND_STATES for _, state in rows)
-    role_spent = sum(role == "verification" and state in _SPEND_STATES for role, state in rows)
-    errors_held = sum(state in _ERROR_HELD_STATES for _, state in rows)
+    global_spent = sum(count for (_, state), count in rows.items() if state in _SPEND_STATES)
+    role_spent = sum(
+        count
+        for (role, state), count in rows.items()
+        if role == "verification" and state in _SPEND_STATES
+    )
+    errors_held = sum(count for (_, state), count in rows.items() if state in _ERROR_HELD_STATES)
     return int(
         max(
             0,
@@ -596,7 +599,7 @@ async def review(
             config,
             len(requests),
             remaining_probe(resolved),
-            len(requests) * (resolved.settings.claude.max_attempts_per_call - 1),
+            len(requests) * (resolved.settings.claude.attempts_per_call - 1),
         )
         settings = resolved.settings.claude
         if (
@@ -1088,12 +1091,12 @@ def main() -> int:
             )
         )
         remaining = budget_remaining(resolved)
-        # max_attempts_per_call is pinned to 1, so a call has no repair attempt to budget.
+        # Each call may retry sdk_max_retries times (attempts_per_call - 1); profiles keep 0.
         check_budget(
             config,
             planned,
             remaining,
-            planned * (resolved.settings.claude.max_attempts_per_call - 1),
+            planned * (resolved.settings.claude.attempts_per_call - 1),
         )
         if args.dry_run:
             print(

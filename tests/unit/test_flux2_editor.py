@@ -11,7 +11,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
-from typing import get_args
+from typing import Any, get_args
 
 import pytest
 from PIL import Image
@@ -356,6 +356,37 @@ def test_flux_loader_reaches_class_checks_only_after_all_pins_pass(
         _load_pinned_weellm_pipeline(backend_config(project_tmp))
 
     assert fixture.diffusers_checks == [fixture.diffusers]
+
+
+def test_flux_loader_refuses_an_uncovered_or_linked_ram_cache_before_loading(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Decision 369: the loader measures what ``cache_to_ram`` would hold and refuses a
+    # starved budget or a linked artifact before WeeLLM loads anything.
+    fixture = _PinnedLoaderFixture()
+    loads: list[dict[str, Any]] = []
+
+    class FakeWeeImageToImagePipeline:
+        @classmethod
+        def from_pretrained(cls, *_args: Any, **kwargs: Any) -> Any:
+            loads.append(kwargs)
+            raise LocalEditorError("runtime_failed", "fake load reached")
+
+    fixture.weellm.__dict__["WeeImageToImagePipeline"] = FakeWeeImageToImagePipeline
+    fixture.diffusers.__dict__["Flux2KleinPipeline"] = object
+    fixture.install(monkeypatch, diffusers_ok=True)
+    config = replace(backend_config(project_tmp), cache_to_ram=True)
+
+    with pytest.raises(LocalEditorError, match="RAM cache exceeds") as starved:
+        _load_pinned_weellm_pipeline(
+            replace(config, ram_budget_gb=1e-12), pipeline_name="Flux2KleinPipeline"
+        )
+    assert starved.value.code == "resource_limited"
+    monkeypatch.setattr(flux2_editor_module.os.path, "islink", lambda _path: True)
+    with pytest.raises(LocalEditorError, match="refuses a linked artifact path") as linked:
+        _load_pinned_weellm_pipeline(config, pipeline_name="Flux2KleinPipeline")
+    assert linked.value.code == "setup_required"
+    assert loads == []
 
 
 def test_flux_loader_rejects_weellm_imported_from_outside_its_distribution(
@@ -1254,10 +1285,14 @@ def test_backend_rejects_the_retired_private_evaluation_capability_identity(
         backend.compatibility_key(retired)
 
 
-def test_config_rejects_cache_to_ram_and_external_artifact_escape(project_tmp: Path) -> None:
+def test_config_types_cache_to_ram_and_rejects_external_artifact_escape(
+    project_tmp: Path,
+) -> None:
     config = backend_config(project_tmp)
+    # Decision 369 (Q4): true is a profile choice the loader bounds by the RAM budget.
+    assert replace(config, cache_to_ram=True).cache_to_ram is True
     with pytest.raises(ValueError, match="cache policy"):
-        replace(config, cache_to_ram=True)
+        replace(config, cache_to_ram=1)
     outside = project_tmp.parent / "outside.gguf"
     outside.write_bytes(b"outside")
     with pytest.raises(ValueError):

@@ -14,6 +14,7 @@ import importlib.util
 import json
 import math
 import re
+import shutil
 import sys
 from pathlib import Path
 from typing import Any
@@ -325,7 +326,9 @@ def test_generator_reference_cases(tmp_path: Path) -> None:
                 assert "Wikimedia Commons" in r["attribution"]
 
     key = json.loads(
-        (output_dir.parent / (output_dir.name + "_keys") / "blinding_key.json").read_text()
+        (output_dir.parent / (output_dir.name + "_keys") / "blinding_key.json").read_text(
+            encoding="utf-8"
+        )
     )
     expected_refs = {key["blind_ids"][f"e2e-{i:03d}"] for i in range(41, 51)}
     assert ref_cases_found == expected_refs, f"Expected {expected_refs}, got {ref_cases_found}"
@@ -1487,7 +1490,8 @@ def test_generator_cli_overrides_and_refusals(tmp_path: Path) -> None:
         "import pathlib,runpy,sys,image_correction; "
         f"assert pathlib.Path(image_correction.__file__).resolve().is_relative_to("
         f"pathlib.Path({str(source_root)!r})); "
-        "sys.argv=sys.argv[1:];sys.path.insert(0,str(pathlib.Path(sys.argv[0]).parent));runpy.run_path(sys.argv[0],run_name='__main__')"
+        "sys.argv=sys.argv[1:];sys.path.insert(0,str(pathlib.Path(sys.argv[0]).parent));"
+        "runpy.run_path(sys.argv[0],run_name='__main__')"
     )
     args = [
         "--manifest",
@@ -1508,15 +1512,18 @@ def test_generator_cli_overrides_and_refusals(tmp_path: Path) -> None:
     import yaml
 
     raw = yaml.safe_load(
-        (_SCRIPTS_DIR.parents[1] / "configs/evaluation/r3-e2e-collector.example.yaml").read_text()
+        (_SCRIPTS_DIR.parents[1] / "configs/evaluation/r3-e2e-collector.example.yaml").read_text(
+            encoding="utf-8"
+        )
     )
     raw["prompt_set"] = {
         "file": "E2E_PROMPTS.json",
         "expected_count": 50,
         "sha256": hashlib.sha256(env["prompts_file"].read_bytes()).hexdigest(),
     }
-    (root / "configs").mkdir()
-    (root / "configs/evaluation.yaml").write_text(yaml.safe_dump(raw))
+    # The fresh CLI process names this root as its language data root (tool_config.load_config).
+    shutil.copytree(_SCRIPTS_DIR.parents[1] / "configs/languages", root / "configs/languages")
+    (root / "configs/evaluation.yaml").write_text(yaml.safe_dump(raw), encoding="utf-8")
     args += ["--config", "configs/evaluation.yaml"]
     command = [sys.executable, "-X", "faulthandler", "-c", runner, str(_GEN_SCRIPT_PATH)]
     result = subprocess.run(
@@ -1545,6 +1552,64 @@ def test_generator_cli_overrides_and_refusals(tmp_path: Path) -> None:
         )
         assert result.returncode != 0, flag
         assert "Traceback" not in result.stderr
+
+
+def test_load_config_names_the_language_root_of_a_fresh_process(tmp_path: Path) -> None:
+    """A tool process starts without a language data root; ``load_config`` names its project's."""
+
+    import os
+    import subprocess
+
+    repository = _SCRIPTS_DIR.parents[1]
+    root = tmp_path / "project"
+    shutil.copytree(repository / "configs/languages", root / "configs/languages")
+    (root / "configs/empty.yaml").write_text("{}\n", encoding="utf-8")
+    probe = (
+        "import pathlib, sys\n"
+        "from image_correction.language_tables import (\n"
+        "    language_data_root, language_data_root_configured)\n"
+        "from scripts.r3_e2e.tool_config import load_config\n"
+        "root = pathlib.Path(sys.argv[1])\n"
+        "assert not language_data_root_configured()\n"
+        "try:\n"
+        "    load_config(root, 'configs/empty.yaml')\n"
+        "except ValueError:\n"
+        "    pass\n"
+        "else:\n"
+        "    raise SystemExit('an empty evaluation config must be refused')\n"
+        "assert language_data_root() == root.resolve(), language_data_root()\n"
+    )
+    process_env = {
+        **os.environ,
+        "PYTHONNOUSERSITE": "1",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONPATH": os.pathsep.join((str(repository / "src"), str(repository))),
+        "TEMP": str(tmp_path),
+        "TMP": str(tmp_path),
+    }
+    result = subprocess.run(
+        [sys.executable, "-c", probe, str(root)],
+        cwd=repository,
+        env=process_env,
+        text=True,
+        capture_output=True,
+        timeout=60,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_load_config_never_replaces_a_configured_language_root(tmp_path: Path) -> None:
+    from image_correction.language_tables import language_data_root
+    from scripts.r3_e2e.tool_config import load_config
+
+    configured = language_data_root()
+    bare = tmp_path / "bare"
+    (bare / "configs").mkdir(parents=True)
+    (bare / "configs/empty.yaml").write_text("{}\n", encoding="utf-8")
+    with pytest.raises(ValueError):
+        load_config(bare, "configs/empty.yaml")
+    assert language_data_root() == configured
 
 
 def test_output_targets_are_create_only(join_bundle: tuple) -> None:

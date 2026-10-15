@@ -102,6 +102,23 @@ def test_named_local_route_rejects_endpoint_backend_and_credential_mismatch() ->
         RuntimeSettings.model_validate(payload)
 
 
+def test_named_local_route_refuses_a_ca_bundle_the_client_would_ignore() -> None:
+    # The editor client trusts the binding's CA bundle, so a differing route copy is refused
+    # (EditorSettings.validate_project_route_ca_bundle).
+    settings = load_runtime_settings("configs/services/editor-sdxl.example.yaml", ROOT).settings
+    payload = settings.model_dump(mode="python")
+    (route,) = (
+        route
+        for route in payload["editor"]["services"].values()
+        if route["protocol"] == "project_editor_v1"
+    )
+    assert route["tls_ca_bundle_file"] == "./tls/sdxl-editor-service-ca.pem"
+    RuntimeSettings.model_validate(payload)
+    route["tls_ca_bundle_file"] = "./tls/other-ca.pem"
+    with pytest.raises(ValueError, match="CA bundle differs from its local binding"):
+        RuntimeSettings.model_validate(payload)
+
+
 @pytest.mark.parametrize("correction_enabled", [True, False])
 def test_named_local_routes_reject_duplicate_managed_service_ids(
     correction_enabled: bool,

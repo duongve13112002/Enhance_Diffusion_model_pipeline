@@ -61,6 +61,8 @@ from image_correction.qwen_prompt_tokens import (
 from .image_generation_client import AsyncImageGenerationClient
 
 MAX_CAPABILITY_EVIDENCE_BYTES = 262_144
+# Protocol-bound: the only backend extension policy the Images Edit client implements.
+OPENAI_IMAGES_EXTENSION_POLICY = "forbid"
 
 
 class ExternalServiceConfigurationError(ValueError):
@@ -287,6 +289,12 @@ def openai_images_config_from_settings(
             raise ExternalServiceConfigurationError(
                 f"OpenAI Images Edit served qualification report is stale or invalid: {error}"
             ) from None
+    if settings.backend_extension_policy != OPENAI_IMAGES_EXTENSION_POLICY:
+        # Protocol-bound wire marker: this client sends no backend extension beyond the declared
+        # extension_fields, so a binding written for another extension policy is refused.
+        raise ExternalServiceConfigurationError(
+            "OpenAI Images Edit binding names a backend extension policy this client lacks"
+        )
     fixed_size = None
     if settings.fixed_output_width is not None:
         assert settings.fixed_output_height is not None

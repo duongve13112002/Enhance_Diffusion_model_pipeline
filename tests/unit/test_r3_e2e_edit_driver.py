@@ -697,6 +697,8 @@ def test_a_plan_runs_only_on_its_own_kind_of_service(tmp_path: Path) -> None:
                 "generator_id": None,
                 "seed": None,
                 "allow_cloud": False,
+                "aspect_ratio": None,
+                "size": None,
             }
         ],
     }

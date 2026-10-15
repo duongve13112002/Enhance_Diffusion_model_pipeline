@@ -27,6 +27,7 @@ from tests.support.source_root import source_root
 REPOSITORY = Path(__file__).resolve().parents[2]
 FINDINGS_NOTE = REPOSITORY / "docs" / "note" / "R3-config-effect-findings.md"
 DECISIONS_INDEX = REPOSITORY / "tasks" / "DECISIONS_INDEX.md"
+DECISIONS_ARCHIVE = REPOSITORY / "tasks" / "archive"
 DEFECT_TASK_PATTERN = re.compile(r"^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+$")
 MIN_REASON_LENGTH = 20
 GATE_SITE_KINDS = ("validator", "config-internal", "tool")
@@ -115,13 +116,11 @@ def _is_pin(analysis: Analysis, key: scan.KeyRef) -> bool:
 
 
 def _undecided(numbers: list[str]) -> list[str]:
-    """Decision numbers that are rows of neither ``tasks/DECISIONS_INDEX.md`` nor its archives."""
+    """Decision numbers that are rows of neither ``tasks/DECISIONS_INDEX.md`` nor the verbatim
+    archive of its closed ranges (``tasks/archive/DECISIONS_INDEX-*.md``, token economy)."""
 
-    records = [
-        DECISIONS_INDEX,
-        *sorted((DECISIONS_INDEX.parent / "archive").glob("DECISIONS_INDEX-*.md")),
-    ]
-    index_text = "\n".join(path.read_text(encoding="utf-8") for path in records)
+    sources = [DECISIONS_INDEX, *sorted(DECISIONS_ARCHIVE.glob("DECISIONS_INDEX-*.md"))]
+    index_text = "\n".join(path.read_text(encoding="utf-8") for path in sources)
     return [
         number for number in numbers if not re.search(rf"^\| {number} \|", index_text, re.MULTILINE)
     ]
@@ -242,6 +241,24 @@ def test_documented_unused_rows_cite_a_recorded_decision() -> None:
     assert not missing, "\n".join(missing)
 
 
+# Loader roots (``EXTRA_ROOTS``): a schema marker of a root document is consumed by the loader that
+# validates the document, so that loader may stand for the function using the marker (R2-2).
+ROOT_DOCUMENTS = frozenset(f"{module}.{name}" for _, module, name in allow.EXTRA_ROOTS)
+
+
+def _validates(node: ast.AST, owner: str) -> bool:
+    """Whether ``node`` calls ``<owner>.model_validate*`` (the loader of a root document)."""
+
+    return any(
+        isinstance(call, ast.Call)
+        and isinstance(call.func, ast.Attribute)
+        and call.func.attr.startswith("model_validate")
+        and isinstance(call.func.value, ast.Name)
+        and call.func.value.id == owner
+        for call in ast.walk(node)
+    )
+
+
 def test_schema_pinned_rows_cite_decisions_and_a_function_using_the_marker(
     analysis: Analysis,
 ) -> None:
@@ -264,7 +281,9 @@ def test_schema_pinned_rows_cite_decisions_and_a_function_using_the_marker(
         node = scan.find_function(analysis.index, module, target) if module else None
         if module is None or node is None:
             problems.append(f"{row.key}: {file}|{target} names no function")
-        elif not scan.mentions_token(module, node, row.key.rpartition(".")[2]):
+        elif not scan.mentions_token(module, node, row.key.rpartition(".")[2]) and not (
+            key.owner in ROOT_DOCUMENTS and _validates(node, key.owner.rpartition(".")[2])
+        ):
             problems.append(f"{row.key}: {file}:{target} never mentions the field")
     assert not problems, "\n".join(problems)
 
@@ -361,20 +380,9 @@ def test_tool_consumers_exist_and_read_the_field(analysis: Analysis) -> None:
             elif not row.evidence:
                 problems.append(f"{row.key}: the scan sees no tool read in {relative}")
             else:
-                # By-name read in a config function that only this tool module calls.
-                file, _, function = row.evidence.partition("|")
-                owner_module = scan.module_for_file(analysis.index, file)
-                node = (
-                    scan.find_function(analysis.index, owner_module, function)
-                    if owner_module is not None
-                    else None
-                )
-                if owner_module is None or node is None or key is None:
-                    problems.append(f"{row.key}: evidence {row.evidence!r} names no function")
-                elif not scan.reads_field_by_name(owner_module, node, field_name, (owner_module,)):
-                    problems.append(f"{row.key}: {row.evidence} does not read {field_name!r}")
-                elif function.rpartition(".")[2] not in path.read_text(encoding="utf-8"):
-                    problems.append(f"{row.key}: {relative} never calls {function}")
+                problems.extend(_by_name_tool_read(analysis, row, path, relative))
+        elif "|" in row.evidence:
+            problems.extend(_by_name_tool_read(analysis, row, path, relative))
         elif row.evidence:
             # Read through a component that ``resolve_runtime_settings`` stores under this name.
             config_module = analysis.index.modules["image_correction.config"]
@@ -385,6 +393,28 @@ def test_tool_consumers_exist_and_read_the_field(analysis: Analysis) -> None:
         elif not re.search(rf"(?:\.|\[['\"]){re.escape(field_name)}\b", path.read_text("utf-8")):
             problems.append(f"{row.key}: {relative} never reads {field_name}")
     assert not problems, "\n".join(problems)
+
+
+def _by_name_tool_read(
+    analysis: Analysis, row: allow.Exemption, path: Path, relative: str
+) -> list[str]:
+    """A by-name read in a config function (``file|function``) that only the tool calls."""
+
+    field_name = row.key.rpartition(".")[2]
+    file, _, function = row.evidence.partition("|")
+    owner_module = scan.module_for_file(analysis.index, file)
+    node = (
+        scan.find_function(analysis.index, owner_module, function)
+        if owner_module is not None
+        else None
+    )
+    if owner_module is None or node is None or row.key not in analysis.by_ident:
+        return [f"{row.key}: evidence {row.evidence!r} names no function"]
+    if not scan.reads_field_by_name(owner_module, node, field_name, (owner_module,)):
+        return [f"{row.key}: {row.evidence} does not read {field_name!r}"]
+    if function.rpartition(".")[2] not in path.read_text(encoding="utf-8"):
+        return [f"{row.key}: {relative} never calls {function}"]
+    return []
 
 
 def test_evidence_identity_rows_name_a_function_that_mentions_the_key(
@@ -576,6 +606,22 @@ def test_every_validated_model_is_a_scanned_root_or_a_skipped_root(analysis: Ana
     assert not unused, f"skipped roots that no src model matches: {unused}"
 
 
+def test_whole_module_skipped_roots_name_only_non_runtime_modules(analysis: Analysis) -> None:
+    """R2-1: a runtime module's records are reviewed one class at a time, never wholesale."""
+
+    problems = []
+    for name, _ in allow.SKIPPED_ROOTS:
+        if "(" in name:
+            continue
+        module = f"image_correction.{name}"
+        if module in analysis.index.modules:
+            if module in analysis.classes.runtime:
+                problems.append(f"{name}: runtime module skipped wholesale; list its classes")
+        elif module.rpartition(".")[0] not in analysis.index.modules:
+            problems.append(f"{name}: names neither a module nor a module.Class")
+    assert not problems, "\n".join(problems)
+
+
 def test_extra_roots_are_validated_by_a_discovered_loader(analysis: Analysis) -> None:
     found = modules.discover_validated_classes(analysis.index)
     for _label, module_name, class_name in allow.EXTRA_ROOTS:
@@ -621,6 +667,10 @@ def test_resolved_entries_are_read_by_a_runtime_consumer(analysis: Analysis) -> 
         if not any(
             site.function == "resolve_runtime_settings" and site.module == config_module.name
             for site in analysis.verdicts[key].sites
+        ) and not (
+            # By name: a getattr over the owner whose module-level name table lists the field.
+            key.owner == "image_correction.config.PathSettings"
+            and scan.reads_field_by_name(config_module, resolver, key.field)
         ):
             problems.append(f"{ident}: resolve_runtime_settings does not read it")
         if entry and not _names_entry(config_module, entry):
@@ -650,6 +700,38 @@ def test_skipped_roots_are_explained() -> None:
     for name, reason in allow.SKIPPED_ROOTS:
         assert name.strip()
         assert len(reason.strip()) >= MIN_REASON_LENGTH, name
+
+
+def test_deferrals_are_effective_recorded_and_still_pending(analysis: Analysis) -> None:
+    note = FINDINGS_NOTE.read_text(encoding="utf-8").splitlines()
+    source = source_root() / "image_correction"
+    problems = []
+    for row in allow.DEFERRALS:
+        key = analysis.by_ident.get(row.key)
+        if key is None or not analysis.verdicts[key].effective:
+            problems.append(
+                f"{row.key}: not an effective key (an ignored key is an EXEMPTIONS row)"
+            )
+        if not DEFECT_TASK_PATTERN.match(row.task):
+            problems.append(f"{row.key}: deferral needs a task id, got {row.task!r}")
+        if not row.decision.isdigit() or _undecided([row.decision]):
+            problems.append(f"{row.key}: decision {row.decision!r} is not in the index")
+        if len(row.reason.strip()) < MIN_REASON_LENGTH:
+            problems.append(f"{row.key}: reason missing or too short")
+        file, _, token = row.site.partition("|")
+        path = source / file
+        if not file or not token or not path.is_file():
+            problems.append(f"{row.key}: site {row.site!r} is not file|token in src")
+        elif token not in path.read_text(encoding="utf-8"):
+            problems.append(f"{row.key}: {token} left {file}; the deferral landed, remove the row")
+        cited = [
+            line
+            for line in note
+            if f"`{row.key}`" in line and "deferred" in line.lower() and file in line
+        ]
+        if not cited or not LOCATION_PATTERN.search(cited[0]):
+            problems.append(f"{row.key}: the findings note does not cite it as deferred at {file}")
+    assert not problems, "\n".join(problems)
 
 
 def test_findings_note_lists_every_known_defect_with_a_location(analysis: Analysis) -> None:

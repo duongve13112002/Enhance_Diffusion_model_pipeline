@@ -221,9 +221,9 @@ async def test_approved_pixel_alias_not_stored_twice(tmp_path):
     assert report["total_images"] == 1
     assert not list((tmp_path / cfg.collector.output_directory).glob("*/image.png"))
     manifest = json.loads(
-        (
-            tmp_path / cfg.review.approved_directory / next(iter(assets)) / "manifest.json"
-        ).read_text()
+        (tmp_path / cfg.review.approved_directory / next(iter(assets)) / "manifest.json").read_text(
+            encoding="utf-8"
+        )
     )
     assert "other-concept" not in manifest["prompt_ids_requested"]
     assert report["concepts"][0]["approved_cache_matches"][0]["requires_concept_review"] is True
@@ -294,9 +294,9 @@ async def test_sample_is_not_replenished_on_resume(tmp_path):
         lambda _: 1,
     )
     assert client.calls == 1
-    selected = json.loads((tmp_path / cfg.review.selection_file).read_text())
+    selected = json.loads((tmp_path / cfg.review.selection_file).read_text(encoding="utf-8"))
     selected["sample_seed"] += 1
-    (tmp_path / cfg.review.selection_file).write_text(json.dumps(selected))
+    (tmp_path / cfg.review.selection_file).write_text(json.dumps(selected), encoding="utf-8")
     with pytest.raises(ValueError, match="selection_mismatch"):
         await r.review(
             tmp_path,
@@ -346,7 +346,7 @@ def test_configured_prompts_hash_count_and_path(tmp_path):
     from scripts.r3_e2e.tool_config import PromptSetConfig, configured_prompts
 
     path = tmp_path / "prompts.json"
-    path.write_text(json.dumps(prompts(3)))
+    path.write_text(json.dumps(prompts(3)), encoding="utf-8")
     spec = PromptSetConfig(
         file="prompts.json", sha256=hashlib.sha256(path.read_bytes()).hexdigest(), expected_count=3
     )
@@ -355,7 +355,7 @@ def test_configured_prompts_hash_count_and_path(tmp_path):
         configured_prompts(tmp_path, spec.model_copy(update={"expected_count": 4}))
     with pytest.raises(ValueError, match="file_mismatch"):
         configured_prompts(tmp_path, spec, "other.json")
-    path.write_text(json.dumps(prompts(2)))
+    path.write_text(json.dumps(prompts(2)), encoding="utf-8")
     with pytest.raises(ValueError, match="hash"):
         configured_prompts(tmp_path, spec)
 

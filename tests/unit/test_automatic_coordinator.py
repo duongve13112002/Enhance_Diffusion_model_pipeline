@@ -568,7 +568,7 @@ async def test_composite_evidence_unbound_is_a_hard_refusal(
 async def test_unprovable_composite_evidence_is_a_durable_g21_hard_refusal(
     project_tmp, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """G21: a composite whose evidence cannot be proven is not delivered, even when stored."""
+    """G21: a composite whose evidence cannot be proven is never delivered; the raw candidate is."""
 
     from test_support_assembly import SOURCE
 
@@ -590,11 +590,11 @@ async def test_unprovable_composite_evidence_is_a_durable_g21_hard_refusal(
         store=store, routes=(selected,), settings=automatic_settings("sdxl")
     )
     final = await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
-    assert final.state is CorrectionJobState.FAILED
+    assert final.state is CorrectionJobState.COMPLETED_UNVERIFIED
     assert final.reason_code == "composite_evidence_unbound"
     recorded = disposition(store, job.job_id)
     assert recorded["gate_id"] == "G21" and recorded["passed_automated_checks"] is False
-    assert recorded["delivered_candidate"] is None
+    assert recorded["delivered_candidate"] is not None
     assert not {"needs_review", "awaiting_candidate_review"} & set(
         visited_states(store, job.job_id)
     )

@@ -11,6 +11,10 @@ needs a human (R-070, R-074). Every former human exit maps to exactly one outcom
   ambiguous outcome is never retried, so it can never double-dispatch.
 - ``TERMINAL``: a pre-candidate gate ends ``failed`` with a gate-specific reason.
 - ``HARD_REFUSAL``: permission, capability, rights and pixel-integrity failures stay refusals.
+  A pixel-integrity gate with ``raw_delivery`` (G15, G21) delivers the raw editor candidate of
+  the attempt that failed, labelled unverified with ``composite_not_certified`` (never the
+  composite, never a pass), when the caller names that attempt and the store can serve it;
+  otherwise it stays the refusal. Permission and rights gates never deliver (decision 376a).
 
 This module never grants authority: it only chooses among already-retained candidates and
 records why. Relation, plural, placement, final-count and protected-evidence attestations
@@ -26,7 +30,7 @@ import math
 import re
 import unicodedata
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import StrEnum
 from typing import Any, Final
@@ -40,6 +44,7 @@ from image_correction.correction_jobs import (
     CorrectionJobStoreError,
     DurableCorrectionJob,
 )
+from image_correction.deliverable_label import REASON_COMPOSITE_NOT_CERTIFIED
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, JsonDepthError, loads_bounded
 
 _LOGGER = logging.getLogger(__name__)
@@ -109,6 +114,8 @@ class AutomaticGate:
     # A deadline gate with no deliverable candidate ends TIMED_OUT with the caller's reason
     # (R-205); every other gate times out only on an already expired job deadline.
     deadline: bool = False
+    # A hard refusal that still delivers the raw candidate it names (composite gates only).
+    raw_delivery: bool = False
 
 
 def _gates(*items: AutomaticGate) -> Mapping[str, AutomaticGate]:
@@ -135,13 +142,17 @@ AUTOMATIC_GATES: Final[Mapping[str, AutomaticGate]] = _gates(
     AutomaticGate("G12", GateOutcome.UNVERIFIED_ELSE_TERMINAL, "last route unsupported"),
     AutomaticGate("G13", GateOutcome.UNVERIFIED_ELSE_TERMINAL, "cleanup failed after attempt"),
     AutomaticGate("G14", GateOutcome.UNVERIFIED_ELSE_TERMINAL, "candidate outcome ambiguous"),
-    AutomaticGate("G15", GateOutcome.HARD_REFUSAL, "composite evidence not persisted"),
+    AutomaticGate(
+        "G15", GateOutcome.HARD_REFUSAL, "composite evidence not persisted", raw_delivery=True
+    ),
     AutomaticGate("G16", GateOutcome.UNVERIFIED_ELSE_TERMINAL, "relation envelope candidate"),
     AutomaticGate("G17", GateOutcome.UNVERIFIED_ELSE_TERMINAL, "final count not attested"),
     AutomaticGate("G18", GateOutcome.UNVERIFIED_ELSE_TERMINAL, "global structure not passed"),
     AutomaticGate("G19", GateOutcome.UNVERIFIED_ELSE_TERMINAL, "global evidence unbound"),
     AutomaticGate("G20", GateOutcome.UNVERIFIED_ELSE_TERMINAL, "global pass unqualified"),
-    AutomaticGate("G21", GateOutcome.HARD_REFUSAL, "composite evidence not provable"),
+    AutomaticGate(
+        "G21", GateOutcome.HARD_REFUSAL, "composite evidence not provable", raw_delivery=True
+    ),
     AutomaticGate("G22", GateOutcome.UNVERIFIED_ELSE_TERMINAL, "candidate not auto-passable"),
     AutomaticGate("G23", GateOutcome.UNVERIFIED_ELSE_TERMINAL, "outcome not retry-safe"),
     AutomaticGate("G24", GateOutcome.UNVERIFIED_ELSE_TERMINAL, "empty reviewed mask no-op"),
@@ -788,6 +799,7 @@ def settle_automatic_exit(
     integrity_check: Callable[[CandidateAttemptRecord], bool] | None = None,
     exclude_ordinals: frozenset[int] = frozenset(),
     expected_etag: str | None = None,
+    raw_ordinal: int | None = None,
 ) -> DurableCorrectionJob:
     """Settle one former human exit of an automatic job into exactly one allowed state.
 
@@ -795,11 +807,16 @@ def settle_automatic_exit(
     job that has no deliverable candidate as TIMED_OUT. ``expected_etag`` keeps the human
     path's guard: a caller that decided on a snapshot gets a conflict, never an overwrite
     of a concurrent change. Without it the job is re-read and re-decided a bounded number
-    of times when a concurrent write wins the race.
+    of times when a concurrent write wins the race. ``raw_ordinal`` names the attempt
+    whose raw candidate a ``raw_delivery`` gate delivers instead of refusing.
     """
     gate = AUTOMATIC_GATES.get(gate_id)
     if gate is None or gate.outcome is GateOutcome.PROCEED:
         raise AutomaticReviewError("automatic gate cannot settle a job")
+    if raw_ordinal is not None and (
+        not gate.raw_delivery or type(raw_ordinal) is not int or raw_ordinal < 0
+    ):
+        raise AutomaticReviewError("only a composite gate delivers a raw candidate")
     reason_code = _reason(reason_code)
     for attempt in range(_MAX_SETTLE_ATTEMPTS):
         current = store.get_job(job_id)
@@ -820,6 +837,7 @@ def settle_automatic_exit(
                 extra_reasons=extra_reasons,
                 integrity_check=integrity_check,
                 exclude_ordinals=exclude_ordinals,
+                raw_ordinal=raw_ordinal,
             )
         except CorrectionJobConflictError:
             if expected_etag is not None or attempt == _MAX_SETTLE_ATTEMPTS - 1:
@@ -836,6 +854,7 @@ def _settle_once(
     extra_reasons: tuple[str, ...],
     integrity_check: Callable[[CandidateAttemptRecord], bool] | None,
     exclude_ordinals: frozenset[int],
+    raw_ordinal: int | None,
 ) -> DurableCorrectionJob:
     job_id = current.job_id
     reasons = _unique((reason_code, *extra_reasons))
@@ -859,21 +878,30 @@ def _settle_once(
         return cancelled
     pool: RankedPool | None = None
     best: CandidateRanking | None = None
+    # The attempt delivered, and whether it is the raw candidate of a failed composite: that
+    # delivery is not ranked (its composite is the very thing that is unproven) and carries
+    # its own reason, never a pass.
+    deliver_ordinal: int | None = None
+    raw_delivery = gate.raw_delivery and raw_ordinal is not None
     if gate.outcome is GateOutcome.UNVERIFIED_ELSE_TERMINAL:
         pool = rank_candidates(
             store, job_id, integrity_check=integrity_check, exclude_ordinals=exclude_ordinals
         )
         best = pool.best
+        deliver_ordinal = None if best is None else best.ordinal
+    elif raw_delivery:
+        deliver_ordinal = raw_ordinal
     settled: DurableCorrectionJob | None = None
     outcome = "terminal"
-    if best is not None:
+    if deliver_ordinal is not None:
         try:
             settled = store.transition(
                 job_id,
                 CorrectionJobState.COMPLETED_UNVERIFIED,
                 expected_etag=current.etag,
                 reason_code=reason_code,
-                candidate_index=best.ordinal,
+                candidate_index=deliver_ordinal,
+                uncertified_composite=raw_delivery,
             )
         except CorrectionJobStoreError:
             # A stale ETag (conflict) re-raises for the caller's bounded re-read. Any other
@@ -886,8 +914,14 @@ def _settle_once(
             best = None
             reasons = _unique((*reasons, CANDIDATE_NOT_DELIVERABLE))
         else:
+            if raw_delivery:
+                # The raw candidate is delivered unranked; its ranking is recorded only
+                # when the stored report can still be read.
+                reasons = _unique((*reasons, REASON_COMPOSITE_NOT_CERTIFIED))
+                best = _ranking_or_none(store, job_id, deliver_ordinal)
             # The unverifiable defects travel with the candidate, never as a pass.
-            reasons = _unique((*reasons, *best.defect_reasons))
+            if best is not None:
+                reasons = _unique((*reasons, *best.defect_reasons))
             outcome = "completed_unverified"
     if settled is None:
         # A deadline gate names its own timeout reason (R-205); any other non-hard-refusal
@@ -914,7 +948,11 @@ def _settle_once(
     if settled.state is CorrectionJobState.FAILED and outcome == "completed_unverified":
         # The store converted the transition (revoked automatic-reference authority).
         outcome, best = "terminal", None
-    delivered = best if settled.state is CorrectionJobState.COMPLETED_UNVERIFIED else None
+    delivered: CandidateRanking | None = None
+    if settled.state is CorrectionJobState.COMPLETED_UNVERIFIED and deliver_ordinal is not None:
+        # Every record of a delivery names the bytes the store serves, never the verified
+        # composite of an attempt whose raw candidate is the one delivered.
+        delivered = _delivery_evidence(store, job_id, deliver_ordinal, best)
     partial: dict[str, object] | None = None
     if delivered is not None and partial_result_requested(store, job_id):
         partial = partial_result_record(delivered, reasons)
@@ -939,6 +977,112 @@ def _settle_once(
         partial_result=partial,
     )
     return settled
+
+
+# Protocol-bound: the status of served bytes no verifier read (the pipeline status of the
+# attempt describes its composite, and may read ``passed_automated_checks``).
+_UNPROVEN_BYTES_STATUS: Final = CorrectionJobState.COMPLETED_UNVERIFIED.value
+
+
+def _attempt_record(
+    store: CorrectionJobStore, job_id: str, ordinal: int
+) -> CandidateAttemptRecord | None:
+    return next(
+        (item for item in store.candidates_for_job(job_id) if item.ordinal == ordinal), None
+    )
+
+
+def _ranking_or_none(
+    store: CorrectionJobStore, job_id: str, ordinal: int
+) -> CandidateRanking | None:
+    """The stored ranking of one attempt, or None when its report cannot be ranked."""
+
+    record = _attempt_record(store, job_id, ordinal)
+    if record is None:
+        return None
+    try:
+        return read_ranking(store, record)
+    except (AutomaticReviewError, CorrectionJobStoreError, OSError, ValueError, TypeError):
+        return None
+
+
+def _delivery_evidence(
+    store: CorrectionJobStore, job_id: str, ordinal: int, ranking: CandidateRanking | None
+) -> CandidateRanking | None:
+    """The delivered-candidate evidence of a settled job, bound to its DELIVERABLE record.
+
+    A job with no DELIVERABLE record serves no image, so there is no byte claim to bind and
+    the ranking stands as recorded. A record that cannot be read leaves the served bytes
+    unproven (fail closed: the digest is absent and nothing is credited).
+    """
+    record = _attempt_record(store, job_id, ordinal)
+    try:
+        deliverable = store.current_deliverable(job_id)
+    except (CorrectionJobStoreError, OSError, ValueError, TypeError):
+        return _bound_to_served(ranking, record, None)
+    if deliverable is None:
+        return ranking
+    return _bound_to_served(ranking, record, deliverable.sha256)
+
+
+def _bound_to_served(
+    ranking: CandidateRanking | None,
+    record: CandidateAttemptRecord | None,
+    served_sha256: str | None,
+) -> CandidateRanking | None:
+    """The delivered-candidate evidence, bound to the bytes the job actually serves.
+
+    A ranking names the verified artifact of its attempt (the composite final when there is
+    one). When the served bytes differ (the raw editor candidate of an uncertified or failed
+    composite), nothing the verifier said about the composite transfers: the digest becomes
+    the served one, the status is the unverified one (the attempt's own may read a pass),
+    no requirement counts as satisfied, the verifier relation is dropped (an untrusted
+    record never lists verified ids) and the unmeasured drift ranks last.
+    Violations stay as recorded: they only withhold credit. Without a ranking, the minimal
+    record names the attempt and the served digest and claims nothing verified.
+    """
+    if ranking is None:
+        if record is None:
+            return None
+        return CandidateRanking(
+            ordinal=record.ordinal,
+            service_id=record.service_id,
+            pipeline_status=_UNPROVEN_BYTES_STATUS,
+            requirements_total=0,
+            requirements_satisfied=0,
+            requirements_violated=0,
+            requirements_unverifiable=0,
+            mandatory_total=0,
+            mandatory_satisfied=0,
+            mandatory_violated=0,
+            mandatory_unverifiable=0,
+            preservation_failed=0,
+            mandatory_preservation_failed=0,
+            preservation_unverifiable=0,
+            outside_support_change_ratio=None,
+            candidate_sha256=served_sha256,
+            result_artifact_id=record.result_artifact_id,
+            result_sha256=record.result_sha256,
+            violated_requirement_ids=(),
+            failed_preservation_ids=(),
+            verifier=None,
+        )
+    if served_sha256 is not None and ranking.candidate_sha256 == served_sha256:
+        return ranking
+    return replace(
+        ranking,
+        pipeline_status=_UNPROVEN_BYTES_STATUS,
+        requirements_satisfied=0,
+        requirements_unverifiable=ranking.requirements_unverifiable
+        + ranking.requirements_satisfied,
+        mandatory_satisfied=0,
+        mandatory_unverifiable=ranking.mandatory_unverifiable + ranking.mandatory_satisfied,
+        outside_support_change_ratio=None,
+        candidate_sha256=served_sha256,
+        verifier=None,
+        satisfied_requirement_ids=(),
+        unmet_requirement_ids=ranking.unmet_requirement_ids + ranking.satisfied_requirement_ids,
+    )
 
 
 def record_automatic_pass(

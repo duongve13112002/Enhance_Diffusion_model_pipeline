@@ -36,7 +36,8 @@ from tests.unit.test_qwen_service import vlm_selection_payload
 
 GIB = 1 << 30
 HOST_SET = (
-    "schema_version: '0.1'\nhost_id: h\nlease_directory: ./.tmp/leases\nmembers:\n"
+    "schema_version: host-resources/1\nlease_directory: ./.tmp/leases\n"
+    "gpus:\n- {id: 0, vram_total_bytes: 8589934592}\nmembers:\n"
     "- {profile: ./configs/a.yaml, kind: sam3, service_id: null}\n"
 )
 SHARING = {
@@ -123,7 +124,6 @@ def _shared(grace: float = 30, **pool: Any) -> tuple[dict[str, Any], dict[str, A
 
     execution = {
         "gpu_ids": (0, 1),
-        "gpu_count": 2,
         "max_gpu_workers": 2,
         "resource_residency": "warm_pool",
         "idle_grace_seconds": grace,
@@ -353,7 +353,6 @@ def test_a_stopped_unpooled_vlm_withdraws_its_lease_protocol_declaration(
     execution, vision = _shared()
     execution = {
         "gpu_ids": execution["gpu_ids"],
-        "gpu_count": 2,
         "max_gpu_workers": 2,
     }
     vision = {**vision, "warm_footprint": None}

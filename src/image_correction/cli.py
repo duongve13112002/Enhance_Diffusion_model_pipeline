@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 
 from .config import (
+    OFFLINE_ARTIFACT_LOADING,
     SAM3_ARTIFACT_MANIFEST_PATH,
     SAM3_ARTIFACT_MANIFEST_SHA256,
     SAM3_MODEL_SNAPSHOT_PATH,
@@ -78,7 +79,7 @@ from .flux2_service_concurrency_smoke import (
 from .flux2_smoke import Flux2QualificationError, run_flux2_live_qualification
 from .knowledge_runtime import (
     KnowledgeRuntimeConfigurationError,
-    assemble_knowledge_runtime_settings,
+    assemble_embedding_service_settings,
 )
 from .knowledge_server import TrustedGatewayIntegrationRequiredError, serve_curator_service
 from .language_tables import configure_language_data_root_if_present
@@ -655,11 +656,11 @@ _EMBEDDING_FAMILY_ENVIRONMENTS: dict[str, str] = {
 def _require_embedding_environment(resolved: ResolvedRuntimeSettings) -> None:
     """Require the environment of the configured embedding family."""
 
-    knowledge = resolved.settings.knowledge
-    if knowledge is None:
+    binding = resolved.settings.served_embedding_binding()
+    if binding is None:
         _require_project_environment(resolved)
         return
-    directory = _EMBEDDING_FAMILY_ENVIRONMENTS.get(knowledge.embedding.family)
+    directory = _EMBEDDING_FAMILY_ENVIRONMENTS.get(binding.family)
     if directory is None:
         raise ConfigurationError("embedding family has no approved environment")
     if directory == ".venv":
@@ -940,7 +941,7 @@ def _sam3_bootstrap(args: argparse.Namespace) -> int:
                 "sam3": {
                     "manifest_sha256": artifact_set.manifest_sha256,
                     "acquired": artifact_set.downloaded,
-                    "offline_only_startup": segmentation.offline_only_startup,
+                    "offline_only_startup": OFFLINE_ARTIFACT_LOADING["offline_only_startup"],
                 },
                 "credential_mode": authentication.value,
                 "secrets_exposed": False,
@@ -958,10 +959,7 @@ def _embedding_bootstrap(args: argparse.Namespace) -> int:
         resolved = load_runtime_settings(args.config, args.project_root)
         _require_embedding_environment(resolved)
         setup = resolved.settings.require_model_setup() if args.download else None
-        knowledge = assemble_knowledge_runtime_settings(resolved)
-        managed = knowledge.managed_embedding
-        if managed is None:
-            raise ConfigurationError("external embedding services do not own local artifacts")
+        managed, _api = assemble_embedding_service_settings(resolved)
         if setup is not None and not (setup.download_missing and setup.allow_network):
             raise ConfigurationError("selected config does not authorize artifact download")
         if args.use_hf_token and not args.download:
@@ -2304,9 +2302,8 @@ def main(
 
         try:
             resolved = load_runtime_settings(args.config, args.project_root)
-            managed = assemble_knowledge_runtime_settings(resolved).managed_embedding
-            if managed is not None:
-                initialize_owned_torch_precision((managed.allow_tf32,), "cli")
+            managed, _api = assemble_embedding_service_settings(resolved)
+            initialize_owned_torch_precision((managed.allow_tf32,), "cli")
         except (
             ConfigurationError,
             KnowledgeRuntimeConfigurationError,

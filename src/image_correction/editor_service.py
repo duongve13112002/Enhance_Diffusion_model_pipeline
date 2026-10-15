@@ -260,6 +260,9 @@ class EditorWarmPolicy:
     worker_cpu_threads: int
     shared_gpu_residency: Literal["refuse", "allow"]
     contention_poll_seconds: float | None
+    # The user approval that permits residency, reported in the status evidence (decision 369).
+    approval_decision: str
+    profile_label: str
     # Lease labels of the other services on the host; ``None`` when the profile names no
     # host service set, which leaves a shared GPU unprovable and so never warm.
     peer_labels: tuple[str, ...] | None = None
@@ -273,6 +276,10 @@ class EditorWarmPolicy:
         )
         if any(type(value) is not int or value < 1 for value in integers):
             raise ValueError("editor warm-pool integer budgets must be positive")
+        if not all(
+            type(value) is str and value for value in (self.approval_decision, self.profile_label)
+        ):
+            raise ValueError("editor warm-pool approval must name its decision and profile")
         if self.vram_budget_bytes is not None and (
             type(self.vram_budget_bytes) is not int or self.vram_budget_bytes < 1
         ):
@@ -742,6 +749,9 @@ class EditorManagedService:
         policy = self._warm_policy
         return {
             "mode": "unload_when_idle" if policy is None else "warm_pool",
+            "approval": None
+            if policy is None
+            else {"decision": policy.approval_decision, "profile_label": policy.profile_label},
             "warm_slots": sorted(self._warm),
             "refusals": dict(sorted(self._warm_refusals.items())),
             "evictions": dict(sorted(self._warm_evictions.items())),
@@ -1241,6 +1251,8 @@ def _warm_policy_from_settings(resolved: object, settings: Any) -> EditorWarmPol
         worker_cpu_threads=settings.worker_cpu_threads,
         shared_gpu_residency=pool.shared_gpu_residency,
         contention_poll_seconds=pool.contention_poll_seconds,
+        approval_decision=pool.approval_decision,
+        profile_label=pool.profile_label,
         peer_labels=peer_lease_labels(
             resolved.project_paths.root,  # type: ignore[attr-defined]
             settings.gpu_sharing,

@@ -1155,6 +1155,42 @@ def test_accepted_reference_bytes_and_visual_guide_are_bound() -> None:
     assert "all properties not explicitly allowed" in bound.do_not_transfer
 
 
+def test_the_request_reference_budget_refuses_a_plan_above_it_and_never_trims() -> None:
+    # CorrectionPolicy.max_reference_images (from generation_pipeline.correction for a
+    # generate-then-correct job) narrows the route's 4: one reference over it is refused.
+    capabilities = _capabilities(MaskTransport.VISUAL_HINT, ReferenceSupport.MULTIPLE)
+    request = _request(reference=True, capabilities=capabilities)
+    assert request.evidence is not None
+    request = replace(
+        request,
+        evidence=replace(
+            request.evidence,
+            reference_bindings=(_reference_binding(BindingDecision.ACCEPTED),),
+            reference_images={
+                "ref1": ReferenceImageEvidence("ref1", "reference-image-1", _png((80, 90, 100)))
+            },
+        ),
+    )
+    for budget, status in ((0, SupportStatus.UNSUPPORTED), (1, SupportStatus.READY)):
+        executor = SamExecutor((_mask((1, 1, 7, 7)),))
+        policy = request.policy.model_copy(update={"max_reference_images": budget})
+        # The evidence binds the policy digest: rebind it, the reviewed plan stays the same.
+        assert request.evidence is not None
+        evidence = replace(request.evidence, policy_sha256=assembly_module.policy_sha256(policy))
+        rebound = replace(request, policy=policy, evidence=evidence)
+        work = assemble_correction_pipeline_input(
+            _approved(rebound, executor),
+            sam_executor=executor,
+            preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        )
+        assert work.support_status is status, work.support_reason_code
+        if budget == 0:
+            assert work.support_reason_code == "reference_limit_exceeded"
+            assert work.edit_request is None
+        else:
+            assert work.edit_request is not None and len(work.edit_request.references) == 1
+
+
 def test_fixed_output_canvas_keeps_source_sized_visual_support() -> None:
     capabilities = _capabilities(MaskTransport.VISUAL_HINT).model_copy(
         update={"canvas_modes": frozenset({CanvasMode.FIXED_SIZE})}

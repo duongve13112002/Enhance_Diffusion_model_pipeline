@@ -114,6 +114,9 @@ def test_policy_defaults_do_not_grant_cloud_or_edit_expansion() -> None:
     assert policy.allow_global_edit is False
     assert policy.reference_asset_paste is False
     assert policy.generated_region_reinsert is False
+    for name in ("reference_asset_paste", "generated_region_reinsert"):
+        with pytest.raises(ValidationError, match="never allowed"):
+            CorrectionPolicy.model_validate({name: True})
 
 
 def test_wire_version_and_sha_are_strict() -> None:

@@ -22,6 +22,15 @@ _SEPARATE_ENVIRONMENT_FILES = frozenset(
 )
 
 
+# R3-OCR-READERS (decision 364): each reader runs in its own venv with a runtime that
+# conflicts with the shared .venv (Surya needs transformers 4.57.6 and pillow<11). These
+# files are standalone, do not include requirements.txt (workers never import the
+# package) and pin each package once.
+_STANDALONE_ENVIRONMENT_FILES = frozenset(
+    {"requirements-ocr-surya.txt", "requirements-ocr-paddle.txt"}
+)
+
+
 def _pins(path: Path) -> dict[str, str]:
     pins: dict[str, str] = {}
     for line in path.read_text(encoding="utf-8").splitlines():
@@ -66,8 +75,21 @@ def _conflicts(files: list[Path]) -> list[tuple[str, str, str]]:
 def test_a_package_pinned_in_two_requirement_files_has_one_version(project_root: Path) -> None:
     files = sorted(project_root.glob("requirements*.txt"))
     assert {path.name for path in files} >= {"requirements.txt", "requirements-editor.txt"}
-    shared = [path for path in files if path.name not in _SEPARATE_ENVIRONMENT_FILES]
+    separate = _SEPARATE_ENVIRONMENT_FILES | _STANDALONE_ENVIRONMENT_FILES
+    shared = [path for path in files if path.name not in separate]
     assert _conflicts(shared) == []
+
+
+def test_a_standalone_reader_environment_pins_each_package_once(project_root: Path) -> None:
+    files = {path.name for path in project_root.glob("requirements*.txt")}
+    assert files >= _STANDALONE_ENVIRONMENT_FILES
+    for name in sorted(_STANDALONE_ENVIRONMENT_FILES):
+        path = project_root / name
+        closure = _include_closure(path)
+        assert closure == [path.resolve()], f"{name} must not include another file"
+        lines = [_PIN.match(line.strip()) for line in path.read_text("utf-8").splitlines()]
+        names = [re.sub(r"[-_.]+", "-", m.group(1)).lower() for m in lines if m]
+        assert len(names) == len(set(names)), name
 
 
 def test_a_separate_environment_pins_one_version_in_its_own_closure(

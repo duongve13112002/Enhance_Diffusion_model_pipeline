@@ -1003,6 +1003,31 @@ class ClaudeCallLedger:
         await run_non_abandonable_thread(self.settle, reservation, state, receipt)
 
 
+def read_ledger_state_counts(
+    path: Path, settings: ClaudeLedgerSettings
+) -> dict[tuple[str, str], int]:
+    """Read-only ``(role, state) -> rows`` of the ledger file at ``path``; empty when absent.
+
+    Operator preflights and measurements use this instead of opening SQLite themselves: the
+    qualified driver of the profile's policy is the only import chokepoint, and the file is
+    opened with ``mode=ro`` so a read never creates or mutates a ledger. The driver policy
+    and the busy timeout are the profile's own ledger settings.
+    """
+
+    if not path.exists():
+        return {}
+    driver = SqliteDriver(settings.sqlite_policy())
+    with closing(
+        driver.connect(
+            f"{path.as_uri()}?mode=ro", uri=True, timeout=settings.busy_timeout_ms / 1000
+        )
+    ) as connection:
+        rows = connection.execute(
+            "SELECT role, state, COUNT(*) FROM claude_call_reservations GROUP BY role, state"
+        ).fetchall()
+    return {(str(role), str(state)): int(total) for role, state, total in rows}
+
+
 def _receipt_record(receipt_json: object) -> dict[str, object] | None:
     """The stored receipt as an object, or ``None`` when it is absent, malformed or too deep."""
 

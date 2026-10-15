@@ -84,11 +84,12 @@ operator/curator (HTTPS + key)
   orders one is refused at composition, before any store opens
   (`correction_production._MANAGED_LOCAL_EDITOR_BACKENDS` /
   `_CORRECTION_ROUTE_PROTOCOLS`).
-- **Knowledge and embedding.** The knowledge curator API reaches its
-  embedding backend either in-process (`managed_local`, single host) or over
-  HTTPS as an `openai_embeddings`-protocol client to a standalone
-  `embedding-serve` process (`knowledge.embedding` bound to
-  `knowledge.embedding_service` on the other host).
+- **Knowledge and embedding.** The knowledge curator API no longer hosts a
+  managed embedding model in-process (decision 364(3)); it reaches the backend
+  over HTTPS as an `openai_embeddings`-protocol client to a standalone
+  `embedding-serve` process on the other host. The embedding service has its own
+  `embedding` section (`engine` plus `api`) and `resources` block, and
+  `knowledge.embedding` is an external binding to it.
 - **Protocol versions in play:** `X-SAM3-Contract-Version` (SAM), the
   OpenAI SDK's own versioning for `POST /v1/images/edits` (recorded per route
   as `protocol_revision`, for example `openai-3.13.0`), the WP10
@@ -116,7 +117,7 @@ one host-set example in [`configs/hosts/`](../configs/hosts/):
 | `sam3.example.yaml` | SAM 3 | `sam3-serve` | `dedicated`, GPU 0 |
 | `editor-sdxl.example.yaml` | SDXL editor route `sdxl-editor` | `editor-serve --service-id sdxl-editor` | `dedicated`, GPU 1 |
 | `vlm.example.yaml` | Qwen VLM gateway in front of loopback `llama-server` | `vlm-serve` | `dedicated`, GPU 2 |
-| `embedding.example.yaml` | managed Qwen3 embedding | `embedding-serve` | `dedicated`, GPU 3 |
+| `embedding.example.yaml` | managed Qwen3 embedding | `embedding-serve` | `exclusive` (`dedicated` lease), GPU 3 |
 | `knowledge.example.yaml` | knowledge curator API | `knowledge-serve` | none (reaches embedding over HTTPS) |
 | `correction.example.yaml` | correction jobs API | `correction-serve` | none (every downstream is an HTTPS endpoint) |
 
@@ -255,9 +256,9 @@ managed `vision`, managed `knowledge.embedding` on CUDA) declares a required
   standalone profile and requires `host_service_set` (a
   `configs/hosts/*.yaml` file): validation rejects a GPU claimed by another
   member, a non-member server, or a mismatched lease directory or host set.
-- **`mode: host_lease`** — the service waits up to the configured, bounded
-  `lease_timeout_seconds` (0 < value ≤ 3,600, and below the service's own
-  request/startup deadline) for its GPU(s). On timeout, each service reports
+- **`mode: host_lease`** — the service waits up to the configured
+  `lease_timeout_seconds` (finite, above 0 and below the service's own
+  request/startup deadline; no source ceiling, decision 315) for its GPU(s). On timeout, each service reports
   busy in its own existing shape: SAM 3, the editor and the VLM gateway
   return **429 `overloaded`**; embedding returns **503
   `managed_embedding_backend_unavailable`**. Development-profile timeouts:
@@ -269,13 +270,20 @@ managed `vision`, managed `knowledge.embedding` on CUDA) declares a required
   as a shared volume). The operating system releases the lock when the
   holding process exits or is killed, so a crashed holder never strands the
   GPU (a bounded wait absorbs the OS's release delay). Lease state is
-  reported in `/v1/service-info`.
+  reported in `/v1/service-info`. The lease directory must be on a local
+  filesystem; a network or cluster filesystem is refused.
+- **`resources.share: budgeted`** (DINO and OCR only, B2) — members co-reside
+  on one GPU under the `gpu-lease/3` byte ledger while their
+  `workers_per_gpu x (budget + reserve)` needs fit the GPU total declared in the
+  `host-resources/1` host file; a full GPU waits like `host_lease`. Details:
+  [`gpu-execution.md`, "Budgeted co-residency"](gpu-execution.md#sharing-gpus-between-independent-services-r2-wp12-a1).
 - **The H200 default (user decision 41):** `configs/linux-h200.yaml` uses
   `host_lease` for every GPU service (SAM 60 s, editor 120 s, VLM 60 s,
   embedding 30 s), until the real server topology is known. Switching a host
   to `dedicated` with a host set is a configuration change only.
 
 Code: [`gpu_lease.py`](../src/image_correction/gpu_lease.py),
+[`gpu_ledger.py`](../src/image_correction/gpu_ledger.py),
 [`host_service_set.py`](../src/image_correction/host_service_set.py). Docs:
 [`gpu-execution.md`, "Sharing GPUs between independent
 services"](gpu-execution.md#sharing-gpus-between-independent-services-r2-wp12-a1).
@@ -321,9 +329,12 @@ services was not made a WP12 requirement; see N036 finding 8.
 - **Within one host:** add more `configs/hosts/*.yaml` members and start
   more `editor-serve --service-id <id>` / `sam3-serve` / `vlm-serve` /
   `embedding-serve` processes, each with its own standalone profile and its
-  own `gpu_ids`/`gpu_sharing`. `dedicated` mode statically rejects two
+  own `gpu_ids`/`gpu_sharing` (for DINO, OCR and embedding: `resources.gpu_ids`
+  and `gpu_lease`; each GPU is charged `workers_per_gpu x (budget + reserve)`).
+  `dedicated` mode statically rejects two
   members claiming the same GPU; `host_lease` serializes contenders on the
-  same GPU behind a bounded wait.
+  same GPU behind a bounded wait; `budgeted` admits contenders together while
+  their budgets fit.
 - **Across hosts:** every hop between services is already an HTTPS endpoint
   plus a key plus an explicit protocol/model identity, so a downstream
   service (SAM 3, an editor, the VLM gateway, embedding) can move to another

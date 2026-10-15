@@ -1125,7 +1125,7 @@ def test_p4_listener_binds_are_refused(tmp_path: Path, kind: str, host: str, rem
             raw["editor"]["local"]["service"],
             raw["editor"]["local_services"]["sdxl"]["service"],
         ],
-        "embedding": lambda: [raw["knowledge"]["embedding_service"]],
+        "embedding": lambda: [raw["embedding"]["api"]],
         "knowledge": lambda: [raw["knowledge"]["api"]],
         "correction": lambda: [raw["correction"]["service"]],
     }[kind]()
@@ -1577,7 +1577,6 @@ def _external_editor_binding(ca: str) -> dict[str, Any]:
         tls_ca_bundle_file=ca,
         service_api_key_file=_EXTERNAL_EDITOR_KEY,
         allow_remote_endpoint=True,
-        mask_white_means_edit=True,
     )
     return binding
 

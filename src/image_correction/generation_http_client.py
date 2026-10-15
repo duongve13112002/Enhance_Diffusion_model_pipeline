@@ -19,12 +19,14 @@ the explicit remote approval and a key (decision 265); HTTP mode has no in-proce
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import ipaddress
 import json
 import math
 import re
+import secrets
 import time
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -45,8 +47,22 @@ from image_correction.config import (
     project_service_secret_loader,
     validate_knowledge_client_url,
 )
+from image_correction.deliverable_label import (
+    HEADER_REASON_CODES,
+    HEADER_SHA256,
+    HEADER_STATUS,
+    HEADER_UNMET_REQUIREMENTS,
+    LABEL_NOT_MET,
+    MAX_HEADER_UNMET_REQUIREMENTS,
+    SHA256_HEX,
+    DeliverableLabel,
+)
 from image_correction.generation_jobs import GenerationJobState
-from image_correction.generation_pipeline import GenerationPipelineError, GenerationSubmission
+from image_correction.generation_pipeline import (
+    REQUEST_IMAGE_MEDIA_TYPES,
+    GenerationPipelineError,
+    GenerationSubmission,
+)
 from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded
 from image_correction.outbound_tls import (
     client_verify,
@@ -58,7 +74,7 @@ from image_correction.secrets import LoadedSecret, SecretLoadError
 
 # Protocol-bound: the contract version a client of this build speaks; the service-info reply
 # must name it (``generation_entry.GENERATION_CONTRACT``).
-CONTRACT: Final = "generation-jobs/1"
+CONTRACT: Final = "generation-jobs/2"
 _ROUTE_PREFIX: Final = "/v1/generation/jobs"
 _SERVICE_INFO_PATH: Final = "/v1/generation/service-info"
 # Protocol-bound: the server's identifier grammars (``generation_jobs_api``).
@@ -94,8 +110,11 @@ _IDENTITY_KEYS: Final = frozenset(
         "config_sha256",
         "correction_mode",
         "correction_provider_profile_id",
+        "unsupported_fields",
     }
 )
+# Protocol-bound: the grammar of a request field name in ``unsupported_fields``.
+_FIELD_NAME: Final = re.compile(r"[a-z][a-z0-9_]{0,63}", re.ASCII)
 _TERMINAL_STATES: Final = frozenset(
     {
         GenerationJobState.COMPLETED,
@@ -108,6 +127,10 @@ _TERMINAL_STATES: Final = frozenset(
     }
 )
 _JSON: Final = frozenset({"application/json"})
+_LABEL_HEADERS: Final = tuple(
+    name.lower()
+    for name in (HEADER_STATUS, HEADER_SHA256, HEADER_REASON_CODES, HEADER_UNMET_REQUIREMENTS)
+)
 Sleep = Callable[[float], Awaitable[None]]
 Monotonic = Callable[[], float]
 
@@ -142,7 +165,7 @@ class GenerationHttpClientSettings(FrozenConfigModel):
 
     _label: ClassVar[str] = "generation service client"
 
-    contract: Literal["generation-jobs/1"]
+    contract: Literal["generation-jobs/2"]
     expected_service_id: str = Field(min_length=1, max_length=128)
     base_url: str = Field(min_length=1, max_length=2_048)
     allow_remote_endpoint: StrictBool
@@ -242,6 +265,8 @@ class ServiceIdentity:
     config_sha256: str
     correction_mode: str | None
     correction_provider_profile_id: str | None
+    # The optional request fields the service refuses by name (``<field>_unsupported``).
+    unsupported_fields: tuple[str, ...]
 
     def document(self) -> dict[str, Any]:
         return {
@@ -250,6 +275,7 @@ class ServiceIdentity:
             "config_sha256": self.config_sha256,
             "correction_mode": self.correction_mode,
             "correction_provider_profile_id": self.correction_provider_profile_id,
+            "unsupported_fields": list(self.unsupported_fields),
         }
 
 
@@ -281,6 +307,18 @@ class _Reply:
     body: bytes
     status: int
     media_type: str
+    # The ``X-Image-*`` headers of the reply (lower-case names), kept for the label binding.
+    headers: Mapping[str, str]
+
+
+@dataclass(frozen=True, slots=True)
+class RemoteDeliverable:
+    """A downloaded deliverable with the label the service sent for exactly these bytes."""
+
+    data: bytes
+    media_type: str
+    sha256: str
+    label: DeliverableLabel
 
 
 def _malformed() -> GenerationPipelineError:
@@ -390,12 +428,20 @@ def parse_service_identity(data: bytes) -> ServiceIdentity:
     for name in ("service_id", "correction_mode", "correction_provider_profile_id"):
         if payload[name] is not None and not isinstance(payload[name], str):
             raise _malformed()
+    unsupported = payload["unsupported_fields"]
+    if (
+        not isinstance(unsupported, list)
+        or not all(isinstance(name, str) and _FIELD_NAME.fullmatch(name) for name in unsupported)
+        or len(set(unsupported)) != len(unsupported)
+    ):
+        raise _malformed()
     return ServiceIdentity(
         contract=payload["contract"],
         service_id=payload["service_id"],
         config_sha256=digest,
         correction_mode=payload["correction_mode"],
         correction_provider_profile_id=payload["correction_provider_profile_id"],
+        unsupported_fields=tuple(unsupported),
     )
 
 
@@ -511,10 +557,21 @@ class HttpGenerationService:
     # --- GenerationServiceLike --------------------------------------------------------
 
     async def submit(
-        self, *, actor_id: str, idempotency_key: str, submission: GenerationSubmission
+        self,
+        *,
+        actor_id: str,
+        idempotency_key: str,
+        submission: GenerationSubmission,
+        images: Sequence[bytes] = (),
     ) -> tuple[RemoteGenerationJob, bool]:
+        """Submit a request; ``images`` are the declared images' bytes (input image first,
+        then the user references in order), sent unchanged as multipart parts."""
+
         del actor_id
         body = _encode_submission(submission)
+        content_type = "application/json"
+        if images:
+            body, content_type = _encode_multipart(submission, body, images)
         reply = await self._exchange(
             "POST",
             _ROUTE_PREFIX,
@@ -522,7 +579,7 @@ class HttpGenerationService:
             limit=self._settings.max_receipt_bytes,
             media_types=_JSON,
             content=body,
-            headers={"Content-Type": "application/json", "Idempotency-Key": idempotency_key},
+            headers={"Content-Type": content_type, "Idempotency-Key": idempotency_key},
         )
         return parse_receipt(reply.body, expected_job_id=None), reply.status == 202
 
@@ -555,8 +612,40 @@ class HttpGenerationService:
         return await self._image(f"{_ROUTE_PREFIX}/{_checked(job_id)}/candidates/{index}")
 
     async def deliverable_bytes(self, actor_id: str, job_id: str) -> tuple[bytes, str]:
+        """The deliverable bytes and media type; the label is checked against the bytes only
+        (see :meth:`deliverable_image` for the binding to a job record)."""
+
+        image = await self.deliverable_image(actor_id, job_id)
+        return image.data, image.media_type
+
+    async def deliverable_image(
+        self, actor_id: str, job_id: str, *, declared: Mapping[str, Any] | None = None
+    ) -> RemoteDeliverable:
+        """Download the deliverable and bind it to what the service says about it.
+
+        Always checked: the ``X-Image-*`` headers form one valid label (``passed`` has no
+        reason, ``not_met`` names its unmet requirements, and so on) and
+        ``X-Image-Sha256`` equals the digest of the received bytes. With ``declared`` (the
+        ``deliverable`` object of a receipt the caller already holds, so this adds no request)
+        the digest and the label must also equal the record's. A response that disagrees is
+        refused, never returned as an image with a different label than the record's.
+        """
+
         del actor_id
-        return await self._image(f"{_ROUTE_PREFIX}/{_checked(job_id)}/deliverable")
+        reply = await self._exchange(
+            "GET",
+            f"{_ROUTE_PREFIX}/{_checked(job_id)}/deliverable",
+            expected=(200,),
+            limit=self._settings.max_image_bytes,
+            media_types=_IMAGE_MEDIA_TYPES,
+        )
+        digest = hashlib.sha256(reply.body).hexdigest()
+        label = _label_from_headers(reply.headers)
+        if reply.headers.get(HEADER_SHA256.lower()) != digest:
+            raise GenerationPipelineError("deliverable_digest_mismatch", 502)
+        if declared is not None:
+            _require_declared(declared, digest, label)
+        return RemoteDeliverable(reply.body, reply.media_type, digest, label)
 
     # --- transport --------------------------------------------------------------------
 
@@ -575,7 +664,10 @@ class HttpGenerationService:
         data = await _read_bounded(response, limit, deadline, self._monotonic)
         if not data:
             raise GenerationPipelineError("generation_reply_empty", 502)
-        return _Reply(data, response.status_code, media)
+        labelled = {
+            name: response.headers[name] for name in _LABEL_HEADERS if name in response.headers
+        }
+        return _Reply(data, response.status_code, media, labelled)
 
     async def _image(self, path: str) -> tuple[bytes, str]:
         reply = await self._exchange(
@@ -659,6 +751,50 @@ class HttpGenerationService:
         raise GenerationPipelineError(last_code, 503)
 
 
+def _label_from_headers(headers: Mapping[str, str]) -> DeliverableLabel:
+    """The label the ``X-Image-*`` headers state, or a refusal when they are not exactly one
+    valid label (missing, malformed or inconsistent headers are never guessed at)."""
+
+    status = headers.get(HEADER_STATUS.lower())
+    reasons = headers.get(HEADER_REASON_CODES.lower())
+    unmet = headers.get(HEADER_UNMET_REQUIREMENTS.lower())
+    if (
+        status is None
+        or reasons is None
+        or SHA256_HEX.fullmatch(headers.get(HEADER_SHA256.lower(), "")) is None
+    ):
+        raise GenerationPipelineError("deliverable_label_invalid", 502)
+    if (unmet is not None) != (status == LABEL_NOT_MET):
+        raise GenerationPipelineError("deliverable_label_invalid", 502)
+    try:
+        return DeliverableLabel(
+            status,
+            tuple(reasons.split(",")) if reasons else (),
+            tuple(unmet.split(",")) if unmet else (),
+        )
+    except ValueError:
+        raise GenerationPipelineError("deliverable_label_invalid", 502) from None
+
+
+def _require_declared(declared: Mapping[str, Any], digest: str, label: DeliverableLabel) -> None:
+    """The response must carry the digest and label the receipt's ``deliverable`` states."""
+
+    if declared.get("sha256") != digest:
+        raise GenerationPipelineError("deliverable_digest_mismatch", 502)
+    try:
+        recorded = DeliverableLabel.from_record(declared)
+    except ValueError:
+        raise GenerationPipelineError("deliverable_label_mismatch", 502) from None
+    # The unmet header carries at most the first ids of a longer record list.
+    if (
+        recorded.label != label.label
+        or recorded.reason_codes != label.reason_codes
+        or recorded.unmet_requirement_ids[:MAX_HEADER_UNMET_REQUIREMENTS]
+        != label.unmet_requirement_ids
+    ):
+        raise GenerationPipelineError("deliverable_label_mismatch", 502)
+
+
 def _checked(job_id: str) -> str:
     if not isinstance(job_id, str) or _JOB_ID.fullmatch(job_id) is None:
         raise GenerationPipelineError("generation_job_not_found", 404)
@@ -666,19 +802,70 @@ def _checked(job_id: str) -> str:
 
 
 def _encode_submission(submission: GenerationSubmission) -> bytes:
+    image = submission.input_image
+    references = submission.user_references
     return json.dumps(
         {
+            "schema_version": CONTRACT,
             "prompt": submission.prompt,
             "enhanced_prompt": submission.enhanced_prompt,
             "n": submission.n,
             "generator_id": submission.generator_id,
             "seed": submission.seed,
             "allow_cloud": submission.allow_cloud,
+            "aspect_ratio": submission.aspect_ratio,
+            "size": submission.size,
+            "text_check": submission.text_check,
+            "input_image": (
+                None if image is None else {"sha256": image.sha256, "media_type": image.media_type}
+            ),
+            "user_references": (
+                None if references is None else [item.document() for item in references]
+            ),
         },
         ensure_ascii=False,
         allow_nan=False,
         separators=(",", ":"),
     ).encode("utf-8")
+
+
+def _encode_multipart(
+    submission: GenerationSubmission, metadata: bytes, images: Sequence[bytes]
+) -> tuple[bytes, str]:
+    """The multipart submit body and its content type: the request JSON as part
+    ``metadata``, then each declared image as ``input_image`` / ``user_reference-<i>`` with
+    its declared media type (the server checks names, types and digests). A declared media type
+    outside the listed ones is refused by the server's field code before it reaches a header."""
+
+    declared: list[tuple[str, str]] = []
+    if submission.input_image is not None:
+        declared.append(("input_image", submission.input_image.media_type))
+    for index, item in enumerate(submission.user_references or ()):
+        declared.append((f"user_reference-{index}", item.media_type))
+    for name, media_type in declared:
+        if type(media_type) is not str or media_type not in REQUEST_IMAGE_MEDIA_TYPES:
+            code = "input_image_invalid" if name == "input_image" else "user_references_invalid"
+            raise GenerationPipelineError(code, 400)
+    if len(images) != len(declared) or any(type(data) is not bytes for data in images):
+        raise GenerationPipelineError("request_image_parts_mismatch", 400)
+    parts = [("metadata", "metadata.json", "application/json", metadata)]
+    parts += [
+        (name, name, media_type, data)
+        for (name, media_type), data in zip(declared, images, strict=True)
+    ]
+    boundary = secrets.token_hex(24)
+    while any(boundary.encode("ascii") in data for *_, data in parts):
+        boundary = secrets.token_hex(24)
+    body = bytearray()
+    for name, filename, media_type, data in parts:
+        body += (
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="{name}"; filename="{filename}"\r\n'
+            f"Content-Type: {media_type}\r\n\r\n"
+        ).encode("ascii")
+        body += data + b"\r\n"
+    body += f"--{boundary}--\r\n".encode("ascii")
+    return bytes(body), f"multipart/form-data; boundary={boundary}"
 
 
 async def _read_bounded(

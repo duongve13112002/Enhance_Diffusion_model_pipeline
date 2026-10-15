@@ -31,10 +31,17 @@ EXPECTED = Counter(
         # Integration shares the same refusing reader with transaction-bound placement.
         ("correction_jobs.py", "_read_artifact", "_read_artifact_record"): 1,
         ("correction_jobs.py", "read_auto_reference_image", "_read_artifact_record"): 1,
+        # Reads only records filtered to kind DELIVERABLE (a bounded JSON record, never
+        # AUTO_REFERENCE_IMAGE or a derived kind); the image bytes go through
+        # ``read_artifact`` (R3-ALWAYS-IMAGE B3a, 98fce996).
+        ("correction_jobs.py", "current_deliverable", "_read_artifact_record"): 1,
         ("correction_jobs.py", "_read_artifact_record", "_read_stable_artifact"): 1,
         # Integrity reads compare content/digest and export metadata/counts only.
         # No-clobber publication verifies the winner through one shared integrity read.
-        ("correction_jobs.py", "add_artifact", "_read_stable_artifact"): 1,
+        # The publish and read-back moved from ``add_artifact`` into ``_stage_artifact``
+        # (R3-ALWAYS-IMAGE B3a, 98fce996) so deliverable staging shares it; the read-back
+        # is only hashed and compared, never returned.
+        ("correction_jobs.py", "_stage_artifact", "_read_stable_artifact"): 1,
         ("correction_jobs.py", "_drain_auto_reference_images", "_read_stable_artifact"): 1,
         (
             "reviewed_authorizations.py",
@@ -132,7 +139,9 @@ PRODUCER_EXPECTED = Counter(
         ("auto_reference_access.py", "prepare", "hand_off"): 1,
         # Name collision, not a reader: the generation pipeline's own ``_resolve``
         # method (submission -> ResolvedSubmission) shares the producer's name.
+        # ``validate_submission`` (R3-REQUEST-V2, 7b029f23) screens a request through it too.
         ("generation_pipeline.py", "submit", "_resolve"): 1,
+        ("generation_pipeline.py", "validate_submission", "_resolve"): 1,
         ("generation_pipeline.py", "_restore_submission", "_resolve"): 1,
         # Name collision, not a reader: the method comparison's own ``_resolve``
         # (project-path containment -> Path); the module imports no reference access.

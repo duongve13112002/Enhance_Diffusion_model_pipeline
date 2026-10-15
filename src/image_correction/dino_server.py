@@ -8,6 +8,7 @@ import base64
 import json
 import logging
 from contextlib import asynccontextmanager, suppress
+from functools import partial
 from pathlib import Path
 from typing import Any, Literal
 from uuid import uuid4
@@ -20,7 +21,7 @@ from starlette.types import Message, Receive, Scope, Send
 
 from .config import ResolvedRuntimeSettings
 from .dino_artifacts import DinoError
-from .dino_backend import await_owned, effective_geometry
+from .dino_backend import await_owned, effective_geometry, load_dino_backend
 from .dino_capacity import DinoCapacityError
 from .dino_environment import dino_environment
 from .dino_identity import approved_dino_identity
@@ -41,8 +42,9 @@ from .embedding_server import (
     _ResponseTooLargeError,
     _send_error,
 )
+from .host_service_set import HostServiceSetError, budgeted_lease_claim
 from .json_depth import JsonDepthError, validate_json_bounded
-from .owned_service_events import run_listener
+from .owned_service_events import LISTENER_SERVER_WORKERS, run_listener
 from .paths import ProjectPaths
 from .service_boundary import load_inbound_security, wrap_inbound_app
 
@@ -386,9 +388,14 @@ def compose_dino(
         tls=settings.api.tls,
         credential_context=credential_context,
     )
-    service = (
-        DinoService(settings, root) if factory is None else DinoService(settings, root, factory)
-    )
+    # A loaded profile is checked against its declared host set (membership, exclusivity,
+    # byte admission); a budgeted share also takes its ledger claim from it.
+    claim = None if credential_context is None else budgeted_lease_claim(credential_context, "dino")
+    if settings.resources.share == "budgeted" and claim is None:
+        raise HostServiceSetError("a budgeted DINO service needs its loaded host profile")
+    if factory is None:
+        factory = partial(load_dino_backend, lease_budget=claim)
+    service = DinoService(settings, root, factory)
     return wrap_inbound_app(create_dino_app(service), security, bearer=True), service, security
 
 
@@ -414,7 +421,7 @@ def serve(
         app,
         host=api.bind_host,
         port=api.port,
-        workers=api.server_workers,
+        workers=LISTENER_SERVER_WORKERS,
         backlog=api.server_backlog,
         limit_concurrency=api.max_concurrent_requests + 1,
         timeout_keep_alive=api.keep_alive_timeout_seconds,

@@ -69,7 +69,10 @@ def test_window_texts_follow_the_negation_scope_setting() -> None:
     assert window_texts(prompt, SETTINGS) >= {"phở gà", "phở", "gà"}
     clause = replace(SETTINGS, negation_scope="clause")
     assert window_texts(["Nón lá trên bàn"], SETTINGS) >= {"Nón lá"}
-    assert not window_texts(["Nón lá trên bàn"], clause)
+    # R3-GATE-ACCENT: marked "Nón"/"bàn" are no cues; the unmarked spelling is (clause scope
+    # drops the whole clause, phrase_v1 only the cue words).
+    assert window_texts(["Nón lá trên bàn"], clause)
+    assert not window_texts(["Non la tren ban"], clause)
     assert NEGATION_SCOPES == ("clause", "phrase_v1")
 
 

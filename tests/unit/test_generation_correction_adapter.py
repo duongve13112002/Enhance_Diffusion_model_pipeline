@@ -29,11 +29,16 @@ from image_correction.correction_gate import (
     PreEditorStatus,
     RequirementAuditCoordinator,
 )
-from image_correction.correction_jobs import CorrectionArtifactKind, CorrectionJobState
+from image_correction.correction_jobs import (
+    CorrectionArtifactKind,
+    CorrectionJobState,
+    CorrectionJobStoreError,
+)
 from image_correction.correction_jobs_api import (
     IN_PROCESS_JOB_ID,
     DurableCorrectionDispatcher,
 )
+from image_correction.deliverable_label import DeliverableLabel
 from image_correction.generation_correction import (
     GenerationCorrectionError,
     InProcessGenerationCorrector,
@@ -78,6 +83,7 @@ class Job:
     reason_code: str | None = None
     etag: str = "e" * 64
     actor_id: str = ACTOR
+    job_id: str = ""  # read only by the partial-result reader of a completed_unverified job
 
 
 class FakeStore:
@@ -85,6 +91,10 @@ class FakeStore:
         self.jobs: dict[str, Job] = {}
         self.artifacts: dict[str, list[Any]] = {}
         self.blobs: dict[str, bytes] = {}
+        self.deliverables: dict[str, Any] = {}
+
+    def current_deliverable(self, job_id: str) -> Any:
+        return self.deliverables.get(job_id)
 
     def get_job(self, job_id: str) -> Job | None:
         return self.jobs.get(job_id)
@@ -461,6 +471,79 @@ async def test_a_recorded_automatic_pass_names_the_delivered_digest() -> None:
     outcome = await adapter(dispatcher, store).correct(handoff())
     assert outcome.passed is True
     assert outcome.result_sha256 == hashlib.sha256(b"corrected").hexdigest()
+
+
+def stored_deliverable(
+    store: FakeStore,
+    label: DeliverableLabel,
+    *,
+    kind: str = "raw_candidate",
+    sha: str | None = None,
+) -> str:
+    digest = sha or hashlib.sha256(b"corrected").hexdigest()
+    store.deliverables[f"{GEN_JOB}-correction"] = SimpleNamespace(
+        kind=kind, sha256=digest, label=label
+    )
+    return digest
+
+
+UNVERIFIED_LABEL = DeliverableLabel("unverified", ("review_pending",))
+
+
+@pytest.mark.asyncio
+async def test_the_correction_offers_the_image_and_label_its_own_store_bound() -> None:
+    """R3-ALWAYS-IMAGE B1 (decision 384(3)): the offer is the store's record, verbatim."""
+
+    store = FakeStore()
+    dispatcher = FakeDispatcher(
+        store, final=CorrectionJobState.COMPLETED_UNVERIFIED, disposition=None
+    )
+    stored = stored_deliverable(store, UNVERIFIED_LABEL)
+    outcome = await adapter(dispatcher, store).correct(handoff())
+    assert outcome.delivered_sha256 == stored
+    assert outcome.delivered_label == UNVERIFIED_LABEL.record()
+    assert outcome.passed is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("case", "state", "kind", "sha"),
+    [
+        ("source_is_not_a_correction_image", CorrectionJobState.COMPLETED, "source", None),
+        ("digest_is_not_a_stored_final", CorrectionJobState.COMPLETED, "raw_candidate", "f" * 64),
+        ("failed_job", CorrectionJobState.FAILED, "raw_candidate", None),
+        ("cancelled_job", CorrectionJobState.CANCELLED, "raw_candidate", None),
+    ],
+)
+async def test_the_correction_offers_nothing_it_cannot_serve_or_did_not_deliver(
+    case: str, state: CorrectionJobState, kind: str, sha: str | None
+) -> None:
+    store = FakeStore()
+    dispatcher = FakeDispatcher(store, final=state)
+    stored_deliverable(store, UNVERIFIED_LABEL, kind=kind, sha=sha)
+    outcome = await adapter(dispatcher, store).correct(handoff())
+    assert (outcome.delivered_sha256, outcome.delivered_label) == (None, None), case
+
+
+@pytest.mark.asyncio
+async def test_a_correction_without_a_stored_deliverable_offers_nothing() -> None:
+    store = FakeStore()
+    dispatcher = FakeDispatcher(store, final=CorrectionJobState.COMPLETED)
+    outcome = await adapter(dispatcher, store).correct(handoff())
+    assert outcome.passed is True and outcome.delivered_sha256 is None
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_deliverable_record_offers_nothing() -> None:
+    store = FakeStore()
+
+    def unreadable(_job_id: str) -> Any:
+        raise CorrectionJobStoreError("deliverable_record_invalid")
+
+    store.current_deliverable = unreadable  # type: ignore[method-assign]
+    dispatcher = FakeDispatcher(store, final=CorrectionJobState.COMPLETED)
+    outcome = await adapter(dispatcher, store).correct(handoff())
+    assert (outcome.delivered_sha256, outcome.delivered_label) == (None, None)
 
 
 @pytest.mark.asyncio

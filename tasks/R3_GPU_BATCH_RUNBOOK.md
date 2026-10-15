@@ -97,8 +97,8 @@ $flipsE = @(
  @("      images_generations:`n        mode: disabled`n        geometry_multiple: 16`n",
    "      images_generations:`n        mode: qualification`n        geometry_multiple: 16`n"),
  @("generation_pipeline:`n  enabled: false`n", "generation_pipeline:`n  enabled: true`n"),
- @("        request:`n          mode: disabled`n          geometry_multiple: 16`n          guidance_mode: distilled`n",
-   "        request:`n          mode: qualification`n          geometry_multiple: 16`n          guidance_mode: distilled`n"),
+ @("        request:`n          mode: disabled`n          geometry_multiple: 16`n",
+   "        request:`n          mode: qualification`n          geometry_multiple: 16`n"),
  @('    mode: "off"  # off | caller_supplied | vlm | caller_or_vlm (R-188, R-231); quote off',
    '    mode: vlm  # off | caller_supplied | vlm | caller_or_vlm (R-188, R-231)')
 )

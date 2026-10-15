@@ -4,7 +4,7 @@
 # bind_host 127.0.0.1, port 8070, service_id correction. That listener runs in development-actor
 # mode (inbound_api_key_file null), so api_key_file is null here too; a non-loopback endpoint needs
 # https, a key file (a direct child of .secrets) and allow_remote_endpoint true (decision 265).
-contract: generation-jobs/1
+contract: generation-jobs/2
 expected_service_id: correction
 base_url: http://127.0.0.1:8070
 allow_remote_endpoint: false

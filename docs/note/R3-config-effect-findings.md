@@ -2,6 +2,10 @@
 
 Task R3-CONFIG-EFFECT (decision 337(1), CLAUDE.md section 5, R-255). Evidence class: **code inspection by a static AST scan plus the tracked test**; nothing here was run against a live service. Fixing the keys below is out of scope (follow-up `R3-CONFIG-EFFECT-FOLLOWUP`).
 
+**Follow-up status:** Batches 1-4 accepted (`388e2acf`, `777dd4ab`; `known-defect` exemption rows 92 -> 45 -> 28, pin rows 14 -> 7); Batch 4 resolves the pixel-integrity pair (now a `validation-gate`) and `VisionSettings.protocol` (`schema-pinned` under the PM Q1 default) that the marker paragraph below lists as defects. Batch 5 (decision 369; `f68db715` plus its review fix round) unpins Q3/Q4 (`transport_retries` wired to the SDK `max_retries`, `weellm_cache_to_ram` gated by the RAM budget, `guidance_mode` removed as artifact-bound with evidence bytes kept), enforces the Gemini reference-token, feather-budget, warm-pool approval and gateway-scope limits, and shrinks `known-defect` exemptions 28 -> 12 and pins 7 -> 5 (the WP8 three stay); Batch 6 (knowledge and retrieval keys) waits for R3-CONCEPT-RETRIEVAL. The tables below stay the baseline; the live classification is the allowlist, and per-key outcomes (removed, wired, reclassified with decision) are in [the task file](../../tasks/R3_CONFIG_EFFECT_FOLLOWUP_TASK.md). Scanner changes: F4 (`__repr__`, `__str__`, `_labels`, `service_info`, `describe` are evidence functions), F5 (positional `tuple[A, B]` element types, including negative literal indexes), R2-1/R2-2/R2-3 as listed there.
+
+**`config.GenerationCorrectionSettings.max_reference_images` (effective, no deferral; decision 375 supersedes 369(3) for automatic references):** explicit references above it are refused (src/image_correction/support_assembly.py:1652, `reference_limit_exceeded`); automatic references are trimmed to it (src/image_correction/auto_references.py `allocate_references`, `dropped_by_cap`, recorded on the result) and the edit still runs. Test: `test_automatic_references_above_max_reference_images_are_trimmed_recorded_and_edited_375`.
+
 ## Purpose and usage
 
 `tests/unit/test_config_key_effect.py` fails when a key validated by `config.py` (or another scanned loader root) is never read by `src/` runtime code in a way that can change behaviour, unless `tests/support/config_effect_allowlist.py` carries a reviewed row for it. The scanner is `tests/support/config_effect_scan.py`; its own tests are `tests/unit/test_config_effect_scan.py`. The test is a ratchet: it also fails when a baseline row is stale (the key is now effective or gone), so fixing a defect forces removing its `known-defect` row and its line here.
@@ -71,7 +75,7 @@ Read-site column: the first two sites the scanner found (kind in brackets). "Def
 | `config.ExecutionSettings.resource_residency` | src/image_correction/config.py:5496 | src/image_correction/config.py:5517 (validator) |
 | `config.ExecutionSettings.save_artifacts` | src/image_correction/config.py:5502 | src/image_correction/config.py:9144 (validator); src/image_correction/correction_runtime.py:2122 (hop) |
 | `config.KnowledgeEmbeddingSettings.allow_download` | src/image_correction/config.py:4610 | src/image_correction/config.py:4680 (validator); src/image_correction/config.py:4731 (validator) |
-| `config.KnowledgeEmbeddingSettings.unload_when_idle` | src/image_correction/config.py:4626 | src/image_correction/config.py:4695 (validator); src/image_correction/config.py:4731 (validator) |
+| `config.KnowledgeSettings.embedding_service` | src/image_correction/config.py:5399 | src/image_correction/config.py:5426 (validator); src/image_correction/config.py:5484 (config-internal) |
 | `config.LocalEditorSettings.allow_warm_pool` | src/image_correction/config.py:2305 | src/image_correction/config.py:2697 (config-internal); src/image_correction/config.py:2702 (config-internal) |
 | `config.LocalEditorSettings.flux_reference_ceiling` | src/image_correction/config.py:2265 | src/image_correction/config.py:2786 (validator); src/image_correction/config.py:2801 (validator) |
 | `config.RequirementPlannerSettings.provider` | src/image_correction/config.py:4343 | src/image_correction/config.py:8709 (validator) |
@@ -82,7 +86,7 @@ Read-site column: the first two sites the scanner found (kind in brackets). "Def
 | `generation_registry.GenerationPipelineSettings.host_class` | src/image_correction/generation_registry.py:474 | src/image_correction/generation_registry.py:509 (validator) |
 | `generation_registry.GeneratorBatchSettings.measured_binding_sha256` | src/image_correction/generation_registry.py:222 | src/image_correction/generation_registry.py:237 (validator); src/image_correction/generation_registry.py:327 (validator) |
 | `generation_registry.GeneratorBatchSettings.measurement_sha256` | src/image_correction/generation_registry.py:221 | src/image_correction/generation_registry.py:235 (validator) |
-| `generation_registry.GeneratorBatchSettings.status` | src/image_correction/generation_registry.py:220 | src/image_correction/generation_registry.py:235 (validator); src/image_correction/generation_registry.py:237 (validator) |
+| `generation_registry.GeneratorBatchSettings.status` | src/image_correction/generation_registry.py:220 | src/image_correction/generation_registry.py:235 (validator); src/image_correction/generation_registry.py:237 (validator); resolved by R3-REQUEST-V2: admission reads it for `size_exceeds_measured_capacity`, exemption removed |
 | `generation_registry.GeneratorSettings.host_scope` | src/image_correction/generation_registry.py:300 | src/image_correction/generation_registry.py:508 (validator) |
 
 ### read only to record evidence: changing it changes the evidence, not behaviour (1)

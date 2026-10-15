@@ -173,9 +173,9 @@ def test_managed_pool_binds_each_replica_to_its_device_group(
             "segmentation": managed_segmentation_settings().model_dump(mode="python"),
             "vlm": vlm_selection_payload(),
             "vision": managed_vision_payload() | {"server_gpu_devices": ("CUDA0", "CUDA1")},
-            "execution": make_execution_settings(
-                gpu_ids=(0, 1), gpu_count=2, max_gpu_workers=2
-            ).model_dump(mode="python"),
+            "execution": make_execution_settings(gpu_ids=(0, 1), max_gpu_workers=2).model_dump(
+                mode="python"
+            ),
         }
     )
     resolved = resolve_runtime_settings(settings, root)
@@ -446,8 +446,27 @@ async def test_gateway_overlaps_admitted_requests_and_rejects_beyond_admission()
 
 
 def test_serve_gateway_passes_every_listener_value_and_stops_the_pool(
-    project_root: Path,
+    project_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    import contextlib
+
+    import image_correction.managed_service_server as server_module
+
+    # Labelled double of the managed cache/temp scope: records which service it scopes
+    # and whether the listener runs inside it, without creating directories.
+    scopes: list[str] = []
+    active: list[bool] = [False]
+
+    @contextlib.contextmanager
+    def scope(_resolved: object, service_id: str) -> Any:
+        scopes.append(service_id)
+        active[0] = True
+        try:
+            yield
+        finally:
+            active[0] = False
+
+    monkeypatch.setattr(server_module, "managed_runtime_environment", scope)
     payload = managed_vision_payload()
     slots = int(str(payload["server_parallel_slots"]))
     example = yaml.safe_load(
@@ -455,6 +474,7 @@ def test_serve_gateway_passes_every_listener_value_and_stops_the_pool(
     )
     # Non-default listener values over the example gateway, on plaintext loopback.
     payload["service"] = example["vision"]["service"] | {
+        "service_id": "vlm-gateway.b",
         "bind_host": "127.0.0.1",
         "port": 18443,
         "allow_remote_bind": False,
@@ -480,11 +500,17 @@ def test_serve_gateway_passes_every_listener_value_and_stops_the_pool(
     resolved = resolve_runtime_settings(settings, project_root)
     pool = _FakePool()
     calls: list[dict[str, object]] = []
+
+    def record(_app: object, **kwargs: object) -> None:
+        assert active[0], "the listener must run inside the service cache/temp scope"
+        calls.append(kwargs)
+
     serve_vlm_gateway(
         resolved,
-        run_server=lambda _app, **kwargs: calls.append(kwargs),
+        run_server=record,
         pool_factory=lambda _resolved: pool,  # type: ignore[arg-type,return-value]
     )
+    assert scopes == ["vlm-gateway.b"] and not active[0]
     assert calls == [
         {
             "host": "127.0.0.1",
@@ -518,6 +544,17 @@ def test_serve_gateway_passes_every_listener_value_and_stops_the_pool(
             pool_factory=lambda _resolved: failing_pool,  # type: ignore[arg-type,return-value]
         )
     assert failing_pool.stops == 1
+
+    def unavailable(_resolved: object, _service_id: str) -> Any:
+        raise server_module.ManagedServiceServerError("managed cache or temporary path is invalid")
+
+    monkeypatch.setattr(server_module, "managed_runtime_environment", unavailable)
+    with pytest.raises(VlmGatewayError, match="managed cache"):
+        serve_vlm_gateway(resolved, run_server=_never_called, pool_factory=_never_called)
+
+
+def _never_called(*_args: object, **_kwargs: object) -> Any:
+    raise AssertionError("must not be reached")
 
 
 def test_serve_gateway_requires_a_managed_gateway_profile(project_root: Path) -> None:

@@ -1151,3 +1151,56 @@ Written by the worker's PreCompact hook (mechanical); the sections above stay au
   - `?? configs/artifacts/qwen3-reranker-0.6b-e61197ed45024b0ed8a2d74b80b4d909f1255473.json`
 - last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-concept-retrieval/tasks/R3_CONCEPT_RETRIEVAL_TASK.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-concept-retrieval/.tmp/concept-b5/a1_forbidden.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-concept-retrieval/.tmp/concept-b5/mutants.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-concept-retrieval/.tmp/concept-b5/stage_latency.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-concept-retrieval/.tmp/concept-b5/forbidden.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-concept-retrieval/.tmp/concept-b5/run_summary.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-concept-retrieval/.tmp/concept-b5/make_wt_profile.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-concept-retrieval/.tmp/concept-b5/check_profile.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/runs/retrieval-eval/acceptance/g24-gemma2-gpu-bootstrap/acceptance.yaml`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-concept-retrieval/.tmp/concept-b5/levers.py`
 - last assistant text: Four 'python.exe' processes are running. I'll check whether any of them are mine before touching anything:
+
+## Batch sync 2026-10-16
+
+Role: Sonnet 5.5 (`claude-sonnet-5-5`) implementer, brief "R3-CONCEPT-RETRIEVAL batch sync". Merge of `r3-batch-20261011` (`361e511a`) into `r3-concept-retrieval-20261015` (`b49a44f7`), uncommitted, no Git write by me. `src/` merged without a textual conflict.
+
+### Conflict resolutions (three files; no case or row dropped)
+
+| File | Resolution |
+|---|---|
+| `tests/support/config_effect_allowlist.py` | kept `_RETRIEVAL` and `_SERVICE_RESOURCES` (both used by `REVIEWED_UNREACHABLE` rows). |
+| `tests/unit/test_vlm_diagnostic_config.py` | kept the concept skip rows and the batch `r3-e2e-collector.example.yaml` row. |
+| `tests/unit/test_auto_reference_off_golden.py` | kept the batch comment blocks and re-pinned the two profiles both sides changed with the test's own procedure: `configs/dev.yaml` `ea095636…` (batch) / `e3a3b157…` (concept) → `c3fb90f4d3d2f981ebb67ed0f66ac4b18b926aeb6dd3b8ea134c61f9debe9711`; `configs/linux-h200.yaml` `a4b71c54…` / `3fad574a…` → `87f3e51a6221047b097bbf9b290bcaae972c251d3f19dd4982a22efaa4a94b14`. The other seven pins are unchanged (test passes). The delta over the batch digest is only the concept `claude.escalation.roles.concept_card` (off) key, plus the `vlm.roles.concept_cards` binding in dev. |
+
+### Schema port (batch svcres B1/B2 shape)
+
+| Item | Result and reason |
+|---|---|
+| `scripts/retrieval_eval/evaluate_concept_retrieval.py::_embedding_gpu_sharing` | **Ported.** It read `settings.knowledge.embedding.gpu_sharing`, but a service profile (the one its test and the Gemma-2 evaluation use) now carries the embedding under top-level `embedding.engine` (decision 364); `knowledge.embedding` is `None` there, so the lease came back `None` and a GPU embed would have refused. It now selects the binding as `gpu_lease.leased_embedding_backend_factory` does: `settings.embedding.engine.gpu_sharing` when the service section exists, else `settings.knowledge.embedding.gpu_sharing`. Both are `KnowledgeEmbeddingSettings.gpu_sharing`, the view of `resources.share` plus `gpu_lease`. No validator touched. |
+| `scripts/retrieval_eval/vectors.py::single_device` | No change: `ManagedEmbeddingSettings.device_ids`/`worker_count` stay as derived properties of `resources` (`managed_embeddings.py:113-118`). |
+| `knowledge.*` keys in concept code or committed profiles | None exist (the concept diff to `dev.yaml`/`linux-h200.yaml`/examples is only `claude.escalation.roles.concept_card` and `vlm.roles.concept_cards` in dev). Nothing to port. |
+| `configs/services/reranker.example.yaml`, `configs/services/diacritics-restorer.example.yaml` | **Not changed; evidence, no validator refuses them.** Each is a standalone tool document read by its own loader (`reranker.load_reranker_profile`, `diacritics_restoration.load_restorer_profile`), not by `load_runtime_settings`, and the batch checks (`refuse_removed_resource_keys`, `_validate_gpu_sharing`, the host service set) run only on the runtime service sections. Both keep `device_ids`, `max_vram_bytes_per_worker` and a `gpu_sharing: host_lease` block, which `gpu_lease_manager_from_settings` and `LeasedBackendFactory` still accept (unchanged signatures; the reranker, restorer and window tests pass). |
+| `resources`/`scaling` for the reranker | **Report, not done:** `host_service_set.py` refuses a `reranker` member "until B4" (lines 125, 230, 289) and `HostServiceKind` has no `diacritics_restorer`. Moving the reranker onto the shared `resources` block (and a restorer kind) is B4 or a later brief; I added no kind and loosened nothing. Until then neither is admitted by the ledger; the evaluation scripts hold the host lease directly. |
+
+### Behaviour drift found by the sweep (test premises, not code)
+
+- R3-GATE-ACCENT (batch): marked Vietnamese `Nón`/`bàn` are no gate cues, so `"Nón lá trên bàn"` is no longer a clause-scope exclusion (the old premise was an over-refusal the batch fixed; `denial_cue_spans` probe: `()`; `"Non la tren ban"` → `((0, 3), (12, 15))`). Updated three tests to the truthful behaviour and kept the clause-scope coverage on the unmarked spelling: `test_concept_mentions.py::test_clause_scope_keeps_the_previous_behaviour`, `test_retrieval_eval_window_stage.py::test_window_texts_follow_the_negation_scope_setting`, `test_retrieval_eval_cli.py::test_evaluate_windows_applies_non_default_stage_settings` (q4 no longer refused: `mention_refusals` `{"no_mentions": 1}`, only q6). The concept code's own phrase-scope mirror of the gate needed no change (its tests pass).
+- Concept-branch defects that fail without the merge (fixed here, listed for the record): `test_reranker.py` still asserted refusal at 65 documents although decision 387 set `max_documents_per_request: 80` in the example (now 81, two rows); `test_vlm_diagnostic_config.py` swept the four concept tool documents that declare no `vlm_diagnostic` (skip rows added with reasons: `diacritics-restorer.example.yaml`, `r3-rerank-eval.example.yaml`, `r3-window-acceptance-gemma2.example.yaml`, `r3-window-acceptance-qwen3.example.yaml`); `test_concept_decision.py:562` was 106 characters (flake8 E501; now `wrong: Any`).
+
+### Inventory and evidence tests (rows added, no pattern widened)
+
+- `tests/support/config_effect_allowlist.py`: `REVIEWED_UNREACHABLE` + `diacritics_restoration`, `diacritics_restorer_backend`, `negation_checks`, `qwen_reranker_artifacts`, `qwen_reranker_backend` (all `_RETRIEVAL`: evaluation-only, driven by `scripts/retrieval_eval`, no served path); `SKIPPED_ROOTS` + `diacritics_restoration.RestorerSettings` (override and refusal rows in `tests/unit/test_diacritics_restoration.py`, like the reranker row).
+- `tests/fixtures/r3_depth_inventory.json`: four rows in scan order: `diacritics_restoration.load_restorer_profile` and `reranker.load_reranker_profile` (`yaml.load`, `YAML-separate`: `UniqueKeySafeLoader`, `configs/` containment, profile byte cap); `reranker._read_error_code` and `reranker.parse_rerank_response` (`loads_bounded`, `BOUNDED`: byte cap before decoding, `MAX_REQUEST_JSON_DEPTH`).
+- `test_auto_reference_reader_inventory.py`, `test_evidence_hash_scopes.py`: pass unchanged.
+
+### Checks (project `.venv`, test_slot, `-n 2`, worktree `src` first on the path)
+
+| Command set | Result |
+|---|---|
+| 18 concept/conflict test files (the 17 from `git diff --name-only 173d9011 HEAD -- tests` plus the golden) | 1049 passed, 7 failed → all 7 fixed above |
+| `test_config_*`, `test_loopback_*`, `test_r3_precision*`, `test_r3_depth_*`, inventory/evidence tests and the touched files (25 files) | 1706 passed, 13 skipped, 3 failed (the two `test_config_key_effect` rows and `test_json_depth::test_closed_capability_inventory`) → fixed above |
+| Re-run of every file that failed (11 files, incl. golden, key-effect, json_depth, vlm diagnostic, reranker, retrieval-eval cli/window-stage, concept mentions/decision, evidence scopes, reader inventory) | 797 passed, 0 failed |
+| `ruff check src tests scripts` | All checks passed! |
+| `ruff format --check src tests scripts` | 1086 files already formatted |
+| `flake8 src tests` (the CI scope) | clean (`scripts/` has pre-existing E402/E501 in `scripts/r3_a0`, not CI scope, not mine) |
+| `mypy --platform win32` / `--platform linux` (strict, 339 files) | Success: no issues found, both |
+
+`not_run`: the full suite (worktree rule; the Ubuntu CI of the push is canonical); any GPU, model, network or paid call; the concept test files outside the first run were not repeated after the final edits because none of their code changed (the final edits touched only the files listed above).
+
+### Configuration impact
+
+Profile key moves: **none** (old key → new key: not applicable; the concept branch added no `knowledge.*` key and the committed profiles carry the batch schema already). Changed settings reads: the evaluation script's embedding-lease lookup (see above; no key, same `resources.share`/`gpu_lease` source). Re-pinned digests (dev, linux-h200) follow from the merge of the two sides' keys, not from a new key. Configuration audit rows for the concept keys (reranker, restorer, cards, concept_card role) are unchanged from the earlier handoff; the new setting rows of this sync are none. Retained literals touched: none added.
+
+Cleanup: `.tmp/concept-sync/` removed; no process of mine is left.

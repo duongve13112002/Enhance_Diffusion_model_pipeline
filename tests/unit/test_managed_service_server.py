@@ -35,7 +35,6 @@ def _api(service_id: str) -> object:
         service_id=service_id,
         bind_host="127.0.0.1",
         port=8123,
-        server_workers=1,
         server_backlog=128,
         keep_alive_timeout_seconds=4,
         graceful_shutdown_seconds=12,

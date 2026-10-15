@@ -13,7 +13,6 @@ from .config import (
     ConfigurationError,
     ResolvedRuntimeSettings,
     ServiceProfileKind,
-    _validate_gpu_sharing,
     load_service_settings,
 )
 from .config import (
@@ -23,13 +22,15 @@ from .dino_identity import approved_dino_identity
 
 
 class DinoSettings(DinoProfileShape):
-    """Complete service validation; the shared DTO alone is never service admission."""
+    """Complete service validation; the shared DTO alone is never service admission.
+
+    The resource claim rules (capability tables, one worker per slot, the lease pair) run in
+    the shared shape's validator, so a host set applies them to a DINO member too.
+    """
 
     @model_validator(mode="after")
     def validate_contract(self) -> DinoSettings:
         identity = approved_dino_identity(self.family, self.model_variant)
-        if not self.unload_when_idle:
-            raise ValueError("DINO must unload when idle")
         if (self.model, self.revision, self.dimensions, self.manifest_sha256) != (
             identity.repository,
             identity.revision,
@@ -37,45 +38,20 @@ class DinoSettings(DinoProfileShape):
             identity.manifest_sha256,
         ):
             raise ValueError("DINO approved artifact identity mismatch")
-        if self.modalities != ("image",):
-            raise ValueError("DINO is image-only")
         if not self.allowed_image_media_types or len(set(self.allowed_image_media_types)) != len(
             self.allowed_image_media_types
         ):
             raise ValueError("DINO media types must be nonempty and unique")
         if self.rgb_mean != (0.485, 0.456, 0.406) or self.rgb_std != (0.229, 0.224, 0.225):
             raise ValueError("DINO normalization must match approved artifacts")
-        if len(set(self.device_ids)) != len(self.device_ids) or self.worker_count != len(
-            self.device_ids
-        ):
-            raise ValueError("DINO workers must match unique device IDs")
+        resources = self.resources
+        cpu = resources.device == "cpu"
         if self.max_batch_size == 1 and self.worker_count < 2:
             raise ValueError("DINO max_batch_size=1 requires worker_count >= 2; worker_count=1")
-        if any(
-            re.fullmatch(r"cpu|cuda:(?:0|[1-9][0-9]?)", value) is None for value in self.device_ids
-        ):
-            raise ValueError("DINO requires explicit CPU or CUDA devices")
-        cpu = self.device_ids == ("cpu",)
-        if "cpu" in self.device_ids and not cpu:
-            raise ValueError("DINO cannot mix CPU and CUDA workers")
-        if cpu and (
-            self.dtype != "float32" or self.allow_tf32 or self.max_vram_bytes_per_worker != 0
-        ):
-            raise ValueError("DINO CPU requires fp32, TF32 off and zero VRAM")
-        if not cpu and self.max_vram_bytes_per_worker == 0:
-            raise ValueError("DINO CUDA requires an explicit VRAM budget")
-        _validate_gpu_sharing(
-            self.gpu_sharing,
-            uses_gpu=not cpu,
-            deadline_seconds=self.request_timeout_seconds,
-            label="DINO",
-        )
-        if self.gpu_sharing is not None and self.gpu_sharing.mode != "host_lease":
-            raise ValueError("DINO dedicated host-set qualification is unsupported")
+        if cpu and (self.dtype != "float32" or self.allow_tf32):
+            raise ValueError("DINO CPU requires fp32 and TF32 off")
         if self.attention_implementation not in {"eager", "sdpa"}:
             raise ValueError("DINO attempt 1 qualifies only eager/sdpa")
-        if self.fp16_proven_safe != (self.dtype == "float16"):
-            raise ValueError("DINO fp16 safety flag applies only to float16")
         if (self.fp16_evidence_path is not None) != (self.dtype == "float16") or (
             self.fp16_evidence_sha256 is not None
         ) != (self.dtype == "float16"):
@@ -104,11 +80,13 @@ class DinoSettings(DinoProfileShape):
             if self.preprocessing_mode == "processor"
             else self.max_patch_tokens
         )
-        activation_budget = self.max_ram_bytes if cpu else self.max_vram_bytes_per_worker
+        activation_budget = (
+            self.max_ram_bytes if cpu else min(resources.gpu_vram_budget_bytes.values())
+        )
         if self.activation_bytes(self.max_batch_size, patch_tokens) > activation_budget:
             raise ValueError(
-                "DINO max_batch_size x worst-case activation estimate exceeds "
-                "max_ram_bytes/max_vram_bytes_per_worker budget"
+                "DINO max_batch_size x worst-case activation estimate exceeds the "
+                "resources.ram_budget_bytes / resources.gpu_vram_budget_bytes budget"
             )
         for name, directory in (
             ("snapshot_path", "models/n4"),

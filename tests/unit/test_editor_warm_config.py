@@ -124,6 +124,8 @@ def test_a_single_use_compute_core_refuses_a_warm_pool(backend: str) -> None:
     ],
 )
 def test_an_inconsistent_editor_pool_is_refused(overrides: dict[str, Any], message: str) -> None:
+    """``LocalEditorSettings._validate_editor_warm_pool`` refuses an incoherent warm choice."""
+
     with pytest.raises(ValidationError, match=message):
         RuntimeSettings.model_validate(_warm(**overrides))
 

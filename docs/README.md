@@ -16,6 +16,7 @@ Release 0.14 specifies the image-correction system and includes the delivered Sp
 | [sam3-transformers.md](sam3-transformers.md) | Transformers-only SAM 3 integration, coordinate and feature paths. |
 | [masking.md](masking.md) | Existing masks, host regions, placements, selection, edit support. |
 | [qwen-vlm.md](qwen-vlm.md) | Implemented local/external GGUF vision serving, prompts, context, CUDA finding and reliability boundaries. |
+| [note/R3-ocr-readers.md](note/R3-ocr-readers.md) | R3 `ocr-v1` text-reading service: routes, `/health`, readers, venvs, lifecycle and failure semantics. |
 | [editors.md](editors.md) | Gemini/local adapters, transport and actual capability differences. |
 | [verification.md](verification.md) | Technical checks, visual checks, preservation and result gates. |
 | [r1-service-cli-artifacts.md](r1-service-cli-artifacts.md) | R1 managed-service launch controls and versioned smoke/replay artifact contracts. |

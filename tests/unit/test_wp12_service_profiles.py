@@ -27,6 +27,7 @@ from image_correction.config import (
 
 EXAMPLES = {
     "dino": "configs/services/dino.example.yaml",
+    "ocr": "configs/services/ocr.example.yaml",
     "sam3": "configs/services/sam3.example.yaml",
     "editor": "configs/services/editor-sdxl.example.yaml",
     "vlm": "configs/services/vlm.example.yaml",
@@ -61,14 +62,16 @@ def _service_tls() -> dict[str, object]:
 
 def test_every_service_kind_has_a_loadable_standalone_example(project_root: Path) -> None:
     from image_correction.dino_settings import load_dino_service_settings
+    from image_correction.ocr_settings import load_ocr_service_settings
 
     assert set(EXAMPLES) == set(SERVICE_PROFILE_KINDS)
     for kind, name in EXAMPLES.items():
-        resolved = (
-            load_dino_service_settings(name, project_root)
-            if kind == "dino"
-            else load_service_settings(name, project_root, kind)  # type: ignore[arg-type]
-        )
+        if kind == "dino":
+            resolved = load_dino_service_settings(name, project_root)
+        elif kind == "ocr":
+            resolved = load_ocr_service_settings(name, project_root)
+        else:
+            resolved = load_service_settings(name, project_root, kind)  # type: ignore[arg-type]
         assert resolved.settings.service_profile == kind
         assert resolved.config_path == (project_root / name).resolve()
 
@@ -135,7 +138,6 @@ def test_standalone_profile_validates_only_its_own_sections(project_root: Path) 
             "configs/external-qwen.example.yaml",
             "descriptor_connection_identity_mismatch",
         ),
-        ("embedding", "knowledge", "configs/external-knowledge.example.yaml", "own the managed"),
         ("correction", "segmentation", "configs/dev.yaml", "external endpoint bindings"),
     ],
 )
@@ -145,6 +147,19 @@ def test_standalone_profile_must_own_its_role(
     payload = _payload(project_root, EXAMPLES[kind])
     payload[section] = _payload(project_root, donor)[section]
     with pytest.raises(ValueError, match=match):
+        RuntimeSettings.model_validate(payload)
+
+
+def test_embedding_standalone_profile_must_own_a_managed_engine(project_root: Path) -> None:
+    payload = _payload(project_root, EXAMPLES["embedding"])
+    donor = _payload(project_root, "configs/external-knowledge.example.yaml")
+    payload["embedding"]["engine"] = donor["knowledge"]["embedding"]
+    with pytest.raises(ValueError, match="owns a managed_local binding"):
+        RuntimeSettings.model_validate(payload)
+    # The knowledge section is not part of an embedding profile any more (decision 364).
+    payload = _payload(project_root, EXAMPLES["embedding"])
+    payload["knowledge"] = donor["knowledge"]
+    with pytest.raises(ValueError, match="unrelated sections"):
         RuntimeSettings.model_validate(payload)
 
 
@@ -249,7 +264,6 @@ def _managed_api(**overrides: object) -> ManagedServiceApiSettings:
         "allow_remote_bind": False,
         "inbound_api_key_file": None,
         "tls": _tls(),
-        "server_workers": 1,
         "server_backlog": 256,
         "keep_alive_timeout_seconds": 5,
         "graceful_shutdown_seconds": 20,
@@ -305,12 +319,19 @@ def test_gpu_sharing_settings_fail_closed() -> None:
         )
     )
     assert dedicated.mode == "dedicated"
+    # Decision 315 (B2): no source ceiling; values above the removed 3600 s bound load.
+    for accepted in (3600.5, 7200.0):
+        sharing = GpuSharingSettings.model_validate(_sharing(lease_timeout_seconds=accepted))
+        assert sharing.lease_timeout_seconds == accepted
     for overrides, match in (
         ({"mode": "dedicated", "lease_timeout_seconds": None}, "declared host service set"),
         ({"mode": "dedicated", "host_service_set": "./configs/hosts/a.yaml"}, "never waits"),
         ({"lease_timeout_seconds": None}, "finite lease timeout"),
         ({"lease_timeout_seconds": 0.0}, "greater than 0"),
-        ({"lease_timeout_seconds": 3600.5}, "less than or equal"),
+        ({"lease_timeout_seconds": -1.0}, "greater than 0"),
+        ({"lease_timeout_seconds": float("inf")}, "finite lease timeout"),
+        ({"lease_timeout_seconds": float("nan")}, "greater than 0|finite lease timeout"),
+        ({"mode": "budgeted"}, "budgeted GPU sharing requires a declared host profile"),
         ({"lease_directory": "./runs/leases"}, ".tmp subdirectory"),
         ({"lease_directory": "./.tmp"}, ".tmp subdirectory"),
         ({"lease_directory": "./.tmp/../x"}, ".tmp subdirectory"),
@@ -319,6 +340,10 @@ def test_gpu_sharing_settings_fail_closed() -> None:
     ):
         with pytest.raises(ValueError, match=match):
             GpuSharingSettings.model_validate(_sharing(**overrides))
+    missing = _sharing()
+    del missing["lease_timeout_seconds"]
+    with pytest.raises(ValueError, match="lease_timeout_seconds"):
+        GpuSharingSettings.model_validate(missing)
 
 
 @pytest.mark.parametrize("section", ["segmentation", "editor", "vision", "embedding"])
@@ -335,13 +360,24 @@ def test_every_gpu_service_requires_sharing_below_its_deadline(
             return [data["knowledge"]["embedding"]]
         return [data[section]]
 
-    def assign(data: dict[str, Any], value: object) -> None:
+    # The embedding binding moved to ``resources`` + ``gpu_lease`` (R-255): the sharing mode is
+    # ``resources.share`` (time_shared here), so only the lease placement and wait are assigned.
+    key = "gpu_lease" if section == "embedding" else "gpu_sharing"
+
+    def assign(data: dict[str, Any], value: dict[str, object] | None) -> None:
         for block in targets(data):
-            block["gpu_sharing"] = copy.deepcopy(value)
+            if value is not None and section == "embedding":
+                value = {name: item for name, item in value.items() if name != "mode"}
+            block[key] = copy.deepcopy(value)
 
     missing = copy.deepcopy(payload)
     assign(missing, None)
-    with pytest.raises(ValueError, match="requires explicit GPU sharing settings"):
+    expected_missing = (
+        "requires an explicit gpu_lease block"
+        if section == "embedding"
+        else "requires explicit GPU sharing settings"
+    )
+    with pytest.raises(ValueError, match=expected_missing):
         RuntimeSettings.model_validate(missing)
     slow = copy.deepcopy(payload)
     assign(slow, _sharing(lease_timeout_seconds=3600.0))
@@ -350,7 +386,7 @@ def test_every_gpu_service_requires_sharing_below_its_deadline(
     overridden = copy.deepcopy(payload)
     assign(overridden, _sharing(lease_timeout_seconds=12.5, lease_directory="./.tmp/other-leases"))
     settings = RuntimeSettings.model_validate(overridden)
-    sharing = targets(settings.model_dump(mode="python"))[0]["gpu_sharing"]
+    sharing = targets(settings.model_dump(mode="python"))[0][key]
     assert sharing["lease_timeout_seconds"] == 12.5
     assert sharing["lease_directory"] == "./.tmp/other-leases"
 
@@ -370,7 +406,6 @@ def test_model_setup_stale_lock_age_is_required_bounded_and_forwarded(
     base = {
         "download_missing": True,
         "allow_network": True,
-        "inference_local_only": True,
         "hf_token_file": "./.secrets/huggingface.token",
     }
     with pytest.raises(ValueError, match="bootstrap_stale_lock_seconds"):

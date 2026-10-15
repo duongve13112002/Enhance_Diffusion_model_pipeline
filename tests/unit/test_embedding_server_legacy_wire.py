@@ -19,9 +19,9 @@ from typing import Any
 
 from fastapi.testclient import TestClient
 
-from image_correction.config import load_runtime_settings, resolve_runtime_settings
 from image_correction.embedding_server import compose_managed_embedding_service
 from image_correction.managed_embeddings import ManagedEmbeddingBackendResult
+from tests.support.embedding_service_profile import embedding_service_resolved
 
 _MODEL = "Qwen/Qwen3-Embedding-0.6B"
 _HEADER = "X-Image-Correction-Input-Kind"
@@ -108,9 +108,8 @@ class _DyadicFactory:
 def wire_digests(project_root: Path, runtime_root: Path) -> dict[str, tuple[int, str]]:
     """Serve every case once and return ``{case: (status, digest)}``."""
 
-    settings = load_runtime_settings("configs/dev.yaml", project_root).settings
     composition = compose_managed_embedding_service(
-        resolve_runtime_settings(settings, runtime_root),
+        embedding_service_resolved(project_root, runtime_root),
         backend_factory=_DyadicFactory(),
     )
     digests: dict[str, tuple[int, str]] = {}

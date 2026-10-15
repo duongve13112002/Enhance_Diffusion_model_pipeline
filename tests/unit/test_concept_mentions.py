@@ -402,7 +402,9 @@ def test_phrase_scope_removes_postposed_negation(prompt: str) -> None:
 
 
 def test_clause_scope_keeps_the_previous_behaviour() -> None:
-    clause = _plan("Nón lá trên bàn", negation_scope="clause")
+    # R3-GATE-ACCENT: marked "Nón"/"bàn" are no cues for the gate; the unmarked "Non"/"ban" are.
+    assert _plan("Nón lá trên bàn", negation_scope="clause").windows
+    clause = _plan("Non la tren ban", negation_scope="clause")
     assert clause.windows == ()
     assert [(span.start, span.end) for span in clause.excluded] == [(0, 15)]
     phrase = _plan("phở gà, không có phở bò", negation_scope="phrase_v1")

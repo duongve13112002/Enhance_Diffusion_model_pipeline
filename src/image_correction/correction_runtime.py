@@ -59,6 +59,7 @@ from image_correction.correction_jobs import (
     CorrectionJobStore,
     CorrectionJobStoreError,
     DurableCorrectionJob,
+    correction_request_digest,
 )
 from image_correction.image_headers import validate_encoded_image_header
 from image_correction.json_depth import (
@@ -144,7 +145,6 @@ class CorrectionRuntimeSettings:
     max_planner_logical_calls: int
     max_edit_rounds: int
     max_extra_vlm_calls: int
-    save_artifacts: bool
     allow_cloud: bool
     allow_pose_change: bool
     allow_layout_change: bool
@@ -198,7 +198,6 @@ class CorrectionRuntimeSettings:
         if type(self.max_extra_vlm_calls) is not int or self.max_extra_vlm_calls < 0:
             raise ValueError("correction extra-VLM-call limit is invalid")
         for label, value in (
-            ("save_artifacts", self.save_artifacts),
             ("allow_cloud", self.allow_cloud),
             ("allow_pose_change", self.allow_pose_change),
             ("allow_layout_change", self.allow_layout_change),
@@ -211,8 +210,6 @@ class CorrectionRuntimeSettings:
                 raise TypeError(f"{label} must be a boolean")
         if self.preservation_mode not in ("semantic", "pixel_exact"):
             raise ValueError("correction preservation mode is invalid")
-        if not self.save_artifacts:
-            raise ValueError("durable correction runtime requires artifact retention")
         if (
             not isinstance(self.config_sha256, str)
             or len(self.config_sha256) != 64
@@ -2016,8 +2013,6 @@ def correction_store_from_runtime(resolved: object) -> CorrectionJobStore:
     if correction is None:
         raise ValueError("correction runtime is not configured")
     store = correction.store
-    if store.recovery_policy != "pause_incomplete":
-        raise ValueError("correction recovery policy is unsupported")
     return CorrectionJobStore(
         resolved.project_paths.root,
         store.database_path,
@@ -2057,15 +2052,7 @@ def correction_request_sha256(
 
 
 def _request_digest(request_bytes: bytes, source_bytes: bytes, bundle_bytes: bytes) -> str:
-    # Protocol-bound domain separator of the durable request digest.
-    return hashlib.sha256(
-        b"correction-request-v1\0"
-        + request_bytes
-        + b"\0"
-        + hashlib.sha256(source_bytes).digest()
-        + b"\0"
-        + hashlib.sha256(bundle_bytes).digest()
-    ).hexdigest()
+    return correction_request_digest(request_bytes, source_bytes, bundle_bytes)
 
 
 def planning_request(
@@ -2119,7 +2106,6 @@ def correction_settings_from_runtime(resolved: object) -> CorrectionRuntimeSetti
         max_planner_logical_calls=correction.cloud_budget.max_planner_logical_calls,
         max_edit_rounds=resolved.settings.execution.max_edit_rounds,
         max_extra_vlm_calls=resolved.settings.execution.max_extra_vlm_calls,
-        save_artifacts=resolved.settings.execution.save_artifacts,
         allow_cloud=resolved.settings.policy.allow_cloud,
         allow_pose_change=resolved.settings.policy.allow_pose_change,
         allow_layout_change=resolved.settings.policy.allow_layout_change,

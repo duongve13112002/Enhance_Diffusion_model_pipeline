@@ -12,6 +12,7 @@ from hypothesis import strategies as st
 from image_correction import resources as r
 from image_correction.config import KnowledgeEmbeddingSettings, load_runtime_settings
 from image_correction.managed_embeddings import ManagedEmbeddingService
+from tests.support.resource_profiles import embedding_resource_block
 from tests.unit.test_managed_embeddings import settings
 from tests.unit.test_r3_precision_a2_fix1 import ROOT, fresh
 
@@ -37,31 +38,40 @@ def test_embedding_precision_topology_closed_policy(policy, workers):
         r.validate_inprocess_embedding_precision(policy, workers)
 
 
+def _gpus(workers):
+    # The worker count is derived from ``resources`` (svcres B1, 73063dc0): one worker per GPU
+    # slot, and the CPU form is one worker, so a multi-worker topology is a multi-GPU block.
+    return tuple(range(workers)) if workers > 1 else ()
+
+
 @pytest.mark.parametrize("policy,workers", [(False, 2), (True, 1), (True, 2)])
 def test_internal_embedding_settings_and_constructor(project_tmp, policy, workers):
-    devices = tuple(f"cpu:{index}" for index in range(workers))
+    gpus = _gpus(workers)
     if policy and workers > 1:
         with pytest.raises(ValueError, match="unsupported_precision_topology"):
-            settings(project_tmp, allow_tf32=policy, worker_count=workers, device_ids=devices)
+            settings(project_tmp, allow_tf32=policy, gpus=gpus)
         invalid = settings(project_tmp).model_copy(
-            update={"allow_tf32": True, "worker_count": 2, "device_ids": devices}
+            update={"allow_tf32": True, "resources": settings(project_tmp, gpus=gpus).resources}
         )
+        assert invalid.worker_count == workers
         with pytest.raises(ValueError, match="unsupported_precision_topology"):
             ManagedEmbeddingService(invalid, lambda *args: pytest.fail("backend built"))
     else:
-        config = settings(project_tmp, allow_tf32=policy, worker_count=workers, device_ids=devices)
+        config = settings(project_tmp, allow_tf32=policy, gpus=gpus)
+        assert config.worker_count == max(len(gpus), 1)
         ManagedEmbeddingService(config, lambda *args: pytest.fail("backend built"))
 
 
 @pytest.mark.parametrize("policy,workers", [(False, 2), (True, 1), (True, 2)])
 @pytest.mark.parametrize("profile", ["dev.yaml", "services/embedding-gemma2.example.yaml"])
 def test_profile_embedding_precision_topology(profile, policy, workers):
-    config = load_runtime_settings(ROOT / "configs" / profile, ROOT)
-    raw = config.settings.knowledge.embedding.model_dump(mode="python")
+    config = load_runtime_settings(ROOT / "configs" / profile, ROOT).settings
+    engine = config.knowledge.embedding if config.embedding is None else config.embedding.engine
+    raw = engine.model_dump(mode="python")
     raw.update(
         allow_tf32=policy,
-        worker_count=workers,
-        device_ids=tuple(f"CUDA{index}" for index in range(workers)),
+        # The profiles' own lease is a host lease (no host service set), which admits time_shared.
+        resources=embedding_resource_block(_gpus(workers) or (0,), share="time_shared"),
     )
     if policy and workers > 1:
         with pytest.raises(ValueError, match="unsupported_precision_topology"):
@@ -70,11 +80,31 @@ def test_profile_embedding_precision_topology(profile, policy, workers):
         assert KnowledgeEmbeddingSettings.model_validate(raw).allow_tf32 is policy
 
 
-@pytest.mark.parametrize("host", ["embedding_server", "knowledge_server"])
-def test_owned_startup_refuses_bypassed_embedding_topology(monkeypatch, host):
-    import importlib
+def test_owned_startup_refuses_bypassed_embedding_topology(monkeypatch):
+    from image_correction import embedding_server as module
 
-    module = importlib.import_module("image_correction." + host)
+    resolved = load_runtime_settings(ROOT / "configs/services/embedding.example.yaml", ROOT)
+    bypassed = SimpleNamespace(allow_tf32=True, worker_count=2)
+    monkeypatch.setattr(
+        module, "assemble_embedding_service_settings", lambda _: (bypassed, SimpleNamespace())
+    )
+    monkeypatch.setattr(
+        r, "initialize_owned_torch_precision", lambda *args, **kw: pytest.fail("baseline written")
+    )
+    monkeypatch.setattr(
+        module, "compose_managed_embedding_service", lambda *a, **kw: pytest.fail("models composed")
+    )
+    with pytest.raises(r.UnsupportedPrecisionTopologyError) as error:
+        module.serve_managed_embedding_service(resolved)
+    assert error.value.code == "unsupported_precision_topology"
+
+
+def test_knowledge_listener_owns_no_precision_policy_and_refuses_a_hosted_engine(monkeypatch):
+    # Decision 364(3), svcres B1 (73063dc0): the curator never hosts an embedding model, so a
+    # bypassed topology is refused before any torch baseline or composition.
+    from image_correction import knowledge_server as module
+    from image_correction.knowledge_runtime import KnowledgeRuntimeConfigurationError
+
     resolved = load_runtime_settings(ROOT / "configs/dev.yaml", ROOT)
     runtime = SimpleNamespace(
         managed_embedding=SimpleNamespace(allow_tf32=True, worker_count=2),
@@ -84,17 +114,8 @@ def test_owned_startup_refuses_bypassed_embedding_topology(monkeypatch, host):
     monkeypatch.setattr(
         r, "initialize_owned_torch_precision", lambda *args, **kw: pytest.fail("baseline written")
     )
-    compose = (
-        "compose_managed_embedding_service"
-        if host == "embedding_server"
-        else "compose_curator_service"
+    monkeypatch.setattr(
+        module, "compose_curator_service", lambda *a, **kw: pytest.fail("models composed")
     )
-    monkeypatch.setattr(module, compose, lambda *args, **kw: pytest.fail("models composed"))
-    serve = (
-        module.serve_managed_embedding_service
-        if host == "embedding_server"
-        else module.serve_curator_service
-    )
-    with pytest.raises(r.UnsupportedPrecisionTopologyError) as error:
-        serve(resolved)
-    assert error.value.code == "unsupported_precision_topology"
+    with pytest.raises(KnowledgeRuntimeConfigurationError, match="does not host a managed"):
+        module.serve_curator_service(resolved)

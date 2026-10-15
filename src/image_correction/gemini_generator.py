@@ -38,6 +38,7 @@ import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from enum import Enum
 from typing import Any, Literal, cast
 
 from google import genai
@@ -168,6 +169,12 @@ class GeminiProgress:
     reserved_calls: int = 0
     dispatched_calls: int = 0
     completed: dict[int, tuple[bytes, str | None]] = field(default_factory=dict)
+
+
+class _ProfileAspect(Enum):
+    """``generate`` without an ``aspect_ratio``: the profile ``aspect_ratio`` is sent."""
+
+    DEFAULT = "profile"
 
 
 @dataclass(slots=True)
@@ -346,11 +353,15 @@ class GeminiGenerator:
         *,
         job_id: str,
         n: int = 1,
+        aspect_ratio: str | _ProfileAspect | None = _ProfileAspect.DEFAULT,
         references: Sequence[GeminiReference] = (),
         progress: GeminiProgress | None = None,
         allow_partial: bool = False,
     ) -> dict[str, Any]:
         """Return ``n`` independent candidates (one provider call each) or raise.
+
+        ``aspect_ratio`` is the request's resolved wire value: the profile ``aspect_ratio``
+        (also when omitted) or one of ``allowed_aspect_ratios``; any other is refused.
 
         The result mirrors the OpenAI Images generator delivery (``request``, ``identity``,
         ``images``, ``image_sha256s``, ``qualified``, ``quality_acceptance``,
@@ -374,11 +385,26 @@ class GeminiGenerator:
             or not _is_utf8_encodable(prompt)
         ):
             raise GeminiGeneratorError("gemini_request_invalid")
+        if aspect_ratio is _ProfileAspect.DEFAULT:
+            aspect_ratio = settings.aspect_ratio
+        if aspect_ratio != settings.aspect_ratio and aspect_ratio not in (
+            settings.allowed_aspect_ratios
+        ):
+            raise GeminiGeneratorError("gemini_aspect_ratio_unsupported")
         if n > settings.max_calls_per_job:
             raise GeminiGeneratorError("cloud_budget_exhausted")
         sent, withheld = self.partition_references(tuple(references))
         if len(sent) > settings.max_reference_images:
             raise GeminiGeneratorError("gemini_reference_limit_exceeded")
+        # Refused, never trimmed: the assumed input bound (prompt characters at the assumed
+        # tokens per character plus the sent references at the assumed tokens per image) must
+        # fit the model's documented input limit.
+        input_bound = (
+            len(prompt) * settings.max_tokens_per_character
+            + len(sent) * settings.max_tokens_per_reference_image
+        )
+        if input_bound > settings.max_input_tokens:
+            raise GeminiGeneratorError("gemini_input_tokens_exceeded")
         if (
             any(len(item.data) > settings.max_reference_image_bytes for item in sent)
             or sum(len(item.data) for item in sent) > settings.max_total_reference_bytes
@@ -419,7 +445,9 @@ class GeminiGenerator:
         try:
             results = await asyncio.gather(
                 *(
-                    self._one_call(loaded.value, blocks, reservation, sent, dispatch, slot)
+                    self._one_call(
+                        loaded.value, blocks, aspect_ratio, reservation, sent, dispatch, slot
+                    )
                     for slot, reservation in enumerate(reservations)
                 ),
                 return_exceptions=True,
@@ -455,7 +483,7 @@ class GeminiGenerator:
                 "n": n,
                 "model": settings.model,
                 "image_size": settings.image_size,
-                "aspect_ratio": settings.aspect_ratio,
+                "aspect_ratio": aspect_ratio,
                 "output_format": "jpeg",
                 "job_id": job_id,
             },
@@ -496,6 +524,7 @@ class GeminiGenerator:
         self,
         api_key: str,
         blocks: list[dict[str, Any]],
+        aspect_ratio: str | None,
         reservation: GeminiCallReservation,
         sent: Sequence[GeminiReference],
         dispatch: _Dispatch,
@@ -540,7 +569,7 @@ class GeminiGenerator:
                             ),
                         )
                         response = await client.aio.interactions.create(
-                            **self._interaction_arguments(blocks)
+                            **self._interaction_arguments(blocks, aspect_ratio)
                         )
                         image, response_id = self._parse_response(response)
                         outcome = "completed"
@@ -597,7 +626,9 @@ class GeminiGenerator:
             dispatch.failure = error
         dispatch.stop.set()
 
-    def _interaction_arguments(self, blocks: list[dict[str, Any]]) -> dict[str, Any]:
+    def _interaction_arguments(
+        self, blocks: list[dict[str, Any]], aspect_ratio: str | None
+    ) -> dict[str, Any]:
         """Keyword arguments of ``client.aio.interactions.create`` (google-genai 2.23.0)."""
 
         settings = self._settings
@@ -606,8 +637,8 @@ class GeminiGenerator:
             "image_size": settings.image_size,
             "mime_type": GEMINI_OUTPUT_MIME_TYPE,
         }
-        if settings.aspect_ratio is not None:
-            image_format["aspect_ratio"] = settings.aspect_ratio
+        if aspect_ratio is not None:
+            image_format["aspect_ratio"] = aspect_ratio
         return {
             "model": settings.model,
             "input": blocks,

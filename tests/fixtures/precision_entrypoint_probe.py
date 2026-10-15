@@ -63,10 +63,14 @@ def compute():
     calls += 1
 
 
-if entrypoint in ("embedding_server", "knowledge_server", "cli"):
-    resolved = load_runtime_settings(ROOT / "configs/dev.yaml", ROOT)
+# The embedding hosts read the standalone ``embedding`` section (svcres B1, decision 364); the
+# knowledge listener owns no model and no torch policy, so it has no entry here.
+EMBEDDING_PROFILE = ROOT / "configs/services/embedding.example.yaml"
+
+if entrypoint in ("embedding_server", "cli"):
+    resolved = load_runtime_settings(EMBEDDING_PROFILE, ROOT)
     raw = resolved.settings.model_dump(mode="python")
-    raw["knowledge"]["embedding"]["allow_tf32"] = policy
+    raw["embedding"]["engine"]["allow_tf32"] = policy
     resolved = replace(resolved, settings=RuntimeSettings.model_validate(raw))
     if entrypoint == "cli":
         from image_correction import cli
@@ -86,7 +90,7 @@ if entrypoint in ("embedding_server", "knowledge_server", "cli"):
                     "--project-root",
                     str(ROOT),
                     "--config",
-                    str(ROOT / "configs/dev.yaml"),
+                    str(EMBEDDING_PROFILE),
                     "--output-dir",
                     "runs/test-owned",
                     "--confirm-live",
@@ -105,36 +109,22 @@ if entrypoint in ("embedding_server", "knowledge_server", "cli"):
             compute()
 
         security = SimpleNamespace(uvicorn_kwargs=lambda: {})  # No real credential/TLS reads.
-        if entrypoint == "embedding_server":
-            from image_correction import embedding_server as server
+        from image_correction import embedding_server as server
+        from image_correction.knowledge_runtime import assemble_embedding_service_settings
 
-            runtime = server.assemble_knowledge_runtime_settings(resolved)
-            # declaration=None: the double holds no gpu-lease/2 declaration to retract.
-            server.compose_managed_embedding_service = lambda *args: SimpleNamespace(
-                app=None,
-                api_settings=runtime.managed_embedding_api,
-                security=security,
-                declaration=None,
-            )
-            server.run_listener = listener
+        _, embedding_api = assemble_embedding_service_settings(resolved)
+        # declaration=None: the double holds no gpu-lease/2 declaration to retract.
+        server.compose_managed_embedding_service = lambda *args: SimpleNamespace(
+            app=None, api_settings=embedding_api, security=security, declaration=None
+        )
+        server.run_listener = listener
 
-            def start():
-                return server.serve_managed_embedding_service(resolved)
-        else:
-            from image_correction import knowledge_server as server
-
-            runtime = server.assemble_knowledge_runtime_settings(resolved)
-            server.compose_curator_service = lambda *args, **kwargs: SimpleNamespace(
-                app=None, api_settings=runtime.api, security=security, declaration=None
-            )
-            server.run_listener = listener
-
-            def start():
-                return server.serve_curator_service(resolved)
+        def start():
+            return server.serve_managed_embedding_service(resolved)
 
         start()
     if sys.argv[3:] == ["second"]:
-        raw["knowledge"]["embedding"]["allow_tf32"] = not policy
+        raw["embedding"]["engine"]["allow_tf32"] = not policy
         resolved = replace(resolved, settings=RuntimeSettings.model_validate(raw))
         if entrypoint == "cli":
             assert start() == 2
@@ -240,6 +230,7 @@ elif entrypoint == "editor_worker":
         "kill_seconds": 30.0,
         "cpu_threads": 1,
         "max_process_rss_bytes": 1 << 30,
+        "persistent": False,
     }
 
     class BackendDouble:
@@ -287,9 +278,9 @@ elif entrypoint == "embedding_live_smoke":
 
     from image_correction import embedding_live_smoke as smoke
 
-    resolved = load_runtime_settings(ROOT / "configs/dev.yaml", ROOT)
+    resolved = load_runtime_settings(EMBEDDING_PROFILE, ROOT)
     raw = resolved.settings.model_dump(mode="python")
-    raw["knowledge"]["embedding"]["allow_tf32"] = policy
+    raw["embedding"]["engine"]["allow_tf32"] = policy
     resolved = replace(resolved, settings=RuntimeSettings.model_validate(raw))
 
     def no_model_artifact(settings):

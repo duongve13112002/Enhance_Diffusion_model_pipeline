@@ -110,7 +110,7 @@ The planner double (`.tmp/vocab/coverage.py`) splits each segment into function-
 | Non-zero numeral | e2e-044 (`16 strings`); `Boeing 747` | Acceptable: COUNT owns quantities, and an index number could name an image. |
 | Subject punctuation (period, comma, parenthesis) | e2e-005, 041 (the double's comma merges), e2e-057 (`(Balaeniceps`); `Dr. O'Connor` | Acceptable: the editor subject alphabet. |
 | Unaccented Vietnamese / foreign-list collisions | `cho`, `cha`, `bo`, `vang`, `chua`, `dung`, `nem`, `ga`, `mai` | Acceptable: unaccented text is ambiguous. |
-| Vietnamese syllable whose skeleton is an English cue | `nơ`, `nở`, `nổ`, `nốt`, `nó` | Acceptable: a marked syllable cannot be told apart from a diacritic-evasion form. |
+| Vietnamese syllable whose skeleton is an English cue | `nơ`, `nở`, `nổ`, `nốt`, `nó` | Acceptable: a marked syllable cannot be told apart from a diacritic-evasion form. Since R3-GATE-ACCENT only the `no`/`not` skeletons remain; marked syllables of `ban`/`non` (`bàn`, `bán`, `nón`) are admitted (`tasks/R3_GATE_ACCENT_TASK.md`). |
 | Privative and stem words | `stainless`, `wireless`, `carefree`, `exceptional`, `removable` | Acceptable: mirrors the reviewed `_ABSENCE_TAINT`. |
 | Image nouns | `photo frame`, `picture frame`, `photon`, `picturesque` | Acceptable: reference safety. |
 | Glued-affix caller overlap | caller `red` after an original denial of `bored` | Acceptable: only an optional caller keyword is dropped. |

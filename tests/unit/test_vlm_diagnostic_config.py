@@ -82,12 +82,19 @@ def test_every_tracked_runtime_profile_declares_the_key() -> None:
         "wp9-diagnostic-cases.yaml",
         "wp8-rubric.yaml",
         "wp8.example.yaml",
-        "gpu-host.example.yaml",
         # Generation-jobs HTTP client settings for the driver (R3-CORRECT-HTTP), not a profile.
         "r3-gen-8gb-correction-client.example.yaml",
-        # R3-CONCEPT-RETRIEVAL tool settings: the card runner block and the reranker service.
+        # R3-CONCEPT-RETRIEVAL tool settings, none a runtime profile: the card runner block, the
+        # reranker and diacritics-restorer service documents (own loaders), the rerank-pool
+        # evaluation settings and the two fitted window-acceptance profiles.
         "r3-concept-cards.example.yaml",
         "reranker.example.yaml",
+        "diacritics-restorer.example.yaml",
+        "r3-rerank-eval.example.yaml",
+        "r3-window-acceptance-gemma2.example.yaml",
+        "r3-window-acceptance-qwen3.example.yaml",
+        # Evaluation tools only (R3-E2E collector settings), not a profile.
+        "r3-e2e-collector.example.yaml",
     }
     # Tool documents name their own schema (a runtime profile declares none): the SAM 3
     # dump/recount settings (R3-SAM-COUNT-SWEEP) and the live-run preflight profiles
@@ -96,9 +103,10 @@ def test_every_tracked_runtime_profile_declares_the_key() -> None:
     profiles = [
         path
         for path in sorted((ROOT / "configs").rglob("*.yaml"))
-        # configs/overlays/ holds key fragments to apply to a profile, not profiles.
+        # configs/overlays/ holds key fragments to apply to a profile, not profiles;
+        # configs/hosts/ holds host resource profiles (host-resources/1), not runtime profiles.
         if path.name not in skipped
-        and path.parent.name != "overlays"
+        and path.parent.name not in {"overlays", "hosts"}
         and not path.name.endswith(".local.yaml")
     ]
     swept = 0

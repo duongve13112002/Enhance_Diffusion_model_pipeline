@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 import yaml
+from claude_fixtures import settings as claude_settings
 from hypothesis import given
 from hypothesis import strategies as st
 from PIL import Image, PngImagePlugin
@@ -500,7 +501,7 @@ def test_network_disabled_and_contact_placeholder(tmp_path: Path) -> None:
     with pytest.raises(ToolError, match="network_disabled"):
         c.collect(tmp_path, cfg, prompts(), ReplayClient())
     assert not (tmp_path / cfg.output_directory).exists()
-    raw = yaml.safe_load(EXAMPLE.read_text())
+    raw = yaml.safe_load(EXAMPLE.read_text(encoding="utf-8"))
     raw["collector"]["network_enabled"] = True
     with pytest.raises(ToolError, match="contact_placeholder"):
         c.OfficialClient(EvaluationConfig.model_validate(raw).collector).get(
@@ -580,7 +581,7 @@ OVERRIDES: dict[str, dict[str, Any]] = {
     ],
 )
 def test_every_configuration_override(tmp_path: Path, section: str, field: str, value: Any) -> None:
-    raw = yaml.safe_load(EXAMPLE.read_text())
+    raw = yaml.safe_load(EXAMPLE.read_text(encoding="utf-8"))
     raw[section][field] = value
     if field == "output_directory" and section == "collector":
         raw["review"]["quarantine_directory"] = value
@@ -600,7 +601,7 @@ def test_every_configuration_override(tmp_path: Path, section: str, field: str, 
     [(section, field) for section, fields in OVERRIDES.items() for field in fields],
 )
 def test_every_configuration_refusal(section: str, field: str) -> None:
-    raw = yaml.safe_load(EXAMPLE.read_text())
+    raw = yaml.safe_load(EXAMPLE.read_text(encoding="utf-8"))
     raw[section][field] = None
     with pytest.raises(ValueError):
         EvaluationConfig.model_validate(raw)
@@ -608,13 +609,13 @@ def test_every_configuration_refusal(section: str, field: str) -> None:
 
 def test_duplicate_yaml_and_prompt_validation(tmp_path: Path) -> None:
     (tmp_path / "configs").mkdir()
-    (tmp_path / "configs/bad.yaml").write_text("collector: {}\ncollector: {}\n")
+    (tmp_path / "configs/bad.yaml").write_text("collector: {}\ncollector: {}\n", encoding="utf-8")
     with pytest.raises(ToolError, match="duplicate"):
         load_config(tmp_path, "configs/bad.yaml")
     path = tmp_path / "prompts.json"
-    path.write_text(json.dumps(prompts()))
+    path.write_text(json.dumps(prompts()), encoding="utf-8")
     assert load_prompts(tmp_path, "prompts.json") == prompts()
-    path.write_text(json.dumps(prompts() * 2))
+    path.write_text(json.dumps(prompts() * 2), encoding="utf-8")
     with pytest.raises(ToolError):
         load_prompts(tmp_path, "prompts.json")
 
@@ -708,7 +709,7 @@ def claude_resolved(cfg: EvaluationConfig):
                 response_format_mode="json_schema",
                 max_images=20,
                 max_total_image_bytes=16_000_000,
-                max_attempts_per_call=1,
+                attempts_per_call=1,
                 ledger=SimpleNamespace(max_successful_calls=60, max_api_errors=20),
                 roles=SimpleNamespace(allows=lambda role: role == "verification"),
             )
@@ -726,7 +727,10 @@ async def test_quarantine_review_budget_and_promote(tmp_path: Path) -> None:
     assert r.promote(tmp_path, cfg) == []
     directory = tmp_path / cfg.review.approved_directory / next(iter(assets))
     assert (directory / "image.png").is_file()
-    assert json.loads((directory / "approval.json").read_text())["decision"] == "approved"
+    assert (
+        json.loads((directory / "approval.json").read_text(encoding="utf-8"))["decision"]
+        == "approved"
+    )
 
 
 @pytest.mark.asyncio
@@ -739,7 +743,9 @@ async def test_flagged_or_uncertain_needs_user(tmp_path: Path) -> None:
     assert records[0].decision == "needs_user"
     assert not r.promote(tmp_path, cfg)
     labels = json.loads(
-        (tmp_path / cfg.review.quarantine_directory / "needs-user-label-manifest.json").read_text()
+        (tmp_path / cfg.review.quarantine_directory / "needs-user-label-manifest.json").read_text(
+            encoding="utf-8"
+        )
     )
     assert labels[0]["sha256"] in assets
     assert labels[0]["generation_image_path"] == labels[0]["corrected_image_path"]
@@ -968,8 +974,13 @@ def test_budget_remaining_is_read_only(tmp_path: Path, monkeypatch: pytest.Monke
             ],
         )
     before = path.read_bytes()
-    ledger = SimpleNamespace(
-        max_successful_calls=8, role_limits=SimpleNamespace(verification=4), max_api_errors=4
+    # A real ledger block (driver policy, busy timeout) with the budget this test counts.
+    ledger = claude_settings().ledger.model_copy(
+        update={
+            "max_successful_calls": 8,
+            "role_limits": SimpleNamespace(verification=4),
+            "max_api_errors": 4,
+        }
     )
     runtime = SimpleNamespace(
         project_paths=None, settings=SimpleNamespace(claude=SimpleNamespace(ledger=ledger))
@@ -983,7 +994,7 @@ def test_budget_remaining_is_read_only(tmp_path: Path, monkeypatch: pytest.Monke
 
 
 def test_manifest_and_profile_path_policy(tmp_path: Path) -> None:
-    raw = yaml.safe_load(EXAMPLE.read_text())
+    raw = yaml.safe_load(EXAMPLE.read_text(encoding="utf-8"))
     raw["review"]["records_file"] = raw["review"]["quarantine_directory"] + "/records.json"
     with pytest.raises(ToolError, match="overlap"):
         EvaluationConfig.model_validate(raw).validate_paths(tmp_path)
@@ -1005,7 +1016,7 @@ def test_needs_user_manifest_consumed_by_existing_label_page(tmp_path: Path) -> 
     cfg, assets = reviewed_assets(tmp_path)
     rows = r.needs_user_manifest(tmp_path, cfg, assets, {})
     input_path = tmp_path / "reference-labels.json"
-    input_path.write_text(json.dumps(rows))
+    input_path.write_text(json.dumps(rows), encoding="utf-8")
     generate_label_page(
         input_path, 1, tmp_path / "public", "1.0", tmp_path, key_dir=tmp_path / "private"
     )
@@ -1104,7 +1115,7 @@ def test_offline_label_manifest_command(tmp_path: Path, monkeypatch: pytest.Monk
     )
     assert r.main() == 0
     path = tmp_path / cfg.review.quarantine_directory / "needs-user-label-manifest.json"
-    assert len(json.loads(path.read_text())) == 1
+    assert len(json.loads(path.read_text(encoding="utf-8"))) == 1
 
 
 @pytest.mark.parametrize(

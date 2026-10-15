@@ -417,7 +417,7 @@ def test_registry_round_trip_binds_actor_route_config_and_review(project_tmp) ->
         project_tmp / "authorization-artifacts",
         CorrectionStoreLimits(
             busy_timeout_ms=500,
-            max_transaction_records=2,
+            max_transaction_records=3,
             max_recovery_jobs=10,
             retention_seconds=60,
         ),

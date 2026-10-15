@@ -107,6 +107,9 @@ class PreservationStrategy:
     png_compress_level: int | None
     max_final_bytes: int | None
     max_image_pixels: int | None
+    # The route's CPU budget for the seam and dilation passes over one request's pixels
+    # (``(inner_feather_px + 2 * mask_dilation_px) * pixels``); null for ``native_only``.
+    max_feather_pixel_passes: int | None
     candidate_color_metadata: CandidateColorMetadata | None
     # R3-EXPLICIT-CONFIG: the filter that restores a downscaled candidate; null for
     # ``native_only``, required for ``deterministic_composite`` (no source default).
@@ -126,6 +129,7 @@ class PreservationStrategy:
             self.png_compress_level,
             self.max_final_bytes,
             self.max_image_pixels,
+            self.max_feather_pixel_passes,
         )
         if type(self.mask_dilation_px) is not int or not (
             0 <= self.mask_dilation_px <= MAX_MASK_DILATION_PX
@@ -156,12 +160,15 @@ class PreservationStrategy:
         assert self.png_compress_level is not None
         assert self.max_final_bytes is not None
         assert self.max_image_pixels is not None
+        assert self.max_feather_pixel_passes is not None
         if not 0 <= self.inner_feather_px <= MAX_INNER_FEATHER_PX:
             raise ValueError("composite inner feather width is out of bounds")
         if not 0 <= self.png_compress_level <= MAX_PNG_COMPRESS_LEVEL:
             raise ValueError("composite PNG compression level is out of bounds")
         if self.max_final_bytes < 1 or self.max_image_pixels < 1:
             raise ValueError("composite byte and pixel bounds must be positive")
+        if self.max_feather_pixel_passes < 0:
+            raise ValueError("composite feather pass budget cannot be negative")
 
     @property
     def is_composite(self) -> bool:
@@ -174,6 +181,7 @@ NATIVE_ONLY_PRESERVATION = PreservationStrategy(
     png_compress_level=None,
     max_final_bytes=None,
     max_image_pixels=None,
+    max_feather_pixel_passes=None,
     candidate_color_metadata=None,
     restore_resample=None,
 )
@@ -214,6 +222,9 @@ class CompositeCode(StrEnum):
     RESOLUTION_UNSUPPORTED = "composite_resolution_unsupported"
     RESOLUTION_MASK_LOST = "composite_resolution_mask_lost"
     DILATION_MISMATCH = "composite_dilation_mismatch"
+    # R3-CONFIG-EFFECT-FOLLOWUP Batch 5: the request's seam and dilation passes over its
+    # pixels exceed the route's ``max_feather_pixel_passes``.
+    FEATHER_BUDGET_EXCEEDED = "composite_feather_budget_exceeded"
 
 
 # Proven pre-call rejections: no editor call happened, so the ordered candidate policy
@@ -231,6 +242,7 @@ COMPOSITE_PRECALL_REFUSALS = frozenset(
         CompositeCode.ROUTE_OUTPUT_COLOR_MISMATCH.value,
         CompositeCode.RESOLUTION_UNSUPPORTED.value,
         CompositeCode.RESOLUTION_MASK_LOST.value,
+        CompositeCode.FEATHER_BUDGET_EXCEEDED.value,
     }
 )
 
@@ -1040,6 +1052,21 @@ def composite_source_facts(
     return source, mask
 
 
+def feather_budget_refusal(strategy: PreservationStrategy, pixels: int) -> CompositeCode | None:
+    """Refuse a request whose seam and dilation passes exceed the route's CPU budget.
+
+    The dilation runs twice (editor mask and the composite's own check), so the work is
+    ``(inner_feather_px + 2 * mask_dilation_px) * pixels``; refused, never reduced.
+    """
+
+    assert strategy.inner_feather_px is not None
+    assert strategy.max_feather_pixel_passes is not None
+    passes = strategy.inner_feather_px + 2 * strategy.mask_dilation_px
+    if passes * pixels > strategy.max_feather_pixel_passes:
+        return CompositeCode.FEATHER_BUDGET_EXCEEDED
+    return None
+
+
 def _is_srgb_chunk_only(color: ColorSignature) -> bool:
     """True when the only colour metadata is one PNG sRGB chunk (no ICC, gAMA or cHRM)."""
 
@@ -1152,6 +1179,9 @@ def deterministic_composite(
         inputs.support_mask_png,
         max_image_pixels=strategy.max_image_pixels,
     )
+    budget_refusal = feather_budget_refusal(strategy, source.size[0] * source.size[1])
+    if budget_refusal is not None:
+        raise CompositeRefusalError(budget_refusal)
     raw_candidate = canonical_rgba8(
         inputs.raw_candidate_bytes,
         max_image_pixels=strategy.max_image_pixels,

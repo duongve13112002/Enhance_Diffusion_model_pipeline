@@ -995,7 +995,9 @@ def residency_from_execution(execution: Any, project_paths: object = None) -> di
         )
     return {
         "shared_gpu": shared_gpu,
-        "allow_warm_pool": execution.allow_warm_pool,
+        # The residency choice drives the pool, as for the editor and SAM; the profile's
+        # ``allow_warm_pool`` permission must already agree with it (320(2)).
+        "allow_warm_pool": execution.resource_residency == "warm_pool",
         "idle_grace_seconds": execution.idle_grace_seconds,
         "budgets": None
         if pool is None
@@ -1537,6 +1539,64 @@ def editor_compute_bytes(dtype: str) -> int:
         "FLUX.2/Qwen-Image-2.1 compute dtype must be bfloat16 or float32; "
         "float16 is not source-qualified"
     )
+
+
+# Artifact-bound: the pinned WeeLLM RAM seeker holds safetensors shards; GGUF files are
+# counted too, so the measured size is an upper bound.
+_WEELLM_CACHED_WEIGHT_SUFFIXES = (".safetensors", ".gguf")
+
+
+class WeeLLMRamCacheLinkError(ValueError):
+    """A ``cache_to_ram`` artifact is a symlink or junction (docs/model-storage.md)."""
+
+
+def _refuse_link(path: str | os.PathLike[str]) -> None:
+    # A link's size is not its target's, and a junction is not a symlink to os.walk, so
+    # either would make the measured RAM bound wrong or escape the artifact tree.
+    if os.path.islink(path) or os.path.isjunction(path):
+        raise WeeLLMRamCacheLinkError(f"WeeLLM cache_to_ram refuses a linked path: {path}")
+
+
+def _weellm_weight_files(root: str | os.PathLike[str]) -> list[str]:
+    _refuse_link(root)
+    if os.path.isfile(root):
+        return [os.fspath(root)]
+    files: list[str] = []
+    # Top-down: each directory's entries are refused before os.walk descends into them.
+    for directory, dirs, names in os.walk(root, followlinks=False):
+        for name in (*dirs, *names):
+            _refuse_link(os.path.join(directory, name))
+        files.extend(
+            os.path.join(directory, name)
+            for name in names
+            if name.lower().endswith(_WEELLM_CACHED_WEIGHT_SUFFIXES)
+        )
+    return files
+
+
+def weellm_ram_cache_bytes(paths: Collection[str | os.PathLike[str]]) -> int:
+    """Bytes ``cache_to_ram`` may hold: each listed file, plus every weight file under each
+    listed directory, counted once; a symlink or junction anywhere raises
+    ``WeeLLMRamCacheLinkError``."""
+
+    seen: set[str] = set()
+    total = 0
+    for root in paths:
+        for candidate in _weellm_weight_files(root):
+            key = os.path.normcase(os.path.abspath(candidate))
+            if key in seen:
+                continue
+            seen.add(key)
+            total += os.stat(candidate, follow_symlinks=False).st_size
+    return total
+
+
+def weellm_ram_cache_fits(paths: Collection[str | os.PathLike[str]], ram_budget_gb: float) -> bool:
+    """Whether the RSS budget WeeLLM is given (GiB, as the pinned streamer reads it) covers
+    the shards ``cache_to_ram`` keeps resident (decision 369). Raises
+    ``WeeLLMRamCacheLinkError`` for a linked artifact."""
+
+    return weellm_ram_cache_bytes(paths) <= ram_budget_gb * 1024**3
 
 
 def exact_weellm_dtype(base: Any, device: str, requested: Any, torch: Any) -> Any:

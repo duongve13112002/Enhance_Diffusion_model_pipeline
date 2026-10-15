@@ -502,8 +502,11 @@ def test_reference_mode_requires_exact_route_and_validated_profile(
         ).reference_soft_limit
         == 2
     )
+    # 1e8bff52: the FLUX.2 Klein input ceiling is four (artifact-bound, BFL documents four
+    # references, N086 E2); the operator may choose up to it, never above it.
+    assert LocalEditorSettings.model_validate({**payload, "reference_hard_limit": 4})
     for update, message in (
-        ({"reference_hard_limit": 4}, "reference_hard_limit"),
+        ({"reference_hard_limit": 5}, "FLUX.2 Klein input ceiling"),
         ({"reference_overflow_mode": "ignore"}, "reference_overflow_mode"),
         ({"max_total_reference_pixels": 0}, "max_total_reference_pixels"),
         ({"worker_max_frame_bytes": 134_217_728}, "reference input batch"),

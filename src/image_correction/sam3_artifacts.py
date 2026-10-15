@@ -73,8 +73,6 @@ def verify_sam3_snapshot(
             or settings.artifact_revision != SAM3_REVISION
             or settings.artifact_manifest_path != SAM3_ARTIFACT_MANIFEST_PATH
             or settings.model_snapshot_path is None
-            or settings.local_files_only is not True
-            or settings.offline_only_startup is not True
         ):
             raise ValueError("managed SAM3 configuration is not immutable and offline")
         manifest_path = settings.artifact_manifest_path

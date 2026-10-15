@@ -33,11 +33,12 @@ from .correction_production import (
 )
 
 if TYPE_CHECKING:
-    from .generation_pipeline import GenerationCorrector
+    from .generation_pipeline import GenerationCorrector, GenerationPipelineService
 
 
-# Protocol-bound: the version of the generation-jobs HTTP contract this build serves.
-GENERATION_CONTRACT: Final = "generation-jobs/1"
+# Protocol-bound: the version of the generation-jobs HTTP contract this build serves (the
+# pipeline's ``REQUEST_CONTRACT``; this module imports the pipeline lazily).
+GENERATION_CONTRACT: Final = "generation-jobs/2"
 
 
 def _corrector(context: ProductionAppContext) -> GenerationCorrector | None:
@@ -64,9 +65,10 @@ def _corrector(context: ProductionAppContext) -> GenerationCorrector | None:
     )
 
 
-def _identity(context: ProductionAppContext) -> dict[str, Any]:
+def _identity(context: ProductionAppContext, service: GenerationPipelineService) -> dict[str, Any]:
     """The service identity a client records beside its evidence: which listener and runtime
-    profile produced a job, and which correction route the pipeline is wired to."""
+    profile produced a job, which correction route the pipeline is wired to and which
+    optional request fields it refuses by name."""
 
     settings = context.resolved.settings
     pipeline = settings.generation_pipeline
@@ -80,6 +82,7 @@ def _identity(context: ProductionAppContext) -> dict[str, Any]:
         "correction_provider_profile_id": (
             None if correction is None else correction.provider_profile_id
         ),
+        "unsupported_fields": list(service.unsupported_request_fields),
     }
 
 
@@ -115,7 +118,7 @@ def mount_generation_pipeline(context: ProductionAppContext) -> None:
         service=service,
         limits=limits,
         authorize_request=correction_request_authorizer(limits, context.trusted_gateway_authorizer),
-        identity=_identity(context),
+        identity=_identity(context, service),
     )
 
 

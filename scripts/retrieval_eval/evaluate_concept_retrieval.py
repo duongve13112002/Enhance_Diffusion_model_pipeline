@@ -357,15 +357,19 @@ def _knowledge_settings(root: Path, profile: Path) -> Any:
 
 
 def _embedding_gpu_sharing(root: Path, profile: Path) -> Any:
-    """The profile's ``knowledge.embedding.gpu_sharing`` (the runtime settings drop it).
+    """The lease view of the profile's embedding binding (the runtime settings drop it).
 
-    The managed embedding server reads the same block (``leased_embedding_backend_factory``).
+    A service profile carries it under ``embedding.engine``, a knowledge profile under
+    ``knowledge.embedding`` (both from ``resources.share`` and ``gpu_lease``); the managed
+    embedding server picks the binding the same way (``leased_embedding_backend_factory``).
     """
 
     from image_correction.config import load_runtime_settings
 
-    knowledge = load_runtime_settings(profile, root).settings.knowledge
-    return None if knowledge is None else knowledge.embedding.gpu_sharing
+    settings = load_runtime_settings(profile, root).settings
+    if settings.embedding is not None:
+        return settings.embedding.engine.gpu_sharing
+    return None if settings.knowledge is None else settings.knowledge.embedding.gpu_sharing
 
 
 def _texts_to_embed(

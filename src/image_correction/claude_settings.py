@@ -400,7 +400,6 @@ class ClaudeSettings(ClaudeConfigModel):
     # Anthropic SDK retries per logical call (decision 321(2): configurable, default 0). The
     # ledger reserves 1 + this many calls and worst cases for every call before it is sent.
     sdk_max_retries: StrictInt = Field(ge=0)
-    max_attempts_per_call: Literal[1]
     max_response_bytes: StrictInt = Field(ge=1, le=1_048_576)
     max_prompt_bytes: StrictInt = Field(ge=1, le=1_048_576)
     max_output_tokens: StrictInt = Field(ge=1)
@@ -436,13 +435,6 @@ class ClaudeSettings(ClaudeConfigModel):
         """HTTP attempts one logical call may make (the SDK's first try plus its retries)."""
 
         return 1 + self.sdk_max_retries
-
-    @field_validator("max_attempts_per_call", mode="before")
-    @classmethod
-    def integer_protocol_values(cls, value: object) -> object:
-        if type(value) is not int:
-            raise ValueError("Claude attempt limits must be integers")
-        return value
 
     @field_validator("api_key_file")
     @classmethod

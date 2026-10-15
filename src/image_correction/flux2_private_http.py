@@ -189,6 +189,13 @@ IMPLEMENTATION_FILES = (
     "qwen_client.py",
     "resources.py",
     "resource_envelope.py",
+    # R3-SERVICE-RESOURCES B1: the shared resource block, its admission and the embedding
+    # resource rules config.py now imports, with the modules they pull in.
+    "embedding_resources.py",
+    "resource_admission.py",
+    "resource_settings.py",
+    "service_signals.py",
+    "store_instance.py",
     "sam3_process_ownership.py",
     "paths.py",
     "safe_artifact_io.py",
@@ -231,7 +238,10 @@ IMPLEMENTATION_FILES = (
     "editor_smoke.py",
     "global_edits.py",
     "gpu_lease.py",
+    "gpu_ledger.py",
     "host_service_set.py",
+    "local_filesystem.py",
+    "os_file_locks.py",
     "images_edit_served_evidence.py",
     "model_artifacts.py",
     "openai_transport_safety.py",
@@ -274,11 +284,20 @@ IMPLEMENTATION_FILES = (
     "sam_count_route.py",
     "count_source_counter.py",
     "process_origin.py",
+    # R3-OCR-READERS: config.py validates the OCR reader and resource settings it imports.
+    "ocr_identity.py",
+    "ocr_settings.py",
+    "ocr_worker_wire.py",
+    # R3-NAME-IDENTITY: the keyword gate and auto-bundle client key numeral names.
+    "knowledge_name_match.py",
+    "number_words.py",
     "method_comparison.py",
     "verifier_switch.py",
     "automatic_placement.py",
     # R3-AUTO-MODE: the automatic-mode gate allowlist, ranking and disposition record.
     "automatic_review.py",
+    # R3-ALWAYS-IMAGE: the status label, its headers and the single writer of `passed`.
+    "deliverable_label.py",
     # R3-A3: correction-side automatic reference retrieval.
     "admitted_threads.py",
     "auto_reference_access.py",

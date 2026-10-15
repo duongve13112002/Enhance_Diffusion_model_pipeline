@@ -195,6 +195,7 @@ class Stored:
         support: SupportAssemblyRequest,
         *,
         refs: tuple[Ref, ...] = (Ref("hat-1", raw=0.9), Ref("hat-2", raw=0.8)),
+        per_keyword: int = 2,
         verdict: str = "absent",
         store_artifacts: bool = True,
         forge: Callable[[AutoReferenceEvidence], AutoReferenceEvidence] | None = None,
@@ -217,7 +218,10 @@ class Stored:
         if addition:
             review = review.model_copy(update={"source_image_id": support.source_image_id})
         self.built: BuiltBundle = build_bundle(
-            [("q1", "hat", list(refs))], job_id="job-1", ledger_sha256=review.ledger.sha256
+            [("q1", "hat", list(refs))],
+            job_id="job-1",
+            ledger_sha256=review.ledger.sha256,
+            per_keyword=per_keyword,
         )
         outcomes = (
             AutoKeywordOutcome(
@@ -272,7 +276,7 @@ class Stored:
             directory / "artifacts",
             CorrectionStoreLimits(
                 busy_timeout_ms=500,
-                max_transaction_records=2,
+                max_transaction_records=3,
                 max_recovery_jobs=10,
                 retention_seconds=60,
             ),
@@ -611,6 +615,119 @@ def test_route_conditions_drop_every_reference(
         placement_authority=stored.placement_authority,
     )
     assert work.edit_request is not None and work.edit_request.references == ()
+
+
+def _replace_with_automatic(
+    root: Path,
+    *,
+    reference_limit: int | None,
+    total_reference_limit: int,
+    refs: tuple[Ref, ...] = (Ref("hat-1", raw=0.9), Ref("hat-2", raw=0.8)),
+    route_max: int = 4,
+) -> tuple[Stored, Any, Any]:
+    # A visible REPLACE keeps the request policy free of placement authority (which binds
+    # the exact policy digest), and its mismatch verdict lets the real registry mint the
+    # use lease, so the real route-attempt seam allocates and the pipeline may dispatch.
+    from image_correction.support_assembly import policy_sha256
+    from tests.unit.test_support_assembly import SamExecutor, _approved, _mask
+
+    executor = SamExecutor((_mask((1, 1, 5, 6)),))
+    base = _support(EditOperationKind.REPLACE)
+    assert base.evidence is not None and base.capabilities is not None
+    policy = base.policy.model_copy(update={"max_reference_images": reference_limit})
+    support = _approved(
+        replace(
+            base,
+            policy=policy,
+            capabilities=base.capabilities.model_copy(update={"max_reference_images": route_max}),
+            evidence=replace(base.evidence, policy_sha256=policy_sha256(policy)),
+        ),
+        executor,
+    )
+    stored = Stored(root, support, refs=refs, per_keyword=len(refs), verdict="mismatch")
+    resolved = _resolved(
+        total_reference_limit=total_reference_limit, per_keyword_max_references=len(refs)
+    )
+    routed, prepared = _prepare(stored, support, resolved)
+    assert prepared is not None
+    work = assemble_correction_pipeline_input(
+        routed, sam_executor=executor, preservation_strategy=NATIVE_ONLY_PRESERVATION
+    )
+    return stored, prepared, work
+
+
+def test_automatic_references_above_max_reference_images_are_trimmed_recorded_and_edited_375(
+    tmp_path: Path,
+) -> None:
+    # Decision 375 (supersedes 369(3)): five automatic assets against the committed
+    # max_reference_images send four, record the fifth as dropped_by_cap, and the editor
+    # still runs. The route (8) and the total limit (8) leave the policy binding.
+    from image_correction.auto_references import finalize_result
+    from image_correction.config import load_runtime_settings
+    from image_correction.correction_pipeline import CorrectionPipeline, PipelineStatus
+
+    repository = Path(__file__).resolve().parents[2]
+    committed = load_runtime_settings("configs/dev.yaml", repository).settings
+    limit = committed.generation_pipeline.correction.max_reference_images
+    assert limit == 4
+    refs = tuple(Ref(f"hat-{index}", raw=0.9 - index / 20) for index in range(1, 6))
+    stored, prepared, work = _replace_with_automatic(
+        tmp_path, reference_limit=limit, total_reference_limit=8, refs=refs, route_max=8
+    )
+    outcomes = {item.record_id: item.outcome for item in prepared.overlay.allocations}
+    assert outcomes == {f"hat-{index}": "sent" for index in range(1, 5)} | {
+        "hat-5": "dropped_by_cap"
+    }
+    assert prepared.overlay.cap == limit
+    assert work.support_status.value == "ready", work.support_reason_code
+    assert work.edit_request is not None
+    sent = [item.image.descriptor.image_id for item in work.edit_request.references]
+    assert sent == [editor_reference_image_id(f"asset-hat-{index}") for index in range(1, 5)]
+    calls: list[int] = []
+
+    def editor(request: Any, *_args: object) -> object:
+        calls.append(len(request.references))
+        raise RuntimeError("labelled double: the call is the observation")
+
+    def unused(*_args: object) -> object:
+        raise AssertionError("no verifier runs after a failed edit")
+
+    result = CorrectionPipeline(
+        editor=editor,  # type: ignore[arg-type]
+        technical_verifier=unused,  # type: ignore[arg-type]
+        visual_verifier=unused,  # type: ignore[arg-type]
+        preservation=NATIVE_ONLY_PRESERVATION,
+        auto_reference_store=stored.store,
+    ).run(work)
+    assert calls == [limit], (result.status, result.terminal_stage, result.reason_codes)
+    assert result.status is PipelineStatus.FAILED
+    assert result.reason_codes[0] == "editor_execution_failed"
+    # The trim is a record on the result (and so in its stored bytes), never a status.
+    final = finalize_result(
+        result,
+        prepared,
+        judge=None,
+        max_identity_reference_images=limit,
+        max_extra_calls=0,
+        owner_run_id="run-1",
+        remaining_seconds=lambda: 60.0,
+        record_replies=lambda _replies: None,
+    )
+    assert (final.status, final.reason_codes) == (result.status, result.reason_codes)
+    assert final.auto_references is not None and final.auto_references.cap_reasons == ()
+    dumped = final.model_dump(mode="json")["auto_references"]["overlay"]
+    assert dumped["cap"] == limit
+    assert [item["outcome"] for item in dumped["allocations"]].count("dropped_by_cap") == 1
+
+
+def test_the_total_reference_limit_still_trims_the_lowest_keywords_r225(tmp_path: Path) -> None:
+    # R-225: with no request limit, the total limit alone trims; the rest assembles.
+    _, prepared, work = _replace_with_automatic(
+        tmp_path, reference_limit=None, total_reference_limit=1
+    )
+    assert [item.outcome for item in prepared.overlay.allocations] == ["sent", "dropped_by_cap"]
+    assert work.support_status.value == "ready", work.support_reason_code
+    assert work.edit_request is not None and len(work.edit_request.references) == 1
 
 
 def test_automatic_references_never_repeat_or_replace_reviewed_ones(tmp_path: Path) -> None:

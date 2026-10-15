@@ -1,0 +1,116 @@
+{
+  "schema": "r3-a0-judge-rubric-v1",
+  "origin": "R3-PHASE-A0 item a (decisions 342(8), 344, 352; R-261). Written by the A0 agent from the prompt text alone, before any judge run or image viewing. Frozen by the sha256 recorded in tasks/R3_PHASE_A0_TASK.md.",
+  "answer_values": ["pass", "fail", "unsure"],
+  "decision_rules": {
+    "intent_met": "pass when every requirement is pass; fail when any requirement is fail; otherwise unsure (R-261: intent is decisive)",
+    "quality": "pass when the image has no major visual defect: distorted anatomy, broken or merged objects, garbled text where text is asked, obvious generation artefacts",
+    "cultural_accuracy": "not_applicable for every prompt in this set (no culture-specific subject); recorded, never scored",
+    "agreement": "judge versus user, per requirement and per image intent_met; an item where either side answered unsure is reported separately and excluded from the agreement denominator"
+  },
+  "judge_protocol": {
+    "reader": "managed local Qwen3.5-2B VLM of the selected profile, thinking off, temperature 0",
+    "one_call_per_question": true,
+    "question_template": "Look at the image. Question: does the image satisfy this requirement: \"{requirement}\"? Answer with exactly one word: pass, fail or unsure.",
+    "quality_template": "Look at the image. Does it have a major visual defect such as distorted anatomy, broken or merged objects, or obvious generation artefacts? Answer with exactly one word: pass (no major defect), fail (major defect) or unsure.",
+    "parse_rule": "first token of the reply, lower-cased and stripped of punctuation, must be pass, fail or unsure; anything else is recorded as unparsed and counted as unsure"
+  },
+  "cases": {
+    "e2e-001": {
+      "prompt": "A wooden study desk with an open leather notebook, a brass fountain pen beside it, and a porcelain tea saucer beneath a steaming ceramic mug.",
+      "requirements": [
+        "a study desk is present",
+        "the desk is wooden",
+        "an open notebook is on the desk",
+        "the notebook has a leather cover",
+        "a fountain pen is present",
+        "the fountain pen is brass-coloured",
+        "the pen lies beside the notebook",
+        "a ceramic mug is present",
+        "the mug is steaming",
+        "a porcelain saucer is beneath the mug"
+      ]
+    },
+    "e2e-006": {
+      "prompt": "A shallow ceramic bowl resting on a dining table containing exactly three green apples.",
+      "requirements": [
+        "a shallow ceramic bowl is present",
+        "the bowl rests on a dining table",
+        "the bowl contains apples",
+        "there are exactly three apples",
+        "the apples are green"
+      ]
+    },
+    "e2e-022": {
+      "prompt": "A scenic park bench on a paved path under maple trees with fallen leaves on a bright autumn afternoon, with no people, no pedestrians, and no animals anywhere in the scene.",
+      "requirements": [
+        "a park bench is present",
+        "the bench is on a paved path",
+        "maple trees are above or around the bench",
+        "fallen leaves are visible",
+        "the scene is a bright autumn afternoon",
+        "no people or pedestrians appear anywhere",
+        "no animals appear anywhere"
+      ]
+    },
+    "e2e-027": {
+      "prompt": "A vintage wooden building with a hanging timber signboard that clearly displays the single word 'BAKERY' in legible carved capital letters.",
+      "requirements": [
+        "a vintage wooden building is present",
+        "a timber signboard hangs from the building",
+        "the signboard shows the single word BAKERY and no other word",
+        "the letters are legible carved capital letters"
+      ]
+    },
+    "e2e-033": {
+      "prompt": "A basketball player in mid-air performing a one-handed slam dunk into the rim of an indoor court hoop.",
+      "requirements": [
+        "a basketball player is present",
+        "the player is in mid-air",
+        "the player is dunking with one hand",
+        "the ball goes into the rim of the hoop",
+        "the court is indoors"
+      ]
+    },
+    "e2e-042": {
+      "prompt": "An Eurasian hoopoe bird perched on a gnarled olive branch, actively raising and fanning its tall cinnamon-colored crest tipped with black, with its long slender downcurved bill and bold black-and-white zebra-striped wings.",
+      "requirements": [
+        "the bird is a Eurasian hoopoe",
+        "the bird is perched on a gnarled olive branch",
+        "the crest is raised and fanned",
+        "the crest is cinnamon-coloured with black tips",
+        "the bill is long, slender and downcurved",
+        "the wings have bold black-and-white zebra stripes"
+      ]
+    },
+    "e2e-044": {
+      "prompt": "A traditional wooden Nyckelharpa musical instrument placed on an armchair, displaying its bowed acoustic body with sound holes, a row of chromatic rectangular wooden keys along the neck, and 16 strings.",
+      "requirements": [
+        "the instrument is a nyckelharpa",
+        "the instrument is wooden",
+        "the instrument is placed on an armchair",
+        "the body has sound holes",
+        "a row of rectangular wooden keys runs along the neck",
+        "the instrument has 16 strings"
+      ]
+    }
+  },
+  "images": [
+    {"image_id": "flux-001-c0", "case": "e2e-001", "generator": "flux2-klein-4b", "path": "runs/r3-gpu-armb-arms/b-20261012-223943/e2e-001/candidates/candidate-0.png"},
+    {"image_id": "flux-001-c1", "case": "e2e-001", "generator": "flux2-klein-4b", "path": "runs/r3-gpu-armb-arms/b-20261012-223943/e2e-001/candidates/candidate-1.png"},
+    {"image_id": "flux-006-c0", "case": "e2e-006", "generator": "flux2-klein-4b", "path": "runs/r3-gpu-armb-arms/b-20261012-223943/e2e-006/candidates/candidate-0.png"},
+    {"image_id": "flux-006-c1", "case": "e2e-006", "generator": "flux2-klein-4b", "path": "runs/r3-gpu-armb-arms/b-20261012-223943/e2e-006/candidates/candidate-1.png"},
+    {"image_id": "flux-022-c0", "case": "e2e-022", "generator": "flux2-klein-4b", "path": "runs/r3-gpu-armb-arms/b-20261012-223943/e2e-022/candidates/candidate-0.png"},
+    {"image_id": "flux-022-c1", "case": "e2e-022", "generator": "flux2-klein-4b", "path": "runs/r3-gpu-armb-arms/b-20261012-223943/e2e-022/candidates/candidate-1.png"},
+    {"image_id": "flux-027-c0", "case": "e2e-027", "generator": "flux2-klein-4b", "path": "runs/r3-gpu-armb-arms/b-20261012-223943/e2e-027/candidates/candidate-0.png"},
+    {"image_id": "flux-027-c1", "case": "e2e-027", "generator": "flux2-klein-4b", "path": "runs/r3-gpu-armb-arms/b-20261012-223943/e2e-027/candidates/candidate-1.png"},
+    {"image_id": "flux-033-c0", "case": "e2e-033", "generator": "flux2-klein-4b", "path": "runs/r3-gpu-armb-arms/b-20261012-223943/e2e-033/candidates/candidate-0.png"},
+    {"image_id": "flux-033-c1", "case": "e2e-033", "generator": "flux2-klein-4b", "path": "runs/r3-gpu-armb-arms/b-20261012-223943/e2e-033/candidates/candidate-1.png"},
+    {"image_id": "flux-042-c0", "case": "e2e-042", "generator": "flux2-klein-4b", "path": "runs/r3-gpu-armb-arms/b-20261012-223943/e2e-042/candidates/candidate-0.png"},
+    {"image_id": "flux-042-c1", "case": "e2e-042", "generator": "flux2-klein-4b", "path": "runs/r3-gpu-armb-arms/b-20261012-223943/e2e-042/candidates/candidate-1.png"},
+    {"image_id": "flux-044-c0", "case": "e2e-044", "generator": "flux2-klein-4b", "path": "runs/r3-gpu-armb-arms/b-20261012-223943/e2e-044/candidates/candidate-0.png"},
+    {"image_id": "flux-044-c1", "case": "e2e-044", "generator": "flux2-klein-4b", "path": "runs/r3-gpu-armb-arms/b-20261012-223943/e2e-044/candidates/candidate-1.png"},
+    {"image_id": "gemini-006-run2", "case": "e2e-006", "generator": "gemini", "path": "runs/r3-e2e-gemini-smoke/20261011-074759/e2e-006/candidates/candidate-0.jpg"},
+    {"image_id": "gemini-006-round3", "case": "e2e-006", "generator": "gemini", "path": "runs/r3-gpu3-arms/g-20261012-132720/e2e-006/candidates/candidate-0.jpg"}
+  ]
+}

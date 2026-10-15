@@ -7,19 +7,15 @@ verification:
   timeout_seconds: 120.0
   independence_scope: trust_all
 service_profile: null
+scaling:
+  max_replicas: 1
 paths:
-  project_root: .
-  model_root: ./models
   cache_root: ./.cache
   temp_root: ./.tmp
-  wheelhouse_root: ./wheelhouse
-  build_root: ./build
   output_root: ./runs
-  secret_root: ./.secrets
 model_setup:
   download_missing: false
   allow_network: false
-  inference_local_only: true
   hf_token_file: ./.secrets/huggingface.token
   bootstrap_stale_lock_seconds: 3600.0
   bootstrap_lock_timeout_seconds: 30.0
@@ -121,8 +117,6 @@ segmentation:
   artifact_revision: 3c879f39826c281e95690f02c7821c4de09afae7
   artifact_manifest_path: ./configs/artifacts/sam3-facebook-3c879f39826c281e95690f02c7821c4de09afae7.json
   model_snapshot_path: ./models/sam3/facebook-sam3-3c879f39826c281e95690f02c7821c4de09afae7
-  local_files_only: true
-  offline_only_startup: true
   device: cuda
   dtype: bfloat16
   allow_tf32: false
@@ -142,7 +136,6 @@ segmentation:
   request_deadline_seconds: 120.0
   worker_startup_timeout_seconds: 180.0
   gpu_ids: [0]
-  gpu_count: 1
   max_gpu_workers: 1
   max_cpu_workers: 1
   worker_shutdown_seconds: 2.0
@@ -164,7 +157,6 @@ segmentation:
     bind_host: 127.0.0.1
     port: 8090
     allow_remote_bind: false
-    server_workers: 1
     server_backlog: 256
     keep_alive_timeout_seconds: 5
     graceful_shutdown_seconds: 20
@@ -306,9 +298,6 @@ editor:
     text_encoder_gguf_path: null
     weellm_revision: null
     qwen_image: null
-    local_files_only: true
-    offline_only_startup: true
-    mask_white_means_edit: true
     device: cuda
     dtype: float16
     allow_tf32: false
@@ -344,7 +333,6 @@ editor:
     reference_overflow_mode: strict
     max_total_reference_pixels: 1
     max_pixels_per_reference: null
-    flux_reference_ceiling: null
     max_output_bytes: 16777216
     max_prompt_characters: 16384
     # R3-A1: an optional negative prompt sent on every SDXL call. Null sends
@@ -379,7 +367,6 @@ editor:
       bind_host: 127.0.0.1
       port: 8100
       allow_remote_bind: false
-      server_workers: 1
       server_backlog: 256
       keep_alive_timeout_seconds: 5
       graceful_shutdown_seconds: 20
@@ -419,7 +406,6 @@ editor:
       images_generations:
         mode: disabled
         geometry_multiple: 16
-        guidance_mode: distilled
         min_seed: 0
         size: 1024x1024
         num_inference_steps: 4
@@ -503,9 +489,6 @@ editor:
       text_encoder_gguf_path: ./models/editors/flux2-klein-native-mask/text-encoder/Qwen3-4B-Q5_K_M.gguf
       weellm_revision: f9330d1edf9c93424ba156b278245f153abd6cf7
       qwen_image: null
-      local_files_only: true
-      offline_only_startup: true
-      mask_white_means_edit: true
       device: cuda
       dtype: bfloat16
       allow_tf32: false
@@ -544,7 +527,6 @@ editor:
       # N086 proposal 2: the largest reference_hard_limit this listener accepts
       # (1..4, BFL documents 4). Raising it needs a live report exercising the new
       # hard limit before the route advertises it.
-      flux_reference_ceiling: 3
       # R2 WP12-B2c decision 59: the listener refuses (reference_too_large)
       # any reference above this area instead of resizing it; clients
       # downscale to their binding's reference_max_pixels first.
@@ -583,7 +565,6 @@ editor:
         bind_host: 127.0.0.1
         port: 8101
         allow_remote_bind: false
-        server_workers: 1
         server_backlog: 256
         keep_alive_timeout_seconds: 5
         graceful_shutdown_seconds: 20
@@ -733,22 +714,16 @@ knowledge:
     revision: 97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3
     snapshot_path: ./models/embeddings/qwen3-embedding-0.6b-97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3
     allow_download: false
-    device_ids: [CUDA0]
     dtype: float16
     allow_tf32: false
     attention_implementation: sdpa
     max_length_tokens: 8192
-    worker_count: 1
     backend_close_timeout_seconds: 10.0
     batch_window_seconds: 0.01
-    idle_timeout_seconds: 0.0
-    max_ram_bytes: 8589934592
     idle_ram_tolerance_bytes: 67108864
-    max_vram_bytes_per_worker: 6442450944
     resource_probe_timeout_seconds: 10.0
     cache_path: ./.cache/embeddings
     temp_path: ./.tmp/embeddings
-    unload_when_idle: true
     protocol_revision: null
     backend_revision: null
     endpoint_route: null
@@ -763,8 +738,22 @@ knowledge:
     transport_retries: null
     backend_extension_policy: null
     prompt_owner: null
-    gpu_sharing:
-      mode: host_lease
+    resources:
+      device: cuda
+      gpu_ids: [0]
+      workers_per_gpu: 1
+      gpu_vram_budget_bytes:
+        0: 6442450944
+      gpu_reserve_bytes: 1073741824
+      ram_budget_bytes: 8589934592
+      cpu_threads: 4
+      share: time_shared
+      cap: none
+      lifecycle:
+        unload: on_drain
+        idle_timeout_seconds: null
+        release_proof: allocator_zero
+    gpu_lease:
       lease_directory: ./.tmp/gpu-leases
       lease_timeout_seconds: 30.0
       host_service_set: null
@@ -901,9 +890,7 @@ policy:
   reference_asset_paste: false
   generated_region_reinsert: false
 execution:
-  strategy: dynamic_queue
   gpu_ids: [0]
-  gpu_count: 1
   max_gpu_workers: 1
   max_concurrent_requests: 2
   max_edit_rounds: 2
@@ -913,7 +900,6 @@ execution:
   allow_warm_pool: false
   warm_pool: null
   gpu_sharing: null
-  save_artifacts: true
 # R-256 (R3-COUNT-ROUTES, decisions 313, 316, 317): the count verifier route of generation
 # and correction; see configs/services/correction.example.yaml. qualify_only: no route
 # attests until the user binds a passing report (decision 316(4)), so every COUNT
@@ -959,7 +945,6 @@ correction:
     allowed_origins: [http://127.0.0.1:5173]
     trusted_gateway_required: false
     development_actor_id: local-developer
-    server_workers: 1
     server_backlog: 256
     keep_alive_timeout_seconds: 5
     graceful_shutdown_seconds: 30.0
@@ -1001,7 +986,6 @@ correction:
     retention_seconds: 604800
     handoff_max_attempts: 3
     handoff_retry_backoff_seconds: 0.05
-    recovery_policy: pause_incomplete
   review:
     mode: policy_selectable
     optional_check_policy: block
@@ -1047,7 +1031,6 @@ correction:
   cloud_budget:
     max_planner_logical_calls: 1
     max_editor_logical_calls: 1
-    retry_ambiguous_outcomes: false
   # Decision 301d (R-252): at most the route's maximum of plan edits per editor request;
   # more run as the fewest balanced chained passes (see configs/dev.yaml).
   edit_batching:

@@ -8,7 +8,7 @@ from __future__ import annotations
 import dataclasses
 import math
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import pytest
 from hypothesis import given
@@ -558,8 +558,9 @@ def test_flagged_windows_never_change_the_plain_decision(
 
 
 def test_decision_refuses_a_policy_of_the_wrong_type() -> None:
+    wrong: Any = {"min_dense_cosine": 0.75}
     with pytest.raises(TypeError):
-        decide_concepts([], {"min_dense_cosine": 0.75}, reranker_available=True)  # type: ignore[arg-type]
+        decide_concepts([], wrong, reranker_available=True)
 
 
 # Score identity

@@ -158,7 +158,7 @@ def durable_store(project_tmp: Path) -> CorrectionJobStore:
         project_tmp / "runtime-artifacts",
         CorrectionStoreLimits(
             busy_timeout_ms=500,
-            max_transaction_records=2,
+            max_transaction_records=3,
             max_recovery_jobs=10,
             retention_seconds=60,
         ),
@@ -199,7 +199,6 @@ def runtime_settings() -> CorrectionRuntimeSettings:
         max_planner_logical_calls=1,
         max_edit_rounds=1,
         max_extra_vlm_calls=1,
-        save_artifacts=True,
         allow_cloud=False,
         allow_pose_change=False,
         allow_layout_change=False,
@@ -1101,7 +1100,6 @@ def test_configuration_factories_consume_non_default_operational_values(
         ({"max_edit_rounds": 0}, "edit-round limit"),
         ({"max_extra_vlm_calls": -1}, "extra-VLM-call limit"),
         ({"allow_cloud": 1}, "must be a boolean"),
-        ({"save_artifacts": False}, "requires artifact retention"),
         ({"config_sha256": "wrong"}, "config hash"),
     ],
 )

@@ -1,0 +1,86 @@
+{
+  "schema": "r3-a0-ocr-ground-truth-v1",
+  "origin": "R3-PHASE-A0 item b (decision 347; R-262). Hand transcription by the A0 agent from full-resolution crops of the ignored data/requirement_experiment images, before any reader run. Not user judgement: uncertain lines go to the label page; the PM spot-checks certain lines.",
+  "image_root": "data/requirement_experiment",
+  "modes": {
+    "lenient": "decision 347: ignore diacritics, case, spacing and punctuation; letter errors still count",
+    "strict": "exact match after Unicode NFC and whitespace collapsing"
+  },
+  "line_fields": "text; lenient and strict are certain or uncertain; only certain lines are scored in that mode; uncertain lines wait for the user's label",
+  "excluded": [
+    "the 27 images without legible text (all other database images; generate_image/4_thieu_nien.jpg; generate_image/co_gai_ao_dai.jpg with one illegible blurred sign)",
+    "tiny illegible name tags and badges (luc_quan_da_chien_nam/k20LQa.jpg, quan-phuc-da-chien-k20-ben-bi.jpg, luc_quan_mua_xuanhe_nam/Tu_QP_thuong_dung.jpg, images.jpg name tag of luc_quan_da_chien_nam)"
+  ],
+  "images": [
+    {"image_id": "kb-ao-ngu-than-nam-1", "path": "database/ao_ngu_than_nam/187343793_4167597919990667_62095497728720402_n.jpg", "sha256": "fcec5f58ed84f690b743559ac2f5e41a3e34d0941d198409561f468f635d8b43", "lines": [
+      {"text": "TANMIDO", "lenient": "uncertain", "strict": "uncertain", "note": "stylised watermark; first glyph drawn like 1; tiny sub-line illegible"}]},
+    {"image_id": "kb-ao-ngu-than-nam-2", "path": "database/ao_ngu_than_nam/255351103_4723915277692259_640177221983710480_n.jpg", "sha256": "af20fd6d4870219f102dceb1792fef2e9376b159f80d792e5374761d86e314da", "lines": [
+      {"text": "QIANLIANG", "lenient": "certain", "strict": "certain", "note": "small box label under the cabinet; also Chinese logo glyphs, not transcribed"}]},
+    {"image_id": "kb-ao-ngu-than-nam-3", "path": "database/ao_ngu_than_nam/ao-dai-nam-ngu-than-tay-thung-nam-tuyen-hoa-van-theu-3-4768.jpg", "sha256": "ec27937c238e13e8ec28ffdb2dae553f596c78039143827cc021a9204c9ecd3e", "lines": [
+      {"text": "ÁO DÀI NĂM TUYỀN", "lenient": "certain", "strict": "uncertain", "note": "stylised font; breve on NĂM and the mark on Ề are uncertain"},
+      {"text": "namtuyen.com", "lenient": "certain", "strict": "certain"}]},
+    {"image_id": "kb-ao-tu-than-1", "path": "database/ao_tu_than/ao-tu-than-thi-mau-41.jpg", "sha256": "14c611c0694bafe9ed0abaf49376859c8189a57184b2ab4ec0f1f10980625b94", "lines": [
+      {"text": "BBCosplay.com", "lenient": "certain", "strict": "certain"},
+      {"text": "0947.927.017 BBCOSPLAY.COM", "lenient": "certain", "strict": "certain"}]},
+    {"image_id": "kb-ao-tu-than-2", "path": "database/ao_tu_than/ao-tu-than-vai-lua-1.jpg", "sha256": "0b86979cefd1af84528a6ae648a99f851bcb964e47805260ca457459140ec546", "lines": [
+      {"text": "Hồng Hạnh", "lenient": "certain", "strict": "uncertain", "note": "script logo"},
+      {"text": "TRANG PHỤC BIỂU DIỄN", "lenient": "certain", "strict": "uncertain", "note": "small low-resolution diacritics"}]},
+    {"image_id": "kb-ao-tu-than-3", "path": "database/ao_tu_than/trang-phuc-tu-than-thi-mau-scaled-e1686358298974.webp", "sha256": "898f65d438d94d5810b7c52615aca523921eecad403b9d1643f4bb49f331fbd8", "lines": [
+      {"text": "30 kg", "lenient": "uncertain", "strict": "uncertain", "note": "carton corner, kg partly cut off; red tape text illegible"}]},
+    {"image_id": "kb-hau-dong-1", "path": "database/hau_dong/hau-dong-19.jpg", "sha256": "f5ea99413786336d96d543a2e17d950ff1f8547d1d8a7c6bd713c406cb08864e", "lines": [
+      {"text": "NGƯỜI ĐƯA TIN", "lenient": "certain", "strict": "uncertain", "note": "semi-transparent watermark; N is a boxed logo letter"},
+      {"text": "PHAN TÙNG", "lenient": "uncertain", "strict": "uncertain", "note": "tiny photographer credit under the watermark"},
+      {"text": "[Han-Nom calligraphy on boards]", "lenient": "uncertain", "strict": "uncertain", "note": "not transcribed; needs a reader of Han-Nom script"}]},
+    {"image_id": "kb-hau-dong-2", "path": "database/hau_dong/IMG_8735_TNZH.jpg", "sha256": "bff0ea237c1d492d883486f3c470fae279ff0a56ed7ee729ad9e1b64eeac0fec", "lines": [
+      {"text": "[Han-Nom calligraphy on pillars]", "lenient": "uncertain", "strict": "uncertain", "note": "not transcribed"}]},
+    {"image_id": "kb-hau-dong-3", "path": "database/hau_dong/nghi-thuc-hau-dong.webp", "sha256": "dc3c648df6cd52faab401d533b05e6d54cff0698c15a0a4ac64201db52734ee6", "lines": [
+      {"text": "[Han-Nom calligraphy on banners]", "lenient": "uncertain", "strict": "uncertain", "note": "not transcribed"}]},
+    {"image_id": "kb-lq-da-chien-nam-1", "path": "database/luc_quan_da_chien_nam/2026_03_07_10_49_571.jpg", "sha256": "6f46ffc67cb5a2b9e912c9dbd63b811b9dbb2e9950e7b1e284e59d9999d6c237", "lines": [
+      {"text": "ỦY BAN NHÂN DÂN THÀNH PHỐ HÀ NỘI", "lenient": "certain", "strict": "uncertain", "note": "blurred plaque"},
+      {"text": "CÔNG TRÌNH", "lenient": "certain", "strict": "certain"},
+      {"text": "CHÀO MỪNG KỶ NIỆM 40 NĂM NGÀY GIẢI PHÓNG MIỀN NAM", "lenient": "certain", "strict": "uncertain"},
+      {"text": "THỐNG NHẤT ĐẤT NƯỚC", "lenient": "certain", "strict": "uncertain"},
+      {"text": "(30/4/1975 - 30/4/2015)", "lenient": "uncertain", "strict": "uncertain", "note": "blurred digits"},
+      {"text": "NGUYỄN ĐÌNH LỰU", "lenient": "uncertain", "strict": "uncertain", "note": "name tag; last word LỰU or LƯU"},
+      {"text": "PHÓ TƯ LỆNH - TMT", "lenient": "certain", "strict": "uncertain"},
+      {"text": "QPTĐ", "lenient": "certain", "strict": "certain", "note": "outlined watermark"}]},
+    {"image_id": "kb-lq-da-chien-nam-2", "path": "database/luc_quan_da_chien_nam/images.jpg", "sha256": "f1ecb5f7cdb453839d5b1174fa44789bc51bc9f14c1ab5e44b096b3a59ac8213", "lines": [
+      {"text": "OK!", "lenient": "certain", "strict": "certain", "note": "sticker"}]},
+    {"image_id": "kb-lq-da-chien-nu-1", "path": "database/luc_quan_da_chien_nu/images.jpg", "sha256": "0c63878d490ca146f95a9790a3b85545197a20bbaf53d1d00e67648ddf872f66", "lines": [
+      {"text": "HOA BẮN GIỎI", "lenient": "certain", "strict": "uncertain", "note": "ribbon, low resolution"},
+      {"text": "SAO \"NHẬP NGŨ\"", "lenient": "uncertain", "strict": "uncertain", "note": "small low-resolution logo"}]},
+    {"image_id": "kb-lq-da-chien-nu-2", "path": "database/luc_quan_da_chien_nu/saonhapngu2.jpg", "sha256": "1838a664d7c8664b3100e640c707bbcf187d8639ef39dfc49c215da2979886a9", "lines": [
+      {"text": "SAO", "lenient": "certain", "strict": "certain"},
+      {"text": "\"NHẬP NGŨ\"", "lenient": "certain", "strict": "uncertain", "note": "quote glyph shape uncertain"},
+      {"text": "NGUYỄN T. THU UYÊN", "lenient": "uncertain", "strict": "uncertain", "note": "name tag"}]},
+    {"image_id": "kb-lq-xuanhe-nam-1", "path": "database/luc_quan_mua_xuanhe_nam/images.jpg", "sha256": "eeb3bab141510c9f998a4e1ac9585715bec34ef22d8cb498c416f59ab227e217", "lines": [
+      {"text": "Bộ K08 hè", "lenient": "certain", "strict": "certain", "note": "QR code not scored"}]},
+    {"image_id": "kb-lq-xuanhe-nu-1", "path": "database/luc_quan_xuan_he_nu/images (1).jpg", "sha256": "b00404bb915d20317a8f7197538429169c6299ff23755355e7ffa1106224fb70", "lines": [
+      {"text": "LỤC QUÂN", "lenient": "certain", "strict": "certain"},
+      {"text": "GATEXCO 20", "lenient": "uncertain", "strict": "uncertain", "note": "faint rotated repeated watermark"},
+      {"text": "TỰ HÀO THƯƠNG HIỆU", "lenient": "uncertain", "strict": "uncertain", "note": "tiny logo caption"}]},
+    {"image_id": "kb-lq-xuanhe-nu-2", "path": "database/luc_quan_xuan_he_nu/images.jpg", "sha256": "149419e96a00d81f8c2e9b446fbdfe5db2b43769f04638812d628014dc39d6e2", "lines": [
+      {"text": "QUÂN PHỤC HÈ SĨ QUAN NỮ K08", "lenient": "certain", "strict": "certain"},
+      {"text": "LỤC QUÂN", "lenient": "certain", "strict": "certain"},
+      {"text": "Gatexco 20", "lenient": "certain", "strict": "uncertain", "note": "rotated script watermark"},
+      {"text": "TỰ HÀO THƯƠNG HIỆU", "lenient": "certain", "strict": "uncertain", "note": "tiny logo caption"}]},
+    {"image_id": "kb-pho-bo-1", "path": "database/pho_bo/maxresdefault.jpg", "sha256": "ffe595d2d02e9f3cc56c82102e53528ed3e552b1da20ccc8b6131cfb694bcc46", "lines": [
+      {"text": "Cô Ba Bình Dương", "lenient": "certain", "strict": "certain"}]},
+    {"image_id": "kb-pho-bo-2", "path": "database/pho_bo/Pho-bo-Ha-Noi-7-vnexpress-1763-7388-9585-1763372391.jpg", "sha256": "e06f3eef0a27c4ad80a72312a65c3791b46218a239decfae4a6d0e7ec496272a", "lines": [
+      {"text": "VNEXPRESS", "lenient": "certain", "strict": "uncertain", "note": "logo; E is boxed"}]},
+    {"image_id": "kb-quan-hieu-1", "path": "database/quan_hieu_luc_quan/images.jpg", "sha256": "8d3a3d69854530f378b00b5b4f5c3b8e9a0c4dc400dcf3b468f9db96dbc5cbf0", "lines": [
+      {"text": "QUÂN ĐỘI NHÂN DÂN", "lenient": "certain", "strict": "certain"},
+      {"text": "VIỆT NAM", "lenient": "certain", "strict": "certain"}]},
+    {"image_id": "kb-quan-hieu-2", "path": "database/quan_hieu_luc_quan/images.png", "sha256": "e94a7134949c8cd1af267bd5ef6611e8dfdaf3cf6538a4f61e051babed9b09a2", "lines": [
+      {"text": "QUÂN ĐỘI NHÂN DÂN", "lenient": "certain", "strict": "certain"},
+      {"text": "VIỆT NAM", "lenient": "certain", "strict": "certain"}]},
+    {"image_id": "kb-vinh-ha-long-2", "path": "database/Vinh_ha_long/2.jpg", "sha256": "d3864434aeb32b066df20d3b90fb478c4ee42f2ff3446f08c7fec959492dce1b", "lines": [
+      {"text": "HẠ LONG 58", "lenient": "certain", "strict": "certain"},
+      {"text": "48 QN-3014", "lenient": "certain", "strict": "uncertain", "note": "two-line plate; line order"},
+      {"text": "Sơn Cường", "lenient": "uncertain", "strict": "uncertain", "note": "small script sign"}]},
+    {"image_id": "src-be-trai", "path": "generate_image/be_trai.webp", "sha256": "565f456af0c2098a64d4996f5d15ceabc4714d2b8980f4324374d84248550e10", "lines": [
+      {"text": "Bernie", "lenient": "certain", "strict": "certain"},
+      {"text": "Baby Fashion", "lenient": "certain", "strict": "certain"},
+      {"text": "BERNIE KIDS", "lenient": "certain", "strict": "uncertain", "note": "small shorts label"}]}
+  ]
+}

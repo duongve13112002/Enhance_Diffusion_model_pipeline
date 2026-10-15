@@ -79,6 +79,8 @@ def policy(**overrides: Any) -> EditorWarmPolicy:
         "worker_cpu_threads": 1,
         "shared_gpu_residency": "refuse",
         "contention_poll_seconds": None,
+        "approval_decision": "320",
+        "profile_label": "editor-test",
         "peer_labels": (),
     }
     values.update(overrides)
@@ -160,6 +162,7 @@ def test_the_unload_is_the_default_choice_and_reports_its_residency() -> None:
         assert backend.events == ["batch", "unload"]
         assert residency(service) == {
             "mode": "unload_when_idle",
+            "approval": None,
             "warm_slots": [],
             "refusals": {},
             "evictions": {},
@@ -633,24 +636,64 @@ def test_a_busy_child_never_yields_mid_batch_and_does_not_stay_warm_after(
 def test_the_service_info_capacity_wire_omits_the_warm_policy(project_root: Path) -> None:
     from image_correction.config import RuntimeSettings, resolve_runtime_settings
     from image_correction.editor_service import editor_capacity_wire
-    from tests.unit.test_editor_warm_config import _warm
+    from tests.unit.test_editor_warm_config import _pool, _warm
 
     resolved = resolve_runtime_settings(
-        RuntimeSettings.model_validate(_warm(idle_grace_seconds=45)), project_root
+        RuntimeSettings.model_validate(
+            _warm(
+                idle_grace_seconds=45,
+                warm_pool=_pool(approval_decision="320b", profile_label="ops.warm-2"),
+            )
+        ),
+        project_root,
     )
     config = editor_service_config_from_settings(resolved)
     assert config.warm is not None
     wire = editor_capacity_wire(config)
     assert "warm" not in wire and wire["worker_count"] == config.worker_count
+    # The approval the profile names is what the residency status reports (decision 369).
+    service = warm_service(WarmBackend(report()), config.warm)
+    try:
+        assert residency(service)["approval"] == {
+            "decision": "320b",
+            "profile_label": "ops.warm-2",
+        }
+    finally:
+        service.close()
+
+
+@pytest.mark.parametrize("field", ["approval_decision", "profile_label"])
+@pytest.mark.parametrize("value", ["", None])
+def test_a_warm_policy_without_its_approval_is_refused(field: str, value: object) -> None:
+    with pytest.raises(ValueError, match="approval"):
+        policy(**{field: value})
+
+
+_RESIDENCY_OK: dict[str, Any] = {
+    "mode": "warm_pool",
+    "approval": {"decision": "275", "profile_label": "h200-warm"},
+    "warm_slots": [],
+    "refusals": {},
+    "evictions": {},
+}
 
 
 @pytest.mark.parametrize(
     "residency_block",
     [
-        {"mode": "always", "warm_slots": [], "refusals": {}, "evictions": {}},
-        {"mode": "warm_pool", "warm_slots": [True], "refusals": {}, "evictions": {}},
-        {"mode": "warm_pool", "warm_slots": [], "refusals": {"x": "1"}, "evictions": {}},
-        {"mode": "warm_pool", "warm_slots": [], "refusals": {}},
+        {**_RESIDENCY_OK, "mode": "always"},
+        {**_RESIDENCY_OK, "warm_slots": [True]},
+        {**_RESIDENCY_OK, "refusals": {"x": "1"}},
+        {key: item for key, item in _RESIDENCY_OK.items() if key != "evictions"},
+        {key: item for key, item in _RESIDENCY_OK.items() if key != "approval"},
+        {**_RESIDENCY_OK, "approval": None},
+        {**_RESIDENCY_OK, "approval": {"decision": "275"}},
+        {**_RESIDENCY_OK, "approval": {"decision": "275", "profile_label": "h200-warm", "x": "1"}},
+        {**_RESIDENCY_OK, "approval": {"decision": "27", "profile_label": "h200-warm"}},
+        {**_RESIDENCY_OK, "approval": {"decision": "275\n", "profile_label": "h200-warm"}},
+        {**_RESIDENCY_OK, "approval": {"decision": "275", "profile_label": "H200"}},
+        {**_RESIDENCY_OK, "approval": {"decision": 275, "profile_label": "h200-warm"}},
+        {**_RESIDENCY_OK, "mode": "unload_when_idle"},
         None,
     ],
 )
@@ -671,12 +714,13 @@ def test_the_qualifier_accepts_the_served_lifecycle_residency() -> None:
 
     _check_residency(
         {
-            "mode": "warm_pool",
+            **_RESIDENCY_OK,
             "warm_slots": [0],
             "refusals": {"warm_refused_contention": 1},
             "evictions": {"idle": 2},
         }
     )
+    _check_residency({**_RESIDENCY_OK, "mode": "unload_when_idle", "approval": None})
 
 
 def test_an_eviction_waits_while_a_finishing_batch_still_owns_the_slot() -> None:

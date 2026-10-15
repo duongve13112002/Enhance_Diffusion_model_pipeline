@@ -46,6 +46,9 @@ GENERATION_PROTOCOL = "openai-images-generations-v1"
 GENERATION_EVIDENCE = "qwen21-generation-qualification-v1"
 FLUX_GENERATION_EVIDENCE = "flux2-generation-qualification-v1"
 GEOMETRY_MULTIPLE = 32  # Artifact-bound: pinned Qwen21 DiT/VAE geometry.
+# Artifact-bound: FLUX.2 Klein is a guidance-distilled checkpoint (no true CFG, no
+# negative prompt); it was the single-value profile key ``guidance_mode`` (decision 369).
+FLUX_GUIDANCE_POLICY = "distilled"
 SEED_LIMIT = 2**63 - 1  # Protocol-bound: nonnegative signed-64 seed wire envelope.
 WIRE_FIELDS = frozenset(
     {
@@ -271,8 +274,16 @@ class GenerationSettings(GenerationModel):
         normalize_generation({"prompt": "x"}, self)
         return self
 
+    def evidence_values(self) -> dict[str, Any]:
+        """The JSON values evidence digests bind (policy digest, batch measurement binding)."""
+
+        return self.model_dump(mode="json")
+
     def policy_digest(self) -> str:
-        values = self.model_dump(mode="json", exclude={"mode", "evidence_path", "evidence_sha256"})
+        excluded = {"mode", "evidence_path", "evidence_sha256"}
+        values = {
+            key: value for key, value in self.evidence_values().items() if key not in excluded
+        }
         return json_digest(values)
 
 
@@ -280,22 +291,26 @@ class FluxGenerationSettings(GenerationSettings):
     """Required FLUX fields; legacy Qwen policy and evidence bytes stay unchanged."""
 
     geometry_multiple: StrictInt = Field(ge=1, le=128)
-    guidance_mode: Literal["distilled"]
     min_seed: StrictInt = Field(ge=0, le=SEED_LIMIT)
 
     def geometry_divisor(self) -> int:
         return self.geometry_multiple
 
     def guidance_policy(self) -> str:
-        return self.guidance_mode
+        return FLUX_GUIDANCE_POLICY
 
     def seed_minimum(self) -> int:
         return self.min_seed
 
+    def evidence_values(self) -> dict[str, Any]:
+        # Evidence digests still name the guidance policy, so evidence bound while it was the
+        # profile key ``guidance_mode`` keeps its bytes (decision 369).
+        return {**super().evidence_values(), "guidance_mode": FLUX_GUIDANCE_POLICY}
+
 
 def parse_generation_settings(value: str) -> GenerationSettings:
     raw = strict_generation_json(value.encode())
-    model = FluxGenerationSettings if "guidance_mode" in raw else GenerationSettings
+    model = FluxGenerationSettings if "geometry_multiple" in raw else GenerationSettings
     return model.model_validate(raw)
 
 

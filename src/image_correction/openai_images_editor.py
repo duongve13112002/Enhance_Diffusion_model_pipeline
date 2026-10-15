@@ -211,7 +211,7 @@ class ManagedListenerBudget(BaseModel):
     weellm_vram_reserve_gb: StrictFloat
     weellm_ram_budget_gb: StrictFloat
     weellm_prefetch: StrictBool
-    weellm_cache_to_ram: Literal[False]
+    weellm_cache_to_ram: StrictBool
 
     @model_validator(mode="after")
     def validate_budget(self) -> ManagedListenerBudget:
@@ -547,8 +547,12 @@ class OpenAIImagesEditConfig(BaseModel):
             0.0 < self.request_timeout_seconds <= 3_600.0
         ):
             raise ValueError("request_timeout_seconds must be finite and in (0, 3600]")
-        if self.transport_retries != 0:
-            raise ValueError("automatic Images Edit transport retries are disabled")
+        # The profile's ``transport_retries``: the SDK's ``max_retries`` (decision 369).
+        if type(self.transport_retries) is not int or self.transport_retries < 0:
+            raise ValueError("transport_retries must be a non-negative integer")
+        # Safety-bound, as in the profile: an ambiguous paid third-party call is never re-sent.
+        if self.data_boundary == "third_party" and self.transport_retries > 0:
+            raise ValueError("a third-party Images Edit binding cannot set transport_retries")
         if not 1 <= self.source_size_multiple <= 256:
             raise ValueError("source_size_multiple is outside its finite supported range")
         if not math.isfinite(self.reference_max_aspect_error) or not (
@@ -817,7 +821,7 @@ class _OfficialImagesEditTransport:
             webhook_secret="",
             base_url=config.base_url,
             timeout=config.request_timeout_seconds,
-            max_retries=0,
+            max_retries=config.transport_retries,
             default_headers={},
             default_query={},
             http_client=DefaultHttpxClient(
@@ -861,7 +865,8 @@ class _OfficialImagesEditTransport:
 
 
 class _OfficialAsyncImagesEditTransport:
-    """OpenAI 3.13.0 transport with redirects, ambient proxying and retries disabled."""
+    """OpenAI 3.13.0 transport with redirects and ambient proxying disabled; the SDK retries
+    only the profile's ``transport_retries`` times."""
 
     def __init__(
         self,
@@ -883,7 +888,7 @@ class _OfficialAsyncImagesEditTransport:
             webhook_secret="",
             base_url=config.base_url,
             timeout=config.request_timeout_seconds,
-            max_retries=0,
+            max_retries=config.transport_retries,
             default_headers={},
             default_query={},
             http_client=DefaultAsyncHttpxClient(

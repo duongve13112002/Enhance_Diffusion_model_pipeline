@@ -13,6 +13,7 @@ import asyncio
 import inspect
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -23,8 +24,8 @@ import image_correction.generation_pipeline_runtime as runtime_module
 from image_correction.dino_identity_client import DinoIdentityClientError
 from image_correction.generation_acceptance import candidate_request_id
 from image_correction.generation_pipeline import (
+    GenerationSubmission,
     PlanOutcome,
-    ResolvedSubmission,
     StageContext,
     StageFailureError,
 )
@@ -61,7 +62,12 @@ from tests.unit.generation_acceptance_doubles import (
     tags_ledger,
 )
 from tests.unit.generation_budget_doubles import word_budget, word_budget_factory
-from tests.unit.generation_pipeline_doubles import GENERATOR, pipeline_settings
+from tests.unit.generation_pipeline_doubles import (
+    GENERATOR,
+    make_service,
+    pipeline_settings,
+    resolved_submission,
+)
 from tests.unit.generation_retrieval_doubles import reference_record
 from tests.unit.test_generation_retrieval import PLANNER
 
@@ -161,7 +167,7 @@ def context(
 ) -> StageContext:
     return StageContext(
         job_id=JOB,
-        submission=ResolvedSubmission(prompt, enhanced, 1, generator, None, False),
+        submission=resolved_submission(prompt, enhanced, 1, generator, None, False),
         deadline_monotonic=1e12,
         cancelled=lambda: False,
     )
@@ -755,6 +761,28 @@ async def test_a_text_call_uses_the_plain_client_and_never_the_reference_client(
 
 
 @pytest.mark.asyncio
+async def test_the_size_admission_resolved_reaches_the_generator_fields(tmp_path: Path) -> None:
+    """R3-REQUEST-V2 B2: a non-default aspect ratio is sent as its ``output_geometry`` size,
+    never as the profile ``request.size`` (labelled fake clients, no model)."""
+
+    settings = pipeline_settings()
+    service = make_service(tmp_path, settings=settings)[0]
+    submission = service._resolve(GenerationSubmission(PROMPT_TAGS, aspect_ratio="16:9"))
+    geometry = settings.generators[GENERATOR].output_geometry  # type: ignore[union-attr]
+    assert geometry is not None and submission.size == geometry.aspect_sizes["16:9"]
+    client = settings.generators[GENERATOR].client
+    assert submission.size != client.request.size  # type: ignore[union-attr]
+    ctx = StageContext(
+        job_id=JOB, submission=submission, deadline_monotonic=1e12, cancelled=lambda: False
+    )
+    built, text, reference = stages(settings=settings)
+    await built.generate_call(ctx, GenerationCall(seed=3, n=1), "prompt", ())
+    await built.generate_call(ctx, GenerationCall(seed=4, n=1), "prompt", (b"one",))
+    assert text.calls[0][1]["size"] == reference.calls[0][1]["size"] == submission.size
+    await service.aclose()
+
+
+@pytest.mark.asyncio
 async def test_references_without_the_capability_fail_closed() -> None:
     text = FakeText()
     built = ProductionGenerationStages(
@@ -827,7 +855,7 @@ async def run_accept(built: ProductionGenerationStages, *, with_references: bool
     plan = PlanOutcome(ledger, None, "qwen", "qwen-planner")
     ctx = StageContext(
         job_id=candidate_request_id("gen-job-1", 0).rsplit("-c", 1)[0],
-        submission=ResolvedSubmission(PROMPT_TAGS, None, 1, GENERATOR, None, False),
+        submission=resolved_submission(PROMPT_TAGS, None, 1, GENERATOR, None, False),
         deadline_monotonic=1e12,
         cancelled=lambda: False,
     )
@@ -926,7 +954,7 @@ async def accept_with_escalation(
     candidates, _, ledger = acceptance_inputs()
     ctx = StageContext(
         job_id=JOB,
-        submission=ResolvedSubmission(PROMPT_TAGS, None, 1, GENERATOR, None, allow_cloud),
+        submission=resolved_submission(PROMPT_TAGS, None, 1, GENERATOR, None, allow_cloud),
         deadline_monotonic=1e12,
         cancelled=lambda: False,
         escalation=escalation,

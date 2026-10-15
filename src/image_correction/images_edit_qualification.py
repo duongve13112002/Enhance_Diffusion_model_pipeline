@@ -82,8 +82,10 @@ from image_correction.json_depth import MAX_STORED_JSON_DEPTH, JsonDepthError, l
 
 from .concurrency import QualificationCheck, QualificationCheckError, qualification_failed_check
 from .config import (
+    APPROVAL_DECISION_PATTERN,
     FLUX_IMAGES_MODEL_VARIANTS,
     OPENAI_IMAGES_LOOPBACK_PLACEHOLDER_KEY,
+    WARM_PROFILE_LABEL_PATTERN,
     WEELLM_EDITOR_BACKENDS,
     WEELLM_REVISION,
     WEELLM_RUNTIME_LABEL_PREFIX,
@@ -1997,13 +1999,29 @@ def _project_gpu_lease(value: Any) -> dict[str, Any] | None:
     return projected
 
 
+def _residency_approval_matches(mode: Any, approval: Any) -> bool:
+    """A warm pool names its user approval; the unload-when-idle choice names none."""
+
+    if mode != "warm_pool":
+        return approval is None
+    return (
+        isinstance(approval, Mapping)
+        and set(approval) == {"decision", "profile_label"}
+        and isinstance(approval["decision"], str)
+        and re.fullmatch(APPROVAL_DECISION_PATTERN, approval["decision"]) is not None
+        and isinstance(approval["profile_label"], str)
+        and re.fullmatch(WARM_PROFILE_LABEL_PATTERN, approval["profile_label"]) is not None
+    )
+
+
 def _check_residency(value: Any) -> None:
     """Validate the optional warm-pool residency block; evidence never carries it."""
 
     if (
         not isinstance(value, Mapping)
-        or set(value) != {"mode", "warm_slots", "refusals", "evictions"}
+        or set(value) != {"mode", "approval", "warm_slots", "refusals", "evictions"}
         or value["mode"] not in ("unload_when_idle", "warm_pool")
+        or not _residency_approval_matches(value["mode"], value["approval"])
         or not isinstance(value["warm_slots"], list)
         or len(value["warm_slots"]) > _MAX_INFO_ITEMS
         or not all(type(slot) is int for slot in value["warm_slots"])

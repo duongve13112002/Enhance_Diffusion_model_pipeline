@@ -149,6 +149,10 @@ def test_overlay_applies_to_each_committed_profile(name: str) -> None:
 VALUE_ROWS: dict[str, tuple[Any, tuple[Any, ...]]] = {
     "image_size": ("2K", ("8K", "1k", 512, None, "")),
     "aspect_ratio": ("16:9", ("7:5", "", 1)),
+    "allowed_aspect_ratios": (
+        ("1:1", "16:9"),
+        (("1:1", "1:1"), ("7:5",), ("16:9 ",), "1:1", None, (1,)),
+    ),
     "thinking_level": ("high", ("medium", "HIGH", None)),
     "max_calls_per_job": (2, (0, GEMINI_CALL_BUDGET_STORAGE_BOUND + 1, True, "2", 2.5)),
     "max_calls_total": (5_000, (0, GEMINI_CALL_BUDGET_STORAGE_BOUND + 1, 3, True)),
@@ -166,6 +170,7 @@ VALUE_ROWS: dict[str, tuple[Any, tuple[Any, ...]]] = {
     "max_input_tokens": (32_768, (0, 1_048_577, True, "65536", 8191.5)),
     "max_tokens_per_character": (2, (0, 17, True, "4", 1.5)),
     "max_prompt_characters": (4_096, (0, 1_048_577, True, "8192")),
+    "max_tokens_per_reference_image": (1_500, (0, 1_119, 1_048_577, True, "2240", 2240.5)),
     "api_key_file": (
         "./.secrets/generation-gemini.api-key",
         ("", "other/key", ".secrets/a/b", "../.secrets/k", ".secrets/..", "/.secrets/k", 4),
@@ -222,6 +227,15 @@ def test_unknown_field_other_model_and_other_kind_are_refused() -> None:
 def test_per_job_budget_may_equal_the_total() -> None:
     settings = gemini_settings(max_calls_per_job=4, max_calls_total=4)
     assert settings.max_calls_per_job == settings.max_calls_total == 4
+
+
+def test_the_default_aspect_ratio_must_be_an_allowed_one_and_the_list_may_be_empty() -> None:
+    with pytest.raises(ValidationError, match="one of allowed_aspect_ratios"):
+        gemini_settings(aspect_ratio="21:9", allowed_aspect_ratios=["1:1", "16:9"])
+    with pytest.raises(ValidationError, match="one of allowed_aspect_ratios"):
+        gemini_settings(aspect_ratio="1:1", allowed_aspect_ratios=[])
+    settings = gemini_settings(aspect_ratio=None, allowed_aspect_ratios=[])
+    assert settings.allowed_aspect_ratios == ()
 
 
 def test_per_job_budget_cannot_exceed_total_and_reference_bytes_must_fit_one_image() -> None:
@@ -609,6 +623,34 @@ async def test_configured_size_ratio_and_thinking_reach_the_request(ledger_path:
     assert call["generation_config"] == {"thinking_level": "high"} and call["timeout"] == 42.5
 
 
+async def test_a_request_aspect_ratio_reaches_the_call_only_when_allowed(
+    ledger_path: Path,
+) -> None:
+    generator, factory, _, ledger = build(
+        ledger_path=ledger_path, aspect_ratio="16:9", allowed_aspect_ratios=["16:9", "9:16"]
+    )
+    result = await generator.generate("a lighthouse", job_id="job-1", aspect_ratio="9:16")
+    (call,) = factory.transport.calls
+    assert call["response_format"]["aspect_ratio"] == "9:16"
+    assert result["request"]["aspect_ratio"] == "9:16"
+    for refused in ("4:3", None, "9:16 "):
+        with pytest.raises(GeminiGeneratorError) as error:
+            await generator.generate("a lighthouse", job_id="job-2", aspect_ratio=refused)
+        assert error.value.reason == "gemini_aspect_ratio_unsupported"
+    # Refused before any slot is reserved or sent.
+    assert len(factory.transport.calls) == 1
+    assert await ledger.used(GeminiCallRole.GENERATION) == 1
+    # A profile without a default sends none when the request names none.
+    plain, plain_factory, _, _ = build(
+        ledger_path=ledger_path.with_name("plain.sqlite3"),
+        aspect_ratio=None,
+        allowed_aspect_ratios=["1:1"],
+    )
+    await plain.generate("a lighthouse", job_id="job-3", aspect_ratio=None)
+    (sent,) = plain_factory.transport.calls
+    assert "aspect_ratio" not in sent["response_format"]
+
+
 async def test_refused_without_the_cloud_policy_or_an_enabled_entry(ledger_path: Path) -> None:
     with pytest.raises(GeminiGeneratorError) as refused:
         build(ledger_path=ledger_path, allow_cloud=False)
@@ -987,6 +1029,47 @@ async def test_reference_count_and_byte_bounds_refuse_before_any_call(ledger_pat
             await generator.generate("a mug", job_id="job-c2", references=refs[:2])
         assert heavy.value.reason == "gemini_reference_bytes_exceeded"
         assert not factory.transport.calls and loader.calls == 0
+
+
+def test_per_reference_image_tokens_cannot_fall_below_the_documented_default() -> None:
+    # PM decision under decision 369: 1120 is Google's documented default per image, so a smaller
+    # assumption would under-count; at the floor the load passes.
+    assert gemini_settings(max_tokens_per_reference_image=1_120).max_tokens_per_reference_image
+    with pytest.raises(ValueError, match="cannot be below the documented default"):
+        gemini_settings(max_tokens_per_reference_image=1_119)
+
+
+async def test_the_assumed_input_token_bound_refuses_and_never_trims(ledger_path: Path) -> None:
+    # Bound = prompt characters * max_tokens_per_character + sent references * per-image tokens.
+    # Over max_input_tokens the request is refused before any reservation, load or call; no
+    # reference is dropped to make it fit.
+    refs = (reference("ref-a"), reference("ref-b", color="green"))
+    limits = {
+        "max_input_tokens": 9_996,
+        "max_tokens_per_character": 4,
+        "max_prompt_characters": 1_000,
+        "max_tokens_per_reference_image": 3_000,
+    }
+    generator, factory, loader, ledger = build(
+        ledger_path=ledger_path, cloud_references="rights_checked", **limits
+    )
+    with pytest.raises(GeminiGeneratorError) as refused:
+        # 1000 * 4 + 2 * 3000 = 10000 > 9996, although the prompt is within its character cap.
+        await generator.generate("x" * 1_000, job_id="job-t0", references=refs)
+    assert refused.value.reason == "gemini_input_tokens_exceeded"
+    assert not factory.transport.calls and loader.calls == 0
+    assert await ledger.used(GeminiCallRole.GENERATION) == 0
+    # Exactly at the limit is sent with every reference: 999 * 4 + 2 * 3000 = 9996.
+    result = await generator.generate("x" * 999, job_id="job-t1", references=refs)
+    assert len(result["cloud"]["cloud_references"]["sent"]) == 2
+    # One reference alone fits a long prompt: 1000 * 4 + 3000 = 7000.
+    generator, factory, _, _ = build(
+        ledger_path=ledger_path.with_name("one.sqlite3"),
+        cloud_references="rights_checked",
+        **limits,
+    )
+    await generator.generate("x" * 1_000, job_id="job-t2", references=refs[:1])
+    assert len(factory.transport.calls) == 1
 
 
 async def test_a_reference_exactly_at_the_byte_limits_is_accepted(ledger_path: Path) -> None:

@@ -662,7 +662,6 @@ def test_external_identity_override_and_missing_binding_are_effective(project_ro
         "dtype",
         "attention_backend",
         "gpu_ids",
-        "gpu_count",
         "max_gpu_workers",
         "max_cpu_workers",
         "worker_shutdown_seconds",

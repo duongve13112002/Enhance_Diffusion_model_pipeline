@@ -39,7 +39,13 @@ generation_pipeline:
       model: gemini-3.1-flash-lite-image
       api_key_file: ./.secrets/gemini.api-key
       image_size: 1K  # 512, 1K, 2K or 4K (SDK values); the editor adapter exercises only 1K.
-      aspect_ratio: null  # null lets the provider choose; or e.g. "1:1", "16:9".
+      # The default when a request names no aspect ratio; null lets the provider choose, else one
+      # of allowed_aspect_ratios. A request may name any allowed value (R3-REQUEST-V2, Q3, PM
+      # decision pending user review); every SDK wire value is allowed here. Quoted (YAML 1.1
+      # reads 1:1 as a number).
+      aspect_ratio: null
+      allowed_aspect_ratios: ["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9",
+        "21:9", "1:8", "8:1", "1:4", "4:1"]
       thinking_level: minimal
       max_calls_per_job: 4  # One call per image, so this bounds n for one request.
       max_calls_total: 20  # Durable ceiling over the life of the ledger file (no daily window).
@@ -63,3 +69,10 @@ generation_pipeline:
       max_input_tokens: 65536
       max_tokens_per_character: 4
       max_prompt_characters: 8192
+      # Tokens one sent reference image may cost, an ASSUMPTION (PM decision under decision 369): Google
+      # documents about 1120 at the default media resolution and 2240 at ultra_high
+      # (https://ai.google.dev/gemini-api/docs/media-resolution) and 258 per 768x768 tile for older models
+      # (https://ai.google.dev/gemini-api/docs/tokens), both fetched 2026-10-15. The load refuses values
+      # below 1120; admission refuses (never trims) a request whose prompt characters *
+      # max_tokens_per_character + references * this value exceeds max_input_tokens.
+      max_tokens_per_reference_image: 2240

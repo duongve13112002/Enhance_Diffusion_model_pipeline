@@ -881,6 +881,7 @@ def test_worker_generation_success_and_oom_are_framed_and_cleanup_bound(
         "kill_seconds": 1.0,
         "cpu_threads": 1,
         "max_process_rss_bytes": None,
+        "persistent": False,
     }
     state = {"oom": False, "unloads": 0, "registers": 0, "loads": 0}
 
