@@ -90,6 +90,7 @@ from .knowledge_text_projection import (
 )
 from .language_tables import configure_language_data_root_if_present
 from .model_artifacts import APPROVED_QWEN_MODEL_ID, APPROVED_VLM_GGUF_IDENTITIES
+from .ocr_worker_wire import MAX_FRAME_BYTES as WORKER_MAX_FRAME_BYTES
 from .openai_transport_safety import validate_openai_model_identifier
 from .outbound_tls import (
     OutboundTlsError,
@@ -5165,6 +5166,184 @@ class DinoSettings(FrozenConfigModel):
         return self.resources.gpu_vram_budget_bytes[int(device.split(":")[1])]
 
 
+class OcrApiSettings(FrozenConfigModel):
+    """Standalone OCR listener (``ocr-v1``); shared TLS and receiver-key policy.
+
+    No deployment value is capped by a source constant (decision 315): limits are profile
+    values and only the port range is a protocol bound.
+    """
+
+    bind_host: str = Field(min_length=1, max_length=253)
+    port: StrictInt = Field(ge=1, le=65_535)
+    allow_remote_bind: StrictBool
+    inbound_api_key_file: str | None
+    tls: ServiceTlsSettings
+    max_request_bytes: StrictInt = Field(ge=1)
+    max_response_bytes: StrictInt = Field(ge=1)
+    max_concurrent_requests: StrictInt = Field(ge=2)
+    cleanup_timeout_seconds: StrictFloat = Field(gt=0.0)
+    server_backlog: StrictInt = Field(ge=16)
+    keep_alive_timeout_seconds: StrictInt = Field(ge=1)
+    server_graceful_shutdown_seconds: StrictInt = Field(ge=1)
+    access_log_enabled: StrictBool
+    proxy_headers_enabled: StrictBool
+    server_header_enabled: StrictBool
+
+    @model_validator(mode="after")
+    def validate_boundary(self) -> OcrApiSettings:
+        validate_service_listener(
+            label="OCR API",
+            bind_host=self.bind_host,
+            allow_remote_bind=self.allow_remote_bind,
+            tls=self.tls,
+            inbound_api_key_file=self.inbound_api_key_file,
+            proxy_headers_enabled=self.proxy_headers_enabled,
+        )
+        if not math.isfinite(self.cleanup_timeout_seconds):
+            raise ValueError("OCR cleanup timeout must be finite")
+        if self.server_graceful_shutdown_seconds < self.cleanup_timeout_seconds:
+            raise ValueError("OCR shutdown must cover cleanup")
+        return self
+
+
+class OcrSuryaSettings(FrozenConfigModel):
+    """Surya inference values; the library's own defaults are not used."""
+
+    detector_batch_size: StrictInt = Field(ge=1)
+    recognition_batch_size: StrictInt = Field(ge=1)
+    foundation_max_tokens: StrictInt = Field(ge=1)
+    math_mode: StrictBool
+    drop_repeated_text: StrictBool
+
+
+class OcrPaddleSettings(FrozenConfigModel):
+    """PaddleOCR-VL task and generation values."""
+
+    task: Literal["ocr", "spotting", "table", "formula", "chart", "seal"]
+    max_new_tokens: StrictInt = Field(ge=1)
+    # Soft per-image decode deadline handed to ``generate(max_time=...)``.
+    max_time_seconds: StrictFloat = Field(gt=0.0)
+    use_cache: StrictBool
+    do_sample: StrictBool
+    min_pixels: StrictInt = Field(ge=1)
+    max_pixels: StrictInt = Field(ge=1)
+    # Both sides below this many pixels: the image is upscaled 2x first (0 disables).
+    spotting_upscale_threshold: StrictInt = Field(ge=0)
+
+
+class OcrVlmSettings(FrozenConfigModel):
+    """The configured VLM as an OCR reader: a client of an OpenAI-compatible VLM service.
+
+    The OCR service holds no weights for this reader and never starts the VLM. The origin
+    follows the project client rules (a loopback IP literal may use plain HTTP, every other
+    host needs HTTPS and the explicit remote approval); ``api_key_file`` is the receiver's
+    service key, a direct ``.secrets`` child, required for any non-loopback endpoint. There
+    is no retry setting: a chat completion of unknown outcome is never repeated.
+    """
+
+    runtime: VlmRuntime
+    base_url: str = Field(min_length=1, max_length=2_048)
+    allow_remote_endpoint: StrictBool
+    api_key_file: str | None
+    tls_ca_bundle_file: str | None
+    model_alias: str = Field(min_length=1, max_length=256)
+    prompt: str = Field(min_length=1)
+    # Sent on every request so a server launch default can never decide it.
+    thinking: StrictBool
+    temperature: StrictFloat = Field(ge=0.0)
+    max_output_tokens: StrictInt = Field(ge=1)
+    # The reply's ``bbox_2d`` values run 0..coordinate_scale across the image that was sent.
+    coordinate_scale: StrictFloat = Field(gt=0.0)
+    connect_timeout_seconds: StrictFloat = Field(gt=0.0)
+    call_timeout_seconds: StrictFloat = Field(gt=0.0)
+    max_response_bytes: StrictInt = Field(ge=1)
+
+    @field_validator("api_key_file")
+    @classmethod
+    def require_secret_child(cls, value: str | None) -> str | None:
+        if value is not None:
+            _require_direct_secret_child(value, "OCR VLM API key file")
+        return value
+
+    @model_validator(mode="after")
+    def validate_client(self) -> Self:
+        normalized = validate_knowledge_client_url(
+            self.base_url, allow_remote_endpoint=self.allow_remote_endpoint, label="OCR VLM"
+        )
+        if normalized != self.base_url:
+            raise ValueError("OCR VLM base_url must be in canonical form")
+        validate_ca_bundle_setting(self.tls_ca_bundle_file, base_url=self.base_url, label="OCR VLM")
+        if not all(
+            math.isfinite(value)
+            for value in (
+                self.temperature,
+                self.coordinate_scale,
+                self.connect_timeout_seconds,
+                self.call_timeout_seconds,
+            )
+        ):
+            raise ValueError("OCR VLM numeric values must be finite")
+        if self.connect_timeout_seconds > self.call_timeout_seconds:
+            raise ValueError("OCR VLM connect timeout cannot exceed the call timeout")
+        host = urlsplit(self.base_url).hostname or ""
+        try:
+            loopback = ipaddress.ip_address(host).is_loopback
+        except ValueError:
+            loopback = False
+        if self.api_key_file is None and not loopback:
+            raise ValueError("a non-loopback OCR VLM endpoint requires its service key file")
+        return self
+
+
+class OcrSettings(FrozenConfigModel):
+    """Structural OCR profile DTO; semantic validation belongs to its owned loader.
+
+    The local readers (``surya``, ``paddleocr_vl``) need the worker fields (weights, venv,
+    dtype, attention, frame limit, cache and temp paths and their own settings block); the
+    ``vlm`` reader needs none of them and carries the ``vlm`` block instead. The owned
+    loader refuses any mix.
+    """
+
+    reader: Literal["surya", "paddleocr_vl", "vlm"]
+    model: str = Field(min_length=1, max_length=256)
+    revision: str = Field(min_length=1, max_length=128)
+    weights_path: str | None = Field(min_length=1, max_length=512)
+    venv_path: str | None = Field(min_length=1, max_length=512)
+    dtype: Literal["float32", "bfloat16", "float16"] | None
+    attention_implementation: Literal["eager", "sdpa"] | None
+    surya: OcrSuryaSettings | None
+    paddle: OcrPaddleSettings | None
+    vlm: OcrVlmSettings | None
+    resources: ResourceSettings
+    gpu_sharing: GpuSharingSettings | None
+    max_long_side: StrictInt = Field(ge=1)
+    exif_orientation: Literal["ignore", "apply"]
+    # 8-bit channel values composited under any alpha channel (protocol-bound range).
+    alpha_background: tuple[StrictInt, StrictInt, StrictInt]
+    max_lines_per_image: StrictInt = Field(ge=1)
+    max_images_per_request: StrictInt = Field(ge=1)
+    max_image_pixels: StrictInt = Field(ge=1)
+    max_image_bytes: StrictInt = Field(ge=1)
+    allowed_image_media_types: tuple[Literal["image/png", "image/jpeg", "image/webp"], ...]
+    max_queue_depth: StrictInt = Field(ge=1)
+    batch_window_seconds: StrictFloat = Field(ge=0.0)
+    max_batch_images: StrictInt = Field(ge=1)
+    request_timeout_seconds: StrictFloat = Field(gt=0.0)
+    worker_start_timeout_seconds: StrictFloat = Field(gt=0.0)
+    worker_close_timeout_seconds: StrictFloat = Field(gt=0.0)
+    worker_frame_max_bytes: StrictInt | None = Field(ge=1, le=WORKER_MAX_FRAME_BYTES)
+    cache_path: str | None = Field(min_length=1, max_length=512)
+    temp_path: str | None = Field(min_length=1, max_length=512)
+    api: OcrApiSettings
+
+    @field_validator("alpha_background")
+    @classmethod
+    def channel_values(cls, value: tuple[int, int, int]) -> tuple[int, int, int]:
+        if any(not 0 <= channel <= 255 for channel in value):
+            raise ValueError("alpha_background channels must be 0-255")
+        return value
+
+
 class KnowledgeCurationLimits(FrozenConfigModel):
     max_regions_per_asset: StrictInt = Field(ge=1, le=MAX_REGIONS_PER_ASSET)
     region_min_normalized_area: StrictFloat = Field(gt=0.0, le=1.0)
@@ -6989,6 +7168,11 @@ class GenerationRetrievalSettings(FrozenConfigModel):
     names the letter-script families the surface gate admits, from its closed allowlist
     (the families the local embedding tokenizers cover). Only Latin and CJK have lexical
     negation cue lists; the other scripts rely on the planner ledger alone (decision 282g).
+
+    ``name_numerals`` (P3, decision 355): ``record_match`` lets an ASCII digit run the
+    ledger and the gate's name veto prove part of a name ("Landmark 81") reach the
+    knowledge service with a ``name-key-v1`` key, kept only when an approved label or alias
+    has that exact key (else capped); ``refuse`` keeps every digit a numeral refusal.
     """
 
     mode: Literal["off", "auto"]
@@ -7028,6 +7212,7 @@ class GenerationRetrievalSettings(FrozenConfigModel):
         ],
         ...,
     ] = Field(min_length=1, max_length=22)
+    name_numerals: Literal["record_match", "refuse"]
     knowledge: GenerationRetrievalKnowledgeSettings | None
     # R3-REF-VERIFY: applies whenever retrieval runs (``mode`` auto).
     reference_verification: GenerationReferenceVerificationSettings
@@ -7137,6 +7322,12 @@ class GenerationAcceptanceSettings(FrozenConfigModel):
     most ``selection_deadline_seconds`` and then takes the top-ranked candidate with
     ``selection_status: deadline_default`` (decision 237 (b)). Neither changes a verdict.
     No request can override the mode (``generation_acceptance.resolve_selection``).
+
+    ``identity_without_reference`` (P4, decision 355): ``cap`` ends a job whose trusted
+    ledger holds an in-scope IDENTITY requirement with no approved reference sent for it
+    ``completed_unverified`` (cap ``identity_unreferenced``); ``uncapped`` records nothing.
+    ``quoted_identity_exempt`` exempts an IDENTITY whose prompt text is wholly quoted (a
+    quoted name is text to render, not a look to match); it needs ``cap``.
     """
 
     identity_metric: Literal["off", "report", "gate"]
@@ -7146,6 +7337,8 @@ class GenerationAcceptanceSettings(FrozenConfigModel):
     # GEN-PIPELINE: bound the references and extra calls of one identity judgement.
     max_identity_references_per_call: StrictInt = Field(ge=1, le=64)
     max_identity_extra_calls: StrictInt = Field(ge=0, le=8)
+    identity_without_reference: Literal["cap", "uncapped"]
+    quoted_identity_exempt: StrictBool
 
     @model_validator(mode="before")
     @classmethod
@@ -7165,6 +7358,8 @@ class GenerationAcceptanceSettings(FrozenConfigModel):
             )
         if self.identity_metric == "off" and self.dino is not None:
             raise ValueError("a DINO client is ignored while identity_metric is off")
+        if self.identity_without_reference == "uncapped" and self.quoted_identity_exempt:
+            raise ValueError("quoted_identity_exempt is ignored while identities are uncapped")
         return self
 
 
@@ -7302,7 +7497,7 @@ class CorrectionSettings(FrozenConfigModel):
 
 
 ServiceProfileKind = Literal[
-    "sam3", "editor", "vlm", "knowledge", "embedding", "correction", "dino"
+    "sam3", "editor", "vlm", "knowledge", "embedding", "correction", "dino", "ocr"
 ]
 SERVICE_PROFILE_KINDS: tuple[ServiceProfileKind, ...] = (
     "sam3",
@@ -7312,6 +7507,7 @@ SERVICE_PROFILE_KINDS: tuple[ServiceProfileKind, ...] = (
     "embedding",
     "correction",
     "dino",
+    "ocr",
 )
 # Top-level keys every standalone profile may declare: identity plus common paths and
 # model-setup policy and the replica bound. The project has no separate logging section.
@@ -7339,6 +7535,7 @@ STANDALONE_SECTIONS: Mapping[str, frozenset[str]] = MappingProxyType(
         "knowledge": frozenset({"knowledge"}),
         "embedding": frozenset({"embedding"}),
         "dino": frozenset({"dino"}),
+        "ocr": frozenset({"ocr"}),
         "correction": frozenset(
             {
                 "correction",
@@ -8188,6 +8385,7 @@ class RuntimeSettings(FrozenConfigModel):
     embedding: EmbeddingServiceSettings | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    ocr: OcrSettings | None = Field(default=None, exclude_if=lambda value: value is None)
     retrieval: RetrievalSettings = RetrievalSettings()
     policy: PolicySettings = PolicySettings(
         preservation_mode="semantic", allow_global_edit=False, allow_partial_result=False
@@ -8658,6 +8856,8 @@ class RuntimeSettings(FrozenConfigModel):
             listeners.append(self.correction.service)
         if self.dino is not None:
             listeners.append(self.dino.api)
+        if self.ocr is not None:
+            listeners.append(self.ocr.api)
         for listener in listeners:
             if not getattr(listener, "enabled", True):
                 continue
@@ -9134,6 +9334,9 @@ class RuntimeSettings(FrozenConfigModel):
         if kind == "dino":
             if self.dino is None:
                 raise ValueError("DINO service requires its explicit settings")
+        elif kind == "ocr":
+            if self.ocr is None:
+                raise ValueError("OCR service requires its explicit settings")
         elif kind == "sam3":
             if self.require_segmentation().deployment_mode != "managed_local":
                 raise ValueError("a SAM 3 service profile must own a managed segmentation")
@@ -10384,6 +10587,33 @@ def resolve_runtime_settings(
                     project_paths.root / "models" / "n4"
                 ):
                     raise ConfigurationError("DINO snapshot must resolve inside models/n4")
+    if settings.ocr is not None:
+        # Same rule as DINO: links and junctions resolve at load time, before any worker.
+        for name, directories in (
+            ("weights_path", {"models"}),
+            ("cache_path", {".cache"}),
+            ("temp_path", {".tmp"}),
+        ):
+            value = getattr(settings.ocr, name)
+            # The VLM reader holds no weights, cache or temp tree (its fields are null).
+            if value is None:
+                continue
+            path = project_paths.resolve(value, approved_directories=directories)
+            if name == "weights_path" and not path.is_relative_to(
+                project_paths.root / "models" / "ocr"
+            ):
+                raise ConfigurationError("OCR weights must resolve inside models/ocr")
+        # The reader venv is a project-root sibling of .venv, outside the artifact directories.
+        if settings.ocr.venv_path is not None:
+            from .ocr_settings import check_resolved_venv  # ocr_settings imports this module
+
+            try:
+                check_resolved_venv(
+                    project_paths.root,
+                    project_paths.resolve(settings.ocr.venv_path, approved_directories=None),
+                )
+            except ValueError as error:
+                raise ConfigurationError(str(error)) from None
     # Reparse durable field values: model_construct and model_copy(update=...) bypass
     # Pydantic validators and cannot grant the temporary credential mode.
     if settings.loopback_test_security is not None:

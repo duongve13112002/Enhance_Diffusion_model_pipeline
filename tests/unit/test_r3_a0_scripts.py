@@ -15,6 +15,7 @@ from pathlib import Path
 from types import ModuleType
 
 import pytest
+from claude_fixtures import settings as claude_settings
 from hypothesis import given
 from hypothesis import strategies as st
 from PIL import Image
@@ -388,7 +389,10 @@ def test_planner_case_selection_and_ledger(tmp_path: Path) -> None:
     with pytest.raises(SystemExit, match="duplicate"):
         planner.select_cases(cases, ["II.1", "II.1"])
     ledger = tmp_path / "ledger.sqlite3"
-    assert planner.ledger_counts(ledger) == {}
+    ledger_settings = claude_settings().ledger
+    assert planner.ledger_counts(ledger, ledger_settings) == {}
+    # A profile without a claude block has no ledger settings, hence no cloud calls.
+    assert planner.ledger_counts(ledger, None) == {}
     with sqlite3.connect(ledger) as connection:
         connection.execute("CREATE TABLE claude_call_reservations (role TEXT, state TEXT)")
         connection.executemany(
@@ -396,9 +400,10 @@ def test_planner_case_selection_and_ledger(tmp_path: Path) -> None:
             [("planner_primary", "completed")] * 2 + [("verifier", "reserved")],
         )
     connection.close()
-    after = planner.ledger_counts(ledger)
+    after = planner.ledger_counts(ledger, ledger_settings)
     assert after == {"planner_primary/completed": 2, "verifier/reserved": 1}
     assert planner.calls_between({}, after) == 3
+    assert planner.ledger_counts(ledger, None) == {}
     assert planner.TASK_CLAUDE_CALL_CEILING == 15
 
 
@@ -644,6 +649,43 @@ def test_fit_and_pad_writes_a_copy_only(tmp_path: Path) -> None:
     assert facts["padding_ltrb"] == [1, 0, 1, 0]
     with Image.open(tmp_path / "wide.png") as padded:
         assert padded.size == (6, 4)
+
+
+def test_flux_stage_pins_the_child_to_this_package_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import argparse
+
+    from image_correction.process_origin import PARENT_PACKAGE_ROOT, package_root
+
+    launched: list[dict[str, object]] = []
+
+    class ChildDouble:
+        pid = 4242
+
+        def wait(self, timeout: float) -> int:
+            return 0
+
+    def popen(command: list[str], **options: object) -> ChildDouble:
+        launched.append({"command": command, **options})
+        return ChildDouble()
+
+    # Labelled double: no process starts; the call records how the child would be launched.
+    monkeypatch.setattr(edit.subprocess, "Popen", popen)
+    source = tmp_path / "in" / "source.png"
+    source.parent.mkdir()
+    output = tmp_path / "out" / "flux"
+    output.mkdir(parents=True)
+    args = argparse.Namespace(
+        profile="configs/p.yaml", flux_route_id="flux2-klein", flux_timeout_seconds=5
+    )
+    result = edit.flux_stage(args, tmp_path, source, output, "a prompt")
+    assert result["exit"] == 0 and result["pid"] == 4242
+    (call,) = launched
+    environment = call["env"]
+    assert isinstance(environment, dict)
+    assert environment[PARENT_PACKAGE_ROOT] == str(package_root())
+    assert environment["PYTHONPATH"] == str(package_root())
 
 
 def test_ocr_reader_environment_gate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

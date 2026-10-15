@@ -1,5 +1,7 @@
 # Generative Image Correction: Agent Handoff Repository
 
+R3 adds a standalone `ocr-v1` [OCR service](docs/note/R3-ocr-readers.md) (Surya, PaddleOCR-VL, VLM reader) that runs readers as lease-owned worker subprocesses in their own venvs; CPU tests verified, the 8 GB live round was O4, Linux, H200 and multi-GPU are `not_run`.
+
 R3 adds a standalone [DINO image embedding service](docs/note/N065-dino-service.md), with configurable DINOv2/v3 artifacts, precision, topology and micro-batching. Attempt 1 is merged into the R3 batch branch with CPU/source evidence only; GPU qualification and evaluation are `not_run`; it does not select a quality winner or migrate N4 evidence.
 
 [Semantic preservation profiles and global approval](docs/note/R3-semantic-default.md) now require explicit policy and route-diagnostic settings. Dev/H200 enable global edits behind the untargeted GL allowlist and request/deployment gates. Evidence is Windows CPU/source only; automatic plan admission remains a separate task.

@@ -751,10 +751,12 @@ VERDICT_BREAKS = (
     "selection",
     "job_caps",
     "verification_unavailable",
+    "identity_unreferenced",
 )
 JOB_CAPS = {
     "job_caps": frozenset({"n_incomplete"}),
     "verification_unavailable": frozenset({"reference_verification_unavailable"}),
+    "identity_unreferenced": frozenset({"identity_unreferenced"}),
 }
 CLAIM_BREAKS = (
     None,
@@ -823,11 +825,13 @@ def correction_case(draw: st.DrawFn) -> tuple[_Facts, _CorrectionClaim | None]:
 
 def claim_is_bound(facts: _Facts, claim: _CorrectionClaim | None) -> bool:
     """Independent oracle of a bound, uncapped, verified correction pass. A job whose reference
-    verification could not complete is never a pass (decision 286a)."""
+    verification could not complete (decision 286a) or whose identity had no sent reference
+    (P4, decision 355) is never a pass."""
 
     return (
         claim is not None
         and "reference_verification_unavailable" not in facts.job_caps
+        and "identity_unreferenced" not in facts.job_caps
         and claim.passed
         and claim.source_sha256 == facts.stored_sha256
         and claim.ledger_sha256 == facts.ledger_sha256
@@ -882,8 +886,9 @@ def verdict_is_bound(facts: _Facts) -> bool:
     )
 
 
-def test_a_bound_correction_pass_never_completes_a_verification_unavailable_job() -> None:
-    caps = frozenset({"reference_verification_unavailable"})
+@pytest.mark.parametrize("cap", ["reference_verification_unavailable", "identity_unreferenced"])
+def test_a_bound_correction_pass_never_completes_a_job_with_a_no_rescue_cap(cap: str) -> None:
+    caps = frozenset({cap})
     verdict = SimpleNamespace(
         job_id=JOB,
         ledger_sha256=GOOD,
@@ -917,7 +922,8 @@ def test_a_bound_correction_pass_never_completes_a_verification_unavailable_job(
         bundle_sha256=None,
         correction=claim,
     )
-    # Decision 286a: the job stays capped unverified; the same claim rescues an uncapped job.
+    # Decisions 286a and 355 (P4): the job stays capped unverified; the same claim rescues
+    # an uncapped job.
     assert _terminal_for_verdict(facts).state is GenerationJobState.COMPLETED_UNVERIFIED
     uncapped = replace(facts, job_caps=frozenset(), verdict=replace_ns(verdict, cap_reasons=()))
     assert _terminal_for_verdict(uncapped).state is GenerationJobState.COMPLETED

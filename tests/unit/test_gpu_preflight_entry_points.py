@@ -76,6 +76,7 @@ GATES: dict[str, tuple[str, frozenset[str]]] = {
     ),
     "r3_e2e/run_generation_e2e.py": ("main", frozenset({"run_live"})),
     "r3_e2e/generate_count_sets.py": ("run", frozenset({"generate_live"})),
+    "r3_ocr/ocr_live_round.py": ("front_command", frozenset({"run_front_round"})),
 }
 
 

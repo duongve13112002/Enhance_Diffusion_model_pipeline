@@ -140,6 +140,11 @@ class _Views(HTMLParser):
 
 
 def _parse(value: str) -> _Views:
+    # Safety-bound: a marked-section opener is refused whatever the installed CPython does
+    # with it (3.12.10 raises AssertionError from _markupbase; later 3.12 patch releases
+    # accept it as a bogus comment), so the refusal never rests on a stdlib quirk.
+    if "<![" in value:
+        raise ToolError("unparseable_markup")
     parser = _Views()
     try:
         parser.feed(value)

@@ -226,6 +226,11 @@ COUNT_ROUTE_MODULES = frozenset(
         "sam_count_route",
     }
 )
+# R3-OCR-READERS (4db16e03, 58380a7b): config.py imports these for the OCR reader and
+# resource profile schema, so every top scope hashes them (CI run 38740003507).
+OCR_READER_MODULES = frozenset(
+    {"ocr_identity", "ocr_settings", "ocr_worker_wire", "resource_settings"}
+)
 # R3-SAM-COUNT-SWEEP (5ac383c2) is an offline tool outside every qualified path: no top
 # scope may reach, and so none may hash, its modules.
 SAM_COUNT_SWEEP_MODULES = frozenset(
@@ -437,6 +442,13 @@ def test_top_scopes_hash_the_count_route_modules_and_not_the_offline_sweep(name:
     # Neither set is reached from the other side by accident: the closure of the root
     # (above) decides, and no root imports the offline sweep.
     assert not SAM_COUNT_SWEEP_MODULES & _closure({TOP_SCOPE_ROOTS[name], "__init__"}), name
+
+
+@pytest.mark.parametrize("name", sorted(TOP_SCOPES))
+def test_top_scopes_hash_the_ocr_reader_and_resource_settings_modules(name: str) -> None:
+    stems = _stems(TOP_SCOPES[name])
+    assert not OCR_READER_MODULES - stems, (name, sorted(OCR_READER_MODULES - stems))
+    assert _closure({TOP_SCOPE_ROOTS[name], "__init__"}) >= OCR_READER_MODULES, name
 
 
 @pytest.mark.parametrize("stem", sorted(WITHDRAWN_B2F_EXCLUSIONS))

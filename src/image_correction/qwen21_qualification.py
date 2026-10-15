@@ -393,6 +393,13 @@ HTTP_IMPLEMENTATION_FILES = (
     "sam_count_route.py",
     "count_source_counter.py",
     "process_origin.py",
+    # R3-OCR-READERS: config.py validates the OCR reader and resource settings it imports.
+    "ocr_identity.py",
+    "ocr_settings.py",
+    "ocr_worker_wire.py",
+    # R3-NAME-IDENTITY: the keyword gate and auto-bundle client key numeral names.
+    "knowledge_name_match.py",
+    "number_words.py",
     "method_comparison.py",
     "verifier_switch.py",
     "automatic_placement.py",

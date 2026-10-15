@@ -152,6 +152,7 @@ _RECORD_CLASSES = (
     "references.ReferenceAssertion",
     "references.ReferenceAsset",
     "references.ReferenceBindingCandidate",
+    "references.ReferenceConcept",
     "requirement_ledger.RequirementLedger",
     "requirement_ledger.RequirementPlannerPayload",
     "requirement_reconciliation.ObservationReconciliation",
@@ -242,6 +243,20 @@ SKIPPED_ROOTS: tuple[tuple[str, str], ...] = (
         "service-admission subclass of the scanned config.DinoSettings; it adds a validator and "
         "no key of its own",
     ),
+    (
+        "ocr_settings.OcrSettings",
+        "service-admission subclass of the scanned config.OcrSettings; it adds validators and "
+        "derived views and no key of its own",
+    ),
+    (
+        "ocr_contracts.OcrRequest",
+        "per-request wire record of the ocr-v1 service (images and model label), not profile "
+        "settings",
+    ),
+    (
+        "ocr_contracts.OcrResponse",
+        "per-request wire record of the ocr-v1 service answer, not profile settings",
+    ),
     *((module, _RECORD) for module in _RECORD_TOOL_MODULES),
     *((name, _RECORD) for name in _RECORD_CLASSES),
     (
@@ -276,6 +291,11 @@ _SERVICE_RESOURCES = (
 REVIEWED_UNREACHABLE: tuple[tuple[str, str], ...] = (
     ("api", "Sprint 1 unconfigured discovery app; no serve command or entry point imports it"),
     ("edit_e2e_service", "R3 end-to-end driver service, imported only by scripts/r3_e2e"),
+    (
+        "ocr_worker_core",
+        "frame loop of the OCR reader child process; the worker scripts load it by path inside "
+        "the reader venv (no package import), so no served module imports it",
+    ),
     ("gpu_preflight", _PREFLIGHT),
     ("gpu_preflight_profile", _PREFLIGHT),
     ("generation_http_client", "HTTP generation client, imported only by scripts/r3_e2e drivers"),
@@ -395,9 +415,10 @@ DERIVATIONS: tuple[Derivation, ...] = (
     Derivation(
         "image_correction.contracts.CorrectionPolicy.reference_budget",
         (
-            "references an edit may send: support_assembly refuses a plan above it "
-            "(reference_limit_exceeded, never trimmed); auto_references allocates within it and "
-            "a keyword whose reference is dropped caps the result at review"
+            "references an edit may send: support_assembly refuses an explicit plan above it "
+            "(reference_limit_exceeded); auto_references trims automatic references to it "
+            "(dropped_by_cap, recorded on the result, the edit still runs; decision 375) and a "
+            "keyword whose reference is dropped caps the result at review"
         ),
     ),
     Derivation(
@@ -596,12 +617,96 @@ CONSUMER_MAPPINGS: tuple[ConsumerRow, ...] = (
         ("vlm_selection.VlmSelectionSettings.connections",),
     ),
     *_mapping(
+        "ocr_supervisor.py",
+        "worker_init_config",
+        (
+            "settings -> OcrSettings.local() view (LocalReaderFields, one hop) -> the worker init "
+            "frame; the supervisor reads dtype and attention here for every slot"
+        ),
+        ("config.OcrSettings.attention_implementation",),
+    ),
+    *_mapping(
+        "ocr_supervisor.py",
+        "worker_init_config",
+        (
+            "settings -> OcrSettings.local() view (LocalReaderFields, one hop) -> the worker init "
+            "frame; the supervisor reads the dtype here for every slot"
+        ),
+        ("config.OcrSettings.dtype",),
+    ),
+    *_mapping(
+        "ocr_supervisor.py",
+        "worker_init_config",
+        (
+            "OcrSettings.local() hands the reader block over as LocalReaderFields.block and the "
+            "supervisor dumps it into the worker init frame"
+        ),
+        ("config.OcrSettings.surya",),
+        "block",
+    ),
+    *_mapping(
+        "ocr_supervisor.py",
+        "OcrSupervisor._start_locked",
+        (
+            "settings -> OcrSettings.local() view (one hop); the supervisor resolves each path "
+            "under the project root before any worker starts"
+        ),
+        (
+            "config.OcrSettings.cache_path",
+            "config.OcrSettings.temp_path",
+            "config.OcrSettings.venv_path",
+            "config.OcrSettings.weights_path",
+        ),
+    ),
+    *_mapping(
+        "ocr_supervisor.py",
+        "OcrSupervisor._spawn",
+        (
+            "settings -> OcrSettings.local() view (one hop); the child's frame reader is bounded "
+            "by it"
+        ),
+        ("config.OcrSettings.worker_frame_max_bytes",),
+    ),
+    *_mapping(
+        "ocr_worker_surya.py",
+        "SuryaAdapter.run",
+        (
+            "OcrSuryaSettings travels as the worker init frame's settings dict "
+            "(model_dump); the child reads each value by key when it calls Surya"
+        ),
+        (
+            "config.OcrSuryaSettings.detector_batch_size",
+            "config.OcrSuryaSettings.drop_repeated_text",
+            "config.OcrSuryaSettings.foundation_max_tokens",
+            "config.OcrSuryaSettings.math_mode",
+            "config.OcrSuryaSettings.recognition_batch_size",
+        ),
+    ),
+    *_mapping(
+        "ocr_worker_paddle.py",
+        "PaddleAdapter._answer",
+        (
+            "OcrPaddleSettings travels as the worker init frame's settings dict (model_dump); "
+            "the child reads each value by key when it calls generate"
+        ),
+        ("config.OcrPaddleSettings.max_new_tokens", "config.OcrPaddleSettings.use_cache"),
+    ),
+    *_mapping(
+        "ocr_worker_paddle.py",
+        "PaddleAdapter._prepare",
+        (
+            "OcrPaddleSettings travels as the worker init frame's settings dict (model_dump); "
+            "the child reads the upscale threshold by key before it preprocesses"
+        ),
+        ("config.OcrPaddleSettings.spotting_upscale_threshold",),
+    ),
+    *_mapping(
         "support_assembly.py",
         "_reference_bindings",
         (
             "settings -> CorrectionPolicy.max_reference_images (generation_correction) -> "
             "CorrectionPolicy.reference_budget (two hops); an explicit plan above it is refused "
-            "here (the automatic path is a DEFERRALS row)"
+            "here, automatic references are trimmed to it in auto_references (decision 375)"
         ),
         ("config.GenerationCorrectionSettings.max_reference_images",),
         "reference_budget",
@@ -1001,19 +1106,7 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         ),
     ),
     # Decision 369: the runtime reads batch.seconds_per_call and parallel_calls; these keys
-    # gate or name the live measurement those values came from.
-    Exemption(
-        "generation_registry.GeneratorBatchSettings.status",
-        VALIDATION_GATE,
-        (
-            "only status measured admits seconds_per_call (the deadline refusal the runtime "
-            "reads) and it requires both record digests; a provisional profile never refuses "
-            "by guess (decisions 281a, 282a)"
-        ),
-        "generation_registry.py|GeneratorBatchSettings.measurement_binds_the_values|"
-        + _TESTS
-        + "test_generation_registry.py::test_only_a_measured_status_admits_a_call_time",
-    ),
+    # gate or name the live measurement those values came from (status is read at admission).
     Exemption(
         "generation_registry.GeneratorBatchSettings.measured_binding_sha256",
         VALIDATION_GATE,
@@ -1188,6 +1281,30 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         "allow_remote_bind proxy_headers_enabled",
         "config.py|DinoApiSettings.validate_boundary",
         _OWNER_GATES + "test_the_dino_listener_gates_remote_bind_and_proxy_headers",
+    ),
+    *_gates(
+        "config.OcrApiSettings",
+        "allow_remote_bind proxy_headers_enabled",
+        "config.py|OcrApiSettings.validate_boundary",
+        _OWNER_GATES + "test_the_ocr_listener_gates_remote_bind_and_proxy_headers",
+    ),
+    *_gates(
+        "config.OcrVlmSettings",
+        "allow_remote_endpoint",
+        "config.py|OcrVlmSettings.validate_client",
+        _OWNER_GATES + "test_the_ocr_vlm_client_gates_remote_endpoints",
+    ),
+    *_gates(
+        "resource_settings.ResourceSettings",
+        "ram_budget_bytes",
+        "ocr_settings.py|OcrSettings.validate_contract",
+        _OWNER_GATES + "test_the_ocr_ram_budget_gates_the_admission_bounds",
+    ),
+    *_gates(
+        "resource_settings.ResourceLifecycle",
+        "idle_timeout_seconds",
+        "resource_settings.py|ResourceLifecycle.validate_lifecycle",
+        _OWNER_GATES + "test_the_resource_lifecycle_gates_the_idle_timeout_on_the_unload_mode",
     ),
     *_gates(
         "config.KnowledgeApiSettings",
@@ -1907,17 +2024,4 @@ class Deferral:
     reason: str
 
 
-DEFERRALS: tuple[Deferral, ...] = (
-    Deferral(
-        "config.GenerationCorrectionSettings.max_reference_images",
-        DEFAULT_DEFECT_TASK,
-        "369",
-        'auto_references.py|"dropped_by_cap"',
-        (
-            "explicit references above the cap are refused now (support_assembly."
-            "_reference_bindings); automatic references are still trimmed to it "
-            "(dropped_by_cap), and their admission refusal is deferred to after the Phase A "
-            "request-v2 merge (decision 369(3): refuse, never trim)"
-        ),
-    ),
-)
+DEFERRALS: tuple[Deferral, ...] = ()

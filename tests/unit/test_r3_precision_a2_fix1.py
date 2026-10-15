@@ -14,6 +14,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from image_correction import resources as r
+from image_correction.process_origin import child_origin_environment
 from tests.support.module_view import ModuleView
 from tests.support.precision import precision_backends
 
@@ -47,6 +48,8 @@ def owned_double(policy):
 def fresh(script, *arguments):
     env = os.environ.copy()
     env["PYTHONPATH"] = (ROOT / "src").as_posix()
+    # Dedicated child entry points (editor_worker) refuse a parent that names no package root.
+    env.update(child_origin_environment())
     for name in ("TORCH_ALLOW_TF32_CUBLAS_OVERRIDE", "NVIDIA_TF32_OVERRIDE", "ANTHROPIC_BASE_URL"):
         env.pop(name, None)
     result = subprocess.run(

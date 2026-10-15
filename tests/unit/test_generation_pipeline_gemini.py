@@ -36,6 +36,7 @@ from image_correction.gemini_generator import (
 )
 from image_correction.generation_jobs import GenerationJobState
 from image_correction.generation_pipeline import (
+    OPTIONAL_REQUEST_FIELDS,
     GeneratedChunk,
     GenerationPipelineError,
     GenerationSubmission,
@@ -43,7 +44,6 @@ from image_correction.generation_pipeline import (
     GeneratorLimits,
     PlanOutcome,
     PromptOutcome,
-    ResolvedSubmission,
     StageContext,
 )
 from image_correction.generation_pipeline_runtime import (
@@ -72,6 +72,7 @@ from tests.unit.generation_pipeline_doubles import (
     GENERATOR,
     ScriptedStages,
     pipeline_settings,
+    resolved_submission,
 )
 from tests.unit.test_gemini_generator import (
     DUMMY_KEY,
@@ -122,7 +123,7 @@ def granted_refs(keyword_set: Any, **changes: Any) -> dict[str, list[Ref]]:
 def cloud_context(allow_cloud: bool = True) -> StageContext:
     return StageContext(
         job_id=JOB,
-        submission=ResolvedSubmission(PAIR, None, 1, GEMINI, None, allow_cloud),
+        submission=resolved_submission(PAIR, None, 1, GEMINI, None, allow_cloud),
         deadline_monotonic=1e12,
         cancelled=lambda: False,
     )
@@ -521,6 +522,72 @@ async def test_cloud_not_allowed_is_refused_at_admission_and_inside_the_stage(
         )
     assert inside.value.code == "cloud_not_allowed"
     assert harness.transport.calls == [] and await harness.used() == 0
+
+
+@pytest.mark.asyncio
+async def test_v2_geometry_of_a_hosted_generator_is_an_aspect_wire_value_and_never_buys_it(
+    harness_for: Any, tmp_path: Path
+) -> None:
+    """R3-REQUEST-V2 AC-30: a geometry field never opts in to cloud work; a hosted generator
+    takes only its aspect wire values and refuses an explicit size (labelled: every optional
+    field enabled through ``request_capabilities``)."""
+
+    harness = harness_for(refs={})
+    service, _, _ = dated(
+        tmp_path,
+        harness.settings,
+        harness.stages,
+        request_capabilities=frozenset(OPTIONAL_REQUEST_FIELDS),
+    )
+
+    def refused(**fields: Any) -> tuple[str, int]:
+        with pytest.raises(GenerationPipelineError) as caught:
+            service._resolve(GenerationSubmission(PAIR, generator_id=GEMINI, n=1, **fields))
+        return caught.value.code, caught.value.status
+
+    assert refused(aspect_ratio="16:9") == ("cloud_not_allowed", 403)
+    assert refused(aspect_ratio="16:9", allow_cloud=False) == ("cloud_not_allowed", 403)
+    assert refused(size="1024x1024", allow_cloud=True) == ("size_unsupported_by_generator", 400)
+    assert refused(aspect_ratio="5:7", allow_cloud=True) == (
+        "aspect_ratio_unsupported_by_generator",
+        400,
+    )
+    chosen = service._resolve(
+        GenerationSubmission(PAIR, generator_id=GEMINI, n=1, allow_cloud=True, aspect_ratio="9:16")
+    )
+    assert (chosen.aspect_ratio, chosen.size) == ("9:16", None)
+    default = service._resolve(
+        GenerationSubmission(PAIR, generator_id=GEMINI, n=1, allow_cloud=True)
+    )
+    profile = harness.settings.select_generator(GEMINI)[1]
+    assert (default.aspect_ratio, default.size) == (profile.aspect_ratio, None)
+    await service.aclose()
+    assert harness.transport.calls == [] and await harness.used() == 0
+
+
+@pytest.mark.asyncio
+async def test_v2_a_requested_aspect_ratio_reaches_the_call_only_from_the_profile_allowlist(
+    harness_for: Any, tmp_path: Path
+) -> None:
+    """R3-REQUEST-V2 B2, AC-32: the profile ``allowed_aspect_ratios`` decides what a request
+    may name (production capability set; labelled fake transport, no provider call)."""
+
+    harness = harness_for(refs={}, aspect_ratio="1:1", allowed_aspect_ratios=["1:1", "21:9"])
+    job = await harness.run(tmp_path, aspect_ratio="21:9")
+    assert job.state is State.COMPLETED, job.record
+    (call,) = harness.transport.calls
+    assert call["response_format"]["aspect_ratio"] == "21:9"
+    assert job.record["cloud_generation"][0]["outcome"] == "completed"
+    service = harness.open_service(tmp_path / "second")
+    with pytest.raises(GenerationPipelineError) as refused:
+        service._resolve(
+            GenerationSubmission(
+                PAIR, generator_id=GEMINI, n=1, allow_cloud=True, aspect_ratio="16:9"
+            )
+        )
+    assert refused.value.code == "aspect_ratio_unsupported_by_generator"
+    await service.aclose()
+    assert len(harness.transport.calls) == 1 and await harness.used() == 1
 
 
 @pytest.mark.asyncio

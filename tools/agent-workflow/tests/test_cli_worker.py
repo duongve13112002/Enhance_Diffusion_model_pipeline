@@ -316,3 +316,185 @@ def test_notify_refuses_what_cannot_be_delivered(
     with pytest.raises(SystemExit, match=error):
         notify(monkeypatch, tmp_path, text)
     assert not (tmp_path / "inbox").exists() or not any((tmp_path / "inbox").iterdir())
+
+
+PROFILE_TABLE = {
+    "dev-large": (400000, "300000,360000", "1h"),
+    "dev-medium": (300000, "220000,270000", "1h"),
+    "dev-small": (200000, "150000,180000", "1h"),
+    "review": (250000, "180000", "1h"),
+    "spike": (300000, "220000", "1h"),
+    "scout": (150000, "120000", "5m"),
+    "helper": (150000, "120000", "5m"),
+}
+GOOD = {"autocompact_window": 200000, "ctx_nudge": "150000", "cache_ttl": "1h"}
+
+
+def write_profiles(tmp_path: Path, data: object) -> Path:
+    path = tmp_path / "profiles.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    return path
+
+
+def test_committed_profiles_match_decision_379() -> None:
+    profiles = cw.load_worker_profiles()
+    assert set(profiles) == set(PROFILE_TABLE)
+    for role, (window, nudge, ttl) in PROFILE_TABLE.items():
+        assert (
+            profiles[role]["autocompact_window"],
+            profiles[role]["ctx_nudge"],
+            profiles[role]["cache_ttl"],
+        ) == (window, nudge, ttl)
+        assert "model" not in profiles[role] and "effort" not in profiles[role]
+
+
+def test_profile_loader_accepts_optional_model_effort_and_off(tmp_path: Path) -> None:
+    path = write_profiles(
+        tmp_path,
+        {"r": {**GOOD, "model": "sonnet", "effort": "high", "autocompact_window": "off"}},
+    )
+    assert cw.resolve_profile("r", path) == {
+        "autocompact_window": None,
+        "ctx_nudge": "150000",
+        "cache_ttl": "1h",
+        "model": "sonnet",
+        "effort": "high",
+    }
+
+
+@pytest.mark.parametrize(
+    ("entry", "match"),
+    [
+        ({k: v for k, v in GOOD.items() if k != "cache_ttl"}, "'r'.*missing field 'cache_ttl'"),
+        ({k: v for k, v in GOOD.items() if k != "ctx_nudge"}, "'r'.*missing field 'ctx_nudge'"),
+        (
+            {k: v for k, v in GOOD.items() if k != "autocompact_window"},
+            "'r'.*missing field 'autocompact_window'",
+        ),
+        ({**GOOD, "extra": 1}, "'r'.*unknown key.*extra"),
+        ({**GOOD, "cache_ttl": "2h"}, "'r'.*'cache_ttl'"),
+        ({**GOOD, "autocompact_window": 50000}, "'r'.*'autocompact_window'"),
+        ({**GOOD, "autocompact_window": True}, "'r'.*'autocompact_window'"),
+        ({**GOOD, "ctx_nudge": "5,3"}, "'r'.*'ctx_nudge'"),
+        ({**GOOD, "ctx_nudge": 150000}, "'r'.*'ctx_nudge'"),
+        ({**GOOD, "ctx_nudge": "200000"}, "'r'.*'ctx_nudge'.*below"),
+        ({**GOOD, "effort": "ultra"}, "'r'.*'effort'"),
+        ({**GOOD, "model": ""}, "'r'.*'model'"),
+        ("not-an-object", "'r'.*expected an object"),
+    ],
+)
+def test_profile_loader_refuses_invalid_entries(tmp_path: Path, entry: object, match: str) -> None:
+    with pytest.raises(SystemExit, match=match):
+        cw.load_worker_profiles(write_profiles(tmp_path, {"r": entry}))
+
+
+def test_profile_loader_refuses_unknown_role_and_bad_files(tmp_path: Path) -> None:
+    path = write_profiles(tmp_path, {"r": GOOD})
+    with pytest.raises(SystemExit, match=r"unknown worker profile 'x'.*known: r"):
+        cw.resolve_profile("x", path)
+    with pytest.raises(SystemExit, match="non-empty object"):
+        cw.load_worker_profiles(write_profiles(tmp_path, {}))
+    with pytest.raises(SystemExit, match="unreadable"):
+        cw.load_worker_profiles(tmp_path / "missing.json")
+
+
+def profile_cli(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, msg: Path, *args: str) -> int:
+    base = ["cli_worker.py", "start", "--name", "w", "--cwd", str(tmp_path / "wt")]
+    monkeypatch.setattr("sys.argv", [*base, "--message-file", str(msg), *args])
+    return cw.main()
+
+
+@pytest.mark.parametrize("role", sorted(PROFILE_TABLE))
+def test_start_with_a_profile_records_its_values(
+    registry: tuple[Path, list[dict]],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    role: str,
+) -> None:
+    msg, turns = registry
+    profile_cli(
+        monkeypatch, tmp_path, msg, "--profile", role, "--model", "haiku", "--effort", "low"
+    )
+    window, nudge, ttl = PROFILE_TABLE[role]
+    entry = stored(tmp_path)
+    assert entry["autocompact_window"] == window and entry["cache_ttl"] == ttl
+    assert entry["hooks"]["ctx_nudge"] == nudge and entry["profile"] == role
+    assert turns[-1]["autocompact_window"] == window
+
+
+def test_explicit_flags_override_the_profile(
+    registry: tuple[Path, list[dict]], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    msg, _ = registry
+    common = ["--profile", "dev-large", "--model", "haiku", "--effort", "low"]
+    # The profile's last nudge (360000) must stay below an overriding window, so a lone 350000 is refused.
+    with pytest.raises(SystemExit, match=r"below.*explicit lower --ctx-nudge"):
+        profile_cli(monkeypatch, tmp_path, msg, *common, "--autocompact-window", "350000")
+    assert not (tmp_path / "cli-workers.json").exists()
+    profile_cli(
+        monkeypatch,
+        tmp_path,
+        msg,
+        *common,
+        "--autocompact-window",
+        "350000",
+        "--ctx-nudge",
+        "300000",
+        "--cache-ttl",
+        "5m",
+    )
+    entry = stored(tmp_path)
+    assert entry["autocompact_window"] == 350000 and entry["cache_ttl"] == "5m"
+    assert entry["hooks"]["ctx_nudge"] == "300000"
+
+
+def test_profile_supplies_model_and_effort_when_present(
+    registry: tuple[Path, list[dict]], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    msg, _ = registry
+    path = write_profiles(tmp_path, {"r": {**GOOD, "model": "sonnet", "effort": "high"}})
+    monkeypatch.setattr(cw, "PROFILES", path)
+    profile_cli(monkeypatch, tmp_path, msg, "--profile", "r")
+    entry = stored(tmp_path)
+    assert entry["model"] == "sonnet" and entry["effort"] == "high"
+    (tmp_path / "cli-workers.json").unlink()
+    profile_cli(monkeypatch, tmp_path, msg, "--profile", "r", "--effort", "max")
+    assert stored(tmp_path)["effort"] == "max"
+
+
+def test_start_refuses_missing_settings_and_unknown_profile(
+    registry: tuple[Path, list[dict]], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    msg, _ = registry
+    with pytest.raises(SystemExit):  # no model, effort or TTL and no profile
+        profile_cli(monkeypatch, tmp_path, msg)
+    with pytest.raises(SystemExit):  # the committed profile has no model or effort, flags absent
+        profile_cli(monkeypatch, tmp_path, msg, "--profile", "dev-small")
+    with pytest.raises(SystemExit, match="unknown worker profile"):
+        profile_cli(
+            monkeypatch, tmp_path, msg, "--profile", "nope", "--model", "haiku", "--effort", "low"
+        )
+    with pytest.raises(SystemExit, match="unknown worker profile ''"):  # empty is not "no profile"
+        profile_cli(
+            monkeypatch, tmp_path, msg, "--profile", "", "--model", "haiku", "--effort", "low"
+        )
+    with pytest.raises(SystemExit):  # no profile: --cache-ttl stays required
+        profile_cli(monkeypatch, tmp_path, msg, "--model", "haiku", "--effort", "low")
+    assert not (tmp_path / "cli-workers.json").exists()
+
+
+def test_start_without_a_profile_is_unchanged_and_status_shows_the_profile(
+    registry: tuple[Path, list[dict]], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    msg, _ = registry
+    cli(monkeypatch, tmp_path, msg)
+    entry = stored(tmp_path)
+    assert entry["profile"] is None and entry["autocompact_window"] == 230000
+    assert entry["hooks"]["ctx_nudge"] == "170000" and entry["cache_ttl"] == "5m"
+    assert "profile=" not in cw.format_row(cw.status_rows(False)[0])
+    (tmp_path / "cli-workers.json").unlink()
+    profile_cli(
+        monkeypatch, tmp_path, msg, "--profile", "scout", "--model", "haiku", "--effort", "low"
+    )
+    assert cw.status_rows(False)[0]["profile"] == "scout"
+    assert "profile=scout" in cw.format_row(cw.status_rows(False)[0])

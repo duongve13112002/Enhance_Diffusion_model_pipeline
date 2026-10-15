@@ -120,9 +120,13 @@ from image_correction.generation_references import (
     frozen_bundle_withheld,
 )
 from image_correction.generation_registry import (
+    ASPECT_RATIO_PATTERN,
+    SIZE_PATTERN,
+    GeminiGeneratorSettings,
     GenerationCall,
     GeneratorSettings,
     check_deadline_feasible,
+    size_exceeds_measured_capacity,
 )
 from image_correction.generation_resume import (
     CANDIDATE_TAMPERED,
@@ -140,7 +144,7 @@ from image_correction.generation_resume import (
     PROMPT_SCHEMA,
     PROMPT_UNAVAILABLE,
     REFERENCE_VERIFICATION_MISSING,
-    REQUEST_SCHEMA,
+    REQUEST_IMAGE_UNAVAILABLE,
     REQUEST_UNAVAILABLE,
     RESUME_FAILED,
     RETRIEVAL_EXPIRED,
@@ -151,6 +155,7 @@ from image_correction.generation_resume import (
     ProgressCandidate,
     ResumeRefusedError,
     decode_document,
+    decode_request,
     encode_document,
     parse_plan,
     parse_progress,
@@ -162,8 +167,18 @@ from image_correction.generation_resume import (
     remaining_ranges,
     request_document,
 )
-from image_correction.generation_retrieval import GenerationKeywordSet, GenerationRetrievalOutcome
-from image_correction.image_generation import MAX_CANDIDATES_PER_JOB, GenerationError
+from image_correction.generation_retrieval import (
+    IDENTITY_UNREFERENCED,
+    GenerationKeywordSet,
+    GenerationRetrievalOutcome,
+    check_identity_unreferenced,
+    original_prompt_envelope,
+)
+from image_correction.image_generation import (
+    MAX_CANDIDATES_PER_JOB,
+    GenerationError,
+    normalize_generation,
+)
 from image_correction.image_headers import read_encoded_image_header
 from image_correction.images_edit_endpoint import build_image_payload
 from image_correction.json_depth import (
@@ -333,12 +348,48 @@ class _UnverifiedError(Exception):
 
 # --- request ----------------------------------------------------------------------------
 
+# Protocol-bound: the request contract a submission is resolved under; it is bound into the
+# request digest, so a request of another contract can never replay or resume as this one.
+REQUEST_CONTRACT: Final = "generation-jobs/2"
+# Protocol-bound: the optional request fields that need a consumer. A non-null value of a
+# field the service's ``request_capabilities`` does not name is refused as
+# ``<field>_unsupported``, never ignored (decision 315).
+OPTIONAL_REQUEST_FIELDS: Final = (
+    "aspect_ratio",
+    "size",
+    "text_check",
+    "input_image",
+    "user_references",
+)
+# The optional fields this build consumes (the production capability set).
+SUPPORTED_REQUEST_FIELDS: Final[frozenset[str]] = frozenset({"aspect_ratio", "size"})
+# Protocol-bound: the text-check modes a request may name (exact lowercase ASCII).
+TEXT_CHECK_MODES: Final = frozenset({"lenient", "strict", "off"})
+# Protocol-bound: media types of a declared request image.
+REQUEST_IMAGE_MEDIA_TYPES: Final = frozenset({"image/png", "image/jpeg", "image/webp"})
+_ASPECT_RATIO = re.compile(ASPECT_RATIO_PATTERN, re.ASCII)
+_SIZE = re.compile(SIZE_PATTERN, re.ASCII)
+
+
+@dataclass(frozen=True, slots=True)
+class RequestImage:
+    """A request image declared by the SHA-256 of its exact bytes and its media type (never a
+    path); a user reference may carry a short label."""
+
+    sha256: str
+    media_type: str
+    label: str | None = None
+
+    def document(self) -> dict[str, Any]:
+        return {"sha256": self.sha256, "media_type": self.media_type, "label": self.label}
+
 
 @dataclass(frozen=True, slots=True)
 class GenerationSubmission:
     """What a caller may send: the prompt, an optional enhanced prompt, ``n``, a generator
-    id, a seed and the cloud permission. Selection mode, deadlines and correction are
-    profile settings and can never be set here."""
+    id, a seed, the cloud permission, the output geometry, the text-check mode, an input
+    image and user references. Selection mode, deadlines and correction are profile settings
+    and can never be set here."""
 
     prompt: str
     enhanced_prompt: str | None = None
@@ -347,11 +398,32 @@ class GenerationSubmission:
     seed: int | None = None
     # None takes the profile's ``admission.default_allow_cloud`` (decision 296d).
     allow_cloud: bool | None = None
+    aspect_ratio: str | None = None
+    size: str | None = None
+    text_check: str | None = None
+    input_image: RequestImage | None = None
+    user_references: tuple[RequestImage, ...] | None = None
+
+
+def _requested_values(submission: GenerationSubmission) -> dict[str, Any]:
+    return {
+        "n": submission.n,
+        "generator_id": submission.generator_id,
+        "allow_cloud": submission.allow_cloud,
+        "aspect_ratio": submission.aspect_ratio,
+        "size": submission.size,
+        "text_check": submission.text_check,
+    }
+
+
+def _images_document(images: tuple[RequestImage, ...] | None) -> list[dict[str, Any]] | None:
+    return None if images is None else [image.document() for image in images]
 
 
 @dataclass(frozen=True, slots=True)
 class ResolvedSubmission:
-    """A validated submission with the generator and ``n`` resolved from the profile."""
+    """A validated submission with the generator, ``n`` and geometry resolved from the
+    profile; ``requested`` is the caller's submission as sent."""
 
     prompt: str
     enhanced_prompt: str | None
@@ -359,23 +431,46 @@ class ResolvedSubmission:
     generator_id: str
     seed: int | None
     allow_cloud: bool
+    # Output geometry as sent to the generator: a local generator's ``WxH`` size, or a
+    # hosted generator's aspect wire value (None lets the provider choose).
+    aspect_ratio: str | None
+    size: str | None
+    text_check: str | None
+    input_image: RequestImage | None
+    user_references: tuple[RequestImage, ...] | None
+    requested: GenerationSubmission
 
     def document(self) -> dict[str, Any]:
+        """The digest document: the caller's values (an absent field stays None, so an
+        explicit default never collides with an omitted one) beside the resolved ones."""
+
         return {
+            "contract": REQUEST_CONTRACT,
             "prompt": self.prompt,
             "enhanced_prompt": self.enhanced_prompt,
-            "n": self.n,
-            "generator_id": self.generator_id,
             "seed": self.seed,
-            "allow_cloud": self.allow_cloud,
+            "input_image": None if self.input_image is None else self.input_image.document(),
+            "user_references": _images_document(self.user_references),
+            "requested": _requested_values(self.requested),
+            "resolved": {
+                "n": self.n,
+                "generator_id": self.generator_id,
+                "allow_cloud": self.allow_cloud,
+                "aspect_ratio": self.aspect_ratio,
+                "size": self.size,
+                "text_check": self.text_check,
+            },
         }
 
     def record_document(self) -> dict[str, Any]:
-        """The request as the job record keeps it: digests and lengths of the prompts, never
-        their text, so a caller can never grow the record (F2)."""
+        """The request as the job record keeps it: digests and lengths of the prompts and
+        digests of the images, never their text or labels, so a caller can never grow the
+        record (F2)."""
 
         enhanced = self.enhanced_prompt
+        references = self.user_references
         return {
+            "contract": REQUEST_CONTRACT,
             "prompt_sha256": _sha256_text(self.prompt),
             "prompt_characters": len(self.prompt),
             "enhanced_prompt_sha256": None if enhanced is None else _sha256_text(enhanced),
@@ -384,20 +479,71 @@ class ResolvedSubmission:
             "generator_id": self.generator_id,
             "seed": self.seed,
             "allow_cloud": self.allow_cloud,
+            "aspect_ratio": self.aspect_ratio,
+            "size": self.size,
+            "text_check": self.text_check,
+            "input_image_sha256": None if self.input_image is None else self.input_image.sha256,
+            "user_reference_count": None if references is None else len(references),
+            "user_references_sha256": (
+                None if references is None else _canonical_sha256(_images_document(references))
+            ),
             "request_sha256": self.sha256(),
         }
 
     def sha256(self) -> str:
         """Digest of the exact UTF-8 bytes of every field (no normalization, UN-01)."""
 
-        text = json.dumps(
-            self.document(),
-            sort_keys=True,
-            ensure_ascii=False,
-            separators=(",", ":"),
-            allow_nan=False,
-        )
-        return hashlib.sha256(text.encode("utf-8")).hexdigest()
+        return _canonical_sha256(self.document())
+
+    def request_images(self) -> tuple[RequestImage, ...]:
+        """The declared images in transport and storage order: the input image first, then
+        the user references in request order."""
+
+        head = () if self.input_image is None else (self.input_image,)
+        return head + (self.user_references or ())
+
+
+def bind_request_images(resolved: ResolvedSubmission, images: Sequence[bytes]) -> tuple[bytes, ...]:
+    """The request image bytes, one per declaration in ``request_images()`` order, each
+    hashing to its declared SHA-256 (the digest binds the bytes, never a path or a name)."""
+
+    declared = resolved.request_images()
+    if not isinstance(images, Sequence) or len(images) != len(declared):
+        raise GenerationPipelineError("request_image_parts_mismatch")
+    for image, data in zip(declared, images, strict=True):
+        if type(data) is not bytes or hashlib.sha256(data).hexdigest() != image.sha256:
+            raise GenerationPipelineError("request_image_digest_mismatch")
+    return tuple(images)
+
+
+def _canonical_sha256(value: Any) -> str:
+    text = json.dumps(
+        value, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False
+    )
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def submission_from_document(document: Mapping[str, Any]) -> GenerationSubmission:
+    """The caller's submission a stored digest document was resolved from (resume).
+
+    The document's shape and types are checked by ``generation_resume.parse_request``; the
+    caller then re-resolves it and requires the same document and digest.
+    """
+
+    def image(value: Mapping[str, Any]) -> RequestImage:
+        return RequestImage(value["sha256"], value["media_type"], value["label"])
+
+    requested = document["requested"]
+    stored_image = document["input_image"]
+    references = document["user_references"]
+    return GenerationSubmission(
+        prompt=document["prompt"],
+        enhanced_prompt=document["enhanced_prompt"],
+        seed=document["seed"],
+        input_image=None if stored_image is None else image(stored_image),
+        user_references=None if references is None else tuple(map(image, references)),
+        **requested,
+    )
 
 
 def _text_refusal(value: object, code: str, *, limit: int) -> str:
@@ -414,6 +560,95 @@ def _text_refusal(value: object, code: str, *, limit: int) -> str:
     except UnicodeEncodeError:
         raise GenerationPipelineError(code) from None
     return value
+
+
+def _image_refusal(value: object, code: str, *, label_limit: int | None) -> RequestImage:
+    """A declared image: a lowercase SHA-256, a listed media type and, for a user reference
+    only (``label_limit`` set), an optional label that is valid prompt-like text."""
+
+    if (
+        type(value) is not RequestImage
+        or type(value.sha256) is not str
+        or _DIGEST.fullmatch(value.sha256) is None
+        or type(value.media_type) is not str
+        or value.media_type not in REQUEST_IMAGE_MEDIA_TYPES
+    ):
+        raise GenerationPipelineError(code)
+    if value.label is not None:
+        if label_limit is None:
+            raise GenerationPipelineError(code)
+        _text_refusal(value.label, code, limit=label_limit)
+    return value
+
+
+def _request_images(
+    submission: GenerationSubmission, *, label_limit: int
+) -> tuple[RequestImage | None, tuple[RequestImage, ...] | None]:
+    """The input image and the ordered user references; one image is never sent twice."""
+
+    image = submission.input_image
+    if image is not None:
+        image = _image_refusal(image, "input_image_invalid", label_limit=None)
+    references = submission.user_references
+    if references is None:
+        return image, None
+    if type(references) is not tuple:
+        raise GenerationPipelineError("user_references_invalid")
+    checked = tuple(
+        _image_refusal(item, "user_references_invalid", label_limit=label_limit)
+        for item in references
+    )
+    digests = [item.sha256 for item in checked]
+    if image is not None:
+        digests.append(image.sha256)
+    if len(set(digests)) != len(digests):
+        raise GenerationPipelineError("user_reference_duplicate")
+    return image, checked
+
+
+def _resolve_geometry(
+    generator: GeneratorSettings | GeminiGeneratorSettings, submission: GenerationSubmission
+) -> tuple[str | None, str | None]:
+    """``(aspect_ratio, size)`` resolved for the generator; at most one may be requested.
+
+    A local generator serves an aspect ratio as its ``output_geometry.aspect_sizes`` entry,
+    a ``WxH`` size inside its own request bounds (the image service's validator decides) and
+    not above the measured capacity, and neither as its ``default_aspect_ratio`` entry; it is
+    always sent a size. A hosted Gemini generator takes only an aspect wire value of its
+    ``allowed_aspect_ratios``; without one it uses its profile ``aspect_ratio``.
+    """
+
+    aspect_ratio, size = submission.aspect_ratio, submission.size
+    if aspect_ratio is not None and (
+        type(aspect_ratio) is not str or _ASPECT_RATIO.fullmatch(aspect_ratio) is None
+    ):
+        raise GenerationPipelineError("aspect_ratio_invalid")
+    if size is not None and (type(size) is not str or _SIZE.fullmatch(size) is None):
+        raise GenerationPipelineError("size_invalid")
+    if aspect_ratio is not None and size is not None:
+        raise GenerationPipelineError("output_geometry_conflict")
+    if isinstance(generator, GeminiGeneratorSettings):
+        if size is not None:
+            raise GenerationPipelineError("size_unsupported_by_generator")
+        if aspect_ratio is None:
+            return generator.aspect_ratio, None
+        if aspect_ratio not in generator.allowed_aspect_ratios:
+            raise GenerationPipelineError("aspect_ratio_unsupported_by_generator")
+        return aspect_ratio, None
+    client, geometry = generator.client, generator.output_geometry
+    # An enabled local generator has a client, and with it an output geometry.
+    assert client is not None and geometry is not None
+    if aspect_ratio is not None:
+        served = geometry.aspect_sizes.get(aspect_ratio)
+        if served is None:
+            raise GenerationPipelineError("aspect_ratio_unsupported_by_generator")
+        return aspect_ratio, served
+    if size is None:
+        return geometry.default_aspect_ratio, geometry.default_size()
+    normalize_generation({"prompt": "geometry-check", "size": size}, client.request)
+    if size_exceeds_measured_capacity(generator, size):
+        raise GenerationPipelineError("size_exceeds_measured_capacity")
+    return None, size
 
 
 # --- stage contract ---------------------------------------------------------------------
@@ -827,12 +1062,15 @@ def _correction_pass_is_bound(facts: _Facts) -> bool:
     the same selected bytes, the original trusted ledger and the frozen bundle, a delivered
     image digest, and no cap or unverifiable reason (an allowlist: every field must match).
     A job whose reference verification could not complete is never a pass (decision 286a),
-    so no correction can complete it either."""
+    so no correction can complete it either; nor can it complete a job capped
+    ``identity_unreferenced`` (P4 on the correction path, decision 355): the correction
+    reuses this ledger and frozen bundle, and judges identity only for sent references."""
 
     claim = facts.correction
     return (
         claim is not None
         and REFERENCE_VERIFICATION_UNAVAILABLE not in facts.job_caps
+        and IDENTITY_UNREFERENCED not in facts.job_caps
         and claim.passed
         and facts.stored_sha256 is not None
         and claim.source_sha256 == facts.stored_sha256
@@ -1101,6 +1339,8 @@ class _Run:
     resumes: int = 0
     # The hosted-call dispatch ledger (resume policy): written BEFORE a call is sent.
     cloud_calls: list[dict[str, Any]] = field(default_factory=list)
+    # The verified bytes of ``submission.request_images()``, in that order; never converted.
+    request_images: tuple[bytes, ...] = ()
 
     def context(self) -> StageContext:
         return StageContext(
@@ -1199,11 +1439,17 @@ class GenerationPipelineService:
         monotonic: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         corrector: GenerationCorrector | None = None,
+        request_capabilities: frozenset[str] = SUPPORTED_REQUEST_FIELDS,
     ) -> None:
         correction = settings.correction
         if correction is not None and correction.mode == "after_generation" and corrector is None:
             # Fail closed: a profile that asks for correction never silently runs without it.
             raise StageFailureError("correction_not_wired")
+        if type(request_capabilities) is not frozenset or not request_capabilities.issubset(
+            OPTIONAL_REQUEST_FIELDS
+        ):
+            raise ValueError("request_capabilities names an unknown request field")
+        self._capabilities = request_capabilities
         self._corrector = corrector
         self._settings = settings
         self._store = store
@@ -1385,10 +1631,19 @@ class GenerationPipelineService:
 
     # --- admission -------------------------------------------------------------------
 
+    @property
+    def unsupported_request_fields(self) -> tuple[str, ...]:
+        """The optional request fields this service refuses by name (service-info)."""
+
+        return tuple(name for name in OPTIONAL_REQUEST_FIELDS if name not in self._capabilities)
+
     def _resolve(self, submission: GenerationSubmission) -> ResolvedSubmission:
         pipeline = self._settings
         if not isinstance(submission, GenerationSubmission):
             raise GenerationPipelineError("request_invalid")
+        for name in self.unsupported_request_fields:
+            if getattr(submission, name) is not None:
+                raise GenerationPipelineError(f"{name}_unsupported")
         limit = pipeline.admission.max_prompt_characters
         prompt = _text_refusal(submission.prompt, "prompt_invalid", limit=limit)
         enhanced = submission.enhanced_prompt
@@ -1408,8 +1663,15 @@ class GenerationPipelineService:
             type(submission.seed) is not int or submission.seed < 0
         ):
             raise GenerationPipelineError("seed_invalid")
+        text_check = submission.text_check
+        if text_check is not None and (
+            type(text_check) is not str or text_check not in TEXT_CHECK_MODES
+        ):
+            raise GenerationPipelineError("text_check_invalid")
+        input_image, user_references = _request_images(submission, label_limit=limit)
         try:
             generator_id, generator = pipeline.select_generator(submission.generator_id)
+            aspect_ratio, size = _resolve_geometry(generator, submission)
             n = pipeline.resolve_count(submission.n)
             calls = self._stages.plan_calls(generator_id, n, submission.seed)
             check_deadline_feasible(generator, n, len(calls), pipeline.deadlines.generation_seconds)
@@ -1438,6 +1700,12 @@ class GenerationPipelineService:
             generator_id=generator_id,
             seed=submission.seed,
             allow_cloud=allow_cloud,
+            aspect_ratio=aspect_ratio,
+            size=size,
+            text_check=text_check,
+            input_image=input_image,
+            user_references=user_references,
+            requested=submission,
         )
 
     async def _check_cloud_budget(self, resolved: ResolvedSubmission) -> None:
@@ -1460,16 +1728,37 @@ class GenerationPipelineService:
         if remaining is not None and remaining < resolved.n:
             raise GenerationPipelineError("cloud_budget_exhausted", 400)
 
+    def validate_submission(self, submission: GenerationSubmission) -> ResolvedSubmission:
+        """Every admission refusal of the request fields, without a job or a stage call (the
+        route screens a request with it before it reads any image header)."""
+
+        if not self._settings.enabled:
+            raise GenerationPipelineError("generation_pipeline_disabled", 503)
+        if self._closing:
+            raise GenerationPipelineError("service_closing", 503)
+        return self._resolve(submission)
+
     async def submit(
-        self, *, actor_id: str, idempotency_key: str, submission: GenerationSubmission
+        self,
+        *,
+        actor_id: str,
+        idempotency_key: str,
+        submission: GenerationSubmission,
+        images: Sequence[bytes] = (),
     ) -> tuple[GenerationJob, bool]:
-        """Admit a job (``(job, created)``); a refusal creates no job and calls no stage."""
+        """Admit a job (``(job, created)``); a refusal creates no job and calls no stage.
+
+        ``images`` are the bytes of the declared request images in
+        :meth:`ResolvedSubmission.request_images` order; the transport has checked their
+        format and pixel bound, this binds each to its declared digest.
+        """
 
         if not self._settings.enabled:
             raise GenerationPipelineError("generation_pipeline_disabled", 503)
         if self._closing:
             raise GenerationPipelineError("service_closing", 503)
         resolved = self._resolve(submission)
+        request_images = bind_request_images(resolved, images)
         digest = resolved.sha256()
         admission = self._settings.admission
         capacity = admission.max_concurrent_jobs + admission.max_queue_jobs
@@ -1510,9 +1799,10 @@ class GenerationPipelineService:
                 job_id=job.job_id,
                 submission=resolved,
                 deadline_monotonic=self._monotonic() + self._settings.deadlines.job_seconds,
+                request_images=request_images,
             )
             if self._resume:
-                await self._store_request(job.job_id, resolved)
+                await self._store_request(job.job_id, resolved, request_images)
             run.record["request"] = resolved.record_document()
             run.record["escalation_job_id"] = job.job_id
             self._runs[job.job_id] = run
@@ -1747,11 +2037,33 @@ class GenerationPipelineService:
 
     # --- resume (decisions 245, 246) --------------------------------------------------
 
-    async def _store_request(self, job_id: str, resolved: ResolvedSubmission) -> None:
-        """Keep the request text a resume re-runs from (policy ``resume`` only). A request
-        that cannot be stored is not an error of the job: a restart then ends it
-        ``failed`` / ``resume_request_unavailable`` instead of guessing the request."""
+    async def _store_request(
+        self, job_id: str, resolved: ResolvedSubmission, images: tuple[bytes, ...]
+    ) -> None:
+        """Keep the request text and image bytes a resume re-runs from (policy ``resume``
+        only; ``request_image`` ordinal = position in ``request_images()``). A request that
+        cannot be stored is not an error of the job: a restart then ends it ``failed`` /
+        ``resume_request_unavailable`` (or ``resume_request_image_unavailable``) instead of
+        guessing the request."""
 
+        for ordinal, (image, payload) in enumerate(
+            zip(resolved.request_images(), images, strict=True)
+        ):
+            try:
+                await self._db(
+                    self._store.add_artifact,
+                    job_id,
+                    "request_image",
+                    ordinal,
+                    payload,
+                    media_type=image.media_type,
+                )
+            except Exception as error:
+                logger.error(
+                    "generation job %s request image not stored: %s",
+                    job_id,
+                    type(error).__name__,
+                )
         data = encode_document(request_document(job_id, resolved.document()))
         try:
             await self._db(
@@ -1938,6 +2250,7 @@ class GenerationPipelineService:
         if epoch < 1 or job.state not in RESUMABLE_STATES:
             raise ResumeRefusedError(STATE_NOT_RESUMABLE)
         submission = await self._restore_submission(job)
+        request_images = await self._restore_request_images(job.job_id, submission)
         # Set by ``submit`` in memory only and persisted by the first transition: a job that
         # stopped before it would otherwise end without them. Both are functions of the
         # request that just re-verified against the row digest.
@@ -1958,6 +2271,7 @@ class GenerationPipelineService:
             deadline_monotonic=self._monotonic() + seconds,
             record=record,
             resumes=epoch,
+            request_images=request_images,
         )
         point = await self._resume_point(job, run, limits)
         if point.entry == "enhancing" and limits.cloud:
@@ -1979,18 +2293,33 @@ class GenerationPipelineService:
         self._runs[job.job_id] = run
         self._start_runner(run, point)
 
+    async def _restore_request_images(
+        self, job_id: str, resolved: ResolvedSubmission
+    ) -> tuple[bytes, ...]:
+        """The stored bytes of every declared request image, re-hashed by the store and
+        required to be the declared digest and media type at the declared position."""
+
+        images: list[bytes] = []
+        for ordinal, image in enumerate(resolved.request_images()):
+            try:
+                data, artifact = await self._db(
+                    self._store.read_artifact, job_id, "request_image", ordinal
+                )
+            except GenerationJobStoreError:
+                raise ResumeRefusedError(REQUEST_IMAGE_UNAVAILABLE) from None
+            if (artifact.sha256, artifact.media_type) != (image.sha256, image.media_type):
+                raise ResumeRefusedError(REQUEST_IMAGE_UNAVAILABLE)
+            images.append(data)
+        return tuple(images)
+
     async def _restore_submission(self, job: GenerationJob) -> ResolvedSubmission:
         try:
             data, _artifact = await self._db(self._store.read_artifact, job.job_id, "request", 0)
         except GenerationJobStoreError:
             raise ResumeRefusedError(REQUEST_UNAVAILABLE) from None
-        fields = parse_request(
-            decode_document(
-                data, schema=REQUEST_SCHEMA, job_id=job.job_id, reason=REQUEST_UNAVAILABLE
-            )
-        )
+        fields = parse_request(decode_request(data, job_id=job.job_id))
         try:
-            resolved = self._resolve(GenerationSubmission(**fields))
+            resolved = self._resolve(submission_from_document(fields))
         except GenerationPipelineError:
             raise ResumeRefusedError(REQUEST_UNAVAILABLE) from None
         # The row's digest was computed at admission from the resolved request: a stored
@@ -2436,6 +2765,15 @@ class GenerationPipelineService:
         run.caps.update(prompt.cap_reasons)
         send = prompt.send_references and bool(references)
         sent_records = references if send else ()
+        # P4 (decision 355), on every path (retrieval off, fresh or resumed): an in-scope
+        # IDENTITY with no SENT reference never passes on the checker's memory alone.
+        if check_identity_unreferenced(
+            plan.ledger,
+            original=original_prompt_envelope(run.job_id, run.submission.prompt),
+            sent_requirement_ids={key for item in sent_records for key in item.requirement_ids},
+            settings=settings.acceptance,
+        ):
+            run.caps.add(IDENTITY_UNREFERENCED)
         licence: list[dict[str, Any]]
         if resumed_prompt:
             licence = list(run.record.get("licence", ()))

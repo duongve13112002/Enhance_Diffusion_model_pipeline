@@ -124,6 +124,25 @@ class Ref:
     # GEN-PIPELINE: licence terms the frozen rights policy carries (PM-1).
     license_id: str | None = None
     attribution_duties: tuple[str, ...] = ()
+    # P3: a concept the record's evidence joins (preferred label first, then aliases) and
+    # its lifecycle state; empty means no concept, as before.
+    concept_labels: tuple[str, ...] = ()
+    concept_state: str = "active"
+
+
+def _concept_evidence(ref: Ref) -> list[dict[str, object]]:
+    if not ref.concept_labels:
+        return []
+    preferred, *aliases = ref.concept_labels
+    concept = {
+        "concept_id": f"concept-{ref.record_id}",
+        "version_id": f"concept-{ref.record_id}-v1",
+        "kind": "landmark",
+        "preferred_label": preferred,
+        "labels": {f"alias-{index}": alias for index, alias in enumerate(aliases)},
+        "lifecycle_state": ref.concept_state,
+    }
+    return [{"subject": concept}]
 
 
 def _record(ref: Ref) -> tuple[RetrievalRecord, bytes, KnowledgeCandidateEvidence]:
@@ -183,7 +202,7 @@ def _record(ref: Ref) -> tuple[RetrievalRecord, bytes, KnowledgeCandidateEvidenc
             )
         ),
         "transfer": json.loads(canonical_json_bytes(transfer.model_dump(mode="python"))),
-        "evidence": [],
+        "evidence": _concept_evidence(ref),
     }
     record = RetrievalRecord(
         record_id=ref.record_id,
@@ -261,26 +280,35 @@ def request_sha256(
     ledger_sha256: str = LEDGER_SHA,
     facets: Mapping[str, Sequence[tuple[str, str]]] | None = None,
     principal_id: str = SERVICE_PRINCIPAL_ID,
+    name_keys: Mapping[str, str | None] | None = None,
 ) -> str:
-    """The request digest the knowledge service binds (R3-A2 contract, recomputed)."""
+    """The request digest the knowledge service binds (R3-A2 contract, recomputed).
+
+    ``name_keys`` set means a v2 request: every keyword hashes its ``name_key`` (null when
+    the keyword has none); absent means v1, whose bytes never hold the key.
+    """
 
     stated = facets or {}
+    items: list[dict[str, object]] = []
+    for requirement_id, query in keywords:
+        item: dict[str, object] = {
+            "requirement_id": requirement_id,
+            "query_text": query,
+            "facets": [list(facet) for facet in sorted(stated.get(requirement_id, ()))],
+        }
+        if name_keys is not None:
+            item["name_key"] = name_keys.get(requirement_id)
+        items.append(item)
+    version = "auto-bundle-request-v1" if name_keys is None else "auto-bundle-request-v2"
     return hashlib.sha256(
         canonical_json_bytes(
             {
                 "principal_id": principal_id,
-                "request_version": "auto-bundle-request-v1",
+                "request_version": version,
                 "job_id": job_id,
                 "ledger_sha256": ledger_sha256,
                 "destination": "local",
-                "keywords": [
-                    {
-                        "requirement_id": requirement_id,
-                        "query_text": query,
-                        "facets": [list(item) for item in sorted(stated.get(requirement_id, ()))],
-                    }
-                    for requirement_id, query in keywords
-                ],
+                "keywords": items,
             }
         )
     ).hexdigest()
@@ -308,11 +336,13 @@ def build_bundle(
     request_digest: str | None = None,
     facets: Mapping[str, Sequence[tuple[str, str]]] | None = None,
     principal_id: str = SERVICE_PRINCIPAL_ID,
+    name_keys: Mapping[str, str | None] | None = None,
 ) -> BuiltBundle:
     """Freeze a real bundle from ``(requirement_id, query, refs)`` keyword doubles.
 
     ``facets`` maps a requirement id to the facets its keyword states (T2); the bundle
-    echoes them per keyword and the request digest binds them.
+    echoes them per keyword and the request digest binds them. ``name_keys`` (a v2
+    request) maps a requirement id to its P3 name key, which the real resolver matches.
     """
 
     stated = facets or {}
@@ -354,6 +384,7 @@ def build_bundle(
                 requirement_id=requirement_id,
                 query_text=query,
                 facets=tuple(sorted(stated.get(requirement_id, ()))),
+                name_key=None if name_keys is None else name_keys.get(requirement_id),
             ),
             [_scored(record, ref) for (record, _, _), ref in zip(built, refs, strict=True)],
             evidence={record.record_id: evidence for record, _, evidence in built},
@@ -375,6 +406,7 @@ def build_bundle(
             ledger_sha256=ledger_sha256,
             facets=stated,
             principal_id=principal_id,
+            name_keys=name_keys,
         ),
         destination="local",
         snapshot_id="snapshot-test",

@@ -34,7 +34,7 @@ User words: "giờ dùng hoàn toàn claude code CIL nha"; "set theo độ khó 
   - An implementer session never reviews its own change; reviewer sessions stay separate.
   - Retire a session when the next task is unrelated or after 60 idle minutes, never mid-task to save context. Workers auto-compact near 200K after a nudge at about 170K (251; 150K trial per 252).
 - **Slots:** at most 4 busy CLI workers plus 1 Gemini job (233); a limit, not a target (user rule, said twice): start a parallel task only if planned, briefed and sharing no hotspot file or `config.py` block with running work. Economy and quality outrank throughput.
-- **Implementer by difficulty (233, supersedes the Sonnet-first rule of 213 for new tasks):** easy or medium Haiku 5.5; moderately hard Sonnet 5.5; hard or high-risk Opus 5.5; Opus failing repeatedly (attempt budget or recurring bug class) Fable 5.1. Fable also advises the PM (see Advisory consultation). Gemini (agy) may implement or review where it fits. A reviewer is never weaker than the implementer; Haiku never reviews.
+- **Implementer by difficulty (233, supersedes the Sonnet-first rule of 213 for new tasks):** easy or medium Haiku 5.5; moderately hard Sonnet 5.5; hard or high-risk Opus 5.5; Opus failing repeatedly (attempt budget or recurring bug class) Fable 5.1. Fable also advises the PM (see Advisory consultation). Gemini (agy) may implement or review where it fits. Reviewer routing (377): Gemini first, Sonnet when Gemini is out of quota, Haiku reviews only Haiku work, Opus only when truly needed (high-risk disagreement, P0/P1).
 - **Edge-case scout before every implementation:** hazard pipeline below (Haiku at `low` effort, or Gemini); high-risk work also gets the Gemini pre-mortem. One Haiku session serves as scout and checker of a task within the cache hour (WP-13, decision 353).
 - **Keep reusable caches:** keep CLI sessions, agy conversations and workspaces until the task chain is accepted and no follow-up is expected; continue with `cli_worker.py send` and `gemini-launch.ps1 -Conversation <id>`.
 - **agy context and cache:** continue an agy conversation only within about 20 minutes and under 400K per-turn context; otherwise save a short handoff summary and start anew.
@@ -44,7 +44,7 @@ User words: "giờ dùng hoàn toàn claude code CIL nha"; "set theo độ khó 
 ## Workflow tools and guard hooks (decision 249)
 
 - Tooling in `tools/agent-workflow/`: [README](../tools/agent-workflow/README.md) (usage, flags, rollback); [CLAUDE_CLI_SUBAGENTS.md](../tools/agent-workflow/CLAUDE_CLI_SUBAGENTS.md) (CLI subagents, cache, usage, Gemini).
-- `cli_worker.py start` enables the hooks by default (`--process-guard on`, `--ctx-nudge 120000,150000`, `--loop-warning 5`); `off` needs a recorded reason. A guard is a safety net, not a sandbox. Compare workflow changes with `workflow_metrics.py` (baseline: the last 10 workers before the guard); `--mcp minimal` is opt-in.
+- Start workers with `cli_worker.py start --profile <role>` (dev-large, dev-medium, dev-small, review, spike, scout, helper): window, nudge and cache TTL come from `tools/agent-workflow/worker_profiles.json` (decision 379); an explicit flag overrides; change values in the file, not in code. Hooks are on by default (`--process-guard on`, `--loop-warning 5`, nudge from the profile); `off` needs a recorded reason. A guard is a safety net, not a sandbox. Compare workflow changes with `workflow_metrics.py` (baseline: the last 10 workers before the guard); `--mcp minimal` is opt-in.
 
 ## Sonnet-first mode (decision 213)
 
@@ -57,10 +57,10 @@ The PM front-loads hazards so cheaper models are reliable.
 
 Superseded modes and review tables: [archive/PM_POLICY-superseded-modes-to-20261011.md](archive/PM_POLICY-superseded-modes-to-20261011.md).
 
-Fresh agents that did not write a change review it; a reviewer is never weaker than the implementer. High-risk means security, evidence binding, authorization, GPU or process lifecycle, architecture. Two reviewers only for high-risk work (first review, P0-P2 fixes, final integration candidate); other work gets one, cross-family where possible (120). Fable reviews only when truly necessary on a critical change.
+Fresh agents that did not write a change review it, routed per 377 (CLI-worker section). High-risk means security, evidence binding, authorization, GPU or process lifecycle, architecture. Two reviewers only for high-risk work (first review, P0-P2 fixes, final integration candidate); other work gets one, cross-family where possible (120). Fable reviews only when truly necessary on a critical change.
 
 - **Quota:** before large batches check Gemini (job stderr; on a limit substitute per 136) and on every wake the Claude plan (`get_usage`); pace workers and effort to it.
-- **Reviewer out of quota (243):** one fresh Claude reviewer (never weaker than the implementer) suffices; never hold a task for a reset. When quota returns, run the Gemini review as a supplementary check; a finding it proves becomes a follow-up fix.
+- **Reviewer out of quota (243):** one fresh Sonnet reviewer (Haiku for Haiku work) suffices; never hold a task for a reset. When quota returns, run the Gemini review as a supplementary check; a finding it proves becomes a follow-up fix.
 - **PM economy:** the supervisor script does mechanical work (results, logs, scratch cleanup); the PM wakes on events (heartbeat 45-60 minutes if all slots are busy); a Gemini job digests long diffs and logs to one page; the PM approves the deduplicated triage list.
 
 ## Gemini through Antigravity `agy` (decisions 133, 134)

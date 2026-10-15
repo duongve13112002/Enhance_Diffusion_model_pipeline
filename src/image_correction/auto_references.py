@@ -6,7 +6,9 @@ the audit items, the material integrity check (I5), allocation and finalization.
 
 Execution side (``allocate_references``, decision D14): one frozen bundle is allocated
 per chained route attempt with ``cap = min(route qualified max, total limit)``, narrowed by
-the policy only when it sets ``max_reference_images`` (audit D7).
+the policy only when it sets ``max_reference_images`` (audit D7). Over the cap the lowest
+keywords are dropped (R-225, decision 375: trimmed and recorded ``dropped_by_cap``, the
+edit still runs).
 Every editor-projection entry of a reference-edit keyword gets exactly one recorded
 outcome; ties break by fusion score, raw cosine, record id and requirement id
 (ATK-FAIL-07). ``finalize_result`` runs the identity judgement on a PASSED candidate,

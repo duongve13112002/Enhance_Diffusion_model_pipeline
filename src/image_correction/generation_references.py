@@ -167,6 +167,17 @@ class GenerationKeyword:
     waived_numbers: frozenset[str] = frozenset()
     # Decision 282g: liftable cue skeletons the trusted ledger accounted for in ``subject``.
     waived_cues: frozenset[str] = frozenset()
+    # P3 and decision 380: the ENTITY's ``name-key-v1`` key and the digit runs (or, in
+    # ``waived_numbers``, the number words) its name proof waived; the keyword counts as
+    # matched only when the service echoes the same key.
+    name_key: str | None = None
+    waived_digits: frozenset[str] = frozenset()
+
+    def __post_init__(self) -> None:
+        if self.waived_digits and self.name_key is None:
+            raise GenerationReferenceError("waived name digits need a name key")
+        if self.name_key is not None and not (self.waived_digits or self.waived_numbers):
+            raise GenerationReferenceError("a name key needs a waived name numeral")
 
     @property
     def mandatory(self) -> bool:
@@ -607,9 +618,17 @@ def allocate_generation_references(
     resolutions: dict[str, Resolution] = {}
     by_requirement = {item.requirement_id: item for item in bundle.keywords}
     matched: list[GenerationKeyword] = []
+    name_unmatched = False
     for keyword in material.keywords:
         resolution = by_requirement[keyword.requirement_id]
-        if resolution.status == "matched":
+        if resolution.name_key != keyword.name_key or (
+            keyword.name_key is not None and resolution.status != "matched"
+        ):
+            # P3: a lifted name digit is proven only by an approved label with the same
+            # key; without that match the keyword is an unsupported query, as before P3.
+            resolutions[keyword.keyword_id] = "no_match_above_threshold"
+            name_unmatched = name_unmatched or keyword.mandatory
+        elif resolution.status == "matched":
             matched.append(keyword)
             resolutions[keyword.keyword_id] = "matched"
         else:
@@ -675,11 +694,15 @@ def allocate_generation_references(
         # The open-vocabulary subject gate (R3-VOCAB-WIDEN): no denial cue, image noun,
         # deixis, numeral or control character, one script, the editor subject bound; a
         # number word lifts only where the keyword's ledger sense waived it (R-239), a
-        # liftable cue only where the keyword's ledger accounted for it (282g).
+        # liftable cue only where the keyword's ledger accounted for it (282g), and a
+        # name digit only for a name-matched keyword whose subject names no image index (P3).
         if keyword.subject is None or not generation_subject_is_safe(
             keyword.subject,
             waived_numbers=keyword.waived_numbers,
             waived_cues=keyword.waived_cues,
+            waived_digits=(
+                frozenset() if prompt_image_indexes(keyword.subject) else keyword.waived_digits
+            ),
         ):
             return "dropped_subject_unresolved"
         display = " ".join(keyword.subject.split())
@@ -769,7 +792,7 @@ def allocate_generation_references(
             extra_counts[keyword_id] = extra_counts.get(keyword_id, 0) + 1
         record(keyword, entry, result)
 
-    cap_reasons: set[str] = set()
+    cap_reasons: set[str] = {"query_unsupported"} if name_unmatched else set()
     for keyword in matched:
         outcome = top_outcome.get(keyword.keyword_id)
         reason = _CAP_REASON_BY_OUTCOME.get(outcome or "")

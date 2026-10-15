@@ -778,12 +778,14 @@ class ProductionGenerationStages:
         self._require_fit(await asyncio.to_thread(self._prompt_budget, binding), prompt)
         if binding.gemini is not None:
             return await self._generate_hosted(context, binding, call, prompt, references)
-        assert binding.request is not None
+        # Admission resolved a size for every local generator (``output_geometry``).
+        size = context.submission.size
+        assert binding.request is not None and size is not None
         clients = self._clients.get(generator_id)
         if clients is None:
             clients = self._clients_factory(generator_id)
             self._clients[generator_id] = clients
-        fields: dict[str, Any] = {"size": binding.request.size, "n": call.n, "seed": call.seed}
+        fields: dict[str, Any] = {"size": size, "n": call.n, "seed": call.seed}
         if references:
             if clients.reference is None:
                 raise StageFailureError("reference_generation_unavailable")
@@ -846,6 +848,7 @@ class ProductionGenerationStages:
                 prompt,
                 job_id=context.job_id,
                 n=call.n,
+                aspect_ratio=context.submission.aspect_ratio,
                 references=sent,
                 progress=progress,
                 allow_partial=True,

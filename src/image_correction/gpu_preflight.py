@@ -125,6 +125,10 @@ RUN_KINDS: Final[Mapping[str, RunKindSpec]] = {
     "r3_e2e_count_sets": RunKindSpec(
         True, frozenset({"editor_local"}), ("managed_service_server",), _NONE
     ),
+    # The reader workers set their own precision from the profile dtype; the entry point only
+    # starts the standalone service and calls it over HTTP. The VLM reader also starts the
+    # managed Qwen server of its runtime profile (group ``vlm_qwen_gguf``).
+    "r3_ocr_readers_live": RunKindSpec(True, frozenset({"ocr_reader", "vlm_qwen_gguf"}), (), _NONE),
 }
 
 
@@ -218,9 +222,21 @@ def query_nvidia_smi(timeout_seconds: float) -> SmiSnapshot:
     return SmiSnapshot(gpus, processes)
 
 
+# Protocol-bound: the names nvidia-smi needs to initialise NVML. On Windows it finds the driver's
+# NVML library through ProgramFiles; without it every query exits 255 ("Failed to initialize NVML",
+# measured on the 8 GB laptop host, 2026-10-15). Nothing else is forwarded.
+SMI_ENVIRONMENT_NAMES: Final = (
+    "PATH",
+    "SystemRoot",
+    "SYSTEMROOT",
+    "ProgramFiles",
+    "ProgramW6432",
+    "LD_LIBRARY_PATH",
+)
+
+
 def _smi_environment() -> dict[str, str]:
-    keep = ("PATH", "SystemRoot", "SYSTEMROOT", "LD_LIBRARY_PATH")
-    return {name: os.environ[name] for name in keep if name in os.environ}
+    return {name: os.environ[name] for name in SMI_ENVIRONMENT_NAMES if name in os.environ}
 
 
 GroupVerifier = Callable[[ResolvedRuntimeSettings, bool], str]
@@ -395,9 +411,29 @@ def _verify_vlm_qwen_gguf(resolved: ResolvedRuntimeSettings, hashed: bool) -> st
     return f"Qwen GGUF and projector pair ({_hash_note(hashed)})"
 
 
+def _verify_ocr_reader(resolved: ResolvedRuntimeSettings, _hashed: bool) -> str:
+    from .ocr_artifacts import verify_reader_weights
+    from .ocr_identity import reader_identity
+
+    ocr = resolved.settings.ocr
+    if ocr is None:
+        raise ConfigurationError("the runtime profile configures no OCR reader")
+    if ocr.reader == "vlm" or ocr.weights_path is None:
+        raise NotCheckedError("the VLM reader has no local weights; its model is a remote service")
+    weights = resolved.project_paths.resolve(ocr.weights_path, approved_directories={"models"})
+    verify_reader_weights(weights, reader_identity(ocr.reader))
+    # The OCR verifier always hashes every pinned file, whatever the preflight's check mode.
+    return f"{ocr.reader} weights {_relative(resolved, weights)} (hash verified)"
+
+
 def _group_gpu_ids(resolved: ResolvedRuntimeSettings, group: str) -> set[int]:
     settings = resolved.settings
-    if group == "sam3":
+    if group == "ocr_reader":
+        ocr = settings.ocr
+        # Empty unless a local reader runs on CUDA (the VLM reader claims no GPU).
+        if ocr is not None and ocr.resources.device == "cuda":
+            return set(ocr.resources.gpu_ids)
+    elif group == "sam3":
         segmentation = settings.segmentation
         if segmentation is not None and segmentation.deployment_mode == "managed_local":
             return set(segmentation.gpu_ids or ())
@@ -440,6 +476,7 @@ DEFAULT_GROUP_VERIFIERS: Final[Mapping[str, GroupVerifier]] = {
     "sam3": _verify_sam3,
     "editor_local": _verify_editor_local,
     "vlm_qwen_gguf": _verify_vlm_qwen_gguf,
+    "ocr_reader": _verify_ocr_reader,
 }
 
 
@@ -620,6 +657,8 @@ def _check_artifacts(
             if group == "sam3" and resolved.settings.segmentation is None:
                 continue
             if group == "vlm_qwen_gguf" and resolved.settings.vision is None:
+                continue
+            if group == "ocr_reader" and resolved.settings.ocr is None:
                 continue
             if group == "editor_local" and not _local_editors(resolved):
                 continue

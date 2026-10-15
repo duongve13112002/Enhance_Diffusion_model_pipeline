@@ -123,7 +123,6 @@ def _shared(grace: float = 30, **pool: Any) -> tuple[dict[str, Any], dict[str, A
 
     execution = {
         "gpu_ids": (0, 1),
-        "gpu_count": 2,
         "max_gpu_workers": 2,
         "resource_residency": "warm_pool",
         "idle_grace_seconds": grace,
@@ -353,7 +352,6 @@ def test_a_stopped_unpooled_vlm_withdraws_its_lease_protocol_declaration(
     execution, vision = _shared()
     execution = {
         "gpu_ids": execution["gpu_ids"],
-        "gpu_count": 2,
         "max_gpu_workers": 2,
     }
     vision = {**vision, "warm_footprint": None}

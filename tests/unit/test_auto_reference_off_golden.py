@@ -185,7 +185,10 @@ EXPECTED_PROFILE_DIGESTS = {
     # (count_verification block, relative_count_method moved), so all nine pins are recomputed
     # from the merged settings with this test's own procedure (cc3ff20e... is the batch-branch
     # digest, c491946... the policy-branch digest).
-    "configs/dev.yaml": "439970f5b1affb1d5dccc0ab42bd5f007cef485d85189fd6bdc01a4740fc8ffe",
+    # Batch sync (R3-SERVICE-RESOURCES with r3-batch-20261011): the merged profile carries both
+    # the batch keys (generator output_geometry, retrieval.name_numerals) and the branch keys
+    # (scaling, resources); 439970f5... is the branch-only digest.
+    "configs/dev.yaml": "ea095636d3f1bada268319e88cfdfddd0a3b2e2d733db4749bcf06db7bc73284",
     # Re-pinned for R3-H200-PROFILE a2 and its decision-271 follow-up: unqualified Klein and
     # Qwen Images Edit routes, Qwen generation and edit on one SGLang service, reference cap 2
     # (676c0444... is the pre-profile file); R3-FIX-282-A adds count_reading keys, rounds 2,
@@ -204,7 +207,8 @@ EXPECTED_PROFILE_DIGESTS = {
     # pre-change digest).
     # R3-COUNT-ROUTES slice 2a: approved_model_ids and roles.count (7894673d... is the
     # pre-change digest).
-    "configs/linux-h200.yaml": "c55633fb6595a8d195fe511f6c0fe92f73f0066b39e348005af826ae49882bd6",
+    # Batch sync: the same union of batch and branch keys (c55633fb... is the branch-only digest).
+    "configs/linux-h200.yaml": "a4b71c54b20c41778b9acfb5f5630998a86b9a8628ddbd8d1df991fd489d0945",
     # R3-FIX-282-A: count_reading keys, candidate window 1400 s for two rounds, plural cap 128.
     # R3-COUNT-REMOVE: review.automatic_count_removal (69dab9a9... is the pre-change digest).
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (b289d6c6... is the

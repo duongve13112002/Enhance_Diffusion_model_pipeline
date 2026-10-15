@@ -20,10 +20,10 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
-import sqlite3
 import sys
 import time
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -35,6 +35,9 @@ from common import (
     sha256_bytes,
 )
 
+if TYPE_CHECKING:
+    from image_correction.claude_settings import ClaudeLedgerSettings
+
 # Haiku call cap of this task (brief: at most 15 paid calls); a hard ceiling of the script.
 TASK_CLAUDE_CALL_CEILING = 15
 _MEDIA_TYPES = {
@@ -45,16 +48,18 @@ _MEDIA_TYPES = {
 }
 
 
-def ledger_counts(ledger: Path) -> dict[str, int]:
-    """Read-only ``role/state -> count`` of the Claude call ledger (empty if absent)."""
+def ledger_counts(ledger: Path, settings: ClaudeLedgerSettings | None) -> dict[str, int]:
+    """Read-only ``role/state -> count`` of the Claude call ledger (empty if absent).
 
-    if not ledger.exists():
+    A profile without a ``claude`` block has no ledger settings and so no cloud calls.
+    """
+
+    from image_correction.claude_call_ledger import read_ledger_state_counts
+
+    if settings is None:
         return {}
-    with sqlite3.connect(f"{ledger.as_uri()}?mode=ro", uri=True, timeout=5) as connection:
-        rows = connection.execute(
-            "SELECT role, state, COUNT(*) FROM claude_call_reservations GROUP BY role, state"
-        ).fetchall()
-    return {f"{role}/{state}": int(total) for role, state, total in rows}
+    counts = read_ledger_state_counts(ledger, settings)
+    return {f"{role}/{state}": total for (role, state), total in counts.items()}
 
 
 def calls_between(before: dict[str, int], after: dict[str, int]) -> int:
@@ -152,6 +157,7 @@ async def run(args: argparse.Namespace) -> int:
     if planner_settings is None or not planner_settings.enabled:
         raise SystemExit("the profile has no enabled requirement planner")
     claude = settings.claude
+    ledger_settings = None if claude is None else claude.ledger
     claude_primary = bool(claude and claude.enabled and claude.roles.planner_primary.enabled)
     if args.route == "local":
         if claude_primary:
@@ -180,7 +186,7 @@ async def run(args: argparse.Namespace) -> int:
         "include_source_image": planner_settings.include_source_image,
         "max_atomic_excerpt_units": planner_settings.max_atomic_excerpt_units,
         "model": claude.model_id if args.route == "claude" else settings.vision.model_alias,
-        "ledger_counts_before": ledger_counts(ledger_path),
+        "ledger_counts_before": ledger_counts(ledger_path, ledger_settings),
         "cases": [],
     }
     rows: list[dict[str, object]] = []
@@ -210,7 +216,7 @@ async def run(args: argparse.Namespace) -> int:
                 row["status"] = "not_run"
                 row["reason"] = stop_reason
                 return
-            before = ledger_counts(ledger_path)
+            before = ledger_counts(ledger_path, ledger_settings)
             if args.route == "claude" and calls_used + 1 > args.max_calls:
                 stop_reason = "claude call cap reached"
                 row["status"], row["reason"] = "not_run", stop_reason
@@ -226,7 +232,7 @@ async def run(args: argparse.Namespace) -> int:
                 row["status"] = "error"
                 row["error"] = f"{type(error).__name__}: {error}"[:600]
             row["seconds"] = round(time.perf_counter() - begin, 3)
-            after = ledger_counts(ledger_path)
+            after = ledger_counts(ledger_path, ledger_settings)
             row["claude_calls"] = calls_between(before, after)
             calls_used += row["claude_calls"]  # type: ignore[operator]
             if args.route == "local" and row["claude_calls"]:
@@ -250,7 +256,7 @@ async def run(args: argparse.Namespace) -> int:
         report["wall_seconds"] = round(time.perf_counter() - started, 3)
         report["gpu"] = sampler.summary()
         report["gpu_after_close"] = sampler.sample_once()
-        report["ledger_counts_after"] = ledger_counts(ledger_path)
+        report["ledger_counts_after"] = ledger_counts(ledger_path, ledger_settings)
         report["claude_calls_total"] = calls_between(
             report["ledger_counts_before"], report["ledger_counts_after"]
         )  # type: ignore[arg-type]

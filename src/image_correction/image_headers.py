@@ -21,6 +21,14 @@ _WEBP_ANIMATION_CHUNKS = frozenset({b"ANIM", b"ANMF"})
 _VP8X_BODY_BYTES = 10
 
 
+class ImagePixelBoundError(ValueError):
+    """The declared pixel count is above the caller's bound or Pillow's bomb limit."""
+
+
+class ImageFrameError(ValueError):
+    """A decodable image that is animated or holds more than one frame."""
+
+
 @dataclass(frozen=True, slots=True)
 class EncodedImageHeader:
     """Lazy encoded-image identity needed before transient-child decoding."""
@@ -155,7 +163,7 @@ def require_single_frame_image(data: bytes) -> None:
         or (image_format == "PNG" and read_png_structure(data).animated)
         or (image_format == "WEBP" and read_webp_animated(data))
     ):
-        raise ValueError("image must be a single still frame")
+        raise ImageFrameError("image must be a single still frame")
 
 
 def read_encoded_image_header(data: bytes, *, max_image_pixels: int) -> EncodedImageHeader:
@@ -172,15 +180,12 @@ def read_encoded_image_header(data: bytes, *, max_image_pixels: int) -> EncodedI
                 image_format = opened.format
                 size = opened.size
                 exif_payload = opened.info.get("exif")
-    except (
-        Image.DecompressionBombError,
-        Image.DecompressionBombWarning,
-        OSError,
-        ValueError,
-    ) as error:
+    except (Image.DecompressionBombError, Image.DecompressionBombWarning) as error:
+        raise ImagePixelBoundError("image pixel count exceeds its configured bound") from error
+    except (OSError, ValueError) as error:
         raise ValueError("image could not be decoded") from error
     if size[0] * size[1] > max_image_pixels:
-        raise ValueError("image pixel count exceeds its configured bound")
+        raise ImagePixelBoundError("image pixel count exceeds its configured bound")
     media_type = {
         "PNG": "image/png",
         "JPEG": "image/jpeg",

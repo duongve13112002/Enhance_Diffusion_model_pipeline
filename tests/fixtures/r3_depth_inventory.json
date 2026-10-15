@@ -1116,7 +1116,7 @@
     "function": "_one_call",
     "parser": "client.aio.interactions.create",
     "ordinal": 1,
-    "call": "client.aio.interactions.create(**self._interaction_arguments(blocks))",
+    "call": "client.aio.interactions.create(**self._interaction_arguments(blocks, aspect_ratio))",
     "bounded": false,
     "class": "LIBRARY-INTERNAL",
     "reason": "SDK-owned container decoding, explicitly residual; downstream validation is not a pre-parser claim.",
@@ -1244,13 +1244,13 @@
   },
   {
     "file": "generation_jobs_api.py",
-    "function": "_json_body",
+    "function": "_parse_json",
     "parser": "loads_bounded",
     "ordinal": 1,
-    "call": "loads_bounded(bytes(body), parse_constant=reject_constant, object_pairs_hook=unique, max_depth=MAX_REQUEST_JSON_DEPTH)",
+    "call": "loads_bounded(body, parse_constant=reject_constant, object_pairs_hook=unique, max_depth=MAX_REQUEST_JSON_DEPTH)",
     "bounded": true,
     "class": "BOUNDED",
-    "reason": "Job-submission wire body: accumulated under the caller's limit (multipart.max_metadata_bytes) before parsing; request depth ceiling MAX_REQUEST_JSON_DEPTH (32), duplicate keys and non-finite constants refused."
+    "reason": "Job-submission wire body or the multipart metadata part: accumulated under the caller's limit (multipart.max_metadata_bytes, the same bound _read_multipart applies to the metadata part) before parsing; request depth ceiling MAX_REQUEST_JSON_DEPTH (32), duplicate keys and non-finite constants refused."
   },
   {
     "file": "generation_pipeline.py",
@@ -1291,6 +1291,16 @@
     "bounded": true,
     "class": "BOUNDED",
     "reason": "Stored resume document (request, plan, prompt; progress lives in record_json and never reaches this parser): bytes re-hashed against the sha256 in the job record (the request is first bound by its row digest, then by request_sha256) and bounded by MAX_ARTIFACT_BYTES in the store before parsing; stored depth ceiling MAX_STORED_JSON_DEPTH, a refusal ends the job failed (decision 246)."
+  },
+  {
+    "file": "generation_resume.py",
+    "function": "decode_request",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(raw, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Re-read of a stored request decode_document already refused, only to name a retired schema: the same store-re-hashed bytes bounded by MAX_ARTIFACT_BYTES, stored depth ceiling MAX_STORED_JSON_DEPTH; a parse failure keeps the refusal resume_request_unavailable."
   },
   {
     "file": "gpu_preflight_profile.py",
@@ -1688,6 +1698,57 @@
     "bounded": true,
     "class": "BOUNDED",
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "ocr_contracts.py",
+    "function": "parse_ocr_request",
+    "parser": "json_depth.loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(text, max_depth=MAX_OCR_REQUEST_JSON_DEPTH, object_pairs_hook=_unique_pairs, parse_constant=_reject_constant)",
+    "bounded": false,
+    "class": "BOUNDED",
+    "reason": "OCR request decoder: explicit per-family depth ceiling; the server boundary reads the body bounded by api.max_request_bytes before the parser runs. The relative json_depth spelling is not claimed as bounded=True by the static resolver."
+  },
+  {
+    "file": "ocr_grounding.py",
+    "function": "_complete_items",
+    "parser": "json.JSONDecoder.raw_decode",
+    "ordinal": 1,
+    "call": "decoder.raw_decode(body, index)",
+    "bounded": false,
+    "class": "SCANNER-PARSER",
+    "reason": "Leaf parser of the salvage path; it takes the exact text parse_grounding just guarded with require_json_depth, and the reply is already bounded by the VLM response byte cap."
+  },
+  {
+    "file": "ocr_grounding.py",
+    "function": "parse_grounding",
+    "parser": "json.loads",
+    "ordinal": 1,
+    "call": "json.loads(body, object_pairs_hook=_unique_pairs, parse_constant=_reject_constant)",
+    "bounded": false,
+    "class": "SCANNER-PARSER",
+    "reason": "Leaf parser takes the exact text just guarded by require_json_depth."
+  },
+  {
+    "file": "ocr_vlm_reader.py",
+    "function": "parse_chat_reply",
+    "parser": "json_depth.loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(raw.decode('utf-8'), max_depth=_REPLY_JSON_DEPTH)",
+    "bounded": false,
+    "class": "BOUNDED",
+    "reason": "VLM chat reply decoder: explicit depth ceiling; the reply is read under the configured vlm.max_response_bytes cap before it is decoded. The relative json_depth spelling is not claimed as bounded=True by the static resolver."
+  },
+  {
+    "file": "ocr_worker_wire.py",
+    "function": "_body",
+    "parser": "json.loads",
+    "ordinal": 1,
+    "call": "json.loads(data.decode('utf-8'), object_pairs_hook=_unique_object, parse_constant=_reject_constant)",
+    "bounded": false,
+    "class": "LIBRARY-INTERNAL",
+    "reason": "Stdlib-only worker frame decoder (the reader venv cannot import the project json_depth module): the frame size is checked against the configured worker_frame_max_bytes before it is read, a RecursionError is caught, and the parsed depth is checked after the parse. This is a post-parse depth check, not a pre-parse guard.",
+    "byte_cap": "worker_frame_max_bytes from the validated profile, checked on the length header before the body is read"
   },
   {
     "file": "openai_embeddings.py",

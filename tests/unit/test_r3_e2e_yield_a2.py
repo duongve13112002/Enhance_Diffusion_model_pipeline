@@ -215,7 +215,7 @@ def test_metadata_only_report_has_no_hard_cases(tmp_path: Path) -> None:
         report_path=REPORT,
     )
     assert "hard_cases" not in report
-    assert "hard_cases" not in json.loads((tmp_path / REPORT).read_text())
+    assert "hard_cases" not in json.loads((tmp_path / REPORT).read_text(encoding="utf-8"))
 
 
 # ---------------------------------------------------------------------------------------------
@@ -236,7 +236,9 @@ def run_report(tmp_path: Path, path: str, **collector: Any) -> dict[str, Any]:
 
 def test_a_report_is_written_inside_the_report_directory(tmp_path: Path) -> None:
     report = run_report(tmp_path, "data/private/r3-e2e/reports/nested/run-1.json")
-    written = json.loads((tmp_path / "data/private/r3-e2e/reports/nested/run-1.json").read_text())
+    written = json.loads(
+        (tmp_path / "data/private/r3-e2e/reports/nested/run-1.json").read_text(encoding="utf-8")
+    )
     assert written == json.loads(json.dumps(report))
 
 
@@ -269,7 +271,7 @@ def test_a_report_outside_the_report_directory_is_refused_before_any_request(
 def test_an_existing_report_is_never_overwritten(tmp_path: Path) -> None:
     target = tmp_path / REPORT
     target.parent.mkdir(parents=True)
-    target.write_text("keep me")
+    target.write_text("keep me", encoding="utf-8")
     client = ReplayClient()
     with pytest.raises(ToolError, match="report_file_exists"):
         c.collect(
@@ -280,7 +282,7 @@ def test_an_existing_report_is_never_overwritten(tmp_path: Path) -> None:
             metadata_only=True,
             report_path=REPORT,
         )
-    assert target.read_text() == "keep me" and client.searches == []
+    assert target.read_text(encoding="utf-8") == "keep me" and client.searches == []
 
 
 def test_a_report_created_during_the_run_is_not_overwritten(tmp_path: Path) -> None:
@@ -289,7 +291,7 @@ def test_a_report_created_during_the_run_is_not_overwritten(tmp_path: Path) -> N
 
     class Racing(ReplayClient):
         def search(self, api: str, query: str, page: int, cursor: dict[str, Any]) -> Any:
-            target.write_text("someone else")
+            target.write_text("someone else", encoding="utf-8")
             return super().search(api, query, page, cursor)
 
     with pytest.raises(ToolError, match="report_file_exists"):
@@ -301,7 +303,7 @@ def test_a_report_created_during_the_run_is_not_overwritten(tmp_path: Path) -> N
             metadata_only=True,
             report_path=REPORT,
         )
-    assert target.read_text() == "someone else"
+    assert target.read_text(encoding="utf-8") == "someone else"
     assert [p.name for p in target.parent.iterdir()] == [target.name]
 
 

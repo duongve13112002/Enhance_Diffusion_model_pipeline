@@ -101,6 +101,10 @@ Exercise dynamic scheduling with one and multiple simulated workers, heterogeneo
 
 Use tiny images and in-memory fake model outputs for mask logic. Keep network off and use temporary directories within the test workspace. Verify that no test writes model data into the home-directory cache or installs packages outside the virtualenv.
 
+## OCR service tests (R3-OCR-READERS)
+
+CPU: `tests/unit/test_ocr_*.py` cover the wire and bounds, `/health`, `/ready`, request cap and signal routes (including a real loopback uvicorn listener with idle and held connections), the supervisor (slot retirement, give-up, stranded lease, unreaped-worker release, venv containment, Windows Job membership, a hard-killed front via `tests/support/ocr_front_probe.py`), the worker core (`die_with_parent` against a libc double) and settings refusals. Readers are labelled doubles (`tests/support/fake_ocr_backend.py`), never reported as inference. GPU: the 8 GB Windows round (O4) measured Surya, PaddleOCR-VL and the VLM reader before the O5 fixes; re-running it on the O5 bytes, Linux execution, H200 and multi-GPU are `not_run`. See [R3-ocr-readers](../docs/note/R3-ocr-readers.md).
+
 ## GPU smoke suite to provide
 
 A simple documented script must accept model/config paths, output directory, GPU IDs/count or supported auto-discovery, worker limits, precision, sample count and time budget. It must support one GPU and multiple GPUs without code changes.

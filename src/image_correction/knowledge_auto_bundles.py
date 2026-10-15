@@ -65,6 +65,13 @@ from image_correction.knowledge_contracts import (
     knowledge_payload_sha256,
 )
 from image_correction.knowledge_index import _FACETS_BY_GATE, KnowledgeCandidateEvidence
+from image_correction.knowledge_name_match import (
+    MAX_NAME_KEY_CHARACTERS,
+    NameMatchError,
+    compact_name_text,
+    concept_name_keys,
+    is_name_key,
+)
 from image_correction.knowledge_text_projection import (
     LexicalColumn,
     LexicalForm,
@@ -101,6 +108,11 @@ from image_correction.rights_classes import (
 # text-form, normalization, facet and multiplicity ids are part of the threshold digest
 # so that a semantic change invalidates every calibrated threshold.
 AUTO_BUNDLE_REQUEST_VERSION: Literal["auto-bundle-request-v1"] = "auto-bundle-request-v1"
+# v2 (R3-NAME-IDENTITY P3): a keyword may carry a ``name-key-v1`` name key; the service
+# keeps only candidates with a concept label or alias of that key. v1 stays accepted and
+# its request digest bytes are unchanged.
+AUTO_BUNDLE_REQUEST_VERSION_V2: Literal["auto-bundle-request-v2"] = "auto-bundle-request-v2"
+AutoBundleRequestVersion = Literal["auto-bundle-request-v1", "auto-bundle-request-v2"]
 # v3 (GEN-PIPELINE PM-1): every entry's rights block carries the licence id, the rights
 # holder and the attribution duties. A v2 peer cannot parse a v3 bundle and the reverse
 # (``extra="forbid"``), so the version names the schema and a mismatch is refused precisely.
@@ -159,6 +171,7 @@ DropReason = Literal[
     "dropped_gate_failed",
     "dropped_gate_unknown",
     "dropped_blob_too_large",
+    "dropped_name_mismatch",
 ]
 # A blob over a configured size bound drops only its candidate (decision D7); the
 # verdict names the bound, and the drop records it as its reason code.
@@ -195,16 +208,31 @@ class AutoBundleKeyword(_AutoModel):
     polarity: Literal["positive"]
     query: str = Field(min_length=1, max_length=_MAX_QUERY_INPUT_CHARACTERS)
     facets: tuple[AutoBundleFacet, ...] = Field(max_length=len(AUTO_FACET_NAMES))
+    # v2 only: absent from the serialized form when None, so a v1 body is unchanged.
+    name_key: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=MAX_NAME_KEY_CHARACTERS,
+        exclude_if=lambda value: value is None,
+    )
 
 
 class AutoBundleRequest(_AutoModel):
     """Retrieve-and-freeze request; it has no threshold, limit or score fields."""
 
-    request_version: Literal["auto-bundle-request-v1"]
+    request_version: AutoBundleRequestVersion
     job_id: RegistryId
     ledger_sha256: Sha256Digest
     destination: AutoDestination
     keywords: tuple[AutoBundleKeyword, ...] = Field(min_length=1, max_length=_MAX_REQUEST_KEYWORDS)
+
+    @model_validator(mode="after")
+    def validate_version(self) -> AutoBundleRequest:
+        if self.request_version == AUTO_BUNDLE_REQUEST_VERSION and any(
+            keyword.name_key is not None for keyword in self.keywords
+        ):
+            raise ValueError("a name key needs auto-bundle-request-v2")
+        return self
 
 
 @dataclass(frozen=True, slots=True)
@@ -214,6 +242,8 @@ class NormalizedKeyword:
     requirement_id: str
     query_text: str
     facets: tuple[tuple[str, str], ...]
+    # ``name-key-v1`` key the candidates' concept labels must equal (v2 only).
+    name_key: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -418,6 +448,14 @@ class AutoKeywordResolution(_AutoModel):
     clamped_record_ids: tuple[str, ...]
     above_threshold_count: StrictInt = Field(ge=0)
     evaluated_count: StrictInt = Field(ge=0)
+    # The requested name key, echoed: every entry's concept label or alias has it. Absent
+    # (and outside the digest) when None, so a v1 bundle keeps its digest.
+    name_key: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=MAX_NAME_KEY_CHARACTERS,
+        exclude_if=lambda value: value is None,
+    )
 
 
 class AutoProjectionEntry(_AutoModel):
@@ -596,14 +634,63 @@ def normalize_auto_bundle_request(
                     f"Keyword {keyword.requirement_id} has a facet that mixes letter scripts.",
                 )
             facets[facet.name] = value
+        key = keyword.name_key
+        if key is not None:
+            # A key is a ``name-key-v1`` key (``is_name_key``) and names text of its own query, so a
+            # client can never ask for a name its keyword does not hold.
+            if not is_name_key(key):
+                raise AutoBundleError(
+                    422,
+                    "name_key_invalid",
+                    f"Keyword {keyword.requirement_id} has an invalid name key.",
+                )
+            if key not in compact_name_text(query):
+                raise AutoBundleError(
+                    422,
+                    "name_key_not_in_query",
+                    f"Keyword {keyword.requirement_id} has a name key outside its query.",
+                )
         normalized.append(
             NormalizedKeyword(
                 requirement_id=keyword.requirement_id,
                 query_text=query,
                 facets=tuple(sorted(facets.items())),
+                name_key=key,
             )
         )
     return tuple(normalized)
+
+
+def auto_bundle_request_sha256(
+    principal_id: str, request: AutoBundleRequest, keywords: Sequence[NormalizedKeyword]
+) -> str:
+    """The request digest the service stores and the client recomputes (ATK-ID-01).
+
+    A v1 request hashes exactly the fields it always did; v2 adds each keyword's name key.
+    """
+
+    items: list[dict[str, object]] = []
+    for keyword in keywords:
+        item: dict[str, object] = {
+            "requirement_id": keyword.requirement_id,
+            "query_text": keyword.query_text,
+            "facets": [list(facet) for facet in keyword.facets],
+        }
+        if request.request_version == AUTO_BUNDLE_REQUEST_VERSION_V2:
+            item["name_key"] = keyword.name_key
+        items.append(item)
+    return hashlib.sha256(
+        canonical_json_bytes(
+            {
+                "principal_id": principal_id,
+                "request_version": request.request_version,
+                "job_id": request.job_id,
+                "ledger_sha256": request.ledger_sha256,
+                "destination": request.destination,
+                "keywords": items,
+            }
+        )
+    ).hexdigest()
 
 
 BlobVerdict = AutoBundleBlob | BlobSizeVerdict
@@ -708,6 +795,7 @@ def resolve_keyword(
         requirement_id=keyword.requirement_id,
         query_text=keyword.query_text,
         stated_facets=keyword.facets,
+        name_key=keyword.name_key,
         status="matched" if entries else "no_match_above_threshold",
         entries=entries,
         drops=tuple(drop for _, drop in sorted(drops, key=lambda item: item[0])),
@@ -739,6 +827,18 @@ def _gate_candidate(
             500, "auto_bundle_snapshot_invalid", "A snapshot record has no frozen evidence."
         )
     asset = snapshot_asset(record)
+    # P3: a name-keyed keyword keeps only a record whose approved concept label or alias
+    # has exactly that key; similarity alone never binds a numeral-bearing name.
+    if keyword.name_key is not None:
+        try:
+            label_keys = concept_name_keys(record.evidence_document)
+        except NameMatchError:
+            raise AutoBundleError(
+                409, "evidence_not_current", "A snapshot record has no readable concept list."
+            ) from None
+        if keyword.name_key not in label_keys:
+            drops.append((pool_rank, _drop(item, "dropped_name_mismatch", ("name_key_mismatch",))))
+            return None
     if asset.content_type not in policy.allowed_media_types:
         drops.append((pool_rank, _drop(item, "dropped_media_type", ("media_type_not_allowed",))))
         return None

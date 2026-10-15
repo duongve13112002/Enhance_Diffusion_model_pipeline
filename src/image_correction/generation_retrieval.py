@@ -23,14 +23,16 @@ text-only evidence with its reason, never a partial or guessed reference.
 
 from __future__ import annotations
 
+import bisect
 import hashlib
 import re
 import unicodedata
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime
 from types import MappingProxyType
 
+from image_correction.audit_plan import RequirementKind
 from image_correction.auto_reference_client import (
     AutoReferenceClientError,
     AutoReferenceKnowledgeClient,
@@ -38,11 +40,17 @@ from image_correction.auto_reference_client import (
 )
 from image_correction.auto_reference_keywords import KeywordCandidate
 from image_correction.auto_reference_negation import ENGLISH_FUNCTION_WORDS
-from image_correction.config import GenerationRetrievalSettings, RequirementPlannerSettings
+from image_correction.config import (
+    GenerationAcceptanceSettings,
+    GenerationRetrievalSettings,
+    RequirementPlannerSettings,
+)
 from image_correction.generation_keyword_gate import KeywordGate, skeleton_text
 from image_correction.generation_keywords import (
     GenerationKeywordExtraction,
+    NegationScopeUnprovenError,
     extract_generation_keywords,
+    ledger_negative_scope,
     original_denied_texts,
 )
 from image_correction.generation_planning import (
@@ -67,6 +75,8 @@ from image_correction.generation_references import (
     build_generation_bundle,
 )
 from image_correction.knowledge_auto_bundles import (
+    AUTO_BUNDLE_REQUEST_VERSION,
+    AUTO_BUNDLE_REQUEST_VERSION_V2,
     GENERATION_PRINCIPAL_ID,
     AutoBundleFacet,
     AutoBundleKeyword,
@@ -74,9 +84,9 @@ from image_correction.knowledge_auto_bundles import (
 )
 from image_correction.knowledge_contracts import canonical_json_bytes
 from image_correction.language_tables import active_keyword_gate_tables
-from image_correction.prompts import PromptEnvelope, PromptRole
+from image_correction.prompts import PromptEnvelope, PromptFormat, PromptRole
 from image_correction.reference_prompt_compiler import reference_subject
-from image_correction.requirement_ledger import RequirementLedger
+from image_correction.requirement_ledger import LedgerRequirement, RequirementLedger
 from image_correction.requirement_planner import (
     PlannerBusyError,
     PlannerProviderError,
@@ -105,6 +115,22 @@ CLIENT_PRINCIPAL_INVALID = "client_principal_invalid"
 CLIENT_SETUP_FAILED = "client_setup_failed"
 RETRIEVAL_FAILED = "retrieval_failed"
 BUNDLE_INVALID = "bundle_invalid"
+# Protocol-bound job cap reason of P4 (decision 355): an in-scope IDENTITY with no sent
+# reference (``identity_unreferenced``).
+IDENTITY_UNREFERENCED = "identity_unreferenced"
+# Protocol-bound quote pairs of the ``quoted_identity_exempt`` check (straight, curly,
+# guillemets, CJK corner brackets); a mismatched pair is not a quote.
+_QUOTE_PAIRS: Mapping[str, str] = MappingProxyType({'"': '"', "“": "”", "«": "»", "「": "」"})
+_QUOTE_CHARACTERS = frozenset(_QUOTE_PAIRS) | frozenset(_QUOTE_PAIRS.values())
+# Safety-bound: stands for a syntax quote (a JSON string delimiter, a quote inside an XML tag)
+# in the quote view; it is neither a quote character nor whitespace.
+_SYNTAX_MARK = "\x00"
+# Protocol-bound: the JSON string escapes (RFC 8259) the quote view decodes; ``\uXXXX`` is
+# decoded separately. A control escape reads as a space.
+_JSON_ESCAPES: Mapping[str, str] = MappingProxyType(
+    {'"': '"', "\\": "\\", "/": "/", "b": " ", "f": " ", "n": " ", "r": " ", "t": " "}
+)
+_HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
 
 
 class GenerationRetrievalDisabledError(RuntimeError):
@@ -228,8 +254,7 @@ def _candidate_keyword(
     *,
     keyword_id: str,
     source: GenerationKeywordSource,
-    waived_numbers: frozenset[str] = frozenset(),
-    waived_cues: frozenset[str] = frozenset(),
+    extraction: GenerationKeywordExtraction,
 ) -> GenerationKeyword:
     if source == "original":
         requirement_id = candidate.requirement_id
@@ -250,8 +275,10 @@ def _candidate_keyword(
         subject=_subject(ledger, candidate.requirement_id),
         stated_attributes=candidate.stated_attributes,
         facets=candidate.facets,
-        waived_numbers=waived_numbers,
-        waived_cues=waived_cues,
+        waived_numbers=extraction.waived_numbers.get(candidate.requirement_id, frozenset()),
+        waived_cues=extraction.waived_cues.get(candidate.requirement_id, frozenset()),
+        name_key=extraction.name_keys.get(candidate.requirement_id),
+        waived_digits=extraction.waived_digits.get(candidate.requirement_id, frozenset()),
     )
 
 
@@ -301,7 +328,12 @@ def build_generation_keyword_set(
     k = settings.max_keywords
     gate = keyword_gate(settings)
     base = extract_generation_keywords(
-        ledger, original=original, planner_settings=planner_settings, gate=gate, max_keywords=k
+        ledger,
+        original=original,
+        planner_settings=planner_settings,
+        gate=gate,
+        max_keywords=k,
+        name_numerals=settings.name_numerals,
     )
     keywords: list[GenerationKeyword] = []
     excluded: list[GenerationExcludedRecord] = [
@@ -317,8 +349,7 @@ def build_generation_keyword_set(
                 ledger,
                 keyword_id=f"G{len(keywords) + 1}",
                 source="original",
-                waived_numbers=base.waived_numbers.get(candidate.requirement_id, frozenset()),
-                waived_cues=base.waived_cues.get(candidate.requirement_id, frozenset()),
+                extraction=base,
             )
         )
     used_source: EnhancedKeywordsSource = "none"
@@ -345,6 +376,7 @@ def build_generation_keyword_set(
                 planner_settings=planner_settings,
                 gate=gate,
                 max_keywords=k,
+                name_numerals=settings.name_numerals,
             )
             if extra.failure is not None:
                 used_source = "caller_enhanced_untrusted"
@@ -418,8 +450,7 @@ def _admit_caller_keywords(
             plan_ledger,
             keyword_id=f"G{len(keywords) + 1}",
             source="caller_enhanced",
-            waived_numbers=extra.waived_numbers.get(candidate.requirement_id, frozenset()),
-            waived_cues=extra.waived_cues.get(candidate.requirement_id, frozenset()),
+            extraction=extra,
         )
         if keyword.status == "request":
             if used >= k:
@@ -541,13 +572,18 @@ def combined_ledger_sha256(original_sha256: str, enhanced_sha256: str) -> str:
 
 
 def build_retrieval_request(keyword_set: GenerationKeywordSet, *, job_id: str) -> AutoBundleRequest:
-    """The knowledge request for the request-status keywords (local destination only)."""
+    """The knowledge request for the request-status keywords (local destination only).
+
+    ``auto-bundle-request-v2`` only when a keyword carries a name key (P3), so every other
+    request keeps its v1 bytes and digest.
+    """
 
     requested = keyword_set.requested
     if not requested:
         raise GenerationReferenceError("no keyword to retrieve")
+    named = any(item.name_key is not None for item in requested)
     return AutoBundleRequest(
-        request_version="auto-bundle-request-v1",
+        request_version=AUTO_BUNDLE_REQUEST_VERSION_V2 if named else AUTO_BUNDLE_REQUEST_VERSION,
         job_id=job_id,
         ledger_sha256=keyword_set.ledger_sha256,
         destination="local",
@@ -560,6 +596,7 @@ def build_retrieval_request(keyword_set: GenerationKeywordSet, *, job_id: str) -
                 facets=tuple(
                     AutoBundleFacet(name=name, value=value) for name, value in item.facets
                 ),
+                name_key=item.name_key,
             )
             for item in requested
         ),
@@ -697,6 +734,14 @@ def _body(
     reasons = set(keyword_set.cap_reasons) | set(cap_reasons)
     if failure is not None:
         reasons.add("retrieval_unavailable")
+    if any(
+        item.mandatory
+        and item.name_key is not None
+        and resolutions.get(item.keyword_id) != "matched"
+        for item in keyword_set.keywords
+    ):
+        # P3: a lifted name digit no approved label matched is an unsupported query.
+        reasons.add("query_unsupported")
     return {
         "schema_version": "generation-reference-bundle-v1",
         "status": "references" if references else "text_only",
@@ -740,11 +785,178 @@ def _body(
     }
 
 
+def check_identity_unreferenced(
+    ledger: RequirementLedger,
+    *,
+    original: PromptEnvelope,
+    sent_requirement_ids: Collection[str],
+    settings: GenerationAcceptanceSettings,
+) -> bool:
+    """P4 (decision 355): whether the job gets cap ``identity_unreferenced``.
+
+    Allowlist: under ``identity_without_reference: cap`` a trusted ledger's IDENTITY
+    requirement leaves the job pass-eligible only when it is in the negative scope, is
+    exempt as wholly quoted text (``quoted_identity_exempt``), or binds through
+    ``depends_on`` an ENTITY whose approved reference was SENT to the generator. A matched
+    keyword whose reference was dropped, retrieval off, an IDENTITY with no ENTITY
+    dependency and an unprovable negative scope all cap. An untrusted ledger is already
+    capped ``ledger_untrusted``. The negative scope is the planner-typed one; a structured
+    prompt's ancestor-key negation is not read here, so such an IDENTITY caps (fail-closed).
+    """
+
+    if settings.identity_without_reference == "uncapped" or not is_trusted_generation_ledger(
+        ledger
+    ):
+        return False
+    identities = [item for item in ledger.requirements if item.kind is RequirementKind.IDENTITY]
+    if not identities:
+        return False
+    if ledger.original_prompt_sha256 != original.sha256:
+        # The spans below index ``original``; a ledger of another prompt proves nothing.
+        return True
+    try:
+        negative = ledger_negative_scope(ledger, original=original)
+    except NegationScopeUnprovenError:
+        return True
+    kinds = {item.id: item.kind for item in ledger.requirements}
+    sent = frozenset(sent_requirement_ids)
+    for item in identities:
+        if item.id in negative:
+            continue
+        if settings.quoted_identity_exempt and _wholly_quoted(
+            original.raw_content, original.declared_format, item
+        ):
+            continue
+        entities = {
+            target for target in item.depends_on if kinds.get(target) is RequirementKind.ENTITY
+        }
+        if not entities & sent:
+            return True
+    return False
+
+
+def _json_quote_view(raw: str) -> tuple[str, list[int], list[int]]:
+    """The user's text of a JSON prompt: escapes decoded, every bare ``"`` (a string
+    delimiter) replaced by ``_SYNTAX_MARK``; an escaped ``\\"`` stays a user quote."""
+
+    chars: list[str] = []
+    starts: list[int] = []
+    ends: list[int] = []
+    index = 0
+    while index < len(raw):
+        char, width = raw[index], 1
+        if char == '"':
+            char = _SYNTAX_MARK
+        elif char == "\\" and index + 1 < len(raw):
+            code = raw[index + 1]
+            digits = raw[index + 2 : index + 6]
+            if code == "u" and len(digits) == 4 and _HEX_DIGITS.issuperset(digits):
+                char, width = chr(int(digits, 16)), 6
+            elif code in _JSON_ESCAPES:
+                char, width = _JSON_ESCAPES[code], 2
+        chars.append(char)
+        starts.append(index)
+        ends.append(index + width)
+        index += width
+    return "".join(chars), starts, ends
+
+
+def _xml_markup_end(raw: str, index: int) -> int:
+    """The last index of the tag, comment or instruction that opens at ``index``."""
+
+    for opener, terminator in (("<!--", "-->"), ("<?", "?>")):
+        if raw.startswith(opener, index):
+            close = raw.find(terminator, index)
+            return len(raw) - 1 if close < 0 else close + len(terminator) - 1
+    delimiter = ""
+    for position in range(index + 1, len(raw)):
+        char = raw[position]
+        if delimiter:
+            delimiter = "" if char == delimiter else delimiter
+        elif char in "\"'":
+            delimiter = char
+        elif char == ">":
+            return position
+    return len(raw) - 1
+
+
+def _xml_quote_view(raw: str) -> str:
+    """An XML prompt with every quote inside a tag, comment or instruction (attribute
+    delimiters and values) replaced by ``_SYNTAX_MARK``; text and CDATA quotes stay."""
+
+    chars = list(raw)
+    index = 0
+    while index < len(raw):
+        if raw[index] != "<":
+            index += 1
+        elif raw.startswith("<![CDATA[", index):
+            close = raw.find("]]>", index)
+            index = len(raw) if close < 0 else close + 3
+        else:
+            stop = _xml_markup_end(raw, index)
+            for position in range(index, stop + 1):
+                if raw[position] in _QUOTE_CHARACTERS:
+                    chars[position] = _SYNTAX_MARK
+            index = stop + 1
+    return "".join(chars)
+
+
+def _quote_view(raw: str, declared_format: PromptFormat) -> tuple[str, list[int], list[int]] | None:
+    """The text a user could have quoted, with the source span of every character, or None
+    for a format this check does not know (fail-closed: nothing is quoted).
+
+    Only user quotation counts: a JSON string delimiter or a quote inside an XML tag is
+    syntax, not a quote of the text between (R3-NAME-IDENTITY fix round 1, F1). Natural
+    language, tags and opaque text carry no syntax quote. An XML entity (``&quot;``) is
+    not decoded, so such text caps.
+    """
+
+    if declared_format is PromptFormat.JSON:
+        return _json_quote_view(raw)
+    if declared_format is PromptFormat.XML:
+        text = _xml_quote_view(raw)
+    elif declared_format in {PromptFormat.NATURAL_LANGUAGE, PromptFormat.TAGS, PromptFormat.OPAQUE}:
+        text = raw
+    else:
+        return None
+    return text, list(range(len(raw))), list(range(1, len(raw) + 1))
+
+
+def _wholly_quoted(raw: str, declared_format: PromptFormat, item: LedgerRequirement) -> bool:
+    """Whether the requirement's exact span is the inside of one matched quote pair of the
+    user's text, with or without the quotes in the span; a straight ``"`` opens only at an
+    even count. Syntax quotes of the declared format never count (``_quote_view``)."""
+
+    start, end = item.source.start, item.source.end
+    view = _quote_view(raw, declared_format)
+    if start is None or end is None or view is None:
+        return False
+    text, starts, ends = view
+    low = bisect.bisect_left(starts, start)
+    high = bisect.bisect_left(ends, end) + 1
+    if low >= len(starts) or starts[low] != start or high > len(ends) or ends[high - 1] != end:
+        return False
+    for opener, closer in ((low, high - 1), (low - 1, high)):
+        if opener < 0 or closer >= len(text) or closer - opener < 2:
+            continue
+        mark = text[opener]
+        inner = text[opener + 1 : closer]
+        if (
+            _QUOTE_PAIRS.get(mark) == text[closer]
+            and inner.strip()
+            and not _QUOTE_CHARACTERS.intersection(inner)
+            and (mark != '"' or text.count('"', 0, opener) % 2 == 0)
+        ):
+            return True
+    return False
+
+
 __all__ = [
     "BUNDLE_INVALID",
     "CLIENT_PRINCIPAL_INVALID",
     "CLIENT_SETUP_FAILED",
     "ENHANCED_REQUIREMENT_PREFIX",
+    "IDENTITY_UNREFERENCED",
     "LEDGER_UNTRUSTED",
     "NEGATED_IN_ORIGINAL",
     "RETRIEVAL_FAILED",
@@ -754,6 +966,7 @@ __all__ = [
     "GenerationRetrievalOutcome",
     "build_generation_keyword_set",
     "build_retrieval_request",
+    "check_identity_unreferenced",
     "combined_ledger_sha256",
     "keyword_gate",
     "original_prompt_envelope",

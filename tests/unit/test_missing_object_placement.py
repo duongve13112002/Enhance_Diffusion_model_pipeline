@@ -2866,6 +2866,11 @@ def test_profiles_declare_placement_and_dev_enables_it_conservatively() -> None:
         RuntimeSettings.model_validate(multiple_groups)
 
 
+# Tool documents name their own schema (a runtime profile declares none): the live-run
+# preflight profiles (R3-GPU-PREFLIGHT, ``extra=forbid``) are not runtime profiles.
+TOOL_SCHEMAS = frozenset({"gpu-preflight-profile/1"})
+
+
 def test_every_correction_profile_declares_the_placement_key() -> None:
     profiles = [
         path
@@ -2878,6 +2883,8 @@ def test_every_correction_profile_declares_the_placement_key() -> None:
     checked = 0
     for path in profiles:
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+        if raw.get("schema") in TOOL_SCHEMAS:
+            continue
         if raw.get("service_profile") in {None, "correction"}:
             assert "placement_planning" in raw, path.name
             checked += 1
@@ -3055,6 +3062,8 @@ def _round_trip_profiles() -> list[str]:
         ):
             continue
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+        if raw.get("schema") in TOOL_SCHEMAS:
+            continue
         # The registered non-composable SGLang example does not load at all.
         if raw.get("service_profile") in {None, "correction"} and "sglang-qwen-image" not in (
             path.name

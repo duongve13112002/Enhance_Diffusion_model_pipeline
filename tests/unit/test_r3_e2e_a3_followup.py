@@ -432,7 +432,9 @@ def test_stopped_source_incomplete_and_secondary_continues(tmp_path, phase):
     )
     assert sum("api.openverse.org" in url for url in calls) == 2
     assert sum("upload.wikimedia.org" in url for url in calls) == (2 if phase == "image" else 0)
-    saved = json.loads((tmp_path / cfg.output_directory / "collection-report.json").read_text())
+    saved = json.loads(
+        (tmp_path / cfg.output_directory / "collection-report.json").read_text(encoding="utf-8")
+    )
     assert saved["source_stops"] == report["source_stops"]
 
 

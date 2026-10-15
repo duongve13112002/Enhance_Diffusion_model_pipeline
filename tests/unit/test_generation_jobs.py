@@ -366,12 +366,13 @@ def test_retention_purges_image_bytes_but_keeps_the_evidence_documents(tmp_path:
     job, _ = create(store)
     store.add_artifact(job.job_id, "candidate", 0, b"img", media_type="image/png")
     store.add_artifact(job.job_id, "reference", 0, b"ref", media_type="image/png")
+    store.add_artifact(job.job_id, "request_image", 0, b"in", media_type="image/jpeg")
     store.add_artifact(job.job_id, "verdicts", 0, b"{}", media_type="application/json")
     assert store.sweep_expired(LATER) == 0  # an open job has no purge time yet
     finalize(store, job.job_id, State.FAILED)
     assert store.sweep_expired(NOW + timedelta(seconds=119)) == 0
-    assert store.sweep_expired(NOW + timedelta(seconds=120)) == 2
-    for kind in ("candidate", "reference"):
+    assert store.sweep_expired(NOW + timedelta(seconds=120)) == 3
+    for kind in ("candidate", "reference", "request_image"):
         with pytest.raises(GenerationArtifactError) as purged:
             store.read_artifact(job.job_id, kind, 0)
         assert purged.value.code == "artifact_purged"

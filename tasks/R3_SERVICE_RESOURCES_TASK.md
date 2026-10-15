@@ -653,6 +653,95 @@ Research evidence: none new (no external API touched; `check_warm_binding` / cap
 
 **Git:** no commits, no Git writes; working tree changes are the 12 files listed by `git status` (11 earlier plus `tests/unit/test_wp12_service_boundary.py`).
 
+## Batch sync (brief 2026-10-15, Sonnet 5.5; merge `r3-batch-20261011` `03dbe611` into this branch `0ac8bb29`; decisions 315, 366, 373; R-254, R-255, R-261)
+
+### Step 0 (decision 336; no edit, merge or test run yet)
+
+**Recon (read-only):** merge base `081f339b`; the batch touches 219 files, the branch 119; 21 files overlap: `configs/{README.md,dev.yaml,linux-h200.yaml,qwen-image-2-1.example.yaml,external-sglang-qwen-image-2-1.example.yaml,evaluation/r3-gen-8gb*.example.yaml}`, `docs/note/{R3-config-effect-findings,R3-service-resources-audit}.md`, `implementation-notes.md`, `src/image_correction/{config,resource_settings,flux2_private_http,gemini_reference_smoke,generation_jobs_api,generation_pipeline,images_edit_served_evidence,qwen21_qualification}.py`, `tests/support/config_effect_allowlist.py`, `tests/unit/{test_config_effect_gates,test_wp12_service_profiles}.py`. Batch-only OCR set: `src/image_correction/ocr_*.py`, `configs/services/ocr-*.example.yaml` (7 files), `configs/preflight/r3_ocr_readers_live.example.yaml`, 17 `tests/unit/test_ocr_*.py`.
+
+1. **Unknowns and failure modes**
+   - More than the three named conflicts (config.py, resource_settings.py, implementation-notes.md): the other 18 overlap files may conflict textually, or merge cleanly yet disagree semantically (for example a `dev.yaml` or `linux-h200.yaml` scaling block next to batch edits).
+   - `ocr_settings.py` may carry its own resource or lease fields that do not map 1:1 to `ResourceSettings` / `scaling` (S4); then migration needs a decision (report as finding, no redesign).
+   - Evidence-hash scope manifests and `config_effect_allowlist.py` may need updating for the new import closure; a wrong regeneration would hide a real change.
+   - Ignored `*.local.yaml` profiles fail tests and are user files; I list them by file and missing key and do not edit them.
+   - Windows: limiter, basetemp under `<worktree>/.tmp/sync/`, mypy for win32 and linux.
+   - Rule conflict: the footer forbids Git writes, but the brief names `git merge` and my own commits; the brief governs for merge and commit only, no push, no other `.git` edits.
+2. **Questions (ranked, each with a proposed answer)**
+   - Q1. If an OCR profile needs a value the branch schema requires but the batch never declared (for example `scaling.max_replicas`), may I take today's committed value of the sibling profile of the same host class (8 GB dev, H200)? Proposed: yes, each value cited in an audit row; a value with no clear sibling source is listed as a finding and the profile stays refused.
+   - Q2. If OCR admission differs from decision 373 (`workers_per_gpu x (budget + reserve)`) and that makes OCR tests fail, is "report only" still right? Proposed: yes; those tests are listed as real failures blocked by the finding, OCR logic stays unedited.
+   - Q3. Evidence-hash manifests: update only entries whose closure changed because of the merge. Proposed: yes.
+3. **Plan**
+   - S1 `git merge r3-batch-20261011`; resolve per brief (config.py both `ocr` and `embedding`; resource_settings.py B1 docstring; implementation-notes.md both entries); inspect the other 18 overlap files; commit the merge. Check: clean `git status`, no conflict markers (Grep `^<<<<<<<`).
+   - S2 Run the failing set once; classify each failure as OCR profile/schema, local profile or other.
+   - S3 Migrate the batch profiles (`configs/services/ocr-*.example.yaml`, `configs/preflight/r3_ocr_readers_live.example.yaml`, any other batch example) to `scaling` (+ `resources` / `gpu_lease` where OCR settings use them); values from committed profiles only; no source default. Check: each profile loads, missing-field refusal tests stay green.
+   - S4 Compare OCR `ResourceSettings` use with decision 373; findings only.
+   - S5 Update evidence-hash scope manifests if `test_evidence_hash_scopes.py` shows closure drift.
+   - S6 One final run through the limiter (`-n 2`): `test_ocr_*.py`, `test_knowledge_auto_bundle_inputs.py`, `test_store_instance.py`, `test_wp12_service_profiles.py`, `test_evidence_hash_scopes.py`, `test_config_effect_scan.py`, `test_config_effect_gates.py`, `test_config.py`, the B1 changed tests. Done check: real failures 0; local-profile failures listed with file and missing key.
+   - S7 ruff, ruff format --check, flake8, mypy (win32, linux) once; fill this section (merge commit, migrated files, test numbers, local-profile list, findings, one audit row per migrated key with value source and test); commit own work; delete `.tmp/sync/`.
+   - **Configuration impact:** profile migration only; no source default, no new knob, no schema change.
+   - **Research required before code:** None, because this is a merge and profile migration of a project-owned schema (reads `config.py` scaling/resources validators and `ocr_settings.py`; no external API).
+
+Plan approved by the PM (Q1-Q3 yes; `git merge` by the PM with `--no-ff --no-commit`, no Git write by the worker).
+
+### Result (uncommitted on top of the uncommitted merge; the PM commits twice)
+
+**Commit 1, merge conflict resolution only (3 files, by Edit):**
+
+| File | Resolution |
+| --- | --- |
+| `src/image_correction/config.py` | both fields kept: `embedding` (B1) then `ocr` (batch) in `RuntimeSettings` |
+| `src/image_correction/resource_settings.py` | B1 docstring kept (per worker process: `workers_per_gpu * (budget + reserve)`); the rest of the add/add file was identical in both parents |
+| `implementation-notes.md` | both entries kept (B1, then R3-REQUEST-V2 and R3-NAME-IDENTITY), markers removed |
+
+The other 18 overlap files merged without conflict. No marker is left (Grep `^<<<<<<<|^>>>>>>>` over `*.py/md/yaml/json`: none).
+
+**Commit 2, migration (11 files):**
+
+| File | Change |
+| --- | --- |
+| `configs/services/ocr.example.yaml`, `ocr-paddle-cpu`, `ocr-paddle-dev-8gb`, `ocr-paddle-h200`, `ocr-surya-dev-8gb`, `ocr-surya-h200`, `ocr-vlm-8gb` (`.example.yaml`) | `scaling: {max_replicas: 1}` after `service_profile: ocr` |
+| `src/image_correction/{images_edit_served_evidence,qwen21_qualification,flux2_private_http,gemini_reference_smoke}.py` | manifest listed `resource_settings.py` twice (OCR-reader block and B1 block); the OCR-block entry removed. Closure unchanged: probe over the 5 top scopes gave missing `[]`, extra `[]` before and after |
+| `tests/unit/test_auto_reference_off_golden.py` | re-pinned `configs/dev.yaml` `439970f5...` -> `ea095636...` and `configs/linux-h200.yaml` `c55633fb...` -> `a4b71c54...` |
+
+No source default, no schema change, no OCR logic edit. The OCR profiles need no `resources` or `gpu_lease` change: they already carry `ocr.resources` (the batch's own `ResourceSettings` shape, same fields) and `ocr.gpu_sharing`.
+
+**Configuration audit (migrated keys):**
+
+| Key | Value | Value source | Validated config | Override test | Refusal test |
+| --- | --- | --- | --- | --- | --- |
+| `scaling.max_replicas` in the 7 OCR profiles | 1 | PM Q1: committed standalone-service value (dino, embedding, sam3, vlm, editor profiles all 1) | `ScalingSettings` in `config.py` (S4, unchanged) | `test_store_instance.py::test_a_stateless_service_accepts_a_non_default_replica_count` (3 replicas, existing; covers the shared validator, not an OCR-specific case) | `ConfigurationError: configuration must declare scaling.max_replicas explicitly` (observed on the 7 profiles before the edit, `run1.log`); `test_store_instance.py::test_every_tracked_runtime_profile_declares_one_replica` now sweeps them |
+| Golden digests dev, H200 | recomputed | the test's own `runtime_config_sha256` over the merged profile (union of batch `output_geometry`, `name_numerals` and branch `scaling`, `resources`) | n/a (pin) | n/a | `test_off_mode_profile_digests_include_explicit_verifier_trust` |
+| Manifest entry `resource_settings.py` | one entry per scope | import closure | n/a | n/a | `test_top_scope_equals_full_project_import_closure` (duplicate check `len(files) == len(set(files))`) |
+
+Literals changed: none beyond the above. Retained literal `1`: `configurable` (profile value).
+
+**Tests (run once on the final bytes through the limiter, `-n 2`):**
+
+| Run | Result |
+| --- | --- |
+| before migration (`run1`, 17 requested files + 8 listed) | 53 failed, 1197 passed, 5 skipped: 23 missing `scaling` (OCR profiles through settings, server, live round, vlm reader, store_instance, wp12 profiles, config effect gates, config), 30 evidence-scope (the missing `scaling` in the OCR profiles, then, once that was fixed, the duplicate manifest entry) |
+| final (`final`): `test_ocr_*.py`, `knowledge_auto_bundle_inputs`, `store_instance`, `wp12_service_profiles`, `evidence_hash_scopes`, `config_effect_scan`, `config_effect_gates`, `config` and the B1-changed test files (`git diff 081f339b HEAD -- tests/unit`, spelled out) | 3024 passed, 11 skipped, **2 failed** (`test_auto_reference_off_golden` dev and H200 digests, merge union; re-pinned, then 11 passed in 4.35 s) |
+| lint | `ruff check` all passed; `ruff format --check` "7 files already formatted"; `flake8` no output; `mypy --platform win32` and `--platform linux`: "Success: no issues found in 326 source files" |
+
+Real failures remaining: 0. Mutants: `not_run` (profile data and duplicate-entry removal; each covered by an existing fail-closed test that failed before the edit). Not run: full suite (CI canonical), GPU, live OCR.
+
+**Ignored local profiles (user files, not edited; none exist in this worktree, so no test here read them).** Probe `.tmp/sync/local_probe.py` loaded the 167 `*.local.yaml` files of the main checkout with the merged schema and printed only the first refusal of each: 0 load. 27 miss `scaling.max_replicas` (needs `scaling: {max_replicas: 1}`): `claude-vlm`, `b3-be-editor-sdxl`, `b3-final-editor-sdxl`, `b3-final-embedding`, `r3-concept-cards-runtime-8gb`, `r3-concept-eval-gemma2-cpu`, `r3-concept-eval-qwen3-cpu`, `r3-count-agreement-run`, `r3-count-claude-run`, `r3-count-sam-run`, `r3-count-vlm-run`, `r3-e2e-knowledge-profile`, `r3-gen-8gb-e2e-correction`, `r3-gen-8gb-e2e-gemini.g3`, `r3-gen-8gb-e2e-gemini`, `r3-gen-8gb-e2e-reference`, `r3-gen-8gb-e2e`, `r3-gen-8gb`, `r3-ocr-o4-paddle-ocr`, `r3-ocr-o4-paddle-spotting`, `r3-ocr-o4-qwen`, `r3-ocr-o4-surya`, `r3-ocr-o4-vlm`, `zz-2bdec-v1-think`, `-v2-cap768`, `-v3-reppen`, `-v4-temp` (all `.local.yaml`). The other 140 stop earlier on pre-existing refusals unrelated to this merge (123 legacy `requirement_planner.qwen_provider`, 14 `policy.preservation_mode`, 2 legacy root `generation`, 1 `vision` role descriptors) and may also miss `scaling` behind them (first error only). Per decision 366 migration also needs the B1 keys for DINO/embedding local profiles and the R3-NAME-IDENTITY keys (`retrieval.name_numerals`, `acceptance.identity_without_reference`, `acceptance.quoted_identity_exempt`).
+
+**Findings (report only, nothing redesigned):**
+
+- **F-S1 (P2, `reasoned` from code): OCR charges a different GPU budget than decision 373.**
+  - `ocr_settings.py:295` `worker_vram_cap_bytes` = `gpu_vram_budget_bytes[gpu] // workers_per_gpu` (the budget is a per-GPU total split across workers), and `ocr_worker_core.py:121-123` admits a worker on `free >= cap + reserve`.
+  - Decision 373 and `claim_from_resources` (`resource_admission.py:167`) read `gpu_vram_budget_bytes` as per worker process: `workers_per_gpu x (budget + reserve)`. Same key, two meanings.
+  - Impact: `ocr-surya-h200` has `workers_per_gpu: 2`, budget 40 GiB, reserve 4 GiB. OCR caps each worker at 20 GiB (2 x 20 = 40 GiB in total); a 373 claim is 2 x (40 + 4) = 88 GiB. Wiring OCR into the shared ledger would over-claim by 2x on that profile, or mis-cap its workers, until one reading is chosen. (`ocr-paddle-h200` not read for this figure.)
+  - Pinned by `test_ocr_settings.py:230-233`. No OCR test fails; no test covers the 373 formula for OCR.
+  - Minimal fix, a PM decision: either OCR switches to per-worker budget (cap = budget, admission `workers_per_gpu x (budget + reserve)`, H200 values halved or doubled in the profile) or the 373 reading is amended for OCR.
+- **F-S2 (P3): OCR keeps the old `gpu_sharing` key** (`ocr.gpu_sharing`, `GpuSharingSettings`, e.g. `ocr-surya-h200.example.yaml:48`), not the B1 `gpu_lease` block with `gpu_sharing_view`; its `le=3600` lease timeout ceiling is the same B2-removal item as for the other unmigrated services.
+- **F-S3 (P3): the H200 OCR profiles say "replicas add capacity" but commit `max_replicas: 1`** (PM Q1 value). A stateless OCR service accepts more via the shared validator; raising it is a profile edit.
+- **F-S4 (info): OCR worker admission is per process at load (`mem_get_info`), not through `admit_free` / `claim_from_resources`.** The shared admission functions have no OCR caller.
+- Docs: `implementation-notes.md` has no OCR-sync entry; the PM adds it at integration (Docs once, decision 113).
+
+Scratch `.tmp/sync/` deleted after the report (logs summarised above).
+
 ## AUTO PROGRESS 2026-10-15T22:13:31+07:00 (PreCompact, trigger=auto)
 Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
 - git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources):

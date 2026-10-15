@@ -1,5 +1,5 @@
 {
-  "schema": "r3-e2e-generation-plan/1",
+  "schema": "r3-e2e-generation-plan/2",
   "registered_set": "R3-E2E registered set (60 prompts); reference-concept cases cite registered case ids and copy the registered prompt verbatim",
   "output_root": "runs/r3-e2e-8gb-reference",
   "job_deadline_seconds": 3600,
@@ -15,7 +15,9 @@
       "n": 2,
       "generator_id": null,
       "seed": null,
-      "allow_cloud": null
+      "allow_cloud": null,
+      "aspect_ratio": null,
+      "size": null
     },
     {
       "case_id": "e2e-042",
@@ -23,7 +25,9 @@
       "n": 2,
       "generator_id": null,
       "seed": null,
-      "allow_cloud": null
+      "allow_cloud": null,
+      "aspect_ratio": null,
+      "size": null
     },
     {
       "case_id": "e2e-044",
@@ -31,7 +35,9 @@
       "n": 2,
       "generator_id": null,
       "seed": null,
-      "allow_cloud": null
+      "allow_cloud": null,
+      "aspect_ratio": null,
+      "size": null
     }
   ]
 }

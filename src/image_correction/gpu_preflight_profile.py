@@ -39,7 +39,7 @@ PROFILE_DIRECTORIES: Final = frozenset({"configs"})
 OUTPUT_DIRECTORIES: Final = frozenset({"runs"})
 RUNTIME_PROFILE_DIRECTORIES: Final = frozenset({"configs"})
 
-ArtifactGroup = Literal["sam3", "editor_local", "vlm_qwen_gguf"]
+ArtifactGroup = Literal["sam3", "editor_local", "vlm_qwen_gguf", "ocr_reader"]
 ArtifactCheck = Literal["full", "size_and_manifest"]
 SmiRequirement = Literal["required", "optional"]
 

@@ -1865,6 +1865,21 @@ generation_pipeline:
         measured_binding_sha256: null
         parallel_calls: 1
         seconds_per_call: null
+      # R3-REQUEST-V2 (Q3, PM decision pending user review): the aspect ratios a request may
+      # name and the exact size each is served as, inside client.request bounds and, while the
+      # batch is measured, not above request.size in pixels; default_aspect_ratio serves a
+      # request that names neither aspect_ratio nor size. Keys are quoted (YAML 1.1 reads 1:1
+      # as a number).
+      output_geometry:
+        default_aspect_ratio: "1:1"
+        aspect_sizes:
+          "1:1": 1024x1024
+          "4:3": 1152x864
+          "3:4": 864x1152
+          "3:2": 1152x768
+          "2:3": 768x1152
+          "16:9": 1280x720
+          "9:16": 720x1280
       # R-245: the generator's own tokenizer measures the prompt budget (no byte estimate).
       prompt_budget:
         rule: flux2_klein_4b_chat
@@ -1950,6 +1965,18 @@ generation_pipeline:
         measured_binding_sha256: null
         parallel_calls: 1
         seconds_per_call: null
+      # R3-REQUEST-V2 (Q3, PM decision pending user review): as for flux2-klein, at the
+      # Qwen-Image geometry multiple of 32.
+      output_geometry:
+        default_aspect_ratio: "1:1"
+        aspect_sizes:
+          "1:1": 1024x1024
+          "4:3": 1024x768
+          "3:4": 768x1024
+          "3:2": 960x640
+          "2:3": 640x960
+          "16:9": 1024x576
+          "9:16": 576x1024
       # R-245: the generator's own tokenizer measures the prompt budget (no byte estimate).
       prompt_budget:
         rule: qwen_image21_raw
@@ -1974,6 +2001,7 @@ generation_pipeline:
       [latin, han, cyrillic, greek, arabic, hebrew, devanagari, bengali, tamil, thai,
       malayalam, telugu, gujarati, kannada, georgian, ethiopic, khmer, sinhala, lao, myanmar,
       armenian, gurmukhi]
+    name_numerals: record_match
     knowledge: null
     # R3-REF-VERIFY (R-250): the configured VLM checks each retrieved reference against the
     # original request and drops a conflicting or off-concept one (not a cap); a check that
@@ -2003,6 +2031,8 @@ generation_pipeline:
     dino: null  # null, or the DINO client block (see configs/dev.yaml for its fields)
     max_identity_references_per_call: 4
     max_identity_extra_calls: 1
+    identity_without_reference: cap
+    quoted_identity_exempt: true
 policy:
   allow_cloud: true
   allow_pose_change: true

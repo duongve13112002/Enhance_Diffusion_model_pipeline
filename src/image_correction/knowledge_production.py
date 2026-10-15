@@ -61,6 +61,7 @@ from image_correction.knowledge_auto_bundles import (
     BlobVerifier,
     NormalizedKeyword,
     SnapshotAuthorization,
+    auto_bundle_request_sha256,
     build_auto_reference_bundle,
     may_send_to_cloud,
     normalize_auto_bundle_request,
@@ -1103,23 +1104,7 @@ class ConcreteKnowledgeProductionService:
             )
         except AutoBundleError as error:
             raise _auto_api_error(error) from None
-        request_sha256 = _canonical_sha256(
-            {
-                "principal_id": principal_id,
-                "request_version": request.request_version,
-                "job_id": request.job_id,
-                "ledger_sha256": request.ledger_sha256,
-                "destination": request.destination,
-                "keywords": [
-                    {
-                        "requirement_id": keyword.requirement_id,
-                        "query_text": keyword.query_text,
-                        "facets": [list(facet) for facet in keyword.facets],
-                    }
-                    for keyword in keywords
-                ],
-            }
-        )
+        request_sha256 = auto_bundle_request_sha256(principal_id, request, keywords)
         operation_key = _canonical_sha256(
             {
                 "principal_id": principal_id,
