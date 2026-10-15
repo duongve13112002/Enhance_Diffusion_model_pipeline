@@ -59,6 +59,8 @@ from .store import (
     load_real_concepts,
     parse_jsonl,
     resolve_root,
+    screen_mock_base,
+    screen_queries,
     sha256_bytes,
     store_root,
     validate_base,
@@ -161,25 +163,36 @@ def _load_base(
 def command_import_base(arguments: argparse.Namespace) -> dict[str, Any]:
     root = resolve_root(arguments.project_root)
     gemini_out = inside(root, arguments.gemini_out)
-    rows = convert_gemini_base(gemini_out, author=arguments.author)
     real = load_real_concepts(
         inside(root, arguments.real_database),
         max_bytes=arguments.infor_max_bytes,
         max_description_characters=arguments.infor_max_description_characters,
     )
-    concepts = validate_base(rows, real)
+    screened = screen_mock_base(
+        convert_gemini_base(gemini_out, author=arguments.author),
+        (concept.concept_id for concept in real),
+    )
+    concepts = validate_base(screened.rows, real)
     target = inside(root, store_root(root) / "base" / arguments.base_id, base=store_root(root))
     sources = {path.name: _file_sha256(path) for path in sorted(gemini_out.glob("*.jsonl"))}
     manifest = write_bound(
         target,
         CONCEPTS_NAME,
-        rows,
-        {"base_id": arguments.base_id, "author": arguments.author, "source_sha256": sources},
+        screened.rows,
+        {
+            "base_id": arguments.base_id,
+            "author": arguments.author,
+            "source_sha256": sources,
+            "excluded": screened.excluded,
+            "id_resolution": screened.resolved,
+        },
     )
     return {
         "base": str(target),
-        "mock_concepts": len(rows),
+        "mock_concepts": len(screened.rows),
         "all_concepts": len(concepts),
+        "excluded": screened.excluded,
+        "id_resolution": screened.resolved,
         "sha256": manifest["sha256"],
     }
 
@@ -188,21 +201,31 @@ def command_import_queries(arguments: argparse.Namespace) -> dict[str, Any]:
     root = resolve_root(arguments.project_root)
     concepts, base_manifest = _load_base(arguments, root)
     gemini_out = inside(root, arguments.gemini_out)
-    rows = convert_gemini_queries(gemini_out)
-    queries = validate_queries(rows, concepts)
+    screened = screen_queries(
+        convert_gemini_queries(gemini_out), (concept.concept_id for concept in concepts)
+    )
+    queries = validate_queries(screened.rows, concepts)
     target = inside(root, store_root(root) / "queries" / arguments.set_id, base=store_root(root))
     sources = {path.name: _file_sha256(path) for path in sorted(gemini_out.glob("*.jsonl"))}
     manifest = write_bound(
         target,
         QUERIES_NAME,
-        rows,
+        screened.rows,
         {
             "set_id": arguments.set_id,
             "base_sha256": base_manifest["sha256"],
             "source_sha256": sources,
+            "excluded": screened.excluded,
+            "id_resolution": screened.resolved,
         },
     )
-    return {"queries": str(target), "count": len(queries), "sha256": manifest["sha256"]}
+    return {
+        "queries": str(target),
+        "count": len(queries),
+        "excluded": screened.excluded,
+        "id_resolution": screened.resolved,
+        "sha256": manifest["sha256"],
+    }
 
 
 def command_split(arguments: argparse.Namespace) -> dict[str, Any]:
@@ -774,7 +797,8 @@ def build_parser() -> argparse.ArgumentParser:
     _base_arguments(embed)
     embed.add_argument("--profile", type=Path, required=True)
     embed.add_argument("--base", type=Path, required=True)
-    embed.add_argument("--queries", type=Path, action="append", required=True)
+    # Optional: a base can be embedded before its queries exist; the cache fills only gaps.
+    embed.add_argument("--queries", type=Path, action="append", default=[])
     embed.add_argument("--vectors-root", type=Path, required=True)
     embed.set_defaults(handler=command_embed)
 

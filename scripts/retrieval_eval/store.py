@@ -282,6 +282,98 @@ def convert_gemini_base(gemini_out: Path, *, author: str) -> list[dict[str, Any]
     return rows
 
 
+@dataclass(frozen=True)
+class Screened:
+    """Import rows that survived the PM id rules, the excluded records and the id map."""
+
+    rows: list[dict[str, Any]]
+    excluded: list[dict[str, str]]
+    resolved: dict[str, str]
+
+
+def matching_ids(value: str, known: Iterable[str]) -> list[str]:
+    """Every known id equal to ``value`` ignoring case (ids are ASCII by ``ID_PATTERN``)."""
+
+    folded = value.casefold()
+    return sorted(item for item in known if item.casefold() == folded)
+
+
+def screen_mock_base(rows: Sequence[Mapping[str, Any]], real_ids: Iterable[str]) -> Screened:
+    """PM rules for a Gemini base (source files stay unedited).
+
+    A slug equal to a real id, ignoring case, is excluded as ``collides_with_real_id``:
+    a case-variant slug would make the case-insensitive resolution below ambiguous.
+    ``neighbour_of`` resolves to the one real id equal to it ignoring case; no match or
+    several matches exclude the record.
+    """
+
+    real = sorted(set(real_ids))
+    kept: list[dict[str, Any]] = []
+    excluded: list[dict[str, str]] = []
+    resolved: dict[str, str] = {}
+    for row in rows:
+        concept_id = row["concept_id"]
+        if matching_ids(concept_id, real):
+            excluded.append({"concept_id": concept_id, "reason": "collides_with_real_id"})
+            continue
+        near = row["neighbour_of"]
+        if near is not None:
+            matches = matching_ids(near, real)
+            if len(matches) != 1:
+                reason = "near_of_unresolved" if not matches else "near_of_ambiguous"
+                excluded.append({"concept_id": concept_id, "reason": reason, "near_of": near})
+                continue
+            if matches[0] != near:
+                resolved[near] = matches[0]
+            row = {**row, "neighbour_of": matches[0]}
+        kept.append(dict(row))
+    return Screened(rows=kept, excluded=excluded, resolved=resolved)
+
+
+def screen_queries(rows: Sequence[Mapping[str, Any]], concept_ids: Iterable[str]) -> Screened:
+    """The same rule for every concept id field of a query, against the base ids.
+
+    A label resolves to the one base id equal to it ignoring case; a label with no match
+    or several matches excludes the query. Malformed fields pass through unchanged so
+    ``validate_queries`` refuses them.
+    """
+
+    known = sorted(set(concept_ids))
+    kept: list[dict[str, Any]] = []
+    excluded: list[dict[str, str]] = []
+    resolved: dict[str, str] = {}
+    for row in rows:
+        updated = dict(row)
+        refusal: dict[str, str] | None = None
+        changed: dict[str, str] = {}
+        for key in ("gold", "optional", "forbid", "about"):
+            labels = row.get(key)
+            if not isinstance(labels, list):
+                continue
+            mapped: list[Any] = []
+            for label in labels:
+                if not isinstance(label, str):
+                    mapped.append(label)
+                    continue
+                matches = matching_ids(label, known)
+                if len(matches) != 1:
+                    reason = "unresolved_concept_id" if not matches else "ambiguous_concept_id"
+                    refusal = {"query_id": str(row.get("query_id")), "reason": reason, key: label}
+                    break
+                if matches[0] != label:
+                    changed[label] = matches[0]
+                mapped.append(matches[0])
+            if refusal is not None:
+                break
+            updated[key] = mapped
+        if refusal is None:
+            kept.append(updated)
+            resolved.update(changed)
+        else:
+            excluded.append(refusal)
+    return Screened(rows=kept, excluded=excluded, resolved=resolved)
+
+
 def convert_gemini_queries(gemini_out: Path) -> list[dict[str, Any]]:
     """The Gemini query files in spec order, NFC text; labels are checked at load time."""
 

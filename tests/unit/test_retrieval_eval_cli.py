@@ -397,6 +397,30 @@ def test_cached_vectors_refuse_zero_truncated_and_non_finite_files(project_tmp: 
     assert read_vector(root, identity, "t") == (1.0, 0.0, 0.0)
 
 
+def test_embed_without_queries_fills_documents_then_queries_fill_only_the_gap(
+    workspace: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    argv = [
+        "embed",
+        *workspace["common"],
+        "--profile",
+        str(workspace["profile"]),
+        "--base",
+        str(workspace["base"]),
+        "--vectors-root",
+        str(workspace["vectors"]),
+    ]
+    capsys.readouterr()
+    assert cli.main(argv) == 0
+    first = json.loads(capsys.readouterr().out)
+    assert first["query_texts"] == 0 and first["embedded"]["query"] == 0
+    assert first["embedded"]["document"] == first["document_texts"] > 0
+    assert _embed(workspace) == 0
+    second = json.loads(capsys.readouterr().out)
+    assert second["embedded"] == {"query": second["query_texts"], "document": 0}
+    assert second["query_texts"] > 0
+
+
 def test_embed_refuses_more_than_one_device(
     workspace: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -462,6 +486,55 @@ def test_leak_check_writes_matches(workspace: dict[str, Any]) -> None:
         {"source": "pho_bo:visual", "ngram": "bat pho bo"},
         {"source": "pho_bo:visual", "ngram": "mot bat pho"},
     ]
+
+
+def _gemini(slug: str, group: str, near_of: str | None) -> dict[str, Any]:
+    return {
+        "slug": slug,
+        "keyword": slug.replace("_", " "),
+        "description": "x",
+        "group": group,
+        "near_of": near_of,
+        "why_distinct": None if near_of is None else "different dish",
+    }
+
+
+def test_import_applies_the_pm_id_rules_and_records_them_in_the_manifests(
+    workspace: dict[str, Any], project_tmp: Path
+) -> None:
+    out = project_tmp / "rules"
+    write_jsonl(out / "near.jsonl", [_gemini("bun_rieu", "near_neighbour", "PHO_BO")])
+    write_jsonl(out / "cultural.jsonl", [_gemini("cau_vang", "cultural", None)])
+    write_jsonl(out / "generic.jsonl", [_gemini("blue_kite", "generic", None)])
+    common = workspace["common"]
+    argv = ["import-base", *common, "--gemini-out", str(out), "--author", "t", "--base-id", "b3"]
+    assert cli.main(argv) == 0
+    base = store_root(project_tmp) / "base" / "b3"
+    manifest = json.loads((base / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["excluded"] == [{"concept_id": "cau_vang", "reason": "collides_with_real_id"}]
+    assert manifest["id_resolution"] == {"PHO_BO": "pho_bo"}
+    rows = [json.loads(line) for line in (base / "concepts.jsonl").read_text("utf-8").splitlines()]
+    assert [(row["concept_id"], row["neighbour_of"]) for row in rows] == [
+        ("bun_rieu", "pho_bo"),
+        ("blue_kite", None),
+    ]
+    queries_out = project_tmp / "rules-queries"
+    write_jsonl(
+        queries_out / "positives_real.jsonl",
+        [query_row("q1", "Cầu Vàng", gold=("Cau_Vang",), slice_name="positives_real")],
+    )
+    write_jsonl(queries_out / "positives_mock.jsonl", [query_row("q2", "x", gold=("nope",))])
+    for name in ("multi_concept.jsonl", "negation.jsonl", "negatives.jsonl"):
+        write_jsonl(queries_out / name, [])
+    argv = ["import-queries", *common, "--base", str(base), "--gemini-out", str(queries_out)]
+    assert cli.main([*argv, "--set-id", "s3"]) == 0
+    target = store_root(project_tmp) / "queries" / "s3"
+    manifest = json.loads((target / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["excluded"] == [
+        {"query_id": "q2", "reason": "unresolved_concept_id", "gold": "nope"}
+    ]
+    assert manifest["id_resolution"] == {"Cau_Vang": "cau_vang"} and manifest["lines"] == 1
+    assert json.loads((target / "queries.jsonl").read_text("utf-8"))["gold"] == ["cau_vang"]
 
 
 def test_import_base_refuses_a_collision_with_a_real_keyword(

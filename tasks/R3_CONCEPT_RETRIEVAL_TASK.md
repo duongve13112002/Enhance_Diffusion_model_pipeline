@@ -254,3 +254,45 @@ Loader refuses a manifest hash mismatch, duplicate ids, unknown gold ids, gold/f
       - `cultural.jsonl` line 2, slug `ao_tu_than`: same id and keyword as the real concept `ao_tu_than`;
       - `near.jsonl` lines 44-57: `near_of: vinh_ha_long`, but the real folder id is `Vinh_ha_long` (ids are case-sensitive), so the import reports an unknown neighbour.
     - Blocked, waiting on the PM: (1) corrected Gemini files, or a PM rule for these records, before the import and the two embeddings; (2) a runtime profile under the canonical `configs/` that carries the `concept_cards` role, for the live `generate`. Then: card embed/accept/plan.
+14. PM answers (batch 2 accepted and committed by the PM as `b9bb8782`; 2026-10-15).
+    - PM import rules, in `store.screen_mock_base` / `store.screen_queries`, wired into `import-base` / `import-queries`; manifests carry `excluded` and `id_resolution`.
+      - A slug equal to a real id, ignoring case, is excluded as `collides_with_real_id`. The PM said "equals"; the case-insensitive form is stricter, because a case-variant slug would make the next rule ambiguous.
+      - `near_of` resolves to the one real id equal to it ignoring case. No match is `near_of_unresolved` and several matches are `near_of_ambiguous`; either excludes the record.
+      - Query labels (`gold`/`optional`/`forbid`/`about`) resolve against all base ids the same way. No match is `unresolved_concept_id` and several are `ambiguous_concept_id`; either excludes the query. Only kept queries add to the map.
+    - `embed --queries` is now optional, so a base embeds before its queries; the cache fills only the gaps.
+    - Tests:
+      - store: collision, near_of resolution, ambiguous, query screen, and a Hypothesis invariant (unique case-insensitive match kept, else excluded);
+      - CLI: rules end to end, with manifests;
+      - CLI: embed without queries, then only queries.
+      - 57 passed (store and CLI files); ruff format "4 files already formatted", ruff check clean, mypy "Success: no issues found in 4 source files".
+    - Import `mock-g1` done: 499 mock plus 16 real gives 515 concepts. Excluded: `ao_tu_than` (collides_with_real_id). `id_resolution` is `{vinh_ha_long: Vinh_ha_long}`. Concepts sha256 `d0da6ca7…911261`.
+    - Runtime profile: `load_runtime_settings` reads one YAML file (`config.py:10611-10620`, `approved_directories={"configs"}`, no include). Instead of a dev.yaml copy, the ignored `configs/evaluation/r3-concept-cards-runtime-8gb.local.yaml` (Write tool) composes three sources:
+      - the `vlm-llamacpp.example.yaml` shape;
+      - the 8 GB `vision`/`vlm.providers` blocks plus `roles.concept_cards`, with offline model_setup;
+      - the `claude-vlm.example.yaml` claude block: everything off, 2026-10 credit USD 100.
+    - Card profile: the ignored `configs/evaluation/r3-concept-cards.local.yaml` is the same block as the branch example.
+    - Both profiles load through the real loaders; `doctor` and `qwen-bootstrap` (no download) report ok.
+    - Embeddings of mock-g1 (CPU live, documents only, 515 each):
+      - Qwen in 400.9 s: document identity `a1aa9ced…db673`, query identity `4153d130…7f85a`.
+      - Gemma (`.venv-embedding-gemma2`) in 112.9 s: document identity `5c8d4130…548ad`, query identity `2bfecf55…ecd60`.
+    - Round-2 mutants (scratch copy, focused tests): 7/7 killed. Targets: casefold match, ambiguous near_of, collision, the query resolution record, the label rewrite, the resolved update, and `embed --queries` being optional.
+    - Live `generate`, `--card-set-id local-q1` (GPU live, RTX 5070 Laptop 8 GB, baseline 0 MiB):
+      - 16 concepts: 15 parsed, 1 failed. `banh_bot_loc` was refused by the strict parser (`parse:invalid_response`, no valid response); its WebP was sent as PNG.
+      - 51.6 s; peak board VRAM 2500 MiB. Teardown: VRAM 0 MiB, port 8080 free.
+      - Model: Qwen3.5-2B UD-Q2_K_XL, revision `f6d5376b…`; llama.cpp runtime revision `91f6a6cf…`.
+      - `responses.jsonl` sha256 `9378a54c…e201`.
+    - Card quality (finding, not a gate): several non-Vietnamese names are wrong or copied.
+      - Wrong: ja `下見` for Ha Long; zh `中国人民解放军` for the Vietnamese army badge; `日本最高建筑` / `한국 최고 건물` for Landmark 81.
+      - Copied: most cards repeat the Vietnamese name in every language.
+      - Empty: `luc_quan_xuan_he_nu` has no names at all.
+      - `accept` (collision and self-retrieval) plus the Haiku escalation exist for exactly this.
+    - Card `embed` (Qwen CPU): base vectors were reused from the cache; 54 card names embedded in 3.9 s.
+    - `accept --accepted-id a1`: 8 of 16 cards accepted. 34 names rejected: 26 `self_retrieval_not_rank_1` and 8 `folded_collision`. Accepted sha256 `c4034c78…bdab`.
+      - 7 cards failed with `language_without_name` (ja ×3, en, zh, vi ×2); `banh_bot_loc` failed with `no_valid_response`.
+    - **Haiku plan `p1`: paid run pending user permission** (decisions 365/367).
+      - Plan file: `runs/retrieval-eval/cards/local-q1/accepted/a1/plans/p1/haiku-plan.json`. No API call was made.
+      - Inputs: the 8 failed real concepts, ordered real-first by seed; each call sends the concept's database images, prompt `CONCEPT_CARD_V01`, 1 attempt per call and max_output_tokens 8192.
+      - The ledger already held 39 calls on 2026-10-15 (Asia/Ho_Chi_Minh, all purposes), so only 1 call fits today. Planned 1 (`luc_quan_da_chien_nu`, worst case USD 0.004909); the other 7 are deferred as `cloud_budget_exhausted`.
+      - On a day with room, all 8 calls fit the cap of 25 per run: about USD 0.039 worst case against the 2026-10 credit of USD 100.
+      - The plan is day-bound: re-run `plan-escalation` on the day of the run.
+    - Tune queries: `.tmp/agy-work/tuneq-g/out/` holds only `positives_real.jsonl`, so the set is incomplete and not imported. Waiting for Gemini to deliver; then `import-queries`, query embed and the mock-g1 baseline.

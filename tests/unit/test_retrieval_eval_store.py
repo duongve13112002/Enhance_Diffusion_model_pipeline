@@ -12,6 +12,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 
 from scripts.retrieval_eval.store import (
     CONCEPTS_NAME,
@@ -26,6 +28,8 @@ from scripts.retrieval_eval.store import (
     load_real_concepts,
     parse_jsonl,
     read_bound,
+    screen_mock_base,
+    screen_queries,
     store_root,
     validate_base,
     validate_queries,
@@ -281,6 +285,93 @@ def test_queries_round_trip_and_duplicate_groups(project_tmp: Path) -> None:
     assert [query.query_id for query in queries] == ["q1", "q2", "q3"]
     assert queries[2].none and manifest["lines"] == 3
     assert duplicate_text_groups(queries) == [["q1", "q2"]]
+
+
+def _near(slug: str, near_of: str | None, category: str = "near_neighbour") -> dict[str, Any]:
+    return _mock(concept_id=slug, keyword=slug, category=category, neighbour_of=near_of)
+
+
+def test_mock_base_screen_excludes_real_id_collisions_and_resolves_near_of() -> None:
+    rows = [
+        _near("pho_bo", None, "vn_cultural"),
+        _near("PHO_BO", None, "generic"),
+        _near("bun_bo", "Pho_Bo"),
+        _near("pho_ga", "pho_bo"),
+        _near("pho_cuon", "missing"),
+        _near("red_bicycle", None, "generic"),
+    ]
+    screened = screen_mock_base(rows, ["pho_bo", "cau_vang"])
+    assert screened.excluded == [
+        {"concept_id": "pho_bo", "reason": "collides_with_real_id"},
+        {"concept_id": "PHO_BO", "reason": "collides_with_real_id"},
+        {"concept_id": "pho_cuon", "reason": "near_of_unresolved", "near_of": "missing"},
+    ]
+    assert screened.resolved == {"Pho_Bo": "pho_bo"}
+    by_id = {row["concept_id"]: row for row in screened.rows}
+    assert list(by_id) == ["bun_bo", "pho_ga", "red_bicycle"]
+    assert by_id["bun_bo"]["neighbour_of"] == by_id["pho_ga"]["neighbour_of"] == "pho_bo"
+    assert rows[2]["neighbour_of"] == "Pho_Bo"
+
+
+def test_mock_base_screen_refuses_an_ambiguous_near_of() -> None:
+    screened = screen_mock_base([_near("bun_bo", "pho_bo")], ["Pho_bo", "pho_BO"])
+    assert screened.rows == [] and screened.resolved == {}
+    assert screened.excluded == [
+        {"concept_id": "bun_bo", "reason": "near_of_ambiguous", "near_of": "pho_bo"}
+    ]
+
+
+def test_query_screen_resolves_every_label_field_or_excludes_the_query() -> None:
+    known = ["Vinh_ha_long", "pho_bo", "non_la", "Non_la"]
+    rows = [
+        {**query_row("q1", "a", gold=("vinh_ha_long",), forbid=("PHO_BO",)), "about": ["pho_bo"]},
+        query_row("q2", "b", gold=("pho_bo",), optional=("VINH_HA_LONG", "missing")),
+        query_row("q3", "c", forbid=("non_la",)),
+        {**query_row("q4", "d"), "gold": "pho_bo", "about": [7]},
+    ]
+    screened = screen_queries(rows, known)
+    assert screened.excluded == [
+        {"query_id": "q2", "reason": "unresolved_concept_id", "optional": "missing"},
+        {"query_id": "q3", "reason": "ambiguous_concept_id", "forbid": "non_la"},
+    ]
+    # q2's resolution is not recorded: only kept queries contribute to the map.
+    assert screened.resolved == {"vinh_ha_long": "Vinh_ha_long", "PHO_BO": "pho_bo"}
+    first, malformed = screened.rows
+    assert (first["gold"], first["forbid"], first["about"]) == (
+        ["Vinh_ha_long"],
+        ["pho_bo"],
+        ["pho_bo"],
+    )
+    assert (malformed["gold"], malformed["about"]) == ("pho_bo", [7])
+    assert rows[0]["gold"] == ["vinh_ha_long"]
+
+
+ASCII_ID = st.from_regex(r"[A-Za-z0-9][A-Za-z0-9_]{0,8}", fullmatch=True)
+
+
+@given(
+    known=st.lists(ASCII_ID, min_size=1, max_size=6, unique=True),
+    labels=st.lists(st.tuples(st.integers(0, 5), st.booleans()), min_size=1, max_size=6),
+    stray=ASCII_ID,
+)
+def test_query_screen_keeps_only_unique_case_insensitive_matches(
+    known: list[str], labels: list[tuple[int, bool]], stray: str
+) -> None:
+    gold = [
+        stray if index >= len(known) else (known[index].swapcase() if swap else known[index])
+        for index, swap in labels
+    ]
+    screened = screen_queries([{**query_row("q", "t"), "gold": gold}], known)
+    folds = [item.casefold() for item in known]
+    unique = all(folds.count(label.casefold()) == 1 for label in gold)
+    assert len(screened.rows) == int(unique) and len(screened.excluded) == int(not unique)
+    if unique:
+        kept = screened.rows[0]["gold"]
+        assert all(item in known for item in kept)
+        assert [item.casefold() for item in kept] == [label.casefold() for label in gold]
+        assert all(known_id in known for known_id in screened.resolved.values())
+    else:
+        assert screened.resolved == {}
 
 
 def test_paths_outside_the_root_or_store_are_refused(project_tmp: Path) -> None:
