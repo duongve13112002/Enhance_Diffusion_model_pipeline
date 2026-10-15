@@ -1,30 +1,39 @@
-"""R3-NAME-IDENTITY fix round 2: a dropped separator never leaves a numeral boundary ambiguous.
+"""R3-NAME-IDENTITY fix rounds 2 and 3: a dropped separator never leaves a numeral boundary
+ambiguous, because the key carries the boundary.
 
 Fail-closed invariant under test (F6, the F2 bug class): ``name-key-v1`` drops spaces and
 hyphens, so a Roman numeral that gives a letter to the previous word, or takes one from it
-("Hari II" and "Har III"), keeps the same compact text. A key is never produced for the grown
-reading: a Roman numeral token whose boundary could sit one character elsewhere and read as
-another well-formed Roman numeral (any size, Roman letters I V X L C D M adjacent) has no key,
-so of two boundary-shifted texts at most one is keyed. A worded numeral that another number
-word overlaps ("Fourteen" is "Four Teen") is not keyed by the prompt side, which alone holds
-the number-word table.
+("Hari II" and "Har III"), once kept the same compact text. Round 3 writes every numeral piece
+(a digit run, a whole token that is a Roman numeral of the gate's range, a whole cardinal
+number word) between two ``NUMERAL_MARK`` characters, so the key fixes the numeral pieces of
+its text: ``hari|ii|`` and ``har|iii|`` differ, and a glued tail ("HariII", "Levi") is a plain
+name token. The knowledge service finds the key in the marked compact form of its query.
 
-The Roman oracle below parses and renders numerals by value; it shares nothing with the
-module's regular expression.
+The oracles below classify tokens by value and by their own tables; they share no regular
+expression with the module.
 
 Labelled doubles only; nothing here is live inference or a live knowledge service.
 """
 
 from __future__ import annotations
 
+import itertools
 from typing import Any
 
 import pytest
-from hypothesis import given
+from hypothesis import assume, given
 from hypothesis import strategies as st
 
-from image_correction.generation_keywords import _CARDINAL_KEYS
-from image_correction.knowledge_name_match import name_key, number_word_overlap
+from image_correction.generation_keyword_gate import _ROMAN
+from image_correction.knowledge_name_match import (
+    MAX_NAME_KEY_CHARACTERS,
+    NUMERAL_MARK,
+    compact_name_text,
+    is_name_key,
+    name_key,
+)
+from image_correction.knowledge_text_projection import fold_lexical_text
+from image_correction.number_words import CARDINAL_WORDS, VIETNAMESE_CARDINALS
 from tests.unit.auto_reference_doubles import Ref
 from tests.unit.test_generation_name_identity import _prose_set
 from tests.unit.test_generation_retrieval import Service, _client, _keyword_set, _retrieve
@@ -83,179 +92,350 @@ def test_the_roman_oracle_matches_known_values() -> None:
     ]
 
 
-@pytest.mark.parametrize(
-    "text",
-    [
-        # The reviewed collisions: the grown reading is refused.
-        "Hari II",
-        "Hal IV",
-        "Hali V",
-        "Basil II",
-        "Alexanderv I",
-        "Louisx IV",
-        "Henry V Iron",
-        # Roman letters beyond the gate's range on the name side (D + III, M + III, C + IV).
-        "Richard III",
-        "William III",
-        "Edward VII",
-        "Marc IV",
-        "Adam II",
-        "Eric XIV",
-        # Mirrored and hyphenated spellings, and a mark on the adjacent letter.
-        "Hari-II",
-        "Hari  II",
-        "Hari - II",
-        "Haŕi II",
-    ],
-)
-def test_an_ambiguous_roman_boundary_gives_no_key(text: str) -> None:
-    assert name_key(text) is None
+_GATE_ROMANS = {_render(number) for number in range(1, 90)}
+_NUMBER_KEYS = {fold_lexical_text(word) for word in CARDINAL_WORDS | VIETNAMESE_CARDINALS}
+
+
+def _oracle_numerals(text: str) -> list[str]:
+    """The numeral pieces of ASCII ``text`` by the written rules, with no module code."""
+
+    found: list[str] = []
+    for token in text.lower().replace("-", " ").split():
+        if token in _GATE_ROMANS or token in CARDINAL_WORDS:
+            found.append(token)
+            continue
+        found.extend(
+            "".join(group)
+            for is_digit, group in itertools.groupby(token, key=str.isdigit)
+            if is_digit
+        )
+    return found
 
 
 @pytest.mark.parametrize(
     ("text", "key"),
     [
-        ("Har III", "hariii"),
-        ("Basi LII", "basilii"),
-        ("Henry VI Ron", "henryviron"),
-        ("Alexander VI", "alexandervi"),
-        ("Pius XI", "piusxi"),
-        ("Louis XIV", "louisxiv"),
-        ("Henry VIII", "henryviii"),
-        ("Henry III", "henryiii"),
-        ("Elizabeth II", "elizabethii"),
-        # A trailing word that cannot extend the numeral keeps the key.
-        ("Henry VIII Crown", "henryviiicrown"),
-        ("Henry VIII Dog", "henryviiidog"),
-        ("Henry VIII Lion", "henryviiilion"),
-        ("Henry VIII Tower", "henryviiitower"),
+        # The reviewed collisions now carry their boundary.
+        ("Hari II", "hari|ii|"),
+        ("Har III", "har|iii|"),
+        ("Hal IV", "hal|iv|"),
+        ("Hali V", "hali|v|"),
+        ("Basil II", "basil|ii|"),
+        ("Basi LII", "basi|lii|"),
+        ("Alexanderv I", "alexanderv|i|"),
+        ("Louisx IV", "louisx|iv|"),
+        ("Henry V Iron", "henry|v|iron"),
+        ("Henry VI Ron", "henry|vi|ron"),
+        # Names the shift guard of round 2 refused keep their keys (decision 380).
+        ("Richard III", "richard|iii|"),
+        ("William II", "william|ii|"),
+        ("Edward VII", "edward|vii|"),
+        ("Michael VIII", "michael|viii|"),
+        ("Marc IV", "marc|iv|"),
+        ("Adam II", "adam|ii|"),
+        ("Eric XIV", "eric|xiv|"),
+        ("Paul VI", "paul|vi|"),
+        # The same spellings through a hyphen, spaces or a removed mark.
+        ("Hari-II", "hari|ii|"),
+        ("Hari  II", "hari|ii|"),
+        ("Hari - II", "hari|ii|"),
+        ("Haŕi II", "hari|ii|"),
+        # A numeral beside a name that cannot extend it, and a larger numeral is a name piece.
+        ("Henry VIII Crown", "henry|viii|crown"),
+        ("Alexander VI", "alexander|vi|"),
+        ("Louis XIV", "louis|xiv|"),
+        ("Mar CIV", "marciv"),
+        ("Richar DIII", "richardiii"),
         ("Leonardo Di Caprio", "leonardodicaprio"),
         ("J D Salinger", "jdsalinger"),
+        # Digits keep the same key glued to a letter or after any separator.
+        ("Landmark 81", "landmark|81|"),
+        ("landmark81", "landmark|81|"),
+        ("Land mark-81", "landmark|81|"),
+        ("A1 B2", "a|1|b|2|"),
+        # Two adjacent numerals stay apart from one joined numeral.
+        ("Zed 5 Hall", "zed|5|hall"),
     ],
 )
-def test_a_roman_boundary_no_other_numeral_can_use_keeps_its_key(text: str, key: str) -> None:
+def test_the_key_writes_the_numeral_boundary(text: str, key: str) -> None:
     assert name_key(text) == key
 
 
 @pytest.mark.parametrize(
-    ("grown", "shrunk"),
+    ("glued", "separated"),
     [
-        ("Hari II", "Har III"),
-        ("Har III", "Hari II"),
-        ("Hal IV", "Hali V"),
-        ("Basil II", "Basi LII"),
-        ("Henry V Iron", "Henry VI Ron"),
-        ("Marc IV", "Mar CIV"),
-        ("Richard III", "Richar DIII"),
+        ("HariII", "Hari II"),
+        ("Hariii", "Har III"),
+        ("Levi", "Le VI"),
+        ("Taxi", "Ta XI"),
+        ("Alexi", "Ale XI"),
+        ("HenryVIII", "Henry VIII"),
+        ("Henryviii", "Henry VIII"),
+        ("Apollofourteen", "Apollo Fourteen"),
+        ("Apollofour Teen", "Apollo Four Teen"),
+        ("Harixx", "Hari XX"),
+        ("Har IXX", "Hari XX"),
+        ("Fourteen", "Four Teen"),
+        ("Sixty", "Six Ty"),
+        ("Unove", "Su Nove"),
+        ("Calle Tres", "Calle Tre S"),
     ],
 )
-def test_two_boundary_shifted_texts_never_both_have_a_key(grown: str, shrunk: str) -> None:
-    assert name_key(grown) is None or name_key(shrunk) is None
+def test_a_glued_or_resplit_spelling_never_shares_the_key_of_a_separated_numeral(
+    glued: str, separated: str
+) -> None:
+    left, right = name_key(glued), name_key(separated)
+    assert left is not None and right is not None and left != right
 
 
-def test_the_shrunk_reading_keeps_the_only_key_of_a_shifted_pair() -> None:
-    assert name_key("Hari II") is None and name_key("Har III") == "hariii"
-    assert name_key("Basil II") is None and name_key("Basi LII") == "basilii"
-    assert name_key("Marc IV") is None and name_key("Mar CIV") == "marciv"
+@pytest.mark.parametrize(
+    ("glued", "mark"),
+    [("HariII", False), ("Levi", False), ("HenryVIII", False), ("Henry VIII", True)],
+)
+def test_a_glued_roman_tail_is_a_plain_name_token(glued: str, mark: bool) -> None:
+    assert (NUMERAL_MARK in (name_key(glued) or "")) is mark
 
 
-_NAME_LETTERS = st.sampled_from(list("hairlvxcdmbse"))
-_SEPARATORS = st.sampled_from([" ", "-", "  ", " - "])
-_CONTEXT = st.sampled_from(["", "Sir ", "King "])
-_TAIL = st.sampled_from(["", " Tower", " Hall"])
+@pytest.mark.parametrize(
+    ("text", "key"),
+    [
+        ("Apollo Fourteen", "apollo|fourteen|"),
+        ("Apollo Four Teen", "apollo|four|teen"),
+        ("Route Sixty Six", "route|sixty||six|"),
+        ("Su Nove", "su|nove|"),
+        ("S Uno Ve", "s|uno|ve"),
+        ("Calle Tres", "calle|tres|"),
+        ("Apollo Eleven", "apollo|eleven|"),
+        ("Henry Eight", "henry|eight|"),
+        ("Toa Bốn", "toa|bon|"),
+        ("Seven Eleven", "|seven||eleven|"),
+    ],
+)
+def test_a_worded_numeral_is_a_whole_token_between_marks(text: str, key: str) -> None:
+    assert name_key(text) == key
+
+
+def test_the_digit_rules_of_round_one_stay() -> None:
+    for text in ("Route 1-10", "Area 5-1", "Boeing 7 47", "Louis X IV", "Henry V III", "Route 1 V"):
+        assert name_key(text) is None
+    assert name_key("Route 110") == "route|110|" != name_key("Route 11 0")
+
+
+def test_the_roman_pattern_is_the_gates_range() -> None:
+    letters = "ivxl"
+    for size in range(1, 7):
+        for chars in itertools.product(letters, repeat=size):
+            word = "".join(chars)
+            marked = NUMERAL_MARK in (name_key(f"Zed {word}") or "")
+            if len(word) == 1:
+                assert marked == (word in _GATE_ROMANS)
+            else:
+                assert marked == (_ROMAN.fullmatch(word) is not None)
+                assert marked == (word in _GATE_ROMANS)
+
+
+def test_every_cardinal_number_word_is_marked_and_no_ordinal_is() -> None:
+    for word in sorted(_NUMBER_KEYS):
+        key = name_key(f"Zed {word}")
+        assert key == f"zed|{word}|", word
+    for ordinal in ("fifth", "second", "first", "eerste", "nhì"):
+        assert NUMERAL_MARK not in (name_key(f"Zed {ordinal}") or "")
+
+
+def test_the_key_and_the_query_text_share_the_marks() -> None:
+    assert compact_name_text("a statue of Henry VIII") == "astatueof" + "henry|viii|"
+    assert compact_name_text("Henry VIII crown") == "henry|viii|crown"
+    assert compact_name_text("Zed 81") == "zed|81|"
+    henry, hari, hariii = name_key("Henry VIII"), name_key("Hari II"), name_key("Hariii")
+    assert henry is not None and hari is not None and hariii is not None
+    for query in (
+        "portrait of Henry VIII, king",
+        "Henry VIII.",
+        "(Henry VIII)",
+        "Henry VIII's crown",
+        "“Henry VIII”",
+        "Henry-VIII",
+    ):
+        assert henry in compact_name_text(query), query
+    # Punctuation ends a word but never joins two: a key is not found across it.
+    assert henry not in compact_name_text("Henry, VIII")
+    assert hari not in compact_name_text("Har III.")
+    assert hariii in compact_name_text("Hariii.")
+    assert NUMERAL_MARK not in compact_name_text("HariII.")
+
+
+@pytest.mark.parametrize(
+    ("key", "valid"),
+    [
+        ("hari|ii|", True),
+        ("hariii", True),
+        ("|fourteen|a", True),
+        ("landmark|81|", True),
+        ("hari|ii", False),  # an unclosed numeral
+        ("ha|ri|", False),  # a name piece between marks
+        ("|0|l", True),  # the key of "0L"; "0 l" has none, so no re-keying test
+        ("x|5|", True),
+        ("a|1||eleven|", True),
+        ("a|1||2|", False),  # two adjacent numeral tokens have no key
+        ("a|i||v|", False),
+        ("a1", False),  # a digit run outside marks
+        ("|81|", False),  # no letter
+        ("|ii|", True),  # a Roman numeral is letters, as a bare "XI" was in round one
+        ("Hari|ii|", False),  # not folded
+        ("hari||ii|", False),
+        ("hari ii", False),
+        ("", False),
+        ("|", False),
+    ],
+)
+def test_is_name_key_accepts_only_what_name_key_writes(key: str, valid: bool) -> None:
+    assert is_name_key(key) is valid
+
+
+@pytest.mark.parametrize(
+    "text", ["0L", "5X", "X5", "Model X5", "Boeing 7X7", "A1 B2", "Henry VIII Eight"]
+)
+def test_every_written_key_is_a_shape_the_service_accepts(text: str) -> None:
+    key = name_key(text)
+    assert key is not None and is_name_key(key)
+
+
+def test_is_name_key_refuses_a_non_string() -> None:
+    assert is_name_key(3) is False  # type: ignore[arg-type]
+
+
+def test_a_key_longer_than_the_bound_is_no_key() -> None:
+    assert name_key("a " + " ".join(["bb"] * 70)) is not None
+    assert name_key("a " + " ".join(["bb 1"] * 100)) is None
+    assert len(name_key("ab " + "1 " * 20 + "ab") or "") <= MAX_NAME_KEY_CHARACTERS
+
+
+_NAMES = ["har", "hari", "hal", "hali", "basi", "basil", "le", "levi", "teen", "lex", "iron"]
+_NAMES += ["ron", "mar", "marc", "civ", "ha", "xa", "ed", "su", "tre", "ty", "nove", "uno"]
+_ROMANS = sorted(_GATE_ROMANS)
+_WORDS = ["four", "fourteen", "six", "sixty", "eleven", "one", "tres", "nove"]
+_DIGIT_TOKENS = ["5", "81", "110"]
+_TOKENS = st.sampled_from([*_NAMES, *_ROMANS, *_WORDS, *_DIGIT_TOKENS])
+_JOINERS = st.sampled_from([" ", "-", "  ", " - ", ""])
+_CASES = st.sampled_from(["lower", "upper", "title"])
+
+
+def _case(token: str, how: str) -> str:
+    return {"lower": token.lower(), "upper": token.upper(), "title": token.title()}[how]
+
+
+@given(tokens=st.lists(_TOKENS, min_size=1, max_size=5), joiner=_JOINERS, case=_CASES)
+def test_every_written_key_is_a_shape_the_service_accepts_property(
+    tokens: list[str], joiner: str, case: str
+) -> None:
+    key = name_key(joiner.join(_case(token, case) for token in tokens))
+    if key is not None:
+        assert is_name_key(key)
 
 
 @given(
-    left=st.text(_NAME_LETTERS, min_size=1, max_size=5),
-    number=st.integers(2, 3999),
-    cut=st.integers(1, 8),
-    separator=_SEPARATORS,
-    head=_CONTEXT,
-    tail=_TAIL,
+    tokens=st.lists(_TOKENS, min_size=1, max_size=5),
+    first=st.lists(_JOINERS, min_size=5, max_size=5),
+    second=st.lists(_JOINERS, min_size=5, max_size=5),
+    case=_CASES,
 )
-def test_a_numeral_taking_letters_from_the_name_never_shares_a_key_property(
-    left: str, number: int, cut: int, separator: str, head: str, tail: str
+def test_one_token_list_with_other_separators_keeps_its_numerals_property(
+    tokens: list[str], first: list[str], second: list[str], case: str
 ) -> None:
-    """P = ``left | N`` and Q = ``left + N[:k] | N[k:]`` compact alike; at most one is keyed."""
+    """Texts that share a key have the same numeral pieces, whatever the separators."""
+
+    def render(joiners: list[str]) -> str:
+        return "".join(
+            _case(token, case) + (joiners[index] if index < len(tokens) - 1 else "")
+            for index, token in enumerate(tokens)
+        )
+
+    left, right = render(first), render(second)
+    key_left, key_right = name_key(left), name_key(right)
+    if key_left is not None and key_left == key_right:
+        assert _oracle_numerals(left) == _oracle_numerals(right)
+
+
+@given(
+    tokens=st.lists(_TOKENS, min_size=2, max_size=5),
+    index=st.integers(0, 3),
+    amount=st.integers(1, 6),
+    toward_left=st.booleans(),
+    separator=st.sampled_from([" ", "-", " - "]),
+    case=_CASES,
+)
+def test_a_boundary_shift_never_shares_a_key_with_other_numerals_property(
+    tokens: list[str], index: int, amount: int, toward_left: bool, separator: str, case: str
+) -> None:
+    """Moving characters across one boundary ("Har III" to "Hari II") changes the key."""
+
+    index %= len(tokens) - 1
+    before, after = tokens[index], tokens[index + 1]
+    if toward_left:
+        amount %= len(after)
+        assume(amount)
+        moved = [before + after[:amount], after[amount:]]
+    else:
+        amount %= len(before)
+        assume(amount)
+        moved = [before[:-amount], before[-amount:] + after]
+    shifted = [*tokens[:index], *moved, *tokens[index + 2 :]]
+    left = separator.join(_case(token, case) for token in tokens)
+    right = separator.join(_case(token, case) for token in shifted)
+    key_left, key_right = name_key(left), name_key(right)
+    if key_left is not None and key_left == key_right:
+        assert _oracle_numerals(left) == _oracle_numerals(right)
+
+
+@given(
+    left=st.text(st.sampled_from(list("hairlvxcdmbse")), min_size=1, max_size=5),
+    number=st.integers(2, 89),
+    cut=st.integers(1, 8),
+    separator=st.sampled_from([" ", "-", "  ", " - "]),
+)
+def test_a_numeral_taking_letters_from_the_name_has_another_key_property(
+    left: str, number: int, cut: int, separator: str
+) -> None:
+    """P = ``left | N`` and Q = ``left + N[:k] | N[k:]`` compact alike; their keys differ."""
 
     numeral = _render(number)
     size = cut % len(numeral)
-    if size == 0 or _value(numeral[size:]) is None:
-        return
-    first = f"{head}{left}{separator}{numeral.upper()}{tail}"
-    second = f"{head}{left}{numeral[:size]}{separator}{numeral[size:].upper()}{tail}"
-    assert not (name_key(first) and name_key(second))
+    assume(size > 0)
+    assert _value(numeral) == number
+    first = name_key(f"{left}{separator}{numeral.upper()}")
+    second = name_key(f"{left}{numeral[:size]}{separator}{numeral[size:].upper()}")
+    assume(first is not None and second is not None)
+    assert first != second
 
 
 @given(
-    right=st.text(_NAME_LETTERS, min_size=1, max_size=5),
-    number=st.integers(1, 3999),
-    cut=st.integers(1, 8),
-    separator=_SEPARATORS,
-    head=_CONTEXT,
+    token=st.text(st.sampled_from(list("habsre")), min_size=1, max_size=4),
+    number=st.integers(1, 89),
+    case=_CASES,
 )
-def test_a_numeral_giving_letters_to_the_name_never_shares_a_key_property(
-    right: str, number: int, cut: int, separator: str, head: str
+def test_a_glued_roman_tail_never_produces_a_numeral_token_property(
+    token: str, number: int, case: str
 ) -> None:
-    """P = ``N | right`` and Q = ``N + right[:k] | right[k:]`` compact alike; at most one."""
-
-    size = cut % len(right)
-    if size == 0 or _value(_render(number) + right[:size]) is None:
-        return
-    numeral = _render(number)
-    first = f"{head}Za {numeral.upper()}{separator}{right}"
-    second = f"{head}Za {(numeral + right[:size]).upper()}{separator}{right[size:]}"
-    assert not (name_key(first) and name_key(second))
+    assume(token not in _NUMBER_KEYS)
+    glued = _case(token + _render(number), case)
+    assume(glued.lower() not in _NUMBER_KEYS and glued.lower() not in _GATE_ROMANS)
+    key = name_key(glued)
+    assert key == glued.lower() and NUMERAL_MARK not in key
+    separated = name_key(f"{_case(token, case)} {_case(_render(number), case)}")
+    assert separated == f"{token}|{_render(number)}|" and separated != key
 
 
-# Worded numerals: the prompt side refuses a number word that another one overlaps.
-
-
-@pytest.mark.parametrize(
-    "text",
-    [
-        "Apollo Fourteen",  # Four Teen
-        "Apollo Eighteen",
-        "Apollo Seventeen",
-        "Apollo Nineteen",
-        "Apollo Sixteen",
-        "Route Sixty",
-        "Route Seventy",
-        "Route Ninety",
-        "Route Sixty Six",
-        "Su Nove",  # "uno" straddles the name and the numeral
-        "Calle Tres",  # "tre" inside "tres"
-    ],
+@given(
+    token=st.text(st.sampled_from(list("habsre")), min_size=1, max_size=4),
+    word=st.sampled_from(_WORDS),
 )
-def test_a_number_word_another_one_overlaps_is_ambiguous(text: str) -> None:
-    assert number_word_overlap(text, _CARDINAL_KEYS)
-
-
-@pytest.mark.parametrize(
-    "text",
-    [
-        "Apollo Eleven",
-        "Apollo Thirteen",
-        "Henry Eight",
-        "Ocean Twelve",
-        "Seven Eleven",  # two number words side by side do not overlap
-        "Tour Eiffel",
-        "Landmark",
-        "Toa Bon",
-    ],
-)
-def test_a_number_word_nothing_overlaps_is_not_ambiguous(text: str) -> None:
-    assert not number_word_overlap(text, _CARDINAL_KEYS)
-
-
-def test_number_word_overlap_reads_the_words_it_is_given() -> None:
-    assert number_word_overlap("Apollo Fourteen", frozenset({"four", "fourteen"}))
-    assert not number_word_overlap("Apollo Fourteen", frozenset({"fourteen"}))
-    assert not number_word_overlap("Apollo Fourteen", frozenset({"four"}))  # no numeral token
-    assert not number_word_overlap("Apollo Fourteen", frozenset())
-    assert not number_word_overlap("Apollo Fourteen", frozenset({""}))
-    with pytest.raises(TypeError):
-        number_word_overlap(3, frozenset({"four"}))  # type: ignore[arg-type]
+def test_a_glued_number_word_never_produces_a_numeral_token_property(token: str, word: str) -> None:
+    assume(token not in _NUMBER_KEYS)
+    glued = token + word
+    assume(glued not in _NUMBER_KEYS)
+    key = name_key(glued)
+    assert key == glued and NUMERAL_MARK not in key
+    assert name_key(f"{token} {word}") == f"{token}|{word}|"
 
 
 def _name(text: str, **updates: Any) -> Any:
@@ -263,30 +443,26 @@ def _name(text: str, **updates: Any) -> Any:
 
 
 @pytest.mark.parametrize(
-    "text", ["Apollo Fourteen", "Apollo Eighteen", "Route Sixty", "Hari II", "Richard III"]
-)
-def test_an_ambiguous_numeral_name_is_text_only_and_capped(text: str) -> None:
-    keyword_set = _name(text)
-    assert not keyword_set.requested and keyword_set.cap_reasons
-    assert all(item.name_key is None and not item.waived_numbers for item in keyword_set.keywords)
-
-
-@pytest.mark.parametrize(
     ("text", "key"),
     [
-        ("Apollo Eleven", "apolloeleven"),
-        ("Henry Eight", "henryeight"),
-        ("Har III", "hariii"),
+        ("Hari II", "hari|ii|"),
+        ("Richard III", "richard|iii|"),
+        ("William II", "william|ii|"),
+        ("Edward VII", "edward|vii|"),
+        ("Michael VIII", "michael|viii|"),
+        ("Apollo Eleven", "apollo|eleven|"),
+        ("Apollo Fourteen", "apollo|fourteen|"),
+        ("Har III", "har|iii|"),
     ],
 )
-def test_an_unambiguous_numeral_name_stays_a_keyed_request(text: str, key: str) -> None:
+def test_a_numeral_name_is_a_keyed_request(text: str, key: str) -> None:
     keyword_set = _name(text)
     (item,) = keyword_set.keywords
     assert item.status == "request" and item.name_key == key
     assert keyword_set.cap_reasons == ()
 
 
-def test_the_refuse_mode_is_not_touched_by_the_boundary_guards() -> None:
+def test_the_refuse_mode_is_not_touched_by_the_boundary_key() -> None:
     (item,) = _name("Hari II", name_numerals="refuse").keywords
     assert (item.status, item.name_key) == ("request", None)
 
@@ -302,18 +478,42 @@ def _retrieved(entity: str, labels: tuple[str, ...]) -> tuple[Any, Service]:
     ("prompt", "label"),
     [
         ("Har III", "Hari II"),  # the reviewed wrong reference: Hari II sent for Har III
-        ("Basi LII", "Basil II"),
         ("Hari II", "Har III"),
+        ("Basi LII", "Basil II"),
+        ("Basil II", "Basi LII"),
+        ("Hal IV", "Hali V"),
+        ("Richard III", "Richar DIII"),
+        ("Henry VIII", "HenryVIII"),
+        ("Hari II", "HariII"),
+        ("Le VI", "Levi"),
+        ("Apollo Fourteen", "Apollo Four Teen"),
+        ("Hari XX", "Har IXX"),
     ],
 )
-def test_a_boundary_shifted_label_never_sends_its_reference(prompt: str, label: str) -> None:
+def test_a_label_with_another_numeral_boundary_never_sends_its_reference(
+    prompt: str, label: str
+) -> None:
     outcome, _ = _retrieved(prompt, (label,))
     assert outcome.bundle.references == ()
     assert outcome.bundle.cap_reasons == ("query_unsupported",)
 
 
-def test_the_same_spelling_still_sends_the_reference() -> None:
-    outcome, service = _retrieved("Har III", ("Har III",))
+@pytest.mark.parametrize(
+    "name",
+    [
+        "Har III",
+        "Hari II",
+        "Edward VII",
+        "William II",
+        "Richard III",
+        "Michael VIII",
+        "Paul VI",
+        "Apollo Fourteen",
+        "Apollo Eleven",
+    ],
+)
+def test_the_same_spelling_still_sends_the_reference_on_the_echo(name: str) -> None:
+    outcome, service = _retrieved(name, (name.upper(),))
     assert [item.record_id for item in outcome.bundle.references] == ["ref-1"]
     assert outcome.bundle.cap_reasons == ()
-    assert service.built.bundle.keywords[0].name_key == "hariii"
+    assert service.built.bundle.keywords[0].name_key == name_key(name)

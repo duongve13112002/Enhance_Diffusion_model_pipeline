@@ -70,7 +70,7 @@ from image_correction.knowledge_name_match import (
     NameMatchError,
     compact_name_text,
     concept_name_keys,
-    name_key,
+    is_name_key,
 )
 from image_correction.knowledge_text_projection import (
     LexicalColumn,
@@ -636,9 +636,9 @@ def normalize_auto_bundle_request(
             facets[facet.name] = value
         key = keyword.name_key
         if key is not None:
-            # A key is a ``name-key-v1`` fixpoint and names text of its own query, so a
+            # A key is a ``name-key-v1`` key (``is_name_key``) and names text of its own query, so a
             # client can never ask for a name its keyword does not hold.
-            if name_key(key) != key:
+            if not is_name_key(key):
                 raise AutoBundleError(
                     422,
                     "name_key_invalid",

@@ -98,17 +98,17 @@ def test_a_separator_between_digits_gives_no_key(text: str) -> None:
 @pytest.mark.parametrize(
     ("text", "key"),
     [
-        ("Route 110", "route110"),
-        ("Area 51", "area51"),
-        ("Boeing 747", "boeing747"),
-        ("Highway 110", "highway110"),
-        ("Route-110", "route110"),
-        ("Land mark 81", "landmark81"),  # a letter-letter separator is dropped on purpose
-        ("A1 B2", "a1b2"),  # the digit sequence (1, 2) is kept
-        ("Henry VIII", "henryviii"),
-        ("Louis XIV", "louisxiv"),
-        ("Elizabeth II", "elizabethii"),
-        ("Apollo Eleven", "apolloeleven"),
+        ("Route 110", "route|110|"),
+        ("Area 51", "area|51|"),
+        ("Boeing 747", "boeing|747|"),
+        ("Highway 110", "highway|110|"),
+        ("Route-110", "route|110|"),
+        ("Land mark 81", "landmark|81|"),  # a letter-letter separator is dropped on purpose
+        ("A1 B2", "a|1|b|2|"),  # the digit sequence (1, 2) is kept
+        ("Henry VIII", "henry|viii|"),
+        ("Louis XIV", "louis|xiv|"),
+        ("Elizabeth II", "elizabeth|ii|"),
+        ("Apollo Eleven", "apollo|eleven|"),
         ("Landmark", "landmark"),
     ],
 )
@@ -175,11 +175,11 @@ def _name(text: str, *, identity: bool = True, **updates: Any) -> Any:
 @pytest.mark.parametrize(
     ("text", "key", "words"),
     [
-        ("Henry VIII", "henryviii", {"viii"}),
-        ("Louis XIV", "louisxiv", {"xiv"}),
-        ("Elizabeth II", "elizabethii", {"ii"}),
-        ("Apollo Eleven", "apolloeleven", {"eleven"}),
-        ("henry VIII", "henryviii", {"viii"}),
+        ("Henry VIII", "henry|viii|", {"viii"}),
+        ("Louis XIV", "louis|xiv|", {"xiv"}),
+        ("Elizabeth II", "elizabeth|ii|", {"ii"}),
+        ("Apollo Eleven", "apollo|eleven|", {"eleven"}),
+        ("henry VIII", "henry|viii|", {"viii"}),
     ],
 )
 @pytest.mark.parametrize("identity", [True, False])
@@ -205,7 +205,7 @@ def test_a_name_numeral_inside_a_sentence_keeps_its_key() -> None:
     )
     assert [(item.query, item.name_key) for item in keyword_set.requested] == [
         ("portrait", None),
-        ("henry viii", "henryviii"),
+        ("henry viii", "henry|viii|"),
     ]
 
 
@@ -288,10 +288,10 @@ def test_unicode_roman_numeral_code_points_are_never_names(code_point: int) -> N
     ],
 )
 def test_mixed_scripts_and_lookalikes_never_form_the_latin_key(text: str) -> None:
-    assert name_key(text) != "henryviii"
+    assert name_key(text) != "henry|viii|"
     for identity in (True, False):
         keyword_set = _name(text, identity=identity)
-        assert all(item.name_key != "henryviii" for item in keyword_set.keywords)
+        assert all(item.name_key != "henry|viii|" for item in keyword_set.keywords)
 
 
 def test_the_kinship_form_is_no_name_and_stays_unkeyed() -> None:
@@ -340,10 +340,10 @@ def test_a_name_key_may_ride_on_waived_number_words() -> None:
             waived_numbers=words,
         )
 
-    assert keyword("henryviii", frozenset({"viii"})).name_key == "henryviii"
+    assert keyword("henry|viii|", frozenset({"viii"})).name_key == "henry|viii|"
     assert keyword(None, frozenset({"viii"})).name_key is None  # the kinship form stays unkeyed
     with pytest.raises(GenerationReferenceError):
-        keyword("henryviii", frozenset())
+        keyword("henry|viii|", frozenset())
     with pytest.raises(GenerationReferenceError):
         _named_keyword("Henry VIII", None, frozenset({"8"}))
 
@@ -362,7 +362,7 @@ def test_an_approved_label_or_alias_sends_the_name_numeral_reference(
     outcome, service = _henry(labels)
     body = json.loads(service.requests[0].content)
     assert body["request_version"] == "auto-bundle-request-v2"
-    assert [item["name_key"] for item in body["keywords"]] == ["henryviii"]
+    assert [item["name_key"] for item in body["keywords"]] == ["henry|viii|"]
     assert [item.record_id for item in outcome.bundle.references] == ["hv-1"]
     assert outcome.bundle.cap_reasons == ()
 
@@ -382,7 +382,7 @@ def test_no_approved_label_with_the_key_is_text_only_and_capped(
 ) -> None:
     outcome, service = _henry(labels, concept_state=state)
     resolution = service.built.bundle.keywords[0]
-    assert resolution.name_key == "henryviii" and resolution.status == "no_match_above_threshold"
+    assert resolution.name_key == "henry|viii|" and resolution.status == "no_match_above_threshold"
     assert outcome.bundle.references == ()
     assert outcome.bundle.cap_reasons == ("query_unsupported",)
 

@@ -396,18 +396,69 @@ No `configurable` literal is left in source and no `defect` was found.
 - *What the next agent must do:* re-review the delta only (the F6 lines above); the PM answers the over-refusal choice (letters `c d m`, boundary-keeping key) and updates the acceptance docs.
 - *What must not be repeated:* the mutant run, the ruff/mypy run and the 1542-test run on these bytes.
 
-## AUTO PROGRESS 2026-10-15T20:53:05+07:00 (PreCompact, trigger=auto)
+## Fix round 3 (decision 336, round 3 of 3, PM decision: keep the token boundary in the key)
+
+### Step 0 (written before code; progress notes in this section survive a context compaction)
+
+- **Version check (PM asked):** `name-key-v1` exists only on this branch (`git grep` of `main` and 20 other branches: 0 hits in src, configs, contracts, docs). `NAME_KEY_VERSION` is referenced nowhere else, and keys are computed per call from the snapshot evidence document, never stored. Decision: keep the string `name-key-v1`; the format is amended in place.
+- **Design (binding for this round):**
+  1. A *piece* is a name piece (letters and marks) or a numeral piece. Numeral pieces: a digit run (split at a letter/digit change inside a token, so `Landmark81` = `Landmark 81`); a whole separator-delimited token that is a well-formed Roman numeral (`HariII` and `Levi` are plain name tokens); a whole token that is a cardinal number word (table moved to the new pure module `number_words.py`, because `knowledge_name_match` cannot import the gate: the gate imports `knowledge_auto_bundles`, which imports it).
+  2. Key = name pieces concatenated (letter-letter separators still dropped: `Land mark` = `Landmark`), each numeral piece written between two `|` markers (`NUMERAL_MARK`, protocol-bound; not a letter, digit, mark or separator, so it cannot occur inside a normalised token). Wrapping both sides, not only between name and numeral, keeps two adjacent numerals and a numeral beside a joined name segment unambiguous (`|i||eleven||v|` against `|i|` + `eleven` as name text + `|v|`).
+  3. Server: fixpoint = `name_key(key.replace('|', ' ')) == key`; containment in the marked compact form of the query (`compact_name_text` now writes the marks, no allowlist).
+  4. Kept from round 1: digit-run integrity and numeral-token adjacency (`Route 1-10`, `Boeing 7 47`, `Louis X IV` stay unkeyed; the PM kept the digit rules). Removed: the Roman-letter shift guard (`_boundary_shiftable`, `_ROMAN_LETTERS` check) and, if the marks close it, `number_word_overlap`.
+
+### Fix round 3 report
+
+**Result.** `name-key-v1` now carries the token boundary; the Roman-letter adjacency refusal is gone. Over-refusal on the same 34 names x 9 numerals (II..XIV) sample as round 2 (306 pairs): **0 unkeyed** (round 2: 131); no two spellings share a key; no glued spelling carries a mark. Edward VII, William II, Richard III and Michael VIII are keyed and match only when the service echoes their own key.
+
+**Invariant (module doc rules 2-3, `knowledge_name_match.py`).** A numeral piece is a gate-range Roman numeral or a cardinal number word *only as a whole separator-or-punctuation-delimited token*, or an ASCII digit run inside any token. The key is the name pieces joined with every numeral piece written between two `NUMERAL_MARK` (`|`) characters, a character no normalised token holds. So the key fixes the numeral pieces of its text: distinct piece sequences never share a key; texts share a key only through letter-letter separators, case, removed marks, or space vs hyphen.
+- Examples: `Hari II` `hari|ii|` != `Har III` `har|iii|` (both keyed); `HariII` `hariii`; `Levi` `levi` != `Le VI` `le|vi|`; `Landmark 81` = `landmark81` = `landmark|81|`; `Apollo Fourteen` `apollo|fourteen|` != `Apollo Four Teen` `apollo|four|teen`; `Seven Eleven` `|seven||eleven|`.
+- Digit rules of round 1 stay (digit-run integrity, numeral-token adjacency): `Route 1-10`, `Boeing 7 47`, `Louis X IV`, `Route 1 V` stay unkeyed.
+- Service side: `is_name_key` is now a *shape* check (folded; allowlist; balanced marks; digit runs and numerals only between marks; no two adjacent numeral tokens). My first design (re-key the key with `|` read as a space) was wrong: `0L` has the key `|0|l`, but `0 l` has none (digit beside the Roman letter L), so the service would have refused a key the client legitimately sent. Found by the `explore` Hypothesis profile; fixed, pinned (`0L`, `5X`, `X5`, `Boeing 7X7`) and covered by a property over the token alphabet. Containment uses `compact_name_text`, which writes the same marks with no allowlist. The echo binding is equality only.
+- Found while testing: punctuation must end a word on the query side, or "Henry VIII." and "(Henry VIII)" would hide the numeral and the key would not be found. `compact_name_text` splits tokens into word runs (letters, marks, digits) and other runs; the other runs stay unmarked text, so a key never matches across punctuation ("Henry, VIII" does not hold `henry|viii|`). A key itself holds no punctuation.
+
+**Version check.** No stored record uses `name-key-v1` (nothing persists keys; they are derived per call from the frozen evidence document; `NAME_KEY_VERSION` appears in `src` only at its definition and export). The string is kept; no bump.
+
+**Removed.** `_ROMAN_LETTERS`, `_boundary_shiftable`, the shift checks; `number_word_overlap`, `cardinal_number_words`, `_CARDINAL_KEYS` and the extraction drop (no remaining collision: "Fourteen" is one token and `|fourteen|` != `|four|teen`). The cardinal tables moved verbatim to the new pure module `number_words.py` because `knowledge_name_match` cannot import the gate (cycle through `knowledge_auto_bundles`); the gate imports them back.
+
+**Round-2 residuals.** (1) "Levi" vs "Le VI": closed (`levi` vs `le|vi|`). (2) "Har IXX" vs "Hari XX": closed (IXX is no numeral, `harixx` vs `hari|xx|`). (3) "Four Teen" vs "Fourteen": closed (`|four|teen` vs `|fourteen|`). Pinned in `test_a_glued_or_resplit_spelling_never_shares_the_key_of_a_separated_numeral` and end to end (`Hari XX` with label `Har IXX` sends nothing and caps `query_unsupported`).
+
+**Residual I found (nonblocking, fail-closed).** Roman numerals above LXXXIX in a label (`Ferdinand XC`) are plain name pieces, as in the gate; the prompt side cannot waive them either, so they never produce a keyed request. Number words outside the gate's tables are plain name text.
+
+**Tests** (`test_generation_name_boundaries.py`, rewritten for the marker; 131 tests; the 340 of round 1 are unchanged apart from fixture keys):
+- Pins: 34 keys incl. every round-2 refused name now keyed ("Hari II" != "Har III", Edward VII, William II, Richard III, Michael VIII, Marc IV, ...); 15 glued or re-split spellings that must differ; glued tails carry no mark; 10 worded numerals; digit rules of round 1; Roman pattern equals the gate's `_ROMAN` on all `ivxl` strings of length 1-6; every cardinal word is marked and no ordinal is; query-side marks and punctuation; 19 `is_name_key` shapes; written keys pass `is_name_key`.
+- Hypothesis (independent value-based Roman oracle, no module regex): one token list with other separators keeps its numeral pieces; a boundary shift across one separator never shares a key with other numerals; a numeral taking letters from the name has another key; **a glued Roman tail never produces a numeral token**; a glued number word never produces one; every written key passes `is_name_key` (also in `test_generation_name_identity.py`).
+- End to end against the real builder: 8 numeral names are keyed requests with no cap; 11 label/prompt pairs with another boundary send no reference and cap `query_unsupported`; 9 same spellings send the reference on the echo; `refuse` mode unchanged.
+
+**Targeted mutants (decision 110; scratch copy, 3 name files, one worker, `-x`).** 9 of 9 killed: marks off; opening mark only; glued Roman tail read as a numeral; number words off; digit split off; punctuation does not end a word; Roman range widened to any `ivxl` run; numeral adjacency off; `is_name_key` without the balanced-marks test.
+
+**Checks (final bytes, one run each).**
+- `ruff format --check`, `ruff check` (8 files): clean. `mypy` (`MYPYPATH=src`): 0 errors in the changed files; 193 errors in 12 untouched files, as in round 1. `eol_check`: clean.
+- pytest through the limiter, the 14 files of round 2: **1597 passed in 58.74s**; the `explore` Hypothesis profile on the three name files once: passed after the `is_name_key` fix.
+- `not_run`: full suite (CI is canonical), `test_generation_pipeline*` files (no changed path), live knowledge service, GPU and paid calls, GitHub Actions.
+
+**Configuration audit delta:** none. No new user choice; `name_numerals` (`record_match` | `refuse`) unchanged. Literals (changed path): `NUMERAL_MARK` protocol-bound; `_ROMAN_NUMERAL` safety-bound (mirror of the gate's `_ROMAN`, parity test); `number_words` tables safety-bound (moved, not changed); `_DIGIT_OR_REST`, `_word_char` safety-bound; no `configurable` or `defect` literal.
+
+**PM decisions pending user review.** (a) Punctuation ends a word on the query side only (needed for "Henry VIII."). (b) Version string kept at `name-key-v1`. (c) A bare Roman or worded name (`XI`, `Seven Eleven`) stays keyable, as a bare `XI` was in round 1. Docs at acceptance: the `docs/retrieval.md` name-numeral section needs the marker format and the closed residuals; the module doc is current.
+
+**Handoff.**
+- *Current status:* fix round 3 complete in the worktree; nothing committed (no git writes).
+- *What was already done:* `number_words.py` (new), `knowledge_name_match.py`, `generation_keyword_gate.py`, `generation_keywords.py`, `knowledge_auto_bundles.py`, the three name test files, this section; scratch `.tmp/r3-name-identity-fix3/` deleted.
+- *What the next agent must do:* review the delta only (the lines named above); the PM commits and updates the acceptance docs.
+- *What must not be repeated:* the mutant run, the ruff/mypy run and the 1597-test run on these bytes.
+
+## AUTO PROGRESS 2026-10-15T21:38:34+07:00 (PreCompact, trigger=auto)
 Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
 - git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-name-identity):
   - `## r3-name-identity-20261015`
   - `M src/image_correction/generation_keyword_gate.py`
   - `M src/image_correction/generation_keywords.py`
-  - `M src/image_correction/generation_references.py`
-  - `M src/image_correction/generation_retrieval.py`
+  - `M src/image_correction/knowledge_auto_bundles.py`
   - `M src/image_correction/knowledge_name_match.py`
   - `M tasks/R3_NAME_IDENTITY_TASK.md`
+  - `M tests/unit/test_generation_name_boundaries.py`
   - `M tests/unit/test_generation_name_identity.py`
-  - `?? tasks/R3_NAME_IDENTITY_REVIEW.md`
-  - `?? tests/unit/test_generation_name_numerals.py`
-- last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-name-identity/.tmp/r3-name-identity-fix1/run_mutants.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-name-identity/tasks/R3_NAME_IDENTITY_TASK.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-name-identity/tests/unit/test_generation_name_numerals.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-name-identity/src/image_correction/generation_retrieval.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-name-identity/src/image_correction/generation_references.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-name-identity/.tmp/r3-name-identity-fix1/probe_json.py`
-- last assistant text: All 10 mutants are killed. Now the wider affected-test run, once.
+  - `M tests/unit/test_generation_name_numerals.py`
+  - `?? src/image_correction/number_words.py`
+- last changed files: `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-name-identity\tests\unit\test_generation_name_boundaries.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-name-identity\src\image_correction\knowledge_name_match.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-name-identity\src\image_correction\generation_keyword_gate.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-name-identity\src\image_correction\number_words.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-name-identity\tasks\R3_NAME_IDENTITY_TASK.md`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-name-identity\.tmp\r3-name-identity-fix2\run_mutants.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-name-identity\src\image_correction\generation_keywords.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-name-identity/.tmp/r3-name-identity-fix1/run_mutants.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-name-identity/tasks/R3_NAME_IDENTITY_TASK.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-name-identity/tests/unit/test_generation_name_numerals.py`
+- last assistant text: Round 3 is in progress: the two older test files have their fixture keys updated. I'm cleaning up a fixpoint assertion I wrote badly, and then I'll rewrite the boundary tests for the marker design.

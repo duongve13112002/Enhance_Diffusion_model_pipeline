@@ -75,6 +75,7 @@ from image_correction.knowledge_auto_bundles import (
 from image_correction.knowledge_name_match import (
     NameMatchError,
     concept_name_keys,
+    is_name_key,
     name_key,
 )
 from image_correction.prompts import PromptEnvelope, PromptFormat
@@ -119,18 +120,18 @@ def _ids(ledger: RequirementLedger, kind: str) -> list[str]:
     "text", ["Landmark 81", "landmark81", "LANDMARK 81", "Landmark-81", "landmark - 81"]
 )
 def test_name_key_folds_case_spaces_and_hyphens(text: str) -> None:
-    assert name_key(text) == "landmark81"
+    assert name_key(text) == "landmark|81|"
 
 
 def test_name_key_folds_d_with_stroke_and_marks() -> None:
-    assert name_key("Đường 9") == "duong9"
-    assert name_key("ĐƯỜNG-9") == "duong9"
+    assert name_key("Đường 9") == "duong|9|"
+    assert name_key("ĐƯỜNG-9") == "duong|9|"
 
 
 def test_eth_never_folds_to_d() -> None:
     # Pre-mortem 1.2: Latin Eth (U+00D0, Icelandic) is a different letter from D with stroke.
     eth, stroke = name_key("Ðuong 9"), name_key("Đuong 9")
-    assert stroke == "duong9" and eth is not None and eth != stroke
+    assert stroke == "duong|9|" and eth is not None and eth != stroke
 
 
 @pytest.mark.parametrize(
@@ -167,13 +168,13 @@ _UNICODE_SEPARATORS = sorted(
 def test_name_key_pins_unicode_spaces_and_dashes(separator: str) -> None:
     # Pre-mortem 1.3: only ASCII space and hyphen are dropped; every other space (Zs), dash
     # (Pd) or zero-width character keeps the key from matching the ASCII label's key.
-    assert name_key(f"Landmark{separator}81") != "landmark81"
+    assert name_key(f"Landmark{separator}81") != "landmark|81|"
 
 
 def test_concept_name_keys_read_only_active_concept_labels_and_aliases() -> None:
     active = Ref("lm-1", concept_labels=("Landmark 81", "Vincom-81", "Bitexco Tower"))
     document = json.dumps({"evidence": [*_concept_evidence(active), {"subject": {"x": 1}}]})
-    assert concept_name_keys(document) == {"landmark81", "vincom81", "bitexcotower"}
+    assert concept_name_keys(document) == {"landmark|81|", "vincom|81|", "bitexcotower"}
     retired = Ref("lm-2", concept_labels=("Landmark 81",), concept_state="withdrawn")
     assert concept_name_keys(json.dumps({"evidence": _concept_evidence(retired)})) == set()
     assert concept_name_keys(json.dumps({"evidence": []})) == set()
@@ -200,7 +201,7 @@ def test_name_key_is_an_ascii_digit_fixpoint_property(text: str) -> None:
     key = name_key(text)
     if key is None:
         return
-    assert name_key(key) == key
+    assert is_name_key(key)
     assert " " not in key and "-" not in key
     digits = [char for char in key if unicodedata.numeric(char, None) is not None]
     assert all(char in "0123456789" for char in digits)
@@ -219,15 +220,15 @@ def test_name_key_is_an_ascii_digit_fixpoint_property(text: str) -> None:
 @pytest.mark.parametrize(
     ("tags", "key", "digits"),
     [
-        (LANDMARK, "landmark81", {"81"}),
-        ("entity:landmark81", "landmark81", {"81"}),
-        ("entity:LANDMARK 81", "landmark81", {"81"}),
-        ("entity:Landmark-81", "landmark81", {"81"}),
-        ("entity:Landmark 081", "landmark081", {"081"}),
-        ("entity:Đường 9", "duong9", {"9"}),
+        (LANDMARK, "landmark|81|", {"81"}),
+        ("entity:landmark81", "landmark|81|", {"81"}),
+        ("entity:LANDMARK 81", "landmark|81|", {"81"}),
+        ("entity:Landmark-81", "landmark|81|", {"81"}),
+        ("entity:Landmark 081", "landmark|081|", {"081"}),
+        ("entity:Đường 9", "duong|9|", {"9"}),
         # Typo or ordinary noun: a candidate only; no approved label matches it, so it caps.
-        ("entity:landmak81", "landmak81", {"81"}),
-        ("entity:dog 2", "dog2", {"2"}),
+        ("entity:landmak81", "landmak|81|", {"81"}),
+        ("entity:dog 2", "dog|2|", {"2"}),
     ],
 )
 def test_a_proven_name_digit_becomes_a_name_keyed_request(
@@ -295,7 +296,7 @@ def test_a_name_beside_a_plain_entity_keeps_both() -> None:
     keyword_set = _keyword_set("entity:girl, entity:Landmark 81")
     assert [(item.query, item.name_key) for item in keyword_set.requested] == [
         ("girl", None),
-        ("landmark 81", "landmark81"),
+        ("landmark 81", "landmark|81|"),
     ]
 
 
@@ -313,7 +314,7 @@ def test_a_name_in_prose_is_lifted() -> None:
     )
     assert [(item.query, item.name_key) for item in keyword_set.requested] == [
         ("bird", None),
-        ("landmark 81", "landmark81"),
+        ("landmark 81", "landmark|81|"),
     ]
 
 
@@ -355,7 +356,7 @@ _NAMED_LANDMARKS = [
 def test_an_identity_naming_exactly_the_entity_confirms_the_name(text: str, items: Any) -> None:
     # B6: planner V14 types a named landmark as an ENTITY plus an IDENTITY on the same span.
     keyword_set = _prose_set(text, items)
-    assert ("landmark 81", "landmark81") in [
+    assert ("landmark 81", "landmark|81|") in [
         (item.query, item.name_key) for item in keyword_set.requested
     ]
     assert _p4(text, items) is True
@@ -447,7 +448,7 @@ def _named_keyword(subject: str, key: str | None, digits: frozenset[str]) -> Gen
 
 def test_a_name_key_and_its_waived_digits_come_together() -> None:
     with pytest.raises(GenerationReferenceError):
-        _named_keyword("Landmark 81", "landmark81", frozenset())
+        _named_keyword("Landmark 81", "landmark|81|", frozenset())
     with pytest.raises(GenerationReferenceError):
         _named_keyword("Landmark 81", None, frozenset({"81"}))
 
@@ -463,7 +464,7 @@ def _allocation(subject: str, *, key: str | None, echo: str | None, labels: tupl
 
 def test_an_echoed_name_match_sends_the_reference_with_the_name_subject() -> None:
     allocation = _allocation(
-        "Landmark 81", key="landmark81", echo="landmark81", labels=("Landmark 81",)
+        "Landmark 81", key="landmark|81|", echo="landmark|81|", labels=("Landmark 81",)
     )
     assert [(item.record_id, item.subject) for item in allocation.references] == [
         ("lm-1", "Landmark 81")
@@ -474,9 +475,9 @@ def test_an_echoed_name_match_sends_the_reference_with_the_name_subject() -> Non
 @pytest.mark.parametrize(
     ("key", "echo", "labels"),
     [
-        ("landmark81", None, ("Landmark 81",)),  # a v1 bundle never proves a name
-        ("landmark81", "landmark81", ("Landmark 72",)),  # service dropped every candidate
-        (None, "landmark81", ("Landmark 81",)),  # an echo the keyword never asked for
+        ("landmark|81|", None, ("Landmark 81",)),  # a v1 bundle never proves a name
+        ("landmark|81|", "landmark|81|", ("Landmark 72",)),  # service dropped every candidate
+        (None, "landmark|81|", ("Landmark 81",)),  # an echo the keyword never asked for
     ],
 )
 def test_a_missing_or_foreign_name_echo_is_no_match_and_caps(
@@ -526,7 +527,7 @@ def test_an_approved_label_or_alias_with_the_name_key_sends_the_reference(
     outcome, service = _landmark(labels)
     body = json.loads(service.requests[0].content)
     assert body["request_version"] == "auto-bundle-request-v2"
-    assert [item["name_key"] for item in body["keywords"]] == ["landmark81"]
+    assert [item["name_key"] for item in body["keywords"]] == ["landmark|81|"]
     bundle = outcome.bundle
     assert [item.record_id for item in bundle.references] == ["lm-1"]
     assert bundle.cap_reasons == ()
@@ -541,7 +542,7 @@ def test_no_approved_label_with_the_key_is_text_only_and_capped(
 ) -> None:
     outcome, service = _landmark(labels, concept_state=state)
     resolution = service.built.bundle.keywords[0]
-    assert resolution.name_key == "landmark81" and resolution.status == "no_match_above_threshold"
+    assert resolution.name_key == "landmark|81|" and resolution.status == "no_match_above_threshold"
     assert {drop.reason for drop in resolution.drops} == {"dropped_name_mismatch"}
     assert outcome.bundle.references == ()
     assert outcome.bundle.cap_reasons == ("query_unsupported",)
@@ -616,7 +617,7 @@ def test_null_and_absent_name_keys_parse_and_digest_alike() -> None:
     v1 = _request({"query": "cat"}, "auto-bundle-request-v1")
     assert _digest(v1) != _digest(absent)
     assert "name_key" not in v1.model_dump_json()
-    named = _request({"query": "Landmark 81", "name_key": "landmark81"})
+    named = _request({"query": "Landmark 81", "name_key": "landmark|81|"})
     assert _digest(named) != _digest(_request({"query": "Landmark 81"}))
 
 
@@ -625,12 +626,12 @@ def test_the_client_request_matches_the_server_digest_rule() -> None:
     request = build_retrieval_request(keyword_set, job_id=JOB_ID)
     reparsed = AutoBundleRequest.model_validate_json(request.model_dump_json())
     assert reparsed == request and _digest(reparsed) == _digest(request)
-    assert [item.name_key for item in request.keywords] == [None, "landmark81"]
+    assert [item.name_key for item in request.keywords] == [None, "landmark|81|"]
 
 
 def test_a_v1_request_with_a_name_key_is_refused() -> None:
     with pytest.raises(ValidationError, match="needs auto-bundle-request-v2"):
-        _request({"query": "Landmark 81", "name_key": "landmark81"}, "auto-bundle-request-v1")
+        _request({"query": "Landmark 81", "name_key": "landmark|81|"}, "auto-bundle-request-v1")
 
 
 @pytest.mark.parametrize(
@@ -638,8 +639,8 @@ def test_a_v1_request_with_a_name_key_is_refused() -> None:
     [
         ("Landmark 81", "Landmark81", "name_key_invalid"),  # not a fixpoint
         ("Landmark 81", "81", "name_key_invalid"),  # no letter
-        ("Landmark 81", "landmark82", "name_key_not_in_query"),
-        ("cat", "landmark81", "name_key_not_in_query"),
+        ("Landmark 81", "landmark|82|", "name_key_not_in_query"),
+        ("cat", "landmark|81|", "name_key_not_in_query"),
     ],
 )
 def test_the_server_refuses_a_name_key_its_query_does_not_hold(

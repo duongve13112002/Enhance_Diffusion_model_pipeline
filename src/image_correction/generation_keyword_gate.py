@@ -98,6 +98,7 @@ from image_correction.generation_index_heads import (
 from image_correction.knowledge_auto_bundles import letter_script_families
 from image_correction.knowledge_unicode import is_default_ignorable, letter_script_family
 from image_correction.language_tables import KeywordGateTables, active_keyword_gate_tables
+from image_correction.number_words import CARDINAL_WORDS, VIETNAMESE_CARDINALS
 
 # Safety-bound allowlist (R3-FIX-282 F2): letter-script families the local embedding
 # tokenizers cover (docs/note/N083). Lexical cue lists exist only for Latin (English,
@@ -339,21 +340,10 @@ _WEAK_NOUNS = _words(
 # ("Final Big Example Two"); a wider reach would over-block unrelated names. After the number
 # the reach is ``head_after``. ``_head_scope`` is the only place that applies them; image and
 # weak nouns also stop at a subject preposition (``Vocabulary.prepositions``).
-# Safety-bound: cardinal number words (skeleton forms) of English and the covered
-# languages; the article-like "one" forms of the other languages are left out. Only these
-# and Roman numerals may be waived by a trusted ledger sense (R-239).
-_CARDINAL_WORDS = _words(
-    "zero one two three four five six seven eight nine ten eleven twelve thirteen",
-    "fourteen fifteen sixteen seventeen eighteen nineteen twenty thirty forty fifty",
-    "sixty seventy eighty ninety hundred thousand million dozen",
-    "uno dos tres cuatro cinco seis siete ocho nueve diez doce veinte cien",
-    "eins zwei drei vier funf sechs sieben acht neun zehn zwolf zwanzig hundert",
-    "deux trois quatre cinq sept huit neuf dix douze vingt",
-    "tre quattro sei sette otto nove dieci dodici venti cento",
-    "dois duas quatro cinco sete oito dez vinte",
-    "twee drie vijf zes zeven negen tien twaalf twintig honderd",
-    "satu dua tiga empat lima enam tujuh delapan sembilan sepuluh",
-)
+# Safety-bound: cardinal number words (skeleton forms): ``number_words.CARDINAL_WORDS``, shared
+# with the ``name-key-v1`` key. Only these and Roman numerals may be waived by a trusted
+# ledger sense (R-239).
+_CARDINAL_WORDS = CARDINAL_WORDS
 # Safety-bound: ordinals (skeleton forms); never waivable, since the ledger has no INDEX
 # kind that could tell an ordinal from an image index (R-239, pre-mortem flaw 3).
 _ORDINAL_WORDS = _words(
@@ -421,24 +411,7 @@ _RUSSIAN_IMAGE = _nfc(
         "рисунках",
     )
 )
-_VIETNAMESE_CARDINALS = _nfc(
-    (
-        "hai",
-        "ba",
-        "bốn",
-        "năm",
-        "sáu",
-        "bảy",
-        "bẩy",
-        "tám",
-        "chín",
-        "mười",
-        "mươi",
-        "trăm",
-        "nghìn",
-        "ngàn",
-    )
-)
+_VIETNAMESE_CARDINALS = VIETNAMESE_CARDINALS
 # "nhì" (second) and the ordinal marker "thứ" are never waivable.
 _VIETNAMESE_NUMBERS = _VIETNAMESE_CARDINALS | _nfc(("nhì", "thứ"))
 _VIETNAMESE_DEIXIS = _nfc(
@@ -1474,17 +1447,6 @@ def number_tokens(text: str) -> tuple[tuple[int, int, str], ...]:
     return tuple(sorted(found))
 
 
-def cardinal_number_words() -> frozenset[str]:
-    """Every cardinal number word the gate may waive, as written in its tables.
-
-    English and the covered languages, plus the Vietnamese cardinals with their marks. A
-    caller that folds names (the ``name-key-v1`` boundary guard of a worded numeral) folds
-    these words the same way.
-    """
-
-    return _CARDINAL_WORDS | _VIETNAMESE_CARDINALS
-
-
 def _plain_word(token: _Token) -> bool:
     """A word that names nothing a reference could point at (no number, noun or deixis)."""
 
@@ -1903,7 +1865,6 @@ __all__ = [
     "KeywordScript",
     "NameDigitWaiver",
     "NumberWaiver",
-    "cardinal_number_words",
     "denial_cue_spans",
     "denial_cues",
     "denial_refusal",
