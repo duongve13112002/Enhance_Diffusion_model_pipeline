@@ -447,6 +447,15 @@ No `configurable` literal is left in source and no `defect` was found.
 - *What the next agent must do:* review the delta only (the lines named above); the PM commits and updates the acceptance docs.
 - *What must not be repeated:* the mutant run, the ruff/mypy run and the 1597-test run on these bytes.
 
+### P3 round (F8, F9; after the ACCEPT delta review)
+
+- **F8 fixed** (`knowledge_name_match.py`): `name_key` now runs the numeral adjacency refusal over pieces as well as tokens (two consecutive numeral pieces that are digit runs or `ivxl` Roman, no name text between), so `Audi A8 L`, `Audi A6 L`, `Model X5 V`, `Galaxy S23 L`, `Windows11 X`, `X 8V` and `x7 - ii` have no key (fail-closed, same as `Route 1 V`). A last guard returns a key only when `is_name_key` accepts it, so the producer can never be looser than the validator. `Audi A8`, `Audi A8 Long`, `Audi A8L` stay keyed.
+- **F9 fixed** (record): `compact_name_text` reads a literal `|` as a separator (like a space), not as dropped text. Reason: it matches how punctuation already ends a word, so `Hari|II` equals `Hari II`; dropping would glue the tail and lose a legitimate numeral. `Hari|II5` no longer holds `hari|ii|`. `name_key` still refuses a `|` in label or entity text. Logged as PM decision pending user review.
+- **Tests** (`test_generation_name_boundaries.py`, now 148 collected): pins for the 7 F8 texts (no key) and 3 kept keys; 4 query forgeries and the separator equivalence; glued letter-digit tokens (`a8`, `x5`, `7x`, `s23`) added to the property alphabet; new Hypothesis properties over a hostile alphabet (`|`, combining mark, en dash, Arabic-Indic digit, Roman numeral character): every written key passes `is_name_key`, and marks in the query text wrap only digit runs or whole numerals (balanced, odd-position segments valid).
+- **Mutants (scratch copy, 3 name files, one worker).** P1 piece adjacency and guard off: KILLED. P3 literal mark kept: KILLED. P4 literal mark dropped instead of a separator: KILLED. P2 piece adjacency off with the guard kept, and P5 piece adjacency limited to a Roman left side: SURVIVED, equivalent by design (the guard refuses the same keys; output identical).
+- **Checks (one run each).** `ruff format --check`, `ruff check`, `eol_check` clean; mypy 0 errors in the 2 changed files (193 elsewhere, unchanged); 14 files through the limiter **1614 passed in 41.13s**; the 3 name files once under `--hypothesis-profile=explore`: 488 passed. `not_run`: full suite, live service, GPU and paid calls, CI.
+- **Config audit delta:** none. Scratch `.tmp/r3-p3/` deleted; no git writes.
+
 ## AUTO PROGRESS 2026-10-15T21:38:34+07:00 (PreCompact, trigger=auto)
 Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
 - git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-name-identity):

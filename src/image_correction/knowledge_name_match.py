@@ -36,12 +36,14 @@ in place and keeps its version string):
 5. Digit rules of fix round 1 stay: the ASCII digit runs of the text must equal those of its
    pieces ("Route 1-10", "Area 5-1", "Boeing 7 47" and a mark between digits have no key), and
    two numeral tokens (a digit run or a Roman token of I, V, X, L) never meet across a dropped
-   space or hyphen ("Louis X IV", "Henry V III").
+   space or hyphen ("Louis X IV", "Henry V III"), nor do two numeral pieces ("Audi A8 L").
+   A key is never written unless ``is_name_key`` accepts it.
 6. Exact equality only: no fuzzy, prefix or containment match ("landmak81" and
    "Landmark 81 Tower" do not match "Landmark 81"). The service checks a request key with
    ``is_name_key`` (the shape ``name_key`` writes: folded, allowlisted, balanced marks around
    digit runs and numerals only) and finds it in ``compact_name_text`` of the query (the same
-   pieces and marks, no allowlist).
+   pieces and marks, no allowlist); a literal mark character in a query is a separator there,
+   so user text never writes a mark.
 
 The module is pure; the label keys are read per record from the snapshot's frozen evidence
 document, never cached across calls or snapshots.
@@ -147,9 +149,13 @@ def _marked(pieces: list[tuple[str, bool]]) -> str:
 
 
 def compact_name_text(text: str) -> str:
-    """``text`` as a name key would be written, with no allowlist: where keys are looked for."""
+    """``text`` as a name key would be written, with no allowlist: where keys are looked for.
 
-    return _marked(_pieces(_folded(text)))
+    A literal ``NUMERAL_MARK`` in ``text`` is read as a separator, so only numeral pieces write
+    marks ("Hari|II5" never holds the key of "Hari II").
+    """
+
+    return _marked(_pieces(_folded(text).replace(NUMERAL_MARK, " ")))
 
 
 def _allowed(compact: str) -> bool:
@@ -187,8 +193,15 @@ def name_key(text: str) -> str | None:
         _numeral_token(left) and _numeral_token(right) for left, right in itertools.pairwise(tokens)
     ):
         return None
+    if any(
+        left_numeral and right_numeral and _numeral_token(left) and _numeral_token(right)
+        for (left, left_numeral), (right, right_numeral) in itertools.pairwise(pieces)
+    ):
+        # The same rule on pieces: "A8 L" is a digit run beside the Roman numeral L.
+        return None
     key = _marked(pieces)
-    return key if len(key) <= MAX_NAME_KEY_CHARACTERS else None
+    # Fail closed: a key the service would refuse is no key (the service reads the same shape).
+    return key if len(key) <= MAX_NAME_KEY_CHARACTERS and is_name_key(key) else None
 
 
 def is_name_key(key: str) -> bool:

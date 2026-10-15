@@ -314,7 +314,7 @@ _NAMES = ["har", "hari", "hal", "hali", "basi", "basil", "le", "levi", "teen", "
 _NAMES += ["ron", "mar", "marc", "civ", "ha", "xa", "ed", "su", "tre", "ty", "nove", "uno"]
 _ROMANS = sorted(_GATE_ROMANS)
 _WORDS = ["four", "fourteen", "six", "sixty", "eleven", "one", "tres", "nove"]
-_DIGIT_TOKENS = ["5", "81", "110"]
+_DIGIT_TOKENS = ["5", "81", "110", "a8", "x5", "7x", "s23"]  # incl. letter-digit glued (F8)
 _TOKENS = st.sampled_from([*_NAMES, *_ROMANS, *_WORDS, *_DIGIT_TOKENS])
 _JOINERS = st.sampled_from([" ", "-", "  ", " - ", ""])
 _CASES = st.sampled_from(["lower", "upper", "title"])
@@ -331,6 +331,58 @@ def test_every_written_key_is_a_shape_the_service_accepts_property(
     key = name_key(joiner.join(_case(token, case) for token in tokens))
     if key is not None:
         assert is_name_key(key)
+
+
+_HOSTILE = st.text(
+    st.sampled_from([*"aAxXlLvViI58 -|.,", "\u0301", "\u2013", "\u0663", "\u2166"]),
+    max_size=14,
+)
+
+
+@given(_HOSTILE)
+def test_every_key_written_for_hostile_text_passes_is_name_key_property(text: str) -> None:
+    key = name_key(text)
+    if key is not None:
+        assert is_name_key(key)
+
+
+@given(_HOSTILE)
+def test_only_numeral_pieces_write_marks_in_the_query_text_property(text: str) -> None:
+    """Whatever the query holds (a literal ``|`` too), the marks wrap only whole numerals."""
+
+    parts = compact_name_text(text).split(NUMERAL_MARK)
+    assert len(parts) % 2 == 1
+    for numeral in parts[1::2]:
+        assert (numeral.isascii() and numeral.isdigit()) or numeral in _GATE_ROMANS | _NUMBER_KEYS
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["Audi A8 L", "Audi A6 L", "Model X5 V", "Galaxy S23 L", "Windows11 X", "X 8V", "x7 - ii"],
+)
+def test_two_numeral_pieces_with_no_name_between_have_no_key(text: str) -> None:
+    assert name_key(text) is None
+
+
+@pytest.mark.parametrize(
+    ("text", "key"),
+    [("Audi A8", "audia|8|"), ("Audi A8 Long", "audia|8|long"), ("Audi A8L", "audia|8|l")],
+)
+def test_a_digit_run_beside_a_name_keeps_its_key(text: str, key: str) -> None:
+    assert name_key(text) == key and is_name_key(key)
+
+
+@pytest.mark.parametrize(
+    "query",
+    ["Hari|II5", "Hari|ii5", "Hari|IIx", "(Hari|II5)"],
+)
+def test_a_literal_mark_in_the_query_never_forges_a_numeral(query: str) -> None:
+    assert "hari|ii|" not in compact_name_text(query)
+
+
+def test_a_literal_mark_in_the_query_is_a_separator() -> None:
+    assert compact_name_text("Hari|II") == compact_name_text("Hari II") == "hari|ii|"
+    assert name_key("Hari|II") is None  # a key's own text never holds one
 
 
 @given(
