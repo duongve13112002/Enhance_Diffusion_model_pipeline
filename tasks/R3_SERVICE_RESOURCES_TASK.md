@@ -1059,6 +1059,26 @@ Each row lists its override (non-default) test and its refusal test.
 
 **Handoff:** Current status: F1-F6 fixed, uncommitted. Next agent: re-review only `_prune`, `_commit`, `_discard_unlisted_holder`, the `_admit_locked` and `snapshot_ledger` call sites and the new tests. Do not repeat: the checks above. Open (PM): wiring `snapshot_ledger` into service-info.
 
+## B2 fix round 2 report (Sonnet 5.5 implementer; decisions 112, 336; R-254; Step 0 `trivial`)
+
+**Defect (review miss, bug class: unbounded reader of a shared file):** `read_ledger` called `json.loads` directly. Fixed in `src/image_correction/gpu_ledger.py`: `loads_bounded(raw.decode('utf-8'), max_depth=LEDGER_MAX_JSON_DEPTH, parse_constant=_refuse_constant)` (absolute `image_correction.json_depth` import, the form the reader inventory resolves; a relative import was reported `json_depth.loads_bounded`, `bounded: false`). `LEDGER_MAX_JSON_DEPTH = 5` (root, gpus, record, entries, entry) sits next to `LEDGER_MAX_BYTES`, `protocol-bound`, exported. `JsonDepthError` subclasses `ValueError` (`src/image_correction/json_depth.py:27`), so the existing `except (UnicodeError, ValueError, TypeError)` already raises `LedgerError` (cause kept); no new `except`.
+
+**Inventory:** BOUNDED row `gpu_ledger.py` / `read_ledger` added in sorted position (between `generation_resume.py` and `gpu_preflight_profile.py`).
+
+**Tests** (`tests/unit/test_gpu_ledger.py`): `test_a_ledger_nested_deeper_than_the_schema_is_refused_before_parsing` (3 cases: schema-shaped depth 7, 100000-deep recursion bomb, literal depth 6) asserts `LedgerError` caused by `JsonDepthError` from `read_ledger`, `try_admit` raising `LedgerError`, `GpuLeaseManager.acquire` raising `GpuLedgerError`, and the ledger bytes left untouched. `test_a_ledger_at_the_schema_depth_is_read` pins depth 5 as accepted.
+
+**Sweep (`json.loads`, `json.load`, `yaml.*load`) over `local_filesystem.py`, `os_file_locks.py`, `host_service_set.py`, `resource_admission.py`:** only `host_service_set.py:149` `yaml.safe_load` (config file under `configs/hosts`, size-capped by `MAX_HOST_SERVICE_SET_BYTES`), already inventoried `YAML-separate`. No other reader.
+
+**Checks (once):**
+- `test_json_depth.py`, `test_gpu_ledger.py`, `test_gpu_lease.py`, `test_evidence_hash_scopes.py` through `test_slot`: 341 passed, 2 skipped (Linux-only, `not_run` locally), **1 failed: `test_closed_capability_inventory`**. A probe diff shows `expected-only: []` (my row matches) and one `actual-only` row: `knowledge_name_match.py` / `concept_name_keys` (`loads_bounded(evidence_document, ...)`). That row is not in this branch's fixture; main added it in `070579bc` (R3-CI-FIX3), so it arrives with the PM's merge. Not added here, to avoid a duplicate row on merge. The test is therefore not green on this branch alone; it should be green after merge.
+- After the final test edit, only the 21 ledger tests (`-k "nested_deeper or schema_depth or corrupt_or_foreign"`) were re-run (pass); the four-file run was not repeated.
+- `ruff check`: All checks passed. `ruff format --check`: "2 files already formatted". `flake8`: exit 0 (both on `gpu_ledger.py` and `test_gpu_ledger.py`). `mypy --platform win32` and `--platform linux` on `gpu_ledger.py`: "Success: no issues found in 1 source file" (CI runs mypy on the configured source tree; running it on the test file reports existing errors on unchanged lines such as `signal.SIGKILL` on win32, not touched here).
+- Mutants (scratch copy `.tmp/b2-fix2/mut*`, `image_correction.__file__` asserted under it): M1 ceiling 5→6 survived the first test version (case built from the constant); the case was pinned to a literal depth of 6 and M1 is now killed (1 failed). M2 `loads_bounded` replaced by plain `json.loads`: killed (3 failed).
+
+**Configuration audit:** no new deployment choice. `LEDGER_MAX_JSON_DEPTH`: `protocol-bound` (gpu-lease/3 schema depth). Test literals (6, 100000): `test-only`.
+
+**Handoff:** Current status: fix applied, uncommitted. Next agent: merge `main` and confirm `test_closed_capability_inventory` is green. Do not repeat: the checks above. Scratch `.tmp/b2-fix2/` deleted.
+
 ## AUTO PROGRESS 2026-10-16T00:17:33+07:00 (PreCompact, trigger=auto)
 Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
 - git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources):

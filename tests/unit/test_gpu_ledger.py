@@ -50,6 +50,7 @@ from image_correction.gpu_ledger import (
     snapshot_ledger,
     try_admit,
 )
+from image_correction.json_depth import JsonDepthError
 
 ROOT = Path(__file__).resolve().parents[2]
 HOLDER = ROOT / "tests" / "support" / "ledger_holder.py"
@@ -325,6 +326,36 @@ def test_a_corrupt_or_foreign_ledger_refuses_and_is_never_reset(
     with pytest.raises(GpuLedgerError):
         budgeted(project_tmp, GIB).acquire((0,))
     assert (project_tmp / LEDGER_NAME).read_bytes() == document
+
+
+@pytest.mark.parametrize(
+    "document",
+    [
+        json.dumps(_ledger([{**ENTRY, "label": [[]]}])).encode(),
+        b"[" * 100_000 + b"]" * 100_000,
+        b'{"a":' * 6 + b"0" + b"}" * 6,  # the gpu-lease/3 schema is five containers deep
+    ],
+    ids=["schema-shaped", "recursion-bomb", "just-over-the-ceiling"],
+)
+def test_a_ledger_nested_deeper_than_the_schema_is_refused_before_parsing(
+    project_tmp: Path, document: bytes
+) -> None:
+    project_tmp.mkdir(parents=True, exist_ok=True)
+    (project_tmp / LEDGER_NAME).write_bytes(document)
+    with pytest.raises(LedgerError) as refused:
+        read_ledger(project_tmp)
+    assert isinstance(refused.value.__cause__, JsonDepthError)
+    with pytest.raises(LedgerError):
+        try_admit(project_tmp, "dino", (0,), claim(GIB))
+    with pytest.raises(GpuLedgerError):
+        budgeted(project_tmp, GIB).acquire((0,))
+    assert (project_tmp / LEDGER_NAME).read_bytes() == document
+
+
+def test_a_ledger_at_the_schema_depth_is_read(project_tmp: Path) -> None:
+    project_tmp.mkdir(parents=True, exist_ok=True)
+    (project_tmp / LEDGER_NAME).write_bytes(json.dumps(_ledger([ENTRY])).encode())
+    assert read_ledger(project_tmp)[0].entries[0].holder == ENTRY["holder"]
 
 
 def test_the_ledger_document_holds_no_process_identity(project_tmp: Path) -> None:

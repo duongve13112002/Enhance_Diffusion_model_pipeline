@@ -42,6 +42,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from image_correction.json_depth import loads_bounded
+
 from .os_file_locks import lock_file, same_file, unlock_file
 
 # Wire-bound: the version of the ledger document (the waiter-marker protocol that services
@@ -61,6 +63,9 @@ _GPU_KEY = re.compile(r"0|[1-9][0-9]?")
 # Protocol-bound: parser bound of the ledger document. An entry is under 100 bytes, so this
 # admits thousands of holders per host; a larger file is refused, never truncated.
 LEDGER_MAX_BYTES = 1_048_576
+# Protocol-bound: container depth of a ``gpu-lease/3`` document (root, gpus, record, entries,
+# entry); a deeper file cannot be a valid ledger and is refused before the recursive parser.
+LEDGER_MAX_JSON_DEPTH = 5
 # Protocol-bound: Windows refuses ``os.replace`` over a file another process holds open (a
 # sharing violation, ``PermissionError``); there it means "not now", elsewhere it is an error.
 _REPLACE_MAY_BE_REFUSED = os.name == "nt"
@@ -208,7 +213,9 @@ def read_ledger(directory: Path) -> dict[int, GpuRecord]:
     if len(raw) > LEDGER_MAX_BYTES:
         raise LedgerError("GPU ledger exceeds its size bound")
     try:
-        document = json.loads(raw.decode("utf-8"), parse_constant=_refuse_constant)
+        document = loads_bounded(
+            raw.decode("utf-8"), max_depth=LEDGER_MAX_JSON_DEPTH, parse_constant=_refuse_constant
+        )
         return _parse(document)
     except (UnicodeError, ValueError, TypeError) as error:
         raise LedgerError("GPU ledger is unreadable or not gpu-lease/3") from error
@@ -529,6 +536,7 @@ def snapshot_ledger(directory: Path) -> dict[int, GpuRecord] | None:
 __all__ = [
     "LEDGER_LOCK_NAME",
     "LEDGER_MAX_BYTES",
+    "LEDGER_MAX_JSON_DEPTH",
     "LEDGER_NAME",
     "LEDGER_PROTOCOL",
     "MAX_GPU_INDEX",
