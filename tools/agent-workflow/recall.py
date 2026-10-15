@@ -1,5 +1,9 @@
 """Local full-text recall over the project's own records (decision 272, idea 2 of the claude-mem evaluation).
 
+`build --settled` also writes `.tmp/pm-state/settled.md`, a bounded keyword -> decision -> one line index of the decision
+rows (newest first; a row that an "Amends/Supersedes/Replaces N" row replaces is dropped, a partial "N(1)" amendment is
+annotated), which session_context.py injects at session start (decision 353, WP-09); its sizes and stop words are the
+`settled_*` fields of `memory_hooks.json`.
 `build` (re)creates `.tmp/pm-state/recall.sqlite` from `tasks/DECISIONS_INDEX.md`, `tasks/archive/*.md`,
 `docs/note/*.md`, `tasks/STATUS.md`, `tasks/LESSONS_LEARNED.md`, `tasks/REQUIREMENTS.md` and, only when given, the PM
 memory directory (`--memory-dir`, never guessed). Chunks are decision rows, requirement rows and markdown sections, each
@@ -17,6 +21,7 @@ when the interpreter has it and a plain `LIKE` search otherwise. Standard librar
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import math
 import os
 import re
@@ -25,10 +30,18 @@ import sys
 from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parents[2]
 STATE = Path(os.environ.get("AGENT_WORKFLOW_STATE_DIR") or ROOT / ".tmp" / "pm-state")
 DB_NAME = "recall.sqlite"
+SETTLED_NAME = "settled.md"
+CONFIG = Path(__file__).resolve().parent / "memory_hooks.json"
+# `python -I` keeps the script directory off sys.path: the settings loader is imported by file path.
+CONFIG_MODULE = Path(__file__).resolve().parent / "memory_hooks_config.py"
+# artifact-bound: where decision rows live (live index first, then the numbered archives, never the `-full` copy).
+DECISION_FILES = ("tasks/DECISIONS_INDEX.md",)
+DECISION_ARCHIVE_GLOB = "tasks/archive/DECISIONS_INDEX-[0-9]*.md"
 # artifact-bound: the indexed project layout (relative to the root); the memory directory is an explicit option.
 SOURCE_FILES = (
     "tasks/DECISIONS_INDEX.md",
@@ -379,6 +392,168 @@ def search(
     return hits
 
 
+EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+SETTLED_ROW = re.compile(r"^\|\s*(\d+)([a-z]?)\s*\|\s*(\d{4}-\d{2}-\d{2})\s*\|([^|]*)")
+_REF = r"\d+[a-z]?(?:\(\d+\))?(?![A-Za-z0-9%])"
+SUPERSEDE = re.compile(
+    rf"\b(?:amends|supersedes|replaces)\s+(?:decisions?\s+)?({_REF}(?:\s*(?:,|/|&|and)\s*{_REF})*)",
+    re.IGNORECASE,
+)
+REFERENCE = re.compile(r"(\d+)([a-z]?)(\((\d+)\))?", re.IGNORECASE)
+MD_LINK = re.compile(r"\[([^\]]*)\]\([^)]*\)")
+TICKED_TERM = re.compile(
+    r"[A-Za-z_][\w./-]*\w"
+)  # a name, command or path; not a hash, a fragment or prose
+QUOTED = re.compile(r"\"[^\"]{25,}\"")
+SETTLED_WORD = re.compile(r"[A-Za-z][A-Za-z0-9_-]{3,}")
+# Layout of settled.md, not a deployment choice: the tail line naming how many rows did not fit.
+SETTLED_TAIL = "[{n} older row(s) not listed: size limit]"
+
+
+def _settings(config: Path) -> Any:
+    spec = importlib.util.spec_from_file_location("memory_hooks_config", CONFIG_MODULE)
+    if spec is None or spec.loader is None:
+        raise RecallError(f"cannot load {CONFIG_MODULE.name}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.load(config)
+
+
+def _settled_rows(texts: list[str]) -> dict[tuple[int, str], str]:
+    """(number, suffix) -> cleaned rule text; the first source wins for a repeated id."""
+    rows: dict[tuple[int, str], str] = {}
+    for text in texts:
+        for line in text.split("\n"):
+            match = SETTLED_ROW.match(line.strip())
+            if match:
+                rule = MD_LINK.sub(r"\1", match[4].replace("**", ""))
+                rows.setdefault((int(match[1]), match[2]), " ".join(rule.split()))
+    return rows
+
+
+def _references(rule: str) -> list[tuple[int, str, bool]]:
+    """(number, suffix, partial) for every id that the rule says it amends, supersedes or replaces."""
+    found = []
+    for match in SUPERSEDE.finditer(rule):
+        for ref in REFERENCE.finditer(match[1]):
+            found.append((int(ref[1]), ref[2].lower(), ref[3] is not None))
+    return found
+
+
+def _keywords(rule: str, frequency: Counter[str], count: int, stopwords: set[str]) -> str:
+    ticked = [
+        term.lower()
+        for term in re.findall(r"`([^`]{3,30})`", rule)
+        if TICKED_TERM.fullmatch(term) and term.lower() not in stopwords
+    ]
+    words: list[str] = []
+    for word in SETTLED_WORD.findall(rule):
+        low = word.lower()
+        if low not in stopwords and low not in words:
+            words.append(low)
+    # Rare words say more than common ones; ties keep the order of appearance.
+    ranked = sorted(words, key=lambda w: (frequency[w], words.index(w)))
+    chosen: list[str] = []
+    for term in [*dict.fromkeys(ticked)][: max(count // 2, 1)] + ranked:
+        if term not in chosen:
+            chosen.append(term)
+        if len(chosen) == count:
+            break
+    return ", ".join(chosen)
+
+
+def settled_text(
+    texts: list[str], max_chars: int, line_chars: int, keywords: int, stopwords: set[str]
+) -> str:
+    """Deterministic settled index of at most `max_chars` characters from the decision-index texts."""
+    rows = _settled_rows(texts)
+    replaced: dict[tuple[int, str], str] = {}  # row -> label of the later row that replaces it
+    partial: dict[tuple[int, str], str] = {}
+    replaces: dict[tuple[int, str], list[str]] = {}
+    for (number, suffix), rule in sorted(rows.items()):
+        label = f"{number}{suffix}"
+        for ref_number, ref_suffix, is_partial in _references(rule):
+            if ref_number > number or (ref_number == number and ref_suffix >= suffix):
+                continue  # only a later row replaces an earlier one
+            targets = [
+                key
+                for key in rows
+                if key[0] == ref_number and (not ref_suffix or key[1] == ref_suffix)
+            ]
+            for key in targets:
+                (partial if is_partial else replaced)[key] = label
+            if targets and not is_partial:
+                replaces.setdefault((number, suffix), []).append(f"{ref_number}{ref_suffix}")
+    frequency: Counter[str] = Counter()
+    for rule in rows.values():
+        frequency.update({w.lower() for w in SETTLED_WORD.findall(rule)})
+    header = (
+        "# Settled decisions (newest first; replaced rows are dropped)\n"
+        "Generated by `recall.py build --settled` from the decision index and its numbered archives. "
+        'Columns: keywords | decision | first words of the rule. Details: `recall.py search "<words>"`.\n'
+    )
+    lines = []
+    for key in sorted(rows, reverse=True):
+        if key in replaced:
+            continue
+        rule = rows[key]
+        brief = QUOTED.sub(
+            "...", rule
+        )  # long quoted user words are in the index row, not in this line
+        text = brief if len(brief) <= line_chars else brief[:line_chars].rstrip() + "..."
+        extra = f" [replaces {', '.join(replaces[key])}]" if key in replaces else ""
+        extra += f" [amended in part by {partial[key]}]" if key in partial else ""
+        lines.append(
+            f"- {_keywords(rule, frequency, keywords, stopwords)} | {key[0]}{key[1]} | {text}{extra}"
+        )
+    out = header
+    shown = 0
+    for line in lines:
+        tail = SETTLED_TAIL.format(n=len(lines) - shown - 1)
+        if len(out) + len(line) + 1 + len(tail) + 1 > max_chars:
+            break
+        out += "\n" + line
+        shown += 1
+    if shown < len(lines):
+        out += "\n" + SETTLED_TAIL.format(n=len(lines) - shown)
+    text = "\n".join(redact(part) for part in out.split("\n"))
+    return EMAIL.sub("[email]", text)[: max_chars - 1] + "\n"
+
+
+def build_settled(root: Path, out: Path, config: Path = CONFIG) -> int:
+    """Write the settled index to `out` (inside the root, outside `.secrets`); returns the number of listed rows."""
+    root = root.resolve()
+    out = inside_root(out, root)
+    settings = _settings(config)
+    try:
+        max_chars = settings.int_("settled_max_chars")
+        line_chars = settings.int_("settled_line_chars")
+        keywords = settings.int_("settled_keywords_per_row")
+        stopwords = {w.lower() for w in settings.tuple_("settled_stopwords")}
+    except Exception as exc:  # NotConfigured (a path-loaded class, so no isinstance)
+        raise RecallError(str(exc)) from exc
+    candidates = [root / rel for rel in DECISION_FILES] + sorted(root.glob(DECISION_ARCHIVE_GLOB))
+    texts = []
+    for candidate in candidates:
+        try:
+            texts.append(
+                inside_root(candidate, root).read_text(encoding="utf-8-sig", errors="replace")
+            )
+        except (OSError, RecallError):
+            continue
+    if not texts:
+        raise RecallError("no decision index found for --settled")
+    text = settled_text(texts, max_chars, line_chars, keywords, stopwords)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_name(f"{out.name}.{os.getpid()}.tmp")
+    try:
+        tmp.write_text(text, encoding="utf-8", newline="\n")
+        os.replace(tmp, out)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return sum(1 for line in text.split("\n") if line.startswith("- "))
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -390,6 +565,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     build_cmd.add_argument("--db", type=Path, default=STATE / DB_NAME)
     build_cmd.add_argument("--chunk-chars", type=int, default=DEFAULT_CHUNK_CHARS)
+    build_cmd.add_argument(
+        "--settled",
+        action="store_true",
+        help=f"also write .tmp/pm-state/{SETTLED_NAME} (keyword -> decision -> one line)",
+    )
     search_cmd = sub.add_parser("search", help="print ranked hits for a query")
     search_cmd.add_argument("query")
     search_cmd.add_argument("--limit", type=int, default=DEFAULT_LIMIT)
@@ -401,6 +581,8 @@ def main(argv: list[str] | None = None) -> int:
                 raise RecallError("--chunk-chars must be at least 200")
             stats = build(ROOT, args.db, args.memory_dir, args.chunk_chars)
             print(" ".join(f"{key}={value}" for key, value in stats.items()))
+            if args.settled:
+                print(f"settled={build_settled(ROOT, STATE / SETTLED_NAME, CONFIG)}")
         else:
             for path, line, kind, excerpt in search(args.db, args.query, args.limit, ROOT):
                 print(f"{path}:{line} [{kind}] {excerpt}")

@@ -61,9 +61,9 @@ The ideas come from an evaluation of ECC (everything-claude-code) and claude-mem
 | Hook | Effect |
 |---|---|
 | `process_guard.py` (PreToolUse) | Blocks stopping processes by name or pattern; literal PIDs pass |
-| `ctx_nudge.py` (PostToolUse) | Context nudge at token thresholds and loop warning on repeated identical calls; warns only |
-| `precompact_snapshot.py` (PreCompact) | Appends a mechanical snapshot to the PM continuation note |
-| `session_context.py` (SessionStart) | Re-injects the user agreements and reports documents over budget |
+| `ctx_nudge.py` (PostToolUse) | Context nudge at token thresholds and loop warning on repeated identical calls; warns only; for the PM it also delivers worker turn-done events |
+| `precompact_snapshot.py` (PreCompact) | Appends a snapshot (incl. a copy of `## IN-FLIGHT`) to the PM continuation note |
+| `session_context.py` (SessionStart) | Re-injects agreements, `## IN-FLIGHT`, unmerged branches, pending decisions and the settled index (budget in `memory_hooks.json`) and reports documents over budget |
 
 They are a safety net, not a sandbox.
 

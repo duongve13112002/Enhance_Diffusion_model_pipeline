@@ -13,6 +13,8 @@ worker's configured auto-compact window, named in the nudge text (compaction fir
 `--role pm` is for the PM session: the nudge asks for a rewrite of the continuation note (`--compaction-near` is the
 token count named as the point where the user's setting compacts, default 370000), the loop warning window defaults
 to 4 and suggests waiting for the supervisor, and the state file is prefixed `pm-` so it never collides with a worker's.
+`--role pm` also delivers `inbox/pm.events.md` (worker turn-end events queued by supervisor_events.py, decision 353)
+once, with the same claim-by-rename protocol as the worker inbox; `--role worker` never reads it.
 """
 
 from __future__ import annotations
@@ -38,6 +40,8 @@ DEFAULT_STATE = STATE_DIR / "ctx-nudge"
 DEFAULT_INBOX = STATE_DIR / "inbox"
 # Protocol bound on one delivered message, so a runaway file cannot flood the worker's context.
 INBOX_MAX_CHARS = 20000
+# Queue file of the PM's own events, written by tools/agent-workflow/supervisor_events.py (same directory).
+PM_EVENTS_NAME = "pm.events.md"
 PM_NOTE = ".tmp/pm-state/pm-continuation.md"
 # PM compaction point named in the nudge: the user's 400K window minus the measured offset of about 30K (configurable).
 PM_COMPACTION_NEAR = 370000
@@ -227,6 +231,29 @@ def inbox_lines(inbox: Path, session: str) -> list[str]:
     ]
 
 
+def pm_event_lines(inbox: Path) -> list[str]:
+    """`--role pm`: deliver the worker events that supervisor_events.py queued (decision 353, WP-12), once. The file
+    name has a dot, which no sanitized session id can contain, so it never collides with a worker's inbox file."""
+    pending = inbox / PM_EVENTS_NAME
+    claimed = inbox / f"pm.events.{os.getpid()}.claimed"
+    try:
+        os.replace(pending, claimed)
+    except OSError:
+        return []
+    try:
+        text = claimed.read_bytes().decode("utf-8-sig", errors="replace").strip()
+    except OSError:
+        text = ""
+    finally:
+        with contextlib.suppress(OSError):
+            claimed.unlink()
+    if not text:
+        return []
+    if len(text) > INBOX_MAX_CHARS:
+        text = text[:INBOX_MAX_CHARS] + " [truncated by the hook]"
+    return ["[supervisor-event] Worker events since your last tool call:\n" + text]
+
+
 def read_event() -> str:
     """Hook JSON from stdin as UTF-8. `python -I` ignores PYTHONUTF8, so the text layer would use the locale code
     page and mangle or reject non-ASCII paths; a test double without a byte layer falls back to `read()`."""
@@ -261,7 +288,8 @@ def main() -> int:
     state_file = Path(a.state_dir) / f"{'pm-' if a.role == 'pm' else ''}{session}.json"
     loop_window = DEFAULT_LOOP_WINDOW[a.role] if a.loop_window is None else a.loop_window
     state = load_state(state_file)
-    lines: list[str] = inbox_lines(Path(a.inbox_dir), session) if a.role == "worker" else []
+    inbox = Path(a.inbox_dir)
+    lines: list[str] = inbox_lines(inbox, session) if a.role == "worker" else pm_event_lines(inbox)
     transcript = event.get("transcript_path")
     if thresholds and isinstance(transcript, str):
         lines += nudge_lines(
