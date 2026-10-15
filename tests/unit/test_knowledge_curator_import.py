@@ -5,9 +5,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
-import os
 import re
-import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -62,8 +60,10 @@ from tests.knowledge_curator_support import (
     example_profile,
     import_limits,
     jpeg_bytes,
+    link_directory,
     make_store,
     png_bytes,
+    remove_link,
     write_folder,
     write_import_set,
 )
@@ -513,25 +513,6 @@ def test_missing_file_and_escaping_link_are_refused(project_root: Path, project_
     assert sorted(_codes(planned.issues)) == ["file_missing", "file_outside_source"]
 
 
-def _link_directory(link: Path, target: Path) -> None:
-    """A directory symlink, or an NTFS junction on Windows hosts without symlink privilege."""
-
-    try:
-        link.symlink_to(target, target_is_directory=True)
-        return
-    except OSError:
-        if os.name != "nt":
-            pytest.skip("symbolic links are not available on this host")
-    completed = subprocess.run(
-        ["cmd", "/c", "mklink", "/J", str(link), str(target)],
-        capture_output=True,
-        check=False,
-        timeout=30,
-    )
-    if completed.returncode != 0:
-        pytest.skip("neither symbolic links nor junctions can be created on this host")
-
-
 def test_escaping_directory_link_or_junction_is_refused(
     project_root: Path, project_tmp: Path
 ) -> None:
@@ -540,15 +521,12 @@ def test_escaping_directory_link_or_junction_is_refused(
     outside.mkdir()
     (outside / "x.png").write_bytes(png_bytes())
     folder = write_folder(project_tmp / "src", {}, [csv_row("linked/x.png")])
-    _link_directory(folder / "linked", outside)
+    link_directory(folder / "linked", outside)
     try:
         planned = _plan(profile, project_root, folder)
         assert _codes(planned.issues) == ["file_outside_source"]
     finally:
-        # Remove the link itself; never recurse into the directory it points at.
-        (folder / "linked").unlink() if (folder / "linked").is_symlink() else os.rmdir(
-            folder / "linked"
-        )
+        remove_link(folder / "linked")
     assert (outside / "x.png").is_file()
 
 

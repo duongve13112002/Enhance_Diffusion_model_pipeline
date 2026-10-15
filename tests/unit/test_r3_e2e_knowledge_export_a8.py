@@ -130,7 +130,11 @@ def test_package_projects_into_the_index_and_binds_the_shown_concept(store: Any)
         export.jsonl_file, export.assets_file
     )
     documents = knowledge_index._project_snapshot(
-        Snapshot(), validated.records, evaluated_at=datetime.now(UTC)
+        Snapshot(),
+        validated.records,
+        evaluated_at=datetime.now(UTC),
+        projection="canonical_json_v1",
+        rights_class_uses={},
     )
     assert [d.record_id for d in documents] == [f"asset-{digest[:12]}:illustration"]
     document = documents[0]

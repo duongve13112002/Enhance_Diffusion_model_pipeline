@@ -144,11 +144,16 @@ class PendingGroup:
     license_ids: tuple[str, ...]
     sha256: tuple[str, ...]
     created_by: tuple[str, ...]
+    # (label, verbatim description) of each depicted concept that has one.
+    descriptions: tuple[tuple[str, str], ...] = ()
 
     def as_json(self) -> dict[str, Any]:
         return {
             "group_id": self.group_id,
             "labels": list(self.labels),
+            "descriptions": [
+                {"label": label, "description": text} for label, text in self.descriptions
+            ],
             "source_locators": list(self.source_locators),
             "license_ids": list(self.license_ids),
             "sha256": list(self.sha256),
@@ -171,7 +176,7 @@ def pending_groups(store: KnowledgeStore, max_read_records: int) -> list[Pending
     heads = store.list_current(max_read_records, require_complete=True)
     pending = [record for record in heads if _is_pending(record)]
     concepts = {
-        record.record_id: record.payload.concept.preferred_label
+        record.record_id: record.payload.concept
         for record in heads
         if isinstance(record.payload, ConceptPayload)
     }
@@ -179,11 +184,17 @@ def pending_groups(store: KnowledgeStore, max_read_records: int) -> list[Pending
     for members, shared in record_components(pending):
         asset_ids = [r.record_id for r in members if isinstance(r.payload, AssetPayload)]
         group_id = asset_ids[0] if asset_ids else members[0].record_id
-        labels = {
-            concepts[record.payload.assertion.subject_id]
+        depicted = {
+            record.payload.assertion.subject_id: concepts[record.payload.assertion.subject_id]
             for record in members
             if isinstance(record.payload, AssertionPayload)
             and record.payload.assertion.subject_id in concepts
+        }
+        labels = {concept.preferred_label for concept in depicted.values()}
+        descriptions = {
+            (concept.preferred_label, concept.description)
+            for concept in depicted.values()
+            if concept.description is not None
         }
         groups.append(
             PendingGroup(
@@ -216,6 +227,7 @@ def pending_groups(store: KnowledgeStore, max_read_records: int) -> list[Pending
                     )
                 ),
                 created_by=tuple(sorted({r.created_by for r in (*members, *shared)})),
+                descriptions=tuple(sorted(descriptions)),
             )
         )
     return groups

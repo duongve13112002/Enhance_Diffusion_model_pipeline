@@ -1603,9 +1603,21 @@ knowledge:
     snapshot_path: ./data/knowledge/index/current.sqlite3
     build_timeout_seconds: 1800.0
     lexical_backend: sqlite_fts5
-    # Indexed text form (N076): canonical_json_v1 is the current whole-payload JSON; semantic_text_v2
-    # is the allowlist projection. Changing it needs an index rebuild; a mismatched index is refused.
-    text_projection: canonical_json_v1
+    # Indexed text form (N076): semantic_text_v3 is the allowlist projection plus the curator's
+    # concept description (imported infor.txt knowledge); canonical_json_v1 and semantic_text_v2
+    # leave the description out. Changing it needs an index rebuild; a mismatched index is refused.
+    text_projection: semantic_text_v3
+    # Lexical form (R3-KB-IMPORT): exact_folded_vi_v1 indexes the original text (diacritics
+    # significant) beside a folded column, so "banh bot loc" finds "Bánh bột lọc" and an
+    # exact-accent match ranks first. The BM25 weights name exactly the form's columns.
+    lexical_form: exact_folded_vi_v1
+    lexical_column_weights: {exact: 2.0, folded: 1.0}
+    # Uses each user-declared rights class permits; a class absent here permits nothing.
+    # rnd_noncommercial is the requirement-experiment database (decisions 351, 356): cloud_vlm is
+    # the budgeted Claude Haiku verifier route only; Gemini (cloud_editor_reference), publish and
+    # training stay absent.
+    rights_class_uses:
+      rnd_noncommercial: [text_index, editor_reference, local_vlm, cloud_vlm]
     dense_backend: exact_cosine
     fusion_algorithm: weighted_sum_v1
     lexical_weight: 0.45

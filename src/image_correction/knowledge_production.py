@@ -140,6 +140,7 @@ from image_correction.reference_retrieval import (
     RetrievalRecord,
     RetrievalSnapshot,
     RetrievalSnapshotDescriptor,
+    rights_class_uses_sha256,
 )
 from image_correction.references import (
     BindingDecision,
@@ -148,6 +149,11 @@ from image_correction.references import (
 )
 from image_correction.requirement_ledger import LedgerRequirement
 from image_correction.resources import wait_non_abandonable_task
+from image_correction.rights_classes import (
+    RightsClassUse,
+    canonical_rights_class_uses,
+    license_class_permits,
+)
 from image_correction.safe_artifact_io import (
     read_bounded_project_file,
     require_safe_project_artifact_path,
@@ -155,8 +161,12 @@ from image_correction.safe_artifact_io import (
 from image_correction.secrets import LoadedSecret
 
 _STATE_VERSION: Literal["knowledge-production-state-v1"] = "knowledge-production-state-v1"
-# v2 adds the bound text projection (N076); a v1 manifest is refused and rebuilt.
-_SNAPSHOT_VERSION: Literal["knowledge-production-snapshot-v2"] = "knowledge-production-snapshot-v2"
+# v2 adds the bound text projection (N076); v3 adds the bound lexical form and rights-class use
+# digest (R3-KB-IMPORT). An older manifest is refused and rebuilt.
+_SNAPSHOT_VERSION: Literal["knowledge-production-snapshot-v3"] = "knowledge-production-snapshot-v3"
+# Descriptor fields a manifest binds to the configuration; a missing or unknown value of one
+# means the index was built by an older or other build and must be rebuilt, never converted.
+_BOUND_DESCRIPTOR_FIELDS = ("text_projection", "lexical_form", "rights_class_uses_sha256")
 _BUNDLE_OPERATION_VERSION: Literal["knowledge-bundle-operation-v1"] = (
     "knowledge-bundle-operation-v1"
 )
@@ -509,12 +519,14 @@ class _PersistedEvidence(BaseModel):
 class _PersistedSnapshot(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
-    contract_version: Literal["knowledge-production-snapshot-v2"] = _SNAPSHOT_VERSION
+    contract_version: Literal["knowledge-production-snapshot-v3"] = _SNAPSHOT_VERSION
     descriptor: RetrievalSnapshotDescriptor
     records: tuple[RetrievalRecord, ...]
     evidence: Mapping[str, _PersistedEvidence]
     # Absence marks a legacy/unbound index, never implicit Qwen evidence.
     embedding_identity: EmbeddingRunIdentity | None = None
+    # Assets the build left out because their rights class does not permit ``text_index``.
+    skipped_rights_class: int = Field(ge=0)
 
 
 class _ProductionState(BaseModel):
@@ -529,6 +541,9 @@ class _ProductionState(BaseModel):
     active_revision: str | None = None
     candidate_revision: str | None = None
     indexed_records: int = Field(default=0, ge=0)
+    # Assets of the reported index left out by the rights-class map (0 in a state written
+    # before the count existed, like ``indexed_records``).
+    skipped_rights_class: int = Field(default=0, ge=0)
     started_at: datetime | None = None
     finished_at: datetime | None = None
     failure_code: str | None = None
@@ -575,11 +590,12 @@ class _AutoBundleFile(BaseModel):
 
 
 class _SnapshotRebuildRequiredError(RuntimeError):
-    """A persisted snapshot predates the manifest version or uses another text projection."""
+    """A persisted snapshot predates the manifest version or binds another index setting."""
 
-    def __init__(self, built: str) -> None:
+    def __init__(self, built: str, configured: str) -> None:
         super().__init__(built)
         self.built = built
+        self.configured = configured
 
 
 class _ActiveSnapshotPointer(BaseModel):
@@ -676,6 +692,7 @@ class ConcreteKnowledgeProductionService:
                     "state": "idle",
                     "active_revision": self._active.snapshot.descriptor.snapshot_id,
                     "indexed_records": self._active.snapshot.descriptor.record_count,
+                    "skipped_rights_class": self._active.skipped_rights_class,
                     "candidate_revision": None,
                     "candidate_database_path": None,
                     "candidate_manifest_path": None,
@@ -768,6 +785,7 @@ class ConcreteKnowledgeProductionService:
                 state="idle",
                 active_revision=candidate.snapshot.descriptor.snapshot_id,
                 indexed_records=candidate.snapshot.descriptor.record_count,
+                skipped_rights_class=candidate.skipped_rights_class,
             )
             self._write_state()
             return self._status()
@@ -926,6 +944,23 @@ class ConcreteKnowledgeProductionService:
                 "bundle_selection_not_accepted",
                 "Bundle selection contains evidence that did not pass deterministic gates.",
             )
+        # Every frozen entry reaches the local verifier, so a curator-selected record whose
+        # rights class does not permit ``local_vlm`` is refused and counted, never dropped
+        # silently; the freeze below narrows the editor and cloud projections per use.
+        class_uses = self._runtime.retrieval.rights_class_uses
+        class_denied = sum(
+            not license_class_permits(
+                item.rights_policy.license_id, RightsClassUse.LOCAL_VLM, class_uses
+            )
+            for item in candidates
+        )
+        if class_denied:
+            raise KnowledgeApiError(
+                422,
+                "bundle_selection_rights_class",
+                f"{class_denied} selected record(s) have a rights class that does not permit "
+                "the local verifier.",
+            )
         active = self._active
         if active is None or active.snapshot.descriptor.snapshot_id != recomputed.snapshot_id:
             raise KnowledgeApiError(
@@ -947,6 +982,7 @@ class ConcreteKnowledgeProductionService:
                 ledger,
                 (selected_result,),
                 evaluated_at=evaluated_at,
+                rights_class_uses=class_uses,
             )
         except Exception:
             raise KnowledgeApiError(
@@ -1399,6 +1435,7 @@ class ConcreteKnowledgeProductionService:
             destination=request.destination,
             require_cloud_retention=self._runtime.bundle.require_cloud_retention_permission,
             allowed_media_types=frozenset(settings.blobs.allowed_media_types),
+            rights_class_uses=retrieval.rights_class_uses,
         )
         verifier = self._auto_blob_verifier(deadline)
         try:
@@ -1456,6 +1493,12 @@ class ConcreteKnowledgeProductionService:
             dimensions=retrieval.dimensions,
             embedding_identity=identity,
             record_text_form=retrieval.text_projection,
+            lexical_form=retrieval.lexical_form,
+            lexical_column_weights=dict(retrieval.lexical_column_weights),
+            rights_class_uses={
+                name: tuple(uses)
+                for name, uses in canonical_rights_class_uses(retrieval.rights_class_uses).items()
+            },
             query_normalization=QUERY_NORMALIZATION,
             unicode_version=QUERY_UNICODE_VERSION,
             facet_policy=FACET_POLICY,
@@ -1981,6 +2024,7 @@ class ConcreteKnowledgeProductionService:
                     "state": "ready",
                     "candidate_revision": built.snapshot.descriptor.snapshot_id,
                     "indexed_records": built.snapshot.descriptor.record_count,
+                    "skipped_rights_class": built.skipped_rights_class,
                     "finished_at": self._now(),
                     "candidate_database_path": candidate_database,
                     "candidate_manifest_path": candidate_manifest,
@@ -2173,6 +2217,7 @@ class ConcreteKnowledgeProductionService:
             "activeRevision": state.active_revision,
             "candidateRevision": state.candidate_revision,
             "indexedRecords": state.indexed_records,
+            "skippedRightsClass": state.skipped_rights_class,
             "startedAt": state.started_at,
             "finishedAt": state.finished_at,
             "failureCode": state.failure_code,
@@ -2227,8 +2272,7 @@ class ConcreteKnowledgeProductionService:
         except _SnapshotRebuildRequiredError as error:
             raise KnowledgeRuntimeConfigurationError(
                 f"active knowledge snapshot was built as {error.built} but "
-                f"knowledge.index.text_projection is "
-                f"{self._runtime.retrieval.text_projection}; an index is never converted. "
+                f"{error.configured}; an index is never converted. "
                 "Rebuild: set a new knowledge.index.snapshot_path, start the service, then "
                 "POST /index/builds and activate the build (docs/knowledge-platform.md, "
                 "Changing the index text projection)"
@@ -2278,27 +2322,29 @@ class ConcreteKnowledgeProductionService:
                 expected_sha256=manifest_sha256,
             )
         except ValidationError as error:
-            # A manifest from before the projection was bound lacks the field and carries the
-            # old contract version; a present but unrecognised projection is reported as such.
+            # A manifest from before a setting was bound lacks the field and carries an older
+            # contract version; a present but unrecognised bound value is reported as such.
             details = error.errors(include_input=False, include_url=False)
+            bound = {("descriptor", name): name for name in _BOUND_DESCRIPTOR_FIELDS}
             if any(
                 detail["loc"] == ("contract_version",)
-                or (
-                    detail["loc"] == ("descriptor", "text_projection")
-                    and detail["type"] == "missing"
-                )
+                or (detail["loc"] in bound and detail["type"] == "missing")
                 for detail in details
             ):
-                raise _SnapshotRebuildRequiredError("a version-1 manifest") from None
-            if any(detail["loc"] == ("descriptor", "text_projection") for detail in details):
                 raise _SnapshotRebuildRequiredError(
-                    "a manifest with an unrecognised text_projection value"
+                    "an older manifest version", f"this service reads {_SNAPSHOT_VERSION}"
                 ) from None
+            for detail in details:
+                if detail["loc"] in bound:
+                    name = bound[detail["loc"]]
+                    raise _SnapshotRebuildRequiredError(
+                        f"a manifest with an unrecognised {name} value",
+                        f"knowledge.index.{name} is configured",
+                    ) from None
             raise
         if persisted is None:
             raise FileNotFoundError(manifest_path)
-        if persisted.descriptor.text_projection != self._runtime.retrieval.text_projection:
-            raise _SnapshotRebuildRequiredError(persisted.descriptor.text_projection)
+        self._require_bound_descriptor(persisted.descriptor)
         database_bytes = self._read_owned_bytes(
             database_path,
             max_bytes=self._snapshot_database_max_bytes(),
@@ -2329,7 +2375,27 @@ class ConcreteKnowledgeProductionService:
             retriever=retriever,
             evidence=evidence,
             embedding_identity=persisted.embedding_identity,
+            skipped_rights_class=persisted.skipped_rights_class,
         )
+
+    def _require_bound_descriptor(self, descriptor: RetrievalSnapshotDescriptor) -> None:
+        retrieval = self._runtime.retrieval
+        if descriptor.text_projection != retrieval.text_projection:
+            raise _SnapshotRebuildRequiredError(
+                descriptor.text_projection,
+                f"knowledge.index.text_projection is {retrieval.text_projection}",
+            )
+        if descriptor.lexical_form != retrieval.lexical_form:
+            raise _SnapshotRebuildRequiredError(
+                f"lexical_form {descriptor.lexical_form}",
+                f"knowledge.index.lexical_form is {retrieval.lexical_form}",
+            )
+        if descriptor.rights_class_uses_sha256 != rights_class_uses_sha256(
+            retrieval.rights_class_uses
+        ):
+            raise _SnapshotRebuildRequiredError(
+                "another rights_class_uses map", "knowledge.index.rights_class_uses differs"
+            )
 
     def _write_snapshot_manifest(
         self, path: Path, built: ActivatedKnowledgeIndex
@@ -2349,6 +2415,7 @@ class ConcreteKnowledgeProductionService:
             records=built.snapshot.records,
             evidence=evidence,
             embedding_identity=built.embedding_identity,
+            skipped_rights_class=built.skipped_rights_class,
         )
         return self._write_json(
             path,

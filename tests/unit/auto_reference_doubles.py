@@ -244,6 +244,9 @@ def threshold_set(per_keyword: int, min_cosine: float) -> AutoThresholdSet:
         dimensions=3,
         embedding_identity=identity,
         record_text_form="canonical_json_v1",
+        lexical_form="unicode61_v1",
+        lexical_column_weights={"exact": 1.0},
+        rights_class_uses={},
         query_normalization=QUERY_NORMALIZATION,
         unicode_version=QUERY_UNICODE_VERSION,
         facet_policy=FACET_POLICY,
@@ -322,6 +325,7 @@ def build_bundle(
         destination="local",
         require_cloud_retention=False,
         allowed_media_types=ALL_MEDIA,
+        rights_class_uses={},
     )
     blobs: dict[str, bytes] = {}
     resolutions = []

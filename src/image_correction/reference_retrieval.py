@@ -11,6 +11,7 @@ import re
 import stat
 import threading
 import time
+import unicodedata
 import uuid
 from collections.abc import Mapping, Set
 from contextlib import suppress
@@ -18,6 +19,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
+from types import MappingProxyType
 from typing import Literal, Protocol
 
 from pydantic import (
@@ -30,7 +32,14 @@ from pydantic import (
     model_validator,
 )
 
-from image_correction.knowledge_text_projection import TextProjection
+from image_correction.knowledge_text_projection import (
+    LEXICAL_FORM_COLUMNS,
+    LexicalColumn,
+    LexicalForm,
+    TextProjection,
+    fold_lexical_text,
+    validate_lexical_column_weights,
+)
 from image_correction.openai_transport_safety import validate_openai_model_identifier
 from image_correction.references import (
     ApplicabilityGate,
@@ -42,6 +51,12 @@ from image_correction.references import (
     evaluate_reference_binding,
 )
 from image_correction.requirement_ledger import LedgerRequirement
+from image_correction.rights_classes import (
+    RightsClassUse,
+    RightsClassUses,
+    canonical_rights_class_uses,
+    parse_rights_class_uses,
+)
 from image_correction.sqlite_driver import (
     SqliteConnection,
     SqliteDriver,
@@ -52,6 +67,33 @@ from image_correction.sqlite_driver import (
 _TOKEN = re.compile(r"[^\W_]+", re.UNICODE)
 _SQLITE_PROGRESS_OPCODES = 1_000
 _SNAPSHOT_VERIFY_CHUNK_BYTES = 1_048_576
+
+# Protocol-bound FTS5 table per lexical form (see ``knowledge_text_projection.LexicalForm``).
+_LEXICAL_FORM_DDL: Mapping[str, str] = MappingProxyType(
+    {
+        "unicode61_v1": (
+            "CREATE VIRTUAL TABLE search_index USING fts5("
+            "record_id UNINDEXED, searchable_text, tokenize='unicode61')"
+        ),
+        "exact_folded_vi_v1": (
+            "CREATE VIRTUAL TABLE search_index USING fts5("
+            "record_id UNINDEXED, searchable_text, searchable_folded, "
+            "tokenize='unicode61 remove_diacritics 0')"
+        ),
+    }
+)
+_LEXICAL_COLUMN_NAMES: Mapping[LexicalColumn, str] = MappingProxyType(
+    {"exact": "searchable_text", "folded": "searchable_folded"}
+)
+
+
+def rights_class_uses_sha256(uses: RightsClassUses) -> str:
+    """Digest of the canonical rights-class map a snapshot was projected under."""
+
+    encoded = json.dumps(
+        canonical_rights_class_uses(uses), sort_keys=True, separators=(",", ":")
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
 
 
 class HybridRetrievalError(RuntimeError):
@@ -75,6 +117,11 @@ class HybridRetrievalSettings(BaseModel):
     dimensions: StrictInt = Field(ge=1, le=65_536)
     lexical_backend: Literal["sqlite_fts5"]
     text_projection: TextProjection
+    lexical_form: LexicalForm
+    # bm25 weight per lexical column; the keys are exactly the form's columns.
+    lexical_column_weights: dict[LexicalColumn, StrictFloat]
+    # Uses each rights class permits (``rights_classes``); a snapshot is projected under it.
+    rights_class_uses: dict[str, frozenset[RightsClassUse]]
     dense_backend: Literal["exact_cosine"]
     fusion_algorithm: Literal["weighted_sum_v1"]
     lexical_weight: StrictFloat = Field(ge=0.0, le=1.0)
@@ -94,8 +141,14 @@ class HybridRetrievalSettings(BaseModel):
     def validate_embedding_revision(cls, value: str) -> str:
         return _validate_revision(value)
 
+    @field_validator("rights_class_uses", mode="before")
+    @classmethod
+    def validate_rights_class_uses(cls, value: object) -> dict[str, frozenset[RightsClassUse]]:
+        return dict(parse_rights_class_uses(value))
+
     @model_validator(mode="after")
     def validate_settings(self) -> HybridRetrievalSettings:
+        validate_lexical_column_weights(self.lexical_form, self.lexical_column_weights)
         root = self.project_root.resolve()
         if not root.is_dir():
             raise ValueError("project_root must identify an existing directory")
@@ -151,6 +204,8 @@ class RetrievalSnapshotDescriptor(BaseModel):
     dimensions: StrictInt
     record_count: StrictInt
     text_projection: TextProjection
+    lexical_form: LexicalForm
+    rights_class_uses_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
 
     @field_validator("embedding_model")
     @classmethod
@@ -262,12 +317,10 @@ def build_retrieval_snapshot(
             "CREATE TABLE record_manifest ("
             "record_id TEXT PRIMARY KEY NOT NULL, manifest_sha256 TEXT NOT NULL)"
         )
-        connection.execute(
-            "CREATE VIRTUAL TABLE search_index USING fts5("
-            "record_id UNINDEXED, searchable_text, tokenize='unicode61')"
-        )
+        connection.execute(_LEXICAL_FORM_DDL[settings.lexical_form])
         manifests = tuple((record.record_id, _record_sha256(record)) for record in records)
         records_sha256 = _records_sha256(manifests)
+        uses_sha256 = rights_class_uses_sha256(settings.rights_class_uses)
         metadata = {
             "embedding_model": settings.embedding_model,
             "embedding_revision": settings.embedding_revision,
@@ -275,6 +328,8 @@ def build_retrieval_snapshot(
             "record_count": str(len(records)),
             "records_sha256": records_sha256,
             "text_projection": settings.text_projection,
+            "lexical_form": settings.lexical_form,
+            "rights_class_uses_sha256": uses_sha256,
         }
         connection.executemany(
             "INSERT INTO metadata(key, value) VALUES (?, ?)",
@@ -284,9 +339,14 @@ def build_retrieval_snapshot(
             "INSERT INTO record_manifest(record_id, manifest_sha256) VALUES (?, ?)",
             manifests,
         )
+        columns = ", ".join(
+            _LEXICAL_COLUMN_NAMES[column] for column in LEXICAL_FORM_COLUMNS[settings.lexical_form]
+        )
+        rows = tuple(_lexical_row(record, settings.lexical_form) for record in records)
         connection.executemany(
-            "INSERT INTO search_index(record_id, searchable_text) VALUES (?, ?)",
-            tuple((record.record_id, record.searchable_text) for record in records),
+            f"INSERT INTO search_index(record_id, {columns}) "
+            f"VALUES ({', '.join('?' for _ in rows[0])})",
+            rows,
         )
         connection.commit()
         connection.close()
@@ -313,6 +373,8 @@ def build_retrieval_snapshot(
         dimensions=settings.dimensions,
         record_count=len(records),
         text_projection=settings.text_projection,
+        lexical_form=settings.lexical_form,
+        rights_class_uses_sha256=uses_sha256,
     )
     return RetrievalSnapshot(
         descriptor=descriptor,
@@ -350,6 +412,13 @@ class HybridReferenceRetriever:
         # An index embeds one text form; scoring it under another would mix the two.
         if descriptor.text_projection != self._settings.text_projection:
             raise HybridRetrievalError("snapshot text projection does not match settings")
+        # The lexical columns and the rights-class map decide what the snapshot holds.
+        if descriptor.lexical_form != self._settings.lexical_form:
+            raise HybridRetrievalError("snapshot lexical form does not match settings")
+        if descriptor.rights_class_uses_sha256 != rights_class_uses_sha256(
+            self._settings.rights_class_uses
+        ):
+            raise HybridRetrievalError("snapshot rights-class uses do not match settings")
         if descriptor.record_count != len(snapshot.records):
             raise HybridRetrievalError("snapshot record count is inconsistent")
         manifests = tuple((record.record_id, _record_sha256(record)) for record in snapshot.records)
@@ -639,10 +708,15 @@ class HybridReferenceRetriever:
         cancellation: threading.Event,
         deadline_monotonic: float,
     ) -> dict[str, float]:
-        tokens = tuple(dict.fromkeys(item.casefold() for item in _TOKEN.findall(query_text)))
-        if not tokens:
+        form = self._settings.lexical_form
+        expression = lexical_match_expression(query_text, form)
+        if expression is None:
             return {}
-        expression = " OR ".join(f'"{token}"' for token in tokens)
+        weights = ", ".join(
+            repr(float(self._settings.lexical_column_weights[column]))
+            for column in LEXICAL_FORM_COLUMNS[form]
+        )
+        rank = f"bm25(search_index, 0.0, {weights})"
         database_matches = self._verify_snapshot_file_cancellable(
             snapshot,
             cancellation,
@@ -669,20 +743,23 @@ class HybridReferenceRetriever:
                 lambda: int(cancellation.is_set() or time.monotonic() >= deadline_monotonic),
                 _SQLITE_PROGRESS_OPCODES,
             )
+            columns = ", ".join(
+                _LEXICAL_COLUMN_NAMES[column] for column in LEXICAL_FORM_COLUMNS[form]
+            )
             actual_records = tuple(
-                (str(row[0]), str(row[1]))
+                tuple(str(value) for value in row)
                 for row in connection.execute(
-                    "SELECT record_id, searchable_text FROM search_index ORDER BY record_id"
+                    f"SELECT record_id, {columns} FROM search_index ORDER BY record_id"
                 ).fetchall()
             )
             expected_records = tuple(
-                sorted((record.record_id, record.searchable_text) for record in snapshot.records)
+                sorted(_lexical_row(record, form) for record in snapshot.records)
             )
             if actual_records != expected_records:
                 raise HybridRetrievalError("lexical snapshot records are inconsistent")
             rows = connection.execute(
-                "SELECT record_id FROM search_index WHERE search_index MATCH ? "
-                "ORDER BY bm25(search_index), record_id LIMIT ?",
+                f"SELECT record_id FROM search_index WHERE search_index MATCH ? "
+                f"ORDER BY {rank}, record_id LIMIT ?",
                 (expression, self._settings.candidate_limit),
             ).fetchall()
         except self._sqlite.Error:
@@ -819,6 +896,33 @@ class HybridReferenceRetriever:
         if not require_file and not candidate.is_dir():
             raise HybridRetrievalError("lexical snapshot parent is not a directory")
         return candidate
+
+
+def lexical_match_expression(query_text: str, form: str) -> str | None:
+    """The FTS5 MATCH expression for a query, or ``None`` when it has no word token.
+
+    Every token is a double-quoted string of letters and digits only (``_TOKEN``), so FTS5
+    operators such as NOT, NEAR or a column filter in the query are matched as plain words.
+    The query is NFC-normalized first; an NFD query would otherwise split at its marks.
+    """
+
+    text = unicodedata.normalize("NFC", query_text)
+    tokens = tuple(dict.fromkeys(item.casefold() for item in _TOKEN.findall(text)))
+    if not tokens:
+        return None
+    exact = " OR ".join(f'"{token}"' for token in tokens)
+    if form == "unicode61_v1":
+        return exact
+    folded_tokens = tuple(dict.fromkeys(fold_lexical_text(token) for token in tokens))
+    folded = " OR ".join(f'"{token}"' for token in folded_tokens if token)
+    expression = f"{{searchable_text}} : ({exact})"
+    return f"{expression} OR {{searchable_folded}} : ({folded})" if folded else expression
+
+
+def _lexical_row(record: RetrievalRecord, form: str) -> tuple[str, ...]:
+    if form == "unicode61_v1":
+        return (record.record_id, record.searchable_text)
+    return (record.record_id, record.searchable_text, fold_lexical_text(record.searchable_text))
 
 
 def _validated_query_vector(vector: tuple[float, ...], dimensions: int) -> tuple[float, ...]:

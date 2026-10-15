@@ -160,3 +160,26 @@ knowledge_curator_import:
       authority_tier: community_licensed
       jurisdiction: null
   default_publisher: null
+  # User-declared rights classes (decision 346(2)) that `import-infor --rights-class <name>` may
+  # write. Each image record gets license_id `rights-class:<name>`, these grants (send_to_cloud
+  # is always denied) and the duty text verbatim. Which runtime uses a class permits is the
+  # knowledge profile's knowledge.index.rights_class_uses map, not this file. {} for none.
+  rights_classes:
+    rnd_noncommercial:
+      commercial_use_allowed: false
+      granted_actions: [index_text, use_as_editor_input]
+      duty: "R&D, non-commercial use only; image source unknown; rights class declared by the user (decision 346(2))"
+      publisher:
+        publisher_id: publisher-user-rnd-dataset
+        name: User-provided R&D reference set
+        authority_tier: user_declared
+        jurisdiction: null
+  # Bounds of `import-infor`: one folder per keyword holding infor_filename (first line keyword,
+  # the rest the verbatim description) and its images. null disables the command.
+  infor_import:
+    infor_filename: infor.txt
+    max_infor_bytes: 16384
+    # At most 8192 (the concept contract bound); the 16 requirement-experiment files hold 550-931.
+    max_description_characters: 4096
+    max_folders: 64
+    max_images_per_folder: 16
