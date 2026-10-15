@@ -1516,7 +1516,8 @@ def test_rerank_pool_appends_flagged_candidates_and_never_counts_them_accepted(
         added = [concept for concept in flagged if concept not in plain]
         # Flagged candidates only add: the plain pool keeps its order and comes first.
         assert row["pool_order"] == plain + added and row["flagged_only"] == added
-        assert row["flagged_negation_check"] == ("not_run" if added else None)
+        # No restorations run: (a2) has nothing to read, so a flagged candidate is not_run.
+        assert row["negation_checks"] == ({"flagged_only": "not_run"} if added else {})
         assert row["top1_flagged_only"] == any(c in added for c in row["reranked_order"][:1])
         overlaps += len(flagged) - len(added)
     # q9 mixes a plain clause with the negation: a flagged concept already pooled adds nothing.
@@ -1534,7 +1535,10 @@ def test_rerank_pool_appends_flagged_candidates_and_never_counts_them_accepted(
     forbidden = report["sections"]["all"]["forbidden_top1"]
     assert forbidden["queries"] == sum(1 for row in rows.values() if row["forbid"])
     assert report["settings"]["flagged_pool_size"] == 2
-    assert report["settings"]["flagged_only_negation_check"] == "not_run"
+    assert report["settings"]["negation_checks"] == rerank_pool.ORIGIN_CHECKS
+    added = report["sections"]["all"]["added"]["flagged_only"]
+    assert added["checks"] == {"not_run": flagged_summary["queries_with_candidates"]}
+    assert added["top1_accept_eligible"] == 0
     # Flagged candidates count against the per-request document cap and the run's kept top.
     _reranker_profile(space, max_documents_per_request=4)
     with pytest.raises(cli.EvaluationError, match="max_documents_per_request"):
@@ -1827,6 +1831,40 @@ def test_a_restorations_run_is_bound_to_its_query_texts(workspace: dict[str, Any
         load_restorations(space["root"], "rs7", base_sha, query_sha, texts)
 
 
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"restorer_identity": {"revision": "0" * 40}},
+        {"restorer_identity": {"model": "other/restorer"}},
+        {"manifest_sha256": "0" * 64},
+        {"restorer_identity": None},
+    ],
+)
+def test_load_restorations_refuses_another_restorer_identity(
+    workspace: dict[str, Any], change: dict[str, Any]
+) -> None:
+    # Pre-mortem R10: rows of another restorer revision or manifest pass every text binding.
+    from scripts.retrieval_eval.restore_prompts import load_restorations
+
+    space = _restored_space(workspace)
+    _restore(space, "rs8", FakeRestorer())
+    report, _ = _restorations(space, "rs8")
+    inputs = report["inputs"]
+    base_sha, query_sha = inputs["base_sha256"], inputs["queries_sha256"]
+    texts = {
+        row["query_id"]: row["text"]
+        for path in sorted(space["queries"].glob("*.jsonl"))
+        for row in map(json.loads, path.read_text("utf-8").splitlines())
+    }
+    assert load_restorations(space["root"], "rs8", base_sha, query_sha, texts)
+    for key, value in change.items():
+        inputs[key] = {**inputs[key], **value} if isinstance(value, dict) else value
+    path = store_root(space["root"]) / "restorations" / "rs8" / cli.REPORT_NAME
+    path.write_text(json.dumps(report), encoding="utf-8")
+    with pytest.raises(cli.EvaluationError, match="comes from another restorer"):
+        load_restorations(space["root"], "rs8", base_sha, query_sha, texts)
+
+
 def _restored_pool_run(space: dict[str, Any], run_id: str = "w1") -> dict[str, Any]:
     """A keep_flagged evaluate-windows run that reads restorations run ``rs1``."""
 
@@ -2008,6 +2046,13 @@ def test_rerank_pool_appends_whole_and_restored_candidates_and_scores_the_restor
     report, rows = _rerank_restored(space, "x1", backend)
     fused = {q: row for (q, stage), row in _window_rows(space, "w1").items() if stage == "fused"}
     _, restorations = _restorations(space, "rs1")
+    prompts = {
+        row["query_id"]: row["text"]
+        for path in sorted(space["queries"].glob("*.jsonl"))
+        for row in map(json.loads, path.read_text("utf-8").splitlines())
+    }
+    windows, policy = rerank_pool._pool_window_settings(pool_report)
+    seen: set[str] = set()
     added_any = dict.fromkeys(rerank_pool.ADDED_ORIGINS, 0)
     for query_id, row in rows.items():
         source = fused[query_id]
@@ -2033,8 +2078,19 @@ def test_rerank_pool_appends_whole_and_restored_candidates_and_scores_the_restor
                 )
         elif expected:
             assert row["scores"] == {c: row["scores_original"][c] for c in row["reranked_order"]}
+        # Each origin that added a candidate carries its own check, on the pool run's plans.
+        checks = rerank_pool.negation_checks(
+            prompts[query_id], restorations.get(query_id), windows, policy
+        )
+        assert row["negation_checks"] == {o: checks[o] for o in rerank_pool.ADDED_ORIGINS if row[o]}
+        seen.update(f"{o}:{value}" for o, value in row["negation_checks"].items())
         if row["gold"]:
-            ineligible = {c for c in row["pool_order"] if row["origins"][c] != "plain"}
+            ineligible = {
+                c
+                for c in row["pool_order"]
+                if row["origins"][c] != "plain"
+                and row["negation_checks"][row["origins"][c]] != "passed"
+            }
             order = [
                 c if c not in ineligible or c in row["optional"] else "\x00ineligible"
                 for c in row["reranked_order"]
@@ -2044,6 +2100,11 @@ def test_rerank_pool_appends_whole_and_restored_candidates_and_scores_the_restor
             )
     # Four fixture concepts: the flagged and whole groups already add the one missing concept.
     assert added_any["flagged_only"] and added_any["whole_only"], added_any
+    # The fixture adds candidates only to negated prompts: both checks fail there. A clean
+    # restoration (q11, "phở bò nóng hổi") passes (a2) and an unaccented prompt fails (a1).
+    assert seen == {"flagged_only:failed", "whole_only:failed"}
+    q11 = rerank_pool.negation_checks(prompts["q11"], restorations["q11"], windows, policy)
+    assert q11 == {"flagged_only": "passed", "whole_only": "failed", "restored_only": "passed"}
     scored_on_restored = sum(1 for row in rows.values() if row["restored_scored"])
     assert report["run"]["queries_scored_on_restored_prompt"] == scored_on_restored > 0
     section = report["sections"]["all"]
@@ -2103,8 +2164,30 @@ def test_assemble_appends_each_added_group_after_the_plain_pool() -> None:
     }
 
 
-def test_an_added_gold_is_never_credited_as_accept_eligible() -> None:
-    # A direct row: the reranker puts the whole-prompt gold first, acceptance may not.
+def test_the_checks_refuse_a_pool_run_without_its_window_settings() -> None:
+    # A pool run that predates a setting cannot be re-planned: refused, never defaulted.
+    settings = {
+        "window_max_words": 4,
+        "window_max_unspaced_characters": 4,
+        "max_windows_per_prompt": 200,
+        "include_whole_prompt": True,
+        "negation_scope": "phrase_v1",
+        "unaccented_cue_spans": "keep_flagged",
+        "uncovered_script_negation": "exclude",
+    }
+    windows, policy = rerank_pool._pool_window_settings({"settings": settings})
+    assert windows.max_windows == 200 and policy == "exclude"
+    for key in settings:
+        partial = {k: v for k, v in settings.items() if k != key}
+        with pytest.raises(cli.EvaluationError, match=f"reports no window setting '{key}'"):
+            rerank_pool._pool_window_settings({"settings": partial})
+
+
+_ALL_NOT_RUN = dict.fromkeys(rerank_pool.ADDED_ORIGINS, "not_run")
+
+
+def _direct_row(origin: str, checks: dict[str, str], forbid: tuple[str, ...] = ()) -> Any:
+    # A direct row: the reranker puts the added gold "g" (of ``origin``) first.
     pool_row = {
         "query_id": "z1",
         "side": "fit",
@@ -2116,17 +2199,40 @@ def test_an_added_gold_is_never_credited_as_accept_eligible() -> None:
         "mode": "generate",
         "gold": ["g"],
         "optional": [],
-        "forbid": [],
+        "forbid": list(forbid),
     }
     item = rerank_pool._Work(
-        pool_row, "t", None, ["a", "b", "g"], {"a": "plain", "b": "plain", "g": "whole_only"}, []
+        pool_row, "t", None, ["a", "b", "g"], {"a": "plain", "b": "plain", "g": origin}, [], checks
     )
     result = RerankBackendResult((0.1, 0.2, 0.9), (1, 1, 1), (False, False, False))
-    row = rerank_pool._row(item, result, None, (0.5, None), [1, 3])
+    return rerank_pool._row(item, result, None, (0.5, None), [1, 3])
+
+
+@pytest.mark.parametrize("origin", rerank_pool.ADDED_ORIGINS)
+@pytest.mark.parametrize("check", ["failed", "not_run"])
+def test_an_added_gold_is_never_credited_without_a_passed_check(origin: str, check: str) -> None:
+    row = _direct_row(origin, {**_ALL_NOT_RUN, origin: check})
     assert row["reranked_order"][0] == "g" and row["reranked_metrics"]["recall_at"]["1"] == 1.0
     assert row["accept_eligible_metrics"]["recall_at"] == {"1": 0.0, "3": 0.0}
-    assert row["top1_origin"] == "whole_only" and row["gold_origin"] == {"g": "whole_only"}
-    assert row["added_negation_check"] == "not_run" and row["latency_seconds"] == 0.5
+    assert row["top1_origin"] == origin and row["gold_origin"] == {"g": origin}
+    assert row["negation_checks"] == {origin: check} and row["latency_seconds"] == 0.5
+
+
+@pytest.mark.parametrize("origin", rerank_pool.ADDED_ORIGINS)
+def test_each_added_origin_uses_its_own_check(origin: str) -> None:
+    # Pre-mortem B4: one origin's passed check never admits another origin's candidate.
+    own = _direct_row(origin, {**_ALL_NOT_RUN, origin: "passed"})
+    assert own["accept_eligible_metrics"]["recall_at"] == {"1": 1.0, "3": 1.0}
+    others = {o: ("failed" if o == origin else "passed") for o in rerank_pool.ADDED_ORIGINS}
+    other = _direct_row(origin, others)
+    assert other["accept_eligible_metrics"]["recall_at"] == {"1": 0.0, "3": 0.0}
+    # A forbidden added top-1 counts as an accept-eligible forbidden only on its own pass.
+    rows = [_direct_row(origin, {**_ALL_NOT_RUN, origin: "passed"}, ("g",)), other]
+    section = rerank_pool._summary(rows, [1, 3])
+    assert section["forbidden_top1"]["accept_eligible"] == 1
+    assert section["added"][origin]["top1_accept_eligible"] == 1
+    assert section["added"][origin]["top1_accept_eligible_forbidden"] == 1
+    assert section["added"][origin]["checks"] == {"failed": 1, "passed": 1}
 
 
 _CONCEPTS = st.lists(st.sampled_from("abcdefgh"), min_size=1, max_size=8, unique=True)
@@ -2169,6 +2275,10 @@ def test_property_added_candidates_never_change_the_plain_pool_or_get_credit(
     scores = data.draw(
         st.lists(st.floats(0, 1, allow_nan=False), min_size=len(pool), max_size=len(pool))
     )
+    checks = {
+        origin: data.draw(st.sampled_from(["passed", "failed", "not_run"]))
+        for origin in rerank_pool.ADDED_ORIGINS
+    }
     item = rerank_pool._Work(
         {
             "query_id": "p",
@@ -2188,12 +2298,18 @@ def test_property_added_candidates_never_change_the_plain_pool_or_get_credit(
         pool,
         origins,
         [],
+        checks,
     )
     result = RerankBackendResult(tuple(scores), (1,) * len(pool), (False,) * len(pool))
     row = rerank_pool._row(item, result, None, (0.1, None), [1, 3])
     eligible = row["accept_eligible_metrics"]["recall_at"]
     full = row["reranked_metrics"]["recall_at"]
-    plain_gold = [g for g in gold if origins.get(g) == "plain"]
+    # Credit only for plain gold or gold whose own origin's check passed.
+    plain_gold = [
+        g
+        for g in gold
+        if origins.get(g) == "plain" or (g in origins and checks[origins[g]] == "passed")
+    ]
     for k in ("1", "3"):
         assert eligible[k] <= full[k]
         top = row["reranked_order"][: int(k)]

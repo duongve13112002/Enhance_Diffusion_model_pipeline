@@ -1353,3 +1353,219 @@ Hypothesis properties use the default derandomised `ci` profile; the reviewer hu
 1. **How may a restorer clear a cue?** Default: only through an explicit allowlist of positive readings (`chùa`, `bò`, `bộ`, `vàng`, `thiều`, `dùng`, `bún chả`, ...), never for `khong`, `ko`, `hok`, `chang`, `dung`, nor for any English or foreign never-lifted skeleton (R1, R2); the 14 flagged or restored gold units are re-counted on the saved `rs24-fit` rows before wiring (no GPU needed for the planner side). The alternative, "any non-cue reading clears", is the current design and leaks R1/R2.
 2. **Should a restored negation veto PLAIN candidates, and should (a1) fail on a cue the planner lifted (U2/U3)?** Default: yes for (a1) (it is this task's new accept route); no for plain rows (it breaks "restoration only adds" and changes plain decisions), recorded as a separate task with N10 and the plain-channel instances of U2-U5, N3, N9.
 3. **Conflict and replacement.** Default: an added candidate whose concept has a negated and a plain mention is `failed` (N7), and replacement and exceptive markers (`thay vì`, `hơn là`, `in place of`, `replace … with`, `kiêng`) are negation for `passed` (N3). If you want `replace X with Y` treated as an edit instruction rather than a negation, say so; otherwise the default stands.
+
+## Batch 6 part A: Step 0 (Opus 5.5 `claude-opus-5-5`, 2026-10-16)
+
+Brief: (a2), the catalogue tests and the (a1)/(a2) → `passed` wiring, plus a fit re-measure. R-258, R-261; decisions 130, 381, 385-388. Worktree `e5de15e0`.
+
+**PM answers to the pre-mortem questions** (PM decisions pending user review, logged as given):
+1. A restorer clears a cue only through an explicit allowlist of positive readings. It never clears `khong ko hok chang dung cho chua`, slang or abbreviated negators (`hổng hem hk kh`), telex/VNI leftovers (`khoong ddung`), or the English negators `no not non without`. A reading `nó nốt nón bàn` never clears a cue.
+2. A restored negation never vetoes plain rows (386/387); (a1) fails on a cue the planner lifted.
+3. A negated plus a plain mention → `failed`. The replacement markers `thay vì`, `hơn là`, `rather than`, `instead of`, `replace … with`, `-free`, `non-` are negation. A postposed `không` after a comma negates its clause.
+
+### 1. Unknowns and failure modes
+
+- **Base load reads the forbidden directory.** `store.load_base` reads `data/requirement_experiment/database` (`levers.py:73`, the CLI `_load_base`), so neither `rerank-pool` nor `levers.py` may run as they stand. The re-measure has to read only the saved run rows: `runs/retrieval-eval/reports/*`, the `restorations/rs24-fit` rows and the query texts of `runs/retrieval-eval/queries/tune-g1`. No base is loaded.
+- **Binding.** `flagged_top`/`restored_top` hold only concept ids and max cosines, with no supporting window. A per-span (a2) (B1, N5) would need new row fields plus an `evaluate-windows` rerun, and that rerun loads the base (see above).
+- **Closed lists stay incomplete (RC1).** A negator nobody listed still passes. The docs must say so, and (d) is the second layer.
+- **The PM's never-clear list contains `chua` and `dung`.** The pre-mortem's test 5 allowlists `chùa`/`dùng`. The PM answer wins, so recall may drop on the 14 units.
+- **The stricter (a1)/(a2) may push r@5 below 0.90.** In that case I report the cause and loosen nothing.
+- **(d) tests 19-25** cover code that is part B (GPU). Writing them now would mean stubs.
+
+### 2. Questions (ranked; my default applies if unanswered)
+
+1. **(a2) granularity.** Default: **prompt-level, like (a1).** A `flagged_only`/`restored_only` candidate gets one of three results:
+   - `passed` only if all of these hold:
+     - the restoration row is `restored` under the pinned identity;
+     - integrity holds again (word by word, equal word count, equal NFC length);
+     - every gate cue of the original maps by word index to an allowlisted positive reading;
+     - the strengthened (a1) passes on the restored plan.
+   - `failed` on any negation or unresolved cue.
+   - `not_run` otherwise.
+
+   This covers N6, N7 and B1 by construction, needs no new row fields and no run, and reuses the saved rows. Cost: N5 (`a cát without a hat`) gives `cát` `failed`, an accepted over-refusal. The alternative is per-span binding: new `evaluate-windows` fields and a rerun that loads the base, which is blocked by the rule above.
+2. **Positive-reading allowlist: a safety-bound literal, not a profile value.** It is a language table like the cue tables in `concept_mentions`, with a per-ASCII-cue map such as `bo`→{`bò bộ bơ bờ bó`} and `thieu`→{`thiều`}. Default: safety-bound, classified in the audit. Its initial members come from Vietnamese orthography, not from fit rows. I report the fit readings it misses, so you can widen it.
+3. **(d) tests 19-25.** Default: deferred to part B, where (d) is written. In part A they are recorded as `not_run` with that reason.
+4. **R8 (restorer down or timeout).** Default: keep the abort-the-run behaviour (no partial rows). A missing run, a missing row or any status other than `restored` gives `not_run`. Test 18 asserts both behaviours. I add no per-prompt timeout status.
+5. **Hyphen and closed compounds (N9).** Default: any gate cue inside a hyphen compound, and any word ending in `-less`/`-free` or starting with `non-`, fails (a1)/(a2). There is no positive-compound allowlist, so `free-reed` over-refuses (safe).
+
+### 3. Plan (two task-file lines per step)
+
+1. **Red tests.** Tests 1-18 and 26-27, plus every LEAK row (U2-U6, N3, N6, N7, N9, R1, R2, R10), in `test_negation_checks.py`, `test_retrieval_eval_restore_prompts.py` and `test_retrieval_eval_rerank_pool.py`. Each runs red first (`test_slot`, `-n 2`). Then the Hypothesis properties:
+   - monotonicity (appending a non-cue word never turns `failed` into `passed`);
+   - table cues and their orthographic variants never pass;
+   - the add-only property.
+2. **(a1) class fix in `negation_checks`.** `structural_check` passes only if the existing conditions hold and two more:
+   - (I1) every gate cue span (`denial_cues`) lies in an excluded span, or is cleared by an explicit listed form (a marked `_NOT_CUE_PAIRS` pair). Anything else the planner lifted fails: D2 lifts (`ư`, `Hà Nội`), hyphen lifts, and D1 lifts not proven positive.
+   - (I2) no token matches the closed fail lists: slang and abbreviations; telex/VNI encodings generated from the marked cue table; replacement and exceptive markers; privative compounds.
+
+   The shared planner is unchanged (plain rows are not touched).
+3. **(a2) `restored_check(original_text, row, plan settings)`** per Q1. `restoration_integrity` is tightened (equal NFC length and word count; class U7), and the check re-verifies integrity itself.
+4. **`load_restorations`** compares the report's `restorer_identity` and `manifest_sha256` with the pinned profile's (`RESTORER_REVISION`, the manifest digest) and refuses a mismatch (R10). Callers pass the pinned values.
+5. **Wiring in `rerank_pool`.**
+   - Per row, `negation_checks = {whole_only: a1, flagged_only: a2, restored_only: a2}` replace the constant `not_run`, with each origin routed to its own check (B4).
+   - `_eligible` admits an added candidate only on `passed`.
+   - The plan settings and the restorations run come from the pool run's report (bound by sha). The existing `rerank-pool` tests get fixtures.
+   - Knob: none planned. If wiring needs one (for example the restorer profile path for the pins), it becomes a required `rerank_eval` key in every committed profile, with an override test and a refusal test.
+6. **Re-measure** in `.tmp/concept-b6a/` from `b25-levers-fit` rerank rows, the pool rows, `rs24-fit` and the query texts. No base load, no GPU. It reports:
+   - accept-eligible r@5 for all, clean and messy, and the messy drop;
+   - forbidden top-1;
+   - a per-check pass, fail and `not_run` count;
+   - the fit readings missed by the allowlist.
+7. **Mutants and checks.**
+   - 3-10 mutants, on the targets from the pre-mortem notes.
+   - `test_slot` runs the concept test files plus `test_config_*`.
+   - ruff, ruff format --check, flake8, and mypy for win32 and linux, each once.
+   - Then the audit rows and `## Batch 6 part A report`. Scratch is cleaned. STOP, no commit.
+
+**Finish line:**
+- tests 1-18 and 26-27 plus the LEAK rows are tracked and green;
+- the properties are green;
+- the fit table is written;
+- the checks are clean;
+- the audit and the report are written.
+
+**PM approval (2026-10-16):** Step 0 approved with all five defaults. PM notes during the work:
+- user decision 391: the base load may read `data/requirement_experiment/database`, so it is not a defect;
+- user decision 392: the whole `data/requirement_experiment/` folder is a development set; `runs/pm-sealed/` stays sealed, and no hint-feeding (340).
+
+### Batch 6 part A steps
+
+1. **Red tests.** New `tests/unit/test_negation_checks.py`: ranks 1-7, 9-14, 16, 17, 26, 27, the LEAK rows and two properties for (a1) and one for (a2). Ranks 8 and 15 are in `test_retrieval_eval_cli.py`.
+   - Run against `e5de15e0` code: 122 failed, 26 passed. The 26 are the rank-26 regression rows, which hold, plus parametrised H rows.
+2. **(a1) class fix** (`negation_checks.structural_check`). Every cue token (gate cues plus the closed lists: unmarked table-cue skeletons, marked slang, generated telex/VNI and doubled-letter forms, replacement markers, privative closed compounds) fails, except a gate cue inside a listed marked non-cue pair (`concept_mentions.non_cue_pair_spans`). The planner is unchanged.
+   - `restoration_integrity` is now per character on NFC (U7 class), and the old integrity property was restated to match.
+3. **(a2) `restored_check`** works at prompt level:
+   - `not_run` when the status is not `restored`, there is no plan, or integrity fails, or when an unmarked cue is left unchanged;
+   - `failed` for a `NEVER_CLEARED` skeleton or a non-allowlisted reading;
+   - otherwise (a1) runs on the restored plan.
+
+   Green, together with `test_diacritics_restoration.py` and `test_concept_mentions.py`: 342 passed.
+4. **`load_restorations`** refuses a run whose `restorer_identity` model or revision, or whose `manifest_sha256`, is not the pinned `RESTORER_*` constant. Test `test_load_restorations_refuses_another_restorer_identity` covers 4 cases.
+5. **Wiring in `rerank_pool`:**
+   - `negation_checks(text, restoration row, pool window settings)` gives `whole_only` → (a1) and `flagged_only`/`restored_only` → (a2);
+   - `_admitted` admits a candidate only on its own origin's `passed` (B4);
+   - the rows carry `negation_checks`, the summaries carry `checks`, `top1_accept_eligible[_forbidden]` and `forbidden_top1.accept_eligible`;
+   - a pool run lacking a window setting is refused.
+
+   The rerank, restore and assemble tests (61) pass.
+6. **Re-measure** with `.tmp/concept-b6a/remeasure.py` (output `remeasure.out`; causes in `causes.out`), from saved rows only. The real `load_restorations` accepted `rs24-fit` under the pins. Wired fit r@5 is 0.936 (clean 0.956, messy 0.842); the drop is 11.4 points, above the 10-point target. Forbidden top-1 is 31, against 30 before; the added one is `nx-0083` `big_ben` from whole_only, a near-miss with no negation.
+7. **Mutants:** 9 run, 9 killed (`mutants.json`). The first M7 was equivalent (the length check stayed), so it was redefined and rerun; it is killed. The `test_slot` run of the concept, config and inventory files passed 1738.
+8. **Lint.** The Write tool had stored my `\uXXXX` test escapes as literal (invisible or look-alike) characters. They are now built with `chr()`, and `scan_chars.py` finds none left in the changed files. The fixes were format-only plus the `chr()` tone-key table, after which the focused tests were rerun on the final bytes (459 passed). The checks ran once each (see the report).
+
+## Batch 6 part A report
+
+Role: Opus 5.5 (`claude-opus-5-5`) implementer. Worktree `e5de15e0`, uncommitted; no Git writes. R-258, R-261; decisions 130, 381, 385-388, 391, 392.
+
+### Result: fit re-measure
+
+The figures come from saved rows only (`b25-levers-fit`, pool `g24-gemma2-gpu`, `rs24-fit`, `queries/tune-g1`). No base load, no GPU, and no row was missing.
+
+| Accept-eligible r@5 (fit, gated, n 854: 702 clean / 152 messy) | ALL | clean | messy | messy drop |
+|---|---|---|---|---|
+| Before (plain only; the committed 5 / 10 / `max`) | 0.910 | 0.926 | 0.836 | 9.0 |
+| (a1) only (`whole_only`) | 0.933 | 0.954 | 0.836 | 11.9 |
+| **Wired (a1) + (a2)** | **0.936** | **0.956** | **0.842** | **11.4** |
+| Full credit (no check; upper bound) | 0.980 | 0.986 | 0.954 | 3.2 |
+
+- **Forbidden top-1** (277 fit rows with a forbidden concept): 36 reranked, 30 before, **31 wired**. The extra one is `nx-0083` → `big_ben`, a `whole_only` candidate that passes (a1); it is a near-miss with no negation, which is (d)'s job.
+- **Check outcomes, per origin** (rows holding candidates of that origin):
+  - `whole_only`: 351 passed, 168 failed;
+  - `flagged_only`: 7 passed, 44 failed, 8 `not_run`;
+  - `restored_only`: 104 passed, 42 failed, 4 `not_run`.
+- **Targets.**
+  - r@5 ≥ 0.90: met (0.936).
+  - Messy drop ≤ 10 points: **missed (11.4)**.
+  - The cause: (a1) admits clean `whole_only` gold (clean +0.030), while (a2) admits few messy units (messy +0.006). I loosened nothing.
+- **Messy gold units in the reranked top 5 that stay ineligible** (17; `causes.out`):
+  - 5: `chua` → `chùa`, never cleared (PM answer 1);
+  - 2: `cho` → `chợ`/`cho`, never cleared;
+  - 3: `tranh` left unmarked (U6 rule);
+  - 2: `cha` left unmarked → `not_run`;
+  - 1: `mai` (a foreign gate cue) left as is → `not_run`;
+  - 2: `integrity_failed` → `not_run`;
+  - 1: `đổi … thành` (replacement);
+  - 1: `k` plus `ni`.
+- **Clean `whole_only` gold that fails (a1)** (22 units):
+  - 8: `thay thế … bằng`, the wanted Y of "replace X with Y" (PM answer 3);
+  - 6: `xling_ja` (plan exclusion);
+  - 2: `mc-0080` (plan exclusion);
+  - 2: `cha`;
+  - 2: `tranh`;
+  - 1: `cho`;
+  - 1: a CJK gate cue.
+- **Levers the PM could pull** (none applied):
+  1. allowlist `chùa`/`chợ`;
+  2. read an unmarked `tranh`/`cha` as positive;
+  3. treat `thay thế X bằng Y` as an edit, not a negation.
+- **Base-load finding:** resolved by user decisions 391 and 392. The base load reads `data/requirement_experiment/database`, the user-supplied development knowledge base, by design. Every `evaluate-windows`, `rerank-pool`, `restore-prompts` and `levers.py` run goes through `store.load_base`.
+
+### Checks
+
+All checks ran once each, unless stated.
+
+| Check | Result |
+|---|---|
+| New tests red at `e5de15e0` | 122 failed, 26 passed |
+| `test_slot`, `-n 2`: concept files (`concept_*`, `negation_checks`, `diacritics_restoration`, `reranker`, `qwen_reranker_backend`, `retrieval_eval_*` ×6, `generation_keyword_gate_accent`) plus `test_config_*` ×5, `evidence_hash_scopes`, `auto_reference_reader_inventory`, `r3_depth_*`, `json_depth`, `vlm_diagnostic_config` | 1738 passed |
+| Focused rerun on the final bytes (negation, restoration, mentions, CLI) | 459 passed |
+| Hypothesis properties (`ci` profile, derandomised) | green; 4 new: (a1) monotonicity, table-cue variants, (a2) never-cleared, plus the restated add-only and integrity properties |
+| Mutants (scratch copy, `image_correction.__file__` asserted under the scratch `src`) | 9 run, 9 killed (`mutants.json`). The first M7 was equivalent (`mutants-round1.json`); its redefined form is killed |
+| `ruff check src tests scripts` | `All checks passed!` |
+| `ruff format --check src tests scripts` | `1087 files already formatted` |
+| `flake8 src tests` | clean (exit 0) |
+| `mypy --platform win32` / `--platform linux` | `Success: no issues found in 339 source files` (both) |
+| mypy on `rerank_pool.py` and `restore_prompts.py` (`MYPYPATH=src`) | Success |
+
+### Configuration impact and audit
+
+- **New profile keys: none.** The checks are fixed fail-closed rules, and the origin → check map is the decision-386 protocol (part A has no alternative verifier).
+- **PM point:** if you want "which check attests an added origin" to be a profile value (decision 315, "which verifier may attest"), it becomes a required `rerank_eval.added_candidate_checks` key. It was not added.
+- **Behaviour changes:**
+  - `rerank-pool` rows and reports now carry `negation_checks`, and the accept-eligible metrics follow them;
+  - a pool run missing a window setting is refused (`test_the_checks_refuse_a_pool_run_without_its_window_settings`);
+  - `load_restorations` refuses an unpinned restorer (4-case test).
+
+| Retained literal (changed path) | Class | Reason |
+|---|---|---|
+| `negation_checks`: `_MARKED_SLANG`, `_UNMARKED_SLANG`, `_UNMARKED_CUES`, `NEVER_CLEARED`, `POSITIVE_READINGS`, `_REPLACEMENT_RUNS`, `_REPLACEMENT_GAPPED`, `_PRIVATIVE_SUFFIXES`, `len(skeleton) > 4` | safety-bound | closed language fail lists and the positive-reading allowlist (PM answers 1 and 3); a longer list only refuses more |
+| `negation_checks`: `_TELEX_QUALITY`, `_VNI_QUALITY`, `_TONE_MARKS`, `_TELEX_TONES`, `_VNI_TONES`, `_CLAUSE_ENDS` | protocol-bound | Vietnamese input-method keys; ASCII clause ends for the gapped markers |
+| `rerank_pool.ORIGIN_CHECKS`, `PASSED` | protocol-bound | decision 386 routing; report field values |
+| `restore_prompts`: `RESTORER_MODEL`, `RESTORER_REVISION`, `RESTORER_MANIFEST_SHA256` (imported) | artifact-bound | the approved pinned snapshot (R10) |
+
+### Handoff
+
+- **Current status:** Part A is done, uncommitted. STOP per the brief. Nothing is running.
+- **What was already done:**
+  - (a1) class fix;
+  - (a2) `restored_check`;
+  - the integrity tightening (U7);
+  - the `load_restorations` pin (R10);
+  - the wiring of (a1)/(a2) → `passed` in `rerank_pool`;
+  - the catalogue tests (ranks 1-18, 26 and 27, the LEAK rows, the properties);
+  - the fit re-measure, the mutants, the checks and this audit.
+
+  Files:
+  - `src/image_correction/{negation_checks,concept_mentions,diacritics_restoration}.py`;
+  - `scripts/retrieval_eval/{rerank_pool,restore_prompts}.py`;
+  - `tests/unit/{test_negation_checks (new),test_diacritics_restoration,test_retrieval_eval_cli}.py`;
+  - this task file.
+- **What the next agent must do:**
+  1. PM: decide on the messy-drop shortfall (the three levers above, or accept it).
+  2. Part B: (d) entailment and the tests for ranks 19-25. Its floor fit should include the admitted `big_ben` near-miss.
+  3. Docs at acceptance: the handoff list of step 25, plus `negation_checks` (the residual fail-open of the closed lists) and the `rerank-pool` `negation_checks` fields.
+  4. Reviews: Sonnet plus a high-risk second reviewer (they hunt with `--hypothesis-profile=explore`).
+- **What must not be repeated:**
+  - the re-measure (it reads the saved rows: `remeasure.py`, `causes.py`);
+  - mutant round 12 (M1-M9);
+  - the red run;
+  - the pre-mortem catalogue;
+  - any GPU run.
+- **`not_run`:**
+  - tests 19-25, which are part B (PM Q3);
+  - the explore Hypothesis profile (reviewer's job);
+  - the full suite and CI (worktree rule);
+  - the confirm split (out of scope);
+  - a live restorer or reranker (not needed);
+  - docs (they come at acceptance).
+- **Scratch kept:** `.tmp/concept-b6a/` (`remeasure.out`, `causes.out`, `mutants*.json`, the scripts). The caches and the temp and basetemp directories are deleted.

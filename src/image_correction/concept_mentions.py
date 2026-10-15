@@ -131,6 +131,8 @@ _VIETNAMESE_MARKED_CUES: Final = (
     | VIETNAMESE_EXCLUSIONS
 )
 _MARKED_CUES: Final = ACCENTED_NEGATORS | _VIETNAMESE_MARKED_CUES
+# The marked Vietnamese cue table, read by ``negation_checks`` for its typed-form guards.
+VIETNAMESE_MARKED_CUES: Final = _VIETNAMESE_MARKED_CUES
 # Safety-bound: the unmarked "khong" stays a cue even in a prompt with Vietnamese-only
 # letters, where it is far more likely a typo of "không" than a word of its own.
 _KEPT_PLAIN_CUES: Final = frozenset({"khong"})
@@ -574,6 +576,26 @@ def unaccented_prompt(text: str) -> bool:
     return trigram_fold(text) == unicodedata.normalize("NFC", text.casefold())
 
 
+def word_spans(text: str) -> tuple[tuple[int, int], ...]:
+    """Offsets of the words of ``text``: maximal runs of letters, digits and marks."""
+
+    return tuple(_word_spans(text))
+
+
+def non_cue_pair_spans(text: str) -> tuple[tuple[int, int], ...]:
+    """Offsets of every listed marked two-word non-cue pair of ``text`` ("không gian",
+    "bún chả"): the pairs ``phrase_v1`` reads as no cue, matched exactly and space-joined."""
+
+    words = _word_spans(text)
+    folded = [_fold(text[start:end]) for start, end in words]
+    return tuple(
+        (words[index][0], words[index + 1][1])
+        for index in range(len(words) - 1)
+        if f"{folded[index]} {folded[index + 1]}" in _NOT_CUE_PAIRS
+        and _spaced(text, words[index][1], words[index + 1][0])
+    )
+
+
 def _ambiguous_cue(span: str) -> bool:
     """Rule 6: a one-word ASCII cue that is also a Vietnamese syllable ("chua", "bo")."""
 
@@ -854,6 +876,7 @@ __all__ = [
     "NEGATED_SCOPE_EXCLUDED",
     "NEGATION_UNVERIFIABLE_SCRIPT",
     "NO_MENTIONS",
+    "VIETNAMESE_MARKED_CUES",
     "WINDOW_LIMIT_EXCEEDED",
     "ExcludedSpan",
     "MentionPlan",
@@ -863,8 +886,10 @@ __all__ = [
     "UnaccentedCueSpans",
     "UncoveredScriptNegation",
     "WindowKind",
+    "non_cue_pair_spans",
     "normalize_query",
     "trigram_fold",
     "unaccented_prompt",
+    "word_spans",
     "word_windows",
 ]

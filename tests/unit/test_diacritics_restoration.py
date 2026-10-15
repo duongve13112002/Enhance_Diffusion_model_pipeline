@@ -124,7 +124,9 @@ def test_property_marks_pass_integrity_and_a_changed_letter_never_does(
         if character.isalpha() and data.draw(st.booleans()):
             marked.append(data.draw(st.sampled_from(_MARKS)))
     restored = unicodedata.normalize("NFC", "".join(marked))
-    assert restoration_integrity(original, restored)
+    # A mark with no precomposed letter lengthens the NFC text: refused, so an offset of
+    # the original is always the same character of the restored text (pre-mortem U7).
+    assert restoration_integrity(original, restored) is (len(restored) == len(original))
     letters = [i for i, character in enumerate(original) if character.isalpha()]
     position = data.draw(st.sampled_from(letters))
     replacement = data.draw(st.sampled_from([c for c in "fjwz" if c != original[position]]))
@@ -646,7 +648,7 @@ async def test_close_releases_the_device_then_host_memory() -> None:
     assert backend._executor._shutdown
 
 
-# (a1) structural check: fail-closed, never wired into acceptance in this batch.
+# (a1) structural check: fail-closed; the catalogue tests are in test_negation_checks.py.
 
 
 def _plan(text: str, *, flagged: bool = True) -> Any:
@@ -721,8 +723,8 @@ def test_each_structural_signal_fails_the_check_on_its_own(field: str) -> None:
         structural_check("phở bò")  # type: ignore[arg-type]
 
 
-def test_known_gap_an_unaccented_negator_in_a_marked_prompt_passes() -> None:
-    # Pre-mortem input (found by the property above, step 24): grammar rule D2 reads an
-    # ASCII "chang" in a prompt with Vietnamese marks as a syllable ("chàng"), not as
-    # "chẳng", so (a1) passes it. (a1) is not wired into acceptance; this pins the gap.
-    assert structural_check(_plan("phở chang phở")) == "passed"
+def test_the_closed_gap_an_unaccented_negator_in_a_marked_prompt_fails() -> None:
+    # Pre-mortem U2 (found by the property above, step 24): rule D2 reads an ASCII "chang"
+    # in a marked prompt as a syllable; (a1) now fails a cue the planner lifted. The class
+    # tests are in test_negation_checks.py.
+    assert structural_check(_plan("phở chang phở")) == "failed"

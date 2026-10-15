@@ -55,9 +55,16 @@ def load_restorations(
 ) -> tuple[dict[str, Any], str, dict[str, dict[str, Any]]]:
     """A restorations run bound to this base and query set; rows by query id.
 
-    Every row must name a query of the set, with the sha256 of its current text, so a
-    restored text can never be paired with another prompt.
+    The run must come from the pinned restorer (model, revision and artifact manifest
+    digest; pre-mortem R10), and every row must name a query of the set, with the sha256
+    of its current text, so a restored text can never be paired with another prompt.
     """
+
+    from image_correction.diacritics_restoration import (
+        RESTORER_MANIFEST_SHA256,
+        RESTORER_MODEL,
+        RESTORER_REVISION,
+    )
 
     run_dir = restorations_dir(root, run_id)
     report_bytes = (run_dir / REPORT_NAME).read_bytes()
@@ -65,6 +72,14 @@ def load_restorations(
     if not isinstance(report, dict) or report.get("kind") != "restorations":
         raise EvaluationError(f"run {run_id} is not a restorations run")
     inputs = report["inputs"]
+    identity = inputs.get("restorer_identity")
+    if (
+        not isinstance(identity, dict)
+        or identity.get("model") != RESTORER_MODEL
+        or identity.get("revision") != RESTORER_REVISION
+        or inputs.get("manifest_sha256") != RESTORER_MANIFEST_SHA256
+    ):
+        raise EvaluationError(f"restorations run {run_id} comes from another restorer")
     if inputs["base_sha256"] != base_sha or inputs["queries_sha256"] != query_sha:
         raise EvaluationError("the restorations run was made for another base or query set")
     rows: dict[str, dict[str, Any]] = {}

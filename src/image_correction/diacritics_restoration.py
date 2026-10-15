@@ -45,7 +45,7 @@ from pydantic import (
     model_validator,
 )
 
-from .concept_mentions import normalize_query, unaccented_prompt
+from .concept_mentions import normalize_query, trigram_fold, unaccented_prompt
 from .model_artifacts import (
     ArtifactBootstrapError,
     ArtifactBootstrapper,
@@ -130,9 +130,18 @@ def restoration_eligible(text: str) -> bool:
 
 
 def restoration_integrity(original: str, restored: str) -> bool:
-    """Rule 3: the restored text differs from the original only by Latin marks and ``đ``."""
+    """Rule 3: the restored text differs from the original only by Latin marks and ``đ``.
 
-    return normalize_query(restored).folded == normalize_query(original).folded
+    Character by character on the normalised (NFC) texts, so both have the same length and
+    an offset of one is the same character of the other: a fold that changes the length
+    ("ß"/"ss", "ﬁ"/"fi") or a letter is refused.
+    """
+
+    before, after = normalize_query(original).text, normalize_query(restored).text
+    return len(before) == len(after) and all(
+        old == new or trigram_fold(old) == trigram_fold(new)
+        for old, new in zip(before, after, strict=True)
+    )
 
 
 class _Model(BaseModel):
