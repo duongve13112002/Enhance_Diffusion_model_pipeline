@@ -1117,6 +1117,50 @@ F5 and F6 are decision 388 (user-approved PM decisions). F8 is B6 and untouched.
 - **What the next agent must do:** review the delta `e295eb07` .. working tree (single pass, delta only), integrate with docs in B6 (F8 included), decide the NEEDS_REVIEW sibling.
 - **What must not be repeated:** the neighbour run and the nine mutants on these bytes; ruff / mypy.
 
+## B2 delta re-review (fresh reviewer Sonnet 5.5, `git diff e295eb07 fcf620a4`; R-261, decisions 112, 243, 375, 388)
+
+**Step 0 (read-only role).** Unknowns: whether the first-intact walk can pick a bad candidate; whether `disabled` / `no_enhanced_prompt_supplied` mean "nothing asked"; whether the new budget reason can mask another failure. No question needed. Plan: read the delta, run the two files once, 2 mutants on a scratch copy.
+
+**Verdict: ACCEPT.** F1-F7 fixed; F8 stays open (B6). One P3 test gap (N1); no P0-P2.
+
+### F1-F8
+
+| # | Status | Evidence |
+|---|---|---|
+| F1 | fixed | `_restored_failed(wait, reason)` walks `wait.ranking`, skips any entry `_candidate_intact` refuses, delivers the first intact one; `_apply_restored` and `_restored_timer` use it; `test_f1_*` and the two `test_generation_deliverable.py` tests pass |
+| F2 | fixed | `test_f2_*` (exception path, all flipped, stays imageless); the intact check is also hit by the F1 tests |
+| F3 | fixed | `test_f3_a_candidate_whose_committed_digest_differs_*` (committed sha256 changed in sqlite; store false; recovered job imageless) |
+| F4 | fixed | `_budget_refusal` maps the budget code under the verifier wrapper to `claude_escalation_failed_budget_exhausted`; planner, enhancer, count-reseed spent-budget tests added; mutant M1 killed |
+| F5 | fixed | `ENHANCEMENT_UNAVAILABLE_REASONS` removed (no reference left in `src`, `tests`, `scripts`; only task-file history); fail-closed `not in ENHANCEMENT_SKIPPED_REASONS` |
+| F6 | fixed | `NO_VERDICT_STATES`; `_recover_one` and `claim_resume` deliver for `timed_out`; `test_f6_*` |
+| F7 | fixed | `IMAGELESS_CODE` pins the exact 409 code per state |
+| F8 | open | B6 (e2e driver), unchanged by the delta |
+
+### Delta regression checks
+
+- **First-intact selection.** Each ranked entry goes through `GenerationJobStore.candidate_intact`: artifact row keyed by `job_id`, not purged, committed digest equal to the listed digest, bytes re-hash to it. A tampered, other-job or digest-mismatched candidate is skipped; none intact gives `{}` (imageless). The served bytes are re-hashed against the record digest in `deliverable_image`. Clean.
+- **`cancelled` / `pass_proof`.** `_recover_one` returns early for terminal jobs; the store writes a deliverable only for `NO_VERDICT_STATES` (`failed`, `timed_out`); `failed_generation_record` raises `ValueError` for any other state and always builds an `unverified` label; no `pass_proof` is built on the failed path. `deliverable_image` for `timed_out` has no `_LABEL_STATES` entry, so a `passed` or `awaiting_review` label is refused (500), and a non-`generation` kind is refused. Clean.
+- **Skipped set.** `disabled` is returned only for `mode == "off"` (`prompt_enhancement.py:935`), `no_enhanced_prompt_supplied` only for `mode == "caller_supplied"` with nothing supplied (`:937`); each is the only emitter, runs before any enhancer call, and the runtime also skips the whole block when the enhancer is absent or `mode == "off"`. Both mean "no enhancement was asked for", not a failure. A caller prompt that was supplied and then refused, and a `None` or non-string reason, cap. Clean.
+- **New budget reason.** It replaces the generic `visual_verifier_unavailable` only when a `PlannerProviderError`-style exception with `BUDGET_EXHAUSTED` or `USD_BUDGET_EXHAUSTED` sits in the `__cause__` / `__context__` chain (depth 8). Timeouts (`from TimeoutError`) and other codes keep their own reason; `OUTPUT_TRUNCATED` is not mapped (test, and M1 shows the test fails when it is). Clean.
+- **Why `generation_acceptance.py` changed.** The visual verifier wraps every transport error in `VisualVerifierError("visual_verifier_unavailable") from error` (`visual_verifier.py:935`), so on the real escalation path the budget code was lost. The helper is the only way to give the spent-budget case its promised reason without touching the verifier. It duplicates `claude_count_route.budget_refusal` (an `isinstance` walk with a `seen` set) using `getattr` duck typing: nonblocking.
+
+### New finding
+
+| # | Sev | Class | Where | Evidence |
+|---|---|---|---|---|
+| N1 | P3 | Cap reasons of a restored FAILED wait are unpinned (mutant survived) | `_restored_failed`, `generation_pipeline.py` (`caps=cap_reasons`) | reproduced (mutant M2) |
+
+**N1.** Mutant M2 (`caps=cap_reasons` -> `caps=()` in `_restored_failed`) survived both changed files (176 passed, only the M1 test failed). `cap_reasons` feed `generation_label_for` reasons, so a restored wait that carried a cap (for example `enhancement_unavailable`) would lose that disclosure on its FAILED `unverified` label. The label stays `unverified` with the failure reason, so no false pass. Fix: one test with a restored wait whose record has `caps: ["enhancement_unavailable"]` and an exception path or lost chosen candidate, asserting the cap reason in `deliverable.reason_codes`. Nonblocking (P3).
+
+### Checks
+
+- `test_generation_degraded.py` + `test_generation_deliverable.py`, once through the limiter, `-n 2`, `-o pythonpath=<worktree>/src`, `image_correction.__file__` under the worktree `src`: **177 passed** in 27.20 s.
+- Mutants (scratch copy, `__file__` asserted under the scratch `src`, both files, applied together, results read per test): M1 `_budget_refusal` accepts any `escalation_failure_code` -> **killed** (`test_e4_the_budget_code_under_the_verifier_wrapper_is_read_and_nothing_else`); M2 `_restored_failed` drops `cap_reasons` -> **survived** (N1).
+- `not_run`: ruff / mypy / full suite (author ran them), Hypothesis explore, any server, GPU, network or paid call.
+- Out of scope, not made worse: `needs_review` with `config_changed` / `selection_state_unreadable` still has no deliverable (the delta does not touch `_restore_wait`).
+
+**Cleanup.** `.tmp/b2-rev2/` (scratch copy, basetemp, tmp) deleted; no process left running.
+
 ## AUTO PROGRESS 2026-10-16T05:29:55+07:00 (PreCompact, trigger=auto)
 Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
 - git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image):
