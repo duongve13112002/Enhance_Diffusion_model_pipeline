@@ -115,9 +115,13 @@ def _is_pin(analysis: Analysis, key: scan.KeyRef) -> bool:
 
 
 def _undecided(numbers: list[str]) -> list[str]:
-    """Decision numbers that are not rows of ``tasks/DECISIONS_INDEX.md``."""
+    """Decision numbers that are rows of neither ``tasks/DECISIONS_INDEX.md`` nor its archives."""
 
-    index_text = DECISIONS_INDEX.read_text(encoding="utf-8")
+    records = [
+        DECISIONS_INDEX,
+        *sorted((DECISIONS_INDEX.parent / "archive").glob("DECISIONS_INDEX-*.md")),
+    ]
+    index_text = "\n".join(path.read_text(encoding="utf-8") for path in records)
     return [
         number for number in numbers if not re.search(rf"^\| {number} \|", index_text, re.MULTILINE)
     ]
