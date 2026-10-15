@@ -56,14 +56,14 @@ def _raw_payload(project_root: Path) -> dict[str, Any]:
 def _set_topology(payload: dict[str, Any], ids: tuple[int, ...]) -> dict[str, Any]:
     """Select ``ids`` for the dispatcher and the managed VLM server together (R-132)."""
 
-    payload["execution"].update(gpu_ids=ids, gpu_count=len(ids), max_gpu_workers=len(ids))
-    topology = {"gpu_ids": ids, "gpu_count": len(ids), "max_gpu_workers": len(ids)}
+    topology = {"gpu_ids": ids, "max_gpu_workers": len(ids)}
+    payload["execution"].update(topology)
     payload["segmentation"].update(topology)
-    payload["editor"]["local"].update(topology)
+    payload["editor"]["local"].update(topology, gpu_count=len(ids))
     local = payload["editor"]["local"]
     local["max_concurrent_requests"] = max(local["max_concurrent_requests"], len(ids))
     for service in payload["editor"]["local_services"].values():
-        service.update(topology)
+        service.update(topology, gpu_count=len(ids))
         service["max_concurrent_requests"] = max(service["max_concurrent_requests"], len(ids))
     embedding = payload["knowledge"]["embedding"]
     embedding.update(device_ids=tuple(f"CUDA{index}" for index in ids), worker_count=len(ids))
@@ -771,8 +771,7 @@ def test_vlm_identity_cannot_be_swapped_by_editing_a_hash(project_root: Path) ->
 
 def test_profile_gpu_topology_defaults_to_one_h200(project_root: Path) -> None:
     execution = load_runtime_settings(PROFILE, project_root).settings.execution
-    assert (execution.gpu_ids, execution.gpu_count, execution.max_gpu_workers) == ((0,), 1, 1)
-    assert execution.strategy == "dynamic_queue"
+    assert (execution.gpu_ids, execution.max_gpu_workers) == ((0,), 1)
 
 
 @pytest.mark.parametrize("ids", [(0, 1), (0, 1, 2, 3), (2, 5), tuple(range(8))])
@@ -787,7 +786,7 @@ def test_execution_ids_without_the_matching_vlm_devices_are_refused(project_root
     """A selected GPU the managed VLM would not use fails clearly (R-132)."""
 
     payload = _payload(project_root)
-    payload["execution"].update(gpu_ids=(0, 1), gpu_count=2, max_gpu_workers=2)
+    payload["execution"].update(gpu_ids=(0, 1), max_gpu_workers=2)
     with pytest.raises(ValidationError, match="managed Qwen devices must match execution GPU IDs"):
         _validate(payload)
 
@@ -795,11 +794,10 @@ def test_execution_ids_without_the_matching_vlm_devices_are_refused(project_root
 @pytest.mark.parametrize(
     "execution",
     [
-        {"gpu_ids": (0, 1), "gpu_count": 1, "max_gpu_workers": 1},
-        {"gpu_ids": (0, 1), "gpu_count": 2, "max_gpu_workers": 1},
-        {"gpu_ids": (0, 0), "gpu_count": 2, "max_gpu_workers": 2},
-        {"gpu_ids": (0,), "gpu_count": 1, "max_gpu_workers": 2},
-        {"gpu_ids": (0, 1), "gpu_count": 2, "max_gpu_workers": 0},
+        {"gpu_ids": (0, 1), "max_gpu_workers": 1},
+        {"gpu_ids": (0, 0), "max_gpu_workers": 2},
+        {"gpu_ids": (0,), "max_gpu_workers": 2},
+        {"gpu_ids": (0, 1), "max_gpu_workers": 0},
     ],
 )
 def test_topology_that_would_ignore_a_selected_gpu_is_refused(
@@ -813,18 +811,16 @@ def test_topology_that_would_ignore_a_selected_gpu_is_refused(
 
 @given(
     ids=st.lists(st.integers(min_value=0, max_value=63), min_size=1, max_size=16),
-    count_delta=st.integers(min_value=-2, max_value=2),
     worker_delta=st.integers(min_value=-2, max_value=2),
 )
-def test_execution_topology_invariant(ids: list[int], count_delta: int, worker_delta: int) -> None:
-    """Accepted iff ids are unique and count and workers both equal their number."""
+def test_execution_topology_invariant(ids: list[int], worker_delta: int) -> None:
+    """Accepted iff ids are unique and the worker count equals their number."""
 
-    count = len(ids) + count_delta
     workers = len(ids) + worker_delta
     unique = len(set(ids)) == len(ids)
-    valid = unique and count == len(ids) and workers == count
-    kwargs = {"gpu_ids": tuple(ids), "gpu_count": count, "max_gpu_workers": workers}
-    if count < 0 or workers < 0:
+    valid = unique and workers == len(ids)
+    kwargs = {"gpu_ids": tuple(ids), "max_gpu_workers": workers}
+    if workers < 0:
         with pytest.raises(ValidationError):
             make_execution_settings(**kwargs)
     elif valid:
@@ -889,7 +885,9 @@ def test_managed_section_outside_the_host_gpus_is_refused(
     """Fix 3: no managed section may name a GPU the host topology does not select."""
 
     payload = _payload(project_root)
-    section(payload).update(gpu_ids=(1,), gpu_count=1, max_gpu_workers=1)
+    section(payload).update(gpu_ids=(1,), max_gpu_workers=1)
+    if name != "segmentation":
+        section(payload)["gpu_count"] = 1
     local = payload["editor"]["local"]
     for mirror in payload["editor"]["local_services"].values():
         # ``editor.local`` may mirror a ``local_services`` entry on one listener URL.

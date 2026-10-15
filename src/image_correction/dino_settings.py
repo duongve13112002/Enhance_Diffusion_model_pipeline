@@ -28,8 +28,6 @@ class DinoSettings(DinoProfileShape):
     @model_validator(mode="after")
     def validate_contract(self) -> DinoSettings:
         identity = approved_dino_identity(self.family, self.model_variant)
-        if not self.unload_when_idle:
-            raise ValueError("DINO must unload when idle")
         if (self.model, self.revision, self.dimensions, self.manifest_sha256) != (
             identity.repository,
             identity.revision,
@@ -37,8 +35,6 @@ class DinoSettings(DinoProfileShape):
             identity.manifest_sha256,
         ):
             raise ValueError("DINO approved artifact identity mismatch")
-        if self.modalities != ("image",):
-            raise ValueError("DINO is image-only")
         if not self.allowed_image_media_types or len(set(self.allowed_image_media_types)) != len(
             self.allowed_image_media_types
         ):
@@ -74,8 +70,6 @@ class DinoSettings(DinoProfileShape):
             raise ValueError("DINO dedicated host-set qualification is unsupported")
         if self.attention_implementation not in {"eager", "sdpa"}:
             raise ValueError("DINO attempt 1 qualifies only eager/sdpa")
-        if self.fp16_proven_safe != (self.dtype == "float16"):
-            raise ValueError("DINO fp16 safety flag applies only to float16")
         if (self.fp16_evidence_path is not None) != (self.dtype == "float16") or (
             self.fp16_evidence_sha256 is not None
         ) != (self.dtype == "float16"):

@@ -34,6 +34,9 @@ STARTUP_REASONS = frozenset(
         "model_load_failed",
     }
 )
+# Safety-bound (section 8): every project listener runs one server process, because its
+# admission queue, GPU leases, worker pool and ledgers are in-process state.
+LISTENER_SERVER_WORKERS = 1
 # Protocol-bound event vocabulary. No free text, paths or exception messages.
 PHASES = ("configuration", "identity", "credentials", "bind", "model_load")
 CREDENTIALS_REFUSED = "owned_child_credentials_refused"

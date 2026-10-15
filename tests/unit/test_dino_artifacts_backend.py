@@ -300,7 +300,6 @@ def test_fp16_requires_recorded_variant_drift(tmp_path: Path, change: str | None
     settings = profile(
         device_ids=["cuda:0"],
         dtype="float16",
-        fp16_proven_safe=True,
         fp16_evidence_path="runs/drift.json",
         fp16_evidence_sha256="0" * 64,
         max_vram_bytes_per_worker=8 << 30,

@@ -96,8 +96,6 @@ def run_sam3_parity(
     segmentation = resolved.settings.segmentation
     if segmentation is None or segmentation.deployment_mode != "managed_local":
         raise Sam3ParityError("SAM 3 parity requires a managed local profile")
-    if segmentation.local_files_only is not True or segmentation.offline_only_startup is not True:
-        raise Sam3ParityError("SAM 3 parity requires offline-only local artifacts")
     if not 0 <= score_tolerance <= 1e-3:
         raise ValueError("SAM 3 parity score tolerance must be in [0, 0.001]")
     initialize_owned_torch_precision((segmentation.allow_tf32,), "sam3_parity")

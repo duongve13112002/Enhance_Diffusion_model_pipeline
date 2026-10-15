@@ -575,3 +575,59 @@ def test_a_read_in_an_evidence_module_is_evidence_even_when_it_is_a_check() -> N
     }
     verdicts, _ = _run(sources, [(SETTINGS, "limit")])
     assert verdicts["config.Settings.limit"].status == "ignored:evidence"
+
+
+@pytest.mark.parametrize("name", sorted(scan.EVIDENCE_FUNCTION_NAMES))
+def test_a_read_in_a_label_or_describe_function_is_evidence_only(name: str) -> None:
+    """F4: ``__repr__``, ``_labels``, ``service_info`` and ``describe`` report, never act."""
+
+    sources = {
+        "image_correction.config": CONFIG,
+        "image_correction.runtime": f"""
+            from .config import Settings
+
+            class Client:
+                def {name}(self, settings: Settings) -> str:
+                    return str(settings.limit)
+
+                def run(self, settings: Settings) -> bool:
+                    return settings.enabled
+        """,
+    }
+    verdicts, _ = _run(sources, [(SETTINGS, "limit"), (SETTINGS, "enabled")])
+    assert verdicts["config.Settings.limit"].status == "ignored:evidence"
+    assert verdicts["config.Settings.enabled"].via == "runtime"
+
+
+_PAIR = """
+from .config import Settings
+from .contracts import Contract
+
+def pair(source: object) -> tuple[Settings, Settings, Contract]:
+    raise NotImplementedError
+
+def run(source: object) -> int:
+"""
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "    first, second, contract = pair(source)\n    return contract.limit\n",
+        "    return pair(source)[2].limit\n",
+        # -1 must resolve to element 2, not element 1 (a lost sign).
+        "    return pair(source)[-1].limit\n",
+    ],
+    ids=["unpack", "index", "negative-index"],
+)
+def test_a_tuple_return_keeps_each_element_type(body: str) -> None:
+    """F5: ``tuple[A, A, B]`` keeps positional types, so the ``B`` element never credits ``A``."""
+
+    sources = {
+        "image_correction.config": CONFIG,
+        "image_correction.contracts": CONTRACT_SOURCE,
+        "image_correction.runtime": _PAIR + body,
+    }
+    verdicts, _ = _run(sources, [(SETTINGS, "limit"), (CONTRACT, "limit")])
+    assert verdicts["contracts.Contract.limit"].via == "runtime"
+    assert verdicts["config.Settings.limit"].status == "ignored:no-read"

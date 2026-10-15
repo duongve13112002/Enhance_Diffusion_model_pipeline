@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 
 from .config import (
+    OFFLINE_ARTIFACT_LOADING,
     SAM3_ARTIFACT_MANIFEST_PATH,
     SAM3_ARTIFACT_MANIFEST_SHA256,
     SAM3_MODEL_SNAPSHOT_PATH,
@@ -940,7 +941,7 @@ def _sam3_bootstrap(args: argparse.Namespace) -> int:
                 "sam3": {
                     "manifest_sha256": artifact_set.manifest_sha256,
                     "acquired": artifact_set.downloaded,
-                    "offline_only_startup": segmentation.offline_only_startup,
+                    "offline_only_startup": OFFLINE_ARTIFACT_LOADING["offline_only_startup"],
                 },
                 "credential_mode": authentication.value,
                 "secrets_exposed": False,

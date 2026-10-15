@@ -21,6 +21,7 @@ from image_correction.config import (
 )
 from image_correction.external_openai_services import (
     MAX_CAPABILITY_EVIDENCE_BYTES,
+    OPENAI_IMAGES_EXTENSION_POLICY,
     ExternalServiceConfigurationError,
     embedding_config_from_settings,
     load_openai_images_capability_evidence,
@@ -335,6 +336,29 @@ def test_openai_images_evidence_is_hash_bound_and_maps_exactly(project_tmp: Path
     assert mapped.runtime_revision == "reviewed-runtime-revision"
     assert mapped.mask_encoding == "none"
     assert mapped.extension_fields == frozenset()
+
+
+def test_openai_images_refuses_another_backend_extension_policy(project_tmp: Path) -> None:
+    # Protocol-bound marker: the validator already accepts only "forbid", so model_copy writes
+    # the drift past it to prove the client's own fail-closed guard.
+    encoded = json.dumps(evidence_payload(), separators=(",", ":")).encode()
+    evidence_path = project_tmp / "evidence.json"
+    evidence_path.write_bytes(encoded)
+    settings = image_settings(capability_evidence_sha256=hashlib.sha256(encoded).hexdigest())
+
+    def resolved_for(binding: OpenAIImagesEditorSettings) -> Any:
+        return SimpleNamespace(
+            settings=SimpleNamespace(
+                editor=SimpleNamespace(openai_images=binding, local=None, local_services={})
+            ),
+            component_paths={"openai_images_capability_evidence": evidence_path},
+        )
+
+    assert settings.backend_extension_policy == OPENAI_IMAGES_EXTENSION_POLICY
+    assert openai_images_config_from_settings(resolved_for(settings)).model
+    drifted = settings.model_copy(update={"backend_extension_policy": "allow"})
+    with pytest.raises(ExternalServiceConfigurationError, match="backend extension policy"):
+        openai_images_config_from_settings(resolved_for(drifted))
 
 
 def test_openai_images_maps_non_default_route_fields_and_rejects_unproven_ones(

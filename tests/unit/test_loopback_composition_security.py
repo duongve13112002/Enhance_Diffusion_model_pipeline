@@ -1577,7 +1577,6 @@ def _external_editor_binding(ca: str) -> dict[str, Any]:
         tls_ca_bundle_file=ca,
         service_api_key_file=_EXTERNAL_EDITOR_KEY,
         allow_remote_endpoint=True,
-        mask_white_means_edit=True,
     )
     return binding
 

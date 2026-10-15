@@ -3,6 +3,7 @@ name: sonnet-implementer-medium
 description: Medium implementation or live re-qualification task that follows an existing documented procedure.
 model: claude-sonnet-5-5
 effort: medium
+tools: Read, Grep, Glob, Edit, Write, PowerShell, Bash, Skill, ToolSearch, Monitor
 skills:
   - config-audit
   - gpu-live-run

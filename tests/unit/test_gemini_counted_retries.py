@@ -120,7 +120,6 @@ def test_the_retired_transport_attempt_switch_is_refused_by_name() -> None:
             {
                 "max_planner_logical_calls": 1,
                 "max_editor_logical_calls": 1,
-                "retry_ambiguous_outcomes": False,
                 "max_safe_transport_attempts": 1,
             }
         )

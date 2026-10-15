@@ -137,8 +137,6 @@ segmentation:
   artifact_revision: null
   artifact_manifest_path: null
   model_snapshot_path: null
-  local_files_only: true
-  offline_only_startup: true
   device: null
   dtype: null
   allow_tf32: false
@@ -158,7 +156,6 @@ segmentation:
   request_deadline_seconds: 300.0
   worker_startup_timeout_seconds: null
   gpu_ids: null
-  gpu_count: null
   max_gpu_workers: null
   max_cpu_workers: null
   worker_shutdown_seconds: null
@@ -239,9 +236,7 @@ policy:
   allow_partial_result: false
 # R-255: execution topology declared explicitly (formerly a source default).
 execution:
-  strategy: dynamic_queue
   gpu_ids: [0]
-  gpu_count: 1
   max_gpu_workers: 1
   max_concurrent_requests: 1
   max_edit_rounds: 1
@@ -251,7 +246,6 @@ execution:
   allow_warm_pool: false
   warm_pool: null
   gpu_sharing: null
-  save_artifacts: true
 gemini:
   approved_models:
     - gemini-3.1-flash-lite

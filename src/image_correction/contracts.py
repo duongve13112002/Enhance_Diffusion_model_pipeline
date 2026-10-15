@@ -108,8 +108,10 @@ class CorrectionPolicy(ContractModel):
     placement_approval: Literal["review_required", "approved_scope"] = "review_required"
     preservation_mode: Literal["semantic", "pixel_exact"] = "semantic"
     require_same_size: StrictBool = True
-    reference_asset_paste: Literal[False] = False
-    generated_region_reinsert: Literal[False] = False
+    # Safety-bound (section 10, pixel integrity): a request asking for either is refused by
+    # refuse_pixel_integrity_bypass, never silently ignored.
+    reference_asset_paste: StrictBool = False
+    generated_region_reinsert: StrictBool = False
     # Same-editor edit rounds this request allows (decision 282c); None means the
     # deployment maximum ``execution.max_edit_rounds``, a larger value is refused.
     max_edit_rounds: StrictInt | None = Field(default=None, ge=1, le=100)
@@ -121,12 +123,11 @@ class CorrectionPolicy(ContractModel):
     max_reference_images: StrictInt | None = Field(default=None, ge=0, le=1_000)
     max_extra_vlm_calls: StrictInt = Field(default=1, ge=0, le=100)
 
-    @field_validator("reference_asset_paste", "generated_region_reinsert", mode="before")
-    @classmethod
-    def require_exact_false(cls, value: object) -> object:
-        if value is not False:
-            raise ValueError("safety invariant must be the boolean false")
-        return value
+    @model_validator(mode="after")
+    def refuse_pixel_integrity_bypass(self) -> Self:
+        if self.reference_asset_paste or self.generated_region_reinsert:
+            raise ValueError("reference pasting and generated-region reinsertion are never allowed")
+        return self
 
     def reference_budget(self, route_max_reference_images: int) -> int:
         """References an edit may send: the route capability, narrowed by the request."""

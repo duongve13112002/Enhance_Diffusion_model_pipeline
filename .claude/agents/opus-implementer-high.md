@@ -3,6 +3,7 @@ name: opus-implementer-high
 description: Hard implementation task that changes runtime behavior across modules, concurrency, deadlines or live GPU paths.
 model: claude-opus-5-5
 effort: high
+tools: Read, Grep, Glob, Edit, Write, PowerShell, Bash, Skill, ToolSearch, Monitor
 skills:
   - config-audit
   - gpu-live-run

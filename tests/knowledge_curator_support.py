@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import csv
 import io
+import os
+import subprocess
 import zipfile
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+import pytest
 from PIL import Image
 
 from image_correction.knowledge_curator_import import CuratorImportProfile, load_import_profile
@@ -124,6 +127,34 @@ def write_folder(
         target.write_bytes(data)
     (folder / catalogue_name).write_text(catalogue_text(rows), encoding="utf-8")
     return folder
+
+
+def link_directory(link: Path, target: Path) -> None:
+    """A directory symlink, or an NTFS junction on Windows hosts without symlink privilege."""
+
+    try:
+        link.symlink_to(target, target_is_directory=True)
+        return
+    except OSError:
+        if os.name != "nt":
+            pytest.skip("symbolic links are not available on this host")
+    completed = subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(link), str(target)],
+        capture_output=True,
+        check=False,
+        timeout=30,
+    )
+    if completed.returncode != 0:
+        pytest.skip("neither symbolic links nor junctions can be created on this host")
+
+
+def remove_link(link: Path) -> None:
+    """Remove a link or junction itself; never recurse into the directory it points at."""
+
+    if link.is_symlink():
+        link.unlink()
+    else:
+        os.rmdir(link)
 
 
 def write_import_set(

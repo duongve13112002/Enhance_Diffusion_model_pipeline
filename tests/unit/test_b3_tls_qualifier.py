@@ -1288,8 +1288,6 @@ _MANAGED_ONLY_FIELDS = [
     "resource_residency",
     "idle_grace_seconds",
     "allow_warm_pool",
-    "local_files_only",
-    "offline_only_startup",
     "weellm_prefetch",
     "weellm_cache_to_ram",
     "weellm_vram_budget_gb",
@@ -1307,8 +1305,6 @@ _MANAGED_ONLY_FIELDS = [
     "warm_pool",
     "flux_prompt_contract",
     "qwen_prompt_contract",
-    # Required on a FLUX.2 Klein listener and null on every other (decision 314(2)).
-    "flux_reference_ceiling",
 ]
 
 

@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 import yaml
 
-from image_correction.config import RuntimeSettings, load_runtime_settings
+from image_correction.config import ExecutionSettings, RuntimeSettings, load_runtime_settings
 from image_correction.gemini_editor import GeminiEditorSettings
 from image_correction.model_artifacts import (
     AcceleratorRuntime,
@@ -54,12 +54,10 @@ SEGMENTATION_KEYS = (
     "batch_window_milliseconds",
     "request_deadline_seconds",
     "gpu_ids",
-    "gpu_count",
     "max_gpu_workers",
 )
 EXECUTION_KEYS = (
     "gpu_ids",
-    "gpu_count",
     "max_gpu_workers",
     "max_concurrent_requests",
     "max_edit_rounds",
@@ -69,7 +67,6 @@ EXECUTION_KEYS = (
     "allow_warm_pool",
     "warm_pool",
     "gpu_sharing",
-    "save_artifacts",
 )
 ADD_KEYS = (
     "placement_mode",
@@ -125,10 +122,8 @@ def test_a_missing_execution_key_is_refused(key: str) -> None:
         RuntimeSettings.model_validate(data)
 
 
-def test_the_strategy_constant_is_the_only_omittable_execution_key() -> None:
-    data = payload()
-    del data["execution"]["strategy"]
-    assert RuntimeSettings.model_validate(data).execution.strategy == "dynamic_queue"
+def test_no_execution_key_is_omittable() -> None:
+    assert set(EXECUTION_KEYS) == set(ExecutionSettings.model_fields)
 
 
 def test_every_committed_profile_declares_the_residency_keys() -> None:

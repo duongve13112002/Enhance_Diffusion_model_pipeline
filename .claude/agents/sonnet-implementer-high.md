@@ -3,6 +3,7 @@ name: sonnet-implementer-high
 description: Medium task with protocol risk that depends on careful reading of external documentation, such as external runtime profiles or test-only mock servers.
 model: claude-sonnet-5-5
 effort: high
+tools: Read, Grep, Glob, Edit, Write, PowerShell, Bash, Skill, ToolSearch
 skills:
   - config-audit
   - handoff-report

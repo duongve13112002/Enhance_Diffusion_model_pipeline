@@ -327,6 +327,9 @@ def _settings(project_tmp: Path) -> HybridRetrievalSettings:
         dimensions=3,
         lexical_backend="sqlite_fts5",
         text_projection="canonical_json_v1",
+        lexical_form="unicode61_v1",
+        lexical_column_weights={"exact": 1.0},
+        rights_class_uses={},
         dense_backend="exact_cosine",
         fusion_algorithm="weighted_sum_v1",
         lexical_weight=0.25,
@@ -3003,6 +3006,7 @@ def test_index_filters_curation_before_links_on_withdrawn_asset(
                 (withdrawn_asset, region, conflict),
                 evaluated_at=NOW,
                 projection="canonical_json_v1",
+                rights_class_uses={},
             )
             == ()
         )

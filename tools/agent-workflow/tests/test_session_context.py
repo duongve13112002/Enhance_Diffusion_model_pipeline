@@ -29,6 +29,9 @@ def hook(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(module, "ROOT", tmp_path)
     monkeypatch.setattr(module, "STATE", state)
     monkeypatch.setattr(module, "BUDGETS", budgets)
+    config = tmp_path / "memory_hooks.json"
+    config.write_text(module.CONFIG.read_text(encoding="utf-8"), encoding="utf-8")
+    monkeypatch.setattr(module, "CONFIG", config)
     monkeypatch.delenv(module.WORKER_ENV_FLAG, raising=False)
     (state / "cli-workers.json").write_text(
         json.dumps({"workers": {"w1": {"session_id": "s-worker", "status": "busy"}}}),
@@ -95,7 +98,9 @@ def test_over_budget_documents_are_listed(hook, monkeypatch, capsys, tmp_path) -
 
 
 def test_long_section_is_cut_and_flagged(hook, monkeypatch, capsys) -> None:
-    monkeypatch.setattr(hook, "MAX_INJECT_CHARS", 30)
+    settings = json.loads(hook.CONFIG.read_text(encoding="utf-8"))
+    settings["note_inject_chars"] = 30
+    hook.CONFIG.write_text(json.dumps(settings), encoding="utf-8")
     text = run(hook, monkeypatch, capsys, {"session_id": "s-pm", "source": "compact"})
     assert "[cut at 30 characters" in text
 

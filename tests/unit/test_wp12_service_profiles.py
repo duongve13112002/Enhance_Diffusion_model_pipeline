@@ -249,7 +249,6 @@ def _managed_api(**overrides: object) -> ManagedServiceApiSettings:
         "allow_remote_bind": False,
         "inbound_api_key_file": None,
         "tls": _tls(),
-        "server_workers": 1,
         "server_backlog": 256,
         "keep_alive_timeout_seconds": 5,
         "graceful_shutdown_seconds": 20,
@@ -370,7 +369,6 @@ def test_model_setup_stale_lock_age_is_required_bounded_and_forwarded(
     base = {
         "download_missing": True,
         "allow_network": True,
-        "inference_local_only": True,
         "hf_token_file": "./.secrets/huggingface.token",
     }
     with pytest.raises(ValueError, match="bootstrap_stale_lock_seconds"):

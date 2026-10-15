@@ -168,7 +168,7 @@ def test_qwen_multi_gpu_replica_and_sharded_topologies_validate_strictly() -> No
             "server_main_gpu": None,
         }
     )
-    payload["execution"].update({"gpu_ids": (0, 1), "gpu_count": 2, "max_gpu_workers": 2})
+    payload["execution"].update({"gpu_ids": (0, 1), "max_gpu_workers": 2})
     settings = RuntimeSettings.model_validate(payload)
     assert settings.vision.server_gpu_devices == ("CUDA0", "CUDA1")
 
@@ -203,9 +203,9 @@ def test_qwen_topology_rejects_main_gpu_device_mismatch_and_port_collisions() ->
                     "server_tensor_split": (1.0, 1.0),
                     "server_main_gpu": 1,
                 },
-                "execution": make_execution_settings(
-                    gpu_ids=(0, 1), gpu_count=2, max_gpu_workers=2
-                ).model_dump(mode="python"),
+                "execution": make_execution_settings(gpu_ids=(0, 1), max_gpu_workers=2).model_dump(
+                    mode="python"
+                ),
             }
         )
     for devices in (("CUDA0,CUDA1", "CUDA2"), ("cuda0",), ("CUDA01",)):
@@ -242,7 +242,7 @@ def test_qwen_topology_rejects_main_gpu_device_mismatch_and_port_collisions() ->
                 "vision": managed_vision_payload()
                 | {"server_gpu_devices": tuple(f"CUDA{index}" for index in range(11))},
                 "execution": make_execution_settings(
-                    gpu_ids=tuple(range(11)), gpu_count=11, max_gpu_workers=11
+                    gpu_ids=tuple(range(11)), max_gpu_workers=11
                 ).model_dump(mode="python"),
             }
         )
@@ -504,7 +504,6 @@ def test_cpu_worker_counts_and_shutdown_budgets_are_effective_non_default_overri
         device="cpu",
         dtype="float32",
         gpu_ids=(),
-        gpu_count=0,
         max_gpu_workers=0,
         max_cpu_workers=3,
         worker_shutdown_seconds=1.25,
@@ -588,7 +587,7 @@ def test_config_rejects_path_outside_project(project_root: Path) -> None:
     settings = make_runtime_settings(
         verification=verification_settings("model"),
         profile="bad",
-        paths=PathSettings(model_root="C:/outside"),
+        paths=PathSettings(cache_root="C:/outside"),
         segmentation=managed_segmentation_settings(),
     )
 
@@ -617,12 +616,24 @@ def test_config_rejects_download_without_network_permission() -> None:
         ModelSetupSettings(download_missing=True, allow_network=False)
 
 
-def test_config_rejects_gpu_count_mismatch() -> None:
-    with pytest.raises(ValueError):
-        make_execution_settings(gpu_ids=(0,), gpu_count=2, max_gpu_workers=1)
+def test_config_rejects_worker_count_mismatch() -> None:
+    assert make_execution_settings(gpu_ids=(0, 1), max_gpu_workers=2).gpu_ids == (0, 1)
+    with pytest.raises(ValueError, match="every selected GPU"):
+        make_execution_settings(gpu_ids=(0,), max_gpu_workers=2)
 
     with pytest.raises(ValueError, match="every selected GPU"):
-        make_execution_settings(gpu_ids=(0, 1), gpu_count=2, max_gpu_workers=1)
+        make_execution_settings(gpu_ids=(0, 1), max_gpu_workers=1)
+
+
+@pytest.mark.parametrize(
+    "removed",
+    [{"gpu_count": 1}, {"strategy": "dynamic_queue"}, {"save_artifacts": True}],
+)
+def test_execution_refuses_removed_restating_keys(removed: dict[str, object]) -> None:
+    # Safety-bound: the GPU count is len(gpu_ids), dispatch is always the dynamic queue and
+    # durable correction always retains artifacts, so a profile may no longer restate them.
+    with pytest.raises(ValueError, match="Extra inputs"):
+        make_execution_settings(**removed)
 
 
 def test_config_rejects_warm_pool() -> None:
@@ -666,7 +677,7 @@ def test_loader_applies_a_file_size_bound(
 def test_resolved_path_maps_are_immutable(project_root: Path) -> None:
     resolved = load_runtime_settings("configs/dev.yaml", project_root)
     with pytest.raises(TypeError):
-        resolved.managed_paths["model_root"] = project_root  # type: ignore[index]
+        resolved.managed_paths["cache_root"] = project_root  # type: ignore[index]
 
 
 @pytest.mark.parametrize(
@@ -687,7 +698,7 @@ def test_resolved_path_maps_are_immutable(project_root: Path) -> None:
         {
             "verification": verification_settings("model"),
             "profile": "strict",
-            "execution": {"gpu_count": True},
+            "execution": {"max_gpu_workers": True},
         },
         {
             "verification": verification_settings("model"),
@@ -705,7 +716,7 @@ def test_resolved_path_maps_are_immutable(project_root: Path) -> None:
             "verification": verification_settings("model"),
             "execution": make_execution_settings(),
             "profile": "strict",
-            "segmentation": {"local_files_only": 1},
+            "segmentation": {"allow_tf32": 1},
         },
     ],
 )
@@ -1294,7 +1305,6 @@ def test_external_editor_profile_requires_https_and_never_claims_local_artifacts
     assert flux_local is not None
     payload["editor"]["local"]["flux_prompt_contract"] = flux_local.flux_prompt_contract
     payload["editor"]["local"]["flux_prompt_projections"] = flux_local.flux_prompt_projections
-    payload["editor"]["local"]["flux_reference_ceiling"] = flux_local.flux_reference_ceiling
     with pytest.raises(ValueError, match="identity comes from capabilities"):
         RuntimeSettings.model_validate(payload)
 
@@ -1352,7 +1362,7 @@ def test_gemini_image_edit_ceiling_is_a_required_profile_value() -> None:
             }
         },
         {"local": {"allow_warm_pool": True}},
-        {"local": {"mask_white_means_edit": False}},
+        {"local": {"mask_white_means_edit": True}},
         {"local": {"source_min_side": 1537}},
         {"local": {"source_max_pixels": 20_000_000}},
         {"local": {"source_size_multiple": 0}},
@@ -1598,7 +1608,6 @@ def test_requirement_planner_cloud_fallback_requires_policy_and_shared_gemini_bo
             "dtype": None,
             "attention_backend": None,
             "gpu_ids": None,
-            "gpu_count": None,
             "max_gpu_workers": None,
             "worker_shutdown_seconds": None,
             "worker_kill_seconds": None,
@@ -1608,14 +1617,13 @@ def test_requirement_planner_cloud_fallback_requires_policy_and_shared_gemini_bo
         {"max_concurrent_requests": 1},
         {"max_batch_size": 1},
         {"max_gpu_workers": 0},
-        {"gpu_ids": (0, 1), "gpu_count": 2, "max_gpu_workers": 1},
+        {"gpu_ids": (0, 1), "max_gpu_workers": 1},
         {
             "gpu_ids": (0, 1, 2),
-            "gpu_count": 3,
             "max_gpu_workers": 3,
             "max_concurrent_requests": 2,
         },
-        {"offline_only_startup": False},
+        {"gpu_count": 1},
         {"resource_residency": "warm"},
     ],
 )

@@ -72,6 +72,9 @@ EVIDENCE_NAME_PATTERN = re.compile(
 BEHAVIOUR_NAME_PATTERN = re.compile(
     r"^_?(verify|require|validate|load|check|recheck|bootstrap|stage)_|_from_settings$"
 )
+# Functions that only render or report values (F4): a repr or str, metric labels, the service-info
+# endpoint and descriptor lookups. Reading a key there changes what is shown, not what is done.
+EVIDENCE_FUNCTION_NAMES = frozenset({"__repr__", "__str__", "_labels", "service_info", "describe"})
 
 
 # A module named for evidence only records or re-checks what a qualification or served run
@@ -85,22 +88,41 @@ def is_evidence_module(module: str) -> bool:
 
 def is_evidence_function(qualname: str) -> bool:
     simple = qualname.rsplit(".", 1)[-1]
+    if simple in EVIDENCE_FUNCTION_NAMES:
+        return True
     return bool(EVIDENCE_NAME_PATTERN.search(simple)) and not BEHAVIOUR_NAME_PATTERN.search(simple)
 
 
 class Ty(NamedTuple):
-    """Inferred static type: instance classes plus an optional element type."""
+    """Inferred static type: instance classes plus an optional element type.
+
+    ``parts`` keeps the positional element types of a fixed-length ``tuple[A, B]`` (F5), so
+    unpacking and constant indexing bind each position to its own type; ``elem`` stays the merged
+    element type for iteration.
+    """
 
     inst: frozenset[str] = frozenset()
     elem: Ty | None = None
     is_map: bool = False
+    parts: tuple[Ty, ...] | None = None
 
     def merge(self, other: Ty) -> Ty:
+        if other.empty():
+            return self
+        if self.empty():
+            return other
         if self.elem is None or other.elem is None:
             elem = self.elem or other.elem
         else:
             elem = self.elem.merge(other.elem)
-        return Ty(self.inst | other.inst, elem, self.is_map or other.is_map)
+        parts = None
+        if (
+            self.parts is not None
+            and other.parts is not None
+            and len(self.parts) == len(other.parts)
+        ):
+            parts = tuple(a.merge(b) for a, b in zip(self.parts, other.parts, strict=True))
+        return Ty(self.inst | other.inst, elem, self.is_map or other.is_map, parts)
 
     def empty(self) -> bool:
         return not self.inst and self.elem is None
@@ -380,10 +402,14 @@ class ProjectIndex:
                     for a in arguments
                     if not (isinstance(a, ast.Constant) and a.value is Ellipsis)
                 ]
+                types = [self.annotation_type(module, argument, depth + 1) for argument in items]
                 inner = NO_TYPE
-                for argument in items:
-                    inner = inner.merge(self.annotation_type(module, argument, depth + 1))
-                return Ty(frozenset(), inner) if not inner.empty() else NO_TYPE
+                for item in types:
+                    inner = inner.merge(item)
+                # tuple[A, B] (no Ellipsis) has a type per position; tuple[A, ...] does not.
+                positional = head in {"tuple", "Tuple"} and len(items) == len(arguments) > 1
+                parts = tuple(types) if positional else None
+                return Ty(frozenset(), inner, False, parts) if not inner.empty() else NO_TYPE
             if head in _MAPPING_NAMES:
                 inner = self.annotation_type(module, arguments[-1], depth + 1)
                 return Ty(frozenset(), inner, True) if not inner.empty() else NO_TYPE
@@ -718,7 +744,17 @@ class Scanner:
 
     def _bind(self, target: ast.expr, value: Ty, scope: Scope) -> None:
         if isinstance(target, (ast.Tuple, ast.List)):
-            if value.elem is not None and not value.is_map:
+            if value.is_map:
+                return
+            if (
+                value.parts is not None
+                and len(value.parts) == len(target.elts)
+                and not any(isinstance(element, ast.Starred) for element in target.elts)
+            ):
+                for element, part in zip(target.elts, value.parts, strict=True):
+                    self._bind(element, part, scope)
+                return
+            if value.elem is not None:
                 for element in target.elts:
                     self._bind(element, value.elem, scope)
             return
@@ -766,6 +802,13 @@ class Scanner:
             return self._call_type(node, scope)
         if isinstance(node, ast.Subscript):
             container = self.expr_type(node.value, scope)
+            position = _int_index(node.slice)
+            if (
+                container.parts is not None
+                and position is not None
+                and -len(container.parts) <= position < len(container.parts)
+            ):
+                return container.parts[position]
             return container.elem if container.elem is not None else NO_TYPE
         if isinstance(node, ast.IfExp):
             return self.expr_type(node.body, scope).merge(self.expr_type(node.orelse, scope))
@@ -836,7 +879,11 @@ class Scanner:
             "frozenset",
             "reversed",
         }:
-            return self.expr_type(node.args[0], scope) if node.args else NO_TYPE
+            copied = self.expr_type(node.args[0], scope) if node.args else NO_TYPE
+            if func.id in {"list", "tuple"}:
+                return copied
+            # Reordering or deduplicating loses the positions.
+            return Ty(copied.inst, copied.elem, copied.is_map)
         if isinstance(func, (ast.Name, ast.Attribute)):
             dotted = ast.unparse(func)
             resolved = (
@@ -1321,6 +1368,17 @@ def evaluate(
         )
         verdicts[key] = Verdict(key, f"ignored:{reason}", "", sites)
     return verdicts
+
+
+def _int_index(node: ast.expr) -> int | None:
+    """A literal int subscript, including ``-1`` (parsed as ``UnaryOp(USub, Constant(1))``)."""
+
+    sign = 1
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
+        sign, node = -1, node.operand
+    if isinstance(node, ast.Constant) and type(node.value) is int:
+        return sign * node.value
+    return None
 
 
 # --- reviewed-row verification helpers ----------------------------------------------------------

@@ -210,7 +210,6 @@ def test_editor_route_rejects_ambiguous_identity_transport_and_eligibility(
         ("editor.services.flux2-klein-images-edit.enabled", False, "disabled editor service"),
         ("correction.technical_verification", {}, "requires technical verification profiles"),
         ("execution.max_concurrent_requests", 1, "cannot undercut correction admission"),
-        ("execution.save_artifacts", False, "require artifact retention"),
         ("requirement_planner", None, "requires configured requirement planning"),
     ],
 )

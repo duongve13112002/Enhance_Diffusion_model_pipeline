@@ -15,7 +15,11 @@ import pytest
 import yaml
 
 from image_correction.config import RuntimeSettings, load_runtime_settings, resolve_runtime_settings
-from image_correction.knowledge_api import RetrievalRequest
+from image_correction.knowledge_api import (
+    BundleFreezeRequest,
+    KnowledgeApiError,
+    RetrievalRequest,
+)
 from image_correction.knowledge_contracts import (
     AssertionPayload,
     AssetPayload,
@@ -254,6 +258,86 @@ def test_cli_dry_run_writes_nothing(curator_project: Path) -> None:
     folder = write_folder(curator_project / "dry", {"a.png": png_bytes()}, [csv_row("a.png")])
     assert _cli(curator_project, "import-folder", "--source", str(folder), "--dry-run") == EXIT_OK
     assert _states(_store(curator_project)) == {}
+
+
+def _infor_source(project_root: Path, root: Path) -> Path:
+    """The tracked two-folder infor fixture plus generated images, inside the test project."""
+
+    source = root / "database"
+    for name in ("banh_bot_loc", "hau_dong"):
+        shutil.copytree(project_root / "tests/fixtures/infor_import" / name, source / name)
+    (source / "banh_bot_loc" / "a.png").write_bytes(png_bytes((250, 0, 0)))
+    (source / "hau_dong" / "c.png").write_bytes(png_bytes((0, 250, 0)))
+    return source
+
+
+def _import_infor(
+    root: Path, source: Path, *extra: str, rights_class: str = "rnd_noncommercial"
+) -> int:
+    return _cli(
+        root, "import-infor", "--source", str(source), "--rights-class", rights_class, *extra
+    )
+
+
+def test_cli_import_infor_dry_run_lists_drafts_and_writes_nothing(
+    project_root: Path, curator_project: Path
+) -> None:
+    source = _infor_source(project_root, curator_project)
+    assert _import_infor(curator_project, source, "--dry-run", "--report", "infor.json") == EXIT_OK
+    assert _states(_store(curator_project)) == {}
+    report = json.loads((curator_project / "infor.json").read_text(encoding="utf-8"))
+    assert report["status"] == "dry_run"
+    assert report["records_planned"] == 2 * 7 + 2 + 1
+    drafts = report["origin"]["drafts"]
+    assert [draft["keyword"] for draft in drafts] == ["Bánh bột lọc", "Hầu đồng"]
+    assert all(draft["rights_class"] == "rnd_noncommercial" for draft in drafts)
+    assert all(len(draft["image_sha256"]) == draft["image_count"] == 1 for draft in drafts)
+    assert all(draft["description_characters"] > 0 for draft in drafts)
+
+
+def test_cli_import_infor_stores_drafts_and_pending_shows_the_descriptions(
+    project_root: Path, curator_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    source = _infor_source(project_root, curator_project)
+    assert _import_infor(curator_project, source) == EXIT_OK
+    assert _states(_store(curator_project)) == {("draft", "pending_review"): 17}
+    capsys.readouterr()
+    assert _cli(curator_project, "pending", "--json") == EXIT_OK
+    groups = json.loads(capsys.readouterr().out)
+    by_label = {group["labels"][0]: group for group in groups}
+    assert by_label["Hầu đồng"]["license_ids"] == ["rights-class:rnd_noncommercial"]
+    assert by_label["Hầu đồng"]["descriptions"] == [
+        {
+            "label": "Hầu đồng",
+            "description": "Hầu đồng là nghi lễ trong tín ngưỡng thờ Mẫu của người Việt.",
+        }
+    ]
+    assert by_label["Bánh bột lọc"]["descriptions"][0]["description"].endswith("loại trần.")
+    assert _cli(curator_project, "pending") == EXIT_OK
+    text = capsys.readouterr().out
+    assert "  description of Bánh bột lọc (" in text
+    assert "    Có loại gói lá chuối và loại trần." in text
+
+
+def test_cli_import_infor_refuses_an_undeclared_class_and_a_concept_conflict(
+    project_root: Path, curator_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    source = _infor_source(project_root, curator_project)
+    assert _import_infor(curator_project, source, rights_class="cc_by") == EXIT_REFUSED
+    assert "not declared" in capsys.readouterr().err
+    assert _states(_store(curator_project)) == {}
+    # A CSV import already owns the concept id of "Bánh bột lọc" without a description.
+    folder = write_folder(
+        curator_project / "incoming",
+        {"z.png": png_bytes((5, 5, 250))},
+        [csv_row("z.png", "Bánh bột lọc", "", license_id="CC0-1.0")],
+    )
+    assert _cli(curator_project, "import-folder", "--source", str(folder)) == EXIT_OK
+    before = _states(_store(curator_project))
+    capsys.readouterr()
+    assert _import_infor(curator_project, source) == EXIT_REFUSED
+    assert '"conflicts"' in capsys.readouterr().out
+    assert _states(_store(curator_project)) == before
 
 
 def test_cli_rejects_a_profile_outside_configs_and_unknown_config(
@@ -846,3 +930,166 @@ async def test_import_approve_build_activate_retrieves_only_the_approved_asset(
     # Candidate ids are "<asset id>:<role>"; only the approved image may appear.
     assert [c.record_id for c in result.candidates] == [f"{corgi}:illustration"]
     assert result.candidates[0].binding.decision is BindingDecision.ACCEPTED
+
+
+def _set_class_uses(root: Path, uses: list[str]) -> None:
+    path = root / CONFIG_NAME
+    payload = yaml.safe_load(path.read_text(encoding="utf-8"))
+    payload["knowledge"]["index"]["rights_class_uses"] = {"rnd_noncommercial": uses}
+    path.write_text(yaml.safe_dump(payload), encoding="utf-8")
+
+
+def _import_and_approve_hau_dong(project_root: Path, root: Path) -> str:
+    assert _import_infor(root, _infor_source(project_root, root)) == EXIT_OK
+    group = _group_of(root, "Hầu đồng")
+    assert _cli(root, "decide", "--curator", CURATOR, "--group", group, "--approve") == 0
+    return group
+
+
+async def _freeze_hau_dong(root: Path, asset_id: str) -> Any:
+    """Build, activate, retrieve "Hầu đồng" and freeze the curator bundle of its one hit."""
+
+    store = _store(root)
+    current = store.list_current(500, require_complete=True)
+    asset = next(r for r in current if r.record_id == asset_id)
+    assert isinstance(asset.payload, AssetPayload)
+    assertion = next(
+        r.payload.assertion
+        for r in current
+        if isinstance(r.payload, AssertionPayload)
+        and r.payload.assertion.assertion_id == asset.payload.asset.assertion_ids[0]
+    )
+    service = ConcreteKnowledgeProductionService(
+        store=store, runtime=_runtime(root), embeddings=_Embedding(), now=lambda: NOW
+    )
+    try:
+        await service.start_index_build(actor_id=CURATOR, idempotency_key="build-1")
+        ready = await _wait_until_ready(service)
+        assert ready.state == "ready", ready.failure_code
+        await service.activate_index(
+            build_id=ready.build_id, actor_id=CURATOR, expected_etag=ready.etag
+        )
+        envelope = build_prompt_envelope(
+            prompt_id="original",
+            role=PromptRole.ORIGINAL,
+            raw_content="identity:Hầu đồng",
+            declared_format=PromptFormat.TAGS,
+        )
+        ledger = build_structured_requirement_ledger(envelope, max_atomic_excerpt_units=4)
+        request = RetrievalRequest(
+            requirementId=ledger.requirements[0].id,
+            query="Hầu đồng",
+            language="vi",
+            domain="other",
+            limit=5,
+            ledger=ledger,
+            applicabilityContext=RequirementApplicabilityContext(
+                domain="other",
+                target_entity_id=assertion.subject_id,
+                facets=(),
+                negated_facts=frozenset(),
+                required_rights_actions=frozenset(
+                    {RightsAction.INDEX_TEXT, RightsAction.USE_AS_EDITOR_INPUT}
+                ),
+                requested_transfers=frozenset({"shape"}),
+                evaluated_at=NOW,
+            ),
+        )
+        result = await service.retrieve(request)
+        assert [c.binding.decision for c in result.candidates] == [BindingDecision.ACCEPTED]
+        freeze = BundleFreezeRequest(
+            mapping_version="curator-mapping-v1",
+            retrieval_result=result,
+            selected_record_ids=(result.candidates[0].record_id,),
+            retrieval_request=request,
+            ledger=ledger,
+        )
+        return await service.freeze_bundle(freeze, actor_id=CURATOR, idempotency_key="freeze-1")
+    finally:
+        await service.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("uses", "in_editor"),
+    [
+        (["text_index", "editor_reference", "local_vlm", "cloud_vlm"], True),
+        (["text_index", "local_vlm"], False),
+    ],
+)
+async def test_curator_freeze_projects_a_class_record_only_into_its_permitted_uses(
+    project_root: Path, curator_project: Path, uses: list[str], in_editor: bool
+) -> None:
+    _set_class_uses(curator_project, uses)
+    asset_id = await asyncio.to_thread(_import_and_approve_hau_dong, project_root, curator_project)
+
+    bundle = await _freeze_hau_dong(curator_project, asset_id)
+
+    assert [e.reference_asset_id for e in bundle.verifier_projection] == [asset_id]
+    assert bool(bundle.editor_projection) is in_editor
+    # The importer denies send_to_cloud, so no cloud projection ever holds the record.
+    assert bundle.cloud_editor_projection == bundle.cloud_verifier_projection == ()
+
+
+@pytest.mark.asyncio
+async def test_index_status_reports_the_class_records_left_out_and_keeps_it_on_restart(
+    project_root: Path, curator_project: Path
+) -> None:
+    # F5: the class grants no text_index, so the build indexes Corgi only and says why.
+    _set_class_uses(curator_project, ["local_vlm"])
+    await asyncio.to_thread(_import_and_approve_corgi, curator_project)
+    source = _infor_source(project_root, curator_project)
+    # Images of their own, so the infor assets are not the Corgi import's assets.
+    (source / "banh_bot_loc" / "a.png").write_bytes(png_bytes((0, 0, 250)))
+    (source / "hau_dong" / "c.png").write_bytes(png_bytes((250, 250, 0)))
+    assert await asyncio.to_thread(_import_infor, curator_project, source) == EXIT_OK
+    group = _group_of(curator_project, "Hầu đồng")
+    decided = await asyncio.to_thread(
+        _cli, curator_project, "decide", "--curator", CURATOR, "--group", group, "--approve"
+    )
+    assert decided == 0
+
+    def service() -> ConcreteKnowledgeProductionService:
+        return ConcreteKnowledgeProductionService(
+            store=_store(curator_project),
+            runtime=_runtime(curator_project),
+            embeddings=_Embedding(),
+            now=lambda: NOW,
+        )
+
+    first = service()
+    try:
+        await first.start_index_build(actor_id=CURATOR, idempotency_key="build-1")
+        ready = await _wait_until_ready(first)
+        assert (ready.state, ready.indexed_records, ready.skipped_rights_class) == ("ready", 1, 1)
+        activated = await first.activate_index(
+            build_id=ready.build_id, actor_id=CURATOR, expected_etag=ready.etag
+        )
+        assert activated.skipped_rights_class == 1
+    finally:
+        await first.close()
+    restarted = service()
+    try:
+        status = await restarted.get_index_status()
+    finally:
+        await restarted.close()
+    assert (status.indexed_records, status.skipped_rights_class) == (1, 1)
+    assert status.model_dump(by_alias=True)["skippedRightsClass"] == 1
+
+
+@pytest.mark.asyncio
+async def test_curator_freeze_refuses_a_class_record_without_the_local_verifier(
+    project_root: Path, curator_project: Path
+) -> None:
+    _set_class_uses(curator_project, ["text_index", "editor_reference", "cloud_vlm"])
+    asset_id = await asyncio.to_thread(_import_and_approve_hau_dong, project_root, curator_project)
+
+    with pytest.raises(KnowledgeApiError) as refused:
+        await _freeze_hau_dong(curator_project, asset_id)
+
+    assert (refused.value.status_code, refused.value.code) == (
+        422,
+        "bundle_selection_rights_class",
+    )
+    assert refused.value.message.startswith("1 selected record(s)")
+    assert not list((curator_project / "data").rglob("bundle-*.json"))

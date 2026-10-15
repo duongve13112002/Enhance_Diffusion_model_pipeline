@@ -489,6 +489,27 @@ async def test_qualified_requests_keep_heartbeat_and_cache_loaded_source_identit
             service.close()
 
 
+@pytest.mark.parametrize(
+    "listener,expected",
+    [
+        ("flux2-klein", "73fe14081cf147301d5d4ea60581571e5bfda83e7e491680022b186bf63f8efa"),
+        ("qwen-image", "bb11feea41955f0f71821b356277d1bf2a794f8f41f5822bbcf332654997847a"),
+        ("qwen-image-2048", "563e780af09b7cb9e5cfb5d75405d00ce1990b9812b2bf7ebd415a40e2c45df0"),
+        ("sdxl", "011c71142438e9c697e2178c89a96173fb82aa7222f5a637670c4680eac872d4"),
+    ],
+)
+def test_removed_config_keys_leave_listener_digest_bytes_unchanged(
+    listener: str, expected: str
+) -> None:
+    # R3-CONFIG-EFFECT-FOLLOWUP Q2: removing restating or pinned keys must not change the
+    # recorded listener identity; these digests were computed before the removals.
+    from image_correction.managed_service_server import generation_listener_digest
+
+    raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
+    local = LocalEditorSettings.model_validate(raw["editor"]["local_services"][listener])
+    assert generation_listener_digest(local) == expected
+
+
 def test_generation_listener_digest_and_consistent_evidence_pair(project_tmp: Path) -> None:
     from image_correction.managed_service_server import generation_listener_digest
 

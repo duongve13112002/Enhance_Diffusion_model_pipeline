@@ -23,6 +23,11 @@ from image_correction.references import (
     RightsDecision,
 )
 from image_correction.requirement_ledger import RequirementLedger
+from image_correction.rights_classes import (
+    RightsClassUse,
+    RightsClassUses,
+    license_class_permits,
+)
 
 _EDITOR_ROLES = EDITOR_INPUT_ROLES
 
@@ -205,8 +210,16 @@ def build_frozen_reference_bundle(
     retrieval_results: tuple[RequirementRetrievalResult, ...],
     *,
     evaluated_at: datetime,
+    rights_class_uses: RightsClassUses,
 ) -> FrozenReferenceBundle:
-    """Freeze accepted bindings while preserving every deterministic gate decision."""
+    """Freeze accepted bindings while preserving every deterministic gate decision.
+
+    ``rights_class_uses`` is the profile map (R3-KB-IMPORT). Every selected entry reaches
+    the verifier projection, so a candidate whose class does not permit ``local_vlm`` is
+    never selected (as in the automatic route); the editor projection also needs
+    ``editor_reference``, the cloud editor ``cloud_editor_reference`` and the cloud
+    verifier ``cloud_vlm``. An unclassed policy is unaffected.
+    """
 
     if evaluated_at.tzinfo is None or evaluated_at.utcoffset() is None:
         raise ReferenceBundleError("bundle evaluation time must include a timezone")
@@ -231,6 +244,7 @@ def build_frozen_reference_bundle(
             for candidate in result.candidates
             if candidate.binding.decision is BindingDecision.ACCEPTED
             and _rights_current(candidate, evaluated_at)
+            and _class_permits(candidate, RightsClassUse.LOCAL_VLM, rights_class_uses)
         )[: settings.max_entries_per_requirement]
         for result in retrieval_results
     ]
@@ -258,14 +272,19 @@ def build_frozen_reference_bundle(
         round_index += 1
 
     entries = tuple(_entry(item) for item in selected)
+    uses = rights_class_uses
     editor = tuple(
-        entry for item, entry in zip(selected, entries, strict=True) if _may_enter_editor(item)
+        entry
+        for item, entry in zip(selected, entries, strict=True)
+        if _may_enter_editor(item) and _class_permits(item, RightsClassUse.EDITOR_REFERENCE, uses)
     )
     cloud_editor = (
         tuple(
             entry
             for item, entry in zip(selected, entries, strict=True)
             if _may_enter_editor(item)
+            and _class_permits(item, RightsClassUse.EDITOR_REFERENCE, uses)
+            and _class_permits(item, RightsClassUse.CLOUD_EDITOR_REFERENCE, uses)
             and _may_enter_cloud(item, settings.require_cloud_retention_permission)
         )
         if settings.cloud_projection_enabled
@@ -276,6 +295,7 @@ def build_frozen_reference_bundle(
             entry
             for item, entry in zip(selected, entries, strict=True)
             if _may_enter_cloud(item, settings.require_cloud_retention_permission)
+            and _class_permits(item, RightsClassUse.CLOUD_VLM, uses)
         )
         if settings.cloud_projection_enabled
         else ()
@@ -420,6 +440,10 @@ def _may_enter_cloud(item: RetrievedReference, require_retention: bool) -> bool:
     if item.rights_policy.decision_for(RightsAction.SEND_TO_CLOUD) is not RightsDecision.GRANTED:
         return False
     return not require_retention or item.rights_policy.cloud_retention_allowed is True
+
+
+def _class_permits(item: RetrievedReference, use: RightsClassUse, uses: RightsClassUses) -> bool:
+    return license_class_permits(item.rights_policy.license_id, use, uses)
 
 
 def _rights_current(item: RetrievedReference, evaluated_at: datetime) -> bool:

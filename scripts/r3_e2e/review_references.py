@@ -596,7 +596,7 @@ async def review(
             config,
             len(requests),
             remaining_probe(resolved),
-            len(requests) * (resolved.settings.claude.max_attempts_per_call - 1),
+            len(requests) * (resolved.settings.claude.attempts_per_call - 1),
         )
         settings = resolved.settings.claude
         if (
@@ -1088,12 +1088,12 @@ def main() -> int:
             )
         )
         remaining = budget_remaining(resolved)
-        # max_attempts_per_call is pinned to 1, so a call has no repair attempt to budget.
+        # Each call may retry sdk_max_retries times (attempts_per_call - 1); profiles keep 0.
         check_budget(
             config,
             planned,
             remaining,
-            planned * (resolved.settings.claude.max_attempts_per_call - 1),
+            planned * (resolved.settings.claude.attempts_per_call - 1),
         )
         if args.dry_run:
             print(

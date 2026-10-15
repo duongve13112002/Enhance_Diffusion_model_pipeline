@@ -3,6 +3,7 @@ name: haiku-implementer-medium
 description: Tier-1 implementer for easy or medium work that is not high-risk (decision 171), such as documentation, example profiles, small configuration or test-only changes. Never used for security, evidence binding, authorization, GPU or process lifecycle or architecture work, and never as a reviewer.
 model: claude-haiku-5-5
 effort: medium
+tools: Read, Grep, Glob, Edit, Write, PowerShell, Bash, Skill, ToolSearch
 skills:
   - config-audit
   - handoff-report

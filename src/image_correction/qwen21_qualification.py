@@ -450,6 +450,7 @@ HTTP_IMPLEMENTATION_FILES = (
     "reviewed_placement.py",
     "placement_authority.py",
     "reviewed_plan_lineage.py",
+    "rights_classes.py",
     "sam3_client.py",
     "support_assembly.py",
     "support_preview.py",

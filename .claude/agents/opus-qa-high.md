@@ -3,6 +3,7 @@ name: opus-qa-high
 description: Independent review of a hard or high-risk delegated change (security, evidence binding, authorization, GPU or process lifecycle, architecture). Active routing is in tasks/PM_POLICY.md (Claude and Gemini). Inactive since decision 209 (Codex ended, may return) - it covered Sol 6.1 work in place of Sonnet 5.5, and Claude work as the extra review beside Sol 6.1.
 model: claude-opus-5-5
 effort: high
+tools: Read, Grep, Glob, Edit, Write, PowerShell, Bash, Skill, ToolSearch, Monitor
 skills:
   - config-audit
   - handoff-report

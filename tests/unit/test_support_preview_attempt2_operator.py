@@ -70,7 +70,6 @@ async def no_sam_child(project_tmp, project_root, monkeypatch, kind):
             "dtype",
             "attention_backend",
             "gpu_ids",
-            "gpu_count",
             "max_gpu_workers",
             "max_cpu_workers",
             "worker_shutdown_seconds",
