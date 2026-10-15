@@ -43,6 +43,12 @@ REASON_OUT_OF_REGION_DROPPED: Final = "out_of_region_dropped"
 REASON_COMPLETED_WITH_DEFECTS: Final = "completed_with_defects"
 REASON_CANDIDATE_REPORT_UNREADABLE: Final = "candidate_report_unreadable"
 REASON_UNMET_LIST_TRUNCATED: Final = "unmet_list_truncated"
+REASON_PASS_GATE_NOT_MET: Final = "pass_gate_not_met"
+REASON_PASS_NOT_BOUND: Final = "pass_not_bound"
+REASON_AWAITING_SELECTION: Final = "awaiting_selection"
+REASON_REASONS_TRUNCATED: Final = "reason_codes_truncated"
+# Recorded beside the deliverable (never in a label) when generation and correction tie.
+SELECTION_TIE_GENERATION_WINS: Final = "tie_generation_wins"
 
 # Protocol-bound token grammar; identical to the durable store's reason grammar.
 REASON_TOKEN = re.compile(r"^[a-z][a-z0-9_.:-]{0,127}$")
@@ -223,6 +229,114 @@ def _unverified_or_not_met(
     return DeliverableLabel(LABEL_UNVERIFIED, reasons)
 
 
+GenerationLabelState = Literal[
+    "completed", "completed_unverified", "needs_review", "not_completed", "awaiting_selection"
+]
+
+
+def bounded_reasons(*groups: tuple[str, ...]) -> tuple[str, ...]:
+    """Distinct, grammar-valid reason tokens in order, at most ``MAX_REASON_CODES``.
+
+    A token that is dropped (bad grammar) or cut (too many) is never silent: the result then
+    ends with ``reason_codes_truncated``.
+    """
+
+    merged = _unique(tuple(item for group in groups for item in group))
+    valid = tuple(item for item in merged if isinstance(item, str) and REASON_TOKEN.fullmatch(item))
+    if len(valid) == len(merged) and len(valid) <= MAX_REASON_CODES:
+        return valid
+    kept = tuple(item for item in valid if item != REASON_REASONS_TRUNCATED)
+    return (*kept[: MAX_REASON_CODES - 1], REASON_REASONS_TRUNCATED)
+
+
+def generation_label_for(
+    state: GenerationLabelState,
+    *,
+    gate_passed: bool,
+    defect_reasons: tuple[str, ...] = (),
+    cap_reasons: tuple[str, ...] = (),
+    violated_requirement_ids: tuple[str, ...] = (),
+    unmet_list_available: bool = True,
+) -> DeliverableLabel:
+    """The single function that names ``passed`` for the generation flow (S0.4 state map).
+
+    ``completed`` is a pass only with the pass gate (``_terminal_for_verdict``) and nothing
+    that contradicts it: a defect, a cap, a violated requirement or an unreadable unmet list
+    each make it an unverified delivery instead. ``not_completed`` is ``not_met`` when the
+    measured verdict names violated requirements and ``unverified`` otherwise (``not_met``
+    needs a measured violated row); ``needs_review`` and ``completed_unverified`` are
+    ``unverified``; a manual wait is ``awaiting_review``.
+    """
+
+    reasons = bounded_reasons(
+        defect_reasons,
+        cap_reasons,
+        () if unmet_list_available else (REASON_UNMET_LIST_UNAVAILABLE,),
+    )
+    if state == "awaiting_selection":
+        return DeliverableLabel(
+            LABEL_AWAITING_REVIEW, bounded_reasons((REASON_AWAITING_SELECTION,), reasons)
+        )
+    if state == "completed":
+        if (
+            gate_passed
+            and unmet_list_available
+            and not (defect_reasons or cap_reasons or violated_requirement_ids)
+        ):
+            return DeliverableLabel(LABEL_PASSED)
+        contradicted = bounded_reasons(
+            () if gate_passed else (REASON_PASS_GATE_NOT_MET,),
+            reasons,
+            (REASON_COMPLETED_WITH_DEFECTS,),
+        )
+        return _measured_label(contradicted, violated_requirement_ids)
+    if state == "not_completed":
+        return _measured_label(reasons or (REASON_REASON_NOT_RECORDED,), violated_requirement_ids)
+    return DeliverableLabel(LABEL_UNVERIFIED, reasons or (REASON_REASON_NOT_RECORDED,))
+
+
+def _measured_label(
+    reasons: tuple[str, ...], violated_requirement_ids: tuple[str, ...]
+) -> DeliverableLabel:
+    """``not_met`` with the violated ids when there are some and they fit the record, else
+    ``unverified`` (an over-long list is never partly trusted)."""
+
+    unmet = _unique(violated_requirement_ids)
+    if not unmet:
+        return DeliverableLabel(LABEL_UNVERIFIED, reasons)
+    if len(unmet) > MAX_UNMET_REQUIREMENTS:
+        return DeliverableLabel(
+            LABEL_UNVERIFIED, bounded_reasons((REASON_UNMET_LIST_UNAVAILABLE,), reasons)
+        )
+    extra = (REASON_UNMET_LIST_TRUNCATED,) if len(unmet) > MAX_HEADER_UNMET_REQUIREMENTS else ()
+    return DeliverableLabel(LABEL_NOT_MET, bounded_reasons(extra, reasons), unmet)
+
+
+# Decision 384(3): `passed` > `unverified` > `not_met`; a label outside the list (an edit-only
+# one) ranks below all of them and never replaces a generation image.
+_LABEL_RANK: Final = {LABEL_PASSED: 3, LABEL_UNVERIFIED: 2, LABEL_NOT_MET: 1}
+
+
+def label_rank(label: DeliverableLabel) -> int:
+    return _LABEL_RANK.get(label.label, 0)
+
+
+def prefer_second(first: DeliverableLabel, second: DeliverableLabel) -> bool:
+    """True only when ``second`` is strictly better than ``first``: a tie keeps the first
+    (decision 384(3): the generation candidate wins ties)."""
+
+    return label_rank(second) > label_rank(first)
+
+
+def demote_unbound(label: DeliverableLabel, reasons: tuple[str, ...]) -> DeliverableLabel:
+    """A label read from another service's record, with ``passed`` taken away: the caller's
+    own pass gate is the only thing that may keep a pass, so a record's claim never does."""
+
+    if not label.is_pass:
+        return label
+    return DeliverableLabel(LABEL_UNVERIFIED, bounded_reasons((REASON_PASS_NOT_BOUND,), reasons))
+
+
 __all__ = [
     "DELIVERABLE_LABELS",
     "HEADER_REASON_CODES",
@@ -237,20 +351,31 @@ __all__ = [
     "MAX_HEADER_UNMET_REQUIREMENTS",
     "MAX_REASON_CODES",
     "MAX_UNMET_REQUIREMENTS",
+    "REASON_AWAITING_SELECTION",
     "REASON_CANDIDATE_REPORT_UNREADABLE",
     "REASON_COMPLETED_WITH_DEFECTS",
     "REASON_COMPOSITE_NOT_CERTIFIED",
     "REASON_EDITOR_MASK_REQUIRED",
     "REASON_MASK_FREE_BEST_EFFORT",
     "REASON_OUT_OF_REGION_DROPPED",
+    "REASON_PASS_GATE_NOT_MET",
+    "REASON_PASS_NOT_BOUND",
+    "REASON_REASONS_TRUNCATED",
     "REASON_REASON_NOT_RECORDED",
     "REASON_TOKEN",
     "REASON_UNMET_LIST_TRUNCATED",
     "REASON_UNMET_LIST_UNAVAILABLE",
     "REQUIREMENT_ID",
+    "SELECTION_TIE_GENERATION_WINS",
     "SHA256_HEX",
     "DeliverableLabel",
     "DeliverableLabelName",
     "EditLabelState",
+    "GenerationLabelState",
+    "bounded_reasons",
+    "demote_unbound",
     "edit_label_for",
+    "generation_label_for",
+    "label_rank",
+    "prefer_second",
 ]

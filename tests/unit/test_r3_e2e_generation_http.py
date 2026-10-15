@@ -25,7 +25,7 @@ from image_correction.generation_pipeline import GenerationPipelineError
 from tests.unit.generation_acceptance_doubles import PROMPT_TAGS
 from tests.unit.generation_pipeline_doubles import make_service, pipeline_settings
 from tests.unit.gpu_preflight_support import DOUBLE_PROFILE
-from tests.unit.test_generation_correction_stage import corrected
+from tests.unit.test_generation_correction_stage import corrected, failing_stages
 from tests.unit.test_generation_http_client import (
     ACTOR,
     CORRECTED,
@@ -164,9 +164,13 @@ def _setup(
     identity: dict[str, Any] | None = None,
     corrector: Any = "default",
 ) -> tuple[Any, Wiring, Any]:
+    # S0.6: a passing generation wins its tie with a passing correction (decision 384(3)), so
+    # the served image is the correction only when the generation did not pass.
+    settings = server_pipeline or corrected()
     service, _stages, _store = make_service(
         tmp_path / "server",
-        settings=server_pipeline or corrected(correct_when="always"),
+        failing_stages(settings) if server_pipeline is None else None,
+        settings=settings,
         corrector=CorrectedStub() if corrector == "default" else corrector,
     )
     app = _app(service, identity or _identity())
@@ -394,10 +398,12 @@ class TamperingTransport(httpx.AsyncBaseTransport):
         reply = await self.inner.handle_async_request(request)
         if request.url.path.endswith(self.route) or self.route in request.url.path:
             await reply.aread()
+            # R3-ALWAYS-IMAGE (S0.6): the lie keeps the real X-Image-* label headers, so the
+            # digest binding (not a missing label) is what refuses the tampered bytes.
+            headers = {"content-type": "image/png", "cache-control": "no-store"}
+            headers.update({k: v for k, v in reply.headers.items() if k.startswith("x-image-")})
             return httpx.Response(
-                200,
-                headers={"content-type": "image/png", "cache-control": "no-store"},
-                content=b"\x89PNG\r\n\x1a\ntampered-by-the-test",
+                200, headers=headers, content=b"\x89PNG\r\n\x1a\ntampered-by-the-test"
             )
         return reply
 
@@ -714,5 +720,8 @@ def test_a_selected_candidate_that_was_never_verified_is_incomplete_not_a_pass(
     case = tmp_path / RUN_DIR / "e2e-a"
     terminal = _read(case / "terminal.json")
     assert code != 0 and terminal["status"] == "evidence_incomplete"
-    assert terminal["deliverable_error"] == "selected_candidate_unverified"
+    # R3-ALWAYS-IMAGE (S0.6, was selected_candidate_unverified): the record now always declares
+    # a deliverable, so the hidden candidate is refused by the selection binding; the run is
+    # still incomplete and writes no deliverable (the script's old workaround is B6).
+    assert terminal["deliverable_error"] == "deliverable_selection_mismatch"
     assert not list(case.glob("deliverable.*"))

@@ -208,7 +208,8 @@ async def test_every_start_path_has_the_same_terminal_mapping_for_shutdown_cance
         assert final.record["correction"]["correction_job_id"] == f"{job_id}-correction"
         assert final.record["result"]["selected_candidate"] == 0
         assert final.record["result"]["passed"] is False
-        assert "pass_proof" not in final.record and "deliverable" not in final.record
+        # R3-ALWAYS-IMAGE (S0.6): the key is cleared (null), never a stale waiting deliverable.
+        assert "pass_proof" not in final.record and final.record.get("deliverable") is None
 
 
 @pytest.mark.asyncio
@@ -255,7 +256,7 @@ async def test_a_cancel_or_stop_in_the_window_before_the_correction_task_exists_
         assert final.state is GenerationJobState.FAILED
         assert final.reason_code == "correction_interrupted"
         assert correction["status"] == "interrupted"
-        assert "pass_proof" not in final.record and "deliverable" not in final.record
+        assert "pass_proof" not in final.record and final.record.get("deliverable") is None
         assert corrector.closed == 1
     assert service._concluding == {} and service._runs == {} and service._tasks == {}
 

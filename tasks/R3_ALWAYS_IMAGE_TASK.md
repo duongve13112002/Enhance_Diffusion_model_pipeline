@@ -177,7 +177,7 @@ PM decisions taken here (pending review, not questions):
 
 Step 0 approved. Answers:
 
-- **Q1 (optional user `mask` part):** product question, on the user's approval board. Until answered: build nothing that needs it. B3b/B4 wait for the answer; without a mask E8 returns `not_edited` and E6 covers only the permission flags plus placement authority.
+- **Q1 (optional user `mask` part):** answered yes by decision 384 (2026-10-16): the optional user mask is accepted, in its own role-typed multipart field (not a generic reference slot). B3b/B4 may build on it (E8: SDXL runs with a user mask, else `not_edited`). Superseded wording: "waiting on the user's approval board".
 - **Q2:** yes. Decision 375 says an image reaches the user unless the diffusion service is down. A failed job with a store-verified candidate also delivers it, labelled `unverified` + failure reason; `cancelled` stays imageless. PM decision pending user review (STATUS).
 - **Q3:** yes, rank by label and keep the generation candidate on a tie; both digests recorded. PM decision pending user review.
 - **Q4:** yes, additive fields and headers, no new route version, `/deliverable` 200 for non-pass jobs documented. PM decision.
@@ -551,20 +551,145 @@ One fixture fact, recorded so it is not misread: the chain double paints only in
 
 **Cleanup.** `.tmp/b5fix/` removed; nothing left running.
 
+## B1 (plan, implementer Sonnet 5.5, head `f4741768`; the brief replaces a separate Step 0 stop)
+
+1. Step A: `deliverable_label.py` added to the four top-scope `IMPLEMENTATION_FILES` (probe: only that module was missing in all five scopes, `capacity-one` derives from `served`). S0.9 Q1 updated (decision 384: yes, own role-typed field).
+2. E2 proof first: a red test at the head (passing job, no correction -> `/deliverable` 409), then green.
+3. `deliverable_label.py`: `generation_label_for` (second and last writer of `passed`: needs state `completed`, the pass gate, no caps, no unmet, no defect), `demote_unbound`, `better_label` (rank `passed` > `unverified` > `not_met`, tie keeps the generation image). AST test allows exactly these two writers.
+4. `generation_pipeline.py`: one pure `_choose_deliverable` builds the flat record `{kind, candidate_index, sha256, state, label, reason_codes, unmet_requirement_ids, generation_candidate_sha256, correction_result_sha256}`. Written in the same terminal write for `completed` (always, E2), `not_completed` (E1), `needs_review`, incident `completed_unverified` (first stored candidate), restored waits; `awaiting_selection` gets `awaiting_review` (E9). Imageless terminals and the `correcting` write clear a stale record; readers also bind the record to the job state.
+5. Evidence binding: unmet ids come only from the verdict whose provenance digest equals the served sha; a correction image takes its label from the correction store's own DELIVERABLE record (`CorrectionOutcome.delivered_*`), `passed` is demoted unless the existing bound pass holds; a correction that returns the same bytes as the generation candidate never wins.
+6. Surface: `deliverable_image` (bytes, media, sha, label), route headers `X-Image-*` from the stored record, receipt `record.deliverable` state-bound, `HttpGenerationService.deliverable_image(declared=)` refuses header/record mismatch (`deliverable_label_mismatch`, `deliverable_digest_mismatch`) and a body whose sha differs from `X-Image-Sha256`; no extra request (the binding uses the receipt the caller already holds).
+7. Tests: E2 red/green, E1, E9, incident, restored, correction ranking (tie, better, worse, same bytes), Hypothesis label property (record sha == served sha, no `passed` without the pass gate), AST single-writer (extended), cross-actor 404, retention sweep, client binding; S0.6 generation rows logged. Latency: no model call, no network hop; per job one pure function, one extra small record (about 1 KB) and one `current_deliverable` read when the correction did not pass.
+
+### B1 progress (written for compaction safety)
+
+- Done: Step A (4 manifests + comment; `test_evidence_hash_scopes.py` 93 passed). S0.9 Q1 updated. E2 red proof (`tests/unit/test_generation_deliverable.py`, 409 `job_has_no_deliverable` at base). `deliverable_label.py`: `generation_label_for`, `bounded_reasons`, `prefer_second`, `demote_unbound`, `label_rank`, new tokens.
+- Next: `generation_pipeline.py` (`_choose_deliverable`, record flat + `state`, `_deliverable_view`, writes in `_conclude_job`, `_finalize_incident`, `_await_selection`, `_apply_restored`; `_terminal_attempts` default `deliverable: None`; CORRECTING write clears; `deliverable_image`; `CorrectionOutcome.delivered_*`; `generation_correction._outcome` reads `store.current_deliverable`), then API route headers + receipt override, HTTP client `deliverable_image(declared=)`, tests, S0.6 rows (`test_generation_jobs_api.py:557-562`, `test_generation_http_client.py:425-429`, `test_generation_correction_stage.py` exact-equality deliverable asserts and the `"deliverable" not in job.record` assert), AST test writers set -> both functions, ruff/flake8/mypy once, 3-10 mutants, `## B1 report`.
+- Decisions: both pass -> correction image stays the deliverable (existing behaviour; 384(3) ties are for non-pass); legacy state-less records are refused (fail closed); e2e script is B6.
+- Scratch: `.tmp/b1/` (run.sh, probe_scopes.py, stepA.log); delete before handoff.
+- Update 2026-10-16 01:20: code and tests written (`tests/unit/test_generation_deliverable.py` 34 tests, label core tests in `test_deliverable_label.py`, S0.6 rows changed in 6 test files, 4 `_offered_image` tests in `test_generation_correction_adapter.py`). ruff format/check, flake8, mypy win32+linux clean. A property test found one real defect (a correction offer could replace an `awaiting_review` view) and a `_terminal_attempts` leak (a wait's deliverable inherited by a FAILED terminal); both fixed. Final focused run (17 files, 5535 tests): 51 failures, all diagnosed: 13 adapter `FakeStore.current_deliverable` (fixed), 2 r3_e2e_generation_http (S0.6, fixed), 14 `test_auto_reference_reader_inventory` + 9 `test_h200_profile` NOT caused by B1 (`correction_jobs.py`, `config.py` untouched by me; B3a/B5 and config merge). Next: re-run the changed files, mutants (`.tmp/b1/mutate.py`), write `## B1 report`, delete `.tmp/b1/`.
+
+## B1 report (implementer Sonnet 5.5, head `f4741768`; R-261, decisions 375-378, 382, 384, 386)
+
+**Result.** Done on CPU with labelled doubles. Nothing committed (the PM commits). Docs are B6. Two failing groups in files B1 did not touch are listed under Checks.
+
+**Step A.** `deliverable_label.py` added (one-line comment each) to the `IMPLEMENTATION_FILES` of `flux2_private_http.py`, `gemini_reference_smoke.py`, `images_edit_served_evidence.py`, `qwen21_qualification.py`. `test_evidence_hash_scopes.py` was green after that (93 passed) and stayed green in the final run. No new `src` module was added.
+
+**Behaviour.**
+
+- Every generation job that has an image now declares it in `record.deliverable` (flat, state-bound: `kind, state, candidate_index, sha256, label, reason_codes, unmet_requirement_ids, generation_candidate_sha256, correction_result_sha256`, plus `source_sha256`/`correction_job_id` for a correction) and `result.label`, written in the same terminal write as the state. `GET .../deliverable` returns the bytes with `X-Image-Status/-Sha256/-Reason-Codes` (+ `-Unmet-Requirements` only on `not_met`).
+- E2 passes with no correction stage; E1 `not_completed` -> `not_met` + unmet ids; E9 manual wait -> `awaiting_review` of the top-ranked candidate; incident `completed_unverified` -> first candidate, `unverified`; restored wait that re-verifies -> `passed`, restored wait whose re-check fails -> `needs_review` + `unverified` + `restored_after_restart`.
+- Single writer: `generation_label_for` (second function allowed to build `passed`; `passed` needs state `completed`, the pass gate, no cap/defect/violated id, and an available unmet list). `_terminal_for_verdict` stays the only writer of the `completed` state.
+- Decision 384(3), tie rule as the PM ruled it ("better label, generation wins ties"): `_choose_deliverable` ranks the generation label against the other label (`passed` > `unverified` > `not_met`; a bound correction pass counts as `passed`, a correction store's own label has `passed` demoted to `unverified` + `pass_not_bound`). The correction wins only when strictly better. Equal rank, **also both `passed`**, serves the generation candidate and records `selection_reason: "tie_generation_wins"` in the deliverable record (the `passed` label itself carries no reason). Both digests are always recorded, `pass_proof.deliverable` names the served kind, and a correction that returns the generation candidate's bytes never wins.
+- Evidence binding: unmet ids come only from the verdict whose digest equals the served sha (an id outside the wire grammar makes the list unavailable); a restored verdict has no per-row evidence, so it is `unverified` + `unmet_list_unavailable`. Serve time: record state must equal job state (a legacy state-less or stale record is refused), `passed` only in `completed`, `awaiting_review` only in a wait, bytes re-hashed to the record sha.
+- HTTP client: `deliverable_image(actor, job, declared=receipt["record"]["deliverable"])` refuses invalid label headers (`deliverable_label_invalid`), `X-Image-Sha256` != sha of the received bytes (`deliverable_digest_mismatch`) and a digest or label that differs from the record (`deliverable_digest_mismatch`, `deliverable_label_mismatch`), all 502. No extra request.
+- FAILED terminals clear any inherited deliverable (`_terminal_attempts` keeps one only if its `state` equals the terminal state). Failed-with-candidate stays imageless: Q2 is B2.
+
+**Defects found by my own tests and fixed:** (1) Hypothesis property: a correction offer could replace the `awaiting_review` view (`_choose_deliverable` now never ranks against a wait). (2) A restored FAILED terminal inherited the wait's `deliverable` (the record was not served, because of the state binding, but it was stored): fixed in `_terminal_attempts`. (3) `_choose_deliverable` hard-coded `completed` for a correction claim; it now uses the decision's own label state.
+
+**Finish line.**
+
+| Item | Evidence |
+|---|---|
+| E2 red at base, green after | `test_e2_a_passing_job_without_a_correction_stage_serves_its_candidate`: red at `f4741768` with 409 `job_has_no_deliverable`, green now |
+| Hypothesis label property (`ci`), record sha == served sha, no `passed` without the gate | `test_property_the_record_digest_is_the_served_digest_and_a_pass_needs_the_gate` (delivery level), `test_property_a_generation_pass_needs_the_gate_and_nothing_against_it` and `test_property_a_replacement_is_never_a_downgrade_and_never_a_tie` (label level); served-sha side: `test_a_generation_deliverable_is_checked_against_the_recorded_digest`, `deliverable_image` re-hash |
+| AST single writer | `test_only_the_label_function_names_passed_in_the_source_tree`: writers set `{edit_label_for, generation_label_for}`; `test_exactly_one_function_names_the_pass_state` unchanged (`_terminal_for_verdict`) |
+| E1, E9, incident, restored | `test_e1_*`, `test_e9_*`, `test_a_waiting_record_is_never_served_*`, `test_a_manual_choice_of_the_failing_candidate_*`, `test_an_incident_with_candidates_*`, three `test_a_restored_wait_*` |
+| Ranking | strictly better wins, tie (also passed/passed) serves the generation and records `tie_generation_wins`, worse loses, same bytes never win, claimed `passed` demoted, mismatched digests record no offer. `test_property_every_label_pair_picks_the_better_label_and_the_generation_wins_ties` covers every pair of {passed, unverified, not_met, awaiting_review} x {passed, unverified, not_met, awaiting_review, not_edited}; `test_a_bound_correction_pass_beats_a_weaker_generation_and_ties_a_passing_one` covers the bound-pass path; `test_pol02_always_keeps_the_generation_when_the_correction_only_ties_it` is the end-to-end both-passed case |
+| Cross-actor, sweep | `test_another_actor_gets_no_image_and_no_label` (404 and 403, no `X-Image-*`), `test_the_sweep_keeps_a_live_wait_and_a_purged_deliverable_is_gone_not_wrong` (sweep keeps a live wait; after purge 410, record keeps digest and label) |
+| Client binding | 8 parametrized refusals + label-only mismatch + bytes-vs-header without a record |
+| `_offered_image` | 4 adapter tests (offer, 4 non-offers, none stored, unreadable) |
+
+**S0.6 log (old -> new).**
+
+| Test | Old | New |
+|---|---|---|
+| `test_generation_jobs_api.py::test_a_deliverable_exists_only_for_a_job_that_has_a_result` (was `..._finished_job_that_declares_one`) | passing job without correction: 409 `job_has_no_deliverable` | 200, sha256 == record sha, `X-Image-Status: passed`. The `running` -> 409 half kept |
+| `test_generation_http_client.py::test_a_job_runs_end_to_end_through_the_real_routes` | `"deliverable" not in record`, client 409 | record kind `generation`, label `passed`; `deliverable_image(declared=)` digest bound |
+| `test_generation_correction_stage.py` pol02 and verified-correction tests | exact dict `{kind, candidate_index, sha256[, ...]}` | same dict plus `state`, `label`, `reason_codes`, `unmet_requirement_ids`, both digests |
+| `...::test_anything_but_a_bound_verified_uncapped_pass_never_completes` (13 cases) | no deliverable | state `not_completed`, `passed False`, no `pass_proof` kept; kind `generation`, state `not_completed`, label `not_met`, non-empty unmet, sha == source, `result.label == not_met` |
+| `test_generation_correction_lifecycle.py:211, 258` | `"deliverable" not in record` | `record.get("deliverable") is None` (key cleared). The S0.6 target (`unverified` + `correction_interrupted`) is Q2 = B2 and was NOT done here |
+| `test_deliverable_label.py` AST writers | `{"edit_label_for"}` | `{"edit_label_for", "generation_label_for"}` |
+| `test_r3_e2e_generation_http.py` tampering transport | fake reply without label headers -> `deliverable_digest_mismatch` | fake reply keeps the real `X-Image-*` headers, so the digest binding is still the refusal |
+| `test_r3_e2e_generation_http.py::test_a_selected_candidate_that_was_never_verified_...` | `selected_candidate_unverified` | `deliverable_selection_mismatch` (record now always declares a deliverable; still `evidence_incomplete`, nothing written). The script workaround (`run_generation_e2e.py:860-895`) is B6 and untouched |
+| `test_generation_correction_stage.py::test_pol02_always_delivers_the_corrected_image_only_when_it_also_passes` (tie round, PM ruling) | both passed -> kind `correction`, sha `e`*64 | renamed `test_pol02_always_keeps_the_generation_when_the_correction_only_ties_it`: kind `generation`, label `passed`, `selection_reason == tie_generation_wins`, `correction_result_sha256 == e`*64, `pass_proof.deliverable == generation`. The correction-wins case stays in `test_a_verified_correction_pass_completes_a_failed_generation_and_is_the_deliverable` |
+| `test_generation_http_client.py` three correction-download tests (digest is the record's, server refuses a non-recorded digest, lost correction is 410) and `test_generation_deliverable.py::test_a_corrected_deliverable_keeps_its_label_through_the_client` and `test_r3_e2e_generation_http.py::_setup` (tie round) | `corrected(correct_when="always")` with a passing generation, so the correction was served | same asserts, but the generation fails (`failing_stages`) so the correction is strictly better and is served; `_setup` does this only for the default profile (the `correction off` case keeps its passing generation) |
+| `test_generation_deliverable.py::test_a_tie_keeps_the_generation_candidate_and_records_the_correction_digest` (tie round) | generation + digests | also asserts `selection_reason == tie_generation_wins` |
+| `test_generation_correction_adapter.py` `FakeStore`/`Job` | no `current_deliverable`, no `job_id` | both added (the adapter now reads the correction store's deliverable) |
+
+**Checks (limiter, `-n 2`).**
+
+- New file `test_generation_deliverable.py`: 36 passed; with the label, adapter and e2e-http files: 133 passed.
+- Final focused set (17 files, 5535 tests, 13m34s) before the last fixes: 5484 passed, 2 skipped, 51 failed. Of these 28 were mine and are fixed (26 adapter `FakeStore`, 2 e2e-http); re-run: adapter 58 passed, e2e-http and deliverable file passed. The other 23 do not touch B1 files: `test_auto_reference_reader_inventory.py` 14 (the producer-reference inventory does not list `correction_jobs.py` `current_deliverable`/`_stage_artifact`, added by B3a/B5) and `test_h200_profile.py` 9 (a profile fixture still passes `device_ids`/`worker_count` to `knowledge.embedding`). I did not run them at the base; `correction_jobs.py` and `config.py` are unchanged by B1. Open point 2 below.
+- `ruff format --check` (17 changed Python files): `17 files already formatted`. `ruff check`: `All checks passed!`. `flake8`: clean. `mypy --platform win32` and `--platform linux` (project config, `src/image_correction`): `Success: no issues found in 327 source files` both. `ruff format` was applied once before the checks. `eol_check.py`: clean.
+- `test_evidence_hash_scopes.py` passed in the final run (no new `src` module).
+- **Tie-rule round (PM reply).** Focused set, run once: `test_generation_deliverable`, `_correction_stage`, `_http_client`, `test_deliverable_label`, `_jobs_api`, `_correction_adapter`, `_correction_lifecycle`, `test_r3_e2e_generation_http`: `469 passed`; plus `test_generation_reference_verification_pipeline`, `_resume_pipeline`, `test_r3_e2e_generation_driver`, `_edit_driver`, `test_correction_deliverable`, `_api`: `327 passed`. `ruff format --check` on the six changed files: `6 files already formatted` (applied `ruff check --fix`/`ruff format` once after the run; import order, `__all__` order and line wrapping only). `ruff check`: `All checks passed!`; `flake8`: clean; `mypy --platform win32` and `--platform linux` on `deliverable_label.py` and `generation_pipeline.py`: `Success: no issues found in 2 source files` both; `eol_check.py`: clean. The 23 failures (`test_auto_reference_reader_inventory.py`, `test_h200_profile.py`) were not touched, as ordered; the PM's CI-fix task owns them. Mutants for the tie round: `not_run` (focused tests only, per the PM's instruction); M2 (`>=` instead of strictly-better) is now killed by the every-pair property as well.
+
+**Mutants (scratch copy, focused tests; 11).**
+
+| # | Mutant | Result |
+|---|---|---|
+| M1 | pass ignores `unmet_list_available` | killed |
+| M2 | `prefer_second` uses `>=` (a tie replaces) | killed |
+| M3 | `demote_unbound` keeps a claimed pass | killed |
+| M4 | `deliverable_record` ignores the state binding | killed |
+| M5 | `_unmet_ids` drops the verdict-digest check | survived: equivalent (the report provenance check right after it returns the same `((), False)`, and a verdict without a report cannot be built, `verdict_binding_invalid`). Kept as defence in depth; test `test_unmet_ids_are_read_only_for_the_digest_the_verdict_measured` pins the result |
+| M6 | generation pass gate ignores `generation_passed` | killed |
+| M7 | served bytes are not re-hashed | killed |
+| M8 | terminal write keeps an inherited deliverable | killed |
+| M9 | client skips the label-vs-record label check | first SURVIVED (the reason check hid it); test `test_the_client_refuses_a_label_that_differs_from_the_record_with_equal_reasons` added; replay killed |
+| M10 | a wait can be replaced by a correction offer | killed |
+| M11 | the correction offers an image that is not one of its stored finals | killed |
+
+**Configuration audit.** Configuration impact: none. B1 adds no user or deployment choice: no model, route, verifier, threshold, budget, timeout, path or worker setting; the deliverable follows the existing correction profile (`correction.mode`) and every existing value stays a profile value. So no new override or refusal test is required.
+
+| Row | Status |
+|---|---|
+| Model / provider / endpoint / device / dtype / workers / geometry / retries / deadlines / paths / lifecycle | unchanged |
+| Label vocabulary, header names, reason tokens, `identity:` id prefix, `_LABEL_STATES` map | protocol-bound |
+| Rank table `passed 3 > unverified 2 > not_met 1` | protocol-bound (decision 384(3)) |
+| `MAX_REASON_CODES` 32, `MAX_UNMET_REQUIREMENTS` 256, header 64 | protocol-bound (wire/parser limits, from B3a) |
+| `_RESULT_DELIVERABLE_KINDS = {raw_candidate, composite_candidate}`, `REQUIREMENT_ID`/`REASON_TOKEN` grammars | artifact-bound / protocol-bound |
+| Reason tokens `pass_gate_not_met`, `pass_not_bound`, `awaiting_selection`, `reason_codes_truncated`, `restored_after_restart` | protocol-bound |
+| Test literals (`"a" * 64`, `"b" * 64`, `"corr-1"`, `req_1`) | test-only |
+| Defects | none |
+
+**Latency (decision 386).** No model call and no network hop added. Per job: one pure label function, one record of about 1 KB, and one `current_deliverable` store read only for a correction that did not take the pass. The client binding reuses the receipt the caller already holds.
+
+**not_run.** The full suite (CI owns it); `--hypothesis-profile=explore`; the other `test_*` files that reference the generation modules but are unaffected (about 15); the 23 failures above at the base; `scripts/r3_e2e/run_generation_e2e.py` against a real server; any GPU, network or paid call.
+
+**Open points for the PM.**
+
+1. Resolved by the PM: a tie, also both `passed`, serves the generation candidate (`tie_generation_wins`). Note the effect: with `correct_when=always` and a passing generation, the correction's image is never served, so its extra cost buys only the recorded digest. Say so if the profile should skip the correction then.
+2. Fix before merge: add the new `correction_jobs.py` readers to `test_auto_reference_reader_inventory.py` EXPECTED (B3a/B5 change) and the `knowledge.embedding` fixture in `test_h200_profile.py`; neither is B1.
+3. Plan text said `better_label`; the function is `prefer_second`.
+4. Legacy state-less deliverable records are refused (409), by design.
+5. Q2 (failed with a stored candidate) and the lifecycle rows are B2; the e2e script workaround is B6.
+
+**Cleanup.** `.tmp/b1/` and the mutant scratch removed; no process left running.
+
 ## Run limit
 
 Implementation after the PM reads Step 0. Targeted tests only; full suite on CI. No GPU, no paid calls.
 
-## AUTO PROGRESS 2026-10-15T22:30:08+07:00 (PreCompact, trigger=auto)
+## AUTO PROGRESS 2026-10-16T01:22:18+07:00 (PreCompact, trigger=auto)
 Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
 - git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image):
   - `## r3-always-image-20261015`
-  - `M src/image_correction/automatic_review.py`
-  - `M src/image_correction/candidate_coordinator.py`
-  - `M src/image_correction/correction_jobs.py`
+  - `M src/image_correction/deliverable_label.py`
+  - `M src/image_correction/flux2_private_http.py`
+  - `M src/image_correction/gemini_reference_smoke.py`
+  - `M src/image_correction/generation_correction.py`
+  - `M src/image_correction/generation_http_client.py`
+  - `M src/image_correction/generation_jobs_api.py`
+  - `M src/image_correction/generation_pipeline.py`
+  - `M src/image_correction/images_edit_served_evidence.py`
+  - `M src/image_correction/qwen21_qualification.py`
   - `M tasks/R3_ALWAYS_IMAGE_TASK.md`
   - `M tests/unit/test_deliverable_label.py`
-  - `?? tests/unit/test_composite_raw_delivery.py`
-  - `?? tests/unit/test_zz_b5_debug.py`
-- last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/tests/unit/test_composite_raw_delivery.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/src/image_correction/candidate_coordinator.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/src/image_correction/correction_jobs.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/tests/unit/test_zz_b5_debug.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/tests/unit/test_deliverable_label.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/tasks/R3_ALWAYS_IMAGE_TASK.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/src/image_correction/automatic_review.py`
-- last assistant text: Status: the new B5 test file is written; running it now for the first time.
+  - `M tests/unit/test_generation_correction_adapter.py`
+  - `M tests/unit/test_generation_correction_lifecycle.py`
+  - `M tests/unit/test_generation_correction_stage.py`
+  - `... 4 more lines`
+- last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/.tmp/b1/run.sh`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/tasks/R3_ALWAYS_IMAGE_TASK.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/tests/unit/test_generation_deliverable.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/.tmp/b1/mutate.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/tests/unit/test_generation_correction_adapter.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/tests/unit/test_r3_e2e_generation_http.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/src/image_correction/generation_pipeline.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/tests/unit/test_generation_correction_lifecycle.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/tests/unit/test_deliverable_label.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/tests/unit/test_generation_correction_stage.py`
+- last assistant text: Now rewrite '_Delivery' and '_choose_deliverable'.

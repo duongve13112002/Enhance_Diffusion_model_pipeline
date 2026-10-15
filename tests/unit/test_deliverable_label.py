@@ -26,11 +26,19 @@ from image_correction.deliverable_label import (
     REASON_CANDIDATE_REPORT_UNREADABLE,
     REASON_COMPLETED_WITH_DEFECTS,
     REASON_COMPOSITE_NOT_CERTIFIED,
+    REASON_PASS_GATE_NOT_MET,
+    REASON_PASS_NOT_BOUND,
     REASON_REASON_NOT_RECORDED,
+    REASON_REASONS_TRUNCATED,
     REASON_UNMET_LIST_TRUNCATED,
     REASON_UNMET_LIST_UNAVAILABLE,
     DeliverableLabel,
+    bounded_reasons,
+    demote_unbound,
     edit_label_for,
+    generation_label_for,
+    label_rank,
+    prefer_second,
 )
 
 SRC = Path(__file__).resolve().parents[2] / "src" / "image_correction"
@@ -370,6 +378,156 @@ def test_only_the_label_function_names_passed_in_the_source_tree() -> None:
         for node in ast.walk(module)
         if isinstance(node, ast.FunctionDef) and _passed_constructions(node)
     }
-    # Only the edit-flow label function constructs a passed label; the class validates one.
-    assert writers == {"edit_label_for"}
+    # Only the two flow label functions construct a passed label; the class validates one.
+    # R3-ALWAYS-IMAGE (S0.6): was {"edit_label_for"}; the generation flow got its own writer.
+    assert writers == {"edit_label_for", "generation_label_for"}
     assert vocabulary.LABEL_PASSED == "passed"
+
+
+# --- the generation flow's label (R3-ALWAYS-IMAGE B1, decisions 382 and 384) ----------------
+
+GENERATION_STATES = (
+    "completed",
+    "completed_unverified",
+    "needs_review",
+    "not_completed",
+    "awaiting_selection",
+)
+reason_tuples = st.lists(reason_tokens, max_size=4).map(tuple)
+id_tuples = st.lists(requirement_ids, max_size=4).map(tuple)
+
+
+def test_a_clean_gate_pass_is_the_only_generation_pass() -> None:
+    assert generation_label_for("completed", gate_passed=True) == DeliverableLabel(LABEL_PASSED)
+    for state in GENERATION_STATES[1:]:
+        assert not generation_label_for(state, gate_passed=True).is_pass, state
+
+
+@pytest.mark.parametrize(
+    "contradiction",
+    [
+        {"gate_passed": False},
+        {"gate_passed": True, "defect_reasons": ("odd",)},
+        {"gate_passed": True, "cap_reasons": ("verification_timeout",)},
+        {"gate_passed": True, "violated_requirement_ids": ("R1",)},
+        {"gate_passed": True, "unmet_list_available": False},
+    ],
+)
+def test_a_completed_state_with_any_contradiction_is_not_a_pass(
+    contradiction: dict[str, object],
+) -> None:
+    label = generation_label_for("completed", **contradiction)  # type: ignore[arg-type]
+    assert not label.is_pass and REASON_COMPLETED_WITH_DEFECTS in label.reason_codes
+    if contradiction["gate_passed"] is False:
+        assert REASON_PASS_GATE_NOT_MET in label.reason_codes
+
+
+def test_not_completed_is_not_met_only_with_a_measured_unmet_list() -> None:
+    measured = generation_label_for(
+        "not_completed", gate_passed=False, violated_requirement_ids=("R1", "R2")
+    )
+    assert (measured.label, measured.unmet_requirement_ids) == (LABEL_NOT_MET, ("R1", "R2"))
+    unmeasured = generation_label_for("not_completed", gate_passed=False)
+    assert unmeasured.label == LABEL_UNVERIFIED
+    assert unmeasured.reason_codes == (REASON_REASON_NOT_RECORDED,)
+    too_many = generation_label_for(
+        "not_completed",
+        gate_passed=False,
+        violated_requirement_ids=tuple(f"R{i}" for i in range(MAX_UNMET_REQUIREMENTS + 1)),
+    )
+    assert too_many.label == LABEL_UNVERIFIED
+    assert REASON_UNMET_LIST_UNAVAILABLE in too_many.reason_codes
+
+
+def test_a_long_unmet_list_is_marked_truncated_in_the_header_budget() -> None:
+    ids = tuple(f"R{i}" for i in range(MAX_HEADER_UNMET_REQUIREMENTS + 1))
+    label = generation_label_for("not_completed", gate_passed=False, violated_requirement_ids=ids)
+    assert label.label == LABEL_NOT_MET and REASON_UNMET_LIST_TRUNCATED in label.reason_codes
+    header = label.headers(DIGEST)[HEADER_UNMET_REQUIREMENTS].split(",")
+    assert len(header) == MAX_HEADER_UNMET_REQUIREMENTS
+
+
+def test_a_wait_is_awaiting_review_whatever_the_gate_says() -> None:
+    for gate in (True, False):
+        label = generation_label_for("awaiting_selection", gate_passed=gate)
+        assert label.label == LABEL_AWAITING_REVIEW and not label.is_pass
+
+
+def test_reason_tokens_are_bounded_and_a_cut_is_never_silent() -> None:
+    many = tuple(f"reason_{i}" for i in range(40))
+    bounded = bounded_reasons(many)
+    assert len(bounded) == vocabulary.MAX_REASON_CODES and bounded[-1] == REASON_REASONS_TRUNCATED
+    assert bounded_reasons(("a", "a", "b")) == ("a", "b")
+    dropped = bounded_reasons(("fine", "Not A Token"))
+    assert dropped == ("fine", REASON_REASONS_TRUNCATED)
+
+
+def test_ranking_prefers_passed_over_unverified_over_not_met_and_ties_keep_the_first() -> None:
+    passed = DeliverableLabel(LABEL_PASSED)
+    unverified = DeliverableLabel(LABEL_UNVERIFIED, ("why",))
+    not_met = DeliverableLabel(LABEL_NOT_MET, ("why",), ("R1",))
+    edit_only = DeliverableLabel(LABEL_NOT_EDITED, ("why",))
+    assert [label_rank(item) for item in (passed, unverified, not_met, edit_only)] == [3, 2, 1, 0]
+    assert prefer_second(not_met, unverified) and prefer_second(unverified, passed)
+    assert not prefer_second(unverified, unverified) and not prefer_second(passed, passed)
+    assert not prefer_second(passed, unverified) and not prefer_second(unverified, not_met)
+    assert not prefer_second(not_met, edit_only)
+
+
+def test_demote_unbound_takes_a_pass_away_and_leaves_other_labels() -> None:
+    demoted = demote_unbound(DeliverableLabel(LABEL_PASSED), ("from_record",))
+    assert demoted.label == LABEL_UNVERIFIED
+    assert demoted.reason_codes == (REASON_PASS_NOT_BOUND, "from_record")
+    other = DeliverableLabel(LABEL_NOT_MET, ("why",), ("R1",))
+    assert demote_unbound(other, ()) is other
+
+
+@given(
+    state=st.sampled_from(GENERATION_STATES),
+    gate_passed=st.booleans(),
+    defects=reason_tuples,
+    caps=reason_tuples,
+    violated=id_tuples,
+    available=st.booleans(),
+)
+def test_property_a_generation_pass_needs_the_gate_and_nothing_against_it(
+    state: str,
+    gate_passed: bool,
+    defects: tuple[str, ...],
+    caps: tuple[str, ...],
+    violated: tuple[str, ...],
+    available: bool,
+) -> None:
+    label = generation_label_for(
+        state,  # type: ignore[arg-type]
+        gate_passed=gate_passed,
+        defect_reasons=defects,
+        cap_reasons=caps,
+        violated_requirement_ids=violated,
+        unmet_list_available=available,
+    )
+    clean = gate_passed and available and not (defects or caps or violated)
+    assert label.is_pass == (state == "completed" and clean)
+    assert (label.label == LABEL_AWAITING_REVIEW) == (state == "awaiting_selection")
+    assert (label.label == LABEL_NOT_MET) == bool(label.unmet_requirement_ids)
+    assert DeliverableLabel.from_record(label.record()) == label
+    assert (HEADER_UNMET_REQUIREMENTS in label.headers(DIGEST)) == (label.label == LABEL_NOT_MET)
+
+
+@given(
+    first=st.sampled_from(sorted(DELIVERABLE_LABELS)),
+    second=st.sampled_from(sorted(DELIVERABLE_LABELS)),
+)
+def test_property_a_replacement_is_never_a_downgrade_and_never_a_tie(
+    first: str, second: str
+) -> None:
+    def build(name: str) -> DeliverableLabel:
+        if name == LABEL_PASSED:
+            return DeliverableLabel(name)
+        return DeliverableLabel(name, ("why",), ("R1",) if name == LABEL_NOT_MET else ())
+
+    one, two = build(first), build(second)
+    if prefer_second(one, two):
+        assert label_rank(two) > label_rank(one)
+    assert not prefer_second(one, one)
+    assert not (prefer_second(one, two) and prefer_second(two, one))

@@ -73,9 +73,21 @@ from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import Any, Final, Protocol, TypeVar
 
+from image_correction.audit_plan import RequirementStatus
 from image_correction.auto_reference_client import AutoReferenceClientError, parse_stored_bundle
 from image_correction.config import (
     GenerationPipelineSettings,
+)
+from image_correction.deliverable_label import (
+    LABEL_AWAITING_REVIEW,
+    REQUIREMENT_ID,
+    SELECTION_TIE_GENERATION_WINS,
+    DeliverableLabel,
+    GenerationLabelState,
+    demote_unbound,
+    generation_label_for,
+    label_rank,
+    prefer_second,
 )
 from image_correction.editor_contracts import ImageRole
 from image_correction.generation_acceptance import (
@@ -802,6 +814,10 @@ class CorrectionOutcome:
     # Decision 321(3): the labelled verified part of a job that could not meet every
     # requirement, present only when permitted and requested; it is never a pass.
     partial_result: Mapping[str, Any] | None = None
+    # Decision 384(3): the image the correction job's own store delivers (digest and the label
+    # record it wrote for exactly those bytes), when it delivers one that can be served.
+    delivered_sha256: str | None = None
+    delivered_label: Mapping[str, Any] | None = None
 
 
 class GenerationCorrector(Protocol):
@@ -1142,6 +1158,222 @@ def _incident_terminal(
             return GenerationJobState.COMPLETED_UNVERIFIED, CAP_DEADLINE
         return GenerationJobState.TIMED_OUT, CAP_DEADLINE
     return GenerationJobState.FAILED, "internal_error"
+
+
+# --- the deliverable and its label (decisions 375, 382, 384) -------------------------------
+
+_LABEL_STATES: Final[Mapping[GenerationJobState, GenerationLabelState]] = {
+    GenerationJobState.COMPLETED: "completed",
+    GenerationJobState.COMPLETED_UNVERIFIED: "completed_unverified",
+    GenerationJobState.NEEDS_REVIEW: "needs_review",
+    GenerationJobState.NOT_COMPLETED: "not_completed",
+    GenerationJobState.AWAITING_SELECTION: "awaiting_selection",
+}
+
+
+@dataclass(frozen=True, slots=True)
+class _CorrectionImage:
+    """The image a correction job offers, as that job's own store bound it (digest and label).
+
+    Offered only by a correction whose echoed digests matched the handoff. Its label is the
+    correction store's, never the generation verdict's: the generation verdict verified other
+    bytes and gives them no credit."""
+
+    sha256: str
+    label: DeliverableLabel
+    correction_job_id: str
+
+
+@dataclass(frozen=True, slots=True)
+class _Delivery:
+    """The one image a job delivers: its role, digest and label, beside both candidates'
+    digests (decision 384(3): the generation candidate and the correction result)."""
+
+    kind: str
+    candidate_index: int
+    sha256: str
+    label: DeliverableLabel
+    generation_sha256: str
+    correction_sha256: str | None = None
+    correction_job_id: str | None = None
+    # ``tie_generation_wins`` when the correction reached the same label (never in a label).
+    selection_reason: str | None = None
+
+    def document(self, state: GenerationJobState) -> dict[str, Any]:
+        """The record stored with the terminal (or waiting) state it was decided for."""
+
+        document: dict[str, Any] = {
+            "kind": self.kind,
+            "state": state.value,
+            "candidate_index": self.candidate_index,
+            "sha256": self.sha256,
+            **self.label.record(),
+            "generation_candidate_sha256": self.generation_sha256,
+            "correction_result_sha256": self.correction_sha256,
+        }
+        if self.kind == "correction":
+            document["source_sha256"] = self.generation_sha256
+            document["correction_job_id"] = self.correction_job_id
+        if self.selection_reason is not None:
+            document["selection_reason"] = self.selection_reason
+        return document
+
+
+def _unmet_ids(
+    verdict: CandidateVerdict | _RestoredVerdict, served_sha256: str
+) -> tuple[tuple[str, ...], bool]:
+    """The violated requirement and identity ids a verdict measured on exactly the served
+    bytes, and whether that list is available.
+
+    A verdict that is not ``not_completed`` needs no list. Otherwise the ids are read only
+    from evidence whose provenance digest equals the served digest; a restored verdict has no
+    per-row evidence, and an id that does not fit the wire grammar makes the whole list
+    unavailable (never partly trusted).
+    """
+
+    if verdict.status is not FinalResultStatus.NOT_COMPLETED:
+        return (), True
+    if not isinstance(verdict, CandidateVerdict) or verdict.candidate_sha256 != served_sha256:
+        return (), False
+    ids: list[str] = []
+    report = verdict.verification
+    if report is not None:
+        if report.provenance.candidate_sha256 != served_sha256:
+            return (), False
+        ids.extend(
+            item.requirement_id
+            for item in report.payload.checks
+            if item.status is RequirementStatus.VIOLATED
+        )
+    identity = verdict.identity
+    if identity is not None:
+        if identity.candidate_sha256 != served_sha256:
+            return (), False
+        ids.extend(
+            f"identity:{item.keyword_id}" for item in identity.items if item.verdict == "mismatch"
+        )
+    if not all(REQUIREMENT_ID.fullmatch(item) for item in ids):
+        return (), False
+    return tuple(ids), True
+
+
+def _choose_deliverable(
+    decision: _Decision,
+    *,
+    verdict: CandidateVerdict | _RestoredVerdict,
+    candidate_index: int | None,
+    candidate_sha256: str | None,
+    caps: Sequence[str],
+    claim: _CorrectionClaim | None = None,
+    offered: _CorrectionImage | None = None,
+    extra_reasons: Sequence[str] = (),
+) -> _Delivery | None:
+    """The image a decided job delivers, or ``None`` when it ends without one.
+
+    Decision 384(3): generate-then-correct delivers the better label (``passed`` >
+    ``unverified`` > ``not_met``) and the generation candidate wins ties, also when both
+    passed; a tie is recorded as ``tie_generation_wins``. Each side's label comes from its
+    own record: the generation candidate's from :func:`generation_label_for`, the
+    correction's from a bound correction pass or from the correction store's own record with
+    a claimed ``passed`` demoted. Both digests are recorded either way. A correction that
+    returns the generation candidate's bytes is no other image and never wins.
+    """
+
+    label_state = _LABEL_STATES.get(decision.state)
+    if label_state is None or candidate_index is None or candidate_sha256 is None:
+        return None
+    unmet, unmet_available = _unmet_ids(verdict, candidate_sha256)
+    own = generation_label_for(
+        label_state,
+        gate_passed=decision.passed and decision.generation_passed,
+        defect_reasons=(
+            ()
+            if decision.passed
+            else (*(item for item in verdict.reason_codes if item != PASS_REASON), *extra_reasons)
+        ),
+        cap_reasons=tuple(caps),
+        violated_requirement_ids=unmet,
+        unmet_list_available=unmet_available,
+    )
+    other: _CorrectionImage | None = None
+    if decision.passed and decision.deliverable == "correction" and claim is not None:
+        other = _CorrectionImage(
+            claim.result_sha256,
+            generation_label_for(label_state, gate_passed=decision.passed),
+            claim.correction_job_id,
+        )
+    # A wait is a view, not a conclusion: no other image replaces what the reviewer is shown.
+    elif (
+        offered is not None
+        and label_state != "awaiting_selection"
+        and offered.sha256 != candidate_sha256
+    ):
+        other = replace(offered, label=demote_unbound(offered.label, ()))
+    recorded = other or offered
+    correction_sha256 = None if recorded is None else recorded.sha256
+    correction_job_id = None if recorded is None else recorded.correction_job_id
+    if other is not None and prefer_second(own, other.label):
+        return _Delivery(
+            "correction",
+            candidate_index,
+            other.sha256,
+            other.label,
+            candidate_sha256,
+            correction_sha256,
+            correction_job_id,
+        )
+    tie = other is not None and label_rank(other.label) == label_rank(own)
+    return _Delivery(
+        "generation",
+        candidate_index,
+        candidate_sha256,
+        own,
+        candidate_sha256,
+        correction_sha256,
+        correction_job_id,
+        SELECTION_TIE_GENERATION_WINS if tie else None,
+    )
+
+
+def _correction_image(correction: Mapping[str, Any] | None) -> _CorrectionImage | None:
+    """The image the stored correction part offers, or ``None`` when it offers none or the
+    offer is malformed (a record that cannot be read is never trusted)."""
+
+    if correction is None:
+        return None
+    offer, job_id = correction.get("delivered"), correction.get("correction_job_id")
+    if not isinstance(offer, Mapping) or not isinstance(job_id, str):
+        return None
+    digest = offer.get("sha256")
+    if not isinstance(digest, str) or _DIGEST.fullmatch(digest) is None:
+        return None
+    try:
+        label = DeliverableLabel.from_record(offer)
+    except ValueError:
+        return None
+    return _CorrectionImage(digest, label, job_id)
+
+
+def deliverable_record(job: GenerationJob) -> dict[str, Any] | None:
+    """The job's deliverable record, only if it was written for the job's current state.
+
+    A record of an earlier state (the ``awaiting_review`` view of a wait that has since been
+    concluded) is never shown or served for the state the job is in now."""
+
+    value = job.record.get("deliverable")
+    if not isinstance(value, Mapping) or value.get("state") != job.state.value:
+        return None
+    return dict(value)
+
+
+@dataclass(frozen=True, slots=True)
+class GenerationDeliverableImage:
+    """The served bytes of a job's deliverable with the label the record names for them."""
+
+    data: bytes
+    media_type: str
+    sha256: str
+    label: DeliverableLabel
 
 
 # --- evidence helpers -------------------------------------------------------------------
@@ -1930,42 +2162,63 @@ class GenerationPipelineService:
         return data, artifact.media_type
 
     async def deliverable_bytes(self, actor_id: str, job_id: str) -> tuple[bytes, str]:
-        """Bytes and media type of the image the job delivers: the corrected image when the
-        record names a correction as the deliverable, otherwise the selected candidate.
+        """Bytes and media type of the image the job delivers (see :meth:`deliverable_image`)."""
 
-        The record's digest is the only authority: bytes whose digest differs are refused,
-        so a client never receives an image the job did not declare."""
+        image = await self.deliverable_image(actor_id, job_id)
+        return image.data, image.media_type
+
+    async def deliverable_image(self, actor_id: str, job_id: str) -> GenerationDeliverableImage:
+        """The image the job delivers with its label: the corrected image when the record
+        names a correction, otherwise the selected generation candidate.
+
+        The record is the only authority, and only the record written for the job's current
+        state: bytes whose digest differs are refused, a label that contradicts the state
+        (``passed`` outside ``completed``, ``awaiting_review`` outside a wait) is refused, so a
+        client never receives an image or a label the job did not declare."""
 
         job = await self.get(actor_id, job_id)
         if job.state not in _RESULT_STATES:
             raise GenerationPipelineError("job_has_no_result", 409)
-        deliverable = job.record.get("deliverable")
-        if not isinstance(deliverable, Mapping):
+        deliverable = deliverable_record(job)
+        if deliverable is None:
             raise GenerationPipelineError("job_has_no_deliverable", 409)
         digest = deliverable.get("sha256")
         index = deliverable.get("candidate_index")
-        if not isinstance(digest, str) or type(index) is not int:
-            raise GenerationPipelineError("job_has_no_deliverable", 409)
-        if deliverable.get("kind") == "generation":
-            data, media_type = await self.candidate_bytes(actor_id, job_id, index)
-            if hashlib.sha256(data).hexdigest() != digest:
-                raise GenerationPipelineError("deliverable_digest_mismatch", 500)
-            return data, media_type
-        correction_job_id = deliverable.get("correction_job_id")
         if (
-            deliverable.get("kind") != "correction"
-            or self._corrector is None
-            or not isinstance(correction_job_id, str)
+            not isinstance(digest, str)
+            or _DIGEST.fullmatch(digest) is None
+            or type(index) is not int
         ):
             raise GenerationPipelineError("job_has_no_deliverable", 409)
         try:
-            data, media_type = await self._corrector.result_bytes(correction_job_id, digest)
-        except Exception as error:
-            logger.error("generation job %s deliverable failed: %s", job_id, type(error).__name__)
-            raise GenerationPipelineError("deliverable_unavailable", 410) from None
+            label = DeliverableLabel.from_record(deliverable)
+        except ValueError:
+            raise GenerationPipelineError("deliverable_record_invalid", 500) from None
+        state_label = _LABEL_STATES.get(job.state)
+        if label.is_pass != (state_label == "completed") or (
+            label.label == LABEL_AWAITING_REVIEW
+        ) != (state_label == "awaiting_selection"):
+            raise GenerationPipelineError("deliverable_label_inconsistent", 500)
+        if deliverable.get("kind") == "generation":
+            data, media_type = await self.candidate_bytes(actor_id, job_id, index)
+        else:
+            correction_job_id = deliverable.get("correction_job_id")
+            if (
+                deliverable.get("kind") != "correction"
+                or self._corrector is None
+                or not isinstance(correction_job_id, str)
+            ):
+                raise GenerationPipelineError("job_has_no_deliverable", 409)
+            try:
+                data, media_type = await self._corrector.result_bytes(correction_job_id, digest)
+            except Exception as error:
+                logger.error(
+                    "generation job %s deliverable failed: %s", job_id, type(error).__name__
+                )
+                raise GenerationPipelineError("deliverable_unavailable", 410) from None
         if hashlib.sha256(data).hexdigest() != digest:
             raise GenerationPipelineError("deliverable_digest_mismatch", 500)
-        return data, media_type
+        return GenerationDeliverableImage(data, media_type, digest, label)
 
     # --- runner ----------------------------------------------------------------------
 
@@ -3557,11 +3810,25 @@ class GenerationPipelineService:
     async def _await_selection(self, pending: _Pending) -> None:
         run = pending.run
         await self._store_verdict_record(pending)
-        await self._advance(
-            run,
-            GenerationJobState.AWAITING_SELECTION,
-            {"awaiting_since": self._clock().isoformat()},
+        update: dict[str, Any] = {"awaiting_since": self._clock().isoformat()}
+        # E9: the top-ranked candidate is viewable while a person chooses, labelled so.
+        top = pending.result.ranked[0] if pending.result.ranked else None
+        stored = (
+            None
+            if top is None
+            else next((item for item in run.candidates if item.index == top.candidate_index), None)
         )
+        if top is not None and stored is not None and stored.sha256 == top.candidate_sha256:
+            waiting = generation_label_for(
+                "awaiting_selection",
+                gate_passed=False,
+                defect_reasons=tuple(item for item in top.reason_codes if item != PASS_REASON),
+                cap_reasons=tuple(sorted(run.caps)),
+            )
+            update["deliverable"] = _Delivery(
+                "generation", stored.index, stored.sha256, waiting, stored.sha256
+            ).document(GenerationJobState.AWAITING_SELECTION)
+        await self._advance(run, GenerationJobState.AWAITING_SELECTION, update)
         self._pending[run.job_id] = pending
         deadline = self._settings.acceptance.selection_deadline_seconds
         pending.timer = asyncio.create_task(self._selection_timer(run.job_id, deadline))
@@ -3686,31 +3953,24 @@ class GenerationPipelineService:
             update["correction"] = correction
             # The generation verdict stays truthful beside a corrected pass.
             update["result"]["generation_passed"] = generation.passed
-            if decision.passed:
-                update["deliverable"] = self._deliverable(decision, stored, claim)
+        # Every job that has an image delivers it: the label comes from the one label writer,
+        # and the record is written in the same terminal write as the state.
+        delivery = _choose_deliverable(
+            decision,
+            verdict=verdict,
+            candidate_index=None if stored is None else stored.index,
+            candidate_sha256=None if stored is None else stored.sha256,
+            caps=tuple(sorted(run.caps)),
+            claim=claim,
+            offered=_correction_image(correction),
+        )
+        if delivery is not None:
+            update["deliverable"] = delivery.document(state)
+            update["result"]["label"] = delivery.label.label
+            if "deliverable" in update.get("pass_proof", {}):
+                # The proof keeps the correction's evidence; its deliverable is the served image.
+                update["pass_proof"]["deliverable"] = delivery.kind
         await self._finalize(run.job_id, state, reason, update)
-
-    @staticmethod
-    def _deliverable(
-        decision: _Decision, stored: _Stored | None, claim: _CorrectionClaim | None
-    ) -> dict[str, Any]:
-        """The image a completed job delivers, named with its digest: the corrected image
-        when the correction is the pass, otherwise the selected generation candidate."""
-
-        index = None if stored is None else stored.index
-        if decision.deliverable == "correction" and claim is not None:
-            return {
-                "kind": "correction",
-                "candidate_index": index,
-                "source_sha256": claim.source_sha256,
-                "sha256": claim.result_sha256,
-                "correction_job_id": claim.correction_job_id,
-            }
-        return {
-            "kind": "generation",
-            "candidate_index": index,
-            "sha256": None if stored is None else stored.sha256,
-        }
 
     # --- generate-then-correct (GEN-CORRECT) -------------------------------------------
 
@@ -3819,6 +4079,8 @@ class GenerationPipelineService:
                 run,
                 GenerationJobState.CORRECTING,
                 {
+                    # A wait's viewable candidate is not a delivery of this state.
+                    "deliverable": None,
                     # The selected candidate stays available if the stage is interrupted.
                     "result": {
                         "selected_candidate": verdict.candidate_index,
@@ -3986,9 +4248,15 @@ class GenerationPipelineService:
             if outcome.partial_result is not None and not verified
             else {}
         )
+        offer = (
+            {"delivered": {"sha256": outcome.delivered_sha256, **dict(outcome.delivered_label)}}
+            if outcome.delivered_sha256 is not None and outcome.delivered_label is not None
+            else {}
+        )
         return {
             **cause,
             **partial,
+            **offer,
             "status": "corrected" if verified else "not_corrected",
             "reason": outcome.reason_code or unproven,
             "correction_job_id": outcome.correction_job_id,
@@ -4045,6 +4313,18 @@ class GenerationPipelineService:
                 "passed": False,
                 "reason_codes": [reason],
             }
+            # No verdict exists: the first stored candidate is delivered, labelled unverified.
+            first = run.candidates[0]
+            label = generation_label_for(
+                "completed_unverified",
+                gate_passed=False,
+                defect_reasons=(reason,),
+                cap_reasons=tuple(sorted(run.caps)),
+            )
+            update["result"]["label"] = label.label
+            update["deliverable"] = _Delivery(
+                "generation", first.index, first.sha256, label, first.sha256
+            ).document(state)
         await self._finalize(run.job_id, state, reason, update)
 
     # --- restored manual-selection waits (decisions 245, 247) --------------------------
@@ -4181,24 +4461,39 @@ class GenerationPipelineService:
         verdict, decision = recheck.verdict, recheck.decision
         if recheck.failure is not None or verdict is None or decision is None:
             caps.add("restored_after_restart")
-            await self._finalize(
-                wait.job_id,
-                GenerationJobState.NEEDS_REVIEW,
-                "restored_after_restart",
-                {
-                    **wait.record,
-                    "caps": sorted(caps),
-                    "restored": True,
-                    **self._restored_correction(),
-                    "restored_recheck": recheck.failure or "recheck_incomplete",
-                    "result": {
-                        "selected_candidate": candidate_index,
-                        "selection_status": selection_status,
-                        "status": FinalResultStatus.NEEDS_REVIEW.value,
-                        "passed": False,
-                        "reason_codes": ["restored_after_restart"],
-                    },
+            review: dict[str, Any] = {
+                **wait.record,
+                "caps": sorted(caps),
+                "restored": True,
+                **self._restored_correction(),
+                "restored_recheck": recheck.failure or "recheck_incomplete",
+                "result": {
+                    "selected_candidate": candidate_index,
+                    "selection_status": selection_status,
+                    "status": FinalResultStatus.NEEDS_REVIEW.value,
+                    "passed": False,
+                    "reason_codes": ["restored_after_restart"],
                 },
+            }
+            # The candidate bytes re-hashed to the ranked digest (the candidate item is the
+            # first check), so that image is delivered, unverified.
+            digest = dict(wait.ranking).get(candidate_index)
+            if digest is not None:
+                label = generation_label_for(
+                    "needs_review",
+                    gate_passed=False,
+                    defect_reasons=(
+                        "restored_after_restart",
+                        recheck.failure or "recheck_incomplete",
+                    ),
+                    cap_reasons=tuple(sorted(caps)),
+                )
+                review["result"]["label"] = label.label
+                review["deliverable"] = _Delivery(
+                    "generation", candidate_index, digest, label, digest
+                ).document(GenerationJobState.NEEDS_REVIEW)
+            await self._finalize(
+                wait.job_id, GenerationJobState.NEEDS_REVIEW, "restored_after_restart", review
             )
             return
         update: dict[str, Any] = {
@@ -4223,6 +4518,17 @@ class GenerationPipelineService:
                 "verdict_record_sha256": recheck.record_sha256,
                 "restored": True,
             }
+        delivery = _choose_deliverable(
+            decision,
+            verdict=verdict,
+            candidate_index=candidate_index,
+            candidate_sha256=verdict.candidate_sha256,
+            caps=tuple(sorted(caps)),
+            extra_reasons=("restored_after_restart",),
+        )
+        if delivery is not None:
+            update["deliverable"] = delivery.document(decision.state)
+            update["result"]["label"] = delivery.label.label
         await self._finalize(wait.job_id, decision.state, decision.reason, update)
 
     # --- the terminal write ------------------------------------------------------------
@@ -4253,12 +4559,23 @@ class GenerationPipelineService:
         if fallback_state is state and isinstance(result, Mapping):
             minimal["result"] = {
                 key: result.get(key)
-                for key in ("selected_candidate", "selection_status", "status", "passed")
+                for key in ("selected_candidate", "selection_status", "status", "passed", "label")
                 if isinstance(result.get(key), str | int | bool)
             }
+        # Only a deliverable written for this very state is kept; one inherited from an earlier
+        # state (a wait's record merged into a failure) is cleared, never carried along.
+        delivery = update.get("deliverable")
+        bound = (
+            dict(delivery)
+            if isinstance(delivery, Mapping) and delivery.get("state") == state.value
+            else None
+        )
+        # The delivery rides along when the state survives: it is small and the job's image.
+        if fallback_state is state and bound is not None:
+            minimal["deliverable"] = bound
         smallest: dict[str, Any] = {"failure": PERSIST_FAILED, "persist_fallback": True}
         return [
-            (state, reason, update, False),
+            (state, reason, {**update, "deliverable": bound}, False),
             (fallback_state, fallback_reason, minimal, True),
             (GenerationJobState.FAILED, PERSIST_FAILED, smallest, True),
         ]
@@ -4656,7 +4973,7 @@ def job_document(job: GenerationJob) -> dict[str, Any]:
         "cancel_requested": job.cancel_requested,
         "generation": _generation_view(job.record),
         "correction": job.record.get("correction"),
-        "deliverable": job.record.get("deliverable"),
+        "deliverable": deliverable_record(job),
         "record": dict(job.record),
     }
 
@@ -4702,6 +5019,7 @@ __all__ = [
     "CorrectionOutcome",
     "GeneratedChunk",
     "GenerationCorrector",
+    "GenerationDeliverableImage",
     "GenerationPipelineError",
     "GenerationPipelineService",
     "GenerationStages",
@@ -4714,6 +5032,7 @@ __all__ = [
     "StageContext",
     "StageFailureError",
     "candidate_payload",
+    "deliverable_record",
     "job_document",
     "licence_duties",
     "reference_items",
