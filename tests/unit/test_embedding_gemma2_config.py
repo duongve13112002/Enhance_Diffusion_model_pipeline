@@ -224,18 +224,6 @@ _OVERRIDES: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {
         {"resources.gpu_reserve_bytes": 536_870_912},
     ),
     "cpu_threads": ({"resources": {"cpu_threads": 11}}, {"resources.cpu_threads": 11}),
-    "lifecycle_warm": (
-        {
-            "resources": {
-                "lifecycle": {
-                    "unload": "warm",
-                    "idle_timeout_seconds": 1.5,
-                    "release_proof": "allocator_zero",
-                }
-            }
-        },
-        {"idle_timeout_seconds": 1.5, "resources.lifecycle.unload": "warm"},
-    ),
     "attention_implementation": (
         {"attention_implementation": "eager"},
         {"attention_implementation": "eager"},
@@ -368,6 +356,19 @@ def test_gpu_lease_override_selects_the_lease_wrapper(
         ({"resources": {"workers_per_gpu": 2}}, "exactly one worker per device slot"),
         ({"resources": {"cap": "allocator_fraction"}}, "does not support cap=allocator_fraction"),
         ({"resources": {"share": "budgeted"}}, "budgeted"),
+        # Warm residency needs an approved warm-pool block, which the embedding service lacks.
+        (
+            {
+                "resources": {
+                    "lifecycle": {
+                        "unload": "warm",
+                        "idle_timeout_seconds": 1.5,
+                        "release_proof": "allocator_zero",
+                    }
+                }
+            },
+            "does not support unload=warm",
+        ),
         (
             {
                 "resources": {

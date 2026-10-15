@@ -545,7 +545,7 @@ Rows apply to `dino.resources` and `embedding.engine.resources` unless stated. E
 | CPU threads | `resources.cpu_threads` | positive int; the `le=128` ceiling is gone | examples (2-4) | `test_cpu_threads_has_no_source_ceiling` (4096), `test_cpu_threads_from_resources_reach_the_runtime` in `test_qwen_embedding_backend` / refusal `cpu_threads` | configurable |
 | Share mode | `resources.share` | `exclusive`, `time_shared`; `budgeted` refused until B2 | examples | lease mapping tests / refusals `share` | configurable |
 | Cap | `resources.cap` | DINO cuda `allocator_fraction`; embedding `none` | examples | per-GPU fraction test / refusal `cap` | configurable |
-| Unload and idle | `resources.lifecycle.unload`, `idle_timeout_seconds` | on_drain needs null; warm needs a positive value; the `le=600` ceiling is gone | examples (on_drain) | `test_a_warm_lifecycle_has_no_source_idle_ceiling` (7200 s), `test_on_drain_unloads_as_soon_as_the_queue_drains` / refusal lifecycle rows | configurable |
+| Unload and idle | `resources.lifecycle.unload`, `idle_timeout_seconds` | on_drain needs null; warm needs a positive value (DINO model); the `le=600` ceiling is gone; the embedding tables admit `on_drain` only (fix round 1 F1: `warm` refused, no warm-pool block) | examples (on_drain) | no source idle ceiling: the 7200 s row of the warm refusal test must fail with the warm message, not an idle bound; `test_on_drain_unloads_as_soon_as_the_queue_drains` / refusal rows incl. `test_a_warm_lifecycle_is_refused_until_a_warm_pool_block_exists`, `test_a_cpu_warm_lifecycle_is_refused_too`, `test_the_runtime_settings_refuse_a_warm_lifecycle_on_their_own` | configurable (embedding `warm`: refused) |
 | Release proof | `resources.lifecycle.release_proof` | cuda `allocator_zero`; cpu `process_exit` | examples | `test_the_allocator_zero_proof_fails_closed`, backend close tests (x4 failures) / refusal `release_proof` | safety-bound proof, value chosen per capability table |
 | Lease placement | `gpu_lease.{lease_directory, lease_timeout_seconds, host_service_set}` | cuda requires it, cpu forbids it, directory under `.tmp/`, exclusive needs host set + null timeout, time_shared needs finite timeout < deadline | examples | `test_the_lease_placement_reaches_the_gpu_sharing_view`, `test_exclusive_share_maps_to_a_dedicated_lease` / `test_an_invalid_lease_is_refused`, `test_each_missing_lease_key_is_refused`, `test_a_cpu_block_cannot_configure_a_lease` | configurable (stopgap; B2 deletes the block) |
 | Standalone `embedding` section | `embedding.{engine, api}` | managed engine, enabled listener, admission <= scheduler concurrency, deadline >= inference deadline, body carries one max image | 4 `configs/services/embedding*.example.yaml` | `test_the_example_profiles_load_as_the_embedding_service_kind`, `test_the_service_kind_loader_accepts_the_example` / the 5 validator refusals, foreign section, missing section | configurable |
@@ -554,7 +554,24 @@ Rows apply to `dino.resources` and `embedding.engine.resources` unless stated. E
 | Ceilings removed | `worker_count le=64`, `device_ids max_length=64`, `cpu_threads le=128`, `idle_timeout_seconds le=600`, `idle_ram_tolerance_bytes le 1 GiB`, `resource_probe_timeout_seconds le=60` | none left | n/a | no-ceiling tests above | removed |
 
 Retained literals in the changed path:
-- `GpuSharingSettings lease_timeout le=3600` and `GpuLeasePolicy <= 3600`: **protocol-bound** until B2 (shared with unmigrated services and gpu-lease/2).
+- `GpuSharingSettings lease_timeout_seconds le=3600` (`config.py:638`) and `GpuLeasePolicy <= 3600`: **defect (B2 removes)**, as U10 lists (fix round 1 relabel; it was `protocol-bound`). They stay in B1 only because gpu-lease/2 and unmigrated services share them; the derived view therefore still refuses a `gpu_lease.lease_timeout_seconds` above 3600 s until B2.
+- DINO `DinoSettings` ceilings (`config.py:5097-5128`; fix round 1 F3; no behaviour change in B1, each listed with its owner):
+
+| Field | Ceiling | Class | Reason |
+|---|---|---|---|
+| `dimensions` | `le=1536` | artifact-bound | DINOv2/v3 hidden sizes top out at giant (1536); `dimensions` must equal the checkpoint's embedding width |
+| `norm_epsilon` | `le=0.01` | safety-bound | an epsilon above 0.01 changes the L2-normalised vector materially (numerical-guard range) |
+| `max_image_pixels` | `le=67_108_864` | safety-bound | decompression-bomb guard on decoded size (8192 x 8192) |
+| `max_image_bytes` | `le=268_435_456` | safety-bound | request-body parser limit (256 MiB) |
+| `max_patch_tokens` | `le=65_536` | safety-bound | bound on the patch-token tensor returned for `output_format: patch_tokens` |
+| `max_batch_size` | `le=64` | defect | batch size is a deployment choice (memory and latency trade); owner: the batch that migrates DINO non-resource keys (not B1: the key is not in decision 364's list); PM decides |
+| `batch_window_seconds` | `le=1.0` | defect | micro-batch wait is a deployment choice; same owner |
+| `max_queue_depth` | `le=4096` | defect | backpressure depth is a deployment choice; same owner |
+| `max_images_per_request` | `le=64` | defect | per-request admission is a deployment choice; same owner |
+| `request_timeout_seconds` | `le=3600` | defect | deadline is a deployment choice; same owner |
+| `close_timeout_seconds` | `le=3600` | defect | deadline is a deployment choice; same owner |
+
+  The five `defect` rows have no endorsed ceiling today (the `le=` bounds are the only reason a committed profile cannot exceed them); every committed profile value is far below the bound, so no committed profile is affected. PM decision pending user review: remove them in the DINO follow-up batch with override + refusal tests.
 - `ManagedEmbeddingSettings max_length_tokens le=32768`: **artifact-bound** (model context length).
 - `workers_per_gpu == 1`, `allocated == 0`: **safety-bound** (above).
 - **defect (residual, outside the B1 key list; PM decides the batch):** `ManagedEmbeddingSettings` / `KnowledgeEmbeddingSettings` keep `dimensions le MAX_EMBEDDING_DIMENSIONS`, `instruction max_length 4096`, `max_batch_inputs le 2048`, `max_concurrent_requests le 1024`, `max_queue_requests le 4096`, `max_input_characters le 16777216`, `max_total_characters le 67108864`, `request_timeout_seconds le 3600`, `close_timeout_seconds le 3600`, `backend_close_timeout_seconds le 600`, `batch_window_seconds le 1.0`.
@@ -586,7 +603,7 @@ No old evidence is claimed for any of these; each needs a fresh run on the merge
 - DINO identity (`X-Dino-Identity`, full settings dump) and the DINO release-proof / drift evidence bound to `dino_backend.py`, `dino_settings.py`, `config.py`.
 - Embedding live-smoke evidence (`embedding_live_smoke.py`, backend files, run identity) and any `ManagedEmbeddingSettings`-derived run identity; B3 cluster smoke and host-service-set reports (`b3_cluster_smoke.py`, `host_service_set.py`, lease view).
 - r1 manifests built from `config.py` (`r1_cli_manifests.py` closure).
-- The nine `runtime_config_sha256` pins of `test_auto_reference_off_golden` were recomputed (all nine profiles changed); any reviewed authorization bound to an old digest is stale.
+- The nine `runtime_config_sha256` pins of `test_auto_reference_off_golden` were already stale at base `a0b43de8` (fix round 1 F2; the reviewer recomputed them there): S4 `b19684c3` added the required `scaling` block to every committed profile, and the pins were not refreshed. B1 re-pinned all nine to the head digests, so the re-pin absorbs S4's change as well as B1's. 8-hex prefixes, pin at base -> real base digest -> head pin: dev `223b23d1` -> `12a572eb` -> `439970f5`; linux-h200 `193d2861` -> `4a1dd215` -> `c55633fb`; correction.example `047f4d09` -> `12a8bd9a` -> `12a8bd9a` (B1 did not move it; S4 did); klein-9b `08450b40` -> `0b36f8c9` -> `eac59c8f`; klein `659e1e1a` -> `3031c7f2` -> `8ca56aa1`; r1-c06 `8c447ff6` -> `4218adb0` -> `42e42a08`; r1-gemini `e4d169d3` -> `1f4493ad` -> `bc791bd6`; r1-private `d7ab44dc` -> `7bebeeda` -> `273986a4`; r1-white-mug `4c831e6a` -> `bc928ae8` -> `7743abe1`. Stale scope of S4's `scaling` effect: any authorization or digest bound to the nine profiles between S4 and B1. Any reviewed authorization bound to an old digest is stale.
 - Requalification needed: managed Qwen3/Gemma embedding on GPU (allocator-zero close, `budget + reserve` admission, `max_memory` per device, `cpu_threads`), DINO on GPU (allocator fraction from a per-GPU budget), `embedding-serve` standalone start, knowledge -> external embedding binding, B3 cluster. All `not_run` here (CPU-only, no GPU, no network).
 
 ### B1 ignored local profiles for the PM patch
@@ -595,24 +612,59 @@ No old evidence is claimed for any of these; each needs a fresh run on the merge
 - `configs/evaluation/b3-final-embedding.local.yaml` is the standalone embedding service profile of the B3 cluster; it must become an `embedding:` section (`engine` + `api`) like `configs/services/embedding.example.yaml`.
 - No ignored profile carries a root `dino:` block; `configs/claude-vlm.local.yaml` is unaffected.
 
-## AUTO PROGRESS 2026-10-15T21:35:46+07:00 (PreCompact, trigger=auto)
+### B1 fix round 1 report (decision 336 round 1 of 3; review `tasks/R3_SERVICE_RESOURCES_B1_REVIEW.md`; PM scope F1-F3, F4/F5 stay pending)
+
+Research evidence: none new (no external API touched; `check_warm_binding` / capability tables read in this repo).
+
+**Current status:** F1-F3 done and checked; F4/F5 untouched (PM decisions pending).
+
+**F1 (warm refused).** `EMBEDDING_CUDA_CAPABILITIES` and `EMBEDDING_CPU_CAPABILITIES` (`embedding_resources.py:22,28`) admit `on_drain` only; a profile with `unload: warm` fails with "does not support unload=warm". Sweep: the other table (`dino_settings.py`) was already `on_drain` only; `check_warm_binding` has no caller in `src`, so no other service table admits `warm`. The scheduler idle-wait branch of `managed_embeddings.py` stays but only tests reach it, by swapping resources in with `model_copy` (test-only, documented in `test_managed_embeddings.settings()`). Tests: warm override rows became refusal rows (`test_embedding_gemma2_config`, `test_embedding_resources`: CUDA exclusive/time_shared x two idle values, CPU, runtime DTO alone, `idle_timeout_seconds == 0` for every validated profile); the warm rows in `test_b3_cluster_smoke` and `test_b3_best_effort` were removed. Docs: `configs/README.md`, `implementation-notes.md`.
+
+**F2 (digests).** Real base digests at `a0b43de8` recorded (comment above `EXPECTED_PROFILE_DIGESTS` in `test_auto_reference_off_golden.py`, U11 bullet in "B1 stale hash scopes"). S4 `b19684c3` (`scaling`) made the nine pins stale; B1's re-pin absorbed that; `correction.example` moved with S4, not B1. Stale scope listed: any authorization or digest bound to the nine profiles between S4 and B1.
+
+**F3 (ceilings).** DINO table added to "Retained literals": `dimensions` artifact-bound; `norm_epsilon`, `max_image_pixels`, `max_image_bytes`, `max_patch_tokens` safety-bound; `max_batch_size`, `batch_window_seconds`, `max_queue_depth`, `max_images_per_request`, `request_timeout_seconds`, `close_timeout_seconds` `defect` (not removed: not in decision 364's key list, no behaviour change in B1, PM decision pending user review on the follow-up batch). The `GpuSharingSettings` / `GpuLeasePolicy` `le=3600` is relabelled `defect (B2 removes)` here and in `implementation-notes.md`, matching U10.
+
+**Found while testing (new, fixed):** three `test_wp12_service_boundary` tests (`test_knowledge_key_maps_to_the_configured_gateway_actor`, `test_knowledge_and_embedding_fail_closed_without_their_key_file`, `test_embedding_requires_its_key_and_keeps_health_public`) were broken by B1 itself (they built the embedding service from `dev.yaml`, which no longer has it, and composed the curator with a managed embedding). Fixed: the knowledge half uses `dev.yaml` plus the decision-364(3) injected never-load factory; the embedding half uses `configs/services/embedding.example.yaml` on a plain loopback listener (the example's `exclusive` share maps to the `dedicated` lease). The B1 review and the B1 broad set missed them; no production code changed for this.
+
+**Checks (once, on the final bytes; per-chunk basetemp, 2 workers, through the slot limiter):**
+- Chunk a (`test_embedding_resources`, `test_managed_embeddings`, `test_embedding_gemma2_config`, `test_b3_cluster_smoke`, `test_b3_best_effort`, `test_auto_reference_off_golden`): 648 passed, 2 skipped (POSIX-only probes).
+- Chunk b (`test_service_resource_admission`, `test_dino_resources`/`_service`/`_fix_round`/`_followup`, `test_wp12_service_profiles`, `test_config_r1_edges`, `test_embedding_server`, `test_embedding_live_smoke`, `test_cli`, `test_knowledge_server`, `test_embedding_combined_binding`, `test_config_effect_gates`, `test_qwen_embedding_backend`, `test_embedding_gemma2_backend`): 624 passed.
+- Chunk c ran with 4 failures: three `test_wp12_service_boundary` tests (fixed above) and `test_config.py::test_every_tracked_planner_profile_declares_the_language_neutral_settings`, which passed alone and in the rerun of `test_wp12_service_boundary` + `test_config` (231 passed); it failed once under parallel chunks, cause not found, treat as a possible flake.
+- Chunk f (`test_b3_correction_setup`, `test_embedding_role_header`, `test_embedding_server_legacy_wire`, `test_external_openai_services`, `test_embedding_inputs`, `test_embedding_families`, `test_embedding_gemma2_runtime`, `test_dino_artifacts_backend`, `test_dino_identity_client`): 317 passed, 1 skipped.
+- After adding `test_the_runtime_settings_refuse_a_warm_lifecycle_on_their_own`: `test_embedding_resources` 78 passed.
+- Lint (final bytes, 9 changed py files): `ruff check`: "All checks passed!"; `ruff format --check`: "9 files already formatted"; `flake8`: no output; `mypy --platform win32 src` and `--platform linux src`: "Success: no issues found in 307 source files" (both); `eol_check`: "clean".
+
+**Mutants (decision 110, scratch copy of `src`, focused `test_embedding_resources` + `test_embedding_gemma2_config`, `-x`):**
+
+| # | Mutant | Result |
+|---|---|---|
+| FM1 | CUDA table re-admits `warm` | killed (`test_a_warm_lifecycle_is_refused_until_a_warm_pool_block_exists[exclusive-5.0]`) |
+| FM2 | CPU table re-admits `warm` | killed (`test_a_cpu_warm_lifecycle_is_refused_too`) |
+| FM3 | `ManagedEmbeddingSettings.model_post_init` drops `validate_embedding_resources` | first run SURVIVED (197 passed): the refusal was only tested through the profile loader; added `test_the_runtime_settings_refuse_a_warm_lifecycle_on_their_own`; rerun killed |
+| FM4 | `check_capabilities` accepts `warm` for every table | killed (`test_a_warm_lifecycle_is_refused_until_a_warm_pool_block_exists[exclusive-5.0]`) |
+
+**Configuration audit:** F1 removes an accepted value (`warm`) from the capability tables: Unload and idle row of the B1 audit now reads "embedding: `on_drain`; `warm` refused (no approved warm-pool block)", with refusal tests above; override test for a non-default idle remains for DINO-free scheduler paths via the test-only swap. No new key, no new literal; literal classes as in the F3 table.
+
+**not_run:** GPU and live embedding/DINO runs; Windows+Linux CI dispatch; full suite (worktree rule); mutants outside the warm refusal; `test_wp12_service_boundary` POSIX-only branches; any recheck of the one `test_config` flake beyond the two passing runs.
+
+**What must not be repeated:** the B1 mutants M1-M10 and the 9-file lint above on unchanged bytes.
+
+**What the next agent must do:** re-review only the F1 refusal, the F2 comment/U11 lines, the F3 rows and the three repaired `test_wp12_service_boundary` tests. PM decisions pending user review: F4 (`workers_per_gpu == 1` class), F5 (CPU DINO `process_exit`), DINO and embedding deployment ceilings (follow-up batch), `knowledge.embedding_service`.
+
+**Git:** no commits, no Git writes; working tree changes are the 12 files listed by `git status` (11 earlier plus `tests/unit/test_wp12_service_boundary.py`).
+
+## AUTO PROGRESS 2026-10-15T22:13:31+07:00 (PreCompact, trigger=auto)
 Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
 - git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources):
   - `## r3-service-resources-20261015`
   - `M configs/README.md`
-  - `M configs/dev.yaml`
-  - `M configs/evaluation/r3-gen-8gb-correction.example.yaml`
-  - `M configs/evaluation/r3-gen-8gb.example.yaml`
-  - `M configs/external-knowledge.example.yaml`
-  - `M configs/external-sglang-qwen-image-2-1.example.yaml`
-  - `M configs/external-vllm-omni-flux2-klein-9b.example.yaml`
-  - `M configs/external-vllm-omni-flux2-klein.example.yaml`
-  - `M configs/linux-h200.yaml`
-  - `M configs/r1-c06-three-route-evaluation.example.yaml`
-  - `M configs/r1-gemini-planner-e2e.example.yaml`
-  - `M configs/r1-private-flux-evaluation.example.yaml`
-  - `M configs/r1-white-mug-e2e.example.yaml`
-  - `M configs/services/dino-dev-8gb.example.yaml`
-  - `... 64 more lines`
-- last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-service-resources/tasks/R3_SERVICE_RESOURCES_TASK.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-service-resources/.tmp/b1/runmut.sh`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-service-resources/.tmp/b1/mut.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-service-resources/implementation-notes.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-service-resources/.tmp/b1/ptm.sh`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-service-resources/docs/knowledge-platform.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-service-resources/docs/deployment.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-service-resources/configs/README.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-service-resources/src/image_correction/gemini_reference_smoke.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-service-resources/src/image_correction/images_edit_served_evidence.py`
-- last assistant text: Now a monitor on the first chunk's result file.
+  - `M src/image_correction/embedding_resources.py`
+  - `M src/image_correction/managed_embeddings.py`
+  - `M tasks/R3_SERVICE_RESOURCES_TASK.md`
+  - `M tests/unit/test_b3_best_effort.py`
+  - `M tests/unit/test_b3_cluster_smoke.py`
+  - `M tests/unit/test_embedding_gemma2_config.py`
+  - `M tests/unit/test_embedding_resources.py`
+  - `M tests/unit/test_managed_embeddings.py`
+- last changed files: `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources\configs\README.md`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources\tests\unit\test_managed_embeddings.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources\tests\unit\test_embedding_resources.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources\tests\unit\test_embedding_gemma2_config.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources\tasks\R3_SERVICE_RESOURCES_TASK.md`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources\tests\unit\test_b3_best_effort.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources\tests\unit\test_b3_cluster_smoke.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources\src\image_correction\managed_embeddings.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources\src\image_correction\embedding_resources.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources\tests\unit\test_cli.py`
+- last assistant text: Fixing the docs: 'configs/README.md' line 237 and the B1 notes in 'implementation-notes.md' (line 3469).

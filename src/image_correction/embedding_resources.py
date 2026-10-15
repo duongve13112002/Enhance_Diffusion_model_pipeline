@@ -3,9 +3,10 @@
 Pure helpers shared by the profile shapes and the runtime settings; no ``config`` import.
 The service starts one worker per device slot (its lease is one OS lock per GPU and its
 scheduler keys workers by slot), caps placement through the library ``max_memory`` map
-with a sizing check (no allocator cap yet), unloads when its queue drains (or after the
-profile's warm idle timeout, which its scheduler already honours) and proves the release
-with an allocator-zero check after the model is closed.
+with a sizing check (no allocator cap yet), unloads as soon as its queue drains and proves
+the release with an allocator-zero check after the model is closed. ``warm`` residency is
+refused: it needs an explicit, user-approved warm-pool block with RAM, VRAM and CPU budgets
+(CLAUDE.md section 8), which the embedding profile does not have.
 """
 
 from __future__ import annotations
@@ -18,13 +19,13 @@ from .resource_settings import ResourceCapabilities, ResourceSettings, check_cap
 EMBEDDING_CUDA_CAPABILITIES = ResourceCapabilities(
     caps=frozenset({"none"}),
     shares=frozenset({"exclusive", "time_shared"}),
-    unloads=frozenset({"on_drain", "warm"}),
+    unloads=frozenset({"on_drain"}),
     release_proofs=frozenset({"allocator_zero"}),
 )
 EMBEDDING_CPU_CAPABILITIES = ResourceCapabilities(
     caps=frozenset({"none"}),
     shares=frozenset({"exclusive"}),
-    unloads=frozenset({"on_drain", "warm"}),
+    unloads=frozenset({"on_drain"}),
     release_proofs=frozenset({"process_exit"}),
 )
 

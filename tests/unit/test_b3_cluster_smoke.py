@@ -3390,13 +3390,6 @@ def test_b3_server_cleanup_nondefault_override(root: Path, holder: str, expected
         ("editor", "editor.local.worker_startup_timeout_seconds", 160.0, 470.0, 300.0),
         ("embedding", "embedding.api.request_timeout_seconds", 620.0, None, 60.0),
         ("embedding", "embedding.api.cleanup_timeout_seconds", 15.0, None, 60.0),
-        (
-            "embedding",
-            "embedding.engine.resources.lifecycle.idle_timeout_seconds",
-            10.0,
-            None,
-            60.0,
-        ),
     ],
 )
 def test_b3_effective_server_budget_field_overrides(
@@ -3414,9 +3407,6 @@ def test_b3_effective_server_budget_field_overrides(
     section[parts[-1]] = value
     if service == "editor":
         raw["editor"]["local_services"]["sdxl"][parts[-1]] = value
-    if field == "embedding.engine.resources.lifecycle.idle_timeout_seconds":
-        # A positive idle timeout is a warm worker (R-255): the unload mode follows the value.
-        section["unload"] = "warm"
     if field == "embedding.api.cleanup_timeout_seconds":
         raw["embedding"]["api"]["server_graceful_shutdown_seconds"] = 20
     path.write_text(yaml.safe_dump(raw), encoding="utf-8")

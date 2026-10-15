@@ -19,6 +19,7 @@ from image_correction.managed_embeddings import (
     ManagedEmbeddingService,
     ManagedEmbeddingSettings,
 )
+from image_correction.resource_settings import ResourceSettings
 from tests.support.resource_profiles import embedding_resource_block
 
 
@@ -31,11 +32,14 @@ def settings(
     vram: int = 6 << 30,
     **overrides: object,
 ) -> ManagedEmbeddingSettings:
-    """No ``gpus`` builds the CPU slot; a positive idle timeout is a warm worker."""
+    """No ``gpus`` builds the CPU slot; a positive idle timeout is a warm worker.
+
+    A profile refuses ``warm`` (no warm-pool block), so the validated settings are on-drain and
+    the warm resources are swapped in afterwards: test-only, to exercise the scheduler's
+    idle-wait path.
+    """
     data: dict[str, object] = {
-        "resources": embedding_resource_block(
-            gpus, vram=vram, ram=max_ram_bytes, idle_timeout_seconds=idle_timeout_seconds
-        ),
+        "resources": embedding_resource_block(gpus, vram=vram, ram=max_ram_bytes),
         "allow_tf32": False,
         "provider": "managed_local",
         "model": QWEN3_EMBEDDING_MODEL,
@@ -63,7 +67,15 @@ def settings(
         "temp_path": root / ".tmp/embeddings",
     }
     data.update(overrides)
-    return ManagedEmbeddingSettings.model_validate(data)
+    validated = ManagedEmbeddingSettings.model_validate(data)
+    if idle_timeout_seconds <= 0.0:
+        return validated
+    warm = ResourceSettings.model_validate(
+        embedding_resource_block(
+            gpus, vram=vram, ram=max_ram_bytes, idle_timeout_seconds=idle_timeout_seconds
+        )
+    )
+    return validated.model_copy(update={"resources": warm})
 
 
 class Backend:

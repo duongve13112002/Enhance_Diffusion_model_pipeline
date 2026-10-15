@@ -123,7 +123,10 @@ class ManagedEmbeddingSettings(BaseModel):
 
     @property
     def idle_timeout_seconds(self) -> float:
-        """Seconds a drained worker waits for more work; 0 unloads as soon as the queue drains."""
+        """Seconds a drained worker waits for more work; 0 unloads as soon as the queue drains.
+
+        A validated profile is always 0 (``warm`` is refused until a warm-pool block exists).
+        """
         return self.resources.lifecycle.idle_timeout_seconds or 0.0
 
     def vram_budget_bytes(self, device_id: str) -> int:

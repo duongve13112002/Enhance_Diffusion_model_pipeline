@@ -30,6 +30,7 @@ from image_correction.embedding_resources import (
 )
 from image_correction.knowledge_runtime import assemble_embedding_service_settings
 from image_correction.managed_embeddings import ManagedEmbeddingSettings
+from image_correction.resource_settings import ResourceSettings
 from tests.support.embedding_service_profile import (
     embedding_service_payload,
     embedding_service_resolved,
@@ -107,12 +108,41 @@ def test_cpu_threads_has_no_source_ceiling(project_root: Path, project_tmp: Path
     assert managed.resources.cpu_threads == 4096
 
 
-def test_a_warm_lifecycle_has_no_source_idle_ceiling(project_root: Path, project_tmp: Path) -> None:
-    # The old idle timeout was capped at 600 s in source.
-    block = embedding_resource_block([0], share="time_shared", idle_timeout_seconds=7200.0)
-    managed = _managed(project_root, project_tmp, resources=block)
-    assert managed.resources.lifecycle.unload == "warm"
-    assert managed.idle_timeout_seconds == 7200.0
+@pytest.mark.parametrize("idle", [5.0, 7200.0])
+@pytest.mark.parametrize("share", ["exclusive", "time_shared"])
+def test_a_warm_lifecycle_is_refused_until_a_warm_pool_block_exists(
+    project_root: Path, project_tmp: Path, idle: float, share: str
+) -> None:
+    # A model resident past queue drain needs an explicit, approved warm-pool block (CLAUDE.md
+    # section 8); the embedding profile has none, so no idle timeout can make it warm.
+    block = embedding_resource_block([0], share=share, idle_timeout_seconds=idle)
+    assert block["lifecycle"]["unload"] == "warm"
+    with pytest.raises(ValueError, match="does not support unload=warm"):
+        _managed(project_root, project_tmp, resources=block)
+    with pytest.raises(ValueError, match="does not support unload=warm"):
+        _validate(project_root, resources=block)
+
+
+def test_the_runtime_settings_refuse_a_warm_lifecycle_on_their_own(
+    project_root: Path, project_tmp: Path
+) -> None:
+    # The runtime DTO re-checks the capability table, so a caller that skips the profile
+    # loader cannot build a warm embedding worker either.
+    managed = _managed(project_root, project_tmp, resources=_resources())
+    fields = {name: getattr(managed, name) for name in ManagedEmbeddingSettings.model_fields}
+    warm = ResourceSettings.model_validate(embedding_resource_block([0], idle_timeout_seconds=5.0))
+    with pytest.raises(ValueError, match="does not support unload=warm"):
+        ManagedEmbeddingSettings(**{**fields, "resources": warm})
+
+
+def test_a_cpu_warm_lifecycle_is_refused_too(project_root: Path, project_tmp: Path) -> None:
+    block = embedding_resource_block([], idle_timeout_seconds=5.0)
+    with pytest.raises(ValueError, match="does not support unload=warm"):
+        _managed(project_root, project_tmp, resources=block, gpu_lease=None)
+
+
+def test_a_validated_embedding_never_waits_idle(project_root: Path, project_tmp: Path) -> None:
+    assert _managed(project_root, project_tmp, resources=_resources()).idle_timeout_seconds == 0.0
 
 
 def test_on_drain_unloads_as_soon_as_the_queue_drains(
@@ -352,9 +382,10 @@ def test_the_embedding_kind_refuses_another_kinds_profile(project_root: Path) ->
 def test_the_capability_tables_name_what_the_service_implements() -> None:
     assert EMBEDDING_CUDA_CAPABILITIES.caps == {"none"}
     assert EMBEDDING_CUDA_CAPABILITIES.shares == {"exclusive", "time_shared"}
-    assert EMBEDDING_CUDA_CAPABILITIES.unloads == {"on_drain", "warm"}
+    assert EMBEDDING_CUDA_CAPABILITIES.unloads == {"on_drain"}
     assert EMBEDDING_CUDA_CAPABILITIES.release_proofs == {"allocator_zero"}
     assert EMBEDDING_CPU_CAPABILITIES.shares == {"exclusive"}
+    assert EMBEDDING_CPU_CAPABILITIES.unloads == {"on_drain"}
     assert EMBEDDING_CPU_CAPABILITIES.release_proofs == {"process_exit"}
 
 

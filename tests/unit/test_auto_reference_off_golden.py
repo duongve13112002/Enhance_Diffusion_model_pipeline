@@ -136,11 +136,15 @@ ROOT = Path(__file__).resolve().parents[2]
 # FLUX_GUIDANCE_POLICY, so the four pins whose profile declared it are recomputed. Pre-change
 # digests in entry order: 6dcf3f80 (dev), 197e23ca (linux-h200), 5d7c1eb9 (r1-c06),
 # d6d8e31d (r1-private-flux).
-# R3-SERVICE-RESOURCES B1 (decisions 364, 366, 371, 373): the DINO and embedding services move
-# onto the shared ``resources`` block and every profile declares it, so all nine pins are
-# recomputed with this test's own procedure. Pre-change digests in entry order: 223b23d1
-# (dev), 193d2861 (linux-h200), 047f4d09 (correction.example), 08450b40 (klein-9b), 659e1e1a
-# (klein), 8c447ff6 (r1-c06), e4d169d3 (r1-gemini), d7ab44dc (r1-private), 4c831e6a (r1-white-mug).
+# R3-SERVICE-RESOURCES B1 (decisions 364, 366, 371, 373): all nine pins are recomputed with this
+# test's own procedure. They were already stale at base a0b43de8: the S4 commit b19684c3 added
+# the required ``scaling`` block to every committed profile without refreshing them, so this
+# re-pin absorbs S4's change as well as B1's (correction.example moved with S4 only; B1 did not
+# change it). Old pin -> real digest at a0b43de8 -> new pin, in entry order: dev 223b23d1 ->
+# 12a572eb, linux-h200 193d2861 -> 4a1dd215, correction.example 047f4d09 -> 12a8bd9a (unchanged
+# by B1), klein-9b 08450b40 -> 0b36f8c9, klein 659e1e1a -> 3031c7f2, r1-c06 8c447ff6 ->
+# 4218adb0, r1-gemini e4d169d3 -> 1f4493ad, r1-private d7ab44dc -> 7bebeeda, r1-white-mug
+# 4c831e6a -> bc928ae8.
 EXPECTED_PROFILE_DIGESTS = {
     # Re-pinned for 9eef356c (R3 GPU batch run 2: SDXL evidence paths and hashes rebound in
     # dev.yaml, no other change); the previous digest 15de59d2... is the pre-rebind file.
