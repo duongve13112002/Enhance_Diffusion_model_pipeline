@@ -264,6 +264,14 @@ ENHANCER_SHUTDOWN_TIMEOUT: Final = "enhancer_shutdown_timeout"
 ENHANCEMENT_OVERRUN_REASONS: Final = frozenset(
     {"timeout", "refused_deadline_exceeded", ENHANCER_STARTUP_TIMEOUT, ENHANCER_SHUTDOWN_TIMEOUT}
 )
+# Fail-closed cap rule (decisions 130, 375, E3): an enhancement that ends without an enhanced
+# prompt falls back to the plain prompt, and the job is capped ``enhancement_unavailable`` (an
+# overrun keeps its own cap) so it never ends as a plain completion. Only a fallback that
+# nothing failed in is exempt: the caller or the profile chose no enhancement and no enhancer
+# ran. This is the whole allowlist; every other reason, including one added later or one this
+# module has never emitted, caps. A working enhancer whose answer the checks rejected
+# (``invalid_output``, ``candidate_*``) is capped too: its plain fallback is a degraded run.
+ENHANCEMENT_SKIPPED_REASONS: Final = frozenset({"disabled", "no_enhanced_prompt_supplied"})
 # Startup outcomes of the managed server that are deadline overruns, not server defects.
 _STARTUP_DEADLINE_OUTCOMES: Final = frozenset({"gpu_lease_timeout", "readiness_deadline_exceeded"})
 # A caller that must keep the local attempt's timing even when it cancels this call (the
