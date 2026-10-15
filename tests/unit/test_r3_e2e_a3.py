@@ -99,13 +99,13 @@ def test_add_verifier_rejects_changed_display_pixels(tmp_path):
         tmp_path, manifest, output, binding_dir=manifest.parent / "add-display-bindings"
     )
     receipt = next(
-        json.loads(path.read_text())
+        json.loads(path.read_text(encoding="utf-8"))
         for path in (manifest.parent / "add-display-bindings").glob("*.json")
-        if json.loads(path.read_text())["page"].endswith("/page/index.html")
+        if json.loads(path.read_text(encoding="utf-8"))["page"].endswith("/page/index.html")
     )
-    rows = json.loads(export.read_text())
+    rows = json.loads(export.read_text(encoding="utf-8"))
     rows[0]["binding_id"] = receipt["binding_id"]
-    export.write_text(json.dumps(rows))
+    export.write_text(json.dumps(rows), encoding="utf-8")
     Image.new("RGB", (8, 8), "green").save(output / "assets/add_000_candidate.png")
     with pytest.raises(ValueError):
         a.verify_add_reviews(
@@ -118,11 +118,11 @@ def test_add_model_identity_is_hidden(tmp_path):
     cases[0]["case_id"] = "case-FLUX.2-vs-Gemini"
     cases[0]["unverifiable_reasons"] = ["FLUX.2 verifier unqualified"]
     cases[0]["evidence_hash"] = a.evidence_hash(cases[0])
-    manifest.write_text(json.dumps(cases))
+    manifest.write_text(json.dumps(cases), encoding="utf-8")
     output = manifest.parent / "page"
     html = g.generate_add_page(
         tmp_path, manifest, output, binding_dir=manifest.parent / "add-display-bindings"
-    ).read_text()
+    ).read_text(encoding="utf-8")
     assert "FLUX.2" not in html and "Gemini" not in html
 
 
@@ -339,7 +339,7 @@ async def test_stale_approval_sweep(tmp_path, promoted, field):
     )
     path = folder / "manifest.json"
     record_bytes = (tmp_path / cfg.review.records_file).read_bytes()
-    raw = json.loads(path.read_text())
+    raw = json.loads(path.read_text(encoding="utf-8"))
     if field == "concept_add":
         raw["prompt_ids_requested"].append("extra")
     elif field == "concept_remove":
@@ -354,7 +354,10 @@ async def test_stale_approval_sweep(tmp_path, promoted, field):
     if field == "registry":
         (tmp_path / cfg.prompt_set.file).write_bytes(b"[]")
     else:
-        path.write_text(json.dumps(raw) if field != "bytes" else path.read_text() + " ")
+        path.write_text(
+            json.dumps(raw) if field != "bytes" else path.read_text(encoding="utf-8") + " ",
+            encoding="utf-8",
+        )
     with pytest.raises(ValueError):
         r.promote(tmp_path, cfg)
     assert (tmp_path / cfg.review.records_file).read_bytes() == record_bytes
@@ -438,7 +441,7 @@ def test_unprojectable_placement_refuses(tmp_path, value):
     manifest, _, cases, _ = add_fixture(tmp_path)
     cases[0]["target_placement"] = value
     cases[0]["evidence_hash"] = a.evidence_hash(cases[0])
-    manifest.write_text(json.dumps(cases))
+    manifest.write_text(json.dumps(cases), encoding="utf-8")
     with pytest.raises((ValueError, TypeError)):
         g.generate_add_page(
             tmp_path, manifest, tmp_path / "page", binding_dir=manifest.parent / "bindings"
@@ -464,9 +467,9 @@ def test_binding_configuration_missing_override_and_overlap(tmp_path):
         binding_dir=tmp_path / cfg.add_review.binding_directory,
     )
     receipt = next((tmp_path / cfg.add_review.binding_directory).glob("*.json"))
-    rows = json.loads(export.read_text())
+    rows = json.loads(export.read_text(encoding="utf-8"))
     rows[0]["binding_id"] = receipt.stem
-    export.write_text(json.dumps(rows))
+    export.write_text(json.dumps(rows), encoding="utf-8")
     assert (
         a.verify_add_reviews(
             tmp_path, manifest, export, binding_dir=tmp_path / cfg.add_review.binding_directory
@@ -529,7 +532,8 @@ def integrated_page(root, manifest):
                     "reason": "PrivateModel diagnostics",
                 }
             ]
-        )
+        ),
+        encoding="utf-8",
     )
     html, key = g.generate_label_page(
         label,
@@ -550,13 +554,15 @@ def test_integrated_display_binding_drift(tmp_path, field, location):
     html, _, cfg, _ = integrated_page(tmp_path, manifest)
     bindings = tmp_path / cfg.add_review.binding_directory
     receipt = next(
-        json.loads(path.read_text())
+        json.loads(path.read_text(encoding="utf-8"))
         for path in bindings.glob("*.json")
-        if json.loads(path.read_text())["page"].endswith("integrated-page/index.html")
+        if json.loads(path.read_text(encoding="utf-8"))["page"].endswith(
+            "integrated-page/index.html"
+        )
     )
-    rows = json.loads(export.read_text())
+    rows = json.loads(export.read_text(encoding="utf-8"))
     rows[0]["binding_id"] = receipt["binding_id"]
-    export.write_text(json.dumps(rows))
+    export.write_text(json.dumps(rows), encoding="utf-8")
     assert (
         a.verify_add_reviews(tmp_path, manifest, export, binding_dir=bindings)["human_correct"] == 1
     )
@@ -573,9 +579,9 @@ def test_integrated_display_binding_drift(tmp_path, field, location):
 def test_label_anonymous_ids_and_private_join(tmp_path):
     manifest, _, _, _ = add_fixture(tmp_path)
     html, key_path, cfg, registry = integrated_page(tmp_path, manifest)
-    content = html.read_text()
+    content = html.read_text(encoding="utf-8")
     assert "private-model-case" not in content and "PrivateModel" not in content
-    key = json.loads(key_path.read_text())
+    key = json.loads(key_path.read_text(encoding="utf-8"))
     display_id = key["blind_ids"]["private-model-case"]
     export = {
         "page_version": "1.0.0",
@@ -600,7 +606,7 @@ def test_label_anonymous_ids_and_private_join(tmp_path):
         ],
     }
     ratings = tmp_path / "ratings.json"
-    ratings.write_text(json.dumps(export))
+    ratings.write_text(json.dumps(export), encoding="utf-8")
     result, _ = u.unblind_and_evaluate(
         ratings, key_path, registry, root_dir=tmp_path, evaluation_config=cfg
     )
@@ -615,22 +621,22 @@ def test_display_binding_tamper_refuses(tmp_path, fault):
     manifest, export, cases, reviews = add_fixture(tmp_path)
     directory = manifest.parent / "add-display-bindings"
     path = next(directory.glob("*.json"))
-    receipt = json.loads(path.read_text())
+    receipt = json.loads(path.read_text(encoding="utf-8"))
     if fault == "missing":
         path.unlink()
     elif fault == "wrong_id":
         reviews[0]["binding_id"] = "0" * 32
-        export.write_text(json.dumps(reviews))
+        export.write_text(json.dumps(reviews), encoding="utf-8")
     elif fault == "export_id":
         reviews[0]["case_id"] = cases[0]["case_id"]
-        export.write_text(json.dumps(reviews))
+        export.write_text(json.dumps(reviews), encoding="utf-8")
     elif fault == "page":
-        (manifest.parent / "fixture-page/index.html").write_text("different page")
+        (manifest.parent / "fixture-page/index.html").write_text("different page", encoding="utf-8")
     elif fault == "manifest":
-        manifest.write_text(manifest.read_text() + " ")
+        manifest.write_text(manifest.read_text(encoding="utf-8") + " ", encoding="utf-8")
     else:
         receipt["cases"]["add_001"]["case_id"] = "different-private-case"
-        path.write_text(json.dumps(receipt))
+        path.write_text(json.dumps(receipt), encoding="utf-8")
     with pytest.raises((ValueError, OSError)):
         a.verify_add_reviews(tmp_path, manifest, export, binding_dir=directory)
 

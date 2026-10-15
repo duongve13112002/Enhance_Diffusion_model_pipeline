@@ -1110,7 +1110,13 @@ FR2_CASES = [
         'powershell -ep Bypass -Command "Set-Content .tmp/scratch/x.txt y"',
         "A",
     ),
-    ("N1-7", "pm", "Bash", 'start pwsh "-c Set-Content README.md x"', "B"),  # option and text in one word
+    (
+        "N1-7",
+        "pm",
+        "Bash",
+        'start pwsh "-c Set-Content README.md x"',
+        "B",
+    ),  # option and text in one word
     ("GP1-1", "pm", "Bash", 'powershell /c "Remove-Item tasks/STATUS.md"', "B"),
     ("GP1-2", "pm", "Bash", "powershell.exe /c \"sc tasks/STATUS.md 'corrupt'\"", "B"),
     ("GP1-3", "pm", "Bash", 'powershell //c "Remove-Item tasks/STATUS.md"', "B"),

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import shutil
@@ -64,16 +65,16 @@ def add_fixture(root: Path, statuses=("completed_unverified",)):
         )
     manifest = private / "add.json"
     export = private / "reviews.json"
-    manifest.write_text(json.dumps(cases))
+    manifest.write_text(json.dumps(cases), encoding="utf-8")
     g.generate_add_page(
         root, manifest, private / "fixture-page", binding_dir=private / "add-display-bindings"
     )
     receipt_path = next((private / "add-display-bindings").glob("*.json"))
-    receipt = json.loads(receipt_path.read_text())
+    receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
     for review, display_id in zip(reviews, receipt["cases"], strict=True):
         review["case_id"] = display_id
         review["binding_id"] = receipt["binding_id"]
-    export.write_text(json.dumps(reviews))
+    export.write_text(json.dumps(reviews), encoding="utf-8")
     return manifest, export, cases, reviews
 
 
@@ -81,7 +82,7 @@ def add_fixture(root: Path, statuses=("completed_unverified",)):
 def test_add_manifest_validation(tmp_path, missing):
     manifest, _, cases, _ = add_fixture(tmp_path)
     del cases[0][missing]
-    manifest.write_text(json.dumps(cases))
+    manifest.write_text(json.dumps(cases), encoding="utf-8")
     with pytest.raises(ValueError):
         a.load_add_cases(tmp_path, manifest)
 
@@ -104,7 +105,7 @@ def test_add_hash_mismatch_rejected(tmp_path, fault):
         Image.new("RGB", (8, 8), "green").save(manifest.parent / "candidate.png")
     elif fault == "evidence":
         cases[0]["target_count"] = 2
-        manifest.write_text(json.dumps(cases))
+        manifest.write_text(json.dumps(cases), encoding="utf-8")
     elif fault == "extra":
         reviews[0]["job_status"] = "passed"
     elif fault == "duplicate":
@@ -116,7 +117,7 @@ def test_add_hash_mismatch_rejected(tmp_path, fault):
             "export_evidence": "evidence_hash",
         }[fault]
         reviews[0][field] = "0" * 64
-    export.write_text(json.dumps(reviews))
+    export.write_text(json.dumps(reviews), encoding="utf-8")
     with pytest.raises(ValueError):
         a.verify_add_reviews(
             tmp_path, manifest, export, binding_dir=manifest.parent / "add-display-bindings"
@@ -129,7 +130,7 @@ def test_add_non_retroactive_gate_and_cannot_judge(tmp_path):
     )
     reviews[1]["verdict"] = "wrong_count"
     reviews[2]["verdict"] = "cannot_judge"
-    export.write_text(json.dumps(reviews))
+    export.write_text(json.dumps(reviews), encoding="utf-8")
     before = manifest.read_bytes()
     audit = a.verify_add_reviews(
         tmp_path, manifest, export, binding_dir=manifest.parent / "add-display-bindings"
@@ -144,7 +145,7 @@ def test_add_non_retroactive_gate_and_cannot_judge(tmp_path):
 def test_add_zero_denominator_not_passed(tmp_path):
     manifest, export, _, reviews = add_fixture(tmp_path)
     reviews[0]["verdict"] = "cannot_judge"
-    export.write_text(json.dumps(reviews))
+    export.write_text(json.dumps(reviews), encoding="utf-8")
     audit = a.verify_add_reviews(
         tmp_path, manifest, export, binding_dir=manifest.parent / "add-display-bindings"
     )
@@ -173,7 +174,7 @@ def test_add_path_containment_refusal(tmp_path, path):
     manifest, _, cases, _ = add_fixture(tmp_path)
     cases[0]["source_image_path"] = path
     cases[0]["evidence_hash"] = a.evidence_hash(cases[0])
-    manifest.write_text(json.dumps(cases))
+    manifest.write_text(json.dumps(cases), encoding="utf-8")
     # The second path is contained but missing; it still refuses without fallback.
     with pytest.raises((ValueError, OSError)):
         a.load_add_cases(tmp_path, manifest)
@@ -185,11 +186,11 @@ def test_add_html_xss_escaping_and_export_hash_binding(tmp_path):
     cases[0]["added_object_text"] = payload
     cases[0]["unverifiable_reasons"] = [payload]
     cases[0]["evidence_hash"] = a.evidence_hash(cases[0])
-    manifest.write_text(json.dumps(cases))
+    manifest.write_text(json.dumps(cases), encoding="utf-8")
     page = g.generate_add_page(
         tmp_path, manifest, tmp_path / "page", binding_dir=manifest.parent / "add-display-bindings"
     )
-    html = page.read_text()
+    html = page.read_text(encoding="utf-8")
     assert payload not in html
     assert "\\u003cscript\\u003e" in html
     assert "textContent" in html and "connect-src 'none'" in html
@@ -206,7 +207,7 @@ def test_add_dom_export_executes_offline(tmp_path):
         pytest.skip("Node unavailable; browser export execution not_run")
     manifest, export, _, _ = add_fixture(tmp_path)
     receipt = json.loads(
-        next((manifest.parent / "add-display-bindings").glob("*.json")).read_text()
+        next((manifest.parent / "add-display-bindings").glob("*.json")).read_text(encoding="utf-8")
     )
     display = [item["display"] for item in receipt["cases"].values()]
     section = g.build_add_section(display)
@@ -240,7 +241,8 @@ const radio=nodes.find(n=>n.tag==="input" && n.value==="added_correctly");
 radio.events.change();
 ids["add-export"].events.click();
 process.stdout.write(saved);
-"""
+""",
+        encoding="utf-8",
     )
     result = subprocess.run(
         [str(Path(node).resolve()), str(path)],
@@ -250,7 +252,7 @@ process.stdout.write(saved);
         check=True,
     )
     rows = json.loads(result.stdout)
-    export.write_text(json.dumps(rows))
+    export.write_text(json.dumps(rows), encoding="utf-8")
     audit = a.verify_add_reviews(
         tmp_path, manifest, export, binding_dir=manifest.parent / "add-display-bindings"
     )
@@ -268,11 +270,29 @@ def test_add_evidence_hash_binding_property(text):
 def test_configured_sixty_prompt_label_join(tmp_path):
     import yaml
 
-    raw = yaml.safe_load((REPO / "configs/evaluation/r3-e2e-collector.example.yaml").read_text())
-    prompt_source = REPO / raw["prompt_set"]["file"]
+    # The configured file (.tmp/pm-input/E2E_PROMPTS.json) is private and untracked, so the
+    # test binds a synthetic 60-row set through the same file, hash and count fields.
+    raw = yaml.safe_load(
+        (REPO / "configs/evaluation/r3-e2e-collector.example.yaml").read_text(encoding="utf-8")
+    )
+    synthetic = [
+        {
+            "id": f"synthetic-{n:02d}",
+            "prompt": f"Synthetic prompt {n}.",
+            "needs_reference": n % 3 == 0,
+            "reference_queries": ["synthetic query"] if n % 3 == 0 else [],
+            "checkable_requirements": [f"requirement {n}.1", f"requirement {n}.2"],
+            "preferred_edit_scope": "global" if n % 4 == 0 else "local",
+        }
+        for n in range(60)
+    ]
     prompt_path = tmp_path / "prompts.json"
-    prompt_path.write_bytes(prompt_source.read_bytes())
-    raw["prompt_set"]["file"] = "prompts.json"
+    prompt_path.write_text(json.dumps(synthetic), encoding="utf-8")
+    raw["prompt_set"] = {
+        "file": "prompts.json",
+        "sha256": hashlib.sha256(prompt_path.read_bytes()).hexdigest(),
+        "expected_count": 60,
+    }
     cfg = EvaluationConfig.model_validate(raw)
     rows = configured_prompts(tmp_path, cfg.prompt_set)
     assert len(rows) == 60
@@ -298,7 +318,7 @@ def test_configured_sixty_prompt_label_join(tmp_path):
         for r in rows
     ]
     manifest = tmp_path / "manifest.json"
-    manifest.write_text(json.dumps(manifest_rows))
+    manifest.write_text(json.dumps(manifest_rows), encoding="utf-8")
     add_manifest, add_export, _, _ = add_fixture(tmp_path)
     raw["add_review"].update(manifest_file=str(add_manifest), export_file=str(add_export))
     cfg = EvaluationConfig.model_validate(raw)
@@ -311,9 +331,9 @@ def test_configured_sixty_prompt_label_join(tmp_path):
         evaluation_config=cfg,
         add_manifest_path=add_manifest,
     )
-    assert 'id="add-review"' in html.read_text()
-    assert "Case 1 of 60" in html.read_text()
-    key = json.loads(keypath.read_text())
+    assert 'id="add-review"' in html.read_text(encoding="utf-8")
+    assert "Case 1 of 60" in html.read_text(encoding="utf-8")
+    key = json.loads(keypath.read_text(encoding="utf-8"))
     assert key["prompt_set"] == cfg.prompt_set.model_dump()
     response = {
         "seed": 205,
@@ -341,7 +361,7 @@ def test_configured_sixty_prompt_label_join(tmp_path):
         ],
     }
     ratings = tmp_path / "ratings.json"
-    ratings.write_text(json.dumps(response))
+    ratings.write_text(json.dumps(response), encoding="utf-8")
     result, _report = u.unblind_and_evaluate(
         ratings,
         keypath,
@@ -353,13 +373,13 @@ def test_configured_sixty_prompt_label_join(tmp_path):
     assert result["metrics"]["r_usable_e2e"]["n"] == 60
     assert result["add_audit"]["completed_unverified"] == 1
     key["prompt_set"]["sha256"] = "0" * 64
-    keypath.write_text(json.dumps(key))
+    keypath.write_text(json.dumps(key), encoding="utf-8")
     with pytest.raises(u.ValidationError, match="binding"):
         u.unblind_and_evaluate(
             ratings, keypath, prompt_path, root_dir=tmp_path, evaluation_config=cfg
         )
     manifest_rows[0]["checkable_requirements"] = ["unapproved requirement"]
-    manifest.write_text(json.dumps(manifest_rows))
+    manifest.write_text(json.dumps(manifest_rows), encoding="utf-8")
     with pytest.raises(ValueError, match="requirements"):
         g.generate_label_page(
             manifest,

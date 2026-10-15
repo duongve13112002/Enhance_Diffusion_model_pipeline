@@ -863,8 +863,10 @@ def test_typed_shapes_equal_the_services_own_dataclasses_and_snapshots(tmp_path:
 
     document = _real_info()
     assert set(document) == driver._INFO_REQUIRED_KEYS
+    # ``warm`` (decision 320, feecc8b9) is served under lifecycle residency, not capacity:
+    # ``editor_capacity_wire`` drops it on purpose.
     assert set(driver._INFO_CAPACITY_SPEC) == {
-        item.name for item in dataclasses.fields(EditorServiceConfig)
+        item.name for item in dataclasses.fields(EditorServiceConfig) if item.name != "warm"
     }
     assert set(driver._INFO_CONCURRENCY_SPEC) == {
         item.name for item in dataclasses.fields(ConcurrencySnapshot)
@@ -875,7 +877,9 @@ def test_typed_shapes_equal_the_services_own_dataclasses_and_snapshots(tmp_path:
     assert {
         item.name for item in dataclasses.fields(EditorBatchObservation)
     } == driver._INFO_BATCH_KEYS
-    assert set(document["lifecycle"]) == driver._INFO_LIFECYCLE_KEYS
+    # Lifecycle ``residency`` (decision 320) is served but projected away, as the driver's own
+    # shape check does.
+    assert set(document["lifecycle"]) - {"residency"} == driver._INFO_LIFECYCLE_KEYS
     assert set(document["capacity"]) == set(driver._INFO_CAPACITY_SPEC)
     assert set(document["concurrency"]) == set(driver._INFO_CONCURRENCY_SPEC)
     for policy in (

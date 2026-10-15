@@ -17,8 +17,9 @@ from image_correction.claude_call_ledger import (
     ClaudeBudgetExhaustedError,
     ClaudeCallLedger,
     ClaudeLedgerError,
+    read_ledger_state_counts,
 )
-from image_correction.sqlite_driver import SqliteSetupError
+from image_correction.sqlite_driver import SqliteDriver, SqliteSetupError
 from tests.unit.claude_fixtures import evaluation_usd_budget, paths, reserve_evaluation, settings
 
 
@@ -322,3 +323,36 @@ os._exit(7)
     assert store.counts()["in_flight"] == 1
     with pytest.raises(ClaudeBudgetExhaustedError):
         reserve(ledger(tmp_path, limit=1), "after-crash")
+
+
+def test_state_counts_are_read_through_a_read_only_qualified_connection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = ledger(tmp_path)
+    first = reserve(store, "counted-one")
+    store.dispatch(first)
+    store.settle(first, "succeeded")
+    reserve(store, "counted-two", "audit")
+    path = store._path
+    before = path.read_bytes()
+    opened: list[str] = []
+    write_refused: list[bool] = []
+    connect = SqliteDriver.connect
+
+    def spy(self: SqliteDriver, *args: object, **kwargs: object):  # type: ignore[no-untyped-def]
+        connection = connect(self, *args, **kwargs)
+        opened.append(str(args[0]))
+        try:
+            connection.execute("CREATE TABLE probe (value INTEGER)")
+        except Exception:
+            write_refused.append(True)
+        return connection
+
+    monkeypatch.setattr(SqliteDriver, "connect", spy)
+    counts = read_ledger_state_counts(path, settings().ledger)
+    assert counts == {("planner", "succeeded"): 1, ("audit", "reserved"): 1}
+    assert len(opened) == 1 and opened[0].endswith("?mode=ro") and write_refused == [True]
+    assert path.read_bytes() == before
+    path.unlink()
+    assert read_ledger_state_counts(path, settings().ledger) == {}
+    assert not path.exists()

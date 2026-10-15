@@ -491,6 +491,21 @@ def test_unparseable_or_deep_markup_is_a_candidate_refusal(
     assert report["rejections"]
 
 
+@pytest.mark.parametrize("value", ["<![foo[ x ]]>", "a <![CDATA[ x ]]> b", "&lt;![foo[ x ]]&gt;"])
+def test_a_marked_section_opener_is_refused_whatever_the_parser_does(
+    monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    # CPython 3.12.10 raises from _markupbase; later 3.12 patch releases accept the opener as
+    # a bogus comment (reasoned from CI run 38711146913, not reproduced locally). A parser that
+    # reads it leniently is simulated, so the refusal cannot rest on the installed stdlib.
+    monkeypatch.setattr(c._Views, "feed", lambda self, data: None)
+    with pytest.raises(ToolError, match="unparseable_markup"):
+        c.text_views(value)
+    if "&lt;" not in value:
+        with pytest.raises(ToolError, match="unparseable_markup"):
+            c.plain(value)
+
+
 @pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
 @pytest.mark.parametrize(
     ("url", "image", "location"),

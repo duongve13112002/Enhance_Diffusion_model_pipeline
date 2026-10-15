@@ -76,6 +76,7 @@ from image_correction.sam_count_route import (
     sam_reading,
 )
 from scripts import count_verifier_qualification as script
+from tests.unit.gpu_preflight_support import DOUBLE_PROFILE, preflight_gate_passes
 
 PROFILE = "configs/evaluation/r3-gen-8gb.example.yaml"
 # Test-only thresholds of the tiny sets here (the profiles use decision 308b: 60 and 1).
@@ -820,8 +821,10 @@ def test_the_script_runs_the_sam_route_with_its_concurrency(
     # Labelled doubles: SAM and the VLM stand in for the configured services.
     monkeypatch.setattr(production_module, "_support_preview_executor", lambda _resolved: sam)
     monkeypatch.setattr(script, "_concept_client", no_concepts)
+    preflight_gate_passes(monkeypatch, script)
     argv = ["--project-root", str(project_tmp), "run", "--config", "configs/sam-qual.yaml"]
     argv += ["--route", "sam", "--set", "data/set.json", "--output", REPORT, "--confirm-live"]
+    argv += ["--preflight-profile", DOUBLE_PROFILE]
     assert script.main(argv) == 2
     assert "--concurrency" in capsys.readouterr().err and sam.requests == []
     assert script.main([*argv, "--concurrency", "2"]) == 0

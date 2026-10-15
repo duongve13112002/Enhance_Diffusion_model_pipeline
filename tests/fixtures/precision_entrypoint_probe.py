@@ -240,6 +240,7 @@ elif entrypoint == "editor_worker":
         "kill_seconds": 30.0,
         "cpu_threads": 1,
         "max_process_rss_bytes": 1 << 30,
+        "persistent": False,
     }
 
     class BackendDouble:
