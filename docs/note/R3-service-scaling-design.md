@@ -31,7 +31,7 @@ One shape for every service, taken from the OCR front; other services adopt it a
 
 **`state: starting`** [P] is new and covers always-resident backends (vLLM, SGLang, a warm pool loading): process alive, `/health` 200, `/ready` 503. It is distinct from an on-demand service that is `serving` with `loaded: false` (OCR, SAM, editors, embedding, DINO today: ready, and the first request pays the load).
 
-**Busy and refusal answers** [P]: 429 `overloaded`/`service_busy` and 503 while not ready carry `Retry-After` (integer seconds, from profile `signals.retry_after_seconds`) and a fixed error code; no input echoed. Signal routes never count against the request cap (OCR: `SIGNAL_PATHS`, uvicorn `limit_concurrency = cap + 1`, `ocr_server.py:339`).
+**Busy and refusal answers** [P]: 429 `overloaded`/`service_busy` and 503 while not ready carry `Retry-After` (integer seconds, from profile `signals.retry_after_seconds`) and a fixed error code; no input echoed. Signal routes never count against the request cap (OCR: `SIGNAL_PATHS` in the `OcrBoundary` ASGI middleware; the listener sets no uvicorn `limit_concurrency`, which counts idle keep-alive connections and would answer plain-text 503 on those routes).
 
 **Adoption gap** (what each service lacks versus the table):
 

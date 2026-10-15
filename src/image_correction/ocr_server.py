@@ -42,7 +42,7 @@ from .service_boundary import InboundSecurity, load_inbound_security, wrap_inbou
 logger = logging.getLogger(__name__)
 
 # Read-only signal routes (protocol-bound): a saturated service must still report that it is
-# saturated, so these never count against the request limit (uvicorn keeps one extra slot).
+# saturated, so these never count against the request limit.
 SIGNAL_PATHS = frozenset({"/health", "/ready", "/v1/service-info"})
 
 
@@ -63,6 +63,13 @@ class _ResponseTooLargeError(RuntimeError):
     pass
 
 
+class ActiveRequests:
+    """The one count of admitted requests: the boundary writes it, ``capacity()`` reads it."""
+
+    def __init__(self) -> None:
+        self.count = 0
+
+
 class OcrBoundary:
     """Bound request bytes, concurrent requests, response bytes and elapsed time (ASGI).
 
@@ -70,10 +77,12 @@ class OcrBoundary:
     captured and bounded before it is sent, so an oversized answer becomes a clean 502.
     """
 
-    def __init__(self, app: ASGIApp, *, settings: OcrSettings) -> None:
+    def __init__(
+        self, app: ASGIApp, *, settings: OcrSettings, active: ActiveRequests | None = None
+    ) -> None:
         self._app = app
         self._settings = settings
-        self._active = 0
+        self._active = active or ActiveRequests()
 
     async def _send_error(self, send: Send, code: str, request_id: str) -> None:
         response = error_response(code)
@@ -158,10 +167,10 @@ class OcrBoundary:
             await self._send_error(send, "request_too_large", request_id)
             return
         counted = scope.get("path") not in SIGNAL_PATHS
-        if counted and self._active >= api.max_concurrent_requests:
+        if counted and self._active.count >= api.max_concurrent_requests:
             await self._send_error(send, "service_busy", request_id)
             return
-        self._active += counted
+        self._active.count += counted
         task = asyncio.create_task(self._serve(scope, receive, send, request_id))
         try:
             await asyncio.wait_for(asyncio.shield(task), self._settings.request_timeout_seconds)
@@ -178,7 +187,7 @@ class OcrBoundary:
             await self._stop_owned(task)
             raise
         finally:
-            self._active -= counted
+            self._active.count -= counted
 
 
 async def _no_receive() -> Message:
@@ -219,14 +228,23 @@ def create_ocr_app(service: OcrService) -> FastAPI:
         redoc_url=None,
         openapi_url=None,
     )
-    app.add_middleware(OcrBoundary, settings=settings)
+    active = ActiveRequests()
+    service.bind_boundary_load(lambda: active.count)
+    app.add_middleware(OcrBoundary, settings=settings, active=active)
 
     @app.get("/health")
     async def health() -> JSONResponse:
-        healthy = service.state not in {"failed", "closed"}
-        return JSONResponse(
-            {"status": "ok" if healthy else "unavailable"}, status_code=200 if healthy else 503
-        )
+        # Liveness fails only where a restart helps: a failed or closed service, or a reader
+        # that cannot be reaped. Load, saturation and an unloaded reader never fail it.
+        state = service.state
+        reason: str | None = None
+        if state in {"failed", "closed"}:
+            reason = service.fault_code or state
+        elif service.stranded:
+            reason = "cleanup_failed"
+        if reason is not None:
+            return JSONResponse({"status": "unavailable", "reason": reason}, status_code=503)
+        return JSONResponse({"status": "ok", "service": "ocr", "protocol_version": WIRE_VERSION})
 
     @app.get("/ready")
     async def ready() -> JSONResponse:
@@ -336,7 +354,8 @@ def serve(resolved: ResolvedRuntimeSettings) -> None:
         port=api.port,
         workers=LISTENER_SERVER_WORKERS,
         backlog=api.server_backlog,
-        limit_concurrency=api.max_concurrent_requests + 1,
+        # No ``limit_concurrency``: uvicorn counts idle keep-alive connections against it and
+        # would answer plain-text 503 on the signal routes. ``OcrBoundary`` bounds requests.
         timeout_keep_alive=api.keep_alive_timeout_seconds,
         timeout_graceful_shutdown=api.server_graceful_shutdown_seconds,
         access_log=api.access_log_enabled,

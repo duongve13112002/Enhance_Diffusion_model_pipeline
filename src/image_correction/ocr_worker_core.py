@@ -63,7 +63,7 @@ def claim_stdout() -> BinaryIO:
     sys.stdout.flush()
     frame_fd = os.dup(1)
     os.dup2(2, 1)
-    if os.name == "nt":
+    if sys.platform == "win32":
         import msvcrt
 
         msvcrt.setmode(frame_fd, os.O_BINARY)
@@ -208,9 +208,30 @@ def _failure_code(error: BaseException) -> str:
     return "reader_failed"
 
 
+def die_with_parent(parent_pid: int) -> None:
+    """Linux: have the kernel SIGKILL this worker when its parent thread dies.
+
+    ``prctl(PR_SET_PDEATHSIG, SIGKILL)`` (``PR_SET_PDEATHSIG`` is 1 in ``linux/prctl.h``) follows
+    the thread that spawned us; the front spawns from its event-loop thread, which lives as long
+    as the process. The parent may already have died before the call, so its pid is compared
+    after arming. Windows ties the worker to the front through a kill-on-close Job created by
+    the supervisor, so nothing runs here.
+    """
+    if sys.platform != "linux":
+        return
+    import ctypes
+    import signal
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.prctl.argtypes = [ctypes.c_int, *([ctypes.c_ulong] * 4)]
+    libc.prctl.restype = ctypes.c_int
+    if libc.prctl(1, int(signal.SIGKILL), 0, 0, 0) != 0 or os.getppid() != parent_pid:
+        raise WorkerFailure("setup_refused", "parent-death ownership could not be established")
+
+
 def serve(adapter_factory: Any, argv: list[str]) -> int:
-    """Run one worker: ``argv`` is ``[script, generation, frame_limit]``."""
-    generation, limit = int(argv[1]), int(argv[2])
+    """Run one worker: ``argv`` is ``[script, generation, frame_limit, parent_pid]``."""
+    generation, limit, parent = int(argv[1]), int(argv[2]), int(argv[3])
     wire.validate_limit(limit)
     out = claim_stdout()
     incoming = sys.stdin.buffer
@@ -221,6 +242,7 @@ def serve(adapter_factory: Any, argv: list[str]) -> int:
 
     adapter: Adapter | None = None
     try:
+        die_with_parent(parent)
         init = wire.read_frame(incoming, limit)
         wire.check_envelope(init, generation, frozenset({"init"}))
         config = init["config"]

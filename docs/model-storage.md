@@ -46,6 +46,8 @@ Sprint 5 also defines one exact FLUX.2 Klein private-evaluation bundle: the pinn
 
 The implemented Qwen, SAM, SDXL and FLUX bootstraps all follow the local-first rule. They relocate only manifest destinations, never artifact identity. Exact local files are adopted and marked atomically; missing files may download only under the explicit network/download/credential/license gates; non-empty invalid destinations fail closed. Normal runtimes remain offline-only.
 
+OCR readers (R3-OCR-READERS) store weights under `models/ocr/`: `surya-0.17.1/text_detection/2025_05_07`, `surya-0.17.1/text_recognition/2025_09_23` and `paddleocr-vl-1.6-<revision>`. Size and hash are verified before every worker start; the OCR cache is `.cache/ocr` and its temp tree `.tmp/ocr`. The `vlm` reader has no weights here.
+
 A Gemini-hosted model is accessed by configured remote model ID and has no local checkpoint download. Do not invent a local Gemini model folder or confuse it with the local editor requirement.
 
 ## Caches and implementation safeguards

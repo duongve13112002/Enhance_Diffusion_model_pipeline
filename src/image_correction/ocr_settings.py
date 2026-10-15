@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import os
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from typing import Final
@@ -37,6 +38,21 @@ _BASE64_NUMERATOR, _BASE64_DENOMINATOR = 4, 3
 # Safety-bound: project areas a reader interpreter may not live in (writable artifacts), and
 # the front's own ``.venv``, which must never double as a reader environment.
 _VENV_FORBIDDEN_PARTS: Final = frozenset({"models", ".cache", ".tmp", "runs", ".secrets", ".venv"})
+
+
+def check_resolved_venv(root: Path, resolved: Path) -> None:
+    """Refuse a reader venv whose real location is a writable or evidence area of the project.
+
+    Applies to the link-resolved path with the filesystem's own case rule, so a junction or a
+    case variant (``.VENV`` on Windows) cannot name the front's ``.venv``, ``models`` or ``runs``.
+    """
+    try:
+        relative = Path(os.path.normcase(resolved)).relative_to(Path(os.path.normcase(root)))
+    except ValueError:
+        raise ValueError("OCR venv_path must resolve inside the project root") from None
+    forbidden = {os.path.normcase(part) for part in _VENV_FORBIDDEN_PARTS}
+    if not relative.parts or relative.parts[0] in forbidden:
+        raise ValueError("OCR venv_path requires a project-local interpreter directory")
 
 
 def _project_child(value: str, required: str, label: str) -> None:
@@ -120,6 +136,10 @@ class OcrSettings(OcrProfileShape):
         check_capabilities(self.resources, OCR_CAPABILITIES)
         if cuda and self.resources.cap != "allocator_fraction":
             raise ValueError("OCR on CUDA requires an enforced allocator cap")
+        if cuda and self.resources.share == "exclusive":
+            # The supervisor takes the host lease per load and drops it on drain, which is
+            # time sharing; holding a GPU for the service's lifetime needs the per-GPU ledger.
+            raise ValueError("OCR on CUDA supports resources.share time_shared only")
         if self.resources.cpu_threads < self.resources.worker_count:
             raise ValueError("OCR needs at least one CPU thread per worker")
         _validate_gpu_sharing(
@@ -148,7 +168,7 @@ class OcrSettings(OcrProfileShape):
             or ".." in venv_parts
             or ":" in local.venv_path
             or PurePosixPath(local.venv_path.replace("\\", "/")).is_absolute()
-            or venv_parts[0] in _VENV_FORBIDDEN_PARTS
+            or venv_parts[0].casefold() in _VENV_FORBIDDEN_PARTS
         ):
             raise ValueError("OCR venv_path requires a project-local interpreter directory")
 

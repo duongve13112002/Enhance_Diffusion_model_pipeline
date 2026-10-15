@@ -17,7 +17,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import deque
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final, Protocol
 
@@ -41,6 +41,7 @@ class OcrBackend(Protocol):
     def started(self) -> bool: ...
     def snapshot(self) -> dict[str, Any]: ...
     async def start(self, *, deadline: float | None = None) -> None: ...
+
     async def run(
         self, images: Sequence[PreparedImage], *, timeout: float, wait_seconds: float
     ) -> list[Any]: ...
@@ -73,6 +74,7 @@ class OcrService:
         self._loading = False
         self._fault: str | None = None
         self._requests = 0
+        self._boundary_active: Callable[[], int] = lambda: 0
         self._outstanding = 0
         self.batch_count = 0
         self.image_count = 0
@@ -85,9 +87,21 @@ class OcrService:
     def identity_sha256(self) -> str:
         return self._identity
 
+    def bind_boundary_load(self, active: Callable[[], int]) -> None:
+        """Let ``capacity()`` count the requests the HTTP boundary already admitted."""
+        self._boundary_active = active
+
+    def _absorb_backend_failure(self) -> None:
+        """A backend that gave up (every slot retired) makes the service fail by that name."""
+        if self._fault is None:
+            failure = self._backend.snapshot().get("failure")
+            if isinstance(failure, str):
+                self._fault = failure
+
     @property
     def state(self) -> str:
         """``failed`` > ``closed`` > ``draining`` > ``serving``; only ``serving`` admits."""
+        self._absorb_backend_failure()
         if self._fault is not None:
             return "failed"
         if self._closed:
@@ -97,14 +111,27 @@ class OcrService:
         return "serving"
 
     @property
+    def fault_code(self) -> str | None:
+        self._absorb_backend_failure()
+        return self._fault
+
+    @property
+    def stranded(self) -> bool:
+        """A reader process could not be reaped, so it may still hold the GPU lease."""
+        return bool(self._backend.snapshot().get("stranded_processes"))
+
+    @property
     def ready(self) -> bool:
         """Admits new work and no reader process is stranded; loading on demand is ready."""
-        return self.state == "serving" and not self._backend.snapshot().get("stranded_processes")
+        return self.state == "serving" and not self.stranded
 
     def capacity(self) -> dict[str, Any]:
         """Admission headroom for a balancer or autoscaler; counts are images, not requests."""
         settings = self.settings
-        requests_free = max(0, settings.api.max_concurrent_requests - self._requests)
+        # The boundary admits a request when its body starts to arrive, the service only once the
+        # body is parsed: the larger count is what a new request will be refused against.
+        active = max(self._requests, self._boundary_active())
+        requests_free = max(0, settings.api.max_concurrent_requests - active)
         queue_free = max(0, settings.max_queue_depth - self._outstanding)
         backend = self._backend.snapshot()
         return {
@@ -112,7 +139,7 @@ class OcrService:
             "accepting": self.state == "serving",
             "saturated": requests_free == 0 or queue_free == 0,
             "requests_limit": settings.api.max_concurrent_requests,
-            "requests_active": self._requests,
+            "requests_active": active,
             "requests_free": requests_free,
             "queue_limit": settings.max_queue_depth,
             "queue_depth": self._outstanding,
@@ -145,10 +172,14 @@ class OcrService:
         self._wake.set()
 
     def _require_room(self, images: int) -> None:
+        self._absorb_backend_failure()
         if self._fault is not None:
             raise OcrError(self._fault)
         if self._closed or self._draining:
             raise OcrError("service_closed")
+        if self.stranded:
+            # A reader that cannot be reaped holds the lease; its jobs could only fail.
+            raise OcrError("cleanup_failed")
         settings = self.settings
         if (
             self._requests >= settings.api.max_concurrent_requests
@@ -204,6 +235,7 @@ class OcrService:
 
     def _discard(self) -> None:
         """Drop finished, expired and unservable jobs from the queue."""
+        self._absorb_backend_failure()
         now = asyncio.get_running_loop().time()
         kept: deque[_Job] = deque()
         for job in self._pending:
@@ -252,8 +284,10 @@ class OcrService:
                 finally:
                     waiter.cancel()
                     await asyncio.gather(waiter, return_exceptions=True)
-        except BaseException:
-            self._fault = self._fault or "cleanup_failed"
+        except BaseException as error:
+            # A cancellation by close() is the orderly end of a start, not a fault.
+            if not (self._closed and isinstance(error, asyncio.CancelledError)):
+                self._fault = self._fault or "cleanup_failed"
             self._discard()
             # Internal cancellation cannot abandon a batch a worker still owns.
             await asyncio.gather(*self._running, return_exceptions=True)
@@ -378,8 +412,12 @@ class OcrService:
                     asyncio.shield(dispatcher), timeout=self.settings.api.cleanup_timeout_seconds
                 )
             except TimeoutError:
-                # Batches did not end in time: stopping the backend kills or cancels them.
+                # Batches did not end in time: stopping the backend kills or cancels them. A
+                # reader still starting is cancelled (its start path kills a half-started
+                # child) instead of waiting out the whole worker start deadline.
                 await self._unload()
+                if self._loading:
+                    dispatcher.cancel()
                 await asyncio.gather(dispatcher, return_exceptions=True)
         else:
             await self._unload()

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
+import time
 from collections.abc import AsyncIterator, Callable
 from dataclasses import replace
 from typing import Any
@@ -221,7 +223,11 @@ async def test_a_client_that_leaves_before_sending_gets_nothing_and_frees_its_sl
 
 async def test_health_ready_and_drain_signals(served: Any) -> None:
     http, service, _ = served
-    assert (await http.get("/health")).json() == {"status": "ok"}
+    assert (await http.get("/health")).json() == {
+        "status": "ok",
+        "service": "ocr",
+        "protocol_version": "ocr-v1",
+    }
     ready = await http.get("/ready")
     assert ready.status_code == 200 and ready.json()["ready"] is True
     assert ready.json()["queue_limit"] == service.settings.max_queue_depth
@@ -233,7 +239,32 @@ async def test_health_ready_and_drain_signals(served: Any) -> None:
     refused = await http.post("/v1/ocr", json=payload(service.settings, uri()))
     assert refused.status_code == 503 and refused.json()["error"]["code"] == "service_closed"
     await service.close()
-    assert (await http.get("/health")).status_code == 503
+    closed = await http.get("/health")
+    assert closed.status_code == 503 and closed.json() == {
+        "status": "unavailable",
+        "reason": "closed",
+    }
+
+
+async def test_health_names_a_stranded_reader_and_a_backend_that_gave_up() -> None:
+    app, service, backend = build()
+    async with client(app) as http:
+        assert (await http.get("/health")).status_code == 200
+        backend.stranded = 1
+        stranded = await http.get("/health")
+        assert stranded.status_code == 503
+        assert stranded.json() == {"status": "unavailable", "reason": "cleanup_failed"}
+        refused = await http.post("/v1/ocr", json=payload(service.settings, uri()))
+        assert refused.status_code == 503 and refused.json()["error"]["code"] == "cleanup_failed"
+        assert backend.starts == 0
+        backend.stranded = 0
+        backend.failure = "reader_failed"
+        gave_up = await http.get("/health")
+        assert gave_up.json() == {"status": "unavailable", "reason": "reader_failed"}
+        assert (await http.get("/ready")).status_code == 503
+        again = await http.post("/v1/ocr", json=payload(service.settings, uri()))
+        assert again.status_code == 502 and again.json()["error"]["code"] == "reader_failed"
+    await service.close()
 
 
 async def test_a_failed_reader_start_makes_the_service_not_ready() -> None:
@@ -309,6 +340,29 @@ async def test_saturation_is_visible_on_the_ready_route_and_a_full_service_answe
         assert busy.status_code == 503 and busy.json()["error"]["code"] == "service_busy"
         backend.gate.set()
         assert all(r.status_code == 200 for r in await asyncio.gather(*held))
+    await service.close()
+
+
+async def test_ready_counts_a_request_whose_body_is_still_uploading() -> None:
+    settings = with_api(settings_for(VLM), max_concurrent_requests=1)
+    app, service, _ = build(settings)
+    release = asyncio.Event()
+
+    async def slow_body() -> AsyncIterator[bytes]:
+        yield b'{"model": '
+        await release.wait()
+        yield json.dumps(settings.model).encode() + b', "images": ["x"]}'
+
+    async with client(app) as http:
+        upload = asyncio.create_task(http.post("/v1/ocr", content=slow_body()))
+        await until(lambda: service.capacity()["requests_active"] == 1)
+        ready = (await http.get("/ready")).json()
+        assert ready["saturated"] is True and ready["requests_free"] == 0
+        busy = await http.post("/v1/ocr", json=payload(settings, uri()))
+        assert busy.status_code == 503 and busy.json()["error"]["code"] == "service_busy"
+        release.set()
+        assert (await upload).status_code == 400  # "x" is not an image
+        await until(lambda: service.capacity()["requests_free"] == 1)
     await service.close()
 
 
@@ -397,10 +451,66 @@ def test_serve_hands_every_listener_value_of_the_profile_to_uvicorn(
     assert captured["host"] == "127.0.0.1" and captured["port"] == 18097
     assert captured["backlog"] == 32 and captured["timeout_keep_alive"] == 3
     assert captured["timeout_graceful_shutdown"] == 60
-    assert captured["limit_concurrency"] == 4 and captured["workers"] == 1
+    assert "limit_concurrency" not in captured and captured["workers"] == 1
     assert captured["access_log"] is True and captured["server_header"] is True
     assert captured["proxy_headers"] is False and captured["ssl_certfile"] is None
     assert captured["reload"] is False and captured["ws"] == "none"
+
+
+def test_signal_routes_answer_json_through_a_real_listener_under_idle_and_held_load(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from wp12_tls_material import loopback_server
+
+    captured: dict[str, Any] = {}
+    monkeypatch.setattr(
+        ocr_server, "run_listener", lambda run, app, **kwargs: captured.update(kwargs)
+    )
+    limit = 2
+    base = settings_for(VLM)
+    resolved = resolved_for(VLM, api={**base.api.model_dump(mode="python"), "port": 18098})
+    ocr_server.serve(resolved)
+    # The exact uvicorn values `serve` passes, minus those the test harness fixes itself.
+    owned = {"host", "port", "workers", "reload", "factory", "ws"}
+    kwargs = {key: value for key, value in captured.items() if key not in owned}
+    kwargs["timeout_keep_alive"] = 60
+
+    settings = with_api(base, max_concurrent_requests=limit)
+    app, service, backend = build(settings)
+    backend.gate = asyncio.Event()
+    held: list[httpx.Response] = []
+    # More open connections than any `cap + 1` connection guard would admit.
+    idle = [httpx.Client(timeout=20) for _ in range(base.api.max_concurrent_requests + 3)]
+    try:
+        with loopback_server(app, **kwargs) as url:
+            for connection in idle:  # each keeps its connection open after the answer
+                assert connection.get(f"{url}/health").status_code == 200
+            threads = [
+                threading.Thread(
+                    target=lambda: held.append(
+                        httpx.post(f"{url}/v1/ocr", json=payload(settings, uri()), timeout=20)
+                    )
+                )
+                for _ in range(limit)
+            ]
+            for thread in threads:
+                thread.start()
+            deadline = time.monotonic() + 10
+            while service.capacity()["requests_active"] < limit and time.monotonic() < deadline:
+                time.sleep(0.01)
+            health = httpx.get(f"{url}/health")
+            ready = httpx.get(f"{url}/ready")
+            busy = httpx.post(f"{url}/v1/ocr", json=payload(settings, uri()))
+            backend.gate.set()
+            for thread in threads:
+                thread.join(timeout=20)
+    finally:
+        for connection in idle:
+            connection.close()
+    assert health.status_code == 200 and health.json()["status"] == "ok"
+    assert ready.status_code == 200 and ready.json()["saturated"] is True
+    assert busy.status_code == 503 and busy.json() == {"error": {"code": "service_busy"}}
+    assert [response.status_code for response in held] == [200] * limit
 
 
 def test_the_launcher_loads_the_profile_and_serves_it(monkeypatch: pytest.MonkeyPatch) -> None:

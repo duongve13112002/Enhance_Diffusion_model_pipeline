@@ -14,7 +14,8 @@ import struct
 from typing import Any, BinaryIO, Final
 
 VERSION: Final = "ocr-worker-1"
-# Protocol-bound: the 4-byte length prefix bounds a frame below 4 GiB; a profile chooses
+# Protocol-bound parser memory bound, not the wire limit (the 4-byte length prefix alone allows
+# just under 4 GiB): one frame is held in memory whole while it is parsed, so a profile chooses
 # the actual limit, which may not exceed this.
 MAX_FRAME_BYTES: Final = 512 * 1024 * 1024
 MAX_GENERATION: Final = 2**63 - 1

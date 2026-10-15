@@ -98,6 +98,10 @@ Record the environment path, interpreter identity, dependency command, effective
 
 Claude VLM roles use `anthropic==1.12.1`, pinned beside google-genai in `requirements-editor.txt` (the existing cloud/editor dependency profile). Attempt 1 used the PM-installed canonical environment read-only; no installation or compatibility lock was produced. SDK behavior was checked against installed source, and CPU doubles remain distinct from live provider acceptance. See [N070](note/N070-claude-provider-implementation.md).
 
+## R3 OCR reader venvs (decisions 363, 364)
+
+The OCR readers run in two separate project-local venvs, `.venv-ocr-surya` (`requirements-ocr-surya.txt`, Surya 0.17.1, transformers 4.57.6) and `.venv-ocr-paddle` (`requirements-ocr-paddle.txt`, PaddleOCR-VL 1.6), because their pins conflict with each other and with the root `.venv`. Install the platform Torch profile first (Torch 2.14.0 `+cu130` from the PyTorch index), then the requirements file, whose closure is the pip freeze of the tested environment. Worker scripts import neither `image_correction`, FastAPI nor Pydantic. The front resolves the venv interpreter and refuses one that resolves (links, junctions, case) into `.venv`, `models`, `.cache`, `.tmp`, `runs` or `.secrets`. Nothing was installed by the O5 fix round; GPU qualification of the installed set was O4 (8 GB, Windows).
+
 ## R3 SQLite driver wheels (decisions 176b/177)
 
 The base runtime `requirements.txt` pins `pysqlite3==0.6.1` for CPython 3.12 on Windows AMD64 and Linux x86_64. Other platforms receive no guessed wheel or fallback: a profile selecting an unavailable driver fails setup. `requirements-dev.txt` includes the base requirements; Ubuntu/Windows CPU CI therefore installs pysqlite3 and the parametrized driver tests exercise both it and stdlib.

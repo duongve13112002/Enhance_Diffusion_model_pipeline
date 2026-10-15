@@ -9,7 +9,11 @@ from __future__ import annotations
 
 import asyncio
 import io
+import os
+import signal
+import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any, cast
 
@@ -395,6 +399,206 @@ def test_gpu_workers_require_the_lease_manager_and_cpu_workers_refuse_one(
             lease_manager=cast(Any, RecordingManager([])),
             base_environment={},
         )
+
+
+def refuse_successors(supervisor: sup.OcrSupervisor) -> None:
+    """Workers started from now on (a slot's successor) refuse their start."""
+    for child in supervisor._children.values():
+        child.spec.config["settings"]["mode"] = "refuse_start"
+
+
+def test_every_slot_retired_fails_the_instance_by_name_and_returns_the_lease(
+    tmp_path: Path, mode: Any, cuda_free: None
+) -> None:
+    mode("crash")
+
+    async def scenario() -> None:
+        manager = RecordingManager([])
+        supervisor = gpu_supervisor(tmp_path, manager)
+        await supervisor.start()
+        refuse_successors(supervisor)
+        # The second request waits for the only slot; it must be refused, not time out.
+        outcomes = await asyncio.wait_for(
+            asyncio.gather(run_one(supervisor), run_one(supervisor), return_exceptions=True), 20.0
+        )
+        codes = sorted(cast(OcrError, outcome).code for outcome in outcomes)
+        assert codes == ["reader_failed", "worker_protocol_error"]
+        snapshot = supervisor.snapshot()
+        assert (snapshot["state"], snapshot["failure"]) == ("failed", "reader_failed")
+        assert not supervisor.started and not snapshot["lease_held"]
+        assert manager.events == ["acquire", "release"]
+        for call in (run_one(supervisor), supervisor.start()):
+            with pytest.raises(OcrError) as caught:
+                await asyncio.wait_for(call, 5.0)
+            assert caught.value.code == "reader_failed"
+        await supervisor.stop()
+
+    asyncio.run(scenario())
+
+
+def test_a_lease_that_will_not_release_when_every_slot_is_retired_is_cleanup_failed(
+    tmp_path: Path, mode: Any, cuda_free: None
+) -> None:
+    mode("crash")
+
+    async def scenario() -> None:
+        manager = RecordingManager([])
+        supervisor = gpu_supervisor(tmp_path, manager)
+        await supervisor.start()
+        refuse_successors(supervisor)
+        lease = supervisor._lease
+        assert lease is not None
+
+        def refuse() -> None:
+            raise sup.GpuLeaseError("scripted")
+
+        lease.release = refuse  # type: ignore[method-assign]
+        with pytest.raises(OcrError):
+            await run_one(supervisor)
+        assert supervisor.snapshot()["failure"] == "cleanup_failed"
+
+    asyncio.run(scenario())
+
+
+def test_a_cuda_worker_killed_inside_a_batch_at_stop_is_not_a_failed_cleanup(
+    tmp_path: Path, mode: Any, cuda_free: None
+) -> None:
+    mode("hang")
+
+    async def scenario() -> None:
+        pids: list[int | None] = []
+        manager = RecordingManager(pids)
+        supervisor = gpu_supervisor(tmp_path, manager)
+        await supervisor.start()
+        pids.extend(child.worker_pid for child in supervisor._children.values())
+        pending = asyncio.ensure_future(run_one(supervisor, timeout=60.0))
+        while not supervisor.snapshot()["slots_busy"]:
+            await asyncio.sleep(0.05)
+        evidence = await supervisor.stop()  # no cleanup_failed: process exit is the proof
+        release = evidence.releases[0]
+        assert release.exited and not release.reported
+        assert manager.events == ["acquire", "release"]
+        with pytest.raises(OcrError):
+            await pending
+        assert not any(sup.process_alive(pid) for pid in pids if pid is not None)
+
+    asyncio.run(scenario())
+
+
+def test_a_worker_that_answered_shutdown_with_a_nonzero_figure_still_fails_the_check(
+    tmp_path: Path, mode: Any, cuda_free: None
+) -> None:
+    mode("leak")
+
+    async def scenario() -> None:
+        supervisor = gpu_supervisor(tmp_path, RecordingManager([]))
+        await supervisor.start()
+        child = supervisor._children[0]
+        real = child.close
+
+        def reported(timeout: float) -> sup.Release:
+            release = real(timeout)
+            assert release.reported and release.allocator_bytes == 4096
+            return release
+
+        child.close = reported  # type: ignore[method-assign]
+        with pytest.raises(OcrError) as caught:
+            await supervisor.stop()
+        assert caught.value.code == "cleanup_failed"
+
+    asyncio.run(scenario())
+
+
+def test_a_hard_killed_front_does_not_leave_a_busy_worker_behind(tmp_path: Path) -> None:
+    probe = ROOT / "tests" / "support" / "ocr_front_probe.py"
+    front = subprocess.Popen(
+        [sys.executable, "-B", str(probe), str(tmp_path)],
+        stdout=subprocess.PIPE,
+        text=True,
+        env={**os.environ, "PYTHONPATH": str(ROOT / "src"), "PYTHONDONTWRITEBYTECODE": "1"},
+    )
+    worker: int | None = None
+    try:
+        assert front.stdout is not None
+        line = front.stdout.readline()
+        assert line.startswith("WORKER "), line
+        worker = int(line.split()[1])
+        assert sup.process_alive(worker)
+        front.kill()  # no shutdown frame, no cleanup: the operating system must end the worker
+        front.wait(timeout=30)
+        deadline = time.monotonic() + 20.0
+        while sup.process_alive(worker) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert not sup.process_alive(worker)
+    finally:
+        if front.poll() is None:
+            front.kill()
+            front.wait(timeout=30)
+        if worker is not None and sup.process_alive(worker):
+            os.kill(worker, signal.SIGTERM)  # a failed assertion must not leave the worker
+
+
+def test_the_worker_is_inside_the_job_of_its_front_on_windows(tmp_path: Path, mode: Any) -> None:
+    if sys.platform != "win32":
+        pytest.skip("Job objects exist on Windows only")
+
+    async def scenario() -> None:
+        supervisor = make(tmp_path)
+        await supervisor.start()
+        child = supervisor._children[0]
+        assert child._job is not None and child.worker_pid in child._job.process_ids()
+        await supervisor.stop()
+        assert child._job is None  # closed after the reap
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("area", [".venv", "models", "runs", ".secrets", ".cache", ".tmp"])
+def test_a_resolved_venv_inside_a_writable_or_evidence_area_is_refused(
+    tmp_path: Path, area: str
+) -> None:
+    from image_correction.ocr_settings import check_resolved_venv
+
+    with pytest.raises(ValueError):
+        check_resolved_venv(tmp_path, tmp_path / area / "reader")
+    check_resolved_venv(tmp_path, tmp_path / "ocr-venvs" / "surya")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the filesystem is case-insensitive on Windows only")
+@pytest.mark.parametrize("area", [".VENV", "Models", "RUNS", ".Secrets"])
+def test_the_forbidden_venv_areas_are_matched_with_the_filesystem_case_rule(
+    tmp_path: Path, area: str
+) -> None:
+    from image_correction.ocr_settings import check_resolved_venv
+
+    with pytest.raises(ValueError):
+        check_resolved_venv(tmp_path, tmp_path / area / "reader")
+
+
+def test_a_venv_link_into_a_forbidden_area_is_setup_refused_before_anything_starts(
+    tmp_path: Path, mode: Any
+) -> None:
+    target = tmp_path / "runs" / "venv"
+    target.mkdir(parents=True)
+    link = tmp_path / "ocr-venvs" / "surya"
+    link.parent.mkdir()
+    try:
+        if os.name == "nt":
+            subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], check=True)
+        else:
+            link.symlink_to(target, target_is_directory=True)
+    except (OSError, subprocess.CalledProcessError):
+        pytest.skip("links are unavailable here")
+
+    async def scenario() -> None:
+        settings = cpu_profile(venv_path="ocr-venvs/surya")
+        supervisor = make(tmp_path, settings)
+        with pytest.raises(OcrError) as caught:
+            await supervisor.start()
+        assert caught.value.code == "setup_refused"
+        assert supervisor.snapshot()["slots_ready"] == 0
+
+    asyncio.run(scenario())
 
 
 def test_worker_specs_follow_the_profile_topology() -> None:

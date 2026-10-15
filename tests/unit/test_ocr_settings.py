@@ -203,6 +203,11 @@ def test_deadlines_must_nest(changes: dict[str, Any]) -> None:
         {"venv_path": "/abs/venv"},
         {"venv_path": ".venv"},
         {"venv_path": "./models/venv"},
+        {"venv_path": ".VENV"},
+        {"venv_path": ".Venv/ocr"},
+        {"venv_path": "MODELS/ocr-venv"},
+        {"venv_path": "Runs/x"},
+        {"venv_path": ".Secrets/x"},
     ],
 )
 def test_paths_stay_project_local_and_in_their_directory(changes: dict[str, Any]) -> None:
@@ -262,6 +267,14 @@ def test_cpu_resource_refusals(changes: dict[str, Any]) -> None:
 )
 def test_gpu_resource_refusals(changes: dict[str, Any]) -> None:
     refused("ocr-surya-dev-8gb", **changes)
+
+
+def test_an_exclusive_gpu_share_is_refused_by_name_because_the_lease_is_per_load() -> None:
+    with pytest.raises(ValidationError, match="time_shared only"):
+        build("ocr-surya-dev-8gb", resources__share="exclusive")
+    assert build("ocr-surya-dev-8gb").resources.share == "time_shared"
+    assert build("ocr-surya-h200").resources.share == "time_shared"
+    assert build("ocr").resources.share == "exclusive"  # the CPU reader holds no GPU
 
 
 def test_capabilities_name_exactly_what_the_front_can_honour() -> None:

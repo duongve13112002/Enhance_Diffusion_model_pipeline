@@ -192,3 +192,52 @@ def test_cuda_release_report_still_reports_a_real_leak(
     monkeypatch.setitem(sys.modules, "torch", fake)
     report = core.release_report(init(device="cuda", gpu_id=0, cap_bytes=1))
     assert report["allocator_bytes"] == 5
+
+
+def _fake_libc(monkeypatch: pytest.MonkeyPatch, result: int, calls: list[tuple[int, ...]]) -> None:
+    import ctypes
+    import signal
+
+    def prctl(*args: int) -> int:
+        calls.append(args)
+        return result
+
+    libc = SimpleNamespace(prctl=prctl)
+    monkeypatch.setattr(ctypes, "CDLL", lambda *args, **kwargs: libc)
+    monkeypatch.setattr(signal, "SIGKILL", 9, raising=False)
+
+
+def test_die_with_parent_arms_the_parent_death_signal_on_linux(
+    core: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[tuple[int, ...]] = []
+    _fake_libc(monkeypatch, 0, calls)
+    monkeypatch.setattr(core, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(core.os, "getppid", lambda: 4242)
+    core.die_with_parent(4242)
+    assert calls == [(1, 9, 0, 0, 0)]  # PR_SET_PDEATHSIG, SIGKILL
+
+
+@pytest.mark.parametrize(("result", "parent"), [(-1, 4242), (0, 1)])
+def test_die_with_parent_refuses_a_failed_prctl_or_an_already_gone_parent(
+    core: Any, monkeypatch: pytest.MonkeyPatch, result: int, parent: int
+) -> None:
+    _fake_libc(monkeypatch, result, [])
+    monkeypatch.setattr(core, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(core.os, "getppid", lambda: parent)
+    with pytest.raises(core.WorkerFailure) as caught:
+        core.die_with_parent(4242)
+    assert caught.value.code == "setup_refused"
+
+
+def test_die_with_parent_is_left_to_the_job_object_off_linux(
+    core: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import ctypes
+
+    def refuse(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("libc must not be touched off Linux")
+
+    monkeypatch.setattr(ctypes, "CDLL", refuse)
+    monkeypatch.setattr(core, "sys", SimpleNamespace(platform="win32"))
+    core.die_with_parent(1)

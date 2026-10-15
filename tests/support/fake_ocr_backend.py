@@ -90,6 +90,7 @@ class FakeBackend:
         self.run_error: Exception | None = None
         self.wrong_count = False
         self.stranded = 0
+        self.failure: str | None = None
         self.starts = 0
         self.stops = 0
         self.batches: list[int] = []
@@ -101,7 +102,11 @@ class FakeBackend:
         return self._started
 
     def snapshot(self) -> dict[str, Any]:
-        return {"slots_busy": self.active, "stranded_processes": self.stranded}
+        return {
+            "slots_busy": self.active,
+            "stranded_processes": self.stranded,
+            "failure": self.failure,
+        }
 
     async def start(self, *, deadline: float | None = None) -> None:
         if self.start_error is not None:

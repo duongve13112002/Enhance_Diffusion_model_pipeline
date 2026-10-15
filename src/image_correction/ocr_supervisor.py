@@ -40,8 +40,9 @@ from .ocr_contracts import OcrError
 from .ocr_environment import child_environment, venv_python
 from .ocr_identity import ReaderIdentity
 from .ocr_image import PreparedImage
-from .ocr_settings import OcrSettings
+from .ocr_settings import OcrSettings, check_resolved_venv
 from .paths import ProjectPaths
+from .sam3_process_ownership import ProcessOwnershipError, WindowsJob
 
 # Safety-bound: how much of a child's standard error is kept for diagnostics.
 STDERR_TAIL_BYTES: Final = 8192
@@ -114,9 +115,17 @@ class WorkerSpec:
 
 @dataclass(slots=True)
 class Release:
+    """Evidence of one child's release; ``reported`` says the worker itself answered.
+
+    A child that was killed (inside a batch, past a deadline, or deaf to ``shutdown``) cannot
+    report an allocator: the proven exit is its release, which the OS completes (``reported``
+    stays false, the byte figures are -1). A reported figure is always checked.
+    """
+
     allocator_bytes: int
     reserved_bytes: int
     exited: bool
+    reported: bool = False
 
 
 class WorkerChild:
@@ -144,20 +153,46 @@ class WorkerChild:
         self.worker_pid: int | None = None
         self.report: dict[str, Any] = {}
         creation = 0
+        # Windows: a kill-on-close Job owned by this front takes the whole worker tree (the venv
+        # launcher spawns the interpreter) down with the front, so a crashed front cannot leave
+        # a worker holding VRAM after the host lease is gone. Linux: the worker itself asks for
+        # SIGKILL on parent death (``ocr_worker_core.die_with_parent``), given our pid below.
+        self._job: WindowsJob | None = None
         if sys.platform == "win32":
             creation = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
-        self.process = subprocess.Popen(
-            [*argv, str(generation), str(frame_limit)],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            env=dict(environment),
-            cwd=cwd,
-            creationflags=creation,
-            start_new_session=sys.platform != "win32",
-            pass_fds=tuple(pass_fds) if sys.platform != "win32" else (),
-            close_fds=True,
-        )
+            try:
+                self._job = WindowsJob()
+            except ProcessOwnershipError:
+                raise OcrError("setup_refused") from None
+        try:
+            self.process = subprocess.Popen(
+                [*argv, str(generation), str(frame_limit), str(os.getpid())],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                env=dict(environment),
+                cwd=cwd,
+                creationflags=creation,
+                start_new_session=sys.platform != "win32",
+                pass_fds=tuple(pass_fds) if sys.platform != "win32" else (),
+                close_fds=True,
+            )
+        except BaseException:
+            self._close_job()
+            raise
+        if self._job is not None:
+            try:
+                self._job.assign(self.process.pid)
+            except ProcessOwnershipError:
+                kill_tree(self.process)
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    self.process.wait(timeout=_REAP_SECONDS)
+                for stream in (self.process.stdin, self.process.stdout, self.process.stderr):
+                    if stream is not None:
+                        with contextlib.suppress(OSError, ValueError):
+                            stream.close()
+                self._close_job()
+                raise OcrError("setup_refused") from None
         assert self.process.stdout is not None and self.process.stderr is not None
         self._reader = threading.Thread(
             target=self._pump_frames, args=(self.process.stdout,), daemon=True
@@ -167,6 +202,22 @@ class WorkerChild:
         )
         self._reader.start()
         self._drain.start()
+
+    def _close_job(self) -> None:
+        """Close the ownership Job (this kills anything still inside it)."""
+        job, self._job = self._job, None
+        if job is not None:
+            with contextlib.suppress(ProcessOwnershipError):
+                job.close()
+
+    def _owned_by_job(self, pid: int) -> bool:
+        """Whether the reported worker pid sits inside the Job (always true without one)."""
+        if self._job is None:
+            return True
+        try:
+            return pid in self._job.process_ids()
+        except ProcessOwnershipError:
+            return False
 
     def _pump_frames(self, stream: BinaryIO) -> None:
         try:
@@ -246,6 +297,10 @@ class WorkerChild:
         if type(pid) is not int or pid < 1:
             raise OcrError("worker_protocol_error")
         self.worker_pid, self.report = pid, report
+        # The launcher may have started the interpreter before the Job existed: such a worker
+        # would outlive a crashed front, so it is refused rather than trusted.
+        if not self._owned_by_job(pid):
+            raise OcrError("worker_protocol_error")
 
     def run(self, batch: int, items: list[dict[str, Any]], timeout: float) -> list[Any]:
         timer = self._watchdog(timeout)
@@ -263,10 +318,13 @@ class WorkerChild:
         """Ask for a clean shutdown; kill after the deadline. Always ends reaped or stranded."""
         timer = self._watchdog(timeout)
         allocator = reserved = -1
+        reported = False
         try:
             if self.process.poll() is None:
                 self._send("shutdown")
                 _, payload = self._receive(frozenset({"closed"}))
+                # The worker answered: its figures are evidence, even if malformed (-1 fails).
+                reported = True
                 release = payload["release"]
                 if isinstance(release, dict) and set(release) == {
                     "allocator_bytes",
@@ -280,14 +338,14 @@ class WorkerChild:
         finally:
             timer.cancel()
         exited = self.reap()
-        return Release(allocator, reserved, exited)
+        return Release(allocator, reserved, exited, reported)
 
     def kill(self) -> bool:
         return self.reap()
 
     def kill_release(self, _timeout: float) -> Release:
         """Release evidence of a killed child: no allocator report exists, only the exit."""
-        return Release(-1, -1, self.reap())
+        return Release(-1, -1, self.reap(), False)
 
     def reap(self) -> bool:
         """Kill whatever remains, wait for the exit, and prove the worker pid is gone."""
@@ -307,6 +365,8 @@ class WorkerChild:
             if stream is not None:
                 with contextlib.suppress(OSError, ValueError):
                     stream.close()
+        # Exit is proven: closing the Job now also takes any straggler of the tree with it.
+        self._close_job()
         return True
 
 
@@ -396,6 +456,8 @@ class OcrSupervisor:
         self._busy_slots: set[int] = set()
         self._retired = 0
         self._restarts = 0
+        # Sticky code once every slot is retired: the instance cannot serve and says so by name.
+        self._failure: str | None = None
 
     @property
     def started(self) -> bool:
@@ -403,8 +465,15 @@ class OcrSupervisor:
 
     def snapshot(self) -> dict[str, Any]:
         total = self._settings.resources.worker_count
+        if self._stranded:
+            state = "stranded"
+        elif self._failure is not None:
+            state = "failed"
+        else:
+            state = "ready" if self._started else "idle"
         return {
-            "state": "stranded" if self._stranded else ("ready" if self._started else "idle"),
+            "state": state,
+            "failure": self._failure,
             "slots_total": total,
             "slots_ready": len(self._children),
             "slots_busy": len(self._busy_slots),
@@ -418,6 +487,8 @@ class OcrSupervisor:
         async with self._lock:
             if self._started:
                 return
+            if self._failure is not None:
+                raise OcrError(self._failure)
             if self._stranded:
                 raise OcrError("cleanup_failed")
             try:
@@ -432,6 +503,10 @@ class OcrSupervisor:
         weights = self._paths.resolve(local.weights_path, approved_directories={"models"})
         verified = await asyncio.to_thread(self._verify, weights, settings.identity)
         venv = self._paths.resolve(local.venv_path, approved_directories=None)
+        try:
+            check_resolved_venv(self._paths.root, venv)
+        except ValueError:
+            raise OcrError("setup_refused") from None
         python = venv_python(venv) if self._interpreter is None else self._interpreter
         cache = self._paths.resolve(local.cache_path, approved_directories={".cache"})
         temp = self._paths.resolve(local.temp_path, approved_directories={".tmp"})
@@ -457,9 +532,12 @@ class OcrSupervisor:
         script = self._script or Path(__file__).with_name(_SCRIPTS[settings.reader])
         argv = [str(python), *WORKER_FLAGS, str(script)]
         self._launch = (argv, environment, temp, tuple(pass_fds))
-        children = [self._spawn(spec) for spec in worker_specs(settings, verified.components)]
-        # Register before the handshake so a failed start still reaps every child.
-        self._children = {child.spec.slot: child for child in children}
+        self._retired = 0
+        self._drain_idle()
+        # Register each child as it is spawned so a failed start still reaps every child.
+        for spec in worker_specs(settings, verified.components):
+            self._children[spec.slot] = self._spawn(spec)
+        children = list(self._children.values())
         await asyncio.gather(
             *(
                 asyncio.to_thread(child.handshake, settings.worker_start_timeout_seconds)
@@ -475,11 +553,16 @@ class OcrSupervisor:
     ) -> list[Any]:
         """Run one batch on the first idle slot; a failed slot is killed and retired."""
         if not self._started:
-            raise OcrError("service_closed")
+            raise OcrError(self._failure or "service_closed")
         try:
             slot = await asyncio.wait_for(self._idle.get(), timeout=wait_seconds)
         except TimeoutError:
             raise OcrError("request_timeout") from None
+        if slot < 0:
+            # Every slot is gone (or the instance stopped): pass the wake-up on to the next
+            # waiter and refuse by name instead of hanging until the deadline.
+            self._idle.put_nowait(slot)
+            raise OcrError(self._failure or "service_closed")
         child = self._children.get(slot)
         if child is None:
             raise OcrError("service_closed")
@@ -526,7 +609,11 @@ class OcrSupervisor:
             if not self._started or self._stranded or self._launch is None:
                 self._retired += 1
                 return
-            successor = self._spawn(child.spec)
+            try:
+                successor = self._spawn(child.spec)
+            except (OcrError, OSError):
+                self._retire_slot_locked()
+                return
             self._children[slot] = successor
             try:
                 await asyncio.to_thread(
@@ -534,12 +621,38 @@ class OcrSupervisor:
                 )
             except OcrError:
                 self._children.pop(slot, None)
-                self._retired += 1
                 if not await asyncio.to_thread(successor.kill):
                     self._stranded.append(successor)
+                self._retire_slot_locked()
                 return
             self._restarts += 1
             self._idle.put_nowait(slot)
+
+    def _retire_slot_locked(self) -> None:
+        """Count a slot that cannot be restored; with none left the instance gives up cleanly.
+
+        No slot means nothing can ever serve: the lease goes back at once (every child is
+        reaped here, or the strand keeps it), the instance reports ``failed`` and every request
+        is refused by name; queued waiters are woken instead of running into their deadline.
+        """
+        self._retired += 1
+        if self._retired < self._settings.resources.worker_count or self._stranded:
+            return
+        self._started = False
+        self._launch = None
+        self._failure = "reader_failed"
+        self._drain_idle()
+        self._idle.put_nowait(-1)
+        lease, self._lease = self._lease, None
+        if lease is not None:
+            try:
+                lease.release()
+            except GpuLeaseError:
+                self._failure = "cleanup_failed"
+
+    def _drain_idle(self) -> None:
+        while not self._idle.empty():
+            self._idle.get_nowait()
 
     def _spawn(self, spec: WorkerSpec) -> WorkerChild:
         assert self._launch is not None
@@ -565,8 +678,8 @@ class OcrSupervisor:
         self._children = {}
         self._started = False
         self._launch = None
-        while not self._idle.empty():
-            self._idle.get_nowait()
+        self._drain_idle()
+        self._idle.put_nowait(-1)  # wakes any waiter for a slot; the next start drains it
         timeout = self._settings.worker_close_timeout_seconds
         # A child inside a batch cannot answer a shutdown frame: it is killed, not closed.
         evidence.releases = list(
@@ -594,13 +707,15 @@ class OcrSupervisor:
                 self._lease = None
         elif self._lease is not None:
             evidence.lease_released = False
-        # A child that never finished its handshake owns no resident model and cannot report an
-        # allocator: its proven exit is the release (otherwise a refused start, for example
-        # resource_unavailable, would surface as cleanup_failed and strand the service).
+        # Only a worker that answered ``shutdown`` has an allocator figure to check. A child that
+        # never finished its handshake (a refused start such as resource_unavailable) or was
+        # killed (inside a batch, past a deadline) holds no resident model once its exit is
+        # proven, which is the ``process_exit`` release proof; checking its absent figure
+        # (-1) would turn a clean stop into cleanup_failed and strand the service.
         if self._stranded or any(
             release.allocator_bytes != 0 or release.reserved_bytes < 0
-            for child, release in zip(children, evidence.releases, strict=True)
-            if self._settings.resources.device == "cuda" and child.worker_pid is not None
+            for release in evidence.releases
+            if self._settings.resources.device == "cuda" and release.reported
         ):
             raise OcrError("cleanup_failed")
         return evidence

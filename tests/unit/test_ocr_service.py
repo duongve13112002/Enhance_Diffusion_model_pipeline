@@ -212,6 +212,56 @@ async def test_a_stranded_reader_makes_the_service_not_ready() -> None:
     await service.close()
 
 
+async def test_a_stranded_reader_refuses_new_work_by_name_instead_of_queueing_it() -> None:
+    service, backend = vlm_service()
+    backend.stranded = 1
+    assert await code_of(service.read([uri()])) == "cleanup_failed"
+    assert backend.starts == 0 and service.capacity()["queue_depth"] == 0
+    await service.close()
+
+
+async def test_a_backend_that_gave_up_fails_the_service_by_the_backend_code() -> None:
+    service, backend = vlm_service()
+    assert service.ready
+    backend.failure = "reader_failed"
+    assert service.state == "failed" and not service.ready
+    assert service.snapshot()["fault_code"] == "reader_failed"
+    assert await code_of(service.read([uri()])) == "reader_failed"
+    assert backend.starts == 0
+    await service.close()
+
+
+async def test_capacity_counts_requests_the_boundary_admitted_before_their_body_parsed() -> None:
+    service, _ = vlm_service()
+    limit = service.settings.api.max_concurrent_requests
+    service.bind_boundary_load(lambda: limit)
+    capacity = service.capacity()
+    assert capacity["requests_active"] == limit and capacity["requests_free"] == 0
+    assert capacity["saturated"] is True
+    await service.close()
+
+
+async def test_close_during_an_on_demand_load_is_bounded_by_the_cleanup_timeout() -> None:
+    base = settings_for(VLM)
+    settings = base.model_copy(
+        update={"api": base.api.model_copy(update={"cleanup_timeout_seconds": 0.2})}
+    )
+
+    class SlowStart(FakeBackend):
+        async def start(self, *, deadline: float | None = None) -> None:
+            await asyncio.sleep(30)
+
+    backend = SlowStart(settings)
+    service = OcrService(settings, backend)
+    reading = asyncio.create_task(service.read([uri()]))
+    await until(lambda: service.capacity()["loading"])
+    started = asyncio.get_running_loop().time()
+    await asyncio.wait_for(service.close(), 5.0)
+    assert asyncio.get_running_loop().time() - started < 3.0
+    assert await code_of(reading) in {"service_closed", "request_timeout"}
+    assert service.state == "closed" and service.fault_code is None
+
+
 async def test_drain_stops_admission_and_finishes_queued_work() -> None:
     service, backend = vlm_service()
     backend.gate = asyncio.Event()

@@ -10367,7 +10367,15 @@ def resolve_runtime_settings(
                 raise ConfigurationError("OCR weights must resolve inside models/ocr")
         # The reader venv is a project-root sibling of .venv, outside the artifact directories.
         if settings.ocr.venv_path is not None:
-            project_paths.resolve(settings.ocr.venv_path, approved_directories=None)
+            from .ocr_settings import check_resolved_venv  # ocr_settings imports this module
+
+            try:
+                check_resolved_venv(
+                    project_paths.root,
+                    project_paths.resolve(settings.ocr.venv_path, approved_directories=None),
+                )
+            except ValueError as error:
+                raise ConfigurationError(str(error)) from None
     # Reparse durable field values: model_construct and model_copy(update=...) bypass
     # Pydantic validators and cannot grant the temporary credential mode.
     if settings.loopback_test_security is not None:
