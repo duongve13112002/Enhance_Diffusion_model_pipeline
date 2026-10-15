@@ -1530,6 +1530,16 @@
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
   },
   {
+    "file": "knowledge_name_match.py",
+    "function": "concept_name_keys",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(evidence_document, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
     "file": "knowledge_production.py",
     "function": "_require_current_selection",
     "parser": "loads_bounded",
