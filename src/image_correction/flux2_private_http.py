@@ -189,6 +189,13 @@ IMPLEMENTATION_FILES = (
     "qwen_client.py",
     "resources.py",
     "resource_envelope.py",
+    # R3-SERVICE-RESOURCES B1: the shared resource block, its admission and the embedding
+    # resource rules config.py now imports, with the modules they pull in.
+    "embedding_resources.py",
+    "resource_admission.py",
+    "resource_settings.py",
+    "service_signals.py",
+    "store_instance.py",
     "sam3_process_ownership.py",
     "paths.py",
     "safe_artifact_io.py",

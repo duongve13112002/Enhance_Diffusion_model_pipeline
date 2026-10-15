@@ -75,7 +75,7 @@ Read-site column: the first two sites the scanner found (kind in brackets). "Def
 | `config.ExecutionSettings.resource_residency` | src/image_correction/config.py:5496 | src/image_correction/config.py:5517 (validator) |
 | `config.ExecutionSettings.save_artifacts` | src/image_correction/config.py:5502 | src/image_correction/config.py:9144 (validator); src/image_correction/correction_runtime.py:2122 (hop) |
 | `config.KnowledgeEmbeddingSettings.allow_download` | src/image_correction/config.py:4610 | src/image_correction/config.py:4680 (validator); src/image_correction/config.py:4731 (validator) |
-| `config.KnowledgeEmbeddingSettings.unload_when_idle` | src/image_correction/config.py:4626 | src/image_correction/config.py:4695 (validator); src/image_correction/config.py:4731 (validator) |
+| `config.KnowledgeSettings.embedding_service` | src/image_correction/config.py:5399 | src/image_correction/config.py:5426 (validator); src/image_correction/config.py:5484 (config-internal) |
 | `config.LocalEditorSettings.allow_warm_pool` | src/image_correction/config.py:2305 | src/image_correction/config.py:2697 (config-internal); src/image_correction/config.py:2702 (config-internal) |
 | `config.LocalEditorSettings.flux_reference_ceiling` | src/image_correction/config.py:2265 | src/image_correction/config.py:2786 (validator); src/image_correction/config.py:2801 (validator) |
 | `config.RequirementPlannerSettings.provider` | src/image_correction/config.py:4343 | src/image_correction/config.py:8709 (validator) |

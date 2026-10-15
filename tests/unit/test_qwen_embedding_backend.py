@@ -18,10 +18,24 @@ from image_correction.qwen_embedding_backend import (
 )
 from image_correction.resource_envelope import DeviceMemory, HostMemory, ResourceInventory
 from tests.support.precision import configured_cudnn, precision_backends
+from tests.support.resource_profiles import embedding_resource_block
 
 
-def _settings(root: Path, **overrides: object) -> ManagedEmbeddingSettings:
+def _settings(
+    root: Path,
+    *,
+    gpus: tuple[int, ...] = (),
+    vram: int = 4_000_000_000,
+    reserve: int = 0,
+    max_ram_bytes: int = 4_000_000_000,
+    cpu_threads: int = 2,
+    **overrides: object,
+) -> ManagedEmbeddingSettings:
+    """No ``gpus`` builds the CPU slot."""
     values: dict[str, object] = {
+        "resources": embedding_resource_block(
+            gpus, vram=vram, ram=max_ram_bytes, reserve=reserve, cpu_threads=cpu_threads
+        ),
         "allow_tf32": False,
         "provider": "managed_local",
         "model": "Qwen/Qwen3-Embedding-0.6B",
@@ -31,11 +45,9 @@ def _settings(root: Path, **overrides: object) -> ManagedEmbeddingSettings:
         "allow_download": False,
         "dimensions": 32,
         "instruction": "Retrieve relevant image-correction evidence.",
-        "device_ids": ("cpu",),
         "dtype": "float32",
         "attention_implementation": "eager",
         "max_length_tokens": 128,
-        "worker_count": 1,
         "max_batch_inputs": 8,
         "max_concurrent_requests": 4,
         "max_queue_requests": 4,
@@ -45,14 +57,10 @@ def _settings(root: Path, **overrides: object) -> ManagedEmbeddingSettings:
         "close_timeout_seconds": 2.0,
         "backend_close_timeout_seconds": 1.0,
         "batch_window_seconds": 0.0,
-        "idle_timeout_seconds": 0.0,
-        "max_ram_bytes": 4_000_000_000,
         "idle_ram_tolerance_bytes": 64_000_000,
-        "max_vram_bytes_per_worker": 0,
         "resource_probe_timeout_seconds": 0.25,
         "cache_path": root / ".cache/embedding-test",
         "temp_path": root / ".tmp/embedding-test",
-        "unload_when_idle": True,
     }
     values.update(overrides)
     return ManagedEmbeddingSettings.model_validate(values)
@@ -152,11 +160,16 @@ class _TrackedModel:
 
 
 class _ObservedCuda:
-    def __init__(self, events: list[str]) -> None:
+    def __init__(self, events: list[str], allocated: object = 0) -> None:
         self._events = events
+        self._allocated = allocated
 
     def synchronize(self, _device_id: int) -> None:
         self._events.append("synchronized")
+
+    def memory_allocated(self, _device_id: int) -> object:
+        self._events.append("allocator_probed")
+        return self._allocated
 
     @staticmethod
     def is_available() -> bool:
@@ -337,7 +350,55 @@ async def test_close_releases_model_before_clearing_cuda_cache(project_tmp: Path
     await backend.aclose()
 
     assert events.index("model_released") < events.index("cache_cleared")
-    assert events.index("cache_cleared") < events.index("host_released")
+    assert events.index("cache_cleared") < events.index("allocator_probed")
+    assert events.index("allocator_probed") < events.index("host_released")
+
+
+class _NoAllocatorProbeCuda(_ObservedCuda):
+    memory_allocated = None  # type: ignore[assignment]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "cuda_factory",
+    [
+        lambda events: _ObservedCuda(events, allocated=1),
+        lambda events: _ObservedCuda(events, allocated=True),
+        lambda events: _ObservedCuda(events, allocated=0.0),
+        lambda events: _NoAllocatorProbeCuda(events),
+    ],
+    ids=["leftover_bytes", "bool_answer", "float_answer", "probe_missing"],
+)
+async def test_close_fails_closed_unless_allocator_returns_to_zero(
+    project_tmp: Path,
+    cuda_factory: Any,
+) -> None:
+    events: list[str] = []
+    libraries = QwenEmbeddingLibraries(
+        torch=SimpleNamespace(  # type: ignore[arg-type]
+            backends=precision_backends(),
+            cuda=cuda_factory(events),
+            _C=_ObservedCore(events),
+        ),
+        auto_model=_ModelLoader,
+        auto_tokenizer=_TokenizerLoader,
+        transformers_version="5.17.0",
+        torch_version="2.14.0+cu130",
+    )
+    backend = backend_module._TransformersQwenEmbeddingBackend(
+        settings=_settings(project_tmp),
+        device=backend_module._DeviceSelection(torch_device="cuda:0", inventory_id=0),
+        libraries=libraries,
+        model=_TrackedModel(events),
+        tokenizer=object(),
+        host_memory_releaser=lambda: events.append("host_released"),
+    )
+
+    with pytest.raises(QwenEmbeddingBackendError) as caught:
+        await backend.aclose()
+
+    assert caught.value.code == "managed_embedding_cleanup_failed"
+    assert "allocator" in str(caught.value)
 
 
 @pytest.mark.asyncio
@@ -362,18 +423,14 @@ async def test_failed_model_evaluation_releases_partial_runtime_allocations(
             cuda=_ObservedCuda(events),
             _C=_ObservedCore(events),
             float16=object(),
+            set_num_threads=lambda _count: None,
         ),
         auto_model=FailingModelLoader,
         auto_tokenizer=_TokenizerLoader,
         transformers_version="5.17.0",
         torch_version="2.14.0+cu130",
     )
-    settings = _settings(
-        project_tmp,
-        device_ids=("CUDA0",),
-        dtype="float16",
-        max_vram_bytes_per_worker=4_000_000_000,
-    )
+    settings = _settings(project_tmp, gpus=(0,), dtype="float16", vram=4_000_000_000)
     factory = TransformersQwenEmbeddingBackendFactory(
         artifact_verifier=lambda _settings: settings.snapshot_path,
         library_loader=lambda: libraries,
@@ -429,19 +486,15 @@ async def test_cleanup_failure_still_shuts_down_owned_executor(project_tmp: Path
     [
         ({"max_ram_bytes": 1_000_000_000}, _inventory(), "managed_embedding_ram_unavailable"),
         (
-            {
-                "allow_tf32": False,
-                "device_ids": ("CUDA0",),
-                "dtype": "float16",
-                "max_vram_bytes_per_worker": 1_000_000_000,
-            },
+            {"allow_tf32": False, "gpus": (0,), "dtype": "float16", "vram": 1_000_000_000},
             _inventory(with_cuda=True),
             "managed_embedding_vram_unavailable",
         ),
         (
-            {"device_ids": ("cpu",), "max_vram_bytes_per_worker": 1},
-            _inventory(),
-            "managed_embedding_vram_invalid",
+            # Free memory must cover the budget plus the reserve (366), not the budget alone.
+            {"gpus": (0,), "dtype": "float16", "vram": 4_000_000_000, "reserve": 4_000_000_001},
+            _inventory(with_cuda=True, cuda_available=8_000_000_000),
+            "managed_embedding_vram_unavailable",
         ),
     ],
 )
@@ -471,6 +524,82 @@ async def test_factory_fails_before_optional_runtime_when_budget_is_unsafe(
         await factory(settings, device_id=settings.device_ids[0])
     assert caught.value.code == code
     assert loaded is False
+
+
+@pytest.mark.parametrize(
+    ("budget", "reserve", "free", "admitted"),
+    [
+        (4_000_000_000, 1_000_000_000, 5_000_000_000, True),
+        (4_000_000_000, 1_000_000_000, 4_999_999_999, False),
+        (4_000_000_000, 0, 4_000_000_000, True),
+        (4_000_000_000, 0, 3_999_999_999, False),
+        (6_000_000_000, 2_000_000_000, 8_000_000_001, True),
+    ],
+)
+def test_vram_admission_charges_budget_plus_reserve_at_the_exact_boundary(
+    project_tmp: Path, budget: int, reserve: int, free: int, admitted: bool
+) -> None:
+    settings = _settings(project_tmp, gpus=(0,), dtype="float16", vram=budget, reserve=reserve)
+    selection = backend_module._DeviceSelection(torch_device="cuda:0", inventory_id=0)
+    inventory = _inventory(with_cuda=True, cuda_available=free)
+    if admitted:
+        backend_module._admit_resources(settings, selection, inventory)
+        return
+    with pytest.raises(QwenEmbeddingBackendError) as caught:
+        backend_module._admit_resources(settings, selection, inventory)
+    assert caught.value.code == "managed_embedding_vram_unavailable"
+
+
+@pytest.mark.parametrize("gpu", [0, 3])
+def test_vram_budget_and_max_memory_follow_each_devices_own_budget(
+    project_tmp: Path, gpu: int
+) -> None:
+    resources = embedding_resource_block((0, 3), vram=2_000_000_000, ram=4_000_000_000)
+    resources["gpu_vram_budget_bytes"] = {0: 3_000_000_000, 3: 5_000_000_000}
+    settings = _settings(project_tmp)
+    settings = settings.model_copy(update={"resources": type(settings.resources)(**resources)})
+    selection = backend_module._DeviceSelection(torch_device=f"cuda:{gpu}", inventory_id=gpu)
+
+    assert backend_module._max_memory(settings, selection) == {
+        gpu: {0: 3_000_000_000, 3: 5_000_000_000}[gpu],
+        "cpu": 4_000_000_000,
+    }
+
+
+@pytest.mark.asyncio
+async def test_cpu_threads_from_resources_reach_the_runtime(project_tmp: Path) -> None:
+    calls: list[int] = []
+
+    class RecordingTorch:
+        """Real torch except that the process-wide thread count is recorded, not changed."""
+
+        def __getattr__(self, name: str) -> object:
+            return getattr(torch, name)
+
+        @staticmethod
+        def set_num_threads(count: int) -> None:
+            calls.append(count)
+
+    base = _libraries()
+    libraries = QwenEmbeddingLibraries(
+        torch=RecordingTorch(),  # type: ignore[arg-type]
+        auto_model=base.auto_model,
+        auto_tokenizer=base.auto_tokenizer,
+        transformers_version=base.transformers_version,
+        torch_version=base.torch_version,
+    )
+    settings = _settings(project_tmp, cpu_threads=7)
+    factory = TransformersQwenEmbeddingBackendFactory(
+        artifact_verifier=lambda _settings: settings.snapshot_path,
+        library_loader=lambda: libraries,
+        resource_probe=lambda _timeout, _include_gpus: _inventory(),
+        host_memory_releaser=lambda: None,
+    )
+
+    backend = await factory(settings, device_id="cpu")
+    await backend.aclose()
+
+    assert calls == [7]
 
 
 @pytest.mark.asyncio
@@ -515,5 +644,9 @@ async def test_factory_rejects_wrong_device_dimension_and_runtime_without_payloa
 @pytest.fixture(autouse=True)
 def explicit_cudnn_test_baseline():
     """Test-only legacy baseline; pristine production refusal has separate coverage."""
-    with configured_cudnn(torch, False):
-        yield
+    threads = torch.get_num_threads()  # the load path applies resources.cpu_threads globally
+    try:
+        with configured_cudnn(torch, False):
+            yield
+    finally:
+        torch.set_num_threads(threads)

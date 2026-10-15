@@ -135,7 +135,6 @@ def test_standalone_profile_validates_only_its_own_sections(project_root: Path) 
             "configs/external-qwen.example.yaml",
             "descriptor_connection_identity_mismatch",
         ),
-        ("embedding", "knowledge", "configs/external-knowledge.example.yaml", "own the managed"),
         ("correction", "segmentation", "configs/dev.yaml", "external endpoint bindings"),
     ],
 )
@@ -145,6 +144,19 @@ def test_standalone_profile_must_own_its_role(
     payload = _payload(project_root, EXAMPLES[kind])
     payload[section] = _payload(project_root, donor)[section]
     with pytest.raises(ValueError, match=match):
+        RuntimeSettings.model_validate(payload)
+
+
+def test_embedding_standalone_profile_must_own_a_managed_engine(project_root: Path) -> None:
+    payload = _payload(project_root, EXAMPLES["embedding"])
+    donor = _payload(project_root, "configs/external-knowledge.example.yaml")
+    payload["embedding"]["engine"] = donor["knowledge"]["embedding"]
+    with pytest.raises(ValueError, match="owns a managed_local binding"):
+        RuntimeSettings.model_validate(payload)
+    # The knowledge section is not part of an embedding profile any more (decision 364).
+    payload = _payload(project_root, EXAMPLES["embedding"])
+    payload["knowledge"] = donor["knowledge"]
+    with pytest.raises(ValueError, match="unrelated sections"):
         RuntimeSettings.model_validate(payload)
 
 
@@ -334,13 +346,24 @@ def test_every_gpu_service_requires_sharing_below_its_deadline(
             return [data["knowledge"]["embedding"]]
         return [data[section]]
 
-    def assign(data: dict[str, Any], value: object) -> None:
+    # The embedding binding moved to ``resources`` + ``gpu_lease`` (R-255): the sharing mode is
+    # ``resources.share`` (time_shared here), so only the lease placement and wait are assigned.
+    key = "gpu_lease" if section == "embedding" else "gpu_sharing"
+
+    def assign(data: dict[str, Any], value: dict[str, object] | None) -> None:
         for block in targets(data):
-            block["gpu_sharing"] = copy.deepcopy(value)
+            if value is not None and section == "embedding":
+                value = {name: item for name, item in value.items() if name != "mode"}
+            block[key] = copy.deepcopy(value)
 
     missing = copy.deepcopy(payload)
     assign(missing, None)
-    with pytest.raises(ValueError, match="requires explicit GPU sharing settings"):
+    expected_missing = (
+        "requires an explicit gpu_lease block"
+        if section == "embedding"
+        else "requires explicit GPU sharing settings"
+    )
+    with pytest.raises(ValueError, match=expected_missing):
         RuntimeSettings.model_validate(missing)
     slow = copy.deepcopy(payload)
     assign(slow, _sharing(lease_timeout_seconds=3600.0))
@@ -349,7 +372,7 @@ def test_every_gpu_service_requires_sharing_below_its_deadline(
     overridden = copy.deepcopy(payload)
     assign(overridden, _sharing(lease_timeout_seconds=12.5, lease_directory="./.tmp/other-leases"))
     settings = RuntimeSettings.model_validate(overridden)
-    sharing = targets(settings.model_dump(mode="python"))[0]["gpu_sharing"]
+    sharing = targets(settings.model_dump(mode="python"))[0][key]
     assert sharing["lease_timeout_seconds"] == 12.5
     assert sharing["lease_directory"] == "./.tmp/other-leases"
 

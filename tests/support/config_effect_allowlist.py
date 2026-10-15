@@ -280,8 +280,6 @@ REVIEWED_UNREACHABLE: tuple[tuple[str, str], ...] = (
     ("gpu_preflight_profile", _PREFLIGHT),
     ("generation_http_client", "HTTP generation client, imported only by scripts/r3_e2e drivers"),
     ("preservation_label_kit", "driven by scripts/preservation_label_round.py (labelling kit)"),
-    ("resource_admission", _SERVICE_RESOURCES),
-    ("resource_settings", _SERVICE_RESOURCES),
     ("sam_count_dump", _SWEEP),
     ("sam_count_dump_records", _SWEEP),
     ("sam_count_sweep", _SWEEP),
@@ -405,6 +403,19 @@ DERIVATIONS: tuple[Derivation, ...] = (
     Derivation(
         "image_correction.vlm_selection.VlmSelectionSettings.descriptor",
         "resolves the VLM provider descriptor used by prompt_enhancement and requirement_runtime",
+    ),
+    Derivation(
+        "image_correction.config.gpu_sharing_view",
+        "gpu-lease/2 stopgap (B2 deletes it): the lease placement every shared-GPU service reads "
+        "through its derived gpu_sharing view",
+    ),
+    Derivation(
+        "image_correction.config.DinoSettings.gpu_sharing",
+        "lease placement of the DINO service (dino_backend, dino_artifacts)",
+    ),
+    Derivation(
+        "image_correction.config.KnowledgeEmbeddingSettings.gpu_sharing",
+        "lease placement of the managed embedding service (gpu_lease, embedding_server)",
     ),
 )
 
@@ -983,7 +994,9 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         "",
         (
             "config.KnowledgeEmbeddingSettings.allow_download",
-            "config.KnowledgeEmbeddingSettings.unload_when_idle",
+            # Decision 364(3): the managed listener is the standalone ``embedding`` section; the
+            # knowledge copy is validated (limits, ports, keys) and no served path reads it.
+            "config.KnowledgeSettings.embedding_service",
             "config.RetrievalSettings.device",
         ),
     ),

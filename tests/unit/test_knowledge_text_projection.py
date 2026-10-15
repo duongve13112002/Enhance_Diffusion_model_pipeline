@@ -1029,7 +1029,9 @@ def test_every_committed_profile_with_a_knowledge_index_names_the_projection() -
             expected = "semantic_text_v3" if index.get("rights_class_uses") else "canonical_json_v1"
             assert index["text_projection"] == expected, path.name
             checked[expected] += 1
-    assert checked["canonical_json_v1"] >= 15
+    # The standalone embedding profiles (decision 364) carry no knowledge section, so they no
+    # longer count; the floor is the number of full profiles that do.
+    assert checked["canonical_json_v1"] >= 11
     assert checked["semantic_text_v3"] >= 2
 
 

@@ -367,6 +367,13 @@ IMPLEMENTATION_FILES = (
     "requirement_reconciliation.py",
     "requirement_runtime.py",
     "resource_envelope.py",
+    # R3-SERVICE-RESOURCES B1: the shared resource block, its admission and the embedding
+    # resource rules config.py now imports, with the modules they pull in.
+    "embedding_resources.py",
+    "resource_admission.py",
+    "resource_settings.py",
+    "service_signals.py",
+    "store_instance.py",
     "resources.py",
     "result_gate.py",
     "reviewed_authorizations.py",

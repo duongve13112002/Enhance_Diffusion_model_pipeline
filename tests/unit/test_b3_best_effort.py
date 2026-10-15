@@ -447,7 +447,9 @@ def test_chain_orphans_idle_and_drains_remain_unbounded(
     path.write_text(yaml.safe_dump(raw), encoding="utf-8")
     path = root / selected.profile_paths["embedding"]
     raw = yaml.safe_load(path.read_text(encoding="utf-8"))
-    raw["knowledge"]["embedding"]["idle_timeout_seconds"] = idle
+    lifecycle = raw["embedding"]["engine"]["resources"]["lifecycle"]
+    lifecycle.update(unload="warm" if idle > 0.0 else "on_drain")
+    lifecycle["idle_timeout_seconds"] = idle if idle > 0.0 else None
     path.write_text(yaml.safe_dump(raw), encoding="utf-8")
     profiles = b3.load_launcher_profiles(selected, root)
     for count in (2, 3, 64):

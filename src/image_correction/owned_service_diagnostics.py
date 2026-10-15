@@ -164,13 +164,10 @@ def select_listener(
         api = settings.segmentation.service if settings.segmentation is not None else None
     elif kind == "vlm":
         api = settings.vision.service if settings.vision is not None else None
-    elif kind in {"embedding", "knowledge"}:
-        knowledge = settings.knowledge
-        api = (
-            None
-            if knowledge is None
-            else (knowledge.embedding_service if kind == "embedding" else knowledge.api)
-        )
+    elif kind == "embedding":
+        api = settings.embedding.api if settings.embedding is not None else None
+    elif kind == "knowledge":
+        api = settings.knowledge.api if settings.knowledge is not None else None
     elif kind == "dino":
         api = settings.dino.api if settings.dino is not None else None
     else:

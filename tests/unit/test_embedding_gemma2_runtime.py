@@ -42,6 +42,7 @@ from image_correction.embedding_gemma2_backend import (  # noqa: E402
 from image_correction.embedding_inputs import EmbeddingImage  # noqa: E402
 from image_correction.managed_embeddings import ManagedEmbeddingSettings  # noqa: E402
 from image_correction.qwen_embedding_backend import _DeviceSelection  # noqa: E402
+from tests.support.resource_profiles import embedding_resource_block  # noqa: E402
 
 # A tiny text tower whose output width (``embedding_dim``) admits the 128 and 256 slices.
 _TEXT_CONFIG: dict[str, object] = {
@@ -135,11 +136,10 @@ def _settings(root: Path, **overrides: object) -> ManagedEmbeddingSettings:
         "max_image_bytes": 1_048_576,
         "max_image_pixels": 1_048_576,
         "allowed_image_media_types": ("image/png",),
-        "device_ids": ("cpu",),
+        "resources": embedding_resource_block(ram=4_000_000_000),
         "dtype": "float32",
         "attention_implementation": "eager",
         "max_length_tokens": 128,
-        "worker_count": 1,
         "max_batch_inputs": 8,
         "max_concurrent_requests": 4,
         "max_queue_requests": 4,
@@ -149,14 +149,10 @@ def _settings(root: Path, **overrides: object) -> ManagedEmbeddingSettings:
         "close_timeout_seconds": 5.0,
         "backend_close_timeout_seconds": 1.0,
         "batch_window_seconds": 0.0,
-        "idle_timeout_seconds": 0.0,
-        "max_ram_bytes": 4_000_000_000,
         "idle_ram_tolerance_bytes": 64_000_000,
-        "max_vram_bytes_per_worker": 0,
         "resource_probe_timeout_seconds": 0.25,
         "cache_path": root / ".cache/embedding-test",
         "temp_path": root / ".tmp/embedding-test",
-        "unload_when_idle": True,
     }
     values.update(overrides)
     return ManagedEmbeddingSettings.model_validate(values)

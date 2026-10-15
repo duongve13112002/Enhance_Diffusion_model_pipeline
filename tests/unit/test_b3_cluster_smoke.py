@@ -315,7 +315,7 @@ class RuntimeDouble:
             self.active_requests["embedding"] += 1
             self.hold("embedding")
             self.active_requests["embedding"] -= 1
-            embedding = self.overlays[service].raw["knowledge"]["embedding"]
+            embedding = self.overlays[service].raw["embedding"]["engine"]
             return 200, {
                 "object": "list",
                 "model": embedding["model"],
@@ -545,9 +545,11 @@ def test_overlay_identity_devices_and_shared_lease(root: Any, settings: Any) -> 
                 == owned.run.relative_to(root).as_posix()
             )
         assert len(set(owned.tokens.values())) == 6
-        embedding = overlays["embedding"].raw["knowledge"]["embedding"]
-        assert embedding["gpu_sharing"]["lease_timeout_seconds"] == settings.lease_timeout_seconds
-        assert embedding["gpu_sharing"]["lease_directory"].startswith(".tmp/b3-")
+        embedding = overlays["embedding"].raw["embedding"]["engine"]
+        assert embedding["resources"]["share"] == "time_shared"
+        assert embedding["gpu_lease"]["lease_timeout_seconds"] == settings.lease_timeout_seconds
+        assert embedding["gpu_lease"]["lease_directory"].startswith(".tmp/b3-")
+        assert embedding["gpu_lease"]["host_service_set"] is None
         assert (
             overlays["correction"].raw["correction"]["service"]["max_concurrent_jobs"]
             == settings.concurrency
@@ -610,6 +612,14 @@ def test_b3_disjoint_devices_do_not_require_global_wait_to_cover_probes(
     driver.load_launcher_profiles(selected, root)
 
 
+def _move_embedding_to_gpu(raw: dict[str, Any], gpu: int) -> None:
+    """Re-pin the embedding engine to ``gpu`` keeping its per-GPU budget (keys follow the ids)."""
+    resources = raw["embedding"]["engine"]["resources"]
+    (budget,) = resources["gpu_vram_budget_bytes"].values()
+    resources["gpu_ids"] = [gpu]
+    resources["gpu_vram_budget_bytes"] = {gpu: budget}
+
+
 def _share_gpu_zero(
     root: Path, selected: driver.LauncherSettings, services: tuple[str, ...]
 ) -> None:
@@ -619,7 +629,7 @@ def _share_gpu_zero(
         if service == "vlm":
             raw["vision"].update(server_device="CUDA0", server_gpu_devices=["CUDA0"])
         elif service == "embedding":
-            raw["knowledge"]["embedding"]["device_ids"] = ["CUDA0"]
+            _move_embedding_to_gpu(raw, 0)
         elif service == "sam3":
             raw["segmentation"]["gpu_ids"] = [0]
         else:
@@ -1178,9 +1188,9 @@ def test_real_owned_loopback_tls_keys_plaintext_and_port_release(root: Any, sett
     try:
         driver.generate_material(owned, settings.bind_host)
         overlay = driver.build_overlays(settings, owned)["embedding"]
-        knowledge = overlay.resolved.settings.knowledge
-        assert knowledge is not None
-        api = knowledge.embedding_service
+        service = overlay.resolved.settings.embedding
+        assert service is not None
+        api = service.api
         security = load_inbound_security(
             overlay.resolved.project_paths,
             inbound_api_key_file=api.inbound_api_key_file,
@@ -1990,7 +2000,7 @@ def test_failed_linux_spawn_owner_is_retained_for_teardown(
 def test_configured_gpu_override_comes_from_overlay_profile(root: Any, settings: Any) -> None:
     profile = root / settings.profile_paths["embedding"]
     raw = yaml.safe_load(profile.read_text(encoding="utf-8"))
-    raw["knowledge"]["embedding"]["device_ids"] = ["CUDA7"]
+    _move_embedding_to_gpu(raw, 7)
     profile.write_text(yaml.safe_dump(raw), encoding="utf-8")
     owned = driver.OwnedScratch.create(root)
     try:
@@ -3363,7 +3373,7 @@ def test_b3_server_cleanup_nondefault_override(root: Path, holder: str, expected
         for section in [raw["editor"]["local"], *raw["editor"]["local_services"].values()]:
             section["worker_shutdown_seconds"] = 15.0
     else:
-        raw["knowledge"]["embedding"]["backend_close_timeout_seconds"] = 20.0
+        raw["embedding"]["engine"]["backend_close_timeout_seconds"] = 20.0
     path.write_text(yaml.safe_dump(raw), encoding="utf-8")
     profiles = driver.load_launcher_profiles(selected, root)
     assert driver.server_lease_budgets(selected, profiles)[holder].hold_seconds == expected
@@ -3378,9 +3388,15 @@ def test_b3_server_cleanup_nondefault_override(root: Path, holder: str, expected
         ("sam3", "segmentation.worker_kill_seconds", 10.0, 432.0, 300.0),
         ("editor", "editor.local.worker_kill_seconds", 10.0, 495.0, 300.0),
         ("editor", "editor.local.worker_startup_timeout_seconds", 160.0, 470.0, 300.0),
-        ("embedding", "knowledge.embedding_service.request_timeout_seconds", 620.0, None, 60.0),
-        ("embedding", "knowledge.embedding_service.cleanup_timeout_seconds", 15.0, None, 60.0),
-        ("embedding", "knowledge.embedding.idle_timeout_seconds", 10.0, None, 60.0),
+        ("embedding", "embedding.api.request_timeout_seconds", 620.0, None, 60.0),
+        ("embedding", "embedding.api.cleanup_timeout_seconds", 15.0, None, 60.0),
+        (
+            "embedding",
+            "embedding.engine.resources.lifecycle.idle_timeout_seconds",
+            10.0,
+            None,
+            60.0,
+        ),
     ],
 )
 def test_b3_effective_server_budget_field_overrides(
@@ -3398,8 +3414,11 @@ def test_b3_effective_server_budget_field_overrides(
     section[parts[-1]] = value
     if service == "editor":
         raw["editor"]["local_services"]["sdxl"][parts[-1]] = value
-    if field == "knowledge.embedding_service.cleanup_timeout_seconds":
-        raw["knowledge"]["embedding_service"]["server_graceful_shutdown_seconds"] = 20
+    if field == "embedding.engine.resources.lifecycle.idle_timeout_seconds":
+        # A positive idle timeout is a warm worker (R-255): the unload mode follows the value.
+        section["unload"] = "warm"
+    if field == "embedding.api.cleanup_timeout_seconds":
+        raw["embedding"]["api"]["server_graceful_shutdown_seconds"] = 20
     path.write_text(yaml.safe_dump(raw), encoding="utf-8")
     budgets = driver.server_lease_budgets(selected, driver.load_launcher_profiles(selected, root))
     assert budgets[service].hold_seconds == hold
@@ -3855,8 +3874,8 @@ def test_b3_service_lease_must_be_strictly_below_own_deadline(
             raw["editor"]["local"]["gpu_sharing"]["lease_timeout_seconds"] = 420.0
             raw["editor"]["local_services"]["sdxl"]["gpu_sharing"]["lease_timeout_seconds"] = 420.0
         else:
-            raw["knowledge"]["embedding"]["request_timeout_seconds"] = 500.0
-            raw["knowledge"]["embedding"]["gpu_sharing"]["lease_timeout_seconds"] = 500.0
+            raw["embedding"]["engine"]["request_timeout_seconds"] = 500.0
+            raw["embedding"]["engine"]["gpu_lease"]["lease_timeout_seconds"] = 500.0
         with pytest.raises(ValidationError, match="lease timeout must be shorter"):
             RuntimeSettings.model_validate(raw)
     finally:
@@ -3897,11 +3916,13 @@ def test_every_service_wait_map_value_reaches_overlay(root: Path, settings: Any)
             "vlm": overlays["vlm"].raw["vision"],
             "sam3": overlays["sam3"].raw["segmentation"],
             "editor": overlays["editor"].raw["editor"]["local"],
-            "embedding": overlays["embedding"].raw["knowledge"]["embedding"],
         }
         assert all(
             section["gpu_sharing"]["lease_timeout_seconds"] == 0.02 for section in sections.values()
         )
+        # The embedding service has moved to ``resources`` + ``gpu_lease`` (R-255).
+        embedding = overlays["embedding"].raw["embedding"]["engine"]
+        assert embedding["gpu_lease"]["lease_timeout_seconds"] == 0.02
     finally:
         owned.remove()
 
@@ -3930,12 +3951,13 @@ def test_b3_service_deadline_overrides_preserve_coupled_budgets(root: Path) -> N
         segmentation = RuntimeSettings.model_validate(sam).segmentation
         assert segmentation is not None and segmentation.end_to_end_deadline_seconds == 560.0
         embedding = overlays["embedding"].raw
-        embedding["knowledge"]["embedding"]["request_timeout_seconds"] = 620.0
-        embedding["knowledge"]["embedding_service"]["request_timeout_seconds"] = 625.0
-        knowledge = RuntimeSettings.model_validate(embedding).knowledge
-        assert knowledge.embedding.request_timeout_seconds == 620.0
-        assert knowledge.embedding_service.request_timeout_seconds == 625.0
-        embedding["knowledge"]["embedding_service"]["request_timeout_seconds"] = 619.0
+        embedding["embedding"]["engine"]["request_timeout_seconds"] = 620.0
+        embedding["embedding"]["api"]["request_timeout_seconds"] = 625.0
+        service = RuntimeSettings.model_validate(embedding).embedding
+        assert service is not None
+        assert service.engine.request_timeout_seconds == 620.0
+        assert service.api.request_timeout_seconds == 625.0
+        embedding["embedding"]["api"]["request_timeout_seconds"] = 619.0
         with pytest.raises(ValidationError, match="HTTP deadline cannot undercut"):
             RuntimeSettings.model_validate(embedding)
     finally:

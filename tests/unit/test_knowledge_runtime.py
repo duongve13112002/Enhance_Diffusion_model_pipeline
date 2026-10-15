@@ -47,7 +47,9 @@ def test_managed_profile_consumes_store_embedding_index_bundle_and_api_settings(
     assert runtime.managed_embedding.attention_implementation == "sdpa"
     assert runtime.managed_embedding.max_length_tokens == 8_192
     assert runtime.managed_embedding.resource_probe_timeout_seconds == 10.0
-    assert runtime.managed_embedding.unload_when_idle is True
+    assert runtime.managed_embedding.resources.lifecycle.unload == "on_drain"
+    assert runtime.managed_embedding.idle_timeout_seconds == 0.0
+    assert runtime.managed_embedding.worker_count == 1
     assert runtime.retrieval.candidate_limit == 20
     assert runtime.bundle.max_entries == 64
     assert runtime.api.port == 8092
@@ -150,8 +152,8 @@ def test_non_default_knowledge_overrides_reach_runtime(project_root: Path) -> No
     [
         ("embedding", "max_concurrent_requests", 1),
         ("embedding", "allow_download", True),
-        ("embedding", "device_ids", ("CUDA0", "CUDA0")),
-        ("embedding", "device_ids", ("CUDA0", "CUDA1")),
+        # Old keys are refused by name (no fallback); resources rows: test_embedding_resources.
+        ("embedding", "device_ids", ("CUDA0",)),
         ("embedding", "unload_when_idle", False),
         ("embedding", "max_length_tokens", 32_769),
         ("embedding", "resource_probe_timeout_seconds", 0.0),

@@ -68,7 +68,7 @@ from image_correction.json_depth import (
 )
 from image_correction.knowledge_runtime import (
     KnowledgeRuntimeConfigurationError,
-    assemble_knowledge_runtime_settings,
+    assemble_embedding_service_settings,
 )
 from image_correction.managed_embeddings import (
     ManagedEmbeddingBackendFactory,
@@ -541,10 +541,8 @@ def compose_managed_embedding_service(
     served prompt identity before the model ever loads.
     """
 
-    runtime = assemble_knowledge_runtime_settings(resolved)
-    settings = runtime.managed_embedding
-    api = runtime.managed_embedding_api
-    if settings is None or not api.enabled:
+    settings, api = assemble_embedding_service_settings(resolved)
+    if not api.enabled:
         raise KnowledgeRuntimeConfigurationError("managed embedding HTTP service is unavailable")
     prompts: EmbeddingGemma2Prompts | None = None
     if settings.family != QWEN3_EMBEDDING_FAMILY:
@@ -620,14 +618,11 @@ def serve_managed_embedding_service(
         raise KnowledgeRuntimeConfigurationError(str(error)) from error
     from .resources import initialize_owned_torch_precision, validate_inprocess_embedding_precision
 
-    runtime = assemble_knowledge_runtime_settings(resolved)
-    if runtime.managed_embedding is not None:
-        validate_inprocess_embedding_precision(
-            runtime.managed_embedding.allow_tf32, runtime.managed_embedding.worker_count
-        )
-        initialize_owned_torch_precision(
-            (runtime.managed_embedding.allow_tf32,), "embedding_server"
-        )
+    managed_embedding, _ = assemble_embedding_service_settings(resolved)
+    validate_inprocess_embedding_precision(
+        managed_embedding.allow_tf32, managed_embedding.worker_count
+    )
+    initialize_owned_torch_precision((managed_embedding.allow_tf32,), "embedding_server")
     composition = compose_managed_embedding_service(resolved)
     api = composition.api_settings
     try:

@@ -10,6 +10,7 @@ from typing import Literal, cast
 from image_correction.config import (
     KnowledgeApiSettings,
     KnowledgeAutoBundleSettings,
+    KnowledgeEmbeddingSettings,
     ManagedEmbeddingApiSettings,
     ResolvedRuntimeSettings,
     outbound_ca_forbidden_secret_root,
@@ -111,6 +112,102 @@ class KnowledgeRuntimeSettings:
     auto_bundle: KnowledgeAutoBundleSettings
 
 
+def build_managed_embedding_settings(
+    embedding: KnowledgeEmbeddingSettings,
+    *,
+    project_root: Path,
+    snapshot_path: Path,
+    cache_path: Path,
+    temp_path: Path,
+) -> ManagedEmbeddingSettings:
+    """The runtime model of one managed embedding binding (knowledge test path or embed-serve)."""
+
+    if embedding.provider != "managed_local" or embedding.resources is None:
+        raise KnowledgeRuntimeConfigurationError("managed embedding resources are unavailable")
+    # The profile validated (family, model, revision) against the approved identity;
+    # ManagedEmbeddingSettings re-validates the same contract, so the casts only
+    # narrow the static type.
+    return ManagedEmbeddingSettings(
+        provider="managed_local",
+        family=embedding.family,
+        model=cast(ManagedEmbeddingModel, embedding.model),
+        revision=cast(ManagedEmbeddingRevision, embedding.revision),
+        project_root=project_root,
+        snapshot_path=snapshot_path,
+        allow_download=False,
+        dimensions=embedding.dimensions,
+        instruction=embedding.instruction,
+        query_prompt_name=embedding.query_prompt_name,
+        document_prompt_name=embedding.document_prompt_name,
+        modalities=embedding.modalities,
+        image_max_soft_tokens=embedding.image_max_soft_tokens,
+        max_images_per_input=embedding.max_images_per_input,
+        max_image_bytes=embedding.max_image_bytes,
+        max_image_pixels=embedding.max_image_pixels,
+        allowed_image_media_types=embedding.allowed_image_media_types,
+        resources=embedding.resources,
+        dtype=_required(embedding.dtype, "managed embedding dtype"),
+        allow_tf32=embedding.allow_tf32,
+        attention_implementation=_required(
+            embedding.attention_implementation,
+            "managed embedding attention implementation",
+        ),
+        max_length_tokens=_required(
+            embedding.max_length_tokens,
+            "managed embedding token limit",
+        ),
+        max_batch_inputs=embedding.max_batch_inputs,
+        max_concurrent_requests=embedding.max_concurrent_requests,
+        max_queue_requests=embedding.max_queue_requests,
+        max_input_characters=embedding.max_input_characters,
+        max_total_characters=embedding.max_total_characters,
+        request_timeout_seconds=embedding.request_timeout_seconds,
+        close_timeout_seconds=embedding.close_timeout_seconds,
+        backend_close_timeout_seconds=_required(
+            embedding.backend_close_timeout_seconds,
+            "managed embedding backend close timeout",
+        ),
+        batch_window_seconds=_required(
+            embedding.batch_window_seconds,
+            "managed embedding batch window",
+        ),
+        idle_ram_tolerance_bytes=_required(
+            embedding.idle_ram_tolerance_bytes,
+            "managed embedding idle RAM tolerance",
+        ),
+        resource_probe_timeout_seconds=_required(
+            embedding.resource_probe_timeout_seconds,
+            "managed embedding resource probe timeout",
+        ),
+        cache_path=cache_path,
+        temp_path=temp_path,
+    )
+
+
+def assemble_embedding_service_settings(
+    resolved: ResolvedRuntimeSettings,
+) -> tuple[ManagedEmbeddingSettings, ManagedEmbeddingApiSettings]:
+    """The runtime binding and listener of the standalone ``embedding`` section."""
+
+    service = resolved.settings.embedding
+    components = resolved.component_paths
+    if service is None or any(
+        name not in components
+        for name in ("embedding_snapshot", "embedding_cache", "embedding_temp")
+    ):
+        raise KnowledgeRuntimeConfigurationError("embedding service settings are unavailable")
+    return (
+        build_managed_embedding_settings(
+            service.engine,
+            project_root=resolved.project_paths.root,
+            snapshot_path=components["embedding_snapshot"],
+            cache_path=components["embedding_cache"],
+            temp_path=components["embedding_temp"],
+        ),
+        service.api,
+    )
+
+
 def assemble_knowledge_runtime_settings(
     resolved: ResolvedRuntimeSettings,
 ) -> KnowledgeRuntimeSettings:
@@ -141,77 +238,12 @@ def assemble_knowledge_runtime_settings(
     external: ExternalEmbeddingRuntime | None = None
     retrieval_revision: str
     if embedding.provider == "managed_local":
-        device_ids = embedding.device_ids
-        if device_ids is None:
-            raise KnowledgeRuntimeConfigurationError("managed embedding devices are unavailable")
-        # The profile validated (family, model, revision) against the approved identity;
-        # ManagedEmbeddingSettings re-validates the same contract, so the casts only
-        # narrow the static type.
-        managed = ManagedEmbeddingSettings(
-            provider="managed_local",
-            family=embedding.family,
-            model=cast(ManagedEmbeddingModel, embedding.model),
-            revision=cast(ManagedEmbeddingRevision, embedding.revision),
+        managed = build_managed_embedding_settings(
+            embedding,
             project_root=resolved.project_paths.root,
             snapshot_path=components["knowledge_embedding_snapshot"],
-            allow_download=False,
-            dimensions=embedding.dimensions,
-            instruction=embedding.instruction,
-            query_prompt_name=embedding.query_prompt_name,
-            document_prompt_name=embedding.document_prompt_name,
-            modalities=embedding.modalities,
-            image_max_soft_tokens=embedding.image_max_soft_tokens,
-            max_images_per_input=embedding.max_images_per_input,
-            max_image_bytes=embedding.max_image_bytes,
-            max_image_pixels=embedding.max_image_pixels,
-            allowed_image_media_types=embedding.allowed_image_media_types,
-            device_ids=device_ids,
-            dtype=_required(embedding.dtype, "managed embedding dtype"),
-            allow_tf32=embedding.allow_tf32,
-            attention_implementation=_required(
-                embedding.attention_implementation,
-                "managed embedding attention implementation",
-            ),
-            max_length_tokens=_required(
-                embedding.max_length_tokens,
-                "managed embedding token limit",
-            ),
-            worker_count=_required(embedding.worker_count, "managed embedding workers"),
-            max_batch_inputs=embedding.max_batch_inputs,
-            max_concurrent_requests=embedding.max_concurrent_requests,
-            max_queue_requests=embedding.max_queue_requests,
-            max_input_characters=embedding.max_input_characters,
-            max_total_characters=embedding.max_total_characters,
-            request_timeout_seconds=embedding.request_timeout_seconds,
-            close_timeout_seconds=embedding.close_timeout_seconds,
-            backend_close_timeout_seconds=_required(
-                embedding.backend_close_timeout_seconds,
-                "managed embedding backend close timeout",
-            ),
-            batch_window_seconds=_required(
-                embedding.batch_window_seconds,
-                "managed embedding batch window",
-            ),
-            idle_timeout_seconds=_required(
-                embedding.idle_timeout_seconds,
-                "managed embedding idle timeout",
-            ),
-            max_ram_bytes=_required(embedding.max_ram_bytes, "managed embedding RAM budget"),
-            idle_ram_tolerance_bytes=_required(
-                embedding.idle_ram_tolerance_bytes,
-                "managed embedding idle RAM tolerance",
-            ),
-            max_vram_bytes_per_worker=_required(
-                embedding.max_vram_bytes_per_worker,
-                "managed embedding VRAM budget",
-            ),
-            resource_probe_timeout_seconds=_required(
-                embedding.resource_probe_timeout_seconds,
-                "managed embedding resource probe timeout",
-            ),
             cache_path=components["knowledge_embedding_cache"],
             temp_path=components["knowledge_embedding_temp"],
-            unload_when_idle=True,
         )
         retrieval_revision = managed.revision
     else:

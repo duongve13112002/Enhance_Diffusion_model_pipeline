@@ -84,11 +84,12 @@ operator/curator (HTTPS + key)
   orders one is refused at composition, before any store opens
   (`correction_production._MANAGED_LOCAL_EDITOR_BACKENDS` /
   `_CORRECTION_ROUTE_PROTOCOLS`).
-- **Knowledge and embedding.** The knowledge curator API reaches its
-  embedding backend either in-process (`managed_local`, single host) or over
-  HTTPS as an `openai_embeddings`-protocol client to a standalone
-  `embedding-serve` process (`knowledge.embedding` bound to
-  `knowledge.embedding_service` on the other host).
+- **Knowledge and embedding.** The knowledge curator API no longer hosts a
+  managed embedding model in-process (decision 364(3)); it reaches the backend
+  over HTTPS as an `openai_embeddings`-protocol client to a standalone
+  `embedding-serve` process on the other host. The embedding service has its own
+  `embedding` section (`engine` plus `api`) and `resources` block, and
+  `knowledge.embedding` is an external binding to it.
 - **Protocol versions in play:** `X-SAM3-Contract-Version` (SAM), the
   OpenAI SDK's own versioning for `POST /v1/images/edits` (recorded per route
   as `protocol_revision`, for example `openai-3.13.0`), the WP10
@@ -116,7 +117,7 @@ one host-set example in [`configs/hosts/`](../configs/hosts/):
 | `sam3.example.yaml` | SAM 3 | `sam3-serve` | `dedicated`, GPU 0 |
 | `editor-sdxl.example.yaml` | SDXL editor route `sdxl-editor` | `editor-serve --service-id sdxl-editor` | `dedicated`, GPU 1 |
 | `vlm.example.yaml` | Qwen VLM gateway in front of loopback `llama-server` | `vlm-serve` | `dedicated`, GPU 2 |
-| `embedding.example.yaml` | managed Qwen3 embedding | `embedding-serve` | `dedicated`, GPU 3 |
+| `embedding.example.yaml` | managed Qwen3 embedding | `embedding-serve` | `exclusive` (`dedicated` lease), GPU 3 |
 | `knowledge.example.yaml` | knowledge curator API | `knowledge-serve` | none (reaches embedding over HTTPS) |
 | `correction.example.yaml` | correction jobs API | `correction-serve` | none (every downstream is an HTTPS endpoint) |
 
@@ -321,7 +322,9 @@ services was not made a WP12 requirement; see N036 finding 8.
 - **Within one host:** add more `configs/hosts/*.yaml` members and start
   more `editor-serve --service-id <id>` / `sam3-serve` / `vlm-serve` /
   `embedding-serve` processes, each with its own standalone profile and its
-  own `gpu_ids`/`gpu_sharing`. `dedicated` mode statically rejects two
+  own `gpu_ids`/`gpu_sharing` (for DINO and embedding: `resources.gpu_ids` and
+  `gpu_lease`; each GPU is charged `workers_per_gpu x (budget + reserve)`).
+  `dedicated` mode statically rejects two
   members claiming the same GPU; `host_lease` serializes contenders on the
   same GPU behind a bounded wait.
 - **Across hosts:** every hop between services is already an HTTPS endpoint

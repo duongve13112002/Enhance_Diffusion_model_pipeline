@@ -32,6 +32,7 @@ from image_correction.dino_identity import approved_dino_identity
 from image_correction.dino_service import DinoService
 from image_correction.dino_settings import DinoSettings
 from tests.support.precision import preserved_real_torch_precision
+from tests.support.resource_profiles import gpu_resource_overrides, resource_block
 from tests.unit.test_dino_service import LabelledBackend, image, profile
 
 
@@ -298,17 +299,10 @@ def evidence(settings: DinoSettings) -> dict[str, Any]:
 @pytest.mark.parametrize("change", [None, "drift", "family", "reference", "digest", "nan", "bool"])
 def test_fp16_requires_recorded_variant_drift(tmp_path: Path, change: str | None) -> None:
     settings = profile(
-        device_ids=["cuda:0"],
+        **gpu_resource_overrides([0], vram=8 << 30),
         dtype="float16",
         fp16_evidence_path="runs/drift.json",
         fp16_evidence_sha256="0" * 64,
-        max_vram_bytes_per_worker=8 << 30,
-        gpu_sharing={
-            "mode": "host_lease",
-            "lease_directory": ".tmp/leases",
-            "lease_timeout_seconds": 1.0,
-            "host_service_set": None,
-        },
     )
     record = evidence(settings)
     if change == "drift":
@@ -415,7 +409,7 @@ async def test_real_backend_with_tiny_random_loader_and_real_processor(
     )
     from transformers import BitImageProcessor, Dinov2Config, Dinov2Model
 
-    settings = profile(cpu_threads=1)
+    settings = profile(resources=resource_block(cpu_threads=1))
     config, processor = closure()
     folder = tmp_path / ".tmp/staged"
     folder.mkdir(parents=True)
@@ -532,17 +526,9 @@ async def test_discovery_reduces_two_workers_to_one_refuses_batch_one(
     import image_correction.dino_backend as module
 
     settings = profile(
-        device_ids=["cuda:0", "cuda:1"],
-        worker_count=2,
+        **gpu_resource_overrides([0, 1], vram=8 << 30),
         max_batch_size=1,
         dtype="bfloat16",
-        max_vram_bytes_per_worker=8 << 30,
-        gpu_sharing={
-            "mode": "host_lease",
-            "lease_directory": ".tmp/leases",
-            "lease_timeout_seconds": 1.0,
-            "host_service_set": None,
-        },
     )
     torch = SimpleNamespace(
         __version__="2.14.0",
@@ -633,16 +619,7 @@ async def test_missing_cleanup_symbol_refused_before_artifacts(
     import image_correction.dino_backend as module
 
     settings = profile(
-        device_ids=["cuda:0", "cuda:1"],
-        worker_count=2,
-        max_ram_bytes=8_589_934_592,
-        max_vram_bytes_per_worker=8 << 30,
-        gpu_sharing={
-            "mode": "host_lease",
-            "lease_directory": ".tmp/leases",
-            "lease_timeout_seconds": 1.0,
-            "host_service_set": None,
-        },
+        **gpu_resource_overrides([0, 1], ram=8_589_934_592, vram=8 << 30),
     )
     torch = SimpleNamespace(
         __version__="2.14.0",

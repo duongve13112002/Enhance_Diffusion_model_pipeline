@@ -798,10 +798,17 @@ class LeasedBackendFactory:
 
 
 def leased_embedding_backend_factory(resolved: Any, factory: Any) -> Any:
-    """Apply ``knowledge.embedding.gpu_sharing`` to one managed embedding factory."""
+    """Apply the served embedding binding's ``resources.share`` lease to one managed factory."""
 
-    knowledge = getattr(getattr(resolved, "settings", None), "knowledge", None)
-    sharing = None if knowledge is None else knowledge.embedding.gpu_sharing
+    settings = getattr(resolved, "settings", None)
+    service = getattr(settings, "embedding", None)
+    knowledge = getattr(settings, "knowledge", None)
+    binding = (
+        service.engine
+        if service is not None
+        else (None if knowledge is None else knowledge.embedding)
+    )
+    sharing = None if binding is None else binding.gpu_sharing
     manager = gpu_lease_manager_from_settings(
         getattr(resolved, "project_paths", None), sharing, label=EMBEDDING_LEASE_LABEL
     )

@@ -45,6 +45,7 @@ from .deterministic_composite import (
 from .embedding_families import approved_identity as approved_embedding_identity
 from .embedding_families import validate_embedding_family_contract
 from .embedding_inputs import base64_encoded_length
+from .embedding_resources import embedding_device_ids, validate_embedding_resources
 from .flux2_operations import FluxGlobalEditSettings
 from .flux_prompt_contract import FluxPromptContract
 from .gemini_call_ledger import GEMINI_CALL_LIMIT_STORAGE_BOUND
@@ -109,6 +110,7 @@ from .qwen_prompt_contract import (
     require_supported_qwen_prompt_mapping,
 )
 from .reference_generation import REFERENCE_TOTAL_PIXELS_LIMIT, REFERENCE_WIRE_MAX_IMAGES
+from .resource_settings import ResourceSettings
 from .rights_classes import RightsClassUse, parse_rights_class_uses
 from .sam3_contracts import SamProvenance
 from .secrets import LoadedSecret, SecretLoader
@@ -667,6 +669,70 @@ class GpuSharingSettings(FrozenConfigModel):
             if self.lease_timeout_seconds is None or not math.isfinite(self.lease_timeout_seconds):
                 raise ValueError("host-lease GPU sharing requires a finite lease timeout")
         return self
+
+
+class GpuLeaseSettings(FrozenConfigModel):
+    """Host-local lease placement of a service whose GPU use is declared by ``resources``.
+
+    ``resources.share`` replaces ``GpuSharingSettings.mode`` (exclusive = dedicated,
+    time_shared = host_lease). These three keys keep their names until the host-profile batch
+    moves them there; the ``gpu-lease/2`` runtime still reads a ``GpuSharingSettings`` view.
+    """
+
+    lease_directory: str = Field(min_length=1, max_length=512)
+    lease_timeout_seconds: StrictFloat | None = Field(gt=0.0)
+    host_service_set: str | None = Field(min_length=1, max_length=512)
+
+
+def gpu_sharing_view(
+    resources: ResourceSettings, lease: GpuLeaseSettings | None
+) -> GpuSharingSettings | None:
+    """The ``gpu-lease/2`` view of one ``resources`` + ``gpu_lease`` pair (``None`` for a CPU)."""
+
+    if resources.device == "cpu":
+        if lease is not None:
+            raise ValueError("a cpu resource block cannot configure a gpu_lease")
+        return None
+    if lease is None:
+        raise ValueError("a cuda resource block requires an explicit gpu_lease block")
+    if resources.share == "budgeted":
+        raise ValueError("share=budgeted needs the per-GPU ledger and is not available yet")
+    return GpuSharingSettings(
+        mode="dedicated" if resources.share == "exclusive" else "host_lease",
+        lease_directory=lease.lease_directory,
+        lease_timeout_seconds=lease.lease_timeout_seconds,
+        host_service_set=lease.host_service_set,
+    )
+
+
+def validate_resource_lease(
+    resources: ResourceSettings,
+    lease: GpuLeaseSettings | None,
+    *,
+    deadline_seconds: float,
+    label: str,
+) -> GpuSharingSettings | None:
+    """Refuse an inconsistent ``resources``/``gpu_lease`` pair and return the sharing view."""
+
+    sharing = gpu_sharing_view(resources, lease)
+    _validate_gpu_sharing(
+        sharing,
+        uses_gpu=resources.device == "cuda",
+        deadline_seconds=deadline_seconds,
+        label=label,
+    )
+    return sharing
+
+
+def refuse_removed_resource_keys(value: object, removed: Mapping[str, str], label: str) -> None:
+    """Name each pre-``resources`` key found in a raw profile and say where it moved."""
+
+    if not isinstance(value, Mapping):
+        return
+    found = sorted(key for key in removed if key in value)
+    if found:
+        moves = "; ".join(f"{key} -> {removed[key]}" for key in found)
+        raise ValueError(f"{label} no longer accepts {', '.join(found)} ({moves})")
 
 
 class WarmPoolSettings(FrozenConfigModel):
@@ -4570,6 +4636,19 @@ class KnowledgeStoreSettings(SqliteSettings):
     failed_import_blob_policy: Literal["retain_content_addressed"]
 
 
+EMBEDDING_REMOVED_RESOURCE_KEYS: Final[Mapping[str, str]] = MappingProxyType(
+    {
+        "device_ids": "resources.device and resources.gpu_ids",
+        "worker_count": "resources.workers_per_gpu",
+        "max_ram_bytes": "resources.ram_budget_bytes",
+        "max_vram_bytes_per_worker": "resources.gpu_vram_budget_bytes per GPU id",
+        "unload_when_idle": "resources.lifecycle.unload",
+        "idle_timeout_seconds": "resources.lifecycle.idle_timeout_seconds",
+        "gpu_sharing": "resources.share and the gpu_lease block",
+    }
+)
+
+
 class KnowledgeEmbeddingSettings(FrozenConfigModel):
     provider: Literal["managed_local", "openai_embeddings"]
     # R3-E2 (decision 160): the approved family; every shipped profile says qwen3_embedding.
@@ -4602,22 +4681,16 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
     revision: str | None
     snapshot_path: str | None
     allow_download: StrictBool | None
-    device_ids: tuple[str, ...] | None
     dtype: Literal["float32", "float16", "bfloat16"] | None
     allow_tf32: StrictBool = False
     attention_implementation: Literal["eager", "sdpa", "flash_attention_2"] | None
     max_length_tokens: StrictInt | None = Field(default=None, ge=1, le=32_768)
-    worker_count: StrictInt | None = Field(default=None, ge=1, le=64)
     backend_close_timeout_seconds: StrictFloat | None = Field(default=None, gt=0.0, le=600.0)
     batch_window_seconds: StrictFloat | None = Field(default=None, ge=0.0, le=1.0)
-    idle_timeout_seconds: StrictFloat | None = Field(default=None, ge=0.0, le=600.0)
-    max_ram_bytes: StrictInt | None = Field(default=None, ge=1)
-    idle_ram_tolerance_bytes: StrictInt | None = Field(default=None, ge=0, le=1_073_741_824)
-    max_vram_bytes_per_worker: StrictInt | None = Field(default=None, ge=0)
-    resource_probe_timeout_seconds: StrictFloat | None = Field(default=None, gt=0.0, le=60.0)
+    idle_ram_tolerance_bytes: StrictInt | None = Field(default=None, ge=0)
+    resource_probe_timeout_seconds: StrictFloat | None = Field(default=None, gt=0.0)
     cache_path: str | None
     temp_path: str | None
-    unload_when_idle: StrictBool | None
     protocol_revision: Literal["openai-3.13.0"] | None
     backend_revision: str | None
     endpoint_route: Literal["/embeddings"] | None
@@ -4634,28 +4707,45 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
     # ``input_kind_header_v1`` sends raw text plus the role header to this project's own
     # embed-serve, which applies the prompts (R3-E2 PM decision 1).
     backend_extension_policy: Literal["forbid", "input_kind_header_v1"] | None
-    # R2 WP12-A1: required for managed CUDA devices, null for CPU or external embedding.
-    gpu_sharing: GpuSharingSettings | None
+    # Managed only (null for an external service): devices, workers, RAM, per-GPU VRAM budgets
+    # and lifecycle (R-254); ``gpu_lease`` is required for a CUDA block and null otherwise.
+    resources: ResourceSettings | None
+    gpu_lease: GpuLeaseSettings | None
 
     @model_validator(mode="before")
     @classmethod
     def require_explicit_profile(cls, value: object) -> object:
         if not isinstance(value, Mapping):
             return value
+        refuse_removed_resource_keys(value, EMBEDDING_REMOVED_RESOURCE_KEYS, "knowledge embedding")
         missing = set(cls.model_fields) - set(value)
         if missing:
             raise ValueError("knowledge embedding profile must declare every setting explicitly")
         return value
 
-    def cuda_device_indices(self) -> tuple[int, ...]:
-        """Return the CUDA indices of the managed workers (``CUDA<n>`` or ``cuda:<n>``)."""
+    @property
+    def device_ids(self) -> tuple[str, ...] | None:
+        """Managed worker slots (``CUDA<n>`` per GPU or ``cpu``); ``None`` when external."""
+        return None if self.resources is None else embedding_device_ids(self.resources)
 
-        indices: list[int] = []
-        for device in self.device_ids or ():
-            matched = re.fullmatch(r"(?:CUDA|cuda:)(0|[1-9][0-9]?)", device)
-            if matched is not None:
-                indices.append(int(matched.group(1)))
-        return tuple(indices)
+    @property
+    def worker_count(self) -> int | None:
+        return None if self.resources is None else self.resources.worker_count
+
+    @property
+    def max_ram_bytes(self) -> int | None:
+        return None if self.resources is None else self.resources.ram_budget_bytes
+
+    @property
+    def gpu_sharing(self) -> GpuSharingSettings | None:
+        """The ``gpu-lease/2`` view of ``resources`` + ``gpu_lease`` (``None`` for CPU/external)."""
+        if self.resources is None:
+            return None
+        return gpu_sharing_view(self.resources, self.gpu_lease)
+
+    def cuda_device_indices(self) -> tuple[int, ...]:
+        """Return the CUDA indices of the managed workers."""
+        return () if self.resources is None else tuple(self.resources.gpu_ids)
 
     @model_validator(mode="after")
     def validate_tls_ca_bundle(self) -> KnowledgeEmbeddingSettings:
@@ -4672,21 +4762,16 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
             self.revision,
             self.snapshot_path,
             self.allow_download,
-            self.device_ids,
+            self.resources,
             self.dtype,
             self.attention_implementation,
             self.max_length_tokens,
-            self.worker_count,
             self.backend_close_timeout_seconds,
             self.batch_window_seconds,
-            self.idle_timeout_seconds,
-            self.max_ram_bytes,
             self.idle_ram_tolerance_bytes,
-            self.max_vram_bytes_per_worker,
             self.resource_probe_timeout_seconds,
             self.cache_path,
             self.temp_path,
-            self.unload_when_idle,
         )
         external = (
             self.protocol_revision,
@@ -4707,7 +4792,6 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
             "close_timeout_seconds",
             "backend_close_timeout_seconds",
             "batch_window_seconds",
-            "idle_timeout_seconds",
             "resource_probe_timeout_seconds",
         ):
             value = getattr(self, name)
@@ -4722,23 +4806,16 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
                 raise ValueError("managed embedding requires every local setting")
             if any(value is not None for value in external) or self.allow_remote_endpoint:
                 raise ValueError("managed embedding cannot claim an external endpoint")
-            if self.allow_download is not False or self.unload_when_idle is not True:
-                raise ValueError("managed embedding must be offline and unload when idle")
-            assert self.device_ids is not None
-            assert self.worker_count is not None
+            if self.allow_download is not False:
+                raise ValueError("managed embedding must be offline")
+            assert self.resources is not None
             from .resources import validate_inprocess_embedding_precision
 
-            validate_inprocess_embedding_precision(self.allow_tf32, self.worker_count)
-            if len(self.device_ids) != len(set(self.device_ids)):
-                raise ValueError("managed embedding device IDs must be unique")
-            if self.worker_count != len(self.device_ids):
-                raise ValueError("managed embedding workers must equal selected devices")
-            indices = self.cuda_device_indices()
-            if len(set(indices)) != len(indices):
-                raise ValueError("managed embedding devices name one CUDA index twice")
-            _validate_gpu_sharing(
-                self.gpu_sharing,
-                uses_gpu=bool(indices),
+            validate_embedding_resources(self.resources)
+            validate_inprocess_embedding_precision(self.allow_tf32, self.resources.worker_count)
+            validate_resource_lease(
+                self.resources,
+                self.gpu_lease,
                 deadline_seconds=self.request_timeout_seconds,
                 label="managed embedding",
             )
@@ -4746,7 +4823,7 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
             return self
         from image_correction.qwen_client import validate_base_url
 
-        if any(value is not None for value in managed) or self.gpu_sharing is not None:
+        if any(value is not None for value in managed) or self.gpu_lease is not None:
             raise ValueError("external embedding cannot claim managed model resources")
         if any(value is None for value in external):
             raise ValueError("external embedding requires every protocol setting")
@@ -4925,6 +5002,41 @@ class ManagedEmbeddingApiSettings(FrozenConfigModel):
         return self
 
 
+class EmbeddingServiceSettings(FrozenConfigModel):
+    """Standalone embedding service section (R-255, decision 364): binding plus listener.
+
+    ``engine`` is the managed binding (model, limits and ``resources``); knowledge reaches
+    this service only through its external ``knowledge.embedding`` client binding.
+    """
+
+    engine: KnowledgeEmbeddingSettings
+    api: ManagedEmbeddingApiSettings
+
+    @model_validator(mode="after")
+    def validate_service(self) -> EmbeddingServiceSettings:
+        engine, api = self.engine, self.api
+        if engine.provider != "managed_local":
+            raise ValueError("an embedding service owns a managed_local binding")
+        if not api.enabled:
+            raise ValueError("an embedding service requires its enabled HTTP listener")
+        assert api.max_concurrent_requests is not None
+        assert api.request_timeout_seconds is not None
+        assert api.max_request_bytes is not None
+        if api.max_concurrent_requests > engine.max_concurrent_requests:
+            raise ValueError("embedding HTTP admission exceeds scheduler concurrency")
+        if api.request_timeout_seconds < engine.request_timeout_seconds:
+            raise ValueError("embedding HTTP deadline cannot undercut inference deadline")
+        if "image" in engine.modalities:
+            assert engine.max_image_bytes is not None
+            required = (
+                base64_encoded_length(engine.max_image_bytes)
+                + EMBEDDING_IMAGE_REQUEST_ENVELOPE_BYTES
+            )
+            if api.max_request_bytes < required:
+                raise ValueError("embedding max_request_bytes cannot carry one maximum-size image")
+        return self
+
+
 class DinoApiSettings(FrozenConfigModel):
     """Standalone DINO listener; shared TLS and receiver-key policy."""
 
@@ -4961,6 +5073,18 @@ class DinoApiSettings(FrozenConfigModel):
         return self
 
 
+DINO_REMOVED_RESOURCE_KEYS: Final[Mapping[str, str]] = MappingProxyType(
+    {
+        "device_ids": "resources.device and resources.gpu_ids",
+        "worker_count": "resources.workers_per_gpu",
+        "cpu_threads": "resources.cpu_threads",
+        "max_ram_bytes": "resources.ram_budget_bytes",
+        "max_vram_bytes_per_worker": "resources.gpu_vram_budget_bytes per GPU id",
+        "gpu_sharing": "resources.share and the gpu_lease block",
+    }
+)
+
+
 class DinoSettings(FrozenConfigModel):
     """Structural DINO profile DTO; semantic validation belongs to its owned loader."""
 
@@ -4986,29 +5110,59 @@ class DinoSettings(FrozenConfigModel):
     preprocessing_mode: Literal["processor", "native"]
     rgb_mean: tuple[StrictFloat, StrictFloat, StrictFloat]
     rgb_std: tuple[StrictFloat, StrictFloat, StrictFloat]
-    device_ids: tuple[str, ...] = Field(min_length=1, max_length=64)
-    worker_count: StrictInt = Field(ge=1, le=64)
-    cpu_threads: StrictInt = Field(ge=1, le=128)
+    # Devices, workers, CPU threads, RAM and per-GPU VRAM budgets live in ``resources``; the
+    # service honours the capability table in ``dino_settings`` (one worker per device slot,
+    # allocator-fraction cap, unload on drain with an allocator-zero proof).
+    resources: ResourceSettings
+    gpu_lease: GpuLeaseSettings | None
     max_batch_size: StrictInt = Field(ge=1, le=64)
     batch_window_seconds: StrictFloat = Field(ge=0.0, le=1.0)
     max_queue_depth: StrictInt = Field(ge=2, le=4096)
     max_images_per_request: StrictInt = Field(ge=1, le=64)
     request_timeout_seconds: StrictFloat = Field(gt=0.0, le=3600.0)
     close_timeout_seconds: StrictFloat = Field(gt=0.0, le=3600.0)
-    # Safety-bound (section 8): DINO workers always unload as soon as the queue drains; a warm
-    # pool would need its own approved profile, so there is no idle-timeout or unload choice.
-    max_ram_bytes: StrictInt = Field(ge=1)
     max_staging_bytes_per_worker: StrictInt = Field(ge=1)
-    max_vram_bytes_per_worker: StrictInt = Field(ge=0)
-    resource_probe_timeout_seconds: StrictFloat = Field(gt=0.0, le=60.0)
+    resource_probe_timeout_seconds: StrictFloat = Field(gt=0.0)
     max_image_pixels: StrictInt = Field(ge=1, le=67_108_864)
     max_patch_tokens: StrictInt = Field(ge=1, le=65_536)
     max_image_bytes: StrictInt = Field(ge=1, le=268_435_456)
     allowed_image_media_types: tuple[Literal["image/png", "image/jpeg", "image/webp"], ...]
     cache_path: str = Field(min_length=1, max_length=512)
     temp_path: str = Field(min_length=1, max_length=512)
-    gpu_sharing: GpuSharingSettings | None
     api: DinoApiSettings
+
+    @model_validator(mode="before")
+    @classmethod
+    def refuse_pre_resources_keys(cls, value: object) -> object:
+        refuse_removed_resource_keys(value, DINO_REMOVED_RESOURCE_KEYS, "DINO")
+        return value
+
+    @property
+    def device_ids(self) -> tuple[str, ...]:
+        """Worker device slots: ``("cpu",)`` or ``cuda:<id>`` per configured GPU."""
+        return tuple(f"cuda:{gpu}" for gpu in self.resources.gpu_ids) or ("cpu",)
+
+    @property
+    def worker_count(self) -> int:
+        return self.resources.worker_count
+
+    @property
+    def cpu_threads(self) -> int:
+        return self.resources.cpu_threads
+
+    @property
+    def max_ram_bytes(self) -> int:
+        return self.resources.ram_budget_bytes
+
+    @property
+    def gpu_sharing(self) -> GpuSharingSettings | None:
+        return gpu_sharing_view(self.resources, self.gpu_lease)
+
+    def vram_budget_bytes(self, device: str) -> int:
+        """The allocator budget of the worker on ``device`` (0 for the CPU slot)."""
+        if device == "cpu":
+            return 0
+        return self.resources.gpu_vram_budget_bytes[int(device.split(":")[1])]
 
 
 class KnowledgeCurationLimits(FrozenConfigModel):
@@ -7174,16 +7328,16 @@ STANDALONE_COMMON_SECTIONS = frozenset(
     }
 )
 # The only service sections each standalone profile may (and must) declare. The
-# embedding service carries the whole knowledge section, because its settings live
-# there (PM decision pending user review). Correction knows every downstream only
-# through its external endpoint bindings in these sections.
+# embedding service has its own section (decision 364); knowledge reaches it through the
+# external client binding. Correction knows every downstream only through its external
+# endpoint bindings in these sections.
 STANDALONE_SECTIONS: Mapping[str, frozenset[str]] = MappingProxyType(
     {
         "sam3": frozenset({"segmentation"}),
         "editor": frozenset({"editor"}),
         "vlm": frozenset({"vision"}),
         "knowledge": frozenset({"knowledge"}),
-        "embedding": frozenset({"knowledge"}),
+        "embedding": frozenset({"embedding"}),
         "dino": frozenset({"dino"}),
         "correction": frozenset(
             {
@@ -8029,6 +8183,11 @@ class RuntimeSettings(FrozenConfigModel):
     )
     knowledge: KnowledgeSettings | None = None
     dino: DinoSettings | None = Field(default=None, exclude_if=lambda value: value is None)
+    # R-255: the standalone embedding service section (R3-SERVICE-RESOURCES B1); omitted from
+    # dumps while absent so undeclared profile hashes stay put.
+    embedding: EmbeddingServiceSettings | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     retrieval: RetrievalSettings = RetrievalSettings()
     policy: PolicySettings = PolicySettings(
         preservation_mode="semantic", allow_global_edit=False, allow_partial_result=False
@@ -8480,6 +8639,8 @@ class RuntimeSettings(FrozenConfigModel):
             raise ValueError("loopback test security excludes model acquisition and HF tokens")
         if self.knowledge is not None and self.knowledge.embedding.allow_download is True:
             raise ValueError("loopback test security excludes embedding acquisition")
+        if self.embedding is not None and self.embedding.engine.allow_download is True:
+            raise ValueError("loopback test security excludes embedding acquisition")
 
         listeners: list[object] = []
         if self.vision is not None and self.vision.service is not None:
@@ -8489,11 +8650,10 @@ class RuntimeSettings(FrozenConfigModel):
         for local in (self.editor.local, *self.editor.local_services.values()):
             if local is not None and local.service is not None:
                 listeners.append(local.service)
-        if self.knowledge is not None:
-            if self.service_profile == "knowledge":
-                listeners.append(self.knowledge.api)
-            elif self.service_profile == "embedding":
-                listeners.append(self.knowledge.embedding_service)
+        if self.knowledge is not None and self.service_profile == "knowledge":
+            listeners.append(self.knowledge.api)
+        if self.embedding is not None and self.service_profile == "embedding":
+            listeners.append(self.embedding.api)
         if self.correction is not None:
             listeners.append(self.correction.service)
         if self.dino is not None:
@@ -8987,14 +9147,12 @@ class RuntimeSettings(FrozenConfigModel):
             vision = self.require_vision()
             if vision.deployment_mode != "managed_local" or vision.service is None:
                 raise ValueError("a VLM service profile must own a managed gateway")
-        elif kind in {"knowledge", "embedding"}:
+        elif kind == "embedding":
+            if self.embedding is None:
+                raise ValueError("an embedding service profile requires its embedding section")
+        elif kind == "knowledge":
             if self.knowledge is None or not self.knowledge.enabled:
-                raise ValueError(f"a {kind} service profile requires enabled knowledge")
-            if kind == "embedding" and (
-                self.knowledge.embedding.provider != "managed_local"
-                or not self.knowledge.embedding_service.enabled
-            ):
-                raise ValueError("an embedding service profile must own the managed service")
+                raise ValueError("a knowledge service profile requires enabled knowledge")
         elif kind == "correction":
             vision = self.require_vision()
             segmentation = self.require_segmentation()
@@ -9067,6 +9225,13 @@ class RuntimeSettings(FrozenConfigModel):
             raise ValueError("vision.warm_footprint exceeds the execution warm pool budgets")
         return self
 
+    def served_embedding_binding(self) -> KnowledgeEmbeddingSettings | None:
+        """The embedding binding this profile serves: its own section, else the knowledge one."""
+
+        if self.embedding is not None:
+            return self.embedding.engine
+        return None if self.knowledge is None else self.knowledge.embedding
+
     def _gpu_sharing_settings(self) -> tuple[GpuSharingSettings | None, ...]:
         values: list[GpuSharingSettings | None] = []
         if self.vision is not None:
@@ -9078,6 +9243,8 @@ class RuntimeSettings(FrozenConfigModel):
         values.extend(local.gpu_sharing for local in self.editor.local_services.values())
         if self.knowledge is not None:
             values.append(self.knowledge.embedding.gpu_sharing)
+        if self.embedding is not None:
+            values.append(self.embedding.engine.gpu_sharing)
         return tuple(values)
 
     @model_validator(mode="after")
@@ -9335,6 +9502,9 @@ class RuntimeSettings(FrozenConfigModel):
             if self.knowledge.embedding_service.enabled:
                 assert self.knowledge.embedding_service.port is not None
                 occupied_ports.add(self.knowledge.embedding_service.port)
+        if self.embedding is not None:
+            assert self.embedding.api.port is not None
+            occupied_ports.add(self.embedding.api.port)
         if correction.service.port in occupied_ports:
             raise ValueError("correction service port collides with another configured service")
         return self
@@ -9421,6 +9591,8 @@ class RuntimeSettings(FrozenConfigModel):
                         ("inbound", "knowledge-service-principal", principal_id),
                     )
                 )
+        if self.embedding is not None:
+            owned.append((self.embedding.api.inbound_api_key_file, ("inbound", "embedding")))
         if self.correction is not None:
             owned.append((self.correction.service.inbound_api_key_file, ("inbound", "correction")))
             references = self.correction.references
@@ -9721,6 +9893,8 @@ class RuntimeSettings(FrozenConfigModel):
                 sections.append((name, local.gpu_ids))
         if self.knowledge is not None and self.knowledge.embedding.provider == "managed_local":
             sections.append(("knowledge.embedding", self.knowledge.embedding.cuda_device_indices()))
+        if self.embedding is not None:
+            sections.append(("embedding.engine", self.embedding.engine.cuda_device_indices()))
         for name, ids in sections:
             if not host.issuperset(ids):
                 raise ValueError(
@@ -10294,6 +10468,22 @@ def resolve_runtime_settings(
                 embedding.capability_evidence_path,
                 approved_directories={"configs", "runs"},
             )
+    if settings.embedding is not None:
+        service_engine = settings.embedding.engine
+        assert service_engine.snapshot_path is not None
+        assert service_engine.cache_path is not None
+        assert service_engine.temp_path is not None
+        components.update(
+            embedding_snapshot=project_paths.resolve(
+                service_engine.snapshot_path, approved_directories={"models"}
+            ),
+            embedding_cache=project_paths.resolve(
+                service_engine.cache_path, approved_directories={".cache"}
+            ),
+            embedding_temp=project_paths.resolve(
+                service_engine.temp_path, approved_directories={".tmp"}
+            ),
+        )
     if settings.claude is not None:
         credentials["claude"] = _resolve_direct_secret(project_paths, settings.claude.api_key_file)
         components.update(resolve_claude_storage(project_paths, settings.claude))

@@ -44,7 +44,6 @@ from image_correction.knowledge_runtime import (
 from image_correction.knowledge_service_identity import KnowledgeServiceIdentityMiddleware
 from image_correction.knowledge_store import KnowledgeStore
 from image_correction.managed_embeddings import ManagedEmbeddingBackendFactory
-from image_correction.qwen_embedding_backend import TransformersQwenEmbeddingBackendFactory
 from image_correction.service_boundary import (
     GatewayKeyActorAuthorizer,
     InboundSecurity,
@@ -54,6 +53,13 @@ from image_correction.service_boundary import (
 )
 
 from .owned_service_events import run_listener
+
+# Decision 364(3): the curator never loads an embedding model; production binds the external
+# embed-serve service through ``knowledge.embedding`` (provider openai_embeddings).
+IN_PROCESS_EMBEDDING_REFUSAL = (
+    "the knowledge service does not host a managed embedding model; run embed-serve and bind "
+    "knowledge.embedding to it as an external openai_embeddings service"
+)
 
 
 class KnowledgeServerRunner(Protocol):
@@ -180,10 +186,11 @@ def compose_curator_service(
     declaration: GpuLeaseManager | None = None
     if production_enabled and production_service is None:
         if runtime.managed_embedding is not None:
-            # An in-process managed embedding shares its GPU through the host lease.
+            if managed_embedding_backend_factory is None:
+                raise KnowledgeRuntimeConfigurationError(IN_PROCESS_EMBEDDING_REFUSAL)
+            # A test-injected in-process managed embedding still shares its GPU by lease.
             managed_embedding_backend_factory = leased_embedding_backend_factory(
-                resolved,
-                managed_embedding_backend_factory or TransformersQwenEmbeddingBackendFactory(),
+                resolved, managed_embedding_backend_factory
             )
             if isinstance(managed_embedding_backend_factory, LeasedBackendFactory):
                 declaration = managed_embedding_backend_factory.manager
@@ -309,34 +316,26 @@ def serve_curator_service(
     *,
     authorizer: TrustedGatewayAuthorizer | None = None,
     run_server: KnowledgeServerRunner = uvicorn.run,
+    managed_embedding_backend_factory: ManagedEmbeddingBackendFactory | None = None,
 ) -> None:
     """Run the configured single-process asynchronous curator service."""
 
-    from image_correction.host_service_set import HostServiceSetError, validate_host_service_set
-
-    knowledge = resolved.settings.knowledge
-    if knowledge is not None and knowledge.embedding.gpu_sharing is not None:
-        # A curator that owns an in-process managed embedding is not a host-set member.
-        try:
-            validate_host_service_set(resolved, "embedding")
-        except HostServiceSetError as error:
-            raise KnowledgeRuntimeConfigurationError(str(error)) from error
-    from .resources import initialize_owned_torch_precision, validate_inprocess_embedding_precision
-
+    # The listener never owns a model (decision 364(3)): an in-process managed embedding is
+    # reachable only through a test-injected backend factory.
     runtime = assemble_knowledge_runtime_settings(resolved)
     if (
         runtime.managed_embedding is not None
+        and managed_embedding_backend_factory is None
         and runtime.api.enable_index
         and runtime.api.enable_retrieval
         and runtime.api.enable_bundles
     ):
-        validate_inprocess_embedding_precision(
-            runtime.managed_embedding.allow_tf32, runtime.managed_embedding.worker_count
-        )
-        initialize_owned_torch_precision(
-            (runtime.managed_embedding.allow_tf32,), "knowledge_server"
-        )
-    composition = compose_curator_service(resolved, authorizer=authorizer)
+        raise KnowledgeRuntimeConfigurationError(IN_PROCESS_EMBEDDING_REFUSAL)
+    composition = compose_curator_service(
+        resolved,
+        authorizer=authorizer,
+        managed_embedding_backend_factory=managed_embedding_backend_factory,
+    )
     api = composition.api_settings
     try:
         run_listener(

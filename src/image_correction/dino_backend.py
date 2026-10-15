@@ -34,6 +34,7 @@ from .gpu_lease import (
     GpuLeaseTimeoutError,
 )
 from .qwen_embedding_backend import _release_host_working_set
+from .resource_admission import AdmissionError, admit_free, allocator_fraction
 from .resource_envelope import discover_resource_inventory, validate_managed_cuda_environment
 
 Float32Array = NDArray[np.float32]
@@ -201,6 +202,7 @@ class TransformersDinoBackend:
             if transformers.__version__ != "5.17.0" or not torch.__version__.startswith("2.14.0"):
                 raise DinoError("runtime_incompatible")
             gpu = self.device.startswith("cuda:")
+            budget = self.settings.vram_budget_bytes(self.device)
             inventory = discover_resource_inventory(
                 self.settings.resource_probe_timeout_seconds, gpu
             )
@@ -257,11 +259,16 @@ class TransformersDinoBackend:
                         raise DinoError("device_unavailable")
                     self._memory_fraction = torch.cuda.get_per_process_memory_fraction(index)
                     total = torch.cuda.get_device_properties(index).total_memory
-                    if self.settings.max_vram_bytes_per_worker > total:
-                        raise DinoError("resource_unavailable")
-                    torch.cuda.set_per_process_memory_fraction(
-                        self.settings.max_vram_bytes_per_worker / total, index
-                    )
+                    try:
+                        fraction = allocator_fraction(
+                            budget,
+                            self.settings.resources.gpu_reserve_bytes,
+                            total,
+                            device_total_bytes=total,
+                        )
+                    except AdmissionError:
+                        raise DinoError("resource_unavailable") from None
+                    torch.cuda.set_per_process_memory_fraction(fraction, index)
                     torch.cuda.reset_peak_memory_stats(index)
             else:
                 self.capacity = effective_dino_capacity(
@@ -270,7 +277,9 @@ class TransformersDinoBackend:
             if inventory.host.available_bytes < self.settings.max_ram_bytes:
                 raise DinoError("resource_unavailable")
             # Availability is checked after the lease, never used to reduce topology.
-            if gpu and torch.cuda.mem_get_info(index)[0] < self.settings.max_vram_bytes_per_worker:
+            if gpu and not admit_free(
+                budget, self.settings.resources.gpu_reserve_bytes, torch.cuda.mem_get_info(index)[0]
+            ):
                 raise DinoError("resource_unavailable")
             torch.set_num_threads(self.settings.cpu_threads)
             apply_precision(torch, self.settings.allow_tf32)
@@ -285,7 +294,7 @@ class TransformersDinoBackend:
             if (
                 admission_bytes + 2 * weight_bytes * self.settings.worker_count
                 > self.settings.max_ram_bytes
-                or (gpu and weight_bytes > self.settings.max_vram_bytes_per_worker)
+                or (gpu and weight_bytes > budget)
             ):
                 raise DinoError("resource_unavailable")
             model_class = (
@@ -379,7 +388,7 @@ class TransformersDinoBackend:
         # Conservative eager attention + activation envelope, before tensor allocation.
         envelope = self.settings.activation_bytes(len(images), grid[0] * grid[1])
         budget = (
-            self.settings.max_vram_bytes_per_worker
+            self.settings.vram_budget_bytes(self.device)
             if self.device.startswith("cuda:")
             else self.settings.max_ram_bytes
         )
@@ -414,7 +423,7 @@ class TransformersDinoBackend:
                 raise DinoError("backend_contract_failed")
             if self.device.startswith("cuda:"):
                 self.peak_allocated_bytes = torch.cuda.max_memory_allocated(self.device)
-                if self.peak_allocated_bytes > self.settings.max_vram_bytes_per_worker:
+                if self.peak_allocated_bytes > self.settings.vram_budget_bytes(self.device):
                     raise DinoError("resource_unavailable")
             return result
         finally:

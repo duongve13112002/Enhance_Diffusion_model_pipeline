@@ -191,7 +191,7 @@ def test_the_knowledge_listener_gates_remote_bind_and_proxy_headers(project_root
 def test_the_embedding_listener_gates_remote_bind_and_proxy_headers(project_root: Path) -> None:
     _listener_gate(
         ManagedEmbeddingApiSettings,
-        _section(project_root, EMBEDDING, "knowledge.embedding_service"),
+        _section(project_root, EMBEDDING, "embedding.api"),
     )
 
 

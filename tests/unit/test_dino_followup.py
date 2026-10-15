@@ -23,6 +23,8 @@ from image_correction.dino_settings import (
     load_dino_service_settings,
     require_dino_service_settings,
 )
+from image_correction.resource_settings import ResourceSettings
+from tests.support.resource_profiles import gpu_resource_overrides
 from tests.unit.test_dino_artifacts_backend import variant_settings
 from tests.unit.test_dino_service import ROOT
 
@@ -49,36 +51,33 @@ def test_activation_refusal_discriminates_budget_and_processor_geometry(
         max_images_per_request=1,
         max_image_pixels=patch**2 if mode == "processor" else (patch * 64) ** 2,
         max_patch_tokens=4096,
-        max_ram_bytes=128 << 20,
+        **gpu_resource_overrides([] if device == "cpu" else [0], ram=128 << 20, vram=128 << 20),
     )
     if device != "cpu":
-        raw.update(
-            device_ids=[device],
-            max_ram_bytes=8 << 30,
-            max_vram_bytes_per_worker=128 << 20,
-            gpu_sharing={
-                "mode": "host_lease",
-                "lease_directory": ".tmp/leases",
-                "lease_timeout_seconds": 1.0,
-                "host_service_set": None,
-            },
-        )
+        raw["resources"]["ram_budget_bytes"] = 8 << 30
     # Deliberately separate admission from activation. CUDA host RAM exceeds
     # the envelope, so substituting it for VRAM must turn this refusal into a pass.
     tokens = (224 // patch) ** 2 if mode == "processor" else raw["max_patch_tokens"]
     estimate = reference.activation_bytes(raw["max_batch_size"], tokens)
-    budget_field = "max_ram_bytes" if device == "cpu" else "max_vram_bytes_per_worker"
-    assert estimate > raw[budget_field]
-    # model_copy does not recursively validate the nested API mapping.
+    budget = raw["resources"]["ram_budget_bytes"] if device == "cpu" else 128 << 20
+    assert estimate > budget
+    # model_copy does not recursively validate the nested API and resources mappings.
     admission = reference.model_copy(
-        update={**raw, "api": reference.api.model_validate(raw["api"])}
+        update={
+            **raw,
+            "api": reference.api.model_validate(raw["api"]),
+            "resources": ResourceSettings.model_validate(raw["resources"]),
+        }
     )
-    assert admission.admission_ram_bytes() < raw["max_ram_bytes"]
+    assert admission.admission_ram_bytes() < raw["resources"]["ram_budget_bytes"]
     if device != "cpu":
-        assert estimate < raw["max_ram_bytes"]
+        assert estimate < raw["resources"]["ram_budget_bytes"]
     with pytest.raises(ValidationError, match=r"max_batch_size.*activation.*budget"):
         DinoSettings.model_validate(raw)
-    raw[budget_field] = estimate
+    if device == "cpu":
+        raw["resources"]["ram_budget_bytes"] = estimate
+    else:
+        raw["resources"]["gpu_vram_budget_bytes"] = {0: estimate}
     assert DinoSettings.model_validate(raw).preprocessing_mode == mode
 
 

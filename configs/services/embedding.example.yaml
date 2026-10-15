@@ -1,7 +1,9 @@
 # Standalone managed Qwen3 embedding service (GPU 3).
 # R2 WP12-A1 example: start it with the matching serve command. It validates only
-# its own section plus paths and model setup. Key, certificate and private-key files
-# are created locally by the operator under .secrets/ and are never committed.
+# its own `embedding` section plus paths and model setup (decision 364: the service has
+# its own section; knowledge reaches it through an external `knowledge.embedding` binding).
+# Key, certificate and private-key files are created locally by the operator under
+# .secrets/ and are never committed.
 # Generated from the tracked profiles; see configs/README.md ("Standalone service
 # profiles").
 schema_version: '0.5'
@@ -26,38 +28,8 @@ model_setup:
   hf_token_file: ./.secrets/huggingface.token
   bootstrap_stale_lock_seconds: 3600.0
   bootstrap_lock_timeout_seconds: 30.0
-knowledge:
-  enabled: true
-  store:
-    sqlite_driver: pysqlite3
-    sqlite_minimum_version: 3.51.3
-    sqlite_accepted_risk: null
-    database_path: ./data/knowledge/knowledge.sqlite3
-    blob_root: ./data/knowledge/blobs
-    busy_timeout_ms: 5000
-    max_records_per_transaction: 1000
-    max_read_records: 10000
-    max_read_connections: 8
-    max_write_connections: 2
-    failed_import_blob_policy: retain_content_addressed
-  import_limits:
-    max_jsonl_bytes: 67108864
-    max_line_bytes: 1048576
-    max_records: 1000
-    max_archive_bytes: 536870912
-    max_archive_members: 10000
-    max_archive_uncompressed_bytes: 1073741824
-    max_asset_bytes: 67108864
-    max_total_asset_bytes: 536870912
-    max_compression_ratio: 100.0
-    max_image_pixels: 16777216
-    allowed_media_types:
-    - text/plain
-    - application/json
-    - image/png
-    - image/jpeg
-    - image/webp
-  embedding:
+embedding:
+  engine:
     provider: managed_local
     family: qwen3_embedding
     model: Qwen/Qwen3-Embedding-0.6B
@@ -82,23 +54,16 @@ knowledge:
     revision: 97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3
     snapshot_path: ./models/embeddings/qwen3-embedding-0.6b-97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3
     allow_download: false
-    device_ids:
-    - CUDA3
     dtype: float16
     allow_tf32: false
     attention_implementation: sdpa
     max_length_tokens: 8192
-    worker_count: 1
     backend_close_timeout_seconds: 10.0
     batch_window_seconds: 0.01
-    idle_timeout_seconds: 0.0
-    max_ram_bytes: 8589934592
     idle_ram_tolerance_bytes: 67108864
-    max_vram_bytes_per_worker: 6442450944
     resource_probe_timeout_seconds: 10.0
     cache_path: ./.cache/embeddings
     temp_path: ./.tmp/embeddings
-    unload_when_idle: true
     protocol_revision: null
     backend_revision: null
     endpoint_route: null
@@ -113,12 +78,28 @@ knowledge:
     transport_retries: null
     backend_extension_policy: null
     prompt_owner: null
-    gpu_sharing:
-      mode: dedicated
+    # One worker per GPU slot; the budget is charged per GPU (workers_per_gpu x
+    # (budget + reserve)). exclusive = this service owns the GPU (declared host set).
+    resources:
+      device: cuda
+      gpu_ids: [3]
+      workers_per_gpu: 1
+      gpu_vram_budget_bytes:
+        3: 6442450944
+      gpu_reserve_bytes: 1073741824
+      ram_budget_bytes: 8589934592
+      cpu_threads: 4
+      share: exclusive
+      cap: none
+      lifecycle:
+        unload: on_drain
+        idle_timeout_seconds: null
+        release_proof: allocator_zero
+    gpu_lease:
       lease_directory: ./.tmp/gpu-leases
       lease_timeout_seconds: null
       host_service_set: ./configs/hosts/gpu-host.example.yaml
-  embedding_service:
+  api:
     enabled: true
     bind_host: 0.0.0.0
     port: 8093
@@ -142,103 +123,5 @@ knowledge:
       private_key_file: ./.secrets/embedding-tls.key
       trusted_proxy_addresses: []
     server_header_enabled: false
-  index:
-    snapshot_path: ./data/knowledge/index/current.sqlite3
-    build_timeout_seconds: 1800.0
-    lexical_backend: sqlite_fts5
-    # Indexed text form (N076): canonical_json_v1 is the current whole-payload JSON; semantic_text_v2
-    # is the allowlist projection. Changing it needs an index rebuild; a mismatched index is refused.
-    text_projection: canonical_json_v1
-    # Lexical form (R3-KB-IMPORT): unicode61_v1 is the legacy single FTS5 column; exact_folded_vi_v1
-    # adds a diacritic-folded column. The BM25 weights name exactly the form's columns.
-    lexical_form: unicode61_v1
-    lexical_column_weights: {exact: 1.0}
-    # Uses each user-declared rights class permits; a class absent here permits nothing.
-    rights_class_uses: {}
-    dense_backend: exact_cosine
-    fusion_algorithm: weighted_sum_v1
-    lexical_weight: 0.45
-    dense_weight: 0.55
-    candidate_limit: 20
-    per_requirement_limit: 20
-    max_query_characters: 4096
-    sqlite_timeout_seconds: 5.0
-  bundle:
-    contract_version: reference_bundle_v1
-    max_entries: 64
-    max_entries_per_requirement: 8
-    cloud_projection_enabled: true
-    require_cloud_retention_permission: true
-    max_age_seconds: 3600
-  api:
-    bind_host: 127.0.0.1
-    port: 8092
-    allow_remote_bind: false
-    allowed_origins:
-    - http://127.0.0.1:5173
-    trusted_gateway_required: false
-    development_actor_id: local-curator
-    max_request_bytes: 268435456
-    max_response_bytes: 67108864
-    max_concurrent_requests: 16
-    request_timeout_seconds: 120.0
-    cleanup_timeout_seconds: 10.0
-    server_workers: 1
-    server_backlog: 256
-    keep_alive_timeout_seconds: 5
-    server_graceful_shutdown_seconds: 20
-    access_log_enabled: true
-    proxy_headers_enabled: false
-    inbound_api_key_file: null
-    tls:
-      mode: none
-      certificate_file: null
-      private_key_file: null
-      trusted_proxy_addresses: []
-    gateway_actor_id: null
-    server_header_enabled: false
-    record_scan_limit: 10000
-    public_max_payload_bytes: 16777216
-    public_request_timeout_ms: 120000
-    public_page_size: 25
-    public_retrieval_default_limit: 20
-    public_retrieval_max_limit: 20
-    enable_asset_regions: false
-    enable_conflicts: false
-    curation_limits:
-      max_regions_per_asset: 128
-      region_min_normalized_area: 0.0001
-      max_region_links: 32
-      max_conflict_members: 32
-      max_conflict_summary_chars: 2048
-      max_conflict_payload_bytes: 65536
-    enable_index: true
-    enable_retrieval: true
-    enable_bundles: true
-    enable_audit_history: true
-  # R3-A2 automatic multi-keyword reference bundle for the correction_retrieval service
-  # principal. Disabled until an operator creates that principal's key under .secrets/.
-  # min_dense_cosine is a raw cosine and PROVISIONAL: it awaits the R3-A4 calibration
-  # (note N059 section 8) and is bound to the embedding identity by the threshold digest.
-  auto_bundle:
-    enabled: false
-    min_dense_cosine: 0.75
-    per_keyword_max_references: 2
-    max_keywords: 8
-    max_age_seconds: 3600
-    min_rights_validity_seconds: 3600
-    principals:
-      correction_retrieval:
-        api_key_file: null
-        scopes:
-          - auto_bundles:create
-          - auto_bundles:read
-          - auto_bundles:blobs:read
-    blobs:
-      max_blob_bytes: 16777216
-      allowed_media_types:
-        - image/png
-        - image/jpeg
-        - image/webp
 # R2 WP9: evaluation-only Gemini diagnostic arm; null keeps it absent.
 vlm_diagnostic: null

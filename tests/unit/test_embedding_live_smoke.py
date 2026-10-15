@@ -24,6 +24,7 @@ from image_correction.managed_embeddings import (
     ManagedEmbeddingBackendResult,
     ManagedEmbeddingSettings,
 )
+from tests.support.embedding_service_profile import embedding_service_resolved
 
 
 def _basis(index: int, dimensions: int) -> tuple[float, ...]:
@@ -178,9 +179,8 @@ async def test_live_smoke_proves_microbatch_quality_and_idle_unload(
     project_root: Path,
     project_tmp: Path,
 ) -> None:
-    base = load_runtime_settings("configs/dev.yaml", project_root)
-    resolved = resolve_runtime_settings(base.settings, project_tmp)
-    snapshot = resolved.component_paths["knowledge_embedding_snapshot"]
+    resolved = embedding_service_resolved(project_root, project_tmp)
+    snapshot = resolved.component_paths["embedding_snapshot"]
     snapshot.mkdir(parents=True)
     output = Path("runs") / f"embedding-live-{uuid4().hex}"
     factory = FakeEmbeddingFactory()
@@ -220,9 +220,8 @@ async def test_live_smoke_fails_when_configured_gpu_has_no_observed_activity(
     project_root: Path,
     project_tmp: Path,
 ) -> None:
-    base = load_runtime_settings("configs/dev.yaml", project_root)
-    resolved = resolve_runtime_settings(base.settings, project_tmp)
-    snapshot = resolved.component_paths["knowledge_embedding_snapshot"]
+    resolved = embedding_service_resolved(project_root, project_tmp)
+    snapshot = resolved.component_paths["embedding_snapshot"]
     snapshot.mkdir(parents=True)
 
     zero = (
@@ -273,9 +272,8 @@ async def test_evidence_replace_failure_leaves_no_final_or_staging_file(
     project_tmp: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    base = load_runtime_settings("configs/dev.yaml", project_root)
-    resolved = resolve_runtime_settings(base.settings, project_tmp)
-    snapshot = resolved.component_paths["knowledge_embedding_snapshot"]
+    resolved = embedding_service_resolved(project_root, project_tmp)
+    snapshot = resolved.component_paths["embedding_snapshot"]
     snapshot.mkdir(parents=True)
     relative_output = Path("runs") / f"embedding-write-failure-{uuid4().hex}"
     output = project_tmp / relative_output
@@ -313,9 +311,8 @@ async def test_two_evidence_writers_never_overwrite_existing_qualification(
     project_tmp: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    base = load_runtime_settings("configs/dev.yaml", project_root)
-    resolved = resolve_runtime_settings(base.settings, project_tmp)
-    snapshot = resolved.component_paths["knowledge_embedding_snapshot"]
+    resolved = embedding_service_resolved(project_root, project_tmp)
+    snapshot = resolved.component_paths["embedding_snapshot"]
     snapshot.mkdir(parents=True)
     relative_output = Path("runs") / f"embedding-write-race-{uuid4().hex}"
     evidence = await run_managed_embedding_live_smoke(
@@ -374,9 +371,8 @@ async def test_evidence_writer_rejects_staging_replacement_after_close(
     project_tmp: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    base = load_runtime_settings("configs/dev.yaml", project_root)
-    resolved = resolve_runtime_settings(base.settings, project_tmp)
-    snapshot = resolved.component_paths["knowledge_embedding_snapshot"]
+    resolved = embedding_service_resolved(project_root, project_tmp)
+    snapshot = resolved.component_paths["embedding_snapshot"]
     snapshot.mkdir(parents=True)
     relative_output = Path("runs") / f"embedding-stage-race-{uuid4().hex}"
     evidence = await run_managed_embedding_live_smoke(

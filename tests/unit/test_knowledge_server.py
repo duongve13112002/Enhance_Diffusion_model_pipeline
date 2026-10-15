@@ -30,6 +30,12 @@ from image_correction.knowledge_server import (
 from image_correction.managed_embeddings import ManagedEmbeddingService
 
 
+async def _never_loaded(_settings: Any, *, device_id: str) -> Any:
+    """Test seam of decision 364(3): composition must not load a model."""
+
+    raise AssertionError(f"no embedding model may load on {device_id}")
+
+
 def _resolved(project_root: Path, runtime_root: Path) -> ResolvedRuntimeSettings:
     payload = load_runtime_settings("configs/dev.yaml", project_root).settings.model_dump(
         mode="python"
@@ -42,7 +48,9 @@ def test_composition_serves_same_origin_config_without_loading_models(
     project_root: Path,
     project_tmp: Path,
 ) -> None:
-    composition = compose_curator_service(_resolved(project_root, project_tmp))
+    composition = compose_curator_service(
+        _resolved(project_root, project_tmp), managed_embedding_backend_factory=_never_loaded
+    )
 
     with TestClient(composition.app) as client:
         response = client.get("/runtime-config.json")
@@ -117,6 +125,7 @@ def test_trusted_gateway_profile_reaches_runner_with_injected_authorizer(
         resolved,
         authorizer=DevelopmentLoopbackAuthorizer("injected-curator"),
         run_server=runner,
+        managed_embedding_backend_factory=_never_loaded,
     )
 
     assert len(calls) == 1
@@ -138,7 +147,7 @@ def test_enabled_production_features_compose_the_concrete_service(
     api["enable_index"] = True
     resolved = resolve_runtime_settings(RuntimeSettings.model_validate(payload), project_tmp)
 
-    composition = compose_curator_service(resolved)
+    composition = compose_curator_service(resolved, managed_embedding_backend_factory=_never_loaded)
 
     with TestClient(composition.app) as client:
         response = client.get("/runtime-config.json")
@@ -169,7 +178,9 @@ def _composition_with_captured_lease_factory(
         return wrapped
 
     monkeypatch.setattr(knowledge_server_module, "leased_embedding_backend_factory", capture)
-    composition = compose_curator_service(_resolved(project_root, project_tmp))
+    composition = compose_curator_service(
+        _resolved(project_root, project_tmp), managed_embedding_backend_factory=_never_loaded
+    )
     assert len(captured) == 1
     return composition, captured
 
@@ -240,7 +251,7 @@ def test_curation_feature_flags_can_be_disabled_at_composition(
     api[flag] = False
     resolved = resolve_runtime_settings(RuntimeSettings.model_validate(payload), project_tmp)
 
-    composition = compose_curator_service(resolved)
+    composition = compose_curator_service(resolved, managed_embedding_backend_factory=_never_loaded)
     with TestClient(composition.app) as client:
         feature = "assetRegions" if flag == "enable_asset_regions" else "conflicts"
         assert client.get("/runtime-config.json").json()["features"][feature] is False
@@ -255,7 +266,11 @@ def test_server_runner_receives_every_operational_value(
     def runner(_app: object, **kwargs: Any) -> None:
         calls.append(kwargs)
 
-    serve_curator_service(_resolved(project_root, project_tmp), run_server=runner)
+    serve_curator_service(
+        _resolved(project_root, project_tmp),
+        run_server=runner,
+        managed_embedding_backend_factory=_never_loaded,
+    )
 
     assert calls == [
         {
@@ -286,7 +301,6 @@ def test_every_checked_in_knowledge_api_profile_declares_curation_limits(
         "linux-h200.yaml",
         "external-knowledge.example.yaml",
         "services/knowledge.example.yaml",
-        "services/embedding.example.yaml",
         "external-sglang-qwen-image-2-1.example.yaml",
         "external-vllm-omni-flux2-klein-9b.example.yaml",
         "external-vllm-omni-flux2-klein.example.yaml",
@@ -336,6 +350,22 @@ def test_a_stopped_curator_withdraws_the_embedding_lease_declaration(
         knowledge_server_module, "compose_curator_service", lambda *_a, **_k: composition
     )
     knowledge_server_module.serve_curator_service(
-        _resolved(project_root, project_tmp), run_server=lambda *_args, **_kwargs: None
+        _resolved(project_root, project_tmp),
+        run_server=lambda *_args, **_kwargs: None,
+        managed_embedding_backend_factory=_never_loaded,
     )
     assert not marker.exists()
+
+
+def test_knowledge_serve_refuses_an_in_process_managed_embedding(
+    project_root: Path, project_tmp: Path
+) -> None:
+    """Decision 364(3): the listener never hosts a model; only a test factory may inject one."""
+
+    def runner(_app: object, **_kwargs: Any) -> None:
+        raise AssertionError("the listener must not start")
+
+    with pytest.raises(KnowledgeRuntimeConfigurationError, match="embed-serve"):
+        serve_curator_service(_resolved(project_root, project_tmp), run_server=runner)
+    with pytest.raises(KnowledgeRuntimeConfigurationError, match="embed-serve"):
+        compose_curator_service(_resolved(project_root, project_tmp))
