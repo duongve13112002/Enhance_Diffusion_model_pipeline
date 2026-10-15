@@ -161,3 +161,54 @@ Reviewer: Sonnet 5.5, single pass on `e835a7bb` against `8c510864`, delta only. 
 | PM-pending choices (refuse legacy, plain-ENTITY name numeral record-gated, unkeyable name refused) | design choices, not findings |
 
 Verdict: **RETURN** for F6 only. F1, F2 (digits), F3, F4, F5 and decision 380 otherwise accepted; the fix is one guard in `name_key` plus pins and a property alphabet.
+
+## Delta review (fix rounds 2-3)
+
+Reviewer: Sonnet 5.5, single pass on `3e4a8528` against `e835a7bb`, delta only (round 2 `fed69b59` is superseded by round 3 `3e4a8528`). Read-only except this section. Verdict: **ACCEPT** (F6 fixed as a class; one new P3 and one P3 note, both nonblocking).
+
+### Evidence run
+
+- Changed test files (`test_generation_name_boundaries`, `_name_numerals`, `_name_identity`) through the limiter, once: **471 passed** (9.6 s). `--hypothesis-profile=explore` on the same three files, once: **471 passed** (19.8 s). Ruff/mypy not rerun (no concrete suspicion).
+- Reviewer mutants (scratch copy, the three files, `-x`), **3 of 3 killed**: (1) numeral piece wrapped by the closing mark only; (2) Roman test `fullmatch` -> `match` (whole-token rule off, "Levi" reads as `l`); (3) server echo check `keyword.name_key not in label_keys` -> `False` (111 passed, 1 failed).
+- Probes (`.tmp/r3-review/`, deleted after): 55 hand-picked texts (Unicode digits, fullwidth, superscript, Roman code points, NBSP, ZWSP, U+2010/2212, `_`, tabs, combining marks, `|` inside names); random token/separator runs (200 000 to 400 000 texts each); a value-based oracle written for this review (own Roman parser and own number-word set, no module regex); 300 000 random strings over a hostile alphabet (`|`, Unicode digits and numerics, enclosing and spacing marks, ZWJ, dotted capital I, Kelvin sign); 44 entities through the real builder with the `Service`/`Ref` doubles; 12 server containment cases through `normalize_auto_bundle_request`.
+
+### F6 verdict: **fixed as a class**
+
+- Oracle comparison, 400 000 random token lists (names, `i..lxxxix`, `xc`, `c d m`, number words, glued `a8`/`x5`/`ii5`, separators `" "`, `"-"`, `""`, `" - "`): 139 101 distinct keys, **0 collisions** (two texts with one key always have the same piece list), and **0 splits** the other way (same pieces, different key). `Hari II` `hari|ii|` != `Har III` `har|iii|`; `Hal IV` / `Hali V`, `Basil II` / `Basi LII`, `Alexander VI` / `Alexanderv I`, `Le VI` / `Levi`, `Hari XX` / `Har IXX`, `Apollo Four Teen` / `Apollo Fourteen` all differ. Marker injection: 300 000 hostile strings produced **0** keys from an input holding `|` (the allowlist refuses it: `|` is Sm, neither letter, numeric nor mark), 0 keys holding a non-ASCII numeric character. Fullwidth `８`, `²`, `Ⅷ`, `五`, circled, Arabic-Indic digits, mark on a digit: no key. NBSP, ZWSP, U+2010, U+2212, `_`, tab, `.`/`,` inside the name: no key.
+- Echo: the key never reaches a result without the echo. Server keeps a record only when `keyword.name_key in concept_name_keys(record.evidence_document)` (active concepts only, equality); the client needs `resolution.name_key == keyword.name_key` and `matched` (`generation_references.py:624-626`) and caps an unmatched mandatory keyed keyword (`generation_retrieval.py:738-742`); the key is in the request digest (`knowledge_auto_bundles.py:680`). A shape-valid key that no `name_key` input produces (`|x|i`, `x|ix|a`) is accepted by `is_name_key` but cannot equal any label key (labels are keyed by `name_key`), so it matches nothing: harmless.
+- Decision 380 (real extraction): `Edward VII`, `William II`, `Richard III`, `Henry VIII`, `Louis XIV`, `Pope Pius IX` -> keyed request, no cap; `Landmark 81`, `Mr Bean 2`, `Steel Magnolias II`, `Apollo Eleven` -> keyed; with the same label on the service echo the reference is sent (`test_the_same_spelling_still_sends_the_reference_on_the_echo`, 9 names). `2 dogs`, `Two cats`, `Three Dogs`, `henry viii`, `Henry Viii`, `HENRY VIII`, `Henry Ⅷ`, `Henry ８`, `Henry V III`, `Seven Eleven`, `Li Na`, `Vi`, `Ii`: `query_unsupported`, no key. `Henry V`, `Henry I`, `X`, `I`, `Malcolm X`, `Mix`, `Hal`, `Pi`: request with no key, as in `refuse` mode (unchanged). `refuse` mode: identical statuses to the pre-380 behaviour on all 38 probe entities; `number_words.py` is a verbatim move of the gate's tables (diff read).
+- The two extras: query-side punctuation ends a word (`Henry VIII.`, `(Henry VIII)`, `Henry VIII's crown`, `Henry VIII, king` hold `henry|viii|`; `Henry, VIII`, `Henry VIII5`, `Henry VIIIx` do not). Clean. `is_name_key` as a shape check: see F8.
+
+### New findings
+
+#### F8 (P3, reproduced at unit level, not reachable through the real builder in 44 shapes) `name_key` writes keys that `is_name_key` refuses
+
+- `src/image_correction/knowledge_name_match.py:219-222` (`is_name_key` adjacency) against `:185-189` (`name_key` adjacency). `name_key` tests adjacency on separator-delimited tokens; `is_name_key` tests it on the key's pieces, where a digit run glued to letters is a separate numeral piece.
+- Input and observed: `name_key("Audi A8 L") == "audia|8||l|"` and `is_name_key("audia|8||l|") is False`; same for `Audi A6 L`, `Model X5 V`, `Galaxy S23 L`, `Windows11 X`, `X 8V`, `x7 - ii`. 8 409 of 300 000 random texts (alphabet with glued `a8`, `x5`, `7x`) give such a key; the Unicode fuzz found 127. Through `normalize_auto_bundle_request`: `name_key_invalid` (422); the client runs the same function, so it would raise `AutoReferenceClientError("request_invalid")` for the whole retrieval, not just that keyword.
+- Expected: every key `name_key` writes passes `is_name_key` (the module doc, the round-3 report and `test_every_written_key_is_a_shape_the_service_accepts` state this). The property's token alphabet (`_NAMES`, `_ROMANS`, `_WORDS`, `_DIGIT_TOKENS`) has no letter-digit glued token, and the pin list stops at `Model X5`, so tests never reach it; `explore` did not either.
+- Exposure now: none seen. The gate waives no numeral in `Audi A8 L`, `Landmark81 II`, `Route66 V`, `Boeing 7X7 L`, `Apollo 11 Seven`, `Landmark 81 L` and 20 more shapes (all `query_unsupported`, no key), and a key rides on a request only after a waiver. It becomes a whole-request failure if the gate ever waives such a pair.
+- Minimal fix: in `name_key`, run the adjacency refusal over pieces (two consecutive numeral pieces that are digit runs or `ivxl` Roman, with no name text between) instead of tokens; that makes `Audi A8 L` unkeyed (fail-closed) and equal to the `is_name_key` rule. Add `A8 L`, `X5 V`, `X 8V` to the pins and a glued token (`a8`, `x5`, `7x`) to the property alphabet. Bug class: validator stricter than producer (two implementations of one rule on different units). Siblings probed: `is_name_key` looser than `name_key` (harmless, above), fold/length checks (`MAX_NAME_KEY_CHARACTERS` counts the marks on both sides, consistent), case (`is_name_key` demands the folded form, `name_key` writes it).
+
+#### F9 (P3, reproduced, defence in depth only) a literal `|` in the query forges a numeral mark in `compact_name_text`
+
+- `knowledge_name_match.py:125-146`: a `|` in query text is a non-word run kept as plain text, so it can sit where a mark would. `compact_name_text("Hari|II5") == "hari|ii|5|"` contains `hari|ii|`; the server accepts `name_key="hari|ii|"` for that query (`name_key_not_in_query` should fire: the query holds no numeral II). Same for `Hari|ii5`.
+- Impact: none on matching. The key only matches a label whose own key equals it, and an honest client derives the key from its entity text (which cannot hold `|`). The check is the server's guard against a client asking for a name its query does not hold, and it is already a substring test (`Hari II` holds `ari|ii|`, `Landmark 81` holds `mark|81|`), so this is the same weakness class, not a regression.
+- Minimal fix if wanted: have `compact_name_text` map a literal `NUMERAL_MARK` in the input to a separator-like plain character (or drop it) so only numeral pieces write marks. Probed siblings: `||ii||` runs, `hari |ii| x` (balanced forgery needs the glued digit form above).
+
+### Coverage table (delta)
+
+| Dimension | Result |
+|---|---|
+| F6 boundary shift across a dropped separator, Roman and worded | **fixed as a class** (oracle, 0 collisions in 400 000) |
+| Marker injection (`|` in user text, label, query) | key side clean; query side F9 (P3) |
+| Unicode digits, fullwidth, superscript, enclosed, numeric letters, marks on digits, separators | clean (no key) |
+| Glued Roman tail / number word | clean (`Levi` != `Le VI`, `Fourteen` != `Four Teen`) |
+| Echo binding with the new format (server containment, label equality, client echo, digest) | clean (mutant 3 killed) |
+| `is_name_key` against `name_key` | **F8** (P3) |
+| Decision 380 acceptance, counting phrases, case, lookalikes, single letters, `refuse` mode | clean |
+| Round-1 fixes F1-F5 in the changed lines | intact (the 340 round-1 tests pass; `number_waiver` / digest / quote view untouched) |
+| Hypothesis oracles | independent of the module (own value parser, own tables); alphabet misses glued letter-digit tokens (F8) |
+| Configuration audit | no new key; `NUMERAL_MARK` protocol-bound, `_ROMAN_NUMERAL` mirror of the gate with a parity test, number-word tables moved verbatim |
+| Lifecycle / secrets / network / GPU | none touched |
+
+Verdict: **ACCEPT**. F6 is fixed; F8 and F9 are nonblocking P3 and can ride with the acceptance docs or a later task. Reviewer note: I created `tests/unit/test_zz_review_probe.py` (untracked probe) by mistake and the write guard refused its deletion outside `.tmp/`; the PM should delete it (the scratch tree under `.tmp/r3-review/` is removed).
