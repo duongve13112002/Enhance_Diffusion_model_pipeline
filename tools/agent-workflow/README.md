@@ -45,22 +45,35 @@ Not moved (still `.tmp/pm-scripts`, session-specific or ad hoc): task scripts, r
 ## Starting workers
 
 ```text
-python -B tools/agent-workflow/cli_worker.py start --name w1 --model sonnet --effort high --cwd <worktree> \
-    --message-file <brief> --cache-ttl 1h --label "TASK a1"        # run with the shell tool's background mode
+python -B tools/agent-workflow/cli_worker.py start --name w1 --profile dev-small --model sonnet --effort high \
+    --cwd <worktree> --message-file <brief> --label "TASK a1"      # run with the shell tool's background mode
 python -B tools/agent-workflow/cli_worker.py send --name w1 --message-file <msg> [--effort xhigh]
 python -B tools/agent-workflow/cli_worker.py status [--all] [--json]
 python -B tools/agent-workflow/cli_worker.py retire --name w1 [--force]
 ```
 
+**Worker profiles (decision 379, the normal path).** `start --profile <role>` takes the auto-compact window, context-nudge thresholds and cache TTL from [worker_profiles.json](worker_profiles.json); any explicit `--autocompact-window`, `--ctx-nudge` or `--cache-ttl` overrides the profile value (`--model` and `--effort` stay required flags unless a role sets them). The loader refuses an unknown role, a missing field, an unknown key, an invalid value and a nudge not below the window (role and field named). An override must keep that rule: `--profile dev-large --autocompact-window 350000` is refused unless `--ctx-nudge` drops below 350000 too. `status` shows `profile=<role>`; the registry stores `profile` (`null` without one). Without `--profile` the flag defaults below apply unchanged.
+
+| Role | `autocompact_window` | `ctx_nudge` | `cache_ttl` |
+|---|---|---|---|
+| `dev-large` | 400000 | 300000,360000 | 1h |
+| `dev-medium` | 300000 | 220000,270000 | 1h |
+| `dev-small` | 200000 | 150000,180000 | 1h |
+| `review` | 250000 | 180000 | 1h |
+| `spike` | 300000 | 220000 | 1h |
+| `scout` | 150000 | 120000 | 5m |
+| `helper` | 150000 | 120000 | 5m |
+
 | `start` flag | Default | Effect |
 |---|---|---|
-| `--cache-ttl 5m\|1h` | required | `1h` for multi-turn chains or long tool runs; `5m` for one-shot jobs |
+| `--profile ROLE` | none | Role from `worker_profiles.json` supplying window, nudge and TTL (and optionally model and effort); explicit flags override |
+| `--cache-ttl 5m\|1h` | profile value; required without `--profile` | `1h` for multi-turn chains or long tool runs; `5m` for one-shot jobs |
 | `--process-guard on\|off` | `on` | Hook A |
 | `--tool-guard on\|off` | `on` | Hooks E and F; `off` falls back to the prefix git deny rules (`LEGACY_GIT_DENIES`, not a boundary) |
 | `--git-guard readonly\|merge` | `readonly` | `merge`: also `git merge --no-commit --no-ff` (or `--squash`, `--abort`) and `git add` inside `--cwd`, which must be a worktree under `git_guard.worktrees_dir`; needs `--tool-guard on` |
 | `--task-file F` | none | Hook G writes its block into F (an existing `.md` inside the root) |
-| `--ctx-nudge T1,T2\|off` | `170000` | Hook B thresholds (strictly ascending token counts); the last one must stay below the window |
-| `--autocompact-window N\|off` | `230000` | Auto-compact window of this worker only (100000-1000000), passed as `CLAUDE_CODE_AUTO_COMPACT_WINDOW` in the child environment; `off` leaves Claude Code's own window. See [Context policy](#context-policy) |
+| `--ctx-nudge T1,T2\|off` | profile value, else `170000` | Hook B thresholds (strictly ascending token counts); the last one must stay below the window |
+| `--autocompact-window N\|off` | profile value, else `230000` | Auto-compact window of this worker only (100000-1000000), passed as `CLAUDE_CODE_AUTO_COMPACT_WINDOW` in the child environment; `off` leaves Claude Code's own window. See [Context policy](#context-policy) |
 | `--loop-warning N` | `5` | Hook D window; `0` disables |
 | `--advisor off\|opus\|fable\|sonnet` | `off` | adds `claude --advisor <model>` (decision 266 pilot). Advisor calls read the whole transcript uncached and are billed under the advisor model; the turn's per-model tokens and cost are stored as `last_model_usage` in the registry |
 | `--mcp default\|minimal` | `default` | `minimal` adds `--strict-mcp-config` with an empty server list (no MCP tools or instructions; see Evaluation) |
