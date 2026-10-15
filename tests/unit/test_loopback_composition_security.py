@@ -1125,7 +1125,7 @@ def test_p4_listener_binds_are_refused(tmp_path: Path, kind: str, host: str, rem
             raw["editor"]["local"]["service"],
             raw["editor"]["local_services"]["sdxl"]["service"],
         ],
-        "embedding": lambda: [raw["knowledge"]["embedding_service"]],
+        "embedding": lambda: [raw["embedding"]["api"]],
         "knowledge": lambda: [raw["knowledge"]["api"]],
         "correction": lambda: [raw["correction"]["service"]],
     }[kind]()
