@@ -987,7 +987,7 @@ Each row lists its override (non-default) test and its refusal test.
 | Budgeted co-tenancy | host set | budgeted refused beside a member without `resources` (SAM 3, editor, VLM) | n/a | time_shared accepted in the same test / `test_a_budgeted_member_beside_a_member_without_resources_is_refused` | safety-bound (no byte budget to admit) |
 | Ledger capacity | derived: host total minus idle bytes outside the group | `budgeted_capacity` | n/a | `test_idle_residency_outside_the_group_reduces_the_capacity`, `test_budgeted_capacity_*` / `test_two_budgeted_members_must_fit_together`, idle >= total refusal | derived from configurable values |
 | Lock directory locality | `gpu_lease.lease_directory`, host `lease_directory`, store directory | allowlist on every platform | `./.tmp/gpu-leases` | `test_every_allowlisted_linux_type_is_admitted`, real Windows test / remote-type, UNC, drive-type, unknown-platform rows, `test_a_budgeted_profile_refuses_a_remote_ledger_before_any_file_exists` | safety-bound |
-| OCR per-worker budget (F-S1) | `ocr.resources.gpu_vram_budget_bytes` | per worker; need `workers_per_gpu x (budget + reserve)` | H200 21474836480 x 2 + 4 GiB reserve each | `test_h200_per_worker_budget_keeps_the_pre_b2_effective_use` (48 GiB) / existing budget refusals | configurable |
+| OCR per-worker budget (F-S1) | `ocr.resources.gpu_vram_budget_bytes` | per worker; need `workers_per_gpu x (budget + reserve)` | H200 21474836480 x 2 + 4 GiB reserve each | `test_h200_per_worker_budget_keeps_the_pre_b2_effective_use` (arithmetic only: 48 GiB need; no static admission evidence, because the H200 OCR profiles carry `host_service_set: null` and `gpu-host.example.yaml` lists no `dino`/`ocr` member, so `admit_static` never ran on them) / existing budget refusals | configurable |
 | OCR lease block (F-S2) | `ocr.gpu_lease.*` | as DINO; old `ocr.gpu_sharing` refused by name | 7 OCR profiles | `test_lease_timeout_has_no_source_ceiling` / `test_the_pre_b2_gpu_sharing_key_is_refused_by_name` (7 profiles), lease refusal rows | configurable |
 | OCR worker device check (F-S4) | derived from `resources` | front re-decides with `allocator_fraction`/`admit_free`; worker copy pinned by property | n/a | `test_the_worker_rule_equals_the_shared_functions`, `test_the_front_re_decides_each_cuda_worker_with_the_shared_rule` / `test_an_inadmissible_device_is_refused`, malformed-report rows | safety-bound |
 | DINO deployment bounds | `dino.max_batch_size`, `batch_window_seconds`, `max_queue_depth`, `max_images_per_request`, `request_timeout_seconds`, `close_timeout_seconds` | required; `ge`/`gt` kept; non-finite refused; no `le` | DINO examples | `test_dino_bounds_above_the_removed_ceilings_are_accepted` / `test_dino_bounds_refuse_invalid_values`, `test_dino_bounds_are_required` | configurable |
@@ -1006,7 +1006,7 @@ Each row lists its override (non-default) test and its refusal test.
 
 ### B2 stale hash scopes (U11)
 
-- **Evidence manifests:** `flux2_private_http`, `gemini_reference_smoke`, `images_edit_served_evidence` and `qwen21_qualification` gained `gpu_ledger.py`, `local_filesystem.py` and `os_file_locks.py`. Their scope hashes changed, and `config.py`, `host_service_set.py` and `resource_admission.py` bytes changed too.
+- **Evidence manifests:** `flux2_private_http`, `gemini_reference_smoke`, `images_edit_served_evidence` and `qwen21_qualification` gained `gpu_ledger.py`, `local_filesystem.py` and `os_file_locks.py`. Their scope hashes changed, and `config.py`, `host_service_set.py`, `resource_admission.py`, `gpu_lease.py`, `store_instance.py`, `resource_settings.py` and `ocr_settings.py` bytes changed too (all listed in the four manifests; review F5). `dino_settings.py`, `dino_backend.py`, `dino_server.py`, `ocr_supervisor.py`, `ocr_server.py` and `ocr_worker_core.py` are in none of them.
 - **Service profiles:** the eight changed profiles have a new `config_sha256`: `dino-dev-8gb` and all 7 OCR profiles.
 - **Host files:** both host files changed.
 - **Runtime golden digests:** unchanged.
@@ -1022,6 +1022,42 @@ Each row lists its override (non-default) test and its refusal test.
 - **What must not be repeated:** the batch runs above (record them `not_run`, superseded), and the first mutant run (invalid harness).
 - **Risk for the PM:** any earlier mutant run that used `-c <worktree>/pyproject.toml` with a scratch `src` imported the worktree, not the mutant. Only path-loaded and subprocess tests would have seen the mutation, so such a run may overstate kills. An origin-control mutant detects this. Candidate lesson for `tasks/LESSONS_LEARNED.md` (PM's call).
 - **PM decisions pending user review:** the H200 total is the datasheet figure; `reranker` is refused until B4; the marker protocol stays `gpu-lease/2`; host-file caps were removed; release writes nothing; the `test_h200_profile` B1 fixture failures.
+
+## B2 fix round 1 report (Sonnet 5.5 implementer; head `6a46b630`; decisions 112, 130, 336; R-254, R-261)
+
+**Plan (Step 0, `trivial`, findings given):** (1) `_prune` returns the dead holder files instead of deleting them; `_commit` deletes them only after a successful write. (2) All four callers use `_commit`. (3) The `except BaseException` and refused-write paths delete the new holder file only when the ledger on disk does not list it. (4) Tests: one per path, a Hypothesis property, the F2 test. (5) Docs F3-F6, mutants, lints.
+
+**Change (`src/image_correction/gpu_ledger.py`):**
+- `_prune` -> `_Pruned(changed, dead_files)`. Orphan files that no ledger lists are still unlinked at once, after the lock proof.
+- `_commit(directory, records, pruned, *, force)` writes when `force or pruned.changed`, and only then unlinks `dead_files`. A refused write returns `False` and leaves them.
+- Callers: capacity refusal, phase-lock busy, new admission (`force=True`) and `snapshot_ledger` all go through `_commit`.
+- `_discard_unlisted_holder` replaces the two unconditional unlinks in `_admit_locked`. It reads the ledger and unlinks the holder file only if no entry lists it; an unreadable ledger proves nothing, so the file stays.
+- **Sibling "interrupt between `os.replace` and `return hold`":** fixed, not just documented. The committed entry keeps its file, the lock is released, and the next admission prunes it by lock proof. If the ledger cannot be read, the file also stays and the lock proof cleans it later. Residual: a leftover orphan file until the next admission; no lockout.
+
+**Tests** (`tests/unit/test_gpu_ledger.py`, 11 new):
+- the reviewer's scenario;
+- one test each for capacity refusal, busy phase lock, `snapshot_ledger`, interrupt after write, interrupt before write, unreadable ledger;
+- the F2 test: `EBADF` from the holder probe keeps the entry live, `try_admit` returns `None` and `acquire` times out;
+- Hypothesis `test_every_ledger_entry_keeps_its_holder_file_whatever_replace_is_refused`: admit, release, kill, snapshot with a refused replace. After each step every ledger entry has its holder file; at the end the full GPU is admitted, so there is no lockout.
+
+**Docs:** `docs/gpu-execution.md` names `snapshot_ledger` as the operator's read-only recovery view (F3, not wired) and adds the exclusive-waiter fairness sentence (F4) and the commit-ordering rule. U11 list completed (F5). The H200 OCR audit row now says arithmetic only (F6). Module docstring of `gpu_ledger.py` states the ordering.
+
+**Checks (each once):**
+- `test_gpu_ledger.py`, `test_gpu_lease.py`, `test_evidence_hash_scopes.py` via `test_slot`, `-n 2`, worktree `src` (origin printed under the worktree): 189 passed, 2 skipped (Linux-only rows, `not_run` locally).
+- `ruff check`: clean. `ruff format --check`: `2 files already formatted`. `flake8`: clean. `mypy` (repository config, `--platform win32` and `--platform linux`): `Success: no issues found in 329 source files` each.
+- Mutants on a scratch copy (`PYTHONPATH` and `-o pythonpath` set to the scratch `src`; `test_zz_origin` asserting the scratch origin passed):
+  - M1 unlink dead files before the write: killed.
+  - M2 discard the holder file even when listed: killed.
+  - M3 capacity refusal no longer commits: killed.
+  - M4 busy phase lock no longer commits: killed.
+  - M5 unexpected lock error counts the holder dead (reviewer's mutant A): killed.
+  - M6 snapshot ignores a refused commit: killed.
+  - The property test alone kills M1.
+- `not_run`: Hypothesis `explore` profile, Linux `flock` rows (Ubuntu CI), re-running the B2 batch and its 11 mutants (superseded by the review), any GPU run.
+
+**Configuration audit:** no new key, default or literal. `_REPLACE_MAY_BE_REFUSED` stays protocol-bound; `_Pruned`/`_commit` carry no deployment choice. Test-only literals (`GIB`, 6-byte capacities in the property): `test-only`.
+
+**Handoff:** Current status: F1-F6 fixed, uncommitted. Next agent: re-review only `_prune`, `_commit`, `_discard_unlisted_holder`, the `_admit_locked` and `snapshot_ledger` call sites and the new tests. Do not repeat: the checks above. Open (PM): wiring `snapshot_ledger` into service-info.
 
 ## AUTO PROGRESS 2026-10-16T00:17:33+07:00 (PreCompact, trigger=auto)
 Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.

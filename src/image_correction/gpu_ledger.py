@@ -19,7 +19,10 @@ lock on every requested GPU and an exclusive lock on its own holder file. Every 
 refuses. An entry leaves the ledger only when a prober takes its holder lock (the OS dropped
 it: the holder released, exited or was killed); never by PID, age or clock. A holder file
 that is missing while its entry exists cannot be proven dead and refuses admission until an
-operator stops the members of this lease directory and removes the ledger.
+operator stops the members of this lease directory and removes the ledger. For that reason the
+holder file of a dropped entry is deleted only after the pruned ledger is on disk (a refused or
+interrupted write leaves both in place), and a released holder file is deleted only when the
+ledger on disk does not list it.
 
 Release needs no ledger write: the holder unlocks its holder file (the entry is dead from
 then on and the next admission prunes it) and then its phase locks. A hold shared with an
@@ -350,8 +353,25 @@ def _holder_alive(directory: Path, holder: str) -> bool:
         os.close(descriptor)
 
 
-def _prune(directory: Path, records: dict[int, GpuRecord]) -> bool:
-    """Drop entries and orphan holder files whose holder lock this process can take."""
+@dataclass(frozen=True, slots=True)
+class _Pruned:
+    """What :func:`_prune` removed from the in-memory ledger.
+
+    ``dead_files`` are the holder files of the dropped entries. The ledger on disk still lists
+    those entries until the pruned ledger is committed, so only :func:`_commit` deletes them.
+    """
+
+    changed: bool
+    dead_files: tuple[Path, ...]
+
+
+def _prune(directory: Path, records: dict[int, GpuRecord]) -> _Pruned:
+    """Drop entries whose holder lock this process can take; delete unlisted orphan files.
+
+    A ledger entry without its holder file refuses every admission, so the holder files of the
+    dropped entries are returned for :func:`_commit`, never deleted before the new ledger is
+    on disk.
+    """
 
     changed = False
     dead: set[str] = set()
@@ -375,16 +395,47 @@ def _prune(directory: Path, records: dict[int, GpuRecord]) -> bool:
             continue
         token = matched.group(1)
         if token in dead:
-            _unlink_quietly(path)
             continue
-        # An orphan: its owner died between creating it and writing its entry, or released
-        # and could not delete it. Delete it only once its lock proves the owner gone.
+        # An orphan no ledger lists: its owner died between creating it and writing its entry,
+        # or released and could not delete it. Delete it only once its lock proves the owner
+        # gone.
         try:
             if not _holder_alive(directory, token):
                 _unlink_quietly(path)
         except LedgerError:
             continue
-    return changed
+    return _Pruned(changed, tuple(holder_path(directory, token) for token in sorted(dead)))
+
+
+def _commit(
+    directory: Path, records: Mapping[int, GpuRecord], pruned: _Pruned, *, force: bool = False
+) -> bool:
+    """Write the ledger when it changed (or ``force``), then delete the dead holder files.
+
+    ``False`` means the write was refused for now; the dead holder files stay, because the
+    ledger on disk still lists their entries.
+    """
+
+    if (force or pruned.changed) and not _write(directory, records):
+        return False
+    for path in pruned.dead_files:
+        _unlink_quietly(path)
+    return True
+
+
+def _discard_unlisted_holder(directory: Path, holder: str) -> None:
+    """Delete a released holder file only when the ledger on disk does not list it.
+
+    An interrupt after ``os.replace`` leaves an entry for this holder; its file must stay so
+    that the next admission prunes the entry by lock proof. An unreadable ledger proves nothing.
+    """
+
+    try:
+        records = read_ledger(directory)
+    except LedgerError:
+        return
+    if not any(entry.holder == holder for record in records.values() for entry in record.entries):
+        _unlink_quietly(holder_path(directory, holder))
 
 
 def _unlink_quietly(path: Path) -> None:
@@ -397,7 +448,7 @@ def _admit_locked(
     directory: Path, label: str, ordered: tuple[int, ...], claim: BudgetedClaim
 ) -> BudgetedHold | None:
     records = read_ledger(directory)
-    changed = _prune(directory, records)
+    pruned = _prune(directory, records)
     for gpu in ordered:
         declared = claim.capacity[gpu]
         record = records.get(gpu)
@@ -413,8 +464,7 @@ def _admit_locked(
         if sum(entry.need_bytes for entry in record.entries) + claim.need_bytes[gpu] > (
             declared.capacity_bytes
         ):
-            if changed:
-                _write(directory, records)
+            _commit(directory, records, pruned)
             return None
     hold = BudgetedHold(holder=secrets.token_hex(16), gpu_ids=ordered)
     try:
@@ -428,8 +478,7 @@ def _admit_locked(
             if not locked:
                 os.close(descriptor)
                 release_hold(hold, shared_with_child=False)
-                if changed:
-                    _write(directory, records)
+                _commit(directory, records, pruned)
                 return None
             hold.phase_descriptors.append(descriptor)
         path = holder_path(directory, hold.holder)
@@ -443,13 +492,13 @@ def _admit_locked(
                 gpu, GpuRecord(declared.vram_total_bytes, declared.capacity_bytes, [])
             )
             record.entries.append(LedgerEntry(hold.holder, label, claim.need_bytes[gpu]))
-        if not _write(directory, records):
+        if not _commit(directory, records, pruned, force=True):
             release_hold(hold, shared_with_child=False)
-            _unlink_quietly(holder_path(directory, hold.holder))
+            _discard_unlisted_holder(directory, hold.holder)
             return None
     except BaseException:
         release_hold(hold, shared_with_child=False)
-        _unlink_quietly(holder_path(directory, hold.holder))
+        _discard_unlisted_holder(directory, hold.holder)
         raise
     return hold
 
@@ -468,7 +517,7 @@ def snapshot_ledger(directory: Path) -> dict[int, GpuRecord] | None:
             return None
         try:
             records = read_ledger(directory)
-            if _prune(directory, records) and not _write(directory, records):
+            if not _commit(directory, records, _prune(directory, records)):
                 return None
             return records
         finally:

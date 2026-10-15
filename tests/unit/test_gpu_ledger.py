@@ -8,6 +8,7 @@ exercise the real lock primitives; the multi-process tests run real holder proce
 from __future__ import annotations
 
 import ast
+import errno
 import json
 import os
 import queue
@@ -21,6 +22,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 from hypothesis import HealthCheck, given, settings
@@ -366,6 +368,176 @@ def test_only_windows_reads_a_refused_replace_as_not_now() -> None:
     assert gpu_ledger._REPLACE_MAY_BE_REFUSED is (os.name == "nt")
 
 
+# --- cleanup order: a dead holder's file outlives the ledger entry that lists it -----------
+
+
+def kill(hold: gpu_ledger.BudgetedHold) -> None:
+    """A killed holder: the OS drops its locks and nothing writes the ledger."""
+    assert gpu_ledger.release_hold(hold, shared_with_child=True) == []
+
+
+def refuse_replace_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The Windows sharing violation on the next ``os.replace`` only."""
+    real, calls = os.replace, []
+
+    def refuse_first(source: Any, target: Any) -> None:
+        calls.append(source)
+        if len(calls) == 1:
+            raise PermissionError("test-owned sharing violation")
+        real(source, target)
+
+    monkeypatch.setattr(gpu_ledger, "_REPLACE_MAY_BE_REFUSED", True)
+    monkeypatch.setattr(gpu_ledger.os, "replace", refuse_first)
+
+
+def dead_holder(directory: Path, need: int) -> str:
+    hold = try_admit(directory, "dino", (0,), claim(need))
+    assert hold is not None
+    kill(hold)
+    assert holder_path(directory, hold.holder).exists()
+    return hold.holder
+
+
+def test_a_refused_replace_after_a_prune_keeps_the_dead_holders_file(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dead = dead_holder(project_tmp, GIB)
+    refuse_replace_once(monkeypatch)
+    assert try_admit(project_tmp, "ocr", (0,), claim(GIB)) is None  # not now
+    assert holder_path(project_tmp, dead).exists()  # the ledger on disk still lists it
+    hold = try_admit(project_tmp, "ocr", (0,), claim(GIB))  # no LedgerError: retried and pruned
+    assert hold is not None
+    try:
+        assert not holder_path(project_tmp, dead).exists()
+        assert entries(project_tmp) == {0: [GIB]}
+    finally:
+        gpu_ledger.release_hold(hold, shared_with_child=False)
+
+
+def test_a_capacity_refusal_commits_the_prune_before_deleting_the_dead_file(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    live = try_admit(project_tmp, "dino", (0,), claim(3 * GIB))
+    assert live is not None
+    dead = dead_holder(project_tmp, 2 * GIB)  # 3 + 2 GiB listed; the 2 GiB holder was killed
+    try:
+        refuse_replace_once(monkeypatch)
+        assert try_admit(project_tmp, "ocr", (0,), claim(6 * GIB)) is None  # 3 + 6 > 8
+        assert holder_path(project_tmp, dead).exists()
+        assert try_admit(project_tmp, "ocr", (0,), claim(6 * GIB)) is None  # still full
+        assert not holder_path(project_tmp, dead).exists()  # the prune committed this time
+        assert entries(project_tmp) == {0: [3 * GIB]}
+    finally:
+        gpu_ledger.release_hold(live, shared_with_child=False)
+
+
+def test_a_busy_phase_lock_commits_the_prune_before_deleting_the_dead_file(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dead = dead_holder(project_tmp, GIB)
+    exclusive = host_lease(project_tmp).acquire((0,))
+    try:
+        refuse_replace_once(monkeypatch)
+        assert try_admit(project_tmp, "ocr", (0,), claim(GIB)) is None  # phase lock busy
+        assert holder_path(project_tmp, dead).exists()
+        assert try_admit(project_tmp, "ocr", (0,), claim(GIB)) is None
+        assert not holder_path(project_tmp, dead).exists()
+        assert entries(project_tmp) == {}
+    finally:
+        exclusive.release()
+    budgeted(project_tmp, GIB).acquire((0,)).release()
+
+
+def test_a_refused_snapshot_write_keeps_the_dead_holders_file(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dead = dead_holder(project_tmp, GIB)
+    refuse_replace_once(monkeypatch)
+    assert snapshot_ledger(project_tmp) is None
+    assert holder_path(project_tmp, dead).exists()
+    assert snapshot_ledger(project_tmp) == {}
+    assert not holder_path(project_tmp, dead).exists()
+
+
+def interrupt_after_write(monkeypatch: pytest.MonkeyPatch, *, corrupt: bool = False) -> None:
+    real = gpu_ledger._write
+
+    def write_then_interrupt(directory: Path, records: Any) -> bool:
+        if corrupt:
+            (directory / LEDGER_NAME).write_bytes(b"not json")
+        else:
+            real(directory, records)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(gpu_ledger, "_write", write_then_interrupt)
+
+
+def test_an_interrupt_after_the_ledger_write_keeps_the_listed_holders_file(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    interrupt_after_write(monkeypatch)
+    with pytest.raises(KeyboardInterrupt):
+        try_admit(project_tmp, "dino", (0,), claim(GIB))
+    monkeypatch.undo()
+    (listed,) = read_ledger(project_tmp)[0].entries
+    assert holder_path(project_tmp, listed.holder).exists()  # the committed entry has its file
+    hold = try_admit(project_tmp, "dino", (0,), claim(GIB))  # the released entry is dead: pruned
+    assert hold is not None
+    try:
+        assert not holder_path(project_tmp, listed.holder).exists()
+        assert entries(project_tmp) == {0: [GIB]}
+    finally:
+        gpu_ledger.release_hold(hold, shared_with_child=False)
+
+
+def test_an_interrupt_before_the_ledger_write_removes_the_unlisted_holders_file(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def interrupt(*_: Any) -> bool:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(gpu_ledger, "_write", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        try_admit(project_tmp, "dino", (0,), claim(GIB))
+    assert not list(project_tmp.glob("holder-*.lock"))
+    assert not (project_tmp / LEDGER_NAME).exists()
+
+
+def test_an_unreadable_ledger_after_a_failed_write_proves_nothing_so_the_file_stays(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    interrupt_after_write(monkeypatch, corrupt=True)
+    with pytest.raises(KeyboardInterrupt):
+        try_admit(project_tmp, "dino", (0,), claim(GIB))
+    assert len(list(project_tmp.glob("holder-*.lock"))) == 1
+
+
+def test_an_unexpected_lock_error_keeps_the_entry_live_and_the_admission_waits(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    held = try_admit(project_tmp, "dino", (0,), claim(5 * GIB))
+    assert held is not None
+    real = gpu_ledger.lock_file
+    path = holder_path(project_tmp, held.holder)
+
+    def failing(descriptor: int, *, shared: bool = False) -> bool:
+        if gpu_ledger.same_file(descriptor, path):
+            raise OSError(errno.EBADF, "test-owned lock error")
+        return real(descriptor, shared=shared)
+
+    monkeypatch.setattr(gpu_ledger, "lock_file", failing)
+    try:
+        # The probe proves nothing, so the entry counts as live: 5 + 4 GiB does not fit 8.
+        assert try_admit(project_tmp, "ocr", (0,), claim(4 * GIB)) is None
+        with pytest.raises(GpuLeaseTimeoutError):
+            budgeted(project_tmp, 4 * GIB).acquire((0,))
+        assert read_ledger(project_tmp)[0].entries[0].holder == held.holder
+        assert path.exists()
+    finally:
+        monkeypatch.undo()
+        gpu_ledger.release_hold(held, shared_with_child=False)
+
+
 def test_inheritable_descriptors_include_the_holder_lock_on_linux_only(
     project_tmp: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -455,6 +627,81 @@ def test_admission_matches_a_brute_force_oracle(
                 assert got == want
     finally:
         for hold, _, _ in live:
+            gpu_ledger.release_hold(hold, shared_with_child=False)
+
+
+# --- property: every ledger entry on disk has its holder file ------------------------------
+
+_fault_operation = st.one_of(
+    st.tuples(
+        st.just("admit"),
+        st.frozensets(st.integers(0, 1), min_size=1, max_size=2),
+        st.integers(1, 6),
+        st.booleans(),
+    ),
+    st.tuples(st.just("release"), st.integers(0, 7), st.just(0), st.just(False)),
+    st.tuples(st.just("kill"), st.integers(0, 7), st.just(0), st.just(False)),
+    st.tuples(st.just("snapshot"), st.just(frozenset[int]()), st.just(0), st.booleans()),
+)
+
+
+@contextmanager
+def replace_refused(refused: bool) -> Iterator[None]:
+    if not refused:
+        yield
+        return
+    with (
+        patch.object(gpu_ledger, "_REPLACE_MAY_BE_REFUSED", True),
+        patch.object(gpu_ledger.os, "replace", side_effect=PermissionError("sharing violation")),
+    ):
+        yield
+
+
+def _every_entry_has_its_holder_file(directory: Path) -> None:
+    for record in read_ledger(directory).values():
+        for entry in record.entries:
+            assert holder_path(directory, entry.holder).exists(), entry
+
+
+@settings(max_examples=40, suppress_health_check=[HealthCheck.function_scoped_fixture])
+@given(operations=st.lists(_fault_operation, max_size=14))
+def test_every_ledger_entry_keeps_its_holder_file_whatever_replace_is_refused(
+    project_tmp: Path, operations: list[tuple[str, Any, int, bool]]
+) -> None:
+    # Steps: admit, release, kill (descriptors closed, no write) and a replace the OS refuses.
+    # A dead holder's file may only go in the same committed write that drops its entry.
+    directory = project_tmp / uuid.uuid4().hex
+    capacities = {gpu: GpuCapacity(6, 6) for gpu in range(2)}
+    live: list[gpu_ledger.BudgetedHold] = []
+    try:
+        for operation, argument, need, refused in operations:
+            with replace_refused(refused):
+                if operation == "admit":
+                    request = BudgetedClaim(
+                        dict.fromkeys(argument, need), {g: capacities[g] for g in argument}
+                    )
+                    admitted = try_admit(directory, "dino", tuple(sorted(argument)), request)
+                    if admitted is not None:
+                        assert not refused  # a refused replace never grants
+                        live.append(admitted)
+                elif operation == "snapshot":
+                    assert snapshot_ledger(directory) is not None or refused
+                elif live:
+                    closing = live.pop(argument % len(live))
+                    killed = operation == "kill"
+                    assert gpu_ledger.release_hold(closing, shared_with_child=killed) == []
+            _every_entry_has_its_holder_file(directory)
+        for hold in live:
+            gpu_ledger.release_hold(hold, shared_with_child=False)
+        live.clear()
+        # No lockout: with every holder gone, the next unrefused admission takes the full GPUs.
+        full = BudgetedClaim({0: 6, 1: 6}, capacities)
+        final = try_admit(directory, "dino", (0, 1), full)
+        assert final is not None
+        live.append(final)
+        _every_entry_has_its_holder_file(directory)
+    finally:
+        for hold in live:
             gpu_ledger.release_hold(hold, shared_with_child=False)
 
 
