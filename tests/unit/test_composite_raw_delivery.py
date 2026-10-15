@@ -11,9 +11,12 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import replace
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 from test_automatic_mode import _report, automatic_running_job, disposition, visited_states
 from test_candidate_coordinator import (
     _with_job,
@@ -24,7 +27,14 @@ from test_candidate_coordinator import (
     settings,
 )
 
-from image_correction.automatic_review import AutomaticReviewError, settle_automatic_exit
+from image_correction.automatic_review import (
+    AutomaticReviewError,
+    CandidateRanking,
+    _bound_to_served,
+    partial_result_record,
+    read_partial_result,
+    settle_automatic_exit,
+)
 from image_correction.candidate_coordinator import CandidateCoordinator, CandidateReviewMode
 from image_correction.correction_jobs import (
     CandidateAttemptRecord,
@@ -300,10 +310,14 @@ def _raw_candidate(
     production_eligible: bool = True,
     evaluation_only: bool = False,
     with_raw: bool = True,
+    ordinal: int = 0,
+    technical_source_sha: str | None = None,
+    with_source: bool = True,
+    registries: bool = True,
 ) -> str:
     """Retain a candidate with a raw image and a hash-bound report (labelled test double)."""
 
-    raw_bytes = b"\x89PNG\r\n\x1a\nb5-raw-" + job_id.encode()
+    raw_bytes = b"\x89PNG\r\n\x1a\nb5-raw-" + job_id.encode() + b"-" + str(ordinal).encode()
     raw_id = None
     sha = hashlib.sha256(raw_bytes).hexdigest()
     if with_raw:
@@ -311,11 +325,21 @@ def _raw_candidate(
             job_id, CorrectionArtifactKind.RAW_CANDIDATE, "image/png", raw_bytes
         )
         raw_id = raw.artifact_id
-    summary = _report(job_id, candidate_sha=candidate_sha or sha)
+    sources = _artifacts(store, job_id, CorrectionArtifactKind.SOURCE_IMAGE)
+    if with_source and not sources:
+        source, _ = store.add_artifact(
+            job_id,
+            CorrectionArtifactKind.SOURCE_IMAGE,
+            "image/png",
+            b"b5-source-" + job_id.encode(),
+        )
+        sources = [source]
+    summary = _report(job_id, candidate_sha=candidate_sha or sha, registries=registries)
     summary["technical_report"] = {
         **summary["technical_report"],
         "outcome": technical,
         "candidate_sha256": technical_sha or sha,
+        "source_sha256": technical_source_sha or (sources[0].sha256 if sources else "0" * 64),
     }
     stored, _ = store.add_artifact(
         job_id,
@@ -326,7 +350,7 @@ def _raw_candidate(
     store.record_candidate(
         CandidateAttemptRecord(
             job_id=job_id,
-            ordinal=0,
+            ordinal=ordinal,
             service_id="sdxl",
             pipeline_status="failed",
             result_sha256=stored.sha256,
@@ -375,6 +399,8 @@ def test_the_store_serves_the_raw_bytes_and_labels_them_uncertified(
         {"production_eligible": False},
         {"production_eligible": False, "evaluation_only": True},
         {"with_raw": False},
+        {"technical_source_sha": "0" * 64},
+        {"with_source": False},
     ],
     ids=[
         "technical_failed",
@@ -384,6 +410,8 @@ def test_the_store_serves_the_raw_bytes_and_labels_them_uncertified(
         "not_production",
         "evaluation_only",
         "no_raw_artifact",
+        "report_names_other_source",
+        "no_stored_source",
     ],
 )
 def test_an_unverifiable_raw_candidate_is_refused_and_the_job_does_not_move(
@@ -545,3 +573,274 @@ async def test_g21_on_a_job_without_a_frozen_automatic_mode_shows_the_raw_candid
     assert data != result.composite.final.data
     assert record.label.label == LABEL_AWAITING_REVIEW
     assert REASON_COMPOSITE_NOT_CERTIFIED in record.label.reason_codes
+
+
+def _request_with_partial_result(store: CorrectionJobStore, job_id: str) -> None:
+    store.add_artifact(
+        job_id,
+        CorrectionArtifactKind.REQUEST,
+        "application/json",
+        json.dumps({"policy": {"allow_partial_result": True}}).encode(),
+    )
+
+
+def _assert_evidence_names_the_served_bytes(
+    store: CorrectionJobStore, job_id: str, served_sha256: str, *, credit: bool = False
+) -> dict[str, Any]:
+    """Every delivered-candidate record names the served digest; the verifier credit of a
+    different artifact (the composite) never transfers (``credit`` only when the ranked
+    report is itself about the served bytes)."""
+
+    recorded = disposition(store, job_id)
+    delivered = recorded["delivered_candidate"]
+    assert delivered is not None
+    assert delivered["candidate_sha256"] == served_sha256
+    assert recorded["passed_automated_checks"] is False
+    partial = recorded.get("partial_result")
+    if credit:
+        return recorded
+    assert delivered["requirements_satisfied"] == 0 and delivered["mandatory_satisfied"] == 0
+    assert delivered["satisfied_requirement_ids"] == []
+    assert recorded["verifier_relation"] is None
+    if partial is not None:
+        assert partial["candidate_sha256"] == served_sha256
+        assert partial["verified_requirement_ids"] == [] and partial["passed"] is False
+        assert partial["label"] == "nothing_verified"
+    return recorded
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("partial", [False, True], ids=["plain", "allow_partial_result"])
+async def test_g21_evidence_names_the_served_raw_bytes_and_credits_nothing(
+    project_tmp, monkeypatch: pytest.MonkeyPatch, partial: bool
+) -> None:
+    """P2-1: the disposition and the API partial result never name or credit the composite."""
+
+    result = composite_result("b5-bound")
+    assert result.composite is not None
+    store, job, coordinator = _composite_job(project_tmp, result)
+    if partial:
+        _request_with_partial_result(store, job.job_id)
+    for name in ("_has_automatic_composite_evidence", "_has_automatic_global_evidence"):
+        monkeypatch.setattr(CandidateCoordinator, name, lambda *_a, **_k: False)
+    final = await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
+    assert final.state is CorrectionJobState.COMPLETED_UNVERIFIED
+    record, data = store.read_deliverable(job.job_id)  # type: ignore[misc]
+    served = hashlib.sha256(data).hexdigest()
+    assert served == record.sha256 != hashlib.sha256(result.composite.final.data).hexdigest()
+    recorded = _assert_evidence_names_the_served_bytes(store, job.job_id, served)
+    if partial:
+        assert read_partial_result(store, final) == recorded["partial_result"]
+
+
+_SHA = st.text(alphabet="0123456789abcdef", min_size=64, max_size=64)
+_IDS = st.lists(st.sampled_from(["q0", "q1", "q2", "q3"]), unique=True, max_size=4)
+
+
+@given(
+    ranked_sha=st.one_of(st.none(), _SHA),
+    served=st.one_of(st.none(), _SHA),
+    satisfied=_IDS,
+    unmet=_IDS,
+    trusted=st.booleans(),
+)
+def test_property_every_delivered_record_names_the_served_bytes(
+    ranked_sha: str | None,
+    served: str | None,
+    satisfied: list[str],
+    unmet: list[str],
+    trusted: bool,
+) -> None:
+    """Invariant: a delivered-candidate record's digest is the served digest; credit survives
+    only when the ranked artifact is the served one, never when the served bytes are unproven."""
+
+    ranking = CandidateRanking(
+        ordinal=3,
+        service_id="sdxl",
+        pipeline_status="not_completed",
+        requirements_total=len(satisfied) + len(unmet),
+        requirements_satisfied=len(satisfied),
+        requirements_violated=0,
+        requirements_unverifiable=len(unmet),
+        mandatory_total=len(satisfied) + len(unmet),
+        mandatory_satisfied=len(satisfied),
+        mandatory_violated=0,
+        mandatory_unverifiable=len(unmet),
+        preservation_failed=0,
+        mandatory_preservation_failed=0,
+        preservation_unverifiable=0,
+        outside_support_change_ratio=0.0,
+        candidate_sha256=ranked_sha,
+        result_artifact_id="report",
+        result_sha256="0" * 64,
+        violated_requirement_ids=(),
+        failed_preservation_ids=(),
+        verifier={"trusted": trusted},
+        satisfied_requirement_ids=tuple(satisfied),
+        unmet_requirement_ids=tuple(unmet),
+    )
+    bound = _bound_to_served(ranking, None, served)
+    assert bound is not None and bound.candidate_sha256 == served
+    partial = partial_result_record(bound, ())
+    assert partial["candidate_sha256"] == served and partial["passed"] is False
+    if served is not None and served == ranked_sha:
+        assert bound == ranking
+    else:
+        assert bound.requirements_satisfied == 0 and bound.mandatory_satisfied == 0
+        assert bound.satisfied_requirement_ids == () and bound.verifier is None
+        assert partial["verified_requirement_ids"] == [] and partial["label"] == "nothing_verified"
+        assert set(satisfied) <= set(bound.unmet_requirement_ids)
+
+
+def test_an_unreadable_raw_report_still_names_the_delivered_candidate(project_tmp) -> None:
+    """P3-3: no null delivered candidate next to a served image; nothing is credited.
+
+    The raw delivery stays (decision 376a: always an image); the record is the minimal one
+    for the attempt and the served digest.
+    """
+
+    store = job_store(project_tmp)
+    job = automatic_running_job(store, "b5-unranked")
+    # A report without frozen registries cannot be ranked.
+    sha = _raw_candidate(store, job.job_id, registries=False)
+    _request_with_partial_result(store, job.job_id)
+    settled = settle_automatic_exit(
+        store, job.job_id, gate_id="G21", reason_code="composite_evidence_unbound", raw_ordinal=0
+    )
+    assert settled.state is CorrectionJobState.COMPLETED_UNVERIFIED
+    recorded = _assert_evidence_names_the_served_bytes(store, job.job_id, sha)
+    assert recorded["delivered_candidate"]["ordinal"] == 0
+    assert recorded["partial_result"]["label"] == "nothing_verified"
+
+
+def test_the_named_attempt_is_served_and_no_other_attempts_bytes(project_tmp) -> None:
+    """P3-1: with two attempts the raw bytes of the named ordinal are served (store level)."""
+
+    store = job_store(project_tmp)
+    job = automatic_running_job(store, "b5-two")
+    first = _raw_candidate(store, job.job_id, ordinal=0)
+    second = _raw_candidate(store, job.job_id, ordinal=1)
+    assert first != second
+    settled = settle_automatic_exit(
+        store, job.job_id, gate_id="G21", reason_code="composite_evidence_unbound", raw_ordinal=1
+    )
+    assert settled.state is CorrectionJobState.COMPLETED_UNVERIFIED
+    assert settled.candidate_index == 1
+    record, data = store.read_deliverable(job.job_id)  # type: ignore[misc]
+    assert record.sha256 == second == hashlib.sha256(data).hexdigest() != first
+    assert record.candidate_index == 1
+    recorded = _assert_evidence_names_the_served_bytes(store, job.job_id, second, credit=True)
+    assert recorded["delivered_candidate"]["ordinal"] == 1
+
+
+@pytest.mark.asyncio
+async def test_g21_after_a_normal_attempt_serves_the_second_attempts_raw_bytes(
+    project_tmp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P3-1: a normal first attempt (ordinal 0), then a G21 attempt (ordinal 1)."""
+
+    from test_automatic_coordinator import behaviour
+    from test_candidate_coordinator import route
+    from test_support_assembly import SOURCE
+
+    result = composite_result("b5-second")
+    assert result.editor_result is not None and result.editor_result.candidate is not None
+    raw_bytes = result.editor_result.candidate.data
+    store = job_store(project_tmp)
+    capability = result.replay_key.capability_id
+    first = replace(
+        route("route0", behaviour("not_completed", []), lambda: None), capability_id=capability
+    )
+    second = replace(composite_route(lambda _ctx: result), capability_id=capability)
+    job = queue_candidate(
+        store,
+        result.job_id,
+        "route0",
+        second.service_id,
+        capability_id=capability,
+        candidate_review_mode="automatic",
+    )
+    store.add_artifact(job.job_id, CorrectionArtifactKind.SOURCE_IMAGE, "image/png", SOURCE)
+    for name in ("_has_automatic_composite_evidence", "_has_automatic_global_evidence"):
+        monkeypatch.setattr(CandidateCoordinator, name, lambda *_a, **_k: False)
+    coordinator = CandidateCoordinator(
+        store=store,
+        routes=(first, second),
+        settings=settings("route0", second.service_id, review_mode=CandidateReviewMode.AUTOMATIC),
+    )
+    final = await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
+    assert final.state is CorrectionJobState.COMPLETED_UNVERIFIED
+    attempts = store.candidates_for_job(job.job_id)
+    assert [item.ordinal for item in attempts] == [0, 1]
+    assert final.candidate_index == 1
+    record, data = store.read_deliverable(job.job_id)  # type: ignore[misc]
+    assert data == raw_bytes and record.candidate_index == 1 and record.kind == "raw_candidate"
+    assert attempts[0].raw_candidate_artifact_id != attempts[1].raw_candidate_artifact_id
+    _assert_evidence_names_the_served_bytes(store, job.job_id, record.sha256)
+
+
+def test_an_uncertified_composite_delivered_by_a_ranked_gate_names_the_raw_bytes(
+    project_tmp,
+) -> None:
+    """P2-1 sibling (B3a): a ranked, reviewable candidate whose composite is uncertified is
+    served as its raw image; the disposition and partial result must name those bytes."""
+
+    store = job_store(project_tmp)
+    job = automatic_running_job(store, "b5-ranked")
+    raw_bytes = b"\x89PNG\r\n\x1a\nb5-ranked-raw"
+    raw, _ = store.add_artifact(
+        job.job_id, CorrectionArtifactKind.RAW_CANDIDATE, "image/png", raw_bytes
+    )
+    raw_sha = hashlib.sha256(raw_bytes).hexdigest()
+    final, _ = store.add_artifact(
+        job.job_id, CorrectionArtifactKind.COMPOSITE_CANDIDATE, "image/png", b"b5-ranked-final"
+    )
+    mask, _ = store.add_artifact(
+        job.job_id, CorrectionArtifactKind.SUPPORT_MASK, "image/png", b"b5-ranked-mask"
+    )
+    composite_sha = final.sha256
+    # A stored composite whose report carries no passed technical proof: the store cannot
+    # certify it and serves the raw image, while the ranking names the composite it verified.
+    summary = _report(job.job_id, candidate_sha=raw_sha, same_model=False)
+    summary["composite"] = {
+        "artifact_id": final.artifact_id,
+        "support_mask_artifact_id": mask.artifact_id,
+        "provenance": {
+            "final_sha256": final.sha256,
+            "support_mask_sha256": mask.sha256,
+            "raw_candidate_sha256": raw_sha,
+        },
+    }
+    report, _ = store.add_artifact(
+        job.job_id,
+        CorrectionArtifactKind.FINAL_REPORT,
+        "application/json",
+        json.dumps(summary).encode(),
+    )
+    store.record_candidate(
+        CandidateAttemptRecord(
+            job_id=job.job_id,
+            ordinal=0,
+            service_id="sdxl",
+            pipeline_status="not_completed",
+            result_sha256=report.sha256,
+            result_artifact_id=report.artifact_id,
+            raw_candidate_artifact_id=raw.artifact_id,
+            reason_codes=("candidate_rejected_by_gate",),
+            production_eligible=True,
+            evaluation_only=False,
+            reviewable=True,
+            created_at=datetime.now(UTC),
+        )
+    )
+    _request_with_partial_result(store, job.job_id)
+    settled = settle_automatic_exit(
+        store, job.job_id, gate_id="G05", reason_code="candidate_run_failed"
+    )
+    assert settled.state is CorrectionJobState.COMPLETED_UNVERIFIED
+    served, data = store.read_deliverable(job.job_id)  # type: ignore[misc]
+    assert data == raw_bytes and served.kind == "raw_candidate"
+    recorded = _assert_evidence_names_the_served_bytes(store, job.job_id, raw_sha)
+    # The ranking entry still names the verified artifact it ranked, never a delivery claim.
+    assert [item["candidate_sha256"] for item in recorded["ranking"]] == [composite_sha]
+    assert read_partial_result(store, settled) == recorded["partial_result"]

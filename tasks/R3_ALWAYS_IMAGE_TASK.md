@@ -448,6 +448,58 @@ Left at 2 on purpose (they do not write a deliverable, or they test the bound): 
 
 **Cleanup.** `.tmp/b5/` and the mutant scratch removed; nothing left running.
 
+## B5 fix round 1 report (implementer Sonnet 5.5, on `6629cbce` + review `tasks/R3_ALWAYS_IMAGE_B5_REVIEW.md`; fix round 1 of 3; R-261, decisions 375, 376a, 384)
+
+**Step 0.** The brief fixes the list (P2-1, P3-1..3) and S0.4 is the approved plan, so I did not stop for a second Step 0 (conservative reading, no ambiguity to ask about). Nothing committed (the PM commits); no doc edits (docs are B6).
+
+**Result.** All four findings fixed; CPU, labelled doubles only.
+
+| Finding | Fix | Test |
+|---|---|---|
+| P2-1 (evidence binding) | `automatic_review.py`: `_delivery_evidence` + `_bound_to_served`, called once in `_settle_once` for every settled `completed_unverified`. It reads the job's stored DELIVERABLE record. When the served digest differs from the ranking's (the composite final of an attempt whose raw is served): digest = served digest, `requirements_satisfied` / `mandatory_satisfied` = 0 (moved to unverifiable and unmet), `satisfied_requirement_ids = ()`, verifier relation dropped (so `partial_result.verified_requirement_ids = []`, label `nothing_verified`), unmeasured drift. Recorded violations stay: they only withhold credit. A DELIVERABLE record that cannot be read leaves the bytes unproven (digest absent, no credit). A job with no DELIVERABLE record serves no image, so the ranking stands as before. | `test_g21_evidence_names_the_served_raw_bytes_and_credits_nothing` (plain, `allow_partial_result`, also `read_partial_result` equality); `test_an_uncertified_composite_delivered_by_a_ranked_gate_names_the_raw_bytes` (B3a sibling) |
+| P2-1 sibling `correction_jobs.py:1904` | Same source (`_delivered_hash` via `read_ranking`), same single fix site: `_settle_once` also settles the ranked gates (G05-G14 ...) that serve the raw of an uncertified composite. No change in `correction_jobs.py` for this. | the sibling test above (real store, stored but uncertifiable composite, trusted verifier) |
+| P3-1 | test only | `test_g21_after_a_normal_attempt_serves_the_second_attempts_raw_bytes` (coordinator, ordinal 0 normal then ordinal 1 G21); `test_the_named_attempt_is_served_and_no_other_attempts_bytes` (store) |
+| P3-2 | `correction_jobs.py`: `_raw_candidate_structurally_verified(summary, raw, source_sha256)` requires `technical.source_sha256 ==` the job's one stored SOURCE_IMAGE sha (`_stored_source_sha256`; zero or several sources, or a missing field, fail closed). | two new cases of `test_an_unverifiable_raw_candidate_is_refused_and_the_job_does_not_move` (`report_names_other_source`, `no_stored_source`); the `_raw_candidate` helper now stores a source and binds the report to it |
+| P3-3 | The raw delivery now always has a delivered-candidate record: the attempt's ranking when readable, else a minimal record (ordinal, service, pipeline status, served digest, zero credit). **Chosen: name it, do not withhold.** Both options are fail-closed for evidence (the minimal record credits nothing, so no false verified claim, never a pass). Withholding would have to happen after the store already committed the image and the state, or refuse an image the store has proven structurally sound, against decision 376a (always an image). | `test_an_unreadable_raw_report_still_names_the_delivered_candidate` (also `allow_partial_result` -> `nothing_verified`) |
+
+**Hypothesis property** (`test_property_every_delivered_record_names_the_served_bytes`, default `ci` profile): for any ranking digest, served digest (or none), satisfied and unmet ids, trusted flag: the bound record's digest equals the served one; the partial-result record carries it, never a pass; credit survives only when ranked digest == served digest, otherwise counts 0, no satisfied ids, no verifier, `verified_requirement_ids == []`.
+
+**Sweep: every place a delivered hash is derived.**
+
+| Site | Class |
+|---|---|
+| `automatic_review._delivered_hash` (`:468`, only caller `read_ranking`) | the source: the verified artifact of the attempt (composite final if any). Right for a ranking, wrong for a delivery claim; bound at delivery (above) |
+| `write_disposition` `delivered_candidate` / `verifier_relation` / `defect_reasons` (`:686-690`) | fed only by `delivered` from `_settle_once` (bound) or `record_automatic_pass` (pass, see below) |
+| `partial_result_record` (`:750`), `read_partial_result`, `correction_jobs_api.py:1571-1583` | built from the bound record; the API only reads the stored record |
+| `write_disposition` `ranking` entries (`:688`) | name the artifact each ranked attempt was verified on, with its own credit: consistent, not a delivery claim (the sibling test asserts it) |
+| `record_automatic_pass` (`:1086`) | a pass serves the certified composite, or the raw when no composite exists: digest equals served by construction; `generation_correction.verified_automatic_pass` (`:426`) additionally requires the digest to be a stored final. Not changed |
+| `candidate_coordinator.py:3293` `delivered_sha256` | the local pre-delivery composite-evidence predicate, not a record |
+| `correction_jobs._plan_candidate_deliverable` (`:1904`) | the served bytes themselves (artifact id and sha come from the stored rows, rechecked in the write transaction); not a derivation of evidence |
+| `generation_pipeline` rankings | the generation flow, its own ranking and sha; out of scope |
+
+**Checks (limiter, `-n 2`, once on the final bytes).**
+
+- B5 files + `test_correction_jobs.py` + the ranked-delivery neighbours (13 files: `test_composite_raw_delivery`, `test_deliverable_label`, `test_automatic_coordinator`, `test_correction_jobs`, `test_automatic_mode`, `test_automatic_ranking_and_store`, `test_automatic_p3_lifecycle`, `test_partial_result`, `test_correction_deliverable`, `test_correction_deliverable_api`, `test_candidate_coordinator`, `test_generation_correction_adapter`, `test_reviewed_fork`): `754 passed, 1 skipped` (directory links unavailable on this host). A first neighbour run found 9 failures: my first binding treated "no DELIVERABLE record" as unproven and dropped credit (`test_automatic_mode`, `test_partial_result` doubles without a raw artifact); fixed to leave the ranking as is when no image is served, then green.
+- `ruff format --check` (3 files): `3 files already formatted`. `ruff check`: `All checks passed!`. `flake8` (3 files): no output, exit 0. `mypy --platform win32` and `--platform linux` (`src/image_correction`): `Success: no issues found in 319 source files` each.
+
+**Mutants (scratch copy, `test_composite_raw_delivery.py`).**
+
+| # | Mutant | Result |
+|---|---|---|
+| M1 | `delivered = best` (no binding, the original defect) | killed (5 tests) |
+| M2 | rebind keeps the verifier and satisfied ids | killed (5 tests incl. the property) |
+| M3 | no minimal record when the ranking is unreadable | killed |
+| M4 | drop the `technical.source_sha256` comparison | killed (2 cases) |
+| M5 | coordinator G21 `raw_ordinal=0` (the surviving mutant of the review) | killed |
+
+**Configuration audit.** Configuration impact: none. No user or deployment choice added; no new literal beyond protocol-bound ones (`nothing_verified`, existing tokens). Rows: model, provider, device, workers, geometry, retries, paths, lifecycle, thresholds: unchanged. Literals in the changed path: `_bound_to_served` zero counts and `None` drift are safety-bound (an unverified record carries no credit); test literals are test-only; defects: none.
+
+**not_run.** Full suite (CI owns it); `--hypothesis-profile=explore`; mypy on `tests/`; GPU, network, paid calls.
+
+**Open point (code inspection, not run).** `candidate_coordinator.py:3323` says a chained pass report compares with its pass source (decision 301d), so its `technical.source_sha256` may not be the job source; if so, P3-2 makes a chained G21 raw delivery a refusal (fail closed). No test covers a chained G21; the PM decides whether that case needs its own source binding.
+
+**Cleanup.** `.tmp/b5fix/` removed; nothing left running.
+
 ## Run limit
 
 Implementation after the PM reads Step 0. Targeted tests only; full suite on CI. No GPU, no paid calls.

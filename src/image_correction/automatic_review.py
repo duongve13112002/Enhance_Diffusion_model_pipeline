@@ -30,7 +30,7 @@ import math
 import re
 import unicodedata
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import StrEnum
 from typing import Any, Final
@@ -948,7 +948,11 @@ def _settle_once(
     if settled.state is CorrectionJobState.FAILED and outcome == "completed_unverified":
         # The store converted the transition (revoked automatic-reference authority).
         outcome, best = "terminal", None
-    delivered = best if settled.state is CorrectionJobState.COMPLETED_UNVERIFIED else None
+    delivered: CandidateRanking | None = None
+    if settled.state is CorrectionJobState.COMPLETED_UNVERIFIED and deliver_ordinal is not None:
+        # Every record of a delivery names the bytes the store serves, never the verified
+        # composite of an attempt whose raw candidate is the one delivered.
+        delivered = _delivery_evidence(store, job_id, deliver_ordinal, best)
     partial: dict[str, object] | None = None
     if delivered is not None and partial_result_requested(store, job_id):
         partial = partial_result_record(delivered, reasons)
@@ -975,20 +979,103 @@ def _settle_once(
     return settled
 
 
+def _attempt_record(
+    store: CorrectionJobStore, job_id: str, ordinal: int
+) -> CandidateAttemptRecord | None:
+    return next(
+        (item for item in store.candidates_for_job(job_id) if item.ordinal == ordinal), None
+    )
+
+
 def _ranking_or_none(
     store: CorrectionJobStore, job_id: str, ordinal: int
 ) -> CandidateRanking | None:
     """The stored ranking of one attempt, or None when its report cannot be ranked."""
 
-    record = next(
-        (item for item in store.candidates_for_job(job_id) if item.ordinal == ordinal), None
-    )
+    record = _attempt_record(store, job_id, ordinal)
     if record is None:
         return None
     try:
         return read_ranking(store, record)
     except (AutomaticReviewError, CorrectionJobStoreError, OSError, ValueError, TypeError):
         return None
+
+
+def _delivery_evidence(
+    store: CorrectionJobStore, job_id: str, ordinal: int, ranking: CandidateRanking | None
+) -> CandidateRanking | None:
+    """The delivered-candidate evidence of a settled job, bound to its DELIVERABLE record.
+
+    A job with no DELIVERABLE record serves no image, so there is no byte claim to bind and
+    the ranking stands as recorded. A record that cannot be read leaves the served bytes
+    unproven (fail closed: the digest is absent and nothing is credited).
+    """
+    record = _attempt_record(store, job_id, ordinal)
+    try:
+        deliverable = store.current_deliverable(job_id)
+    except (CorrectionJobStoreError, OSError, ValueError, TypeError):
+        return _bound_to_served(ranking, record, None)
+    if deliverable is None:
+        return ranking
+    return _bound_to_served(ranking, record, deliverable.sha256)
+
+
+def _bound_to_served(
+    ranking: CandidateRanking | None,
+    record: CandidateAttemptRecord | None,
+    served_sha256: str | None,
+) -> CandidateRanking | None:
+    """The delivered-candidate evidence, bound to the bytes the job actually serves.
+
+    A ranking names the verified artifact of its attempt (the composite final when there is
+    one). When the served bytes differ (the raw editor candidate of an uncertified or failed
+    composite), nothing the verifier said about the composite transfers: the digest becomes
+    the served one, no requirement counts as satisfied, the verifier relation is dropped
+    (an untrusted record never lists verified ids) and the unmeasured drift ranks last.
+    Violations stay as recorded: they only withhold credit. Without a ranking, the minimal
+    record names the attempt and the served digest and claims nothing verified.
+    """
+    if ranking is None:
+        if record is None:
+            return None
+        return CandidateRanking(
+            ordinal=record.ordinal,
+            service_id=record.service_id,
+            pipeline_status=record.pipeline_status,
+            requirements_total=0,
+            requirements_satisfied=0,
+            requirements_violated=0,
+            requirements_unverifiable=0,
+            mandatory_total=0,
+            mandatory_satisfied=0,
+            mandatory_violated=0,
+            mandatory_unverifiable=0,
+            preservation_failed=0,
+            mandatory_preservation_failed=0,
+            preservation_unverifiable=0,
+            outside_support_change_ratio=None,
+            candidate_sha256=served_sha256,
+            result_artifact_id=record.result_artifact_id,
+            result_sha256=record.result_sha256,
+            violated_requirement_ids=(),
+            failed_preservation_ids=(),
+            verifier=None,
+        )
+    if served_sha256 is not None and ranking.candidate_sha256 == served_sha256:
+        return ranking
+    return replace(
+        ranking,
+        requirements_satisfied=0,
+        requirements_unverifiable=ranking.requirements_unverifiable
+        + ranking.requirements_satisfied,
+        mandatory_satisfied=0,
+        mandatory_unverifiable=ranking.mandatory_unverifiable + ranking.mandatory_satisfied,
+        outside_support_change_ratio=None,
+        candidate_sha256=served_sha256,
+        verifier=None,
+        satisfied_requirement_ids=(),
+        unmet_requirement_ids=ranking.unmet_requirement_ids + ranking.satisfied_requirement_ids,
+    )
 
 
 def record_automatic_pass(

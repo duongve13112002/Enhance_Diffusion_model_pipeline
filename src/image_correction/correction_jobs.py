@@ -16,7 +16,7 @@ import re
 import sqlite3
 import stat
 import threading
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -1915,7 +1915,9 @@ class CorrectionJobStore:
             )
             if raw is None or raw.kind is not CorrectionArtifactKind.RAW_CANDIDATE:
                 return None
-            if raw_unreviewed and not _raw_candidate_structurally_verified(summary, raw):
+            if raw_unreviewed and not _raw_candidate_structurally_verified(
+                summary, raw, _stored_source_sha256(artifacts.values())
+            ):
                 return None
             kind, artifact = DELIVERABLE_KIND_RAW, raw
         violated: tuple[str, ...] = ()
@@ -4991,13 +4993,23 @@ def _certified_composite(
     return artifact
 
 
+def _stored_source_sha256(artifacts: Iterable[CorrectionArtifactRecord]) -> str | None:
+    """The digest of the job's one stored source image; None unless there is exactly one."""
+
+    digests = [
+        item.sha256 for item in artifacts if item.kind is CorrectionArtifactKind.SOURCE_IMAGE
+    ]
+    return digests[0] if len(digests) == 1 else None
+
+
 def _raw_candidate_structurally_verified(
-    summary: dict[str, Any], raw: CorrectionArtifactRecord
+    summary: dict[str, Any], raw: CorrectionArtifactRecord, source_sha256: str | None
 ) -> bool:
     """Whether the hash-bound report says the raw bytes at ``raw`` are a sound image.
 
     Safety-bound: a raw candidate that was never human-reviewable (its composite failed) is
-    delivered only when its raw technical report did not fail, for exactly the bytes served.
+    delivered only when its raw technical report did not fail, for exactly the bytes served
+    and against exactly the job's stored source (``source_sha256``; none stored fails closed).
     ``failed`` is the structural outcome (source identity, size, digest, decoding, invalid
     mask), so an undecodable or foreign image is never handed out as unverified. Quality drift
     (``not_completed``, ``needs_review``) is normal for a composite route, whose composite
@@ -5016,6 +5028,8 @@ def _raw_candidate_structurally_verified(
         isinstance(technical, dict)
         and technical.get("outcome") in {"passed", "not_completed", "needs_review"}
         and technical.get("candidate_sha256") == raw.sha256
+        and source_sha256 is not None
+        and technical.get("source_sha256") == source_sha256
         and isinstance(candidate, dict)
         and candidate.get("sha256") == raw.sha256
     )
