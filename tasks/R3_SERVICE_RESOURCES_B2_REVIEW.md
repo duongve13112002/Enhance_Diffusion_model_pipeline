@@ -79,3 +79,59 @@ Scope: worktree `r3-service-resources`, `git diff b9ce5c14 01c8098f` (58 paths),
 
 - **What the implementer must do:** fix F1 with its tracked test; add the F2 test; take F3-F6 as docs or follow-up. Delta re-review: the `_prune`/`_admit_locked`/`snapshot_ledger` lines and the two new tests.
 - **Must not be repeated:** the batch test runs and the 11 B2 mutants; the contention probe passed and is not a tracked test (promote it if wanted).
+
+## Delta re-review (fix round 1)
+
+Reviewer: Sonnet 5.5, fresh. Delta `git diff 6a46b630 a781fe0d` (`gpu_ledger.py`, `test_gpu_ledger.py`, `docs/gpu-execution.md`, task file). Read-only except this section.
+
+**Verdict: ACCEPT.** F1, F2, F4, F5, F6 fixed. F3 is documented, but one sentence is inaccurate (N1, P3). No P0-P2 found.
+
+### F1-F6
+
+| # | Result | Evidence |
+|---|---|---|
+| F1 | **Fixed** | `_prune` (`gpu_ledger.py:368`) no longer unlinks a dropped entry's file. It returns the files in `_Pruned.dead_files`, and only `_commit` (`:410`) deletes them, after `_write` returned `True`. All four call sites use `_commit`: capacity refusal (`:467`), busy phase lock (`:481`), new admission (`:495`, `force=True`) and `snapshot_ledger` (`:520`). A refused write returns `False` before any unlink. The reviewer's scenario, plus capacity, busy-lock and snapshot variants, are tracked tests (96 passed, 2 skipped, Linux-only). |
+| F1 sibling: interrupt between `os.replace` and `return hold` | **Fixed** | `_discard_unlisted_holder` (`:426`) reads the ledger on disk and unlinks the new holder file only if no entry lists it. After a committed write the entry keeps its file and the lock is released, so the next admission prunes it by lock proof. `test_an_interrupt_after_the_ledger_write_keeps_the_listed_holders_file` covers it. Before the write the file is removed (`..._before_the_ledger_write_removes_...`). An unreadable ledger leaves the file (an orphan the lock proof cleans). |
+| F1 sibling: crash after the write, before the unlink | Safe | The pruned ledger is on disk and the dead file is a non-listed orphan. The orphan sweep (`_prune` second loop) unlinks it later, once `_holder_alive` proves the lock free. |
+| F1 sibling: two admitters pruning one dead entry | Safe | Both run under `ledger.lock`. The second reads the already pruned ledger. A failed Windows unlink (scanner holding the file) leaves an unlisted orphan that the next prune removes. |
+| F1: leak forever, or entry without file | Neither | An entry loses its file only inside `_commit` after its own removal is on disk. An unlisted file is either probed and removed (lock free) or live. Probe: 6 processes x 3 attempts, 4 rounds each, with `os._exit` while holding. All exit codes 0; the live-marker count never exceeded 2, so no double grant. Afterwards the ledger listed 2 dead entries with 2 files and 0 listed-without-file; `snapshot_ledger` pruned them to `{}` and 0 files. |
+| F2 | **Fixed, real** | `test_an_unexpected_lock_error_keeps_the_entry_live_...` raises `EBADF` from `lock_file` only on the holder path. The test fails if the arm flips to "dead": that holder is genuinely live in-process, so only the injected error separates dead from live. My mutant A (below) killed it through the admission assertion. |
+| F3 | **Partly fixed** | `snapshot_ledger` stays unwired and is documented, but the doc text is wrong: see N1. |
+| F4 | Fixed | `docs/gpu-execution.md` states that exclusive waiters get no priority and can time out. Matches `_admit_locked`, which ignores the `want-*` markers. |
+| F5 | Fixed | The U11 list now names `gpu_lease.py`, `store_instance.py`, `resource_settings.py`, `ocr_settings.py` and the six DINO/OCR files outside the manifests. It matches my first-review check. |
+| F6 | Fixed | The H200 OCR audit row says arithmetic only, with the reason (`host_service_set: null`, no `dino`/`ocr` member in `gpu-host.example.yaml`). |
+
+### New findings
+
+**N1 (P3, reproduced, doc accuracy): `snapshot_ledger` is described as read-only and as the recovery view, and it is neither.**
+- Where: `docs/gpu-execution.md` (liveness bullet): "`gpu_ledger.snapshot_ledger(lease_directory)` is the operator's read-only view of the pruned ledger" "for that recovery". The fix report repeats "read-only recovery view".
+- Input 1: after the two crashed-holder runs (probe `probe_after.py`) each lease directory had 2 listed entries and 2 holder files. After `snapshot_ledger`: the result was `{}` and 0 files. It rewrote `ledger.json` and deleted the holder files, so it is not read-only.
+- Input 2 (`probe_lockout.py`): admit, kill, delete the holder file by hand (the lockout state), then `snapshot_ledger`. Observed: `LedgerError: a GPU ledger entry has no holder file; stop every member of this lease directory and remove the ledger`. It raises in the one state the doc points it at, because `_prune` probes every entry. Expected: either a read that works there, or no claim that it helps recover.
+- Minimal fix: reword to "prunes dead entries and returns the ledger; it raises in the lockout state, where the operator reads `ledger.json` directly", or drop "read-only" and "for that recovery". Doc only. F3 stays open as the PM's wiring item.
+
+**N2 (P3, reasoned, test nit): the property's `max_examples=40` ignores the `explore` profile.**
+- `@settings(max_examples=40, ...)` on `test_every_ledger_entry_keeps_its_holder_file_whatever_replace_is_refused` overrides the profile's example count. I ran it in a scratch copy with `max_examples=500, deadline=None` and `--hypothesis-profile=explore` (with the oracle test): 3 passed, 24 s. No failure, so the property holds at depth. Nothing to fix unless the PM wants the profile to scale it.
+
+**N3 (P3, wording): module docstring.** "A released holder file is deleted only when the ledger on disk does not list it" reads as if `release_hold` deletes files. It describes the failed-admission cleanup (`_discard_unlisted_holder`). Say "the holder file of an admission that fails is deleted only when ...".
+
+### Coverage
+
+| Dimension | Result |
+|---|---|
+| Ordering and crash windows | Clean (F1 table). The only side effect before commit is the orphan sweep, which touches unlisted files only: a non-dead, non-referenced token cannot be listed in the on-disk ledger |
+| Double grant / contention | Clean (probe above, 3 attempts, 6 contenders, deaths while holding) |
+| Fail-closed arms | `_holder_alive` unexpected error covered by the F2 test; the unreadable-ledger arm of `_discard_unlisted_holder` has a test |
+| Config audit | No new key, default or literal; unchanged |
+| Docs | F4-F6 accurate; N1, N3 |
+| Tests | New tests are real: mutants killed, property fails when the order is reverted |
+
+### Evidence
+
+- Origin asserted: the probe workers and `probe_after.py` assert `image_correction.__file__` under the worktree `src`. The scratch harness had `test_zz_origin` asserting the scratch `src` (passed; the mutant failures prove the mutation was live).
+- `test_gpu_ledger.py` + `test_gpu_lease.py`, through the limiter, `-n 2`, `-o pythonpath=<worktree>/src`: 96 passed, 2 skipped (Linux flock rows, `not_run` locally).
+- Hypothesis `explore`: 1 passed (profile overridden by the test, N2); the scratch run at 500 examples: passed.
+- Mutants (2, scratch copy, `test_gpu_ledger.py`):
+  - A: `_commit` unlinks the dead files even when the write was refused and returns the write result: **killed** (5 failed: the four ordering tests and the property).
+  - B: `_discard_unlisted_holder` always unlinks: **killed** (`test_an_interrupt_after_the_ledger_write_keeps_the_listed_holders_file`).
+- `not_run`: ruff/mypy (per brief), Linux `flock` rows (Ubuntu CI), GPU.
+- Scratch `.tmp/b2-review2/` deleted; no process left running.
