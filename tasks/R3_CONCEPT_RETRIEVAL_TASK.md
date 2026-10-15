@@ -879,6 +879,7 @@ Loader refuses a manifest hash mismatch, duplicate ids, unknown gold ids, gold/f
       | `rerank_eval.whole_prompt_pool_size`, `restored_pool_size`, `restored_prompt_scoring` | `r3-rerank-eval.example.yaml`: 5, 10, `max_of_original_and_restored` (decision 387) | yes / yes (missing; -1, 1.0, None, "2"; unknown mode; > the run's kept top; > 0 or max mode without restorations) | 2/2/2 with both modes; restored group alone | pass |
       | `reranker.service.max_documents_per_request` (service and client) | `reranker.example.yaml`: 80 | yes / yes (pool + added pools > cap refused before any call) | cap 5 refused, 6 accepted | pass |
       | CLI `embed --chunk-texts`, `--cool-down-seconds`, `--restorations` | required on a GPU (pair), optional on CPU | yes / yes (only one of the pair; GPU without them or without the lease; `--restorations` without window arguments) | 2 texts / 1.5 s | pass |
+      | embed host lease: the eval profile's `knowledge.embedding.gpu_sharing` (part 3 fix; the block the managed embedding server uses) | GPU eval profile: `host_lease`, `./.tmp/gpu-leases`, 30 s | yes / yes (runtime-profile validation; a GPU embed without it refused before load) | read from the committed `embedding-gemma2.example.yaml`; lease held during the cool-downs | pass |
       | CLI `restore-prompts` (`--restorer-profile`, `--split`, `--side`, `--chunk-size`, `--cool-down-seconds`, `--run-id`) and `evaluate-windows --restorations` | required arguments | yes / yes (reused run id, outside `configs/`, two devices, foreign query set, uncached windows) | chunk 3 / 4.5 s, side `all` | pass |
 
     - Literal classification (changed path):
@@ -886,6 +887,57 @@ Loader refuses a manifest hash mismatch, duplicate ids, unknown gold ids, gold/f
       - `PICKLE_SUFFIXES`, "added candidates accept only on `passed`" (`_INELIGIBLE` placeholder), the device grammar `cuda:0-99`: `safety-bound`.
       - `PROFILE_KEY`, `RESTORATION_STATUSES`, `GENERATED_STATUSES`, `RESTORER_LEASE_LABEL`, `SIDE_CHOICES`, `ADDED_ORIGINS`, `ORDERS`, `RESTORED_PROMPT_SCORING`, `ADDED_NEGATION_CHECK = "not_run"`, `dense_whole_prompt_cosine_v1`, report field names: `protocol-bound`.
       - Fixture prompts, scripted outputs and numbers: `test-only`. No `defect`.
+    - **Part 3 (PM go: option 2, then option 1; 11.3 s accepted as the 8 GB cold figure, reported, not gated; float32 eval profile accepted; no warm pool now). Done; STOP per the PM:**
+      - Cold-load parts (`cold_load.py` → `cold-load.json`, GPU live, all under the lease; warm OS file cache): Torch import with the precision baseline 1.55 s, Transformers import 3.27 s, CUDA init 0.63 s, factory load 2.46 s (verify 0.74 s plus weights), first call 5.36 s, warm calls 0.07-0.15 s, unload 0.23 s; peak reserved 1,017,118,720 B; board 0 MiB after.
+      - `rs24-fit` (GPU live, `restore-prompts --side fit`, chunk 200 / 30 s): 1,142 prompts, 592 model calls; restored 185, unchanged 401, integrity_failed 6, not_eligible 550; load 9.43 s; per prompt p50 0.498 s, p95 0.965 s, max 1.80 s; first call 1.75 s; peak reserved 950,009,856 B; unload 0.31 s; total 481 s; board 0 MiB after.
+      - Defect found by the live run and fixed (P1, mine): `embed_texts` read `managed_embedding.gpu_sharing`, which the runtime settings do not carry, so every GPU embed crashed (`AttributeError`; no model loaded). The test double had the attribute in the same wrong place. Fix: `_embedding_gpu_sharing` reads `knowledge.embedding.gpu_sharing` from the resolved profile (the block `gpu_lease.leased_embedding_backend_factory` uses), passed as `embed_texts(gpu_sharing=…)`. Tests: the double now lacks the attribute, and a new test reads the lease from the committed `embedding-gemma2.example.yaml`. CLI + cards: 149 passed; ruff, format and mypy clean.
+      - Re-embed `e25-embed.out` (`.venv-embedding-gemma2`, GPU profile, `--restorations rs24-fit`, chunk 5000 / 20 s) running; GPU identities: query `41fcce53…`, document `23866b46…`. Bootstrap acceptance `runs/retrieval-eval/acceptance/g24-gemma2-gpu-bootstrap/acceptance.yaml` (floors 1.0, labelled, not a fit). Ignored baseline profile `configs/evaluation/r3-rerank-eval-b25-baseline.local.yaml` (flagged 10, whole 0, restored 0, `original_only`). Sampler `nvidia-smi` PID 19944 → `b25-smi.csv` (stop by PID).
+      - Re-embed done (GPU live, exit 0): 515 documents in 11.3 s, 77,573 query texts in 502 s (including 15 × 20 s cool-downs, so ≈ 2.6 ms per text of compute at batch 32); load 65.2 s (cold); board 0 MiB after. `peak_vram_reserved_bytes` is null (the Gemma 2 backend has no peak hook), so the board peak comes from `b25-smi.csv`.
+      - At 02:18:03-02:18:05 another session added `scaling: max_replicas: 1` to the root `r3-concept-eval-{gemma2-cpu,gemma2-gpu,qwen3-cpu}.local.yaml` files. Root code needs that block; the worktree code refuses it ("embedding service profile declares unrelated sections: ['scaling']"). Those files were not touched. `make_wt_profile.py` checked that `scaling` was the only change, then wrote `configs/evaluation/r3-concept-eval-gemma2-gpu-wt.local.yaml` (root, ignored) without it. The knowledge block, and so the vector identities, are the same. The embed had loaded the profile before the edit.
+      - `g24-gemma2-gpu` (evaluate-windows, cached vectors, exit 0): the `headroom.sh` h21 command plus `--unaccented-cue-spans keep_flagged`, the `-wt` profile, the bootstrap acceptance and `--restorations rs24-fit`. Windows per prompt p50 71, p95 103; 73,643 unique texts. Window-stage latency p50 0.032 s, p95 0.082 s, max 0.174 s.
+      - `b25-baseline-fit` (GPU live, r23-equivalent: flagged 10, whole 0, restored 0, `original_only`): exit 0 in 22:52. 1,129 scored, 13 empty pools. Per prompt p50 1.04 s, p95 1.19 s, max 17.6 s; load 15.0 s, unload 0.31 s; peak reserved 1,839,202,304 B; 0 truncated.
+      - `b25-levers-fit` (GPU live, committed profile 50/10/5/10, `max_of_original_and_restored`): exit 0 in 26:23. 1,142 scored, 0 empty pools; 185 also scored on the restored prompt. Pool p50 51, p95 57, max 67 (the cap is 80). Per prompt p50 1.07 s, p95 2.30 s, max 4.67 s; original pass p50 1.06 / p95 1.21 s; restored pass p50 1.11 / p95 1.30 s. Load 10.2 s, unload 0.35 s; peak reserved 1,839,202,304 B; 0 truncated. The p95 stop (10 s) was never hit.
+      - Board (`b25-smi.csv`, 5,711 samples; the sampler was stopped by PID; board 0 MiB at the end): restore 1,060 MiB; query embedding 2,952 MiB; **document embedding 7,870 MiB** (02:21:48-02:22:01); reranker 1,906 MiB; maximum 79 °C.
+      - **Fit figures per lever** (`levers.py` → `levers.out`). n 854 fit gated positives on the corrected metric. Each variant rebuilds its pool from the `g24` rows and orders it with the lever run's pointwise scores; the levers-off variant matches `b25-baseline-fit` (mean score difference 3.2e-7 over 42,311 shared pairs). Accept-eligible means what is wired today: no added candidate is credited.
+
+        | variant | accept-eligible r@5 ALL / clean / messy | (a1) projection r@5 (labelled, not wired) | full-credit r@5 | gold in pool |
+        |---|---|---|---|---|
+        | baseline (levers off, `original_only`) | 0.877 / 0.926 / 0.651 | 0.877 | 0.896 | 0.946 |
+        | (b) whole 5 only | 0.877 / 0.926 / 0.651 | 0.913 (clean 0.970) | 0.943 | 0.993 |
+        | (c) restored windows 10 only, `original_only` | 0.876 / 0.926 / 0.645 | 0.876 | 0.895 | 0.946 |
+        | (c) restored-prompt scoring `max` only | **0.910** / 0.926 / 0.836 | 0.910 | 0.933 | 0.946 |
+        | **committed default** (5 / 10 / `max`) | **0.910 / 0.926 / 0.836** | **0.946** (clean 0.970, messy 0.836) | 0.980 | 0.993 |
+        | same pools, `original_only` (decision 387 comparison) | 0.876 / 0.926 / 0.645 | 0.912 | 0.941 | 0.993 |
+
+        - Committed default against the targets (fit, accept-eligible): r@5 **0.910 ≥ 0.90 (met)**; messy drop **9.0 points ≤ 10 (met)**. "≤ 1 false concept" is not measured: it needs (d) and the N059 floor fit.
+        - The gain comes from the restored-prompt `max` scoring (decision 387), which reorders plain candidates: `no_diacritics` 0.621 → 0.821; 56 top-1s change, 2 of them on rows with no gold. The restored windows add no gold that the flagged pool lacked (gold in pool unchanged), and in `original_only` they cost 0.001-0.006 by taking slots. (b) needs (a1) wiring to count: 0.910 → 0.946 projected.
+        - Slices, accept-eligible r@5 (baseline → default; full credit in brackets): `no_diacritics` 0.621 → 0.821 (0.950); `generic_single` 0.876 → 0.876 (0.976); `vi_paraphrase` 0.914 (0.988); `en_descriptive` 0.952 (0.981); `xling_ja` 0.500 (1.000); `xling_zh` 0.917 (1.000); `exact`, `negation`, `typo_glued`, xling fr/ko/th 1.000.
+        - Negation (`forbidden.py`, `a1_forbidden.py`): forbidden top-1 is 36 at baseline and 39 with the levers, identical in both scoring orders. The extra 3 are `whole_only` top-1s. Of the 6 `whole_only` forbidden top-1s, (a1) refuses 5 (all `negation`); 1 (`neg_near`, a near-miss without a negation) passes, so it is the abstention stage's job. The plain forbidden top-1s (5 `negation`, 24 `neg_near`, 1 `en_descriptive`, 3 uncovered script) are unchanged from r23. No-gold top score p50 0.048, p95 0.978, max 0.997 (both orders).
+      - **CPU-to-GPU delta** (float32 on both devices, so only the device changed): `b25-baseline-fit` on the GPU pool equals r23 on the CPU pool on every figure (accept-eligible 0.877 / 0.926 / 0.651, full credit 0.896, gold in pool 0.946). Fused top-5 order is identical on 854/854; mean top-50 overlap 0.981.
+      - **Latency per stage** (8 GB measured; H200 reasoned estimates, not measured):
+
+        | stage | 8 GB p50 / p95 (warm) | H200 estimate | basis |
+        |---|---|---|---|
+        | restoration, one prompt (592 eligible of 1,142 fit, one call each) | 0.50 / 0.97 s | 0.1-0.2 s | measured `rs24-fit`; greedy decoding of ≤ 256 tokens on a 0.25B T5 is memory-bound per token |
+        | query + window embedding (≈ 71 texts per prompt; the restored windows too for 16 %) | ≈ 0.19 s (2.6 ms per text at batch 32; bulk throughput, not a per-request measure) | ≤ 0.05 s | measured throughput |
+        | window stage on cached vectors | 0.032 / 0.082 s | ≤ 0.03 s | measured `g24` |
+        | (b) whole top 5, (a1) | < 1 ms | ≈ 0 | code inspection |
+        | reranker, original prompt (≤ 67 pairs) | 1.06 / 1.21 s | ≤ 0.3 s | measured |
+        | reranker, restored prompt (185 prompts) | + 1.11 / 1.30 s | ≤ 0.3 s | measured |
+        | warm total, worst case (restored prompt) | ≈ 2.9 / 3.6 s (restore 0.97 + embed ≈ 0.2 + window 0.08 + reranker total p95 2.30) | ≈ 0.5-0.9 s | sum of the rows |
+        | restorer cold: Torch import 1.55, Transformers 3.27, CUDA init 0.63, load 2.46 (verify 0.74), first call 5.36 s | 13.3 s to the first result (`rs24-fit` load 9.4 s + first call 1.75 s) | imports 3-5 s (CPU-bound, once per process), CUDA init 0.5-1 s, weights ≈ 1 s plus verify ≈ 0.5 s, first-call warm-up 2-5 s: about 7-12 s | measured / reasoned |
+        | reranker cold load | 10.2-15.0 s (r22/r23: 10.7-23.4) | 5-10 s per process with its warm-up | measured / reasoned |
+        | embedder cold load (Gemma 2 float32) | 65.2 s (cold file cache) | 5-15 s | measured / reasoned |
+
+      - **Finding (warm pool, PM rule "above about 10 s"):** the H200 cold loads of the restorer, the reranker and the embedder add up to about 17-37 s (reasoned) on demand. That is well above 10 s and takes a large share of the 40 s full flow. **Proposed warm-pool profile for user approval (not created):** H200 only; the three models resident under one host-lease profile:
+        - VRAM budget 12 GiB in total (restorer 1.0 GiB reserved measured, reranker 1.84 GiB measured, embedder 3 GiB plus a document-batch peak, a 3 GiB margin);
+        - RAM 16 GiB (restorer 4, reranker 6, embedder 6);
+        - CPU 4 cores;
+        - idle timeout 900 s (unload all three after 15 min without a request);
+        - the 8 GB profile stays on demand.
+      - **Finding (P2, not this task's code):** document embedding on the GPU pushed the board to 7,870 MiB of 8,151, while the profile budget `max_vram_bytes_per_worker` is 3 GiB. The Gemma 2 backend admits by weight size only and does not bound activation memory, so 515 long documents at batch 32 in float32 nearly hit OOM on 8 GB. The backend reports no `peak_vram_bytes` either. Fix (separate task): bound tokens per batch (or the batch size) by the VRAM budget, and add a peak hook.
+      - **Finding (P1, fixed above):** the GPU embed lease.
+      - Mutants round 11 (`mutants.json`): M11 (lease read as None) and M12 (lease check dropped) both killed.
     - Scratch: `.tmp/concept-b5/` keeps the small cited files (`restorer_meta.json`, `mutants*.json` and the scripts); the pytest, mypy and mutant trees were deleted. Root `.tmp/concept-b5-small/` was deleted. Root `.cache/huggingface-meta` gained the restorer listing calls (Hub metadata only; the shell guard blocks deletes under `.cache/`, so the PM cleans it up).
 
 ## Step 0 (next batch)
@@ -1024,38 +1076,37 @@ Warm total: about 4-6 s p95 on 8 GB and about 1 s on the H200. Cold loads domina
 
 ## Handoff
 
-Dated 2026-10-16, after item 25 (next batch, part 2). The handoff after step 23 is archived verbatim in `tasks/archive/R3_CONCEPT_RETRIEVAL-handoff-step23-to-20261016.md`.
+Dated 2026-10-16, after item 25 part 3 (the GPU batch). The handoff after step 23 is archived verbatim in `tasks/archive/R3_CONCEPT_RETRIEVAL-handoff-step23-to-20261016.md`.
 
 - **Current status:**
-  - Worktree `.tmp/worktrees/r3-concept-retrieval` on `fefc04af`, uncommitted. No Git writes.
-  - **STOP at stop point (ii)** (item 25): the restorer cold load was 11.3 s against the Step 0 budget of about 3-8 s. The PM picks one of the three options in item 25.
-  - Levers (b), (c) and decision 387 are coded and tested on CPU. (a1) `structural_check` is written but not wired. (a2) and (d) are not written: (a2) waits for the Gemini pre-mortem (about 2026-10-17 15:45); (d) is after it.
-  - No fit figures exist yet for the levers. The accept-eligible baseline is still 0.877, from the CPU identity.
-  - Nothing is running; the GPU was not used in part 2.
+  - Worktree `.tmp/worktrees/r3-concept-retrieval` on `fefc04af`. The PM committed part 1; parts 2-3 are uncommitted. No Git writes by me.
+  - **STOP per the PM**, after the GPU batch (item 25 part 3).
+  - Fit, committed default (5 / 10 / `max`), accept-eligible as wired: r@5 **0.910** (clean 0.926, messy 0.836, drop 9.0 points). Both the r@5 and the messy-drop targets are met on fit. `original_only` gives 0.876; the (a1) projection gives 0.946; gold in pool is 0.993.
+  - "≤ 1 false concept" is not measured: it needs (d) and the floor fit. The confirm side has not run.
+  - CPU-to-GPU delta: none on any figure (float32 on both devices).
+  - (a1) is written, not wired. (a2) and (d) wait for the Gemini pre-mortem (about 2026-10-17 15:45).
+  - Nothing is running; the sampler was stopped by PID; board 0 MiB.
 - **What was already done:**
   - Steps 1-23 (see Steps). Items 24-25:
     - the pinned restorer download plus manifest, its backend and the `restore-prompts` CLI;
-    - GPU embed pacing and the lease;
+    - GPU embed pacing and the lease; the P1 lease-source fix of part 3;
     - `whole_top`/`restored_top` in evaluate-windows;
     - `rerank_pool` added origins, accept-eligible metrics and `restored_prompt_scoring`;
     - `negation_checks.structural_check`;
-    - 205 + 156 focused tests; ruff, format and mypy clean; mutants round 10 10/10;
-    - the root GPU eval profile (unused).
-  - Approved profile values (user decision 387): `flagged_pool_size: 10`, `whole_prompt_pool_size: 5`, `restored_pool_size: 10`, `restored_prompt_scoring: max_of_original_and_restored`, `max_documents_per_request: 80`, `allow_cloud: false`.
-  - Pending user review: float32 for the GPU eval profile.
+    - focused tests green; ruff, format and mypy clean; mutants rounds 10-11 12/12;
+    - GPU runs `rs24-fit`, the re-embed (identities query `41fcce53…`, document `23866b46…`), `g24-gemma2-gpu`, `b25-baseline-fit` and `b25-levers-fit`;
+    - the cold-load breakdown, the per-lever table, the latency table and the warm-pool finding (item 25 part 3).
+  - Approved profile values (user decision 387): `flagged_pool_size: 10`, `whole_prompt_pool_size: 5`, `restored_pool_size: 10`, `restored_prompt_scoring: max_of_original_and_restored`, `max_documents_per_request: 80`, `allow_cloud: false`. Float32 GPU eval profile: accepted by the PM.
+  - Pending user approval: the proposed H200 warm-pool profile (not created).
 - **What the next agent must do:**
-  1. After the PM's go, run the GPU batch in this order, one model at a time under the lease, chunked with a cool-down:
-     - `restore-prompts --side fit` (run `rs24-fit`, chunk 200 / 30 s);
-     - re-embed with `.venv-embedding-gemma2` and the GPU profile: the 515 documents, all queries and windows (`keep_flagged`), plus `--restorations rs24-fit`, with `--chunk-texts`/`--cool-down-seconds`;
-     - a bootstrap acceptance profile for the GPU query identity (floors 1.0, fail-closed, labelled; the rerank figures do not use the floors);
-     - `evaluate-windows g24` with the settings recorded in `runs/retrieval-eval/reports/h23-gemma2/report.json` (`--k 5 --k 10 --k 20 --k 50`, split `splits/s1`, `--production-check-every 50`) plus `--restorations rs24-fit`;
-     - `rerank-pool` twice from `g24`: the r23-equivalent baseline (an ignored `configs/evaluation/*.local.yaml` with flagged 10, whole 0, restored 0, `original_only`), then the committed profile (5 / 10 / max).
-     - Report: the CPU-to-GPU baseline delta; accept-eligible r@5 for the max mode and for `original_only`; clean and messy, slices; per-stage p50/p95; peak VRAM; teardown at 0 MiB. Then stop point (i).
-  2. After the pre-mortem catalogue arrives: (a2), the catalogue tests, then wire (a1)/(a2) to `passed`; then (d).
+  1. After the pre-mortem catalogue arrives: (a2), the catalogue tests, then wire (a1)/(a2) to `passed`; then (d) with the N059 floor fit. Re-measure from the `b25-levers-fit` rows where possible (pointwise scores; `levers.py`), otherwise one rerun. Then the confirm side, after a PM go.
+  2. Use `configs/evaluation/r3-concept-eval-gemma2-gpu-wt.local.yaml` (root, ignored) with the worktree code. The root profiles now carry `scaling`, which the worktree code refuses.
   3. Keep these out of this task, as separate tasks:
      - the runtime profile no longer loads with the current code (the local-profile helper takes it, decision 386(3));
      - the keyword-gate skeleton defect;
      - vector packing;
+     - the Gemma 2 backend's activation VRAM bound and peak hook (P2; document embedding reached 7,870 MiB against a 3 GiB budget);
+     - the H200 warm pool (after user approval of the proposed profile);
      - the 4B reranker (only if fit is still < 0.90 after (a)-(d), with a PM go).
   4. Docs at acceptance only: `docs/knowledge-platform.md`, `docs/retrieval.md`, `docs/model-storage.md` (the restorer artifact) and the prompts README registry row. Include the step-20 keys (`--negation-scope`, `--lexical-input`, `--acceptance-profile`, `fit-floors`, `self_retrieval_max_rank`), the step-22/23 ones (`--unaccented-cue-spans`, `negation_check`, `rerank-pool` and its `rerank_eval` keys) and items 24-25 (`restore-prompts`, the restorer profile, `--restorations`, embed pacing, the three new `rerank_eval` keys, cap 80).
   5. Reviews: one Sonnet review at the end; the high-risk second reviewer per the PM.
@@ -1070,19 +1121,33 @@ Dated 2026-10-16, after item 25 (next batch, part 2). The handoff after step 23 
   - the `h21`/`h23` window runs and the cached CPU embeds (the 757 flagged texts included);
   - the scout and the `generic_single`, abstention and whole-check analyses;
   - the profile revert;
-  - mutant rounds 1-10;
-  - the restorer download, manifest and GPU smoke (item 24), and the verify timing (item 25);
+  - mutant rounds 1-11;
+  - the restorer download, manifest and GPU smoke (item 24), the verify timing and the cold-load breakdown (item 25);
+  - the GPU runs `rs24-fit`, the GPU re-embed, `g24-gemma2-gpu`, `b25-baseline-fit` and `b25-levers-fit`: reuse their rows (the reranker scores are pointwise, so lever subsets come from `levers.py` without a rerun);
   - the step-20 and step-23 items (handoffs archived verbatim in `tasks/archive/`);
   - paid calls (none approved).
 - **`not_run`:**
-  - the GPU batch: restore, re-embed, `g24`, the baseline and lever rerank runs, so there are no lever fit figures and no CPU-to-GPU delta (stop point (ii));
-  - the pre-mortem catalogue and its tests (Gemini, PM dispatch); (a2); the wiring of (a1)/(a2); (d);
-  - the confirm side; the decision stage and the N059 fit;
+  - the pre-mortem catalogue and its tests (Gemini, PM dispatch); (a2); the wiring of (a1)/(a2); (d), so "≤ 1 false concept" is unmeasured;
+  - the confirm side (no PM go); the decision stage and the N059 fit;
+  - restoring confirm-side prompts (`rs24-fit` covers fit only);
+  - H200 measurements: every H200 figure is a reasoned estimate;
   - the sealed set (PM only);
   - the 4B reranker;
   - Windows/Ubuntu CI (no push) and the full suite (worktree rule);
   - the Sonnet review and the high-risk second review.
 - **Pre-existing failures (not this task):** 6 `test_claude_count_route.py` and 1 `test_sam_count_route.py` script tests; `test_vlm_diagnostic_config.py` on `r3-e2e-collector.example.yaml`.
 - **Known gap, pinned for the pre-mortem:** `structural_check` passes `phở chang phở` (grammar D2 reads ASCII `chang` in a marked prompt as a syllable); test `test_known_gap_an_unaccented_negator_in_a_marked_prompt_passes`.
-- **Left for the PM:** root `.cache/huggingface-meta` (restorer listing calls; deletes under `.cache/` are blocked). The ignored root profile `configs/evaluation/r3-concept-eval-gemma2-gpu.local.yaml`.
+- **Left for the PM:**
+  - root `.cache/huggingface-meta` (restorer listing calls; deletes under `.cache/` are blocked);
+  - the ignored root profiles `configs/evaluation/r3-concept-eval-gemma2-gpu.local.yaml` (now with the root `scaling` block) and `r3-concept-eval-gemma2-gpu-wt.local.yaml`; the ignored worktree profile `configs/evaluation/r3-rerank-eval-b25-baseline.local.yaml`;
+  - the bootstrap acceptance profile `runs/retrieval-eval/acceptance/g24-gemma2-gpu-bootstrap/` (labelled, not a fit);
+  - new vector identities `runs/retrieval-eval/vectors/{41fcce53…,23866b46…}` (≈ 78k files).
 - **Scratch kept:** small cited files in `.tmp/concept-b5/` (`restorer_meta.json`, `mutants*.json`, the scripts) and in `.tmp/r3-concept-retrieval/`.
+
+## AUTO PROGRESS 2026-10-16T03:40:48+07:00 (PreCompact, trigger=auto)
+Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
+- git status (D:\Project_github\Enhance_Diffusion_model_pipeline):
+  - `## r3-batch-20261011...origin/r3-batch-20261011 [ahead 26]`
+  - `?? configs/artifacts/qwen3-reranker-0.6b-e61197ed45024b0ed8a2d74b80b4d909f1255473.json`
+- last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-concept-retrieval/tasks/R3_CONCEPT_RETRIEVAL_TASK.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-concept-retrieval/.tmp/concept-b5/a1_forbidden.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-concept-retrieval/.tmp/concept-b5/mutants.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-concept-retrieval/.tmp/concept-b5/stage_latency.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-concept-retrieval/.tmp/concept-b5/forbidden.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-concept-retrieval/.tmp/concept-b5/run_summary.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-concept-retrieval/.tmp/concept-b5/make_wt_profile.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-concept-retrieval/.tmp/concept-b5/check_profile.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/runs/retrieval-eval/acceptance/g24-gemma2-gpu-bootstrap/acceptance.yaml`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-concept-retrieval/.tmp/concept-b5/levers.py`
+- last assistant text: Four 'python.exe' processes are running. I'll check whether any of them are mine before touching anything:

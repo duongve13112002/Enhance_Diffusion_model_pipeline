@@ -168,6 +168,8 @@ def workspace(project_tmp: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, A
     ScriptedFactory.calls = []
     precision: list[tuple[tuple[bool, ...], str]] = []
     monkeypatch.setattr(cli, "_knowledge_settings", lambda root, profile: knowledge(root))
+    # CPU fixture profile: no host lease (the real loader is tested on a committed profile).
+    monkeypatch.setattr(cli, "_embedding_gpu_sharing", lambda root, profile: None)
     monkeypatch.setattr(qwen_backend, "TransformersQwenEmbeddingBackendFactory", ScriptedFactory)
     monkeypatch.setattr(
         resources,
@@ -1901,15 +1903,21 @@ async def test_a_gpu_embed_needs_pacing_and_holds_the_lease(
     sharing = SimpleNamespace(
         mode="host_lease", lease_directory="./.tmp/gpu-leases", lease_timeout_seconds=0.05
     )
+    # The runtime settings carry no gpu_sharing (as in production); the lease is passed in.
     settings = knowledge(root, devices=("CUDA0",))
-    settings.managed_embedding.gpu_sharing = sharing
+    assert not hasattr(settings.managed_embedding, "gpu_sharing")
     monkeypatch.setattr(qwen_backend, "TransformersQwenEmbeddingBackendFactory", GpuScriptedFactory)
     texts = [f"text {index}" for index in range(5)]
     with pytest.raises(cli.EvaluationError, match="pacing"):
         await cli.embed_texts(
-            settings, workspace["vectors"], texts, [], project_root=root, pacing=None
+            settings,
+            workspace["vectors"],
+            texts,
+            [],
+            project_root=root,
+            gpu_sharing=sharing,
+            pacing=None,
         )
-    settings.managed_embedding.gpu_sharing = None
     with pytest.raises(cli.EvaluationError, match="host lease"):
         await cli.embed_texts(
             settings,
@@ -1917,9 +1925,9 @@ async def test_a_gpu_embed_needs_pacing_and_holds_the_lease(
             texts,
             [],
             project_root=root,
+            gpu_sharing=None,
             pacing=cli.EmbedPacing(2, 1.5),
         )
-    settings.managed_embedding.gpu_sharing = sharing
     other = gpu_lease_manager_from_settings(ProjectPaths(root), sharing, label="peer")
     assert other is not None
     pauses: list[float] = []
@@ -1938,6 +1946,7 @@ async def test_a_gpu_embed_needs_pacing_and_holds_the_lease(
         texts,
         [],
         project_root=root,
+        gpu_sharing=sharing,
         pacing=cli.EmbedPacing(2, 1.5),
         sleep=sleep,
     )
@@ -1946,6 +1955,14 @@ async def test_a_gpu_embed_needs_pacing_and_holds_the_lease(
     assert summary["pacing"] == {"chunk_texts": 2, "cool_down_seconds": 1.5}
     assert GpuScriptedFactory.backends[-1].closed
     other.acquire((0,)).release()
+
+
+def test_the_embed_lease_comes_from_the_profile_knowledge_embedding_block() -> None:
+    # A real committed profile, not a double: the lease the managed server would use.
+    profile = REPOSITORY / "configs/services/embedding-gemma2.example.yaml"
+    sharing = cli._embedding_gpu_sharing(REPOSITORY, profile)
+    assert sharing is not None and sharing.mode == "host_lease"
+    assert sharing.lease_directory == "./.tmp/gpu-leases"
 
 
 @pytest.mark.parametrize("pair", [("--chunk-texts", "2"), ("--cool-down-seconds", "1.5")])

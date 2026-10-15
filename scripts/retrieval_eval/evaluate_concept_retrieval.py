@@ -356,6 +356,18 @@ def _knowledge_settings(root: Path, profile: Path) -> Any:
     return knowledge
 
 
+def _embedding_gpu_sharing(root: Path, profile: Path) -> Any:
+    """The profile's ``knowledge.embedding.gpu_sharing`` (the runtime settings drop it).
+
+    The managed embedding server reads the same block (``leased_embedding_backend_factory``).
+    """
+
+    from image_correction.config import load_runtime_settings
+
+    knowledge = load_runtime_settings(profile, root).settings.knowledge
+    return None if knowledge is None else knowledge.embedding.gpu_sharing
+
+
 def _texts_to_embed(
     arguments: argparse.Namespace, root: Path, text_projection: str
 ) -> tuple[list[str], list[str]]:
@@ -421,7 +433,8 @@ def _embed_pacing(arguments: argparse.Namespace) -> EmbedPacing | None:
 
 async def _embed(arguments: argparse.Namespace) -> dict[str, Any]:
     root = resolve_root(arguments.project_root)
-    knowledge = _knowledge_settings(root, inside(root, arguments.profile))
+    profile = inside(root, arguments.profile)
+    knowledge = _knowledge_settings(root, profile)
     pacing = _embed_pacing(arguments)
     query_texts, document_texts = _texts_to_embed(
         arguments, root, knowledge.retrieval.text_projection
@@ -432,6 +445,7 @@ async def _embed(arguments: argparse.Namespace) -> dict[str, Any]:
         query_texts,
         document_texts,
         project_root=root,
+        gpu_sharing=_embedding_gpu_sharing(root, profile),
         pacing=pacing,
     )
 
@@ -443,12 +457,14 @@ async def embed_texts(
     document_texts: list[str],
     *,
     project_root: Path,
+    gpu_sharing: Any | None,
     pacing: EmbedPacing | None,
     sleep: Callable[[float], Any] = asyncio.sleep,
 ) -> dict[str, Any]:
     """Embed the texts the cache lacks with the profile's family backend (one device).
 
-    On a GPU the backend loads under the profile's host lease and ``pacing`` is required.
+    On a GPU the backend loads under ``gpu_sharing`` (the profile's
+    ``knowledge.embedding.gpu_sharing`` host lease) and ``pacing`` is required.
     """
 
     from image_correction.embedding_families import EMBEDDINGGEMMA2_FAMILY, QWEN3_EMBEDDING_FAMILY
@@ -475,7 +491,7 @@ async def embed_texts(
         settings, knowledge.retrieval.text_projection
     )
     device_id, device_kind = single_device(settings)
-    if device_kind != "cpu" and (pacing is None or settings.gpu_sharing is None):
+    if device_kind != "cpu" and (pacing is None or gpu_sharing is None):
         raise EvaluationError("a GPU embed needs the host lease and --chunk-texts pacing")
 
     def missing(identity: Any, texts: list[str]) -> list[str]:
@@ -520,7 +536,7 @@ async def embed_texts(
     if device_kind != "cpu":
         # Checked above: a GPU embed always has its host lease.
         manager = gpu_lease_manager_from_settings(
-            ProjectPaths(project_root), settings.gpu_sharing, label=EMBEDDING_LEASE_LABEL
+            ProjectPaths(project_root), gpu_sharing, label=EMBEDDING_LEASE_LABEL
         )
         if manager is not None:
             factory = LeasedBackendFactory(factory, manager)
