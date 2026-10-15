@@ -6,6 +6,7 @@ first under that name so every script binds the same module.
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import sqlite3
@@ -39,6 +40,9 @@ label = _load("label_page", "r3_a0_label_page")
 score = _load("score_ocr", "r3_a0_score_ocr")
 edit = _load("edit_capacity", "r3_a0_edit_capacity")
 readers = _load("ocr_readers", "r3_a0_ocr_readers")
+agreement = _load("agreement", "r3_a0_agreement")
+review = _load("ocr_review", "r3_a0_ocr_review")
+confirm = _load("text_confirm_page", "r3_a0_text_confirm_page")
 
 NOTE = """I. Ignored
 1. not a case
@@ -583,7 +587,9 @@ def test_ocr_reader_environment_gate(tmp_path: Path, monkeypatch: pytest.MonkeyP
         readers.check_environment(root, "surya")
 
 
-@pytest.mark.parametrize("module", [judge, planner, kb, label, score, edit, readers])
+@pytest.mark.parametrize(
+    "module", [judge, planner, kb, label, score, edit, readers, agreement, review, confirm]
+)
 def test_every_cli_value_is_required(
     module: ModuleType, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -606,3 +612,451 @@ def test_cli_refuses_non_positive_sizes(tmp_path: Path) -> None:
         )
     assert raised.value.code == 2
     assert not (tmp_path / "o").exists()
+
+
+def test_clopper_pearson_known_values() -> None:
+    # Closed forms at the edges; the k=5, n=10 interval is the textbook (0.1871, 0.8129).
+    assert agreement.clopper_pearson(0, 10, 0.05) == pytest.approx((0.0, 1 - 0.025**0.1))
+    assert agreement.clopper_pearson(10, 10, 0.05) == pytest.approx((0.025**0.1, 1.0))
+    assert agreement.clopper_pearson(5, 10, 0.05) == pytest.approx((0.1871, 0.8129), abs=1e-4)
+    assert agreement.one_sided(10, 10, 0.05)[0] == pytest.approx(0.05**0.1)
+
+
+@given(st.integers(1, 120).flatmap(lambda n: st.tuples(st.integers(0, n), st.just(n))))
+def test_clopper_pearson_solves_its_tail_equations(case: tuple[int, int]) -> None:
+    k, n = case
+    lower, upper = agreement.clopper_pearson(k, n, 0.05)
+    assert 0 <= lower <= k / n <= upper <= 1
+    if k:
+        assert 1 - agreement.binomial_cdf(k - 1, n, lower) == pytest.approx(0.025, abs=1e-9)
+    if k < n:
+        assert agreement.binomial_cdf(k, n, upper) == pytest.approx(0.025, abs=1e-9)
+    mirror = agreement.clopper_pearson(n - k, n, 0.05)
+    assert (lower, upper) == pytest.approx((1 - mirror[1], 1 - mirror[0]), abs=1e-9)
+
+
+@pytest.mark.parametrize(
+    ("k", "n", "alpha"), [(1, 0, 0.05), (3, 2, 0.05), (-1, 2, 0.05), (1, 2, 1)]
+)
+def test_clopper_pearson_refuses_bad_input(k: int, n: int, alpha: float) -> None:
+    with pytest.raises(ValueError):
+        agreement.clopper_pearson(k, n, alpha)
+
+
+def test_intent_follows_the_rubric_rule() -> None:
+    assert agreement.intent(["pass", "pass"]) == "pass"
+    assert agreement.intent(["pass", "unsure", "fail"]) == "fail"
+    assert agreement.intent(["pass", "unsure"]) == "unsure"
+    for bad in ([], ["pass", "yes"]):
+        with pytest.raises(ValueError):
+            agreement.intent(bad)
+
+
+def test_judge_answers_count_failed_calls_as_unsure_and_refuse_duplicates() -> None:
+    rows = [
+        {"image_id": "i", "question_id": "r1", "answer": "pass", "error": None},
+        {"image_id": "i", "question_id": "r2", "answer": "Pass.", "error": None},
+        {"image_id": "i", "question_id": "r3", "answer": "fail", "error": "timeout"},
+    ]
+    assert agreement.judge_answers(rows) == {
+        ("i", "r1"): "pass",
+        ("i", "r2"): "unsure",
+        ("i", "r3"): "unsure",
+    }
+    with pytest.raises(ValueError, match="duplicate"):
+        agreement.judge_answers(rows + rows[:1])
+
+
+_RUBRIC = {
+    "cases": {"c": {"requirements": ["red shirt", "two dogs"]}},
+    "images": [{"image_id": "x", "case": "c"}, {"image_id": "y", "case": "c"}],
+}
+
+
+def test_compare_excludes_unsure_and_lists_every_disagreement() -> None:
+    judge_side = {
+        ("x", "r1"): "pass",
+        ("x", "r2"): "pass",
+        ("x", "quality"): "fail",
+        ("y", "r1"): "unsure",
+        ("y", "r2"): "fail",
+    }
+    labels = {"a|x|0": "pass", "a|x|1": "fail", "a|x|quality": "pass", "a|y|0": "pass"}
+    report = agreement.compare(_RUBRIC, judge_side, labels, 0.05, 0.85)
+    requirements = report["requirements"]
+    # x|0 agrees, x|1 is a false pass, y|0 and y|1 (unlabelled) are unsure.
+    assert (requirements["items"], requirements["decided"], requirements["agree"]) == (4, 2, 1)
+    assert (requirements["false_pass"], requirements["excluded_unsure"]) == (1, 2)
+    assert requirements["verdict"] == "below" or requirements["verdict"] == "undetermined"
+    assert [(d["image_id"], d["index"]) for d in report["disagreements"]["requirements"]] == [
+        ("x", 1)
+    ]
+    assert report["disagreements"]["requirements"][0]["requirement"] == "two dogs"
+    # Intent: x judge pass vs user fail; y judge fail vs user unsure (excluded).
+    assert report["intent_met"]["decided"] == 1 and report["intent_met"]["agree"] == 0
+    assert report["quality"]["decided"] == 1 and report["quality"]["false_reject"] == 1
+    assert set(report["missing_or_unlabelled"]) == {"a|y|1", "a|y|quality"}
+
+
+def test_tally_verdict_uses_one_sided_bounds() -> None:
+    pairs = [{"judge": "pass", "user": "pass"}] * 60
+    assert agreement._tally(pairs, 0.05, 0.85)["verdict"] == "meets"  # lower 0.951
+    assert agreement._tally(pairs[:10], 0.05, 0.85)["verdict"] == "undetermined"  # 0.741
+    wrong = [{"judge": "pass", "user": "fail"}] * 30 + pairs[:30]
+    assert agreement._tally(wrong, 0.05, 0.85)["verdict"] == "below"
+    assert agreement._tally([], 0.05, 0.85)["agreement"] is None
+
+
+def test_agreement_cli_refuses_foreign_rubric_or_labels(tmp_path: Path) -> None:
+    rubric = tmp_path / "rubric.json"
+    rubric.write_text(json.dumps(_RUBRIC), encoding="utf-8")
+    sha = common.sha256_file(rubric)
+    labels = tmp_path / "labels.json"
+    judge_file = tmp_path / "judge.jsonl"
+    judge_file.write_text(
+        json.dumps({"image_id": "x", "question_id": "r1", "answer": "pass"}) + "\n",
+        encoding="utf-8",
+    )
+    base = ["--project-root", str(tmp_path), "--rubric", str(rubric), "--labels", str(labels)]
+    base += ["--judge", str(judge_file), "--alpha", "0.05", "--target", "0.85"]
+    base += ["--output", str(tmp_path / "out.json")]
+    labels.write_text(json.dumps({"rubric_sha256": "0" * 64, "labels": {}}), encoding="utf-8")
+    with pytest.raises(SystemExit, match="frozen sha256"):
+        agreement.main([*base, "--rubric-sha256", "0" * 64 + "1"])
+    with pytest.raises(SystemExit, match="labels were not made"):
+        agreement.main([*base, "--rubric-sha256", sha])
+    assert not (tmp_path / "out.json").exists()
+    labels.write_text(
+        json.dumps({"rubric_sha256": sha, "labels": {"a|x|0": "pass"}}), encoding="utf-8"
+    )
+    assert agreement.main([*base, "--rubric-sha256", sha]) == 0
+    written = json.loads((tmp_path / "out.json").read_text(encoding="utf-8"))
+    assert written["requirements"]["agree"] == 1 and written["labels_sha256"]
+    with pytest.raises(SystemExit) as raised:
+        agreement.main([*base, "--rubric-sha256", sha, "--alpha", "1"])
+    assert raised.value.code == 2
+
+
+def _gt_line(text: str, lenient: str, strict: str) -> dict[str, str]:
+    return {"text": text, "lenient": lenient, "strict": strict}
+
+
+_GT = {
+    "images": [
+        {
+            "image_id": "p",
+            "lines": [
+                _gt_line("Bernie", "certain", "certain"),
+                _gt_line("Baby Fashion", "certain", "certain"),
+                _gt_line("BERNIE KIDS", "certain", "uncertain"),
+                _gt_line("Hồng Hạnh", "certain", "uncertain"),
+                _gt_line("[Han-Nom calligraphy]", "uncertain", "uncertain"),
+                _gt_line("PHAN TÙNG", "uncertain", "uncertain"),
+                _gt_line("Sơn Cường", "uncertain", "uncertain"),
+            ],
+        }
+    ]
+}
+
+
+def test_build_v2_applies_each_label_kind() -> None:
+    labels = {
+        "b|p|2": "wrong",
+        "b|p|2|text": "BERNIE \\n Baby Fashion",
+        "b|p|3": "correct",
+        "b|p|4": "correct",
+        "b|p|5": "illegible",
+    }
+    v2, changes = review.build_v2(_GT, labels, "v1sha", set())
+    lines = [(line["text"], line["lenient"], line["strict"]) for line in v2["images"][0]["lines"]]
+    assert lines == [
+        ("Bernie", "certain", "certain"),
+        ("Baby Fashion", "certain", "certain"),
+        ("BERNIE", "duplicate", "certain"),  # same as Bernie without case only
+        ("Hồng Hạnh", "certain", "certain"),
+        ("[Han-Nom calligraphy]", "placeholder", "placeholder"),
+        ("PHAN TÙNG", "low_legibility", "low_legibility"),
+        ("Sơn Cường", "uncertain", "uncertain"),  # unlabelled stays uncertain
+    ]
+    assert changes[0]["merged_duplicates"] == ["Baby Fashion"]
+    assert changes[0]["user_text"] == "BERNIE \\n Baby Fashion"
+    assert changes[3]["low_legibility"] is True and "b|p|5" in v2["origin"]
+    assert "v1sha" in v2["origin"] and _GT["images"][0]["lines"][2]["text"] == "BERNIE KIDS"
+    assert common.score_reader(v2, {"p": "BERNIE"}, "strict")["scored_lines"] == 4
+    view = review.with_low_legibility(v2)
+    assert common.score_reader(view, {"p": "PHAN TUNG"}, "lenient")["scored_lines"] == 4
+    assert common.score_reader(view, {"p": "PHAN TÙNG"}, "strict")["found"] == 1
+    assert v2["images"][0]["lines"][5]["strict"] == "low_legibility"  # the view is a copy
+
+
+def test_build_v2_keeps_the_user_text_verbatim_and_flags_low_legibility() -> None:
+    labels = {"b|p|6": "wrong", "b|p|6|text": "Ự HAO \\n Sơn Cường 16"}
+    v2, changes = review.build_v2(_GT, labels, "v1sha", {"b|p|6"})
+    added = v2["images"][0]["lines"][6:]
+    assert [line["text"] for line in added] == ["Ự HAO", "Sơn Cường 16"]
+    assert all(line["strict"] == line["lenient"] == "low_legibility" for line in added)
+    assert all(line["low_legibility"] for line in added)
+    view_lines = review.with_low_legibility(v2)["images"][0]["lines"][6:]
+    assert [line["strict"] for line in view_lines] == ["certain", "certain"]
+    assert changes[0]["v2_lines"][1]["text"] == "Sơn Cường 16"
+    v2, _ = review.build_v2(_GT, labels, "v1sha", set())
+    assert v2["images"][0]["lines"][7]["strict"] == "certain"
+
+
+def test_build_v2_dedupes_across_two_corrections_of_one_image() -> None:
+    labels = {"b|p|5": "wrong", "b|p|5|text": "NEW", "b|p|6": "wrong", "b|p|6|text": "new"}
+    v2, changes = review.build_v2(_GT, labels, "v1sha", set())
+    texts = [(line["text"], line["lenient"]) for line in v2["images"][0]["lines"]]
+    assert ("NEW", "certain") in texts and ("new", "duplicate") in texts
+    labels = {"b|p|5": "wrong", "b|p|5|text": "NEW", "b|p|6": "wrong", "b|p|6|text": "NEW"}
+    _, changes = review.build_v2(_GT, labels, "v1sha", set())
+    assert changes[1]["v2_lines"] == [] and changes[1]["merged_duplicates"] == ["NEW"]
+
+
+@pytest.mark.parametrize(
+    ("labels", "low", "message"),
+    [
+        ({"b|p|0": "correct"}, set(), "not uncertain"),
+        ({"b|p|5": "wrong"}, set(), "without the right text"),
+        ({"b|p|5": "wrong", "b|p|5|text": " \\n "}, set(), "without the right text"),
+        ({"b|p|5": "maybe"}, set(), "unknown label"),
+        ({"b|p|9": "correct"}, set(), "does not have"),
+        ({"b|q|0": "correct"}, set(), "does not have"),
+        ({}, {"b|p|9"}, "does not have"),
+        ({}, {"b|p|5|text"}, "does not have"),
+        ({}, {"b|p|6"}, "needs a user label"),
+    ],
+)
+def test_build_v2_refuses_labels_that_do_not_fit(
+    labels: dict[str, str], low: set[str], message: str
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        review.build_v2(_GT, labels, "v1sha", low)
+
+
+def test_missing_candidates_lists_only_text_the_ground_truth_lacks() -> None:
+    v2, _ = review.build_v2(_GT, {"b|p|4": "correct"}, "v1sha", set())
+    outputs = {
+        "surya": {"p": "Bernie<br>BERNIE KIDS\nHồng Hạnh\n書\n漢字文\nBaby"},
+        "vlm": {"p": "bernie kids", "other": "x"},
+    }
+    rows, misreads = review.missing_candidates(v2, outputs, 0.5)
+    # "BERNIE KIDS" is in v1 only as the line itself, so it is not a candidate here; the
+    # placeholder never counts as known text, so the Han-Nom reading is listed.
+    assert [row["lenient_form"] for row in rows] == ["漢字文"] and misreads == []
+    assert rows[0]["readers"] == {"surya": "漢字文"} and rows[0]["similarity"] < 0.5
+    shrunk, _ = review.build_v2(
+        _GT, {"b|p|2": "wrong", "b|p|2|text": "BERNIE \\n Baby Fashion"}, "v1sha", set()
+    )
+    rows, _ = review.missing_candidates(shrunk, outputs, 0.5)
+    kids = [row for row in rows if row["lenient_form"] == "berniekids"]
+    assert kids and kids[0]["readers"] == {"surya": "BERNIE KIDS", "vlm": "bernie kids"}
+    assert kids[0]["unmatched"] == "kids"
+    # A reader line made only of known lines, or of a fragment of one, is not a candidate.
+    only_known = {"r": {"p": "Bernie Baby Fashion\nFashi\n<b>Bernie</b>\nNONE"}}
+    assert review.missing_candidates(shrunk, only_known, 0.5) == ([], [])
+
+
+def test_missing_candidates_split_misreads_by_similarity() -> None:
+    outputs = {"r": {"p": "Hong Hanb\nTANKING CO"}}
+    new, misreads = review.missing_candidates(_GT, outputs, 0.8)
+    assert [row["unmatched"] for row in misreads] == ["honghanb"]  # 7/8 like honghanh
+    assert misreads[0]["nearest_ground_truth"] == "honghanh"
+    assert misreads[0]["similarity"] == pytest.approx(0.875)
+    assert [row["unmatched"] for row in new] == ["tankingco"]
+    new, misreads = review.missing_candidates(_GT, outputs, 0.9)
+    assert len(new) == 2 and misreads == []
+    new, _ = review.missing_candidates(_GT, {"r": {"unknown": "ABC"}}, 0.5)
+    assert new[0]["nearest_ground_truth"] is None and new[0]["similarity"] == 0.0
+
+
+def test_reader_lines_drop_markup_and_the_no_text_answer() -> None:
+    assert review.reader_lines("<b>300</b><br/>A <i>b</i>\n NONE \n\nNONE!") == [
+        "300",
+        "A b",
+        "NONE!",
+    ]
+    assert f"answer exactly: {review.NO_TEXT_ANSWER}" in judge.READER_PROMPT
+    assert review.similarity("", "") == 1.0 and review.similarity("ab", "") == 0.0
+
+
+def test_text_without_ground_truth_needs_every_reader() -> None:
+    script_only = {"image_id": "s", "lines": [_gt_line("[seal]", "placeholder", "placeholder")]}
+    gt = {"images": [_GT["images"][0], {"image_id": "e", "lines": []}, script_only]}
+    outputs = {"a": {"p": "t", "e": "t", "f": "t", "s": "t"}, "b": {"e": "t", "f": "t", "s": "t"}}
+    assert review.text_without_ground_truth(gt, outputs) == ["e", "f", "s"]
+    outputs["b"]["s"] = "NONE"  # the no-text answer is not text
+    assert review.text_without_ground_truth(gt, outputs) == ["e", "f"]
+    assert review.text_without_ground_truth(gt, {}) == []
+
+
+def test_ocr_review_cli_refuses_labels_for_another_ground_truth(tmp_path: Path) -> None:
+    gt = tmp_path / "gt.json"
+    gt.write_text(json.dumps(_GT), encoding="utf-8")
+    labels = tmp_path / "labels.json"
+    reader_file = tmp_path / "r.jsonl"
+    row = {"kind": "image", "image_id": "p", "text": "Bernie\nXYZ", "error": None}
+    reader_file.write_text(json.dumps(row) + "\n", encoding="utf-8")
+    argv = ["--project-root", str(tmp_path), "--ground-truth", str(gt), "--labels", str(labels)]
+    argv += ["--reader", "surya", str(reader_file), "--out-dir", str(tmp_path / "o")]
+    for bad in ("0", "1.5"):
+        with pytest.raises(SystemExit) as raised:
+            review.main([*argv, "--low-legibility", "--misread-similarity", bad])
+        assert raised.value.code == 2
+    argv += ["--misread-similarity", "0.5"]
+    labels.write_text(json.dumps({"ground_truth_sha256": "0" * 64, "labels": {}}), "utf-8")
+    with pytest.raises(SystemExit, match="not made against"):
+        review.main([*argv, "--low-legibility"])
+    assert not (tmp_path / "o").exists()
+    sha = common.sha256_file(gt)
+    labels.write_text(
+        json.dumps(
+            {
+                "ground_truth_sha256": sha,
+                "labels": {"b|p|5": "illegible", "b|p|6": "wrong", "b|p|6|text": "Sơn"},
+            }
+        ),
+        "utf-8",
+    )
+    with pytest.raises(ValueError, match="needs a user label"):
+        review.main([*argv, "--low-legibility", "b|p|3"])
+    assert not (tmp_path / "o").exists()
+    assert review.main([*argv, "--low-legibility", "b|p|6"]) == 0
+    result = json.loads((tmp_path / "o" / "review.json").read_text(encoding="utf-8"))
+    assert result["v1_sha256"] == sha and result["missing_candidates"][0]["lenient_form"] == "xyz"
+    written = json.loads((tmp_path / "o" / "ocr-ground-truth-v2.json").read_text("utf-8"))
+    assert [line["strict"] for line in written["images"][0]["lines"][5:]] == [
+        "low_legibility",
+        "low_legibility",
+    ]
+    assert b"\r\n" not in (tmp_path / "o" / "ocr-ground-truth-v2.json").read_bytes()
+    view_name = "ocr-ground-truth-v2-with-low-legibility.json"
+    view = json.loads((tmp_path / "o" / view_name).read_text("utf-8"))
+    assert view["images"][0]["lines"][6]["strict"] == "certain"
+    with pytest.raises(FileExistsError):
+        review.main([*argv, "--low-legibility"])
+
+
+def _candidate(form: str, **readers: str) -> dict[str, object]:
+    return {"image_id": "p", "lenient_form": form, "readers": readers}
+
+
+_CANDIDATES = [
+    _candidate("xuong", surya="Xuong", vlm="XUONG"),
+    _candidate("tanmid0", surya="TANMID0"),
+    _candidate("abc", surya="abc"),
+    _candidate("def", surya="def"),
+    _candidate("ghi", surya="ghi"),
+]
+
+
+def _confirmation(**overrides: object) -> dict[str, object]:
+    document: dict[str, object] = {
+        "schema": review.CONFIRM_SCHEMA,
+        "ground_truth_sha256": "g" * 64,
+        "review_sha256": "r" * 64,
+        "candidates": {
+            "p|xuong": {"answer": "present", "text": " "},
+            "p|tanmid0": {"answer": "present", "text": "TANMIDO \\n Bernie"},
+            "p|abc": {"answer": "absent", "text": "ABC"},
+            "p|ghi": {"answer": "unsure", "text": ""},
+        },
+        "missing_text": {"p": "Phở Bò\nTANMIDO\n"},
+    }
+    return {**document, **overrides}
+
+
+def test_build_v3_applies_each_answer_kind() -> None:
+    v2, _ = review.build_v2(_GT, {"b|p|5": "illegible"}, "v1sha", set())
+    v3, report = review.build_v3(v2, _confirmation(), _CANDIDATES, "g" * 64, "r" * 64)
+    added = [(line["text"], line["lenient"], line["strict"]) for line in v3["images"][0]["lines"]]
+    assert added[len(v2["images"][0]["lines"]) :] == [
+        ("Xuong", "certain", "uncertain"),  # presence confirmed, reader spelling unconfirmed
+        ("TANMIDO", "certain", "certain"),  # the user's text, not the reader's
+        ("Phở Bò", "certain", "certain"),  # typed missing text, a real newline splits
+    ]
+    assert report["added"][1]["merged_duplicates"] == ["Bernie"]
+    assert report["added"][2]["merged_duplicates"] == ["TANMIDO"]  # already added above
+    assert report["not_added"] == [
+        {"candidate": "p|abc", "answer": "absent", "typed_text": "ABC"},
+        {"candidate": "p|ghi", "answer": "unsure", "typed_text": ""},
+    ]
+    assert [row["candidate"] for row in report["unanswered"]] == ["p|def"]
+    assert v3["images"][0]["lines"][5]["strict"] == "low_legibility"  # v2 flag kept
+    assert v3["schema"] == "r3-a0-ocr-ground-truth-v3" and "g" * 64 in v3["origin"]
+    view = review.with_low_legibility(v3)
+    assert view["schema"] == "r3-a0-ocr-ground-truth-v3-with-low-legibility"
+    assert len(v2["images"][0]["lines"]) == 7  # v2 untouched
+    assert common.score_reader(v3, {"p": "xuong phở bò"}, "lenient")["found"] == 2
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        ({"schema": "r3-a0-user-labels-v1"}, "is not r3-a0-text-confirm-v1"),
+        ({"ground_truth_sha256": "x"}, "against this ground truth"),
+        ({"review_sha256": "x"}, "against this review"),
+        ({"candidates": {"p|zzz": {"answer": "present"}}}, "not on the page"),
+        ({"candidates": {}, "missing_text": {"q": "X"}}, "not on the page"),
+        ({"candidates": {"p|abc": {"answer": "maybe"}}}, "unknown answer"),
+        ({"candidates": []}, "must be objects"),
+        ({"candidates": {"p|abc": "present"}}, "must be an object"),
+    ],
+)
+def test_build_v3_refuses_answers_that_do_not_fit(
+    overrides: dict[str, object], message: str
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        review.build_v3(_GT, _confirmation(**overrides), _CANDIDATES, "g" * 64, "r" * 64)
+
+
+def test_text_confirm_page_and_apply(tmp_path: Path) -> None:
+    (tmp_path / "imgs").mkdir()
+    (tmp_path / "imgs" / "q.PNG").write_bytes(b"q-bytes")
+    (tmp_path / "imgs" / "p.jpg").write_bytes(b"p-bytes")
+    v2, _ = review.build_v2(_GT, {}, "v1sha", set())
+    v2["image_root"] = "imgs"
+    other = {
+        "image_id": "q",
+        "path": "q.PNG",
+        "sha256": hashlib.sha256(b"q-bytes").hexdigest(),
+        "lines": [_gt_line("ONLY", "certain", "certain")],
+    }
+    v2["images"][0].update(path="p.jpg", sha256=hashlib.sha256(b"p-bytes").hexdigest())
+    v2["images"].insert(0, other)  # q first: the card with candidates must still come first
+    misread = {**_candidate("honghanb", r="Hong Hanb"), "nearest_ground_truth": "honghanh"}
+    misread["similarity"] = 0.875
+    doc = {"missing_candidates": _CANDIDATES, "likely_misreads": [misread]}
+    gt_path, review_path = tmp_path / "v2.json", tmp_path / "review.json"
+    gt_path.write_text(json.dumps(v2, ensure_ascii=False), "utf-8")
+    review_path.write_text(json.dumps(doc, ensure_ascii=False), "utf-8")
+    gt_sha, review_sha = common.sha256_file(gt_path), common.sha256_file(review_path)
+    base = ["--project-root", str(tmp_path), "--ground-truth", str(gt_path)]
+    base += ["--ground-truth-sha256", gt_sha, "--review", str(review_path)]
+    base += ["--review-sha256", review_sha]
+    with pytest.raises(SystemExit, match="frozen sha256"):
+        confirm.main(["page", *base[:5], "0" * 64, *base[6:], "--out-dir", str(tmp_path / "x")])
+    assert confirm.main(["page", *base, "--out-dir", str(tmp_path / "page")]) == 0
+    raw = (tmp_path / "page" / "index.html").read_bytes()
+    page = raw.decode("utf-8")
+    assert b"\r\n" not in raw and "http" not in page and "<script src" not in page
+    assert page.index("<h3>p</h3>") < page.index("<h3>q</h3>")
+    assert page.count('data-candidate="') == 5 and 'data-candidate="p|xuong"' in page
+    assert all(label in page for _, label in confirm.CHOICES)
+    assert page.count("<details>") == 1 and "Hong Hanb" in page.split("Hồng Hạnh")[1]
+    assert gt_sha in page and review_sha in page and review.CONFIRM_SCHEMA in page
+    assert "localStorage" in page and "try {" in page
+    assert (tmp_path / "page" / "images" / "q.png").read_bytes() == b"q-bytes"
+    answers = tmp_path / "answers.json"
+    filled = _confirmation(ground_truth_sha256=gt_sha, review_sha256=review_sha)
+    answers.write_text(json.dumps(filled, ensure_ascii=False), "utf-8")
+    apply = ["apply", *base, "--confirmation", str(answers), "--out-dir", str(tmp_path / "v3")]
+    assert confirm.main(apply) == 0
+    v3 = json.loads((tmp_path / "v3" / "ocr-ground-truth-v3.json").read_text("utf-8"))
+    assert v3["images"][1]["lines"][-1]["text"] == "Phở Bò"
+    assert (tmp_path / "v3" / "text-confirm-report.json").is_file()
+    with pytest.raises(FileExistsError):
+        confirm.main(apply)
+    (tmp_path / "imgs" / "q.PNG").write_bytes(b"changed")
+    with pytest.raises(ValueError, match="do not match"):
+        confirm.main(["page", *base, "--out-dir", str(tmp_path / "page2")])
