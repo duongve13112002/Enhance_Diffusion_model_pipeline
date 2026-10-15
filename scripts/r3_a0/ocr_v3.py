@@ -13,7 +13,11 @@ decision 368), and anything typed without one is refused. Rules:
   the interpretation's ``overlap_iou`` merges); a text with more than one such line is a
   repeated pattern (``repeated_pattern`` in both modes, scored only in the with-flagged view).
   A line whose text equals a v2 line of the image at the same place is not added; with no v2
-  box to compare, the interpretation must say so (``same_place_as_v2_line``), else refused.
+  box to compare, the interpretation must say whether the box is that line's place
+  (``same_place_as_v2_line``: not added) or the v2 line is another copy of a repeated text
+  (``repeats_v2_line``: kept, ``repeated_pattern``), else refused. ``ground_truth_text``
+  replaces the typed text (decision 372: the user's spelling slips); the entry repeats the
+  typed text as ``user_text`` and gives a ``note``, both kept on the line.
   A candidate without a reader box adds a position-less line only when its text has no boxed
   line at all.
 - ``present`` with no text: the reader's line, lenient ``certain``, strict ``uncertain``.
@@ -152,8 +156,18 @@ def build_v3(
         use = fields.get(cid, {}).get("use") if text else None
         if text and use not in FIELD_USES:
             raise ValueError(f"{cid}: unknown field use {use!r}")
-        if use != "true_text_at_box" and "same_place_as_v2_line" in fields.get(cid, {}):
-            raise ValueError(f"{cid}: same_place_as_v2_line applies to true_text_at_box only")
+        field = fields.get(cid, {})
+        for key in ("same_place_as_v2_line", "repeats_v2_line", "ground_truth_text"):
+            if use != "true_text_at_box" and key in field:
+                raise ValueError(f"{cid}: {key} applies to true_text_at_box only")
+        if "ground_truth_text" in field:
+            corrected, user_text = field["ground_truth_text"], field.get("user_text")
+            if not isinstance(corrected, str) or not corrected.strip():
+                raise ValueError(f"{cid}: ground_truth_text must be a non-empty string")
+            if user_text != text:
+                raise ValueError(f"{cid}: user_text must repeat the typed text {text!r}")
+            if not isinstance(field.get("note"), str) or not field["note"].strip():
+                raise ValueError(f"{cid}: a ground_truth_text needs a note giving its source")
         if use == "comment" and answer == "present":
             line = {
                 "text": reader_text,
@@ -172,7 +186,8 @@ def build_v3(
         elif use == "true_text_at_box":
             if answer != "absent":
                 raise ValueError(f"{cid}: true_text_at_box needs the answer absent, not {answer!r}")
-            groups.setdefault((str(row["image_id"]), text), []).append(cid)
+            truth = str(field.get("ground_truth_text", text)).strip()
+            groups.setdefault((str(row["image_id"]), truth), []).append(cid)
         elif answer == "present":
             added, merged = _add_parts(
                 [reader_text],
@@ -201,7 +216,7 @@ def build_v3(
     v3["origin"] = (
         f"v2 (sha256 {v2_sha256}) with the user's text-confirmation answers (sha256 "
         f"{confirmation_sha256}; candidates from review sha256 {review_sha256}) interpreted "
-        "per decision 368 by scripts/r3_a0/ocr_v3.py"
+        "per decisions 368 and 372 by scripts/r3_a0/ocr_v3.py"
     )
     v3["line_fields"] = (
         f"{v2['line_fields']}; text_unknown (text present, exact text unknown: never scored, "
@@ -256,6 +271,12 @@ def _add_true_text(
         for line in image["lines"]
         if normalize_lenient(str(line["text"])) == form and line["lenient"] != "placeholder"
     ]
+    repeats = {fields[cid].get("repeats_v2_line") for cid in cids} - {None}
+    unknown = repeats - {line["text"] for line in same}
+    if unknown:
+        raise ValueError(
+            f"{cids}: repeats_v2_line {sorted(unknown)} is no v2 line equal to {text!r}"
+        )
     kept: list[tuple[list[str], list[float] | None]] = []
     for members, union in clusters:
         dropped = None
@@ -273,10 +294,12 @@ def _add_true_text(
             if not v2_boxes and line["text"] in stated:
                 dropped = {"by": "interpretation", "v2_line": line["text"]}
                 break
+            if not v2_boxes and line["text"] in repeats:
+                continue  # the v2 line is another copy of the pattern; this box is kept
             if not v2_boxes:
                 raise ValueError(
                     f"{members}: {text!r} equals v2 line {line['text']!r}, which has no box; "
-                    "the interpretation must state same_place_as_v2_line"
+                    "the interpretation must state same_place_as_v2_line or repeats_v2_line"
                 )
         if dropped:
             report["same_place_as_v2"].append({"candidates": members, "text": text, **dropped})
@@ -284,7 +307,7 @@ def _add_true_text(
             kept.append((members, union))
     if not clusters and unplaced and not same:
         kept.append((unplaced, None))
-    repeated = len(kept) > 1
+    repeated = len(kept) > 1 or bool(kept and repeats)
     status = REPEATED if repeated else "certain"
     lines = []
     for members, union in kept:
@@ -296,6 +319,11 @@ def _add_true_text(
             "position": None if union is None else [round(v, 4) for v in union],
             "note": "the user's text at the reader box of a misread (decision 368)",
         }
+        corrections = [fields[cid] for cid in members if "ground_truth_text" in fields[cid]]
+        if corrections:
+            line["user_text"] = sorted({str(field["user_text"]) for field in corrections})
+            notes = sorted({str(field["note"]) for field in corrections})
+            line["note"] = "; ".join(["the reader box of a misread (decision 368)", *notes])
         if repeated:
             line[REPEATED] = True
         lines.append(line)

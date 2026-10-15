@@ -1,6 +1,6 @@
 {
  "schema": "r3-a0-ocr-ground-truth-v3",
- "origin": "v2 (sha256 e2ed006c086a9d563581b9b146c308b2b93959bad95c931692c1082cee3d7668) with the user's text-confirmation answers (sha256 cb20ec3252d90515095b410c6a3025dfad57d2eca85c12ed71b0cdea2718b3bf; candidates from review sha256 4d029eba25840e22fd900474944e63bedcfca629d93fda532b9711b37dbb5eb8) interpreted per decision 368 by scripts/r3_a0/ocr_v3.py",
+ "origin": "v2 (sha256 e2ed006c086a9d563581b9b146c308b2b93959bad95c931692c1082cee3d7668) with the user's text-confirmation answers (sha256 cb20ec3252d90515095b410c6a3025dfad57d2eca85c12ed71b0cdea2718b3bf; candidates from review sha256 4d029eba25840e22fd900474944e63bedcfca629d93fda532b9711b37dbb5eb8) interpreted per decisions 368 and 372 by scripts/r3_a0/ocr_v3.py",
  "image_root": "data/requirement_experiment",
  "modes": {
   "lenient": "decision 347: ignore diacritics, case, spacing and punctuation; letter errors still count",
@@ -374,7 +374,7 @@
      "low_legibility": true
     },
     {
-     "text": "CO20",
+     "text": "CO 20",
      "lenient": "repeated_pattern",
      "strict": "repeated_pattern",
      "user_label": "absent_with_true_text",
@@ -387,11 +387,14 @@
       0.0579,
       0.5152
      ],
-     "note": "the user's text at the reader box of a misread (decision 368)",
+     "note": "the reader box of a misread (decision 368); decision 372: partial watermark copy, CO 20 as in the image",
+     "user_text": [
+      "CO20"
+     ],
      "repeated_pattern": true
     },
     {
-     "text": "CO20",
+     "text": "CO 20",
      "lenient": "repeated_pattern",
      "strict": "repeated_pattern",
      "user_label": "absent_with_true_text",
@@ -404,11 +407,14 @@
       0.0558,
       0.8024
      ],
-     "note": "the user's text at the reader box of a misread (decision 368)",
+     "note": "the reader box of a misread (decision 368); decision 372: partial watermark copy, CO 20 as in the image",
+     "user_text": [
+      "CO20"
+     ],
      "repeated_pattern": true
     },
     {
-     "text": "CO20",
+     "text": "CO 20",
      "lenient": "repeated_pattern",
      "strict": "repeated_pattern",
      "user_label": "absent_with_true_text",
@@ -421,13 +427,16 @@
       0.0858,
       0.231
      ],
-     "note": "the user's text at the reader box of a misread (decision 368)",
+     "note": "the reader box of a misread (decision 368); decision 372: partial watermark copy, CO 20 as in the image",
+     "user_text": [
+      "CO20"
+     ],
      "repeated_pattern": true
     },
     {
-     "text": "GATENCO",
-     "lenient": "certain",
-     "strict": "certain",
+     "text": "GATEXCO 20",
+     "lenient": "repeated_pattern",
+     "strict": "repeated_pattern",
      "user_label": "absent_with_true_text",
      "candidates": [
       "kb-lq-xuanhe-nu-1|callaco"
@@ -438,10 +447,14 @@
       0.3648,
       0.8663
      ],
-     "note": "the user's text at the reader box of a misread (decision 368)"
+     "note": "the reader box of a misread (decision 368); decision 372 (PM ruling): the same watermark, every copy reads GATEXCO 20; the v2 line is another copy at an unknown place (no reader box)",
+     "user_text": [
+      "GATENCO"
+     ],
+     "repeated_pattern": true
     },
     {
-     "text": "GATENCO20",
+     "text": "GATEXCO 20",
      "lenient": "repeated_pattern",
      "strict": "repeated_pattern",
      "user_label": "absent_with_true_text",
@@ -454,11 +467,14 @@
       1.0,
       0.424
      ],
-     "note": "the user's text at the reader box of a misread (decision 368)",
+     "note": "the reader box of a misread (decision 368); decision 372: watermark copies read GATEXCO 20; the v2 line is another copy at an unknown place (no reader box)",
+     "user_text": [
+      "GATENCO20"
+     ],
      "repeated_pattern": true
     },
     {
-     "text": "GATENCO20",
+     "text": "GATEXCO 20",
      "lenient": "repeated_pattern",
      "strict": "repeated_pattern",
      "user_label": "absent_with_true_text",
@@ -471,11 +487,14 @@
       0.618,
       0.0593
      ],
-     "note": "the user's text at the reader box of a misread (decision 368)",
+     "note": "the reader box of a misread (decision 368); decision 372: watermark copies read GATEXCO 20; the v2 line is another copy at an unknown place (no reader box)",
+     "user_text": [
+      "GATENCO20"
+     ],
      "repeated_pattern": true
     },
     {
-     "text": "GATENCO20",
+     "text": "GATEXCO 20",
      "lenient": "repeated_pattern",
      "strict": "repeated_pattern",
      "user_label": "absent_with_true_text",
@@ -488,11 +507,14 @@
       1.0,
       0.7386
      ],
-     "note": "the user's text at the reader box of a misread (decision 368)",
+     "note": "the reader box of a misread (decision 368); decision 372: watermark copies read GATEXCO 20; the v2 line is another copy at an unknown place (no reader box)",
+     "user_text": [
+      "GATENCO20"
+     ],
      "repeated_pattern": true
     },
     {
-     "text": "GATENCO20",
+     "text": "GATEXCO 20",
      "lenient": "repeated_pattern",
      "strict": "repeated_pattern",
      "user_label": "absent_with_true_text",
@@ -505,11 +527,14 @@
       0.9893,
       0.1246
      ],
-     "note": "the user's text at the reader box of a misread (decision 368)",
+     "note": "the reader box of a misread (decision 368); decision 372: watermark copies read GATEXCO 20; the v2 line is another copy at an unknown place (no reader box)",
+     "user_text": [
+      "GATENCO20"
+     ],
      "repeated_pattern": true
     },
     {
-     "text": "GATENCO20",
+     "text": "GATEXCO 20",
      "lenient": "repeated_pattern",
      "strict": "repeated_pattern",
      "user_label": "absent_with_true_text",
@@ -522,11 +547,14 @@
       0.6888,
       0.6322
      ],
-     "note": "the user's text at the reader box of a misread (decision 368)",
+     "note": "the reader box of a misread (decision 368); decision 372: watermark copies read GATEXCO 20; the v2 line is another copy at an unknown place (no reader box)",
+     "user_text": [
+      "GATENCO20"
+     ],
      "repeated_pattern": true
     },
     {
-     "text": "GATENCO20",
+     "text": "GATEXCO 20",
      "lenient": "repeated_pattern",
      "strict": "repeated_pattern",
      "user_label": "absent_with_true_text",
@@ -539,11 +567,14 @@
       0.324,
       0.5669
      ],
-     "note": "the user's text at the reader box of a misread (decision 368)",
+     "note": "the reader box of a misread (decision 368); decision 372: watermark copies read GATEXCO 20; the v2 line is another copy at an unknown place (no reader box)",
+     "user_text": [
+      "GATENCO20"
+     ],
      "repeated_pattern": true
     },
     {
-     "text": "GATENCO20",
+     "text": "GATEXCO 20",
      "lenient": "repeated_pattern",
      "strict": "repeated_pattern",
      "user_label": "absent_with_true_text",
@@ -556,7 +587,10 @@
       0.3648,
       0.2888
      ],
-     "note": "the user's text at the reader box of a misread (decision 368)",
+     "note": "the reader box of a misread (decision 368); decision 372: watermark copies read GATEXCO 20; the v2 line is another copy at an unknown place (no reader box)",
+     "user_text": [
+      "GATENCO20"
+     ],
      "repeated_pattern": true
     }
    ]

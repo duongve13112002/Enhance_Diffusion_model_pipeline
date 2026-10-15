@@ -15,7 +15,7 @@ import subprocess
 import threading
 import time
 import unicodedata
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -178,29 +178,141 @@ def levenshtein(a: str, b: str) -> int:
     return previous[-1]
 
 
+def similarity(a: str, b: str) -> float:
+    """1 - Levenshtein distance / longer length (1.0 for two empty strings)."""
+
+    return 1.0 if not a and not b else 1 - levenshtein(a, b) / max(len(a), len(b))
+
+
+_READER_LINE_BREAK = re.compile(r"\n|<br\s*/?>", re.IGNORECASE)
+_READER_MARKUP = re.compile(r"</?[a-zA-Z][^<>]*>")  # Surya's inline <b>, <i>, <sup> tags
+# protocol-bound: the no-text answer fixed by vlm_judge_reader.READER_PROMPT; a reader line that
+# is exactly this word is that answer, not text (a real sign reading only "NONE" would be lost).
+NO_TEXT_ANSWER = "NONE"
+
+
+def reader_lines(text: str) -> list[str]:
+    """Split a reader's output into non-empty lines without markup or the no-text answer."""
+
+    parts = (_READER_MARKUP.sub("", part).strip() for part in _READER_LINE_BREAK.split(text))
+    return [part for part in parts if part and part != NO_TEXT_ANSWER]
+
+
+def _mode_form(mode: str) -> Callable[[str], str]:
+    form = {"lenient": normalize_lenient, "strict": normalize_strict}.get(mode)
+    if form is None:
+        raise ValueError(f"unknown text mode {mode!r}")
+    return form
+
+
+def match_lines(
+    expected: Sequence[str], lines: Sequence[str], mode: str
+) -> list[tuple[int, int, int, float]]:
+    """One-to-one text matching of ground-truth lines to reader lines.
+
+    A candidate is a minimal contiguous run ``lines[start:end]`` (joined by a space, so a line
+    the reader split still counts) that contains ground-truth line ``expected[g]`` in ``mode``.
+    Candidates are taken greedily by descending similarity of the normalised forms, then
+    shorter run, ground-truth index and start; each ground-truth line takes at most one run and
+    each reader line serves at most one ground-truth line, so one reading never satisfies two
+    copies. Greedy, not a maximum matching. Returns ``(g, start, end, similarity)`` sorted by g.
+    """
+
+    form = _mode_form(mode)
+    candidates: list[tuple[float, int, int, int]] = []
+    whole = " ".join(lines)
+    for g, text in enumerate(expected):
+        if not line_found(text, whole, mode):
+            continue
+        for start in range(len(lines)):
+            for end in range(start + 1, len(lines) + 1):
+                joined = " ".join(lines[start:end])
+                if not line_found(text, joined, mode):
+                    continue
+                if end - start == 1 or not line_found(text, " ".join(lines[start + 1 : end]), mode):
+                    candidates.append((similarity(form(text), form(joined)), g, start, end))
+                break
+    candidates.sort(key=lambda c: (-c[0], c[3] - c[2], c[1], c[2]))
+    used_expected: set[int] = set()
+    used_lines: set[int] = set()
+    matches: list[tuple[int, int, int, float]] = []
+    for score, g, start, end in candidates:
+        run = set(range(start, end))
+        if g in used_expected or run & used_lines:
+            continue
+        used_expected.add(g)
+        used_lines |= run
+        matches.append((g, start, end, score))
+    return sorted(matches)
+
+
+def scoring_units(lines: Sequence[Mapping[str, object]], mode: str) -> list[Mapping[str, object]]:
+    """The certain lines of one image, with ``repeated_pattern`` copies counted once per text.
+
+    PM ruling (step 36): a repeated pattern is one unit per distinct text per image ("GATEXCO
+    20 detected"), never one per copy; a copy whose ``mode`` form equals another unit's text in
+    the image (a v2 line or an earlier copy) adds nothing. Lines without the flag are untouched.
+    """
+
+    form = _mode_form(mode)
+    certain = [line for line in lines if line[mode] == "certain"]
+    units = [line for line in certain if not line.get("repeated_pattern")]
+    seen = {form(str(line["text"])) for line in units}
+    for line in certain:
+        if line.get("repeated_pattern") and form(str(line["text"])) not in seen:
+            seen.add(form(str(line["text"])))
+            units.append(line)
+    return units
+
+
+def repeated_reader_lines(text: str) -> list[dict[str, object]]:
+    """Reader lines output more than once in one image (a decode loop shows here), most first."""
+
+    counts: dict[str, int] = {}
+    for line in reader_lines(text):
+        counts[line] = counts.get(line, 0) + 1
+    repeats = [{"text": line, "count": n} for line, n in counts.items() if n > 1]
+    return sorted(repeats, key=lambda row: (-row["count"], row["text"]))  # type: ignore[operator]
+
+
 def score_reader(
     ground_truth: Mapping[str, object], outputs: Mapping[str, str], mode: str
 ) -> dict[str, object]:
-    """Line recall of the certain ground-truth lines in ``mode``; missing output = not found."""
+    """Line recall of the certain ground-truth lines in ``mode``; missing output = not found.
+
+    Matching is one-to-one and text-only (``match_lines``): readers without boxes (Paddle, the
+    VLM text run) are scored by the same rule as boxed readers. Repeated-pattern lines count
+    once per distinct text per image (``scoring_units``).
+    """
 
     per_image: list[dict[str, object]] = []
     found_total = scored_total = 0
     images = ground_truth["images"]
     assert isinstance(images, list)
     for image in images:
-        lines = [line for line in image["lines"] if line[mode] == "certain"]
+        lines = scoring_units(image["lines"], mode)
         if not lines:
             continue
         text = outputs.get(image["image_id"])
-        hits = [text is not None and line_found(line["text"], text, mode) for line in lines]
-        found_total += sum(hits)
+        read = [] if text is None else reader_lines(text)
+        matches = match_lines([line["text"] for line in lines], read, mode)
+        hit = {g for g, _, _, _ in matches}
+        found_total += len(matches)
         scored_total += len(lines)
         per_image.append(
             {
                 "image_id": image["image_id"],
                 "scored_lines": len(lines),
-                "found": sum(hits),
-                "missed": [line["text"] for line, hit in zip(lines, hits, strict=True) if not hit],
+                "found": len(matches),
+                "missed": [line["text"] for g, line in enumerate(lines) if g not in hit],
+                "matches": [
+                    {
+                        "ground_truth": lines[g]["text"],
+                        "reader": " ".join(read[start:end]),
+                        "similarity": round(score, 3),
+                    }
+                    for g, start, end, score in matches
+                ],
                 "output_present": text is not None,
             }
         )

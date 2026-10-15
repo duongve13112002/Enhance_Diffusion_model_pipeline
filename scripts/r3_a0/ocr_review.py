@@ -34,12 +34,13 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from common import (
-    levenshtein,
     load_json,
     normalize_lenient,
     normalize_strict,
+    reader_lines,
     require_inside,
     sha256_file,
+    similarity,
 )
 from score_ocr import read_outputs
 
@@ -47,11 +48,6 @@ MODES = ("lenient", "strict")
 LOW = "low_legibility"
 USER_LINE_BREAK = "\\n"  # the label page's text box cannot hold a newline; the user types \n
 _PLACEHOLDER = re.compile(r"^\[.*\]$")
-_READER_LINE_BREAK = re.compile(r"\n|<br\s*/?>", re.IGNORECASE)
-_READER_MARKUP = re.compile(r"</?[a-zA-Z][^<>]*>")  # Surya's inline <b>, <i>, <sup> tags
-# protocol-bound: the no-text answer fixed by vlm_judge_reader.READER_PROMPT; a reader line that
-# is exactly this word is that answer, not text (a real sign reading only "NONE" would be lost).
-NO_TEXT_ANSWER = "NONE"
 # protocol-bound: the export of the text-confirmation page (text_confirm_page.py)
 CONFIRM_SCHEMA = "r3-a0-text-confirm-v1"
 CONFIRM_ANSWERS = ("present", "absent", "unsure")
@@ -220,19 +216,6 @@ def _form(text: str, mode: str) -> str:
 
 def _base(key: str) -> str:
     return "|".join(key.split("|")[:3])
-
-
-def reader_lines(text: str) -> list[str]:
-    """Reader output as text lines: markup removed, the no-text answer dropped."""
-
-    parts = (_READER_MARKUP.sub("", part).strip() for part in _READER_LINE_BREAK.split(text))
-    return [part for part in parts if part and part != NO_TEXT_ANSWER]
-
-
-def similarity(a: str, b: str) -> float:
-    """1 - Levenshtein distance / longer length (1.0 for two empty strings)."""
-
-    return 1.0 if not a and not b else 1 - levenshtein(a, b) / max(len(a), len(b))
 
 
 def missing_candidates(

@@ -480,7 +480,7 @@ def main(argv: list[str] | None = None) -> int:
     apply.add_argument("--confirmation", type=Path, required=True)
     apply.add_argument("--confirmation-sha256", required=True)
     apply.add_argument(
-        "--interpretation", type=Path, required=True, help="decision-368 field interpretation"
+        "--interpretation", type=Path, required=True, help="decision-368/372 field interpretation"
     )
     apply.add_argument(
         "--boxed-reader",

@@ -168,11 +168,78 @@ def test_score_reader_counts_only_certain_lines_and_missing_output() -> None:
         "scored_lines": 1,
         "found": 0,
         "missed": ["LANDMARK"],
+        "matches": [],
         "output_present": False,
     }
+    assert lenient["images"][0]["matches"] == [
+        {"ground_truth": "Phở Bò", "reader": "PHO BO", "similarity": 1.0},
+        {"ground_truth": "Gia Truyền", "reader": "gia truyen", "similarity": 1.0},
+    ]
     strict = common.score_reader(_gt(), outputs, "strict")
     assert (strict["found"], strict["scored_lines"]) == (0, 2)
     assert common.score_reader({"images": []}, {}, "strict")["line_recall"] is None
+
+
+def _repeated_gt(*texts: str) -> dict:
+    lines = [{"text": text, "lenient": "certain", "strict": "certain"} for text in texts]
+    return {"images": [{"image_id": "wm", "lines": lines}]}
+
+
+def test_score_reader_one_reading_credits_one_repeated_copy() -> None:
+    gt = _repeated_gt(*["GATEXCO 20"] * 7)
+    for mode in ("lenient", "strict"):
+        scored = common.score_reader(gt, {"wm": "GATEXCO 20"}, mode)
+        assert (scored["found"], scored["scored_lines"]) == (1, 7)
+        assert scored["images"][0]["missed"] == ["GATEXCO 20"] * 6
+    # one reader line holding two different ground-truth lines also credits only one
+    merged = common.score_reader(_repeated_gt("WM", "COMM"), {"wm": "WM COMM"}, "lenient")
+    assert merged["found"] == 1
+
+
+def test_score_reader_two_readings_match_two_copies() -> None:
+    gt = _repeated_gt("GATEXCO 20", "GATEXCO 20", "CO 20")
+    scored = common.score_reader(gt, {"wm": "GATEXCO 20<br>gatexco 20"}, "lenient")
+    assert scored["found"] == 2 and scored["images"][0]["missed"] == ["CO 20"]
+    # exact copies win their own line first; the shorter CO 20 then takes a leftover line
+    scored = common.score_reader(gt, {"wm": "CO 20\nGATEXCO 20\nGATEXCO 20"}, "strict")
+    assert scored["found"] == 3
+    assert [m["reader"] for m in scored["images"][0]["matches"]] == [
+        "GATEXCO 20",
+        "GATEXCO 20",
+        "CO 20",
+    ]
+
+
+def test_repeated_pattern_counts_once_per_distinct_text_and_loops_are_reported() -> None:
+    def line(text: str, repeated: bool) -> dict:
+        row = {"text": text, "lenient": "certain", "strict": "certain"}
+        return {**row, "repeated_pattern": True} if repeated else row
+
+    lines = [line("GATEXCO 20", False), line("Gatexco 20", True), line("GATEXCO 20", True)]
+    lines += [line("CO 20", True), line("CO 20", True), line("Phở", False), line("Phở", False)]
+    gt = {"images": [{"image_id": "wm", "lines": lines}]}
+    loop = "\n".join(["GATEXCO 20"] * 63)
+    lenient = common.score_reader(gt, {"wm": loop}, "lenient")
+    # GATEXCO 20 (the unflagged line absorbs its copies), CO 20, and both unflagged Phở lines
+    assert (lenient["found"], lenient["scored_lines"]) == (2, 4)
+    assert lenient["images"][0]["missed"] == ["Phở", "Phở"]
+    # strict keeps "Gatexco 20" apart from "GATEXCO 20": one more distinct text
+    assert common.score_reader(gt, {"wm": loop}, "strict")["scored_lines"] == 5
+    assert common.repeated_reader_lines(loop + "\nA\nB\nB") == [
+        {"text": "GATEXCO 20", "count": 63},
+        {"text": "B", "count": 2},
+    ]
+
+
+def test_match_lines_spans_split_lines_minimally_and_never_reuses_one() -> None:
+    assert common.match_lines(["Phở Bò"], ["x", "Phở", "Bò", "y"], "strict") == [(0, 1, 3, 1.0)]
+    # greedy by similarity: the exact line goes to the exact ground truth, not the superstring
+    assert common.match_lines(["CO 20", "GATEXCO 20"], ["GATEXCO 20"], "lenient") == [
+        (1, 0, 1, 1.0)
+    ]
+    assert common.match_lines(["A", "B"], [], "lenient") == []
+    with pytest.raises(ValueError, match="unknown text mode"):
+        common.match_lines(["a"], ["a"], "fuzzy")
 
 
 def test_parse_gold_and_rank_metrics() -> None:
@@ -894,7 +961,7 @@ def test_reader_lines_drop_markup_and_the_no_text_answer() -> None:
         "A b",
         "NONE!",
     ]
-    assert f"answer exactly: {review.NO_TEXT_ANSWER}" in judge.READER_PROMPT
+    assert f"answer exactly: {common.NO_TEXT_ANSWER}" in judge.READER_PROMPT
     assert review.similarity("", "") == 1.0 and review.similarity("ab", "") == 0.0
 
 
@@ -1610,7 +1677,10 @@ def test_build_v3_applies_the_three_field_uses() -> None:
     assert [line["lenient"] for line in view["images"][0]["lines"][-2:]] == ["certain"] * 2
     assert view["images"][0]["lines"][3]["lenient"] == "text_unknown"  # never scored
     assert common.score_reader(v3, {"p": "WM COMM"}, "lenient")["found"] == 0
-    assert common.score_reader(view, {"p": "WM COMM"}, "lenient")["found"] == 2
+    assert [line["text"] for line in view["images"][0]["lines"][-2:]] == ["WM"] * 2
+    two_copies = common.score_reader(view, {"p": "WM\nWM"}, "lenient")  # one unit per text
+    assert two_copies["found"] == 1 and "WM" not in two_copies["images"][0]["missed"]
+    assert common.score_reader(view, {"p": "WM COMM"}, "lenient")["found"] == 1
 
 
 @pytest.mark.parametrize(
@@ -1659,6 +1729,66 @@ def test_build_v3_refuses_what_the_interpretation_does_not_cover(change, message
         _build_v3(confirmation, interpretation)
 
 
+def _v3_corrected(forms: tuple[str, ...]) -> tuple[dict, dict]:
+    """Decision 372: the user typed ``L0GO`` at these boxes; the true text is the v2 line LOGO,
+    whose place is unknown (no reader box), so each box is another copy of it."""
+
+    confirmation, interpretation = _v3_inputs()
+    for form in forms:
+        confirmation["candidates"][f"p|{form}"]["text"] = "L0GO"
+        interpretation["candidate_fields"][f"p|{form}"] = {
+            "use": "true_text_at_box",
+            "user_text": "L0GO",
+            "ground_truth_text": "LOGO",
+            "repeats_v2_line": "LOGO",
+            "note": "decision 372: copies read LOGO",
+        }
+    return confirmation, interpretation
+
+
+def test_build_v3_ground_truth_text_replaces_the_typed_text() -> None:
+    v3, report = _build_v3(*_v3_corrected(("wm1", "wm2", "wm3")))
+    logo = [line for line in v3["images"][0]["lines"][3:] if line["text"] == "LOGO"]
+    assert [(line["candidates"], line["lenient"], line["strict"]) for line in logo] == [
+        (["p|wm1", "p|wm2"], "repeated_pattern", "repeated_pattern"),
+        (["p|wm3"], "repeated_pattern", "repeated_pattern"),
+    ]
+    assert all(line["user_text"] == ["L0GO"] for line in logo)
+    assert all("decision 368" in line["note"] and "decision 372" in line["note"] for line in logo)
+    assert not [line for line in v3["images"][0]["lines"] if line["text"] in ("L0GO", "WM")]
+    # l0g0 (same group, stated as the v2 line's place) is still dropped
+    assert [(row["candidates"], row["by"]) for row in report["same_place_as_v2"]] == [
+        (["p|l0g0"], "interpretation"),
+        (["p|tagg"], "box overlap"),
+    ]
+    # one kept box is still a repeat: the v2 line is another copy
+    v3, _ = _build_v3(*_v3_corrected(("wm3",)))
+    (single,) = [line for line in v3["images"][0]["lines"][3:] if line["text"] == "LOGO"]
+    assert (single["lenient"], single.get("repeated_pattern")) == ("repeated_pattern", True)
+
+
+def _v3_corrected_field(form: str, **update: object) -> tuple[dict, dict]:
+    confirmation, interpretation = _v3_corrected(("wm3",))
+    interpretation["candidate_fields"][f"p|{form}"].update(update)
+    return confirmation, interpretation
+
+
+@pytest.mark.parametrize(
+    ("inputs", "message"),
+    [
+        (lambda: _v3_corrected_field("comm", ground_truth_text="X"), "true_text_at_box only"),
+        (lambda: _v3_corrected_field("comm", repeats_v2_line="LOGO"), "true_text_at_box only"),
+        (lambda: _v3_corrected_field("wm3", user_text="LOGO"), "must repeat the typed text"),
+        (lambda: _v3_corrected_field("wm3", ground_truth_text=" "), "non-empty string"),
+        (lambda: _v3_corrected_field("wm3", note=""), "needs a note"),
+        (lambda: _v3_corrected_field("wm3", repeats_v2_line="TAG"), "is no v2 line equal"),
+    ],
+)
+def test_build_v3_refuses_unbound_corrections(inputs, message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        _build_v3(*inputs())
+
+
 def test_build_v3_refuses_located_rows_of_other_candidates() -> None:
     confirmation, interpretation = _v3_inputs()
     with pytest.raises(ValueError, match="located rows do not match"):
@@ -1685,3 +1815,17 @@ def test_tracked_text_confirm_interpretation_covers_the_confirmation() -> None:
     typed = {k for k, v in confirmation["candidates"].items() if str(v.get("text") or "").strip()}
     assert typed == set(interpretation["candidate_fields"])
     assert set(confirmation["missing_text"]) == set(interpretation["missing_text"])
+    corrected = {
+        key: (field["user_text"], field["ground_truth_text"])
+        for key, field in interpretation["candidate_fields"].items()
+        if "ground_truth_text" in field
+    }
+    assert {key: confirmation["candidates"][key]["text"] for key in corrected} == {
+        key: user for key, (user, _) in corrected.items()
+    }
+    assert set(corrected.values()) == {
+        ("GATENCO20", "GATEXCO 20"),
+        ("GATENCO", "GATEXCO 20"),
+        ("CO20", "CO 20"),
+    }
+    assert len(corrected) == 11  # 7 GATENCO20 + the lone GATENCO + 3 CO20 (decision 372)

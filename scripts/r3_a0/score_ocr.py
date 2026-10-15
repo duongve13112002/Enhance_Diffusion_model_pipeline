@@ -3,6 +3,12 @@
 Line recall over the ground-truth lines marked ``certain`` in each mode (decision 347:
 ``lenient`` ignores diacritics, case, spacing and punctuation; ``strict`` is exact after NFC).
 A reader result is never user judgement; uncertain lines go to the label page instead.
+Matching is one-to-one and by text only (``common.match_lines``): each reader line, or minimal
+run of lines, credits at most one ground-truth line, greedily by similarity, so one reading of
+a repeated watermark counts once. Boxes are not used because Paddle and the VLM text run have
+none and every reader is scored by the same rule. ``repeated_pattern`` lines (scored only in the
+with-flagged view) count once per distinct text per image, never per copy; reader lines output
+more than once are listed per reader as a reliability note (``repeated_output_lines``).
 Input: one or more reader JSONL files (``ocr_readers.py`` or ``vlm_judge_reader.py``).
 """
 
@@ -15,7 +21,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from common import load_json, require_inside, score_reader, sha256_file
+from common import load_json, repeated_reader_lines, require_inside, score_reader, sha256_file
 
 
 def read_outputs(path: Path) -> tuple[dict[str, str], dict[str, object]]:
@@ -57,11 +63,22 @@ def main(argv: list[str] | None = None) -> int:
     root = args.project_root.resolve(strict=True)
     gt_path = require_inside(root, args.ground_truth)
     gt = load_json(gt_path)
-    report: dict[str, object] = {"ground_truth_sha256": sha256_file(gt_path), "readers": {}}
+    report: dict[str, object] = {
+        "ground_truth_sha256": sha256_file(gt_path),
+        "matching": "one-to-one by text, greedy by similarity (common.match_lines); "
+        "repeated_pattern lines once per distinct text per image (common.scoring_units)",
+        "readers": {},
+    }
     for name, raw_path in args.reader:
         outputs, facts = read_outputs(require_inside(root, Path(raw_path)))
         report["readers"][name] = {  # type: ignore[index]
             **facts,
+            # reliability note, not a score: a decode loop repeats one line many times
+            "repeated_output_lines": [
+                {"image_id": image_id, **row}
+                for image_id, text in sorted(outputs.items())
+                for row in repeated_reader_lines(text)
+            ],
             "lenient": score_reader(gt, outputs, "lenient"),
             "strict": score_reader(gt, outputs, "strict"),
         }
