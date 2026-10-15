@@ -103,6 +103,13 @@ Q1 option A, with an explicit internal capability set passed into admission (tes
 - Capability gate: `GenerationPipelineService(request_capabilities=...)`; production set `SUPPORTED_REQUEST_FIELDS` (B1: none; B2: `aspect_ratio`, `size`). A non-null field outside the set is 400 `<field>_unsupported`; service-info lists `unsupported_fields`.
 - Digest document v2: `contract`, `prompt`, `enhanced_prompt`, `seed`, `requested` (raw caller values of `n`, `generator_id`, `allow_cloud`, `aspect_ratio`, `size`, `text_check`; None stays None, AC-07), `resolved` (same keys after profile resolution), `input_image` / `user_references` (sha256, media type, label; order kept, duplicates refused). Resume rebuilds the submission from `requested`, re-resolves and requires document and digest equality.
 
+## Design (B3/B4; PM go 2026-10-15 after commit `cb5a9d86`)
+
+- B3 route: `POST /v1/generation/jobs` accepts `application/json` (unchanged) or `multipart/form-data` read by `correction_api._read_multipart` with a generation part-name pattern (`metadata` JSON part, content type `application/json`; `input_image`; `user_reference-<i>`, i canonical from 0). Order: body parsed + contract check → `service.validate_submission` (gate and field refusals before any image header is read) → part set must equal the declarations (`request_image_parts_mismatch` 400) → per part: part content type = declared media type, `read_encoded_image_header` media = declared (`request_image_media_type_mismatch` 400), listener `max_image_pixels` (`request_image_too_large` 413, also Pillow bomb errors via new `ImagePixelBoundError`), `require_single_frame_image` (`request_image_not_single_frame` 422), undecodable (`request_image_invalid` 422); multipart bound violations → new `MultipartLimitError(ValueError)` → 413 `generation_request_too_large`, structure → 422 `generation_multipart_invalid`. Then `service.submit(images=ordered bytes)`.
+- Service: `submit(..., images=())` binds bytes to declarations after `_resolve` (count → `request_image_parts_mismatch`, sha256 → `request_image_digest_mismatch`), keeps them on `_Run.request_images`; raw bytes never converted (EXIF, alpha, colour mode stay for the consumer, AC-14/15/16).
+- B4: new purged artifact kind `request_image` (ordinal = position: input image first, then references), stored under policy `resume` with the request document; `_restore_submission` reads each, requires artifact sha256 and media type = declaration, else `resume_request_image_unavailable`; purge covers the kind.
+- Additions made while implementing: `ImageFrameError` (an animation versus an undecodable image, so the route can name each); `validate_submission` also refuses a disabled or closing service first, as `submit` does; the client `submit(images=...)` sends the same multipart form (the boundary is redrawn while it occurs in any part); image part checks run in `asyncio.to_thread`. A JSON body that declares images is refused by the service as `request_image_parts_mismatch`.
+
 ## Pre-mortem mapping (`.tmp/pm-state/reqv2-pm-g.md`)
 
 | Classes | Batch | Note |
@@ -133,6 +140,14 @@ Q1 option A, with an explicit internal capability set passed into admission (tes
 - B2 mutants (scratch copy, `mutants.py b2`, unmutated control exit 0): 10/10 killed: M1 admission measured check, M2 default entry = `request.size`, M3 runtime sends the profile size, M4 pipeline Gemini allowlist, M5 exact ratio, M6 measured rule at load, M7 generator aspect check, M8 interaction drops the aspect, M9 `>` → `>=`, M10 lowest terms.
   Ruff/format/mypy once on the 21 changed Python files: fixed 3 RUF036, 6 E501/format, 5 mypy `index` errors in `parse_request` (`_exactly_typed` is now a `TypeGuard`; the trailing `assert isinstance` is removed). Re-ran: clean; the affected 7 test files passed 711.
 
+- B3 source: `correction_api.py` `MultipartLimitError` and a `part_names` parameter on `_read_multipart` (the correction route's behaviour is unchanged: still `ValueError`, same default pattern); `image_headers.py` `ImagePixelBoundError`, `ImageFrameError`; `generation_jobs_api.py` multipart branch (`_multipart_body`, `request_image_part_names`, `request_image_parts`, `_parse_json` split out of `_json_body`); `generation_pipeline.py` `validate_submission`, `bind_request_images`, `ResolvedSubmission.request_images()`, `submit(images=)`, `_Run.request_images`; `generation_http_client.py` `submit(images=)`, `_encode_multipart`.
+  Tests: new `tests/unit/test_generation_request_images.py` (multipart admission, refusal table, part names, listener bounds, gate before header read, 409, Hypothesis part binding, client round trip, boundary redraw); 5 B2 tests in `test_generation_request_v2.py` now send real parts.
+- B4 source: `generation_jobs.py` kind `request_image` in `ARTIFACT_KINDS` and `PURGED_KINDS` (no other store edit); `generation_resume.py` `REQUEST_IMAGE_UNAVAILABLE`; pipeline `_store_request` stores the images (best effort, before the request document), `_restore_request_images` re-reads them in `_restore_run`. Tests: stored + restored round trip (AC-05), tampered/missing/rebound/media-type refusals, AC-10 `config_changed` with images, fail policy stores nothing, retention purges `request_image` (`test_generation_jobs.py`); `crash()` takes `images`.
+- B3/B4 checks: Ruff, `ruff format --check` ("11 files already formatted") and mypy (7 source files) clean once; focused run of 7 files (request images, request v2, jobs, json depth, resume pipeline, jobs API, HTTP client): 613 passed.
+- B3/B4 mutants (scratch copy of `src`, import from the copy verified, `-x -n 2`, unmutated control 63 passed): 12/12 killed (each a test failure): B3-1 extra parts admitted, B3-2 part media type unchecked, B3-3 header media type unchecked, B3-4 pixel bound as 422, B3-5 single frame unchecked, B3-6 headers read before the gate, B3-7 part-name index widened to `[0-9]+`, B3-8 client boundary not redrawn; B4-1 digest not bound, B4-2 restored media type unchecked, B4-3 `request_image` not purged, B4-4 request images not stored.
+- Pre-mortem tests: AC-13 `bomb`/`above-listener-pixels` rows; AC-14/15/16 `test_ac14_ac15_ac16_images_are_admitted_unconverted_under_their_raw_digest`; AC-18 four animation rows of `test_ac09_ac13_ac18_a_part_outside_its_declaration_is_refused_by_name`; AC-05 `test_ac05_request_images_are_stored_and_restored_on_resume`; AC-10 `test_ac10_a_v2_job_with_images_under_another_configuration_ends_config_changed`.
+- B2 miss found by the B3 focused run: `tests/unit/test_json_depth.py::test_closed_capability_inventory` failed at `cb5a9d86` (Gemini `_interaction_arguments(blocks, aspect_ratio)` call text; new `generation_resume.decode_request` parser row). Fixed in `tests/fixtures/r3_depth_inventory.json` together with the B3 `_json_body` → `_parse_json` move.
+
 ## Configuration audit (B1)
 
 | Item | Source / profile | Validation | Override test | Refusal test | Class |
@@ -158,24 +173,27 @@ Q1 option A, with an explicit internal capability set passed into admission (tes
 
 Ignored local profiles that need `output_geometry` (local generators) or `allowed_aspect_ratios` (Gemini) before they load (grep heuristic; PM-owned, not edited): `configs/evaluation/r3-gen-8gb*.local.yaml` (6), `r3-count-*-run.local.yaml` (4), `r3-e2e-knowledge-profile.local.yaml`, `zz-2bdec-v*.local.yaml` (4).
 
-## AUTO PROGRESS 2026-10-15T18:09:21+07:00 (PreCompact, trigger=auto)
-Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
-- git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-request-v2):
-  - `## r3-request-v2-20261015`
-  - `M configs/dev.yaml`
-  - `M configs/evaluation/r3-gen-8gb-correction-client.example.yaml`
-  - `M configs/evaluation/r3-gen-8gb-correction.example.yaml`
-  - `M configs/evaluation/r3-gen-8gb.example.yaml`
-  - `M configs/external-sglang-qwen-image-2-1.example.yaml`
-  - `M configs/linux-h200.yaml`
-  - `M configs/overlays/gemini-generator.example.yaml`
-  - `M configs/qwen-image-2-1.example.yaml`
-  - `M src/image_correction/gemini_generator.py`
-  - `M src/image_correction/generation_entry.py`
-  - `M src/image_correction/generation_http_client.py`
-  - `M src/image_correction/generation_jobs_api.py`
-  - `M src/image_correction/generation_pipeline.py`
-  - `M src/image_correction/generation_pipeline_runtime.py`
-  - `... 15 more lines`
-- last changed files: `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-request-v2\tests\unit\test_generation_registry.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-request-v2\tests\unit\test_generation_pipeline_gemini.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-request-v2\tests\unit\test_generation_pipeline_runtime.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-request-v2\tests\unit\generation_pipeline_doubles.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-request-v2\tasks\R3_REQUEST_V2_TASK.md`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-request-v2\tests\unit\test_gemini_generator.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-request-v2\tests\unit\test_generation_request_v2.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-request-v2\tests\config_factories.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-request-v2\configs\overlays\gemini-generator.example.yaml`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-request-v2\configs\external-sglang-qwen-image-2-1.example.yaml`
-- last assistant text: Now the B2 admission tests in the v2 test file.
+## Configuration audit (B3)
+
+| Item | Source / profile | Validation | Override test | Refusal test | Class |
+|---|---|---|---|---|---|
+| listener `multipart.max_parts`, `max_metadata_bytes`, `max_image_bytes`, `max_total_body_bytes` (now bound generation submits too) | existing `CorrectionJobsApiLimits.multipart` (`CorrectionApiLimits`) in every listener profile | existing (`max_total_body_bytes >= max_metadata_bytes + max_image_bytes`) | `test_a_body_over_a_listener_multipart_bound_is_413` (4 cases, values from the factory) | same (413 `generation_request_too_large`) | configurable (existing) |
+| listener `multipart.max_image_pixels` (header read, bomb bound) | same | existing | `test_the_listener_pixel_bound_is_the_configured_value` (63 refused, profile default admitted) | `bomb`, `above-listener-pixels` rows | configurable (existing) |
+| production capability gate before any header read | `SUPPORTED_REQUEST_FIELDS` (B1/B2) | `validate_submission` | — | `test_the_production_gate_refuses_images_before_any_header_is_read` | protocol-bound (existing B1 row) |
+| `_REQUEST_PART_NAMES` (`metadata`, `input_image`, `user_reference-<canonical i>`), `metadata` part type `application/json` | `generation_jobs_api.py` | fullmatch ASCII | admitted tests | `test_a_part_name_outside_the_protocol_is_refused` (12 names), `metadata-not-json` | protocol-bound (wire grammar; the index has at most 9 digits, a parser bound; counts are bounded by `max_parts`) |
+| error codes `request_image_*`, `generation_multipart_invalid`, `generation_request_too_large` | API, pipeline | exact | — | refusal table | protocol-bound |
+| `MultipartLimitError`, `ImagePixelBoundError`, `ImageFrameError` | `correction_api.py`, `image_headers.py` | exception type | — | 413 / 422 rows | protocol-bound (names a refusal; the correction route keeps `ValueError` behaviour) |
+| client boundary `secrets.token_hex(24)`, redrawn on collision; part filenames = part names | `generation_http_client.py` | — | `test_the_http_client_submits_images_the_route_admits` | `test_the_client_boundary_never_occurs_in_a_part` | protocol-bound (RFC 7578 framing; 48 hex chars < the 70-char RFC 2046 limit) |
+| accepted image media types | `REQUEST_IMAGE_MEDIA_TYPES` (B1) | part type and decoded header both equal the declaration | AC-14/15/16 | media-type and `gif` rows | protocol-bound (existing B1 row) |
+
+## Configuration audit (B4)
+
+| Item | Source / profile | Validation | Override test | Refusal test | Class |
+|---|---|---|---|---|---|
+| storing request images | existing `interruption_policy` (`resume` stores, `fail` stores nothing) | existing | `test_ac05_request_images_are_stored_and_restored_on_resume` | `test_request_images_are_not_stored_under_the_fail_policy` | configurable (existing) |
+| artifact kind `request_image` (ordinal = position, purged with the other inputs) | `generation_jobs.py` `ARTIFACT_KINDS`, `PURGED_KINDS` | store kind check | retention test sweeps it | — | protocol-bound (store schema) |
+| retention of request images | existing purge / retention settings | existing | `test_generation_jobs.py` retention test (`sweep_expired == 3`) | — | configurable (existing) |
+| `resume_request_image_unavailable` | `generation_resume.py` | exact | — | `test_a_request_image_that_no_longer_matches_refuses_the_resume` (4 cases) | protocol-bound |
+| config change on resume with images | existing `config_sha256` check | existing | — | `test_ac10_a_v2_job_with_images_under_another_configuration_ends_config_changed` | configurable (existing) |
+
+Open (Q5 / B6): the resolver has no reference-count cap yet; transport admits at most `max_parts - 1` images (listener value).

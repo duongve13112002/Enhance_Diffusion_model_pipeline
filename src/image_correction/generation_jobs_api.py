@@ -22,6 +22,11 @@ from fastapi import APIRouter, FastAPI, Request
 from pydantic import BaseModel, ConfigDict, StrictBool, StrictInt, StrictStr, ValidationError
 from starlette.responses import Response
 
+from image_correction.correction_api import (
+    CorrectionApiLimits,
+    MultipartLimitError,
+    _read_multipart,
+)
 from image_correction.correction_jobs_api import (
     CorrectionAuthenticationError,
     CorrectionJobsApiLimits,
@@ -33,12 +38,23 @@ from image_correction.generation_pipeline import (
     GenerationPipelineService,
     GenerationSubmission,
     RequestImage,
+    ResolvedSubmission,
+)
+from image_correction.image_headers import (
+    ImageFrameError,
+    ImagePixelBoundError,
+    read_encoded_image_header,
+    require_single_frame_image,
 )
 from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded
 
 _LOGGER = logging.getLogger(__name__)
 _IDEMPOTENCY_KEY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 _JOB_ID_PATH = re.compile(r"^gen-[0-9a-f]{24}$")
+# Multipart submit part names (protocol-bound): the request JSON and the declared images by
+# position; a reference index is canonical decimal (no sign, no leading zero). The listener's
+# ``max_parts`` bounds how many are read.
+_REQUEST_PART_NAMES = re.compile(r"metadata|input_image|user_reference-(?:0|[1-9][0-9]{0,8})")
 _IMAGE_MEDIA_TYPES = frozenset({"image/png", "image/jpeg", "image/webp"})
 ROUTE_PREFIX = "/v1/generation/jobs"
 SERVICE_INFO_PATH = "/v1/generation/service-info"
@@ -188,14 +204,21 @@ async def _json_body[T: BaseModel](
     """The bounded, strictly parsed body; with ``contract``, an object body whose
     ``schema_version`` is missing or names another contract is refused by name first."""
 
-    content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().casefold()
-    if content_type != "application/json":
+    if _content_type(request) != "application/json":
         raise _body_error("generation_content_type_invalid", 415)
     body = bytearray()
     async for chunk in request.stream():
         if len(body) + len(chunk) > limit:
             raise _body_error("generation_request_too_large", 413)
         body.extend(chunk)
+    return _parse_json(bytes(body), model, contract=contract)
+
+
+def _content_type(request: Request) -> str:
+    return request.headers.get("content-type", "").split(";", 1)[0].strip().casefold()
+
+
+def _parse_json[T: BaseModel](body: bytes, model: type[T], *, contract: str | None) -> T:
     if not body:
         raise _body_error()
 
@@ -212,7 +235,7 @@ async def _json_body[T: BaseModel](
 
     try:
         payload = loads_bounded(
-            bytes(body),
+            body,
             parse_constant=reject_constant,
             object_pairs_hook=unique,
             max_depth=MAX_REQUEST_JSON_DEPTH,
@@ -227,6 +250,74 @@ async def _json_body[T: BaseModel](
         return model.model_validate(payload)
     except ValidationError:
         raise _body_error() from None
+
+
+async def _multipart_body(
+    request: Request, limits: CorrectionApiLimits
+) -> tuple[GenerationJobRequest, dict[str, bytes], dict[str, str]]:
+    """The request JSON (part ``metadata``) and the image parts of a multipart submit, read
+    under the listener's multipart bounds; image parts are checked against the request by
+    :func:`request_image_parts`."""
+
+    try:
+        metadata, parts, media = await _read_multipart(
+            request, limits, part_names=_REQUEST_PART_NAMES
+        )
+    except MultipartLimitError:
+        raise _body_error("generation_request_too_large", 413) from None
+    except ValueError:
+        raise _body_error("generation_multipart_invalid") from None
+    if media.get("metadata") != "application/json":
+        raise _body_error("generation_multipart_invalid")
+    body = _parse_json(metadata, GenerationJobRequest, contract=REQUEST_CONTRACT)
+    return body, parts, media
+
+
+def request_image_part_names(resolved: ResolvedSubmission) -> tuple[str, ...]:
+    """The part name of each declared image, in ``request_images()`` order."""
+
+    head = () if resolved.input_image is None else ("input_image",)
+    count = len(resolved.user_references or ())
+    return head + tuple(f"user_reference-{index}" for index in range(count))
+
+
+def request_image_parts(
+    resolved: ResolvedSubmission,
+    parts: Mapping[str, bytes],
+    media: Mapping[str, str],
+    *,
+    max_image_pixels: int,
+) -> tuple[bytes, ...]:
+    """The image parts in declaration order, each exactly the declared set of parts, of its
+    declared media type (part header and encoded bytes), within the pixel bound and a single
+    still frame. Header reads only, never ``load()``; the bytes are returned unchanged (no
+    re-encoding, so EXIF, alpha and colour mode reach the consumer as sent), and the service
+    binds each to its declared digest."""
+
+    names = request_image_part_names(resolved)
+    if set(parts) != set(names):
+        raise GenerationPipelineError("request_image_parts_mismatch")
+    images: list[bytes] = []
+    for name, image in zip(names, resolved.request_images(), strict=True):
+        data = parts[name]
+        if media.get(name) != image.media_type:
+            raise GenerationPipelineError("request_image_media_type_mismatch")
+        try:
+            header = read_encoded_image_header(data, max_image_pixels=max_image_pixels)
+        except ImagePixelBoundError:
+            raise GenerationPipelineError("request_image_too_large", 413) from None
+        except ValueError:
+            raise GenerationPipelineError("request_image_invalid", 422) from None
+        if header.media_type != image.media_type:
+            raise GenerationPipelineError("request_image_media_type_mismatch")
+        try:
+            require_single_frame_image(data)
+        except ImageFrameError:
+            raise GenerationPipelineError("request_image_not_single_frame", 422) from None
+        except ValueError:
+            raise GenerationPipelineError("request_image_invalid", 422) from None
+        images.append(data)
+    return tuple(images)
 
 
 def _json_response(
@@ -326,14 +417,30 @@ def create_generation_jobs_router(
         created_flag: list[bool] = []
 
         async def action(actor_id: str) -> GenerationJob:
-            body = await _json_body(
-                request, GenerationJobRequest, body_limit, contract=REQUEST_CONTRACT
-            )
+            images: tuple[bytes, ...] = ()
+            if _content_type(request) == "multipart/form-data":
+                body, parts, media = await _multipart_body(request, limits.multipart)
+                submission = body.submission()
+                # Field and capability refusals come before any image header is read.
+                resolved = service.validate_submission(submission)
+                images = await asyncio.to_thread(
+                    request_image_parts,
+                    resolved,
+                    parts,
+                    media,
+                    max_image_pixels=limits.multipart.max_image_pixels,
+                )
+            else:
+                body = await _json_body(
+                    request, GenerationJobRequest, body_limit, contract=REQUEST_CONTRACT
+                )
+                submission = body.submission()
             job, created = await operations.run(
                 service.submit(
                     actor_id=actor_id,
                     idempotency_key=key,
-                    submission=body.submission(),
+                    submission=submission,
+                    images=images,
                 ),
                 timeout_seconds=timeout,
             )

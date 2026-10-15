@@ -495,9 +495,15 @@ def create_correction_app(
     return app
 
 
+class MultipartLimitError(ValueError):
+    """A multipart body over a configured bound (part count, part bytes or total bytes)."""
+
+
 async def _read_multipart(
     request: Request,
     limits: CorrectionApiLimits,
+    *,
+    part_names: re.Pattern[str] = _PART_NAME,
 ) -> tuple[bytes, dict[str, bytes], dict[str, str]]:
     from python_multipart.multipart import MultipartParser, MultipartState, parse_options_header
 
@@ -557,11 +563,12 @@ async def _read_multipart(
             disposition != b"form-data"
             or set(parameters) != {b"name", b"filename"}
             or _FILENAME.fullmatch(filename) is None
-            or _PART_NAME.fullmatch(name) is None
+            or part_names.fullmatch(name) is None
             or name in payloads
-            or len(payloads) >= limits.max_parts
         ):
             raise ValueError("multipart part is invalid")
+        if len(payloads) >= limits.max_parts:
+            raise MultipartLimitError("multipart part count exceeds its bound")
         current = name
         payloads[name] = bytearray()
         media[name] = content
@@ -572,7 +579,7 @@ async def _read_multipart(
         target = payloads[current]
         limit = limits.max_metadata_bytes if current == "metadata" else limits.max_image_bytes
         if len(target) + end - start > limit:
-            raise ValueError("multipart part exceeds its bound")
+            raise MultipartLimitError("multipart part exceeds its bound")
         target.extend(data[start:end])
 
     def on_end() -> None:
@@ -598,8 +605,10 @@ async def _read_multipart(
     total = 0
     async for chunk in request.stream():
         total += len(chunk)
-        if total > limits.max_total_body_bytes or parser.write(chunk) != len(chunk):
-            raise ValueError("multipart request exceeds its bound")
+        if total > limits.max_total_body_bytes:
+            raise MultipartLimitError("multipart request exceeds its bound")
+        if parser.write(chunk) != len(chunk):
+            raise ValueError("multipart request is invalid")
     parser.finalize()
     if not ended or parser.state != MultipartState.END or "metadata" not in payloads:
         raise ValueError("multipart request is incomplete")

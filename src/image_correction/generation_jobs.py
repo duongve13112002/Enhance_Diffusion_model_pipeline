@@ -137,8 +137,8 @@ RESUMABLE_STATES: Final[frozenset[GenerationJobState]] = frozenset(
         GenerationJobState.VERIFYING,
     }
 )
-# ``request``, ``plan`` and ``prompt`` are the JSON inputs a resume re-reads; they hold prompt
-# text, so retention purges them with the image bytes.
+# ``request``, ``request_image``, ``plan`` and ``prompt`` are the inputs a resume re-reads; they
+# hold prompt text or caller images, so retention purges them with the image bytes.
 ARTIFACT_KINDS: Final = frozenset(
     {
         "candidate",
@@ -147,13 +147,16 @@ ARTIFACT_KINDS: Final = frozenset(
         "service_bundle",
         "verdicts",
         "request",
+        "request_image",
         "plan",
         "prompt",
     }
 )
 # Kinds that hold image bytes or prompt text and are purged by retention; the evidence
 # documents stay.
-PURGED_KINDS: Final = frozenset({"candidate", "reference", "request", "plan", "prompt"})
+PURGED_KINDS: Final = frozenset(
+    {"candidate", "reference", "request", "request_image", "plan", "prompt"}
+)
 _MEDIA_TYPES: Final = frozenset(
     {"image/png", "image/jpeg", "image/webp", "application/json", "application/octet-stream"}
 )

@@ -110,10 +110,12 @@ async def crash(
     service_kwargs: dict[str, Any] | None = None,
     config_sha256: str = CONFIG,
     submission: GenerationSubmission | None = None,
+    images: tuple[bytes, ...] = (),
     **limits: int | str,
 ) -> Crashed:
     """Run a job until it blocks at ``at`` (plan, prepare, generate1, generate2, accept), then
-    stop the service like a crash would leave it (``submission`` replaces the default one)."""
+    stop the service like a crash would leave it (``submission`` replaces the default one;
+    ``images`` are the bytes of its declared request images)."""
 
     chosen = settings or pipeline_settings()
     first = stages or ScriptedStages(chosen)
@@ -139,6 +141,7 @@ async def crash(
         actor_id=ACTOR,
         idempotency_key="crash-key",
         submission=submission or GenerationSubmission(prompt=first.plan_text, n=n, seed=seed),
+        images=images,
     )
     await asyncio.wait_for(entered.wait(), timeout=30)
     await asyncio.wait_for(service.aclose(), timeout=30)

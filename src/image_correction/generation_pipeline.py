@@ -144,6 +144,7 @@ from image_correction.generation_resume import (
     PROMPT_SCHEMA,
     PROMPT_UNAVAILABLE,
     REFERENCE_VERIFICATION_MISSING,
+    REQUEST_IMAGE_UNAVAILABLE,
     REQUEST_UNAVAILABLE,
     RESUME_FAILED,
     RETRIEVAL_EXPIRED,
@@ -486,6 +487,26 @@ class ResolvedSubmission:
         """Digest of the exact UTF-8 bytes of every field (no normalization, UN-01)."""
 
         return _canonical_sha256(self.document())
+
+    def request_images(self) -> tuple[RequestImage, ...]:
+        """The declared images in transport and storage order: the input image first, then
+        the user references in request order."""
+
+        head = () if self.input_image is None else (self.input_image,)
+        return head + (self.user_references or ())
+
+
+def bind_request_images(resolved: ResolvedSubmission, images: Sequence[bytes]) -> tuple[bytes, ...]:
+    """The request image bytes, one per declaration in ``request_images()`` order, each
+    hashing to its declared SHA-256 (the digest binds the bytes, never a path or a name)."""
+
+    declared = resolved.request_images()
+    if not isinstance(images, Sequence) or len(images) != len(declared):
+        raise GenerationPipelineError("request_image_parts_mismatch")
+    for image, data in zip(declared, images, strict=True):
+        if type(data) is not bytes or hashlib.sha256(data).hexdigest() != image.sha256:
+            raise GenerationPipelineError("request_image_digest_mismatch")
+    return tuple(images)
 
 
 def _canonical_sha256(value: Any) -> str:
@@ -1308,6 +1329,8 @@ class _Run:
     resumes: int = 0
     # The hosted-call dispatch ledger (resume policy): written BEFORE a call is sent.
     cloud_calls: list[dict[str, Any]] = field(default_factory=list)
+    # The verified bytes of ``submission.request_images()``, in that order; never converted.
+    request_images: tuple[bytes, ...] = ()
 
     def context(self) -> StageContext:
         return StageContext(
@@ -1683,16 +1706,37 @@ class GenerationPipelineService:
         if remaining is not None and remaining < resolved.n:
             raise GenerationPipelineError("cloud_budget_exhausted", 400)
 
+    def validate_submission(self, submission: GenerationSubmission) -> ResolvedSubmission:
+        """Every admission refusal of the request fields, without a job or a stage call (the
+        route screens a request with it before it reads any image header)."""
+
+        if not self._settings.enabled:
+            raise GenerationPipelineError("generation_pipeline_disabled", 503)
+        if self._closing:
+            raise GenerationPipelineError("service_closing", 503)
+        return self._resolve(submission)
+
     async def submit(
-        self, *, actor_id: str, idempotency_key: str, submission: GenerationSubmission
+        self,
+        *,
+        actor_id: str,
+        idempotency_key: str,
+        submission: GenerationSubmission,
+        images: Sequence[bytes] = (),
     ) -> tuple[GenerationJob, bool]:
-        """Admit a job (``(job, created)``); a refusal creates no job and calls no stage."""
+        """Admit a job (``(job, created)``); a refusal creates no job and calls no stage.
+
+        ``images`` are the bytes of the declared request images in
+        :meth:`ResolvedSubmission.request_images` order; the transport has checked their
+        format and pixel bound, this binds each to its declared digest.
+        """
 
         if not self._settings.enabled:
             raise GenerationPipelineError("generation_pipeline_disabled", 503)
         if self._closing:
             raise GenerationPipelineError("service_closing", 503)
         resolved = self._resolve(submission)
+        request_images = bind_request_images(resolved, images)
         digest = resolved.sha256()
         admission = self._settings.admission
         capacity = admission.max_concurrent_jobs + admission.max_queue_jobs
@@ -1733,9 +1777,10 @@ class GenerationPipelineService:
                 job_id=job.job_id,
                 submission=resolved,
                 deadline_monotonic=self._monotonic() + self._settings.deadlines.job_seconds,
+                request_images=request_images,
             )
             if self._resume:
-                await self._store_request(job.job_id, resolved)
+                await self._store_request(job.job_id, resolved, request_images)
             run.record["request"] = resolved.record_document()
             run.record["escalation_job_id"] = job.job_id
             self._runs[job.job_id] = run
@@ -1970,11 +2015,33 @@ class GenerationPipelineService:
 
     # --- resume (decisions 245, 246) --------------------------------------------------
 
-    async def _store_request(self, job_id: str, resolved: ResolvedSubmission) -> None:
-        """Keep the request text a resume re-runs from (policy ``resume`` only). A request
-        that cannot be stored is not an error of the job: a restart then ends it
-        ``failed`` / ``resume_request_unavailable`` instead of guessing the request."""
+    async def _store_request(
+        self, job_id: str, resolved: ResolvedSubmission, images: tuple[bytes, ...]
+    ) -> None:
+        """Keep the request text and image bytes a resume re-runs from (policy ``resume``
+        only; ``request_image`` ordinal = position in ``request_images()``). A request that
+        cannot be stored is not an error of the job: a restart then ends it ``failed`` /
+        ``resume_request_unavailable`` (or ``resume_request_image_unavailable``) instead of
+        guessing the request."""
 
+        for ordinal, (image, payload) in enumerate(
+            zip(resolved.request_images(), images, strict=True)
+        ):
+            try:
+                await self._db(
+                    self._store.add_artifact,
+                    job_id,
+                    "request_image",
+                    ordinal,
+                    payload,
+                    media_type=image.media_type,
+                )
+            except Exception as error:
+                logger.error(
+                    "generation job %s request image not stored: %s",
+                    job_id,
+                    type(error).__name__,
+                )
         data = encode_document(request_document(job_id, resolved.document()))
         try:
             await self._db(
@@ -2161,6 +2228,7 @@ class GenerationPipelineService:
         if epoch < 1 or job.state not in RESUMABLE_STATES:
             raise ResumeRefusedError(STATE_NOT_RESUMABLE)
         submission = await self._restore_submission(job)
+        request_images = await self._restore_request_images(job.job_id, submission)
         # Set by ``submit`` in memory only and persisted by the first transition: a job that
         # stopped before it would otherwise end without them. Both are functions of the
         # request that just re-verified against the row digest.
@@ -2181,6 +2249,7 @@ class GenerationPipelineService:
             deadline_monotonic=self._monotonic() + seconds,
             record=record,
             resumes=epoch,
+            request_images=request_images,
         )
         point = await self._resume_point(job, run, limits)
         if point.entry == "enhancing" and limits.cloud:
@@ -2201,6 +2270,25 @@ class GenerationPipelineService:
             return
         self._runs[job.job_id] = run
         self._start_runner(run, point)
+
+    async def _restore_request_images(
+        self, job_id: str, resolved: ResolvedSubmission
+    ) -> tuple[bytes, ...]:
+        """The stored bytes of every declared request image, re-hashed by the store and
+        required to be the declared digest and media type at the declared position."""
+
+        images: list[bytes] = []
+        for ordinal, image in enumerate(resolved.request_images()):
+            try:
+                data, artifact = await self._db(
+                    self._store.read_artifact, job_id, "request_image", ordinal
+                )
+            except GenerationJobStoreError:
+                raise ResumeRefusedError(REQUEST_IMAGE_UNAVAILABLE) from None
+            if (artifact.sha256, artifact.media_type) != (image.sha256, image.media_type):
+                raise ResumeRefusedError(REQUEST_IMAGE_UNAVAILABLE)
+            images.append(data)
+        return tuple(images)
 
     async def _restore_submission(self, job: GenerationJob) -> ResolvedSubmission:
         try:

@@ -31,6 +31,8 @@ RETIRED_REQUEST_SCHEMAS: Final = frozenset({"generation_request_v1"})
 # Protocol-bound: the precise causes a refused resume ends with (``failed`` / ``<cause>``).
 REQUEST_UNAVAILABLE: Final = "resume_request_unavailable"
 REQUEST_SCHEMA_RETIRED: Final = "resume_request_schema_retired"
+# A declared request image whose stored bytes are missing, purged or not the declared ones.
+REQUEST_IMAGE_UNAVAILABLE: Final = "resume_request_image_unavailable"
 PLAN_UNAVAILABLE: Final = "resume_plan_unavailable"
 PROMPT_UNAVAILABLE: Final = "resume_prompt_unavailable"
 RETRIEVAL_UNAVAILABLE: Final = "resume_retrieval_unavailable"
@@ -410,6 +412,7 @@ __all__ = [
     "PROMPT_SCHEMA",
     "PROMPT_UNAVAILABLE",
     "REFERENCE_VERIFICATION_MISSING",
+    "REQUEST_IMAGE_UNAVAILABLE",
     "REQUEST_SCHEMA",
     "REQUEST_SCHEMA_RETIRED",
     "REQUEST_UNAVAILABLE",

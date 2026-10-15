@@ -23,8 +23,9 @@ import ipaddress
 import json
 import math
 import re
+import secrets
 import time
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -525,10 +526,21 @@ class HttpGenerationService:
     # --- GenerationServiceLike --------------------------------------------------------
 
     async def submit(
-        self, *, actor_id: str, idempotency_key: str, submission: GenerationSubmission
+        self,
+        *,
+        actor_id: str,
+        idempotency_key: str,
+        submission: GenerationSubmission,
+        images: Sequence[bytes] = (),
     ) -> tuple[RemoteGenerationJob, bool]:
+        """Submit a request; ``images`` are the declared images' bytes (input image first,
+        then the user references in order), sent unchanged as multipart parts."""
+
         del actor_id
         body = _encode_submission(submission)
+        content_type = "application/json"
+        if images:
+            body, content_type = _encode_multipart(submission, body, images)
         reply = await self._exchange(
             "POST",
             _ROUTE_PREFIX,
@@ -536,7 +548,7 @@ class HttpGenerationService:
             limit=self._settings.max_receipt_bytes,
             media_types=_JSON,
             content=body,
-            headers={"Content-Type": "application/json", "Idempotency-Key": idempotency_key},
+            headers={"Content-Type": content_type, "Idempotency-Key": idempotency_key},
         )
         return parse_receipt(reply.body, expected_job_id=None), reply.status == 202
 
@@ -705,6 +717,40 @@ def _encode_submission(submission: GenerationSubmission) -> bytes:
         allow_nan=False,
         separators=(",", ":"),
     ).encode("utf-8")
+
+
+def _encode_multipart(
+    submission: GenerationSubmission, metadata: bytes, images: Sequence[bytes]
+) -> tuple[bytes, str]:
+    """The multipart submit body and its content type: the request JSON as part
+    ``metadata``, then each declared image as ``input_image`` / ``user_reference-<i>`` with
+    its declared media type (the server checks names, types and digests)."""
+
+    declared: list[tuple[str, str]] = []
+    if submission.input_image is not None:
+        declared.append(("input_image", submission.input_image.media_type))
+    for index, item in enumerate(submission.user_references or ()):
+        declared.append((f"user_reference-{index}", item.media_type))
+    if len(images) != len(declared) or any(type(data) is not bytes for data in images):
+        raise GenerationPipelineError("request_image_parts_mismatch", 400)
+    parts = [("metadata", "metadata.json", "application/json", metadata)]
+    parts += [
+        (name, name, media_type, data)
+        for (name, media_type), data in zip(declared, images, strict=True)
+    ]
+    boundary = secrets.token_hex(24)
+    while any(boundary.encode("ascii") in data for *_, data in parts):
+        boundary = secrets.token_hex(24)
+    body = bytearray()
+    for name, filename, media_type, data in parts:
+        body += (
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="{name}"; filename="{filename}"\r\n'
+            f"Content-Type: {media_type}\r\n\r\n"
+        ).encode("ascii")
+        body += data + b"\r\n"
+    body += f"--{boundary}--\r\n".encode("ascii")
+    return bytes(body), f"multipart/form-data; boundary={boundary}"
 
 
 async def _read_bounded(

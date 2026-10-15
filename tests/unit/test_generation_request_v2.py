@@ -56,6 +56,16 @@ from image_correction.generation_resume import (
 from tests.unit.generation_acceptance_doubles import PROMPT_TAGS
 from tests.unit.generation_pipeline_doubles import GENERATOR, make_service, pipeline_settings
 from tests.unit.test_generation_jobs_api import CONTRACT, build_app, client_for, post
+from tests.unit.test_generation_request_images import (
+    IMAGE_A,
+    IMAGE_B,
+    IMAGE_C,
+    IMAGE_D,
+    declare,
+    metadata,
+    send,
+    sha,
+)
 from tests.unit.test_generation_resume_pipeline import crash, job_of, restart
 
 ALL = frozenset(OPTIONAL_REQUEST_FIELDS)
@@ -581,7 +591,7 @@ async def test_ac28_a_changed_v2_field_under_the_same_key_is_409(tmp_path: Path)
             {"size": None},
             {"text_check": "lenient"},
             {"text_check": None},
-            {"input_image": {"sha256": DIGEST_A, "media_type": "image/png"}},
+            # A changed image is pinned with real parts in test_generation_request_images.
             {"user_references": []},
         ):
             response = await post(client, {**body, **change})
@@ -599,13 +609,10 @@ async def test_ac28_a_changed_v2_field_under_the_same_key_is_409(tmp_path: Path)
 @pytest.mark.asyncio
 async def test_ac29_concurrent_identical_v2_submits_create_exactly_one_job(tmp_path: Path) -> None:
     service, stages, _ = make_service(tmp_path, request_capabilities=ALL)
-    body = {
-        "prompt": PROMPT_TAGS,
-        "size": "768x1024",
-        "user_references": [{"sha256": DIGEST_B, "media_type": "image/png", "label": "hat"}],
-    }
+    fields = {"size": "768x1024", "user_references": [declare(IMAGE_B, label="hat")]}
+    parts = [metadata(fields), ("user_reference-0", "image/png", IMAGE_B)]
     async with client_for(build_app(service)) as client:
-        responses = await asyncio.gather(*(post(client, body) for _ in range(4)))
+        responses = await asyncio.gather(*(send(client, parts) for _ in range(4)))
     assert sorted(response.status_code for response in responses) == [200, 200, 200, 202]
     assert len({response.json()["job_id"] for response in responses}) == 1
     await service.wait_idle()
@@ -621,9 +628,10 @@ V2_SUBMISSION = GenerationSubmission(
     n=2,
     size="768x1024",
     text_check="strict",
-    input_image=image(DIGEST_A),
-    user_references=(image(DIGEST_B, label=NFD), image(DIGEST_C, "image/webp")),
+    input_image=image(sha(IMAGE_A)),
+    user_references=(image(sha(IMAGE_B), label=NFD), image(sha(IMAGE_C), "image/webp")),
 )
+V2_IMAGES = (IMAGE_A, IMAGE_B, IMAGE_C)
 
 
 @pytest.mark.asyncio
@@ -631,7 +639,11 @@ async def test_ac05_a_v2_job_stores_its_request_and_resumes_under_the_same_diges
     tmp_path: Path,
 ) -> None:
     crashed = await crash(
-        tmp_path, at="plan", submission=V2_SUBMISSION, service_kwargs={"request_capabilities": ALL}
+        tmp_path,
+        at="plan",
+        submission=V2_SUBMISSION,
+        images=V2_IMAGES,
+        service_kwargs={"request_capabilities": ALL},
     )
     job = job_of(crashed)
     data, _ = crashed.store.read_artifact(crashed.job_id, "request", 0)
@@ -652,7 +664,11 @@ async def test_a_restart_that_no_longer_consumes_a_stored_field_fails_the_job_cl
     tmp_path: Path,
 ) -> None:
     crashed = await crash(
-        tmp_path, at="plan", submission=V2_SUBMISSION, service_kwargs={"request_capabilities": ALL}
+        tmp_path,
+        at="plan",
+        submission=V2_SUBMISSION,
+        images=V2_IMAGES,
+        service_kwargs={"request_capabilities": ALL},
     )
     service, second, recovered = await restart(
         crashed, tmp_path, request_capabilities=ALL - {"text_check"}
@@ -742,28 +758,30 @@ async def test_a_v2_route_round_trip_sends_every_field_to_admission(tmp_path: Pa
         return original(submission)
 
     service._resolve = spy  # type: ignore[method-assign]
-    body = {
-        "prompt": PROMPT_TAGS,
+    fields = {
         "size": "768x1024",
         "text_check": "lenient",
-        "input_image": {"sha256": DIGEST_A, "media_type": "image/jpeg"},
-        "user_references": [
-            {"sha256": DIGEST_B, "media_type": "image/png", "label": "hat"},
-            {"sha256": DIGEST_C, "media_type": "image/webp"},
-        ],
+        "input_image": declare(IMAGE_D, "image/jpeg"),
+        "user_references": [declare(IMAGE_B, label="hat"), declare(IMAGE_C, "image/webp")],
     }
-    async with client_for(build_app(service)) as client:
-        created = await post(client, body)
-    assert created.status_code == 202
-    assert seen == [
-        GenerationSubmission(
-            PROMPT_TAGS,
-            size="768x1024",
-            text_check="lenient",
-            input_image=image(DIGEST_A, "image/jpeg"),
-            user_references=(image(DIGEST_B, label="hat"), image(DIGEST_C, "image/webp")),
-        )
+    parts = [
+        metadata(fields),
+        ("input_image", "image/jpeg", IMAGE_D),
+        ("user_reference-0", "image/png", IMAGE_B),
+        ("user_reference-1", "image/webp", IMAGE_C),
     ]
+    async with client_for(build_app(service)) as client:
+        created = await send(client, parts)
+    assert created.status_code == 202
+    expected = GenerationSubmission(
+        PROMPT_TAGS,
+        size="768x1024",
+        text_check="lenient",
+        input_image=image(sha(IMAGE_D), "image/jpeg"),
+        user_references=(image(sha(IMAGE_B), label="hat"), image(sha(IMAGE_C), "image/webp")),
+    )
+    # The route screens the request once before reading parts; ``submit`` resolves it again.
+    assert seen == [expected, expected]
     assert created.json()["request_sha256"] == original(seen[0]).sha256()
     await service.wait_idle()
     await service.aclose()
