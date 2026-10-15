@@ -126,3 +126,37 @@ Plan: read the delta and its callers; rebuild the base tree in scratch and compa
 - "max_reference_images" → R-029, R-235, findings note :206
 
 Scratch `.tmp/r3-review/cfgb5/` was deleted after this report.
+
+## Delta re-review (`f68db715..80630c3f`, decision 112 step 4)
+
+**Verdict: ACCEPT.** F1-F6 and Gemini G1 are fixed, and the changed lines introduce no regression. One new nonblocking finding: D1 (P3).
+
+| Item | Result | Evidence |
+|---|---|---|
+| F1 | Fixed | `config.py:3545-3552`: the refusal sits in `validate_endpoint_and_bounds` (after-validator, with no earlier `return`). It therefore covers the shared `editor.openai_images` binding and every `openai_images_routes.*` entry (same class). The client config `openai_images_editor.py:553-555` mirrors it. Self-hosted bindings still accept > 0: `test_config_r1_edges.py` uses the dev self-hosted route, and the transport tests pass 3. Tests cover the shared binding, a route (through `EditorSettings`) and the client. `configs/README.md` documents the safety bound. |
+| F2 | Resolved by relabel (369(3), deferred after the Phase A merge) | `DEFERRALS` row plus `test_deferrals_are_effective_recorded_and_still_pending`. The task row, implementation-notes and the findings note agree. Staleness precision: see D1. |
+| F3 | Fixed | `resources.py` `_refuse_link` checks the root, then each directory's entries top-down before `os.walk` descends (`os.path.isjunction` exists on the pinned Python 3.12.10). The FLUX (`flux2_editor.py:938-951`) and Qwen (`qwen21_editor.py:1530-1544`) loaders map `WeeLLMRamCacheLinkError` to `setup_required`, before `from_pretrained`; tests assert the code and that nothing was loaded. With `cache_to_ram` false, nothing changes (short-circuit). The real junction case ran here. The symlink cases were skipped (WinError 1314); the mocked link checks cover them. |
+| F4 | Fixed | `wp8_evaluation.py:895-898` requires binding `transport_retries == generation.images_edit_retries`. The `images-edit-retry` refusal case is added. |
+| F5 | Fixed | The note now says the `seconds_per_call` refusal was already enforced. |
+| F6 | Fixed | `GEMINI_TOKEN_FIGURE_BOUND` is classified protocol-bound in source, with a cited reason. It is used for both token fields. `max_prompt_characters` (a character bound) predates this batch and is outside the delta. |
+| G1 | Added | `test_official_async_images_transport_passes_the_configured_retries` checks `max_retries`, the key and the http-client settings. |
+
+### D1 (P3, reasoned): the deferral row's site token would survive a correct 369(3) fix
+
+- Location: `tests/support/config_effect_allowlist.py:1875`, site `auto_references.py|"dropped_by_cap"`.
+- Path: `auto_references.py:407` computes `cap = min(policy.reference_budget(route_max), total_reference_limit)`, and `:526` returns `"dropped_by_cap"` for either limit. The `total_reference_limit` trim is intended behaviour (R-225, N078:221: "lowest keywords dropped, generate"). A correct fix would refuse only when `max_reference_images` is the binding limit, so `"dropped_by_cap"` stays at `:526`.
+- Observed vs expected:
+  - Removing the trim outright removes the token, so the row goes stale as the PM asked.
+  - The realistic fix leaves the token in place. The row and the findings note would then keep reporting the work as deferred after it lands, so the row would not go stale.
+- Impact: stale documentation and detector state only. No wrong runtime result, so this is nonblocking.
+- Minimal fix (with the Phase A follow-up or now): point the site at a token unique to the deferred trim, for example a `# deferred 369(3)` marker on the `cap =` line. Better still, add a behavioural pending test (an automatic plan above `max_reference_images` is still trimmed) that fails when the refusal lands.
+- Bug class: a staleness check keyed on shared text. Sibling checked: the other allowlist detectors key on key identity, not on text.
+
+### Checks
+
+- Delta test files `test_config_key_effect`, `test_config_r1_edges`, `test_flux2_editor`, `test_openai_images_editor`, `test_qwen21_editor`, `test_resources`, `test_wp8_evaluation` (limiter, `-n 2`, run once): 426 passed, 7 skipped. The skips are missing Qwen processor files and symlink privilege.
+- Not run:
+  - Ruff/mypy (author and PM own them; no suspicion);
+  - full suite (CI is canonical);
+  - mutants (the delta is small and each refusal has a direct test).
+- Scratch `.tmp/r3-review/cfgb5d/` deleted.
