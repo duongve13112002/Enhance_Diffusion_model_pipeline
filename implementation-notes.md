@@ -3469,3 +3469,28 @@ Full rows: `tasks/R3_P3_FIXES_TASK.md`. Each finding is fixed at its bug class.
 - E2E plan `r3-e2e-generation-plan/2` adds per-case `aspect_ratio`/`size`; `method_comparison` still reads /1 run evidence with the same identity as /2 nulls.
 - Residual: P3-4, no named memory budget for request image bytes (consumer tasks); `method_comparison` needs a bool `allow_cloud` while plans write null (pre-existing).
 - Evidence and audit: [task](tasks/R3_REQUEST_V2_TASK.md). Not run: full suite (Ubuntu CI is canonical), GPU, live services, Windows dispatch.
+
+## 2026-10-15 R3-NAME-IDENTITY (R-239, R-261; decisions 355, 374, 375, 380, 336; accepted after fix rounds 1-3 and the P3 round, `05fe2ef1`)
+
+Behaviour, format, protocol and keys: [docs/retrieval.md](docs/retrieval.md#numeral-names-and-unreferenced-identity), [configs/README.md](configs/README.md). Evidence and reviews: [task](tasks/R3_NAME_IDENTITY_TASK.md), [review](tasks/R3_NAME_IDENTITY_REVIEW.md). No contract file lists the auto-bundle request, so `contracts/` is unchanged.
+
+- **Decided.**
+  - P3 `name-key-v1` in `auto-bundle-request-v2`, matched only on the service echo of an approved label or alias; P4 cap `identity_unreferenced`; quoted literal text exempt (decision 374); planner V14 identity typing.
+  - Number words and Roman numerals (I-LXXXIX) in name form are record-gated (decision 380). Round 3 (PM decision): the key keeps the token boundary, with every numeral piece wrapped in `|`.
+  - `name-key-v1` was amended in place because no stored record or merged branch holds it (checked; keys are derived per call from the frozen evidence document).
+  - The cardinal number-word tables moved verbatim to `number_words.py`, because `knowledge_name_match` cannot import the gate (the gate imports `knowledge_auto_bundles`, which imports it).
+- **Rejected alternatives.**
+  - Refusing keys whose Roman letters could shift across a dropped separator (round 2, `fed69b59`): safe, but 131 of 306 name/numeral pairs lost their key (Edward VII, William II, Richard III, Michael VIII), which defeats decision 380.
+  - Dropping a literal `|` in a query (P3 round): it would glue the numeral to the word before it ("Hari|II" would read "HariII") and lose a real numeral; it is a separator instead.
+  - A worded-numeral overlap refusal (`number_word_overlap`): unneeded once "Fourteen" is one token.
+  - Re-keying a key with the marks read as spaces as the server check: `|0|l` is the key of "0L" but "0 l" has none; the server checks the key's shape instead.
+  - Capping every no-match ENTITY keyword (caps "a girl", "a dog"); a version bump of `name-key-v1` (nothing stores v1).
+- **PM decisions pending user review (conservative, reversible).**
+  - `name_numerals: refuse` stays the exact pre-380 behaviour (no key, no naming IDENTITY), for a v1-only service.
+  - A plain-ENTITY name numeral ("Henry VIII" with no IDENTITY) is record-gated too, otherwise the planner's typing would bypass the gate.
+  - An ENTITY in name form whose text has no key ("O'Neil VIII") is refused and capped.
+  - A literal `|` in a query is read as a separator.
+  - Consecutive numeral pieces get no key ("Audi A8 L", "Route 1 V"), as does a digit run split by a separator ("Route 1-10").
+  - Punctuation ends a word on the query side only (so "Henry VIII." holds the key); a bare Roman or worded name ("XI") stays keyable.
+- **Risks and residuals.** Fold collisions between two approved labels give one key; "anh Ba" and "anh Bà" share a key; labels above LXXXIX or with other languages' number words are plain name text; XML entities cap; the standalone correction service has no P4; the live planner V14 effect and a live knowledge service are `not_run`.
+- **Local profiles.** The ignored local profiles (list in the task completion report) need the three keys `retrieval.name_numerals`, `acceptance.identity_without_reference` and `acceptance.quoted_identity_exempt`; they are user files and were not edited.

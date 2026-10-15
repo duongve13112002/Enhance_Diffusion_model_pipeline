@@ -7014,6 +7014,11 @@ class GenerationRetrievalSettings(FrozenConfigModel):
     names the letter-script families the surface gate admits, from its closed allowlist
     (the families the local embedding tokenizers cover). Only Latin and CJK have lexical
     negation cue lists; the other scripts rely on the planner ledger alone (decision 282g).
+
+    ``name_numerals`` (P3, decision 355): ``record_match`` lets an ASCII digit run the
+    ledger and the gate's name veto prove part of a name ("Landmark 81") reach the
+    knowledge service with a ``name-key-v1`` key, kept only when an approved label or alias
+    has that exact key (else capped); ``refuse`` keeps every digit a numeral refusal.
     """
 
     mode: Literal["off", "auto"]
@@ -7053,6 +7058,7 @@ class GenerationRetrievalSettings(FrozenConfigModel):
         ],
         ...,
     ] = Field(min_length=1, max_length=22)
+    name_numerals: Literal["record_match", "refuse"]
     knowledge: GenerationRetrievalKnowledgeSettings | None
     # R3-REF-VERIFY: applies whenever retrieval runs (``mode`` auto).
     reference_verification: GenerationReferenceVerificationSettings
@@ -7162,6 +7168,12 @@ class GenerationAcceptanceSettings(FrozenConfigModel):
     most ``selection_deadline_seconds`` and then takes the top-ranked candidate with
     ``selection_status: deadline_default`` (decision 237 (b)). Neither changes a verdict.
     No request can override the mode (``generation_acceptance.resolve_selection``).
+
+    ``identity_without_reference`` (P4, decision 355): ``cap`` ends a job whose trusted
+    ledger holds an in-scope IDENTITY requirement with no approved reference sent for it
+    ``completed_unverified`` (cap ``identity_unreferenced``); ``uncapped`` records nothing.
+    ``quoted_identity_exempt`` exempts an IDENTITY whose prompt text is wholly quoted (a
+    quoted name is text to render, not a look to match); it needs ``cap``.
     """
 
     identity_metric: Literal["off", "report", "gate"]
@@ -7171,6 +7183,8 @@ class GenerationAcceptanceSettings(FrozenConfigModel):
     # GEN-PIPELINE: bound the references and extra calls of one identity judgement.
     max_identity_references_per_call: StrictInt = Field(ge=1, le=64)
     max_identity_extra_calls: StrictInt = Field(ge=0, le=8)
+    identity_without_reference: Literal["cap", "uncapped"]
+    quoted_identity_exempt: StrictBool
 
     @model_validator(mode="before")
     @classmethod
@@ -7190,6 +7204,8 @@ class GenerationAcceptanceSettings(FrozenConfigModel):
             )
         if self.identity_metric == "off" and self.dino is not None:
             raise ValueError("a DINO client is ignored while identity_metric is off")
+        if self.identity_without_reference == "uncapped" and self.quoted_identity_exempt:
+            raise ValueError("quoted_identity_exempt is ignored while identities are uncapped")
         return self
 
 

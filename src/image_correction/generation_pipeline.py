@@ -167,7 +167,13 @@ from image_correction.generation_resume import (
     remaining_ranges,
     request_document,
 )
-from image_correction.generation_retrieval import GenerationKeywordSet, GenerationRetrievalOutcome
+from image_correction.generation_retrieval import (
+    IDENTITY_UNREFERENCED,
+    GenerationKeywordSet,
+    GenerationRetrievalOutcome,
+    check_identity_unreferenced,
+    original_prompt_envelope,
+)
 from image_correction.image_generation import (
     MAX_CANDIDATES_PER_JOB,
     GenerationError,
@@ -1055,12 +1061,15 @@ def _correction_pass_is_bound(facts: _Facts) -> bool:
     the same selected bytes, the original trusted ledger and the frozen bundle, a delivered
     image digest, and no cap or unverifiable reason (an allowlist: every field must match).
     A job whose reference verification could not complete is never a pass (decision 286a),
-    so no correction can complete it either."""
+    so no correction can complete it either; nor can it complete a job capped
+    ``identity_unreferenced`` (P4 on the correction path, decision 355): the correction
+    reuses this ledger and frozen bundle, and judges identity only for sent references."""
 
     claim = facts.correction
     return (
         claim is not None
         and REFERENCE_VERIFICATION_UNAVAILABLE not in facts.job_caps
+        and IDENTITY_UNREFERENCED not in facts.job_caps
         and claim.passed
         and facts.stored_sha256 is not None
         and claim.source_sha256 == facts.stored_sha256
@@ -2743,6 +2752,15 @@ class GenerationPipelineService:
         run.caps.update(prompt.cap_reasons)
         send = prompt.send_references and bool(references)
         sent_records = references if send else ()
+        # P4 (decision 355), on every path (retrieval off, fresh or resumed): an in-scope
+        # IDENTITY with no SENT reference never passes on the checker's memory alone.
+        if check_identity_unreferenced(
+            plan.ledger,
+            original=original_prompt_envelope(run.job_id, run.submission.prompt),
+            sent_requirement_ids={key for item in sent_records for key in item.requirement_ids},
+            settings=settings.acceptance,
+        ):
+            run.caps.add(IDENTITY_UNREFERENCED)
         licence: list[dict[str, Any]]
         if resumed_prompt:
             licence = list(run.record.get("licence", ()))

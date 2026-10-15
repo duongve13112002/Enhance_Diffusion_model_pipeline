@@ -47,8 +47,14 @@ Closed quantity-cap (278), R3-FIX-282-B, R3-COUNT-FIX, editor-placed (300, 302a)
 - R3-SERVICE-RESOURCES (Gemini F2 fix): `gpu_vram_budget_bytes` and `gpu_reserve_bytes` apply per worker process, so a service needs `workers_per_gpu x (budget + reserve)` per GPU (conservative: may refuse a set that fits when workers share one process, never admits one that cannot).
 - R3-OCR-READERS O4: the 8 GB OCR examples (Surya, PaddleOCR-VL) use a 5 GiB budget + 1 GiB reserve instead of 6 + 1 (6.85 GiB free under WDDM, measured peak 2.5 GiB).
 - Decision 373 (user, 2026-10-15 evening) approved the REQUEST-V2, scaling, OCR 5+1 GiB and per-worker-budget lines above; they stay listed until their tasks merge.
-- R3-NAME-IDENTITY: decided by the user (374 quoted text exempt, B6 planner identity typing; 380 Roman-numeral names under the echo rule); built `8c510864`, in review.
-- Always deliver the image (375-378, 382): R3-ALWAYS-IMAGE Step 0 approved (`a18e75f9`). B3a is building (edit deliverable surface); B1/B2 wait for the R3-NAME-IDENTITY merge. Decided in 384: an optional user `mask` part, failed-with-candidate jobs delivered as `unverified`, and the label-ranked deliverable for generate-then-correct.
+- R3-NAME-IDENTITY: MERGED 2026-10-15 after fix rounds 1-3 and a P3 round (Sonnet reviews ACCEPT; 2097 merge tests passed). Gemini review is pending its quota reset. Ignored local profiles still need the 3 new keys. **PM decisions pending user review** (detail in `implementation-notes.md`):
+  - `name_numerals: refuse` keeps the pre-380 behaviour.
+  - A plain-ENTITY name numeral is record-gated.
+  - An unkeyable name form is refused and capped.
+  - A literal `|` is read as a separator.
+  - Consecutive numeral pieces (`Audi A8 L`) get no key.
+  - Query punctuation ends a word.
+- Always deliver the image (375-378, 382, 384): R3-ALWAYS-IMAGE Step 0 approved (`a18e75f9`); B3a accepted (`48ce0ee6`); B5 is building; B1/B2 come next on the merged head. Decided in 384: an optional user `mask` part, failed-with-candidate jobs delivered as `unverified`, and the label-ranked deliverable for generate-then-correct.
 
 
 - Claude budgets (2026-10-13; HAIKU-ESCALATION and HAIKU-USD-BUDGET merged): one shared `max_output_tokens` 8192 on the 8 GB profiles; `MAX_PLANNER_ATTEMPTS` 3 to 4; a planner deadline after a recorded attempt reports that attempt's reason; a month without a credit row refuses escalation (from 2026-11-01 until the user gives the November credit); per-host USD credit 8 GB = 100, H200 = 0 until split; evaluation-purpose calls are not priced.

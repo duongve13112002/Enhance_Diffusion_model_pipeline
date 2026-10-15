@@ -444,6 +444,8 @@ def generation_acceptance_payload(**overrides: object) -> dict[str, object]:
         "dino": None,
         "max_identity_references_per_call": 4,
         "max_identity_extra_calls": 1,
+        "identity_without_reference": "cap",
+        "quoted_identity_exempt": True,
     }
     block.update(overrides)
     return block

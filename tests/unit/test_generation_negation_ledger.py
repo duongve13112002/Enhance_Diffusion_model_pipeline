@@ -51,7 +51,12 @@ Extracted = tuple[PromptEnvelope, RequirementLedger, GenerationKeywordExtraction
 def _extract(text: str, items: list[Item], gate: KeywordGate = GATE) -> Extracted:
     original, ledger = _prose(text, items)
     extraction = extract_generation_keywords(
-        ledger, original=original, planner_settings=PLANNER, gate=gate, max_keywords=8
+        ledger,
+        original=original,
+        planner_settings=PLANNER,
+        gate=gate,
+        max_keywords=8,
+        name_numerals="record_match",
     )
     by_id = {item.id: item.text for item in ledger.requirements}
     return original, ledger, extraction, by_id
@@ -220,7 +225,12 @@ def test_a_user_typed_tag_lifts_nothing() -> None:
     # STRUCTURED is the caller's typing, not a planner decision: the gate refuses.
     original, ledger = _tags("entity:drop earrings, entity:gluten-free bread, entity:lamp")
     extraction = extract_generation_keywords(
-        ledger, original=original, planner_settings=PLANNER, gate=GATE, max_keywords=8
+        ledger,
+        original=original,
+        planner_settings=PLANNER,
+        gate=GATE,
+        max_keywords=8,
+        name_numerals="record_match",
     )
     by_id = {item.id: item.text for item in ledger.requirements}
     assert _requested(extraction, by_id) == ["lamp"]
@@ -306,7 +316,12 @@ def test_an_untrusted_ledger_lifts_nothing() -> None:
     )
     untrusted = ledger.model_copy(update={"coverage_verdict": CoverageVerdict.NEEDS_REVIEW})
     extraction = extract_generation_keywords(
-        untrusted, original=original, planner_settings=PLANNER, gate=GATE, max_keywords=8
+        untrusted,
+        original=original,
+        planner_settings=PLANNER,
+        gate=GATE,
+        max_keywords=8,
+        name_numerals="record_match",
     )
     assert extraction.candidates == () and extraction.failure == LEDGER_UNTRUSTED
     assert not extraction.waived_cues
@@ -320,7 +335,12 @@ def test_a_cat_without_a_hat_fails_closed(trusted: bool) -> None:
     if not trusted:
         ledger = ledger.model_copy(update={"coverage_verdict": CoverageVerdict.NEEDS_REVIEW})
     extraction = extract_generation_keywords(
-        ledger, original=original, planner_settings=PLANNER, gate=GATE, max_keywords=8
+        ledger,
+        original=original,
+        planner_settings=PLANNER,
+        gate=GATE,
+        max_keywords=8,
+        name_numerals="record_match",
     )
     by_id = {item.id: item.text for item in ledger.requirements}
     assert _requested(extraction, by_id) == []

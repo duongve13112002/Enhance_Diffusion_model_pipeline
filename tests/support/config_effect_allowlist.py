@@ -152,6 +152,7 @@ _RECORD_CLASSES = (
     "references.ReferenceAssertion",
     "references.ReferenceAsset",
     "references.ReferenceBindingCandidate",
+    "references.ReferenceConcept",
     "requirement_ledger.RequirementLedger",
     "requirement_ledger.RequirementPlannerPayload",
     "requirement_reconciliation.ObservationReconciliation",
