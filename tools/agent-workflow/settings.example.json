@@ -23,13 +23,14 @@
     "PreCompact": [
       {
         "hooks": [
-          {"type": "command", "timeout": 30, "command": "<VENV_PYTHON>",
+          {"type": "command", "timeout": 60, "command": "<VENV_PYTHON>",
            "args": ["-B", "-I", "<PROJECT_ROOT>/tools/agent-workflow/hooks/precompact_snapshot.py"]}
         ]
       }
     ],
     "SessionStart": [
       {
+        "matcher": "startup|resume|compact",
         "hooks": [
           {"type": "command", "timeout": 30, "command": "<VENV_PYTHON>",
            "args": ["-B", "-I", "<PROJECT_ROOT>/tools/agent-workflow/hooks/session_context.py"]}
