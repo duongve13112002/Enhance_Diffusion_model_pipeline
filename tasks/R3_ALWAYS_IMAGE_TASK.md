@@ -988,6 +988,91 @@ No setting was added, so there is no new override or refusal test; the existing 
 - **What the next agent must do:** PM review and commit; B3b (edit-side best-effort) and B4 are separate; docs once at acceptance (`docs/` and the label contract still describe FAILED as imageless).
 - **What must not be repeated:** the neighbour run, ruff, mypy and mutants on these bytes; do not add the label class name outside `READERS`; do not cap `planner_busy`/`planning_timeout` without a decision.
 
+## B2 review (fresh reviewer Sonnet 5.5, `git diff 361e511a 0e51c059`; R-261, decisions 112, 130, 243, 375, 378, 382)
+
+**Step 0 (read-only role).** Unknowns: whether a FAILED job can deliver bytes the store does not hold intact; whether a label or reason can be wrong; whether any Claude call can follow a spent budget; who reads the old 409 code. No question needed. Plan: read the diff and callers, run the four files once, Hypothesis `explore` on the label property, 3 mutants on a scratch copy.
+
+**Verdict: RETURN** (one P2, reproduced by an existing passing test). Everything else is P3 or clean.
+
+### Findings
+
+| # | Sev | Class | Where | Evidence |
+|---|---|---|---|---|
+| F1 | **P2** | Q2 invariant gap: a FAILED path that leaves an imageless job although the store holds intact candidates | `generation_pipeline.py:4581-4597` (`_apply_restored`, `restored_candidate_unavailable`), pinned by `tests/unit/test_generation_deliverable.py:342-353` | reproduced |
+| F2 | P3 | New delivery path with no test (mutant survived) | `_restored_failed`, `generation_pipeline.py:4489-4519` | reproduced (mutant) |
+| F3 | P3 | Committed-digest check of `_candidate_intact` untested (mutant survived) | `generation_jobs.py:1196` | reproduced (mutant) |
+| F4 | P3 | E4: real-ledger reason is generic; planner, enhancer and count-reseed roles have no spent-budget test | `tests/unit/test_generation_degraded.py:345-405` | reproduced (probe) / reasoned |
+| F5 | P3 | Fail-open allowlist: enhancer failures outside `ENHANCEMENT_UNAVAILABLE_REASONS` fall back to the plain prompt with no cap | `prompt_enhancement.py:267-290`, `generation_pipeline_runtime.py:738-745` | reproduced (set difference) |
+| F6 | P3 | Recovered `timed_out` job with intact stored candidates stays imageless (PM decision) | `generation_jobs.py:778`, test `:682` | reasoned |
+| F7 | P3 | Loose helper: `assert_imageless` accepts either 409 code | `test_generation_degraded.py:127` | reasoned |
+| F8 | P3 | e2e driver cannot collect a FAILED job's image (`candidate_bytes` still 409 `job_has_no_result`) | `scripts/r3_e2e/run_generation_e2e.py:857`, `generation_pipeline.py:2183` | reasoned (B6 owns) |
+
+**F1 (P2, reproduced).** Bug class: Q2 says "a failed job with a store-verified candidate also delivers it" (S0.9 Q2, Goal: no image only when the diffusion service cannot produce one). B2 added the delivery to `_conclude_job`, `_finalize_incident`, `_restored_timer`'s exception branch, crash recovery and refused resume, but not to the FAILED branch of `_apply_restored` (`restored_candidate_unavailable`, `:4593-4598`).
+- Input: the existing test `test_a_restored_wait_with_no_candidate_bytes_has_no_deliverable`: a restored wait with candidates 0 and 1, bytes of candidate 1 deleted, `select(…, 1)`. The same happens when the timer default (top-ranked) candidate is the lost one.
+- Observed (the test passes at head): state `failed`, `record.get("deliverable") is None`, `/deliverable` 409. Candidate 0 is still intact in the store.
+- Expected: `failed` + `unverified` image of the first intact ranked candidate with reason `restored_candidate_unavailable` (the Q2 rule), or an explicit PM decision that a lost chosen candidate stays imageless.
+- Impact: a job ends without an image although a verified candidate exists (the exact case the user-approved Q2 forbids). Needs a lost file after a restart, so it is rare. The B2 report says "any later FAILED job with a stored candidate gets the Q2 image", which is not true here.
+- Minimal fix: in `_apply_restored`, build the FAILED update with a variant of `_restored_failed` that walks `wait.ranking` and takes the first candidate `_candidate_intact` accepts (skipping the lost one); change the test assert from `None` to the unverified image and log it as an S0.6 row (old -> new). If the PM keeps it imageless, record the decision and downgrade this finding.
+
+**F2 (P3, reproduced).** Mutant A (scratch): `_restored_failed` without its `_candidate_intact` check. Survived 257 tests (`degraded`, `deliverable`, `pipeline_attempt2`, `resume_pipeline`, `correction_lifecycle`). `grep -rn "_restored_failed\|_restored_timer" tests` is empty: no test drives a restored wait whose recheck raises, so the new delivery path is unexecuted. Fix: one test (restored wait, patch `_recheck_restored` to raise; intact -> unverified image `internal_error`; tampered bytes -> imageless).
+
+**F3 (P3, reproduced).** Mutant B (scratch): `_candidate_intact` without `artifact.sha256 != sha256`. Survived 182 tests (`degraded`, `deliverable`, `generation_jobs`, `resume_store`). Not exploitable alone: the re-hash binds bytes to the record digest and `read_artifact` raises `artifact_tampered` on serve. Fix: a store test with record digest = file hash but a different committed row digest.
+
+**F4 (P3).** Probe (real escalation over a day-spent ledger, `allow_cloud=True`): state `needs_review`, `deliverable.reason_codes = ['mandatory_requirement_unverifiable', 'verifier_uncertainty', 'claude_escalation_failed_visual_verifier_unavailable']`, `claude.calls == []`. The plan row promised `claude_escalation_failed_budget_exhausted` on the real path; that exact reason is asserted only with `escalation.verify` replaced by a raising double (`:385-404`). The zero-call claim is sound: every role reserves at `ClaudeStageClient.complete` before `messages.create` (`claude_client.py:743-765`), and `claude` count route has no generation reader (verified: `count_route_reading`, `ClaudeCountRouteReader` are imported only by `candidate_coordinator`, `correction_production`, `qwen21_qualification`, `count_source_counter`, `flux2_private_http`, `images_edit_served_evidence`, `gemini_reference_smoke`; none by `generation_*`). Not tested with a spent budget: planner role, enhancer role, `_count_reseed` re-entry. Fix: say in the E4 test that the reason is generic on the real path, or map the budget refusal to its own reason; add one planner/enhancer spent-budget spy test.
+
+**F5 (P3, reproduced by set difference).** `_LOCAL_MODEL_FAILURE_REASONS - (UNAVAILABLE | OVERRUN)` = 30 reasons, among them `refused_invalid_completion`, `refused_truncated_response`, `refused_response_too_large`, `refused_invalid_json`, `refused_invalid_json_structure`, `refused_unexpected_reasoning_output`, `invalid_output`, `generator_token_budget_overflow` and the `candidate_*` family. A broken-but-reachable enhancer falls back to the plain prompt with no cap, so the job can still end `completed`/`passed` with no E3 reason. The image is still verified against the original prompt's ledger, so this is a disclosure gap, not a false pass; the worker disclosed it. Bug class: the allowlist is fail-open (a new reason is silently uncapped). Fix or decide: cap every `enhanced is None` fallback except a closed list of deliberate skips (`disabled`, `no_enhanced_prompt_supplied`, caller-supplied), or record the decision.
+
+**F6 (P3).** `_recover_one` writes `timed_out deadline_exceeded` for a deadline-passed job without any delivery even when `progress.candidates` are intact; the live deadline path yields `completed_unverified` + image. S0.4 only names `timed_out` with no candidate as imageless. PM decision.
+
+**F7 (P3).** `assert_imageless` accepts `job_has_no_deliverable` or `job_has_no_result`, so the 409 code of FAILED vs CANCELLED is not pinned except at `:147`. Pin the exact code per state.
+
+**F8 (P3).** For any FAILED job with `generation.produced > 0` the e2e driver calls `candidate_bytes`, gets 409 `job_has_no_result`, and reports `evidence_incomplete`, although `/deliverable` now serves the image. Same before B2; B6 should read `/deliverable` first. The old "record has no deliverable -> candidate verified by download" branch (B1 F4) stays unreachable for FAILED jobs.
+
+### Sibling forms probed (clean unless listed)
+
+- **Q2 false delivery.** Truncated or appended bytes (tests `:648`), same-size flip (`flip_first_byte`), listed digest `f*64` or non-hex, selected candidate the record does not list (`1`, `"0"`, `None`), missing/garbled digest (`_candidate_entries` skips non-str; `_candidate_intact` requires `SHA256_HEX`), a record promoted to `passed` or to a correction kind (500 `deliverable_label_inconsistent`, mutant C killed). Candidate of another job: `read_artifact` is keyed by `job_id` and the final re-hash against the record digest refuses any other bytes (reasoned). `cancelled`: `_incident_terminal` returns CANCELLED first, `_LABEL_STATES` has no entry, `deliverable_image` answers 409 `job_has_no_result` (test `:507`). `pass_proof` is only written under `decision.passed`; failed update never builds one. The label comes from `generation_label_for("failed")`, whose last line is the unverified branch, so `passed` is unreachable (Hypothesis `explore`, 108 passed).
+- **Terminal attempts.** `_terminal_attempts` keeps a deliverable only when its `state` equals the written state; a PERSIST_FAILED demotion of a pass drops it (imageless, acceptable).
+- **Reason truth.** `bounded_reasons` drops bad tokens and appends `reason_codes_truncated`, so a stage code can never crash the terminal write. `planner_unavailable` is raised only for `PlannerProviderError`, which `requirement_planner` folds into attempts, so the real planner returns an untrusted ledger (`ledger_untrusted`) and the new branch is reached only by a provider that raises outside `complete()` (reasoned; no unrelated failure maps to it: busy, timeout, binding mismatch, invalid request keep their own codes, test `:203`). Knowledge down: `_retrieve` cap `retrieval_unavailable` at head, B2 adds only the test.
+- **States left FAILED and imageless.** `planner_busy`, `planning_timeout`, `ledger_binding_mismatch` (twice: `plan()` and `enhanced_prompt_id`) are all raised before `GENERATING`, `run.candidates` is empty, so neither `_finalize_incident` (needs candidates) nor crash recovery (no candidate rows) can deliver. A resume re-enters at `planning` only when no plan was stored, so no candidate exists there either. Clean.
+- **Planner-down path.** No correction, no escalation, no retrieval, no references; `_UnverifiedError` -> `completed_unverified`; a resume of that job is refused (no stored plan) and Q2 delivers the intact candidate unverified.
+- **E4.** One choke point (`ClaudeStageClient.complete`: reserve, then dispatch, then `create`); resume exemption covers calls the crash left in flight only. `deadline`/`retry` branches inside it re-enter the same reservation.
+- **E13/409.** FAILED with no candidate: 409 `job_has_no_deliverable` (was `job_has_no_result`); CANCELLED/TIMED_OUT/running keep `job_has_no_result`. Readers: `generation_http_client.py` matches no code string; `run_generation_e2e.py` only stores `error.code` in the report; `contracts/` names neither; `docs/generation-pipeline.md:107` lists both codes (still true); in-repo tests `test_generation_jobs_api.py:384,553` assert `job_has_no_result` for non-FAILED states only. **Decision: additive.** Same status 409, same body shape, a different `error` string for one state, and FAILED-with-candidate moves 409 -> 200 as S0.9 Q4 allows. No broken reader found.
+- **Single label writer.** B1 AST test (`test_deliverable_label.py`) passed in the four-file run; the store imports only `failed_generation_record` (not `DeliverableLabel`), no `"passed"` literal in the diff. A sibling store writer that copies `deliverable["label"]` into `result` is derived from the builder.
+- **Inventories.** Diff adds no `loads_bounded`/`validate_json_bounded` call; no new evidence-scope file (`deliverable_label.py` already listed).
+
+### Checks run (limiter, worktree cwd, `-o pythonpath=<worktree>/src`, basetemp `<worktree>/.tmp/b2-review/pt`)
+
+- `test_generation_degraded`, `test_deliverable_label`, `test_generation_correction_lifecycle`, `test_generation_jobs_api` once (`-n 2`): **257 passed** in 30.44 s; `image_correction.__file__` asserted under the worktree `src`.
+- `--hypothesis-profile=explore` on `test_deliverable_label` + `test_generation_degraded` (`-k "property or label or q2_the_label"`): **108 passed**, 60 deselected.
+- Probe `test_probe_e4.py` (real escalation, spent day share): printed above (F4); deleted.
+- Mutants (scratch copy; `PYTHONPATH` and `-o pythonpath` = scratch `src`; origin asserted under scratch `src`):
+
+| # | Mutant | Result |
+|---|---|---|
+| A | `_restored_failed` without `_candidate_intact` | **survived** (257 tests) -> F2 |
+| B | `_candidate_intact` without the committed-digest comparison | **survived** (182 tests) -> F3 |
+| C | `deliverable_image` FAILED guard (`unverified` + `generation` only) removed | killed by `test_q2_a_failed_record_that_is_not_an_unverified_generation_image_is_refused` |
+
+- Not run: ruff/mypy (the author ran them, the PM reruns), the full suite, any server, GPU, network or paid call.
+
+### Coverage table
+
+| Dimension | Result |
+|---|---|
+| Q2 false delivery (tamper, truncate, swap, other job, missing digest, cancelled, `pass_proof`, label) | clean on all paths B2 wired; F1 (a path B2 did not wire), F2, F3 (test gaps) |
+| Reason truth (E3 enhancement, planner, knowledge) | clean for what is capped; F5 (fail-open allowlist, disclosed) |
+| E4 zero cloud calls | clean by construction (single reserve-before-dispatch point, no generation count reader); F4 (reason generic, test coverage) |
+| E13 / 409 contract | clean; additive (decision above); F7, F8 |
+| States left FAILED and imageless | clean |
+| Single label writer | clean |
+| S0.6 lifecycle rows | honest: two asserts replaced by stricter ones (state, kind, label, reason, digest bound to the selected candidate, `pass_proof` absent); none lost |
+| Inventories (reader, depth, evidence scope) | clean |
+| Configuration audit / literal classes | clean (reason strings and the closed set protocol-bound; no new setting); F5 is a decision, not a hidden default |
+| Tests / cleanup | F2, F3, F4, F7 |
+| Docs | not touched (B6); F8 |
+
+**Cleanup.** `.tmp/b2-review/` (scratch copy, probes, logs) deleted; no process left running.
+
 ## AUTO PROGRESS 2026-10-16T04:44:34+07:00 (PreCompact, trigger=auto)
 Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
 - git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image):
