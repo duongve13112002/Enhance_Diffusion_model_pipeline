@@ -137,6 +137,27 @@ All tracked, none untracked; no N078 duplicate exists in this tree.
 - `settings_drift.py` with the live file: before 4 drifts, after 0, exit 0. `brief_lint.py` on the footer: exit 0. `doc_id_unique.py`: see above.
 - Hypothesis property on the lint: quoted text and a trailing footer never change the result.
 
+## Fix round 1 (Gemini review RETURN, decision 112; whole list in one round)
+
+| # | Finding | Fix | Proving tests (`tests/unit/test_r3_audit_nonhook.py`) |
+|---|---|---|---|
+| 1 | `int_delta_tests.ps1` split items on whitespace and treated option values as paths | each `[string[]]` item is one argument; `-k -m -o -p -c --override-ini --deselect --rootdir --basetemp` take the next item; `--opt=value` is one token; a node id checks only its path part; exit 5 and location restore kept | `test_p08_valid_arguments_pass_validation` (`-k "a or b"`, `-m smoke`, `-k=a or b`, spaced path, node id), `test_p08_no_path_is_refused`, `test_p08_missing_test_path_fails_before_pytest` (incl. `-k` plus missing path) |
+| 2 | plain-English verbs flagged | flag only `git <verb>`, a branch phrase, or the verb followed by a Git object in the clause | `test_p10_accepts_negations_quotes_and_nouns` ("Merge the masks", "Push onto the queue", "Commit the transaction", "Stash the file") |
+| 3 | negation per clause; bare `PM` dropped as negation | clauses split on commas and but/and/then/so/or/nor; the PM allows only before the verb; allowance carries along a list of Git verbs, not across but/then/so | rejects: "Do not edit config files, but commit the code changes locally.", "If the PM agrees, commit locally.", "Never merge, but commit ...", "Commit the changes for the PM."; accepts: "The PM commits." |
+| 4 | single quotes, wrapped lines, negation after the verb | single-quoted text masked; wrapped lines of a paragraph joined; a negation anywhere in the clause counts | accepts "Committing is forbidden.", "Pushing is not allowed.", "Merging to main is denied.", wrapped "Never merge,
+stash or push."; rejects a wrapped "commit the changes
+locally" |
+| 5 | footer wording lost in condensing | restored links/junctions, subprocess/multi-process, diagnose and report, unless the brief allows, details in task file; rule 11 adds reviewers' full findings index (dec. 353); rule 15 shell writes only under `.tmp/` (run logs: `runs/`) | `test_p14_footer_within_character_budget`; footer now 3,826 characters (budget 4,000) |
+| 6 | `N078a-` note names ignored | `NOTE_NAME = ^N(\d+)([a-z]?)-`; id key is digits plus letter (`"078a"`) | `test_p11_letter_suffixed_note_names_are_distinct_ids`, `test_p11_tracked_and_untracked_are_reported_separately` |
+
+Out of scope (PM residuals): F6 settings_drift parser fragility, F7 PM_POLICY headroom (14,485 of 14,500 by `wc -m`; the PM condenses at merge), F8 exit-code 2 choice.
+
+Checks: ruff check and format clean; `mypy --strict` clean on `brief_lint.py`, `doc_id_unique.py` and the test file; the new test file through `test_slot.py`: 78 passed; `settings_drift.py` 0 drifts; `brief_lint.py` on the footer exit 0; `doc_id_unique.py` still lists only N065/N070/N072. Live probe of the delta script (junction to the canonical `.venv`, removed non-recursively): `-k "alpha or beta"` with a spaced path ran 2 tests, exit 0; `-k nomatch` on a node id exit 5; location restored.
+
+Mutants (focused `-k p10`, base green first): M8 comma not a clause separator killed; M9 negation carried across but/then/so killed (first run survived, tests M9/M10 added); M10 bare PM counted as negation killed (first run survived, `Commit the changes for the PM.` added).
+
+An earlier draft of the clause regex consumed the comma before `but`, so "Never merge, but commit..." passed; the tests above caught it and the separator now takes the word after the comma.
+
 ## Mutants (scratch copy, focused tests only)
 
 | Mutant | Result |

@@ -47,8 +47,9 @@ def _frontmatter(path: Path) -> dict[str, object]:
     key: str | None = None
     for line in block.splitlines():
         if line.startswith("  - ") and key is not None:
-            assert isinstance(out[key], list)
-            out[key].append(line[4:].strip())  # type: ignore[union-attr]
+            items = out[key]
+            assert isinstance(items, list)
+            items.append(line[4:].strip())
         elif ":" in line:
             key, value = (part.strip() for part in line.split(":", 1))
             out[key] = [] if value in ("", "[]") else value
@@ -107,14 +108,15 @@ def _ps_root(tmp_path: Path) -> Path:
     return tmp_path
 
 
-def _run_ps(root: Path, tests: str) -> tuple[int, str, str, str]:
+def _run_ps(root: Path, tests: list[str]) -> tuple[int, str, str, str]:
     """Run the script from a caller dir; return (exit, stdout, stderr, final location)."""
     assert POWERSHELL is not None
     caller = root / "caller"
     caller.mkdir(exist_ok=True)
     script = (root / "tools" / "agent-workflow" / "int_delta_tests.ps1").as_posix()
+    items = ",".join("'" + item.replace("'", "''") + "'" for item in tests)
     command = (
-        f"Set-Location '{caller.as_posix()}'; & '{script}' -Worktree wt -Tests '{tests}'; "
+        f"Set-Location '{caller.as_posix()}'; & '{script}' -Worktree wt -Tests @({items}); "
         "$code = $LASTEXITCODE; (Get-Location).Path; exit $code"
     )
     done = subprocess.run(
@@ -132,12 +134,13 @@ def _run_ps(root: Path, tests: str) -> tuple[int, str, str, str]:
 @pytest.mark.parametrize(
     "tests",
     [
-        "tests/missing.py",
-        "tests/test_ok.py tests/missing.py",
-        "tests/test_ok.py::test_a tests/missing.py::test_b",
+        ["tests/missing.py"],
+        ["tests/test_ok.py", "tests/missing.py"],
+        ["tests/test_ok.py::test_a", "tests/missing.py::test_b"],
+        ["-k", "a or b", "tests/missing.py"],
     ],
 )
-def test_p08_missing_test_path_fails_before_pytest(tmp_path: Path, tests: str) -> None:
+def test_p08_missing_test_path_fails_before_pytest(tmp_path: Path, tests: list[str]) -> None:
     root = _ps_root(tmp_path)
     code, _, err, location = _run_ps(root, tests)
     assert code == 2
@@ -154,12 +157,31 @@ def test_p08_missing_test_path_fails_before_pytest(tmp_path: Path, tests: str) -
 
 
 @pytest.mark.skipif(POWERSHELL is None, reason="PowerShell is not installed")
-def test_p08_valid_paths_pass_validation_and_no_path_is_refused(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "tests",
+    [
+        ["tests/test_ok.py::test_a", "--maxfail=1"],
+        ["-k", "a or b", "tests/test_ok.py"],
+        ["-m", "smoke", "tests/test_ok.py"],
+        ["tests/test_ok.py", "-k=a or b"],
+        ["tests/with space/test_sp.py"],
+        ["tests/with space/test_sp.py::test_b"],
+    ],
+)
+def test_p08_valid_arguments_pass_validation(tmp_path: Path, tests: list[str]) -> None:
     root = _ps_root(tmp_path)
-    code, _, err, location = _run_ps(root, "tests/test_ok.py::test_a --maxfail=1")
+    spaced = root / ".tmp" / "worktrees" / "wt" / "tests" / "with space"
+    spaced.mkdir()
+    (spaced / "test_sp.py").write_text("def test_b():\n    pass\n", encoding="utf-8")
+    code, _, err, location = _run_ps(root, tests)
     assert code == 2 and "interpreter not found" in err and "missing test path" not in err
     assert Path(location) == root / "caller"
-    code, _, err, _ = _run_ps(root, "--maxfail=1")
+
+
+@pytest.mark.skipif(POWERSHELL is None, reason="PowerShell is not installed")
+@pytest.mark.parametrize("tests", [["--maxfail=1"], ["-k", "a or b"], ["-m", "smoke"]])
+def test_p08_no_path_is_refused(tmp_path: Path, tests: list[str]) -> None:
+    code, _, err, _ = _run_ps(_ps_root(tmp_path), tests)
     assert code == 2 and "no test path" in err
 
 
@@ -192,6 +214,13 @@ def test_p10_rejects_commit_wording_from_opus_batch_test_repair() -> None:
         "Push the branch to origin.",
         "Run `git switch -c fix` first.".replace("`", ""),
         "Please git commit the files.",
+        "Do not edit config files, but commit the code changes locally.",
+        "If the PM agrees, commit locally.",
+        "Never merge, but commit the changes locally.",
+        "Do not push, then commit the changes locally.",
+        "Commit the changes for the PM.",
+        "Fix the tests, then commit the changes\nlocally.",
+        "Never edit src/; push onto the batch branch.",
     ],
 )
 def test_p10_rejects_other_git_write_requests(line: str) -> None:
@@ -211,6 +240,17 @@ def test_p10_rejects_other_git_write_requests(line: str) -> None:
         "Use git merge-tree without --write-tree for a dry run.",
         "Run the merge check through the delta script.",
         "Commits are made by the PM; merged work is reviewed.",
+        "Merge the masks before scoring.",
+        "Push onto the queue, then pop it.",
+        "Commit the transaction after the write.",
+        "Stash the file in the cache.",
+        "The PM commits.",
+        "The PM merges the batch.",
+        "Committing is forbidden.",
+        "Pushing is not allowed.",
+        "Merging to main is denied.",
+        "User said 'commit locally' once.",
+        "Never merge,\nstash or push.",
     ],
 )
 def test_p10_accepts_negations_quotes_and_nouns(line: str) -> None:
@@ -238,7 +278,7 @@ def test_p10_cli_exit_codes(tmp_path: Path) -> None:
 @settings(max_examples=60, deadline=None)
 @given(
     st.text(
-        alphabet=st.characters(blacklist_categories=("Cs",), blacklist_characters='"`“”'),
+        alphabet=st.characters(blacklist_categories=["Cs"], blacklist_characters='"`“”'),
         max_size=120,
     ).filter(lambda s: "\n" not in s)
 )
@@ -279,7 +319,14 @@ def test_p11_duplicate_decisions_and_suffixed_ids() -> None:
 def test_p11_tracked_and_untracked_are_reported_separately() -> None:
     names = {"N078-a.md": "tracked", "N078-b.md": "untracked", "README.md": "tracked"}
     assert doc_id_unique.duplicate_notes(names) == {
-        78: ["N078-a.md (tracked)", "N078-b.md (untracked)"]
+        "078": ["N078-a.md (tracked)", "N078-b.md (untracked)"]
+    }
+
+
+def test_p11_letter_suffixed_note_names_are_distinct_ids() -> None:
+    names = dict.fromkeys(["N078a-x.md", "N078a-y.md", "N078-z.md", "N078b-w.md"], "tracked")
+    assert doc_id_unique.duplicate_notes(names) == {
+        "078a": ["N078a-x.md (tracked)", "N078a-y.md (tracked)"]
     }
 
 
@@ -372,8 +419,8 @@ def test_p16_template_matches_known_live_shape() -> None:
 
 
 def test_p10_text_after_the_footer_heading_is_not_checked() -> None:
-    footer_block = brief_lint.FOOTER_HEADING + "\n\nCommit the files.\n"
+    footer_block = brief_lint.FOOTER_HEADING + "\n\nCommit the changes.\n"
     assert brief_lint.lint_brief(footer_block) == []
-    assert brief_lint.lint_brief("Commit the files.\n\n" + footer_block) == [
-        (1, "Commit the files.")
+    assert brief_lint.lint_brief("Commit the changes.\n\n" + footer_block) == [
+        (1, "Commit the changes.")
     ]

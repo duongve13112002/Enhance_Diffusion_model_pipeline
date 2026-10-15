@@ -16,17 +16,17 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
-NOTE_NAME = re.compile(r"^N(\d+)-.*\.md$")
+NOTE_NAME = re.compile(r"^N(\d+)([a-z]?)-.*\.md$")
 DECISION_ROW = re.compile(r"^\|\s*(\d+[a-z]?)\s*\|")
 
 
-def duplicate_notes(names: dict[str, str]) -> dict[int, list[str]]:
-    """names: file name -> 'tracked' | 'untracked'. Returns number -> sorted '<name> (<state>)' when shared."""
-    groups: dict[int, list[str]] = defaultdict(list)
+def duplicate_notes(names: dict[str, str]) -> dict[str, list[str]]:
+    """names: file name -> 'tracked' | 'untracked'. Returns id (digits plus optional letter, as in N078a) -> sorted '<name> (<state>)' when shared."""
+    groups: dict[str, list[str]] = defaultdict(list)
     for name, state in names.items():
         match = NOTE_NAME.match(name)
         if match:
-            groups[int(match.group(1))].append(f"{name} ({state})")
+            groups[f"{int(match.group(1)):03d}{match.group(2)}"].append(f"{name} ({state})")
     return {number: sorted(files) for number, files in groups.items() if len(files) > 1}
 
 
@@ -67,7 +67,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     found = 0
     for number, files in sorted(duplicate_notes(note_states(args.root)).items()):
-        print(f"duplicate note N{number:03d}: {', '.join(files)}")
+        print(f"duplicate note N{number}: {', '.join(files)}")
         found += 1
     index = args.root / "tasks" / "DECISIONS_INDEX.md"
     for key, lines in sorted(duplicate_decisions(index.read_text(encoding="utf-8")).items()):

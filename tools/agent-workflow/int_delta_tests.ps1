@@ -1,7 +1,9 @@
 # Runs delta tests of an integration worktree through the test slot limiter.
 # Usage: int_delta_tests.ps1 -Worktree <name under .tmp/worktrees> -Tests <test paths and pytest options...>
-# Every non-option token of -Tests (split on whitespace, "::node" suffix ignored) must be an existing path;
-# options with a value must be written as --opt=value. Exit 5 (no tests ran) is a failure.
+# Each -Tests item is one pytest argument, taken as given (a path may contain spaces). An item is a path
+# candidate unless it is an option or the value of a value-taking option (-k, -m, -o, -p, -c,
+# --override-ini, --deselect, --rootdir, --basetemp; the --opt=value form is a single option). Every
+# candidate must exist ("::node" suffix ignored). Exit 5 (no tests ran) is a failure.
 param([Parameter(Mandatory = $true)][string]$Worktree, [string[]]$Tests)
 # Project root = two levels above this script (tools/agent-workflow/).
 $root = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path -replace '\\', '/'
@@ -10,8 +12,15 @@ $wt = "$root/.tmp/worktrees/$Worktree"
 
 # Validate everything before any environment change or pytest start.
 if (-not (Test-Path -LiteralPath $wt -PathType Container)) { [Console]::Error.WriteLine("worktree not found: $wt"); exit 2 }
-$pytestArgs = @($Tests | ForEach-Object { $_ -split '\s+' } | Where-Object { $_ })
-$paths = @($pytestArgs | Where-Object { -not $_.StartsWith('-') })
+$pytestArgs = @($Tests | Where-Object { $_ })
+$valueOptions = @('-k', '-m', '-o', '-p', '-c', '--override-ini', '--deselect', '--rootdir', '--basetemp')
+$paths = @()
+$skipNext = $false
+foreach ($a in $pytestArgs) {
+    if ($skipNext) { $skipNext = $false; continue }
+    if ($a.StartsWith('-')) { if ($valueOptions -ccontains $a) { $skipNext = $true }; continue }
+    $paths += $a
+}
 if ($paths.Count -eq 0) { [Console]::Error.WriteLine('no test path given in -Tests'); exit 2 }
 $missing = @()
 foreach ($p in $paths) {
