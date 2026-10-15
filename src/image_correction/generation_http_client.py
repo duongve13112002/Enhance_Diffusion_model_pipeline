@@ -47,7 +47,11 @@ from image_correction.config import (
     validate_knowledge_client_url,
 )
 from image_correction.generation_jobs import GenerationJobState
-from image_correction.generation_pipeline import GenerationPipelineError, GenerationSubmission
+from image_correction.generation_pipeline import (
+    REQUEST_IMAGE_MEDIA_TYPES,
+    GenerationPipelineError,
+    GenerationSubmission,
+)
 from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded
 from image_correction.outbound_tls import (
     client_verify,
@@ -724,13 +728,18 @@ def _encode_multipart(
 ) -> tuple[bytes, str]:
     """The multipart submit body and its content type: the request JSON as part
     ``metadata``, then each declared image as ``input_image`` / ``user_reference-<i>`` with
-    its declared media type (the server checks names, types and digests)."""
+    its declared media type (the server checks names, types and digests). A declared media type
+    outside the listed ones is refused by the server's field code before it reaches a header."""
 
     declared: list[tuple[str, str]] = []
     if submission.input_image is not None:
         declared.append(("input_image", submission.input_image.media_type))
     for index, item in enumerate(submission.user_references or ()):
         declared.append((f"user_reference-{index}", item.media_type))
+    for name, media_type in declared:
+        if type(media_type) is not str or media_type not in REQUEST_IMAGE_MEDIA_TYPES:
+            code = "input_image_invalid" if name == "input_image" else "user_references_invalid"
+            raise GenerationPipelineError(code, 400)
     if len(images) != len(declared) or any(type(data) is not bytes for data in images):
         raise GenerationPipelineError("request_image_parts_mismatch", 400)
     parts = [("metadata", "metadata.json", "application/json", metadata)]

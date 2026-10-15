@@ -50,6 +50,7 @@ from tests.unit.generation_pipeline_doubles import make_service
 from tests.unit.test_generation_http_client import adapter, real_app
 from tests.unit.test_generation_jobs_api import CONTRACT, KEY, build_app, client_for, limits, post
 from tests.unit.test_generation_resume_pipeline import crash, job_of, restart
+from tests.unit.test_wp8_live_io import _server_read as server_read
 
 ALL = frozenset(OPTIONAL_REQUEST_FIELDS)
 BOUNDARY = "reqv2-images"
@@ -356,6 +357,12 @@ REFUSALS: dict[str, Case] = {
         422,
         "request_image_not_single_frame",
     ),
+    # Review P3-1: a two-frame MPO has no media type of its own; it is named a frame refusal.
+    "two-frame-mpo": lambda: (
+        one_input(two_frames("MPO"), JPEG),
+        422,
+        "request_image_not_single_frame",
+    ),
     "two-frame-webp": lambda: (
         one_input(two_frames("WEBP"), WEBP),
         422,
@@ -590,6 +597,86 @@ async def test_ac28_another_image_under_the_same_key_is_409(tmp_path: Path) -> N
     await service.aclose()
 
 
+# Review P3-2: a part identity with a repeated or extended parameter is ambiguous, refused on
+# both routes (the shared reader). The first row is the admitted control.
+DISPOSITIONS = [
+    ('name="{name}"; filename="part.bin"', True),
+    ('filename="part.bin"; name="{name}"', True),
+    ('name="{name}"; name="{other}"; filename="part.bin"', False),
+    ('name="{other}"; name="{name}"; filename="part.bin"', False),
+    ('name="{name}"; filename="part.bin"; filename="other.bin"', False),
+    ('NAME="{name}"; name="{other}"; filename="part.bin"', False),
+    ('name="{name}"; name*=UTF-8\'\'{other}; filename="part.bin"', False),
+    ('name="{name}"; filename="part.bin"; filename*=UTF-8\'\'other.bin', False),
+    ('name="{name}"; name; filename="part.bin"', False),
+    ('name="{name}"', False),
+]
+
+
+def raw_form(parts: list[tuple[str, str, bytes]], dispositions: dict[str, str]) -> bytes:
+    body = b""
+    for name, media_type, data in parts:
+        body += (
+            (
+                f"--{BOUNDARY}\r\nContent-Disposition: form-data; {dispositions[name]}\r\n"
+                f"Content-Type: {media_type}\r\n\r\n"
+            ).encode()
+            + data
+            + b"\r\n"
+        )
+    return body + f"--{BOUNDARY}--\r\n".encode()
+
+
+@pytest.mark.parametrize(("template", "admitted"), DISPOSITIONS)
+@pytest.mark.asyncio
+async def test_a_repeated_or_extended_disposition_parameter_is_refused_on_the_generation_route(
+    tmp_path: Path, template: str, admitted: bool
+) -> None:
+    service, stages, store = make_service(tmp_path, request_capabilities=ALL)
+    parts = one_input(IMAGE_A)
+    dispositions = {
+        "metadata": 'name="metadata"; filename="part.bin"',
+        "input_image": template.format(name="input_image", other="user_reference-0"),
+    }
+    async with client_for(build_app(service)) as client:
+        response = await client.post(
+            ROUTE_PREFIX,
+            content=raw_form(parts, dispositions),
+            headers={
+                "content-type": f"multipart/form-data; boundary={BOUNDARY}",
+                "idempotency-key": KEY,
+            },
+        )
+    if admitted:
+        assert response.status_code == 202, response.json()
+        await service.wait_idle()
+    else:
+        assert (response.status_code, response.json()) == (
+            422,
+            {"error": "generation_multipart_invalid"},
+        )
+        assert stages.events == [] and store.count_open() == 0
+    await service.aclose()
+
+
+@pytest.mark.parametrize(("template", "admitted"), DISPOSITIONS)
+def test_a_repeated_or_extended_disposition_parameter_is_refused_by_the_correction_reader(
+    template: str, admitted: bool
+) -> None:
+    parts = [("metadata", "application/json", b"{}"), ("source", PNG, IMAGE_A)]
+    dispositions = {
+        "metadata": 'name="metadata"; filename="part.bin"',
+        "source": template.format(name="source", other="guide"),
+    }
+    body = raw_form(parts, dispositions)
+    content_type = f"multipart/form-data; boundary={BOUNDARY}"
+    if admitted:
+        assert server_read(content_type, body)[1] == {"source": IMAGE_A}
+    else:
+        with pytest.raises(ValueError, match="multipart part is invalid"):
+            server_read(content_type, body)
+
+
 # --- the part binding as a property ---------------------------------------------------------
 
 
@@ -686,6 +773,49 @@ def test_the_client_boundary_never_occurs_in_a_part(monkeypatch: pytest.MonkeyPa
     body, content_type = generation_http_client._encode_multipart(submission, b"{}", (data,))
     assert content_type == f"multipart/form-data; boundary={'f' * 48}"
     assert body.count(b"--" + b"f" * 48) == 3
+
+
+@pytest.mark.parametrize(
+    ("submission", "code"),
+    [
+        (
+            full_submission(input_image=RequestImage(sha(IMAGE_A), "image/gif")),
+            "input_image_invalid",
+        ),
+        # Non-ASCII, and a header line break: refused by name, never written into a header.
+        (
+            full_submission(input_image=RequestImage(sha(IMAGE_A), "image/pngé")),
+            "input_image_invalid",
+        ),
+        (
+            full_submission(
+                user_references=(RequestImage(sha(IMAGE_A), "image/png\r\nX-Injected: 1"),)
+            ),
+            "user_references_invalid",
+        ),
+    ],
+    ids=["gif", "non-ascii", "line-break"],
+)
+@pytest.mark.asyncio
+async def test_the_client_refuses_an_unlisted_declared_media_type_before_any_request(
+    tmp_path: Path, submission: GenerationSubmission, code: str
+) -> None:
+    with pytest.raises(GenerationPipelineError) as refused:
+        generation_http_client._encode_multipart(submission, b"{}", (IMAGE_A,))
+    assert (refused.value.code, refused.value.status) == (code, 400)
+    service, _, _ = make_service(tmp_path, request_capabilities=ALL)
+    seen = capture(service)
+    http = adapter(httpx.ASGITransport(app=real_app(service)))
+    try:
+        await http.start()
+        with pytest.raises(GenerationPipelineError) as sent:
+            await http.submit(
+                actor_id="ignored", idempotency_key="k", submission=submission, images=(IMAGE_A,)
+            )
+        assert sent.value.code == code and seen == []
+    finally:
+        await http.aclose()
+        await service.aclose()
 
 
 # --- B4: durable request images under ``resume`` (AC-05, AC-10) -----------------------------

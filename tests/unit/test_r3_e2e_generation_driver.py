@@ -65,6 +65,8 @@ drv = _load_driver()
 
 _PNG = b"\x89PNG\r\n\x1a\n" + b"test-candidate"
 _MOMENT = datetime(2026, 10, 11, 12, 0, tzinfo=UTC)
+# "1:1" in look-alike fullwidth digits, which the plan grammar refuses.
+WIDE_1_1 = "\N{FULLWIDTH DIGIT ONE}:\N{FULLWIDTH DIGIT ONE}"
 # Labelled double for ``method_labels``: the wired settings below are a namespace, not
 # RuntimeSettings (the real labels are tested in test_method_comparison.py).
 METHODS_DOUBLE = {"relative_count": "double-method"}
@@ -73,7 +75,7 @@ _State = GenerationJobState
 
 def _plan_dict(**overrides: Any) -> dict[str, Any]:
     document: dict[str, Any] = {
-        "schema": "r3-e2e-generation-plan/1",
+        "schema": "r3-e2e-generation-plan/2",
         "registered_set": "test set",
         "output_root": "runs/e2e-test",
         "job_deadline_seconds": 100,
@@ -96,6 +98,8 @@ def _case_dict(case_id: str, prompt: str, **overrides: Any) -> dict[str, Any]:
         "generator_id": None,
         "seed": None,
         "allow_cloud": False,
+        "aspect_ratio": None,
+        "size": None,
     }
     case.update(overrides)
     return case
@@ -340,6 +344,8 @@ def test_plan_non_default_values_reach_the_plan() -> None:
     ("mutation", "code"),
     [
         ({"schema": "other/1"}, "plan_schema_unsupported"),
+        # /1 cases had no geometry keys: refused by name, never read as profile defaults.
+        ({"schema": "r3-e2e-generation-plan/1"}, "plan_schema_unsupported"),
         ({"registered_set": ""}, "plan_registered_set_invalid"),
         ({"output_root": " "}, "plan_output_root_invalid"),
         ({"job_deadline_seconds": 0}, "plan_job_deadline_invalid"),
@@ -368,6 +374,18 @@ def test_plan_non_default_values_reach_the_plan() -> None:
         (
             {"cases": [_case_dict("e2e-a", "p", allow_cloud=True, n=None)]},
             "plan_cloud_case_needs_n",
+        ),
+        *(
+            ({"cases": [_case_dict("e2e-a", "p", aspect_ratio=value)]}, "plan_aspect_ratio_invalid")
+            for value in ("", "16x9", "0:1", " 1:1", "1:1\n", WIDE_1_1, "12345:1", 1.5, ["1:1"])
+        ),
+        *(
+            ({"cases": [_case_dict("e2e-a", "p", size=value)]}, "plan_size_invalid")
+            for value in ("", "1024:1024", "0x512", "1024X1024", "10000x1", 1024, True)
+        ),
+        (
+            {"cases": [_case_dict("e2e-a", "p", aspect_ratio="1:1", size="1024x1024")]},
+            "plan_geometry_conflict",
         ),
     ],
 )
@@ -533,6 +551,26 @@ def test_submission_carries_the_case_settings(tmp_path: Path) -> None:
         "g",
         True,
     )
+    assert (submission.aspect_ratio, submission.size) == (None, None)
+
+
+@pytest.mark.parametrize(
+    ("geometry", "expected"),
+    [({"aspect_ratio": "16:9"}, ("16:9", None)), ({"size": "768x1024"}, (None, "768x1024"))],
+)
+def test_a_case_geometry_reaches_the_submission_and_the_plan_record(
+    tmp_path: Path, geometry: dict[str, str], expected: tuple[str | None, str | None]
+) -> None:
+    # The driver checks the grammar only; the generator's table and bounds decide at submit.
+    plan = _plan_dict(cases=[_case_dict("e2e-a", "prompt a", **geometry)])
+    service = _completed_service("prompt a")
+    code, _summary, _clock = _run(tmp_path, plan, service)
+    assert code == 0
+    submission = service.submissions[0][2]
+    assert (submission.aspect_ratio, submission.size) == expected
+    run_dir = tmp_path / "runs" / "e2e-test" / "run-1"
+    case = _read(run_dir / "plan.json")["plan"]["cases"][0]
+    assert (case["aspect_ratio"], case["size"]) == expected
 
 
 def test_missing_enhancement_timing_is_recorded_as_absent(tmp_path: Path) -> None:

@@ -505,7 +505,12 @@ async def _read_multipart(
     *,
     part_names: re.Pattern[str] = _PART_NAME,
 ) -> tuple[bytes, dict[str, bytes], dict[str, str]]:
-    from python_multipart.multipart import MultipartParser, MultipartState, parse_options_header
+    from python_multipart.multipart import (  # 0.0.32 pinned; ``_parseparam`` is its tokeniser
+        MultipartParser,
+        MultipartState,
+        _parseparam,
+        parse_options_header,
+    )
 
     values = request.headers.getlist("content-type")
     if len(values) != 1:
@@ -552,7 +557,16 @@ async def _read_multipart(
         nonlocal current
         if set(headers) != {b"content-disposition", b"content-type"}:
             raise ValueError("multipart headers are incomplete")
-        disposition, parameters = parse_options_header(headers[b"content-disposition"])
+        raw_disposition = headers[b"content-disposition"]
+        disposition, parameters = parse_options_header(raw_disposition)
+        # The parser keeps the last of a repeated parameter and drops ``name*``/``filename*``;
+        # a part identity is admitted only when its own split (same tokeniser) names
+        # ``name`` and ``filename`` exactly once each and nothing else.
+        keys = [
+            segment.partition("=")[0] for segment in _parseparam(raw_disposition.decode("latin-1"))
+        ][1:]
+        if sorted(keys) != ["filename", "name"]:
+            raise ValueError("multipart part is invalid")
         try:
             name = parameters.get(b"name", b"").decode("ascii")
             content = headers[b"content-type"].decode("ascii").casefold()

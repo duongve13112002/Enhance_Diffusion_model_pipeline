@@ -140,6 +140,8 @@ def _prepare(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, profile: Any = Non
                 "generator_id": None,
                 "seed": None,
                 "allow_cloud": False,
+                "aspect_ratio": None,
+                "size": None,
             }
         ],
         poll_interval_seconds=0.05,

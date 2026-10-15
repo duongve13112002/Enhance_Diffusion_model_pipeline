@@ -307,17 +307,24 @@ def request_image_parts(
         except ImagePixelBoundError:
             raise GenerationPipelineError("request_image_too_large", 413) from None
         except ValueError:
+            # A multi-frame JPEG (Pillow format ``MPO``) has no media type here; within the
+            # pixel bound, name it as the frame refusal it is before calling it invalid.
+            _require_single_frame(data)
             raise GenerationPipelineError("request_image_invalid", 422) from None
         if header.media_type != image.media_type:
             raise GenerationPipelineError("request_image_media_type_mismatch")
-        try:
-            require_single_frame_image(data)
-        except ImageFrameError:
-            raise GenerationPipelineError("request_image_not_single_frame", 422) from None
-        except ValueError:
-            raise GenerationPipelineError("request_image_invalid", 422) from None
+        _require_single_frame(data)
         images.append(data)
     return tuple(images)
+
+
+def _require_single_frame(data: bytes) -> None:
+    try:
+        require_single_frame_image(data)
+    except ImageFrameError:
+        raise GenerationPipelineError("request_image_not_single_frame", 422) from None
+    except ValueError:
+        raise GenerationPipelineError("request_image_invalid", 422) from None
 
 
 def _json_response(

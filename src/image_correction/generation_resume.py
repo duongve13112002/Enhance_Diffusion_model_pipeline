@@ -170,6 +170,8 @@ _IMAGE_FIELDS: Final[Mapping[str, tuple[type, ...]]] = {
     "media_type": (str,),
     "label": (str, _NONE),
 }
+# The input image never carries a label (only a user reference may).
+_INPUT_IMAGE_FIELDS: Final[Mapping[str, tuple[type, ...]]] = {**_IMAGE_FIELDS, "label": (_NONE,)}
 
 
 def _exactly_typed(
@@ -190,7 +192,10 @@ def parse_request(document: Mapping[str, Any]) -> dict[str, Any]:
         _exactly_typed(value, _REQUEST_FIELDS)
         and _exactly_typed(value["requested"], _REQUESTED_FIELDS)
         and _exactly_typed(value["resolved"], _RESOLVED_FIELDS)
-        and (value["input_image"] is None or _exactly_typed(value["input_image"], _IMAGE_FIELDS))
+        and (
+            value["input_image"] is None
+            or _exactly_typed(value["input_image"], _INPUT_IMAGE_FIELDS)
+        )
         and (
             value["user_references"] is None
             or all(_exactly_typed(item, _IMAGE_FIELDS) for item in value["user_references"])

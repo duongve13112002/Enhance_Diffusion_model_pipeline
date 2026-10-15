@@ -531,14 +531,22 @@ def _shuffled(value: Any, rng: random.Random) -> Any:
 digests = st.text(HEX, min_size=64, max_size=64)
 media = st.sampled_from(sorted({"image/png", "image/jpeg", "image/webp"}))
 labels = st.none() | st.sampled_from(["garment", "hat", NFC, NFD, "ảnh 2"])
+# An aspect ratio of the profile table, an explicit size or neither (both is a refusal).
+geometries = st.one_of(
+    st.tuples(st.none(), st.none()),
+    st.tuples(st.sampled_from(sorted(DEV_TABLE)), st.none()),
+    st.tuples(st.none(), st.sampled_from(["512x512", "768x1024", "1024x768", "1024x1024"])),
+)
 submissions = st.builds(
-    GenerationSubmission,
+    lambda geometry, **fields: GenerationSubmission(
+        aspect_ratio=geometry[0], size=geometry[1], **fields
+    ),
+    geometry=geometries,
     prompt=st.sampled_from([PROMPT_TAGS, f"{PROMPT_TAGS} {NFC}", f"{PROMPT_TAGS} {NFD}"])
     | st.text(min_size=1, max_size=40).map(lambda text: f"{PROMPT_TAGS} {text}"),
     n=st.none() | st.integers(1, 2),
     seed=st.none() | st.integers(0, 1000),
     allow_cloud=st.none() | st.booleans(),
-    size=st.none() | st.sampled_from(["512x512", "768x1024", "1024x768", "1024x1024"]),
     text_check=st.none() | st.sampled_from(["lenient", "strict", "off"]),
     input_image=st.none() | st.builds(RequestImage, digests, media),
     user_references=st.none()

@@ -107,6 +107,8 @@ def with_change(path: tuple[str | int, ...], value: Any) -> dict[str, Any]:
         (("input_image",), "runs/input.png"),
         (("input_image", "sha256"), None),
         (("input_image", "label"), 1),
+        # Only a user reference carries a label: refused here, before any re-resolution.
+        (("input_image", "label"), "kettle"),
         (("user_references",), {}),
         (("user_references", 0, "media_type"), None),
         (("user_references", 0, "extra"), 1),
