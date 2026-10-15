@@ -206,8 +206,6 @@ segmentation:
   artifact_revision: null
   artifact_manifest_path: null
   model_snapshot_path: null
-  local_files_only: true
-  offline_only_startup: true
   device: null
   dtype: null
   allow_tf32: false
@@ -418,7 +416,6 @@ correction:
     - https://operator.internal.example
     trusted_gateway_required: true
     development_actor_id: null
-    server_workers: 1
     server_backlog: 256
     keep_alive_timeout_seconds: 5
     graceful_shutdown_seconds: 30.0
@@ -461,7 +458,6 @@ correction:
     retention_seconds: 604800
     handoff_max_attempts: 3
     handoff_retry_backoff_seconds: 0.05
-    recovery_policy: pause_incomplete
   review:
     placement_editor_seed: null
     # Fully automatic mode (R-070/R-071; decisions 199d, 202a): no job waits for a
@@ -581,7 +577,6 @@ correction:
   cloud_budget:
     max_planner_logical_calls: 1
     max_editor_logical_calls: 1
-    retry_ambiguous_outcomes: false
   # Decision 301d (R-252): at most the route's maximum of plan edits per editor request
   # (an ADD of N objects is one edit); more run as the fewest balanced chained passes
   # (6 -> 3 + 3), coupled edits together, each pass verified, then one whole check

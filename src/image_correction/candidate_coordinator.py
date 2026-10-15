@@ -3059,7 +3059,8 @@ def candidate_settings_from_runtime(resolved: object) -> CandidateCoordinatorSet
         max_safe_transport_attempts=(
             1 + gemini_editor.transport_retries if gemini_editor is not None else 1
         ),
-        retry_ambiguous_outcomes=cloud.retry_ambiguous_outcomes,
+        # Safety-bound: an ambiguous paid call is never re-sent (it could pay twice).
+        retry_ambiguous_outcomes=False,
         gpu_ids=resolved.settings.execution.gpu_ids,
         max_gpu_workers=resolved.settings.execution.max_gpu_workers,
         allow_global_edit=resolved.settings.policy.allow_global_edit,

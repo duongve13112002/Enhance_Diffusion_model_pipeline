@@ -137,8 +137,6 @@ segmentation:
   artifact_revision: null
   artifact_manifest_path: null
   model_snapshot_path: null
-  local_files_only: true
-  offline_only_startup: true
   device: null
   dtype: null
   allow_tf32: false

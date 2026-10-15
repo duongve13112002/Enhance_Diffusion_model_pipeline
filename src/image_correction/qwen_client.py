@@ -78,6 +78,8 @@ if TYPE_CHECKING:
 
 
 _LOGGER = logging.getLogger(__name__)
+# Protocol-bound: the (vision.provider, vision.protocol) wire this transport implements.
+VISION_WIRE = ("openai_compatible", "openai_chat_completions")
 _OWNER_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$")
 _KNOWN_SCHEMA_LOCATION_PARTS = frozenset(
     {
@@ -1323,6 +1325,10 @@ def qwen_client_config_from_settings(
     if resolved.settings.loopback_test_security is not None:
         project_service_secret_loader(resolved)
     vision = resolved.settings.require_vision()
+    if (vision.provider, vision.protocol) != VISION_WIRE:
+        # Protocol-bound wire markers: this transport speaks only the OpenAI-compatible Chat
+        # Completions API, so a connection written for another wire is refused.
+        raise ValueError("vision connection names a wire protocol this transport does not speak")
     # The CA bundle belongs to ``vision.base_url``. An explicit override is a managed
     # loopback replica URL (plain HTTP), so it never inherits the bundle.
     ca_bundle = (

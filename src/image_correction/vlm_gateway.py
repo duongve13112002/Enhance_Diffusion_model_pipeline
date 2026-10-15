@@ -40,7 +40,7 @@ from image_correction.json_depth import (
 from .concurrency import ServiceBusyError
 from .gpu_lease import GPU_LEASE_CONFLICT_CODE, GPU_LEASE_CONFLICT_STATUS, GpuLeaseConflictError
 from .image_headers import read_encoded_image_header
-from .owned_service_events import run_listener
+from .owned_service_events import LISTENER_SERVER_WORKERS, run_listener
 from .qwen_service import (
     QwenLeaseStrandedError,
     QwenServiceError,
@@ -609,7 +609,7 @@ def serve_vlm_gateway(
             wrap_inbound_app(app, security, bearer=True),
             host=service.bind_host,
             port=service.port,
-            workers=service.server_workers,
+            workers=LISTENER_SERVER_WORKERS,
             backlog=service.server_backlog,
             # QA P3-10: uvicorn's connection guard (503 text/plain) sits above the
             # application admission bound (429 ``overloaded``), so an admitted-but-full

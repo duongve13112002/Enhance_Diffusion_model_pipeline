@@ -734,7 +734,6 @@ def test_server_and_retention_helpers_forward_validated_configuration(monkeypatc
     service = SimpleNamespace(
         bind_host="127.0.0.1",
         port=8765,
-        server_workers=1,
         server_backlog=23,
         max_concurrent_jobs=2,
         max_queue_jobs=3,
@@ -765,6 +764,8 @@ def test_server_and_retention_helpers_forward_validated_configuration(monkeypatc
         run_server=lambda actual_app, **kwargs: calls.append((actual_app, kwargs)),
     )
     assert calls[0][0] is app
+    # Safety-bound: one server process, never a profile value.
+    assert calls[0][1]["workers"] == 1
     assert calls[0][1]["limit_concurrency"] == 6
     assert calls[0][1]["timeout_graceful_shutdown"] == 9
     assert calls[0][1]["ws"] == "none"

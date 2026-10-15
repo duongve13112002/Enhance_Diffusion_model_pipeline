@@ -38,8 +38,6 @@ segmentation:
   artifact_revision: 3c879f39826c281e95690f02c7821c4de09afae7
   artifact_manifest_path: ./configs/artifacts/sam3-facebook-3c879f39826c281e95690f02c7821c4de09afae7.json
   model_snapshot_path: ./models/sam3/facebook-sam3-3c879f39826c281e95690f02c7821c4de09afae7
-  local_files_only: true
-  offline_only_startup: true
   device: cuda
   dtype: bfloat16
   allow_tf32: false
@@ -81,7 +79,6 @@ segmentation:
     bind_host: 0.0.0.0
     port: 8090
     allow_remote_bind: true
-    server_workers: 1
     server_backlog: 256
     keep_alive_timeout_seconds: 5
     graceful_shutdown_seconds: 20

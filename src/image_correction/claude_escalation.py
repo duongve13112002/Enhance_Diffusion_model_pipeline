@@ -68,7 +68,8 @@ class ClaudeEscalationController:
 
     @property
     def model_id(self) -> str:
-        return self._client.settings.model_id
+        # The escalation's own model (316(3) keeps it equal to the client's while enabled).
+        return self._settings.model_id
 
     @property
     def runtime_revision(self) -> str:

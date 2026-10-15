@@ -45,7 +45,6 @@ segmentation:
     bind_host: 127.0.0.1
     port: 8090
     allow_remote_bind: false
-    server_workers: 1
     server_backlog: 256
     keep_alive_timeout_seconds: 5
     graceful_shutdown_seconds: 20
@@ -305,8 +304,6 @@ editor:
       condition_size_policy: runtime_default
       use_kv_cache: false
       max_prompt_tokens: 2048
-    local_files_only: true
-    offline_only_startup: true
     device: cuda
     dtype: bfloat16
     allow_tf32: false
@@ -372,7 +369,6 @@ editor:
       bind_host: 127.0.0.1
       port: 8102
       allow_remote_bind: false
-      server_workers: 1
       server_backlog: 256
       keep_alive_timeout_seconds: 5
       graceful_shutdown_seconds: 20

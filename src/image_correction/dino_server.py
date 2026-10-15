@@ -42,7 +42,7 @@ from .embedding_server import (
     _send_error,
 )
 from .json_depth import JsonDepthError, validate_json_bounded
-from .owned_service_events import run_listener
+from .owned_service_events import LISTENER_SERVER_WORKERS, run_listener
 from .paths import ProjectPaths
 from .service_boundary import load_inbound_security, wrap_inbound_app
 
@@ -414,7 +414,7 @@ def serve(
         app,
         host=api.bind_host,
         port=api.port,
-        workers=api.server_workers,
+        workers=LISTENER_SERVER_WORKERS,
         backlog=api.server_backlog,
         limit_concurrency=api.max_concurrent_requests + 1,
         timeout_keep_alive=api.keep_alive_timeout_seconds,

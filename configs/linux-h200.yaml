@@ -114,8 +114,6 @@ segmentation:
   artifact_revision: 3c879f39826c281e95690f02c7821c4de09afae7
   artifact_manifest_path: ./configs/artifacts/sam3-facebook-3c879f39826c281e95690f02c7821c4de09afae7.json
   model_snapshot_path: ./models/sam3/facebook-sam3-3c879f39826c281e95690f02c7821c4de09afae7
-  local_files_only: true
-  offline_only_startup: true
   device: cuda
   dtype: bfloat16
   allow_tf32: false
@@ -156,7 +154,6 @@ segmentation:
     bind_host: 127.0.0.1
     port: 8090
     allow_remote_bind: false
-    server_workers: 1
     server_backlog: 1024
     keep_alive_timeout_seconds: 5
     graceful_shutdown_seconds: 20
@@ -391,8 +388,6 @@ editor:
     text_encoder_gguf_path: null
     weellm_revision: null
     qwen_image: null
-    local_files_only: true
-    offline_only_startup: true
     device: cuda
     dtype: bfloat16
     allow_tf32: false
@@ -466,7 +461,6 @@ editor:
       bind_host: 127.0.0.1
       port: 8100
       allow_remote_bind: false
-      server_workers: 1
       server_backlog: 1024
       keep_alive_timeout_seconds: 5
       graceful_shutdown_seconds: 20
@@ -596,8 +590,6 @@ editor:
       text_encoder_gguf_path: ./models/editors/flux2-klein-native-mask/text-encoder/Qwen3-4B-Q5_K_M.gguf
       weellm_revision: f9330d1edf9c93424ba156b278245f153abd6cf7
       qwen_image: null
-      local_files_only: true
-      offline_only_startup: true
       device: cuda
       dtype: bfloat16
       source_min_side: 64
@@ -661,7 +653,6 @@ editor:
         bind_host: 127.0.0.1
         port: 8101
         allow_remote_bind: false
-        server_workers: 1
         server_backlog: 256
         keep_alive_timeout_seconds: 5
         graceful_shutdown_seconds: 20
@@ -1050,7 +1041,6 @@ correction:
     allowed_origins: []
     trusted_gateway_required: true
     development_actor_id: null
-    server_workers: 1
     server_backlog: 1024
     keep_alive_timeout_seconds: 5
     graceful_shutdown_seconds: 60.0
@@ -1092,7 +1082,6 @@ correction:
     retention_seconds: 604800
     handoff_max_attempts: 3
     handoff_retry_backoff_seconds: 0.05
-    recovery_policy: pause_incomplete
   review:
     placement_editor_seed: null
     # Fully automatic mode (R-070/R-071); see configs/services/correction.example.yaml.
@@ -1187,7 +1176,6 @@ correction:
   cloud_budget:
     max_planner_logical_calls: 1
     max_editor_logical_calls: 1
-    retry_ambiguous_outcomes: false
   # Decision 301d (R-252): at most the route's maximum of plan edits per editor request;
   # more run as the fewest balanced chained passes (see configs/dev.yaml). Sized to the
   # 1800 s candidate deadline (PM decision pending user review: 195 s per pass).

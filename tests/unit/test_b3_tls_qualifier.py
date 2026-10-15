@@ -1288,8 +1288,6 @@ _MANAGED_ONLY_FIELDS = [
     "resource_residency",
     "idle_grace_seconds",
     "allow_warm_pool",
-    "local_files_only",
-    "offline_only_startup",
     "weellm_prefetch",
     "weellm_cache_to_ram",
     "weellm_vram_budget_gb",

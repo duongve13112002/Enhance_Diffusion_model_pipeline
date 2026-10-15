@@ -457,7 +457,6 @@ def test_api_required(field: str) -> None:
         ("max_response_bytes", 0),
         ("max_concurrent_requests", 1),
         ("cleanup_timeout_seconds", float("nan")),
-        ("server_workers", 2),
         ("server_backlog", 1),
         ("keep_alive_timeout_seconds", 0),
         ("server_graceful_shutdown_seconds", 0),

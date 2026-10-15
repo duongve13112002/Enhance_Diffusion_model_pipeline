@@ -11,16 +11,21 @@ from __future__ import annotations
 
 import traceback
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from pydantic import BaseModel, ValidationError
 
+from image_correction import qwen_client
 from image_correction.config import (
     ConfigurationError,
+    CorrectionCloudBudgetSettings,
     CorrectionReferenceKnowledgeSettings,
     CorrectionServiceSettings,
+    CorrectionStoreSettings,
     CountVerificationSettings,
     CountVerifierQualificationSettings,
     DinoApiSettings,
@@ -30,15 +35,19 @@ from image_correction.config import (
     ManagedEmbeddingApiSettings,
     ManagedServiceApiSettings,
     OpenAIImagesEditorSettings,
+    PolicySettings,
     PreservationMetricCalibrationSettings,
     RuntimeSettings,
+    SegmentationSettings,
     VisionServiceSettings,
     load_runtime_settings,
     resolve_runtime_settings,
 )
+from image_correction.contracts import CorrectionPolicy
 from image_correction.count_qualification import UNREGISTERED_SHA256
 from image_correction.gpu_preflight_profile import PreflightProfile
 from image_correction.preservation_calibration import PreservationCalibrationManifest
+from image_correction.sam3_adapter import SAM3_BACKEND, sam3_adapter_config_from_settings
 from tests.config_factories import generation_dino_client_payload
 from tests.support.preservation_calibration_fixtures import bad_rows
 from tests.support.preservation_calibration_fixtures import manifest as calibration_manifest
@@ -53,9 +62,11 @@ DINO = "configs/services/dino.example.yaml"
 KNOWLEDGE = "configs/services/knowledge.example.yaml"
 EMBEDDING = "configs/services/embedding.example.yaml"
 OPENAI_IMAGES = "configs/external-openai-images.example.yaml"
+KLEIN_9B = "configs/external-vllm-omni-flux2-klein-9b.example.yaml"
 CORRECTION = "configs/services/correction.example.yaml"
 VLM = "configs/services/vlm.example.yaml"
 EDITOR = "configs/services/editor-sdxl.example.yaml"
+SAM3 = "configs/services/sam3.example.yaml"
 
 GATE = "_verify_count_qualification"
 
@@ -236,6 +247,122 @@ def test_the_openai_images_binding_gates_remote_endpoints(project_root: Path) ->
     with pytest.raises(ValidationError, match="requires explicit authorization") as refusal:
         OpenAIImagesEditorSettings.model_validate(base | {"allow_remote_endpoint": False})
     assert "OpenAIImagesEditorSettings" in str(refusal.value)
+
+
+def test_the_openai_images_binding_gates_the_model_license(project_root: Path) -> None:
+    # validate_endpoint_and_bounds: model_license_acknowledgement must equal the variant's
+    # restricted license (null for an unrestricted variant), so neither side can be dropped.
+    base = _section(project_root, KLEIN_9B, "editor.openai_images").model_dump(mode="python")
+    license_name = "flux-non-commercial-license"
+    assert base["model_license_acknowledgement"] == license_name
+    OpenAIImagesEditorSettings.model_validate(base)
+    for drifted in (
+        base | {"model_license_acknowledgement": None},
+        base | {"model_license_acknowledgement": "apache-2.0"},
+        base | {"model_variant": "flux2-klein-4b"},
+    ):
+        with pytest.raises(ValidationError, match="license acknowledgement") as refusal:
+            OpenAIImagesEditorSettings.model_validate(drifted)
+        assert "OpenAIImagesEditorSettings" in str(refusal.value)
+    unrestricted = base | {"model_variant": "flux2-klein-4b", "model_license_acknowledgement": None}
+    assert (
+        OpenAIImagesEditorSettings.model_validate(unrestricted).model_license_acknowledgement
+        is None
+    )
+
+
+@pytest.mark.parametrize("owner", [PolicySettings, CorrectionPolicy])
+def test_the_policy_refuses_pixel_integrity_bypass(owner: type[BaseModel]) -> None:
+    # Section 10: refuse_pixel_integrity_bypass refuses reference_asset_paste and
+    # generated_region_reinsert set true, each on its own; false (the default) loads.
+    base: dict[str, Any] = {"reference_asset_paste": False, "generated_region_reinsert": False}
+    if owner is PolicySettings:
+        base |= {
+            "preservation_mode": "semantic",
+            "allow_global_edit": False,
+            "allow_partial_result": False,
+        }
+    owner.model_validate(base)
+    for name in ("reference_asset_paste", "generated_region_reinsert"):
+        with pytest.raises(ValidationError, match="never allowed") as refusal:
+            owner.model_validate(base | {name: True})
+        assert owner.__name__ in str(refusal.value)
+
+
+# Safety-bound invariants that used to be single-value profile pins (decision 315): the source now
+# holds each value, so a profile that still declares the old key is refused by name.
+REMOVED_PIN_VALUES: dict[str, Any] = {
+    "server_workers": 1,
+    "recovery_policy": "pause_incomplete",
+    "retry_ambiguous_outcomes": False,
+    "local_files_only": True,
+    "offline_only_startup": True,
+}
+
+
+@pytest.mark.parametrize(
+    ("owner", "example", "path", "removed"),
+    [
+        (ManagedServiceApiSettings, EDITOR, "editor.local.service", "server_workers"),
+        (VisionServiceSettings, VLM, "vision.service", "server_workers"),
+        (DinoApiSettings, DINO, "dino.api", "server_workers"),
+        (CorrectionServiceSettings, CORRECTION, "correction.service", "server_workers"),
+        (CorrectionStoreSettings, CORRECTION, "correction.store", "recovery_policy"),
+        (
+            CorrectionCloudBudgetSettings,
+            CORRECTION,
+            "correction.cloud_budget",
+            "retry_ambiguous_outcomes",
+        ),
+        (SegmentationSettings, SAM3, "segmentation", "local_files_only"),
+        (SegmentationSettings, SAM3, "segmentation", "offline_only_startup"),
+        (LocalEditorSettings, EDITOR, "editor.local", "local_files_only"),
+        (LocalEditorSettings, EDITOR, "editor.local", "offline_only_startup"),
+    ],
+)
+def test_a_removed_safety_pin_is_refused_by_name(
+    project_root: Path, owner: type[BaseModel], example: str, path: str, removed: str
+) -> None:
+    base = _section(project_root, example, path).model_dump(mode="python")
+    assert removed not in owner.model_fields
+    owner.model_validate(base)
+    with pytest.raises(ValidationError, match="Extra inputs") as refusal:
+        owner.model_validate(base | {removed: REMOVED_PIN_VALUES[removed]})
+    assert removed in str(refusal.value)
+
+
+def test_the_vision_transport_refuses_another_wire(
+    project_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Test double: role_settings revalidates the profile, which already refuses another
+    # single-value marker; bypassing it proves the transport's own fail-closed guard.
+    monkeypatch.setattr(qwen_client, "role_settings", lambda resolved, stage: resolved)
+    resolved = load_runtime_settings("configs/dev.yaml", project_root)
+    vision = resolved.settings.require_vision()
+    assert (vision.provider, vision.protocol) == qwen_client.VISION_WIRE
+    qwen_client.qwen_client_config_from_settings(resolved, stage="audit")
+    for drift in ({"provider": "anthropic"}, {"protocol": "openai_responses"}):
+        settings = resolved.settings.model_copy(update={"vision": vision.model_copy(update=drift)})
+        with pytest.raises(ValueError, match="wire protocol this transport does not speak"):
+            qwen_client.qwen_client_config_from_settings(
+                replace(resolved, settings=settings), stage="audit"
+            )
+
+
+def test_the_sam3_adapter_refuses_another_backend(project_root: Path) -> None:
+    segmentation = _section(project_root, SAM3, "segmentation")
+    assert segmentation.backend == SAM3_BACKEND
+
+    def resolved_for(settings: SegmentationSettings) -> Any:
+        return SimpleNamespace(
+            settings=SimpleNamespace(segmentation=settings),
+            component_paths={"segmentation_snapshot": project_root / "models/sam3"},
+        )
+
+    assert sam3_adapter_config_from_settings(resolved_for(segmentation), worker_index=0)
+    drifted = segmentation.model_copy(update={"backend": "original_sam3"})
+    with pytest.raises(ValueError, match="backend this adapter does not implement"):
+        sam3_adapter_config_from_settings(resolved_for(drifted), worker_index=0)
 
 
 # Preservation calibration gates: a route in ``gate`` mode loads only while its calibration block

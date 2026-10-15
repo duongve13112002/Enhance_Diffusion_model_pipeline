@@ -325,8 +325,11 @@ def test_generator_ids_must_match_the_grammar_and_the_registry_is_bounded() -> N
 
 
 def test_vast_only_slot_is_enabled_only_on_a_vast_host() -> None:
+    # GenerationPipelineSettings.registry_is_consistent refuses an enabled host_scope "vast"
+    # slot unless host_class is "vast" (decisions 280, 313(d)).
     raw = profile("linux-h200.yaml")
     slot = raw["generation_pipeline"]["generators"][TURBO]
+    assert slot["host_scope"] == "vast"
     # The h200 Qwen route is vLLM-Omni (no traced prompt budget), so the slot borrows FLUX.
     slot["client"] = copy.deepcopy(generator_client(raw, "flux2-klein"))
     slot["prompt_budget"] = copy.deepcopy(
@@ -336,6 +339,10 @@ def test_vast_only_slot_is_enabled_only_on_a_vast_host() -> None:
     slot["client"]["request"]["mode"] = "qualification"
     with pytest.raises(ValidationError, match="Vast-only"):
         pipeline_of(raw)
+    # A slot declared for any host loads on a local host too.
+    slot["host_scope"] = "any"
+    assert pipeline_of(raw).select_generator(TURBO)[0] == TURBO
+    slot["host_scope"] = "vast"
     raw["generation_pipeline"]["host_class"] = "vast"
     assert pipeline_of(raw).select_generator(TURBO)[0] == TURBO
     # Disabled again (mode disabled) it is allowed anywhere.

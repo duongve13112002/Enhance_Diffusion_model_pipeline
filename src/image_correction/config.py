@@ -151,8 +151,11 @@ MAX_QWEN_GPU_DEVICES = 16
 # Vision keys added after profiles were written (R2 WP12-A2); absent means null. The warm
 # footprint is null unless the execution warm pool is on, and then it is required.
 _OPTIONAL_VISION_KEYS = frozenset({"weight_quantization", "warm_footprint"})
-# Safety-bound segmentation invariants: the only values the validators accept.
-_SEGMENTATION_INVARIANT_KEYS = frozenset({"local_files_only", "offline_only_startup"})
+# Safety-bound (section 6): managed SAM 3 and editor artifacts load only from verified local
+# files, offline at startup. Evidence that bound the former profile keys records these values.
+OFFLINE_ARTIFACT_LOADING: Mapping[str, bool] = MappingProxyType(
+    {"local_files_only": True, "offline_only_startup": True}
+)
 # Wire-bound: a decision number as written in tasks/DECISIONS_INDEX.md ("275", "188a").
 _APPROVAL_DECISION_PATTERN = r"[0-9]{3}[a-z]?"
 
@@ -783,7 +786,6 @@ class ManagedServiceApiSettings(FrozenConfigModel):
     allow_remote_bind: StrictBool
     inbound_api_key_file: str | None
     tls: ServiceTlsSettings
-    server_workers: Literal[1]
     server_backlog: StrictInt = Field(ge=16, le=65_535)
     keep_alive_timeout_seconds: StrictInt = Field(ge=1, le=300)
     graceful_shutdown_seconds: StrictInt = Field(ge=1, le=600)
@@ -998,7 +1000,6 @@ class VisionServiceSettings(FrozenConfigModel):
     allow_remote_bind: StrictBool
     inbound_api_key_file: str | None
     tls: ServiceTlsSettings
-    server_workers: Literal[1]
     server_backlog: StrictInt = Field(ge=16, le=65_535)
     keep_alive_timeout_seconds: StrictInt = Field(ge=1, le=300)
     graceful_shutdown_seconds: StrictInt = Field(ge=1, le=600)
@@ -1548,8 +1549,9 @@ class VisionSettings(FrozenConfigModel):
 
 
 class SegmentationSettings(FrozenConfigModel):
-    # R-255: every field except the safety-bound invariants below is declared by the
-    # profile (``require_explicit_profile``); external routes declare local fields null.
+    # R-255: every field is declared by the profile (``require_explicit_profile``); external
+    # routes declare local fields null. Offline loading is safety-bound, not a profile key
+    # (OFFLINE_ARTIFACT_LOADING).
     backend: Literal["transformers_sam3"]
     deployment_mode: Literal["managed_local", "external"]
     base_url: str
@@ -1561,8 +1563,6 @@ class SegmentationSettings(FrozenConfigModel):
     artifact_revision: str | None
     artifact_manifest_path: str | None
     model_snapshot_path: str | None
-    local_files_only: Literal[True] = True
-    offline_only_startup: Literal[True] = True
     device: Literal["cpu", "cuda"] | None
     dtype: Literal["float32", "float16", "bfloat16"] | None
     allow_tf32: StrictBool
@@ -1608,16 +1608,9 @@ class SegmentationSettings(FrozenConfigModel):
     def require_explicit_profile(cls, value: object) -> object:
         if not isinstance(value, Mapping):
             return value
-        missing = set(cls.model_fields).difference(value, _SEGMENTATION_INVARIANT_KEYS)
+        missing = set(cls.model_fields).difference(value)
         if missing:
             raise _undeclared_settings("segmentation profile", missing)
-        return value
-
-    @field_validator("local_files_only", "offline_only_startup", mode="before")
-    @classmethod
-    def require_exact_local_only(cls, value: object) -> object:
-        if value is not True:
-            raise ValueError("segmentation offline-only invariant must be the boolean true")
         return value
 
     @field_validator(
@@ -2213,8 +2206,6 @@ class LocalEditorSettings(FrozenConfigModel):
     weellm_revision: str | None = WEELLM_REVISION
     # Qwen-Image-2.1-only component and inference settings; null for every other backend.
     qwen_image: QwenImageRouteSettings | None = None
-    local_files_only: Literal[True] | None = True
-    offline_only_startup: Literal[True] | None = True
     # Protocol-bound: white mask pixels mark the edit region on the Images Edit wire, so
     # mask polarity is not a profile value.
     device: Literal["cpu", "cuda"] | None = "cuda"
@@ -2345,19 +2336,6 @@ class LocalEditorSettings(FrozenConfigModel):
             raise ValueError("FLUX listener must declare images_generations explicitly")
         if missing:
             raise ValueError("local editor profile must declare every setting explicitly")
-        return value
-
-    @field_validator(
-        "local_files_only",
-        "offline_only_startup",
-        mode="before",
-    )
-    @classmethod
-    def require_true_invariants(cls, value: object) -> object:
-        if value is None:
-            return value
-        if value is not True:
-            raise ValueError("local editor invariant must be the boolean true")
         return value
 
     @field_validator("maximum_ram_fraction", "maximum_vram_fraction")
@@ -2852,8 +2830,6 @@ class LocalEditorSettings(FrozenConfigModel):
             self.resource_residency,
             self.idle_grace_seconds,
             self.allow_warm_pool,
-            self.local_files_only,
-            self.offline_only_startup,
         )
         flux_execution = (
             self.weellm_prefetch,
@@ -3284,8 +3260,12 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
     data_boundary: OpenAIImagesDataBoundary
     model: str
     model_variant: OpenAIImagesModelVariant
-    # Required for a restrictively licensed variant, and null otherwise.
-    model_license_acknowledgement: Literal["flux-non-commercial-license"] | None
+    # Required for a restrictively licensed variant, and null otherwise. The accepted value is
+    # the variant's catalogued license (artifact-bound, OPENAI_IMAGES_RESTRICTED_LICENSES),
+    # checked exactly (unstripped) by validate_endpoint_and_bounds, not a source pin.
+    model_license_acknowledgement: (
+        Annotated[StrictStr, StringConstraints(strip_whitespace=False)] | None
+    )
     provider_id: str
     runtime_id: str
     runtime_revision: str
@@ -4930,20 +4910,12 @@ class DinoApiSettings(FrozenConfigModel):
     max_response_bytes: StrictInt = Field(ge=1, le=268_435_456)
     max_concurrent_requests: StrictInt = Field(ge=2, le=1_024)
     cleanup_timeout_seconds: StrictFloat = Field(gt=0.0, le=600.0)
-    server_workers: Literal[1]
     server_backlog: StrictInt = Field(ge=16, le=65_535)
     keep_alive_timeout_seconds: StrictInt = Field(ge=1, le=300)
     server_graceful_shutdown_seconds: StrictInt = Field(ge=1, le=600)
     access_log_enabled: StrictBool
     proxy_headers_enabled: StrictBool
     server_header_enabled: StrictBool
-
-    @field_validator("server_workers", mode="before")
-    @classmethod
-    def strict_worker_process(cls, value: object) -> object:
-        if type(value) is not int:
-            raise ValueError("DINO requires exactly one integer server process")
-        return value
 
     @model_validator(mode="after")
     def validate_boundary(self) -> DinoApiSettings:
@@ -5457,8 +5429,10 @@ class PolicySettings(FrozenConfigModel):
     placement_approval: Literal["review_required", "approved_scope"] = "review_required"
     preservation_mode: Literal["pixel_exact", "semantic"] = "semantic"
     require_same_size: StrictBool = True
-    reference_asset_paste: Literal[False] = False
-    generated_region_reinsert: Literal[False] = False
+    # Safety-bound (section 10, pixel integrity): stated so a profile that asks for either is
+    # refused by refuse_pixel_integrity_bypass, never silently ignored.
+    reference_asset_paste: StrictBool = False
+    generated_region_reinsert: StrictBool = False
 
     @model_validator(mode="before")
     @classmethod
@@ -5469,12 +5443,11 @@ class PolicySettings(FrozenConfigModel):
                     raise ValueError(f"policy.{key} is required explicitly")
         return value
 
-    @field_validator("reference_asset_paste", "generated_region_reinsert", mode="before")
-    @classmethod
-    def require_exact_false(cls, value: object) -> object:
-        if value is not False:
-            raise ValueError("safety invariant must be the boolean false")
-        return value
+    @model_validator(mode="after")
+    def refuse_pixel_integrity_bypass(self) -> PolicySettings:
+        if self.reference_asset_paste or self.generated_region_reinsert:
+            raise ValueError("reference pasting and generated-region reinsertion are never allowed")
+        return self
 
 
 class ExecutionSettings(FrozenConfigModel):
@@ -5597,7 +5570,6 @@ class CorrectionServiceSettings(FrozenConfigModel):
     development_actor_id: str | None = Field(default=None, min_length=1, max_length=128)
     # The single job owner a valid inbound key authenticates (R2 WP12-A1).
     gateway_actor_id: str | None = Field(min_length=1, max_length=128)
-    server_workers: Literal[1]
     server_backlog: StrictInt = Field(ge=16, le=65_535)
     keep_alive_timeout_seconds: StrictInt = Field(ge=1, le=300)
     graceful_shutdown_seconds: StrictFloat = Field(gt=0.0, le=600.0)
@@ -5699,7 +5671,8 @@ class CorrectionStoreSettings(SqliteSettings):
     max_transaction_records: StrictInt = Field(gt=0, le=100_000)
     max_recovery_jobs: StrictInt = Field(gt=0, le=100_000)
     retention_seconds: StrictInt = Field(ge=0, le=31_536_000)
-    recovery_policy: Literal["pause_incomplete"]
+    # Safety-bound, not a profile key: on restart an interrupted job is never re-dispatched;
+    # CorrectionJobStore.recover_interrupted settles it fail-closed.
 
 
 AddPlacementMode = Literal["boxes", "editor_placed"]
@@ -6386,8 +6359,8 @@ class CorrectionCloudBudgetSettings(FrozenConfigModel):
     # (``transport_retries`` of the Gemini editor, planner and diagnostic blocks).
     max_planner_logical_calls: StrictInt = Field(ge=1)
     max_editor_logical_calls: StrictInt = Field(ge=1)
-    # Safety-bound: a retry after an ambiguous outcome (timeout, lost connection) could pay twice.
-    retry_ambiguous_outcomes: Literal[False]
+    # Safety-bound, not a profile key: an ambiguous outcome (timeout, lost connection) is never
+    # retried, because a retry could pay twice (candidate_settings_from_runtime passes false).
 
     @model_validator(mode="before")
     @classmethod

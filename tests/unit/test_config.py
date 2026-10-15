@@ -716,7 +716,7 @@ def test_resolved_path_maps_are_immutable(project_root: Path) -> None:
             "verification": verification_settings("model"),
             "execution": make_execution_settings(),
             "profile": "strict",
-            "segmentation": {"local_files_only": 1},
+            "segmentation": {"allow_tf32": 1},
         },
     ],
 )
@@ -1624,7 +1624,6 @@ def test_requirement_planner_cloud_fallback_requires_policy_and_shared_gemini_bo
             "max_concurrent_requests": 2,
         },
         {"gpu_count": 1},
-        {"offline_only_startup": False},
         {"resource_residency": "warm"},
     ],
 )

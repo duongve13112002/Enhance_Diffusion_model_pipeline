@@ -40,7 +40,6 @@ segmentation:
     bind_host: 127.0.0.1
     port: 8090
     allow_remote_bind: false
-    server_workers: 1
     server_backlog: 256
     keep_alive_timeout_seconds: 5
     graceful_shutdown_seconds: 20
@@ -213,8 +212,6 @@ editor:
     text_encoder_gguf_path: null
     weellm_revision: null
     qwen_image: null
-    local_files_only: null
-    offline_only_startup: null
     device: null
     dtype: null
     allow_tf32: false

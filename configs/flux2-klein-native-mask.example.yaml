@@ -40,7 +40,6 @@ segmentation:
     bind_host: 127.0.0.1
     port: 8090
     allow_remote_bind: false
-    server_workers: 1
     server_backlog: 256
     keep_alive_timeout_seconds: 5
     graceful_shutdown_seconds: 20
@@ -307,8 +306,6 @@ editor:
     text_encoder_gguf_path: ./models/editors/flux2-klein-native-mask/text-encoder/Qwen3-4B-Q5_K_M.gguf
     weellm_revision: f9330d1edf9c93424ba156b278245f153abd6cf7
     qwen_image: null
-    local_files_only: true
-    offline_only_startup: true
     device: cuda
     dtype: bfloat16
     allow_tf32: false
@@ -376,7 +373,6 @@ editor:
       bind_host: 127.0.0.1
       port: 8101
       allow_remote_bind: false
-      server_workers: 1
       server_backlog: 256
       keep_alive_timeout_seconds: 5
       graceful_shutdown_seconds: 20

@@ -2,7 +2,7 @@
 
 Task R3-CONFIG-EFFECT (decision 337(1), CLAUDE.md section 5, R-255). Evidence class: **code inspection by a static AST scan plus the tracked test**; nothing here was run against a live service. Fixing the keys below is out of scope (follow-up `R3-CONFIG-EFFECT-FOLLOWUP`).
 
-**Follow-up status (attempt 1, Batches 1-3; not yet reviewed):** `known-defect` rows 92 -> 45. The tables below stay the baseline; the live classification is the allowlist, and per-key outcomes (removed, wired, reclassified with decision) are in [the task file](../../tasks/R3_CONFIG_EFFECT_FOLLOWUP_TASK.md). Scanner changes: F4 (`__repr__`, `__str__`, `_labels`, `service_info`, `describe` are evidence functions), F5 (positional `tuple[A, B]` element types, including negative literal indexes), R2-1/R2-2/R2-3 as listed there.
+**Follow-up status:** Batches 1-3 accepted (`known-defect` exemption rows 92 -> 45); Batch 4 (attempt 2, not yet reviewed) 45 -> 28, pin rows 14 -> 7; it resolves the pixel-integrity pair (now a `validation-gate`) and `VisionSettings.protocol` (`schema-pinned` under the PM Q1 default) that the marker paragraph below lists as defects. The tables below stay the baseline; the live classification is the allowlist, and per-key outcomes (removed, wired, reclassified with decision) are in [the task file](../../tasks/R3_CONFIG_EFFECT_FOLLOWUP_TASK.md). Scanner changes: F4 (`__repr__`, `__str__`, `_labels`, `service_info`, `describe` are evidence functions), F5 (positional `tuple[A, B]` element types, including negative literal indexes), R2-1/R2-2/R2-3 as listed there.
 
 ## Purpose and usage
 

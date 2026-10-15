@@ -122,7 +122,6 @@ vision:
       certificate_file: ./.secrets/vlm-tls.crt
       private_key_file: ./.secrets/vlm-tls.key
       trusted_proxy_addresses: []
-    server_workers: 1
     server_backlog: 256
     keep_alive_timeout_seconds: 5
     graceful_shutdown_seconds: 30

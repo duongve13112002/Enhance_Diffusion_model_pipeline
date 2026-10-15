@@ -2012,8 +2012,6 @@ def correction_store_from_runtime(resolved: object) -> CorrectionJobStore:
     if correction is None:
         raise ValueError("correction runtime is not configured")
     store = correction.store
-    if store.recovery_policy != "pause_incomplete":
-        raise ValueError("correction recovery policy is unsupported")
     return CorrectionJobStore(
         resolved.project_paths.root,
         store.database_path,

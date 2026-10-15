@@ -131,7 +131,7 @@ from image_correction.support_assembly import (
 )
 from image_correction.vlm_prompts import ImageManifestEntry
 
-from .owned_service_events import run_listener
+from .owned_service_events import LISTENER_SERVER_WORKERS, run_listener
 
 if TYPE_CHECKING:
     from image_correction.correction_review_operator import CountSelector
@@ -1324,7 +1324,7 @@ def serve_correction_jobs(
         ),
         host=service.bind_host,
         port=service.port,
-        workers=service.server_workers,
+        workers=LISTENER_SERVER_WORKERS,
         backlog=service.server_backlog,
         limit_concurrency=service.max_concurrent_jobs + service.max_queue_jobs + 1,
         timeout_keep_alive=service.keep_alive_timeout_seconds,

@@ -720,6 +720,10 @@ GATE_REASON = (
 _OWNER_GATES = _TESTS + "test_config_effect_gates.py::"
 _COUNT_GATE_TESTS = _OWNER_GATES + "test_a_{}_is_refused_by_the_count_gate"
 _PRESERVATION_GATE_TESTS = _OWNER_GATES + "test_a_drifted_{}_is_refused_by_the_preservation_gate"
+_PIXEL_GATE_TEST = _OWNER_GATES + "test_the_policy_refuses_pixel_integrity_bypass"
+_VAST_GATE_TEST = (
+    _TESTS + "test_generation_registry.py::test_vast_only_slot_is_enabled_only_on_a_vast_host"
+)
 SERVICE_PROFILE_TEST = (
     _TESTS
     + "test_wp12_service_profiles.py::"
@@ -874,20 +878,60 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         ),
         "",
         (
-            "config.CorrectionCloudBudgetSettings.retry_ambiguous_outcomes",
             "config.KnowledgeIndexSettings.dense_backend",
             "config.KnowledgeIndexSettings.fusion_algorithm",
             "config.KnowledgeIndexSettings.lexical_backend",
             "config.KnowledgeStoreSettings.failed_import_blob_policy",
-            "config.OpenAIImagesEditorSettings.backend_extension_policy",
-            "config.OpenAIImagesEditorSettings.model_license_acknowledgement",
             "config.OpenAIImagesEditorSettings.transport_retries",
-            "config.PolicySettings.generated_region_reinsert",
-            "config.PolicySettings.reference_asset_paste",
-            "config.VisionSettings.protocol",
-            "config.VisionSettings.provider",
             "config.VisionSettings.transport_retries",
         ),
+    ),
+    # Section 10 pixel integrity (safety-bound): false is the only admitted value.
+    *_gates(
+        "config.PolicySettings",
+        "generated_region_reinsert reference_asset_paste",
+        "config.py|PolicySettings.refuse_pixel_integrity_bypass",
+        _PIXEL_GATE_TEST,
+    ),
+    *_gates(
+        "contracts.CorrectionPolicy",
+        "generated_region_reinsert reference_asset_paste",
+        "contracts.py|CorrectionPolicy.refuse_pixel_integrity_bypass",
+        _PIXEL_GATE_TEST,
+    ),
+    *_gates(
+        "config.OpenAIImagesEditorSettings",
+        "model_license_acknowledgement",
+        "config.py|OpenAIImagesEditorSettings.validate_endpoint_and_bounds",
+        _OWNER_GATES + "test_the_openai_images_binding_gates_the_model_license",
+    ),
+    # Decision 316(3): only an approved, priced Claude model loads.
+    *_gates(
+        "claude_settings.ClaudeSettings",
+        "approved_model_ids",
+        "claude_settings.py|ClaudeSettings.coherent_profile",
+        _TESTS + "test_claude_config.py::test_approved_model_ids_override_and_refusals",
+    ),
+    # Decisions 296a, 312c: the user's per-key day ceiling bounds this host's share.
+    *_gates(
+        "claude_settings.ClaudeEscalationBudget",
+        "max_calls_per_key_per_day",
+        "claude_settings.py|ClaudeEscalationBudget.job_fits_day",
+        _TESTS
+        + "test_claude_escalation.py::test_per_key_day_ceiling_is_required_and_bounds_the_share",
+    ),
+    # Decisions 280, 313(d): a Vast-only generator is refused on a host that is not Vast.
+    *_gates(
+        "generation_registry.GenerationPipelineSettings",
+        "host_class",
+        "generation_registry.py|GenerationPipelineSettings.registry_is_consistent",
+        _VAST_GATE_TEST,
+    ),
+    *_gates(
+        "generation_registry.GeneratorSettings",
+        "host_scope",
+        "generation_registry.py|GenerationPipelineSettings.registry_is_consistent",
+        _VAST_GATE_TEST,
     ),
     *_exempt(
         SCHEMA_PINNED,
@@ -923,9 +967,6 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         ),
         "",
         (
-            "claude_settings.ClaudeEscalationBudget.max_calls_per_key_per_day",
-            "claude_settings.ClaudeEscalationSettings.model_id",
-            "claude_settings.ClaudeSettings.approved_model_ids",
             "config.CorrectionPreservationSettings.max_feather_pixel_passes",
             "config.ExecutionSettings.resource_residency",
             "config.KnowledgeEmbeddingSettings.allow_download",
@@ -934,23 +975,9 @@ EXEMPTIONS: tuple[Exemption, ...] = (
             "config.RetrievalSettings.device",
             "config.SegmentationSettings.allow_warm_pool",
             "generation_registry.GeminiGeneratorSettings.max_input_tokens",
-            "generation_registry.GenerationPipelineSettings.host_class",
             "generation_registry.GeneratorBatchSettings.measured_binding_sha256",
             "generation_registry.GeneratorBatchSettings.measurement_sha256",
             "generation_registry.GeneratorBatchSettings.status",
-            "generation_registry.GeneratorSettings.host_scope",
-        ),
-    ),
-    *_exempt(
-        DEFAULT_DEFECT,
-        (
-            "single-value Literal pin of the offline-load choice; read only by the listener "
-            "identity digest and the validator (decisions 315, 320(2); not an artifact identity)"
-        ),
-        "",
-        (
-            "config.LocalEditorSettings.local_files_only",
-            "config.LocalEditorSettings.offline_only_startup",
         ),
     ),
     *_exempt(
@@ -1020,15 +1047,6 @@ EXEMPTIONS: tuple[Exemption, ...] = (
             "config.LocalEditorSettings.artifact_revision",
             "config.LocalEditorSettings.weellm_revision",
         ),
-    ),
-    *_exempt(
-        DEFAULT_DEFECT,
-        (
-            "single-value Literal pin of the segmentation backend; only a smoke tool reads it "
-            "(decision 315: no hard-wired route)"
-        ),
-        "",
-        ("config.SegmentationSettings.backend",),
     ),
     *_exempt(
         TOOL_PREFIX + "src/image_correction/gemini_reference_smoke.py",
@@ -1512,18 +1530,6 @@ EXEMPTIONS: tuple[Exemption, ...] = (
     *_exempt(
         DEFAULT_DEFECT,
         (
-            "single-value Literal pin of a user or deployment choice that no runtime module "
-            "reads either (decision 315; R-255); read only by a tool or a validator"
-        ),
-        "",
-        (
-            "contracts.CorrectionPolicy.generated_region_reinsert",
-            "contracts.CorrectionPolicy.reference_asset_paste",
-        ),
-    ),
-    *_exempt(
-        DEFAULT_DEFECT,
-        (
             "single-value Literal safety pin of the closed WP8 tool that no code reads; removal "
             "waits for the PM because validate_run re-parses frozen WP8 settings "
             "(wp8_evaluation.py:2043), and wiring is tool work"
@@ -1747,6 +1753,34 @@ PINS: tuple[Exemption, ...] = (
         "329|correction_review_operator.py|_require_affirmative_relation_groups",
     ),
     *_exempt(
+        SCHEMA_PINNED,
+        (
+            "wire family and protocol of the vision connection (the OpenAI-compatible Chat "
+            "Completions API the transport speaks); the VLM vendor and model are chosen by "
+            "vision.runtime and the provider registry, never by these markers"
+        ),
+        "315|qwen_client.py|qwen_client_config_from_settings",
+        ("config.VisionSettings.protocol", "config.VisionSettings.provider"),
+    ),
+    *_exempt(
+        SCHEMA_PINNED,
+        (
+            "backend extension policy of the OpenAI Images wire: the client sends nothing beyond "
+            "the declared extension_fields, so a binding for another policy is refused"
+        ),
+        "315|external_openai_services.py|openai_images_config_from_settings",
+        ("config.OpenAIImagesEditorSettings.backend_extension_policy",),
+    ),
+    *_exempt(
+        SCHEMA_PINNED,
+        (
+            "segmentation backend marker: CLAUDE.md section 10 requires SAM 3 through Transformers "
+            "Sam3Model and Sam3Processor, the only backend the adapter implements"
+        ),
+        "315|sam3_adapter.py|sam3_adapter_config_from_settings",
+        ("config.SegmentationSettings.backend",),
+    ),
+    *_exempt(
         DEFAULT_DEFECT,
         (
             "single-value Literal pin of a user or deployment choice (worker count, retry count, "
@@ -1755,19 +1789,12 @@ PINS: tuple[Exemption, ...] = (
         ),
         "",
         (
-            "config.CorrectionServiceSettings.server_workers",
-            "config.CorrectionStoreSettings.recovery_policy",
-            "config.DinoApiSettings.server_workers",
             "config.KnowledgeApiSettings.server_workers",
             "config.KnowledgeEmbeddingSettings.transport_retries",
             "config.LocalEditorSettings.weellm_cache_to_ram",
             "config.ManagedEmbeddingApiSettings.server_workers",
-            "config.ManagedServiceApiSettings.server_workers",
             "config.RetrievalSettings.backend_extension_policy",
             "config.RetrievalSettings.transport_retries",
-            "config.SegmentationSettings.local_files_only",
-            "config.SegmentationSettings.offline_only_startup",
-            "config.VisionServiceSettings.server_workers",
             "image_generation.FluxGenerationSettings.guidance_mode",
         ),
     ),

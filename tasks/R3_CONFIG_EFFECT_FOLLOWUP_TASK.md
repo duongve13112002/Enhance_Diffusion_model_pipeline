@@ -1,6 +1,6 @@
 # R3-CONFIG-EFFECT-FOLLOWUP (decision 354; R-254, R-255; decisions 315, 337(1))
 
-Worktree `.tmp/worktrees/r3-config-followup`, branch `r3-config-followup-20261015`, base `a01c50ed`. State: **Step 0 approved by the PM (defaults Q1-Q5 accepted, pending user review); attempt 1 = Batches 1-3, no commit (the PM commits).**
+Worktree `.tmp/worktrees/r3-config-followup`, branch `r3-config-followup-20261015`, base `a01c50ed`. State: **Step 0 approved by the PM (defaults Q1-Q5 accepted, pending user review); attempt 1 = Batches 1-3 (accepted, `388e2acf`); attempt 2 = Batch 4, built, awaiting two reviews, no commit (the PM commits).**
 
 ## Attempt 1 working notes (Batches 1-3)
 
@@ -96,7 +96,63 @@ Done so far (not yet run through the trio):
     | M5 | segmentation worker-count check | killed (1 failed) |
     | M6 | Claude attempts (`sdk_max_retries`) | killed (2 failed) |
 
-Next: PM review of Batches 1-3; Batches 4-5 as separate attempts; Batch 6 after the `r3-kb-import` merge.
+Batches 1-3 accepted (Gemini READY, commit `388e2acf`); review copied to `tasks/R3_CONFIG_EFFECT_FOLLOWUP_REVIEW_GEMINI.md`.
+
+### Batch 4 (attempt 2; in progress; no git writes; keep out of `knowledge.*`/retrieval in `config.py` and `model_runtime.py`)
+
+Scope: the Batch 4 table plus the Batch 7 Q1 and Q2 rows, applied under the defaults. Q3 (`transport_retries`) and Q4 (`guidance_mode`, `weellm_cache_to_ram`) go in Batch 5. Knowledge-service rows go to Batch 6: `KnowledgeApi`/`ManagedEmbeddingApi` `server_workers` (inside the knowledge block, `config.py` 4542-5350) and `Retrieval.backend_extension_policy`.
+
+Planned edits (decided from code inspection):
+- Pixel integrity ×4 (`PolicySettings`, `contracts.CorrectionPolicy`): `Literal[False]` + before-validator becomes `StrictBool = False` + an after-validator that refuses true (section 10). Dumped bytes stay the same. Row category: `validation-gate`.
+- `model_license_acknowledgement`: gate in the OpenAIImages validator at `config.py:3552`.
+- `approved_model_ids`: gate in `ClaudeSettings.coherent_profile`. `max_calls_per_key_per_day`: gate in `ClaudeEscalationBudget.job_fits_day`.
+- `ClaudeEscalation.model_id`: wire `ClaudeEscalationController.model_id` (`claude_escalation.py:71`) to `self._settings.model_id`. It is equal while enabled (316(3)) and the controller exists only when enabled. Test by `model_copy` divergence.
+- `host_class`/`host_scope`: gate in `generation_registry.py:508` (the validator there).
+- Q2: remove `server_workers` (ManagedServiceApi, VisionService, DinoApi, CorrectionService), the offline pins (LocalEditor, Segmentation), `retry_ambiguous_outcomes` and `recovery_policy`, each as a safety-bound constant. Readers: `correction_production.py:1327`, `dino_server.py:417`, `managed_service_server.py:477`, `vlm_gateway.py:612`, `candidate_coordinator.py:785,3062`, `correction_runtime.py:2015`, `cli.py:943`, `sam3_artifacts.py:76`, `sam3_parity.py:99`, `config.py:155,1616,2351,2855`. `generation_listener_digest` binds `local_files_only`/`offline_only_startup` and `service.model_dump()` (`server_workers`), so it must re-emit the constants to keep its bytes; also check `edit_evidence_projection`.
+- Q1: `VisionSettings.protocol` and `OpenAIImages.backend_extension_policy` become `schema-pinned`. `VisionSettings.provider` is checked for vendor selection. `Segmentation.backend` cites section 10.
+
+Result (attempt 2, built; awaiting two reviews). Ratchet: known-defect EXEMPTIONS 45 to 28, PINS 14 to 7 (counted by importing the allowlist at HEAD and in the worktree).
+
+| Row | Outcome | Decision / category | Refusal or effect test |
+|---|---|---|---|
+| `PolicySettings`, `contracts.CorrectionPolicy` `reference_asset_paste`, `generated_region_reinsert` | `StrictBool = False`, after-validator `refuse_pixel_integrity_bypass` refuses true; `validation-gate` | Section 10, `safety-bound` | `test_config_effect_gates` pixel test, `test_contracts` |
+| `OpenAIImages.model_license_acknowledgement` | Pin removed: unstripped `StrictStr \| None`, exact match with the artifact-bound `OPENAI_IMAGES_RESTRICTED_LICENSES`; `validation-gate` | 13a, R-167 | `test_the_openai_images_binding_gates_the_model_license` (9B base), `test_h200_profile` |
+| `ClaudeSettings.approved_model_ids` | `validation-gate` (`coherent_profile`) | 316(3) | existing refusal test, named |
+| `ClaudeEscalationBudget.max_calls_per_key_per_day` | `validation-gate` (`job_fits_day`) | 296a, 312c | `test_per_key_day_ceiling_is_required_and_bounds_the_share` |
+| `ClaudeEscalation.model_id` | Wired: `ClaudeEscalationController.model_id` reads it; equality kept | 316(3), Q5 | `test_the_controller_names_the_escalation_model_id` |
+| `GenerationPipeline.host_class`, `Generator.host_scope` | `validation-gate` (`generation_registry` validator) | 280, 313(d) | `test_generation_registry` Vast test |
+| `VisionSettings.protocol`, `provider` | `schema-pinned` + client guard `qwen_client.VISION_WIRE` | 315, Q1 (`protocol-bound`) | `test_the_vision_transport_refuses_another_wire` |
+| `OpenAIImages.backend_extension_policy` | `schema-pinned` + guard `OPENAI_IMAGES_EXTENSION_POLICY` | 315, Q1 | `test_openai_images_refuses_another_backend_extension_policy` |
+| `SegmentationSettings.backend` | `schema-pinned` + guard `sam3_adapter.SAM3_BACKEND` | Section 10, Q1 | `test_the_sam3_adapter_refuses_another_backend` |
+| `server_workers` (ManagedServiceApi, VisionService, DinoApi, CorrectionService) | Removed; `safety-bound` `owned_service_events.LISTENER_SERVER_WORKERS = 1` | Q2 (in-process queues, leases, ledgers) | `test_a_removed_safety_pin_is_refused_by_name`, `test_correction_production` workers assert, listener digest golden |
+| `local_files_only`, `offline_only_startup` (Segmentation, LocalEditor) | Removed; `safety-bound` `config.OFFLINE_ARTIFACT_LOADING` | Q2, section 6 | same parametrized test, `test_r3_precision_fix1` |
+| `CorrectionCloudBudget.retry_ambiguous_outcomes` | Removed; coordinator constant `False` | Q2 (never re-send an ambiguous paid call) | same parametrized test, `test_candidate_coordinator` |
+| `CorrectionStore.recovery_policy` | Removed; restart recovery fails closed | Q2 (never auto-resume) | same parametrized test |
+
+Deferred: `KnowledgeApi`/`ManagedEmbeddingApi` `server_workers`, `Retrieval.backend_extension_policy` (Batch 6); `transport_retries` ×4, `guidance_mode`, `weellm_cache_to_ram` (Batch 5).
+
+Digest effects: `generation_listener_digest` re-emits the constants, so listener bytes do not change (golden test). `runtime_config_sha256` (nine `test_auto_reference_off_golden` pins re-pinned), `edit_evidence_projection` and `runtime_settings_identity_payload` lose the removed keys, so reviewed authorizations and evidence bound to the old digests need re-binding.
+
+Files touched (75): `src/image_correction/` `candidate_coordinator`, `claude_escalation`, `cli`, `config`, `contracts`, `correction_production`, `correction_runtime`, `dino_server`, `external_openai_services`, `managed_service_server`, `owned_service_events`, `qwen_client`, `sam3_adapter`, `sam3_artifacts`, `sam3_parity`, `vlm_gateway`; 36 profiles under `configs/` (removed keys only) plus `configs/README.md`; `contracts/DATA_MODEL.md`; `docs/note/` N067, N068, R3-config-effect-findings, README; tests: `config_factories`, `support/config_effect_allowlist`, `test_auto_reference_off_golden`, `test_b3_tls_qualifier`, `test_claude_escalation`, `test_config`, `test_config_effect_gates`, `test_contracts`, `test_correction_production`, `test_dino_service`, `test_external_openai_services`, `test_gemini_counted_retries`, `test_generation_registry`, `test_image_generation_followup`, `test_managed_service_server`, `test_r3_precision_fix1`, `test_wp12_service_boundary`, `test_wp12_service_profiles`; this file. No `knowledge.*`/retrieval block and no `model_runtime.py` edit.
+
+Checks (Batch 4; each through `test_slot.py`, own basetemp under `.tmp/r3cf4/`):
+- `bt-b4all2`: 44 files (config, profile sweeps, services, SAM 3, correction, Claude, OpenAI Images, knowledge readers): 2971 passed, 2 skipped, 14 failed. 12 were Batch 4 fallout and are fixed (9 `runtime_config_sha256` goldens re-pinned; escalation test assigns the diverged settings after the client revalidates; extension-policy test stub gains `local`/`local_services`; license field made unstripped so `" " + license` stays refused). The 2 `test_image_generation_fix_round` smoke failures (`preflight_profile`) also fail on HEAD.
+- `bt-b4sel2`: detector trio + the fixed files + `test_generation_*`, `test_image_generation`, `test_flux2_generation*`, `test_r3_stage_fix`, `test_r3_gen_8gb_profile`, `test_r1_local_routes`, `test_json_depth`, `test_verifier_select`, `test_vlm_selection_a2`, `test_openai_images_*`: 4898 passed, 2 failed (`test_image_generation` smoke ×2, `preflight_profile`, fail on HEAD).
+- Ruff check and format check on the 33 changed Python files: pass (after one E501/format fix; delta files rechecked). Mypy (project config, 298 files): pass, rerun once after the license type change.
+- Mutants (scratch copy of src/tests/prompts/configs/contracts/scripts/tasks; baseline 14 passed): 10/10 killed: M1 digest `server_workers` re-emit, M2 digest offline re-emit, M3 vision guard protocol-only, M4 extension-policy guard, M5 SAM3 backend guard, M6 config pixel gate one field, M7 contracts pixel gate one field, M8 escalation `model_id` from client, M9 license stripped compare (killed by `test_h200_profile` only), M10 correction listener workers.
+- `not_run`: full suite (worktree rule; Ubuntu CI is canonical); Windows/Linux dispatch; GPU and live services (out of scope); Hypothesis explore profile (no parser or grammar change).
+
+### Q5 list for Batch 5 (newly enforced limits; for the user before Batch 5 starts)
+
+| Key | Committed value | Jobs that could now be refused |
+|---|---|---|
+| `correction.preservation.<route>.max_feather_pixel_passes` (per-request check in `deterministic_composite`) | `1073741824` on every composite route (`sdxl-images-edit` in dev, H200, r3-gen-8gb, r3-gen-8gb-correction; `editor-images-edit` in `services/correction`); `null` on `native_only` routes | None on committed profiles: `inner_feather_px` and `mask_dilation_px` are 0, so the work is 0. A local profile with a feather or dilation would refuse an image whose `(feather + 2 × dilation) × pixels` exceeds the budget; the load-time bound on `max_image_pixels` already caps that, so only a request above `max_image_pixels` (refused elsewhere) could reach it |
+| `generator.gemini.max_input_tokens` (admission token check) | `65536` (`configs/overlays/gemini-generator.example.yaml`; no base profile composes it) | A Gemini generation whose estimated input (prompt characters × `max_tokens_per_character` 4, at most 8192 × 4 = 32768, plus reference-image tokens for up to 4 references) exceeds 65536. Today only the prompt is gated, so a request with many or large references could be refused; the per-image token rule must be researched first (Batch 5 research gate) |
+| `generation_pipeline.correction.max_reference_images` and `CorrectionPolicy.max_reference_images` (admission check) | Generation correction `4` (dev, H200, r3-gen-8gb, r3-gen-8gb-correction); request policy `null` (route maximum) in `evaluation/r3-e2e-edit-plan`, `8` in `evaluation/sprint4-cases`, `0` in `evaluation/wp8` | A generate-then-correct job whose plan needs more than 4 references on a route that allows more (Qwen-Image routes allow 10). Auto-reference allocation and support assembly already apply `reference_budget`, and explicit references are already refused above it; the new check would refuse, rather than trim, at admission. Runs after the Phase A request-v2 merge |
+| `count_verification.sam.concept_copy_max_distance` (wired guard; not a new limit) | Absent (`null`) in every committed profile | None: the guard runs only with `concept_timeout_seconds`, which no committed profile sets |
+| `transport_retries` ×4 (Q3), `weellm_cache_to_ram` (Q4), `allow_warm_pool` | `0` / `false` / `false` everywhere | None: the values allow no retry, no RAM cache and no warm pool, as today |
+
+Next: two reviews of Batch 4; Batch 5 only after the user answers the Q5 list; Batch 6 after the `r3-kb-import` merge.
 
 ## Step 0
 
@@ -244,7 +300,17 @@ Newly refused value (not a key): an `editor.services.*` project route whose `tls
 
 Kept (no local-profile change): `editor.local*.service_api_key_file`, `editor.services.*.tls_ca_bundle_file`, the vision-registry `provider_id`.
 
-Planned for Batches 4-5 (not yet removed): `knowledge.embedding.allow_download`, `knowledge.embedding.unload_when_idle`; Q2 `*.server_workers`, `local_files_only`, `offline_only_startup`, `retry_ambiguous_outcomes`, `recovery_policy`; Q4 `guidance_mode`.
+Removed in attempt 2 (Batch 4, Q2; refused with "Extra inputs"):
+- `correction.service.server_workers`, `correction.store.recovery_policy`, `correction.cloud_budget.retry_ambiguous_outcomes`
+- `dino.api.server_workers`, `vision.service.server_workers`, `segmentation.service.server_workers`
+- `editor.local.service.server_workers` and `editor.local_services.*.service.server_workers`
+- `local_files_only` and `offline_only_startup` under `segmentation`, `editor.local` and `editor.local_services.*`
+
+No newly refused value in Batch 4: every gate refuses exactly what the removed `Literal` pins refused.
+
+Kept: `knowledge.api.server_workers`, `knowledge.embedding_service.server_workers` (Batch 6).
+
+Planned (not yet removed): `knowledge.embedding.allow_download`, `knowledge.embedding.unload_when_idle` (Batch 6); Q4 `guidance_mode` (Batch 5).
 
 ### Research required before code
 

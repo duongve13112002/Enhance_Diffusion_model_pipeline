@@ -563,7 +563,6 @@ def managed_segmentation_settings() -> SegmentationSettings:
             allow_remote_bind=False,
             inbound_api_key_file=None,
             tls=plaintext_loopback_tls(),
-            server_workers=1,
             server_backlog=256,
             keep_alive_timeout_seconds=5,
             graceful_shutdown_seconds=20,
