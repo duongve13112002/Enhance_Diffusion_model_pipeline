@@ -212,6 +212,29 @@ def test_health_body_refuses_capacity_keys_and_binds_reason_to_status() -> None:
             HealthBody.model_validate(bad)
 
 
+def test_health_body_accepts_the_design_note_bodies() -> None:
+    # Review S4 F5: the note's 200 body has no reason and its 503 body may carry only the
+    # status and reason (R3-service-scaling-design.md, endpoint table).
+    ok = {"status": "ok", "service": "embedding", "protocol_version": "service-signals/1"}
+    down = {"status": "unavailable", "reason": "gpu_lease_stranded"}
+    assert HealthBody.model_validate(ok).wire() == ok
+    assert HealthBody.model_validate(down).wire() == down
+    assert HealthBody.model_validate(down).http_status == 503
+    named = down | {"service": "embedding", "protocol_version": "service-signals/1"}
+    assert HealthBody.model_validate(named).wire() == named
+    for bad in (
+        {"status": "ok", "service": "embedding"},
+        {"status": "ok", "protocol_version": "service-signals/1"},
+        {"status": "unavailable"},
+        {"status": "unavailable", "reason": ""},
+        down | {"service": ""},
+        down | {"protocol_version": "service-signals/2"},
+        down | {"requests_free": 3},
+    ):
+        with pytest.raises(ValidationError):
+            HealthBody.model_validate(bad)
+
+
 # --- /ready body and checked reading ------------------------------------------------------
 
 

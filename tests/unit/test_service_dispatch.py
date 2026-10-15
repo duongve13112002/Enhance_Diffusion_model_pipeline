@@ -11,6 +11,7 @@ from hypothesis import strategies as st
 from image_correction.service_dispatch import (
     AttemptOutcome,
     DispatchChoice,
+    DispatchPolicy,
     EndpointState,
     RetryClass,
     choose_endpoint,
@@ -22,6 +23,7 @@ from image_correction.service_signals import CapacitySnapshot, ReadyReading
 
 NOW = 1_000.0
 TTL = 5.0
+POLL = 2.0
 
 
 def _reading(
@@ -75,10 +77,17 @@ def _endpoint(
 
 
 def _choose(
-    endpoints: list[EndpointState], policy: str = "least_loaded", deadline: float = NOW + 60
+    endpoints: list[EndpointState],
+    policy: DispatchPolicy = "least_loaded",
+    deadline: float = NOW + 60,
 ) -> DispatchChoice:
     return choose_endpoint(
-        endpoints, now=NOW, deadline=deadline, policy=policy, capacity_ttl_seconds=TTL
+        endpoints,
+        now=NOW,
+        deadline=deadline,
+        policy=policy,
+        capacity_poll_seconds=POLL,
+        capacity_ttl_seconds=TTL,
     )
 
 
@@ -86,7 +95,8 @@ def _choose(
 
 
 def test_paid_route_never_resends_after_ambiguous_attempt() -> None:
-    for history in (["ambiguous"], ["refused_before_start", "ambiguous"]):
+    histories: list[list[AttemptOutcome]] = [["ambiguous"], ["refused_before_start", "ambiguous"]]
+    for history in histories:
         assert (
             next_attempt("paid", history, idempotent=False, max_endpoint_attempts=5)
             == "stop_unknown_outcome"
@@ -98,7 +108,12 @@ def test_paid_route_never_resends_after_ambiguous_attempt() -> None:
 
 
 def test_job_submission_resends_only_to_the_same_endpoint() -> None:
-    for history in (["not_sent"], ["ambiguous"], ["refused_before_start", "ambiguous"]):
+    histories: list[list[AttemptOutcome]] = [
+        ["not_sent"],
+        ["ambiguous"],
+        ["refused_before_start", "ambiguous"],
+    ]
+    for history in histories:
         decision = next_attempt(
             "job_submission", history, idempotent=False, max_endpoint_attempts=3
         )
@@ -116,8 +131,22 @@ def test_pure_compute_moves_endpoints_and_needs_idempotence_after_ambiguity() ->
     )
     assert (
         next_attempt("pure_compute", ["ambiguous"], idempotent=True, max_endpoint_attempts=3)
-        == "resend_any_endpoint"
+        == "resend_other_endpoint"
     )
+
+
+def test_idempotent_pure_compute_resends_a_possibly_run_call_at_most_once() -> None:
+    # Review S4 F6 (scaling note section 5): one re-send, on another endpoint; attempts that
+    # did no work (not_sent, refused_before_start) do not use it up.
+    def decide(outcomes: list[AttemptOutcome]) -> str:
+        return next_attempt("pure_compute", outcomes, idempotent=True, max_endpoint_attempts=9)
+
+    assert decide(["not_sent", "ambiguous"]) == "resend_other_endpoint"
+    assert decide(["ambiguous", "refused_before_start"]) == "resend_other_endpoint"
+    assert decide(["ambiguous", "not_sent", "not_sent"]) == "resend_other_endpoint"
+    assert decide(["ambiguous", "ambiguous"]) == "stop_unknown_outcome"
+    assert decide(["ambiguous", "not_sent", "ambiguous"]) == "stop_unknown_outcome"
+    assert decide(["ambiguous", "ambiguous", "completed"]) == "done"
 
 
 def test_service_starting_is_a_wait_not_a_failure() -> None:
@@ -176,7 +205,7 @@ def test_next_attempt_refuses_invalid_input(
         next_attempt(retry_class, outcomes, idempotent=idempotent, max_endpoint_attempts=maximum)
 
 
-_RESENDS = {"resend_any_endpoint", "resend_same_endpoint"}
+_RESENDS = {"resend_any_endpoint", "resend_other_endpoint", "resend_same_endpoint"}
 
 
 @given(
@@ -204,15 +233,23 @@ def test_next_attempt_invariants(
         retry_class, outcomes, idempotent=idempotent, max_endpoint_attempts=maximum
     )
     ambiguous = "ambiguous" in outcomes
+    possibly_run = outcomes.count("ambiguous")
     assert (decision == "done") is completed
     if decision in _RESENDS:
         assert len(outcomes) < maximum
     if retry_class != "pure_compute":
-        assert decision != "resend_any_endpoint"
+        assert decision not in {"resend_any_endpoint", "resend_other_endpoint"}
     if ambiguous and (retry_class == "paid" or (retry_class == "pure_compute" and not idempotent)):
         assert decision not in _RESENDS
     if ambiguous:
         assert decision != "stop_exhausted"
+    # S4 F6: a pure compute call that may have run is re-sent once, never to the same endpoint.
+    if retry_class == "pure_compute" and possibly_run > 1:
+        assert decision not in _RESENDS
+    if retry_class == "pure_compute" and ambiguous:
+        assert decision != "resend_any_endpoint"
+    if decision == "resend_other_endpoint":
+        assert retry_class == "pure_compute" and idempotent and possibly_run == 1
     if not completed and not ambiguous and len(outcomes) < maximum:
         assert decision in _RESENDS
 
@@ -317,33 +354,63 @@ def test_an_endpoint_awaiting_its_in_flight_requests_is_not_past_the_deadline() 
     # probe as soon as its request completes, which may be before the deadline.
     cooling = EndpointState("e_cool", None, None, 2_000.0, 0, 0)
     live = EndpointState("e_live", None, None, 0.0, 1, 0)
-    choice = choose_endpoint(
-        [cooling, live], now=1_000.0, deadline=1_030.0, policy="ordered", capacity_ttl_seconds=TTL
-    )
+    choice = _choose([cooling, live], policy="ordered", deadline=1_030.0)
     assert choice == DispatchChoice(None, 1_030.0, False)
-    alone = choose_endpoint(
-        [cooling], now=1_000.0, deadline=1_030.0, policy="ordered", capacity_ttl_seconds=TTL
-    )
+    alone = _choose([cooling], policy="ordered", deadline=1_030.0)
     assert alone == DispatchChoice(None, 2_000.0, True)
 
 
-def test_a_fresh_refusal_outliving_the_cooldown_blocks_until_expiry() -> None:
-    # Leaving cooldown is not enough when the reading still says "not admitting" then.
-    long_ttl = 30.0
-    starting = _endpoint("a", _reading(state="starting"), age=0.0, cooldown_until=NOW + 7)
+@pytest.mark.parametrize(
+    "reading, sent",
+    [
+        (_reading(limit=1, active=1), 0),  # saturated
+        (_reading(ready=False), 0),  # serving but not ready
+        (_reading(limit=2, active=1), 1),  # its free slot used by a local send
+    ],
+)
+def test_a_fresh_refusal_can_be_replaced_at_the_next_poll(reading: ReadyReading, sent: int) -> None:
+    # Review S4 F2 input: a refusal read at 100 with a 6 s TTL and a 2 s poll; the next poll
+    # at 102 may admit, so a 103 deadline is not yet lost (it gave up until expiry at 106).
+    endpoint = EndpointState("a", reading, 100.0, 0.0, 1, sent)
 
     def choose(deadline: float) -> DispatchChoice:
+        return choose_endpoint(
+            [endpoint],
+            now=100.5,
+            deadline=deadline,
+            policy="least_loaded",
+            capacity_poll_seconds=2.0,
+            capacity_ttl_seconds=6.0,
+        )
+
+    assert choose(103.0) == DispatchChoice(None, 103.0, False)
+    # Usable exactly at the deadline is too late; the poll time is inclusive.
+    assert choose(102.0) == DispatchChoice(None, 106.0, True)
+    assert choose(102.0 + 1e-9) == DispatchChoice(None, 102.0 + 1e-9, False)
+
+
+def test_a_fresh_refusal_outliving_the_cooldown_holds_until_its_poll_or_expiry() -> None:
+    # Leaving cooldown is not enough when the reading still says "not admitting" then; the
+    # earlier of its next poll and its expiry is when that can change.
+    starting = _endpoint("a", _reading(state="starting"), age=0.0, cooldown_until=NOW + 7)
+
+    def choose(deadline: float, poll: float) -> DispatchChoice:
         return choose_endpoint(
             [starting],
             now=NOW,
             deadline=deadline,
             policy="ordered",
-            capacity_ttl_seconds=long_ttl,
+            capacity_poll_seconds=poll,
+            capacity_ttl_seconds=30.0,
         )
 
-    assert choose(NOW + 20) == DispatchChoice(None, NOW + 7, True)
-    assert choose(NOW + 30) == DispatchChoice(None, NOW + 7, True)
-    assert choose(NOW + 31) == DispatchChoice(None, NOW + 7, False)
+    assert choose(NOW + 7, 2.0) == DispatchChoice(None, NOW + 7, True)
+    assert choose(NOW + 8, 2.0) == DispatchChoice(None, NOW + 7, False)
+    assert choose(NOW + 12, 12.0) == DispatchChoice(None, NOW + 7, True)
+    assert choose(NOW + 12.5, 12.0) == DispatchChoice(None, NOW + 7, False)
+    # A poll interval beyond the TTL never waits past the expiry.
+    assert choose(NOW + 30, 40.0) == DispatchChoice(None, NOW + 7, True)
+    assert choose(NOW + 31, 40.0) == DispatchChoice(None, NOW + 7, False)
 
 
 def test_a_wait_is_always_bounded_and_never_zero() -> None:
@@ -367,7 +434,10 @@ def test_all_saturated_waits_and_reports_deadline() -> None:
         NOW - 1.0 + TTL,
         False,
     )
-    late = _choose([full, advised], deadline=NOW + 2)
+    # The saturated reading's next poll is at NOW + 1, so only a deadline at or before it is
+    # lost.
+    assert not _choose([full, advised], deadline=NOW + 1.5).deadline_exceeded
+    late = _choose([full, advised], deadline=NOW + 1)
     assert late.deadline_exceeded
     assert _choose([full], deadline=NOW).deadline_exceeded
 
@@ -378,6 +448,10 @@ def test_all_saturated_waits_and_reports_deadline() -> None:
         {"policy": "random"},
         {"capacity_ttl_seconds": 0.0},
         {"capacity_ttl_seconds": float("inf")},
+        {"capacity_poll_seconds": 0.0},
+        {"capacity_poll_seconds": -1.0},
+        {"capacity_poll_seconds": float("nan")},
+        {"capacity_poll_seconds": float("inf")},
         {"now": float("nan")},
         {"deadline": float("inf")},
     ],
@@ -387,6 +461,7 @@ def test_choose_endpoint_refuses_invalid_arguments(kwargs: dict[str, Any]) -> No
         "now": NOW,
         "deadline": NOW + 1,
         "policy": "least_loaded",
+        "capacity_poll_seconds": POLL,
         "capacity_ttl_seconds": TTL,
     } | kwargs
     with pytest.raises(ValueError):
@@ -504,13 +579,22 @@ def _completed(endpoint: EndpointState) -> EndpointState:
     )
 
 
+def _admitting(endpoint: EndpointState) -> EndpointState:
+    """The same endpoint holding an admitting reading with the same timestamp."""
+    if endpoint.reading is None:
+        return endpoint
+    return EndpointState(
+        endpoint.name, _reading(), endpoint.read_at, endpoint.cooldown_until, endpoint.in_flight, 0
+    )
+
+
 @given(
     endpoints=_endpoints(),
     policy=st.sampled_from(["least_loaded", "ordered"]),
     offset=st.sampled_from([-1.0, 0.0, 1.0, 3.0, 3.5, 4.0, 4.5, 5.0, 6.0, 60.0]),
 )
 def test_choice_matches_brute_force_oracle(
-    endpoints: list[EndpointState], policy: str, offset: float
+    endpoints: list[EndpointState], policy: DispatchPolicy, offset: float
 ) -> None:
     deadline = NOW + offset
     choice = _choose(endpoints, policy=policy, deadline=deadline)
@@ -534,11 +618,19 @@ def test_choice_matches_brute_force_oracle(
     flips = [e.cooldown_until for e in endpoints]
     for e in endpoints:
         if e.read_at is not None:
-            flips += [e.read_at, e.read_at + TTL]
+            flips += [e.read_at, e.read_at + POLL, e.read_at + TTL]
     checkpoints = sorted({NOW, *(at for at in flips if at > NOW)})
     completed = [_completed(e) for e in endpoints]
+    # From its next poll on, a reading may be replaced by one that admits (S4 F2).
+    polled = [_completed(_admitting(e)) for e in endpoints]
     reachable = any(
-        _oracle_pick(completed, policy, at) is not None for at in checkpoints if at < deadline
+        _oracle_pick(completed, policy, at) is not None
+        or any(
+            e.read_at is not None and at >= e.read_at + POLL and _oracle_pick([p], policy, at)
+            for e, p in zip(endpoints, polled, strict=True)
+        )
+        for at in checkpoints
+        if at < deadline
     )
     if reachable:
         expected_retry = min((w for w in wakeups if w < deadline), default=deadline)

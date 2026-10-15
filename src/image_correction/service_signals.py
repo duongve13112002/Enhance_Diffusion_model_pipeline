@@ -104,18 +104,30 @@ class CapacitySnapshot(BaseModel):
 
 
 class HealthBody(_Wire):
-    """Public liveness body; by construction it cannot carry capacity (class 11)."""
+    """Public liveness body; by construction it cannot carry capacity (class 11).
+
+    The scaling note's two bodies: 200 ``{"status": "ok", "service", "protocol_version"}``
+    and 503 ``{"status": "unavailable", "reason"}`` (``service`` and ``protocol_version``
+    optional there). A key that does not apply is read as absent when null and left out
+    when sent (:meth:`wire`).
+    """
 
     status: Literal["ok", "unavailable"]
-    service: StrictStr = Field(min_length=1)
-    protocol_version: Literal["service-signals/1"]
-    reason: StrictStr | None
+    service: StrictStr | None = Field(default=None, min_length=1)
+    protocol_version: Literal["service-signals/1"] | None = None
+    reason: StrictStr | None = Field(default=None, min_length=1)
 
     @model_validator(mode="after")
     def validate_reason(self) -> HealthBody:
+        if self.status == "ok" and (self.service is None or self.protocol_version is None):
+            raise ValueError("an ok body names its service and protocol_version")
         if (self.status == "ok") != (self.reason is None):
             raise ValueError("a reason is given exactly when the service is unavailable")
         return self
+
+    def wire(self) -> dict[str, Any]:
+        """The body as sent: keys that do not apply are left out."""
+        return self.model_dump(exclude_none=True)
 
     @property
     def http_status(self) -> int:

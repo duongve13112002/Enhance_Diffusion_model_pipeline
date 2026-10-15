@@ -4,22 +4,30 @@ The host profile names every GPU of one machine with its board total in bytes. S
 admission checks a set of per-service claims against it before any process starts:
 
 * every claimed GPU is declared by the host;
-* each claim alone fits: ``workers_per_gpu * (budget + reserve)`` on that GPU <= total;
+* each claim alone fits: its need ``workers_per_gpu * (budget + reserve)`` <= total;
 * ``exclusive`` is the only claimant of its GPU;
 * ``time_shared`` and ``budgeted`` members may share a GPU, which is then used either by one
-  ``time_shared`` holder alone or by the whole ``budgeted`` group, so the static check is
-  ``max(largest time_shared need, sum of budgeted needs) <= total``. The runtime ledger
-  (batch B2) enforces the alternation.
+  ``time_shared`` holder alone or by the whole ``budgeted`` group (PM answer Q4; the runtime
+  ledger of batch B2 enforces the alternation). Each of these phases must fit together with
+  what the members outside it keep resident while idle (review S4 F4):
+  ``need(phase members) + idle(every other member) <= total``.
 
-``gpu_vram_budget_bytes`` is the allocator budget of ONE worker process on that GPU (fix
-round 1, review F2): each worker process sets its own allocator fraction ``budget / total``
-and has its own CUDA context, so a member needs ``workers_per_gpu * (budget + reserve)`` and
-members add up (``sum``, PM answer Q3). That is conservative when a service hosts several
-workers in one process: it may refuse a set that would fit, never admit one that cannot.
+Per-worker meaning (fix round 1, review F2): ``gpu_vram_budget_bytes`` and
+``gpu_reserve_bytes`` are the allocator budget and the reserve of ONE worker process on that
+GPU. Each worker process has its own CUDA context and allocator fraction, so a member's need
+is ``workers_per_gpu * (budget + reserve)``, and needs of co-resident members add up (PM
+answer Q3: per-member reserves are summed, never ``max``). That is conservative when a
+service hosts several workers in one process: it may refuse a set that would fit, never
+admit one that cannot. The budget is allocator-level and the reserve is separate (decision
+366(3)): starting one more worker needs ``budget + reserve`` free (:func:`admit_free`).
 
-The budget is allocator-level and the reserve is separate (decision 366(3)): each worker
-process's allocator fraction is ``budget / total``, and starting one more worker needs
-``budget + reserve`` free.
+Idle residency (review S4 F4; the CUDA-context premise is reasoned, a GPU round measures
+it): a member that unloads with ``release_proof: process_exit`` keeps nothing; one that
+unloads to ``allocator_zero`` keeps its processes and so their CUDA contexts, charged as
+``workers_per_gpu * reserve``; a ``warm`` member keeps its model until its idle timeout,
+charged as its full need. Static admission thereby agrees with :func:`admit_free`, which
+sees those bytes as used.
+
 Nothing here touches a GPU, a file or a lock; it is used by later batches only.
 """
 
@@ -39,6 +47,8 @@ HOST_RESOURCES_SCHEMA = "host-resources/1"
 
 # Service kinds a host profile can list (protocol vocabulary, audit section 4).
 HostServiceKind = Literal["sam3", "editor", "vlm", "embedding", "dino", "reranker", "ocr"]
+# What a member keeps on its GPUs while another phase uses them (module docstring).
+IdleResidency = Literal["none", "context", "model"]
 
 
 class _HostModel(BaseModel):
@@ -122,6 +132,7 @@ class GpuBudgetClaim:
     budgets: Mapping[int, int]
     reserve_bytes: int
     workers_per_gpu: int
+    idle_residency: IdleResidency
 
     def __post_init__(self) -> None:
         if not self.member:
@@ -130,6 +141,8 @@ class GpuBudgetClaim:
         # admission rule and be admitted unchecked.
         if self.share not in get_args(ResourceShare):
             raise AdmissionError(f"{self.member}: unknown share {self.share!r}")
+        if self.idle_residency not in get_args(IdleResidency):
+            raise AdmissionError(f"{self.member}: unknown idle residency")
         if type(self.reserve_bytes) is not int or self.reserve_bytes < 0:
             raise AdmissionError(f"{self.member}: reserve must be a non-negative integer")
         if type(self.workers_per_gpu) is not int or self.workers_per_gpu < 1:
@@ -142,23 +155,45 @@ class GpuBudgetClaim:
         """Bytes this member can occupy on ``gpu``: budget plus reserve, per worker process."""
         return self.workers_per_gpu * (self.budgets[gpu] + self.reserve_bytes)
 
+    def idle_bytes(self, gpu: int) -> int:
+        """Bytes this member keeps on ``gpu`` while another phase uses it."""
+        if self.idle_residency == "model":
+            return self.need_bytes(gpu)
+        if self.idle_residency == "context":
+            return self.workers_per_gpu * self.reserve_bytes
+        return 0
+
 
 def claim_from_resources(member: str, resources: ResourceSettings) -> GpuBudgetClaim | None:
     """The GPU claim of one validated resource block; ``None`` for a CPU service."""
     if resources.device == "cpu":
         return None
+    lifecycle = resources.lifecycle
+    idle: IdleResidency
+    if lifecycle.unload == "warm":
+        idle = "model"
+    elif lifecycle.release_proof == "allocator_zero":
+        idle = "context"
+    else:
+        idle = "none"
     return GpuBudgetClaim(
         member=member,
         share=resources.share,
         budgets=dict(resources.gpu_vram_budget_bytes),
         reserve_bytes=resources.gpu_reserve_bytes,
         workers_per_gpu=resources.workers_per_gpu,
+        idle_residency=idle,
     )
 
 
 @dataclass(frozen=True, slots=True)
 class GpuAdmission:
-    """What one admitted GPU carries (for reports and service-info)."""
+    """What one admitted GPU carries (for reports and service-info).
+
+    ``time_shared_peak_bytes`` is the largest ``time_shared`` phase and
+    ``budgeted_sum_bytes`` the ``budgeted`` phase, each including the bytes the members
+    outside that phase keep resident while idle.
+    """
 
     gpu: int
     vram_total_bytes: int
@@ -190,13 +225,27 @@ def admit_static(
         exclusive = [claim.member for claim in on_gpu if claim.share == "exclusive"]
         if exclusive and len(on_gpu) > 1:
             raise AdmissionError(f"GPU {gpu}: exclusive member {exclusive[0]} is not alone")
-        peak = max(
-            (claim.need_bytes(gpu) for claim in on_gpu if claim.share == "time_shared"),
-            default=0,
-        )
-        budgeted = sum(claim.need_bytes(gpu) for claim in on_gpu if claim.share == "budgeted")
-        if budgeted > total:
-            raise AdmissionError(f"GPU {gpu}: co-resident budgeted members exceed its total")
+        # Each phase runs beside what every member outside it keeps resident while idle.
+        idle = sum(claim.idle_bytes(gpu) for claim in on_gpu)
+        peak = 0
+        for claim in on_gpu:
+            if claim.share == "time_shared":
+                phase = claim.need_bytes(gpu) + idle - claim.idle_bytes(gpu)
+                if phase > total:
+                    raise AdmissionError(
+                        f"GPU {gpu}: {claim.member} holding it plus the idle members' resident "
+                        "bytes exceed its total"
+                    )
+                peak = max(peak, phase)
+        group = [claim for claim in on_gpu if claim.share == "budgeted"]
+        budgeted = 0
+        if group:
+            budgeted = idle + sum(claim.need_bytes(gpu) - claim.idle_bytes(gpu) for claim in group)
+            if budgeted > total:
+                raise AdmissionError(
+                    f"GPU {gpu}: co-resident budgeted members exceed its total with the idle "
+                    "members' resident bytes"
+                )
         report[gpu] = GpuAdmission(
             gpu=gpu,
             vram_total_bytes=total,
@@ -218,14 +267,28 @@ def admit_free(budget_bytes: int, reserve_bytes: int, free_bytes: int) -> bool:
     return free_bytes >= budget_bytes + reserve_bytes
 
 
-def allocator_fraction(budget_bytes: int, reserve_bytes: int, vram_total_bytes: int) -> float:
-    """One worker process's ``set_per_process_memory_fraction`` for its own budget (366(3))."""
-    for value in (budget_bytes, reserve_bytes, vram_total_bytes):
+def allocator_fraction(
+    budget_bytes: int,
+    reserve_bytes: int,
+    vram_total_bytes: int,
+    *,
+    device_total_bytes: int | None,
+) -> float:
+    """One worker process's ``set_per_process_memory_fraction`` for its own budget (366(3)).
+
+    PyTorch multiplies the fraction by the device's own total memory (torch 2.14.0
+    ``torch/cuda/memory.py``: "Allowed memory equals total_memory * fraction"), so the base
+    is ``device_total_bytes`` (``torch.cuda.get_device_properties(i).total_memory``) where
+    the caller knows it, and the host profile's ``vram_total_bytes`` otherwise. The budget
+    plus reserve must fit the base used.
+    """
+    base = vram_total_bytes if device_total_bytes is None else device_total_bytes
+    for value in (budget_bytes, reserve_bytes, vram_total_bytes, base):
         if type(value) is not int or value < 0:
             raise AdmissionError("allocator fraction needs non-negative integer byte counts")
-    if budget_bytes < 1 or budget_bytes + reserve_bytes > vram_total_bytes:
+    if budget_bytes < 1 or budget_bytes + reserve_bytes > base:
         raise AdmissionError("budget must be positive and fit with its reserve")
-    return budget_bytes / vram_total_bytes
+    return budget_bytes / base
 
 
 def check_warm_binding(resources: ResourceSettings, warm_pool: object | None) -> None:

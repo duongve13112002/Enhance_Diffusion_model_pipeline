@@ -12,6 +12,7 @@ import gc
 import os
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -23,13 +24,19 @@ from typing import Any, cast
 import pytest
 import yaml
 from pydantic import ValidationError
+from test_correction_runtime import composed_runtime
+from test_generation_jobs_api import build_app as build_generation_app
+from test_generation_jobs_api import limits as generation_api_limits
 
 from image_correction import gpu_lease
 from image_correction import store_instance as instance_module
 from image_correction.claude_call_ledger import ClaudeCallLedger
 from image_correction.config import ConfigurationError, RuntimeSettings, load_runtime_settings
 from image_correction.correction_jobs import CorrectionJobStore
-from image_correction.correction_jobs_api import DurableCorrectionDispatcher
+from image_correction.correction_jobs_api import (
+    DurableCorrectionDispatcher,
+    create_correction_jobs_app,
+)
 from image_correction.gemini_call_ledger import GeminiCallLedger
 from image_correction.generation_jobs import GenerationJobState, GenerationJobStore
 from image_correction.gpu_lease import GpuLeaseManager
@@ -38,6 +45,7 @@ from image_correction.store_instance import (
     INSTANCE_LOCK_SUFFIX,
     ServiceInstanceConflictError,
     StoreLocalityError,
+    ensure_store_instance,
     hold_store_instance,
     require_local_linux_mount,
     require_local_store_directory,
@@ -287,6 +295,190 @@ async def test_correction_recovery_is_refused_while_another_process_serves_the_s
     assert _probe(store.database_path) == "held"
 
 
+def _dispatcher(store: _RecordingStore) -> DurableCorrectionDispatcher:
+    runtime = SimpleNamespace(store=store, settle_recovered_automatic=None, close=_closed)
+    return DurableCorrectionDispatcher(
+        runtime=cast(Any, runtime),
+        planning_factory=cast(Any, None),
+        max_concurrent_jobs=1,
+        max_queue_jobs=1,
+        shutdown_timeout_seconds=5.0,
+    )
+
+
+# --- review S4 F1: a released hold is never trusted again --------------------------------
+
+
+def test_the_lock_is_taken_again_after_the_last_release_in_one_process(tmp_path: Path) -> None:
+    # Review S4 F9 (mutant R1): the last release must drop the registry entry, or a new hold
+    # in this process would reuse a closed descriptor.
+    database = _database(tmp_path)
+    first = hold_store_instance(database)
+    first.release()
+    assert not first.held
+    assert _probe(database) == "held"
+    again = hold_store_instance(database)
+    assert again.held and not first.held
+    assert _probe(database) == "conflict"
+    again.release()
+    assert _probe(database) == "held"
+
+
+def test_ensure_store_instance_keeps_a_valid_hold_and_replaces_a_released_one(
+    tmp_path: Path,
+) -> None:
+    database = _database(tmp_path)
+    hold = ensure_store_instance(None, database)
+    assert ensure_store_instance(hold, database) is hold
+    hold.release()
+    with _holder(database), pytest.raises(ServiceInstanceConflictError):
+        ensure_store_instance(hold, database)
+    renewed = ensure_store_instance(hold, database)
+    assert renewed is not hold and renewed.held
+    renewed.release()
+
+
+@pytest.mark.asyncio
+async def test_a_restarted_generation_service_is_refused_while_another_process_holds_the_store(
+    tmp_path: Path,
+) -> None:
+    # Review S4 F1 input: start, aclose, another process takes the store, start again.
+    store = build_store(tmp_path / "generation")
+    service, _, _ = make_service(tmp_path, store=store, clock=lambda: NOW)
+    assert await service.start() == ()
+    await service.aclose()
+    job, created = store.create_job(
+        actor_id="actor-a",
+        idempotency_key="k",
+        request_sha256="a" * 64,
+        config_sha256="c" * 64,
+        deadline_at=NOW + timedelta(hours=1),
+        now=NOW,
+    )
+    assert created
+    with _holder(store.database_path):
+        with pytest.raises(ServiceInstanceConflictError):
+            await service.start()
+        live = store.get_job(job.job_id)
+        assert live is not None and live.state is GenerationJobState.ACCEPTED
+
+
+@pytest.mark.asyncio
+async def test_a_restarted_correction_dispatcher_is_refused_while_another_process_holds_the_store(
+    tmp_path: Path,
+) -> None:
+    store = _RecordingStore(_database(tmp_path))
+    dispatcher = _dispatcher(store)
+    with pytest.raises(_RecoveryReachedError):
+        await dispatcher.recover()
+    await dispatcher.close()
+    with _holder(store.database_path):
+        with pytest.raises(ServiceInstanceConflictError):
+            await dispatcher.recover()
+        assert store.recoveries == 1
+    # Sibling: a recovery after the close takes the lock again; a second close releases it.
+    with pytest.raises(_RecoveryReachedError):
+        await dispatcher.recover()
+    assert _probe(store.database_path) == "conflict"
+    await dispatcher.close()
+    assert _probe(store.database_path) == "held"
+
+
+def test_a_collection_inside_the_registry_lock_cannot_deadlock(tmp_path: Path) -> None:
+    # Sibling of F1: a dropped hold's finalizer can run on the same thread while the registry
+    # lock is held (a collection during an allocation there); it must re-enter, not block.
+    database = _database(tmp_path)
+    keep = hold_store_instance(database)
+    errors: list[BaseException] = []
+
+    def drop_inside_the_lock() -> None:
+        try:
+            with instance_module._REGISTRY_LOCK:
+                dropped = hold_store_instance(database)
+                del dropped
+                gc.collect()
+        except BaseException as error:  # reported to the test thread
+            errors.append(error)
+
+    worker = threading.Thread(target=drop_inside_the_lock, daemon=True)
+    worker.start()
+    worker.join(timeout=30)
+    assert not worker.is_alive(), "the finalizer deadlocked on the registry lock"
+    assert not errors
+    assert keep.held and _probe(database) == "conflict"
+    keep.release()
+    assert _probe(database) == "held"
+
+
+# --- review S4 F8: a failed startup releases the lock now -------------------------------
+
+
+class _RecoveryFailedError(Exception):
+    """A recovery failure injected by the test (test-only)."""
+
+
+@pytest.mark.asyncio
+async def test_a_failed_generation_startup_releases_the_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = build_store(tmp_path / "generation")
+    service, _, _ = make_service(tmp_path, store=store, clock=lambda: NOW)
+
+    def fail(**_: object) -> None:
+        raise _RecoveryFailedError
+
+    monkeypatch.setattr(store, "recover_interrupted", fail)
+    app = build_generation_app(service)
+    with pytest.raises(_RecoveryFailedError):
+        async with app.router.lifespan_context(app):
+            pass
+    # The service is still referenced, so only a deterministic release frees the store.
+    assert _probe(store.database_path) == "held"
+
+
+@pytest.mark.asyncio
+async def test_a_failed_correction_startup_releases_the_lock(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runtime = composed_runtime(project_tmp)
+
+    def fail(**_: object) -> None:
+        raise _RecoveryFailedError
+
+    monkeypatch.setattr(runtime.store, "recover_interrupted", fail)
+    app = create_correction_jobs_app(
+        runtime=runtime,
+        limits=generation_api_limits(),
+        planning_factory=cast(Any, lambda *_: None),
+        review_resolver=lambda *_: None,
+        review_importer=lambda *_: ("unused", False),
+        authorize_request=lambda _request: "actor-a",
+    )
+    with pytest.raises(_RecoveryFailedError):
+        async with app.router.lifespan_context(app):
+            pass
+    assert _probe(runtime.store.database_path) == "held"
+
+
+@pytest.mark.asyncio
+async def test_a_failed_stage_close_still_releases_the_generation_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Both services release after their drain even when a later close fails (S4 F8).
+    store = build_store(tmp_path / "generation")
+    service, stages, _ = make_service(tmp_path, store=store, clock=lambda: NOW)
+
+    async def fail() -> None:
+        raise _RecoveryFailedError
+
+    monkeypatch.setattr(stages, "aclose", fail)
+    await service.start()
+    assert _probe(store.database_path) == "conflict"
+    with pytest.raises(_RecoveryFailedError):
+        await service.aclose()
+    assert _probe(store.database_path) == "held"
+
+
 # --- class 12: the store directory must be local ------------------------------------------
 
 MOUNTINFO = "\n".join(
@@ -306,6 +498,48 @@ def test_every_network_filesystem_is_refused_for_a_store(
     with pytest.raises(StoreLocalityError, match=f"local filesystem, not {kind}"):
         require_local_linux_mount("/srv/project/runs/correction")
     require_local_linux_mount("/srv/project/.tmp/correction")
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        # Review S4 F3: FUSE, virtual and unknown types were admitted by the denylist.
+        "fuse.rclone",
+        "fuse.s3fs",
+        "fuse.juicefs",
+        "fuse.ceph-fuse",
+        "fuse.gcsfuse",
+        "fuse.sshfs",
+        "fuse",
+        "fuseblk",
+        "virtiofs",
+        "9p",
+        "vboxsf",
+        "lustre",
+        "made-up-fs",
+        "EXT4",
+        "ext4.x",
+    ],
+)
+def test_a_store_on_any_type_outside_the_local_allowlist_is_refused(
+    monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    monkeypatch.setattr(gpu_lease, "_read_mountinfo", lambda: MOUNTINFO.format(kind=kind))
+    with pytest.raises(StoreLocalityError, match="local filesystem, not "):
+        require_local_linux_mount("/srv/project/runs/correction")
+
+
+@pytest.mark.parametrize("kind", sorted(instance_module._LOCAL_LINUX_FILESYSTEMS))
+def test_every_allowlisted_local_type_is_admitted(
+    monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    monkeypatch.setattr(gpu_lease, "_read_mountinfo", lambda: MOUNTINFO.format(kind=kind))
+    require_local_linux_mount("/srv/project/runs/correction")
+
+
+def test_the_local_allowlist_shares_no_type_with_the_network_list() -> None:
+    assert not instance_module._LOCAL_LINUX_FILESYSTEMS & gpu_lease._NETWORK_FILESYSTEMS
+    assert not any(kind.startswith("fuse") for kind in instance_module._LOCAL_LINUX_FILESYSTEMS)
 
 
 @pytest.mark.parametrize("failure", ["unreadable", "malformed", "empty"])
@@ -329,6 +563,10 @@ def test_unverifiable_linux_store_locality_fails_closed(
         "\\\\?\\UNC\\server\\share\\runs",
         "\\\\?\\unc\\server\\share\\runs",
         "//server/share/runs",
+        # Gemini review case B: mixed separators after the prefix are still a share.
+        "\\\\?\\UNC/server/share/runs",
+        "//?/UNC/server/share/runs",
+        "\\\\.\\UNC\\server\\share\\runs",
     ],
 )
 def test_windows_network_share_is_refused_without_a_volume_lookup(
@@ -357,8 +595,11 @@ def test_windows_store_volume_must_be_local(
 
     monkeypatch.setattr(instance_module, "windows_drive_type", lookup)
     if local:
+        # Gemini review case A: the "\\?\" prefix reaches the Win32 call, which needs it
+        # for a path longer than MAX_PATH.
         require_local_windows_volume("\\\\?\\D:\\project\\runs")
-        assert seen == ["D:\\project\\runs"]
+        require_local_windows_volume("D:/project/runs")
+        assert seen == ["\\\\?\\D:\\project\\runs", "D:\\project\\runs"]
         return
     with pytest.raises(StoreLocalityError, match="local volume"):
         require_local_windows_volume("D:\\project\\runs")
@@ -377,6 +618,50 @@ def test_windows_volume_lookup_failure_fails_closed(monkeypatch: pytest.MonkeyPa
 def test_the_real_windows_volume_of_a_test_store_is_local(tmp_path: Path) -> None:
     assert instance_module.windows_drive_type(str(tmp_path)) in {2, 3, 6}
     require_local_store_directory(tmp_path)
+    # Case A: a long path is only reachable with the prefix, which must survive the check.
+    top = Path("\\\\?\\" + str(tmp_path)) / ("d" * 120)
+    deep = top / ("e" * 120) / ("f" * 120)
+    os.makedirs(deep)
+    try:
+        assert len(str(deep)) > 260
+        assert instance_module.windows_drive_type(str(deep)) in {2, 3, 6}
+        require_local_windows_volume(str(deep))
+    finally:
+        # Removed here: a cleanup without the prefix may not reach a path this long.
+        for level in (deep, deep.parent, top):
+            os.rmdir(level)
+
+
+def test_the_lock_sits_next_to_the_resolved_database_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Gemini review P1: a symlinked database file locks where the data lives, so both of
+    # its names exclude each other.
+    data = _database(tmp_path)
+    data.write_bytes(b"")
+    links = tmp_path / "links"
+    links.mkdir()
+    alias = links / "alias.sqlite3"
+    try:
+        alias.symlink_to(data)
+    except OSError as error:
+        if getattr(error, "winerror", None) != 1314:  # no symlink privilege on Windows
+            raise
+        resolve = Path.resolve
+
+        def resolved(path: Path, strict: bool = False) -> Path:
+            return data if path == alias else resolve(path, strict=strict)
+
+        monkeypatch.setattr(Path, "resolve", resolved)
+    hold = hold_store_instance(alias)
+    try:
+        assert (data.parent / f"{data.name}{INSTANCE_LOCK_SUFFIX}").is_file()
+        assert not (links / f"alias.sqlite3{INSTANCE_LOCK_SUFFIX}").exists()
+        second = hold_store_instance(data)  # the same process lock, shared
+        second.release()
+        assert hold.held
+    finally:
+        hold.release()
 
 
 def test_an_unsupported_platform_cannot_prove_locality(monkeypatch: pytest.MonkeyPatch) -> None:

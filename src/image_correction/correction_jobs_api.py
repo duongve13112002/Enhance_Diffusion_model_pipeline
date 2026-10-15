@@ -54,7 +54,7 @@ from image_correction.correction_runtime import (
 from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded, require_json_depth
 from image_correction.reference_bundles import FrozenReferenceBundle
 from image_correction.resources import run_non_abandonable_thread, wait_non_abandonable_task
-from image_correction.store_instance import StoreInstanceHold, hold_store_instance
+from image_correction.store_instance import StoreInstanceHold, ensure_store_instance
 from image_correction.support_preview import SupportPreviewError
 
 _LOGGER = logging.getLogger(__name__)
@@ -486,10 +486,12 @@ class DurableCorrectionDispatcher:
         """Pause ambiguous work and resume only integrity-checked queued jobs."""
 
         async with self._lock:
-            if self._instance is None:
-                # S4: one process per local store; a second process is refused here, before
-                # its recovery could fail the first one's live jobs (held until close).
-                self._instance = hold_store_instance(self._runtime.store.database_path)
+            # S4: one process per local store; a second process is refused here, before its
+            # recovery could fail the first one's live jobs (held until close). A hold
+            # released by an earlier close is taken again, never trusted.
+            self._instance = ensure_store_instance(
+                self._instance, self._runtime.store.database_path
+            )
             try:
                 await run_non_abandonable_thread(
                     lambda: self._runtime.store.recover_interrupted(
@@ -576,7 +578,13 @@ class DurableCorrectionDispatcher:
                 self._close_owned(),
                 name="correction-dispatcher-close",
             )
-        await wait_non_abandonable_task(self._close_task)
+        try:
+            await wait_non_abandonable_task(self._close_task)
+        finally:
+            # A recovery after an earlier close took the lock again (review S4 F1); the
+            # drain has ended, so that hold is released here too.
+            if self._close_task.done() and self._instance is not None:
+                self._instance.release()
 
     async def _settle_resting_automatic_locked(self, *, allow_work: bool = True) -> None:
         """Settle every resting automatic job, one bounded store batch at a time.
@@ -862,7 +870,13 @@ def create_correction_jobs_app(
             retained = await run_non_abandonable_thread(runtime.store.auto_reference_purge_targets)
             if retained:
                 raise ValueError("retained automatic references require a retention interval")
-        await dispatcher.recover()
+        try:
+            await dispatcher.recover()
+        except BaseException:
+            # A refused or failed startup stops what recovery started and releases the
+            # store's instance lock now, not at garbage collection (review S4 F8).
+            await dispatcher.close()
+            raise
         stop_retention = asyncio.Event()
         retention_task = (
             asyncio.create_task(

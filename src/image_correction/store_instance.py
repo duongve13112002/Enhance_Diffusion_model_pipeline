@@ -11,10 +11,15 @@ jobs as "interrupted".
   crash never strands a store. The file is never deleted (deleting it would let a second
   process lock a new file while the first still holds the old one).
 * The lock belongs to the process: holders in one process (a service restarted in-process,
-  tests) share one OS lock through a reference count, and the last release unlocks it.
-* The store directory must be on a local filesystem: ``flock`` on network or cluster
+  tests) share one OS lock through a reference count, and the last release unlocks it. A
+  released hold stays released: an owner that recovers again must take a new hold
+  (:func:`ensure_store_instance`), never trust the old object.
+* The lock sits next to the database's resolved path, so a symlinked database path locks
+  (and is checked) where the data really is. Hard-link aliases cannot be detected.
+* The store directory must be on a local filesystem: ``flock`` on network, cluster or FUSE
   filesystems is emulated, client-local or incoherent, and a Windows share gives no
-  host-wide exclusion either. Locality that cannot be verified is refused (fail closed).
+  host-wide exclusion either. Only known local types pass; everything else, and locality
+  that cannot be verified, is refused (fail closed).
 """
 
 from __future__ import annotations
@@ -35,6 +40,15 @@ INSTANCE_LOCK_SUFFIX = ".instance.lock"
 _LOCAL_DRIVE_TYPES = frozenset({2, 3, 6})
 # Protocol-bound: Win32 ``MAX_PATH``, the smallest volume-path buffer ever passed.
 _WINDOWS_MAX_PATH = 260
+# Safety-bound allowlist (review S4 F3): Linux filesystem types whose ``flock`` is the
+# kernel's own lock on a single host's disk or memory. The names are the fstype field of
+# ``/proc/self/mountinfo`` (proc_pid_mountinfo(5): ``type[.subtype]``), i.e. the
+# ``file_system_type.name`` each driver registers. Every other type is refused by name:
+# network and cluster filesystems, every FUSE type (``fuse.*``, ``fuseblk``: rclone, s3fs,
+# juicefs, ceph-fuse, gcsfuse grant the lock per client), virtiofs, 9p and unknown types.
+_LOCAL_LINUX_FILESYSTEMS = frozenset(
+    {"btrfs", "ext2", "ext3", "ext4", "f2fs", "overlay", "tmpfs", "xfs", "zfs"}
+)
 
 
 class ServiceInstanceConflictError(RuntimeError):
@@ -51,7 +65,9 @@ class _Held:
     holders: int
 
 
-_REGISTRY_LOCK = threading.Lock()
+# Re-entrant: a garbage collection inside a locked section can run a dropped hold's
+# finalizer (``_release``) on the same thread, which would deadlock a plain lock.
+_REGISTRY_LOCK = threading.RLock()
 _HELD: dict[str, _Held] = {}
 
 
@@ -59,15 +75,30 @@ class StoreInstanceHold:
     """One holder's share of the process's store lock; ``release`` is idempotent."""
 
     def __init__(self, key: str) -> None:
+        self._key = key
         # Released at garbage collection too, so a dropped holder never pins the lock.
         self._finalizer = weakref.finalize(self, _release, key)
 
     @property
     def held(self) -> bool:
-        return self._finalizer.alive
+        """Whether this hold still keeps the process's lock (false once released)."""
+        with _REGISTRY_LOCK:
+            return self._finalizer.alive and self._key in _HELD
 
     def release(self) -> None:
         self._finalizer()
+
+
+def ensure_store_instance(hold: StoreInstanceHold | None, database_path: Path) -> StoreInstanceHold:
+    """Return ``hold`` while it still holds the lock, else take the lock again.
+
+    Every recovery calls this first: an owner keeps its released hold after a close, so a
+    hold that is merely present proves nothing (review S4 F1).
+    """
+
+    if hold is not None and hold.held:
+        return hold
+    return hold_store_instance(database_path)
 
 
 def hold_store_instance(database_path: Path) -> StoreInstanceHold:
@@ -77,21 +108,29 @@ def hold_store_instance(database_path: Path) -> StoreInstanceHold:
     :class:`StoreLocalityError` when the store directory is not verifiably local.
     """
 
-    path = Path(database_path)
-    directory = path.parent.resolve(strict=True)
+    # The database path itself is resolved (a final symlink included), so every alias of
+    # one store locks one file, and locality is checked where the data lives.
+    resolved = Path(database_path).resolve(strict=False)
+    directory = resolved.parent.resolve(strict=True)
     require_local_store_directory(directory)
-    lock_path = directory / f"{path.name}{INSTANCE_LOCK_SUFFIX}"
+    lock_path = directory / f"{resolved.name}{INSTANCE_LOCK_SUFFIX}"
     key = os.path.normcase(os.fspath(lock_path))
     with _REGISTRY_LOCK:
         held = _HELD.get(key)
         if held is None:
             held = _Held(_lock_instance_file(lock_path), 0)
             _HELD[key] = held
-        elif not gpu_lease._same_file(held.descriptor, lock_path):
-            # The file was replaced under a held lock: another process may lock the new one.
-            raise ServiceInstanceConflictError("store instance lock file was replaced")
+        # Counted before anything below allocates: a collection that runs a dropped
+        # holder's finalizer here can never drop the last share under this new one.
         held.holders += 1
-        return StoreInstanceHold(key)
+        try:
+            if not gpu_lease._same_file(held.descriptor, lock_path):
+                # Replaced under a held lock: another process may lock the new file.
+                raise ServiceInstanceConflictError("store instance lock file was replaced")
+            return StoreInstanceHold(key)
+        except BaseException:
+            _release(key)
+            raise
 
 
 def _lock_instance_file(lock_path: Path) -> int:
@@ -137,7 +176,7 @@ def require_local_store_directory(directory: Path) -> None:
 
 
 def require_local_linux_mount(target: str) -> None:
-    """Refuse a Linux store directory on a known network or cluster filesystem."""
+    """Admit a Linux store directory only on a known local filesystem type (allowlist)."""
 
     try:
         kind = gpu_lease.mount_filesystem_type(target, gpu_lease._read_mountinfo())
@@ -145,22 +184,23 @@ def require_local_linux_mount(target: str) -> None:
         raise StoreLocalityError(
             "store directory filesystem cannot be verified as local"
         ) from error
-    if kind in gpu_lease._NETWORK_FILESYSTEMS:
+    if kind not in _LOCAL_LINUX_FILESYSTEMS:
         raise StoreLocalityError(
             f"store directory must be on a local filesystem, not {kind}: its lock there "
-            "does not exclude a second process"
+            "is not known to exclude a second process"
         )
 
 
 def require_local_windows_volume(target: str) -> None:
     """Refuse a UNC path and any volume Windows does not report as local."""
 
-    text = target
+    # Separators are normalised for the checks and the lookup (a "\\?\UNC/..." form is a
+    # share too); a "\\?\" prefix is kept, because a path longer than MAX_PATH needs it.
+    text = target.replace("/", "\\")
     if text.startswith("\\\\?\\"):
-        text = text[4:]
-        if text[:4].upper() == "UNC\\":
+        if text[4:].split("\\", 1)[0].upper() == "UNC":
             raise StoreLocalityError("store directory must not be on a network share")
-    if text.startswith(("\\\\", "//")):
+    elif text.startswith("\\\\"):
         raise StoreLocalityError("store directory must not be on a network share")
     try:
         drive_type = windows_drive_type(text)

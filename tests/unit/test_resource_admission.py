@@ -70,8 +70,15 @@ def _host(**overrides: Any) -> dict[str, Any]:
     return value
 
 
-def _claim(member: str, share: str, budgets: dict[int, int], reserve: int = 0, workers: int = 1):
-    return GpuBudgetClaim(member, share, budgets, reserve, workers)
+def _claim(
+    member: str,
+    share: str,
+    budgets: dict[int, int],
+    reserve: int = 0,
+    workers: int = 1,
+    idle: str = "none",
+) -> GpuBudgetClaim:
+    return GpuBudgetClaim(member, share, budgets, reserve, workers, idle)  # type: ignore[arg-type]
 
 
 # --- resource block shape (classes 22, 24, 26) -------------------------------------------
@@ -258,7 +265,9 @@ def test_static_admission_free_admission_and_allocator_fraction_agree(
     free = total * GIB
     started = 0
     while started < workers and admit_free(budget * GIB, reserve * GIB, free):
-        fraction = allocator_fraction(budget * GIB, reserve * GIB, total * GIB)
+        fraction = allocator_fraction(
+            budget * GIB, reserve * GIB, total * GIB, device_total_bytes=None
+        )
         free -= round(fraction * total * GIB) + reserve * GIB
         started += 1
     try:
@@ -267,6 +276,98 @@ def test_static_admission_free_admission_and_allocator_fraction_agree(
         assert started < workers
     else:
         assert started == workers and free >= 0
+
+
+@given(
+    budget=st.integers(1, 8),
+    reserve=st.integers(0, 3),
+    idle_reserve=st.integers(0, 3),
+    idle_workers=st.integers(1, 3),
+    proof=st.sampled_from(["allocator_zero", "process_exit"]),
+    total=st.integers(1, 30),
+)
+def test_static_admission_agrees_with_free_memory_beside_idle_members(
+    budget: int, reserve: int, idle_reserve: int, idle_workers: int, proof: str, total: int
+) -> None:
+    # Review S4 F4: after an idle time_shared member has served once, its processes keep
+    # their CUDA contexts (allocator_zero) or are gone (process_exit). The holder's start is
+    # then checked against what is really free; static admission must give the same answer.
+    holder = ResourceSettings.model_validate(
+        _resources(gpu_vram_budget_bytes={0: budget * GIB}, gpu_reserve_bytes=reserve * GIB)
+    )
+    other = ResourceSettings.model_validate(
+        _resources(
+            gpu_vram_budget_bytes={0: GIB},
+            gpu_reserve_bytes=idle_reserve * GIB,
+            workers_per_gpu=idle_workers,
+            lifecycle=_lifecycle("on_drain", None, proof),
+        )
+    )
+    claims = [claim_from_resources("holder", holder), claim_from_resources("other", other)]
+    resident = idle_workers * idle_reserve * GIB if proof == "allocator_zero" else 0
+    holder_starts = admit_free(budget * GIB, reserve * GIB, max(0, total * GIB - resident))
+    # The holder is allocator_zero too: its context stays while the other member serves.
+    free = max(0, (total - reserve) * GIB)
+    other_starts = True
+    for _ in range(idle_workers):
+        other_starts = other_starts and admit_free(GIB, idle_reserve * GIB, free)
+        free = max(0, free - (1 + idle_reserve) * GIB)
+    try:
+        admit_static({0: total * GIB}, [claim for claim in claims if claim is not None])
+    except AdmissionError:
+        assert not (holder_starts and other_starts)
+    else:
+        assert holder_starts and other_starts
+
+
+def _time_shared(budget: int, reserve: int, unload: str, proof: str) -> ResourceSettings:
+    idle = 600 if unload == "warm" else None
+    return ResourceSettings.model_validate(
+        _resources(
+            gpu_vram_budget_bytes={0: budget * GIB},
+            gpu_reserve_bytes=reserve * GIB,
+            lifecycle=_lifecycle(unload, idle, proof),
+        )
+    )
+
+
+def test_time_shared_admission_counts_idle_members_cuda_contexts() -> None:
+    # Review S4 F4 input: each member fits alone, but the other's context stays resident
+    # under allocator_zero, so a (7 + 1) GiB phase beside a 1 GiB context needs 9 GiB.
+    a = claim_from_resources("a", _time_shared(7, 1, "on_drain", "allocator_zero"))
+    b = claim_from_resources("b", _time_shared(6, 1, "on_drain", "allocator_zero"))
+    assert a is not None and b is not None
+    with pytest.raises(AdmissionError, match="a holding it plus the idle members"):
+        admit_static({0: 8 * GIB}, [a, b])
+    assert admit_static({0: 9 * GIB}, [a, b])[0].time_shared_peak_bytes == 9 * GIB
+    # process_exit leaves nothing behind, so the same budgets fit 8 GiB.
+    gone_a = claim_from_resources("a", _time_shared(7, 1, "on_drain", "process_exit"))
+    gone_b = claim_from_resources("b", _time_shared(6, 1, "on_drain", "process_exit"))
+    assert gone_a is not None and gone_b is not None
+    assert admit_static({0: 8 * GIB}, [gone_a, gone_b])[0].time_shared_peak_bytes == 8 * GIB
+
+
+def test_idle_residency_follows_lifecycle_and_warm_keeps_the_whole_need() -> None:
+    warm = claim_from_resources("w", _time_shared(3, 1, "warm", "allocator_zero"))
+    context = claim_from_resources("c", _time_shared(3, 1, "on_drain", "allocator_zero"))
+    gone = claim_from_resources("g", _time_shared(3, 1, "on_drain", "process_exit"))
+    assert warm is not None and context is not None and gone is not None
+    assert [claim.idle_residency for claim in (warm, context, gone)] == ["model", "context", "none"]
+    assert [claim.idle_bytes(0) for claim in (warm, context, gone)] == [4 * GIB, GIB, 0]
+    # A warm member keeps its model: the other's (3 + 1) GiB phase needs 8 GiB beside it.
+    with pytest.raises(AdmissionError, match="holding it plus the idle members"):
+        admit_static({0: 8 * GIB - 1}, [warm, gone])
+    assert admit_static({0: 8 * GIB}, [warm, gone])[0].time_shared_peak_bytes == 8 * GIB
+
+
+def test_budgeted_phase_counts_idle_time_shared_contexts() -> None:
+    # The budgeted group runs while a time_shared member is idle with its context resident.
+    editor = _claim("editor", "time_shared", {0: 2 * GIB}, reserve=GIB, idle="context")
+    dino = _claim("dino", "budgeted", {0: 5 * GIB}, reserve=GIB, idle="context")
+    with pytest.raises(AdmissionError, match="co-resident budgeted members"):
+        admit_static({0: 7 * GIB - 1}, [editor, dino])
+    report = admit_static({0: 7 * GIB}, [editor, dino])[0]
+    assert (report.time_shared_peak_bytes, report.budgeted_sum_bytes) == (4 * GIB, 7 * GIB)
 
 
 def test_exclusive_member_must_be_alone() -> None:
@@ -308,17 +409,20 @@ def test_admit_static_refusals(
 @pytest.mark.parametrize(
     "args",
     [
-        ("", "budgeted", {0: 1}, 0, 1),
-        ("a", "budgeted", {0: 1}, -1, 1),
-        ("a", "budgeted", {0: 1}, True, 1),
-        ("a", "budgeted", {0: 1}, 0, 0),
-        ("a", "budgeted", {0: 0}, 0, 1),
-        ("a", "budgeted", {0: 1.0}, 0, 1),
-        ("a", "budgeted", {-1: 1}, 0, 1),
+        ("", "budgeted", {0: 1}, 0, 1, "none"),
+        ("a", "budgeted", {0: 1}, -1, 1, "none"),
+        ("a", "budgeted", {0: 1}, True, 1, "none"),
+        ("a", "budgeted", {0: 1}, 0, 0, "none"),
+        ("a", "budgeted", {0: 0}, 0, 1, "none"),
+        ("a", "budgeted", {0: 1.0}, 0, 1, "none"),
+        ("a", "budgeted", {-1: 1}, 0, 1, "none"),
         # Review F4: an unknown share matched no admission rule and was admitted unchecked.
-        ("a", "dedicated", {0: 1}, 0, 1),
-        ("a", "Budgeted", {0: 1}, 0, 1),
-        ("a", None, {0: 1}, 0, 1),
+        ("a", "dedicated", {0: 1}, 0, 1, "none"),
+        ("a", "Budgeted", {0: 1}, 0, 1, "none"),
+        ("a", None, {0: 1}, 0, 1, "none"),
+        # Same class for the idle residency (S4 F4): an unknown one would count zero bytes.
+        ("a", "budgeted", {0: 1}, 0, 1, "weights"),
+        ("a", "budgeted", {0: 1}, 0, 1, None),
     ],
 )
 def test_gpu_budget_claim_refusals(args: tuple[Any, ...]) -> None:
@@ -367,11 +471,25 @@ def test_admit_free_refusals(args: tuple[Any, ...]) -> None:
 
 def test_allocator_fraction_is_budget_over_total_not_minus_reserve() -> None:
     # Decision 366(3): the budget is allocator-level; the reserve is outside it.
-    assert allocator_fraction(6 * GIB, GIB, 8 * GIB) == 0.75
+    assert allocator_fraction(6 * GIB, GIB, 8 * GIB, device_total_bytes=None) == 0.75
     with pytest.raises(AdmissionError):
-        allocator_fraction(7 * GIB, 2 * GIB, 8 * GIB)
+        allocator_fraction(7 * GIB, 2 * GIB, 8 * GIB, device_total_bytes=None)
     with pytest.raises(AdmissionError):
-        allocator_fraction(0, 0, 8 * GIB)
+        allocator_fraction(0, 0, 8 * GIB, device_total_bytes=None)
+
+
+def test_allocator_fraction_uses_the_device_total_where_known() -> None:
+    # Review S4 F10: PyTorch multiplies the fraction by the device's own total, so a profile
+    # total below the board's would let the worker allocate more than its budget.
+    device = 8_585_216_000  # an illustrative board total, below 8 GiB
+    fraction = allocator_fraction(6 * GIB, GIB, 8 * GIB, device_total_bytes=device)
+    assert fraction == 6 * GIB / device
+    assert round(fraction * device) == 6 * GIB
+    with pytest.raises(AdmissionError):
+        allocator_fraction(6 * GIB, 2 * GIB, 8 * GIB, device_total_bytes=device)
+    for bad in (0, -1, True, 8.0 * GIB):
+        with pytest.raises(AdmissionError):
+            allocator_fraction(GIB, 0, 8 * GIB, device_total_bytes=bad)  # type: ignore[arg-type]
 
 
 # --- warm binding (Q5) --------------------------------------------------------------------
@@ -407,13 +525,28 @@ def _oracle_admits(totals: dict[int, int], claims: list[GpuBudgetClaim]) -> bool
         scenarios = [[claim] for claim in on_gpu if claim.share != "budgeted"]
         scenarios.append([claim for claim in on_gpu if claim.share == "budgeted"])
         for scenario in scenarios:
-            # Every worker process holds its own budget and its own reserve.
+            # Every worker process holds its own budget and its own reserve; each process of
+            # a member outside the scenario keeps what its idle residency leaves behind.
             processes = [
                 c.budgets[gpu] + c.reserve_bytes for c in scenario for _ in range(c.workers_per_gpu)
+            ]
+            inside = {c.member for c in scenario}
+            processes += [
+                _left_behind(c, gpu)
+                for c in on_gpu
+                if c.member not in inside
+                for _ in range(c.workers_per_gpu)
             ]
             if sum(processes) > totals[gpu]:
                 return False
     return True
+
+
+def _left_behind(claim: GpuBudgetClaim, gpu: int) -> int:
+    """Bytes one idle worker process of ``claim`` keeps on ``gpu``."""
+    if claim.idle_residency == "model":
+        return claim.budgets[gpu] + claim.reserve_bytes
+    return claim.reserve_bytes if claim.idle_residency == "context" else 0
 
 
 _claims = st.lists(
@@ -424,6 +557,7 @@ _claims = st.lists(
         budgets=st.dictionaries(st.integers(0, 3), st.integers(1, 20), min_size=1, max_size=3),
         reserve=st.integers(0, 4),
         workers=st.integers(1, 3),
+        idle=st.sampled_from(["none", "context", "model"]),
     ),
     max_size=5,
 )

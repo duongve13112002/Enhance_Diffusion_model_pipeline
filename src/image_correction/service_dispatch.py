@@ -5,7 +5,9 @@ it may only mark a ``pure_compute`` call ``idempotent``.
 
 * ``pure_compute`` (embedding, DINO, OCR, SAM, VLM chat, local editor): may move to any
   endpoint after ``not_sent`` or ``refused_before_start``; after an ``ambiguous`` attempt only
-  when the call is ``idempotent``.
+  when the call is ``idempotent``, and then at most once, on an endpoint other than the
+  ambiguous one (scaling note section 5). An attempt that is ``not_sent`` or
+  ``refused_before_start`` did no work and does not use up that one re-send.
 * ``job_submission`` (``Idempotency-Key`` routes): re-sent only to the same endpoint, because
   the idempotency store is local to it (class 9).
 * ``paid`` (paid or irreversible: Gemini, Claude, third-party Images Edit): never re-sent after
@@ -19,7 +21,9 @@ preferred; an endpoint without a fresh reading (never read, expired, or invalida
 429/503) is used only when no fresh candidate exists and only with nothing in flight, which
 is also the slow start after a cooldown (classes 13 and 15). ``Retry-After`` advice is never
 shortened; when no endpoint can become usable before the deadline the choice says so
-(class 14), and an endpoint awaiting its in-flight requests always can.
+(class 14). An endpoint awaiting its in-flight requests always can, and a fresh reading that
+does not admit can be replaced by an admitting one at its next poll
+(``capacity_poll_seconds`` after it was taken), not only at its expiry.
 """
 
 from __future__ import annotations
@@ -37,6 +41,8 @@ AttemptOutcome = Literal["not_sent", "refused_before_start", "ambiguous", "compl
 RetryDecision = Literal[
     "done",
     "resend_any_endpoint",
+    # Any endpoint except the one whose attempt was ambiguous; none left = unknown outcome.
+    "resend_other_endpoint",
     "resend_same_endpoint",
     "stop_unknown_outcome",
     "stop_exhausted",
@@ -73,13 +79,15 @@ def next_attempt(
         raise ValueError("more attempts were made than allowed")
     if outcomes[-1] == "completed":
         return "done"
-    ambiguous = "ambiguous" in outcomes
+    ambiguous = outcomes.count("ambiguous")
     if ambiguous and (retry_class == "paid" or (retry_class == "pure_compute" and not idempotent)):
         return "stop_unknown_outcome"
+    if retry_class == "pure_compute" and ambiguous > 1:
+        return "stop_unknown_outcome"  # the one idempotent re-send may have run too
     if len(outcomes) >= max_endpoint_attempts:
         return "stop_unknown_outcome" if ambiguous else "stop_exhausted"
     if retry_class == "pure_compute":
-        return "resend_any_endpoint"
+        return "resend_other_endpoint" if ambiguous else "resend_any_endpoint"
     return "resend_same_endpoint"
 
 
@@ -159,9 +167,10 @@ class DispatchChoice:
 
     * ``endpoint`` set: send the attempt there now.
     * ``deadline_exceeded``: give up; no endpoint can become usable before the deadline.
-    * Otherwise ``retry_at`` is always set, ``now < retry_at <= deadline``: wait until then
-      or until a request in flight to an eligible endpoint completes, whichever is first,
-      and choose again. The wait is bounded by the deadline and never zero (no busy loop).
+    * Otherwise ``retry_at`` is always set, ``now < retry_at <= deadline``: wait until then,
+      until a request in flight to an eligible endpoint completes, or until a new ``/ready``
+      reading arrives, whichever is first, and choose again. The wait is bounded by the
+      deadline and never zero (no busy loop).
     """
 
     endpoint: str | None
@@ -175,13 +184,15 @@ def choose_endpoint(
     now: float,
     deadline: float,
     policy: DispatchPolicy,
+    capacity_poll_seconds: float,
     capacity_ttl_seconds: float,
 ) -> DispatchChoice:
     """Choose an endpoint for a new attempt; never one cooling down or known not to admit."""
     if policy not in _POLICIES:
         raise ValueError("unknown dispatch policy")
-    if not (math.isfinite(capacity_ttl_seconds) and capacity_ttl_seconds > 0.0):
-        raise ValueError("capacity_ttl_seconds must be a positive finite number")
+    for value in (capacity_poll_seconds, capacity_ttl_seconds):
+        if not (math.isfinite(value) and value > 0.0):
+            raise ValueError("capacity_poll_seconds and capacity_ttl_seconds must be positive")
     if not (math.isfinite(now) and math.isfinite(deadline)):
         raise ValueError("now and deadline must be finite")
     names = [endpoint.name for endpoint in endpoints]
@@ -211,21 +222,24 @@ def choose_endpoint(
         elif endpoint.read_at is not None and endpoint.is_fresh(now, ttl):
             changes.append(endpoint.read_at + ttl)
     in_time = [change for change in changes if change < deadline]
-    if min(_usable_from(endpoint, now, ttl) for endpoint in endpoints) < deadline:
+    poll = capacity_poll_seconds
+    if min(_usable_from(endpoint, now, poll, ttl) for endpoint in endpoints) < deadline:
         return DispatchChoice(None, min(in_time, default=deadline), False)
     return DispatchChoice(None, min(changes, default=None), True)
 
 
-def _usable_from(endpoint: EndpointState, now: float, ttl: float) -> float:
+def _usable_from(endpoint: EndpointState, now: float, poll: float, ttl: float) -> float:
     """Earliest time ``endpoint`` can be chosen, assuming its requests in flight complete.
 
     Completion times are unpredictable, so an endpoint waiting only on them counts as usable
-    once it leaves cooldown; a fresh reading that does not admit blocks it until expiry.
+    once it leaves cooldown. A fresh reading that does not admit (saturated, not ready, its
+    free slots used by local sends) holds until the next poll can replace it, or until it
+    expires if that is sooner; a poll already due may answer at any moment.
     """
     start = max(now, endpoint.cooldown_until)
     read_at = endpoint.read_at
     if read_at is not None and endpoint.is_fresh(start, ttl) and not endpoint.admits():
-        return read_at + ttl
+        return max(start, read_at + min(poll, ttl))
     return start
 
 

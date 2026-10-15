@@ -119,7 +119,7 @@ PM approval (attempt 1 = B0 + S0): Q1-Q5 accepted as proposed; U3, U4, U8, U10 a
 1. Env: project `.venv` 3.12, `image_correction` origin = worktree `src`. R3 probe (`.tmp/r3-service-resources/probe_pydantic.py`): StrictInt refuses bool/float; StrictFloat accepts int; lax `Mapping[int,int]` coerces `True`/`1.0` to 1 (so the OCR `type(...) is int` before-validator is required); frozen model with mapping is unhashable. R4: repo precedent `scripts/r3_e2e/collect_references.py:2260` (RFC 9110 delay-seconds, 128-char bound); network barred, RFC not re-read. R10: conftest `ci` derandomized, `explore` 2000.
    Scanners checked: config-effect scan covers only profile-reachable models; JSON inventory flags JSON parsers only (new modules parse none).
 2. `resource_settings.py` written byte-identical: sha256 `c6de73c8...a9d148` equals `r3-ocr-readers` working file and `4db16e03`.
-3. `resource_admission.py`: `HostResourceProfile` (`host-resources/1`), `GpuBudgetClaim`, `admit_static`, `admit_free`, `allocator_fraction`, `check_warm_binding`. PM decision pending: reserve charged once per worker process (`workers_per_gpu x reserve`), budget = service total on that GPU (conservative; refuses more, never oversubscribes).
+3. `resource_admission.py`: `HostResourceProfile` (`host-resources/1`), `GpuBudgetClaim`, `admit_static`, `admit_free`, `allocator_fraction`, `check_warm_binding`. Per-worker meaning (fix round 1 F2, PM accepted; one wording with the audit note and `resource_admission.py`): `gpu_vram_budget_bytes` and `gpu_reserve_bytes` are per worker process; a member needs `workers_per_gpu * (budget + reserve)` on each of its GPUs.
 4. `service_signals.py`: `service-signals/1`, `CapacitySnapshot` (U8 invariants, extra keys ignored), `HealthBody` (no capacity), `ready_body`/`parse_ready_reading` (untrusted -> `None`), `Replication` + `check_replicas`.
    Deviation: the planned `ReadyBody` model is the pair `ready_body()` / `parse_ready_reading()` (the body is `ready` + the capacity block).
 5. `service_dispatch.py`: `next_attempt` (retry classes, Q2), `parse_retry_after`, `cooldown_end`, `EndpointState`, `choose_endpoint`.
@@ -374,24 +374,79 @@ Next: the PM fix round F1-F6 (B0+S0 Gemini review) as a separate delta.
 - Earlier S4 mutants (targets unchanged).
 - Docs beyond the design note (deferred to acceptance, decision 113).
 
-## AUTO PROGRESS 2026-10-15T17:30:30+07:00 (PreCompact, trigger=auto)
+### Fix round 2 (S4 reviews)
+
+Brief: PM fix round B0+S0+S4 (Opus `tasks/R3_SERVICE_RESOURCES_S4_REVIEW.md` F1-F10, Gemini `.tmp/pm-state/svcres-s4-rev-g.md` P1/P2), new implementer; Step 0 of the task stands (approved), this round follows the brief's deduplicated list. Stop after it.
+
+**Result:** all findings fixed in one attempt. Each regression test below fails on `b19684c3`, shown by the mutant that restores the old line, or by the old signature.
+
+| # | Bug class / root cause | Fix | Sibling sweep | Regression test (`tests/unit/...`) |
+|---|---|---|---|---|
+| F1 P2 | **Cached capability outlives its revocation.** The seams checked `self._instance is None`, and a released hold is still present. | `ensure_store_instance(hold, path)` re-takes the lock unless `hold.held`. `held` = finalizer alive **and** key in the registry. Used at the only two `recover_interrupted` callers in `src`/`scripts` (generation `start`, correction `recover`), every time. | (1) Correction `close()` returned its cached close task, so a hold re-taken after a close was never released. It now releases after the drain on every call. (2) `_REGISTRY_LOCK` was a plain `Lock`; a GC-run finalizer re-enters `_release` on the same thread (deadlock). Now an `RLock`, and the share is counted before anything allocates. Generation `aclose` re-runs fully each call (already releases). | `test_store_instance.py`: `test_a_restarted_generation_service_is_refused_...`, `test_a_restarted_correction_dispatcher_is_refused_...` (covers sibling 1), `test_ensure_store_instance_keeps_a_valid_hold_...`, `test_a_collection_inside_the_registry_lock_cannot_deadlock` |
+| F2 P2 | **Earliest-usable time ignored the next poll.** A fresh refusal counted until its expiry. | `_usable_from`: a fresh refusal holds until `read_at + min(capacity_poll_seconds, ttl)`. New required argument `choose_endpoint(capacity_poll_seconds=...)`, validated positive and finite. The `DispatchChoice` wake-up list adds "a new `/ready` reading arrives". | All refusal kinds: saturated, not ready, slots used by local sends (parametrized). A poll longer than the TTL is capped at expiry. The oracle models an admitting reading from `read_at + POLL` and checks that instant. | `test_service_dispatch.py`: `test_a_fresh_refusal_can_be_replaced_at_the_next_poll` (Opus input: 100.5 / 103 / ttl 6 / poll 2), `..._holds_until_its_poll_or_expiry`, oracle property |
+| F3 P2 | **Denylist where an allowlist was required.** | `_LOCAL_LINUX_FILESYSTEMS` (safety-bound) = btrfs, ext2, ext3, ext4, f2fs, overlay, tmpfs, xfs, zfs. Source: proc_pid_mountinfo(5) `type[.subtype]`, i.e. the `file_system_type.name` each driver registers. Every other type is refused by name. | `fuseblk` excluded (fail closed). Case-variant and suffixed names are refused. The allowlist shares no type with `_NETWORK_FILESYSTEMS` (tested). | `test_a_store_on_any_type_outside_the_local_allowlist_is_refused` (rclone, s3fs, juicefs, ceph-fuse, gcsfuse, sshfs, fuse, fuseblk, virtiofs, 9p, vboxsf, lustre, unknown, `EXT4`, `ext4.x`), `test_every_allowlisted_local_type_is_admitted` |
+| F4 P2 | **Static admission and the free-memory check counted different residents.** Idle `allocator_zero` members keep CUDA contexts. | `GpuBudgetClaim.idle_residency` (`none`, `context`, `model`; required and validated). `claim_from_resources` derives it: warm = model, `allocator_zero` = context, `process_exit` = none. Each `time_shared` phase and the `budgeted` phase include the other members' idle bytes. **Premise reasoned, GPU round to measure** (context size per process). | The budgeted phase has the same class (fixed). An unknown residency is refused like an unknown share. A warm member is charged its full need while idle (conservative). | `test_time_shared_admission_counts_idle_members_cuda_contexts` (Opus input 8 GiB, 7+1 / 6+1), `test_budgeted_phase_counts_idle_time_shared_contexts`, `test_idle_residency_follows_lifecycle_...`, new agreement property with `admit_free`, oracle with idle residents |
+| F5 P3 | Schema stricter than the design note. | `HealthBody`: `service`/`protocol_version` optional on 503, required on 200; `reason` iff unavailable; `wire()` omits absent keys. | n/a | `test_health_body_accepts_the_design_note_bodies` |
+| F6 P3 | **Unbounded re-send of a possibly-run call.** | `next_attempt`: idempotent `pure_compute` after one ambiguous attempt gives `resend_other_endpoint`; two ambiguous attempts give `stop_unknown_outcome`. `not_sent`/`refused_before_start` do not use up the re-send. | The invariants property adds: at most one ambiguous for any re-send; `resend_other_endpoint` only for idempotent `pure_compute`; never `resend_any_endpoint` after ambiguity. | `test_idempotent_pure_compute_resends_a_possibly_run_call_at_most_once`, property |
+| F7 P3 | Three wordings of one rule. | One wording ("per worker process; a member needs `workers_per_gpu * (budget + reserve)`") in the task file step 3, the audit note and the `resource_admission.py` docstring. | n/a | n/a (docs) |
+| F8 P3 | **Release left to GC on a failed start; asymmetric close policy.** | Both lifespans close the service when startup fails. Generation `aclose` releases in `finally` after the drain, like correction. | Both services checked. | `test_a_failed_generation_startup_releases_the_lock`, `test_a_failed_correction_startup_releases_the_lock`, `test_a_failed_stage_close_still_releases_the_generation_lock` |
+| F9 P3 | Mutant R1 had no killer. | n/a | n/a | `test_the_lock_is_taken_again_after_the_last_release_in_one_process` |
+| F10 P3 | **Wrong base for the fraction.** PyTorch multiplies by the device's own total: torch 2.14.0 `torch/cuda/memory.py` "Allowed memory equals total_memory * fraction". | `allocator_fraction(..., *, device_total_bytes: int \| None)`: the device total where known, else the profile total. Validated; budget plus reserve must fit the base. Docstring states it. | Audit note `cap` obligations updated. | `test_allocator_fraction_uses_the_device_total_where_known` |
+| Gemini P1 (P3) | Symlinked database path locked beside the link. | `hold_store_instance` resolves the full database path; the lock goes beside the target. Hard links cannot be detected (docstring). | Directory symlinks were already resolved. | `test_the_lock_sits_next_to_the_resolved_database_path` (real symlink, or a `resolve` double on WinError 1314) |
+| Gemini P2 A (P3) | The prefix was stripped before the Win32 call. | `\\?\` kept for `GetVolumePathNameW`; separators normalised. | n/a | `test_windows_store_volume_must_be_local` (sees the prefix), real >260-char path lookup in `test_the_real_windows_volume_...` |
+| Gemini P2 B | Refuted; pinned. | n/a | `//?/UNC/...` and `\\.\UNC\...` too. | `test_windows_network_share_is_refused_without_a_volume_lookup` (`\\?\UNC/server/share`) |
+
+**Checks** (final bytes, through `test_slot`; origin check: `image_correction` from the worktree `src`, Python 3.12.10):
+- 4 changed test files (`-n 2`): 318 passed, 1 skipped (Windows replaced-file case). After later test-only edits, `test_service_dispatch.py` and `test_store_instance.py` passed again: 173 passed, 1 skipped.
+- Seam files `test_automatic_recovery_and_stops`, `test_correction_jobs_api`, `test_generation_{jobs_api,http_client,pipeline,pipeline_failures,pipeline_runtime,pipeline_wiring,resume_pipeline}`, `test_r3_e2e_generation_http`: 472 passed.
+- `--hypothesis-profile=explore` on the 6 changed properties: 6 passed.
+- `ruff format --check`: `11 files already formatted`. `ruff check`: `All checks passed!`. `flake8`: rc 0.
+- `mypy --platform win32` and `--platform linux`: no errors in the 7 changed `src` modules. In the changed tests, the only errors are `import-not-found` for the bare `test_correction_runtime` / `test_generation_jobs_api` imports (the same convention as `test_correction_jobs_api.py`; tests are outside mypy `files`). I fixed the three older `Literal` hints in `test_service_dispatch.py`.
+
+**Mutants** (scratch copy, focused tests, sequential): 10 of 10 killed.
+- M1: `ensure` trusts a present hold.
+- M2: the denylist.
+- M3: refusal held until expiry.
+- M4: a second possibly-run re-send.
+- M5: a phase without idle residents.
+- M6: the profile-total base.
+- M7: the correction lifespan without close.
+- M8: generation releases only on a clean close.
+- M9: the second correction close keeps its hold.
+- M10: prefix stripped.
+- Not run: `RLock` to `Lock`. It would hang the worker, and its test is guarded by a join timeout.
+
+**Configuration audit delta:**
+- New argument `choose_endpoint(capacity_poll_seconds)`. This is the future `dispatch.capacity_poll_seconds` profile key (scaling note; wired in S3). Required, no default, positive finite.
+- `idle_residency` is derived from `lifecycle`, not a key.
+- `allocator_fraction(device_total_bytes)` is runtime-read (`get_device_properties`), not a key.
+- Literals: `_LOCAL_LINUX_FILESYSTEMS` is safety-bound (cited above); `"service-signals/1"` in `HealthBody` is protocol-bound.
+
+**PM decisions pending:**
+- (a) A warm member is charged its full need while idle.
+- (b) `fuseblk` (ntfs-3g, exfat-fuse) is refused; overlay and tmpfs are admitted.
+- (c) The `HealthBody.wire()` producer helper.
+- (d) Correction `close()` releases a hold re-taken after an earlier close (sibling fix).
+
+**not_run:**
+- Linux-only paths: real mountinfo and `flock` (Ubuntu CI).
+- GPU measurement of the idle context size (F4 premise).
+- Full suite (worktree rule).
+- Earlier mutants (their targets are unchanged).
+
+## AUTO PROGRESS 2026-10-15T18:51:00+07:00 (PreCompact, trigger=auto)
 Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
-- git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources\.tmp\r3-service-resources):
+- git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources):
   - `## r3-service-resources-20261015`
-  - `M ../../configs/claude-vlm.example.yaml`
-  - `M ../../configs/dev.yaml`
-  - `M ../../configs/evaluation/r3-gen-8gb-correction.example.yaml`
-  - `M ../../configs/evaluation/r3-gen-8gb.example.yaml`
-  - `M ../../configs/external-editor.example.yaml`
-  - `M ../../configs/external-embeddings.example.yaml`
-  - `M ../../configs/external-knowledge.example.yaml`
-  - `M ../../configs/external-openai-images.example.yaml`
-  - `M ../../configs/external-qwen.example.yaml`
-  - `M ../../configs/external-sam3.example.yaml`
-  - `M ../../configs/external-sglang-qwen-image-2-1.example.yaml`
-  - `M ../../configs/external-vllm-omni-flux2-klein-9b.example.yaml`
-  - `M ../../configs/external-vllm-omni-flux2-klein.example.yaml`
-  - `M ../../configs/flux2-klein-native-mask.example.yaml`
-  - `... 39 more lines`
-- last changed files: `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources\src\image_correction\resource_settings.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources\src\image_correction\resource_admission.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources\src\image_correction\service_signals.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources\src\image_correction\service_dispatch.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources\tasks\R3_SERVICE_RESOURCES_TASK.md`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources\src\image_correction\store_interfaces.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources\tests\unit\test_store_instance.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources\tests\support\config_effect_allowlist.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources\.tmp\r3-service-resources\mutants_s4.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources\.tmp\r3-service-resources\ignored_runtime_profiles.py`
-- last assistant text: F2: 'gpu_vram_budget_bytes' becomes the budget of each worker process, and admission scales it by 'workers_per_gpu'.
+  - `M docs/note/R3-service-resources-audit.md`
+  - `M src/image_correction/correction_jobs_api.py`
+  - `M src/image_correction/generation_jobs_api.py`
+  - `M src/image_correction/generation_pipeline.py`
+  - `M src/image_correction/resource_admission.py`
+  - `M src/image_correction/service_dispatch.py`
+  - `M src/image_correction/service_signals.py`
+  - `M src/image_correction/store_instance.py`
+  - `M tasks/R3_SERVICE_RESOURCES_TASK.md`
+  - `M tests/unit/test_resource_admission.py`
+- last changed files: `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources\tests\unit\test_resource_admission.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources\docs\note\R3-service-resources-audit.md`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources\tasks\R3_SERVICE_RESOURCES_TASK.md`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources\src\image_correction\resource_admission.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources\src\image_correction\service_signals.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources\src\image_correction\service_dispatch.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources\src\image_correction\generation_jobs_api.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources\src\image_correction\generation_pipeline.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources\src\image_correction\correction_jobs_api.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources\src\image_correction\store_instance.py`
+- last assistant text: Source edits done. Now updating 'test_resource_admission.py'.

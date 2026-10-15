@@ -78,7 +78,7 @@ resources:
 1. `device: cpu` with non-empty `gpu_ids`, non-empty budgets, `cap != none`, or `share != exclusive`; `device: cuda` with empty `gpu_ids`.
 2. `gpu_ids` duplicated, unsorted, negative, or an id not listed in the host profile; a legacy id string (`CUDA0`, `cuda:0`) is refused, adapters translate (`--device CUDAn`, `cuda:N`, Paddle `gpu:N`).
 3. `gpu_vram_budget_bytes` keys differ from `gpu_ids`, a value is <= 0, or `workers_per_gpu * (budget + reserve)` exceeds the host-declared total of that GPU (budget and reserve are per worker process; fix-round F2).
-4. `share: budgeted` and the sum of co-resident budgets plus reserve on a GPU exceeds its total; `share: exclusive` and any other member claims that GPU; a `time_shared` member whose own budget alone does not fit.
+4. `share: budgeted` and the sum of co-resident budgets plus reserve on a GPU exceeds its total; `share: exclusive` and any other member claims that GPU; a `time_shared` member whose own budget alone does not fit; any phase (one `time_shared` holder, or the `budgeted` group) that does not fit beside the bytes the other members keep resident while idle (S4 review F4; CUDA-context size reasoned, GPU round to measure).
 5. `cap` not in the service's declared capability set (e.g. `allocator_fraction` for VLM, `library_budget` for SAM); `cap: none` is allowed only with an explicit `none` and is reported in `/v1/service-info`.
 6. `lifecycle.unload: warm` without a positive `idle_timeout_seconds`, or warm for a service whose capability table forbids it (FLUX, Qwen-Image); `release_proof` not supported by the service.
 7. Heavy-model services (FLUX.2, Qwen-Image-2.1) with `share != exclusive`.
@@ -86,7 +86,7 @@ resources:
 9. `ram_budget_bytes` or `cpu_threads` missing or non-positive.
 10. At admission: a declared GPU is absent, or free memory is below `budget + reserve` when a worker process starts (checked again for each worker).
 
-**Obligations per `cap`:** `allocator_fraction` = `budget/total` in each worker process, set after the lease, before load, peak checked per batch (DINO pattern); `library_budget` = value passed to WeeLLM; `watcher` = nvidia-smi sampler kills the process group on overrun (`vast_host.py:1644` generalised; Windows per-process reporting **unverified** [A]); `none` = sizing check only.
+**Obligations per `cap`:** `allocator_fraction` = `budget/total` in each worker process (`total` = the device's own `total_memory`, which PyTorch multiplies the fraction by; the profile total only where that is unknown), set after the lease, before load, peak checked per batch (DINO pattern); `library_budget` = value passed to WeeLLM; `watcher` = nvidia-smi sampler kills the process group on overrun (`vast_host.py:1644` generalised; Windows per-process reporting **unverified** [A]); `none` = sizing check only.
 
 ### Host profile versus service profile
 
@@ -94,11 +94,11 @@ resources:
 |---|---|
 | `gpus: [{id, vram_total_bytes}]` (cross-checked against nvidia-smi); `lease_directory` (under `.tmp`); `lease_timeout_seconds`; member list (all kinds incl. `dino`, `reranker`, `ocr`) | `resources` block above; `service_profile`; `api` listener; model/artifact sections |
 | Owns the ledger: lease files `gpu-<i>.lock` plus a ledger entry (label, pid, budget bytes) written under the lock (`gpu-lease/3`) | Declares its claim only |
-| Admission per GPU: sum over members of `workers_per_gpu * (budget + reserve)` <= total; `exclusive` claims the GPU alone | Service re-runs admission against the ledger before load |
+| Admission per GPU (`resource_admission.py`): a member needs `workers_per_gpu * (budget + reserve)` (budget and reserve per worker process); `exclusive` claims the GPU alone; otherwise the GPU runs one `time_shared` holder or the `budgeted` group at a time, and each phase plus what the other members keep resident while idle (`allocator_zero`: `workers_per_gpu * reserve`; `warm`: full need; `process_exit`: 0) <= total | Service re-runs admission against the ledger before load |
 
 ### Examples (illustrative budgets, not measured; every figure needs a GPU round)
 
-**1x8 GB (user's GPU, `total` ~8 GiB):** all services `share: time_shared`, GPU 0, `workers_per_gpu: 1`; each budget alone fits (VLM `cap: none`, others `allocator_fraction`; SDXL adds offload); the lease serialises heavy models as today.
+**1x8 GB (user's GPU, `total` ~8 GiB):** all services `share: time_shared`, GPU 0, `workers_per_gpu: 1`; each budget fits beside the reserves of the members that unload to `allocator_zero` (a `process_exit` member keeps nothing) (VLM `cap: none`, others `allocator_fraction`; SDXL adds offload); the lease serialises heavy models as today.
 
 The block shown in section 4 is this example.
 
