@@ -48,7 +48,7 @@ Closed quantity-cap (278), R3-FIX-282-B, R3-COUNT-FIX, editor-placed (300, 302a)
 - R3-OCR-READERS O4: the 8 GB OCR examples (Surya, PaddleOCR-VL) use a 5 GiB budget + 1 GiB reserve instead of 6 + 1 (6.85 GiB free under WDDM, measured peak 2.5 GiB).
 - Decision 373 (user, 2026-10-15 evening) approved the REQUEST-V2, scaling, OCR 5+1 GiB and per-worker-budget lines above; they stay listed until their tasks merge.
 - R3-NAME-IDENTITY: decided by the user (374 quoted text exempt, B6 planner identity typing; 380 Roman-numeral names under the echo rule); built `8c510864`, in review.
-- Always deliver the image (375-378): decided; R3-ALWAYS-IMAGE task to brief after a scout. Open questions live on the approval board (379).
+- Always deliver the image (375-378, 382): R3-ALWAYS-IMAGE Step 0 approved (`a18e75f9`). B3a is building (edit deliverable surface); B1/B2 wait for the R3-NAME-IDENTITY merge. The user mask (Step 0 Q1) is on the approval board, and B3b/B4 wait for it. **PM decision pending user review:** a failed job that still has a store-verified candidate delivers it labelled `unverified` with the failure reason (`cancelled` stays imageless). Generate-then-correct delivers the better-labelled image and keeps the generation candidate on a tie.
 
 
 - Claude budgets (2026-10-13; HAIKU-ESCALATION and HAIKU-USD-BUDGET merged): one shared `max_output_tokens` 8192 on the 8 GB profiles; `MAX_PLANNER_ATTEMPTS` 3 to 4; a planner deadline after a recorded attempt reports that attempt's reason; a month without a credit row refuses escalation (from 2026-11-01 until the user gives the November credit); per-host USD credit 8 GB = 100, H200 = 0 until split; evaluation-purpose calls are not priced.
