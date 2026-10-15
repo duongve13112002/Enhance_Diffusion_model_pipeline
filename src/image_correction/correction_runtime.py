@@ -59,6 +59,7 @@ from image_correction.correction_jobs import (
     CorrectionJobStore,
     CorrectionJobStoreError,
     DurableCorrectionJob,
+    correction_request_digest,
 )
 from image_correction.image_headers import validate_encoded_image_header
 from image_correction.json_depth import (
@@ -2051,15 +2052,7 @@ def correction_request_sha256(
 
 
 def _request_digest(request_bytes: bytes, source_bytes: bytes, bundle_bytes: bytes) -> str:
-    # Protocol-bound domain separator of the durable request digest.
-    return hashlib.sha256(
-        b"correction-request-v1\0"
-        + request_bytes
-        + b"\0"
-        + hashlib.sha256(source_bytes).digest()
-        + b"\0"
-        + hashlib.sha256(bundle_bytes).digest()
-    ).hexdigest()
+    return correction_request_digest(request_bytes, source_bytes, bundle_bytes)
 
 
 def planning_request(

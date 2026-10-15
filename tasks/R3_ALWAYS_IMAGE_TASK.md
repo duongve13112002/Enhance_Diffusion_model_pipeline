@@ -185,6 +185,149 @@ Step 0 approved. Answers:
 - The five "PM decisions taken here" are accepted.
 - **Order:** R3-REQUEST-V2 is merged into the batch (`b35a3fef`) and this branch now contains it. B3a starts first (fresh session). B1/B2 start after R3-NAME-IDENTITY merges. Then B5, then B3b/B4 after Q1, then B6. Each batch is one fresh session, its own review, and the PM commits.
 
+## B3a (plan, implementer Sonnet 5.5, head `bb0050e9`)
+
+1. `deliverable_label.py`: protocol-bound vocabulary (5 labels, 4 `X-Image-*` headers, reason tokens), frozen `DeliverableLabel` with consistency checks, and `edit_label_for`, the one function naming `passed`.
+2. `correction_jobs.py`: artifact kind `DELIVERABLE`, public `correction_request_digest` (runtime delegates), `DurableDeliverable`, and `transition(..., source_deliverable_reasons=)`. The store derives the deliverable (candidate or source) before the write transaction and registers the `DELIVERABLE` blob row in the same transaction as the state update (`COMPLETED`, `COMPLETED_UNVERIFIED`, `AWAITING_CANDIDATE_REVIEW`; never `CANCELLED`, `FAILED`, `TIMED_OUT`, nor when `cancel_requested`).
+3. Composite is served only when the stored report proves zero mismatch; otherwise raw candidate + `composite_not_certified` (never `passed`). The source deliverable is legal only after recomputing the request digest from the stored REQUEST/SOURCE_IMAGE/REFERENCE_BUNDLE artifacts.
+4. `current_deliverable` / `read_deliverable` return the deliverable only if its `transition_version` equals the latest state-changing event, so a stale one is never served. Bytes are re-hashed.
+5. `correction_jobs_api.py`: optional `CorrectionJobReceipt.deliverable` (excluded when absent), `GET .../deliverable` and `GET .../candidates/{ordinal}` (owner only, other actor 404, imageless 409 `job_has_no_deliverable`, `X-Image-*` headers).
+6. Tests: new `tests/unit/test_deliverable_label.py` and `tests/unit/test_correction_deliverable.py` (store, routes, race, sweep, AST, Hypothesis). No existing test is deleted.
+
+### B3a progress (written for compaction safety)
+
+- Done: `src/image_correction/deliverable_label.py` (written). `correction_jobs.py`: imports, `DELIVERABLE` kind, `correction_request_digest` (runtime delegates), `DurableDeliverable`, `_DeliverablePlan`, `_StagedArtifact`, `add_artifact` split into `_stage_artifact` + `_insert_staged_artifact`, `transition` split into `transition` + `_transition_locked` (new kw `source_deliverable_reasons`).
+- Still missing in `correction_jobs.py`: `_SOURCE_DELIVERABLE_FROM` constant, `_stage_deliverable` (returns plan, staged, blob), `_verify_deliverable_plan`, `current_deliverable`, `read_deliverable`.
+- Then: API routes plus receipt field, tests, ruff/mypy, mutants, `## B3a report`.
+- Decisions: cross-actor on the new routes is 404 `correction_job_not_found` (other routes keep 403). A candidate that is not reviewable or not production-eligible gets no deliverable. `unmet_list_unavailable` when the ranking cannot be read for `completed_unverified`.
+
+## B3a report (implementer Sonnet 5.5, head `bb0050e9`; R-261, decisions 375, 376, 378, 382)
+
+**Result.** Done and verified on CPU with labelled doubles. Nothing committed (the PM commits). B3b, B4, B5 untouched.
+
+**Changed files.** New: `src/image_correction/deliverable_label.py`, `tests/unit/test_deliverable_label.py`, `tests/unit/test_correction_deliverable.py`, `tests/unit/test_correction_deliverable_api.py`. Edited: `src/image_correction/correction_jobs.py`, `correction_jobs_api.py`, `correction_runtime.py` (imports the shared `correction_request_digest`), and ten test fixtures (table below).
+
+**Behaviour.**
+
+- The store derives the deliverable before the write transaction from the caller's ETag, then `_verify_deliverable_plan` re-checks it inside the transaction. The `DELIVERABLE` row is inserted in that same transaction as the state update, so a state and its deliverable are visible together or not at all (test: an injected failure after the state update rolls back state, event and blob).
+- States that write one: `completed`, `completed_unverified`, `awaiting_candidate_review`. Never `cancelled`, `failed`, `timed_out`, nor when `cancel_requested`. A candidate that is not reviewable, not production-eligible or has no raw image gets no deliverable (route: 409 `job_has_no_deliverable`).
+- Labels come only from `edit_label_for`. `completed` is `passed` only with no defect, violated id, unedited source, uncertified composite or missing unmet list. `completed_unverified` is `not_met` with violated ids, `not_edited` for the source, else `unverified`. `awaiting_candidate_review` is `awaiting_review`.
+- A composite final is served only when the stored report proves zero outside mismatch (`_certified_composite`); otherwise the raw candidate is served with `composite_not_certified`, never `passed`.
+- Source deliverable: `transition(..., source_deliverable_reasons=...)` recomputes the request digest from the stored REQUEST, SOURCE_IMAGE and REFERENCE_BUNDLE artifacts and refuses on any mismatch, missing or duplicate input, or `cancel_requested`. It is legal only from `planning`, `candidate_queued`, `awaiting_route_authorization`, `candidate_running` (no candidate retained yet).
+- `current_deliverable` returns a record only if its `transition_version` equals the latest state-changing event and its state and candidate index equal the job's. `read_deliverable` re-hashes the bytes (mismatch or revoked reference refuses).
+- Routes: `GET /v1/correction/jobs/{id}/deliverable` and `GET .../candidates/{ordinal}`. Owner only; another actor and a missing job both get 404 `correction_job_not_found`. 409 `job_has_no_deliverable`, `job_not_awaiting_review`, `deliverable_revoked`; 404 `candidate_not_found`; 500 `deliverable_integrity_failed`. Headers are built from the stored record (`DeliverableLabel.headers`). Media type is taken from the image signature, else `application/octet-stream`.
+- `CorrectionJobReceipt.deliverable` is optional and excluded when absent. A damaged record is omitted from the receipt; the bytes route names the failure.
+
+**Decisions (PM review).**
+
+1. Cross-actor on the new routes is 404 (brief); the other job routes still answer 403.
+2. The transaction record bound now counts the deliverable: a transition that writes one needs `max_transaction_records >= 3`. Every committed profile has 100 or 1000 (config `gt=0`), so no profile changes; ten test fixtures at 2 moved to 3 (table). A store limited to 2 refuses such a transition with `CorrectionJobLimitError`, tested.
+3. The image routes are not capped by `max_response_bytes`: that bound is for JSON bodies, and the image is the stored artifact whose size the store already bounds at submission (protocol-bound).
+4. `unmet_list_unavailable` is added when the ranking of a `completed_unverified` candidate cannot be read (for example manual mode has no frozen registries) or lists more than 64 violated ids.
+
+**S0.6 log: changed asserts and fixtures (old -> new).** No assert about "no image" changed and no test was deleted. Only `max_transaction_records` changed, as test setup:
+
+| File | Old | New |
+|---|---|---|
+| `tests/registry_authority_fixtures.py:206` | 2 | 3 |
+| `tests/unit/test_artifact_publish_race.py:51` | 2 | 3 |
+| `tests/unit/test_auto_reference_execution.py:279` | 2 | 3 |
+| `tests/unit/test_auto_reference_revocation.py:325` | 2 | 3 |
+| `tests/unit/test_candidate_coordinator.py:79` | 2 | 3 |
+| `tests/unit/test_correction_jobs.py:37` (`store()` default) and `:685` (reopen) | 2 | 3 |
+| `tests/unit/test_correction_runtime.py:161` | 2 | 3 |
+| `tests/unit/test_relation_envelope.py:2165` | 2 | 3 |
+| `tests/unit/test_reviewed_authorizations.py:420` | 2 | 3 |
+
+Left at 2 on purpose (they do not write a deliverable, or they test the bound): `test_correction_jobs.py:231`, `test_reviewed_placement_store.py:653`, and the `transaction_records=1` bound test.
+
+**Finish line, each with its test.**
+
+| Item | Test |
+|---|---|
+| No `not_edited` without the source proof | `test_no_not_edited_without_the_source_proof` (digest, missing source, missing request, second source, cancelled); `test_source_deliverable_is_refused_once_a_candidate_is_retained` |
+| No deliverable on `cancelled` / `timed_out` | `test_a_job_that_ends_without_an_image_has_no_deliverable`; `test_completion_after_a_cancel_request_never_writes_a_deliverable` |
+| Written in the same transaction as the state | `test_state_and_deliverable_commit_together_or_not_at_all`; version equals latest event in the review and automatic tests |
+| Cancel-vs-conclude race ends in one state | `test_cancel_versus_conclude_race_ends_in_one_state` (8 rounds, barrier) |
+| Cross-actor 404 on both routes | `test_another_actor_gets_404_on_both_routes` |
+| Header equals record | `test_owner_reads_the_review_candidate_with_headers_equal_to_the_record`; `test_headers_equal_the_record_and_list_unmet_only_for_not_met` |
+| Bytes re-hash, else refuse | `test_bytes_that_no_longer_hash_to_the_record_are_refused`; `test_tampered_deliverable_bytes_are_refused_by_the_store` |
+| Retention sweep never removes a live deliverable | `test_job_end_purge_and_retention_window_keep_a_live_deliverable`; a rights purge withdraws it (`test_a_rights_purge_withdraws_the_deliverable_instead_of_serving_it`, route 409) |
+| Only the label function names `passed` | `test_only_the_label_function_names_passed_in_the_source_tree` (AST over `src`) |
+| Any defect input never yields `passed` | `test_any_defect_input_never_yields_passed` (Hypothesis) |
+| Stale record never served | `test_a_stale_deliverable_is_not_served_after_the_job_moves_on`; `test_re_parking_the_same_candidate_serves_only_the_newest_record` |
+
+**Commands and results** (limiter, `-n 2` at most, basetemp/TEMP/TMP under `.tmp/b3a/`, `PYTHONNOUSERSITE=1`, `PYTHONDONTWRITEBYTECODE=1`, pythonpath = worktree `src`):
+
+- Final targeted run, 15 files (3 new plus the 12 existing store, coordinator, automatic-mode, API, runtime and fixture files): `918 passed, 2 skipped` (both skips are "links unavailable on this test host", pre-existing).
+- `ruff format --check` on the 16 changed Python files: `16 files already formatted`.
+- `ruff check` on the same files: `All checks passed!`
+- `mypy` on `deliverable_label.py`, `correction_jobs.py`, `correction_jobs_api.py`, `correction_runtime.py`: `Success: no issues found in 4 source files` (sources unchanged after that run; only tests changed since).
+- First targeted run after the store change had 132 failures; cause confirmed on the first failure as `CorrectionJobLimitError` from fixtures at `max_transaction_records=2` (decision 2). Fixed by the table above.
+
+**Mutants** (scratch copy of `src`, `tests`, `prompts`, `configs`, `contracts`, `scripts`, `tasks`; focused tests only; scratch removed).
+
+| # | Mutant | Result |
+|---|---|---|
+| M1 | `edit_label_for`: drop `source_unedited` from the pass condition | killed (`test_a_completed_state_with_any_contradiction_is_never_passed`) |
+| M2 | source proof: drop the request-digest comparison | killed (digest-mismatch case, planning-source test) |
+| M3 | `current_deliverable`: drop the `transition_version` check | **survived** first; added `test_re_parking_the_same_candidate_serves_only_the_newest_record`; now killed ("deliverable record is ambiguous") |
+| M4 | `_plan_deliverable`: ignore `cancel_requested` | killed (cancelled source case, completion-after-cancel) |
+| M5 | `_certified_composite`: drop the editor-claim check | killed (tamper table in the composite test) |
+| M6 | route owner check always true | killed (cross-actor 404, both parametrizations) |
+| M7 | `headers`: unmet header on every non-passed label | killed |
+| M8 | source edge from any state, not `_SOURCE_DELIVERABLE_FROM` | killed (`test_source_deliverable_is_legal_from_the_states_before_any_candidate`) |
+| M9 | `unmet_available = True` (drop `unmet_list_unavailable`) | killed (`ranking-unreadable` case) |
+| M10 | drop the staged-blob cleanup on a failed transition | killed after adding the blob-count assertion to the atomicity test |
+
+**Configuration impact: none.** No user or deployment setting is added: the vocabulary is protocol-bound (clients bind to the labels, headers and tokens), so nothing is configurable and nothing is hidden. Every literal retained in the changed path:
+
+| Literal | Class | Reason |
+|---|---|---|
+| 5 label names, 4 `X-Image-*` header names, 7 reason tokens | protocol-bound | wire vocabulary of decision 382 |
+| `REASON_TOKEN`, `REQUIREMENT_ID`, `SHA256_HEX` grammars | protocol-bound | same grammar as the durable store; comma-free so the header is unambiguous |
+| `MAX_REASON_CODES=32`, `MAX_UNMET_REQUIREMENTS=64` | protocol-bound | one record always fits a response header |
+| `_DELIVERABLE_SCHEMA`, `_DELIVERABLE_KINDS`, `DELIVERABLE_MEDIA_TYPE` | artifact-bound | stored record identity |
+| `_DELIVERABLE_MAX_BYTES=65_536` | protocol-bound | parser bound on a stored record |
+| `correction-request-v1\0` digest domain | protocol-bound | moved unchanged from the runtime |
+| `_LABEL_STATES`, `_SOURCE_DELIVERABLE_FROM` | safety-bound | which states carry an image; the source only before any candidate exists |
+| `_certified_composite` field names, `0` mismatch counts | safety-bound | a composite is delivered only with proof of zero outside change |
+| `(1, 1, 0)` reviewable, production, not evaluation-only | safety-bound | existing candidate-eligibility invariant, re-checked in the transaction |
+| `3` records for a deliverable transition | safety-bound | the real count of rows one transaction writes (state, event, deliverable) |
+| image routes not capped by `max_response_bytes` | protocol-bound | JSON bound only; image size is bounded at submission |
+| Test fixtures (`3`, `8` race rounds, byte strings) | test-only | |
+| `defect` | none found | |
+
+**Configuration audit (rows from the template; no service or backend added).**
+
+| Row | Value | Config / profile | Non-default override test | Refusal test |
+|---|---|---|---|---|
+| model, variant, task, format | not touched | n/a | n/a | n/a |
+| provider, path, endpoint | not touched (two routes added under the existing app) | n/a | n/a | n/a |
+| device, dtype, RAM, VRAM | not touched | n/a | n/a | n/a |
+| workers, concurrency, batch | not touched | n/a | n/a | n/a |
+| geometry, steps, guidance, strength, seed | not touched | n/a | n/a | n/a |
+| retries, deadlines | not touched; routes use the existing request deadline | existing `max_deadline_seconds` | existing | existing |
+| cache, temp, output paths | deliverable blob uses the existing content-addressed artifact root | existing store paths | existing | existing |
+| transaction record bound | counts the deliverable (3) | existing `max_transaction_records` (profiles 100/1000) | store at 3 passes everywhere above | `test_deliverable_record_needs_transaction_capacity_for_all_three_records` |
+| lifecycle | no process or model started; a failed transition removes its staged blob | n/a | n/a | atomicity test checks no orphan blob |
+
+**not_run.** Full test suite (CI owns it; other test files not in the list above that build a store with `max_transaction_records=2` and conclude a candidate were not searched beyond the grep of `tests/`). Live GPU, network and paid calls (none in scope). Playwright or UI (no frontend change). A route-level test of the `not_met` header (the header function and the store record are tested; the route builds headers from the same record).
+
+**Cleanup.** Scratch copy and the mypy cache under `.tmp/b3a/` removed before handoff; no process left running.
+
 ## Run limit
 
 Implementation after the PM reads Step 0. Targeted tests only; full suite on CI. No GPU, no paid calls.
+
+## AUTO PROGRESS 2026-10-15T21:16:39+07:00 (PreCompact, trigger=auto)
+Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
+- git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image):
+  - `## r3-always-image-20261015`
+  - `M src/image_correction/correction_jobs.py`
+  - `M src/image_correction/correction_jobs_api.py`
+  - `M src/image_correction/correction_runtime.py`
+  - `M tasks/R3_ALWAYS_IMAGE_TASK.md`
+  - `?? src/image_correction/deliverable_label.py`
+- last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/src/image_correction/correction_jobs_api.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/src/image_correction/correction_jobs.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/tasks/R3_ALWAYS_IMAGE_TASK.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/src/image_correction/correction_runtime.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/src/image_correction/deliverable_label.py`
+- last assistant text: I'm looking for an existing test helper that builds a ranking-valid report. mypy is still running in the background.

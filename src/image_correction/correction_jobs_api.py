@@ -36,8 +36,10 @@ from image_correction.correction_jobs import (
     AutoReferencePurgeError,
     AutoReferencePurgeNotCommittedError,
     AutoReferencePurgeStateUnknownError,
+    AutoReferenceRevokedError,
     CorrectionArtifactKind,
     CorrectionJobConflictError,
+    CorrectionJobIntegrityError,
     CorrectionJobLimitError,
     CorrectionJobState,
     CorrectionJobStore,
@@ -111,6 +113,20 @@ class CorrectionPartialResult(CorrectionJobsApiModel):
     reason_codes: tuple[str, ...]
 
 
+class CorrectionDeliverableDocument(CorrectionJobsApiModel):
+    """The image a job delivers, its digest and its one label (R3-ALWAYS-IMAGE).
+
+    Any label but ``passed`` is an image delivered without a verified pass; a client reads
+    ``label`` and never infers a pass from the existence of a deliverable.
+    """
+
+    kind: Literal["source", "raw_candidate", "composite_candidate"]
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    label: Literal["passed", "unverified", "not_met", "not_edited", "awaiting_review"]
+    reason_codes: tuple[str, ...]
+    unmet_requirement_ids: tuple[RegistryId, ...]
+
+
 class CorrectionJobReceipt(CorrectionJobsApiModel):
     job_id: RegistryId
     state: str
@@ -130,6 +146,9 @@ class CorrectionJobReceipt(CorrectionJobsApiModel):
         Field(default=None, exclude_if=lambda value: value is None)
     )
     partial_result: CorrectionPartialResult | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    deliverable: CorrectionDeliverableDocument | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
 
@@ -953,7 +972,11 @@ def create_correction_jobs_app(
                 run_non_abandonable_thread(_partial_result, runtime.store, job),
                 deadline_monotonic=deadline,
             )
-            return _job_response(job, 200, limits, partial)
+            deliverable = await operations.run(
+                run_non_abandonable_thread(_deliverable_document, runtime.store, job),
+                deadline_monotonic=deadline,
+            )
+            return _job_response(job, 200, limits, partial, deliverable)
         except CorrectionAuthenticationError as error:
             return _error(error.status_code, error.code, limits)
         except TimeoutError:
@@ -962,6 +985,51 @@ def create_correction_jobs_app(
             return _error(429, "correction_admission_full", limits)
         except Exception:
             return _error(422, "correction_status_invalid", limits)
+
+    @app.get("/v1/correction/jobs/{job_id}/deliverable")
+    async def serve_job_deliverable(job_id: str, request: Request) -> Response:
+        return await _serve_deliverable(job_id, request, review_ordinal=None)
+
+    @app.get("/v1/correction/jobs/{job_id}/candidates/{ordinal}")
+    async def serve_review_candidate(job_id: str, ordinal: int, request: Request) -> Response:
+        if ordinal < 0:
+            return _error(404, "candidate_not_found", limits)
+        return await _serve_deliverable(job_id, request, review_ordinal=ordinal)
+
+    async def _serve_deliverable(
+        job_id: str, request: Request, *, review_ordinal: int | None
+    ) -> Response:
+        deadline = _request_deadline(limits)
+        try:
+            actor_id = await operations.run(
+                run_non_abandonable_thread(_authorize, authorize_request, request),
+                deadline_monotonic=deadline,
+            )
+            owned = await operations.run(
+                run_non_abandonable_thread(_owned_job_or_none, runtime, job_id, actor_id),
+                deadline_monotonic=deadline,
+            )
+            if owned is None:
+                return _error(404, "correction_job_not_found", limits)
+            return await operations.run(
+                run_non_abandonable_thread(
+                    functools.partial(
+                        _deliverable_image_response,
+                        runtime,
+                        job_id,
+                        review_ordinal=review_ordinal,
+                    )
+                ),
+                deadline_monotonic=deadline,
+            )
+        except CorrectionAuthenticationError as error:
+            return _error(error.status_code, error.code, limits)
+        except TimeoutError:
+            return _error(408, "correction_request_timeout", limits)
+        except CorrectionRuntimeAdmissionError:
+            return _error(429, "correction_admission_full", limits)
+        except Exception:
+            return _error(422, "correction_deliverable_invalid", limits)
 
     @app.post("/v1/correction/jobs/{job_id}/support-preview")
     async def preview_support(job_id: str, request: Request) -> Response:
@@ -1516,11 +1584,108 @@ def _partial_result(
         return None
 
 
+def _deliverable_document(
+    store: CorrectionJobStore, job: DurableCorrectionJob
+) -> CorrectionDeliverableDocument | None:
+    """The receipt form of the job's current deliverable; unreadable or absent is None.
+
+    A damaged record must not hide the state, reason and ETag of a job, so the receipt
+    omits it; the bytes route reports the integrity failure by name.
+    """
+
+    try:
+        deliverable = store.current_deliverable(job.job_id)
+        if deliverable is None:
+            return None
+        return CorrectionDeliverableDocument.model_validate(deliverable.document())
+    except (CorrectionJobStoreError, OSError, ValueError):
+        return None
+
+
+def _owned_job_or_none(
+    runtime: DurableCorrectionRuntime, job_id: str, actor_id: str
+) -> DurableCorrectionJob | None:
+    """The job when this actor owns it; a missing job and another actor's job look alike."""
+
+    job = runtime.store.get_job(job_id)
+    return job if job is not None and job.actor_id == actor_id else None
+
+
+def _deliverable_image_response(
+    runtime: DurableCorrectionRuntime, job_id: str, *, review_ordinal: int | None
+) -> Response:
+    """Serve the current deliverable bytes with the ``X-Image-*`` headers of its record.
+
+    ``review_ordinal`` is set by the candidate route, which serves only the candidate a job
+    is parked on. Bytes are re-hashed against the recorded digest; a mismatch is refused.
+    """
+
+    job = runtime.store.get_job(job_id)
+    if job is None:
+        return Response(
+            json.dumps({"error": "correction_job_not_found"}).encode(),
+            status_code=404,
+            media_type="application/json",
+        )
+    if review_ordinal is not None and job.state is not CorrectionJobState.AWAITING_CANDIDATE_REVIEW:
+        return Response(
+            json.dumps({"error": "job_not_awaiting_review"}).encode(),
+            status_code=409,
+            media_type="application/json",
+        )
+    try:
+        found = runtime.store.read_deliverable(job_id)
+    except AutoReferenceRevokedError:
+        return Response(
+            json.dumps({"error": "deliverable_revoked"}).encode(),
+            status_code=409,
+            media_type="application/json",
+        )
+    except CorrectionJobIntegrityError:
+        return Response(
+            json.dumps({"error": "deliverable_integrity_failed"}).encode(),
+            status_code=500,
+            media_type="application/json",
+        )
+    if found is None:
+        return Response(
+            json.dumps({"error": "job_has_no_deliverable"}).encode(),
+            status_code=409,
+            media_type="application/json",
+        )
+    deliverable, data = found
+    if review_ordinal is not None and deliverable.candidate_index != review_ordinal:
+        return Response(
+            json.dumps({"error": "candidate_not_found"}).encode(),
+            status_code=404,
+            media_type="application/json",
+        )
+    return Response(
+        data,
+        status_code=200,
+        media_type=_sniffed_image_media_type(data),
+        headers=deliverable.label.headers(deliverable.sha256),
+    )
+
+
+def _sniffed_image_media_type(data: bytes) -> str:
+    """The media type of the served image bytes from their own signature (never a guess)."""
+
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return "application/octet-stream"
+
+
 def _job_response(
     job: DurableCorrectionJob,
     status_code: int,
     limits: CorrectionJobsApiLimits,
     partial: CorrectionPartialResult | None = None,
+    deliverable: CorrectionDeliverableDocument | None = None,
 ) -> Response:
     content = CorrectionJobReceipt(
         job_id=job.job_id,
@@ -1534,6 +1699,7 @@ def _job_response(
         preservation_mode_source=job.preservation_mode_source,
         candidate_review_mode=job.candidate_review_mode,
         partial_result=partial,
+        deliverable=deliverable,
     ).model_dump(mode="json")
     encoded = json.dumps(content, separators=(",", ":")).encode()
     if len(encoded) > limits.max_response_bytes:
