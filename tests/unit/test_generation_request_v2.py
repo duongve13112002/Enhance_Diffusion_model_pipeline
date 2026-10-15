@@ -337,7 +337,10 @@ def test_an_invalid_capability_set_is_refused_at_construction(
         ({"user_references": (image(DIGEST_A, label=" "),)}, "user_references_invalid"),
         ({"user_references": (image(DIGEST_A, label="a\x00b"),)}, "user_references_invalid"),
         ({"user_references": (image(DIGEST_A, label="\ud800"),)}, "user_references_invalid"),
-        ({"user_references": (image(DIGEST_A, label=b"x"),)}, "user_references_invalid"),  # type: ignore[arg-type]
+        (
+            {"user_references": (image(DIGEST_A, label=b"x"),)},  # type: ignore[arg-type]
+            "user_references_invalid",
+        ),
         # AC-09: one image is never sent twice, also not as the input image.
         (
             {"user_references": (image(DIGEST_A), image(DIGEST_A, "image/jpeg"))},
@@ -387,7 +390,8 @@ def test_an_admitted_request_keeps_every_value_and_the_default_geometry_when_non
     assert record["contract"] == REQUEST_CONTRACT and record["input_image_sha256"] == DIGEST_A
     assert record["user_reference_count"] == 2 and "garment" not in json.dumps(record)
     default = service._resolve(GenerationSubmission(PROMPT_TAGS))
-    geometry = pipeline_settings().select_generator(None)[1].output_geometry  # type: ignore[union-attr]
+    generator = pipeline_settings().select_generator(None)[1]
+    geometry = generator.output_geometry  # type: ignore[union-attr]
     assert geometry is not None
     assert (default.aspect_ratio, default.size) == (
         geometry.default_aspect_ratio,
@@ -405,7 +409,8 @@ def _with_generator(**update: Any) -> Any:
     return settings.model_copy(update={"generators": {**settings.generators, GENERATOR: generator}})
 
 
-DEV_TABLE = pipeline_settings().generators[GENERATOR].output_geometry.aspect_sizes  # type: ignore[union-attr]
+DEV_GEOMETRY = pipeline_settings().generators[GENERATOR].output_geometry
+DEV_TABLE = DEV_GEOMETRY.aspect_sizes  # type: ignore[union-attr]
 
 
 @pytest.mark.parametrize(("aspect", "size"), sorted(DEV_TABLE.items()))

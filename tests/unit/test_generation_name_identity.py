@@ -767,7 +767,8 @@ def test_wholly_quoted_needs_one_matched_pair_around_the_exact_span(
 ) -> None:
     start = raw.index(excerpt, 4)
     item = SimpleNamespace(source=SimpleNamespace(start=start, end=start + len(excerpt)))
-    assert wholly_quoted(raw, PromptFormat.NATURAL_LANGUAGE, item) is quoted  # type: ignore[arg-type]
+    prompt_format = PromptFormat.NATURAL_LANGUAGE
+    assert wholly_quoted(raw, prompt_format, item) is quoted  # type: ignore[arg-type]
 
 
 def test_a_quoted_identity_is_exempt_only_when_the_profile_says_so() -> None:

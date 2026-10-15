@@ -770,7 +770,8 @@ async def test_the_size_admission_resolved_reaches_the_generator_fields(tmp_path
     submission = service._resolve(GenerationSubmission(PROMPT_TAGS, aspect_ratio="16:9"))
     geometry = settings.generators[GENERATOR].output_geometry  # type: ignore[union-attr]
     assert geometry is not None and submission.size == geometry.aspect_sizes["16:9"]
-    assert submission.size != settings.generators[GENERATOR].client.request.size  # type: ignore[union-attr]
+    client = settings.generators[GENERATOR].client
+    assert submission.size != client.request.size  # type: ignore[union-attr]
     ctx = StageContext(
         job_id=JOB, submission=submission, deadline_monotonic=1e12, cancelled=lambda: False
     )
