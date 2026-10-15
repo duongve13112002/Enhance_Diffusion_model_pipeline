@@ -6,8 +6,8 @@ Workers get an explicit tool allowlist without Agent/Task/Workflow (no subagents
 servers per --mcp (default: unchanged; minimal: none), and permission rules passed through
 --settings. Only the PM commits or pushes.
 
-Usage (run through the PowerShell tool with run_in_background):
-  python -B cli_worker.py start --name w1 --model sonnet --effort high --cwd <worktree> --message-file <brief> --cache-ttl 1h
+Usage (run through the PowerShell tool with run_in_background; --profile <role> is the normal path, decision 379):
+  python -B cli_worker.py start --name w1 --profile dev-small --model sonnet --effort high --cwd <worktree> --message-file <brief>
   python -B cli_worker.py send  --name w1 --message-file <msg> [--effort xhigh] [--timeout-minutes 240]
   python -B cli_worker.py status
   python -B cli_worker.py retire --name w1 [--force]
@@ -132,6 +132,11 @@ DEFAULT_AUTOCOMPACT_WINDOW = "230000"
 # Documented range of the window (claude --help: "100k-1M tokens"; env-vars and settings docs: 100000-1000000).
 AUTOCOMPACT_MIN, AUTOCOMPACT_MAX = 100_000, 1_000_000
 AUTOCOMPACT_ENV = "CLAUDE_CODE_AUTO_COMPACT_WINDOW"
+# Per-role window, nudge and cache TTL (decision 379); `start --profile <role>` reads it, an explicit flag overrides.
+PROFILES = Path(__file__).resolve().parent / "worker_profiles.json"
+PROFILE_REQUIRED = ("autocompact_window", "ctx_nudge", "cache_ttl")
+PROFILE_OPTIONAL = ("model", "effort")
+CACHE_TTLS = ("5m", "1h")
 
 
 def venv_python() -> str:
@@ -196,6 +201,111 @@ def validate_autocompact_window(text: str) -> int | None:
             f"--autocompact-window must be between {AUTOCOMPACT_MIN} and {AUTOCOMPACT_MAX}: {text!r}"
         )
     return value
+
+
+def nudge_window_error(nudge: str, window: int | None) -> str | None:
+    """The nudge must fire before compaction: its last threshold stays below the window (either `off` skips the check)."""
+    if window is not None and nudge != "off" and int(nudge.split(",")[-1]) >= window:
+        return (
+            f"--ctx-nudge {nudge} must stay below --autocompact-window {window}: "
+            "the nudge would fire only after compaction"
+        )
+    return None
+
+
+def _profile_field(role: str, field: str, check: Any, value: Any) -> Any:
+    try:
+        return check(value)
+    except SystemExit as exc:
+        raise SystemExit(f"worker profile {role!r}, field {field!r}: {exc.code}") from None
+
+
+def load_worker_profiles(path: Path | None = None) -> dict[str, dict[str, Any]]:
+    """Validate worker_profiles.json (decision 379) and return role -> normalised settings.
+
+    Every role must carry `autocompact_window`, `ctx_nudge` and `cache_ttl`; `model` and `effort` are optional
+    (absent: the matching start flag stays required). Unknown keys, missing fields, invalid values and a nudge
+    that does not stay below the window are refused with the role and field named.
+    """
+    path = PROFILES if path is None else path
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError) as exc:
+        raise SystemExit(f"worker profiles {path}: unreadable or not JSON: {exc}") from None
+    if not isinstance(raw, dict) or not raw:
+        raise SystemExit(f"worker profiles {path}: expected a non-empty object of role -> settings")
+    profiles: dict[str, dict[str, Any]] = {}
+    for role, entry in raw.items():
+        if not isinstance(entry, dict):
+            raise SystemExit(f"worker profile {role!r}: expected an object")
+        unknown = sorted(set(entry) - set(PROFILE_REQUIRED) - set(PROFILE_OPTIONAL))
+        if unknown:
+            raise SystemExit(f"worker profile {role!r}: unknown key(s) {', '.join(unknown)}")
+        for field in PROFILE_REQUIRED:
+            if field not in entry:
+                raise SystemExit(f"worker profile {role!r}: missing field {field!r}")
+        window_raw, nudge_raw = entry["autocompact_window"], entry["ctx_nudge"]
+        if isinstance(window_raw, bool) or not isinstance(window_raw, (int, str)):
+            raise SystemExit(
+                f"worker profile {role!r}, field 'autocompact_window': expected an integer or 'off'"
+            )
+        if not isinstance(nudge_raw, str):
+            raise SystemExit(f"worker profile {role!r}, field 'ctx_nudge': expected a string")
+        window = _profile_field(
+            role, "autocompact_window", validate_autocompact_window, str(window_raw)
+        )
+        nudge = _profile_field(role, "ctx_nudge", validate_ctx_nudge, nudge_raw)
+        problem = nudge_window_error(nudge, window)
+        if problem:
+            raise SystemExit(f"worker profile {role!r}, field 'ctx_nudge': {problem}")
+        ttl = entry["cache_ttl"]
+        if ttl not in CACHE_TTLS:
+            raise SystemExit(
+                f"worker profile {role!r}, field 'cache_ttl': must be one of {', '.join(CACHE_TTLS)}: {ttl!r}"
+            )
+        resolved: dict[str, Any] = {
+            "autocompact_window": window,
+            "ctx_nudge": nudge,
+            "cache_ttl": ttl,
+        }
+        if "model" in entry:
+            if not isinstance(entry["model"], str) or not entry["model"].strip():
+                raise SystemExit(
+                    f"worker profile {role!r}, field 'model': expected a non-empty string"
+                )
+            resolved["model"] = entry["model"]
+        if "effort" in entry and entry["effort"] not in EFFORTS:
+            raise SystemExit(
+                f"worker profile {role!r}, field 'effort': must be one of {', '.join(EFFORTS)}: {entry['effort']!r}"
+            )
+        if "effort" in entry:
+            resolved["effort"] = entry["effort"]
+        profiles[role] = resolved
+    return profiles
+
+
+def resolve_profile(role: str, path: Path | None = None) -> dict[str, Any]:
+    profiles = load_worker_profiles(path)
+    if role not in profiles:
+        raise SystemExit(f"unknown worker profile {role!r}; known: {', '.join(sorted(profiles))}")
+    return profiles[role]
+
+
+def apply_profile(ap: argparse.ArgumentParser, a: argparse.Namespace) -> None:
+    """Fill the unset start settings: explicit flag, else the --profile value, else (no profile) the legacy default."""
+    profile = resolve_profile(a.profile) if a.profile else {}
+    for attr in ("model", "effort", "cache_ttl", "ctx_nudge", "autocompact_window"):
+        if getattr(a, attr) is None and attr in profile:
+            value = profile[attr]
+            setattr(a, attr, "off" if value is None else str(value))  # window None means `off`
+    if a.profile is None:
+        a.ctx_nudge = DEFAULT_CTX_NUDGE if a.ctx_nudge is None else a.ctx_nudge
+        a.autocompact_window = (
+            DEFAULT_AUTOCOMPACT_WINDOW if a.autocompact_window is None else a.autocompact_window
+        )
+    for attr in ("model", "effort", "cache_ttl"):
+        if getattr(a, attr) is None:
+            ap.error(f"start needs --{attr.replace('_', '-')} (or a --profile that sets it)")
 
 
 def _hook(py: str, script: str, *args: str) -> dict[str, Any]:
@@ -629,6 +739,7 @@ def status_rows(include_retired: bool) -> list[dict[str, Any]]:
             ),  # unset: registered before the flag; null: off
             "turns": w.get("turns", 0),
             "label": w.get("label"),
+            "profile": w.get("profile"),
             "last_used": w.get("last_used"),
         }
         if w.get("status") == "busy":
@@ -668,7 +779,8 @@ def format_row(row: dict[str, Any]) -> str:
     return (
         f"{row['name']}: {row['model']}/{row['effort']}"
         f"{'+advisor:' + row['advisor'] if row.get('advisor') else ''} {row['status']} {idle} ctx={context} "
-        f"window={window} turns={row['turns']} task={row['label']}{live}"
+        f"window={window} turns={row['turns']} task={row['label']}"
+        f"{' profile=' + row['profile'] if row.get('profile') else ''}{live}"
     )
 
 
@@ -806,15 +918,23 @@ def main() -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("start")
     s.add_argument("--name", required=True)
-    s.add_argument("--model", required=True)
-    s.add_argument("--effort", required=True, choices=EFFORTS)
+    s.add_argument(
+        "--profile",
+        help=(
+            "worker role from worker_profiles.json (normal path, decision 379): supplies the auto-compact window, "
+            "context-nudge thresholds, cache TTL and optionally model and effort; any explicit flag overrides it"
+        ),
+    )
+    # Required unless the profile supplies them (checked after parsing).
+    s.add_argument("--model")
+    s.add_argument("--effort", choices=EFFORTS)
     s.add_argument("--cwd", required=True)
     s.add_argument("--message-file", required=True)
     s.add_argument("--label", default="")
     s.add_argument("--timeout-minutes", type=int, default=300)
     # Required so every start is a conscious cost choice: 1h for multi-turn chains or turns
     # with long tool runs, 5m for short one-shot jobs with no follow-up.
-    s.add_argument("--cache-ttl", required=True, choices=["5m", "1h"])
+    s.add_argument("--cache-ttl", choices=CACHE_TTLS)
     # WORKFLOW-GUARD hooks (see WORKFLOW_GUARD.md); they apply to this worker for its whole life.
     s.add_argument(
         "--process-guard",
@@ -844,15 +964,17 @@ def main() -> int:
     )
     s.add_argument(
         "--ctx-nudge",
-        default=DEFAULT_CTX_NUDGE,
-        help="context-size nudge thresholds in tokens, comma separated, or 'off'; default %(default)s",
+        help=(
+            "context-size nudge thresholds in tokens, comma separated, or 'off'; default: the --profile value, "
+            f"else {DEFAULT_CTX_NUDGE} (no profile)"
+        ),
     )
     s.add_argument(
         "--autocompact-window",
-        default=DEFAULT_AUTOCOMPACT_WINDOW,
         help=(
             f"auto-compact window in tokens ({AUTOCOMPACT_MIN}-{AUTOCOMPACT_MAX}) for this worker only, or 'off' to keep "
-            "Claude Code's own window; fixed for the worker's life (send never changes it); default %(default)s"
+            "Claude Code's own window; fixed for the worker's life (send never changes it); default: the --profile "
+            f"value, else {DEFAULT_AUTOCOMPACT_WINDOW} (no profile)"
         ),
     )
     s.add_argument(
@@ -900,6 +1022,8 @@ def main() -> int:
         help="retire a busy entry that recorded no PID (cannot be judged); never overrides a running process",
     )
     a = ap.parse_args()
+    if a.cmd == "start":
+        apply_profile(ap, a)
 
     if a.cmd == "status":
         rows = status_rows(a.all)
@@ -975,6 +1099,7 @@ def main() -> int:
                 "created": now(),
                 "turns": 0,
                 "cache_ttl": a.cache_ttl,
+                "profile": a.profile,
                 "mcp": a.mcp,
                 "advisor": None if a.advisor == "off" else a.advisor,
                 "hooks": {
@@ -988,11 +1113,9 @@ def main() -> int:
             }
             window = validate_autocompact_window(a.autocompact_window)
             nudge = data[a.name]["hooks"]["ctx_nudge"]
-            if window is not None and nudge != "off" and int(nudge.split(",")[-1]) >= window:
-                raise SystemExit(
-                    f"--ctx-nudge {nudge} must stay below --autocompact-window {window}: "
-                    "the nudge would fire only after compaction"
-                )
+            problem = nudge_window_error(nudge, window)
+            if problem:
+                raise SystemExit(problem)
             data[a.name]["autocompact_window"] = window
             venv_python()  # fail at start, not at the first turn, when the interpreter for the hooks is missing
         else:
