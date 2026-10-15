@@ -71,6 +71,7 @@ from image_correction.ocr_identity import reader_identity
 from image_correction.ocr_settings import load_ocr_service_settings, require_ocr_service_settings
 from image_correction.ocr_supervisor import worker_specs
 from image_correction.paths import ProjectPathError, ProjectPaths
+from image_correction.process_origin import child_origin_environment
 
 EXIT_FAILED_ITEMS: Final = 1
 EXIT_UNEXPECTED: Final = 3
@@ -424,7 +425,7 @@ def start_front(
     plan: FrontPlan, log: Any, environment: Mapping[str, str]
 ) -> subprocess.Popen[bytes]:
     flags = 0
-    if os.name == "nt":
+    if sys.platform == "win32":
         flags = subprocess.CREATE_NEW_PROCESS_GROUP
     return subprocess.Popen(
         [
@@ -452,7 +453,7 @@ def stop_process(process: subprocess.Popen[bytes], timeout: float) -> dict[str, 
     evidence: dict[str, Any] = {"pid": process.pid, "graceful": None, "returncode": None}
     if process.poll() is None:
         try:
-            if os.name == "nt":
+            if sys.platform == "win32":
                 process.send_signal(signal.CTRL_BREAK_EVENT)
             else:
                 process.terminate()
@@ -489,9 +490,10 @@ def run_environment(root: Path) -> dict[str, str]:
             "HF_HUB_OFFLINE": "1",
             "PYTHONNOUSERSITE": "1",
             "PYTHONDONTWRITEBYTECODE": "1",
-            "PYTHONPATH": str(Path(image_correction.__file__).resolve().parents[1]),
         }
     )
+    # Pins PYTHONPATH and the parent package root so the front refuses another checkout.
+    environment.update(child_origin_environment())
     return environment
 
 

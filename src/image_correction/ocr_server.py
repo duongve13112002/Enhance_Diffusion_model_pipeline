@@ -37,6 +37,7 @@ from .ocr_settings import OcrSettings, load_ocr_service_settings, require_ocr_se
 from .ocr_supervisor import OcrSupervisor
 from .ocr_vlm_reader import vlm_backend_from_settings
 from .owned_service_events import LISTENER_SERVER_WORKERS, run_listener
+from .process_origin import child_origin_refusal
 from .service_boundary import InboundSecurity, load_inbound_security, wrap_inbound_app
 
 logger = logging.getLogger(__name__)
@@ -368,6 +369,10 @@ def serve(resolved: ResolvedRuntimeSettings) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    # Operators also start the front directly, so the origin is checked only when a parent
+    # pinned one (required=False).
+    if (refused := child_origin_refusal(required=False)) is not None:
+        return refused
     parser = argparse.ArgumentParser(description="Serve the ocr-v1 text-reading service")
     parser.add_argument("--config", required=True)
     parser.add_argument("--project-root", required=True)

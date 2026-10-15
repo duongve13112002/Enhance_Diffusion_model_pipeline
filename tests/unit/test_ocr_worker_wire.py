@@ -147,8 +147,9 @@ class ClosedPipe(io.BytesIO):
 
 
 def test_a_pipe_that_accepts_nothing_is_an_error() -> None:
+    pipe: Any = ClosedPipe()
     with pytest.raises(wire.WireError):
-        wire.write_frame(ClosedPipe(), wire.envelope(1, "shutdown"), LIMIT)  # type: ignore[arg-type]
+        wire.write_frame(pipe, wire.envelope(1, "shutdown"), LIMIT)
 
 
 json_values = st.recursive(
