@@ -6,14 +6,17 @@ boxes of v2 lines a reader matched (another colour) and dashed likely-misread bo
 it opens the image full size. Right: the v2 lines read-only, each candidate with an enlarged
 crop of its box beside present / absent / unsure and an optional corrected text, collapsed
 likely misreads, and one free missing-text field. Clicking a candidate highlights its boxes.
-Positions come from ``--boxed-reader`` runs (``ocr_boxes.py``); a reader without boxes is
-shown as "no position". Answers autosave in the browser (localStorage, when available), can
+Positions come from ``--boxed-reader`` runs (``ocr_boxes.py``); a reader row without boxes
+is placed from its ``--position-reader`` run (another setting of that reader: PaddleOCR-VL
+Spotting, VLM grounding) only when one line there matches it at ``--position-similarity`` or
+above with no tie (``ocr_positions.locate_fuzzy``), labelled "position from <label>";
+otherwise "no position". Answers autosave in the browser (localStorage, when available), can
 be imported from a saved file, and download as ``r3-a0-text-confirm-v1`` JSON bound to the v2
 and review hashes. No network, no external script. ``boxes.json`` records every match and
 the re-run drift (reported, never applied to the candidate list).
 
-``apply``: ``ocr_review.build_v3`` on a downloaded answer file -> ground truth v3, its
-with-low-legibility view and a change report.
+``apply``: ``ocr_v3.build_v3`` on a downloaded answer file and its decision-368
+interpretation -> ground truth v3, its with-flagged view and a change report.
 """
 
 from __future__ import annotations
@@ -38,13 +41,9 @@ from ocr_boxes import (
     read_boxed,
     scale_box,
 )
-from ocr_review import (
-    CONFIRM_SCHEMA,
-    MODES,
-    build_v3,
-    candidate_id,
-    with_low_legibility,
-)
+from ocr_positions import locate_fuzzy
+from ocr_review import CONFIRM_SCHEMA, MODES, candidate_id
+from ocr_v3 import build_v3, with_flagged
 from score_ocr import read_outputs
 
 # Button labels are Vietnamese for the user (PM request); exported values stay English.
@@ -82,12 +81,22 @@ def _original_boxes(
     boxes: list[list[float]] = []
     notes: list[str] = []
     for reader, entry in located["readers"].items():  # type: ignore[union-attr]
-        if entry["status"] == "found":
+        fuzzy = entry.get("fuzzy")
+        if entry["status"] in ("found", "matched"):
             boxes += [scale_box(box, entry["input_size"], size) for box in entry["boxes"]]
+        if entry["status"] == "matched":
+            notes.append(
+                f"position from {entry['label']} ({reader} read {fuzzy['line_text']!r} there, "
+                f"similarity {fuzzy['score']})"
+            )
         elif entry["status"] == "not_reproduced":
             notes.append(f"no position ({reader} re-run no longer returns this text)")
-        else:
-            notes.append(NO_BOX_NOTES.get(reader, f"no position ({reader} has no boxes)"))
+        elif entry["status"] == "no_boxes":
+            note = NO_BOX_NOTES.get(reader, f"no position ({reader} has no boxes)")
+            if fuzzy:
+                best = f", best {fuzzy['line_text']!r}" if "line_text" in fuzzy else ""
+                note += f"; position run: {fuzzy['status']} (similarity {fuzzy['score']}{best})"
+            notes.append(note)
     return boxes, notes
 
 
@@ -452,19 +461,46 @@ def main(argv: list[str] | None = None) -> int:
         required=True,
         help="the stored run each boxed reader is compared with for drift",
     )
+    page.add_argument(
+        "--position-reader",
+        nargs=3,
+        action="append",
+        metavar=("NAME", "LABEL", "JSONL"),
+        required=True,
+        help="a boxed run of another setting (Spotting, VLM grounding) that places NAME's "
+        "rows without boxes by text similarity, shown as 'position from LABEL'",
+    )
+    page.add_argument(
+        "--position-similarity", type=float, required=True, help="match floor, (0, 1]"
+    )
     page.add_argument("--crop-padding", type=float, required=True, help="x box height, >= 0")
     page.add_argument("--crop-min-height", type=int, required=True, help="upscale target px")
     page.add_argument("--crop-max-scale", type=float, required=True, help="upscale cap, >= 1")
     page.add_argument("--misread-similarity", type=float, required=True, help="drift split")
     apply.add_argument("--confirmation", type=Path, required=True)
+    apply.add_argument("--confirmation-sha256", required=True)
+    apply.add_argument(
+        "--interpretation", type=Path, required=True, help="decision-368 field interpretation"
+    )
+    apply.add_argument(
+        "--boxed-reader",
+        nargs=2,
+        action="append",
+        metavar=("NAME", "JSONL"),
+        required=True,
+        help="reader runs with per-line boxes (candidate and v2 line positions)",
+    )
     args = parser.parse_args(argv)
     if args.command == "page":
         if args.crop_padding < 0 or args.crop_min_height < 1 or args.crop_max_scale < 1:
             parser.error("need crop padding >= 0, min height >= 1 and max scale >= 1")
-        if not 0 < args.misread_similarity <= 1:
-            parser.error("--misread-similarity must be in (0, 1]")
+        if not 0 < args.misread_similarity <= 1 or not 0 < args.position_similarity <= 1:
+            parser.error("--misread-similarity and --position-similarity must be in (0, 1]")
         if {name for name, _ in args.boxed_reader} != {name for name, _ in args.stored_reader}:
             parser.error("every boxed reader needs exactly its stored run, and no other")
+        position_names = [name for name, _, _ in args.position_reader]
+        if len(set(position_names)) != len(position_names):
+            parser.error("one --position-reader per reader name")
     root = args.project_root.resolve(strict=True)
     gt_path = require_inside(root, args.ground_truth)
     review_path = require_inside(root, args.review)
@@ -480,10 +516,21 @@ def main(argv: list[str] | None = None) -> int:
             name: read_outputs(require_inside(root, Path(raw)))[0]
             for name, raw in args.stored_reader
         }
+        positions = {
+            name: (label, read_boxed(require_inside(root, Path(raw))))
+            for name, label, raw in args.position_reader
+        }
         crop = CropSettings(args.crop_padding, args.crop_min_height, args.crop_max_scale)
         located = {
-            "candidates": locate(review["missing_candidates"], boxed),  # type: ignore[index]
-            "misreads": locate(review["likely_misreads"], boxed),  # type: ignore[index]
+            key: locate_fuzzy(
+                locate(review[field], boxed),  # type: ignore[index]
+                positions,
+                args.position_similarity,
+            )
+            for key, field in (
+                ("candidates", "missing_candidates"),
+                ("misreads", "likely_misreads"),
+            )
         }
         listed = {
             candidate_id(row)
@@ -510,6 +557,11 @@ def main(argv: list[str] | None = None) -> int:
                 "review_sha256": args.review_sha256,
                 "boxed_readers": {n: sha256_file(Path(p)) for n, p in args.boxed_reader},
                 "stored_readers": {n: sha256_file(Path(p)) for n, p in args.stored_reader},
+                "position_readers": {
+                    n: {"label": label, "sha256": sha256_file(Path(p))}
+                    for n, label, p in args.position_reader
+                },
+                "position_similarity": args.position_similarity,
                 "crop": vars(crop),
                 **located,
                 "drift": drifts,
@@ -517,16 +569,24 @@ def main(argv: list[str] | None = None) -> int:
         )
         print(page_path, "cards", len(cards), "candidates", candidates)
         return 0
+    confirmation_path = require_inside(root, args.confirmation)
+    _frozen(confirmation_path, args.confirmation_sha256)
+    boxed = {name: read_boxed(require_inside(root, Path(raw))) for name, raw in args.boxed_reader}
+    candidates = list(review["missing_candidates"])  # type: ignore[index]
     v3, report = build_v3(
         v2,  # type: ignore[arg-type]
-        load_json(require_inside(root, args.confirmation)),  # type: ignore[arg-type]
-        list(review["missing_candidates"]),  # type: ignore[index]
-        args.ground_truth_sha256,
-        args.review_sha256,
+        load_json(confirmation_path),  # type: ignore[arg-type]
+        load_json(require_inside(root, args.interpretation)),  # type: ignore[arg-type]
+        candidates,
+        locate(candidates, boxed),
+        boxed,
+        v2_sha256=args.ground_truth_sha256,
+        review_sha256=args.review_sha256,
+        confirmation_sha256=args.confirmation_sha256,
     )
     out.mkdir(parents=True, exist_ok=False)
     _write_json(out / "ocr-ground-truth-v3.json", v3)
-    _write_json(out / "ocr-ground-truth-v3-with-low-legibility.json", with_low_legibility(v3))
+    _write_json(out / "ocr-ground-truth-v3-with-flagged.json", with_flagged(v3))
     _write_json(out / "text-confirm-report.json", report)
     return 0
 

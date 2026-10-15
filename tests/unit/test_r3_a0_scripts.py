@@ -44,6 +44,9 @@ agreement = _load("agreement", "r3_a0_agreement")
 review = _load("ocr_review", "r3_a0_ocr_review")
 confirm = _load("text_confirm_page", "r3_a0_text_confirm_page")
 boxes = _load("ocr_boxes", "r3_a0_ocr_boxes")
+positions = _load("ocr_positions", "r3_a0_ocr_positions")
+v3mod = _load("ocr_v3", "r3_a0_ocr_v3")
+grounding = _load("vlm_grounding", "r3_a0_vlm_grounding")
 
 NOTE = """I. Ignored
 1. not a case
@@ -589,7 +592,21 @@ def test_ocr_reader_environment_gate(tmp_path: Path, monkeypatch: pytest.MonkeyP
 
 
 @pytest.mark.parametrize(
-    "module", [judge, planner, kb, label, score, edit, readers, agreement, review, confirm]
+    "module",
+    [
+        judge,
+        planner,
+        kb,
+        label,
+        score,
+        edit,
+        readers,
+        agreement,
+        review,
+        confirm,
+        positions,
+        grounding,
+    ],
 )
 def test_every_cli_value_is_required(
     module: ModuleType, capsys: pytest.CaptureFixture[str]
@@ -951,66 +968,6 @@ _CANDIDATES = [
 ]
 
 
-def _confirmation(**overrides: object) -> dict[str, object]:
-    document: dict[str, object] = {
-        "schema": review.CONFIRM_SCHEMA,
-        "ground_truth_sha256": "g" * 64,
-        "review_sha256": "r" * 64,
-        "candidates": {
-            "p|xuong": {"answer": "present", "text": " "},
-            "p|tanmid0": {"answer": "present", "text": "TANMIDO \\n Bernie"},
-            "p|abc": {"answer": "absent", "text": "ABC"},
-            "p|ghi": {"answer": "unsure", "text": ""},
-        },
-        "missing_text": {"p": "Phở Bò\nTANMIDO\n"},
-    }
-    return {**document, **overrides}
-
-
-def test_build_v3_applies_each_answer_kind() -> None:
-    v2, _ = review.build_v2(_GT, {"b|p|5": "illegible"}, "v1sha", set())
-    v3, report = review.build_v3(v2, _confirmation(), _CANDIDATES, "g" * 64, "r" * 64)
-    added = [(line["text"], line["lenient"], line["strict"]) for line in v3["images"][0]["lines"]]
-    assert added[len(v2["images"][0]["lines"]) :] == [
-        ("Xuong", "certain", "uncertain"),  # presence confirmed, reader spelling unconfirmed
-        ("TANMIDO", "certain", "certain"),  # the user's text, not the reader's
-        ("Phở Bò", "certain", "certain"),  # typed missing text, a real newline splits
-    ]
-    assert report["added"][1]["merged_duplicates"] == ["Bernie"]
-    assert report["added"][2]["merged_duplicates"] == ["TANMIDO"]  # already added above
-    assert report["not_added"] == [
-        {"candidate": "p|abc", "answer": "absent", "typed_text": "ABC"},
-        {"candidate": "p|ghi", "answer": "unsure", "typed_text": ""},
-    ]
-    assert [row["candidate"] for row in report["unanswered"]] == ["p|def"]
-    assert v3["images"][0]["lines"][5]["strict"] == "low_legibility"  # v2 flag kept
-    assert v3["schema"] == "r3-a0-ocr-ground-truth-v3" and "g" * 64 in v3["origin"]
-    view = review.with_low_legibility(v3)
-    assert view["schema"] == "r3-a0-ocr-ground-truth-v3-with-low-legibility"
-    assert len(v2["images"][0]["lines"]) == 7  # v2 untouched
-    assert common.score_reader(v3, {"p": "xuong phở bò"}, "lenient")["found"] == 2
-
-
-@pytest.mark.parametrize(
-    ("overrides", "message"),
-    [
-        ({"schema": "r3-a0-user-labels-v1"}, "is not r3-a0-text-confirm-v1"),
-        ({"ground_truth_sha256": "x"}, "against this ground truth"),
-        ({"review_sha256": "x"}, "against this review"),
-        ({"candidates": {"p|zzz": {"answer": "present"}}}, "not on the page"),
-        ({"candidates": {}, "missing_text": {"q": "X"}}, "not on the page"),
-        ({"candidates": {"p|abc": {"answer": "maybe"}}}, "unknown answer"),
-        ({"candidates": []}, "must be objects"),
-        ({"candidates": {"p|abc": "present"}}, "must be an object"),
-    ],
-)
-def test_build_v3_refuses_answers_that_do_not_fit(
-    overrides: dict[str, object], message: str
-) -> None:
-    with pytest.raises(ValueError, match=message):
-        review.build_v3(_GT, _confirmation(**overrides), _CANDIDATES, "g" * 64, "r" * 64)
-
-
 def _jsonl(path: Path, *rows: dict[str, object]) -> Path:
     path.write_text("".join(json.dumps(row) + "\n" for row in rows), "utf-8")
     return path
@@ -1147,7 +1104,8 @@ def test_text_confirm_page_and_apply(tmp_path: Path) -> None:
     v2["images"].insert(0, other)  # q first: the card with candidates must still come first
     misread = {**_candidate("honghanb", surya="Hong Hanb"), "nearest_ground_truth": "honghanh"}
     misread["similarity"] = 0.875
-    doc = {"missing_candidates": _CANDIDATES, "likely_misreads": [misread]}
+    vlm_only = _candidate("zuo", vlm="ZUO")  # placed only by the VLM grounding run
+    doc = {"missing_candidates": [*_CANDIDATES, vlm_only], "likely_misreads": [misread]}
     gt_path, review_path = tmp_path / "v2.json", tmp_path / "review.json"
     gt_path.write_text(json.dumps(v2, ensure_ascii=False), "utf-8")
     review_path.write_text(json.dumps(doc, ensure_ascii=False), "utf-8")
@@ -1159,6 +1117,19 @@ def test_text_confirm_page_and_apply(tmp_path: Path) -> None:
     crops = ["--crop-padding", "0.5", "--crop-min-height", "120", "--crop-max-scale", "6"]
     runs = ["--boxed-reader", "surya", str(rerun), "--stored-reader", "surya", str(stored)]
     runs += [*crops, "--misread-similarity", "0.5"]
+    # the VLM grounding run read "ZU0" (similarity 0.667 to "zuo", 0.2 to "xuong") and "QQQQ"
+    vlm_lines = [_boxed_line("ZU0", [50, 10, 70, 20]), _boxed_line("QQQQ", [0, 40, 10, 50])]
+    vlm_run = _jsonl(
+        tmp_path / "vlm.jsonl",
+        {"kind": "header"},
+        {"kind": "image", "image_id": "p", "input_size": [100, 50], "lines": vlm_lines},
+    )
+    runs += ["--position-reader", "vlm", "VLM grounding run", str(vlm_run)]
+    runs += ["--position-similarity", "0.6"]
+    for bad in (["--position-similarity", "0"], ["--position-reader", "vlm", "x", str(vlm_run)]):
+        with pytest.raises(SystemExit) as raised:
+            confirm.main(["page", *base, *runs, *bad, "--out-dir", str(tmp_path / "x")])
+        assert raised.value.code == 2
     with pytest.raises(SystemExit, match="frozen sha256"):
         confirm.main(
             ["page", *base[:5], "0" * 64, *base[6:], *runs, "--out-dir", str(tmp_path / "x")]
@@ -1176,7 +1147,7 @@ def test_text_confirm_page_and_apply(tmp_path: Path) -> None:
     page = raw.decode("utf-8")
     assert b"\r\n" not in raw and "http" not in page and "<script src" not in page
     assert page.index("<h3>p</h3>") < page.index("<h3>q</h3>")
-    assert page.count('data-candidate="') == 5 and 'data-candidate="p|xuong"' in page
+    assert page.count('data-candidate="') == 6 and 'data-candidate="p|xuong"' in page
     assert all(label in page for _, label in confirm.CHOICES)
     assert page.count("<details>") == 1 and "Hong Hanb" in page.split("Hồng Hạnh")[1]
     assert gt_sha in page and review_sha in page and review.CONFIRM_SCHEMA in page
@@ -1187,9 +1158,15 @@ def test_text_confirm_page_and_apply(tmp_path: Path) -> None:
     assert ">1</text></g>" in page and 'src="crops/c1-1.png"' in page
     with Image.open(tmp_path / "page" / "crops" / "c1-1.png") as crop:
         assert crop.size == (180, 120)
-    assert page.count('<g class="cand') == 1  # #2-#5 are not in the re-run
+    assert page.count('<g class="cand') == 2  # #2-#5 are not in the re-run; #6 is placed
     assert page.count("no position (surya re-run no longer returns this text)") == 4
-    assert "no position (vlm has no boxes)" in page
+    note = "no position (vlm has no boxes); position run: unmatched (similarity 0.2, best &#x27;ZU0"
+    assert note in page
+    assert (
+        "position from VLM grounding run (vlm read &#x27;ZU0&#x27; there, similarity 0.667)" in page
+    )
+    # ZU0 at [50, 10, 70, 20] of the 100x50 input -> x2 on the 200x100 image
+    assert '<g class="cand c6"><rect class="cand" x="100.0" y="20.0" width="40.0" ' in page
     # one reader line holds two ground-truth lines: Bernie and BERNIE KIDS
     assert page.count('<rect class="v2"') == 2 and "in ground truth: BERNIE KIDS" in page
     assert page.count('<rect class="mis"') == 1 and 'src="crops/m1-1.png"' in page
@@ -1198,16 +1175,513 @@ def test_text_confirm_page_and_apply(tmp_path: Path) -> None:
     assert record["review_sha256"] == review_sha and record["crop"]["min_height"] == 120
     assert record["candidates"][0]["readers"]["surya"]["status"] == "found"
     assert [row["lenient_form"] for row in record["drift"][0]["gained_candidates"]] == ["newtext"]
+    assert record["position_similarity"] == 0.6
+    assert record["position_readers"]["vlm"]["sha256"] == common.sha256_file(vlm_run)
+    assert record["candidates"][5]["readers"]["vlm"]["status"] == "matched"
     answers = tmp_path / "answers.json"
-    filled = _confirmation(ground_truth_sha256=gt_sha, review_sha256=review_sha)
+    filled = {
+        "schema": review.CONFIRM_SCHEMA,
+        "ground_truth_sha256": gt_sha,
+        "review_sha256": review_sha,
+        "candidates": {
+            "p|xuong": {"answer": "present", "text": ""},
+            "p|abc": {"answer": "absent", "text": "ABC"},
+        },
+        "missing_text": {},
+    }
     answers.write_text(json.dumps(filled, ensure_ascii=False), "utf-8")
-    apply = ["apply", *base, "--confirmation", str(answers), "--out-dir", str(tmp_path / "v3")]
+    answers_sha = common.sha256_file(answers)
+    meaning = tmp_path / "interpretation.json"
+    meaning.write_text(
+        json.dumps(
+            {
+                "schema": v3mod.INTERPRETATION_SCHEMA,
+                "confirmation_sha256": answers_sha,
+                "overlap_iou": 0.3,
+                "candidate_fields": {"p|abc": {"use": "true_text_at_box"}},
+                "missing_text": {},
+            }
+        ),
+        "utf-8",
+    )
+    apply = ["apply", *base, "--confirmation", str(answers), "--interpretation", str(meaning)]
+    apply += ["--boxed-reader", "surya", str(rerun)]
+    with pytest.raises(SystemExit, match="frozen sha256"):
+        confirm.main([*apply, "--confirmation-sha256", "0" * 64, "--out-dir", str(tmp_path / "x")])
+    apply += ["--confirmation-sha256", answers_sha, "--out-dir", str(tmp_path / "v3")]
     assert confirm.main(apply) == 0
     v3 = json.loads((tmp_path / "v3" / "ocr-ground-truth-v3.json").read_text("utf-8"))
-    assert v3["images"][1]["lines"][-1]["text"] == "Phở Bò"
+    # "abc" is not in the re-run: the user's text is added without a position
+    assert [(line["text"], line.get("position")) for line in v3["images"][1]["lines"][-2:]] == [
+        ("Xuong", None),
+        ("ABC", None),
+    ]
+    flagged = json.loads(
+        (tmp_path / "v3" / "ocr-ground-truth-v3-with-flagged.json").read_text("utf-8")
+    )
+    assert flagged["schema"] == "r3-a0-ocr-ground-truth-v3-with-flagged"
     assert (tmp_path / "v3" / "text-confirm-report.json").is_file()
     with pytest.raises(FileExistsError):
         confirm.main(apply)
     (tmp_path / "imgs" / "q.PNG").write_bytes(b"changed")
     with pytest.raises(ValueError, match="do not match"):
         confirm.main(["page", *base, *runs, "--out-dir", str(tmp_path / "page2")])
+
+
+def _locs(*values: int) -> str:
+    return "".join(f"<|LOC_{v}|>" for v in values)
+
+
+def test_parse_spotting_lines_and_rejections() -> None:
+    raw = "\n".join(
+        [
+            "Phở 20" + _locs(100, 200, 300, 200, 300, 400, 100, 400),
+            "short" + _locs(1, 2),
+            "big" + _locs(0, 0, 1001, 0, 1001, 10, 0, 10),
+            "  " + _locs(0, 0, 10, 0, 10, 10, 0, 10),
+            "flat" + _locs(0, 5, 10, 5, 10, 5, 0, 5),
+            "nine" + _locs(1, 1, 9, 1, 9, 9, 1, 9, 9),
+            "",
+            "no tokens at all",
+        ]
+    )
+    lines, rejected = positions.parse_spotting(raw + "</s>", (200, 100), 1000)
+    assert lines == [
+        {
+            "text": "Phở 20",
+            "polygon": [[20.0, 20.0], [60.0, 20.0], [60.0, 40.0], [20.0, 40.0]],
+            "bbox": [20.0, 20.0, 60.0, 40.0],
+            "confidence": None,
+        }
+    ]
+    assert [row["reason"] for row in rejected] == [
+        "2 location tokens, not 8 after the text",
+        "coordinate outside 0..1000",
+        "no text before the location tokens",
+        "degenerate box (zero width or height)",
+        "9 location tokens, not 8 after the text",
+        "0 location tokens, not 8 after the text",
+    ]
+    assert positions.parse_spotting("</s>", (10, 10), 1000) == ([], [])
+
+
+_SEGMENT_TEXT = st.text(alphabet="ab 漢<|>_LOC", max_size=6)
+
+
+@given(
+    st.lists(
+        st.tuples(_SEGMENT_TEXT, st.lists(st.integers(0, 1100), max_size=10)),
+        max_size=6,
+    ),
+    st.integers(1, 2000),
+    st.integers(1, 2000),
+)
+def test_parse_spotting_accounts_for_every_segment(
+    segments: list[tuple[str, list[int]]], width: int, height: int
+) -> None:
+    raw = "\n".join(text + _locs(*values) for text, values in segments)
+    lines, rejected = positions.parse_spotting(raw, (width, height), 1000)
+    assert len(lines) + len(rejected) == sum(1 for s in raw.split("\n") if s.strip())
+    for line in lines:
+        x1, y1, x2, y2 = line["bbox"]
+        assert 0 <= x1 < x2 <= width and 0 <= y1 < y2 <= height
+        assert line["text"] and "<|LOC_" not in line["text"]
+
+
+def test_parse_grounding_salvages_and_rejects() -> None:
+    items = [
+        {"bbox_2d": [100, 200, 300, 400], "text_content": " Phở "},
+        {"bbox_2d": [1, 2, 3], "text_content": "x"},
+        {"bbox_2d": [True, 0, 10, 10], "text_content": "b"},
+        {"bbox_2d": [0, 0, 1001, 10], "text_content": "c"},
+        {"bbox_2d": [50, 50, 50, 60], "text_content": "d"},
+        {"bbox_2d": [0, 0, 10, 10]},
+        "loose",
+    ]
+    reply = "```json\n" + json.dumps(items, ensure_ascii=False) + "\n```"
+    lines, rejected = positions.parse_grounding(reply, (200, 100), 1000)
+    assert [(line["text"], line["bbox"]) for line in lines] == [("Phở", [20.0, 20.0, 60.0, 40.0])]
+    assert lines[0]["polygon"] == [[20.0, 20.0], [60.0, 20.0], [60.0, 40.0], [20.0, 40.0]]
+    assert [row["reason"] for row in rejected] == [
+        "bbox_2d is not four numbers",
+        "bbox_2d is not four numbers",
+        "coordinate outside 0..1000",
+        "degenerate box (x2 <= x1 or y2 <= y1)",
+        "no text_content",
+        "no text_content",
+    ]
+    # cut by the token cap: the complete objects are kept, the broken tail is dropped
+    cut = '[{"bbox_2d": [0, 0, 500, 500], "text_content": "A"}, {"bbox_2d": [0, 0,'
+    assert [line["bbox"] for line in positions.parse_grounding(cut, (200, 100), 1000)[0]] == [
+        [0.0, 0.0, 100.0, 50.0]
+    ]
+    assert positions.parse_grounding("no text here", (10, 10), 1000) == ([], [])
+
+
+def test_best_match_and_locate_fuzzy() -> None:
+    lines = [_boxed_line("Galexco 20", [1, 2, 3, 4]), _boxed_line("QN-3074", [5, 6, 7, 8])]
+    assert positions.best_match("QN 3074", lines, 0.6) == {
+        "status": "matched",
+        "box": [5, 6, 7, 8],
+        "score": 1.0,
+        "line_text": "QN-3074",
+    }
+    # 730 vs 30: similarity 2/3, a floor on either side of it
+    thirty = [_boxed_line("30", [0, 0, 1, 1])]
+    assert positions.best_match("730", thirty, 0.66)["status"] == "matched"
+    assert positions.best_match("730", thirty, 0.67) == {
+        "status": "unmatched",
+        "score": 0.667,
+        "line_text": "30",
+    }
+    tie = [_boxed_line("ab", [0, 0, 1, 1]), _boxed_line("AB!", [2, 2, 3, 3])]
+    assert positions.best_match("ab", tie, 0.5)["status"] == "ambiguous"
+    assert positions.best_match("30", thirty, 1.0)["status"] == "matched"  # floor is inclusive
+    assert positions.best_match("...", lines, 0.1) == {"status": "unmatched", "score": 0.0}
+    assert positions.best_match("x", [], 0.1) == {"status": "unmatched", "score": 0.0}
+    located = [
+        {
+            "image_id": "p",
+            "readers": {
+                "vlm": {"text": "QN 3074", "status": "no_boxes"},
+                "paddle": {"text": "zzz", "status": "no_boxes"},
+                "surya": {"text": "S", "status": "found", "boxes": [[0, 0, 1, 1]]},
+                "other": {"text": "QN 3074", "status": "no_boxes"},
+            },
+        },
+        {"image_id": "q", "readers": {"vlm": {"text": "QN 3074", "status": "no_boxes"}}},
+    ]
+    run = {"p": {"input_size": [100, 50], "lines": lines}, "q": {"input_size": [1, 1], "lines": []}}
+    out = positions.locate_fuzzy(located, {"vlm": ("VLM run", run), "paddle": ("Spot", run)}, 0.6)
+    vlm = out[0]["readers"]["vlm"]
+    assert (vlm["status"], vlm["boxes"], vlm["input_size"], vlm["label"]) == (
+        "matched",
+        [[5, 6, 7, 8]],
+        [100, 50],
+        "VLM run",
+    )
+    assert vlm["fuzzy"] == {"status": "matched", "score": 1.0, "line_text": "QN-3074"}
+    assert out[0]["readers"]["paddle"]["status"] == "no_boxes"
+    assert out[0]["readers"]["paddle"]["fuzzy"]["status"] == "unmatched"
+    assert out[0]["readers"]["surya"] == located[0]["readers"]["surya"]  # found stays found
+    assert "fuzzy" not in out[0]["readers"]["other"]  # no position run for this reader
+    assert out[1]["readers"]["vlm"] == located[1]["readers"]["vlm"]  # run has no lines there
+    assert located[0]["readers"]["vlm"] == {"text": "QN 3074", "status": "no_boxes"}  # input kept
+    # a tie gives no box: the entry stays no_boxes with the ambiguous attempt
+    tied = [{"image_id": "t", "readers": {"vlm": {"text": "ab", "status": "no_boxes"}}}]
+    (entry,) = positions.locate_fuzzy(
+        tied, {"vlm": ("VLM run", {"t": {"input_size": [4, 4], "lines": tie}})}, 0.5
+    )
+    assert entry["readers"]["vlm"]["status"] == "no_boxes"
+    assert "boxes" not in entry["readers"]["vlm"]
+    assert entry["readers"]["vlm"]["fuzzy"]["status"] == "ambiguous"
+
+
+def test_compare_boxes_and_iou() -> None:
+    assert positions.iou([0, 0, 10, 10], [5, 0, 15, 10]) == pytest.approx(1 / 3)
+    assert positions.iou([0, 0, 1, 1], [2, 2, 3, 3]) == 0.0
+    assert positions.iou([0, 0, 0, 0], [0, 0, 0, 0]) == 0.0
+    assert positions.centre_distance([0, 0, 10, 10], [5, 0, 15, 10]) == 5.0
+    gt = {
+        "images": [
+            {
+                "image_id": "p",
+                "lines": [
+                    _gt_line("Bernie", "certain", "certain"),
+                    _gt_line("Baby", "certain", "uncertain"),
+                    _gt_line("Gone", "uncertain", "uncertain"),
+                    _gt_line("Only ref", "uncertain", "certain"),
+                    _gt_line("Cand", "certain", "certain"),
+                    _gt_line("Shift", "certain", "certain"),
+                ],
+            }
+        ]
+    }
+    reference = {
+        "p": {
+            "input_size": [100, 50],
+            "lines": [
+                _boxed_line("Bernie", [10, 10, 30, 20]),
+                _boxed_line("Only ref", [0, 0, 5, 5]),
+                _boxed_line("Shift", [0, 30, 10, 40]),
+                _boxed_line("Gone", [0, 0, 9, 9]),
+            ],
+        }
+    }
+    candidate = {
+        "p": {
+            "input_size": [200, 100],
+            "lines": [
+                _boxed_line("Bernie", [20, 20, 60, 40]),
+                _boxed_line("Cand", [0, 0, 10, 10]),
+                _boxed_line("Shift", [10, 60, 20, 80]),
+                _boxed_line("Gone", [0, 0, 9, 9]),
+            ],
+        }
+    }
+    report = positions.compare_boxes(gt, reference, candidate)
+    assert {k: v for k, v in report.items() if k != "pairs"} == {
+        "lines_in_both": 2,
+        "reference_only": 1,
+        "candidate_only": 1,
+        "neither": 1,
+        "median_iou": 0.75,
+        "iou_at_least_0_5": 2,
+        "median_centre_distance_diag": 0.0112,
+    }
+    shift = report["pairs"][1]
+    # candidate [10, 60, 20, 80] of 200x100 -> [5, 30, 10, 40] in the 100x50 reference
+    assert shift["candidate_box"] == [5.0, 30.0, 10.0, 40.0] and shift["iou"] == 0.5
+    assert shift["centre_distance_px"] == 2.5 and shift["centre_distance_diag"] == 0.0224
+    assert positions.compare_boxes({"images": []}, {}, {})["median_iou"] is None
+
+
+def test_positions_cli(tmp_path: Path) -> None:
+    raw = tmp_path / "spot.jsonl"
+    image = {"kind": "image", "image_id": "p", "input_size": [200, 100], "error": None}
+    _jsonl(
+        raw,
+        {"kind": "header"},
+        {**image, "text": "Phở" + _locs(100, 200, 300, 200, 300, 400, 100, 400) + "\nx</s>"},
+        {**image, "image_id": "q", "text": None, "error": "Timeout"},
+    )
+    out = tmp_path / "boxed.jsonl"
+    base = ["spotting", "--project-root", str(tmp_path), "--input", str(raw)]
+    with pytest.raises(SystemExit) as raised:
+        positions.main([*base, "--output", str(out), "--scale", "0"])
+    assert raised.value.code == 2
+    assert positions.main([*base, "--output", str(out), "--scale", "1000"]) == 0
+    header, row, failed = [json.loads(line) for line in out.read_text("utf-8").splitlines()]
+    assert header["positions_from"]["sha256"] == common.sha256_file(raw)
+    assert header["scale"] == 1000
+    assert row["text"] == "Phở" and row["lines"][0]["bbox"] == [20.0, 20.0, 60.0, 40.0]
+    assert row["raw_text"].endswith("</s>") and len(row["rejected"]) == 1
+    assert failed["error"] == "Timeout" and "lines" not in failed
+    with pytest.raises(SystemExit, match="never overwritten"):
+        positions.main([*base, "--output", str(out), "--scale", "1000"])
+    gt = tmp_path / "gt.json"
+    gt.write_text(
+        json.dumps(
+            {"images": [{"image_id": "p", "lines": [_gt_line("Phở", "certain", "certain")]}]}
+        ),
+        "utf-8",
+    )
+    report = tmp_path / "compare.json"
+    compare = ["compare", "--project-root", str(tmp_path), "--ground-truth", str(gt)]
+    compare += ["--reference", str(out), "--candidate", str(out), "--output", str(report)]
+    assert positions.main(compare) == 0
+    result = json.loads(report.read_text("utf-8"))
+    assert result["lines_in_both"] == 1 and result["median_iou"] == 1.0
+    assert result["candidate_sha256"] == common.sha256_file(out)
+
+
+def test_vlm_grounding_cli_refuses_bad_values(tmp_path: Path) -> None:
+    base = ["--profile", "p.yaml", "--project-root", str(tmp_path), "--ground-truth", "g.json"]
+    base += ["--image-root", "i", "--output-dir", "o", "--request-timeout", "1"]
+    base += ["--gpu-sample-seconds", "1", "--max-long-side", "64"]
+    good = {"--prompt": "Spot", "--max-tokens": "8", "--coordinate-scale": "1000"}
+    for key, value in (("--prompt", " "), ("--max-tokens", "0"), ("--coordinate-scale", "0")):
+        values = {**good, key: value}
+        with pytest.raises(SystemExit) as raised:
+            grounding.main([*base, *(part for item in values.items() for part in item)])
+        assert raised.value.code == 2
+    assert not (tmp_path / "o").exists()
+
+
+# ocr_v3 fixtures: image p has v2 lines Bernie, LOGO (no reader box) and TAG (boxed).
+_V3_V2 = {
+    "line_fields": "base fields",
+    "images": [
+        {
+            "image_id": "p",
+            "lines": [
+                _gt_line("Bernie", "certain", "certain"),
+                _gt_line("LOGO", "certain", "certain"),
+                _gt_line("TAG", "certain", "certain"),
+            ],
+        },
+        {"image_id": "q", "lines": [_gt_line("ONLY", "certain", "certain")]},
+    ],
+}
+_V3_CANDIDATES = [
+    _candidate(form, surya=form.upper())
+    for form in ("comm", "unsr", "wm1", "wm2", "wm3", "s0l0", "tagg", "l0g0", "pres", "abs")
+] + [_candidate("nopos", surya="NOPOS"), _candidate("unans", surya="UNANS")]
+_V3_BOXED = {
+    "surya": {
+        "p": {
+            "input_size": [100, 100],
+            "lines": [
+                _boxed_line("WM1", [0, 0, 10, 10]),
+                _boxed_line("WM2", [1, 1, 11, 11]),  # IoU 0.68 with WM1: one cluster
+                _boxed_line("WM3", [50, 50, 60, 60]),
+                _boxed_line("S0L0", [80, 0, 90, 10]),
+                _boxed_line("TAGG", [20, 20, 30, 30]),  # also the box of v2 line TAG
+                _boxed_line("L0G0", [40, 0, 50, 10]),
+                _boxed_line("COMM", [0, 90, 10, 99]),
+            ],
+        }
+    }
+}
+
+
+def _v3_inputs() -> tuple[dict, dict]:
+    confirmation = {
+        "schema": review.CONFIRM_SCHEMA,
+        "ground_truth_sha256": "g" * 64,
+        "review_sha256": "r" * 64,
+        "candidates": {
+            "p|comm": {"answer": "present", "text": "first glyph only"},
+            "p|unsr": {"answer": "unsure", "text": "not sure of the second"},
+            "p|wm1": {"answer": "absent", "text": "WM"},
+            "p|wm2": {"answer": "absent", "text": " WM "},
+            "p|wm3": {"answer": "absent", "text": "WM"},
+            "p|s0l0": {"answer": "absent", "text": "SOLO"},
+            "p|tagg": {"answer": "absent", "text": "TAG"},
+            "p|l0g0": {"answer": "absent", "text": "LOGO"},
+            "p|pres": {"answer": "present", "text": ""},
+            "p|abs": {"answer": "absent", "text": ""},
+            "p|nopos": {"answer": "absent", "text": "NOPOS"},
+        },
+        "missing_text": {"q": "unread script"},
+    }
+    true_text = {"use": "true_text_at_box"}
+    interpretation = {
+        "schema": v3mod.INTERPRETATION_SCHEMA,
+        "confirmation_sha256": "c" * 64,
+        "overlap_iou": 0.3,
+        "candidate_fields": {
+            "p|comm": {"use": "comment"},
+            "p|unsr": {"use": "comment"},
+            **{f"p|{form}": true_text for form in ("wm1", "wm2", "wm3", "s0l0", "tagg", "nopos")},
+            "p|l0g0": {**true_text, "same_place_as_v2_line": "LOGO"},
+        },
+        "missing_text": {"q": {"use": "unread_han_nom_text"}},
+    }
+    return confirmation, interpretation
+
+
+def _build_v3(confirmation: dict, interpretation: dict) -> tuple[dict, dict]:
+    return v3mod.build_v3(
+        _V3_V2,
+        confirmation,
+        interpretation,
+        _V3_CANDIDATES,
+        boxes.locate(_V3_CANDIDATES, _V3_BOXED),
+        _V3_BOXED,
+        v2_sha256="g" * 64,
+        review_sha256="r" * 64,
+        confirmation_sha256="c" * 64,
+    )
+
+
+def test_build_v3_applies_the_three_field_uses() -> None:
+    v3, report = _build_v3(*_v3_inputs())
+    added = v3["images"][0]["lines"][3:]
+    assert [(line["text"], line["lenient"], line["strict"]) for line in added] == [
+        ("COMM", "text_unknown", "text_unknown"),  # comment + present
+        ("PRES", "certain", "uncertain"),  # present, no field: reader spelling, lenient only
+        ("NOPOS", "certain", "certain"),  # no reader box, no other line of that text
+        ("SOLO", "certain", "certain"),
+        ("WM", "repeated_pattern", "repeated_pattern"),  # wm1 + wm2 overlap: one line
+        ("WM", "repeated_pattern", "repeated_pattern"),
+    ]
+    assert added[0]["text_unknown"] is True and added[0]["user_comment"] == "first glyph only"
+    assert added[2]["position"] is None and added[3]["position"] == [0.8, 0.0, 0.9, 0.1]
+    assert added[4]["candidates"] == ["p|wm1", "p|wm2"]
+    assert added[4]["position"] == [0.0, 0.0, 0.11, 0.11] and added[4]["repeated_pattern"]
+    assert "repeated_pattern" not in added[3]
+    assert v3["images"][0]["notes"] == [
+        {"candidate": "p|unsr", "answer": "unsure", "user_comment": "not sure of the second"}
+    ]
+    assert v3["images"][1]["unread_han_nom_text"] is True and len(v3["images"][1]["lines"]) == 1
+    assert [(row["text"], row["by"]) for row in report["same_place_as_v2"]] == [
+        ("LOGO", "interpretation"),
+        ("TAG", "box overlap"),
+    ]
+    assert [(row["text"], row["lines"]) for row in report["repeated_pattern"]] == [("WM", 2)]
+    assert report["not_added"] == [{"candidate": "p|abs", "answer": "absent"}]
+    assert report["unanswered"] == [{"candidate": "p|unans", "answer": None}]
+    assert v3["schema"] == "r3-a0-ocr-ground-truth-v3" and "c" * 64 in v3["origin"]
+    assert v3["line_fields"].startswith("base fields; text_unknown")
+    assert len(_V3_V2["images"][0]["lines"]) == 3  # v2 untouched
+    view = v3mod.with_flagged(v3)
+    assert view["schema"] == "r3-a0-ocr-ground-truth-v3-with-flagged"
+    assert [line["lenient"] for line in view["images"][0]["lines"][-2:]] == ["certain"] * 2
+    assert view["images"][0]["lines"][3]["lenient"] == "text_unknown"  # never scored
+    assert common.score_reader(v3, {"p": "WM COMM"}, "lenient")["found"] == 0
+    assert common.score_reader(view, {"p": "WM COMM"}, "lenient")["found"] == 2
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (lambda c, i: i["candidate_fields"].pop("p|s0l0"), r"uninterpreted \['p\|s0l0'\]"),
+        (
+            lambda c, i: i["candidate_fields"].update({"p|abs": {"use": "comment"}}),
+            r"interpreted but not typed \['p\|abs'\]",
+        ),
+        (lambda c, i: i.update(confirmation_sha256="x"), "not written for this confirmation"),
+        (lambda c, i: i.update(schema="other"), "is not r3-a0-text-confirm-interpretation-v1"),
+        (lambda c, i: i.update(overlap_iou=0), "overlap_iou"),
+        (lambda c, i: i.update(overlap_iou=True), "overlap_iou"),
+        (lambda c, i: i.update(candidate_fields=[]), "must map keys to objects"),
+        (
+            lambda c, i: c["candidates"]["p|s0l0"].update(answer="present"),
+            "needs the answer absent",
+        ),
+        (
+            lambda c, i: i["candidate_fields"].update({"p|s0l0": {"use": "replace"}}),
+            "unknown field use",
+        ),
+        (
+            lambda c, i: i["candidate_fields"]["p|comm"].update(same_place_as_v2_line="x"),
+            "true_text_at_box only",
+        ),
+        (lambda c, i: i.update(missing_text={}), "every missing-text entry"),
+        (lambda c, i: i["missing_text"].update({"q": {"use": "x"}}), "unknown missing-text use"),
+        (
+            lambda c, i: i["candidate_fields"].update({"p|l0g0": {"use": "true_text_at_box"}}),
+            "must state same_place_as_v2_line",
+        ),
+        (lambda c, i: c.update(schema="other"), "is not r3-a0-text-confirm-v1"),
+        (lambda c, i: c.update(ground_truth_sha256="x"), "against this ground truth"),
+        (lambda c, i: c.update(review_sha256="x"), "against this review"),
+        (lambda c, i: c["candidates"].update({"p|zzz": {}}), "not on the page"),
+        (lambda c, i: c["candidates"].update({"p|abs": {"answer": "maybe"}}), "unknown answer"),
+        (lambda c, i: c["candidates"].update({"p|abs": "absent"}), "must be an object"),
+    ],
+)
+def test_build_v3_refuses_what_the_interpretation_does_not_cover(change, message: str) -> None:
+    confirmation, interpretation = _v3_inputs()
+    change(confirmation, interpretation)
+    with pytest.raises(ValueError, match=message):
+        _build_v3(confirmation, interpretation)
+
+
+def test_build_v3_refuses_located_rows_of_other_candidates() -> None:
+    confirmation, interpretation = _v3_inputs()
+    with pytest.raises(ValueError, match="located rows do not match"):
+        v3mod.build_v3(
+            _V3_V2,
+            confirmation,
+            interpretation,
+            _V3_CANDIDATES,
+            boxes.locate(_V3_CANDIDATES[:-1], _V3_BOXED),
+            _V3_BOXED,
+            v2_sha256="g" * 64,
+            review_sha256="r" * 64,
+            confirmation_sha256="c" * 64,
+        )
+
+
+def test_tracked_text_confirm_interpretation_covers_the_confirmation() -> None:
+    folder = _MAP.parent
+    confirmation = json.loads((folder / "text-confirm-v1.json").read_text("utf-8"))
+    interpretation = json.loads((folder / "text-confirm-interpretation-v1.json").read_text("utf-8"))
+    assert interpretation["confirmation_sha256"] == common.sha256_file(
+        folder / "text-confirm-v1.json"
+    )
+    typed = {k for k, v in confirmation["candidates"].items() if str(v.get("text") or "").strip()}
+    assert typed == set(interpretation["candidate_fields"])
+    assert set(confirmation["missing_text"]) == set(interpretation["missing_text"])

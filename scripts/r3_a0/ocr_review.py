@@ -17,8 +17,8 @@ v2 rules (v1 ``line_fields``: uncertain lines wait for the user's label):
   line that is the agent's own unconfirmed reading).
 - an uncertain line without a label stays ``uncertain``.
 
-v3 (``build_v3``): the user's answers from the text-confirmation page applied to v2; the CLI
-is ``text_confirm_page.py apply``.
+v3: ``ocr_v3.build_v3`` (the user's text-confirmation answers, interpreted per decision 368);
+the CLI is ``text_confirm_page.py apply``.
 """
 
 from __future__ import annotations
@@ -173,96 +173,6 @@ def candidate_id(row: Mapping[str, object]) -> str:
     """Stable candidate key on the confirmation page: image id plus the lenient form."""
 
     return f"{row['image_id']}|{row['lenient_form']}"
-
-
-def build_v3(
-    v2: Mapping[str, object],
-    confirmation: Mapping[str, object],
-    candidates: list[Mapping[str, object]],
-    v2_sha256: str,
-    review_sha256: str,
-) -> tuple[dict[str, object], dict[str, object]]:
-    """Apply the user's text-confirmation answers to v2; return v3 and a change report.
-
-    - ``present`` with corrected text: the user's text, verbatim (``\\n`` or a newline splits
-      lines), certain in both modes.
-    - ``present`` without text: the user confirmed the text is there, not its exact spelling,
-      so the reader's line is certain in lenient (every listed reader shares that lenient form)
-      and ``uncertain`` in strict.
-    - ``absent``, ``unsure`` or no answer: nothing is added; typed text is reported, not used.
-    - per-image missing text: each line verbatim, certain in both modes.
-    Duplicates follow the v2 rule (per mode against every line of the image). Low-legibility
-    flags of v2 lines are kept."""
-
-    if confirmation.get("schema") != CONFIRM_SCHEMA:
-        raise ValueError(f"the confirmation is not {CONFIRM_SCHEMA}")
-    for field, name, expected in (
-        ("ground_truth_sha256", "ground truth", v2_sha256),
-        ("review_sha256", "review", review_sha256),
-    ):
-        if confirmation.get(field) != expected:
-            raise ValueError(f"the confirmation was not made against this {name}")
-    by_id = {candidate_id(row): row for row in candidates}
-    answers = confirmation.get("candidates", {})
-    missing_text = confirmation.get("missing_text", {})
-    if not isinstance(answers, dict) or not isinstance(missing_text, dict):
-        raise ValueError("candidates and missing_text must be objects")
-    if not all(isinstance(entry, dict) for entry in answers.values()):
-        raise ValueError("every candidate answer must be an object")
-    v3 = copy.deepcopy(dict(v2))
-    images = {image["image_id"]: image for image in v3["images"]}  # type: ignore[union-attr]
-    stray = sorted({*answers} - {*by_id}) + sorted({*missing_text} - {*images})
-    if stray:
-        raise ValueError(f"the confirmation names candidates or images not on the page: {stray}")
-    report: dict[str, object] = {"added": [], "not_added": [], "unanswered": []}
-    seen = {
-        image_id: {
-            mode: {_form(str(line["text"]), mode) for line in image["lines"]} for mode in MODES
-        }
-        for image_id, image in images.items()
-    }
-    for cid, row in by_id.items():
-        entry = answers.get(cid) or {}
-        answer, text = entry.get("answer"), str(entry.get("text") or "")
-        if answer is not None and answer not in CONFIRM_ANSWERS:
-            raise ValueError(f"{cid}: unknown answer {answer!r}")
-        image_id = str(row["image_id"])
-        if answer != "present":
-            target = "unanswered" if answer is None else "not_added"
-            report[target].append({"candidate": cid, "answer": answer, "typed_text": text})  # type: ignore[union-attr]
-            continue
-        note = f"text-confirm candidate {cid!r}"
-        if _user_parts(text):
-            added, merged = _add_parts(
-                _user_parts(text), seen[image_id], _ALL_CERTAIN, user_label="present", note=note
-            )
-        else:
-            reader_text = next(iter(row["readers"].values()))  # type: ignore[union-attr]
-            added, merged = _add_parts(
-                [str(reader_text)],
-                seen[image_id],
-                {"lenient": "certain", "strict": "uncertain"},
-                user_label="present",
-                note=f"{note}; reader spelling, not confirmed by the user",
-            )
-        images[image_id]["lines"].extend(added)
-        report["added"].append({"candidate": cid, "lines": added, "merged_duplicates": merged})  # type: ignore[union-attr]
-    for image_id, text in sorted(missing_text.items()):
-        added, merged = _add_parts(
-            _user_parts(str(text)),
-            seen[image_id],
-            _ALL_CERTAIN,
-            user_label="missing_text",
-            note="text the user added on the confirmation page",
-        )
-        images[image_id]["lines"].extend(added)
-        report["added"].append({"image_id": image_id, "lines": added, "merged_duplicates": merged})  # type: ignore[union-attr]
-    v3["schema"] = "r3-a0-ocr-ground-truth-v3"
-    v3["origin"] = (
-        f"v2 (sha256 {v2_sha256}) with the user's text-confirmation answers (candidates from "
-        f"review sha256 {review_sha256}) applied by scripts/r3_a0/ocr_review.py build_v3"
-    )
-    return v3, report
 
 
 _ALL_CERTAIN = dict.fromkeys(MODES, "certain")

@@ -1,0 +1,29 @@
+{
+  "schema": "r3-a0-text-confirm-interpretation-v1",
+  "confirmation_sha256": "cb20ec3252d90515095b410c6a3025dfad57d2eca85c12ed71b0cdea2718b3bf",
+  "decision": "368: rules proposed by the PM and confirmed by the user on 2026-10-15 (\"1, Đúng nha tại chữ hán tui ko hiểu 2 Đúng rùi nha 3 Đúng nha 4 Đúng rùi nha\"); repeated logos: one line per non-overlapping box",
+  "overlap_iou": 0.3,
+  "candidate_fields": {
+    "kb-ao-ngu-than-nam-2|2無限": {"use": "comment"},
+    "kb-ao-ngu-than-nam-2|千岛路": {"use": "comment"},
+    "kb-lq-xuanhe-nu-1|callaco": {"use": "true_text_at_box"},
+    "kb-lq-xuanhe-nu-1|chuscosa": {"use": "true_text_at_box"},
+    "kb-lq-xuanhe-nu-1|co30": {"use": "true_text_at_box"},
+    "kb-lq-xuanhe-nu-1|coto": {"use": "true_text_at_box"},
+    "kb-lq-xuanhe-nu-1|cziezco3": {"use": "true_text_at_box"},
+    "kb-lq-xuanhe-nu-1|czinscos": {"use": "true_text_at_box"},
+    "kb-lq-xuanhe-nu-1|czivzcop": {"use": "true_text_at_box"},
+    "kb-lq-xuanhe-nu-1|gatterico": {"use": "true_text_at_box"},
+    "kb-lq-xuanhe-nu-1|gs1vzcopo": {"use": "true_text_at_box"},
+    "kb-lq-xuanhe-nu-1|prom": {"use": "true_text_at_box"},
+    "kb-lq-xuanhe-nu-1|wtokenb": {"use": "true_text_at_box"},
+    "kb-lq-xuanhe-nu-2|tohavebrokentomakeyet": {
+      "use": "true_text_at_box",
+      "same_place_as_v2_line": "TỰ HÀO THƯƠNG HIỆU",
+      "evidence": "visual check (task file step 32): the image has one 'TỰ HÀO THƯƠNG HIỆU', under the top-left logo, at this candidate's Surya box [18, 62, 65, 70] of 462x664; v2 already lists it (certain) and no reader boxes that v2 line"
+    }
+  },
+  "missing_text": {
+    "kb-hau-dong-1": {"use": "unread_han_nom_text"}
+  }
+}

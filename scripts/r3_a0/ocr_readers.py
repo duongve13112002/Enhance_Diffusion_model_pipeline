@@ -48,9 +48,10 @@ def surya_reader(args: argparse.Namespace):
     recognition = RecognitionPredictor(foundation)
     detection = DetectionPredictor()
 
-    def read(image) -> tuple[str, list[dict[str, object]]]:
+    def read(image) -> tuple[str, list[dict[str, object]], dict[str, object]]:
         (result,) = recognition([image], det_predictor=detection, sort_lines=True)
-        return "\n".join(line.text for line in result.text_lines), line_records(result.text_lines)
+        text = "\n".join(line.text for line in result.text_lines)
+        return text, line_records(result.text_lines), {}
 
     return read
 
@@ -73,6 +74,7 @@ def line_records(text_lines) -> list[dict[str, object]]:
 
 def paddle_reader(args: argparse.Namespace):
     import torch
+    from PIL import Image
     from transformers import AutoModelForImageTextToText, AutoProcessor
 
     model_dir = str(args.model_dir)
@@ -82,7 +84,18 @@ def paddle_reader(args: argparse.Namespace):
     ).to(args.device)
     model.eval()
 
-    def read(image) -> str:
+    # Model card (README:178-228): Spotting doubles an image whose sides are both under 1500 px
+    # and raises the processor pixel cap; LOC tokens are not special, LOC_BEGIN/SEP/END are, so
+    # Spotting output is decoded raw. ``generation_config.json`` sets ``use_cache: false``;
+    # the model supports a KV cache (``modeling_paddleocr_vl.py:524, 1422-1443``). The card's
+    # ``image_processor.min_pixels`` is ``size["shortest_edge"]`` in transformers 5.19
+    # (``image_processing_paddleocr_vl.py:289-290``).
+    minimum = processor.image_processor.size["shortest_edge"]
+    size = {"shortest_edge": minimum, "longest_edge": args.max_pixels}
+
+    def read(image) -> tuple[str, None, dict[str, object]]:
+        if args.upscale_below and max(image.size) < args.upscale_below:
+            image = image.resize((image.width * 2, image.height * 2), Image.Resampling.LANCZOS)
         messages = [
             {
                 "role": "user",
@@ -98,12 +111,33 @@ def paddle_reader(args: argparse.Namespace):
             tokenize=True,
             return_dict=True,
             return_tensors="pt",
+            processor_kwargs={"images_kwargs": {"size": size}},
         ).to(args.device)
+        begin = time.perf_counter()
         with torch.inference_mode():
-            output = model.generate(**inputs, max_new_tokens=args.max_new_tokens, do_sample=False)
+            output = model.generate(
+                **inputs,
+                max_new_tokens=args.max_new_tokens,
+                max_time=args.max_seconds,
+                use_cache=args.use_cache == "true",
+                do_sample=False,
+            )
+        seconds = time.perf_counter() - begin
         generated = output[0][inputs["input_ids"].shape[-1] :]
-        # The OCR task returns text only; positions need the separate Spotting task.
-        return processor.decode(generated, skip_special_tokens=True).strip(), None
+        ended = bool(len(generated)) and int(generated[-1]) == processor.tokenizer.eos_token_id
+        stop = (
+            "eos" if ended else "token_cap" if len(generated) >= args.max_new_tokens else "time_cap"
+        )
+        # OCR mode returns text only; Spotting positions are parsed later (``ocr_positions.py``).
+        text = processor.decode(generated, skip_special_tokens=args.decode == "text").strip()
+        facts = {
+            "model_input_size": list(image.size),
+            "image_grid_thw": inputs["image_grid_thw"][0].tolist(),  # 14 px patches seen
+            "generated_tokens": len(generated),
+            "generate_seconds": round(seconds, 3),
+            "stop": stop,
+        }
+        return text, None, facts
 
     return read
 
@@ -122,6 +156,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--model-dir", type=Path, help="paddleocr_vl: pinned local snapshot")
     parser.add_argument("--task-prompt", help="paddleocr_vl: model-card task prompt, e.g. 'OCR:'")
     parser.add_argument("--max-new-tokens", type=int, help="paddleocr_vl: generation cap")
+    parser.add_argument("--max-seconds", type=float, help="paddleocr_vl: generate wall cap (s)")
+    parser.add_argument("--max-pixels", type=int, help="paddleocr_vl: processor pixel cap")
+    parser.add_argument(
+        "--upscale-below", type=int, help="paddleocr_vl: double images under this side (0: off)"
+    )
+    parser.add_argument("--use-cache", choices=("true", "false"), help="paddleocr_vl: KV cache")
+    parser.add_argument(
+        "--decode", choices=("text", "raw"), help="paddleocr_vl: drop or keep special tokens"
+    )
+    parser.add_argument(
+        "--image-id", action="append", help="only these ground-truth images (default: all)"
+    )
     args = parser.parse_args(argv)
 
     if args.max_long_side < 1:
@@ -132,10 +178,17 @@ def main(argv: list[str] | None = None) -> int:
     image_root = require_inside(root, args.image_root)
     output = require_inside(root, args.output)
     if args.reader == "paddleocr_vl":
-        if args.model_dir is None or not args.task_prompt or not args.max_new_tokens:
-            parser.error("paddleocr_vl needs --model-dir, --task-prompt and --max-new-tokens")
-        if args.max_new_tokens <= 0:
-            parser.error("--max-new-tokens must be positive")
+        needed = (args.model_dir, args.task_prompt, args.max_new_tokens, args.max_seconds)
+        needed += (args.max_pixels, args.upscale_below, args.use_cache, args.decode)
+        if any(value is None for value in needed) or not args.task_prompt:
+            parser.error(
+                "paddleocr_vl needs --model-dir, --task-prompt, --max-new-tokens, --max-seconds, "
+                "--max-pixels, --upscale-below, --use-cache and --decode"
+            )
+        if min(args.max_new_tokens, args.max_seconds, args.max_pixels) <= 0:
+            parser.error("--max-new-tokens, --max-seconds and --max-pixels must be positive")
+        if args.upscale_below < 0:
+            parser.error("--upscale-below must be 0 (off) or positive")
         args.model_dir = require_inside(root, args.model_dir)
 
     from PIL import Image
@@ -144,6 +197,12 @@ def main(argv: list[str] | None = None) -> int:
     read = surya_reader(args) if args.reader == "surya" else paddle_reader(args)
     load_seconds = time.perf_counter() - started
     gt = load_json(ground_truth)
+    images = gt["images"]
+    if args.image_id:
+        unknown = sorted(set(args.image_id) - {image["image_id"] for image in images})
+        if unknown:
+            raise SystemExit(f"--image-id not in the ground truth: {unknown}")
+        images = [image for image in images if image["image_id"] in args.image_id]
     output.parent.mkdir(parents=True, exist_ok=True)
     with output.open("w", encoding="utf-8") as handle:
         header = {
@@ -152,6 +211,12 @@ def main(argv: list[str] | None = None) -> int:
             "device": args.device,
             "task_prompt": args.task_prompt,
             "max_new_tokens": args.max_new_tokens,
+            "max_seconds": args.max_seconds,
+            "max_pixels": args.max_pixels,
+            "upscale_below": args.upscale_below,
+            "use_cache": args.use_cache,
+            "decode": args.decode,
+            "image_ids": args.image_id,
             "max_long_side": args.max_long_side,
             "model_dir": None if args.model_dir is None else str(args.model_dir),
             "ground_truth_sha256": sha256_file(ground_truth),
@@ -160,7 +225,7 @@ def main(argv: list[str] | None = None) -> int:
             "python": sys.version.split()[0],
         }
         handle.write(json.dumps(header, ensure_ascii=False) + "\n")
-        for image in gt["images"]:
+        for image in images:
             path = require_inside(root, image_root / image["path"])
             if sha256_file(path) != image["sha256"]:
                 raise SystemExit(f"image hash mismatch: {image['image_id']}")
@@ -171,9 +236,10 @@ def main(argv: list[str] | None = None) -> int:
                 rgb = rgb.resize(size, Image.Resampling.LANCZOS)
             begin = time.perf_counter()
             try:
-                (text, lines), error = read(rgb), None
+                (text, lines, facts), error = read(rgb), None
             except Exception as failure:  # recorded per image; the run continues
-                text, lines, error = None, None, f"{type(failure).__name__}: {failure}"
+                text, lines, facts = None, None, {}
+                error = f"{type(failure).__name__}: {failure}"
             row = {
                 "kind": "image",
                 "image_id": image["image_id"],
@@ -182,6 +248,7 @@ def main(argv: list[str] | None = None) -> int:
                 "lines": lines,  # per-line boxes in input_size pixels, or None (no positions)
                 "error": error,
                 "seconds": round(time.perf_counter() - begin, 3),
+                **facts,
             }
             handle.write(json.dumps(row, ensure_ascii=False) + "\n")
             handle.flush()
