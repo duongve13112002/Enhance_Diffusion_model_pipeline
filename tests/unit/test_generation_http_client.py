@@ -47,7 +47,7 @@ from image_correction.paths import ProjectPaths
 from image_correction.secrets import LoadedSecret
 from tests.unit.generation_acceptance_doubles import PROMPT_TAGS
 from tests.unit.generation_pipeline_doubles import make_service
-from tests.unit.test_generation_correction_stage import StubCorrector, corrected
+from tests.unit.test_generation_correction_stage import StubCorrector, corrected, failing_stages
 from tests.unit.test_generation_jobs_api import limits
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -422,11 +422,13 @@ async def test_a_job_runs_end_to_end_through_the_real_routes(tmp_path: Path) -> 
         assert (
             hashlib.sha256(data).hexdigest() == job.record["generation"]["candidates"][0]["sha256"]
         )
-        # Correction off: the record names no deliverable, so the route has nothing to serve.
-        assert "deliverable" not in job.record
-        with pytest.raises(GenerationPipelineError) as none:
-            await http.deliverable_bytes("x", job.job_id)
-        assert (none.value.code, none.value.status) == ("job_has_no_deliverable", 409)
+        # R3-ALWAYS-IMAGE (S0.6, was "no deliverable, 409"): correction off still delivers the
+        # selected candidate, labelled passed, and the client binds the response to the record.
+        declared = job.record["deliverable"]
+        assert declared["kind"] == "generation" and declared["label"] == "passed"
+        image = await http.deliverable_image("x", job.job_id, declared=declared)
+        assert image.sha256 == declared["sha256"] == hashlib.sha256(data).hexdigest()
+        assert image.label.is_pass and image.data == data
     finally:
         await http.aclose()
         await service.aclose()
@@ -437,8 +439,11 @@ async def test_a_corrected_deliverable_is_downloaded_and_its_digest_is_the_recor
     tmp_path: Path,
 ) -> None:
     corrector = CorrectedStub()
+    # S0.6: a passing generation now wins its tie with a passing correction (decision 384(3)),
+    # so the correction is the deliverable only when the generation did not pass.
+    settings = corrected()
     service, _stages, _store = make_service(
-        tmp_path, settings=corrected(correct_when="always"), corrector=corrector
+        tmp_path, failing_stages(settings), settings=settings, corrector=corrector
     )
     http = adapter(httpx.ASGITransport(app=real_app(service)))
     await http.start()
@@ -462,8 +467,11 @@ async def test_a_deliverable_that_is_not_the_recorded_digest_is_refused_by_the_s
     tmp_path: Path,
 ) -> None:
     corrector = CorrectedStub(b"\x89PNG\r\n\x1a\nother", claimed=CORRECTED_SHA)
+    # S0.6: a passing generation now wins its tie with a passing correction (decision 384(3)),
+    # so the correction is the deliverable only when the generation did not pass.
+    settings = corrected()
     service, _stages, _store = make_service(
-        tmp_path, settings=corrected(correct_when="always"), corrector=corrector
+        tmp_path, failing_stages(settings), settings=settings, corrector=corrector
     )
     http = adapter(httpx.ASGITransport(app=real_app(service)))
     await http.start()
@@ -486,8 +494,11 @@ class VanishedStub(CorrectedStub):
 async def test_a_deliverable_the_correction_store_lost_is_a_410_with_a_fixed_code(
     tmp_path: Path,
 ) -> None:
+    # S0.6: a passing generation now wins its tie with a passing correction (decision 384(3)),
+    # so the correction is the deliverable only when the generation did not pass.
+    settings = corrected()
     service, _stages, _store = make_service(
-        tmp_path, settings=corrected(correct_when="always"), corrector=VanishedStub()
+        tmp_path, failing_stages(settings), settings=settings, corrector=VanishedStub()
     )
     http = adapter(httpx.ASGITransport(app=real_app(service)))
     await http.start()

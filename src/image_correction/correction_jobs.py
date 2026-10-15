@@ -16,14 +16,14 @@ import re
 import sqlite3
 import stat
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
-from typing import TYPE_CHECKING, Final, Literal, NoReturn, SupportsIndex, cast
+from typing import TYPE_CHECKING, Any, Final, Literal, NoReturn, SupportsIndex, cast
 from uuid import uuid4
 from weakref import ref
 
@@ -37,6 +37,14 @@ from image_correction.commit_identity import (
     commit_token_table_sql,
     is_commit_token,
     new_commit_token,
+)
+from image_correction.deliverable_label import (
+    MAX_UNMET_REQUIREMENTS,
+    REASON_TOKEN,
+    SHA256_HEX,
+    DeliverableLabel,
+    EditLabelState,
+    edit_label_for,
 )
 from image_correction.gpu_lease import _lock_file, _unlock_file
 from image_correction.json_depth import (
@@ -244,6 +252,38 @@ class CorrectionArtifactKind(StrEnum):
     REPLAN_PLANNING_EVIDENCE = "replan_planning_evidence"
     REPLAN_AUTOMATIC_PLACEMENT = "replan_automatic_placement"
     REPLAN_PLAN_REVIEW_BUNDLE = "replan_plan_review_bundle"
+    # R3-ALWAYS-IMAGE: the image the job delivers (source, raw or composite candidate) with
+    # its label, written in the same transaction as the state that makes it the deliverable.
+    DELIVERABLE = "deliverable"
+
+
+# Protocol-bound DELIVERABLE artifact identity and the three image roles it may name.
+DELIVERABLE_MEDIA_TYPE: Final = "application/vnd.image-correction.deliverable+json;version=1"
+_DELIVERABLE_SCHEMA: Final = "image-correction-deliverable-v1"
+DELIVERABLE_KIND_SOURCE: Final = "source"
+DELIVERABLE_KIND_RAW: Final = "raw_candidate"
+DELIVERABLE_KIND_COMPOSITE: Final = "composite_candidate"
+_DELIVERABLE_KINDS: Final = frozenset(
+    {DELIVERABLE_KIND_SOURCE, DELIVERABLE_KIND_RAW, DELIVERABLE_KIND_COMPOSITE}
+)
+# Protocol-bound bound of one DELIVERABLE record, read back before it is trusted.
+_DELIVERABLE_MAX_BYTES: Final = 65_536
+
+
+def correction_request_digest(
+    request_bytes: bytes, source_bytes: bytes, bundle_bytes: bytes
+) -> str:
+    """The durable request digest; the one protocol implementation, shared with the runtime."""
+
+    # Protocol-bound domain separator of the durable request digest.
+    return hashlib.sha256(
+        b"correction-request-v1\0"
+        + request_bytes
+        + b"\0"
+        + hashlib.sha256(source_bytes).digest()
+        + b"\0"
+        + hashlib.sha256(bundle_bytes).digest()
+    ).hexdigest()
 
 
 # Safety-bound: outputs derived from revoked reference bytes cannot remain available.
@@ -335,6 +375,62 @@ class CorrectionArtifactRecord:
     size_bytes: int
     relative_path: str
     created_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class DurableDeliverable:
+    """The image a job delivers and its label, as bound by one store transition.
+
+    ``kind`` names the role of the image artifact (``source``, ``raw_candidate`` or
+    ``composite_candidate``); ``sha256`` is its content digest and the only authority a
+    reader checks served bytes against. ``transition_version`` is the job version that
+    wrote it, so a record from an earlier state is never mistaken for the current one.
+    """
+
+    job_id: str
+    kind: str
+    artifact_id: str
+    sha256: str
+    label: DeliverableLabel
+    state: CorrectionJobState
+    candidate_index: int
+    transition_version: int
+    record_artifact_id: str
+
+    def document(self) -> dict[str, object]:
+        """The receipt form: role, digest and label, never an artifact path."""
+
+        return {"kind": self.kind, "sha256": self.sha256, **self.label.record()}
+
+
+@dataclass(frozen=True, slots=True)
+class _DeliverablePlan:
+    """A deliverable derived before the write transaction and re-checked inside it.
+
+    ``proof_rows`` are the ``(kind, sha256)`` request inputs a source deliverable was
+    proven against; empty for a candidate deliverable. ``require_reviewable`` is False only
+    for an uncertified-composite raw delivery of a candidate the human path never reviews.
+    """
+
+    kind: str
+    artifact_id: str
+    sha256: str
+    label: DeliverableLabel
+    candidate_index: int
+    proof_rows: frozenset[tuple[str, str]] = frozenset()
+    require_reviewable: bool = True
+
+
+@dataclass(frozen=True, slots=True)
+class _StagedArtifact:
+    """A content-addressed blob published on disk whose metadata row is not yet inserted."""
+
+    artifact_id: str
+    digest: str
+    relative_path: str
+    target: Path
+    target_created: bool
+    staging_identity: os.stat_result
 
 
 @dataclass(frozen=True, slots=True)
@@ -550,6 +646,37 @@ _AUTOMATIC_EXTRA_TRANSITIONS: dict[CorrectionJobState, frozenset[CorrectionJobSt
         {CorrectionJobState.COMPLETED_UNVERIFIED, CorrectionJobState.FAILED}
     ),
 }
+
+
+# Safety-bound: the only states that may carry a deliverable. A cancelled, failed, timed-out or
+# plan-parked job never delivers an image through this path.
+_LABEL_STATES: Final[dict[CorrectionJobState, EditLabelState]] = {
+    CorrectionJobState.COMPLETED: "completed",
+    CorrectionJobState.COMPLETED_UNVERIFIED: "completed_unverified",
+    CorrectionJobState.AWAITING_CANDIDATE_REVIEW: "awaiting_candidate_review",
+}
+# Safety-bound: the states from which the unedited source may be delivered. Candidate states
+# are listed because a job may still hold no candidate there; ``_plan_source_deliverable`` and
+# ``_verify_deliverable_plan`` refuse once one is retained, and a later state already has its
+# own candidate deliverable.
+_SOURCE_DELIVERABLE_FROM = frozenset(
+    {
+        CorrectionJobState.PLANNING,
+        CorrectionJobState.CANDIDATE_QUEUED,
+        CorrectionJobState.AWAITING_ROUTE_AUTHORIZATION,
+        CorrectionJobState.CANDIDATE_RUNNING,
+    }
+)
+_DELIVERABLE_IMAGE_KINDS: Final = {
+    DELIVERABLE_KIND_SOURCE: CorrectionArtifactKind.SOURCE_IMAGE,
+    DELIVERABLE_KIND_RAW: CorrectionArtifactKind.RAW_CANDIDATE,
+    DELIVERABLE_KIND_COMPOSITE: CorrectionArtifactKind.COMPOSITE_CANDIDATE,
+}
+_REQUEST_INPUT_KINDS = (
+    CorrectionArtifactKind.REQUEST,
+    CorrectionArtifactKind.SOURCE_IMAGE,
+    CorrectionArtifactKind.REFERENCE_BUNDLE,
+)
 
 
 class CorrectionJobStore:
@@ -1363,8 +1490,23 @@ class CorrectionJobStore:
         expected_etag: str,
         reason_code: str | None = None,
         candidate_index: int | None = None,
+        source_deliverable_reasons: tuple[str, ...] | None = None,
+        uncertified_composite: bool = False,
     ) -> DurableCorrectionJob:
-        """Advance one state with ETag protection and an append-only event."""
+        """Advance one state with ETag protection and an append-only event.
+
+        A transition into ``completed``, ``completed_unverified`` or
+        ``awaiting_candidate_review`` also binds the image the job delivers: its
+        ``DELIVERABLE`` record is written in this same transaction, so a state and its
+        deliverable are visible together or not at all. ``source_deliverable_reasons``
+        settles a ``completed_unverified`` job with the unedited source (label
+        ``not_edited``) and is legal only with the proof that the stored source is the
+        one the request digest names. ``uncertified_composite`` says the caller could not
+        certify the candidate's composite: the deliverable is then always the retained raw
+        editor candidate (never the composite), labelled ``composite_not_certified``. A
+        ``completed_unverified`` transition with it is refused unless that raw candidate is
+        servable, so the job never completes without its image.
+        """
 
         _validate_identifier(job_id, "job_id")
         if not isinstance(to_state, CorrectionJobState):
@@ -1375,7 +1517,77 @@ class CorrectionJobStore:
             type(candidate_index) is not int or candidate_index < 0
         ):
             raise ValueError("candidate_index must be a non-negative integer")
+        if source_deliverable_reasons is not None and (
+            to_state is not CorrectionJobState.COMPLETED_UNVERIFIED
+            or type(source_deliverable_reasons) is not tuple
+            or not source_deliverable_reasons
+        ):
+            raise ValueError("a source deliverable settles completed_unverified with reasons")
+        if type(uncertified_composite) is not bool or (
+            uncertified_composite
+            and (
+                source_deliverable_reasons is not None
+                or to_state
+                not in {
+                    CorrectionJobState.COMPLETED_UNVERIFIED,
+                    CorrectionJobState.AWAITING_CANDIDATE_REVIEW,
+                }
+            )
+        ):
+            raise ValueError("an uncertified composite settles a candidate delivery or review")
         self._require_transaction_capacity(2)
+        plan, staged, blob = self._stage_deliverable(
+            job_id,
+            to_state,
+            expected_etag=expected_etag,
+            reason_code=reason_code,
+            candidate_index=candidate_index,
+            source_reasons=source_deliverable_reasons,
+            uncertified_composite=uncertified_composite,
+        )
+        if (
+            plan is None
+            and uncertified_composite
+            and to_state is CorrectionJobState.COMPLETED_UNVERIFIED
+        ):
+            # Fail closed: an unverified completion that names no image is never written.
+            raise CorrectionJobConflictError(
+                "no servable raw candidate for an uncertified delivery"
+            )
+        try:
+            return self._transition_locked(
+                job_id,
+                to_state,
+                expected_etag=expected_etag,
+                reason_code=reason_code,
+                candidate_index=candidate_index,
+                source_deliverable=source_deliverable_reasons is not None,
+                uncertified_composite=uncertified_composite,
+                plan=plan,
+                staged=staged,
+                blob=blob,
+            )
+        except BaseException:
+            if staged is not None and staged.target_created:
+                # A refused or rolled-back transition leaves no unreferenced deliverable blob.
+                with suppress(CorrectionJobStoreError):
+                    self._unlink_artifact_if_owned(staged.target, staged.staging_identity)
+            raise
+
+    def _transition_locked(
+        self,
+        job_id: str,
+        to_state: CorrectionJobState,
+        *,
+        expected_etag: str,
+        reason_code: str | None,
+        candidate_index: int | None,
+        source_deliverable: bool,
+        uncertified_composite: bool,
+        plan: _DeliverablePlan | None,
+        staged: _StagedArtifact | None,
+        blob: bytes | None,
+    ) -> DurableCorrectionJob:
         with self._write_transaction() as connection:
             current = self._load_job(connection, job_id)
             if current.etag != expected_etag:
@@ -1387,6 +1599,7 @@ class CorrectionJobStore:
                 # Acceptance and revocation serialize in the same write transaction.
                 to_state = CorrectionJobState.FAILED
                 reason_code = "auto_reference_authority_revoked"
+                plan = None
             automatic = current.candidate_review_mode == "automatic"
             if (
                 automatic
@@ -1401,21 +1614,36 @@ class CorrectionJobStore:
             allowed = _ALLOWED_TRANSITIONS.get(current.state, frozenset())
             if automatic:
                 allowed = allowed | _AUTOMATIC_EXTRA_TRANSITIONS.get(current.state, frozenset())
+            if source_deliverable and current.state in _SOURCE_DELIVERABLE_FROM:
+                # The unedited source ends the job from any state that has no candidate yet.
+                allowed = allowed | {CorrectionJobState.COMPLETED_UNVERIFIED}
             if to_state not in allowed:
                 raise CorrectionJobConflictError(
                     f"cannot transition correction job from {current.state.value} "
                     f"to {to_state.value}"
                 )
             next_index = current.candidate_index if candidate_index is None else candidate_index
-            if automatic and to_state is CorrectionJobState.COMPLETED_UNVERIFIED:
+            if (
+                automatic
+                and to_state is CorrectionJobState.COMPLETED_UNVERIFIED
+                and not source_deliverable
+            ):
                 # Safety-bound: an unverified delivery needs a retained, reviewable candidate
                 # from a production-eligible route; otherwise the settler ends the job failed.
+                # An uncertified-composite raw delivery is not reviewable by design (its
+                # composite failed), so only its route eligibility is required here; the
+                # deliverable plan already proved the raw candidate and its unfailed technical
+                # report.
                 retained = connection.execute(
                     "SELECT reviewable, production_eligible, evaluation_only "
                     "FROM correction_candidates WHERE job_id = ? AND ordinal = ?",
                     (job_id, next_index),
                 ).fetchone()
-                if retained is None or tuple(retained) != (1, 1, 0):
+                if (
+                    retained is None
+                    or tuple(retained)[1:] != (1, 0)
+                    or (not retained[0] and not uncertified_composite)
+                ):
                     raise CorrectionJobConflictError(
                         "completed_unverified needs a retained reviewable production candidate"
                     )
@@ -1466,12 +1694,374 @@ class CorrectionJobStore:
                 occurred_at=now,
                 version=version,
             )
+            if plan is not None:
+                if staged is None or blob is None:
+                    raise CorrectionJobStoreError("deliverable plan lacks its staged record")
+                self._verify_deliverable_plan(connection, job_id, plan)
+                self._insert_staged_artifact(
+                    connection,
+                    job_id,
+                    CorrectionArtifactKind.DELIVERABLE,
+                    DELIVERABLE_MEDIA_TYPE,
+                    blob,
+                    staged,
+                )
             updated = self._load_job(connection, job_id)
         if to_state.is_terminal:
             # T11: the job ended, so its automatic reference images go now. The
             # committed transition stands whatever the purge outcome.
             self._purge_auto_references_at_job_end(job_id)
         return updated
+
+    def _stage_deliverable(
+        self,
+        job_id: str,
+        to_state: CorrectionJobState,
+        *,
+        expected_etag: str,
+        reason_code: str | None,
+        candidate_index: int | None,
+        source_reasons: tuple[str, ...] | None,
+        uncertified_composite: bool,
+    ) -> tuple[_DeliverablePlan | None, _StagedArtifact | None, bytes | None]:
+        """Derive and stage the deliverable of one transition before its write transaction.
+
+        The ETag the caller holds fixes the job version and candidate cursor, and every input
+        read here is immutable evidence, so the plan stays valid for the transaction that
+        re-checks that ETag. A state with no derivable image gets no record.
+        """
+
+        if to_state not in _LABEL_STATES:
+            return None, None, None
+        current = self.get_job(job_id)
+        if current is None:
+            return None, None, None
+        if current.etag != expected_etag:
+            raise CorrectionJobConflictError("correction job ETag is stale")
+        next_index = current.candidate_index if candidate_index is None else candidate_index
+        plan = self._plan_deliverable(
+            current,
+            to_state,
+            reason_code,
+            next_index,
+            source_reasons,
+            uncertified_composite=uncertified_composite,
+        )
+        if plan is None:
+            return None, None, None
+        self._require_transaction_capacity(3)
+        blob = json.dumps(
+            {
+                "schema": _DELIVERABLE_SCHEMA,
+                "job_id": job_id,
+                "state": to_state.value,
+                "transition_version": current.version + 1,
+                "candidate_index": plan.candidate_index,
+                "kind": plan.kind,
+                "artifact_id": plan.artifact_id,
+                "sha256": plan.sha256,
+                **plan.label.record(),
+            },
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        ).encode("utf-8")
+        return plan, self._stage_artifact(job_id, CorrectionArtifactKind.DELIVERABLE, blob), blob
+
+    def _plan_deliverable(
+        self,
+        current: DurableCorrectionJob,
+        to_state: CorrectionJobState,
+        reason_code: str | None,
+        next_index: int,
+        source_reasons: tuple[str, ...] | None,
+        *,
+        uncertified_composite: bool = False,
+    ) -> _DeliverablePlan | None:
+        explicit = source_reasons is not None
+        if current.cancel_requested:
+            # A cancelled job never delivers an image; an explicit source delivery refuses.
+            if explicit:
+                raise CorrectionJobConflictError("a cancelled job delivers no image")
+            return None
+        if explicit or (
+            current.state is CorrectionJobState.PLANNING
+            and to_state is CorrectionJobState.COMPLETED
+        ):
+            # Planning concluded without an edit: the source is the deliverable.
+            try:
+                return self._plan_source_deliverable(current, to_state, reason_code, source_reasons)
+            except CorrectionJobConflictError:
+                if explicit:
+                    raise
+                return None
+        return self._plan_candidate_deliverable(
+            current,
+            to_state,
+            reason_code,
+            next_index,
+            uncertified_composite=uncertified_composite,
+        )
+
+    def _plan_source_deliverable(
+        self,
+        current: DurableCorrectionJob,
+        to_state: CorrectionJobState,
+        reason_code: str | None,
+        source_reasons: tuple[str, ...] | None,
+    ) -> _DeliverablePlan:
+        """Prove the stored source is the one the request digest names, then plan it."""
+
+        if self.candidates_for_job(current.job_id):
+            # A retained candidate (also after a rejected review) has its own deliverable.
+            raise CorrectionJobConflictError(
+                "a job with a retained candidate cannot deliver its source"
+            )
+        artifacts = self.artifacts_for_job(current.job_id)
+        inputs = {
+            kind: [item for item in artifacts if item.kind is kind] for kind in _REQUEST_INPUT_KINDS
+        }
+        requests = inputs[CorrectionArtifactKind.REQUEST]
+        sources = inputs[CorrectionArtifactKind.SOURCE_IMAGE]
+        bundles = inputs[CorrectionArtifactKind.REFERENCE_BUNDLE]
+        if len(requests) != 1 or len(sources) != 1 or len(bundles) > 1:
+            raise CorrectionJobConflictError("source deliverable lacks its request inputs")
+        source_bytes = self.read_artifact(sources[0].artifact_id)
+        digest = correction_request_digest(
+            self.read_artifact(requests[0].artifact_id),
+            source_bytes,
+            self.read_artifact(bundles[0].artifact_id) if bundles else b"",
+        )
+        source_sha256 = hashlib.sha256(source_bytes).hexdigest()
+        if digest != current.request_sha256 or source_sha256 != sources[0].sha256:
+            raise CorrectionJobConflictError("stored source does not match the request digest")
+        label = edit_label_for(
+            _LABEL_STATES[to_state],
+            reason_code=reason_code,
+            defect_reasons=() if source_reasons is None else source_reasons,
+            source_unedited=source_reasons is not None,
+        )
+        return _DeliverablePlan(
+            kind=DELIVERABLE_KIND_SOURCE,
+            artifact_id=sources[0].artifact_id,
+            sha256=source_sha256,
+            label=label,
+            candidate_index=current.candidate_index,
+            proof_rows=frozenset(
+                (item.kind.value, item.sha256) for items in inputs.values() for item in items
+            ),
+        )
+
+    def _plan_candidate_deliverable(
+        self,
+        current: DurableCorrectionJob,
+        to_state: CorrectionJobState,
+        reason_code: str | None,
+        next_index: int,
+        *,
+        uncertified_composite: bool = False,
+    ) -> _DeliverablePlan | None:
+        """Plan the retained candidate at the cursor; None when it has no servable image.
+
+        With ``uncertified_composite`` the raw editor candidate is delivered and never the
+        composite. A ``completed_unverified`` delivery of this kind may name a candidate that
+        was never human-reviewable (its composite failed), so it instead needs a hash-bound
+        report whose raw technical verification did not fail for exactly the raw bytes served.
+        """
+
+        from image_correction.automatic_review import AutomaticReviewError, read_ranking
+
+        record = next(
+            (
+                item
+                for item in self.candidates_for_job(current.job_id)
+                if item.ordinal == next_index
+            ),
+            None,
+        )
+        raw_unreviewed = (
+            uncertified_composite and to_state is CorrectionJobState.COMPLETED_UNVERIFIED
+        )
+        if record is None or not (
+            (record.reviewable or raw_unreviewed)
+            and record.production_eligible
+            and not record.evaluation_only
+        ):
+            return None
+        try:
+            report = self.read_artifact(record.result_artifact_id)
+            if hashlib.sha256(report).hexdigest() != record.result_sha256:
+                return None
+            summary = loads_bounded(report, max_depth=MAX_STORED_JSON_DEPTH)
+        except (CorrectionJobStoreError, OSError, ValueError, TypeError):
+            return None
+        if not isinstance(summary, dict) or summary.get("job_id") != current.job_id:
+            return None
+        artifacts = {item.artifact_id: item for item in self.artifacts_for_job(current.job_id)}
+        # The composite final is delivered only when the stored report proves zero outside
+        # mismatch; otherwise the raw editor candidate is, never the composite.
+        composite = None if uncertified_composite else _certified_composite(summary, artifacts)
+        certified = not uncertified_composite and (
+            composite is not None or not isinstance(summary.get("composite"), dict)
+        )
+        if composite is not None:
+            kind, artifact = DELIVERABLE_KIND_COMPOSITE, composite
+        else:
+            raw = (
+                None
+                if record.raw_candidate_artifact_id is None
+                else artifacts.get(record.raw_candidate_artifact_id)
+            )
+            if raw is None or raw.kind is not CorrectionArtifactKind.RAW_CANDIDATE:
+                return None
+            if raw_unreviewed and not _raw_candidate_structurally_verified(
+                summary, raw, _stored_source_sha256(artifacts.values())
+            ):
+                return None
+            kind, artifact = DELIVERABLE_KIND_RAW, raw
+        violated: tuple[str, ...] = ()
+        defects: tuple[str, ...] = ()
+        ranked = False
+        if to_state is not CorrectionJobState.AWAITING_CANDIDATE_REVIEW:
+            try:
+                ranking = read_ranking(self, record)
+            except (AutomaticReviewError, CorrectionJobStoreError, OSError, ValueError, TypeError):
+                pass
+            else:
+                ranked = True
+                violated = ranking.violated_requirement_ids
+                defects = tuple(
+                    item for item in ranking.defect_reasons if REASON_TOKEN.fullmatch(item)
+                )
+        # A pass needs no list; an unverified delivery without a readable report cannot name
+        # what is unmet, and says so instead of implying nothing is.
+        unmet_available = ranked or to_state is not CorrectionJobState.COMPLETED_UNVERIFIED
+        if len(violated) > MAX_UNMET_REQUIREMENTS:
+            violated, unmet_available = (), False
+        # Safety-bound: a report written with frozen registries (always in automatic mode) must
+        # rank. If it does not, the completed job keeps its state but is never a pass. A
+        # human-gated report carries no registries by design, so the human decision stands.
+        ranking_expected = (
+            current.candidate_review_mode == "automatic"
+            or summary.get("frozen_registries") is not None
+        )
+        label = edit_label_for(
+            _LABEL_STATES[to_state],
+            reason_code=reason_code,
+            defect_reasons=defects,
+            violated_requirement_ids=violated,
+            unmet_list_available=unmet_available,
+            composite_certified=certified,
+            report_readable=ranked
+            or not (to_state is CorrectionJobState.COMPLETED and ranking_expected),
+        )
+        return _DeliverablePlan(
+            kind=kind,
+            artifact_id=artifact.artifact_id,
+            sha256=artifact.sha256,
+            label=label,
+            candidate_index=record.ordinal,
+            require_reviewable=not raw_unreviewed,
+        )
+
+    def _verify_deliverable_plan(
+        self, connection: sqlite3.Connection, job_id: str, plan: _DeliverablePlan
+    ) -> None:
+        """Re-check, inside the write transaction, the rows the plan was derived from."""
+
+        image = connection.execute(
+            "SELECT job_id, kind, sha256 FROM correction_artifacts WHERE artifact_id = ?",
+            (plan.artifact_id,),
+        ).fetchone()
+        if image is None or tuple(image) != (
+            job_id,
+            _DELIVERABLE_IMAGE_KINDS[plan.kind].value,
+            plan.sha256,
+        ):
+            raise CorrectionJobConflictError("deliverable image artifact changed before commit")
+        if plan.kind == DELIVERABLE_KIND_SOURCE:
+            rows = connection.execute(
+                "SELECT kind, sha256 FROM correction_artifacts "
+                "WHERE job_id = ? AND kind IN (?, ?, ?)",
+                (job_id, *(kind.value for kind in _REQUEST_INPUT_KINDS)),
+            ).fetchall()
+            if frozenset((str(kind), str(sha)) for kind, sha in rows) != plan.proof_rows or len(
+                rows
+            ) != len(plan.proof_rows):
+                raise CorrectionJobConflictError("source deliverable proof changed before commit")
+            if connection.execute(
+                "SELECT 1 FROM correction_candidates WHERE job_id = ? LIMIT 1", (job_id,)
+            ).fetchone():
+                raise CorrectionJobConflictError("a candidate was retained before commit")
+            return
+        retained = connection.execute(
+            "SELECT reviewable, production_eligible, evaluation_only "
+            "FROM correction_candidates WHERE job_id = ? AND ordinal = ?",
+            (job_id, plan.candidate_index),
+        ).fetchone()
+        if (
+            retained is None
+            or tuple(retained)[1:] != (1, 0)
+            or (plan.require_reviewable and not retained[0])
+        ):
+            raise CorrectionJobConflictError("deliverable candidate changed before commit")
+
+    def current_deliverable(self, job_id: str) -> DurableDeliverable | None:
+        """The deliverable the job's current state wrote, or None when it has none.
+
+        A record counts only if it was written by the latest state-changing transition and
+        still names the job's state and candidate, so a record of an earlier state (a parked
+        candidate that was later rejected) is never served for a job that has since moved on.
+        """
+
+        _validate_identifier(job_id, "job_id")
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT 1 FROM correction_jobs WHERE job_id = ?", (job_id,)
+            ).fetchone()
+            if row is None:
+                return None
+            job = self._load_job(connection, job_id)
+            if job.state not in _LABEL_STATES:
+                return None
+            latest = connection.execute(
+                "SELECT MAX(job_version) FROM correction_events "
+                "WHERE job_id = ? AND (from_state IS NULL OR from_state != to_state)",
+                (job_id,),
+            ).fetchone()
+            records = [
+                item
+                for item in self._artifacts_for_job(connection, job_id)
+                if item.kind is CorrectionArtifactKind.DELIVERABLE
+            ]
+        found: list[DurableDeliverable] = []
+        for record in records:
+            if record.size_bytes > _DELIVERABLE_MAX_BYTES:
+                raise CorrectionJobIntegrityError("deliverable record exceeds its bound")
+            parsed = _parse_deliverable(record, self._read_artifact_record(record))
+            if (
+                parsed.job_id == job_id
+                and parsed.state is job.state
+                and parsed.candidate_index == job.candidate_index
+                and latest is not None
+                and parsed.transition_version == latest[0]
+            ):
+                found.append(parsed)
+        if len(found) > 1:
+            raise CorrectionJobIntegrityError("deliverable record is ambiguous")
+        return found[0] if found else None
+
+    def read_deliverable(self, job_id: str) -> tuple[DurableDeliverable, bytes] | None:
+        """The current deliverable with its bytes, re-hashed against the recorded sha256."""
+
+        deliverable = self.current_deliverable(job_id)
+        if deliverable is None:
+            return None
+        data = self.read_artifact(deliverable.artifact_id)
+        if hashlib.sha256(data).hexdigest() != deliverable.sha256:
+            raise CorrectionJobIntegrityError("deliverable bytes do not match the recorded sha256")
+        return deliverable, data
 
     def request_cancel(
         self,
@@ -1569,6 +2159,15 @@ class CorrectionJobStore:
             # Strict canonical decoding only; binding is checked by its consumers.
             decode_attestation_record(kind.value, media_type, data)
         self._require_transaction_capacity(1)
+        staged = self._stage_artifact(job_id, kind, data)
+        with self._write_transaction() as connection:
+            return self._insert_staged_artifact(connection, job_id, kind, media_type, data, staged)
+
+    def _stage_artifact(
+        self, job_id: str, kind: CorrectionArtifactKind, data: bytes
+    ) -> _StagedArtifact:
+        """Publish one content-addressed blob without replacing a name; no metadata row yet."""
+
         digest = hashlib.sha256(data).hexdigest()
         identity_digest = hashlib.sha256(f"{job_id}\0{kind.value}\0{digest}".encode()).hexdigest()
         artifact_id = f"artifact-{identity_digest[:24]}"
@@ -1651,88 +2250,112 @@ class CorrectionJobStore:
         finally:
             if staging_identity is not None:
                 self._unlink_artifact_if_owned(staging, staging_identity)
+        assert staging_identity is not None
+        return _StagedArtifact(
+            artifact_id=artifact_id,
+            digest=digest,
+            relative_path=relative_path,
+            target=target,
+            target_created=target_created,
+            staging_identity=staging_identity,
+        )
+
+    def _insert_staged_artifact(
+        self,
+        connection: sqlite3.Connection,
+        job_id: str,
+        kind: CorrectionArtifactKind,
+        media_type: str,
+        data: bytes,
+        staged: _StagedArtifact,
+    ) -> tuple[CorrectionArtifactRecord, bool]:
+        """Register the metadata row of a staged blob inside the caller's write transaction."""
+
+        artifact_id = staged.artifact_id
+        digest = staged.digest
+        relative_path = staged.relative_path
+        target = staged.target
+        target_created = staged.target_created
+        staging_identity = staged.staging_identity
         created_at = datetime.now(UTC)
-        with self._write_transaction() as connection:
-            owner = self._load_job(connection, job_id)
-            if kind in _AUTO_REFERENCE_DERIVED_KINDS and self._auto_reference_purge_marked(
-                connection, job_id
-            ):
-                if target_created and staging_identity is not None:
+        owner = self._load_job(connection, job_id)
+        if kind in _AUTO_REFERENCE_DERIVED_KINDS and self._auto_reference_purge_marked(
+            connection, job_id
+        ):
+            if target_created:
+                self._unlink_artifact_if_owned(target, staging_identity)
+            raise AutoReferenceRevokedError("automatic reference authority revoked")
+        if kind is CorrectionArtifactKind.AUTO_REFERENCE_IMAGE and (
+            owner.state.is_terminal or self._auto_reference_purge_marked(connection, job_id)
+        ):
+            # T11: once the job ended or its purge started, the purged image set is
+            # final; a late write is removed again and refused.
+            if target_created:
+                self._unlink_artifact_if_owned(target, staging_identity)
+            raise CorrectionJobConflictError(
+                "automatic reference images are purged or their job has ended"
+            )
+        if kind is CorrectionArtifactKind.SUPPORT_PREVIEW:
+            sealed = connection.execute(
+                "SELECT artifact_id FROM correction_artifacts WHERE job_id = ? AND kind = ?",
+                (job_id, kind.value),
+            ).fetchall()
+            if sealed and (len(sealed) != 1 or sealed[0][0] != artifact_id):
+                if target_created:
                     self._unlink_artifact_if_owned(target, staging_identity)
-                raise AutoReferenceRevokedError("automatic reference authority revoked")
-            if kind is CorrectionArtifactKind.AUTO_REFERENCE_IMAGE and (
-                owner.state.is_terminal or self._auto_reference_purge_marked(connection, job_id)
+                raise CorrectionJobConflictError("support preview is already sealed differently")
+        prior = connection.execute(
+            """
+            SELECT artifact_id, job_id, kind, media_type, sha256, size_bytes,
+                   relative_path, created_at
+            FROM correction_artifacts WHERE artifact_id = ?
+            """,
+            (artifact_id,),
+        ).fetchone()
+        if prior is not None:
+            record = _artifact_from_row(prior)
+            if (
+                record.job_id != job_id
+                or record.kind is not kind
+                or record.media_type != media_type
+                or record.size_bytes != len(data)
+                or record.relative_path != relative_path
             ):
-                # T11: once the job ended or its purge started, the purged image set is
-                # final; a late write is removed again and refused.
-                if target_created and staging_identity is not None:
-                    self._unlink_artifact_if_owned(target, staging_identity)
                 raise CorrectionJobConflictError(
-                    "automatic reference images are purged or their job has ended"
+                    "artifact content identity is already bound to different metadata"
                 )
-            if kind is CorrectionArtifactKind.SUPPORT_PREVIEW:
-                sealed = connection.execute(
-                    "SELECT artifact_id FROM correction_artifacts WHERE job_id = ? AND kind = ?",
-                    (job_id, kind.value),
-                ).fetchall()
-                if sealed and (len(sealed) != 1 or sealed[0][0] != artifact_id):
-                    if target_created and staging_identity is not None:
-                        self._unlink_artifact_if_owned(target, staging_identity)
-                    raise CorrectionJobConflictError(
-                        "support preview is already sealed differently"
-                    )
-            prior = connection.execute(
-                """
-                SELECT artifact_id, job_id, kind, media_type, sha256, size_bytes,
-                       relative_path, created_at
-                FROM correction_artifacts WHERE artifact_id = ?
-                """,
-                (artifact_id,),
-            ).fetchone()
-            if prior is not None:
-                record = _artifact_from_row(prior)
-                if (
-                    record.job_id != job_id
-                    or record.kind is not kind
-                    or record.media_type != media_type
-                    or record.size_bytes != len(data)
-                    or record.relative_path != relative_path
-                ):
-                    raise CorrectionJobConflictError(
-                        "artifact content identity is already bound to different metadata"
-                    )
-                return record, False
-            connection.execute(
-                """
-                INSERT INTO correction_artifacts
-                    (artifact_id, job_id, kind, media_type, sha256, size_bytes,
-                     relative_path, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    artifact_id,
-                    job_id,
-                    kind.value,
-                    media_type,
-                    digest,
-                    len(data),
-                    relative_path,
-                    created_at.isoformat(),
-                ),
-            )
-            return (
-                CorrectionArtifactRecord(
-                    artifact_id=artifact_id,
-                    job_id=job_id,
-                    kind=kind,
-                    media_type=media_type,
-                    sha256=digest,
-                    size_bytes=len(data),
-                    relative_path=relative_path,
-                    created_at=created_at,
-                ),
-                True,
-            )
+            return record, False
+        connection.execute(
+            """
+            INSERT INTO correction_artifacts
+                (artifact_id, job_id, kind, media_type, sha256, size_bytes,
+                 relative_path, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                artifact_id,
+                job_id,
+                kind.value,
+                media_type,
+                digest,
+                len(data),
+                relative_path,
+                created_at.isoformat(),
+            ),
+        )
+        return (
+            CorrectionArtifactRecord(
+                artifact_id=artifact_id,
+                job_id=job_id,
+                kind=kind,
+                media_type=media_type,
+                sha256=digest,
+                size_bytes=len(data),
+                relative_path=relative_path,
+                created_at=created_at,
+            ),
+            True,
+        )
 
     def artifacts_for_job(self, job_id: str) -> tuple[CorrectionArtifactRecord, ...]:
         _validate_identifier(job_id, "job_id")
@@ -4326,6 +4949,163 @@ def _artifact_from_row(row: tuple[object, ...]) -> CorrectionArtifactRecord:
         relative_path=str(row[6]),
         created_at=datetime.fromisoformat(str(row[7])),
     )
+
+
+def _certified_composite(
+    summary: dict[str, Any], artifacts: Mapping[str, CorrectionArtifactRecord]
+) -> CorrectionArtifactRecord | None:
+    """The composite final artifact when the stored report proves zero outside mismatch.
+
+    Safety-bound: anything less than a measured, zero-mismatch composited final (a missing
+    field, a ``no_op``, a digest that names another artifact) is not certified, and the
+    caller then delivers the raw candidate instead of the composite.
+    """
+
+    from image_correction.deterministic_composite import COMPOSITE_VERIFICATION_SCHEMA
+
+    composite = summary.get("composite")
+    technical = summary.get("technical_report")
+    if not isinstance(composite, dict) or not isinstance(technical, dict):
+        return None
+    provenance = composite.get("provenance")
+    metrics = technical.get("pixel_metrics")
+    if not isinstance(provenance, dict) or not isinstance(metrics, dict):
+        return None
+    final_id = composite.get("artifact_id")
+    artifact = artifacts.get(final_id) if isinstance(final_id, str) else None
+    counts = (
+        provenance.get("outside_mismatch_pixels"),
+        provenance.get("core_mismatch_pixels"),
+        provenance.get("band_out_of_range_pixels"),
+        metrics.get("outside_support_changed_pixels"),
+    )
+    if (
+        artifact is None
+        or artifact.kind is not CorrectionArtifactKind.COMPOSITE_CANDIDATE
+        or artifact.sha256 != provenance.get("final_sha256")
+        or provenance.get("outcome") != "composited"
+        or provenance.get("verification_schema") != COMPOSITE_VERIFICATION_SCHEMA
+        or provenance.get("editor_outside_preservation_claimed") is not False
+        or technical.get("outcome") != "passed"
+        or any(type(count) is not int or count != 0 for count in counts)
+    ):
+        return None
+    return artifact
+
+
+def _stored_source_sha256(artifacts: Iterable[CorrectionArtifactRecord]) -> str | None:
+    """The digest of the job's one stored source image; None unless there is exactly one."""
+
+    digests = [
+        item.sha256 for item in artifacts if item.kind is CorrectionArtifactKind.SOURCE_IMAGE
+    ]
+    return digests[0] if len(digests) == 1 else None
+
+
+def _raw_report_source_bound(
+    summary: dict[str, Any], composite: dict[str, Any], technical: dict[str, Any], stored: str
+) -> bool:
+    """Whether a composite's raw technical report names a source linked to the stored one.
+
+    The raw report names the image the editor was sent: the downscaled source on a decision-35
+    route, the previous pass's final on a decision-301d chain. Both are bound by the composite
+    provenance, which records the sent digest beside its source (and its resize evidence,
+    validated by the model). That source is the job's stored one directly, or through the
+    stored chain back to the original. Any link that does not hold fails closed.
+    """
+
+    from image_correction.candidate_coordinator import _stored_chain_origin
+    from image_correction.deterministic_composite import CompositeProvenance
+
+    try:
+        provenance = CompositeProvenance.model_validate(composite.get("provenance"))
+    except ValueError:
+        return False
+    linked = (
+        _stored_chain_origin(summary, provenance)
+        if "chained_support" in summary
+        else provenance.source_sha256
+    )
+    return linked == stored and technical.get("source_sha256") == (
+        provenance.sent_source_sha256 or provenance.source_sha256
+    )
+
+
+def _raw_candidate_structurally_verified(
+    summary: dict[str, Any], raw: CorrectionArtifactRecord, source_sha256: str | None
+) -> bool:
+    """Whether the hash-bound report says the raw bytes at ``raw`` are a sound image.
+
+    Safety-bound: a raw candidate that was never human-reviewable (its composite failed) is
+    delivered only when its raw technical report did not fail, for exactly the bytes served
+    and against a source bound to the job's stored one (``source_sha256``; none stored fails
+    closed): directly without a composite, through the composite provenance with one (a
+    downscaled or chained route sends another image, see ``_raw_report_source_bound``).
+    ``failed`` is the structural outcome (source identity, size, digest, decoding, invalid
+    mask), so an undecodable or foreign image is never handed out as unverified. Quality drift
+    (``not_completed``, ``needs_review``) is normal for a composite route, whose composite
+    exists to repair it, and travels as the unverified label instead.
+    """
+
+    composite = summary.get("composite")
+    # With a composite the stored ``technical_report`` describes the final, not the raw.
+    technical = (
+        composite.get("raw_technical_report")
+        if isinstance(composite, dict)
+        else summary.get("technical_report")
+    )
+    candidate = summary.get("candidate")
+    if (
+        source_sha256 is None
+        or not isinstance(technical, dict)
+        or technical.get("outcome") not in {"passed", "not_completed", "needs_review"}
+        or technical.get("candidate_sha256") != raw.sha256
+        or not isinstance(candidate, dict)
+        or candidate.get("sha256") != raw.sha256
+    ):
+        return False
+    if isinstance(composite, dict):
+        return _raw_report_source_bound(summary, composite, technical, source_sha256)
+    return technical.get("source_sha256") == source_sha256
+
+
+def _parse_deliverable(record: CorrectionArtifactRecord, data: bytes) -> DurableDeliverable:
+    """Decode one stored DELIVERABLE record; any malformed field is an integrity failure."""
+
+    try:
+        raw = loads_bounded(data, max_depth=MAX_STORED_JSON_DEPTH)
+        if not isinstance(raw, dict) or raw.get("schema") != _DELIVERABLE_SCHEMA:
+            raise ValueError("deliverable schema is unknown")
+        kind, sha256, artifact_id = raw["kind"], raw["sha256"], raw["artifact_id"]
+        state = CorrectionJobState(raw["state"])
+        version, index = raw["transition_version"], raw["candidate_index"]
+        if (
+            raw["job_id"] != record.job_id
+            or kind not in _DELIVERABLE_KINDS
+            or not isinstance(sha256, str)
+            or SHA256_HEX.fullmatch(sha256) is None
+            or not isinstance(artifact_id, str)
+            or not _IDENTIFIER.fullmatch(artifact_id)
+            or state not in _LABEL_STATES
+            or type(version) is not int
+            or version < 1
+            or type(index) is not int
+            or index < 0
+        ):
+            raise ValueError("deliverable fields are invalid")
+        return DurableDeliverable(
+            job_id=record.job_id,
+            kind=kind,
+            artifact_id=artifact_id,
+            sha256=sha256,
+            label=DeliverableLabel.from_record(raw),
+            state=state,
+            candidate_index=index,
+            transition_version=version,
+            record_artifact_id=record.artifact_id,
+        )
+    except (KeyError, TypeError, ValueError) as error:
+        raise CorrectionJobIntegrityError("deliverable record is malformed") from error
 
 
 def _candidate_from_row(row: tuple[object, ...]) -> CandidateAttemptRecord:

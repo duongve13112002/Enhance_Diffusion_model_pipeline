@@ -158,7 +158,7 @@ def durable_store(project_tmp: Path) -> CorrectionJobStore:
         project_tmp / "runtime-artifacts",
         CorrectionStoreLimits(
             busy_timeout_ms=500,
-            max_transaction_records=2,
+            max_transaction_records=3,
             max_recovery_jobs=10,
             retention_seconds=60,
         ),

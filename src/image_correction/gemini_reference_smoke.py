@@ -220,6 +220,8 @@ IMPLEMENTATION_FILES = (
     "automatic_placement.py",
     # R3-AUTO-MODE: the automatic-mode gate allowlist, ranking and disposition record.
     "automatic_review.py",
+    # R3-ALWAYS-IMAGE: the status label, its headers and the single writer of `passed`.
+    "deliverable_label.py",
     # R3-A3: correction-side automatic reference retrieval.
     "admitted_threads.py",
     "auto_reference_access.py",

@@ -39,9 +39,12 @@ from image_correction.config import GenerationCorrectionSettings
 from image_correction.contracts import CorrectionPolicy, CorrectionRequest, ImageSize
 from image_correction.correction_gate import PriorGenerationMaterial
 from image_correction.correction_jobs import (
+    DELIVERABLE_KIND_COMPOSITE,
+    DELIVERABLE_KIND_RAW,
     CorrectionArtifactKind,
     CorrectionJobState,
     CorrectionJobStore,
+    CorrectionJobStoreError,
     DurableCorrectionJob,
 )
 from image_correction.correction_jobs_api import (
@@ -75,6 +78,9 @@ _MediaType = Literal["image/png", "image/jpeg", "image/webp"]
 _RESULT_KINDS: Final = frozenset(
     {CorrectionArtifactKind.COMPOSITE_CANDIDATE, CorrectionArtifactKind.RAW_CANDIDATE}
 )
+# Protocol-bound: the ``DurableDeliverable.kind`` values that name one of those artifacts (the
+# two image roles of the correction store's own deliverable vocabulary, not copies of them).
+_RESULT_DELIVERABLE_KINDS: Final = frozenset({DELIVERABLE_KIND_RAW, DELIVERABLE_KIND_COMPOSITE})
 
 
 class GenerationCorrectionError(RuntimeError):
@@ -354,6 +360,7 @@ class InProcessGenerationCorrector:
         delivered, cause = verified_automatic_pass(self._store, job, job_id, artifacts, finals)
         if delivered is not None and caps:
             cause = "capped"
+        offered_sha256, offered_label = self._offered_image(job_id, job, finals)
         return CorrectionOutcome(
             correction_job_id=job_id,
             state=job.state.value,
@@ -369,7 +376,32 @@ class InProcessGenerationCorrector:
             passed=delivered is not None and not caps,
             unverified_reason=cause,
             partial_result=None if delivered is not None else read_partial_result(self._store, job),
+            delivered_sha256=offered_sha256,
+            delivered_label=offered_label,
         )
+
+    def _offered_image(
+        self, job_id: str, job: DurableCorrectionJob, finals: Sequence[Any]
+    ) -> tuple[str | None, dict[str, object] | None]:
+        """The digest and label record the correction store itself bound to the image it
+        delivers (decision 384(3)), only for an image :meth:`result_bytes` can serve.
+
+        A job without a deliverable, one whose deliverable is the unedited source (the same
+        bytes as the generation candidate) and a record that cannot be read offer nothing."""
+
+        if job.state not in {CorrectionJobState.COMPLETED, CorrectionJobState.COMPLETED_UNVERIFIED}:
+            return None, None
+        try:
+            deliverable = self._store.current_deliverable(job_id)
+        except CorrectionJobStoreError:
+            return None, None
+        if (
+            deliverable is None
+            or deliverable.kind not in _RESULT_DELIVERABLE_KINDS
+            or deliverable.sha256 not in {item.sha256 for item in finals}
+        ):
+            return None, None
+        return deliverable.sha256, deliverable.label.record()
 
 
 def verified_automatic_pass(

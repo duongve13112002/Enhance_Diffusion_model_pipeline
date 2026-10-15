@@ -449,6 +449,16 @@
   },
   {
     "file": "correction_jobs.py",
+    "function": "_plan_candidate_deliverable",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(report, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary (R3-ALWAYS-IMAGE B3a)."
+  },
+  {
+    "file": "correction_jobs.py",
     "function": "_auto_reference_purge_reasons",
     "parser": "loads_bounded",
     "ordinal": 1,
@@ -496,6 +506,16 @@
     "bounded": true,
     "class": "BOUNDED",
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "correction_jobs.py",
+    "function": "_parse_deliverable",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(data, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; the deliverable record is size-capped and hash-verified before parsing (R3-ALWAYS-IMAGE B3a)."
   },
   {
     "file": "correction_jobs.py",

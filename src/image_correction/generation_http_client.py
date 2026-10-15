@@ -19,6 +19,7 @@ the explicit remote approval and a key (decision 265); HTTP mode has no in-proce
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import ipaddress
 import json
 import math
@@ -45,6 +46,16 @@ from image_correction.config import (
     outbound_ca_forbidden_secret_root,
     project_service_secret_loader,
     validate_knowledge_client_url,
+)
+from image_correction.deliverable_label import (
+    HEADER_REASON_CODES,
+    HEADER_SHA256,
+    HEADER_STATUS,
+    HEADER_UNMET_REQUIREMENTS,
+    LABEL_NOT_MET,
+    MAX_HEADER_UNMET_REQUIREMENTS,
+    SHA256_HEX,
+    DeliverableLabel,
 )
 from image_correction.generation_jobs import GenerationJobState
 from image_correction.generation_pipeline import (
@@ -116,6 +127,10 @@ _TERMINAL_STATES: Final = frozenset(
     }
 )
 _JSON: Final = frozenset({"application/json"})
+_LABEL_HEADERS: Final = tuple(
+    name.lower()
+    for name in (HEADER_STATUS, HEADER_SHA256, HEADER_REASON_CODES, HEADER_UNMET_REQUIREMENTS)
+)
 Sleep = Callable[[float], Awaitable[None]]
 Monotonic = Callable[[], float]
 
@@ -292,6 +307,18 @@ class _Reply:
     body: bytes
     status: int
     media_type: str
+    # The ``X-Image-*`` headers of the reply (lower-case names), kept for the label binding.
+    headers: Mapping[str, str]
+
+
+@dataclass(frozen=True, slots=True)
+class RemoteDeliverable:
+    """A downloaded deliverable with the label the service sent for exactly these bytes."""
+
+    data: bytes
+    media_type: str
+    sha256: str
+    label: DeliverableLabel
 
 
 def _malformed() -> GenerationPipelineError:
@@ -585,8 +612,40 @@ class HttpGenerationService:
         return await self._image(f"{_ROUTE_PREFIX}/{_checked(job_id)}/candidates/{index}")
 
     async def deliverable_bytes(self, actor_id: str, job_id: str) -> tuple[bytes, str]:
+        """The deliverable bytes and media type; the label is checked against the bytes only
+        (see :meth:`deliverable_image` for the binding to a job record)."""
+
+        image = await self.deliverable_image(actor_id, job_id)
+        return image.data, image.media_type
+
+    async def deliverable_image(
+        self, actor_id: str, job_id: str, *, declared: Mapping[str, Any] | None = None
+    ) -> RemoteDeliverable:
+        """Download the deliverable and bind it to what the service says about it.
+
+        Always checked: the ``X-Image-*`` headers form one valid label (``passed`` has no
+        reason, ``not_met`` names its unmet requirements, and so on) and
+        ``X-Image-Sha256`` equals the digest of the received bytes. With ``declared`` (the
+        ``deliverable`` object of a receipt the caller already holds, so this adds no request)
+        the digest and the label must also equal the record's. A response that disagrees is
+        refused, never returned as an image with a different label than the record's.
+        """
+
         del actor_id
-        return await self._image(f"{_ROUTE_PREFIX}/{_checked(job_id)}/deliverable")
+        reply = await self._exchange(
+            "GET",
+            f"{_ROUTE_PREFIX}/{_checked(job_id)}/deliverable",
+            expected=(200,),
+            limit=self._settings.max_image_bytes,
+            media_types=_IMAGE_MEDIA_TYPES,
+        )
+        digest = hashlib.sha256(reply.body).hexdigest()
+        label = _label_from_headers(reply.headers)
+        if reply.headers.get(HEADER_SHA256.lower()) != digest:
+            raise GenerationPipelineError("deliverable_digest_mismatch", 502)
+        if declared is not None:
+            _require_declared(declared, digest, label)
+        return RemoteDeliverable(reply.body, reply.media_type, digest, label)
 
     # --- transport --------------------------------------------------------------------
 
@@ -605,7 +664,10 @@ class HttpGenerationService:
         data = await _read_bounded(response, limit, deadline, self._monotonic)
         if not data:
             raise GenerationPipelineError("generation_reply_empty", 502)
-        return _Reply(data, response.status_code, media)
+        labelled = {
+            name: response.headers[name] for name in _LABEL_HEADERS if name in response.headers
+        }
+        return _Reply(data, response.status_code, media, labelled)
 
     async def _image(self, path: str) -> tuple[bytes, str]:
         reply = await self._exchange(
@@ -687,6 +749,50 @@ class HttpGenerationService:
                 last_code = "generation_transport_failed"
                 unknown = True
         raise GenerationPipelineError(last_code, 503)
+
+
+def _label_from_headers(headers: Mapping[str, str]) -> DeliverableLabel:
+    """The label the ``X-Image-*`` headers state, or a refusal when they are not exactly one
+    valid label (missing, malformed or inconsistent headers are never guessed at)."""
+
+    status = headers.get(HEADER_STATUS.lower())
+    reasons = headers.get(HEADER_REASON_CODES.lower())
+    unmet = headers.get(HEADER_UNMET_REQUIREMENTS.lower())
+    if (
+        status is None
+        or reasons is None
+        or SHA256_HEX.fullmatch(headers.get(HEADER_SHA256.lower(), "")) is None
+    ):
+        raise GenerationPipelineError("deliverable_label_invalid", 502)
+    if (unmet is not None) != (status == LABEL_NOT_MET):
+        raise GenerationPipelineError("deliverable_label_invalid", 502)
+    try:
+        return DeliverableLabel(
+            status,
+            tuple(reasons.split(",")) if reasons else (),
+            tuple(unmet.split(",")) if unmet else (),
+        )
+    except ValueError:
+        raise GenerationPipelineError("deliverable_label_invalid", 502) from None
+
+
+def _require_declared(declared: Mapping[str, Any], digest: str, label: DeliverableLabel) -> None:
+    """The response must carry the digest and label the receipt's ``deliverable`` states."""
+
+    if declared.get("sha256") != digest:
+        raise GenerationPipelineError("deliverable_digest_mismatch", 502)
+    try:
+        recorded = DeliverableLabel.from_record(declared)
+    except ValueError:
+        raise GenerationPipelineError("deliverable_label_mismatch", 502) from None
+    # The unmet header carries at most the first ids of a longer record list.
+    if (
+        recorded.label != label.label
+        or recorded.reason_codes != label.reason_codes
+        or recorded.unmet_requirement_ids[:MAX_HEADER_UNMET_REQUIREMENTS]
+        != label.unmet_requirement_ids
+    ):
+        raise GenerationPipelineError("deliverable_label_mismatch", 502)
 
 
 def _checked(job_id: str) -> str:

@@ -76,7 +76,7 @@ def job_store(project_tmp) -> CorrectionJobStore:
         project_tmp / "candidate-artifacts",
         CorrectionStoreLimits(
             busy_timeout_ms=500,
-            max_transaction_records=2,
+            max_transaction_records=3,
             max_recovery_jobs=20,
             retention_seconds=60,
         ),

@@ -34,11 +34,13 @@ from image_correction.correction_jobs_api import (
 from image_correction.generation_jobs import CANDIDATE_INDEX_DIGITS, GenerationJob
 from image_correction.generation_pipeline import (
     REQUEST_CONTRACT,
+    GenerationDeliverableImage,
     GenerationPipelineError,
     GenerationPipelineService,
     GenerationSubmission,
     RequestImage,
     ResolvedSubmission,
+    deliverable_record,
 )
 from image_correction.image_headers import (
     ImageFrameError,
@@ -144,6 +146,10 @@ class GenerationJobReceipt(_ApiModel):
 
 
 def _receipt(job: GenerationJob) -> GenerationJobReceipt:
+    record = dict(job.record)
+    if "deliverable" in record:
+        # Only a record written for the state the job is in now (a wait's view is not one).
+        record["deliverable"] = deliverable_record(job)
     return GenerationJobReceipt(
         job_id=job.job_id,
         state=job.state.value,
@@ -156,7 +162,7 @@ def _receipt(job: GenerationJob) -> GenerationJobReceipt:
         updated_at=job.updated_at,
         deadline_at=job.deadline_at,
         terminal_at=job.terminal_at,
-        record=dict(job.record),
+        record=record,
     )
 
 
@@ -519,22 +525,26 @@ def create_generation_jobs_router(
 
     @router.get(ROUTE_PREFIX + "/{job_id}/deliverable")
     async def deliverable(job_id: str, request: Request) -> Response:
-        def success(result: tuple[bytes, str]) -> Response:
-            data, media_type = result
-            if media_type not in _IMAGE_MEDIA_TYPES:
+        def success(image: GenerationDeliverableImage) -> Response:
+            if image.media_type not in _IMAGE_MEDIA_TYPES:
                 return _error(500, "generation_deliverable_media_invalid", limits)
-            if len(data) > limits.multipart.max_image_bytes:
+            if len(image.data) > limits.multipart.max_image_bytes:
                 return _error(500, "generation_response_too_large", limits)
             return Response(
                 status_code=200,
-                content=data,
-                media_type=media_type,
-                headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+                content=image.data,
+                media_type=image.media_type,
+                headers={
+                    "Cache-Control": "no-store",
+                    "X-Content-Type-Options": "nosniff",
+                    # Built from the stored record: header and record cannot disagree.
+                    **image.label.headers(image.sha256),
+                },
             )
 
         return await handled(
             request,
-            lambda actor_id: service.deliverable_bytes(actor_id, _checked_job_id(job_id)),
+            lambda actor_id: service.deliverable_image(actor_id, _checked_job_id(job_id)),
             success=success,
         )
 

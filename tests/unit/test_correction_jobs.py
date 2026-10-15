@@ -34,7 +34,7 @@ from image_correction.correction_jobs import (
 def store(
     project_tmp: Path,
     *,
-    transaction_records: int = 2,
+    transaction_records: int = 3,
     retention_seconds: int = 60,
     database_name: str = "jobs.sqlite3",
     max_recovery_jobs: int = 5,
@@ -682,7 +682,7 @@ def test_restart_recovery_pauses_ambiguous_work_and_keeps_safe_queue(project_tmp
         job_store.artifact_root,
         CorrectionStoreLimits(
             busy_timeout_ms=321,
-            max_transaction_records=2,
+            max_transaction_records=3,
             max_recovery_jobs=5,
             retention_seconds=60,
         ),

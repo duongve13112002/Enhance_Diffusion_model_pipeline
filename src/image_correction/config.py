@@ -6122,6 +6122,19 @@ class CorrectionStoreSettings(SqliteSettings):
     # Safety-bound, not a profile key: on restart an interrupted job is never re-dispatched;
     # CorrectionJobStore.recover_interrupted settles it fail-closed.
 
+    @field_validator("max_transaction_records")
+    @classmethod
+    def _transaction_records_cover_a_deliverable(cls, value: int) -> int:
+        # Safety-bound integrity minimum, not a deployment choice: a job's state change, its
+        # event and its image deliverable commit in one transaction (three records), so a
+        # smaller bound could never conclude a job that has an image.
+        if value < 3:
+            raise ValueError(
+                "max_transaction_records must be at least 3: a state change, its event and "
+                "its deliverable record are written in one transaction"
+            )
+        return value
+
 
 AddPlacementMode = Literal["boxes", "editor_placed"]
 

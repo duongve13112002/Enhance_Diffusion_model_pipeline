@@ -534,7 +534,7 @@ async def test_service_info_is_the_mounted_identity_for_an_authenticated_caller(
 
 
 @pytest.mark.asyncio
-async def test_a_deliverable_exists_only_for_a_finished_job_that_declares_one(
+async def test_a_deliverable_exists_only_for_a_job_that_has_a_result(
     tmp_path: Path,
 ) -> None:
     stages = ScriptedStages(pipeline_settings())
@@ -558,6 +558,11 @@ async def test_a_deliverable_exists_only_for_a_finished_job_that_declares_one(
     async with client_for(build_app(service)) as client:
         job_id = (await post(client, {"prompt": PROMPT_TAGS})).json()["job_id"]
         await service.wait_idle()
+        # R3-ALWAYS-IMAGE (S0.6, was 409 job_has_no_deliverable): a passing job without a
+        # correction profile serves its candidate, labelled passed, bound to the record's digest.
         off = await client.get(f"{ROUTE_PREFIX}/{job_id}/deliverable")
-        assert (off.status_code, off.json()) == (409, {"error": "job_has_no_deliverable"})
+        record = (await client.get(f"{ROUTE_PREFIX}/{job_id}")).json()["record"]
+        assert off.status_code == 200
+        assert hashlib.sha256(off.content).hexdigest() == record["deliverable"]["sha256"]
+        assert off.headers["x-image-status"] == "passed"
     await service.aclose()
