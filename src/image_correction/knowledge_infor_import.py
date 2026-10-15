@@ -55,15 +55,15 @@ from image_correction.knowledge_curator_import import (
 from image_correction.knowledge_import import KnowledgeImportLimits
 from image_correction.knowledge_unicode import is_default_ignorable, letter_script_family
 from image_correction.paths import ProjectPathError, resolve_project_path, resolve_project_root
-from image_correction.references import ReferenceConcept
+from image_correction.references import MAX_CONCEPT_LABEL_CHARACTERS, ReferenceConcept
 from image_correction.rights_classes import rights_class_license_id
 
 _UTF8_BOM = b"\xef\xbb\xbf"
 # Safety-bound: categories never stored in curator text (controls, format, surrogates, private
 # use, unassigned, line and paragraph separators). "\n" is the only line break kept.
 _REFUSED_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"})
-# Protocol-bound: the concept contract's preferred-label bound (references.ReferenceConcept).
-_MAX_KEYWORD_CHARACTERS = 1_024
+# Protocol-bound: the concept contract's preferred-label bound.
+_MAX_KEYWORD_CHARACTERS = MAX_CONCEPT_LABEL_CHARACTERS
 _MESSAGE_VALUE_CHARS = 64
 
 

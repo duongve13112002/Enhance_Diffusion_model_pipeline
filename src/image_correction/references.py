@@ -166,13 +166,15 @@ class BindingDecision(StrEnum):
 # Protocol-bound sanity cap on a concept description (the semantic projection's own cap);
 # the curator import profile sets the deployment limit below it.
 MAX_CONCEPT_DESCRIPTION_CHARACTERS = 8_192
+# Protocol-bound: the concept contract's preferred-label bound.
+MAX_CONCEPT_LABEL_CHARACTERS = 1_024
 
 
 class ReferenceConcept(ReferenceModel):
     concept_id: RegistryId
     version_id: RegistryId
     kind: ConceptKind
-    preferred_label: str = Field(min_length=1, max_length=1_024)
+    preferred_label: str = Field(min_length=1, max_length=MAX_CONCEPT_LABEL_CHARACTERS)
     labels: FrozenStringMapping = Field(default_factory=dict)
     lifecycle_state: LifecycleState = LifecycleState.ACTIVE
     # Curator prose kept verbatim (NFC). It is left out of the serialized form when absent,

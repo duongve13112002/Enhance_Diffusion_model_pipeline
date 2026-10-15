@@ -99,17 +99,50 @@ def fold_lexical_text(value: str) -> str:
     return unicodedata.normalize("NFC", stripped.casefold())
 
 
+# Protocol-bound range of one FTS5 bm25 column weight. bm25 adds the weight per matched term
+# into the frequency inside its saturation (k1 = 1.2): far above k1 every matching row
+# saturates to the same score (and 1e308 overflows to NULL), so the weight stops ranking;
+# the reciprocal floor keeps the score far from float underflow (1e-300 scores every row 0).
+# The profile chooses the weights inside this range.
+MIN_LEXICAL_COLUMN_WEIGHT = 0.01
+MAX_LEXICAL_COLUMN_WEIGHT = 100.0
+
+
 def validate_lexical_column_weights(
     form: str, weights: Mapping[LexicalColumn, float]
 ) -> Mapping[LexicalColumn, float]:
-    """Every column of the form has one finite positive weight, and no other key is given."""
+    """Every column of the form has one finite weight in the bm25 range, and no other key."""
 
     columns = LEXICAL_FORM_COLUMNS.get(form)
     if columns is None or set(weights) != set(columns):
         raise ValueError("lexical_column_weights must name exactly the lexical form's columns")
-    if any(not math.isfinite(value) or value <= 0.0 for value in weights.values()):
-        raise ValueError("lexical column weights must be finite and positive")
+    if any(
+        not math.isfinite(value)
+        or not MIN_LEXICAL_COLUMN_WEIGHT <= value <= MAX_LEXICAL_COLUMN_WEIGHT
+        for value in weights.values()
+    ):
+        raise ValueError(
+            f"lexical column weights must be finite, from {MIN_LEXICAL_COLUMN_WEIGHT} "
+            f"to {MAX_LEXICAL_COLUMN_WEIGHT}"
+        )
     return weights
+
+
+def max_v3_description_characters(max_label_characters: int) -> int:
+    """The longest description whose concept still fits ``semantic_text_v3``.
+
+    Room is kept for the label line, the description frame and a ``depicts`` line whose
+    value is another label of the same bound, joined by two line breaks.
+    """
+
+    depicts = SEMANTIC_PREDICATE_FRAMES["depicts"]
+    return (
+        MAX_PROJECTION_CHARACTERS
+        - 2 * max_label_characters
+        - len(_DESCRIPTION_FRAME)
+        - len(depicts)
+        - 2
+    )
 
 
 class TextProjectionError(ValueError):

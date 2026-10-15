@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
+import yaml
 from hypothesis import given
 from hypothesis import strategies as st
 
@@ -19,6 +22,7 @@ from image_correction.rights_classes import (
     rights_class_of,
 )
 
+CONFIGS = Path(__file__).resolve().parents[2] / "configs"
 INDEX = RightsClassUse.TEXT_INDEX
 USES = parse_rights_class_uses({"rnd_noncommercial": ["text_index", "local_vlm"]})
 
@@ -101,6 +105,26 @@ def test_class_check_is_fail_closed_for_every_class_marker(
 ) -> None:
     assert license_class_permits(license_id, use, USES) is permitted
     assert class_permits(_policy(license_id), use, USES) is permitted
+
+
+@pytest.mark.parametrize(
+    "profile", ["r3-gen-8gb.example.yaml", "r3-gen-8gb-correction.example.yaml"]
+)
+def test_committed_experiment_map_honours_no_publish_training_or_cloud_editor_use(
+    profile: str,
+) -> None:
+    # F7 (decision 356): the committed class permits exactly its four listed uses, so
+    # publish, training and cloud_editor_reference are never honoured.
+    raw = yaml.safe_load((CONFIGS / "evaluation" / profile).read_text(encoding="utf-8"))
+    uses = parse_rights_class_uses(raw["knowledge"]["index"]["rights_class_uses"])
+    license_id = rights_class_license_id("rnd_noncommercial")
+    permitted = {use for use in RightsClassUse if license_class_permits(license_id, use, uses)}
+    assert permitted == {
+        INDEX,
+        RightsClassUse.EDITOR_REFERENCE,
+        RightsClassUse.LOCAL_VLM,
+        RightsClassUse.CLOUD_VLM,
+    }
 
 
 def test_licence_id_round_trips_and_refuses_invalid_names() -> None:

@@ -559,7 +559,12 @@ def _join_assertion(
     if isinstance(subject.payload, ConceptPayload):
         if subject.payload.concept.lifecycle_state is not LifecycleState.ACTIVE:
             raise KnowledgeIndexError("assertion concept is stale")
-        subject_payload: object = subject.payload.concept.model_dump(mode="python")
+        # The description is indexed only by ``semantic_text_v3``. Leaving it out of the
+        # evidence document keeps ``canonical_json_v1`` (whose text is this document) and the
+        # stored evidence byte-identical for every record, with or without a description.
+        subject_payload: object = subject.payload.concept.model_dump(
+            mode="python", exclude={"description"}
+        )
     else:
         if subject.payload.asset.lifecycle_state is not LifecycleState.ACTIVE:
             raise KnowledgeIndexError("assertion asset subject is stale")

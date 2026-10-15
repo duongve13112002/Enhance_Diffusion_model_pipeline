@@ -174,7 +174,9 @@ def test_example_differs_from_dev_only_in_the_documented_fields() -> None:
     # thresholds of decisions 308b, 309; set not registered; qualify_only).
     # Decisions 351, 356: the 8 GB experiment index folds Vietnamese diacritics and grants the
     # requirement-experiment rights class its uses; dev keeps the legacy form and no classes.
+    # Fix round 1 (PM choice): semantic_text_v3, the only projection indexing descriptions.
     expected["knowledge"]["index"].update(
+        text_projection="semantic_text_v3",
         lexical_form="exact_folded_vi_v1",
         lexical_column_weights={"exact": 2.0, "folded": 1.0},
         rights_class_uses={

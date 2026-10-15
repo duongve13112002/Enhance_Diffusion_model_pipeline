@@ -241,6 +241,8 @@ class IndexStatus(StrictApiModel):
     active_revision: str | None = Field(alias="activeRevision")
     candidate_revision: str | None = Field(alias="candidateRevision")
     indexed_records: StrictInt = Field(alias="indexedRecords", ge=0)
+    # Assets left out because their rights class does not permit text indexing.
+    skipped_rights_class: StrictInt = Field(alias="skippedRightsClass", ge=0)
     started_at: datetime | None = Field(alias="startedAt")
     finished_at: datetime | None = Field(alias="finishedAt")
     failure_code: str | None = Field(alias="failureCode")

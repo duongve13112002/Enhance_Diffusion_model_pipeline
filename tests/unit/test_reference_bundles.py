@@ -11,6 +11,7 @@ from image_correction.prompts import PromptFormat, PromptRole, build_prompt_enve
 from image_correction.reference_bundles import (
     BundleStatus,
     FrozenReferenceBundle,
+    FrozenReferenceEntry,
     ReferenceBundleError,
     ReferenceBundleSettings,
     build_frozen_reference_bundle,
@@ -34,6 +35,7 @@ from image_correction.references import (
     evaluate_reference_binding,
 )
 from image_correction.requirement_ledger import build_structured_requirement_ledger
+from image_correction.rights_classes import parse_rights_class_uses
 
 SHA = "b" * 64
 NOW = datetime(2026, 9, 19, 8, 0, tzinfo=UTC)
@@ -73,10 +75,12 @@ def retrieved(
     cloud_right: RightsDecision = RightsDecision.DENIED,
     retention: bool | None = None,
     expires_at: datetime | None = None,
+    license_id: str | None = None,
 ) -> RetrievedReference:
     policy = RightsPolicy(
         policy_id=f"rights-{name}",
         version_id=f"rights-version-{name}",
+        license_id=license_id,
         permissions={
             RightsAction.USE_AS_EDITOR_INPUT: editor_right,
             RightsAction.SEND_TO_CLOUD: cloud_right,
@@ -180,6 +184,7 @@ def test_rights_and_applicability_dominate_editor_and_cloud_projections() -> Non
         requirement_ledger,
         (result(first.id, hard_conflict, no_cloud_right, accepted_cloud),),
         evaluated_at=NOW,
+        rights_class_uses={},
     )
 
     assert bundle.status is BundleStatus.READY
@@ -215,6 +220,7 @@ def test_verification_only_asset_never_enters_editor_projection() -> None:
         requirement_ledger,
         (result(first.id, verification),),
         evaluated_at=NOW,
+        rights_class_uses={},
     )
 
     assert bundle.editor_projection == ()
@@ -233,6 +239,7 @@ def test_bundle_limit_is_fair_and_never_hides_missing_coverage() -> None:
         requirement_ledger,
         (result(first.id, first_item), result(second.id, second_item)),
         evaluated_at=NOW,
+        rights_class_uses={},
     )
 
     assert bundle.status is BundleStatus.NEEDS_REVIEW
@@ -249,12 +256,14 @@ def test_bundle_is_deterministic_and_deeply_immutable() -> None:
         requirement_ledger,
         (result(first.id, item),),
         evaluated_at=NOW,
+        rights_class_uses={},
     )
     two = build_frozen_reference_bundle(
         bundle_settings(),
         requirement_ledger,
         (result(first.id, item),),
         evaluated_at=NOW,
+        rights_class_uses={},
     )
 
     assert one.bundle_sha256 == two.bundle_sha256
@@ -271,6 +280,7 @@ def test_bundle_deserialization_rejects_tampered_identity_and_projections() -> N
         requirement_ledger,
         (result(first.id, retrieved(first.id, "stable")),),
         evaluated_at=NOW,
+        rights_class_uses={},
     )
     changed_identity = bundle.model_dump(mode="python")
     changed_identity["bundle_id"] = "bundle-forged"
@@ -292,6 +302,7 @@ def test_missing_ledger_requirement_remains_unresolved() -> None:
         requirement_ledger,
         (result(first.id, retrieved(first.id, "first")),),
         evaluated_at=NOW,
+        rights_class_uses={},
     )
 
     assert bundle.status is BundleStatus.NEEDS_REVIEW
@@ -314,6 +325,7 @@ def test_bundle_rejects_retrieved_candidate_for_another_requirement() -> None:
             requirement_ledger,
             (result(first.id, mismatched),),
             evaluated_at=NOW,
+            rights_class_uses={},
         )
 
 
@@ -325,6 +337,7 @@ def test_bundle_integrity_rejects_selected_entry_without_accepted_binding() -> N
         requirement_ledger,
         (result(first.id, retrieved(first.id, "stable")),),
         evaluated_at=NOW,
+        rights_class_uses={},
     )
     forged = bundle.model_copy(update={"evaluated_bindings": ()})
     forged = forged.model_copy(
@@ -347,6 +360,7 @@ def test_expired_rights_are_not_selected_and_policy_expiry_bounds_bundle() -> No
         requirement_ledger,
         (result(first.id, expired),),
         evaluated_at=NOW,
+        rights_class_uses={},
     )
     assert expired_bundle.status is BundleStatus.NEEDS_REVIEW
     assert expired_bundle.selected_entries == ()
@@ -358,6 +372,7 @@ def test_expired_rights_are_not_selected_and_policy_expiry_bounds_bundle() -> No
         requirement_ledger,
         (result(first.id, current),),
         evaluated_at=NOW,
+        rights_class_uses={},
     )
     assert current_bundle.expires_at == expiry
 
@@ -370,6 +385,7 @@ def test_recomputed_cloud_projection_cannot_include_cloud_denied_entry() -> None
         requirement_ledger,
         (result(first.id, retrieved(first.id, "local-only")),),
         evaluated_at=NOW,
+        rights_class_uses={},
     )
     entry = bundle.selected_entries[0]
     forged = bundle.model_copy(update={"cloud_verifier_projection": (entry,)})
@@ -382,3 +398,104 @@ def test_recomputed_cloud_projection_cannot_include_cloud_denied_entry() -> None
 
     with pytest.raises(ValidationError, match="without cloud rights"):
         FrozenReferenceBundle.model_validate(forged.model_dump(mode="python"))
+
+
+CLASS = "rights-class:rnd_noncommercial"
+ALL_USES = {
+    "rnd_noncommercial": [
+        "text_index",
+        "editor_reference",
+        "local_vlm",
+        "cloud_vlm",
+        "cloud_editor_reference",
+    ]
+}
+
+
+def _class_bundle(uses: dict[str, list[str]], *items_of: str) -> tuple[FrozenReferenceBundle, str]:
+    requirement_ledger = ledger("identity:blue insignia")
+    first = requirement_ledger.requirements[0]
+    items = tuple(
+        retrieved(
+            first.id,
+            name,
+            cloud_right=RightsDecision.GRANTED,
+            retention=True,
+            license_id=CLASS if name.startswith("class") else None,
+        )
+        for name in items_of
+    )
+    bundle = build_frozen_reference_bundle(
+        bundle_settings(max_entries_per_requirement=2),
+        requirement_ledger,
+        (result(first.id, *items),),
+        evaluated_at=NOW,
+        rights_class_uses=parse_rights_class_uses(uses),
+    )
+    return bundle, first.id
+
+
+def _assets(entries: tuple[FrozenReferenceEntry, ...]) -> list[str]:
+    return [entry.reference_asset_id for entry in entries]
+
+
+def test_curator_bundle_honours_every_class_use_when_all_are_granted() -> None:
+    bundle, _ = _class_bundle(ALL_USES, "class-a")
+
+    assert bundle.status is BundleStatus.READY
+    for projection in (
+        bundle.selected_entries,
+        bundle.editor_projection,
+        bundle.cloud_editor_projection,
+        bundle.verifier_projection,
+        bundle.cloud_verifier_projection,
+    ):
+        assert _assets(projection) == ["asset-class-a"]
+
+
+@pytest.mark.parametrize(
+    ("withheld", "absent_from"),
+    [
+        ("editor_reference", ("editor_projection", "cloud_editor_projection")),
+        ("cloud_editor_reference", ("cloud_editor_projection",)),
+        ("cloud_vlm", ("cloud_verifier_projection",)),
+    ],
+)
+def test_curator_bundle_skips_a_projection_whose_class_use_is_withheld(
+    withheld: str, absent_from: tuple[str, ...]
+) -> None:
+    uses = {"rnd_noncommercial": [use for use in ALL_USES["rnd_noncommercial"] if use != withheld]}
+    bundle, _ = _class_bundle(uses, "class-a", "plain")
+
+    projections = (
+        "editor_projection",
+        "cloud_editor_projection",
+        "verifier_projection",
+        "cloud_verifier_projection",
+    )
+    for name in projections:
+        assets = _assets(getattr(bundle, name))
+        assert "asset-plain" in assets, name
+        assert ("asset-class-a" in assets) is (name not in absent_from), name
+
+
+def test_curator_bundle_never_selects_a_class_without_the_local_verifier() -> None:
+    uses = {"rnd_noncommercial": [u for u in ALL_USES["rnd_noncommercial"] if u != "local_vlm"]}
+    bundle, requirement_id = _class_bundle(uses, "class-a")
+
+    assert bundle.selected_entries == ()
+    assert bundle.status is BundleStatus.NEEDS_REVIEW
+    assert bundle.unresolved_requirement_ids == (requirement_id,)
+    # The skipped candidate stays visible as an evaluated binding.
+    assert [b.reference_asset_id for b in bundle.evaluated_bindings] == ["asset-class-a"]
+
+
+@pytest.mark.parametrize("uses", [{}, {"other_class": list(ALL_USES["rnd_noncommercial"])}])
+def test_curator_bundle_class_absent_from_the_map_reaches_nothing(
+    uses: dict[str, list[str]],
+) -> None:
+    bundle, _ = _class_bundle(uses, "class-a", "plain")
+
+    assert _assets(bundle.selected_entries) == ["asset-plain"]
+    assert _assets(bundle.editor_projection) == ["asset-plain"]
+    assert _assets(bundle.cloud_verifier_projection) == ["asset-plain"]

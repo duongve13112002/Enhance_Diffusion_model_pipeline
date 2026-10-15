@@ -299,8 +299,66 @@ Retained literals in the changed path:
 
 **Residuals:**
 - Under `canonical_json_v1` a description newline is JSON-escaped, so the next word indexes as `n<word>`; `semantic_text_v3` avoids this.
-- `skipped_rights_class` is not in the API `IndexStatus`, since adding it is a contract change.
-- The folder name is in the provenance text, so it is lexically searchable.
-- bm25 weights of about 100 saturate (documented).
+- `skipped_rights_class` is not in the API `IndexStatus` (fixed in fix round 1, F5).
+- The folder name is in the provenance text, so it is lexically searchable (fix round 1: v3 only; F-03).
+- bm25 weights of about 100 saturate (fix round 1: range 0.01-100, F6).
 - The text view may print non-ASCII badly on a cp1252 console.
 - The keyword gate matches accented syllables exactly while retrieval folds (U11, F-09).
+
+## Fix round 1 (reviews `R3_KB_IMPORT_REVIEW.md` F1-F7, `R3_KB_IMPORT_REVIEW_GEMINI.md` F-01..F-03)
+
+### Findings closed
+
+| Finding | Fix | Tests |
+|---|---|---|
+| F1 (P2) curator freeze ignores the class map | `build_frozen_reference_bundle(..., rights_class_uses)` (required): selection needs `local_vlm` (every entry reaches the verifier), editor projection `editor_reference`, cloud editor also `cloud_editor_reference`, cloud verifier `cloud_vlm`. `create_bundle` refuses 422 `bundle_selection_rights_class` with the count instead of dropping a curator-selected record | `test_reference_bundles.py` (`test_curator_bundle_*`: all granted, each use withheld, no `local_vlm`, class absent from the map); `test_knowledge_curator_review.py` (`test_curator_freeze_projects_a_class_record_only_into_its_permitted_uses`, `..._refuses_a_class_record_without_the_local_verifier`) |
+| F-01 (P1) = F2 description changed v1 bytes | `_join_assertion` dumps the concept with `exclude={"description"}`, so only `semantic_text_v3` indexes it; v1/v2 bytes are identical with or without one (legacy digest pin unchanged). Both `r3-gen-8gb*.example.yaml` switched to `semantic_text_v3` (PM choice; STATUS log is PM-owned) | `test_only_semantic_text_v3_indexes_the_description[v1,v2]`, `test_v1_and_v2_bytes_do_not_depend_on_the_description[v1,v2]`, `test_v3_folds_the_words_of_a_description_second_line` (6 queries), `test_r3_gen_8gb_profile.py` |
+| F-02 (P2) profile pin | committed profiles: `semantic_text_v3` where `rights_class_uses` is non-empty, else `canonical_json_v1`; any other id fails | `test_every_committed_profile_with_a_knowledge_index_names_the_projection` |
+| F3 source-evidence class check untested | hand-built graph: source documents point at a class asset without `text_index` | `test_source_evidence_whose_class_denies_text_index_is_refused` (with a permitted control) |
+| F4 description bound vs v3 cap | `max_v3_description_characters(label)` = 8192 - 2x1024 - frames - 2 = 6120; `InforImportRule` refuses above it at load, so no imported description fails a build | `test_the_largest_allowed_description_fits_semantic_text_v3_beside_two_longest_labels`; refusal 6121 and 8192; override 6120 |
+| F5 skip count not surfaced | `skippedRightsClass` in `IndexStatus`; required in manifest `_PersistedSnapshot` (v3 unreleased) and in `_ProductionState` (default 0 for old state, like `indexed_records`) | `test_index_status_reports_the_class_records_left_out_and_keeps_it_on_restart`, manifest refusal of missing/-1, `test_knowledge_api.py` |
+| F6 bm25 weight range | `MIN_LEXICAL_COLUMN_WEIGHT` 0.01, `MAX_LEXICAL_COLUMN_WEIGHT` 100.0 (protocol-bound: saturation above, underflow below) | refusals 1e308, 100.001, 1e-300, 0.0099; bounds accepted |
+| F7 publish/training by omission | committed curator class grants exactly `index_text`, `use_as_editor_input`; committed map permits exactly 4 uses | `test_committed_example_declares_the_user_class_without_cloud_or_commerce`, `test_committed_experiment_map_honours_no_publish_training_or_cloud_editor_use[2 profiles]` |
+| F-03 folder/URN tokens | `semantic_text_v3` holds keyword and description only | `test_v3_keeps_folder_and_locator_names_out_of_search_tokens` (6 tokens); residual pinned by `test_canonical_projection_still_indexes_the_import_provenance` |
+
+### Sibling sweep (class: a record becomes a reference, verifier input, export or prompt without the class gate)
+
+| Path | Result |
+|---|---|
+| Index (`_project_snapshot_counted`, source evidence) | gated, skipped and counted; F3 test |
+| Automatic bundles (`_gate_candidate`, `_validate_resolution`, blob re-read) | gated (attempt 1) |
+| Curator freeze (`create_bundle`) | fixed (F1) |
+| Explicit references (`reference_pipeline.py:156`) | must be a subset of `selected_entries`; class-denied records are never selected (reasoned, no change) |
+| Export (`scripts/r3_e2e/knowledge_export.py`) | reads collector manifests, not store records; not applicable |
+| Prompt input (`knowledge_candidates` in audit/VLM prompts) | no production producer (default `()`); not applicable |
+| Retrieve API | curator-only output; selection is gated at freeze |
+| Cloud | importer writes `send_to_cloud: denied`; four independent denials |
+
+### Residuals
+
+- `canonical_json_v1` keeps indexing the source locator and method (its text is the whole evidence document by definition); profiles serving imported knowledge use v3.
+- Frontend `IndexStatus` type does not show `skippedRightsClass` yet (extra JSON field, no UI change).
+- `reference_bundle_v1` has no per-projection skip counter (contract change); the narrowing is visible as selected entries vs projection.
+- Ignored local profiles (`configs/**/*.local.yaml`, 19 named in the Sonnet review; none is a curator profile) need `text_projection` review before their next use with imported knowledge.
+- Rule slip: the first progress note in this section was appended with a bash heredoc; later edits use Edit.
+
+### Checks
+
+- Tests (limiter, `-n 2`): `test_reference_bundles.py`, `test_knowledge_curator_review.py`, `test_knowledge_api.py`, `test_knowledge_infor_import.py`, `test_rights_classes.py`, `test_folded_lexical_retrieval.py`, `test_knowledge_text_projection.py`, `test_r3_gen_8gb_profile.py`, `test_knowledge_index.py`, `test_r3_depth_attempt3.py`: all passed (2 pre-existing symlink skips in `test_knowledge_index.py`).
+- `ruff format --check`: "16 files already formatted"; `ruff check`: "All checks passed!"; mypy on 8 changed modules: "Success: no issues found in 8 source files".
+- Mutants (scratch copy, `.tmp/r3-kb-import/mutants.py`, report `mutants-fix1.json`), 8 of 8 killed: F11 selection without `local_vlm`; F12 editor without `editor_reference`; F13 cloud verifier without `cloud_vlm`; F14 `create_bundle` refusal removed; F15 description back in the evidence document; F16 weight upper bound removed; F17 description bound ignores the v3 room; F18 manifest read-back drops the skip count.
+
+### Configuration audit delta
+
+| Item | Value | Class | Evidence |
+|---|---|---|---|
+| `knowledge.index.text_projection` in `r3-gen-8gb*.example.yaml` | `semantic_text_v3` | configurable | profile pin test, F-02 test |
+| `MIN_LEXICAL_COLUMN_WEIGHT`, `MAX_LEXICAL_COLUMN_WEIGHT` | 0.01, 100.0 | protocol-bound (bm25 saturation and float underflow; profile chooses inside) | F6 refusal and bound tests |
+| `max_v3_description_characters(MAX_CONCEPT_LABEL_CHARACTERS)` | 6120 | protocol-bound (v3 projection cap 8192 minus two labels, frames, line breaks) | F4 exact-fit test |
+| `MAX_CONCEPT_LABEL_CHARACTERS` | 1024 | protocol-bound (existing `preferred_label` bound, now named once) | unchanged behaviour |
+| `infor_import.max_description_characters` | 4096 committed; override 6120, refusal 6121 / 8192 | configurable | F4 tests |
+| `skippedRightsClass`, manifest `skipped_rights_class` | count | protocol-bound (API/manifest field) | F5 tests |
+
+### not_run
+
+- Full suite: worktree rule (CI is canonical). Frontend tests: no frontend change. Hypothesis `explore` profile: no parser or grammar change in this round.

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import shutil
 import time
 import unicodedata
@@ -16,6 +17,7 @@ from hypothesis import strategies as st
 from pydantic import ValidationError
 
 from image_correction.knowledge_contracts import (
+    AssetPayload,
     ConceptPayload,
     KnowledgeLifecycleState,
     ReviewState,
@@ -42,9 +44,17 @@ from image_correction.knowledge_infor_import import (
     plan_infor_import,
 )
 from image_correction.knowledge_store import KnowledgeStore
+from image_correction.knowledge_text_projection import (
+    MAX_PROJECTION_CHARACTERS,
+    AssertionTextFacts,
+    TextProjectionError,
+    max_v3_description_characters,
+    semantic_text_v3,
+)
 from image_correction.reference_retrieval import HybridRetrievalSettings
 from image_correction.references import (
     MAX_CONCEPT_DESCRIPTION_CHARACTERS,
+    MAX_CONCEPT_LABEL_CHARACTERS,
     ConceptKind,
     ReferenceConcept,
     RightsAction,
@@ -71,6 +81,7 @@ MAX_BYTES = 16_384
 MAX_DESCRIPTION = 4_096
 BANH = "Bánh bột lọc"
 HAU = "Hầu đồng"
+V3_ROOM = max_v3_description_characters(MAX_CONCEPT_LABEL_CHARACTERS)
 
 
 def _parse(data: bytes, **bounds: int) -> Any:
@@ -697,6 +708,60 @@ def test_a_class_without_text_index_is_skipped_and_counted(
     assert sorted(owners[r.candidate.reference_sha256] for r in built.snapshot.records) == indexed
 
 
+def test_source_evidence_whose_class_denies_text_index_is_refused(
+    profile: CuratorImportProfile, project_root: Path, project_tmp: Path, source: Path
+) -> None:
+    # F3: the importer always makes an image its own source, so a hand-built graph points the
+    # indexed class's source documents at an asset of a class without ``text_index``.
+    payload = _profile_payload(project_root) | {"staging_dir": profile.staging_dir}
+    lab = payload["rights_classes"][CLASS]
+    payload["rights_classes"]["lab_only"] = lab | {
+        "publisher": lab["publisher"] | {"publisher_id": "publisher-user-lab"}
+    }
+    two_classes = CuratorImportProfile.model_validate(payload)
+    lab_root = project_tmp / "lab"
+    shutil.move(source / "hau_dong", lab_root / "hau_dong")
+    indexed = _plan(two_classes, project_root, source)
+    lab_plan = _plan(two_classes, project_root, lab_root, rights_class="lab_only")
+    lab_asset = next(r.record_id for r in lab_plan.records if isinstance(r.payload, AssetPayload))
+    records = []
+    for record in (*indexed.records, *lab_plan.records):
+        approved = _approved_copy(record)
+        if record in indexed.records and isinstance(approved.payload, SourceDocumentPayload):
+            moved = approved.payload.model_copy(update={"asset_id": lab_asset})
+            approved = approved.model_copy(
+                update={"payload": moved, "payload_sha256": knowledge_payload_sha256(moved)}
+            )
+        records.append(approved)
+    store = make_store(project_root, project_tmp)
+    store.create_versions(
+        tuple(records),
+        actor_id="curator-1",
+        idempotency_key="moved-source",
+        expected_heads={record.record_id: None for record in records},
+    )
+    uses = {CLASS: ["text_index"], "lab_only": ["local_vlm"]}
+    with pytest.raises(KnowledgeIndexError, match="source evidence is not permitted"):
+        build_and_activate_knowledge_index(
+            store,
+            _retrieval_settings(project_tmp, rights_class_uses=uses),
+            ExplicitEmbedding(),
+            max_records=32,
+            evaluated_at=NOW,
+            requirement_context_resolver=None,
+        )
+    # Control: the same graph indexes once the source asset's class permits text indexing.
+    built = build_and_activate_knowledge_index(
+        store,
+        _retrieval_settings(project_tmp, rights_class_uses=uses | {"lab_only": ["text_index"]}),
+        ExplicitEmbedding(),
+        max_records=32,
+        evaluated_at=NOW,
+        requirement_context_resolver=None,
+    )
+    assert built.skipped_rights_class == 0
+
+
 def test_an_empty_class_map_leaves_nothing_to_index(
     profile: CuratorImportProfile, project_root: Path, project_tmp: Path, source: Path
 ) -> None:
@@ -727,12 +792,110 @@ def test_unapproved_drafts_are_never_indexed(
         )
 
 
-def test_canonical_projection_indexes_the_description(
+@pytest.mark.parametrize("projection", ["canonical_json_v1", "semantic_text_v2"])
+def test_only_semantic_text_v3_indexes_the_description(
+    profile: CuratorImportProfile,
+    project_root: Path,
+    project_tmp: Path,
+    source: Path,
+    projection: str,
+) -> None:
+    # A projection id never changes meaning: v1 and v2 leave the description out.
+    built, owners = _index(profile, project_root, project_tmp, source, text_projection=projection)
+    assert _lexical_hits(built, owners, "Hầu đồng") == [HAU]
+    assert _lexical_hits(built, owners, "ngưỡng") == []
+    assert _lexical_hits(built, owners, "chuối") == []
+
+
+def _without_description(record: Any) -> Any:
+    payload = record.payload
+    if not isinstance(payload, ConceptPayload):
+        return record
+    payload = ConceptPayload(concept=payload.concept.model_copy(update={"description": None}))
+    return record.model_copy(
+        update={"payload": payload, "payload_sha256": knowledge_payload_sha256(payload)}
+    )
+
+
+@pytest.mark.parametrize("projection", ["canonical_json_v1", "semantic_text_v2"])
+def test_v1_and_v2_bytes_do_not_depend_on_the_description(
+    profile: CuratorImportProfile,
+    project_root: Path,
+    project_tmp: Path,
+    source: Path,
+    projection: str,
+) -> None:
+    approved = tuple(
+        _approved_copy(record) for record in _plan(profile, project_root, source).records
+    )
+    outputs = []
+    for name, records in (
+        ("with", approved),
+        ("without", tuple(_without_description(record) for record in approved)),
+    ):
+        (project_tmp / name).mkdir()
+        store = make_store(project_root, project_tmp / name)
+        store.create_versions(
+            records,
+            actor_id="curator-1",
+            idempotency_key=f"approved-{name}",
+            expected_heads={record.record_id: None for record in records},
+        )
+        built = build_and_activate_knowledge_index(
+            store,
+            _retrieval_settings(project_tmp, text_projection=projection),
+            ExplicitEmbedding(),
+            max_records=32,
+            evaluated_at=NOW,
+            requirement_context_resolver=None,
+        )
+        outputs.append(
+            sorted(
+                (r.record_id, r.searchable_text, r.evidence_document)
+                for r in built.snapshot.records
+            )
+        )
+    assert outputs[0] == outputs[1]
+    assert any(
+        isinstance(record.payload, ConceptPayload) and record.payload.concept.description
+        for record in approved
+    )
+
+
+# Single words: a multi-word query matches any of its terms ("là" also occurs for Hầu đồng).
+@pytest.mark.parametrize("query", ["chuoi", "chuối", "CHUỐI", "tran", "trần", "goi"])
+def test_v3_folds_the_words_of_a_description_second_line(
+    profile: CuratorImportProfile,
+    project_root: Path,
+    project_tmp: Path,
+    source: Path,
+    query: str,
+) -> None:
+    # The banh_bot_loc description has two lines; these words occur only on the second.
+    built, owners = _index(profile, project_root, project_tmp, source, **FOLDED)
+    assert _lexical_hits(built, owners, query) == [BANH, BANH]
+
+
+# Folder names fold to the keyword's own words, so the probes are the locator and method terms.
+@pytest.mark.parametrize("query", ["infor", "urn", "folder", "sha256", "pending", "unreviewed"])
+def test_v3_keeps_folder_and_locator_names_out_of_search_tokens(
+    profile: CuratorImportProfile,
+    project_root: Path,
+    project_tmp: Path,
+    source: Path,
+    query: str,
+) -> None:
+    built, owners = _index(profile, project_root, project_tmp, source, **FOLDED)
+    assert _lexical_hits(built, owners, query) == []
+
+
+def test_canonical_projection_still_indexes_the_import_provenance(
     profile: CuratorImportProfile, project_root: Path, project_tmp: Path, source: Path
 ) -> None:
+    # Residual F-03: v1 indexes the whole evidence document by definition, so the source
+    # locator and method stay searchable there; profiles using imported knowledge select v3.
     built, owners = _index(profile, project_root, project_tmp, source)
-    assert _lexical_hits(built, owners, "ngưỡng") == [HAU]
-    assert _lexical_hits(built, owners, "chuối") == [BANH, BANH]
+    assert _lexical_hits(built, owners, "infor") == [BANH, BANH, HAU]
 
 
 # --- import profile ------------------------------------------------------------------------
@@ -747,7 +910,15 @@ def test_committed_example_declares_the_user_class_without_cloud_or_commerce(
 ) -> None:
     rule = example_profile(project_root).rights_classes[CLASS]
     assert rule.commercial_use_allowed is False
-    assert RightsAction.SEND_TO_CLOUD not in rule.granted_actions
+    # F7: the committed class grants exactly indexing and editor input; never cloud, publish
+    # or training.
+    assert set(rule.granted_actions) == {RightsAction.INDEX_TEXT, RightsAction.USE_AS_EDITOR_INPUT}
+    for denied in (
+        RightsAction.SEND_TO_CLOUD,
+        RightsAction.PUBLISH_OUTPUT,
+        RightsAction.TRAIN_OR_FINETUNE,
+    ):
+        assert denied not in rule.granted_actions
     assert rule.publisher.authority_tier == "user_declared"
 
 
@@ -757,12 +928,27 @@ def test_rights_class_and_infor_bounds_overrides_are_honoured(project_root: Path
         "granted_actions": ["index_text"],
         "duty": "Lab use only",
     }
-    payload["infor_import"] |= {"max_description_characters": 8_192, "infor_filename": "x.txt"}
+    payload["infor_import"] |= {"max_description_characters": V3_ROOM, "infor_filename": "x.txt"}
     profile = CuratorImportProfile.model_validate(payload)
     assert profile.rights_classes["lab_only"].granted_actions == (RightsAction.INDEX_TEXT,)
     assert profile.infor_import is not None
-    assert profile.infor_import.max_description_characters == 8_192
+    assert profile.infor_import.max_description_characters == V3_ROOM
     assert profile.infor_import.infor_filename == "x.txt"
+
+
+def test_the_largest_allowed_description_fits_semantic_text_v3_beside_two_longest_labels() -> None:
+    # F4: the profile bound is exact; one more character fails the projection.
+    facts = AssertionTextFacts(
+        preferred_label="a" * MAX_CONCEPT_LABEL_CHARACTERS,
+        label_values=(),
+        predicate="depicts",
+        object_or_value="b" * MAX_CONCEPT_LABEL_CHARACTERS,
+        description="d" * V3_ROOM,
+    )
+    assert len(semantic_text_v3([facts], ())) == MAX_PROJECTION_CHARACTERS
+    longer = dataclasses.replace(facts, description="d" * (V3_ROOM + 1))
+    with pytest.raises(TextProjectionError, match="character bound"):
+        semantic_text_v3([longer], ())
 
 
 @pytest.mark.parametrize(
@@ -778,7 +964,8 @@ def test_rights_class_and_infor_bounds_overrides_are_honoured(project_root: Path
         lambda p: p["rights_classes"][CLASS].update(commercial_use_allowed="no"),
         lambda p: p["rights_classes"][CLASS].pop("publisher"),
         lambda p: p["rights_classes"][CLASS].update(extra=1),
-        lambda p: p["infor_import"].update(max_description_characters=8_193),
+        lambda p: p["infor_import"].update(max_description_characters=V3_ROOM + 1),
+        lambda p: p["infor_import"].update(max_description_characters=8_192),
         lambda p: p["infor_import"].update(max_folders=0),
         lambda p: p["infor_import"].update(max_images_per_folder="16"),
         lambda p: p["infor_import"].update(max_infor_bytes=-1),

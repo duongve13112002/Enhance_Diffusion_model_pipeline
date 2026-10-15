@@ -80,9 +80,11 @@ from image_correction.knowledge_store import (
     KnowledgeStoreError,
     KnowledgeStoreLimitError,
 )
+from image_correction.knowledge_text_projection import max_v3_description_characters
 from image_correction.paths import ProjectPathError, resolve_project_path, resolve_project_root
 from image_correction.references import (
     MAX_CONCEPT_DESCRIPTION_CHARACTERS,
+    MAX_CONCEPT_LABEL_CHARACTERS,
     STANDARD_PROHIBITED_TRANSFERS,
     AssertionStatus,
     ConceptKind,
@@ -256,11 +258,17 @@ class InforImportRule(_ProfileModel):
     @field_validator("max_description_characters")
     @classmethod
     def validate_description_bound(cls, value: int) -> int:
-        # Protocol-bound: the concept contract's own sanity cap; the profile sets the real limit.
-        if value > MAX_CONCEPT_DESCRIPTION_CHARACTERS:
+        # Protocol-bound: the concept contract's own cap, and the room ``semantic_text_v3``
+        # leaves beside a longest label, so no imported description can make one record's
+        # projection fail an index build. The profile sets the real limit below both.
+        bound = min(
+            MAX_CONCEPT_DESCRIPTION_CHARACTERS,
+            max_v3_description_characters(MAX_CONCEPT_LABEL_CHARACTERS),
+        )
+        if value > bound:
             raise ValueError(
-                "max_description_characters exceeds the concept contract bound "
-                f"({MAX_CONCEPT_DESCRIPTION_CHARACTERS})"
+                f"max_description_characters exceeds {bound}, the most semantic_text_v3 "
+                "indexes beside a concept label"
             )
         return value
 

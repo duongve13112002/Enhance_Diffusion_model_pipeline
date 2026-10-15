@@ -10,7 +10,11 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from image_correction.knowledge_text_projection import fold_lexical_text
+from image_correction.knowledge_text_projection import (
+    MAX_LEXICAL_COLUMN_WEIGHT,
+    MIN_LEXICAL_COLUMN_WEIGHT,
+    fold_lexical_text,
+)
 from image_correction.reference_retrieval import (
     HybridReferenceRetriever,
     HybridRetrievalError,
@@ -142,6 +146,11 @@ def test_ties_are_deterministic_by_record_id(project_tmp: Path) -> None:
     assert [item.record.record_id for item in first.records] == ["r1", "r2", "r3"]
 
 
+def test_the_bounds_of_the_weight_range_are_accepted(project_tmp: Path) -> None:
+    weights = {"exact": MAX_LEXICAL_COLUMN_WEIGHT, "folded": MIN_LEXICAL_COLUMN_WEIGHT}
+    assert _settings(project_tmp, lexical_column_weights=weights).lexical_column_weights == weights
+
+
 def test_column_weights_reach_the_ranking(project_tmp: Path) -> None:
     # Rows of equal length: "x" repeats the folded word, only "y" holds it exactly. A heavier
     # folded weight favours the repetition, a heavier exact weight the exact spelling. FTS5
@@ -163,6 +172,11 @@ def test_column_weights_reach_the_ranking(project_tmp: Path) -> None:
         {"lexical_column_weights": {"exact": -1.0, "folded": 1.0}},
         {"lexical_column_weights": {"exact": float("inf"), "folded": 1.0}},
         {"lexical_column_weights": {"exact": float("nan"), "folded": 1.0}},
+        # F6: bm25 saturates (1e308 overflows) above the range, underflows (1e-300) below it.
+        {"lexical_column_weights": {"exact": 1e308, "folded": 1.0}},
+        {"lexical_column_weights": {"exact": 100.001, "folded": 1.0}},
+        {"lexical_column_weights": {"exact": 1.0, "folded": 1e-300}},
+        {"lexical_column_weights": {"exact": 1.0, "folded": 0.0099}},
         {"lexical_column_weights": {"exact": 1.0, "folded": 1.0, "title": 1.0}},
         {"lexical_column_weights": {"exact": "1.0", "folded": 1.0}},
         {"lexical_column_weights": None},

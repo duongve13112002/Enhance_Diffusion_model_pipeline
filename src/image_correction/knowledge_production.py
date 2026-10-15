@@ -149,7 +149,11 @@ from image_correction.references import (
 )
 from image_correction.requirement_ledger import LedgerRequirement
 from image_correction.resources import wait_non_abandonable_task
-from image_correction.rights_classes import canonical_rights_class_uses
+from image_correction.rights_classes import (
+    RightsClassUse,
+    canonical_rights_class_uses,
+    license_class_permits,
+)
 from image_correction.safe_artifact_io import (
     read_bounded_project_file,
     require_safe_project_artifact_path,
@@ -521,6 +525,8 @@ class _PersistedSnapshot(BaseModel):
     evidence: Mapping[str, _PersistedEvidence]
     # Absence marks a legacy/unbound index, never implicit Qwen evidence.
     embedding_identity: EmbeddingRunIdentity | None = None
+    # Assets the build left out because their rights class does not permit ``text_index``.
+    skipped_rights_class: int = Field(ge=0)
 
 
 class _ProductionState(BaseModel):
@@ -535,6 +541,9 @@ class _ProductionState(BaseModel):
     active_revision: str | None = None
     candidate_revision: str | None = None
     indexed_records: int = Field(default=0, ge=0)
+    # Assets of the reported index left out by the rights-class map (0 in a state written
+    # before the count existed, like ``indexed_records``).
+    skipped_rights_class: int = Field(default=0, ge=0)
     started_at: datetime | None = None
     finished_at: datetime | None = None
     failure_code: str | None = None
@@ -683,6 +692,7 @@ class ConcreteKnowledgeProductionService:
                     "state": "idle",
                     "active_revision": self._active.snapshot.descriptor.snapshot_id,
                     "indexed_records": self._active.snapshot.descriptor.record_count,
+                    "skipped_rights_class": self._active.skipped_rights_class,
                     "candidate_revision": None,
                     "candidate_database_path": None,
                     "candidate_manifest_path": None,
@@ -775,6 +785,7 @@ class ConcreteKnowledgeProductionService:
                 state="idle",
                 active_revision=candidate.snapshot.descriptor.snapshot_id,
                 indexed_records=candidate.snapshot.descriptor.record_count,
+                skipped_rights_class=candidate.skipped_rights_class,
             )
             self._write_state()
             return self._status()
@@ -933,6 +944,23 @@ class ConcreteKnowledgeProductionService:
                 "bundle_selection_not_accepted",
                 "Bundle selection contains evidence that did not pass deterministic gates.",
             )
+        # Every frozen entry reaches the local verifier, so a curator-selected record whose
+        # rights class does not permit ``local_vlm`` is refused and counted, never dropped
+        # silently; the freeze below narrows the editor and cloud projections per use.
+        class_uses = self._runtime.retrieval.rights_class_uses
+        class_denied = sum(
+            not license_class_permits(
+                item.rights_policy.license_id, RightsClassUse.LOCAL_VLM, class_uses
+            )
+            for item in candidates
+        )
+        if class_denied:
+            raise KnowledgeApiError(
+                422,
+                "bundle_selection_rights_class",
+                f"{class_denied} selected record(s) have a rights class that does not permit "
+                "the local verifier.",
+            )
         active = self._active
         if active is None or active.snapshot.descriptor.snapshot_id != recomputed.snapshot_id:
             raise KnowledgeApiError(
@@ -954,6 +982,7 @@ class ConcreteKnowledgeProductionService:
                 ledger,
                 (selected_result,),
                 evaluated_at=evaluated_at,
+                rights_class_uses=class_uses,
             )
         except Exception:
             raise KnowledgeApiError(
@@ -1995,6 +2024,7 @@ class ConcreteKnowledgeProductionService:
                     "state": "ready",
                     "candidate_revision": built.snapshot.descriptor.snapshot_id,
                     "indexed_records": built.snapshot.descriptor.record_count,
+                    "skipped_rights_class": built.skipped_rights_class,
                     "finished_at": self._now(),
                     "candidate_database_path": candidate_database,
                     "candidate_manifest_path": candidate_manifest,
@@ -2187,6 +2217,7 @@ class ConcreteKnowledgeProductionService:
             "activeRevision": state.active_revision,
             "candidateRevision": state.candidate_revision,
             "indexedRecords": state.indexed_records,
+            "skippedRightsClass": state.skipped_rights_class,
             "startedAt": state.started_at,
             "finishedAt": state.finished_at,
             "failureCode": state.failure_code,
@@ -2344,6 +2375,7 @@ class ConcreteKnowledgeProductionService:
             retriever=retriever,
             evidence=evidence,
             embedding_identity=persisted.embedding_identity,
+            skipped_rights_class=persisted.skipped_rights_class,
         )
 
     def _require_bound_descriptor(self, descriptor: RetrievalSnapshotDescriptor) -> None:
@@ -2383,6 +2415,7 @@ class ConcreteKnowledgeProductionService:
             records=built.snapshot.records,
             evidence=evidence,
             embedding_identity=built.embedding_identity,
+            skipped_rights_class=built.skipped_rights_class,
         )
         return self._write_json(
             path,

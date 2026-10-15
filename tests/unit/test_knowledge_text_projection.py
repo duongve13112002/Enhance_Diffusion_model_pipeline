@@ -560,6 +560,7 @@ async def test_a_v1_persisted_manifest_is_refused_not_migrated(
         records=service._active.snapshot.records,
         evidence={},
         embedding_identity=None,
+        skipped_rights_class=service._active.skipped_rights_class,
     )
     await service.close()
     document = json.loads(persisted.model_dump_json())
@@ -567,6 +568,11 @@ async def test_a_v1_persisted_manifest_is_refused_not_migrated(
     assert document["descriptor"]["text_projection"] == "canonical_json_v1"
     assert document["descriptor"]["lexical_form"] == "unicode61_v1"
     _PersistedSnapshot.model_validate(document)
+    # The skip count is required (fail closed), never defaulted to zero.
+    for invalid in ({}, {"skipped_rights_class": -1}):
+        without = {k: v for k, v in document.items() if k != "skipped_rights_class"}
+        with pytest.raises(ValueError):
+            _PersistedSnapshot.model_validate(without | invalid)
     for older in ("knowledge-production-snapshot-v1", "knowledge-production-snapshot-v2"):
         with pytest.raises(ValueError):
             _PersistedSnapshot.model_validate({**document, "contract_version": older})
@@ -1012,15 +1018,19 @@ def test_every_committed_profile_with_a_knowledge_index_names_the_projection() -
     root = Path(__file__).resolve().parents[2]
     import yaml
 
-    checked = 0
+    checked: dict[str, int] = {"canonical_json_v1": 0, "semantic_text_v3": 0}
     for path in sorted((root / "configs").rglob("*.yaml")):
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
         knowledge = raw.get("knowledge") if isinstance(raw, dict) else None
         index = knowledge.get("index") if isinstance(knowledge, dict) else None
         if isinstance(index, dict) and "lexical_backend" in index:
-            assert index["text_projection"] == "canonical_json_v1", path.name
-            checked += 1
-    assert checked >= 16
+            # A profile granting a rights class serves imported curator knowledge, whose
+            # description only semantic_text_v3 indexes; every other profile keeps v1.
+            expected = "semantic_text_v3" if index.get("rights_class_uses") else "canonical_json_v1"
+            assert index["text_projection"] == expected, path.name
+            checked[expected] += 1
+    assert checked["canonical_json_v1"] >= 15
+    assert checked["semantic_text_v3"] >= 2
 
 
 # R3-KB-IMPORT: lexical form, column weights and the rights-class use map are profile values.
