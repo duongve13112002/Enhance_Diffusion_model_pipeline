@@ -174,10 +174,8 @@ def test_every_setting_required(field: str) -> None:
         ("model", "untrusted/model"),
         ("revision", "0" * 40),
         ("dimensions", 768),
-        ("modalities", ["text"]),
         ("manifest_sha256", "0" * 64),
         ("dtype", "float16"),
-        ("fp16_proven_safe", True),
         ("fp16_evidence_path", "runs/drift.json"),
         ("fp16_evidence_sha256", "0" * 64),
         ("allow_tf32", True),
@@ -197,8 +195,6 @@ def test_every_setting_required(field: str) -> None:
         ("max_images_per_request", 0),
         ("request_timeout_seconds", 0.0),
         ("close_timeout_seconds", float("inf")),
-        ("idle_timeout_seconds", 1.0),
-        ("unload_when_idle", False),
         ("max_ram_bytes", 0),
         ("max_staging_bytes_per_worker", 0),
         ("max_vram_bytes_per_worker", 1),
@@ -224,6 +220,22 @@ def test_every_setting_required(field: str) -> None:
 )
 def test_config_refusals(field: str, value: Any) -> None:
     with pytest.raises(ValidationError):
+        profile(**{field: value})
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("modalities", ["image"]),
+        ("fp16_proven_safe", False),
+        ("idle_timeout_seconds", 0.0),
+        ("unload_when_idle", True),
+    ],
+)
+def test_removed_restating_keys_are_refused(field: str, value: Any) -> None:
+    # Image-only (artifact-bound), float16 admitted by drift evidence, always unload when the
+    # queue drains (safety-bound): a profile still carrying the old key is refused.
+    with pytest.raises(ValidationError, match="Extra inputs"):
         profile(**{field: value})
 
 
@@ -445,7 +457,6 @@ def test_api_required(field: str) -> None:
         ("max_response_bytes", 0),
         ("max_concurrent_requests", 1),
         ("cleanup_timeout_seconds", float("nan")),
-        ("server_workers", 2),
         ("server_backlog", 1),
         ("keep_alive_timeout_seconds", 0),
         ("server_graceful_shutdown_seconds", 0),

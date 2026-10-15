@@ -94,6 +94,19 @@ def _block_c2(raw: dict[str, Any]) -> None:
     }
 
 
+def test_tool_thresholds_are_profile_values() -> None:
+    settings = settings_with(
+        lambda raw: (
+            _set("thinking.max_regressions", 2)(raw),
+            _set("dilation.baseline_mask_dilation_px", 3)(raw),
+            _set("dilation.inner_feather_px", 1)(raw),
+        )
+    )
+    assert settings.thinking.max_regressions == 2
+    assert settings.dilation.baseline_mask_dilation_px == 3
+    assert settings.dilation.inner_feather_px == 1
+
+
 @pytest.fixture(scope="module")
 def suite() -> EvaluationSuite:
     return load_evaluation_suite(ROOT)
@@ -472,8 +485,10 @@ INVALID_PROFILES: list[tuple[str, Callable[[dict[str, Any]], None]]] = [
     ("slowdown-1.0", _set("generation.step_slowdown_factor", 1.0)),
     ("baseline-policy-unknown", _set("generation.step_baseline_policy", "infer_from_report")),
     ("baseline-policy-missing", _drop("generation.step_baseline_policy")),
-    ("feather-1", _set("dilation.inner_feather_px", 1)),
-    ("baseline-dilation-2", _set("dilation.baseline_mask_dilation_px", 2)),
+    ("feather-negative", _set("dilation.inner_feather_px", -1)),
+    ("feather-missing", _drop("dilation.inner_feather_px")),
+    ("baseline-dilation-negative", _set("dilation.baseline_mask_dilation_px", -1)),
+    ("baseline-dilation-bool", _set("dilation.baseline_mask_dilation_px", True)),
     ("unsorted-widths", _set("dilation.probe_widths", [4, 2])),
     ("retries-1", _set("generation.images_edit_retries", 1)),
     ("generations-2", _set("generation.quality_generations_per_row", 2)),
@@ -490,7 +505,8 @@ INVALID_PROFILES: list[tuple[str, Callable[[dict[str, Any]], None]]] = [
     ("defect-order-other", _set("dilation.defect_order", "case_variant_asc")),
     ("thinking-ratio-2.5", _set("thinking.max_time_ratio", 2.5)),
     ("thinking-budget-not-below-output", _set("thinking.thinking_budget_tokens", 8192)),
-    ("thinking-regressions-1", _set("thinking.max_regressions", 1)),
+    ("thinking-regressions-negative", _set("thinking.max_regressions", -1)),
+    ("thinking-regressions-missing", _drop("thinking.max_regressions")),
     ("qwen-profile-in-defer", _set("routes.2.runtime_profile", "configs/evaluation/q.local.yaml")),
     ("route-id-mismatch", _set("routes.0.route_id", "flux2-klein-images-edit")),
     ("route-profile-outside-configs", _set("routes.0.runtime_profile", "runs/wp8-sdxl.yaml")),

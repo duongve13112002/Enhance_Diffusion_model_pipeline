@@ -545,15 +545,16 @@ class BudgetSettings(_Strict):
 
 
 class DilationSettings(_Strict):
-    baseline_mask_dilation_px: Literal[0]
+    # The baseline route profile must declare exactly this dilation and feather
+    # (validate_route_profile); the committed profile keeps both at 0 (decision 30).
+    baseline_mask_dilation_px: StrictInt = Field(ge=0)
     probe_widths: Annotated[
         tuple[Annotated[int, Field(strict=True, ge=1, le=64)], ...], Field(max_length=4)
     ]
     max_case_variants_per_editor: StrictInt = Field(ge=0, le=8)
     defect_min_score: StrictInt = Field(ge=1, le=4)
     defect_order: Literal["severity_desc_case_variant_asc"]
-    # Decision 30: feather stays fixed at zero across the dilation comparison.
-    inner_feather_px: Literal[0]
+    inner_feather_px: StrictInt = Field(ge=0)
 
     @model_validator(mode="after")
     def widths(self) -> Self:
@@ -566,7 +567,8 @@ class ThinkingSettings(_Strict):
     measured_stages: Annotated[tuple[Literal["planner", "audit"], ...], Field(max_length=2)]
     max_time_ratio: StrictFloat
     min_fixed_failures: StrictInt = Field(ge=1, le=100)
-    max_regressions: Literal[0]
+    # The thinking stage stays off when its regressions exceed this (thinking_summary).
+    max_regressions: StrictInt = Field(ge=0)
     # Frozen per-request caps of the one stage a thinking arm switches on; they become
     # that stage's ``vision.stage_overrides`` entry in the generated arm profile.
     thinking_budget_tokens: StrictInt = Field(ge=1, le=65_536)

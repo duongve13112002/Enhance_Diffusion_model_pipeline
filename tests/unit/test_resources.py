@@ -1,10 +1,88 @@
 from __future__ import annotations
 
 import asyncio
+import os
+from pathlib import Path
 
 import pytest
 
-from image_correction.resources import AsyncResourceManager, ResourceManager, ResourceState
+from image_correction.resources import (
+    AsyncResourceManager,
+    ResourceManager,
+    ResourceState,
+    WeeLLMRamCacheLinkError,
+    weellm_ram_cache_bytes,
+    weellm_ram_cache_fits,
+)
+
+
+def test_weellm_ram_cache_counts_each_weight_file_once_and_bounds_the_budget(
+    project_tmp: Path,
+) -> None:
+    snapshot = project_tmp / "snapshot"
+    (snapshot / "vae").mkdir(parents=True)
+    (snapshot / "vae" / "model.safetensors").write_bytes(b"v" * 100)
+    (snapshot / "text_encoder.GGUF").write_bytes(b"t" * 30)
+    (snapshot / "config.json").write_bytes(b"c" * 1_000)
+    transformer = project_tmp / "transformer.gguf"
+    transformer.write_bytes(b"x" * 7)
+    # A file inside a listed directory and listed again is counted once; non-weight
+    # files are not counted.
+    paths = (snapshot, snapshot / "vae" / "model.safetensors", transformer)
+    assert weellm_ram_cache_bytes(paths) == 137
+    assert weellm_ram_cache_fits(paths, 137 / 1024**3)
+    assert not weellm_ram_cache_fits(paths, 136 / 1024**3)
+
+
+def _weight_tree(root: Path) -> Path:
+    (root / "snapshot" / "vae").mkdir(parents=True)
+    (root / "snapshot" / "vae" / "model.safetensors").write_bytes(b"v" * 10)
+    (root / "outside").mkdir()
+    (root / "outside" / "big.safetensors").write_bytes(b"b" * 50)
+    return root / "snapshot"
+
+
+@pytest.mark.parametrize("link", ["islink", "isjunction"])
+@pytest.mark.parametrize("target", ["root", "directory", "file"])
+def test_weellm_ram_cache_refuses_a_linked_path_by_the_link_checks(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, link: str, target: str
+) -> None:
+    # The link checks are mocked so every platform runs the refusal, including Windows
+    # without symlink privilege.
+    snapshot = _weight_tree(project_tmp)
+    linked = {
+        "root": snapshot,
+        "directory": snapshot / "vae",
+        "file": snapshot / "vae" / "model.safetensors",
+    }[target]
+    assert weellm_ram_cache_bytes((snapshot,)) == 10
+    real = getattr(os.path, link)
+    monkeypatch.setattr(os.path, link, lambda path: Path(path) == linked or real(path))
+    with pytest.raises(WeeLLMRamCacheLinkError, match="refuses a linked path"):
+        weellm_ram_cache_bytes((snapshot,))
+    with pytest.raises(WeeLLMRamCacheLinkError):
+        weellm_ram_cache_fits((linked,), 1.0)
+
+
+@pytest.mark.parametrize("kind", ["file_symlink", "directory_symlink", "junction"])
+def test_weellm_ram_cache_refuses_a_real_link(project_tmp: Path, kind: str) -> None:
+    snapshot = _weight_tree(project_tmp)
+    outside = project_tmp / "outside"
+    try:
+        if kind == "file_symlink":
+            os.symlink(outside / "big.safetensors", snapshot / "linked.safetensors")
+        elif kind == "directory_symlink":
+            os.symlink(outside, snapshot / "linked", target_is_directory=True)
+        else:
+            if os.name != "nt":
+                pytest.skip("junctions are a Windows directory link")
+            import _winapi
+
+            _winapi.CreateJunction(str(outside), str(snapshot / "linked"))
+    except OSError as error:
+        pytest.skip(f"this OS refused the link: {error}")
+    with pytest.raises(WeeLLMRamCacheLinkError):
+        weellm_ram_cache_bytes((snapshot,))
 
 
 def test_sync_resource_starts_on_demand_and_stops_at_zero_leases() -> None:

@@ -8,18 +8,12 @@ verification:
   independence_scope: trust_all
 service_profile: null
 paths:
-  project_root: .
-  model_root: ./models
   cache_root: ./.cache
   temp_root: ./.tmp
-  wheelhouse_root: ./wheelhouse
-  build_root: ./build
   output_root: ./runs
-  secret_root: ./.secrets
 model_setup:
   download_missing: false
   allow_network: false
-  inference_local_only: true
   hf_token_file: ./.secrets/huggingface.token
   bootstrap_stale_lock_seconds: 3600.0
   bootstrap_lock_timeout_seconds: 30.0
@@ -121,8 +115,6 @@ segmentation:
   artifact_revision: 3c879f39826c281e95690f02c7821c4de09afae7
   artifact_manifest_path: ./configs/artifacts/sam3-facebook-3c879f39826c281e95690f02c7821c4de09afae7.json
   model_snapshot_path: ./models/sam3/facebook-sam3-3c879f39826c281e95690f02c7821c4de09afae7
-  local_files_only: true
-  offline_only_startup: true
   device: cuda
   dtype: bfloat16
   allow_tf32: false
@@ -142,7 +134,6 @@ segmentation:
   request_deadline_seconds: 120.0
   worker_startup_timeout_seconds: 180.0
   gpu_ids: [0]
-  gpu_count: 1
   max_gpu_workers: 1
   max_cpu_workers: 1
   worker_shutdown_seconds: 2.0
@@ -164,7 +155,6 @@ segmentation:
     bind_host: 127.0.0.1
     port: 8090
     allow_remote_bind: false
-    server_workers: 1
     server_backlog: 256
     keep_alive_timeout_seconds: 5
     graceful_shutdown_seconds: 20
@@ -233,9 +223,6 @@ editor:
     text_encoder_gguf_path: null
     weellm_revision: null
     qwen_image: null
-    local_files_only: true
-    offline_only_startup: true
-    mask_white_means_edit: true
     device: cuda
     dtype: float16
     allow_tf32: false
@@ -271,7 +258,6 @@ editor:
     reference_overflow_mode: strict
     max_total_reference_pixels: 1
     max_pixels_per_reference: null
-    flux_reference_ceiling: null
     max_output_bytes: 16777216
     max_prompt_characters: 16384
     # R3-A1: an optional negative prompt sent on every SDXL call. Null sends
@@ -306,7 +292,6 @@ editor:
       bind_host: 127.0.0.1
       port: 8100
       allow_remote_bind: false
-      server_workers: 1
       server_backlog: 256
       keep_alive_timeout_seconds: 5
       graceful_shutdown_seconds: 20
@@ -346,7 +331,6 @@ editor:
       images_generations:
         mode: disabled
         geometry_multiple: 16
-        guidance_mode: distilled
         min_seed: 0
         size: 1024x1024
         num_inference_steps: 4
@@ -426,9 +410,6 @@ editor:
       text_encoder_gguf_path: ./models/editors/flux2-klein-native-mask/text-encoder/Qwen3-4B-Q5_K_M.gguf
       weellm_revision: f9330d1edf9c93424ba156b278245f153abd6cf7
       qwen_image: null
-      local_files_only: true
-      offline_only_startup: true
-      mask_white_means_edit: true
       device: cuda
       dtype: bfloat16
       allow_tf32: false
@@ -464,7 +445,6 @@ editor:
       reference_overflow_mode: strict
       max_total_reference_pixels: 1
       max_pixels_per_reference: null
-      flux_reference_ceiling: 3
       max_output_bytes: 16777216
       max_prompt_characters: 16384
       max_queue_depth: 16
@@ -497,7 +477,6 @@ editor:
         bind_host: 127.0.0.1
         port: 8101
         allow_remote_bind: false
-        server_workers: 1
         server_backlog: 256
         keep_alive_timeout_seconds: 5
         graceful_shutdown_seconds: 20
@@ -822,9 +801,7 @@ policy:
   reference_asset_paste: false
   generated_region_reinsert: false
 execution:
-  strategy: dynamic_queue
   gpu_ids: [0]
-  gpu_count: 1
   max_gpu_workers: 1
   max_concurrent_requests: 2
   # Decision 282c: rounds are same-editor re-edits, no longer one per route; the
@@ -836,7 +813,6 @@ execution:
   allow_warm_pool: false
   warm_pool: null
   gpu_sharing: null
-  save_artifacts: true
 # R-256 (R3-COUNT-ROUTES, decisions 313, 316, 317): the count verifier route of generation
 # and correction; see configs/services/correction.example.yaml. qualify_only: no route
 # attests until the user binds a passing report (decision 316(4)), so every COUNT
@@ -882,7 +858,6 @@ correction:
     allowed_origins: [http://127.0.0.1:5173]
     trusted_gateway_required: false
     development_actor_id: local-developer
-    server_workers: 1
     server_backlog: 256
     keep_alive_timeout_seconds: 5
     graceful_shutdown_seconds: 30.0
@@ -923,7 +898,6 @@ correction:
     retention_seconds: 604800
     handoff_max_attempts: 3
     handoff_retry_backoff_seconds: 0.05
-    recovery_policy: pause_incomplete
   review:
     mode: always_review
     optional_check_policy: block
@@ -1007,7 +981,6 @@ correction:
   cloud_budget:
     max_planner_logical_calls: 1
     max_editor_logical_calls: 1
-    retry_ambiguous_outcomes: false
   # Decision 301d (R-252): each route has its own maximum of plan edits per editor
   # request; more run as the fewest balanced chained passes (see configs/dev.yaml), sized
   # to this 900 s candidate deadline.

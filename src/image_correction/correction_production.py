@@ -131,7 +131,7 @@ from image_correction.support_assembly import (
 )
 from image_correction.vlm_prompts import ImageManifestEntry
 
-from .owned_service_events import run_listener
+from .owned_service_events import LISTENER_SERVER_WORKERS, run_listener
 
 if TYPE_CHECKING:
     from image_correction.correction_review_operator import CountSelector
@@ -648,7 +648,6 @@ def _member_reader(resolved: ResolvedRuntimeSettings, kind: str) -> CountRouteRe
     if kind == "sam":
         from image_correction.count_qualification import (
             CountQualificationError,
-            copy_guard_distance,
             sam_count_identity,
             sam_route_identity,
         )
@@ -667,7 +666,6 @@ def _member_reader(resolved: ResolvedRuntimeSettings, kind: str) -> CountRouteRe
             identity = sam_count_identity(resolved.settings)
             route = sam_route_identity(resolved.settings)
             translator = identity_digest(route["concept"]["translator"])
-            copy_max_distance = copy_guard_distance(route)
         except CountQualificationError as error:
             raise ValueError(str(error)) from None
         return SamCountRouteReader(
@@ -678,7 +676,9 @@ def _member_reader(resolved: ResolvedRuntimeSettings, kind: str) -> CountRouteRe
             concept_client=verification_client_context(resolved),
             timeout_seconds=float(sam.timeout_seconds),
             concept_timeout_seconds=float(sam.concept_timeout_seconds),
-            copy_max_distance=copy_max_distance,
+            # The copy guard (decisions 333(2), 339(2)); the route identity binds the same
+            # value, so a qualified report is used only with the distance it was judged at.
+            copy_max_distance=sam.concept_copy_max_distance,
         )
     raise ValueError(f"count counter {kind} has no production reader")
 
@@ -1324,7 +1324,7 @@ def serve_correction_jobs(
         ),
         host=service.bind_host,
         port=service.port,
-        workers=service.server_workers,
+        workers=LISTENER_SERVER_WORKERS,
         backlog=service.server_backlog,
         limit_concurrency=service.max_concurrent_jobs + service.max_queue_jobs + 1,
         timeout_keep_alive=service.keep_alive_timeout_seconds,

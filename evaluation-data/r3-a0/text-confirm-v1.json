@@ -1,0 +1,223 @@
+{
+ "schema": "r3-a0-text-confirm-v1",
+ "ground_truth_sha256": "e2ed006c086a9d563581b9b146c308b2b93959bad95c931692c1082cee3d7668",
+ "review_sha256": "4d029eba25840e22fd900474944e63bedcfca629d93fda532b9711b37dbb5eb8",
+ "saved_at": "2026-10-15T06:09:30.820Z",
+ "candidates": {
+  "kb-ao-ngu-than-nam-2|2無限": {
+   "answer": "present",
+   "text": "Thiếu 1 ký tự đầu, ký tự thứ 2 sai"
+  },
+  "kb-ao-ngu-than-nam-2|90": {
+   "answer": "absent",
+   "text": ""
+  },
+  "kb-ao-ngu-than-nam-2|92": {
+   "answer": "absent",
+   "text": ""
+  },
+  "kb-ao-ngu-than-nam-2|amilitary": {
+   "answer": "absent",
+   "text": ""
+  },
+  "kb-ao-ngu-than-nam-2|auror": {
+   "answer": "present",
+   "text": ""
+  },
+  "kb-ao-ngu-than-nam-2|odd": {
+   "answer": "absent",
+   "text": ""
+  },
+  "kb-ao-ngu-than-nam-2|v8810": {
+   "answer": "absent",
+   "text": ""
+  },
+  "kb-ao-ngu-than-nam-2|千岛路": {
+   "answer": "unsure",
+   "text": "Ok chữ thứ 2 ko chắc"
+  },
+  "kb-ao-tu-than-3|10": {
+   "answer": "absent",
+   "text": ""
+  },
+  "kb-ao-tu-than-3|730": {
+   "answer": "absent",
+   "text": ""
+  },
+  "kb-ao-tu-than-3|dev": {
+   "answer": "absent",
+   "text": ""
+  },
+  "kb-hau-dong-1|爱雲": {
+   "answer": "present",
+   "text": ""
+  },
+  "kb-hau-dong-2|波格雜設苑天微圖多": {
+   "answer": "unsure",
+   "text": ""
+  },
+  "kb-hau-dong-3|agrati": {
+   "answer": "absent",
+   "text": ""
+  },
+  "kb-hau-dong-3|contractors21": {
+   "answer": "absent",
+   "text": ""
+  },
+  "kb-hau-dong-3|haring": {
+   "answer": "absent",
+   "text": ""
+  },
+  "kb-hau-dong-3|古長存效巨月": {
+   "answer": "present",
+   "text": ""
+  },
+  "kb-hau-dong-3|湯か": {
+   "answer": "present",
+   "text": ""
+  },
+  "kb-lq-da-chien-nam-1|45": {
+   "answer": "absent",
+   "text": ""
+  },
+  "kb-lq-da-chien-nam-1|95": {
+   "answer": "absent",
+   "text": ""
+  },
+  "kb-lq-da-chien-nam-1|chuyetxuanzel": {
+   "answer": "absent",
+   "text": ""
+  },
+  "kb-lq-da-chien-nam-1|countrynovembe": {
+   "answer": "absent",
+   "text": ""
+  },
+  "kb-lq-da-chien-nam-1|guyenom": {
+   "answer": "absent",
+   "text": ""
+  },
+  "kb-lq-da-chien-nam-1|neuyeneankan": {
+   "answer": "absent",
+   "text": ""
+  },
+  "kb-lq-da-chien-nam-1|phuyushutiu": {
+   "answer": "absent",
+   "text": ""
+  },
+  "kb-lq-da-chien-nam-1|servicecontrol": {
+   "answer": "absent",
+   "text": ""
+  },
+  "kb-lq-da-chien-nam-1|thinkwhitthework": {
+   "answer": "absent",
+   "text": ""
+  },
+  "kb-lq-da-chien-nu-2|marchld": {
+   "answer": "absent",
+   "text": ""
+  },
+  "kb-lq-xuanhe-nam-1|tn": {
+   "answer": "absent",
+   "text": ""
+  },
+  "kb-lq-xuanhe-nu-1|12000": {
+   "answer": "absent",
+   "text": ""
+  },
+  "kb-lq-xuanhe-nu-1|190": {
+   "answer": "absent",
+   "text": ""
+  },
+  "kb-lq-xuanhe-nu-1|callaco": {
+   "answer": "absent",
+   "text": "GATENCO"
+  },
+  "kb-lq-xuanhe-nu-1|chuscosa": {
+   "answer": "absent",
+   "text": "GATENCO20"
+  },
+  "kb-lq-xuanhe-nu-1|co30": {
+   "answer": "absent",
+   "text": "CO20"
+  },
+  "kb-lq-xuanhe-nu-1|coto": {
+   "answer": "absent",
+   "text": "CO20"
+  },
+  "kb-lq-xuanhe-nu-1|cziezco3": {
+   "answer": "absent",
+   "text": "GATENCO20"
+  },
+  "kb-lq-xuanhe-nu-1|czinscos": {
+   "answer": "absent",
+   "text": "GATENCO20"
+  },
+  "kb-lq-xuanhe-nu-1|czivzcop": {
+   "answer": "absent",
+   "text": "GATENCO20"
+  },
+  "kb-lq-xuanhe-nu-1|gatterico": {
+   "answer": "absent",
+   "text": "GATENCO20"
+  },
+  "kb-lq-xuanhe-nu-1|gs1vzcopo": {
+   "answer": "absent",
+   "text": "GATENCO20"
+  },
+  "kb-lq-xuanhe-nu-1|prom": {
+   "answer": "absent",
+   "text": "CO20"
+  },
+  "kb-lq-xuanhe-nu-1|ushomountwante": {
+   "answer": "absent",
+   "text": ""
+  },
+  "kb-lq-xuanhe-nu-1|wtokenb": {
+   "answer": "absent",
+   "text": "GATENCO20"
+  },
+  "kb-lq-xuanhe-nu-2|tohavebrokentomakeyet": {
+   "answer": "absent",
+   "text": "TỰ HÀO THƯƠNG HIỆU"
+  },
+  "kb-pho-bo-2|300": {
+   "answer": "absent",
+   "text": ""
+  },
+  "kb-pho-bo-2|36": {
+   "answer": "absent",
+   "text": ""
+  },
+  "kb-pho-bo-2|3c": {
+   "answer": "absent",
+   "text": ""
+  },
+  "kb-pho-bo-2|thestateof": {
+   "answer": "absent",
+   "text": ""
+  },
+  "kb-pho-bo-2|tu": {
+   "answer": "absent",
+   "text": ""
+  },
+  "kb-vinh-ha-long-2|nsec14": {
+   "answer": "absent",
+   "text": ""
+  },
+  "kb-vinh-ha-long-2|zuo": {
+   "answer": "absent",
+   "text": ""
+  },
+  "src-be-trai|00": {
+   "answer": "absent",
+   "text": ""
+  },
+  "src-be-trai|berniekids": {
+   "answer": "absent",
+   "text": ""
+  }
+ },
+ "missing_text": {
+  "kb-hau-dong-1": "Còn nha nhưng tui không biết vì tiếng hán nôm"
+ }
+}

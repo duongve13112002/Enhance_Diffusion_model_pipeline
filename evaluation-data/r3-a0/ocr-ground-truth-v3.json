@@ -1,0 +1,740 @@
+{
+ "schema": "r3-a0-ocr-ground-truth-v3",
+ "origin": "v2 (sha256 e2ed006c086a9d563581b9b146c308b2b93959bad95c931692c1082cee3d7668) with the user's text-confirmation answers (sha256 cb20ec3252d90515095b410c6a3025dfad57d2eca85c12ed71b0cdea2718b3bf; candidates from review sha256 4d029eba25840e22fd900474944e63bedcfca629d93fda532b9711b37dbb5eb8) interpreted per decisions 368 and 372 (interpretation sha256 9120a4808bc8b677eaba32ba384169eb357e9d301ab9b75d7f8f56d390f26ae8; reader boxes from surya runs/r3-phase-a0/b4-20261015-124712/surya.jsonl (sha256 7eab944574126a8e547e8995f94619853e524a05f59f29e46a1f94d4bde5fd2c)) by scripts/r3_a0/ocr_v3.py",
+ "image_root": "data/requirement_experiment",
+ "modes": {
+  "lenient": "decision 347: ignore diacritics, case, spacing and punctuation; letter errors still count",
+  "strict": "exact match after Unicode NFC and whitespace collapsing"
+ },
+ "line_fields": "text; lenient and strict are certain (scored), uncertain (unlabelled), placeholder (confirmed untranscribed script), duplicate (a user correction repeating another line in that mode) or low_legibility (scored only in the with-low-legibility view); only certain is scored; text_unknown (text present, exact text unknown: never scored, counts for leak checks) and repeated_pattern (one line per non-overlapping box of a repeated text: scored only in the with-flagged view); position = reader box as fractions of the image width and height",
+ "excluded": [
+  "the 27 images without legible text (all other database images; generate_image/4_thieu_nien.jpg; generate_image/co_gai_ao_dai.jpg with one illegible blurred sign)",
+  "tiny illegible name tags and badges (luc_quan_da_chien_nam/k20LQa.jpg, quan-phuc-da-chien-k20-ben-bi.jpg, luc_quan_mua_xuanhe_nam/Tu_QP_thuong_dung.jpg, images.jpg name tag of luc_quan_da_chien_nam)"
+ ],
+ "images": [
+  {
+   "image_id": "kb-ao-ngu-than-nam-1",
+   "path": "database/ao_ngu_than_nam/187343793_4167597919990667_62095497728720402_n.jpg",
+   "sha256": "fcec5f58ed84f690b743559ac2f5e41a3e34d0941d198409561f468f635d8b43",
+   "lines": [
+    {
+     "text": "TANMIDO",
+     "lenient": "certain",
+     "strict": "certain",
+     "note": "stylised watermark; first glyph drawn like 1; tiny sub-line illegible",
+     "user_label": "correct"
+    }
+   ]
+  },
+  {
+   "image_id": "kb-ao-ngu-than-nam-2",
+   "path": "database/ao_ngu_than_nam/255351103_4723915277692259_640177221983710480_n.jpg",
+   "sha256": "af20fd6d4870219f102dceb1792fef2e9376b159f80d792e5374761d86e314da",
+   "lines": [
+    {
+     "text": "QIANLIANG",
+     "lenient": "certain",
+     "strict": "certain",
+     "note": "small box label under the cabinet; also Chinese logo glyphs, not transcribed"
+    },
+    {
+     "text": "2. 無限",
+     "lenient": "text_unknown",
+     "strict": "text_unknown",
+     "text_unknown": true,
+     "user_label": "present",
+     "user_comment": "Thiếu 1 ký tự đầu, ký tự thứ 2 sai",
+     "note": "text-confirm candidate 'kb-ao-ngu-than-nam-2|2無限': present, exact text unknown"
+    },
+    {
+     "text": "Auror",
+     "lenient": "certain",
+     "strict": "uncertain",
+     "user_label": "present",
+     "note": "text-confirm candidate 'kb-ao-ngu-than-nam-2|auror'; reader spelling, not confirmed by the user"
+    }
+   ],
+   "notes": [
+    {
+     "candidate": "kb-ao-ngu-than-nam-2|千岛路",
+     "answer": "unsure",
+     "user_comment": "Ok chữ thứ 2 ko chắc"
+    }
+   ]
+  },
+  {
+   "image_id": "kb-ao-ngu-than-nam-3",
+   "path": "database/ao_ngu_than_nam/ao-dai-nam-ngu-than-tay-thung-nam-tuyen-hoa-van-theu-3-4768.jpg",
+   "sha256": "ec27937c238e13e8ec28ffdb2dae553f596c78039143827cc021a9204c9ecd3e",
+   "lines": [
+    {
+     "text": "ÁO DÀI NĂM TUYỀN",
+     "lenient": "certain",
+     "strict": "certain",
+     "user_label": "wrong",
+     "note": "user correction of v1 line 'ÁO DÀI NĂM TUYỀN'"
+    },
+    {
+     "text": "namtuyen.com",
+     "lenient": "certain",
+     "strict": "certain"
+    }
+   ]
+  },
+  {
+   "image_id": "kb-ao-tu-than-1",
+   "path": "database/ao_tu_than/ao-tu-than-thi-mau-41.jpg",
+   "sha256": "14c611c0694bafe9ed0abaf49376859c8189a57184b2ab4ec0f1f10980625b94",
+   "lines": [
+    {
+     "text": "BBCosplay.com",
+     "lenient": "certain",
+     "strict": "certain"
+    },
+    {
+     "text": "0947.927.017 BBCOSPLAY.COM",
+     "lenient": "certain",
+     "strict": "certain"
+    }
+   ]
+  },
+  {
+   "image_id": "kb-ao-tu-than-2",
+   "path": "database/ao_tu_than/ao-tu-than-vai-lua-1.jpg",
+   "sha256": "0b86979cefd1af84528a6ae648a99f851bcb964e47805260ca457459140ec546",
+   "lines": [
+    {
+     "text": "Hồng Hạnh",
+     "lenient": "certain",
+     "strict": "certain",
+     "note": "script logo",
+     "user_label": "correct"
+    },
+    {
+     "text": "TRANG PHỤC BIỂU DIỄN",
+     "lenient": "certain",
+     "strict": "certain",
+     "note": "small low-resolution diacritics",
+     "user_label": "correct"
+    }
+   ]
+  },
+  {
+   "image_id": "kb-ao-tu-than-3",
+   "path": "database/ao_tu_than/trang-phuc-tu-than-thi-mau-scaled-e1686358298974.webp",
+   "sha256": "898f65d438d94d5810b7c52615aca523921eecad403b9d1643f4bb49f331fbd8",
+   "lines": [
+    {
+     "text": "30 kg",
+     "lenient": "certain",
+     "strict": "certain",
+     "note": "carton corner, kg partly cut off; red tape text illegible",
+     "user_label": "correct"
+    }
+   ]
+  },
+  {
+   "image_id": "kb-hau-dong-1",
+   "path": "database/hau_dong/hau-dong-19.jpg",
+   "sha256": "f5ea99413786336d96d543a2e17d950ff1f8547d1d8a7c6bd713c406cb08864e",
+   "lines": [
+    {
+     "text": "NGƯỜI ĐƯA TIN",
+     "lenient": "certain",
+     "strict": "certain",
+     "note": "semi-transparent watermark; N is a boxed logo letter",
+     "user_label": "correct"
+    },
+    {
+     "text": "PHAN TÙNG",
+     "lenient": "low_legibility",
+     "strict": "low_legibility",
+     "note": "tiny photographer credit under the watermark",
+     "user_label": "illegible",
+     "low_legibility": true
+    },
+    {
+     "text": "[Han-Nom calligraphy on boards]",
+     "lenient": "placeholder",
+     "strict": "placeholder",
+     "note": "not transcribed; needs a reader of Han-Nom script",
+     "user_label": "correct"
+    },
+    {
+     "text": "爱雲",
+     "lenient": "certain",
+     "strict": "uncertain",
+     "user_label": "present",
+     "note": "text-confirm candidate 'kb-hau-dong-1|爱雲'; reader spelling, not confirmed by the user"
+    }
+   ],
+   "unread_han_nom_text": true,
+   "notes": [
+    {
+     "missing_text": "Còn nha nhưng tui không biết vì tiếng hán nôm",
+     "use": "unread_han_nom_text"
+    }
+   ]
+  },
+  {
+   "image_id": "kb-hau-dong-2",
+   "path": "database/hau_dong/IMG_8735_TNZH.jpg",
+   "sha256": "bff0ea237c1d492d883486f3c470fae279ff0a56ed7ee729ad9e1b64eeac0fec",
+   "lines": [
+    {
+     "text": "[Han-Nom calligraphy on pillars]",
+     "lenient": "placeholder",
+     "strict": "placeholder",
+     "note": "not transcribed",
+     "user_label": "correct"
+    }
+   ]
+  },
+  {
+   "image_id": "kb-hau-dong-3",
+   "path": "database/hau_dong/nghi-thuc-hau-dong.webp",
+   "sha256": "dc3c648df6cd52faab401d533b05e6d54cff0698c15a0a4ac64201db52734ee6",
+   "lines": [
+    {
+     "text": "[Han-Nom calligraphy on banners]",
+     "lenient": "placeholder",
+     "strict": "placeholder",
+     "note": "not transcribed",
+     "user_label": "correct"
+    },
+    {
+     "text": "古長存效巨月",
+     "lenient": "certain",
+     "strict": "uncertain",
+     "user_label": "present",
+     "note": "text-confirm candidate 'kb-hau-dong-3|古長存效巨月'; reader spelling, not confirmed by the user"
+    },
+    {
+     "text": "湯が",
+     "lenient": "certain",
+     "strict": "uncertain",
+     "user_label": "present",
+     "note": "text-confirm candidate 'kb-hau-dong-3|湯か'; reader spelling, not confirmed by the user"
+    }
+   ]
+  },
+  {
+   "image_id": "kb-lq-da-chien-nam-1",
+   "path": "database/luc_quan_da_chien_nam/2026_03_07_10_49_571.jpg",
+   "sha256": "6f46ffc67cb5a2b9e912c9dbd63b811b9dbb2e9950e7b1e284e59d9999d6c237",
+   "lines": [
+    {
+     "text": "ỦY BAN NHÂN DÂN THÀNH PHỐ HÀ NỘI",
+     "lenient": "certain",
+     "strict": "certain",
+     "note": "blurred plaque",
+     "user_label": "correct"
+    },
+    {
+     "text": "CÔNG TRÌNH",
+     "lenient": "certain",
+     "strict": "certain"
+    },
+    {
+     "text": "CHÀO MỪNG KỶ NIỆM 40 NĂM NGÀY GIẢI PHÓNG MIỀN NAM",
+     "lenient": "certain",
+     "strict": "certain",
+     "user_label": "correct"
+    },
+    {
+     "text": "THỐNG NHẤT ĐẤT NƯỚC",
+     "lenient": "certain",
+     "strict": "certain",
+     "user_label": "correct"
+    },
+    {
+     "text": "(30/4/1975 - 30/4/2015)",
+     "lenient": "certain",
+     "strict": "certain",
+     "note": "blurred digits",
+     "user_label": "correct"
+    },
+    {
+     "text": "NGUYỄN ĐÌNH LƯU",
+     "lenient": "certain",
+     "strict": "certain",
+     "user_label": "wrong",
+     "note": "user correction of v1 line 'NGUYỄN ĐÌNH LỰU'"
+    },
+    {
+     "text": "PHÓ TƯ LỆNH - TMT",
+     "lenient": "certain",
+     "strict": "certain",
+     "user_label": "correct"
+    },
+    {
+     "text": "QPTĐ",
+     "lenient": "certain",
+     "strict": "certain",
+     "note": "outlined watermark"
+    }
+   ]
+  },
+  {
+   "image_id": "kb-lq-da-chien-nam-2",
+   "path": "database/luc_quan_da_chien_nam/images.jpg",
+   "sha256": "f1ecb5f7cdb453839d5b1174fa44789bc51bc9f14c1ab5e44b096b3a59ac8213",
+   "lines": [
+    {
+     "text": "OK!",
+     "lenient": "certain",
+     "strict": "certain",
+     "note": "sticker"
+    }
+   ]
+  },
+  {
+   "image_id": "kb-lq-da-chien-nu-1",
+   "path": "database/luc_quan_da_chien_nu/images.jpg",
+   "sha256": "0c63878d490ca146f95a9790a3b85545197a20bbaf53d1d00e67648ddf872f66",
+   "lines": [
+    {
+     "text": "HOA BẮN GIỎI",
+     "lenient": "certain",
+     "strict": "certain",
+     "note": "ribbon, low resolution",
+     "user_label": "correct"
+    },
+    {
+     "text": "SAO \"NHẬP NGŨ\"",
+     "lenient": "certain",
+     "strict": "certain",
+     "note": "small low-resolution logo",
+     "user_label": "correct"
+    }
+   ]
+  },
+  {
+   "image_id": "kb-lq-da-chien-nu-2",
+   "path": "database/luc_quan_da_chien_nu/saonhapngu2.jpg",
+   "sha256": "1838a664d7c8664b3100e640c707bbcf187d8639ef39dfc49c215da2979886a9",
+   "lines": [
+    {
+     "text": "SAO",
+     "lenient": "certain",
+     "strict": "certain"
+    },
+    {
+     "text": "\"NHẬP NGŨ\"",
+     "lenient": "certain",
+     "strict": "certain",
+     "note": "quote glyph shape uncertain",
+     "user_label": "correct"
+    },
+    {
+     "text": "NGUYỄN T. THU UYÊN",
+     "lenient": "certain",
+     "strict": "certain",
+     "note": "name tag",
+     "user_label": "correct"
+    }
+   ]
+  },
+  {
+   "image_id": "kb-lq-xuanhe-nam-1",
+   "path": "database/luc_quan_mua_xuanhe_nam/images.jpg",
+   "sha256": "eeb3bab141510c9f998a4e1ac9585715bec34ef22d8cb498c416f59ab227e217",
+   "lines": [
+    {
+     "text": "Bộ K08 hè",
+     "lenient": "certain",
+     "strict": "certain",
+     "note": "QR code not scored"
+    }
+   ]
+  },
+  {
+   "image_id": "kb-lq-xuanhe-nu-1",
+   "path": "database/luc_quan_xuan_he_nu/images (1).jpg",
+   "sha256": "b00404bb915d20317a8f7197538429169c6299ff23755355e7ffa1106224fb70",
+   "lines": [
+    {
+     "text": "LỤC QUÂN",
+     "lenient": "certain",
+     "strict": "certain"
+    },
+    {
+     "text": "GATEXCO 20",
+     "lenient": "certain",
+     "strict": "certain",
+     "note": "faint rotated repeated watermark",
+     "user_label": "correct"
+    },
+    {
+     "text": "Ự HAO THƯƠNG HIỆU",
+     "lenient": "low_legibility",
+     "strict": "low_legibility",
+     "user_label": "wrong",
+     "note": "user correction of v1 line 'TỰ HÀO THƯƠNG HIỆU'",
+     "low_legibility": true
+    },
+    {
+     "text": "CO 20",
+     "lenient": "repeated_pattern",
+     "strict": "repeated_pattern",
+     "user_label": "absent_with_true_text",
+     "candidates": [
+      "kb-lq-xuanhe-nu-1|co30"
+     ],
+     "position": [
+      0.0,
+      0.4696,
+      0.0579,
+      0.5152
+     ],
+     "note": "the reader box of a misread (decision 368); decision 372: partial watermark copy, CO 20 as in the image",
+     "user_text": [
+      "CO20"
+     ],
+     "repeated_pattern": true
+    },
+    {
+     "text": "CO 20",
+     "lenient": "repeated_pattern",
+     "strict": "repeated_pattern",
+     "user_label": "absent_with_true_text",
+     "candidates": [
+      "kb-lq-xuanhe-nu-1|coto"
+     ],
+     "position": [
+      0.0,
+      0.7553,
+      0.0558,
+      0.8024
+     ],
+     "note": "the reader box of a misread (decision 368); decision 372: partial watermark copy, CO 20 as in the image",
+     "user_text": [
+      "CO20"
+     ],
+     "repeated_pattern": true
+    },
+    {
+     "text": "CO 20",
+     "lenient": "repeated_pattern",
+     "strict": "repeated_pattern",
+     "user_label": "absent_with_true_text",
+     "candidates": [
+      "kb-lq-xuanhe-nu-1|prom"
+     ],
+     "position": [
+      0.0,
+      0.1702,
+      0.0858,
+      0.231
+     ],
+     "note": "the reader box of a misread (decision 368); decision 372: partial watermark copy, CO 20 as in the image",
+     "user_text": [
+      "CO20"
+     ],
+     "repeated_pattern": true
+    },
+    {
+     "text": "GATEXCO 20",
+     "lenient": "repeated_pattern",
+     "strict": "repeated_pattern",
+     "user_label": "absent_with_true_text",
+     "candidates": [
+      "kb-lq-xuanhe-nu-1|callaco"
+     ],
+     "position": [
+      0.2318,
+      0.7751,
+      0.3648,
+      0.8663
+     ],
+     "note": "the reader box of a misread (decision 368); decision 372 (PM ruling): the same watermark, every copy reads GATEXCO 20; the v2 line is another copy at an unknown place (no reader box)",
+     "user_text": [
+      "GATENCO"
+     ],
+     "repeated_pattern": true
+    },
+    {
+     "text": "GATEXCO 20",
+     "lenient": "repeated_pattern",
+     "strict": "repeated_pattern",
+     "user_label": "absent_with_true_text",
+     "candidates": [
+      "kb-lq-xuanhe-nu-1|chuscosa"
+     ],
+     "position": [
+      0.8691,
+      0.3359,
+      1.0,
+      0.424
+     ],
+     "note": "the reader box of a misread (decision 368); decision 372: watermark copies read GATEXCO 20; the v2 line is another copy at an unknown place (no reader box)",
+     "user_text": [
+      "GATENCO20"
+     ],
+     "repeated_pattern": true
+    },
+    {
+     "text": "GATEXCO 20",
+     "lenient": "repeated_pattern",
+     "strict": "repeated_pattern",
+     "user_label": "absent_with_true_text",
+     "candidates": [
+      "kb-lq-xuanhe-nu-1|cziezco3"
+     ],
+     "position": [
+      0.5021,
+      0.0,
+      0.618,
+      0.0593
+     ],
+     "note": "the reader box of a misread (decision 368); decision 372: watermark copies read GATEXCO 20; the v2 line is another copy at an unknown place (no reader box)",
+     "user_text": [
+      "GATENCO20"
+     ],
+     "repeated_pattern": true
+    },
+    {
+     "text": "GATEXCO 20",
+     "lenient": "repeated_pattern",
+     "strict": "repeated_pattern",
+     "user_label": "absent_with_true_text",
+     "candidates": [
+      "kb-lq-xuanhe-nu-1|czinscos"
+     ],
+     "position": [
+      0.8798,
+      0.6581,
+      1.0,
+      0.7386
+     ],
+     "note": "the reader box of a misread (decision 368); decision 372: watermark copies read GATEXCO 20; the v2 line is another copy at an unknown place (no reader box)",
+     "user_text": [
+      "GATENCO20"
+     ],
+     "repeated_pattern": true
+    },
+    {
+     "text": "GATEXCO 20",
+     "lenient": "repeated_pattern",
+     "strict": "repeated_pattern",
+     "user_label": "absent_with_true_text",
+     "candidates": [
+      "kb-lq-xuanhe-nu-1|czivzcop"
+     ],
+     "position": [
+      0.8519,
+      0.035,
+      0.9893,
+      0.1246
+     ],
+     "note": "the reader box of a misread (decision 368); decision 372: watermark copies read GATEXCO 20; the v2 line is another copy at an unknown place (no reader box)",
+     "user_text": [
+      "GATENCO20"
+     ],
+     "repeated_pattern": true
+    },
+    {
+     "text": "GATEXCO 20",
+     "lenient": "repeated_pattern",
+     "strict": "repeated_pattern",
+     "user_label": "absent_with_true_text",
+     "candidates": [
+      "kb-lq-xuanhe-nu-1|gatterico"
+     ],
+     "position": [
+      0.5815,
+      0.5578,
+      0.6888,
+      0.6322
+     ],
+     "note": "the reader box of a misread (decision 368); decision 372: watermark copies read GATEXCO 20; the v2 line is another copy at an unknown place (no reader box)",
+     "user_text": [
+      "GATENCO20"
+     ],
+     "repeated_pattern": true
+    },
+    {
+     "text": "GATEXCO 20",
+     "lenient": "repeated_pattern",
+     "strict": "repeated_pattern",
+     "user_label": "absent_with_true_text",
+     "candidates": [
+      "kb-lq-xuanhe-nu-1|gs1vzcopo"
+     ],
+     "position": [
+      0.1953,
+      0.4818,
+      0.324,
+      0.5669
+     ],
+     "note": "the reader box of a misread (decision 368); decision 372: watermark copies read GATEXCO 20; the v2 line is another copy at an unknown place (no reader box)",
+     "user_text": [
+      "GATENCO20"
+     ],
+     "repeated_pattern": true
+    },
+    {
+     "text": "GATEXCO 20",
+     "lenient": "repeated_pattern",
+     "strict": "repeated_pattern",
+     "user_label": "absent_with_true_text",
+     "candidates": [
+      "kb-lq-xuanhe-nu-1|wtokenb"
+     ],
+     "position": [
+      0.2425,
+      0.2021,
+      0.3648,
+      0.2888
+     ],
+     "note": "the reader box of a misread (decision 368); decision 372: watermark copies read GATEXCO 20; the v2 line is another copy at an unknown place (no reader box)",
+     "user_text": [
+      "GATENCO20"
+     ],
+     "repeated_pattern": true
+    }
+   ]
+  },
+  {
+   "image_id": "kb-lq-xuanhe-nu-2",
+   "path": "database/luc_quan_xuan_he_nu/images.jpg",
+   "sha256": "149419e96a00d81f8c2e9b446fbdfe5db2b43769f04638812d628014dc39d6e2",
+   "lines": [
+    {
+     "text": "QUÂN PHỤC HÈ SĨ QUAN NỮ K08",
+     "lenient": "certain",
+     "strict": "certain"
+    },
+    {
+     "text": "LỤC QUÂN",
+     "lenient": "certain",
+     "strict": "certain"
+    },
+    {
+     "text": "Gatexco 20",
+     "lenient": "certain",
+     "strict": "certain",
+     "note": "rotated script watermark",
+     "user_label": "correct"
+    },
+    {
+     "text": "TỰ HÀO THƯƠNG HIỆU",
+     "lenient": "certain",
+     "strict": "certain",
+     "note": "tiny logo caption",
+     "user_label": "correct"
+    }
+   ]
+  },
+  {
+   "image_id": "kb-pho-bo-1",
+   "path": "database/pho_bo/maxresdefault.jpg",
+   "sha256": "ffe595d2d02e9f3cc56c82102e53528ed3e552b1da20ccc8b6131cfb694bcc46",
+   "lines": [
+    {
+     "text": "Cô Ba Bình Dương",
+     "lenient": "certain",
+     "strict": "certain"
+    }
+   ]
+  },
+  {
+   "image_id": "kb-pho-bo-2",
+   "path": "database/pho_bo/Pho-bo-Ha-Noi-7-vnexpress-1763-7388-9585-1763372391.jpg",
+   "sha256": "e06f3eef0a27c4ad80a72312a65c3791b46218a239decfae4a6d0e7ec496272a",
+   "lines": [
+    {
+     "text": "VNEXPRESS",
+     "lenient": "certain",
+     "strict": "certain",
+     "note": "logo; E is boxed",
+     "user_label": "correct"
+    }
+   ]
+  },
+  {
+   "image_id": "kb-quan-hieu-1",
+   "path": "database/quan_hieu_luc_quan/images.jpg",
+   "sha256": "8d3a3d69854530f378b00b5b4f5c3b8e9a0c4dc400dcf3b468f9db96dbc5cbf0",
+   "lines": [
+    {
+     "text": "QUÂN ĐỘI NHÂN DÂN",
+     "lenient": "certain",
+     "strict": "certain"
+    },
+    {
+     "text": "VIỆT NAM",
+     "lenient": "certain",
+     "strict": "certain"
+    }
+   ]
+  },
+  {
+   "image_id": "kb-quan-hieu-2",
+   "path": "database/quan_hieu_luc_quan/images.png",
+   "sha256": "e94a7134949c8cd1af267bd5ef6611e8dfdaf3cf6538a4f61e051babed9b09a2",
+   "lines": [
+    {
+     "text": "QUÂN ĐỘI NHÂN DÂN",
+     "lenient": "certain",
+     "strict": "certain"
+    },
+    {
+     "text": "VIỆT NAM",
+     "lenient": "certain",
+     "strict": "certain"
+    }
+   ]
+  },
+  {
+   "image_id": "kb-vinh-ha-long-2",
+   "path": "database/Vinh_ha_long/2.jpg",
+   "sha256": "d3864434aeb32b066df20d3b90fb478c4ee42f2ff3446f08c7fec959492dce1b",
+   "lines": [
+    {
+     "text": "HẠ LONG 58",
+     "lenient": "certain",
+     "strict": "certain"
+    },
+    {
+     "text": "48 QN-3014",
+     "lenient": "certain",
+     "strict": "certain",
+     "note": "two-line plate; line order",
+     "user_label": "correct"
+    },
+    {
+     "text": "Sơn Cường 16",
+     "lenient": "certain",
+     "strict": "certain",
+     "user_label": "wrong",
+     "note": "user correction of v1 line 'Sơn Cường'"
+    }
+   ]
+  },
+  {
+   "image_id": "src-be-trai",
+   "path": "generate_image/be_trai.webp",
+   "sha256": "565f456af0c2098a64d4996f5d15ceabc4714d2b8980f4324374d84248550e10",
+   "lines": [
+    {
+     "text": "Bernie",
+     "lenient": "certain",
+     "strict": "certain"
+    },
+    {
+     "text": "Baby Fashion",
+     "lenient": "certain",
+     "strict": "certain"
+    },
+    {
+     "text": "BERNIE",
+     "lenient": "duplicate",
+     "strict": "certain",
+     "user_label": "wrong",
+     "note": "user correction of v1 line 'BERNIE KIDS'"
+    }
+   ]
+  }
+ ]
+}

@@ -78,6 +78,8 @@ if TYPE_CHECKING:
 
 
 _LOGGER = logging.getLogger(__name__)
+# Protocol-bound: the (vision.provider, vision.protocol) wire this transport implements.
+VISION_WIRE = ("openai_compatible", "openai_chat_completions")
 _OWNER_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$")
 _KNOWN_SCHEMA_LOCATION_PARTS = frozenset(
     {
@@ -284,10 +286,9 @@ class QwenClientConfig:
                 raise ValueError(f"{name} is outside its finite supported range")
         if self.max_total_image_bytes < self.max_image_bytes:
             raise ValueError("total image budget cannot be smaller than the per-image budget")
-        if self.transport_retries != 0:
-            raise ValueError(
-                "automatic transport retries are disabled for unknown-completion safety"
-            )
+        # The profile's ``vision.transport_retries``: the SDK's ``max_retries`` (decision 369).
+        if type(self.transport_retries) is not int or self.transport_retries < 0:
+            raise ValueError("transport_retries must be a non-negative integer")
         if not isinstance(self.allow_remote_endpoint, bool):
             raise ValueError("allow_remote_endpoint must be a boolean")
 
@@ -502,7 +503,7 @@ class _OfficialOpenAITransport:
             api_key=credential_provider or (lambda: "local-service-no-credential"),
             base_url=config.base_url,
             timeout=config.timeout_seconds,
-            max_retries=0,
+            max_retries=config.transport_retries,
             http_client=DefaultHttpxClient(
                 follow_redirects=False,
                 trust_env=False,
@@ -561,7 +562,7 @@ class _OfficialAsyncOpenAITransport:
             api_key=api_key,
             base_url=config.base_url,
             timeout=config.timeout_seconds,
-            max_retries=0,
+            max_retries=config.transport_retries,
             http_client=DefaultAsyncHttpxClient(
                 follow_redirects=False,
                 trust_env=False,
@@ -1323,6 +1324,10 @@ def qwen_client_config_from_settings(
     if resolved.settings.loopback_test_security is not None:
         project_service_secret_loader(resolved)
     vision = resolved.settings.require_vision()
+    if (vision.provider, vision.protocol) != VISION_WIRE:
+        # Protocol-bound wire markers: this transport speaks only the OpenAI-compatible Chat
+        # Completions API, so a connection written for another wire is refused.
+        raise ValueError("vision connection names a wire protocol this transport does not speak")
     # The CA bundle belongs to ``vision.base_url``. An explicit override is a managed
     # loopback replica URL (plain HTTP), so it never inherits the bundle.
     ca_bundle = (

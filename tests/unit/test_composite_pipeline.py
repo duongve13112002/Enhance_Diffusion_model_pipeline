@@ -97,6 +97,7 @@ def _strategy(
     feather: int = 0,
     *,
     color: CandidateColorMetadata = CandidateColorMetadata.UNDECLARED,
+    feather_budget: int = 1 << 30,
 ) -> PreservationStrategy:
     return PreservationStrategy(
         name=PreservationStrategyName.DETERMINISTIC_COMPOSITE,
@@ -104,6 +105,7 @@ def _strategy(
         png_compress_level=6,
         max_final_bytes=BYTE_BOUND,
         max_image_pixels=PIXEL_BOUND,
+        max_feather_pixel_passes=feather_budget,
         candidate_color_metadata=color,
         restore_resample="bicubic",
     )
@@ -435,6 +437,23 @@ def test_full_support_mask_is_an_advanceable_precall_rejection() -> None:
     assert result.reason_codes == ("composite_support_mask_full",)
     assert set(result.reason_codes) <= COMPOSITE_PRECALL_REFUSALS
     assert _may_advance(result, None)  # type: ignore[arg-type]
+
+
+def test_the_feather_pass_budget_refuses_before_the_editor_and_never_reduces_the_feather() -> None:
+    # 8x8 source, feather 1: 64 passes. One under the budget is an advanceable pre-call refusal.
+    binding, editor, _ = _compose(_strategy(feather=1, feather_budget=63))
+    result = binding.runner(binding.work)
+    assert editor.calls == 0
+    assert result.status is PipelineStatus.UNSUPPORTED
+    assert result.terminal_stage is PipelineStage.PREFLIGHT
+    assert result.reason_codes == ("composite_feather_budget_exceeded",)
+    assert set(result.reason_codes) <= COMPOSITE_PRECALL_REFUSALS
+    assert _may_advance(result, None)  # type: ignore[arg-type]
+    # Exactly at the budget the full feather runs.
+    binding, editor, _ = _compose(_strategy(feather=1, feather_budget=64))
+    result = binding.runner(binding.work)
+    assert editor.calls == 1
+    assert result.composite is not None and result.composite.provenance.inner_feather_px == 1
 
 
 def _with_color_chunk(png: bytes, kind: bytes = b"sRGB", body: bytes = b"\x00") -> bytes:

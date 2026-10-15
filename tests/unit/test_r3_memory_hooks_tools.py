@@ -694,6 +694,7 @@ def test_pm_events_are_truncated_at_the_inbox_limit(tmp_path) -> None:
     out = run_nudge(
         tmp_path, "--role", "pm", "--inbox-dir", str(inbox), "--thresholds", "300000,350000"
     )
-    context = str(out["hookSpecificOutput"]["additionalContext"]) if out else ""  # type: ignore[index]
+    hook_output = out["hookSpecificOutput"] if out else {}  # type: ignore[index]
+    context = str(hook_output.get("additionalContext", "")) if out else ""
     assert context.endswith("[truncated by the hook]") and len(context) < 9200
     assert not list(inbox.iterdir())

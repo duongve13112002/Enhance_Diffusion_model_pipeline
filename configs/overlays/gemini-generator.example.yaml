@@ -63,3 +63,10 @@ generation_pipeline:
       max_input_tokens: 65536
       max_tokens_per_character: 4
       max_prompt_characters: 8192
+      # Tokens one sent reference image may cost, an ASSUMPTION (PM decision under decision 369): Google
+      # documents about 1120 at the default media resolution and 2240 at ultra_high
+      # (https://ai.google.dev/gemini-api/docs/media-resolution) and 258 per 768x768 tile for older models
+      # (https://ai.google.dev/gemini-api/docs/tokens), both fetched 2026-10-15. The load refuses values
+      # below 1120; admission refuses (never trims) a request whose prompt characters *
+      # max_tokens_per_character + references * this value exceeds max_input_tokens.
+      max_tokens_per_reference_image: 2240

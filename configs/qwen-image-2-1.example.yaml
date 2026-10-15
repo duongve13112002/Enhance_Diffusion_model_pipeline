@@ -24,7 +24,6 @@ segmentation:
   max_queries_per_request: 16
   max_query_bytes: 4096
   gpu_ids: [0]
-  gpu_count: 1
   max_gpu_workers: 1
   max_cpu_workers: 1
   worker_shutdown_seconds: 2.0
@@ -46,7 +45,6 @@ segmentation:
     bind_host: 127.0.0.1
     port: 8090
     allow_remote_bind: false
-    server_workers: 1
     server_backlog: 256
     keep_alive_timeout_seconds: 5
     graceful_shutdown_seconds: 20
@@ -170,7 +168,6 @@ vision:
 model_setup:
   download_missing: true
   allow_network: true
-  inference_local_only: true
   hf_token_file: ./.secrets/huggingface.token
   bootstrap_stale_lock_seconds: 3600.0
   bootstrap_lock_timeout_seconds: 30.0
@@ -307,9 +304,6 @@ editor:
       condition_size_policy: runtime_default
       use_kv_cache: false
       max_prompt_tokens: 2048
-    local_files_only: true
-    offline_only_startup: true
-    mask_white_means_edit: true
     device: cuda
     dtype: bfloat16
     allow_tf32: false
@@ -345,7 +339,6 @@ editor:
     reference_overflow_mode: strict
     max_total_reference_pixels: 1048576
     max_pixels_per_reference: null
-    flux_reference_ceiling: null
     max_output_bytes: 16777216
     max_prompt_characters: 16384
     max_queue_depth: 16
@@ -376,7 +369,6 @@ editor:
       bind_host: 127.0.0.1
       port: 8102
       allow_remote_bind: false
-      server_workers: 1
       server_backlog: 256
       keep_alive_timeout_seconds: 5
       graceful_shutdown_seconds: 20
@@ -779,9 +771,7 @@ vlm:
     max_output_tokens: 8192
 # R-255: execution topology declared explicitly (formerly a source default).
 execution:
-  strategy: dynamic_queue
   gpu_ids: [0]
-  gpu_count: 1
   max_gpu_workers: 1
   max_concurrent_requests: 1
   max_edit_rounds: 1
@@ -791,7 +781,6 @@ execution:
   allow_warm_pool: false
   warm_pool: null
   gpu_sharing: null
-  save_artifacts: true
 gemini:
   approved_models:
     - gemini-3.1-flash-lite

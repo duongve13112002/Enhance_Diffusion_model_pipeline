@@ -20,7 +20,7 @@ import re
 import threading
 import time
 from collections.abc import Callable, Iterable
-from contextlib import asynccontextmanager
+from contextlib import ExitStack, asynccontextmanager
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -40,7 +40,7 @@ from image_correction.json_depth import (
 from .concurrency import ServiceBusyError
 from .gpu_lease import GPU_LEASE_CONFLICT_CODE, GPU_LEASE_CONFLICT_STATUS, GpuLeaseConflictError
 from .image_headers import read_encoded_image_header
-from .owned_service_events import run_listener
+from .owned_service_events import LISTENER_SERVER_WORKERS, run_listener
 from .qwen_service import (
     QwenLeaseStrandedError,
     QwenServiceError,
@@ -583,6 +583,7 @@ def serve_vlm_gateway(
     """Serve the configured gateway and always stop every owned replica."""
 
     from .host_service_set import HostServiceSetError, validate_host_service_set
+    from .managed_service_server import ManagedServiceServerError, managed_runtime_environment
 
     vision = resolved.settings.vision
     if vision is None or vision.deployment_mode != "managed_local" or vision.service is None:
@@ -601,33 +602,40 @@ def serve_vlm_gateway(
         validate_host_service_set(resolved, "vlm")
     except HostServiceSetError as error:
         raise VlmGatewayError(str(error)) from error
-    pool = pool_factory(resolved)
-    try:
-        app = create_vlm_gateway_app(pool, service, policy=gateway_request_policy(vision))
-        run_listener(
-            run_server,
-            wrap_inbound_app(app, security, bearer=True),
-            host=service.bind_host,
-            port=service.port,
-            workers=service.server_workers,
-            backlog=service.server_backlog,
-            # QA P3-10: uvicorn's connection guard (503 text/plain) sits above the
-            # application admission bound (429 ``overloaded``), so an admitted-but-full
-            # gateway answers 429. It counts every open connection before
-            # authentication, including idle keep-alive connections.
-            limit_concurrency=service.max_open_connections,
-            timeout_keep_alive=service.keep_alive_timeout_seconds,
-            timeout_graceful_shutdown=service.graceful_shutdown_seconds,
-            access_log=service.access_log_enabled,
-            server_header=service.server_header_enabled,
-            reload=False,
-            factory=False,
-            ws="none",
-            **security.uvicorn_kwargs(),
-        )
-    finally:
-        if not pool.closed:
-            pool.stop()
+    # The gateway's own caches and temporary files stay under its service scope, as for
+    # every other managed listener (decision 369).
+    with ExitStack() as scope:
+        try:
+            scope.enter_context(managed_runtime_environment(resolved, service.service_id))
+        except ManagedServiceServerError as error:
+            raise VlmGatewayError(str(error)) from error
+        pool = pool_factory(resolved)
+        try:
+            app = create_vlm_gateway_app(pool, service, policy=gateway_request_policy(vision))
+            run_listener(
+                run_server,
+                wrap_inbound_app(app, security, bearer=True),
+                host=service.bind_host,
+                port=service.port,
+                workers=LISTENER_SERVER_WORKERS,
+                backlog=service.server_backlog,
+                # QA P3-10: uvicorn's connection guard (503 text/plain) sits above the
+                # application admission bound (429 ``overloaded``), so an admitted-but-full
+                # gateway answers 429. It counts every open connection before
+                # authentication, including idle keep-alive connections.
+                limit_concurrency=service.max_open_connections,
+                timeout_keep_alive=service.keep_alive_timeout_seconds,
+                timeout_graceful_shutdown=service.graceful_shutdown_seconds,
+                access_log=service.access_log_enabled,
+                server_header=service.server_header_enabled,
+                reload=False,
+                factory=False,
+                ws="none",
+                **security.uvicorn_kwargs(),
+            )
+        finally:
+            if not pool.closed:
+                pool.stop()
 
 
 __all__ = [

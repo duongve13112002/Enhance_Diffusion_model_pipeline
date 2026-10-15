@@ -269,9 +269,12 @@ def test_official_transport_sends_json_schema_and_closes(
             sampling_min_p=0.11,
             sampling_presence_penalty=0.4,
             max_output_tokens=10,
+            transport_retries=2,
         ),
         None,
     )
+    # The configured retry count reaches the SDK's documented ``max_retries``.
+    assert transport._client.arguments["max_retries"] == 2
     response = transport.create_completion(
         messages=(),
         model="qwen-local",
@@ -444,6 +447,7 @@ async def test_official_async_transport_uses_lazy_credential_and_closes(
             sampling_top_p=0.82,
             sampling_presence_penalty=-0.3,
             max_output_tokens=10,
+            transport_retries=3,
         ),
         credential,
     )
@@ -461,7 +465,8 @@ async def test_official_async_transport_uses_lazy_credential_and_closes(
     assert response["model"] == "qwen-local"
     assert credential_reads == 1
     assert calls[0]["timeout"] == 0.25
-    assert instances[0].arguments["max_retries"] == 0
+    # The configured retry count reaches the SDK's documented ``max_retries``.
+    assert instances[0].arguments["max_retries"] == 3
     assert instances[0].closed
     assert calls[0]["temperature"] == 0.25
     assert calls[0]["top_p"] == 0.82
@@ -677,13 +682,22 @@ def test_project_secret_credential_provider_loads_only_on_call() -> None:
     assert loaded == [".secrets/qwen.api-key"]
 
 
-def test_disables_transport_retries_and_requires_finite_budgets() -> None:
-    with pytest.raises(ValueError, match="retries are disabled"):
+@pytest.mark.parametrize("retries", [-1, True, 1.0, "1"])
+def test_transport_retries_must_be_a_non_negative_integer(retries: object) -> None:
+    with pytest.raises(ValueError, match="transport_retries must be a non-negative integer"):
         QwenClientConfig(
             base_url="http://127.0.0.1:8080/v1",
             expected_model="qwen-local",
-            transport_retries=1,
+            transport_retries=retries,
         )
+    assert (
+        QwenClientConfig(
+            base_url="http://127.0.0.1:8080/v1",
+            expected_model="qwen-local",
+            transport_retries=2,
+        ).transport_retries
+        == 2
+    )
 
 
 def test_request_rejects_invalid_extra_call_budget(project_root, project_tmp) -> None:

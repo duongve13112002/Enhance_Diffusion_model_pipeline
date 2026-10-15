@@ -106,10 +106,9 @@ def test_precision_identity_omission_refuses_at_construction() -> None:
     payload = yaml.safe_load(
         (ROOT / "configs/services/sam3.example.yaml").read_text(encoding="utf-8")
     )["segmentation"]
-    # A safety-bound invariant may be omitted (it has one accepted value); a setting may not.
-    invariant = dict(payload)
-    invariant.pop("local_files_only")
-    assert SegmentationSettings.model_validate(invariant).local_files_only is True
+    # Offline loading is safety-bound in source, not a profile key; a setting may not be omitted.
+    with pytest.raises(ValidationError, match="Extra inputs"):
+        SegmentationSettings.model_validate(payload | {"local_files_only": True})
     payload.pop("allow_tf32")
     with pytest.raises(ValidationError, match="allow_tf32"):
         SegmentationSettings.model_validate(payload)

@@ -36,6 +36,8 @@ T = TypeVar("T")
 SAM3_REPOSITORY = "facebook/sam3"
 SAM3_REVISION = "3c879f39826c281e95690f02c7821c4de09afae7"
 TRANSFORMERS_VERSION = "5.17.0"
+# Protocol-bound (section 10): the one segmentation backend this adapter implements.
+SAM3_BACKEND = "transformers_sam3"
 
 
 class Sam3AdapterError(RuntimeError):
@@ -587,6 +589,9 @@ def sam3_adapter_config_from_settings(resolved: Any, *, worker_index: int = 0) -
         raise ValueError("segmentation is not configured in this profile")
     if settings.deployment_mode != "managed_local":
         raise ValueError("external SAM 3 deployment has no local adapter")
+    if settings.backend != SAM3_BACKEND:
+        # Section 10: SAM 3 runs only through Transformers Sam3Model and Sam3Processor.
+        raise ValueError("segmentation names a backend this adapter does not implement")
     if settings.device == "cuda":
         if settings.gpu_ids is None or not 0 <= worker_index < len(settings.gpu_ids):
             raise ValueError("SAM 3 worker index has no configured GPU")

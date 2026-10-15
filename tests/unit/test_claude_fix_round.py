@@ -401,9 +401,9 @@ def test_existing_common_section_override_and_refusal(section: str) -> None:
     )
 
     if section == "paths":
-        assert PathSettings.model_validate({"project_root": "."}).project_root == "."
+        assert PathSettings.model_validate({"temp_root": "./.tmp/x"}).temp_root == "./.tmp/x"
         with pytest.raises(ValidationError):
-            PathSettings.model_validate({"project_root": "outside"})
+            PathSettings.model_validate({"project_root": "."})
     elif section == "model_setup":
         value = ModelSetupSettings.model_validate(
             {

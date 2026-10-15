@@ -166,6 +166,7 @@ VALUE_ROWS: dict[str, tuple[Any, tuple[Any, ...]]] = {
     "max_input_tokens": (32_768, (0, 1_048_577, True, "65536", 8191.5)),
     "max_tokens_per_character": (2, (0, 17, True, "4", 1.5)),
     "max_prompt_characters": (4_096, (0, 1_048_577, True, "8192")),
+    "max_tokens_per_reference_image": (1_500, (0, 1_119, 1_048_577, True, "2240", 2240.5)),
     "api_key_file": (
         "./.secrets/generation-gemini.api-key",
         ("", "other/key", ".secrets/a/b", "../.secrets/k", ".secrets/..", "/.secrets/k", 4),
@@ -987,6 +988,47 @@ async def test_reference_count_and_byte_bounds_refuse_before_any_call(ledger_pat
             await generator.generate("a mug", job_id="job-c2", references=refs[:2])
         assert heavy.value.reason == "gemini_reference_bytes_exceeded"
         assert not factory.transport.calls and loader.calls == 0
+
+
+def test_per_reference_image_tokens_cannot_fall_below_the_documented_default() -> None:
+    # PM decision under decision 369: 1120 is Google's documented default per image, so a smaller
+    # assumption would under-count; at the floor the load passes.
+    assert gemini_settings(max_tokens_per_reference_image=1_120).max_tokens_per_reference_image
+    with pytest.raises(ValueError, match="cannot be below the documented default"):
+        gemini_settings(max_tokens_per_reference_image=1_119)
+
+
+async def test_the_assumed_input_token_bound_refuses_and_never_trims(ledger_path: Path) -> None:
+    # Bound = prompt characters * max_tokens_per_character + sent references * per-image tokens.
+    # Over max_input_tokens the request is refused before any reservation, load or call; no
+    # reference is dropped to make it fit.
+    refs = (reference("ref-a"), reference("ref-b", color="green"))
+    limits = {
+        "max_input_tokens": 9_996,
+        "max_tokens_per_character": 4,
+        "max_prompt_characters": 1_000,
+        "max_tokens_per_reference_image": 3_000,
+    }
+    generator, factory, loader, ledger = build(
+        ledger_path=ledger_path, cloud_references="rights_checked", **limits
+    )
+    with pytest.raises(GeminiGeneratorError) as refused:
+        # 1000 * 4 + 2 * 3000 = 10000 > 9996, although the prompt is within its character cap.
+        await generator.generate("x" * 1_000, job_id="job-t0", references=refs)
+    assert refused.value.reason == "gemini_input_tokens_exceeded"
+    assert not factory.transport.calls and loader.calls == 0
+    assert await ledger.used(GeminiCallRole.GENERATION) == 0
+    # Exactly at the limit is sent with every reference: 999 * 4 + 2 * 3000 = 9996.
+    result = await generator.generate("x" * 999, job_id="job-t1", references=refs)
+    assert len(result["cloud"]["cloud_references"]["sent"]) == 2
+    # One reference alone fits a long prompt: 1000 * 4 + 3000 = 7000.
+    generator, factory, _, _ = build(
+        ledger_path=ledger_path.with_name("one.sqlite3"),
+        cloud_references="rights_checked",
+        **limits,
+    )
+    await generator.generate("x" * 1_000, job_id="job-t2", references=refs[:1])
+    assert len(factory.transport.calls) == 1
 
 
 async def test_a_reference_exactly_at_the_byte_limits_is_accepted(ledger_path: Path) -> None:

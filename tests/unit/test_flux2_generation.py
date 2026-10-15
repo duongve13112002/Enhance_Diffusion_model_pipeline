@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -48,6 +50,7 @@ from image_correction.image_generation import (
     GenerationError,
     GenerationWorkItem,
     normalize_generation,
+    parse_generation_settings,
 )
 from image_correction.local_editor import EditorBackendRegistry, EditorWorkItem, LocalEditorError
 from image_correction.managed_service_server import (
@@ -65,7 +68,6 @@ def policy(**updates: Any) -> FluxGenerationSettings:
     values = qwen_settings().model_dump()
     values.update(
         geometry_multiple=16,
-        guidance_mode="distilled",
         min_cfg=1.0,
         max_cfg=1.0,
         min_side=16,
@@ -274,7 +276,7 @@ def test_generation_missing_key_refusal(key: str) -> None:
     values = policy().model_dump()
     values.pop(key)
     # Additive generic compatibility fields retain Qwen defaults; FLUX listener enforces them.
-    if key in {"geometry_multiple", "guidance_mode"}:
+    if key == "geometry_multiple":
         local = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))["editor"][
             "local_services"
         ]["flux2-klein"]
@@ -284,6 +286,25 @@ def test_generation_missing_key_refusal(key: str) -> None:
     else:
         with pytest.raises((ValueError, ValidationError)):
             FluxGenerationSettings.model_validate(values)
+
+
+def test_guidance_is_artifact_bound_and_the_policy_digest_keeps_its_bytes() -> None:
+    # Decision 369 (Q4): the retired ``guidance_mode`` key is refused, the distilled policy
+    # is a source constant and the digest equals the one computed with the old key.
+    with pytest.raises(ValidationError):
+        FluxGenerationSettings.model_validate(
+            {**policy().model_dump(), "guidance_mode": "distilled"}
+        )
+    assert policy().guidance_policy() == "distilled"
+    old_values = policy().model_dump(
+        mode="json", exclude={"mode", "evidence_path", "evidence_sha256"}
+    )
+    old_values["guidance_mode"] = "distilled"
+    old_digest = hashlib.sha256(
+        json.dumps(old_values, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+    ).hexdigest()
+    assert policy().policy_digest() == old_digest
+    assert parse_generation_settings(policy().model_dump_json()) == policy()
 
 
 def global_request(count: int = 0) -> EditRequest:

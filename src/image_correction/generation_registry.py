@@ -96,6 +96,14 @@ GEMINI_FLASH_LITE_MAX_INPUT_IMAGES = 14
 GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES = GEMINI_FLASH_LITE_MAX_INPUT_IMAGES - 1
 # Storage-bound: the generator budgets are Gemini ledger role limits (not a product limit).
 GEMINI_CALL_BUDGET_STORAGE_BOUND = GEMINI_CALL_LIMIT_STORAGE_BOUND
+# Artifact-bound documented floor: Gemini 3 image input at the default (unspecified) media
+# resolution, https://ai.google.dev/gemini-api/docs/media-resolution (fetched 2026-10-15).
+GEMINI_DOCUMENTED_DEFAULT_IMAGE_TOKENS = 1120
+# Protocol-bound parser limit on Gemini token figures: 1,048,576 tokens is the largest Gemini
+# context window documented (https://ai.google.dev/gemini-api/docs/long-context, fetched
+# 2026-10-15), so no token count or per-image cost can be larger. It is not a deployment cap:
+# the deployment value is the profile's max_input_tokens.
+GEMINI_TOKEN_FIGURE_BOUND = 1_048_576
 # Wire values of ``response_format.image_size`` and ``.aspect_ratio`` in google-genai 2.23.0
 # (``ImageResponseFormatImageSize``, ``ImageResponseFormatAspectRatio``).
 GeminiImageSize = Literal["512", "1K", "2K", "4K"]
@@ -195,7 +203,7 @@ def batch_measurement_binding(client: GenerationClientSettings) -> str:
             "runtime": client.runtime,
             "base_url": client.base_url,
             "identity": dict(client.identity),
-            "request": client.request.model_dump(mode="json"),
+            "request": client.request.evidence_values(),
         }
     )
 
@@ -420,11 +428,19 @@ class GeminiGeneratorSettings(GenerationModel):
     # sound upper bound only under ``max_tokens_per_character``, an ASSUMPTION about Gemini's
     # unpublished tokenizer (a SentencePiece-style byte fallback emits at most 4 tokens per
     # code point; the Qwen BPE measures 4.00 for U+17000, the worst case probed in the
-    # R3-GEN-TOKENIZER a1 review). It is not a token count; reference images and the
-    # response budget are not in it.
-    max_input_tokens: StrictInt = Field(ge=1, le=1_048_576)
+    # R3-GEN-TOKENIZER a1 review). It is not a token count. Admission adds the sent reference
+    # images (``max_tokens_per_reference_image``); the response budget is not in it.
+    max_input_tokens: StrictInt = Field(ge=1, le=GEMINI_TOKEN_FIGURE_BOUND)
     max_tokens_per_character: StrictInt = Field(ge=1, le=16)
     max_prompt_characters: StrictInt = Field(ge=1, le=1_048_576)
+    # Tokens one sent reference image may cost at admission, an ASSUMPTION (PM decision under
+    # decision 369): no exact rule is published for this model. Gemini 3 images are
+    # "approximate" 1120 tokens at the default media resolution and 2240 at ultra_high
+    # (https://ai.google.dev/gemini-api/docs/media-resolution); the generic rule is 258 tokens
+    # per 768x768 tile (https://ai.google.dev/gemini-api/docs/tokens); both fetched 2026-10-15.
+    # Admission refuses, never trims, when the prompt bound plus the references exceed
+    # max_input_tokens; a value below the documented default is refused.
+    max_tokens_per_reference_image: StrictInt = Field(ge=1, le=GEMINI_TOKEN_FIGURE_BOUND)
 
     @field_validator("api_key_file")
     @classmethod
@@ -457,6 +473,11 @@ class GeminiGeneratorSettings(GenerationModel):
             raise ValueError(
                 "gemini max_prompt_characters times max_tokens_per_character cannot exceed "
                 "max_input_tokens"
+            )
+        if self.max_tokens_per_reference_image < GEMINI_DOCUMENTED_DEFAULT_IMAGE_TOKENS:
+            raise ValueError(
+                "gemini max_tokens_per_reference_image cannot be below the documented default "
+                f"of {GEMINI_DOCUMENTED_DEFAULT_IMAGE_TOKENS} tokens per image"
             )
         return self
 

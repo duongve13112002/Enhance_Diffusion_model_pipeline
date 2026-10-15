@@ -862,7 +862,7 @@ def managed_qwen_supervisor_pool(
         raise ValueError("managed Qwen failure cooldown is invalid")
     configs = managed_qwen_server_configs(resolved)
     execution = getattr(settings, "execution", None)
-    pooled = execution is not None and execution.allow_warm_pool
+    pooled = execution is not None and execution.resource_residency == "warm_pool"
     # With a warm pool the pool owns the one host lease of the replicas it keeps loaded
     # (``execution`` label); a replica then takes no lease of its own.
     manager = (

@@ -23,6 +23,8 @@ something that no longer exists, or that is no longer needed, fails the test):
   defects awaiting a fix (the ratchet baseline).
 * ``PINS``: keys that are effective but pinned by a single-value ``Literal`` (decision 315 forbids
   pinning a user or deployment choice); an ignored pin is covered by its ``EXEMPTIONS`` row.
+* ``DEFERRALS``: effective keys whose required behaviour is partly deferred to a named step; the
+  row names the site that still holds the deferred behaviour.
 
 Exemption categories (``Exemption.category``):
 
@@ -84,55 +86,93 @@ EXTRA_ROOTS: tuple[tuple[str, str, str], ...] = (
 # Roots that were evaluated and are not scanned (F3). ``discover_validated_classes`` finds every
 # project class that ``src`` validates from data (``<Class>.model_validate*`` receivers and the
 # return class of ``load_*``, ``parse_*``, ``read_*`` functions); a pydantic class outside the
-# scanned trees needs a row here, by module (covers all its classes) or by ``module.Class``.
+# scanned trees needs a row here, by ``module.Class``; a whole-module row is allowed only for a
+# non-runtime module (tool or unreachable, R2-1), so a new runtime record is reviewed by name.
 # Loaders that return ``ResolvedRuntimeSettings`` share the ``RuntimeSettings`` tree.
-_RECORD_MODULES = (
-    "audit_service",
-    "automatic_placement",
+_RECORD_TOOL_MODULES = (
     "b3_cluster_smoke",
-    "contracts",
-    "correction_api",
-    "correction_gate",
-    "correction_jobs_api",
-    "correction_review_operator",
-    "count_removal",
-    "count_source_counter",
-    "deterministic_composite",
     "editor_concurrency_smoke",
-    "editor_contracts",
     "editor_smoke",
-    "embedding_families",
-    "evaluation_replay",
-    "flux2_private_http",
     "flux2_service_concurrency_smoke",
     "flux2_smoke",
     "gemini_reference_smoke",
     "gemini_smoke",
-    "generation_references",
-    "image_generation",
-    "knowledge_api",
-    "knowledge_auto_bundles",
-    "knowledge_contracts",
-    "openai_embeddings",
-    "openai_images_editor",
     "preservation_label_kit",
     "qwen21_qualification",
-    "references",
-    "requirement_ledger",
-    "requirement_reconciliation",
-    "result_gate",
-    "reviewed_placement",
-    "sam3_contracts",
-    "sam_count_route",
-    "technical_verifier",
-    "verification_contracts",
-    "visual_composition",
-    "visual_verifier",
     "vlm_diagnostic",
-    "wp8_contracts",
     "wp8_evaluation",
     "wp8_grounding",
     "wp8_report",
+)
+_RECORD_CLASSES = (
+    "audit_service.QwenAuditExecutionReceipt",
+    "automatic_placement.AutomaticPlacementRecord",
+    "contracts.CorrectionRequest",
+    "contracts.CorrectionRequestV06",
+    "contracts.PromptEvidenceIdentity",
+    "correction_api.ReviewedCorrectionExecutionEnvelope",
+    "correction_gate.CorrectionReviewBundle",
+    "correction_gate.PreEditorOutcome",
+    "correction_jobs_api.CorrectionJobReceipt",
+    "correction_jobs_api.CorrectionJobSubmissionEnvelope",
+    "correction_jobs_api.CorrectionPartialResult",
+    "correction_review_operator.OperatorReviewDecisionFile",
+    "correction_review_operator.PlacementAcceptancePacket",
+    "correction_review_operator.RelationEnvelopeProposalRequestFile",
+    "correction_review_operator.ReviewedForkPacketFile",
+    "correction_review_operator.SupportPreviewRequestFile",
+    "count_removal._SelectionWire",
+    "count_source_counter._CountWire",
+    "deterministic_composite.CompositeProvenance",
+    "editor_contracts.ConcurrencyEvidence",
+    "editor_contracts.EditRequest",
+    "editor_contracts.EditorCapabilities",
+    "editor_contracts.EditorResult",
+    "editor_contracts.ImagePayload",
+    "editor_contracts.TorchExecutionPrecision",
+    "embedding_families.EmbeddingRunIdentity",
+    "evaluation_replay.ReviewedPlanProvenance",
+    "flux2_private_http.FluxHttpReport",
+    "flux2_private_http.HttpInput",
+    "flux2_private_http.HttpRawCandidate",
+    "flux2_private_http.HttpReferenceCapRefusal",
+    "flux2_private_http.HttpReferenceCase",
+    "flux2_private_http.HttpSentReference",
+    "generation_references.GenerationReferenceBundle",
+    "generation_references.GenerationReferenceBundleBody",
+    "generation_references.GenerationReferenceVerificationRecord",
+    "image_generation.GenerationRequest",
+    "knowledge_api.IndexStatus",
+    "knowledge_auto_bundles.AutoReferenceBundle",
+    "knowledge_auto_bundles.AutoThresholdSet",
+    "knowledge_contracts.ConflictPayload",
+    "knowledge_contracts.KnowledgeRecord",
+    "openai_embeddings.EmbeddingRoleObservation",
+    "openai_images_editor.OpenAIImagesEditCapabilityEvidence",
+    "references.ReferenceAssertion",
+    "references.ReferenceAsset",
+    "references.ReferenceBindingCandidate",
+    "requirement_ledger.RequirementLedger",
+    "requirement_ledger.RequirementPlannerPayload",
+    "requirement_reconciliation.ObservationReconciliation",
+    "requirement_reconciliation.QwenObservationReport",
+    "result_gate.FinalResultDecision",
+    "reviewed_placement.PendingPlacementEvidence",
+    "reviewed_placement.PlacementFinalCountAttestation",
+    "reviewed_placement.PlacementSourceAttestation",
+    "sam3_contracts.SamRequest",
+    "sam3_contracts.SamResponse",
+    "sam_count_route._ConceptWire",
+    "technical_verifier.PixelChangeMetrics",
+    "technical_verifier.TechnicalVerificationReport",
+    "verification_contracts.StructuralComparison",
+    "verification_contracts.VerificationProvenance",
+    "verification_contracts.VerificationValidationContext",
+    "visual_composition.ReviewedVisualContext",
+    "visual_verifier.GenerationVerificationProvenance",
+    "wp8_contracts.ArtifactRef",
+    "wp8_contracts.RowRecord",
+    "wp8_contracts.ScoreRecord",
 )
 
 _INJECTED = (
@@ -215,7 +255,8 @@ SKIPPED_ROOTS: tuple[tuple[str, str], ...] = (
         "ocr_contracts.OcrResponse",
         "per-request wire record of the ocr-v1 service answer, not profile settings",
     ),
-    *((module, _RECORD) for module in _RECORD_MODULES),
+    *((module, _RECORD) for module in _RECORD_TOOL_MODULES),
+    *((name, _RECORD) for name in _RECORD_CLASSES),
     (
         "evaluation case manifests (tests/evaluation, runs/)",
         "data fixtures consumed by evaluation tools, not profile settings",
@@ -349,10 +390,6 @@ DERIVATIONS: tuple[Derivation, ...] = (
         "(image_generation, flux2_image_backend)",
     ),
     Derivation(
-        "image_correction.image_generation.FluxGenerationSettings.guidance_policy",
-        "selects distilled versus true-CFG request rules (image_generation, flux2_image_backend)",
-    ),
-    Derivation(
         "image_correction.image_generation.FluxGenerationSettings.seed_minimum",
         (
             "lowest seed a generation request may carry (image_generation, "
@@ -362,6 +399,14 @@ DERIVATIONS: tuple[Derivation, ...] = (
     Derivation(
         "image_correction.image_generation.GenerationEncodingSettings.parameters",
         "encoder parameters of generated images (flux2_image_backend, reference_generation)",
+    ),
+    Derivation(
+        "image_correction.contracts.CorrectionPolicy.reference_budget",
+        (
+            "references an edit may send: support_assembly refuses a plan above it "
+            "(reference_limit_exceeded, never trimmed); auto_references allocates within it and "
+            "a keyword whose reference is dropped caps the result at review"
+        ),
     ),
     Derivation(
         "image_correction.vlm_selection.VlmSelectionSettings.descriptor",
@@ -384,23 +429,6 @@ def _mapping(
 
 
 CONSUMER_MAPPINGS: tuple[ConsumerRow, ...] = (
-    *_mapping(
-        "config.py",
-        "resolve_runtime_settings",
-        (
-            "each root is read by name from the _MANAGED_PATHS table (getattr over settings.paths) "
-            "and resolved under the project root"
-        ),
-        (
-            "config.PathSettings.build_root",
-            "config.PathSettings.cache_root",
-            "config.PathSettings.model_root",
-            "config.PathSettings.output_root",
-            "config.PathSettings.secret_root",
-            "config.PathSettings.temp_root",
-            "config.PathSettings.wheelhouse_root",
-        ),
-    ),
     *_mapping(
         "config.py",
         "VisionSettings.request_parameters",
@@ -447,6 +475,17 @@ CONSUMER_MAPPINGS: tuple[ConsumerRow, ...] = (
             "claude_settings.ClaudeRoleLimits.planner",
             "claude_settings.ClaudeRoleLimits.verification",
         ),
+    ),
+    *_mapping(
+        "managed_service_server.py",
+        "_verified_evidence",
+        (
+            "read by name (f'{prefix}_sha256' with prefix 'http_evidence') when the FLUX or Qwen "
+            "HTTP report is admitted; the file's SHA-256 must equal it (validate_flux_http_report, "
+            "validate_qwen21_http_report)"
+        ),
+        ("config.EditorServiceSelectionSettings.http_evidence_sha256",),
+        token="_sha256",
     ),
     *_mapping(
         "technical_verifier.py",
@@ -526,6 +565,24 @@ CONSUMER_MAPPINGS: tuple[ConsumerRow, ...] = (
             "config.ManagedImagesEditSettings.extension_fields",
             "config.ManagedImagesEditSettings.mask_encoding",
         ),
+    ),
+    *_mapping(
+        "vlm_gateway.py",
+        "_forward",
+        (
+            "create_vlm_gateway_app passes its vision service block as settings: Any; every "
+            "upstream replica response is capped at this size here"
+        ),
+        ("config.VisionServiceSettings.max_response_bytes",),
+    ),
+    *_mapping(
+        "dino_server.py",
+        "DinoBoundary._stop_owned",
+        (
+            "boundary_settings copies the api block into SimpleNamespace(**api.model_dump()); the "
+            "boundary waits this long for a cancelled request task to finish"
+        ),
+        ("config.DinoApiSettings.cleanup_timeout_seconds",),
     ),
     *_mapping(
         "vlm_selection.py",
@@ -617,6 +674,17 @@ CONSUMER_MAPPINGS: tuple[ConsumerRow, ...] = (
         ),
         ("config.OcrPaddleSettings.spotting_upscale_threshold",),
     ),
+    *_mapping(
+        "support_assembly.py",
+        "_reference_bindings",
+        (
+            "settings -> CorrectionPolicy.max_reference_images (generation_correction) -> "
+            "CorrectionPolicy.reference_budget (two hops); an explicit plan above it is refused "
+            "here (the automatic path is a DEFERRALS row)"
+        ),
+        ("config.GenerationCorrectionSettings.max_reference_images",),
+        "reference_budget",
+    ),
 )
 
 
@@ -626,17 +694,16 @@ ResolvedRow = tuple[str, str, str, str, str]
 # ``ResolvedRuntimeSettings``, entry token, runtime consumer file relative to src, reason). The
 # resolver reads a key and stores the resolved path under ``<output field>[<entry>]``; the key is
 # effective only while a runtime module reads that output. The test checks that the resolver reads
-# the key and names the entry, and that the consumer module is runtime and mentions both the output
-# field and the entry token. An empty entry names a plain output field.
-_ENTRY_READ = (
-    "resolve_runtime_settings stores the resolved path under component_paths[{}]; {} reads it"
-)
+# the key (by attribute, or by name through a ``getattr`` table such as ``_MANAGED_PATHS``) and
+# names the entry, and that the consumer module is runtime and mentions both the output field and
+# the entry token. An empty entry names a plain output field.
+_ENTRY_READ = "resolve_runtime_settings stores the resolved path under {}; {} reads it"
 
 
 def _resolved(
     consumer: str, entry: str, keys: tuple[str, ...], output: str = "component_paths"
 ) -> tuple[ResolvedRow, ...]:
-    reason = _ENTRY_READ.format(entry or output, consumer)
+    reason = _ENTRY_READ.format(f"{output}[{entry}]" if entry else output, consumer)
     return tuple((key, output, entry, consumer, reason) for key in keys)
 
 
@@ -696,7 +763,19 @@ RESOLVED_ENTRIES: tuple[ResolvedRow, ...] = (
     *_resolved(
         "managed_service_server.py",
         "cache_root",
-        ("config.RuntimeSettings.paths",),
+        ("config.RuntimeSettings.paths", "config.PathSettings.cache_root"),
+        "managed_paths",
+    ),
+    *_resolved(
+        "managed_service_server.py",
+        "temp_root",
+        ("config.PathSettings.temp_root",),
+        "managed_paths",
+    ),
+    *_resolved(
+        "r1_cli_manifests.py",
+        "output_root",
+        ("config.PathSettings.output_root",),
         "managed_paths",
     ),
     *_resolved(
@@ -760,6 +839,11 @@ GATE_REASON = (
 
 _OWNER_GATES = _TESTS + "test_config_effect_gates.py::"
 _COUNT_GATE_TESTS = _OWNER_GATES + "test_a_{}_is_refused_by_the_count_gate"
+_PRESERVATION_GATE_TESTS = _OWNER_GATES + "test_a_drifted_{}_is_refused_by_the_preservation_gate"
+_PIXEL_GATE_TEST = _OWNER_GATES + "test_the_policy_refuses_pixel_integrity_bypass"
+_VAST_GATE_TEST = (
+    _TESTS + "test_generation_registry.py::test_vast_only_slot_is_enabled_only_on_a_vast_host"
+)
 SERVICE_PROFILE_TEST = (
     _TESTS
     + "test_wp12_service_profiles.py::"
@@ -790,6 +874,8 @@ MARKER_REASON = (
     "wire, version or discriminator marker: the Literal rejects a profile written for another "
     "schema or protocol (decision 315 keeps wire constants in source)"
 )
+# R2-2: the marker of a root document is checked by the loader that validates the document.
+_ROOT_MARKER_REASON = MARKER_REASON + "; the cited loader model_validates the root document"
 
 
 EXEMPTIONS: tuple[Exemption, ...] = (
@@ -912,24 +998,58 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         ),
         "",
         (
-            "claude_settings.ClaudeSettings.max_attempts_per_call",
-            "config.CorrectionCloudBudgetSettings.retry_ambiguous_outcomes",
-            "config.ExecutionSettings.strategy",
             "config.KnowledgeIndexSettings.dense_backend",
             "config.KnowledgeIndexSettings.fusion_algorithm",
             "config.KnowledgeIndexSettings.lexical_backend",
             "config.KnowledgeStoreSettings.failed_import_blob_policy",
-            "config.LocalEditorSettings.mask_white_means_edit",
-            "config.OpenAIImagesEditorSettings.backend_extension_policy",
-            "config.OpenAIImagesEditorSettings.model_license_acknowledgement",
-            "config.OpenAIImagesEditorSettings.transport_retries",
-            "config.PathSettings.project_root",
-            "config.PolicySettings.generated_region_reinsert",
-            "config.PolicySettings.reference_asset_paste",
-            "config.VisionSettings.protocol",
-            "config.VisionSettings.provider",
-            "config.VisionSettings.transport_retries",
         ),
+    ),
+    # Section 10 pixel integrity (safety-bound): false is the only admitted value.
+    *_gates(
+        "config.PolicySettings",
+        "generated_region_reinsert reference_asset_paste",
+        "config.py|PolicySettings.refuse_pixel_integrity_bypass",
+        _PIXEL_GATE_TEST,
+    ),
+    *_gates(
+        "contracts.CorrectionPolicy",
+        "generated_region_reinsert reference_asset_paste",
+        "contracts.py|CorrectionPolicy.refuse_pixel_integrity_bypass",
+        _PIXEL_GATE_TEST,
+    ),
+    *_gates(
+        "config.OpenAIImagesEditorSettings",
+        "model_license_acknowledgement",
+        "config.py|OpenAIImagesEditorSettings.validate_endpoint_and_bounds",
+        _OWNER_GATES + "test_the_openai_images_binding_gates_the_model_license",
+    ),
+    # Decision 316(3): only an approved, priced Claude model loads.
+    *_gates(
+        "claude_settings.ClaudeSettings",
+        "approved_model_ids",
+        "claude_settings.py|ClaudeSettings.coherent_profile",
+        _TESTS + "test_claude_config.py::test_approved_model_ids_override_and_refusals",
+    ),
+    # Decisions 296a, 312c: the user's per-key day ceiling bounds this host's share.
+    *_gates(
+        "claude_settings.ClaudeEscalationBudget",
+        "max_calls_per_key_per_day",
+        "claude_settings.py|ClaudeEscalationBudget.job_fits_day",
+        _TESTS
+        + "test_claude_escalation.py::test_per_key_day_ceiling_is_required_and_bounds_the_share",
+    ),
+    # Decisions 280, 313(d): a Vast-only generator is refused on a host that is not Vast.
+    *_gates(
+        "generation_registry.GenerationPipelineSettings",
+        "host_class",
+        "generation_registry.py|GenerationPipelineSettings.registry_is_consistent",
+        _VAST_GATE_TEST,
+    ),
+    *_gates(
+        "generation_registry.GeneratorSettings",
+        "host_scope",
+        "generation_registry.py|GenerationPipelineSettings.registry_is_consistent",
+        _VAST_GATE_TEST,
     ),
     *_exempt(
         SCHEMA_PINNED,
@@ -940,21 +1060,8 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         "315|external_openai_services.py|openai_images_config_from_settings",
         (
             "config.OpenAIImagesEditorSettings.endpoint_route",
+            "config.OpenAIImagesEditorSettings.protocol",
             "config.OpenAIImagesEditorSettings.protocol_revision",
-        ),
-    ),
-    *_exempt(
-        DEFAULT_DEFECT,
-        (
-            "no runtime read anywhere in src (not even an evidence or validator path outside "
-            "config.py)"
-        ),
-        "",
-        (
-            "config.ModelSetupSettings.inference_local_only",
-            "config.VisionServiceSettings.service_id",
-            "config.WarmPoolSettings.approval_decision",
-            "config.WarmPoolSettings.profile_label",
         ),
     ),
     *_exempt(
@@ -965,90 +1072,107 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         ),
         "",
         (
-            "claude_settings.ClaudeEscalationBudget.max_calls_per_key_per_day",
-            "claude_settings.ClaudeEscalationSettings.model_id",
-            "claude_settings.ClaudeSettings.approved_model_ids",
-            "config.CorrectionPreservationSettings.max_feather_pixel_passes",
-            "config.DinoApiSettings.cleanup_timeout_seconds",
-            "config.DinoSettings.fp16_proven_safe",
-            "config.DinoSettings.modalities",
-            "config.DinoSettings.unload_when_idle",
-            "config.EditorServiceSelectionSettings.http_evidence_sha256",
-            "config.EditorServiceSelectionSettings.tls_ca_bundle_file",
-            "config.ExecutionSettings.gpu_count",
-            "config.ExecutionSettings.resource_residency",
-            "config.ExecutionSettings.save_artifacts",
             "config.KnowledgeEmbeddingSettings.allow_download",
             "config.KnowledgeEmbeddingSettings.unload_when_idle",
-            "config.LocalEditorSettings.allow_warm_pool",
-            "config.LocalEditorSettings.flux_reference_ceiling",
-            "config.RequirementPlannerSettings.provider",
             "config.RetrievalSettings.device",
-            "config.SegmentationSettings.allow_warm_pool",
-            "config.SegmentationSettings.gpu_count",
-            "generation_registry.GeminiGeneratorSettings.max_input_tokens",
-            "generation_registry.GenerationPipelineSettings.host_class",
-            "generation_registry.GeneratorBatchSettings.measured_binding_sha256",
-            "generation_registry.GeneratorBatchSettings.measurement_sha256",
-            "generation_registry.GeneratorBatchSettings.status",
-            "generation_registry.GeneratorSettings.host_scope",
         ),
     ),
-    *_exempt(
-        DEFAULT_DEFECT,
+    # Decision 369: the runtime reads batch.seconds_per_call and parallel_calls; these keys
+    # gate or name the live measurement those values came from.
+    Exemption(
+        "generation_registry.GeneratorBatchSettings.status",
+        VALIDATION_GATE,
         (
-            "single-value Literal pin of the offline-load choice; read only by the listener "
-            "identity digest and the validator (decisions 315, 320(2); not an artifact identity)"
+            "only status measured admits seconds_per_call (the deadline refusal the runtime "
+            "reads) and it requires both record digests; a provisional profile never refuses "
+            "by guess (decisions 281a, 282a)"
         ),
-        "",
-        (
-            "config.LocalEditorSettings.local_files_only",
-            "config.LocalEditorSettings.offline_only_startup",
-        ),
+        "generation_registry.py|GeneratorBatchSettings.measurement_binds_the_values|"
+        + _TESTS
+        + "test_generation_registry.py::test_only_a_measured_status_admits_a_call_time",
     ),
-    *_exempt(
-        DEFAULT_DEFECT,
-        "read only to record evidence: changing it changes the evidence, not behaviour",
-        "",
-        ("config.SamCountRouteSettings.concept_copy_max_distance",),
-    ),
-    *_exempt(
-        DEFAULT_DEFECT,
+    Exemption(
+        "generation_registry.GeneratorBatchSettings.measured_binding_sha256",
+        VALIDATION_GATE,
         (
-            "read only by config.py load-time verification (_verify_preservation_metrics); no "
-            "runtime consumer"
+            "the measurement binds the generator's runtime, endpoint, identity and request; "
+            "batch_binds_the_client refuses the profile once that backend changes (review P3-e)"
         ),
-        "",
-        (
-            "config.PreservationMetricCalibrationSettings.confidence",
-            "config.PreservationMetricCalibrationSettings.manifest_path",
-            "config.PreservationMetricCalibrationSettings.max_miss_rate_upper_bound",
-            "config.PreservationMetricCalibrationSettings.pre_registration_path",
-        ),
+        "generation_registry.py|GeneratorSettings.batch_binds_the_client|"
+        + _TESTS
+        + "test_generation_registry.py::"
+        + "test_a_stale_measured_binding_sha256_is_refused_by_batch_binds_the_client",
     ),
-    *_exempt(
-        DEFAULT_DEFECT,
+    Exemption(
+        "generation_registry.GeneratorBatchSettings.measurement_sha256",
+        EVIDENCE_IDENTITY,
         (
-            "idle timeout of the DINO service: no read in dino_*.py; only the unrelated embedding "
-            "service reads its own field"
+            "digest of the scripts/generation_batch_measure.py record the measured values came "
+            "from: provenance identity, required exactly when status is measured"
         ),
-        "",
-        ("config.DinoSettings.idle_timeout_seconds",),
+        "generation_registry.py|GeneratorBatchSettings.measurement_binds_the_values",
     ),
-    *_exempt(
-        DEFAULT_DEFECT,
-        (
-            "single-value Literal version marker that no code compares; no decision documents it "
-            "as a presence marker, so it stays a defect until one does"
-        ),
-        "",
-        ("host_service_set.HostServiceSet.schema_version",),
+    *(
+        Exemption(
+            key,
+            VALIDATION_GATE,
+            (
+                "explicit warm-pool permission (decision 320(2)): _validate_warm_residency "
+                "refuses a profile whose permission differs from resource_residency == "
+                "warm_pool, so a pool never starts without both; runtime reads the residency"
+            ),
+            f"config.py|{validator}|{test}",
+        )
+        for key, validator, test in (
+            (
+                "config.ExecutionSettings.allow_warm_pool",
+                "ExecutionSettings.validate_warm_pool",
+                _TESTS
+                + "test_warm_resources.py::test_the_profile_refuses_an_incoherent_warm_choice",
+            ),
+            (
+                "config.LocalEditorSettings.allow_warm_pool",
+                "LocalEditorSettings._validate_editor_warm_pool",
+                _TESTS + "test_editor_warm_config.py::test_an_inconsistent_editor_pool_is_refused",
+            ),
+            (
+                "config.SegmentationSettings.allow_warm_pool",
+                "SegmentationSettings._validate_warm_pool",
+                _TESTS + "test_warm_pool_config.py::test_warm_pool_keys_consistency",
+            ),
+        )
     ),
-    *_exempt(
-        DEFAULT_DEFECT,
-        "read only by its own validator (validate_host_id); no runtime consumer",
-        "",
-        ("host_service_set.HostServiceSet.host_id",),
+    *(
+        Exemption(
+            f"config.PreservationMetricCalibrationSettings.{name}",
+            VALIDATION_GATE,
+            (
+                "a gate-mode route loads only while this calibration key matches the bound "
+                "manifest and pre-registration; _verify_preservation_metrics refuses the profile "
+                "at load otherwise (R-060), and runtime never consults the key"
+            ),
+            f"config.py|_verify_preservation_metrics|{_PRESERVATION_GATE_TESTS.format(name)}",
+        )
+        for name in (
+            "confidence",
+            "manifest_path",
+            "max_miss_rate_upper_bound",
+            "pre_registration_path",
+        )
+    ),
+    *(
+        Exemption(key, SCHEMA_PINNED, _ROOT_MARKER_REASON, f"315|{loader}")
+        for key, loader in (
+            (
+                "host_service_set.HostServiceSet.schema_version",
+                "host_service_set.py|load_host_service_set",
+            ),
+            (
+                "sam_count_sweep_profile.SweepProfile.schema_id",
+                "sam_count_sweep_profile.py|load_sweep_profile",
+            ),
+            ("wp8_contracts.WP8Settings.schema_version", "wp8_contracts.py|parse_wp8_settings"),
+        )
     ),
     *_exempt(
         TOOL_PREFIX + "scripts/sam_count_sweep.py",
@@ -1060,10 +1184,12 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         ),
     ),
     *_exempt(
-        DEFAULT_DEFECT,
-        "read only by the VlmSelectionSettings.references validator (registry key must equal "
-        "provider_id); no runtime consumer",
-        "",
+        "evidence-identity",
+        (
+            "registry key recorded in every role call's producing identity: role_call_identity "
+            "dumps the whole descriptor and its digest, which validate_role_call_identity rechecks"
+        ),
+        "vlm_selection.py|role_call_identity|model_dump",
         ("vlm_selection.VlmProviderDescriptor.provider_id",),
     ),
     *_exempt(
@@ -1079,22 +1205,22 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         ),
     ),
     *_exempt(
-        DEFAULT_DEFECT,
+        TOOL_PREFIX + "src/image_correction/gemini_reference_smoke.py",
         (
-            "single-value Literal pin of the segmentation backend; only a smoke tool reads it "
-            "(decision 315: no hard-wired route)"
-        ),
-        "",
-        ("config.SegmentationSettings.backend",),
-    ),
-    *_exempt(
-        DEFAULT_DEFECT,
-        (
-            "read only by a smoke script (gemini_reference_smoke); the planner service never "
-            "consults it"
+            "logical-call budget of the Gemini reference-evidence smoke only; the planner service "
+            "never consults it, and production never reaches the smoke (F1)"
         ),
         "",
         ("config.RequirementPlannerSettings.gemini_reference_evidence_logical_call_limit",),
+    ),
+    Exemption(
+        "config.RequirementPlannerSettings.provider",
+        "documented-unused-with-decision",
+        (
+            "old planner switch kept by decision 329: the provider chain decides the route, and "
+            "the validator only requires this switch to agree with the chain"
+        ),
+        "329",
     ),
     *_gates(
         "gpu_preflight_profile.PreflightProfile",
@@ -1223,6 +1349,14 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         "allow_remote_endpoint",
         "config.py|LocalEditorSettings.validate_deployment_and_limits",
         _OWNER_GATES + "test_the_local_editor_gates_remote_endpoints",
+    ),
+    *_gates(
+        "config.EditorServiceSelectionSettings",
+        "tls_ca_bundle_file",
+        "config.py|EditorSettings.validate_project_route_ca_bundle",
+        _TESTS
+        + "test_r1_local_routes.py::"
+        + "test_named_local_route_refuses_a_ca_bundle_the_client_would_ignore",
     ),
     *_gates(
         "config.RetrievalSettings",
@@ -1576,30 +1710,116 @@ EXEMPTIONS: tuple[Exemption, ...] = (
     *_exempt(
         DEFAULT_DEFECT,
         (
-            "single-value Literal pin of a user or deployment choice that no runtime module "
-            "reads either (decision 315; R-255); read only by a tool or a validator"
+            "single-value Literal safety pin of the closed WP8 tool that no code reads; removal "
+            "waits for the PM because validate_run re-parses frozen WP8 settings "
+            "(wp8_evaluation.py:2043), and wiring is tool work"
         ),
         "",
         (
-            "config.VlmDiagnosticSettings.data_boundary",
-            "config.VlmDiagnosticSettings.provider",
-            "config.VlmDiagnosticSettings.purpose",
-            "contracts.CorrectionPolicy.generated_region_reinsert",
-            "contracts.CorrectionPolicy.reference_asset_paste",
-            "sam_count_sweep_profile.SweepProfile.schema_id",
-            "wp8_contracts.AuthoritySettings.kept_host_decision",
-            "wp8_contracts.AuthoritySettings.unattended_batch_decision",
-            "wp8_contracts.C2Settings.accepted_revision",
-            "wp8_contracts.C2Settings.initial_placement_policy",
-            "wp8_contracts.DeliverySettings.private_delivery_mode",
-            "wp8_contracts.DilationSettings.baseline_mask_dilation_px",
-            "wp8_contracts.DilationSettings.defect_order",
-            "wp8_contracts.DilationSettings.inner_feather_px",
             "wp8_contracts.GenerationSettings.images_edit_retries",
             "wp8_contracts.GenerationSettings.quality_generations_per_row",
             "wp8_contracts.ResourceSettings.max_resident_heavy_models",
-            "wp8_contracts.ThinkingSettings.max_regressions",
-            "wp8_contracts.WP8Settings.schema_version",
+        ),
+    ),
+    *(
+        Exemption(key, "evidence-identity", reason, evidence)
+        for keys, reason, evidence in (
+            (
+                (
+                    "AuthoritySettings.kept_host_decision",
+                    "AuthoritySettings.unattended_batch_decision",
+                ),
+                "governing decision ID recorded in the run freeze's decisions block",
+                "wp8_evaluation.py|prepare_run",
+            ),
+            (
+                ("C2Settings.accepted_revision", "C2Settings.initial_placement_policy"),
+                "accepted C2 identity and placement policy recorded in the grounding gate record",
+                "wp8_grounding.py|evaluate_gate",
+            ),
+            (
+                ("DilationSettings.defect_order",),
+                "label of the ordering the code implements, recorded in the dilation selection",
+                "wp8_evaluation.py|select_dilation",
+            ),
+            (
+                ("DeliverySettings.private_delivery_mode",),
+                "delivery label (decision 49) recorded in the packet receipt",
+                "wp8_report.py|render_report",
+            ),
+            (
+                ("ScorerIdentity.host", "ScorerIdentity.role"),
+                "scorer identity recorded whole (scorer.model_dump) in the dilation selection",
+                "wp8_evaluation.py|select_dilation|model_dump",
+            ),
+        )
+        for key in (f"wp8_contracts.{name}" for name in keys)
+    ),
+    *_exempt(
+        "evidence-identity",
+        (
+            "evaluation-only, third-party Gemini labels recorded on every diagnostic stage record "
+            "(_labels); the diagnostic never reaches production (F1)"
+        ),
+        "vlm_diagnostic.py|GeminiDiagnosticStageClient._labels",
+        (
+            "config.VlmDiagnosticSettings.data_boundary",
+            "config.VlmDiagnosticSettings.purpose",
+        ),
+    ),
+    Exemption(
+        "config.VlmDiagnosticSettings.provider",
+        "evidence-identity",
+        "Gemini API label recorded on every diagnostic stage record as provider_api (_labels)",
+        "vlm_diagnostic.py|GeminiDiagnosticStageClient._labels|provider",
+    ),
+    *_exempt(
+        "consumed-by-tool:src/image_correction/wp8_evaluation.py",
+        _TOOL_ONLY,
+        "",
+        (
+            "wp8_contracts.DilationSettings.baseline_mask_dilation_px",
+            "wp8_contracts.DilationSettings.inner_feather_px",
+        ),
+    ),
+    *_exempt(
+        "consumed-by-tool:src/image_correction/wp8_report.py",
+        _TOOL_ONLY,
+        "",
+        ("wp8_contracts.ThinkingSettings.max_regressions",),
+    ),
+    *_exempt(
+        "consumed-by-tool:src/image_correction/wp8_evaluation.py",
+        _TOOL_ONLY + "; read through PathSettings.run_root_for",
+        "wp8_contracts.py|PathSettings.run_root_for",
+        ("wp8_contracts.PathSettings.run_root",),
+    ),
+    *_exempt(
+        "consumed-by-tool:scripts/wp8_editor_comparison.py",
+        _TOOL_ONLY + "; read through PathSettings.scratch_root_for",
+        "wp8_contracts.py|PathSettings.scratch_root_for",
+        ("wp8_contracts.PathSettings.scratch_root",),
+    ),
+    *_exempt(
+        "consumed-by-tool:scripts/sam_count_dump.py",
+        _TOOL_ONLY,
+        "",
+        (
+            "sam_count_sweep_profile.InputSettings.count_set",
+            "sam_count_sweep_profile.InputSettings.runtime_profile",
+        ),
+    ),
+    *_exempt(
+        "evidence-identity",
+        (
+            "listener identity bound in generation_listener_digest (Q2: digest bytes stay "
+            "unchanged); the route copy of the key must equal it, and FLUX forces the approved "
+            "text-encoder manifest, which flux2_artifacts loads"
+        ),
+        "managed_service_server.py|generation_listener_digest",
+        (
+            "config.LocalEditorSettings.service_api_key_file",
+            "config.LocalEditorSettings.text_encoder_artifact_manifest_path",
         ),
     ),
     Exemption(
@@ -1616,18 +1836,8 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         ),
         "",
         (
-            "config.GenerationCorrectionSettings.max_reference_images",
-            "config.LocalEditorSettings.service_api_key_file",
-            "config.LocalEditorSettings.text_encoder_artifact_manifest_path",
             "config.RetrievalSettings.embedding_model_path",
             "config.RetrievalSettings.knowledge_path",
-            "contracts.CorrectionPolicy.max_reference_images",
-            "sam_count_sweep_profile.InputSettings.count_set",
-            "sam_count_sweep_profile.InputSettings.runtime_profile",
-            "wp8_contracts.PathSettings.run_root",
-            "wp8_contracts.PathSettings.scratch_root",
-            "wp8_contracts.ScorerIdentity.host",
-            "wp8_contracts.ScorerIdentity.role",
         ),
     ),
     *_exempt(
@@ -1691,12 +1901,6 @@ PINS: tuple[Exemption, ...] = (
     *_exempt(
         SCHEMA_PINNED,
         MARKER_REASON,
-        "315|external_openai_services.py|openai_images_config_from_settings",
-        ("config.OpenAIImagesEditorSettings.protocol",),
-    ),
-    *_exempt(
-        SCHEMA_PINNED,
-        MARKER_REASON,
         "315|external_openai_services.py|embedding_config_from_settings",
         (
             "config.RetrievalSettings.encoding_format",
@@ -1727,6 +1931,34 @@ PINS: tuple[Exemption, ...] = (
         "329|correction_review_operator.py|_require_affirmative_relation_groups",
     ),
     *_exempt(
+        SCHEMA_PINNED,
+        (
+            "wire family and protocol of the vision connection (the OpenAI-compatible Chat "
+            "Completions API the transport speaks); the VLM vendor and model are chosen by "
+            "vision.runtime and the provider registry, never by these markers"
+        ),
+        "315|qwen_client.py|qwen_client_config_from_settings",
+        ("config.VisionSettings.protocol", "config.VisionSettings.provider"),
+    ),
+    *_exempt(
+        SCHEMA_PINNED,
+        (
+            "backend extension policy of the OpenAI Images wire: the client sends nothing beyond "
+            "the declared extension_fields, so a binding for another policy is refused"
+        ),
+        "315|external_openai_services.py|openai_images_config_from_settings",
+        ("config.OpenAIImagesEditorSettings.backend_extension_policy",),
+    ),
+    *_exempt(
+        SCHEMA_PINNED,
+        (
+            "segmentation backend marker: CLAUDE.md section 10 requires SAM 3 through Transformers "
+            "Sam3Model and Sam3Processor, the only backend the adapter implements"
+        ),
+        "315|sam3_adapter.py|sam3_adapter_config_from_settings",
+        ("config.SegmentationSettings.backend",),
+    ),
+    *_exempt(
         DEFAULT_DEFECT,
         (
             "single-value Literal pin of a user or deployment choice (worker count, retry count, "
@@ -1735,20 +1967,44 @@ PINS: tuple[Exemption, ...] = (
         ),
         "",
         (
-            "config.CorrectionServiceSettings.server_workers",
-            "config.CorrectionStoreSettings.recovery_policy",
-            "config.DinoApiSettings.server_workers",
             "config.KnowledgeApiSettings.server_workers",
             "config.KnowledgeEmbeddingSettings.transport_retries",
-            "config.LocalEditorSettings.weellm_cache_to_ram",
             "config.ManagedEmbeddingApiSettings.server_workers",
-            "config.ManagedServiceApiSettings.server_workers",
             "config.RetrievalSettings.backend_extension_policy",
             "config.RetrievalSettings.transport_retries",
-            "config.SegmentationSettings.local_files_only",
-            "config.SegmentationSettings.offline_only_startup",
-            "config.VisionServiceSettings.server_workers",
-            "image_generation.FluxGenerationSettings.guidance_mode",
+        ),
+    ),
+)
+
+
+@dataclass(frozen=True)
+class Deferral:
+    """An effective key whose required behaviour is partly deferred to a named later step.
+
+    The detector re-checks the row: the key is effective, the task id and decision are real,
+    ``site`` (``file|token``) still holds the deferred behaviour, and the findings note cites
+    the key as deferred with a file:line. When the fix lands the token goes, and the row fails
+    as stale.
+    """
+
+    key: str
+    task: str
+    decision: str
+    site: str
+    reason: str
+
+
+DEFERRALS: tuple[Deferral, ...] = (
+    Deferral(
+        "config.GenerationCorrectionSettings.max_reference_images",
+        DEFAULT_DEFECT_TASK,
+        "369",
+        'auto_references.py|"dropped_by_cap"',
+        (
+            "explicit references above the cap are refused now (support_assembly."
+            "_reference_bindings); automatic references are still trimmed to it "
+            "(dropped_by_cap), and their admission refusal is deferred to after the Phase A "
+            "request-v2 merge (decision 369(3): refuse, never trim)"
         ),
     ),
 )

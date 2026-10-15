@@ -10,7 +10,6 @@ declaration of another one. The file never holds credentials.
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal
@@ -69,18 +68,11 @@ class HostServiceMember(FrozenConfigModel):
 
 class HostServiceSet(FrozenConfigModel):
     schema_version: Literal["0.1"]
-    host_id: str = Field(min_length=1, max_length=128)
+    # The lease directory is the host-local key the members share; there is no separate host ID.
     lease_directory: str = Field(min_length=1, max_length=512)
     members: tuple[HostServiceMember, ...] = Field(
         min_length=1, max_length=MAX_HOST_SERVICE_MEMBERS
     )
-
-    @field_validator("host_id")
-    @classmethod
-    def validate_host_id(cls, value: str) -> str:
-        if re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,127}", value) is None:
-            raise ValueError("host ID is invalid")
-        return value
 
     @model_validator(mode="after")
     def validate_members(self) -> HostServiceSet:

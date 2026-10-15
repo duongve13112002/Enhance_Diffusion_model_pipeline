@@ -1201,7 +1201,7 @@ def _keyed_editor_listener(raw: dict[str, Any]) -> None:
         ),
         (
             lambda raw: raw["correction"]["preservation"][SDXL].update(mask_dilation_px=2),
-            "0-px, 0-feather",
+            "configured dilation.baseline_mask_dilation_px",
         ),
         (lambda raw: raw["policy"].update(allow_cloud=True), "cloud-off"),
         (
@@ -1217,6 +1217,10 @@ def _keyed_editor_listener(raw: dict[str, Any]) -> None:
             "stage thinking must be off",
         ),
         (_keyed_editor_listener, "keyless loopback"),
+        (
+            lambda raw: raw["editor"]["openai_images_routes"][SDXL].update(transport_retries=1),
+            "Images Edit binding must not retry",
+        ),
     ],
     ids=[
         "automatic-review",
@@ -1227,6 +1231,7 @@ def _keyed_editor_listener(raw: dict[str, Any]) -> None:
         "qwen-service",
         "stage-thinking",
         "keyed-editor-listener",
+        "images-edit-retry",
     ],
 )
 def test_route_profile_validation_refuses_non_selected_b_profiles(
@@ -1235,6 +1240,19 @@ def test_route_profile_validation_refuses_non_selected_b_profiles(
     settings = load_frozen_settings(wp8_root)
     resolved = _mutated_profile(wp8_root, mutate)
     with pytest.raises(WP8EvaluationError, match=message):
+        validate_route_profile(resolved, settings.route(SDXL), settings, reference=False)
+
+
+def test_route_profile_follows_the_configured_baseline_dilation(wp8_root: Path) -> None:
+    settings = load_frozen_settings(wp8_root)
+    widened = settings.model_copy(
+        update={"dilation": settings.dilation.model_copy(update={"baseline_mask_dilation_px": 2})}
+    )
+    resolved = _mutated_profile(
+        wp8_root, lambda raw: raw["correction"]["preservation"][SDXL].update(mask_dilation_px=2)
+    )
+    validate_route_profile(resolved, widened.route(SDXL), widened, reference=False)
+    with pytest.raises(WP8EvaluationError, match="configured dilation"):
         validate_route_profile(resolved, settings.route(SDXL), settings, reference=False)
 
 

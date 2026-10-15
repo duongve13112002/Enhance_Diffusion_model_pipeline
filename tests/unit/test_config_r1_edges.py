@@ -16,6 +16,7 @@ from image_correction.config import (
     OpenAIImagesEditorSettings,
     RetrievalSettings,
     RuntimeSettings,
+    VisionSettings,
     load_runtime_settings,
 )
 
@@ -210,7 +211,6 @@ def test_editor_route_rejects_ambiguous_identity_transport_and_eligibility(
         ("editor.services.flux2-klein-images-edit.enabled", False, "disabled editor service"),
         ("correction.technical_verification", {}, "requires technical verification profiles"),
         ("execution.max_concurrent_requests", 1, "cannot undercut correction admission"),
-        ("execution.save_artifacts", False, "require artifact retention"),
         ("requirement_planner", None, "requires configured requirement planning"),
     ],
 )
@@ -550,7 +550,8 @@ def test_gemini_editor_budget_and_retry_contracts_are_explicit(
 @pytest.mark.parametrize(
     ("overrides", "error"),
     [
-        ({"transport_retries": 1}, "does not permit automatic retries"),
+        ({"transport_retries": -1}, "greater than or equal to 0"),
+        ({"transport_retries": True}, "valid integer"),
         ({"provider_id": "bad provider"}, "provider_id is invalid"),
         ({"fixed_output_width": 1_024}, "must be configured together"),
         (
@@ -578,6 +579,36 @@ def test_openai_images_editor_rejects_unsafe_external_identity_or_geometry(
     editor.update(overrides)
     with pytest.raises(ValueError, match=error):
         OpenAIImagesEditorSettings.model_validate(editor)
+
+
+def test_vision_and_images_edit_transport_retries_are_required_profile_values() -> None:
+    # Decision 369 (Q3): the SDK's documented ``max_retries``; a non-default value is
+    # kept on self-hosted bindings and a missing one is refused, never defaulted.
+    dev = _profile_payload("configs/dev.yaml")
+    route = dev["editor"]["openai_images_routes"]["flux2-klein-images-edit"]
+    assert route["data_boundary"] == "self_hosted"
+    for model, payload in ((VisionSettings, dev["vision"]), (OpenAIImagesEditorSettings, route)):
+        assert model.model_validate({**payload, "transport_retries": 2}).transport_retries == 2
+        missing = {key: value for key, value in payload.items() if key != "transport_retries"}
+        with pytest.raises(ValueError, match=r"transport_retries|declare every setting"):
+            model.model_validate(missing)
+
+
+def test_a_third_party_images_edit_binding_refuses_sdk_retries() -> None:
+    # Safety-bound (review F1): SDK re-sends of a paid third-party call are ambiguous and
+    # uncounted, so the shared binding and every route entry refuse transport_retries > 0.
+    editor = _profile_payload("configs/external-openai-images.example.yaml")["editor"]
+    shared = editor["openai_images"]
+    assert shared["data_boundary"] == "third_party" and shared["transport_retries"] == 0
+    with pytest.raises(ValueError, match="third-party Images Edit binding cannot set"):
+        OpenAIImagesEditorSettings.model_validate({**shared, "transport_retries": 1})
+    routed = {
+        **editor,
+        "openai_images_routes": {"paid-route": {**shared, "transport_retries": 1}},
+    }
+    with pytest.raises(ValueError, match="third-party Images Edit binding cannot set"):
+        EditorSettings.model_validate(routed)
+    assert OpenAIImagesEditorSettings.model_validate(shared).transport_retries == 0
 
 
 @pytest.mark.parametrize("element", [None, 7, True, "../qwen-image-images-edit"])

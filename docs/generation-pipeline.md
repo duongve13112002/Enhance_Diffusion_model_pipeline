@@ -75,7 +75,7 @@ Task: [GEN-GEMINI-WIRING](../tasks/R3_GEN_GEMINI_WIRING_TASK.md). Enabled by a `
 - Partial results: the pipeline keeps the paid candidates of a partly failed call and caps `n_incomplete`; an overrun or job deadline salvages finished slots; cancel and shutdown do not.
 - Evidence: `generator_route`, `generator_identity`, `cloud_generation` (reserved calls, response ids, entry outcome `dispatching|interrupted|failed|partial|completed`), written durably for every exit that may have reached the provider. The provider has no seed: `generation.seed_kind` is `slot_index`.
 - A reference over the generator's pixel bound fails the stage `gemini_reference_pixels_exceeded` before any paid call.
-- Prompt gate is characters × `max_tokens_per_character` (an upper bound under an assumed tokenizer, not a count). Enhancement uses the dedicated Gemini template (`enhancement.prompt_ids.gemini`).
+- Prompt gate is characters × `max_tokens_per_character` (an upper bound under an assumed tokenizer, not a count). Before any paid call, admission adds sent references × `max_tokens_per_reference_image` (an assumption, at least the documented 1120; committed profiles 2240, decision 369) and fails `gemini_input_tokens_exceeded` over `max_input_tokens`; references are never trimmed. Enhancement uses the dedicated Gemini template (`enhancement.prompt_ids.gemini`).
 
 ## Claude verification escalation for generation (R-243, R-240, decisions 236, 245, 248, 254)
 

@@ -490,7 +490,6 @@ def make_execution_settings(**kwargs: Any) -> ExecutionSettings:
     return ExecutionSettings.model_validate(
         {
             "gpu_ids": (0,),
-            "gpu_count": 1,
             "max_gpu_workers": 1,
             "max_concurrent_requests": 1,
             "max_edit_rounds": 1,
@@ -500,7 +499,6 @@ def make_execution_settings(**kwargs: Any) -> ExecutionSettings:
             "allow_warm_pool": False,
             "warm_pool": None,
             "gpu_sharing": None,
-            "save_artifacts": True,
         }
         | kwargs
     )
@@ -543,7 +541,6 @@ def managed_segmentation_settings() -> SegmentationSettings:
         batch_window_milliseconds=10,
         request_deadline_seconds=120.0,
         gpu_ids=(0,),
-        gpu_count=1,
         max_gpu_workers=1,
         max_cpu_workers=1,
         worker_shutdown_seconds=2.0,
@@ -566,7 +563,6 @@ def managed_segmentation_settings() -> SegmentationSettings:
             allow_remote_bind=False,
             inbound_api_key_file=None,
             tls=plaintext_loopback_tls(),
-            server_workers=1,
             server_backlog=256,
             keep_alive_timeout_seconds=5,
             graceful_shutdown_seconds=20,
@@ -706,7 +702,7 @@ def generator_prompt_budget_payload(client: dict[str, object]) -> dict[str, obje
 
     request = client["request"]
     assert isinstance(request, dict)
-    if "guidance_mode" in request:
+    if "geometry_multiple" in request:
         return {
             "rule": "flux2_klein_4b_chat",
             "tokenizer_path": "./models/editors/flux2-klein-native-mask/components/tokenizer",
@@ -763,5 +759,6 @@ def gemini_generator_payload(**changes: object) -> dict[str, object]:
         "max_input_tokens": 65_536,
         "max_tokens_per_character": 4,
         "max_prompt_characters": 8_192,
+        "max_tokens_per_reference_image": 2_240,
     }
     return {**block, **changes}

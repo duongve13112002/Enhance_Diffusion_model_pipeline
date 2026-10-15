@@ -22,7 +22,7 @@ from .editor_service import (
 from .editor_smoke import EditorLiveSmokeError, load_sdxl_editor_capabilities
 from .gpu_lease import GpuLeaseManager, slot_gpu_leases_from_settings
 from .image_generation import json_digest
-from .owned_service_events import run_listener
+from .owned_service_events import LISTENER_SERVER_WORKERS, run_listener
 from .private_flux_evaluation import (
     FluxRouteError,
     flux_service_from_settings,
@@ -474,7 +474,7 @@ def _run_composition(
             composition.app,
             host=_required_attr(api, "bind_host"),
             port=_required_attr(api, "port"),
-            workers=_required_attr(api, "server_workers"),
+            workers=LISTENER_SERVER_WORKERS,
             backlog=_required_attr(api, "server_backlog"),
             # Uvicorn rejects when its current connection/task count is greater
             # than or equal to this value (see LISTENER_RESERVED_SLOTS).
@@ -588,8 +588,6 @@ def generation_listener_digest(local: Any) -> str:
         "transformer_artifact_manifest_path",
         "transformer_gguf_path",
         "weellm_revision",
-        "local_files_only",
-        "offline_only_startup",
         "device",
         "dtype",
         # Selected precision and loader leaves: a changed TF32 policy, weight variant,
@@ -637,8 +635,13 @@ def generation_listener_digest(local: Any) -> str:
         "gpu_sharing",
         "concurrency_mode",
     }
+    from .config import OFFLINE_ARTIFACT_LOADING
+
     values = local.model_dump(mode="json")
     material = {name: values[name] for name in fields}
+    # The former offline-load and worker keys are safety-bound constants now; the digest still
+    # binds them under their old names, so recorded listener evidence keeps its bytes.
+    material.update(OFFLINE_ARTIFACT_LOADING)
     material["qwen_image"] = (
         local.qwen_image.model_dump(
             mode="json", exclude={"condition_resolution", "condition_size_policy"}
@@ -665,7 +668,7 @@ def generation_listener_digest(local: Any) -> str:
             "concurrency_evidence_path",
             "concurrency_evidence_sha256",
         },
-    )
+    ) | {"server_workers": LISTENER_SERVER_WORKERS}
     return json_digest(material)
 
 

@@ -505,7 +505,8 @@ def test_host_day_shares_fit_the_per_key_cap() -> None:
 
 
 def test_per_key_day_ceiling_is_required_and_bounds_the_share() -> None:
-    """Decision 312c, R-254: no hidden default; the share cannot exceed the configured ceiling."""
+    """Decision 312c, R-254: no hidden default; ClaudeEscalationBudget.job_fits_day refuses a
+    share above the configured ceiling."""
 
     raw = escalation_raw()
     del raw["escalation"]["budget"]["max_calls_per_key_per_day"]
@@ -1117,6 +1118,27 @@ async def test_expired_deadline_aborts_before_reserve_and_secret(tmp_path: Path)
     assert raised.value.outcome is PlannerAttemptOutcome.DEADLINE_EXCEEDED
     assert loader.calls == 0 and factory.calls == []
     assert store.escalation_counts()["in_flight"] == 0
+
+
+def test_the_controller_refuses_a_split_escalation_model_id(tmp_path: Path) -> None:
+    # Test-only: the stage client revalidates its settings (316(3) equality), so the diverged
+    # copy is assigned after construction; the controller must refuse it rather than label
+    # calls billed to claude.model_id with claude.escalation.model_id.
+    configured = escalation_settings()
+    diverged = configured.model_copy(
+        update={
+            "escalation": configured.escalation.model_copy(
+                update={"model_id": "claude-escalation-only"}
+            )
+        }
+    )
+    transport, store, _ = client(tmp_path, configured=configured, fake=ScriptedClaude())
+    assert ClaudeEscalationController(transport, store, allow_cloud=True).model_id == (
+        configured.escalation.model_id
+    )
+    transport.settings = diverged
+    with pytest.raises(ClaudeSetupError, match=r"escalation model_id must equal claude\.model_id"):
+        ClaudeEscalationController(transport, store, allow_cloud=True)
 
 
 @pytest.mark.asyncio

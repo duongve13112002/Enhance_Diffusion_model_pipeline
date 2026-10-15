@@ -1,4 +1,4 @@
-"""Refusal proofs for the count-qualification validation gates (decision 337(1), R-255).
+"""Refusal proofs for the allowlisted validation gates (decision 337(1), R-255).
 
 ``tests/support/config_effect_allowlist.py`` lists each ``count_verification.qualification`` key
 as a ``validation-gate``: runtime never reads the key, but ``resolve_runtime_settings`` refuses a
@@ -9,17 +9,23 @@ that key on a bound, passing report and asserts the refusal comes out of
 
 from __future__ import annotations
 
+import traceback
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from pydantic import BaseModel, ValidationError
 
+from image_correction import qwen_client
 from image_correction.config import (
     ConfigurationError,
+    CorrectionCloudBudgetSettings,
     CorrectionReferenceKnowledgeSettings,
     CorrectionServiceSettings,
+    CorrectionStoreSettings,
     CountVerificationSettings,
     CountVerifierQualificationSettings,
     DinoApiSettings,
@@ -31,20 +37,31 @@ from image_correction.config import (
     OcrApiSettings,
     OcrVlmSettings,
     OpenAIImagesEditorSettings,
+    PolicySettings,
+    PreservationMetricCalibrationSettings,
     RuntimeSettings,
+    SegmentationSettings,
     VisionServiceSettings,
     load_runtime_settings,
     resolve_runtime_settings,
 )
+from image_correction.contracts import CorrectionPolicy
 from image_correction.count_qualification import UNREGISTERED_SHA256
 from image_correction.gpu_preflight_profile import PreflightProfile
 from image_correction.ocr_settings import OcrSettings
+from image_correction.preservation_calibration import PreservationCalibrationManifest
 from image_correction.resource_settings import ResourceLifecycle
+from image_correction.sam3_adapter import SAM3_BACKEND, sam3_adapter_config_from_settings
 from tests.config_factories import generation_dino_client_payload
 from tests.support.fake_ocr_backend import settings_for
+from tests.support.preservation_calibration_fixtures import bad_rows
+from tests.support.preservation_calibration_fixtures import manifest as calibration_manifest
+from tests.unit import test_preservation_config as preservation
 from tests.unit.test_auto_reference_config import _client as knowledge_client_block
 from tests.unit.test_count_qualification import _block, bind, passing_report
 from tests.unit.test_gpu_preflight import profile_document
+
+GATE_ROUTE = preservation.REPORT_ROUTE
 
 DINO = "configs/services/dino.example.yaml"
 OCR = "configs/services/ocr.example.yaml"
@@ -52,9 +69,11 @@ OCR_VLM = "configs/services/ocr-vlm-8gb.example.yaml"
 KNOWLEDGE = "configs/services/knowledge.example.yaml"
 EMBEDDING = "configs/services/embedding.example.yaml"
 OPENAI_IMAGES = "configs/external-openai-images.example.yaml"
+KLEIN_9B = "configs/external-vllm-omni-flux2-klein-9b.example.yaml"
 CORRECTION = "configs/services/correction.example.yaml"
 VLM = "configs/services/vlm.example.yaml"
 EDITOR = "configs/services/editor-sdxl.example.yaml"
+SAM3 = "configs/services/sam3.example.yaml"
 
 GATE = "_verify_count_qualification"
 
@@ -280,6 +299,240 @@ def test_the_openai_images_binding_gates_remote_endpoints(project_root: Path) ->
     with pytest.raises(ValidationError, match="requires explicit authorization") as refusal:
         OpenAIImagesEditorSettings.model_validate(base | {"allow_remote_endpoint": False})
     assert "OpenAIImagesEditorSettings" in str(refusal.value)
+
+
+def test_the_openai_images_binding_gates_the_model_license(project_root: Path) -> None:
+    # validate_endpoint_and_bounds: model_license_acknowledgement must equal the variant's
+    # restricted license (null for an unrestricted variant), so neither side can be dropped.
+    base = _section(project_root, KLEIN_9B, "editor.openai_images").model_dump(mode="python")
+    license_name = "flux-non-commercial-license"
+    assert base["model_license_acknowledgement"] == license_name
+    OpenAIImagesEditorSettings.model_validate(base)
+    for drifted in (
+        base | {"model_license_acknowledgement": None},
+        base | {"model_license_acknowledgement": "apache-2.0"},
+        base | {"model_variant": "flux2-klein-4b"},
+    ):
+        with pytest.raises(ValidationError, match="license acknowledgement") as refusal:
+            OpenAIImagesEditorSettings.model_validate(drifted)
+        assert "OpenAIImagesEditorSettings" in str(refusal.value)
+    unrestricted = base | {"model_variant": "flux2-klein-4b", "model_license_acknowledgement": None}
+    assert (
+        OpenAIImagesEditorSettings.model_validate(unrestricted).model_license_acknowledgement
+        is None
+    )
+
+
+@pytest.mark.parametrize(
+    "spelling",
+    [
+        "flux-non-commercial-license ",
+        " flux-non-commercial-license",
+        "flux-non-commercial-license\n",
+        # Non-ASCII spellings are built with chr() so the source stays ASCII (Ruff RUF001).
+        "flux-non-commercial-license" + chr(0x00A0),
+        chr(0x200B) + "flux-non-commercial-license",
+        "flux-non-commercial-license" + chr(0xFEFF),
+        "flux" + chr(0x2013) + "non-commercial-license",
+        chr(0xFF46) + "lux-non-commercial-license",
+        "flux-non-" + chr(0x0441) + "ommercial-license",
+        "FLUX-non-commercial-license",
+    ],
+    ids=[
+        "trailing-space",
+        "leading-space",
+        "trailing-newline",
+        "nbsp",
+        "zero-width-space",
+        "bom",
+        "en-dash",
+        "fullwidth-f",
+        "cyrillic-es",
+        "upper-case",
+    ],
+)
+def test_the_license_gate_refuses_near_spellings(project_root: Path, spelling: str) -> None:
+    # validate_endpoint_and_bounds compares model_license_acknowledgement unstripped and
+    # unnormalized, so whitespace, invisible and look-alike spellings never acknowledge it.
+    base = _section(project_root, KLEIN_9B, "editor.openai_images").model_dump(mode="python")
+    drifted = base | {"model_license_acknowledgement": spelling}
+    with pytest.raises(ValidationError, match="license acknowledgement") as refusal:
+        OpenAIImagesEditorSettings.model_validate(drifted)
+    assert "OpenAIImagesEditorSettings" in str(refusal.value)
+
+
+@pytest.mark.parametrize("owner", [PolicySettings, CorrectionPolicy])
+def test_the_policy_refuses_pixel_integrity_bypass(owner: type[BaseModel]) -> None:
+    # Section 10: refuse_pixel_integrity_bypass refuses reference_asset_paste and
+    # generated_region_reinsert set true, each on its own; false (the default) loads.
+    base: dict[str, Any] = {"reference_asset_paste": False, "generated_region_reinsert": False}
+    if owner is PolicySettings:
+        base |= {
+            "preservation_mode": "semantic",
+            "allow_global_edit": False,
+            "allow_partial_result": False,
+        }
+    owner.model_validate(base)
+    for name in ("reference_asset_paste", "generated_region_reinsert"):
+        with pytest.raises(ValidationError, match="never allowed") as refusal:
+            owner.model_validate(base | {name: True})
+        assert owner.__name__ in str(refusal.value)
+
+
+# Safety-bound invariants that used to be single-value profile pins (decision 315): the source now
+# holds each value, so a profile that still declares the old key is refused by name.
+REMOVED_PIN_VALUES: dict[str, Any] = {
+    "server_workers": 1,
+    "recovery_policy": "pause_incomplete",
+    "retry_ambiguous_outcomes": False,
+    "local_files_only": True,
+    "offline_only_startup": True,
+}
+
+
+@pytest.mark.parametrize(
+    ("owner", "example", "path", "removed"),
+    [
+        (ManagedServiceApiSettings, EDITOR, "editor.local.service", "server_workers"),
+        (VisionServiceSettings, VLM, "vision.service", "server_workers"),
+        (DinoApiSettings, DINO, "dino.api", "server_workers"),
+        (CorrectionServiceSettings, CORRECTION, "correction.service", "server_workers"),
+        (CorrectionStoreSettings, CORRECTION, "correction.store", "recovery_policy"),
+        (
+            CorrectionCloudBudgetSettings,
+            CORRECTION,
+            "correction.cloud_budget",
+            "retry_ambiguous_outcomes",
+        ),
+        (SegmentationSettings, SAM3, "segmentation", "local_files_only"),
+        (SegmentationSettings, SAM3, "segmentation", "offline_only_startup"),
+        (LocalEditorSettings, EDITOR, "editor.local", "local_files_only"),
+        (LocalEditorSettings, EDITOR, "editor.local", "offline_only_startup"),
+    ],
+)
+def test_a_removed_safety_pin_is_refused_by_name(
+    project_root: Path, owner: type[BaseModel], example: str, path: str, removed: str
+) -> None:
+    base = _section(project_root, example, path).model_dump(mode="python")
+    assert removed not in owner.model_fields
+    owner.model_validate(base)
+    with pytest.raises(ValidationError, match="Extra inputs") as refusal:
+        owner.model_validate(base | {removed: REMOVED_PIN_VALUES[removed]})
+    assert removed in str(refusal.value)
+
+
+def test_the_vision_transport_refuses_another_wire(
+    project_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Test double: role_settings revalidates the profile, which already refuses another
+    # single-value marker; bypassing it proves the transport's own fail-closed guard.
+    monkeypatch.setattr(qwen_client, "role_settings", lambda resolved, stage: resolved)
+    resolved = load_runtime_settings("configs/dev.yaml", project_root)
+    vision = resolved.settings.require_vision()
+    assert (vision.provider, vision.protocol) == qwen_client.VISION_WIRE
+    qwen_client.qwen_client_config_from_settings(resolved, stage="audit")
+    for drift in ({"provider": "anthropic"}, {"protocol": "openai_responses"}):
+        settings = resolved.settings.model_copy(update={"vision": vision.model_copy(update=drift)})
+        with pytest.raises(ValueError, match="wire protocol this transport does not speak"):
+            qwen_client.qwen_client_config_from_settings(
+                replace(resolved, settings=settings), stage="audit"
+            )
+
+
+def test_the_sam3_adapter_refuses_another_backend(project_root: Path) -> None:
+    segmentation = _section(project_root, SAM3, "segmentation")
+    assert segmentation.backend == SAM3_BACKEND
+
+    def resolved_for(settings: SegmentationSettings) -> Any:
+        return SimpleNamespace(
+            settings=SimpleNamespace(segmentation=settings),
+            component_paths={"segmentation_snapshot": project_root / "models/sam3"},
+        )
+
+    assert sam3_adapter_config_from_settings(resolved_for(segmentation), worker_index=0)
+    drifted = segmentation.model_copy(update={"backend": "original_sam3"})
+    with pytest.raises(ValueError, match="backend this adapter does not implement"):
+        sam3_adapter_config_from_settings(resolved_for(drifted), worker_index=0)
+
+
+# Preservation calibration gates: a route in ``gate`` mode loads only while its calibration block
+# matches the bound manifest and pre-registration; ``_verify_preservation_metrics`` refuses the
+# profile at load when exactly one calibration key drifts (runtime never reads these keys).
+
+PRESERVATION_GATE = "_verify_preservation_metrics"
+
+
+def _calibration_gate(
+    tmp_path: Path,
+    field: str,
+    accepted: Any,
+    drifted: Any,
+    message: str,
+    recorded: PreservationCalibrationManifest | None = None,
+) -> None:
+    assert field in PreservationMetricCalibrationSettings.model_fields
+    sha256 = preservation._install(tmp_path, recorded or calibration_manifest(route=GATE_ROUTE))
+    preservation._load(tmp_path, preservation._gate_data(sha256, **{field: accepted}))
+    with pytest.raises(ConfigurationError) as refusal:
+        preservation._load(tmp_path, preservation._gate_data(sha256, **{field: drifted}))
+    chain: list[BaseException] = []
+    error: BaseException | None = refusal.value
+    while error is not None:
+        chain.append(error)
+        error = error.__cause__
+    assert any(message in str(entry) for entry in chain), [str(entry) for entry in chain]
+    frames = [frame.name for entry in chain for frame in traceback.extract_tb(entry.__traceback__)]
+    assert PRESERVATION_GATE in frames, (
+        f"the refusal for PreservationMetricCalibrationSettings.{field} did not come out of "
+        f"{PRESERVATION_GATE}"
+    )
+
+
+def test_a_drifted_manifest_path_is_refused_by_the_preservation_gate(tmp_path: Path) -> None:
+    _calibration_gate(
+        tmp_path,
+        "manifest_path",
+        preservation.MANIFEST_PATH,
+        "runs/preservation/absent.manifest.json",
+        "gate requires calibration",
+    )
+
+
+def test_a_drifted_pre_registration_path_is_refused_by_the_preservation_gate(
+    tmp_path: Path,
+) -> None:
+    _calibration_gate(
+        tmp_path,
+        "pre_registration_path",
+        preservation.PRE_REGISTRATION_PATH,
+        "docs/note/absent-pre-registration.md",
+        "gate requires calibration",
+    )
+
+
+def test_a_drifted_max_miss_rate_upper_bound_is_refused_by_the_preservation_gate(
+    tmp_path: Path,
+) -> None:
+    # Thirty zero-miss rows bound the miss rate near 9.5%: 0.10 loads, 0.05 is refused.
+    _calibration_gate(
+        tmp_path,
+        "max_miss_rate_upper_bound",
+        0.10,
+        0.05,
+        "upper bound exceeds",
+        calibration_manifest(bad_rows(30), route=GATE_ROUTE),
+    )
+
+
+def test_a_drifted_confidence_is_refused_by_the_preservation_gate(tmp_path: Path) -> None:
+    _calibration_gate(
+        tmp_path,
+        "confidence",
+        0.9,
+        0.95,
+        "confidence",
+        calibration_manifest(bad_rows(59), route=GATE_ROUTE, confidence=0.9),
+    )
 
 
 def test_the_preflight_profile_gates_its_schema_marker() -> None:

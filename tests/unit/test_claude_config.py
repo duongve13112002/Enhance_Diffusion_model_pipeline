@@ -107,8 +107,8 @@ def test_every_config_leaf_has_override_and_refusal(key: str) -> None:
         ("sdk_max_retries", -1),
         ("sdk_max_retries", False),
         ("sdk_max_retries", "1"),
-        ("max_attempts_per_call", 2),
-        ("max_attempts_per_call", True),
+        # Removed: the attempt count is 1 + sdk_max_retries, so a profile cannot restate it.
+        ("max_attempts_per_call", 1),
     ],
 )
 def test_one_attempt_and_an_invalid_retry_count_are_refused(key: str, value: Any) -> None:
@@ -200,7 +200,7 @@ def test_every_declared_leaf_has_a_tracked_override_row() -> None:
 
     covered = (
         set(OVERRIDES)
-        | {"enabled", "sdk_max_retries", "max_attempts_per_call", "thinking_budget_tokens"}
+        | {"enabled", "sdk_max_retries", "thinking_budget_tokens"}
         | {"approved_model_ids"}
         | {"roles.planner_primary.repair_attempts"}
         | {

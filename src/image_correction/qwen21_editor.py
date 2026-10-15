@@ -102,7 +102,14 @@ from .reference_generation import (
     build_generation_result,
 )
 from .references import EDITOR_INPUT_ROLES
-from .resources import editor_compute_bytes, exact_weellm_dtype, tf32_environment, torch_tf32_scope
+from .resources import (
+    WeeLLMRamCacheLinkError,
+    editor_compute_bytes,
+    exact_weellm_dtype,
+    tf32_environment,
+    torch_tf32_scope,
+    weellm_ram_cache_fits,
+)
 from .runtime_pins import RuntimePinError, module_is_from_distribution, verify_pinned_diffusers
 
 QWEN21_BACKEND_ID = "qwen_image_2_1"
@@ -299,7 +306,7 @@ class Qwen21BackendConfig:
             self.cache_to_ram,
             self.reference_evaluation_enabled,
         )
-        if any(type(value) is not bool for value in booleans) or self.cache_to_ram:
+        if any(type(value) is not bool for value in booleans):
             raise ValueError("Qwen runtime booleans or cache policy are invalid")
         if (
             type(self.reference_hard_limit) is not int
@@ -1520,6 +1527,22 @@ def _load_pinned_qwen21_pipeline(config: Qwen21BackendConfig) -> tuple[Any, Modu
             return streamers
 
     device = f"cuda:{config.gpu_id}"
+    try:
+        cache_fits = not config.cache_to_ram or weellm_ram_cache_fits(
+            (
+                config.official_snapshot_path,
+                config.transformer_gguf_path,
+                config.text_encoder_path,
+                config.vae_path,
+            ),
+            config.ram_budget_gb,
+        )
+    except WeeLLMRamCacheLinkError as error:
+        raise LocalEditorError(
+            "setup_required", "WeeLLM cache_to_ram refuses a linked artifact path."
+        ) from error
+    if not cache_fits:
+        raise LocalEditorError("resource_limited", "WeeLLM RAM cache exceeds weellm_ram_budget_gb.")
     with _generation_precision_scope(config, torch), torch_tf32_scope(torch, config.allow_tf32):
         wrapper = QwenImage21Builder.from_pretrained(
             config.official_snapshot_path,

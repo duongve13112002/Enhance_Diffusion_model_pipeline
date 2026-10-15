@@ -325,8 +325,11 @@ def test_generator_ids_must_match_the_grammar_and_the_registry_is_bounded() -> N
 
 
 def test_vast_only_slot_is_enabled_only_on_a_vast_host() -> None:
+    # GenerationPipelineSettings.registry_is_consistent refuses an enabled host_scope "vast"
+    # slot unless host_class is "vast" (decisions 280, 313(d)).
     raw = profile("linux-h200.yaml")
     slot = raw["generation_pipeline"]["generators"][TURBO]
+    assert slot["host_scope"] == "vast"
     # The h200 Qwen route is vLLM-Omni (no traced prompt budget), so the slot borrows FLUX.
     slot["client"] = copy.deepcopy(generator_client(raw, "flux2-klein"))
     slot["prompt_budget"] = copy.deepcopy(
@@ -336,6 +339,10 @@ def test_vast_only_slot_is_enabled_only_on_a_vast_host() -> None:
     slot["client"]["request"]["mode"] = "qualification"
     with pytest.raises(ValidationError, match="Vast-only"):
         pipeline_of(raw)
+    # A slot declared for any host loads on a local host too.
+    slot["host_scope"] = "any"
+    assert pipeline_of(raw).select_generator(TURBO)[0] == TURBO
+    slot["host_scope"] = "vast"
     raw["generation_pipeline"]["host_class"] = "vast"
     assert pipeline_of(raw).select_generator(TURBO)[0] == TURBO
     # Disabled again (mode disabled) it is allowed anywhere.
@@ -495,6 +502,43 @@ def _measured(**fields: Any) -> dict[str, Any]:
 def test_batch_block_refusals(fields: dict[str, Any], message: str) -> None:
     with pytest.raises(ValidationError, match=message):
         pipeline_of(_with_batch(**fields))
+
+
+def test_only_a_measured_status_admits_a_call_time() -> None:
+    """``GeneratorBatchSettings.measurement_binds_the_values`` gates on ``status`` (decision 369).
+
+    The runtime reads ``seconds_per_call`` (the deadline refusal); ``status`` is the gate that
+    admits it only from a live measurement and requires the record digests with it.
+    """
+
+    for fields, message in (
+        ({"status": "provisional", "seconds_per_call": 3.0}, "needs status measured"),
+        ({"status": "measured"}, "measurement_sha256 is required"),
+        ({**_measured(), "status": "provisional"}, "required exactly when status"),
+    ):
+        with pytest.raises(ValidationError, match=message):
+            pipeline_of(_with_batch(**fields))
+    batch = (
+        pipeline_of(_with_batch(**_measured(seconds_per_call=4.0))).generators["flux2-klein"].batch
+    )
+    assert batch is not None and (batch.status, batch.seconds_per_call) == ("measured", 4.0)
+
+
+def test_the_flux_batch_binding_keeps_the_bytes_of_the_guidance_mode_profile_key() -> None:
+    """Removing the single-value ``guidance_mode`` key leaves measured bindings valid.
+
+    The digest is the one the code before decision 369 computed for the dev profile's
+    ``flux2-klein`` client, when the request still carried ``guidance_mode: distilled``.
+    """
+
+    assert _dev_binding() == "fb712cb04346c997071b00613b24f26c5da484b28f1b5f0946b564f26d8963b3"
+
+
+def test_a_stale_measured_binding_sha256_is_refused_by_batch_binds_the_client() -> None:
+    """``GeneratorSettings.batch_binds_the_client`` refuses a binding of another backend."""
+
+    with pytest.raises(ValidationError, match="measure it again"):
+        pipeline_of(_with_batch(**_measured(measured_binding_sha256="b" * 64)))
 
 
 def test_batch_is_required_exactly_with_a_defined_client() -> None:

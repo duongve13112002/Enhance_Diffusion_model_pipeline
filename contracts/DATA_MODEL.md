@@ -21,8 +21,8 @@ Normalize EXIF orientation into the canonical image space, retain the original u
 | `placement_approval` | `review_required`; automatic approval needs a user-configured scope. |
 | `preservation_mode` | `semantic` (request default) or `pixel_exact`; runtime profiles declare it explicitly. These are different requirements. |
 | `require_same_size` | true in the baseline profile. |
-| `reference_asset_paste` | false. |
-| `generated_region_reinsert` | false in the baseline. |
+| `reference_asset_paste` | strict bool, default false; true is refused (pixel integrity, CLAUDE.md section 10). |
+| `generated_region_reinsert` | strict bool, default false; true is refused (pixel integrity, CLAUDE.md section 10). |
 | `max_edit_rounds` | `null` (1-100 when set): same-editor re-edit rounds for this request; `null` uses the deployment maximum `execution.max_edit_rounds`, and a larger value is refused (decision 282c). |
 | `allow_partial_result` | Must be `false` (any other value is refused); kept only for the wire shape. A partial result is never delivered as success; failed candidates may be saved as evidence. |
 | `max_reference_images` | `null` follows the selected route's declared reference capability; a set value only narrows it. An application budget, not a vendor limit. |

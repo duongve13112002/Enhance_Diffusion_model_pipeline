@@ -86,6 +86,8 @@ def policy(**overrides: Any) -> Sam3WarmPolicy:
         "worker_cpu_threads": 1,
         "shared_gpu_residency": "refuse",
         "contention_poll_seconds": None,
+        "approval_decision": "320",
+        "profile_label": "sam3-test",
         "peer_labels": (),
     }
     values.update(overrides)
@@ -452,6 +454,7 @@ def test_the_unload_is_the_default_choice_and_reports_its_residency() -> None:
         assert adapter.unloads == 1
         assert service.lifecycle_snapshot()["residency"] == {
             "mode": "unload_when_idle",
+            "approval": None,
             "warm_slots": [],
             "refusals": {},
             "evictions": {},
@@ -539,7 +542,10 @@ def _resolved(project_tmp: Path, segmentation: Any) -> Any:
 
 
 def test_the_profile_values_reach_the_service_policy(project_tmp: Path) -> None:
-    resolved = _resolved(project_tmp, _warm_settings())
+    from tests.unit.test_warm_pool_config import _pool
+
+    pool = _pool(approval_decision="320b", profile_label="ops.warm-2")
+    resolved = _resolved(project_tmp, _warm_settings(warm_pool=pool))
     warm = sam3_service_config_from_settings(resolved).warm
     assert warm is not None
     assert warm.idle_grace_seconds == 600.0
@@ -548,6 +554,22 @@ def test_the_profile_values_reach_the_service_policy(project_tmp: Path) -> None:
     assert warm.shared_gpu_residency == "allow" and warm.contention_poll_seconds == 1.0
     # No declared host service set: the peers are unknown, so a shared GPU is never warm.
     assert warm.peer_labels is None
+    # The approval the profile names is what the residency status reports (decision 369).
+    service = Sam3ManagedService(replace(config(), warm=warm), lambda _slot: FakeAdapter())
+    try:
+        assert service.lifecycle_snapshot()["residency"]["approval"] == {
+            "decision": "320b",
+            "profile_label": "ops.warm-2",
+        }
+    finally:
+        service.close()
+
+
+@pytest.mark.parametrize("field", ["approval_decision", "profile_label"])
+@pytest.mark.parametrize("value", ["", None])
+def test_a_warm_policy_without_its_approval_is_refused(field: str, value: object) -> None:
+    with pytest.raises(ValueError, match="approval"):
+        policy(**{field: value})
 
 
 def test_the_committed_choice_has_no_warm_policy(project_tmp: Path) -> None:
@@ -562,7 +584,7 @@ def test_peer_labels_come_from_the_other_members_of_the_host_service_set(
     hosts = root / "configs" / "hosts"
     hosts.mkdir(parents=True)
     (hosts / "h.yaml").write_text(
-        "schema_version: '0.1'\nhost_id: h\nlease_directory: ./.tmp/gpu-leases\nmembers:\n"
+        "schema_version: '0.1'\nlease_directory: ./.tmp/gpu-leases\nmembers:\n"
         "- {profile: ./configs/a.yaml, kind: sam3, service_id: null}\n"
         "- {profile: ./configs/b.yaml, kind: editor, service_id: sdxl}\n"
         "- {profile: ./configs/c.yaml, kind: vlm, service_id: null}\n",

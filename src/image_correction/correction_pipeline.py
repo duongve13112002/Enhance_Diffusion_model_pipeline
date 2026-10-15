@@ -53,6 +53,7 @@ from image_correction.deterministic_composite import (
     PreservationStrategyName,
     composite_source_facts,
     deterministic_composite,
+    feather_budget_refusal,
     route_output_color_refusal,
 )
 from image_correction.edit_compiler import CompiledEditorInstruction, compile_edit_instruction
@@ -2131,6 +2132,10 @@ class CorrectionPipeline:
             return status, refusal.code.value
         if support.support_pixels == 0:
             return PipelineStatus.NO_OP, CompositeCode.SUPPORT_MASK_EMPTY.value
+        width, height = source.size
+        budget_refusal = feather_budget_refusal(self._preservation, width * height)
+        if budget_refusal is not None:
+            return PipelineStatus.UNSUPPORTED, budget_refusal.value
         # A certain colour mismatch is refused before the editor call (and cost) instead
         # of after it; the post-call comparison of the actual candidate still runs.
         color_refusal = route_output_color_refusal(self._preservation, source.color)
