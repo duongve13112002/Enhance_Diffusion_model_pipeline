@@ -65,7 +65,12 @@ from image_correction.knowledge_contracts import (
     knowledge_payload_sha256,
 )
 from image_correction.knowledge_index import _FACETS_BY_GATE, KnowledgeCandidateEvidence
-from image_correction.knowledge_text_projection import TextProjection
+from image_correction.knowledge_text_projection import (
+    LexicalColumn,
+    LexicalForm,
+    TextProjection,
+    validate_lexical_column_weights,
+)
 from image_correction.knowledge_unicode import is_default_ignorable, letter_script_family
 from image_correction.reference_retrieval import RetrievalRecord, ScoredRetrievalRecord
 from image_correction.references import (
@@ -84,6 +89,13 @@ from image_correction.references import (
     RightsPolicy,
     evaluate_reference_binding,
 )
+from image_correction.rights_classes import (
+    RightsClassUse,
+    RightsClassUses,
+    canonical_rights_class_uses,
+    license_class_permits,
+    parse_rights_class_uses,
+)
 
 # Protocol-bound identifiers. A change to any of them is a contract change, and the
 # text-form, normalization, facet and multiplicity ids are part of the threshold digest
@@ -93,7 +105,8 @@ AUTO_BUNDLE_REQUEST_VERSION: Literal["auto-bundle-request-v1"] = "auto-bundle-re
 # holder and the attribution duties. A v2 peer cannot parse a v3 bundle and the reverse
 # (``extra="forbid"``), so the version names the schema and a mismatch is refused precisely.
 AUTO_BUNDLE_CONTRACT_VERSION: Literal["auto_reference_bundle_v3"] = "auto_reference_bundle_v3"
-AUTO_THRESHOLD_SET_VERSION: Literal["auto-threshold-set-v3"] = "auto-threshold-set-v3"
+# v4 (R3-KB-IMPORT): binds the lexical form, its column weights and the rights-class use map.
+AUTO_THRESHOLD_SET_VERSION: Literal["auto-threshold-set-v4"] = "auto-threshold-set-v4"
 # v3 (R3-FIX-282-B P3-c): casefolding keeps the Greek final sigma, so the embedded query
 # is a standard spelling ("χωρίς", not "χωρίσ"); a v2 peer is refused by the literal.
 QUERY_NORMALIZATION: Literal["nfc-blank-space-drop-ignorable-casefold-final-sigma-v3"] = (
@@ -142,6 +155,7 @@ DropReason = Literal[
     "dropped_media_type",
     "dropped_rights_expiring",
     "dropped_cloud_rights",
+    "dropped_rights_class",
     "dropped_gate_failed",
     "dropped_gate_unknown",
     "dropped_blob_too_large",
@@ -213,6 +227,8 @@ class AutoSelectionPolicy:
     destination: AutoDestination
     require_cloud_retention: bool
     allowed_media_types: frozenset[str]
+    # The profile's ``knowledge.index.rights_class_uses`` (validated there).
+    rights_class_uses: RightsClassUses
 
     def __post_init__(self) -> None:
         if not math.isfinite(self.min_dense_cosine) or not -1.0 <= self.min_dense_cosine <= 1.0:
@@ -230,7 +246,7 @@ class AutoSelectionPolicy:
 class AutoThresholdSet(_AutoModel):
     """Every value that changes which candidates a keyword selects."""
 
-    version: Literal["auto-threshold-set-v3"]
+    version: Literal["auto-threshold-set-v4"]
     min_dense_cosine: StrictFloat = Field(ge=-1.0, le=1.0)
     per_keyword_max_references: StrictInt = Field(ge=1, le=16)
     candidate_window: StrictInt = Field(ge=1, le=10_000)
@@ -246,10 +262,22 @@ class AutoThresholdSet(_AutoModel):
     dimensions: StrictInt = Field(ge=1, le=65_536)
     embedding_identity: EmbeddingRunIdentity
     record_text_form: TextProjection
+    lexical_form: LexicalForm
+    lexical_column_weights: dict[LexicalColumn, StrictFloat]
+    # Canonical form: class names sorted, each use list sorted and unique.
+    rights_class_uses: dict[str, tuple[str, ...]]
     query_normalization: Literal["nfc-blank-space-drop-ignorable-casefold-final-sigma-v3"]
     unicode_version: str = Field(pattern=r"^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$")
     facet_policy: Literal["stated-must-match-unstated-unconstrained-v1"]
     multiplicity_policy: Literal["same-identity-or-top1-v2"]
+
+    @field_validator("rights_class_uses", mode="before")
+    @classmethod
+    def canonical_class_uses(cls, value: object) -> object:
+        return canonical_rights_class_uses(parse_rights_class_uses(value))
+
+    def class_uses(self) -> RightsClassUses:
+        return parse_rights_class_uses(self.rights_class_uses)
 
     @field_validator("allowed_media_types")
     @classmethod
@@ -271,6 +299,7 @@ class AutoThresholdSet(_AutoModel):
             identity.dimensions,
         ):
             raise ValueError("threshold and embedding run identities disagree")
+        validate_lexical_column_weights(self.lexical_form, self.lexical_column_weights)
         if not all(
             math.isfinite(item)
             for item in (self.min_dense_cosine, self.lexical_weight, self.dense_weight)
@@ -725,8 +754,30 @@ def _gate_candidate(
             (pool_rank, _drop(item, "dropped_cloud_rights", ("cloud_rights_not_granted",)))
         )
         return None
+    # Every kept entry reaches the destination's verifier, so its rights class must permit
+    # that VLM use; a class absent from the profile map permits nothing.
+    vlm_use = destination_vlm_use(policy.destination)
+    if not license_class_permits(
+        record.rights_policy.license_id, vlm_use, policy.rights_class_uses
+    ):
+        drops.append(
+            (
+                pool_rank,
+                _drop(item, "dropped_rights_class", (f"rights_class_use_not_granted:{vlm_use}",)),
+            )
+        )
+        return None
     accepted = _evaluate_candidate(
-        keyword, item, asset, record_evidence, stated, evaluated_at, pool_rank
+        keyword,
+        item,
+        asset,
+        record_evidence,
+        stated,
+        evaluated_at,
+        pool_rank,
+        editor_class_permitted=editor_class_permits(
+            record.rights_policy.license_id, policy.destination, policy.rights_class_uses
+        ),
     )
     if accepted.binding.decision is BindingDecision.REJECTED:
         drops.append((pool_rank, _drop(item, "dropped_gate_failed", accepted.binding.reason_codes)))
@@ -840,6 +891,27 @@ def rights_valid_after(policy: RightsPolicy, instant: datetime) -> bool:
     return expires_at > instant
 
 
+def destination_vlm_use(destination: AutoDestination) -> RightsClassUse:
+    """The rights-class use of the verifier a bundle of ``destination`` is sent to."""
+
+    return RightsClassUse.CLOUD_VLM if destination == "cloud" else RightsClassUse.LOCAL_VLM
+
+
+def editor_class_permits(
+    license_id: str | None, destination: AutoDestination, uses: RightsClassUses
+) -> bool:
+    """Whether the rights class lets an entry reach the editor of ``destination``.
+
+    A cloud editor (for example Gemini) needs ``cloud_editor_reference`` besides
+    ``editor_reference``, so permitting the cloud verifier never grants the cloud editor.
+    """
+
+    needed = [RightsClassUse.EDITOR_REFERENCE]
+    if destination == "cloud":
+        needed.append(RightsClassUse.CLOUD_EDITOR_REFERENCE)
+    return all(license_class_permits(license_id, use, uses) for use in needed)
+
+
 def may_send_to_cloud(policy: RightsPolicy, *, require_retention: bool) -> bool:
     """Whether ``policy`` grants cloud transfer, with retention when the profile needs it."""
 
@@ -853,6 +925,8 @@ def derive_auto_projections(
 ) -> tuple[tuple[AutoProjectionEntry, ...], tuple[AutoProjectionEntry, ...]]:
     """Editor: editor-input roles with editor rights, one per blob per keyword.
 
+    An entry reaches the editor only if its candidate requested the editor right, which
+    selection does only when the entry's rights class permits the destination's editor.
     Verifier: every kept entry, including negative and verification-only roles.
     """
 
@@ -876,6 +950,7 @@ def derive_auto_projections(
             if (
                 entry.binding.reference_role in EDITOR_INPUT_ROLES
                 and RightsAction.USE_AS_EDITOR_INPUT in entry.rights.granted_actions
+                and RightsAction.USE_AS_EDITOR_INPUT in entry.candidate.required_rights_actions
                 and entry.blob.blob_id not in editor_blobs
             ):
                 editor_blobs.add(entry.blob.blob_id)
@@ -943,6 +1018,8 @@ def _evaluate_candidate(
     stated: Mapping[str, str],
     evaluated_at: datetime,
     pool_rank: int,
+    *,
+    editor_class_permitted: bool,
 ) -> _Accepted:
     record = item.record
     matched: list[str] = []
@@ -988,10 +1065,12 @@ def _evaluate_candidate(
     )
     # An entry that can reach the editor requests exactly the transfers its own policy
     # allows (never more), plus the editor right it already holds; any other entry
-    # requests no transfer and needs only the index right (decision D9).
+    # requests no transfer and needs only the index right (decision D9). A rights class that
+    # does not permit the destination's editor keeps the entry verifier-only.
     transfer_policy = record.candidate.transfer_policy
     editor_capable = (
-        record.candidate.reference_role in EDITOR_INPUT_ROLES
+        editor_class_permitted
+        and record.candidate.reference_role in EDITOR_INPUT_ROLES
         and policy.decision_for(RightsAction.USE_AS_EDITOR_INPUT) is RightsDecision.GRANTED
     )
     requested_transfers = (
@@ -1140,6 +1219,8 @@ def _entry(accepted: _Accepted, blob: AutoBundleBlob, rank: int) -> AutoBundleEn
 
 def _validate_resolution(bundle: AutoReferenceBundle, keyword: AutoKeywordResolution) -> None:
     threshold = bundle.threshold_set
+    class_uses = threshold.class_uses()
+    vlm_use = destination_vlm_use(bundle.destination)
     if (keyword.status == "matched") != bool(keyword.entries):
         raise ValueError("keyword status does not match its entries")
     if len(keyword.entries) > threshold.per_keyword_max_references:
@@ -1191,6 +1272,12 @@ def _validate_resolution(bundle: AutoReferenceBundle, keyword: AutoKeywordResolu
             )
         ):
             raise ValueError("a cloud bundle entry lacks cloud transfer rights")
+        if not license_class_permits(entry.rights.license_id, vlm_use, class_uses):
+            raise ValueError("a bundle entry's rights class does not permit its verifier")
+        if RightsAction.USE_AS_EDITOR_INPUT in entry.candidate.required_rights_actions and (
+            not editor_class_permits(entry.rights.license_id, bundle.destination, class_uses)
+        ):
+            raise ValueError("a bundle entry's rights class does not permit its editor")
 
 
 def _normalize_once(value: str, field: Literal["keyword", "facet"]) -> str:
@@ -1291,6 +1378,8 @@ __all__ = [
     "blob_ids_of",
     "build_auto_reference_bundle",
     "derive_auto_projections",
+    "destination_vlm_use",
+    "editor_class_permits",
     "letter_script_families",
     "may_send_to_cloud",
     "normalize_auto_bundle_request",

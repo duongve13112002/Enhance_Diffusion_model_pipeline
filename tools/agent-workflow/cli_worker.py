@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import datetime as dt
+import importlib.util
 import json
 import os
 import re
@@ -78,10 +79,6 @@ SETTINGS = {
             "Grep(**/.secrets/**)",
             "Glob(**/.secrets/**)",
             f"Read({permission_path(ROOT)}/.secrets/**)",
-            "Bash(git commit:*)",
-            "Bash(git push:*)",
-            "PowerShell(git commit*)",
-            "PowerShell(git push*)",
             # Read-only research connectors only: no Drive, no document writes, no HF filesystem or Spaces.
             "mcp__claude_ai_Google_Drive",
             "mcp__claude_ai_Claude_Docs__create",
@@ -104,6 +101,21 @@ SETTINGS = {
 }
 
 
+# Prefix git denies for workers without the tool guard (started before it existed, or `--tool-guard off`); they are not a
+# boundary (`git -C . commit` passes), which hooks/tool_guard.py's argv allowlist replaces.
+LEGACY_GIT_DENIES = [
+    "Bash(git commit:*)",
+    "Bash(git push:*)",
+    "PowerShell(git commit*)",
+    "PowerShell(git push*)",
+]
+LEGACY_SETTINGS = {
+    "permissions": {
+        **SETTINGS["permissions"],
+        "deny": [*SETTINGS["permissions"]["deny"], *LEGACY_GIT_DENIES],
+    }
+}
+GIT_GUARD_MODES = ("readonly", "merge")
 HOOKS = Path(__file__).resolve().parent / "hooks"
 MCP_MODES = ("default", "minimal")
 # Advisor aliases accepted by `claude --advisor`; the CLI itself rejects a pairing the main model does not allow.
@@ -144,6 +156,31 @@ def validate_ctx_nudge(text: str) -> str:
     return ",".join(str(v) for v in values)
 
 
+def guard_config() -> dict[str, Any]:
+    """The validated hooks/guard_config.py configuration (the same file the guard hooks read)."""
+    spec = importlib.util.spec_from_file_location("guard_config", HOOKS / "guard_config.py")
+    if spec is None or spec.loader is None:
+        raise SystemExit(f"cannot load {HOOKS / 'guard_config.py'}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    try:
+        return module.load()  # type: ignore[no-any-return]
+    except module.ConfigError as exc:
+        raise SystemExit(f"guard config: {exc}") from None
+
+
+def validate_task_file(text: str | None) -> str | None:
+    """`--task-file`: an existing .md file inside the project root (the PreCompact progress block goes there)."""
+    if not text:
+        return None
+    path = Path(text).resolve()
+    if not path.is_relative_to(ROOT) or path.suffix.lower() != ".md" or not path.is_file():
+        raise SystemExit(
+            f"--task-file must be an existing .md file inside the project root: {text!r}"
+        )
+    return path.as_posix()
+
+
 def validate_autocompact_window(text: str) -> int | None:
     """`off` (None: Claude Code's own window applies) or an integer token count inside the documented range."""
     if text.strip().lower() in ("off", "none", ""):
@@ -161,29 +198,57 @@ def validate_autocompact_window(text: str) -> int | None:
     return value
 
 
+def _hook(py: str, script: str, *args: str) -> dict[str, Any]:
+    return {
+        "type": "command",
+        "command": py,
+        "args": ["-B", "-I", (HOOKS / script).as_posix(), *args],
+        "timeout": 30,
+    }
+
+
 def hook_settings(cfg: dict[str, Any]) -> dict[str, Any]:
-    """Optional hooks block for workers started with guards (absent for workers started before the guards existed)."""
+    """Optional hooks block for workers started with guards (absent for workers started before the guards existed).
+    Without the tool guard (older workers, `--tool-guard off`) the prefix git denies stay as the fallback."""
     wants_nudge = cfg.get("ctx_nudge", "off") != "off" or cfg.get("loop_window", 0) > 0
-    if not cfg.get("process_guard") and not wants_nudge:
-        return SETTINGS
+    tool_guard = bool(cfg.get("tool_guard"))
+    settings = SETTINGS if tool_guard else LEGACY_SETTINGS
+    if (
+        not cfg.get("process_guard")
+        and not wants_nudge
+        and not tool_guard
+        and not cfg.get("task_file")
+    ):
+        return settings
     py = venv_python()
     hooks: dict[str, Any] = {}
     if cfg.get("process_guard"):
         hooks["PreToolUse"] = [
+            {"matcher": "Bash|PowerShell", "hooks": [_hook(py, "process_guard.py")]}
+        ]
+    if tool_guard:
+        merge = cfg.get("git_guard") == "merge"
+        guard_args = (
+            ["--git-mode", "worker-merge", "--worktree", str(cfg["cwd"])]
+            if merge
+            else ["--git-mode", "worker"]
+        )
+        hooks.setdefault("PreToolUse", []).append(
             {
-                "matcher": "Bash|PowerShell",
-                "hooks": [
-                    {
-                        "type": "command",
-                        "command": py,
-                        "args": ["-B", "-I", (HOOKS / "process_guard.py").as_posix()],
-                        "timeout": 30,
-                    }
-                ],
+                "matcher": "Bash|PowerShell|Monitor",
+                "hooks": [_hook(py, "tool_guard.py", *guard_args)],
             }
+        )
+        hooks["PostToolUse"] = [{"matcher": "*", "hooks": [_hook(py, "tool_monitor.py")]}]
+        hooks["PostToolUseFailure"] = [{"matcher": "*", "hooks": [_hook(py, "tool_monitor.py")]}]
+        hooks["SessionStart"] = [{"hooks": [_hook(py, "tool_health.py", "session-start")]}]
+    if cfg.get("task_file"):
+        hooks["PreCompact"] = [
+            {"hooks": [_hook(py, "worker_progress.py", "--task-file", str(cfg["task_file"]))]}
         ]
     if wants_nudge:
-        hooks["PostToolUse"] = [
+        hooks.setdefault("PostToolUse", []).insert(
+            0,
             {
                 "matcher": "*",
                 "hooks": [
@@ -207,9 +272,9 @@ def hook_settings(cfg: dict[str, Any]) -> dict[str, Any]:
                         ],
                     }
                 ],
-            }
-        ]
-    return {**SETTINGS, "hooks": hooks} if hooks else SETTINGS
+            },
+        )
+    return {**settings, "hooks": hooks} if hooks else settings
 
 
 def now() -> str:
@@ -416,6 +481,7 @@ def build_command(worker: dict[str, Any], message: str, resume: bool) -> list[st
                 {
                     **(worker.get("hooks") or {}),
                     "autocompact_window": worker.get("autocompact_window"),
+                    "cwd": worker.get("cwd"),
                 }
             )
         ),
@@ -757,6 +823,26 @@ def main() -> int:
         help="block process stops by name/pattern (footer rule 12); default on",
     )
     s.add_argument(
+        "--tool-guard",
+        choices=["on", "off"],
+        default="on",
+        help=(
+            "shell guards (hooks/tool_guard.py: shell writes, git, inline code, pytest slot) plus tool_monitor and "
+            "the Bash probe; off restores the prefix git denies; default on"
+        ),
+    )
+    s.add_argument(
+        "--git-guard",
+        choices=GIT_GUARD_MODES,
+        default="readonly",
+        help="readonly: read-only git; merge: also `git merge --no-commit --no-ff` and `git add` in --cwd (a worktree "
+        "under .tmp/worktrees/); default %(default)s",
+    )
+    s.add_argument(
+        "--task-file",
+        help="the worker's task file (.md inside the root): its PreCompact hook writes an AUTO PROGRESS block there",
+    )
+    s.add_argument(
         "--ctx-nudge",
         default=DEFAULT_CTX_NUDGE,
         help="context-size nudge thresholds in tokens, comma separated, or 'off'; default %(default)s",
@@ -872,6 +958,15 @@ def main() -> int:
             cwd = Path(a.cwd).resolve()
             if not cwd.is_relative_to(ROOT):
                 raise SystemExit("cwd must be inside the project root")
+            task_file = validate_task_file(a.task_file)
+            if a.git_guard == "merge":
+                if a.tool_guard != "on":
+                    raise SystemExit("--git-guard merge needs --tool-guard on")
+                worktrees = (ROOT / guard_config()["git_guard"]["worktrees_dir"]).resolve()
+                if not cwd.is_relative_to(worktrees) or cwd == worktrees:
+                    raise SystemExit(
+                        f"--git-guard merge needs --cwd inside a worktree under {worktrees}"
+                    )
             data[a.name] = {
                 "session_id": str(uuid.uuid4()),
                 "model": a.model,
@@ -886,6 +981,9 @@ def main() -> int:
                     "process_guard": a.process_guard == "on",
                     "ctx_nudge": validate_ctx_nudge(a.ctx_nudge),
                     "loop_window": max(0, a.loop_warning),
+                    "tool_guard": a.tool_guard == "on",
+                    "git_guard": a.git_guard,
+                    "task_file": task_file,
                 },
             }
             window = validate_autocompact_window(a.autocompact_window)

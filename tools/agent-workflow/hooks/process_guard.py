@@ -16,6 +16,7 @@ processes from inside an interpreter (`python -c "os.kill(...)"`) is not inspect
 from __future__ import annotations
 
 import datetime as dt
+import functools
 import json
 import os
 import re
@@ -75,7 +76,16 @@ WRAPPERS = {
     "%",
     "foreach",
     "where-object",
+    "source",
+    "busybox",  # `busybox sh -c ...`, `busybox rm f`: the applet is the command
+    "parallel",  # GNU parallel runs its command with arguments from `:::` or stdin, like xargs
 }
+# Wrappers that run the command in their own arguments; their options may take a separate value (`sudo -u root`,
+# `env -u NAME`, `timeout -s KILL`), so the word after an option may be its value, not the command (review N7).
+ARGV_WRAPPERS = {"sudo", "env", "nohup", "nice", "ionice", "stdbuf", "timeout", "time", "exec"}
+ARGV_WRAPPERS |= {"command", "builtin", "busybox", "wsl", "parallel"}
+# xargs options whose value is the next word (xargs(1), GNU findutils 4.9); the command follows the value.
+XARGS_VALUE_OPTS = {"-I", "-d", "-E", "-a", "-L", "-n", "-P", "-s"}
 SHELLS = {
     "powershell": "ps",
     "pwsh": "ps",
@@ -83,8 +93,16 @@ SHELLS = {
     "sh": "bash",
     "zsh": "bash",
     "dash": "bash",
+    "ksh": "bash",
+    "mksh": "bash",
+    "ash": "bash",
     "cmd": "cmd",
 }
+# A shell launcher's arguments are all scanned as inner command text (`_launcher_texts`); more than this many are
+# not split (parser-bound) and fail closed.
+MAX_LAUNCHER_ARGS = 64
+# A value glued to an option of any spelling: `-opt:value`, `--opt=value`, `/opt:value`, `//opt=value`.
+GLUED_OPTION_VALUE = re.compile(r"^(?:-{1,2}|/{1,2})[A-Za-z][\w-]*[:=](.+)$", re.S)
 SHELL_C_OPTS = {"-c", "-command", "-commandwithargs", "/c", "/k", "/r", "-lc", "-ec", "-cwa"}
 ENCODED_OPTS = {"-e", "-ec", "-enc", "-encodedcommand"}
 # PowerShell accepts any unambiguous prefix of a parameter name (about_PowerShell_exe); aliases are explicit.
@@ -92,7 +110,16 @@ PS_COMMAND_NAMES = ("-command", "-commandwithargs")
 PS_COMMAND_ALIASES = {"-cwa", "-ec"}
 PS_ENCODED_NAMES = ("-encodedcommand",)
 PS_ENCODED_ALIASES = {"-ec"}
-CMD_COMMAND_OPT = re.compile(r"^/[ckr]", re.I)  # cmd takes the text glued to /c as the command
+# cmd takes the text glued to /c as the command; Git Bash passes `//c` to cmd as `/c`.
+CMD_COMMAND_OPT = re.compile(r"^//?[ckr]", re.I)
+PS_FILE_NAMES = ("-file",)
+# powershell.exe / pwsh options that take a value (about_PowerShell_exe, about_Pwsh); a positional argument after
+# the options is the command text.
+PS_EXE_VALUE_OPTS = (
+    *("-executionpolicy", "-inputformat", "-outputformat", "-windowstyle", "-configurationname"),
+    *("-psconsolefile", "-version", "-workingdirectory", "-settingsfile", "-custompipename"),
+    *("-encodedarguments", "-configurationfile"),
+)
 PS_SWITCHES = {"-force", "-passthru", "-confirm", "-whatif", "-verbose", "-debug"}
 PS_VALUE_OPTS = {
     "-erroraction": {"silentlycontinue", "stop", "continue", "ignore", "inquire", "suspend"}
@@ -249,8 +276,10 @@ SED_EXECUTES = (
     re.compile(r"(^|[;{}\n])\s*[\d$,]*\s*[ew]\b"),  # the `e` and `w` commands
     re.compile(r"s(.).*?\1.*?\1[A-Za-z0-9]*[ew]"),  # the `e` and `w` flags of `s`
 )
-REDIRECT = re.compile(r"^(\*|\d)*[<>]{1,2}&?\S*$")
-BARE_REDIRECT = re.compile(r"^(\*|\d)*[<>]{1,2}$")
+# A redirection word: optional stream prefix (`2`, `*`, `&`), the operator, an optional `|` (bash `>|`), then
+# `&` + stream (a stream copy, not a file) or the target glued to the operator (`>out`, `>"my file"`).
+REDIRECT = re.compile(r"^(?P<fd>[*\d&]*)(?P<op>[<>]{1,2})(?P<clobber>\|?)(?P<rest>.*)$", re.S)
+REDIRECT_PREFIX = re.compile(r"^[*\d&]*[<>]{0,2}$")  # text that a following `<`/`>` extends
 
 
 class Word(str):
@@ -271,6 +300,11 @@ class Heredoc:
         self.delim, self.strip_tabs, self.expand, self.body = delim, strip_tabs, expand, ""
 
 
+class Redirect(NamedTuple):
+    op: str  # `<`, `>` or `>>`
+    target: Word | None  # None: a stream copy (`2>&1`) or an operator without a target
+
+
 class Segment(NamedTuple):
     words: list[Word]
     piped: bool
@@ -279,6 +313,9 @@ class Segment(NamedTuple):
         str
     ]  # `$(...)` and backtick text inside double-quoted strings (they execute)
     here_strings: list[str]  # operands of `<<<`
+    redirects: list[Redirect]  # file redirections, removed from `words`
+    assigned: bool  # PowerShell: the segment was the right-hand side of an assignment (`$x = Get-Content f`)
+    after: str  # the separator before the segment ("" at the start, "(", "|", ";", "&", "{", "}", ")", newline)
 
 
 class Parsed(NamedTuple):
@@ -303,13 +340,26 @@ def _substitutions(raw: str, shell: str) -> list[str]:
             out.append(raw[i + 2 : j - 1] if depth == 0 else raw[i + 2 :])
             i = j
         elif shell == "bash" and c == "`":
-            end = raw.find("`", i + 1)
-            end = n if end < 0 else end
-            out.append(raw[i + 1 : end])
+            body, end = _backtick_body(raw, i)
+            out.append(body)
             i = end + 1
         else:
             i += 1
     return out
+
+
+# Inside backticks a backslash quotes only `$`, a backtick or a backslash (bash(1), Command Substitution).
+BACKTICK_ESCAPE = re.compile(r"\\([$`\\])")
+
+
+def _backtick_body(text: str, i: int) -> tuple[str, int]:
+    """The command text of the backtick substitution opening at text[i], un-escaped so a nested substitution
+    (`` `echo \\`rm f\\`` ``) parses, and the index of its closing backtick (len(text) when unterminated)."""
+    j = i + 1
+    while j < len(text) and text[j] != "`":
+        j += 2 if text[j] == "\\" else 1
+    j = min(j, len(text))
+    return BACKTICK_ESCAPE.sub(r"\1", text[i + 1 : j]), j
 
 
 def _read_delimiter(text: str, j: int) -> tuple[str, bool, int]:
@@ -384,6 +434,7 @@ def _parse(text: str, shell: str, executed: bool = False) -> Parsed:
         bool
     ] = []  # open parentheses; True inside bash `((`, where `<<` is a shift, not a heredoc
     escape = {"bash": "\\", "ps": "`"}.get(shell)
+    after = ""  # separator before the segment being built
 
     def end_word() -> None:
         nonlocal cur, cur_quoted, cur_plain, in_word
@@ -391,19 +442,35 @@ def _parse(text: str, shell: str, executed: bool = False) -> Parsed:
             words.append(Word("".join(cur), cur_quoted, cur_quoted and not cur_plain))
         cur, cur_quoted, cur_plain, in_word = [], False, False, False
 
-    def end_segment(pipe: bool) -> None:
-        nonlocal words, piped, seg_heredocs, seg_subs, seg_regions
+    def end_segment(pipe: bool, sep: str) -> None:
+        nonlocal words, piped, seg_heredocs, seg_subs, seg_regions, after
         end_word()
         if words or seg_heredocs or seg_subs:
-            stripped, here_strings = _strip_redirects(words)
+            stripped, here_strings, redirects = _strip_redirects(words)
+            assigned = False
             if shell == "ps":
-                stripped = _strip_assignments(stripped)
-            segments.append(Segment(stripped, piped, seg_heredocs, seg_subs, here_strings))
+                unassigned = _strip_assignments(stripped)
+                assigned = unassigned is not stripped
+                stripped = unassigned
+            segments.append(
+                Segment(
+                    stripped,
+                    piped,
+                    seg_heredocs,
+                    seg_subs,
+                    here_strings,
+                    redirects,
+                    assigned,
+                    after,
+                )
+            )
             if _is_data_segment(stripped):
                 blank.extend(seg_regions)
             words, piped, seg_heredocs, seg_subs, seg_regions = [], pipe, [], [], []
+            after = sep
         else:
             piped = piped or pipe
+            after = sep if sep not in ("&", "|") or after in ("", "\n") else after
 
     i, n = 0, len(text)
     while i < n:
@@ -458,14 +525,14 @@ def _parse(text: str, shell: str, executed: bool = False) -> Parsed:
                         break
                     nl = text.find("\n", pos)
                     pos = n if nl < 0 else nl + 1
-                after = min(n, end + 2)
+                close = min(n, end + 2)
                 body = text[body_start:end]
                 cur.append(body)
                 cur_quoted = in_word = True
-                seg_regions.append((i, after))
+                seg_regions.append((i, close))
                 if quote == '"':
                     seg_subs += _substitutions(body, "ps")
-                i = after
+                i = close
                 continue
         if shell == "bash" and text.startswith("<<<", i):
             end_word()
@@ -504,11 +571,42 @@ def _parse(text: str, shell: str, executed: bool = False) -> Parsed:
             cur_plain = in_word = True
             i += 2
             continue
+        if shell == "bash" and c == "`":
+            # Unquoted command substitution: its text runs (like `$(...)`); the word keeps it, so a backtick in
+            # command position is a computed command name.
+            body, j = _backtick_body(text, i)
+            seg_subs.append(body)
+            cur.append(text[i : j + 1])
+            cur_plain = in_word = True
+            i = j + 1
+            continue
+        if (
+            shell == "bash"
+            and c in "{}"
+            and (in_word or not (i + 1 == n or text[i + 1].isspace() or text[i + 1] in ";|&)"))
+        ):
+            # `{` and `}` are bash reserved words only on their own; `{}` (find/xargs placeholder), `{a,b}` and
+            # `${x}` are word text.
+            cur.append(c)
+            cur_plain = in_word = True
+            i += 1
+            continue
         if c.isspace() and c != "\n":
             end_word()
         elif c == "&" and ((i > 0 and text[i - 1] in "<>") or (i + 1 < n and text[i + 1] == ">")):
+            if text[i - 1 : i] not in ("<", ">") and not REDIRECT_PREFIX.match("".join(cur)):
+                end_word()  # `cmd&>out`: the operator starts a new word
             cur.append(c)
             cur_plain = in_word = True
+        elif c in "<>" and not any(arith):
+            # An unquoted `<`/`>` is an operator, not part of the word before it (`echo hi>out`), except after a
+            # stream prefix (`2>`, `*>`, `&>`) or another operator character (`>>`).
+            if not REDIRECT_PREFIX.match("".join(cur)):
+                end_word()
+            cur.append(c)
+            cur_plain = in_word = True
+        elif c == "|" and shell == "bash" and "".join(cur) in (">", "1>", "2>"):
+            cur.append(c)  # bash `>|out` (write even with noclobber), not a pipe
         elif c in SEPARATORS:
             if shell == "bash" and c == "(":
                 arith.append(
@@ -519,7 +617,7 @@ def _parse(text: str, shell: str, executed: bool = False) -> Parsed:
             is_pipe = c == "|" and not (i + 1 < n and text[i + 1] == "|")
             if c == "|" and not is_pipe:
                 i += 1
-            end_segment(is_pipe)
+            end_segment(is_pipe, c)
             if c == "\n" and pending:
                 pos = i + 1
                 for heredoc in pending:
@@ -535,22 +633,28 @@ def _parse(text: str, shell: str, executed: bool = False) -> Parsed:
             cur.append(c)
             cur_plain = in_word = True
         i += 1
-    end_segment(False)
+    end_segment(False, "")
     return Parsed(segments, _mask(text, blank))
 
 
-def _strip_redirects(words: list[Word]) -> tuple[list[Word], list[str]]:
+def _strip_redirects(words: list[Word]) -> tuple[list[Word], list[str], list[Redirect]]:
+    """Remove redirections from a segment's words; return the words, `<<<` operands and file redirections."""
     out: list[Word] = []
     here_strings: list[str] = []
-    skip = False
+    redirects: list[Redirect] = []
+    pending: str | None = None  # operator of a bare redirection whose target is the next word
+    # bash `>& word`: a stream copy when the word is a number or `-`, else a file
+    pending_dup = False
     take = False  # the next word is the operand of a bare `<<<`
     for w in words:
         if take:
             here_strings.append(str(w))
             take = False
             continue
-        if skip:
-            skip = False
+        if pending is not None:
+            dup = pending_dup and (str(w).isdigit() or str(w) == "-")
+            redirects.append(Redirect(pending, None if dup else w))
+            pending, pending_dup = None, False
             continue
         if str(w).startswith("<<<") and (not w.quoted or len(w) > 3):
             if len(w) > 3:
@@ -558,29 +662,53 @@ def _strip_redirects(words: list[Word]) -> tuple[list[Word], list[str]]:
             else:
                 take = True
             continue
-        if not w.quoted and REDIRECT.match(w):
-            skip = bool(BARE_REDIRECT.match(w))
+        match = None if w.literal else REDIRECT.match(w)
+        if match:
+            op, rest = match["op"], match["rest"]
+            if rest.startswith("&") and (rest[1:].isdigit() or rest[1:] == "-"):
+                redirects.append(Redirect(op, None))  # stream copy or close: `2>&1`, `>&-`
+            elif rest == "&":
+                pending, pending_dup = op, True
+            elif rest:
+                rest = rest[1:] if rest.startswith("&") else rest  # bash `>&file`: both streams
+                redirects.append(Redirect(op, Word(rest, w.quoted, False)))
+            else:
+                pending = op
             continue
         out.append(w)
-    return out, here_strings
+    if pending is not None:  # `>(cmd)` process substitution or a dangling operator
+        redirects.append(Redirect(pending, None))
+    return out, here_strings, redirects
 
 
 def _command_head(words: list[Word]) -> tuple[int | None, bool]:
     """Index of the command word after assignments and wrappers, and whether a wrapper was seen."""
     i = 0
     seen_wrapper = False
+    wrapper = ""
     while i < len(words):
         w = str(words[i])
         if re.match(r"^\w+=", w) and not words[i].quoted:
             i += 1
         elif _head(w) in WRAPPERS and not (words[i].quoted and " " in w):
             seen_wrapper = True
+            wrapper = _head(w)
             i += 1
         elif seen_wrapper and (w.startswith("-") or w.isdigit()):
             i += 1  # option or count of the wrapper, e.g. `xargs -r kill`, `timeout 5 kill`
+            if wrapper == "xargs" and w in XARGS_VALUE_OPTS and i < len(words):
+                i += 1  # its value: `xargs -I {} rm {}`
         else:
             break
     return (i if i < len(words) else None), seen_wrapper
+
+
+def _wrapper_option(before_head: list[Word]) -> bool:
+    """An argv wrapper with an option before the head (`sudo -u root pkill x`): the head may be the option's value."""
+    names = {_head(w) for w in before_head}
+    return bool(names & ARGV_WRAPPERS) and any(
+        str(w).startswith("-") and not w.quoted for w in before_head
+    )
 
 
 def _strip_assignments(words: list[Word]) -> list[Word]:
@@ -628,9 +756,12 @@ def _is_data_segment(words: list[Word]) -> bool:
     return name in DATA_HEADS or bool(DATA_HEAD_PATTERN.fullmatch(name))
 
 
+# Windows runs a program named without its PATHEXT suffix (`git.cmd`, `taskkill.com`): the head drops any of them.
+EXE_SUFFIX = re.compile(r"\.(?:exe|com|bat|cmd)$", re.I)
+
+
 def _head(word: str) -> str:
-    base = re.split(r"[\\/]", word)[-1].lower()
-    return base[:-4] if base.endswith(".exe") else base
+    return EXE_SUFFIX.sub("", re.split(r"[\\/]", word)[-1].lower())
 
 
 def _is_numeric_list(word: str) -> bool:
@@ -772,19 +903,58 @@ def _decode_encoded(args: list[str], ps: bool) -> str | None:
 
 
 def _inner_command(args: list[str], shell_kind: str) -> str | None:
-    """Return the command text a shell invocation executes via its -c, -Command or /c option, if any."""
-    for k, a in enumerate(args):
+    """Return the command text a shell invocation executes: cmd `/c` (Git Bash spells it `//c`), PowerShell
+    `-Command` or its first positional argument (powershell.exe reads that as the command), bash `-c` and short
+    clusters holding `c` (`-xc`, `-lic`)."""
+    k = 0
+    while k < len(args):
+        a = args[k]
         rest = args[k + 1 :]
         if shell_kind == "cmd":
-            if CMD_COMMAND_OPT.match(a):
-                return " ".join(([a[2:]] if a[2:] else []) + rest)
+            opt = CMD_COMMAND_OPT.match(a)
+            if opt:
+                glued = a[opt.end() :]
+                return " ".join(([glued] if glued else []) + rest)
         elif shell_kind == "ps":
             matched, glued = _ps_opt(a, PS_COMMAND_NAMES, PS_COMMAND_ALIASES)
             if matched and (glued or rest):
                 return " ".join(([glued] if glued else []) + rest)
-        elif a.lower() in SHELL_C_OPTS and rest:
+            name = a.lower().partition(":")[0]
+            if (
+                _ps_opt(a, PS_FILE_NAMES, set())[0]
+                or _ps_opt(a, PS_ENCODED_NAMES, PS_ENCODED_ALIASES)[0]
+            ):
+                return None  # a script file (launcher checks) or an encoded command (decoded separately)
+            if name.startswith("-") and len(name) > 1:
+                if any(v.startswith(name) for v in PS_EXE_VALUE_OPTS) and ":" not in a:
+                    k += 1  # its value
+            elif a:
+                return " ".join(args[k:])  # the first positional argument is the command text
+        elif (a.lower() in SHELL_C_OPTS or re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", a)) and rest:
             return " ".join(rest)
+        k += 1
     return None
+
+
+def _launcher_texts(args: list[str], shell_kind: str, split: bool = False) -> list[str] | None:
+    """Every text a shell launcher may run, fail closed (review N1/N7): the inner command its options name, plus
+    each argument suffix and each glued option value read as inner command text, so an alias, an unknown option,
+    an option prefix (`-`, `--`, `/`, `//`) or its case cannot hide the command. Text that runs nothing parses to
+    nothing. `split`: the arguments may also arrive joined in one word (`Start-Process pwsh -ArgumentList '-c','..'`).
+    None when there are more than MAX_LAUNCHER_ARGS arguments (the caller fails closed)."""
+    lists = [args, [t for a in args for t in re.split(r"[\s,]+", a) if t]] if split else [args]
+    if any(len(words) > MAX_LAUNCHER_ARGS for words in lists):
+        return None
+    texts: list[str] = []
+    for words in lists:
+        texts.append(_inner_command(words, shell_kind) or "")
+        for k, a in enumerate(words):
+            texts.append(" ".join(words[k:]))
+            glued = GLUED_OPTION_VALUE.match(a) or CMD_COMMAND_OPT.match(a)
+            if glued:
+                value = glued.group(1) if glued.re is GLUED_OPTION_VALUE else a[glued.end() :]
+                texts.append(" ".join([value, *words[k + 1 :]]))
+    return [t for t in dict.fromkeys(texts) if t.strip()]
 
 
 def _shell_kind(word: str) -> str | None:
@@ -865,6 +1035,8 @@ def _embedded_scripts(text: str) -> list[str]:
     return [next(g for g in m.groups() if g is not None) for m in EMBEDDED_SCRIPT.finditer(text)]
 
 
+# Pure; cached so the launcher scan (every argument suffix, at every nesting level) stays polynomial.
+@functools.lru_cache(maxsize=4096)
 def _classify(text: str, shell: str, depth: int, executed: bool = False) -> str | None:
     if depth > MAX_DEPTH:
         # Too deep to inspect: fail closed when a guarded verb appears anywhere in it.
@@ -901,10 +1073,20 @@ def _classify(text: str, shell: str, depth: int, executed: bool = False) -> str 
     return None
 
 
-def _classify_segment(words: list[Word], piped: bool, shell: str, depth: int) -> str | None:
+def _classify_segment(
+    words: list[Word], piped: bool, shell: str, depth: int, scan: bool = True
+) -> str | None:
     i, seen_wrapper = _command_head(words)
     if i is None:
         return None
+    if scan and _wrapper_option(words[:i]):
+        # `sudo -u root pkill x`: every later word may start the real command (review N7). One level: a suffix of
+        # a suffix is itself scanned here.
+        for k in range(i + 1, len(words)):
+            if not str(words[k]).startswith("-"):
+                reason = _classify_segment(words[k:], piped, shell, depth, scan=False)
+                if reason:
+                    return reason
     if seen_wrapper and words[i].quoted and re.search(r"\s", words[i]):
         return _classify(str(words[i]), shell, depth + 1, True)  # e.g. `iex "taskkill /IM x"`
     head = _head(words[i])
@@ -928,20 +1110,27 @@ def _classify_segment(words: list[Word], piped: bool, shell: str, depth: int) ->
             reason = _classify(encoded, "ps", depth + 1, True)
             if reason:
                 return reason
-        inner = _inner_command(args, inner_shell)
-        if inner is None and seen_wrapper and any(re.search(r"[\s,]", a) for a in args):
-            # `Start-Process powershell -ArgumentList '-Command','...'`: the option and its text arrive as one word.
-            inner = _inner_command(
-                [t for a in args for t in re.split(r"[\s,]+", a) if t], inner_shell
-            )
-        if inner:
-            return _classify(inner, inner_shell, depth + 1, True)
+        # `Start-Process powershell -ArgumentList '-Command','...'`: the option and its text arrive as one word.
+        split = seen_wrapper and any(re.search(r"[\s,]", a) for a in args)
+        texts = _launcher_texts(args, inner_shell, split)
+        if texts is None:
+            if LOOSE_VERB.search(" ".join(args)):
+                return f"`{head}` with more than {MAX_LAUNCHER_ARGS} arguments mentions a process-stopping verb"
+            return None
+        for inner in texts:
+            reason = _classify(inner, inner_shell, depth + 1, True)
+            if reason:
+                return reason
     return None
+
+
+CLASSIFY_CACHE = _classify  # cleared on every top-level call
 
 
 def classify(command: str, tool_name: str = "Bash") -> str | None:
     """Return a short reason when the command stops processes other than by literal numeric PID, else None."""
     shell = "ps" if tool_name == "PowerShell" else "bash"
+    CLASSIFY_CACHE.cache_clear()
     try:
         return _classify(command, shell, 0)
     except Exception:

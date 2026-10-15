@@ -760,6 +760,7 @@ class IndexOnlyService:
             active_revision="snapshot-9",
             candidate_revision=None,
             indexed_records=37,
+            skipped_rights_class=2,
             started_at=NOW,
             finished_at=NOW,
             failure_code=None,
@@ -862,6 +863,7 @@ def test_injected_index_service_is_used_and_deadline_is_enforced(
     assert ready.status_code == 200
     assert ready.json()["activeRevision"] == "snapshot-9"
     assert ready.json()["indexedRecords"] == 37
+    assert ready.json()["skippedRightsClass"] == 2
 
     slow_settings = _api_settings(
         request_timeout_seconds=0.11,

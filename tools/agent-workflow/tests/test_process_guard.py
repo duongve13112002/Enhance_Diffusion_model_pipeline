@@ -27,6 +27,19 @@ BLOCKED_BASH = [
     "taskkill /F /IM python.exe",
     "TASKKILL /f /im PYTHON.EXE",
     "taskkill.exe /F /IM python.exe /T",
+    "taskkill.com /IM python.exe",  # any PATHEXT suffix names the same program
+    "TASKKILL.CMD /IM python.exe",
+    # Every launcher argument is inner text (review N1/N7): aliases, unknown options, `/` prefixes, more shells.
+    'powershell -ep Bypass -Command "Stop-Process -Name python"',
+    'pwsh -x y -c "Stop-Process -Name python"',
+    'powershell /c "Stop-Process -Name python"',
+    'pwsh -Command:"Stop-Process -Name python"',
+    'bash -c -- "pkill python"',
+    'ksh -c "pkill python"',
+    'busybox sh -c "pkill python"',
+    "sudo -u root pkill python",  # a wrapper option's value is not the command
+    "env -u X pkill python",
+    "echo `echo \\`pkill python\\``",  # nested escaped backticks run (review N4)
     "taskkill //F //IM python.exe",
     "taskkill",
     "taskkill /F",
@@ -143,6 +156,11 @@ ALLOWED_BASH = [
     "taskkill //PID 123 //F",
     "TASKKILL /pid 123 /t /f",
     "taskkill.exe /PID 123 /F > nul 2>&1",
+    "taskkill.bat /PID 123",
+    'powershell -ep Bypass -Command "Stop-Process -Id 123"',
+    'bash -c -- "kill 123"',
+    "sudo -u root kill 123",
+    "nice -n 5 python -B x.py",
     "taskkill /?",
     "cmd /c taskkill /PID 123 /F",
     'powershell -Command "Stop-Process -Id 123 -Force"',

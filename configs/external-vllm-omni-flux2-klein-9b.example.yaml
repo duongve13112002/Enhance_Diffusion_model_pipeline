@@ -442,6 +442,12 @@ knowledge:
     # Indexed text form (N076): canonical_json_v1 is the current whole-payload JSON; semantic_text_v2
     # is the allowlist projection. Changing it needs an index rebuild; a mismatched index is refused.
     text_projection: canonical_json_v1
+    # Lexical form (R3-KB-IMPORT): unicode61_v1 is the legacy single FTS5 column; exact_folded_vi_v1
+    # adds a diacritic-folded column. The BM25 weights name exactly the form's columns.
+    lexical_form: unicode61_v1
+    lexical_column_weights: {exact: 1.0}
+    # Uses each user-declared rights class permits; a class absent here permits nothing.
+    rights_class_uses: {}
     dense_backend: exact_cosine
     fusion_algorithm: weighted_sum_v1
     lexical_weight: 0.45
