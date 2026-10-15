@@ -19,7 +19,6 @@ segmentation:
   max_queries_per_request: 16
   max_query_bytes: 4096
   gpu_ids: [0]
-  gpu_count: 1
   max_gpu_workers: 1
   max_cpu_workers: 1
   worker_shutdown_seconds: 2.0
@@ -110,9 +109,7 @@ policy:
   allow_partial_result: false
 # R-255: execution topology declared explicitly (formerly a source default).
 execution:
-  strategy: dynamic_queue
   gpu_ids: [0]
-  gpu_count: 1
   max_gpu_workers: 1
   max_concurrent_requests: 1
   max_edit_rounds: 1
@@ -122,4 +119,3 @@ execution:
   allow_warm_pool: false
   warm_pool: null
   gpu_sharing: null
-  save_artifacts: true

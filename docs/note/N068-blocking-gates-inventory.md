@@ -16,7 +16,7 @@ Prompt classes: MO missing object, CT count, AT attribute, SP spatial relation, 
 |---|---|---|---|---|---|
 | S1 | Route eligibility: production route needs `live_endpoint` qualification, third party is evaluation only | unqualified Images Edit route in an ordered list | invariant (no unqualified route advertised) | none for edits; blocks a profile with an unqualified Qwen route | config.py:3118-3138 |
 | S2 | Unknown or disabled route, missing technical settings, capacity-one Images Edit route refused (decision 56) | profile composition error | invariant | none | config.py:4904-5103 |
-| S3 | candidate stage below support + `max_edit_rounds` x slowest chained editor + cleanup (decision 282c; was `max_edit_rounds < len(ordered routes)`), concurrency, `save_artifacts` must be true, planner required | profile values | invariant | none | config.py:4904-5103 |
+| S3 | candidate stage below support + `max_edit_rounds` x slowest chained editor + cleanup (decision 282c; was `max_edit_rounds < len(ordered routes)`), concurrency, planner required (artifact retention is unconditional; `save_artifacts` removed) | profile values | invariant | none | config.py:4904-5103 |
 | S4 | Timeout nesting (planning, support >= SAM end-to-end, candidate >= support+editor+cleanup, job >= planning+n*candidate) | profile values | invariant | none | config.py:4904-5103 |
 | S5 | ~~One preservation strategy per ordered policy (decision 114)~~ lifted by R-025 (decisions 156, 203a) | mixed native_only and composite routes | removed | none: each route is validated alone | config.py:4381-4407; DI 114 |
 | S6 | Automatic review refused with a non-production route | `review.mode: automatic` plus evaluation route | invariant | none | config.py:5080-5083 |

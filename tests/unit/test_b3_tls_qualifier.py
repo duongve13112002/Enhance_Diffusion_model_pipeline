@@ -1307,8 +1307,6 @@ _MANAGED_ONLY_FIELDS = [
     "warm_pool",
     "flux_prompt_contract",
     "qwen_prompt_contract",
-    # Required on a FLUX.2 Klein listener and null on every other (decision 314(2)).
-    "flux_reference_ceiling",
 ]
 
 

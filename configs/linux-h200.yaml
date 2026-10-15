@@ -10,7 +10,6 @@ service_profile: null
 model_setup:
   download_missing: true
   allow_network: true
-  inference_local_only: true
   hf_token_file: ./.secrets/huggingface.token
   bootstrap_stale_lock_seconds: 3600.0
   bootstrap_lock_timeout_seconds: 30.0
@@ -136,7 +135,6 @@ segmentation:
   request_deadline_seconds: 120.0
   worker_startup_timeout_seconds: 180.0
   gpu_ids: [0]
-  gpu_count: 1
   max_gpu_workers: 1
   max_cpu_workers: 1
   worker_shutdown_seconds: 2.0
@@ -395,7 +393,6 @@ editor:
     qwen_image: null
     local_files_only: true
     offline_only_startup: true
-    mask_white_means_edit: true
     device: cuda
     dtype: bfloat16
     allow_tf32: false
@@ -431,7 +428,6 @@ editor:
     reference_overflow_mode: strict
     max_total_reference_pixels: 1
     max_pixels_per_reference: null
-    flux_reference_ceiling: null
     max_output_bytes: 16777216
     max_prompt_characters: 16384
     # R3-A1: an optional negative prompt sent on every SDXL call. Null sends
@@ -602,7 +598,6 @@ editor:
       qwen_image: null
       local_files_only: true
       offline_only_startup: true
-      mask_white_means_edit: true
       device: cuda
       dtype: bfloat16
       source_min_side: 64
@@ -635,7 +630,6 @@ editor:
       reference_overflow_mode: strict
       max_total_reference_pixels: 1
       max_pixels_per_reference: null
-      flux_reference_ceiling: 3
       max_output_bytes: 16777216
       max_prompt_characters: 16384
       max_queue_depth: 16
@@ -1000,9 +994,7 @@ knowledge:
         - image/jpeg
         - image/webp
 execution:
-  strategy: dynamic_queue
   gpu_ids: [0]
-  gpu_count: 1
   max_gpu_workers: 1
   max_concurrent_requests: 16
   # Decision 282c: same-editor edit rounds maximum (edit, verify, re-edit the missing part).
@@ -1013,7 +1005,6 @@ execution:
   allow_warm_pool: false
   warm_pool: null
   gpu_sharing: null
-  save_artifacts: true
 # R-256 (R3-COUNT-ROUTES, decisions 313, 316, 317): the count verifier route of generation
 # and correction; see configs/services/correction.example.yaml. qualify_only: no route
 # attests until the user binds a passing report (decision 316(4)), so every COUNT
@@ -1604,7 +1595,6 @@ claude:
   base_url: null
   request_timeout_seconds: 120.0
   sdk_max_retries: 0
-  max_attempts_per_call: 1
   max_response_bytes: 1048576
   max_prompt_bytes: 294912
   max_output_tokens: 8192

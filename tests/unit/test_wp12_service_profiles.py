@@ -370,7 +370,6 @@ def test_model_setup_stale_lock_age_is_required_bounded_and_forwarded(
     base = {
         "download_missing": True,
         "allow_network": True,
-        "inference_local_only": True,
         "hf_token_file": "./.secrets/huggingface.token",
     }
     with pytest.raises(ValueError, match="bootstrap_stale_lock_seconds"):

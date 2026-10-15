@@ -1,4 +1,4 @@
-"""Refusal proofs for the count-qualification validation gates (decision 337(1), R-255).
+"""Refusal proofs for the allowlisted validation gates (decision 337(1), R-255).
 
 ``tests/support/config_effect_allowlist.py`` lists each ``count_verification.qualification`` key
 as a ``validation-gate``: runtime never reads the key, but ``resolve_runtime_settings`` refuses a
@@ -9,6 +9,7 @@ that key on a bound, passing report and asserts the refusal comes out of
 
 from __future__ import annotations
 
+import traceback
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -29,6 +30,7 @@ from image_correction.config import (
     ManagedEmbeddingApiSettings,
     ManagedServiceApiSettings,
     OpenAIImagesEditorSettings,
+    PreservationMetricCalibrationSettings,
     RuntimeSettings,
     VisionServiceSettings,
     load_runtime_settings,
@@ -36,10 +38,16 @@ from image_correction.config import (
 )
 from image_correction.count_qualification import UNREGISTERED_SHA256
 from image_correction.gpu_preflight_profile import PreflightProfile
+from image_correction.preservation_calibration import PreservationCalibrationManifest
 from tests.config_factories import generation_dino_client_payload
+from tests.support.preservation_calibration_fixtures import bad_rows
+from tests.support.preservation_calibration_fixtures import manifest as calibration_manifest
+from tests.unit import test_preservation_config as preservation
 from tests.unit.test_auto_reference_config import _client as knowledge_client_block
 from tests.unit.test_count_qualification import _block, bind, passing_report
 from tests.unit.test_gpu_preflight import profile_document
+
+GATE_ROUTE = preservation.REPORT_ROUTE
 
 DINO = "configs/services/dino.example.yaml"
 KNOWLEDGE = "configs/services/knowledge.example.yaml"
@@ -228,6 +236,86 @@ def test_the_openai_images_binding_gates_remote_endpoints(project_root: Path) ->
     with pytest.raises(ValidationError, match="requires explicit authorization") as refusal:
         OpenAIImagesEditorSettings.model_validate(base | {"allow_remote_endpoint": False})
     assert "OpenAIImagesEditorSettings" in str(refusal.value)
+
+
+# Preservation calibration gates: a route in ``gate`` mode loads only while its calibration block
+# matches the bound manifest and pre-registration; ``_verify_preservation_metrics`` refuses the
+# profile at load when exactly one calibration key drifts (runtime never reads these keys).
+
+PRESERVATION_GATE = "_verify_preservation_metrics"
+
+
+def _calibration_gate(
+    tmp_path: Path,
+    field: str,
+    accepted: Any,
+    drifted: Any,
+    message: str,
+    recorded: PreservationCalibrationManifest | None = None,
+) -> None:
+    assert field in PreservationMetricCalibrationSettings.model_fields
+    sha256 = preservation._install(tmp_path, recorded or calibration_manifest(route=GATE_ROUTE))
+    preservation._load(tmp_path, preservation._gate_data(sha256, **{field: accepted}))
+    with pytest.raises(ConfigurationError) as refusal:
+        preservation._load(tmp_path, preservation._gate_data(sha256, **{field: drifted}))
+    chain: list[BaseException] = []
+    error: BaseException | None = refusal.value
+    while error is not None:
+        chain.append(error)
+        error = error.__cause__
+    assert any(message in str(entry) for entry in chain), [str(entry) for entry in chain]
+    frames = [frame.name for entry in chain for frame in traceback.extract_tb(entry.__traceback__)]
+    assert PRESERVATION_GATE in frames, (
+        f"the refusal for PreservationMetricCalibrationSettings.{field} did not come out of "
+        f"{PRESERVATION_GATE}"
+    )
+
+
+def test_a_drifted_manifest_path_is_refused_by_the_preservation_gate(tmp_path: Path) -> None:
+    _calibration_gate(
+        tmp_path,
+        "manifest_path",
+        preservation.MANIFEST_PATH,
+        "runs/preservation/absent.manifest.json",
+        "gate requires calibration",
+    )
+
+
+def test_a_drifted_pre_registration_path_is_refused_by_the_preservation_gate(
+    tmp_path: Path,
+) -> None:
+    _calibration_gate(
+        tmp_path,
+        "pre_registration_path",
+        preservation.PRE_REGISTRATION_PATH,
+        "docs/note/absent-pre-registration.md",
+        "gate requires calibration",
+    )
+
+
+def test_a_drifted_max_miss_rate_upper_bound_is_refused_by_the_preservation_gate(
+    tmp_path: Path,
+) -> None:
+    # Thirty zero-miss rows bound the miss rate near 9.5%: 0.10 loads, 0.05 is refused.
+    _calibration_gate(
+        tmp_path,
+        "max_miss_rate_upper_bound",
+        0.10,
+        0.05,
+        "upper bound exceeds",
+        calibration_manifest(bad_rows(30), route=GATE_ROUTE),
+    )
+
+
+def test_a_drifted_confidence_is_refused_by_the_preservation_gate(tmp_path: Path) -> None:
+    _calibration_gate(
+        tmp_path,
+        "confidence",
+        0.9,
+        0.95,
+        "confidence",
+        calibration_manifest(bad_rows(59), route=GATE_ROUTE, confidence=0.9),
+    )
 
 
 def test_the_preflight_profile_gates_its_schema_marker() -> None:

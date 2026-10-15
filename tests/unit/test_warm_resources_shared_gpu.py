@@ -42,7 +42,7 @@ from tests.config_factories import make_execution_settings
 
 GIB = 1_073_741_824
 HOST_SET = (
-    "schema_version: '0.1'\nhost_id: h\nlease_directory: ./.tmp/leases\nmembers:\n"
+    "schema_version: '0.1'\nlease_directory: ./.tmp/leases\nmembers:\n"
     "- {profile: ./configs/a.yaml, kind: sam3, service_id: null}\n"
     "- {profile: ./configs/b.yaml, kind: editor, service_id: sdxl}\n"
     "- {profile: ./configs/c.yaml, kind: vlm, service_id: null}\n"

@@ -2,6 +2,8 @@
 
 Task R3-CONFIG-EFFECT (decision 337(1), CLAUDE.md section 5, R-255). Evidence class: **code inspection by a static AST scan plus the tracked test**; nothing here was run against a live service. Fixing the keys below is out of scope (follow-up `R3-CONFIG-EFFECT-FOLLOWUP`).
 
+**Follow-up status (attempt 1, Batches 1-3; not yet reviewed):** `known-defect` rows 92 -> 45. The tables below stay the baseline; the live classification is the allowlist, and per-key outcomes (removed, wired, reclassified with decision) are in [the task file](../../tasks/R3_CONFIG_EFFECT_FOLLOWUP_TASK.md). Scanner changes: F4 (`__repr__`, `__str__`, `_labels`, `service_info`, `describe` are evidence functions), F5 (positional `tuple[A, B]` element types, including negative literal indexes), R2-1/R2-2/R2-3 as listed there.
+
 ## Purpose and usage
 
 `tests/unit/test_config_key_effect.py` fails when a key validated by `config.py` (or another scanned loader root) is never read by `src/` runtime code in a way that can change behaviour, unless `tests/support/config_effect_allowlist.py` carries a reviewed row for it. The scanner is `tests/support/config_effect_scan.py`; its own tests are `tests/unit/test_config_effect_scan.py`. The test is a ratchet: it also fails when a baseline row is stale (the key is now effective or gone), so fixing a defect forces removing its `known-defect` row and its line here.

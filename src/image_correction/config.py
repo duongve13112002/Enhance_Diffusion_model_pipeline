@@ -151,8 +151,6 @@ MAX_QWEN_GPU_DEVICES = 16
 # Vision keys added after profiles were written (R2 WP12-A2); absent means null. The warm
 # footprint is null unless the execution warm pool is on, and then it is required.
 _OPTIONAL_VISION_KEYS = frozenset({"weight_quantization", "warm_footprint"})
-# The only execution key a profile may omit: a single-valued protocol constant.
-_EXECUTION_INVARIANT_KEYS = frozenset({"strategy"})
 # Safety-bound segmentation invariants: the only values the validators accept.
 _SEGMENTATION_INVARIANT_KEYS = frozenset({"local_files_only", "offline_only_startup"})
 # Wire-bound: a decision number as written in tasks/DECISIONS_INDEX.md ("275", "188a").
@@ -328,7 +326,7 @@ QWEN21_ROPE_POSITION_LIMIT = 8_192
 # which include the SOURCE image, so at most nine ordered references.
 QWEN21_MAX_REFERENCE_IMAGES = 9
 # Artifact-bound: BFL documents FLUX.2 [klein] editing with up to four references (N086
-# E2). ``LocalEditorSettings.flux_reference_ceiling`` selects the operator's bound below it.
+# E2). ``LocalEditorSettings.reference_hard_limit`` selects the operator's bound below it.
 FLUX2_KLEIN_MAX_REFERENCE_IMAGES = 4
 # ``QWEN21_MAX_CONDITION_IMAGES`` (ten, no SOURCE) and the wire bounds of the reference
 # list are defined in ``reference_generation`` and imported above (``config`` imports that
@@ -848,20 +846,17 @@ class ManagedServiceApiSettings(FrozenConfigModel):
 
 
 class PathSettings(FrozenConfigModel):
-    project_root: Literal["."] = "."
-    model_root: str = "./models"
+    # Only roots that runtime reads are settings. Model artifacts, credentials, wheelhouses and
+    # builds stay in the fixed project directories models/, .secrets/, wheelhouse/ and build/
+    # (safety-bound, section 6): each artifact path is resolved against its approved directory.
     cache_root: str = "./.cache"
     temp_root: str = "./.tmp"
-    wheelhouse_root: str = "./wheelhouse"
-    build_root: str = "./build"
     output_root: str = "./runs"
-    secret_root: str = "./.secrets"
 
 
 class ModelSetupSettings(FrozenConfigModel):
     download_missing: StrictBool = False
     allow_network: StrictBool = False
-    inference_local_only: StrictBool = True
     hf_token_file: str | None = "./.secrets/huggingface.token"
     # Age after which an artifact-bootstrap lock whose owner stopped heartbeating may be
     # taken over (crash recovery). A live owner refreshes the lock and fails closed
@@ -1588,8 +1583,8 @@ class SegmentationSettings(FrozenConfigModel):
     # Spawn-to-ready budget of one transient SAM worker: a managed profile declares it,
     # an external profile declares null.
     worker_startup_timeout_seconds: StrictFloat | None = Field(gt=0, le=600)
+    # The selected GPU count is len(gpu_ids); a separate count field only restated it.
     gpu_ids: tuple[StrictInt, ...] | None
-    gpu_count: StrictInt | None = Field(ge=0)
     max_gpu_workers: StrictInt | None = Field(ge=0)
     max_cpu_workers: StrictInt | None = Field(ge=1, le=32)
     worker_shutdown_seconds: StrictFloat | None = Field(gt=0, le=60)
@@ -1707,7 +1702,6 @@ class SegmentationSettings(FrozenConfigModel):
             self.dtype,
             self.attention_backend,
             self.gpu_ids,
-            self.gpu_count,
             self.max_gpu_workers,
             self.max_cpu_workers,
             self.worker_shutdown_seconds,
@@ -1734,28 +1728,19 @@ class SegmentationSettings(FrozenConfigModel):
                 raise ValueError("managed-local segmentation requires local execution settings")
             if self.device == "cpu" and self.dtype != "float32":
                 raise ValueError("CPU segmentation requires float32")
-            if (
-                self.gpu_ids is None
-                or self.gpu_count is None
-                or self.max_gpu_workers is None
-                or self.max_cpu_workers is None
-            ):
+            if self.gpu_ids is None or self.max_gpu_workers is None or self.max_cpu_workers is None:
                 raise ValueError("managed-local segmentation GPU settings are incomplete")
             if len(set(self.gpu_ids)) != len(self.gpu_ids):
                 raise ValueError("segmentation gpu_ids must be unique")
-            if self.gpu_count != len(self.gpu_ids):
-                raise ValueError("segmentation gpu_count must match gpu_ids")
-            if self.device == "cuda" and self.max_gpu_workers != self.gpu_count:
+            if self.device == "cuda" and self.max_gpu_workers != len(self.gpu_ids):
                 raise ValueError("CUDA segmentation requires one worker for every selected GPU")
             if self.device == "cuda" and self.max_cpu_workers != 1:
                 raise ValueError("CUDA segmentation cannot configure multiple CPU model workers")
             if self.max_gpu_workers > self.max_concurrent_requests:
                 raise ValueError("segmentation concurrency must admit every selected GPU worker")
-            if self.device == "cuda" and (self.gpu_count == 0 or self.max_gpu_workers == 0):
+            if self.device == "cuda" and (not self.gpu_ids or self.max_gpu_workers == 0):
                 raise ValueError("CUDA segmentation requires at least one GPU worker")
-            if self.device == "cpu" and (
-                self.gpu_count != 0 or self.max_gpu_workers != 0 or self.gpu_ids != ()
-            ):
+            if self.device == "cpu" and (self.max_gpu_workers != 0 or self.gpu_ids != ()):
                 raise ValueError("CPU segmentation cannot allocate GPU workers")
             if self.service is None:
                 raise ValueError("managed segmentation requires service runner settings")
@@ -2230,7 +2215,8 @@ class LocalEditorSettings(FrozenConfigModel):
     qwen_image: QwenImageRouteSettings | None = None
     local_files_only: Literal[True] | None = True
     offline_only_startup: Literal[True] | None = True
-    mask_white_means_edit: Literal[True] = True
+    # Protocol-bound: white mask pixels mark the edit region on the Images Edit wire, so
+    # mask polarity is not a profile value.
     device: Literal["cpu", "cuda"] | None = "cuda"
     dtype: Literal["float32", "float16", "bfloat16"] | None = None
     allow_tf32: StrictBool = False
@@ -2267,11 +2253,6 @@ class LocalEditorSettings(FrozenConfigModel):
     reference_soft_limit: StrictInt = Field(default=0, ge=0, le=64)
     reference_overflow_mode: Literal["strict", "warning"] = "strict"
     max_total_reference_pixels: StrictInt = Field(default=1, ge=1, le=67_108_864)
-    # R3-ADD-OPTIONS (N086 proposal 2): the largest ``reference_hard_limit`` a FLUX.2 Klein
-    # listener accepts. R-255: a required key with no source default, so the bound is part
-    # of every digest and of the edit evidence; null on every other backend. The route
-    # advertises only the hard limit its live report exercised (``flux2_private_http``).
-    flux_reference_ceiling: StrictInt | None = Field(ge=1, le=FLUX2_KLEIN_MAX_REFERENCE_IMAGES)
     # R2 WP12-B2c decision 59: the largest single reference a managed FLUX.2 Klein
     # reference listener admits. A larger one is refused with ``reference_too_large`` and
     # never resized by the provider. Required key with no default; null on every other
@@ -2369,7 +2350,6 @@ class LocalEditorSettings(FrozenConfigModel):
     @field_validator(
         "local_files_only",
         "offline_only_startup",
-        "mask_white_means_edit",
         mode="before",
     )
     @classmethod
@@ -2792,11 +2772,6 @@ class LocalEditorSettings(FrozenConfigModel):
             raise ValueError("editor request budget cannot be smaller than one image")
         if self.reference_soft_limit > self.reference_hard_limit:
             raise ValueError("editor reference soft limit exceeds hard limit")
-        if (self.flux_reference_ceiling is None) != (self.backend != "flux2_klein_native_mask"):
-            raise ValueError(
-                "flux_reference_ceiling is required for a FLUX.2 Klein listener and null "
-                "on every other backend"
-            )
         if self.reference_evaluation_enabled:
             if (
                 self.backend not in WEELLM_EDITOR_BACKENDS
@@ -2806,11 +2781,12 @@ class LocalEditorSettings(FrozenConfigModel):
                 raise ValueError(
                     "editor references require a managed FLUX or Qwen-Image route with a hard limit"
                 )
+            # reference_hard_limit is the operator's honoured bound; the model card caps it.
             if (
-                self.flux_reference_ceiling is not None
-                and self.reference_hard_limit > self.flux_reference_ceiling
+                self.backend == "flux2_klein_native_mask"
+                and self.reference_hard_limit > FLUX2_KLEIN_MAX_REFERENCE_IMAGES
             ):
-                raise ValueError("reference_hard_limit exceeds the configured FLUX ceiling")
+                raise ValueError("reference_hard_limit exceeds the FLUX.2 Klein input ceiling")
             if (
                 self.backend == "qwen_image_2_1"
                 and self.reference_hard_limit > QWEN21_MAX_REFERENCE_IMAGES
@@ -3997,6 +3973,20 @@ class EditorSettings(FrozenConfigModel):
         return self.route_data_boundary(service_id) == "third_party"
 
     @model_validator(mode="after")
+    def validate_project_route_ca_bundle(self) -> EditorSettings:
+        # The project editor client trusts its local binding's CA bundle, so a differing
+        # route copy would be silently ignored; every composition refuses it.
+        for service_id, route in self.services.items():
+            local = self.local_for_route(service_id)
+            if (
+                route.protocol == "project_editor_v1"
+                and local is not None
+                and route.tls_ca_bundle_file != local.tls_ca_bundle_file
+            ):
+                raise ValueError("project editor route CA bundle differs from its local binding")
+        return self
+
+    @model_validator(mode="after")
     def validate_openai_images_route_eligibility(self) -> EditorSettings:
         for route_id in self.openai_images_routes:
             route = self.services.get(route_id)
@@ -4982,11 +4972,11 @@ class DinoSettings(FrozenConfigModel):
     model: str
     revision: str
     dimensions: StrictInt = Field(ge=1, le=1536)
-    modalities: tuple[Literal["image"], ...]
+    # Artifact-bound: DINO checkpoints are image-only, so there is no modality choice.
     snapshot_path: str = Field(min_length=1, max_length=512)
     manifest_sha256: str
     dtype: Literal["float32", "bfloat16", "float16"]
-    fp16_proven_safe: StrictBool
+    # float16 is admitted by its recorded drift evidence below, not by a restating flag.
     fp16_evidence_path: str | None
     fp16_evidence_sha256: str | None
     allow_tf32: StrictBool
@@ -5006,8 +4996,8 @@ class DinoSettings(FrozenConfigModel):
     max_images_per_request: StrictInt = Field(ge=1, le=64)
     request_timeout_seconds: StrictFloat = Field(gt=0.0, le=3600.0)
     close_timeout_seconds: StrictFloat = Field(gt=0.0, le=3600.0)
-    idle_timeout_seconds: StrictFloat = Field(ge=0.0, le=0.0)
-    unload_when_idle: StrictBool
+    # Safety-bound (section 8): DINO workers always unload as soon as the queue drains; a warm
+    # pool would need its own approved profile, so there is no idle-timeout or unload choice.
     max_ram_bytes: StrictInt = Field(ge=1)
     max_staging_bytes_per_worker: StrictInt = Field(ge=1)
     max_vram_bytes_per_worker: StrictInt = Field(ge=0)
@@ -5489,10 +5479,9 @@ class PolicySettings(FrozenConfigModel):
 
 class ExecutionSettings(FrozenConfigModel):
     # R-255, decision 315: the profile declares every setting, residency and warm pool
-    # included; only the single-valued protocol constant ``strategy`` may be omitted.
-    strategy: Literal["dynamic_queue"] = "dynamic_queue"
+    # included. Safety-bound (section 8): work is always dispatched through the dynamic
+    # queue, the GPU count is len(gpu_ids), and durable correction always retains artifacts.
     gpu_ids: tuple[StrictInt, ...]
-    gpu_count: StrictInt = Field(ge=0)
     max_gpu_workers: StrictInt = Field(ge=0)
     max_concurrent_requests: StrictInt = Field(ge=1)
     # Decision 282c: the maximum number of same-editor edit rounds per candidate route
@@ -5508,14 +5497,13 @@ class ExecutionSettings(FrozenConfigModel):
     warm_pool: WarmPoolSettings | None
     # Host-lease sharing of the execution GPUs (320(2)); required to share them.
     gpu_sharing: GpuSharingSettings | None
-    save_artifacts: StrictBool
 
     @model_validator(mode="before")
     @classmethod
     def require_explicit_profile(cls, value: object) -> object:
         if not isinstance(value, Mapping):
             return value
-        missing = set(cls.model_fields).difference(value, _EXECUTION_INVARIANT_KEYS)
+        missing = set(cls.model_fields).difference(value)
         if missing:
             raise _undeclared_settings("execution profile", missing)
         return value
@@ -5557,12 +5545,10 @@ class ExecutionSettings(FrozenConfigModel):
         return self
 
     @model_validator(mode="after")
-    def gpu_count_matches_ids(self) -> ExecutionSettings:
+    def workers_match_ids(self) -> ExecutionSettings:
         if len(set(self.gpu_ids)) != len(self.gpu_ids):
             raise ValueError("gpu_ids must be unique")
-        if self.gpu_count != len(self.gpu_ids):
-            raise ValueError("gpu_count must match gpu_ids")
-        if self.max_gpu_workers != self.gpu_count:
+        if self.max_gpu_workers != len(self.gpu_ids):
             raise ValueError("execution requires one worker budget for every selected GPU")
         return self
 
@@ -5576,7 +5562,6 @@ def _standalone_execution_placeholder() -> ExecutionSettings:
 
     return ExecutionSettings(
         gpu_ids=(0,),
-        gpu_count=1,
         max_gpu_workers=1,
         max_concurrent_requests=1,
         max_edit_rounds=1,
@@ -5586,7 +5571,6 @@ def _standalone_execution_placeholder() -> ExecutionSettings:
         allow_warm_pool=False,
         warm_pool=None,
         gpu_sharing=None,
-        save_artifacts=True,
     )
 
 
@@ -9151,8 +9135,6 @@ class RuntimeSettings(FrozenConfigModel):
             raise ValueError("standalone correction orders editors only through Images Edit routes")
         if self.execution.max_concurrent_requests < correction.service.max_concurrent_jobs:
             raise ValueError("execution concurrency cannot undercut correction admission")
-        if not self.execution.save_artifacts:
-            raise ValueError("durable correction jobs require artifact retention")
         if self.requirement_planner is None:
             raise ValueError("correction runtime requires configured requirement planning")
         if (
@@ -10016,13 +9998,9 @@ def loopback_test_security_identity(
 
 
 _MANAGED_PATHS: dict[str, tuple[str, frozenset[str]]] = {
-    "model_root": ("model_root", frozenset({"models"})),
     "cache_root": ("cache_root", frozenset({".cache"})),
     "temp_root": ("temp_root", frozenset({".tmp"})),
-    "wheelhouse_root": ("wheelhouse_root", frozenset({"wheelhouse"})),
-    "build_root": ("build_root", frozenset({"build"})),
     "output_root": ("output_root", frozenset({"runs"})),
-    "secret_root": ("secret_root", frozenset({".secrets"})),
 }
 
 

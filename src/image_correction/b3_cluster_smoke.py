@@ -1283,15 +1283,12 @@ def build_overlays(
             cache_root=f".cache/{identifier}",
             temp_root=run_relative,
             output_root=f"runs/{identifier}",
-            build_root=f"build/{identifier}",
-            wheelhouse_root=f"wheelhouse/{identifier}",
         )
         # Do not acquire any missing artifact in this smoke.
         if raw.get("model_setup"):
             raw["model_setup"].update(
                 download_missing=False,
                 allow_network=False,
-                inference_local_only=True,
                 hf_token_file=None,
             )
         private_ports: tuple[int, ...] = ()

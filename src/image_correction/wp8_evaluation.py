@@ -993,7 +993,8 @@ def validate_route_profile(
         preservation.strategy == "deterministic_composite"
         and preservation.inner_feather_px == settings.dilation.inner_feather_px
         and preservation.mask_dilation_px == settings.dilation.baseline_mask_dilation_px,
-        f"{route_id} baseline must be a 0-px, 0-feather deterministic composite",
+        f"{route_id} baseline must be a deterministic composite with the configured "
+        "dilation.baseline_mask_dilation_px and dilation.inner_feather_px",
     )
     _require(
         not runtime.policy.allow_cloud

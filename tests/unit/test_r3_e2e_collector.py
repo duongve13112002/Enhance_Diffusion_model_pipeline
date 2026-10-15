@@ -708,7 +708,7 @@ def claude_resolved(cfg: EvaluationConfig):
                 response_format_mode="json_schema",
                 max_images=20,
                 max_total_image_bytes=16_000_000,
-                max_attempts_per_call=1,
+                attempts_per_call=1,
                 ledger=SimpleNamespace(max_successful_calls=60, max_api_errors=20),
                 roles=SimpleNamespace(allows=lambda role: role == "verification"),
             )

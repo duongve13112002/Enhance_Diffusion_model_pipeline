@@ -2,7 +2,6 @@
 # this file before serving: every member's GPU claims are computed from its own
 # profile, and a GPU claimed by a dedicated member cannot be claimed by any other.
 schema_version: '0.1'
-host_id: gpu-host-example
 lease_directory: ./.tmp/gpu-leases
 members:
 - profile: ./configs/services/sam3.example.yaml

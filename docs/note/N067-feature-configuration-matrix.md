@@ -164,8 +164,8 @@ Class meanings: `mandatory-config` = the loader rejects a profile that omits the
 | # | Feature | Class | Key path(s) | Default (where) | Status | Evidence |
 |---|---|---|---|---|---|---|
 | 7.1 | Unload when idle, no warm pool | required-invariant | `resource_residency`, `idle_grace_seconds`, `allow_warm_pool` | `Literal` unload_when_idle / 0 / false | main | C:4058-4060, R:110 |
-| 7.2 | Dynamic queue scheduler | required-invariant | `execution.strategy` | `Literal["dynamic_queue"]` | main | C:4051 |
-| 7.3 | GPU topology | optional-default-on | `execution.{gpu_ids,gpu_count,max_gpu_workers}` (must agree) | [0] / 1 / 1 (D:1379-1381); src same (C:4052-4054) | main | C:4072-4079 |
+| 7.2 | Dynamic queue scheduler | required-invariant | none (safety-bound in source; `execution.strategy` removed by R3-CONFIG-EFFECT-FOLLOWUP) | always the dynamic queue | main | `ExecutionSettings` comment |
+| 7.3 | GPU topology | optional-default-on | `execution.{gpu_ids,max_gpu_workers}` (must agree; the GPU count is the number of IDs, `gpu_count` removed) | [0] / 1 / 1 (D:1379-1381); src same (C:4052-4054) | main | C:4072-4079 |
 | 7.4 | Execution concurrency | optional-default-on | `execution.max_concurrent_requests` | D 2 (D:1382), H 16 (H:570); src 1 (C:4055) | main | C:4055 |
 | 7.5 | GPU sharing | choice | `gpu_sharing.mode` host_lease / dedicated (+ lease dir, timeout, host service set); required on SAM, editors, managed VLM and embedding | host_lease, `./.tmp/gpu-leases`; timeouts SAM 60, editors 120, VLM 60, embedding 30 s (D:104-109, 152-156, 551-555, 1274-1278); dedicated needs a standalone profile | main | C:432-440, R:226-228 |
 | 7.6 | Correction job concurrency | mandatory-config | `correction.service.{max_concurrent_jobs,max_queue_jobs}` | D 2 / 16 (D:1426-1427), H 16 / 128 (H:614-615) | main | C:4110-4111 |
@@ -183,16 +183,16 @@ Class meanings: `mandatory-config` = the loader rejects a profile that omits the
 
 | # | Feature | Class | Key path(s) | Default (where) | Status | Evidence |
 |---|---|---|---|---|---|---|
-| 8.1 | Everything under the project root | required-invariant | `paths.project_root`; all configured paths validated after link resolution | `Literal["."]` | main | C:542, R:94 |
-| 8.2 | Root directories | optional-default-on | `paths.{model_root,cache_root,temp_root,wheelhouse_root,build_root,output_root,secret_root}` | ./models ./.cache ./.tmp ./wheelhouse ./build ./runs ./.secrets (D:4-12; src C:543-549) | main | C:543-549 |
+| 8.1 | Everything under the project root | required-invariant | none (the loader's root; `paths.project_root` removed by R3-CONFIG-EFFECT-FOLLOWUP); all configured paths validated after link resolution | the project root | main | R:94 |
+| 8.2 | Root directories | optional-default-on | `paths.{cache_root,temp_root,output_root}` (`model_root`, `wheelhouse_root`, `build_root`, `secret_root` had no reader and were removed; secrets stay `.secrets/<file>`) | ./.cache ./.tmp ./runs | main | `PathSettings` |
 | 8.3 | Download permission | optional-default-off in source, set true in tracked profiles | `model_setup.{download_missing,allow_network}`; `model_setup: null` refuses acquisition; a download still needs `--download` | true / true in D (D:14-15) and H (H:5-6); src false / false (C:553-554) | main | C:553-554, R:104, R:233 |
-| 8.4 | Local-only inference | required-invariant | `model_setup.inference_local_only`, `local_files_only`, `offline_only_startup` | true | main | C:555, C:1248 |
+| 8.4 | Local-only inference | required-invariant | `local_files_only`, `offline_only_startup` (`model_setup.inference_local_only` had no reader and was removed) | true | main | C:1248 |
 | 8.5 | Hugging Face token path | optional-default-on | `model_setup.hf_token_file` | `./.secrets/huggingface.token` (D:17; src C:556); public downloads stay anonymous | main | C:556, R:100 |
 | 8.6 | Bootstrap lock bounds | mandatory-config | `model_setup.{bootstrap_stale_lock_seconds,bootstrap_lock_timeout_seconds}` | 3600 / 30 (D:18-19) | main | C:560, C:563 |
 | 8.7 | Artifact identity check (repo, revision, file, size, hash, platform manifest) | required-invariant | `configs/artifacts/*.json` plus pinned revision keys | no silent substitution | main | R:98, R:34 |
 | 8.8 | Secrets only under `.secrets/` | required-invariant | `*_api_key_file`, `hf_token_file` paths | never values in config | main | R:5, R:100 |
 | 8.9 | Evidence reports under `runs/` | required-invariant | evidence path keys must be inside `runs/` (or `configs/`) | path validation | main | R:334 |
-| 8.10 | Save run artifacts | optional-default-on | `execution.save_artifacts` | true (D:1388); src true (C:4061) | main | C:4061 |
+| 8.10 | Save run artifacts | required-invariant | none (durable correction always retains artifacts; `execution.save_artifacts` removed by R3-CONFIG-EFFECT-FOLLOWUP) | always | main | `ExecutionSettings` comment |
 | 8.11 | Retention | mandatory-config | `correction.store.retention_seconds`, `vision.reasoning_evidence.retention_seconds`, `knowledge.bundle.max_age_seconds` | 604800 / 604800 / 3600 | main | D:81, 1440, 1321 |
 | 8.12 | Per-run scratch and embedding cache | optional-default-on | `knowledge.embedding.{cache_path,temp_path}` | ./.cache/embeddings, ./.tmp/embeddings (D:1258-1259) | main | D:1258-1259 |
 | 8.13 | R3-E2E data location | optional-default-off | `data/private/r3-e2e/` ignored directory (decision 182) | not created by code | planned (not implemented) | DI:198 |

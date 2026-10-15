@@ -490,7 +490,6 @@ def make_execution_settings(**kwargs: Any) -> ExecutionSettings:
     return ExecutionSettings.model_validate(
         {
             "gpu_ids": (0,),
-            "gpu_count": 1,
             "max_gpu_workers": 1,
             "max_concurrent_requests": 1,
             "max_edit_rounds": 1,
@@ -500,7 +499,6 @@ def make_execution_settings(**kwargs: Any) -> ExecutionSettings:
             "allow_warm_pool": False,
             "warm_pool": None,
             "gpu_sharing": None,
-            "save_artifacts": True,
         }
         | kwargs
     )
@@ -543,7 +541,6 @@ def managed_segmentation_settings() -> SegmentationSettings:
         batch_window_milliseconds=10,
         request_deadline_seconds=120.0,
         gpu_ids=(0,),
-        gpu_count=1,
         max_gpu_workers=1,
         max_cpu_workers=1,
         worker_shutdown_seconds=2.0,

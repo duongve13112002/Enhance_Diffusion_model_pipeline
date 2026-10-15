@@ -533,9 +533,9 @@ def test_managed_factory_builds_all_replicas_without_starting_them(
                 "readiness_poll_interval_seconds": 0.25,
                 "readiness_probe_timeout_seconds": 3.5,
             },
-            "execution": make_execution_settings(
-                gpu_ids=(0, 1), gpu_count=2, max_gpu_workers=2
-            ).model_dump(mode="python"),
+            "execution": make_execution_settings(gpu_ids=(0, 1), max_gpu_workers=2).model_dump(
+                mode="python"
+            ),
         }
     )
     resolved = resolve_runtime_settings(settings, root)
