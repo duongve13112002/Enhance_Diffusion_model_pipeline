@@ -408,7 +408,8 @@ class _DeliverablePlan:
     """A deliverable derived before the write transaction and re-checked inside it.
 
     ``proof_rows`` are the ``(kind, sha256)`` request inputs a source deliverable was
-    proven against; empty for a candidate deliverable.
+    proven against; empty for a candidate deliverable. ``require_reviewable`` is False only
+    for an uncertified-composite raw delivery of a candidate the human path never reviews.
     """
 
     kind: str
@@ -417,6 +418,7 @@ class _DeliverablePlan:
     label: DeliverableLabel
     candidate_index: int
     proof_rows: frozenset[tuple[str, str]] = frozenset()
+    require_reviewable: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -1489,6 +1491,7 @@ class CorrectionJobStore:
         reason_code: str | None = None,
         candidate_index: int | None = None,
         source_deliverable_reasons: tuple[str, ...] | None = None,
+        uncertified_composite: bool = False,
     ) -> DurableCorrectionJob:
         """Advance one state with ETag protection and an append-only event.
 
@@ -1498,7 +1501,11 @@ class CorrectionJobStore:
         deliverable are visible together or not at all. ``source_deliverable_reasons``
         settles a ``completed_unverified`` job with the unedited source (label
         ``not_edited``) and is legal only with the proof that the stored source is the
-        one the request digest names.
+        one the request digest names. ``uncertified_composite`` says the caller could not
+        certify the candidate's composite: the deliverable is then always the retained raw
+        editor candidate (never the composite), labelled ``composite_not_certified``. A
+        ``completed_unverified`` transition with it is refused unless that raw candidate is
+        servable, so the job never completes without its image.
         """
 
         _validate_identifier(job_id, "job_id")
@@ -1516,6 +1523,18 @@ class CorrectionJobStore:
             or not source_deliverable_reasons
         ):
             raise ValueError("a source deliverable settles completed_unverified with reasons")
+        if type(uncertified_composite) is not bool or (
+            uncertified_composite
+            and (
+                source_deliverable_reasons is not None
+                or to_state
+                not in {
+                    CorrectionJobState.COMPLETED_UNVERIFIED,
+                    CorrectionJobState.AWAITING_CANDIDATE_REVIEW,
+                }
+            )
+        ):
+            raise ValueError("an uncertified composite settles a candidate delivery or review")
         self._require_transaction_capacity(2)
         plan, staged, blob = self._stage_deliverable(
             job_id,
@@ -1524,7 +1543,17 @@ class CorrectionJobStore:
             reason_code=reason_code,
             candidate_index=candidate_index,
             source_reasons=source_deliverable_reasons,
+            uncertified_composite=uncertified_composite,
         )
+        if (
+            plan is None
+            and uncertified_composite
+            and to_state is CorrectionJobState.COMPLETED_UNVERIFIED
+        ):
+            # Fail closed: an unverified completion that names no image is never written.
+            raise CorrectionJobConflictError(
+                "no servable raw candidate for an uncertified delivery"
+            )
         try:
             return self._transition_locked(
                 job_id,
@@ -1533,6 +1562,7 @@ class CorrectionJobStore:
                 reason_code=reason_code,
                 candidate_index=candidate_index,
                 source_deliverable=source_deliverable_reasons is not None,
+                uncertified_composite=uncertified_composite,
                 plan=plan,
                 staged=staged,
                 blob=blob,
@@ -1553,6 +1583,7 @@ class CorrectionJobStore:
         reason_code: str | None,
         candidate_index: int | None,
         source_deliverable: bool,
+        uncertified_composite: bool,
         plan: _DeliverablePlan | None,
         staged: _StagedArtifact | None,
         blob: bytes | None,
@@ -1599,12 +1630,20 @@ class CorrectionJobStore:
             ):
                 # Safety-bound: an unverified delivery needs a retained, reviewable candidate
                 # from a production-eligible route; otherwise the settler ends the job failed.
+                # An uncertified-composite raw delivery is not reviewable by design (its
+                # composite failed), so only its route eligibility is required here; the
+                # deliverable plan already proved the raw candidate and its unfailed technical
+                # report.
                 retained = connection.execute(
                     "SELECT reviewable, production_eligible, evaluation_only "
                     "FROM correction_candidates WHERE job_id = ? AND ordinal = ?",
                     (job_id, next_index),
                 ).fetchone()
-                if retained is None or tuple(retained) != (1, 1, 0):
+                if (
+                    retained is None
+                    or tuple(retained)[1:] != (1, 0)
+                    or (not retained[0] and not uncertified_composite)
+                ):
                     raise CorrectionJobConflictError(
                         "completed_unverified needs a retained reviewable production candidate"
                     )
@@ -1683,6 +1722,7 @@ class CorrectionJobStore:
         reason_code: str | None,
         candidate_index: int | None,
         source_reasons: tuple[str, ...] | None,
+        uncertified_composite: bool,
     ) -> tuple[_DeliverablePlan | None, _StagedArtifact | None, bytes | None]:
         """Derive and stage the deliverable of one transition before its write transaction.
 
@@ -1699,7 +1739,14 @@ class CorrectionJobStore:
         if current.etag != expected_etag:
             raise CorrectionJobConflictError("correction job ETag is stale")
         next_index = current.candidate_index if candidate_index is None else candidate_index
-        plan = self._plan_deliverable(current, to_state, reason_code, next_index, source_reasons)
+        plan = self._plan_deliverable(
+            current,
+            to_state,
+            reason_code,
+            next_index,
+            source_reasons,
+            uncertified_composite=uncertified_composite,
+        )
         if plan is None:
             return None, None, None
         self._require_transaction_capacity(3)
@@ -1729,6 +1776,8 @@ class CorrectionJobStore:
         reason_code: str | None,
         next_index: int,
         source_reasons: tuple[str, ...] | None,
+        *,
+        uncertified_composite: bool = False,
     ) -> _DeliverablePlan | None:
         explicit = source_reasons is not None
         if current.cancel_requested:
@@ -1747,7 +1796,13 @@ class CorrectionJobStore:
                 if explicit:
                     raise
                 return None
-        return self._plan_candidate_deliverable(current, to_state, reason_code, next_index)
+        return self._plan_candidate_deliverable(
+            current,
+            to_state,
+            reason_code,
+            next_index,
+            uncertified_composite=uncertified_composite,
+        )
 
     def _plan_source_deliverable(
         self,
@@ -1804,8 +1859,16 @@ class CorrectionJobStore:
         to_state: CorrectionJobState,
         reason_code: str | None,
         next_index: int,
+        *,
+        uncertified_composite: bool = False,
     ) -> _DeliverablePlan | None:
-        """Plan the retained candidate at the cursor; None when it has no servable image."""
+        """Plan the retained candidate at the cursor; None when it has no servable image.
+
+        With ``uncertified_composite`` the raw editor candidate is delivered and never the
+        composite. A ``completed_unverified`` delivery of this kind may name a candidate that
+        was never human-reviewable (its composite failed), so it instead needs a hash-bound
+        report whose raw technical verification did not fail for exactly the raw bytes served.
+        """
 
         from image_correction.automatic_review import AutomaticReviewError, read_ranking
 
@@ -1817,8 +1880,13 @@ class CorrectionJobStore:
             ),
             None,
         )
+        raw_unreviewed = (
+            uncertified_composite and to_state is CorrectionJobState.COMPLETED_UNVERIFIED
+        )
         if record is None or not (
-            record.reviewable and record.production_eligible and not record.evaluation_only
+            (record.reviewable or raw_unreviewed)
+            and record.production_eligible
+            and not record.evaluation_only
         ):
             return None
         try:
@@ -1833,8 +1901,10 @@ class CorrectionJobStore:
         artifacts = {item.artifact_id: item for item in self.artifacts_for_job(current.job_id)}
         # The composite final is delivered only when the stored report proves zero outside
         # mismatch; otherwise the raw editor candidate is, never the composite.
-        composite = _certified_composite(summary, artifacts)
-        certified = composite is not None or not isinstance(summary.get("composite"), dict)
+        composite = None if uncertified_composite else _certified_composite(summary, artifacts)
+        certified = not uncertified_composite and (
+            composite is not None or not isinstance(summary.get("composite"), dict)
+        )
         if composite is not None:
             kind, artifact = DELIVERABLE_KIND_COMPOSITE, composite
         else:
@@ -1844,6 +1914,8 @@ class CorrectionJobStore:
                 else artifacts.get(record.raw_candidate_artifact_id)
             )
             if raw is None or raw.kind is not CorrectionArtifactKind.RAW_CANDIDATE:
+                return None
+            if raw_unreviewed and not _raw_candidate_structurally_verified(summary, raw):
                 return None
             kind, artifact = DELIVERABLE_KIND_RAW, raw
         violated: tuple[str, ...] = ()
@@ -1888,6 +1960,7 @@ class CorrectionJobStore:
             sha256=artifact.sha256,
             label=label,
             candidate_index=record.ordinal,
+            require_reviewable=not raw_unreviewed,
         )
 
     def _verify_deliverable_plan(
@@ -1925,7 +1998,11 @@ class CorrectionJobStore:
             "FROM correction_candidates WHERE job_id = ? AND ordinal = ?",
             (job_id, plan.candidate_index),
         ).fetchone()
-        if retained is None or tuple(retained) != (1, 1, 0):
+        if (
+            retained is None
+            or tuple(retained)[1:] != (1, 0)
+            or (plan.require_reviewable and not retained[0])
+        ):
             raise CorrectionJobConflictError("deliverable candidate changed before commit")
 
     def current_deliverable(self, job_id: str) -> DurableDeliverable | None:
@@ -4912,6 +4989,36 @@ def _certified_composite(
     ):
         return None
     return artifact
+
+
+def _raw_candidate_structurally_verified(
+    summary: dict[str, Any], raw: CorrectionArtifactRecord
+) -> bool:
+    """Whether the hash-bound report says the raw bytes at ``raw`` are a sound image.
+
+    Safety-bound: a raw candidate that was never human-reviewable (its composite failed) is
+    delivered only when its raw technical report did not fail, for exactly the bytes served.
+    ``failed`` is the structural outcome (source identity, size, digest, decoding, invalid
+    mask), so an undecodable or foreign image is never handed out as unverified. Quality drift
+    (``not_completed``, ``needs_review``) is normal for a composite route, whose composite
+    exists to repair it, and travels as the unverified label instead.
+    """
+
+    composite = summary.get("composite")
+    # With a composite the stored ``technical_report`` describes the final, not the raw.
+    technical = (
+        composite.get("raw_technical_report")
+        if isinstance(composite, dict)
+        else summary.get("technical_report")
+    )
+    candidate = summary.get("candidate")
+    return (
+        isinstance(technical, dict)
+        and technical.get("outcome") in {"passed", "not_completed", "needs_review"}
+        and technical.get("candidate_sha256") == raw.sha256
+        and isinstance(candidate, dict)
+        and candidate.get("sha256") == raw.sha256
+    )
 
 
 def _parse_deliverable(record: CorrectionArtifactRecord, data: bytes) -> DurableDeliverable:

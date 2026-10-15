@@ -365,21 +365,103 @@ Left at 2 on purpose (they do not write a deliverable, or they test the bound): 
 
 **not_run.** The full suite (CI owns it); the rest of the config test files beyond the five above; no GPU, network or paid calls. **Cleanup.** `.tmp/b3a/` removed; nothing left running.
 
+## B5 (plan, implementer Sonnet 5.5, head `48ce0ee6`; the brief replaces a separate Step 0 stop)
+
+1. E9 edit is already built by B3a (`awaiting_candidate_review` -> `awaiting_review` view on `/deliverable` and `/candidates/{n}`; automatic mode settles `completed_unverified` with the best candidate). Gap: manual G21 review view must show the raw candidate with `composite_not_certified`; add tests only for the rest.
+2. Store: `transition(..., uncertified_composite=True)` for `completed_unverified`/`awaiting_candidate_review`: plan = raw candidate, label reason `composite_not_certified`, never the composite. `completed_unverified` with it needs a servable raw (production, hash-bound report, raw technical outcome not `failed` for exactly the served bytes) or the store refuses (no image-less completion). Reviewable is not required there (a failed composite is never human-reviewable).
+3. `automatic_review.py`: `AutomaticGate.raw_delivery` (G15, G21; outcome stays `HARD_REFUSAL`, so G34 and the old refusal tests are unchanged); `settle_automatic_exit(raw_ordinal=)` tries the raw delivery, else falls back to the refusal.
+4. Coordinator: G21 and the composite-verification-failure result (`_is_composite_failed_raw`, automatic only) pass `raw_ordinal`; manual G21 review passes `uncertified_composite`.
+5. State choice: `completed_unverified` via the existing automatic edge (`candidate_running`/`candidate_queued` -> `completed_unverified`); no new transition, no completion proof needed (that proof exists for placement children only).
+6. Tests: new `tests/unit/test_composite_raw_delivery.py` (byte identity, refusals, store args, manual review view); extend the label Hypothesis property; S0.6 log; mutants M1-M6; ruff/mypy.
+
+## B5 report (implementer Sonnet 5.5, head `48ce0ee6`; R-261, decisions 375, 376, 378, 382, 384)
+
+**Result.** Done and verified on CPU with labelled doubles. Nothing committed (the PM commits). Docs are B6.
+
+**Behaviour.**
+
+- E9 edit: B3a already serves an `awaiting_candidate_review` job on `/deliverable` and `/candidates/{n}` as `awaiting_review`, and automatic mode settles `completed_unverified` with the best candidate (B3a tests `test_correction_deliverable_api.py`, lines 78-125). Gap closed here: the manual G21 review view now shows the raw candidate with `composite_not_certified` (`transition(..., uncertified_composite=reviewable)`).
+- E10: G15 and G21 carry `raw_delivery=True` (outcome stays `HARD_REFUSAL`, so G34 and all rights/permission refusals are untouched and still refuse `raw_ordinal`). `settle_automatic_exit(raw_ordinal=)` delivers that attempt's RAW candidate as `unverified` + `composite_not_certified`; the composite is never planned (`composite = None`, `certified = False` when `uncertified_composite`). A composite route whose composite failed to build or verify (`PipelineStage.TECHNICAL_VERIFY` failure) also exits through G21 with its reason codes plus `composite_evidence_unbound` (`_is_composite_failed_raw`).
+- Store (`correction_jobs.py`): `transition(..., uncertified_composite=True)` is legal only for `completed_unverified` / `awaiting_candidate_review` without `source_deliverable_reasons`. `completed_unverified` with it needs a servable raw candidate: production-eligible, not evaluation-only, raw artifact retained, and a hash-bound report whose raw technical outcome is not `failed` for exactly the served bytes (`_raw_candidate_structurally_verified`); otherwise `CorrectionJobConflictError` and the job does not move (no image-less completion). `cancel_requested` still wins. `reviewable` is not required for this one case, because a failed composite is never human-reviewable.
+- **State choice (asked in the brief).** `completed_unverified`, through the existing automatic edge (`candidate_running` / `candidate_queued` / `awaiting_route_authorization` -> `completed_unverified`). No new transition and no completion proof: `_require_completion_proof` exists for placement child jobs only and no placement child is involved. The state change and the DELIVERABLE row are written in one transaction (B3a), so state and image appear together or not at all. Reason code on the job stays `composite_evidence_unbound` (or the pipeline's own code for a failed verification, listed in the label).
+- **G15 stays imageless by construction.** G15 fires when the candidate record could not be written, so no candidate row and no servable raw exist; the ordinal is passed all the same, the store refuses, and the settler falls back to the refusal (test `test_g15_without_a_retained_candidate_record_stays_a_refusal`).
+- Manual composite-failure (not automatic) is unchanged: the job still goes to `needs_review` as before.
+
+**Finish line, each with its test** (`tests/unit/test_composite_raw_delivery.py`, 35 cases).
+
+| Item | Test |
+|---|---|
+| Deliverable bytes == raw candidate bytes, != composite bytes, composite retained, never served | `test_g21_delivers_the_raw_candidate_bytes_and_never_the_composite`; `test_failed_composite_verification_delivers_the_raw_candidate` (raise / object / leak) |
+| Label `unverified` + `composite_not_certified`, never `passed`; disposition not a pass | same tests; `test_the_store_serves_the_raw_bytes_and_labels_them_uncertified` (technical passed / not_completed / needs_review) |
+| Property: no uncertified composite is ever `passed` | `test_deliverable_label.py` Hypothesis property extended with `if not certified:` reason present and not a pass |
+| Single writer of `passed` | AST test in `test_deliverable_label.py` unchanged and green (`edit_label_for` still the only writer; the new code never names `passed`) |
+| No image-less unverified completion | `test_an_unverifiable_raw_candidate_is_refused_and_the_job_does_not_move`, `test_no_candidate_record_means_no_uncertified_completion` |
+| Refusals stay refusals | `test_a_failed_composite_that_is_not_proven_stays_a_refusal` (raw technical failed, report names other bytes, other source, raw not retained); `test_a_native_route_composite_failure_is_not_a_composite_delivery`; `test_a_hard_refusal_without_a_composite_stays_imageless` (G34 refuses `raw_ordinal`) |
+| Flag only where a candidate is delivered; cancel wins; ordinal validated | `test_the_uncertified_flag_is_only_legal_where_a_candidate_is_delivered`, `test_a_cancel_request_wins_over_an_uncertified_delivery`, `test_the_raw_ordinal_must_be_a_non_negative_integer` |
+| Manual review view shows the raw candidate | `test_g21_on_a_job_without_a_frozen_automatic_mode_shows_the_raw_candidate` |
+| Cross-actor 404 on the review view | existing `test_another_actor_gets_404_on_both_routes[park=True]` (B3a, green; the route and record are unchanged) |
+
+**S0.6 log: changed "FAILED / no image" asserts (old -> new).** One assert block changed; no test deleted; asserts without a candidate unchanged.
+
+| Test | Old | New |
+|---|---|---|
+| `test_automatic_coordinator.py::test_unprovable_composite_evidence_is_a_durable_g21_hard_refusal` (docstring "is not delivered, even when stored" -> "never delivered; the raw candidate is") | `final.state is FAILED`; `recorded["delivered_candidate"] is None` | `final.state is COMPLETED_UNVERIFIED`; `recorded["delivered_candidate"] is not None` (reason code, gate G21, `passed_automated_checks is False`, no review state visited: unchanged) |
+| `test_candidate_coordinator.py`, `test_correction_gate.py`, `test_automatic_p3_lifecycle.py`, other touched files | none changed: their FAILED asserts have no composite candidate (G15 has no record; G34, deadlines, native routes unchanged) | n/a |
+
+**Checks (limiter, `-n 2`, labelled doubles).**
+
+- New + label tests: `test_composite_raw_delivery.py` 35 passed; with `test_deliverable_label.py` 91 passed.
+- Targeted set (18 files: `test_automatic_coordinator/mode/dispatch/native_resolution/p3_lifecycle/ranking_and_store/recovery_and_stops/config`, `test_candidate_coordinator`, `test_composite_pipeline`, `test_correction_deliverable/_api`, `test_correction_gate/_prior`, `test_native_only_routes`, `test_reviewed_fork`, `test_config_key_effect`, `test_deliverable_label`): 878 tests: 877 passed and 1 failed (the S0.6 assert above, before I updated it; re-run `test_automatic_coordinator.py`: 33 passed).
+- `ruff format --check` (6 changed Python files): `6 files already formatted`. `ruff check`: `All checks passed!`. `mypy` (project config, `src/image_correction`): `Success: no issues found in 319 source files`. `ruff format` was applied once to my own long lines in 3 files.
+
+**Mutants (scratch copy, tests: new file + label tests + `test_automatic_coordinator.py`).**
+
+| # | Mutant | Result |
+|---|---|---|
+| M1 | drop the raw technical not-failed gate in `_is_composite_failed_raw` | first SURVIVED (the store check hid it); test strengthened (`reason_code != composite_evidence_unbound` on refusals); replay killed |
+| M2 | drop the sha binding of the raw report in `_raw_candidate_structurally_verified` | killed |
+| M3 | drop `composite_not_certified` from the raw delivery reasons | killed |
+| M4 | allow `raw_ordinal` on any gate | killed |
+| M5 | serve the certified composite when `uncertified_composite` | killed |
+| M6 | `certified` ignores `uncertified_composite` | killed |
+| M7 | G21 loses `raw_delivery` | killed |
+| M8 | raw delivery ignores the named ordinal | killed |
+
+**Configuration audit.** Configuration impact: none. No new user or deployment choice; the model, route, verifier, threshold and budget stay profile values.
+
+| Row | Status |
+|---|---|
+| Model / provider / endpoint / device / dtype / workers / geometry / retries / paths / lifecycle | unchanged; no new setting, so no new override or refusal test |
+| Which gates deliver raw (G15, G21), which outcome states, label tokens | protocol-bound (decision 376 gate allowlist and decision 382 label vocabulary) |
+| Raw technical outcome set `{passed, not_completed, needs_review}` | safety-bound: `failed` is the structural outcome (identity, size, digest, decoding, invalid mask) |
+| `uncertified_composite` legal states `{completed_unverified, awaiting_candidate_review}` | protocol-bound |
+| `reason_code` / `extra_reasons` tokens, `kind == "raw_candidate"` | protocol-bound / artifact-bound |
+| Test-only literals (`"b5-*"` job ids, `"0" * 64` digests) | test-only |
+| Defects | none |
+
+**not_run.** The full suite (CI owns it), the other ~15 config test files, any GPU, network or paid call. Hypothesis ran under the default `ci` profile only, not `--hypothesis-profile=explore`.
+
+**Open points for the PM.**
+
+1. `tests/unit/test_zz_b5_debug.py` is a leftover temporary file that I emptied (the shell guard blocks `rm` outside `.tmp/`): delete it before the commit.
+2. Raw quality drift (`not_completed` / `needs_review`) is delivered as `unverified`, by design on a composite route; if you want only a raw `passed` delivered, tighten `_raw_candidate_structurally_verified` and `_is_composite_failed_raw` together.
+
+**Cleanup.** `.tmp/b5/` and the mutant scratch removed; nothing left running.
+
 ## Run limit
 
 Implementation after the PM reads Step 0. Targeted tests only; full suite on CI. No GPU, no paid calls.
 
-## AUTO PROGRESS 2026-10-15T22:01:00+07:00 (PreCompact, trigger=auto)
+## AUTO PROGRESS 2026-10-15T22:30:08+07:00 (PreCompact, trigger=auto)
 Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
 - git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image):
   - `## r3-always-image-20261015`
-  - `M src/image_correction/config.py`
+  - `M src/image_correction/automatic_review.py`
+  - `M src/image_correction/candidate_coordinator.py`
   - `M src/image_correction/correction_jobs.py`
-  - `M src/image_correction/deliverable_label.py`
   - `M tasks/R3_ALWAYS_IMAGE_TASK.md`
-  - `M tests/support/config_effect_allowlist.py`
-  - `M tests/unit/test_correction_deliverable.py`
-  - `M tests/unit/test_correction_deliverable_api.py`
   - `M tests/unit/test_deliverable_label.py`
-- last changed files: `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image\tasks\R3_ALWAYS_IMAGE_TASK.md`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image\.tmp\b3a\mut\src\image_correction\deliverable_label.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image\.tmp\b3a\mut\src\image_correction\config.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image\.tmp\b3a\mut\src\image_correction\correction_jobs.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image\tests\support\config_effect_allowlist.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image\tests\unit\test_correction_deliverable_api.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image\tests\unit\test_correction_deliverable.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image\tests\unit\test_deliverable_label.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image\src\image_correction\config.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image\src\image_correction\correction_jobs.py`
-- last assistant text: Now replacing the in-progress block with the final '## B3a P3 round' section.
+  - `?? tests/unit/test_composite_raw_delivery.py`
+  - `?? tests/unit/test_zz_b5_debug.py`
+- last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/tests/unit/test_composite_raw_delivery.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/src/image_correction/candidate_coordinator.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/src/image_correction/correction_jobs.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/tests/unit/test_zz_b5_debug.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/tests/unit/test_deliverable_label.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/tasks/R3_ALWAYS_IMAGE_TASK.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/src/image_correction/automatic_review.py`
+- last assistant text: Status: the new B5 test file is written; running it now for the first time.

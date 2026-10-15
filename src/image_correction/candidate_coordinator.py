@@ -969,8 +969,15 @@ class CandidateCoordinator:
                 if not composite_automation:
                     raise
                 if automatic_exits:
+                    # No candidate record could be written, so the store has no raw candidate
+                    # to serve and this stays the refusal; the ordinal is named all the same
+                    # so a retained raw candidate would be delivered, never silently dropped.
                     return self._automatic_exit(
-                        job_id, "G15", COMPOSITE_EVIDENCE_UNBOUND, expected_etag=current.etag
+                        job_id,
+                        "G15",
+                        COMPOSITE_EVIDENCE_UNBOUND,
+                        expected_etag=current.etag,
+                        raw_ordinal=ordinal,
                     )
                 return self._store.transition(
                     job_id,
@@ -1165,8 +1172,13 @@ class CandidateCoordinator:
                 or self._has_automatic_global_evidence(route, ordinal, result)
             ):
                 if automatic_exits:
+                    # The raw editor candidate is delivered as unverified, never the composite.
                     return self._automatic_exit(
-                        job_id, "G21", COMPOSITE_EVIDENCE_UNBOUND, expected_etag=current.etag
+                        job_id,
+                        "G21",
+                        COMPOSITE_EVIDENCE_UNBOUND,
+                        expected_etag=current.etag,
+                        raw_ordinal=ordinal,
                     )
                 records = [
                     item
@@ -1184,6 +1196,8 @@ class CandidateCoordinator:
                     ),
                     expected_etag=current.etag,
                     reason_code=COMPOSITE_EVIDENCE_UNBOUND,
+                    # The review view shows the raw candidate: its composite is unproven.
+                    uncertified_composite=reviewable,
                 )
             rejected_after_review_checks = False
             if _is_reviewable(result):
@@ -1252,6 +1266,18 @@ class CandidateCoordinator:
                     )
             if not rejected_after_review_checks and not _may_advance(result, route):
                 if automatic_exits and result.status is not PipelineStatus.CANCELLED:
+                    if _is_composite_failed_raw(result, route):
+                        # The composite could not be built or verified, but the raw editor
+                        # candidate is a sound image of the request source: it is delivered
+                        # as unverified (composite_not_certified), never the composite.
+                        return self._automatic_exit(
+                            job_id,
+                            "G21",
+                            COMPOSITE_EVIDENCE_UNBOUND,
+                            expected_etag=current.etag,
+                            extra_reasons=result.reason_codes,
+                            raw_ordinal=ordinal,
+                        )
                     if _is_empty_mask_no_op(result):
                         return self._automatic_exit(
                             job_id,
@@ -2427,12 +2453,14 @@ class CandidateCoordinator:
         exclude: frozenset[int] = frozenset(),
         expected_etag: str | None = None,
         extra_reasons: tuple[str, ...] = (),
+        raw_ordinal: int | None = None,
     ) -> DurableCorrectionJob:
         """Settle one former human exit of an automatic job (PM rule 1).
 
         ``expected_etag`` is the snapshot the coordinator decided on: a concurrent
         change raises a conflict instead of being overwritten, as on the human path.
         ``extra_reasons`` are the precise stage reason codes kept in the disposition.
+        ``raw_ordinal`` names the attempt whose raw candidate a composite gate delivers.
         """
         note = self._placement_route_note(job_id)
         return settle_automatic_exit(
@@ -2444,6 +2472,7 @@ class CandidateCoordinator:
             integrity_check=self._candidate_integrity,
             exclude_ordinals=exclude,
             expected_etag=expected_etag,
+            raw_ordinal=raw_ordinal,
         )
 
     def _candidate_integrity(self, record: CandidateAttemptRecord) -> bool:
@@ -3297,6 +3326,47 @@ def _has_bound_raw_candidate(result: CorrectionPipelineResult) -> bool:
         and technical.candidate_sha256 == delivered_sha256
         and decision.candidate_retained_sha256 == delivered_sha256
         and decision.reason_codes == result.reason_codes
+    )
+
+
+def _is_composite_failed_raw(result: CorrectionPipelineResult, route: CandidateRoute) -> bool:
+    """A composite route whose composite failed while its raw editor candidate verified.
+
+    Safety-bound: only a single-attempt result qualifies (no chain or round carries a second
+    candidate), the raw bytes must be retained and bound to the editor's provenance, and the
+    raw technical report must not have failed (identity, size, digest, decoding) for exactly
+    those bytes against the request source. Quality drift of the raw is expected on a
+    composite route and is not a reason to withhold it. Anything else keeps its refusal.
+    """
+
+    editor = result.editor_result
+    technical = result.technical_report
+    if (
+        result.status is not PipelineStatus.FAILED
+        or result.terminal_stage is not PipelineStage.TECHNICAL_VERIFY
+        or result.composite is not None
+        or result.multipass
+        or result.edit_rounds
+        or not result.reason_codes
+        or route.preservation_strategy is not PreservationStrategyName.DETERMINISTIC_COMPOSITE
+        or editor is None
+        or editor.status is not EditorResultStatus.COMPLETED
+        or editor.capability_id != route.capability_id
+        or editor.candidate is None
+        or editor.provenance is None
+        or technical is None
+    ):
+        return False
+    candidate = editor.candidate
+    provenance = editor.provenance
+    return (
+        technical.outcome is not TechnicalOutcome.FAILED
+        and technical.source_sha256 == result.replay_key.source_sha256
+        and technical.candidate_sha256 == candidate.descriptor.sha256
+        and result.replay_key.capability_id == editor.capability_id
+        and provenance.raw_candidate_retained
+        and provenance.raw_candidate_sha256 == candidate.descriptor.sha256
+        and provenance.raw_candidate_byte_count == len(candidate.data)
     )
 
 

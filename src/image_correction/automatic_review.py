@@ -11,6 +11,10 @@ needs a human (R-070, R-074). Every former human exit maps to exactly one outcom
   ambiguous outcome is never retried, so it can never double-dispatch.
 - ``TERMINAL``: a pre-candidate gate ends ``failed`` with a gate-specific reason.
 - ``HARD_REFUSAL``: permission, capability, rights and pixel-integrity failures stay refusals.
+  A pixel-integrity gate with ``raw_delivery`` (G15, G21) delivers the raw editor candidate of
+  the attempt that failed, labelled unverified with ``composite_not_certified`` (never the
+  composite, never a pass), when the caller names that attempt and the store can serve it;
+  otherwise it stays the refusal. Permission and rights gates never deliver (decision 376a).
 
 This module never grants authority: it only chooses among already-retained candidates and
 records why. Relation, plural, placement, final-count and protected-evidence attestations
@@ -40,6 +44,7 @@ from image_correction.correction_jobs import (
     CorrectionJobStoreError,
     DurableCorrectionJob,
 )
+from image_correction.deliverable_label import REASON_COMPOSITE_NOT_CERTIFIED
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, JsonDepthError, loads_bounded
 
 _LOGGER = logging.getLogger(__name__)
@@ -109,6 +114,8 @@ class AutomaticGate:
     # A deadline gate with no deliverable candidate ends TIMED_OUT with the caller's reason
     # (R-205); every other gate times out only on an already expired job deadline.
     deadline: bool = False
+    # A hard refusal that still delivers the raw candidate it names (composite gates only).
+    raw_delivery: bool = False
 
 
 def _gates(*items: AutomaticGate) -> Mapping[str, AutomaticGate]:
@@ -135,13 +142,17 @@ AUTOMATIC_GATES: Final[Mapping[str, AutomaticGate]] = _gates(
     AutomaticGate("G12", GateOutcome.UNVERIFIED_ELSE_TERMINAL, "last route unsupported"),
     AutomaticGate("G13", GateOutcome.UNVERIFIED_ELSE_TERMINAL, "cleanup failed after attempt"),
     AutomaticGate("G14", GateOutcome.UNVERIFIED_ELSE_TERMINAL, "candidate outcome ambiguous"),
-    AutomaticGate("G15", GateOutcome.HARD_REFUSAL, "composite evidence not persisted"),
+    AutomaticGate(
+        "G15", GateOutcome.HARD_REFUSAL, "composite evidence not persisted", raw_delivery=True
+    ),
     AutomaticGate("G16", GateOutcome.UNVERIFIED_ELSE_TERMINAL, "relation envelope candidate"),
     AutomaticGate("G17", GateOutcome.UNVERIFIED_ELSE_TERMINAL, "final count not attested"),
     AutomaticGate("G18", GateOutcome.UNVERIFIED_ELSE_TERMINAL, "global structure not passed"),
     AutomaticGate("G19", GateOutcome.UNVERIFIED_ELSE_TERMINAL, "global evidence unbound"),
     AutomaticGate("G20", GateOutcome.UNVERIFIED_ELSE_TERMINAL, "global pass unqualified"),
-    AutomaticGate("G21", GateOutcome.HARD_REFUSAL, "composite evidence not provable"),
+    AutomaticGate(
+        "G21", GateOutcome.HARD_REFUSAL, "composite evidence not provable", raw_delivery=True
+    ),
     AutomaticGate("G22", GateOutcome.UNVERIFIED_ELSE_TERMINAL, "candidate not auto-passable"),
     AutomaticGate("G23", GateOutcome.UNVERIFIED_ELSE_TERMINAL, "outcome not retry-safe"),
     AutomaticGate("G24", GateOutcome.UNVERIFIED_ELSE_TERMINAL, "empty reviewed mask no-op"),
@@ -788,6 +799,7 @@ def settle_automatic_exit(
     integrity_check: Callable[[CandidateAttemptRecord], bool] | None = None,
     exclude_ordinals: frozenset[int] = frozenset(),
     expected_etag: str | None = None,
+    raw_ordinal: int | None = None,
 ) -> DurableCorrectionJob:
     """Settle one former human exit of an automatic job into exactly one allowed state.
 
@@ -795,11 +807,16 @@ def settle_automatic_exit(
     job that has no deliverable candidate as TIMED_OUT. ``expected_etag`` keeps the human
     path's guard: a caller that decided on a snapshot gets a conflict, never an overwrite
     of a concurrent change. Without it the job is re-read and re-decided a bounded number
-    of times when a concurrent write wins the race.
+    of times when a concurrent write wins the race. ``raw_ordinal`` names the attempt
+    whose raw candidate a ``raw_delivery`` gate delivers instead of refusing.
     """
     gate = AUTOMATIC_GATES.get(gate_id)
     if gate is None or gate.outcome is GateOutcome.PROCEED:
         raise AutomaticReviewError("automatic gate cannot settle a job")
+    if raw_ordinal is not None and (
+        not gate.raw_delivery or type(raw_ordinal) is not int or raw_ordinal < 0
+    ):
+        raise AutomaticReviewError("only a composite gate delivers a raw candidate")
     reason_code = _reason(reason_code)
     for attempt in range(_MAX_SETTLE_ATTEMPTS):
         current = store.get_job(job_id)
@@ -820,6 +837,7 @@ def settle_automatic_exit(
                 extra_reasons=extra_reasons,
                 integrity_check=integrity_check,
                 exclude_ordinals=exclude_ordinals,
+                raw_ordinal=raw_ordinal,
             )
         except CorrectionJobConflictError:
             if expected_etag is not None or attempt == _MAX_SETTLE_ATTEMPTS - 1:
@@ -836,6 +854,7 @@ def _settle_once(
     extra_reasons: tuple[str, ...],
     integrity_check: Callable[[CandidateAttemptRecord], bool] | None,
     exclude_ordinals: frozenset[int],
+    raw_ordinal: int | None,
 ) -> DurableCorrectionJob:
     job_id = current.job_id
     reasons = _unique((reason_code, *extra_reasons))
@@ -859,21 +878,30 @@ def _settle_once(
         return cancelled
     pool: RankedPool | None = None
     best: CandidateRanking | None = None
+    # The attempt delivered, and whether it is the raw candidate of a failed composite: that
+    # delivery is not ranked (its composite is the very thing that is unproven) and carries
+    # its own reason, never a pass.
+    deliver_ordinal: int | None = None
+    raw_delivery = gate.raw_delivery and raw_ordinal is not None
     if gate.outcome is GateOutcome.UNVERIFIED_ELSE_TERMINAL:
         pool = rank_candidates(
             store, job_id, integrity_check=integrity_check, exclude_ordinals=exclude_ordinals
         )
         best = pool.best
+        deliver_ordinal = None if best is None else best.ordinal
+    elif raw_delivery:
+        deliver_ordinal = raw_ordinal
     settled: DurableCorrectionJob | None = None
     outcome = "terminal"
-    if best is not None:
+    if deliver_ordinal is not None:
         try:
             settled = store.transition(
                 job_id,
                 CorrectionJobState.COMPLETED_UNVERIFIED,
                 expected_etag=current.etag,
                 reason_code=reason_code,
-                candidate_index=best.ordinal,
+                candidate_index=deliver_ordinal,
+                uncertified_composite=raw_delivery,
             )
         except CorrectionJobStoreError:
             # A stale ETag (conflict) re-raises for the caller's bounded re-read. Any other
@@ -886,8 +914,14 @@ def _settle_once(
             best = None
             reasons = _unique((*reasons, CANDIDATE_NOT_DELIVERABLE))
         else:
+            if raw_delivery:
+                # The raw candidate is delivered unranked; its ranking is recorded only
+                # when the stored report can still be read.
+                reasons = _unique((*reasons, REASON_COMPOSITE_NOT_CERTIFIED))
+                best = _ranking_or_none(store, job_id, deliver_ordinal)
             # The unverifiable defects travel with the candidate, never as a pass.
-            reasons = _unique((*reasons, *best.defect_reasons))
+            if best is not None:
+                reasons = _unique((*reasons, *best.defect_reasons))
             outcome = "completed_unverified"
     if settled is None:
         # A deadline gate names its own timeout reason (R-205); any other non-hard-refusal
@@ -939,6 +973,22 @@ def _settle_once(
         partial_result=partial,
     )
     return settled
+
+
+def _ranking_or_none(
+    store: CorrectionJobStore, job_id: str, ordinal: int
+) -> CandidateRanking | None:
+    """The stored ranking of one attempt, or None when its report cannot be ranked."""
+
+    record = next(
+        (item for item in store.candidates_for_job(job_id) if item.ordinal == ordinal), None
+    )
+    if record is None:
+        return None
+    try:
+        return read_ranking(store, record)
+    except (AutomaticReviewError, CorrectionJobStoreError, OSError, ValueError, TypeError):
+        return None
 
 
 def record_automatic_pass(

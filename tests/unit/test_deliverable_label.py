@@ -261,6 +261,10 @@ def test_any_defect_input_never_yields_passed(
     assert DeliverableLabel.from_record(label.record()) == label
     if label.label == LABEL_NOT_MET:
         assert set(label.unmet_requirement_ids) == set(violated)
+    if not certified:
+        # B5: an uncertified composite is never silent, in any state (E10).
+        assert REASON_COMPOSITE_NOT_CERTIFIED in label.reason_codes
+        assert not label.is_pass
 
 
 def _names_passed(node: ast.AST) -> bool:
