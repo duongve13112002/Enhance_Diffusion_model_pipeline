@@ -75,7 +75,7 @@ PARAMETER_HINTS: dict[str, tuple[str, str]] = {
 # validates and that holds operational settings is scanned with the same rules.
 EXTRA_ROOTS: tuple[tuple[str, str, str], ...] = (
     ("generation_http", "image_correction.generation_http_client", "GenerationHttpClientSettings"),
-    ("host_service_set", "image_correction.host_service_set", "HostServiceSet"),
+    ("host_service_set", "image_correction.resource_admission", "HostResourceProfile"),
     ("gpu_preflight", "image_correction.gpu_preflight_profile", "PreflightProfile"),
     ("label_round", "image_correction.preservation_label_kit", "LabelRoundConfig"),
     ("launcher", "image_correction.b3_cluster_smoke", "LauncherSettings"),
@@ -427,8 +427,8 @@ DERIVATIONS: tuple[Derivation, ...] = (
     ),
     Derivation(
         "image_correction.config.gpu_sharing_view",
-        "gpu-lease/2 stopgap (B2 deletes it): the lease placement every shared-GPU service reads "
-        "through its derived gpu_sharing view",
+        "the lease placement (dedicated, host_lease or the budgeted gpu-lease/3 ledger) every "
+        "resources-based service reads through its derived gpu_sharing view",
     ),
     Derivation(
         "image_correction.config.DinoSettings.gpu_sharing",
@@ -437,6 +437,15 @@ DERIVATIONS: tuple[Derivation, ...] = (
     Derivation(
         "image_correction.config.KnowledgeEmbeddingSettings.gpu_sharing",
         "lease placement of the managed embedding service (gpu_lease, embedding_server)",
+    ),
+    Derivation(
+        "image_correction.config.OcrSettings.gpu_sharing",
+        "lease placement of the OCR service (ocr_server builds its lease manager from it; B2)",
+    ),
+    Derivation(
+        "image_correction.resource_admission.HostResourceProfile.vram_totals",
+        "per-GPU totals of the host profile: host_service_set admits every member's claim and "
+        "sizes the budgeted ledger capacity against them (B2)",
     ),
 )
 
@@ -1180,7 +1189,7 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         Exemption(key, SCHEMA_PINNED, _ROOT_MARKER_REASON, f"315|{loader}")
         for key, loader in (
             (
-                "host_service_set.HostServiceSet.schema_version",
+                "resource_admission.HostResourceProfile.schema_version",
                 "host_service_set.py|load_host_service_set",
             ),
             (
@@ -1293,18 +1302,6 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         "allow_remote_endpoint",
         "config.py|OcrVlmSettings.validate_client",
         _OWNER_GATES + "test_the_ocr_vlm_client_gates_remote_endpoints",
-    ),
-    *_gates(
-        "resource_settings.ResourceSettings",
-        "ram_budget_bytes",
-        "ocr_settings.py|OcrSettings.validate_contract",
-        _OWNER_GATES + "test_the_ocr_ram_budget_gates_the_admission_bounds",
-    ),
-    *_gates(
-        "resource_settings.ResourceLifecycle",
-        "idle_timeout_seconds",
-        "resource_settings.py|ResourceLifecycle.validate_lifecycle",
-        _OWNER_GATES + "test_the_resource_lifecycle_gates_the_idle_timeout_on_the_unload_mode",
     ),
     *_gates(
         "config.KnowledgeApiSettings",

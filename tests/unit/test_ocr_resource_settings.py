@@ -90,7 +90,8 @@ def test_cpu_block_refusals(changes: dict[str, Any]) -> None:
         {"gpu_vram_budget_bytes": {0: 100, 3: 5}},
         {"gpu_vram_budget_bytes": {0: "100", 2: 200}},
         {"gpu_reserve_bytes": -1},
-        {"share": "budgeted"},
+        # B2 enables budgeted at the block level; an unknown share is still refused.
+        {"share": "dedicated"},
     ],
 )
 def test_cuda_block_refusals(changes: dict[str, Any]) -> None:

@@ -31,9 +31,27 @@ def _load(name: str) -> Any:
 
 wire = _load("ocr_worker_wire")
 core = _load("ocr_worker_core")
-# The double has no torch and the test venv is not a reader venv: the production device and
-# runtime-pin checks are covered by their own tests.
-core.prepare_device = lambda config: {"device": config["device"], "cap_bytes": 0}
+# Scripted device facts of a CUDA double: settings "fake_total_bytes" / "fake_free_bytes"
+# (default: a board far larger than any test budget).
+_FAKE_TOTAL_BYTES = 1 << 40
+
+
+def _prepare_device(config: dict[str, Any]) -> dict[str, Any]:
+    # The double has no torch and the test venv is not a reader venv: the production device
+    # check is covered by its own tests; the report has the production shape.
+    if config["device"] != "cuda":
+        return {"device": config["device"], "cap_bytes": 0}
+    total = int(config["settings"].get("fake_total_bytes", _FAKE_TOTAL_BYTES))
+    free = int(config["settings"].get("fake_free_bytes", total))
+    return {
+        "device": "cuda:double",
+        "cap_bytes": config["cap_bytes"],
+        "total_bytes": total,
+        "free_bytes": free,
+    }
+
+
+core.prepare_device = _prepare_device
 core.check_runtime = lambda expected: {}
 core.reset_peak = lambda config: None
 core.check_peak = lambda config: None

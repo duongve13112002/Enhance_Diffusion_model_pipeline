@@ -28,22 +28,26 @@ unloads to ``allocator_zero`` keeps its processes and so their CUDA contexts, ch
 charged as its full need. Static admission thereby agrees with :func:`admit_free`, which
 sees those bytes as used.
 
-Nothing here touches a GPU, a file or a lock; it is used by later batches only.
+The runtime counterpart is the ``gpu-lease/3`` ledger (``gpu_ledger``): it admits budgeted
+holders against :func:`budgeted_capacity` of each GPU. Nothing here touches a GPU, a file or
+a lock.
 """
 
 from __future__ import annotations
 
-import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Literal, get_args
 
-from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 
 from .resource_settings import ResourceSettings, ResourceShare
 
 HOST_RESOURCES_SCHEMA = "host-resources/1"
+# Protocol-bound: the lease file grammar names GPUs 0..99 (``gpu_ledger.MAX_GPU_INDEX``). The
+# host document's size is bounded by its loader (``host_service_set``), not by field caps.
+_MAX_HOST_GPU_ID = 99
 
 # Service kinds a host profile can list (protocol vocabulary, audit section 4).
 HostServiceKind = Literal["sam3", "editor", "vlm", "embedding", "dino", "reranker", "ocr"]
@@ -58,6 +62,12 @@ class _HostModel(BaseModel):
 class HostGpu(_HostModel):
     id: StrictInt = Field(ge=0)
     vram_total_bytes: StrictInt = Field(ge=1)
+
+    @model_validator(mode="after")
+    def validate_gpu(self) -> HostGpu:
+        if self.id > _MAX_HOST_GPU_ID:
+            raise ValueError("host GPU ids are 0..99 (the lease file grammar)")
+        return self
 
 
 class HostMember(_HostModel):
@@ -83,17 +93,22 @@ class HostMember(_HostModel):
 
 
 class HostResourceProfile(_HostModel):
-    """One machine: its GPUs, the host-local lease directory and the member services."""
+    """One machine (``configs/hosts/*.yaml``): its GPUs with their board totals, the
+    host-local lease directory and the member services.
+
+    The lease timeout stays in each service's ``gpu_lease`` block (each service bounds its
+    own wait against its own deadline); it is not a host value (B2, PM answer Q1).
+    """
 
     schema_version: Literal["host-resources/1"]
     lease_directory: str = Field(min_length=1)
-    lease_timeout_seconds: StrictFloat
-    gpus: tuple[HostGpu, ...]
-    members: tuple[HostMember, ...]
+    gpus: tuple[HostGpu, ...] = Field(min_length=1)
+    members: tuple[HostMember, ...] = Field(min_length=1)
 
     @model_validator(mode="after")
     def validate_host(self) -> HostResourceProfile:
-        lease = PurePosixPath(self.lease_directory.replace("\\", "/"))
+        # A leading "./" is the same project-relative directory (the service blocks use it).
+        lease = PurePosixPath(self.lease_directory.replace("\\", "/").removeprefix("./"))
         if (
             lease.is_absolute()
             or ":" in self.lease_directory
@@ -102,8 +117,6 @@ class HostResourceProfile(_HostModel):
             or any(part in {"", ".", ".."} for part in lease.parts)
         ):
             raise ValueError("lease_directory must be a project-local .tmp subdirectory")
-        if not (math.isfinite(self.lease_timeout_seconds) and self.lease_timeout_seconds > 0.0):
-            raise ValueError("lease_timeout_seconds must be a positive finite number")
         ids = [gpu.id for gpu in self.gpus]
         if ids != sorted(set(ids)):
             raise ValueError("host gpus must have unique ascending ids")
@@ -254,6 +267,25 @@ def admit_static(
             budgeted_sum_bytes=budgeted,
         )
     return report
+
+
+def budgeted_capacity(total_bytes: int, gpu: int, claims: Sequence[GpuBudgetClaim]) -> int:
+    """Bytes of ``gpu`` the budgeted group may hold at run time (the ledger's capacity).
+
+    The board total minus what every member outside the budgeted group keeps resident while
+    idle; the budgeted phase of :func:`admit_static` then fits by construction for the
+    declared members, and the ledger also bounds undeclared replicas by it.
+    """
+    if type(total_bytes) is not int or total_bytes < 1:
+        raise AdmissionError("budgeted capacity needs a positive integer total")
+    idle = sum(
+        claim.idle_bytes(gpu)
+        for claim in claims
+        if gpu in claim.budgets and claim.share != "budgeted"
+    )
+    if idle >= total_bytes:
+        raise AdmissionError(f"GPU {gpu}: idle members leave no capacity for the budgeted group")
+    return total_bytes - idle
 
 
 def admit_free(budget_bytes: int, reserve_bytes: int, free_bytes: int) -> bool:

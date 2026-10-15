@@ -42,7 +42,7 @@ ocr:
       unload: on_drain
       idle_timeout_seconds: null
       release_proof: process_exit
-  gpu_sharing: null
+  gpu_lease: null
   max_long_side: 2048
   exif_orientation: ignore
   alpha_background:

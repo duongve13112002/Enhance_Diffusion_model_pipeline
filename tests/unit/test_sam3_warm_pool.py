@@ -584,7 +584,8 @@ def test_peer_labels_come_from_the_other_members_of_the_host_service_set(
     hosts = root / "configs" / "hosts"
     hosts.mkdir(parents=True)
     (hosts / "h.yaml").write_text(
-        "schema_version: '0.1'\nlease_directory: ./.tmp/gpu-leases\nmembers:\n"
+        "schema_version: host-resources/1\nlease_directory: ./.tmp/gpu-leases\n"
+        "gpus:\n- {id: 0, vram_total_bytes: 8589934592}\nmembers:\n"
         "- {profile: ./configs/a.yaml, kind: sam3, service_id: null}\n"
         "- {profile: ./configs/b.yaml, kind: editor, service_id: sdxl}\n"
         "- {profile: ./configs/c.yaml, kind: vlm, service_id: null}\n",

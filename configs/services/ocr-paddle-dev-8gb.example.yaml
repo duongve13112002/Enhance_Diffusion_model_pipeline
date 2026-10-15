@@ -49,11 +49,10 @@ ocr:
       unload: on_drain
       idle_timeout_seconds: null
       release_proof: process_exit
-  gpu_sharing:
-    mode: host_lease
+  gpu_lease:
     lease_directory: ./.tmp/gpu-leases
     lease_timeout_seconds: 30.0
-    host_service_set: null
+    host_service_set: ./configs/hosts/dev-8gb.example.yaml
   max_long_side: 1536
   exif_orientation: ignore
   alpha_background:

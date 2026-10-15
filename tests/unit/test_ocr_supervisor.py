@@ -16,6 +16,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -24,6 +25,7 @@ from PIL import Image
 
 from image_correction import ocr_supervisor as sup
 from image_correction.gpu_lease import GpuLeaseError, GpuLeaseTimeoutError
+from image_correction.gpu_ledger import BudgetedClaim, GpuCapacity
 from image_correction.ocr_artifacts import VerifiedWeights
 from image_correction.ocr_contracts import OcrError
 from image_correction.ocr_environment import child_environment
@@ -277,6 +279,8 @@ class RecordingManager:
         self.pids = supervisor_pids
         self.gpu_ids: Any = None
         self.fail: BaseException | None = None
+        # A time_shared double: no ledger claim, so no host total to compare (B2).
+        self.policy = SimpleNamespace(budget=None)
 
     async def acquire_async(self, gpu_ids: Any, *, deadline: float | None = None) -> Any:
         if self.fail is not None:
@@ -330,6 +334,63 @@ def test_failed_start_releases_the_lease(tmp_path: Path, mode: Any, cuda_free: N
         # The refusal itself surfaces (measured on the 8 GB laptop: a resource_unavailable start
         # was reported as cleanup_failed and stranded the service); the exit proves the release.
         assert caught.value.code == "setup_refused"
+        assert manager.events == ["acquire", "release"]
+        assert supervisor.snapshot()["state"] == "idle"
+
+    asyncio.run(scenario())
+
+
+def _device_facts(monkeypatch: pytest.MonkeyPatch, **facts: int) -> None:
+    """Script the CUDA double's reported device facts (``fake_total_bytes`` and so on)."""
+    original = sup.worker_init_config
+
+    def patched(settings: OcrSettings, components: Any, gpu_id: int | None) -> dict[str, Any]:
+        config = original(settings, components, gpu_id)
+        config["settings"] = {**config["settings"], **facts}
+        return config
+
+    monkeypatch.setattr(sup, "worker_init_config", patched)
+
+
+@pytest.mark.parametrize(
+    "facts, host_total, started",
+    [
+        ({}, 1 << 40, True),  # the host profile names exactly the device's total
+        ({}, (1 << 40) + 1, False),  # a host total above the device's: ledger fiction (B2)
+        ({"fake_free_bytes": 6 * (1 << 30) - 1}, None, False),  # F-S4: the front re-decides
+        ({"fake_total_bytes": 6 * (1 << 30) - 1}, None, False),  # cap + reserve above total
+        ({"fake_free_bytes": 6 * (1 << 30)}, None, True),  # equality admits
+    ],
+)
+def test_the_front_re_decides_each_cuda_worker_with_the_shared_rule(
+    tmp_path: Path,
+    mode: Any,
+    cuda_free: None,
+    monkeypatch: pytest.MonkeyPatch,
+    facts: dict[str, int],
+    host_total: int | None,
+    started: bool,
+) -> None:
+    _device_facts(monkeypatch, **facts)
+
+    async def scenario() -> None:
+        pids: list[int | None] = []
+        manager = RecordingManager(pids)
+        if host_total is not None:
+            capacity = GpuCapacity(host_total, host_total)
+            manager.policy = SimpleNamespace(
+                budget=BudgetedClaim({0: 6 * (1 << 30)}, {0: capacity})
+            )
+        supervisor = gpu_supervisor(tmp_path, manager)
+        if started:
+            await supervisor.start()
+            pids.extend(child.worker_pid for child in supervisor._children.values())
+            await supervisor.stop()
+        else:
+            with pytest.raises(OcrError) as caught:
+                await supervisor.start()
+            assert caught.value.code == "resource_unavailable"
+        # Either way every worker was reaped before the lease was returned.
         assert manager.events == ["acquire", "release"]
         assert supervisor.snapshot()["state"] == "idle"
 

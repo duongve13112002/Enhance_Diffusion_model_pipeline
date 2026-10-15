@@ -212,6 +212,44 @@ def test_config_refusals(field: str, value: Any) -> None:
         profile(**{field: value})
 
 
+# B2 (decision 315): the six bounds classified `defect` (old ceilings 64, 1.0 s, 4096, 64,
+# 3600 s, 3600 s) are deployment choices: required, validated, no source ceiling.
+DINO_UNCAPPED = {
+    "max_batch_size": (65, (0, -1, 1.5, None)),
+    "batch_window_seconds": (1.5, (-0.1, float("inf"), float("nan"), None)),
+    "max_queue_depth": (4097, (1, 0, -1, None)),
+    "max_images_per_request": (65, (0, -1, None)),
+    "request_timeout_seconds": (7200.0, (0.0, -1.0, float("inf"), None)),
+    "close_timeout_seconds": (7200.0, (0.0, -1.0, float("inf"), None)),
+}
+# A host budget large enough that only the field under test can refuse.
+LARGE_HOST = gpu_resource_overrides(ram=1 << 40, cpu_threads=2)
+
+
+@pytest.mark.parametrize("field", sorted(DINO_UNCAPPED))
+def test_dino_bounds_above_the_removed_ceilings_are_accepted(field: str) -> None:
+    value = DINO_UNCAPPED[field][0]
+    settings = profile(**LARGE_HOST, **{field: value})
+    assert getattr(settings, field) == value
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [(field, bad) for field, (_, refusals) in sorted(DINO_UNCAPPED.items()) for bad in refusals],
+)
+def test_dino_bounds_refuse_invalid_values(field: str, value: Any) -> None:
+    with pytest.raises(ValidationError):
+        profile(**LARGE_HOST, **{field: value})
+
+
+@pytest.mark.parametrize("field", sorted(DINO_UNCAPPED))
+def test_dino_bounds_are_required(field: str) -> None:
+    raw = profile().model_dump()
+    del raw[field]
+    with pytest.raises(ValidationError, match=field):
+        DinoSettings.model_validate(raw)
+
+
 @pytest.mark.parametrize(
     "resource,message",
     [
@@ -224,12 +262,19 @@ def test_config_refusals(field: str, value: Any) -> None:
             {"unload": "warm", "idle_timeout_seconds": 5.0},
             "does not support unload=warm",
         ),
-        ({"share": "budgeted"}, "share=budgeted needs the per-GPU ledger"),
+        # B2: budgeted is enabled, but only with a host profile (PM answer Q2).
+        ({"share": "budgeted"}, "budgeted GPU sharing requires a declared host profile"),
     ],
 )
 def test_cuda_capability_refusals(resource: dict[str, Any], message: str) -> None:
     with pytest.raises(ValidationError, match=message):
         profile(**gpu_resource_overrides([0, 1], **resource))
+
+
+def test_budgeted_share_loads_with_a_host_profile_and_maps_to_the_ledger_mode() -> None:
+    lease = lease_block(host_service_set="./configs/hosts/dev-8gb.example.yaml")
+    settings = profile(**gpu_resource_overrides([0, 1], lease=lease, share="budgeted"))
+    assert settings.gpu_sharing is not None and settings.gpu_sharing.mode == "budgeted"
 
 
 def test_cuda_block_requires_a_lease_and_cpu_refuses_one() -> None:
@@ -872,15 +917,20 @@ def test_composition_preserves_credential_context(
     from image_correction.service_boundary import InboundSecurity
 
     context = object()  # Labelled sentinel; the shared loader performs actual context validation.
-    seen = []
+    seen: list[Any] = []
 
     def loader(paths: Any, **kwargs: Any) -> InboundSecurity:
         seen.append(kwargs["credential_context"])
         return InboundSecurity(tls_mode="none")
 
+    def claim(resolved: Any, kind: str) -> None:
+        seen.append((resolved, kind))
+
     monkeypatch.setattr(dino_server, "load_inbound_security", loader)
+    monkeypatch.setattr(dino_server, "budgeted_lease_claim", claim)
     dino_server.compose_dino(profile(), tmp_path, credential_context=cast(Any, context))
-    assert seen == [context]
+    # The same loaded context also validates the declared host set (B2).
+    assert seen == [context, (context, "dino")]
 
 
 @pytest.mark.asyncio

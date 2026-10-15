@@ -72,7 +72,7 @@ dino:
   gpu_lease:
     lease_directory: ./.tmp/gpu-leases
     lease_timeout_seconds: 30.0
-    host_service_set: null
+    host_service_set: ./configs/hosts/dev-8gb.example.yaml
   api:
     bind_host: 127.0.0.1
     port: 8092

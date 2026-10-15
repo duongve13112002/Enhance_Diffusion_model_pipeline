@@ -119,6 +119,8 @@ Runs after R3-CONFIG-EFFECT-FOLLOWUP Batches 4-5 (decision 364(4)). Each batch m
 | B4 | Reranker and OCR built on the block from the first line (artifact pins, GPU build and CUDA constraints from section 3, separate Paddle venv) | Low-medium | Needs B0-B2; GPU live tests `not_run` without hardware. |
 | B5 | Generalise `VramWatcher` into the optional `cap: watcher` path; 8 GB and H200 GPU smoke of admission and release | **High** (live) | Windows per-process accounting unverified; report separately, `not_run` where unavailable. |
 
+**B2 as implemented (awaiting review; [task](../../tasks/R3_SERVICE_RESOURCES_TASK.md)).** The ledger is `gpu_ledger.py` (`gpu-lease/3`; the marker protocol stays `gpu-lease/2`). The host file is `host-resources/1`, with declared per-GPU totals: the 8 GB total is measured with `nvidia-smi`, the H200 total is the datasheet figure and unmeasured. `budgeted` is DINO and OCR only, needs an enforced cap and a host file, and refuses SAM 3, editor and VLM co-tenancy. `reranker` is refused until B4. Liveness is the holder lock, never a PID probe. Lease, ledger and store-lock directories must be on a local filesystem. OCR moved to `resources` plus `gpu_lease`, with an H200 per-worker budget of 20 GiB. Behaviour: [GPU execution](../gpu-execution.md). Evidence: Windows CPU and real multi-process tests; Linux `flock` rows are CI-only (`not_run` locally); no GPU run.
+
 ## 6. Open questions (recommended default first)
 
 1. **Add co-resident `budgeted` sharing, or keep time-sharing only?** Default: add it behind the ledger (B2); the 8 GB profile stays `time_shared`.

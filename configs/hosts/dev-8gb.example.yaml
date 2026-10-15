@@ -1,0 +1,19 @@
+# The 8 GB laptop's declared GPU service set (host-resources/1, R3 B2): DINO and the two
+# local OCR readers time-share GPU 0 through the lease directory.
+# vram_total_bytes: measured 2026-10-15, nvidia-smi --query-gpu=index,memory.total
+# --format=csv printed "0, 8151 MiB" (8151 x 1048576 bytes).
+schema_version: host-resources/1
+lease_directory: ./.tmp/gpu-leases
+gpus:
+- id: 0
+  vram_total_bytes: 8546942976
+members:
+- profile: ./configs/services/dino-dev-8gb.example.yaml
+  kind: dino
+  service_id: null
+- profile: ./configs/services/ocr-surya-dev-8gb.example.yaml
+  kind: ocr
+  service_id: null
+- profile: ./configs/services/ocr-paddle-dev-8gb.example.yaml
+  kind: ocr
+  service_id: null

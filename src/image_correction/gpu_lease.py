@@ -11,23 +11,30 @@ lease is one exclusive lock on ``<lease_directory>/gpu-<index>.lock`` per CUDA i
   without blocking and releases any partial set, so no holder waits while holding.
 * ``host_lease`` waits a bounded, configured time; ``dedicated`` never waits, because
   another holder contradicts the declared host service set.
+* ``budgeted`` (``gpu-lease/3``, decisions 364, 366) holds the same file **shared** and
+  records its byte need in the host's GPU ledger under the ledger mutex (``gpu_ledger``):
+  co-resident budgeted holders fit the GPU's capacity together, and any exclusive holder
+  (``host_lease`` or ``dedicated``) excludes them all, and vice versa.
 
 A lease is taken when a model is about to become resident and released after its owner
 has unloaded; a failed unload keeps the lease held (fail closed) until process exit.
 
-Protocol ``gpu-lease/2`` (R3 POLICY (b), decision 320) lets a warm holder yield: while a
-waiter polls for a GPU it holds an OS-locked marker ``gpu-<i>.want-<label>-<pid>`` in the
-same directory and deletes it on exit. A warm holder test-locks the markers of its GPUs:
-a lockable marker belongs to a dead waiter (stale, ignored), a locked one to a live waiter.
-Every service publishes ``protocol-<label>`` so a holder can refuse warmth beside a peer
-that does not write markers.
+Waiter markers (R3 POLICY (b), decision 320) let a warm holder yield: while a waiter polls
+for a GPU it holds an OS-locked marker ``gpu-<i>.want-<label>-<pid>`` in the same directory
+and deletes it on exit. A warm holder test-locks the markers of its GPUs: a lockable marker
+belongs to a dead waiter (stale, ignored), a locked one to a live waiter. Every service
+publishes ``protocol-<label>`` (``gpu-lease/2``, the marker protocol, which B2 leaves
+unchanged; budgeted waiters write the same markers) so a holder can refuse warmth beside a
+peer that writes no markers. The ledger document carries its own ``gpu-lease/3`` version.
+
+The lease directory must be provably local on every platform (``local_filesystem``).
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
-import errno
+import math
 import os
 import re
 import sys
@@ -38,35 +45,32 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
+from . import gpu_ledger, os_file_locks
 from .concurrency import ServiceBusyError
+from .gpu_ledger import BudgetedClaim, BudgetedHold, LedgerError
+from .local_filesystem import require_local_directory
 
 # Protocol-bound: poll quantum of the bounded wait. It only trades wake-up latency for
 # polling cost; the configured lease timeout is the wait bound.
 _LEASE_POLL_SECONDS = 0.05
-# Safety-bound: CUDA indices the lease accepts (the config parsers accept 0..99).
-_MAX_GPU_INDEX = 99
-# Protocol-bound: errno values the OS lock APIs use for "held by another holder".
-_HELD_ERRNOS = frozenset(
-    {
-        errno.EACCES,
-        errno.EAGAIN,
-        getattr(errno, "EWOULDBLOCK", errno.EAGAIN),
-        getattr(errno, "EDEADLOCK", errno.EDEADLK),
-    }
-)
+# Protocol-bound: CUDA indices of the lease file grammar (``gpu-<i>`` names, ledger keys and
+# marker names carry one or two decimal digits; the config parsers accept 0..99).
+_MAX_GPU_INDEX = gpu_ledger.MAX_GPU_INDEX
 
-GpuSharingMode = Literal["dedicated", "host_lease"]
+GpuSharingMode = Literal["dedicated", "host_lease", "budgeted"]
 
-# Wire-bound: the lease protocol version a service publishes in ``protocol-<label>``.
+# Wire-bound: the waiter-marker protocol a service publishes in ``protocol-<label>``.
 GPU_LEASE_PROTOCOL = "gpu-lease/2"
-# Wire-bound: a service label as written in marker and protocol file names.
-_LABEL_PATTERN = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
+# Wire-bound: a service label as written in marker, protocol and ledger entries.
+_LABEL_PATTERN = gpu_ledger.LABEL_PATTERN
 # Protocol-bound: label of a service that does not name itself.
 DEFAULT_LEASE_LABEL = "gpu-service"
 # Protocol-bound: the label of a host-service-set member kind (``host_service_set``); a warm
 # peer looks for ``protocol-<kind>`` of each other member.
 VLM_LEASE_LABEL = "vlm"
 EMBEDDING_LEASE_LABEL = "embedding"
+DINO_LEASE_LABEL = "dino"
+OCR_LEASE_LABEL = "ocr"
 # Protocol-bound: the in-process resource manager of a correction or evaluation run. It
 # is a lease holder, not a standalone service, so it is no host-service-set member kind.
 EXECUTION_LEASE_LABEL = "execution"
@@ -81,32 +85,6 @@ _WANT_MARKER = re.compile(r"gpu-(\d{1,2})\.want-(.+)-(\d+)")
 GPU_LEASE_CONFLICT_STATUS = 503
 GPU_LEASE_CONFLICT_CODE = "gpu_lease_conflict"
 
-# Safety-bound: Linux filesystem types whose ``flock`` is emulated, client-local or
-# not coherent between holders. A lease directory there would not give the host-local,
-# inherited exclusion this module promises, so it is refused rather than trusted.
-_NETWORK_FILESYSTEMS = frozenset(
-    {
-        "9p",
-        "afs",
-        "beegfs",
-        "ceph",
-        "cifs",
-        "fuse.glusterfs",
-        "fuse.sshfs",
-        "gfs2",
-        "glusterfs",
-        "gpfs",
-        "lustre",
-        "ncpfs",
-        "nfs",
-        "nfs4",
-        "ocfs2",
-        "smb3",
-        "smbfs",
-    }
-)
-_MOUNT_ESCAPE = re.compile(r"\\([0-7]{3})")
-
 
 class GpuLeaseError(RuntimeError):
     """A GPU lease could not be taken or released; never exposes the lease path."""
@@ -120,82 +98,80 @@ class GpuLeaseConflictError(GpuLeaseError):
     """A dedicated GPU is held by another process, contradicting the host service set."""
 
 
+class GpuLedgerError(GpuLeaseError):
+    """The host GPU ledger is unreadable or contradicts this service; never reset here."""
+
+
 @dataclass(frozen=True, slots=True)
 class GpuLeasePolicy:
-    """Validated lease behaviour for one service process."""
+    """Validated lease behaviour for one service process.
+
+    ``budget`` is the per-GPU need and capacity of a ``budgeted`` holder and absent otherwise.
+    The timeout is a profile value with no source ceiling (decision 315): positive and finite.
+    """
 
     mode: GpuSharingMode
     directory: Path
     timeout_seconds: float | None
     label: str = DEFAULT_LEASE_LABEL
+    budget: BudgetedClaim | None = None
 
     def __post_init__(self) -> None:
-        if self.mode not in ("dedicated", "host_lease"):
+        if self.mode not in ("dedicated", "host_lease", "budgeted"):
             raise ValueError("GPU sharing mode is invalid")
         if type(self.label) is not str or _LABEL_PATTERN.fullmatch(self.label) is None:
             raise ValueError("GPU lease label is invalid")
         if self.mode == "dedicated" and self.timeout_seconds is not None:
             raise ValueError("dedicated GPU leases never wait")
-        if self.mode == "host_lease" and (
+        if self.mode != "dedicated" and (
             self.timeout_seconds is None
             or isinstance(self.timeout_seconds, bool)
-            or not 0 < float(self.timeout_seconds) <= 3_600
+            or not math.isfinite(float(self.timeout_seconds))
+            or not float(self.timeout_seconds) > 0
         ):
             raise ValueError("host GPU lease timeout is invalid")
+        if (self.mode == "budgeted") != (self.budget is not None):
+            raise ValueError("exactly a budgeted GPU lease carries a budgeted claim")
+        if self.budget is not None and not isinstance(self.budget, BudgetedClaim):
+            raise ValueError("budgeted GPU lease claim is invalid")
 
 
+# The OS lock primitives (``os_file_locks``) under the names this module and
+# ``store_instance`` have always used; tests replace these names to inject lock failures.
 def _lock_file(descriptor: int) -> bool:
     """Try one exclusive, non-blocking OS lock; return False when another holder has it."""
 
-    try:
-        if sys.platform == "win32":
-            import msvcrt
-
-            os.lseek(descriptor, 0, os.SEEK_SET)
-            msvcrt.locking(descriptor, msvcrt.LK_NBLCK, 1)
-        else:
-            import fcntl
-
-            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except (BlockingIOError, PermissionError):
-        return False
-    except OSError as error:
-        # msvcrt reports a held region as EACCES or EDEADLOCK; flock as EWOULDBLOCK.
-        if error.errno in _HELD_ERRNOS:
-            return False
-        raise
-    return True
+    return os_file_locks.lock_file(descriptor)
 
 
 def _same_file(descriptor: int, path: Path) -> bool:
     """Whether ``path`` still names the file behind ``descriptor`` (not unlinked or replaced)."""
 
-    try:
-        opened, named = os.fstat(descriptor), os.stat(path)
-    except OSError:
-        return False
-    return (opened.st_dev, opened.st_ino) == (named.st_dev, named.st_ino)
+    return os_file_locks.same_file(descriptor, path)
 
 
 def _unlock_file(descriptor: int) -> None:
-    if sys.platform == "win32":
-        import msvcrt
-
-        os.lseek(descriptor, 0, os.SEEK_SET)
-        msvcrt.locking(descriptor, msvcrt.LK_UNLCK, 1)
-    else:
-        import fcntl
-
-        fcntl.flock(descriptor, fcntl.LOCK_UN)
+    os_file_locks.unlock_file(descriptor)
 
 
 class GpuLease:
-    """Held locks for one set of GPUs; ``release`` is idempotent."""
+    """Held locks for one set of GPUs; ``release`` is idempotent.
 
-    def __init__(self, manager: GpuLeaseManager, gpu_ids: tuple[int, ...], handles: list[int]):
+    A ``budgeted`` lease owns a ledger hold (shared phase locks plus its holder lock) instead
+    of exclusive handles.
+    """
+
+    def __init__(
+        self,
+        manager: GpuLeaseManager,
+        gpu_ids: tuple[int, ...],
+        handles: list[int],
+        hold: BudgetedHold | None = None,
+    ):
         self._manager = manager
         self.gpu_ids = gpu_ids
         self._handles = handles
+        self._hold = hold
         self._released = False
         self._shared_with_child = False
         self._lock = threading.Lock()
@@ -214,6 +190,9 @@ class GpuLease:
         process's copies without an explicit unlock, so a still-living inheritor keeps
         the lock instead of having it dropped under it. Windows byte-range locks are not
         inheritable (the Job kills the tree with the service), so nothing is shared there.
+
+        A budgeted lease also shares its ledger holder descriptor: its entry then stays live
+        (counted) until the last inheritor exits, because the inheritor may still hold VRAM.
         """
 
         with self._lock:
@@ -222,6 +201,10 @@ class GpuLease:
             if sys.platform == "win32":
                 return ()
             self._shared_with_child = True
+            if self._hold is not None:
+                holder = self._hold.holder_descriptor
+                extra = () if holder is None else (holder,)
+                return (*self._hold.phase_descriptors, *extra)
             return tuple(self._handles)
 
     def release(self) -> None:
@@ -230,8 +213,12 @@ class GpuLease:
                 return
             self._released = True
             handles, self._handles = self._handles, []
+            hold, self._hold = self._hold, None
             shared = self._shared_with_child
         errors: list[BaseException] = []
+        if hold is not None:
+            # Holder lock first: the entry is dead (prunable) from then on; phase locks last.
+            errors.extend(gpu_ledger.release_hold(hold, shared_with_child=shared))
         for descriptor in handles:
             try:
                 if not shared:
@@ -268,6 +255,10 @@ class GpuLeaseManager:
     ) -> None:
         if not 0 < poll_seconds <= 1.0:
             raise ValueError("GPU lease poll interval is invalid")
+        if policy.mode == "budgeted":
+            # The ledger's mutex and holder locks exclude only on a local filesystem; checked
+            # here too so no construction path can place a ledger on a share.
+            require_local_lease_directory(policy.directory)
         self.policy = policy
         self._clock = clock
         self._sleep = sleep
@@ -508,6 +499,9 @@ class GpuLeaseManager:
         ordered = tuple(sorted(set(gpu_ids)))
         if len(ordered) != len(gpu_ids):
             raise ValueError("GPU lease names one GPU twice")
+        budget = self.policy.budget
+        if budget is not None and not set(ordered) <= set(budget.need_bytes):
+            raise ValueError("budgeted GPU lease names a GPU outside its claim")
         return ordered
 
     def _limit(self, deadline: float | None) -> float:
@@ -531,6 +525,8 @@ class GpuLeaseManager:
         raise GpuLeaseTimeoutError("GPU lease wait exceeded its configured timeout")
 
     def _try(self, ordered: tuple[int, ...]) -> GpuLease | None:
+        if self.policy.budget is not None:
+            return self._try_budgeted(ordered, self.policy.budget)
         self.policy.directory.mkdir(parents=True, exist_ok=True)
         handles: list[int] = []
         try:
@@ -558,6 +554,19 @@ class GpuLeaseManager:
             for gpu in ordered:
                 self._held[gpu] = self._held.get(gpu, 0) + 1
         return GpuLease(self, ordered, handles)
+
+    def _try_budgeted(self, ordered: tuple[int, ...], budget: BudgetedClaim) -> GpuLease | None:
+        try:
+            hold = gpu_ledger.try_admit(self.policy.directory, self.policy.label, ordered, budget)
+        except LedgerError as error:
+            raise GpuLedgerError(str(error)) from error
+        if hold is None:
+            return None
+        with self._state:
+            self._acquired += 1
+            for gpu in ordered:
+                self._held[gpu] = self._held.get(gpu, 0) + 1
+        return GpuLease(self, ordered, [], hold)
 
     @staticmethod
     def _close_all(handles: list[int]) -> None:
@@ -644,76 +653,46 @@ def earliest_deadline(deadlines: Iterable[float | None]) -> float | None:
     return min(bounded) if bounded else None
 
 
-def _read_mountinfo() -> str:
-    with open("/proc/self/mountinfo", encoding="utf-8", errors="surrogateescape") as handle:
-        return handle.read()
-
-
-def mount_filesystem_type(target: str, mountinfo: str) -> str:
-    """Return the filesystem type of the mount that contains absolute POSIX ``target``.
-
-    The longest containing mount point wins; for equal mount points the later line
-    (the overmount) wins. Any malformed line or a missing match is an error.
-    """
-
-    if not target.startswith("/"):
-        raise ValueError("mount lookup requires an absolute POSIX path")
-    best: str | None = None
-    found: str | None = None
-    for line in mountinfo.splitlines():
-        left, separator, right = line.partition(" - ")
-        fields = left.split()
-        kinds = right.split()
-        if not separator or len(fields) < 5 or not kinds:
-            raise ValueError("mountinfo line is malformed")
-        point = _MOUNT_ESCAPE.sub(lambda match: chr(int(match.group(1), 8)), fields[4])
-        prefix = point.rstrip("/") + "/"
-        if (target == point or target.startswith(prefix) or point == "/") and (
-            best is None or len(point) >= len(best)
-        ):
-            best, found = point, kinds[0]
-    if found is None:
-        raise ValueError("no mount contains the GPU lease directory")
-    return found
-
-
 def require_local_lease_directory(directory: Path) -> None:
-    """Refuse a Linux lease directory on a known network or cluster filesystem.
+    """Refuse a lease (and ledger) directory that is not provably local, on every platform.
 
-    An unreadable or malformed mount table fails closed: locality is then unproven.
+    The allowlist check of ``local_filesystem``: known local Linux types, local Windows
+    volumes, nothing else; an unreadable mount table or volume lookup fails closed.
     """
 
-    try:
-        kind = mount_filesystem_type(directory.as_posix(), _read_mountinfo())
-    except (OSError, ValueError) as error:
-        raise ValueError("GPU lease directory filesystem cannot be verified as local") from error
-    if kind in _NETWORK_FILESYSTEMS:
-        raise ValueError(
-            f"GPU lease directory must be on a local filesystem, not {kind}: flock there "
-            "does not give host-local, inherited exclusion"
-        )
+    require_local_directory(directory, purpose="GPU lease directory")
 
 
 def gpu_lease_manager_from_settings(
-    project_paths: object, sharing: Any | None, *, label: str = DEFAULT_LEASE_LABEL
+    project_paths: object,
+    sharing: Any | None,
+    *,
+    label: str = DEFAULT_LEASE_LABEL,
+    budget: BudgetedClaim | None = None,
 ) -> GpuLeaseManager | None:
-    """Build the manager for one validated ``gpu_sharing`` block (``None`` when absent)."""
+    """Build the manager for one validated ``gpu_sharing`` block (``None`` when absent).
+
+    A ``budgeted`` block needs its claim (``host_service_set.budgeted_lease_claim``); any
+    other mode refuses one.
+    """
 
     if sharing is None:
+        if budget is not None:
+            raise ValueError("a budgeted claim needs a GPU sharing block")
         return None
     from .paths import ProjectPaths
 
     if not isinstance(project_paths, ProjectPaths):
         raise ValueError("GPU lease requires resolved project paths")
     directory = project_paths.resolve(str(sharing.lease_directory), approved_directories={".tmp"})
-    if sys.platform == "linux":
-        require_local_lease_directory(directory)
+    require_local_lease_directory(directory)
     return GpuLeaseManager(
         GpuLeasePolicy(
             mode=sharing.mode,
             directory=directory,
             timeout_seconds=sharing.lease_timeout_seconds,
             label=label,
+            budget=budget,
         )
     )
 
@@ -839,11 +818,13 @@ def slot_gpu_leases_from_settings(
 
 __all__ = [
     "DEFAULT_LEASE_LABEL",
+    "DINO_LEASE_LABEL",
     "EMBEDDING_LEASE_LABEL",
     "EXECUTION_LEASE_LABEL",
     "GPU_LEASE_CONFLICT_CODE",
     "GPU_LEASE_CONFLICT_STATUS",
     "GPU_LEASE_PROTOCOL",
+    "OCR_LEASE_LABEL",
     "VLM_LEASE_LABEL",
     "ExecutionGpuLeases",
     "GpuLease",
@@ -853,11 +834,13 @@ __all__ = [
     "GpuLeasePolicy",
     "GpuLeaseStrandedError",
     "GpuLeaseTimeoutError",
+    "GpuLedgerError",
     "LeasedBackendFactory",
     "SlotGpuLeases",
     "cuda_index_of",
     "earliest_deadline",
     "gpu_lease_manager_from_settings",
     "leased_embedding_backend_factory",
+    "require_local_lease_directory",
     "slot_gpu_leases_from_settings",
 ]
