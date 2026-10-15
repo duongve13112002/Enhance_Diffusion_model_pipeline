@@ -646,21 +646,26 @@ def check_git(ctx: Context) -> list[str]:
         if worker
         else re.search(r"(?i)\bpush\b", ctx.trigger_text)
     )
-    # A computed name or opaque code can run git (`& (gcm git) commit`, `& ('g'+'it') push -f`).
-    if ctx.opaque() and ((mentions_git and dangerous) or st.BUILT_STRING.search(ctx.command)):
+    # A computed name or opaque code can run git (`& (gcm git) commit`, `& ('g'+'it') push -f`). A computed
+    # command name may spell git without the word (`$(echo g)it commit`, review N5): a git write word is enough.
+    names_opaque = [what for kind, what in ctx.opaque() if kind == "name"]
+    if names_opaque and dangerous:
+        reasons.append(f"{names_opaque[0]}, in a command with a git write word")
+    elif ctx.opaque() and ((mentions_git and dangerous) or st.BUILT_STRING.search(ctx.command)):
         what = ctx.opaque()[0][1]
         reasons.append(
             f"{what}, in a command that may run git (`git` with a write word or a built string)"
         )
     for cmd in walked.cmds:
         name = cmd.name
-        names = st.head_names(cmd, walked) or []
+        gits = [c for c in st.resolved_cmds(cmd, walked) or [] if c.name == "git"]
         if cmd.head is not None and name in ALIAS_HEADS and mentions_git:
             reasons.append(f"`{name}` defines a command in a command that mentions git")
-        elif cmd.head is not None and (name == "git" or "git" in names):
-            reason = _git_command(cmd if name == "git" else st._renamed(cmd, "git"), ctx)
-            if reason:
-                reasons.append(reason)
+        elif cmd.head is not None and (name == "git" or gits):
+            for call in [cmd] if name == "git" else gits:
+                reason = _git_command(call, ctx)
+                if reason:
+                    reasons.append(reason)
         elif worker:
             code = _interpreter_code(cmd, ctx) or ""
             if GIT_TRIGGER.search(code) and GIT_WRITE_WORDS.search(code):

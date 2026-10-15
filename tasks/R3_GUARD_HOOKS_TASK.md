@@ -441,6 +441,63 @@ Scratch case files (`cases2`, `cases4`-`cases7`; 0 mismatches after the fixes) b
 - `"..." | iex` of a literal blocks; bash `$PY` built from another variable blocks; `WRITE_TRIGGER` matches `md`, so a `.md` path is a write token.
 - Allowed by I-6 (no trigger): `eval "$cmd"`, `. $script`, `$s | iex` with environment values; a name read from a file (= script run by path).
 
+## Fix round 2 (reviews: `R3_GUARD_HOOKS_REVIEW.md` "Round 2" N1-N9, `R3_GUARD_HOOKS_REVIEW_GEMINI_R2.md` P1/P3)
+
+- **PM brief:** the last review round; every reviewer input becomes a tracked test with its exact text.
+  - **Root class (N1, Gemini P1, N7):** a launcher (powershell, pwsh, cmd, bash, sh, ksh, zsh, dash, busybox, env and the existing list) scans every argument after its name that is not a recognised read-only form as inner command text, whatever the option spelling (`-`, `--`, `/`, any case, aliases, unknown options). Unresolved text carrying a write or Git-write trigger blocks.
+  - **Property:** every launcher × every option spelling from the option tables (`-ep`, `-of`, `-if`, `/c`, `/command`, `-x y`), with a write command in the next argument → blocked.
+  - **Also:** N2 (a variable's whole value is the head text, every word scanned); N3 (`}` and other closers before `&`/`.`); N4 (nested escaped backticks); N5 (worker git: a computed head with a Git-write word blocks); N6 (`!x!` heads opaque); N9 (`\\?\` paths, no StopIteration); Gemini P3 duplicate parametrize id. N8 stays a residual.
+  - **Checks:** changed tests through the limiter, ruff, mypy on changed modules, 4-6 mutants. Do not commit.
+- **Status:** done, not committed (the PM commits, with `R3_GUARD_HOOKS_REVIEW_GEMINI_R2.md`). README write-guard bullets updated.
+- **Design:** `pg._launcher_texts` returns the exact inner text, every argument suffix joined, and every glued value (`-opt:v`, `--opt=v`, `/c<text>`). For wrapper-carried whitespace or comma arguments it also uses the re-split tokens. More than `MAX_LAUNCHER_ARGS` (64, parser-bound) → `deep`, fail closed under a trigger.
+  - Both the walker and `pg._classify_segment` use it. `_classify` is lru-cached and cleared per `classify` call. The walker dedupes `(text, shell)`. A configured launcher script cuts the scan (keeps X-T07 allowed).
+  - `pg._wrapper_option`: after an option of an argv wrapper (`sudo -u root`, `env -u X`), each later non-option suffix is classified once (one level).
+
+| Finding | Fix | Tracked tests | State |
+|---|---|---|---|
+| N1 P1 PS options `-ep`/`-of`/`-if` hide `-Command` | fail-closed launcher scan (all suffixes, glued values) | FR2 N1-1..7; property `test_a_write_after_any_launcher_option_is_blocked`; pg BLOCKED/ALLOWED `-ep Bypass` | closed |
+| Gemini P1 slash-prefixed options (`/c`, `/command`, `//c`) | same rule; `/c<text>` glued value | FR2 GP1-1..6; property; pg `powershell /c`, `-Command:` | closed |
+| N7 launcher list gaps (`-c --`, ksh, busybox, source, parallel, `-x y`, `sudo -u`, `env -u`) | SHELLS + ksh/mksh/ash; WRAPPERS + source/busybox/parallel; `STDIN_ARG_WRAPPERS`; wrapper-option scan | FR2 N7-1..12; pg rows | closed |
+| N2 multi-word variable value as head | `head_words`/`resolved_cmds`: every word of the value spliced in | FR2 N2-1..7 | closed |
+| N3 `}`/`)` before `&$n` | `_ps_called` lookbehind `(?<![\w$.])` | FR2 N3-1..3 | closed |
+| N4 nested escaped backticks | `_backtick_body` un-escapes `\$`, `` \` ``, `\\` before the recursive parse | FR2 N4-1..4; pg nested backtick row | closed |
+| N5 worker git: computed/concatenated head | `check_git`: a name-kind opaque entry plus a git write word blocks; git calls from `resolved_cmds` | FR2 N5-1..6 | closed |
+| N6 `!x!` heads | `CMD_VARIABLE` `[%!]` makes cmd heads opaque | FR2 N6-1..2 | closed |
+| N8 `.tmp/$name` blocks | none (safe direction) | existing F14 rows | residual |
+| N9 `\\?\` path StopIteration | glob tested per candidate after the prefix strip; `next(..., None)` blocks when unresolvable | `test_an_extended_length_path_is_checked_like_the_plain_path` (Windows) | closed |
+| Gemini P3 duplicate id `F15-10` | renamed `F15-12` | collection | closed |
+
+### Sibling sweep (fix round 2)
+
+About 85 scratch rows, compared with HEAD hooks; every row matched expectation except probe-file artefacts and the pre-existing rows below. Classes probed:
+- **Launcher options:** every SHELLS name and `.exe`/full-path spellings; prefixes `-`, `--`, `/`, `//`; cases; aliases (`-ep`, `-of`, `-if`, `-co`, `-NoP`, `-EP`, `-C`); glued `-Command:`, `/Q/C`; `-c --`; `/v:on /c`; `-x y`; `env -S`; `start pwsh "-c ..."`; `Start-Process powershell -ArgumentList '/c ...'`.
+- **Wrappers:** `sudo -u`, `env -u`, `nice -n`, `nohup`, `timeout -s KILL`, `busybox sh`, `source <(...)`, `parallel ... :::`, `ls | parallel rm`.
+- **Variables:** multi-word values for rm, git commit, git push -f, `bash -c "$c"`; `!x!` and `%x%`.
+- **Computed git heads:** `$(echo g)it`, `${g}it`, `$g$i`, `& (Get-Command g*t)`, `cmd /v:on` `!g!`.
+- **Controls (allowed):** read-only PS with `-ep Bypass`, `.tmp` writes, `git status`, `echo` under 64 fillers, `\\?\` and `//?/` paths into `.tmp`.
+
+### Checks (fix round 2, final bytes)
+
+- Tests through `test_slot.py` (`test_tool_guard`, `test_process_guard`, `test_process_guard_consumers`, `test_tool_monitor`, `test_hook_robustness`): 1245 passed. Earlier in the round: `test_tool_monitor`, `test_guard_settings`, `test_hook_robustness`: 86 passed. `-k fix_round_2` after N1-7: 47 passed. `--hypothesis-profile=explore` on the 4 property tests: 4 passed.
+- `ruff check tools/agent-workflow`: "All checks passed!"; `ruff format --check tools/agent-workflow`: "43 files already formatted" (the diff was applied by Edit).
+- mypy `--strict` on `process_guard`, `shell_targets`, `tool_guard`: one error, the pre-existing `process_guard.py:1171` `read_event` no-any-return.
+
+| Mutant (scratch copy of `tools/agent-workflow`; `test_tool_guard` + `test_process_guard`, `-n 2`) | Result |
+|---|---|
+| M1 suffix scan removed (`texts.append("")`) | killed |
+| M2 glued values ignored (`glued = None`) | killed |
+| M3 64-argument cap removed | killed |
+| M4 configured-launcher cut removed | killed (X-T07) |
+| M5 `_wrapper_option` always False | killed |
+| M6 wrapper re-split disabled (`split = False`) | survived first; killed by FR2 N1-7 |
+
+### Residuals (fix round 2; README "Fail-closed false blocks")
+
+- N8: `.tmp/$name` with an environment `$name` blocks (safe direction).
+- New fail-closed false blocks from the launcher scan: script arguments that read as writes (`bash x.sh rm f`, `bash x.sh "a > b"`); `parallel rm ::: .tmp/x`; more than 64 launcher arguments under a trigger ("nests too deeply"); a PowerShell member access after a closer (`}.$n`) is read as a call.
+- Worker N5 breadth: any computed head plus any `GIT_WRITE_WORDS` word (`add`, `rm`, `config`, ...) anywhere in the command blocks.
+- Pre-existing, unchanged from HEAD: `timeout -s KILL 5 python x.py` is a process-guard false block; `$(command -v python) -B x.py` is a write-guard block.
+
 ## not_run
 
 | Item | Reason |
@@ -458,4 +515,7 @@ Scratch case files (`cases2`, `cases4`-`cases7`; 0 mismatches after the fixes) b
 | Residual: `cd dir && cmd rel` scoping (X-W17) | Fails closed (blocks); use absolute targets. |
 | F17 tests `test_fix_keeps_the_file_mode`, `test_fix_never_follows_or_replaces_a_symlink` | Skipped on this Windows host (POSIX modes; symlink creation needs a privilege, WinError 1314). They run in the Ubuntu CI job. |
 | Fix round 1: full `tools/agent-workflow/tests` suite | Only the changed test files ran (PM instruction); Ubuntu CI is the canonical full run. |
+| Fix round 2: full `tools/agent-workflow/tests` suite | Only the changed test files ran; Ubuntu CI is the canonical full run. |
+| Fix round 2: N9 test off Windows | `\\?\` paths exist only on Windows; the test skips on the Ubuntu CI. |
+| Fix round 2: live hook run of the new launcher rule | The live settings are out of scope; the PM replays the probes. |
 | Fix round 1: live SessionStart under Claude Code | The real event shape and the committed config ran in `test_session_start_hook_with_the_real_event_shape`; the live harness event did not. |

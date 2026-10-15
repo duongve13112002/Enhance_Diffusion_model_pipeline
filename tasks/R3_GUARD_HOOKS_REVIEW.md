@@ -122,3 +122,118 @@ Reviewer: fresh Claude reviewer (Sonnet 5.5), commit `be70de85` vs base `9db4eb2
 ## not_run
 
 Live harness events and a live worker; Linux and the Ubuntu CI job; 8.3 short names; mutants (reviewer sample not needed after F1-F11).
+
+---
+
+# Round 2: delta re-review of fix round 1 (`be70de85..6859c7f6`, decision 112 step 4)
+
+**Verdict: RETURN** (N1 P1; N2-N5 P2). Fix-round-1 fixes F1-F12, F15, F17-F19 and G1-G6 are confirmed; the new parser branches introduced one regression at P1 and three at P2 (details below).
+
+Reviewer: fresh Claude reviewer (Sonnet 5.5), high-risk, read-only except this file. Probes in `.tmp/r3-review/guardhooks2/` (about 800 table rows through `tool_guard.Context/evaluate` in-process against the worktree code and against `git archive be70de85` for regression comparison; hook JSON on stdin to the real scripts for SessionStart and the key bypasses). Nothing dangerous was run: commands were only parsed; the grammar claims below were checked with harmless analogues (`Write-Output`, `echo`).
+
+## New findings (P0-P3)
+
+| ID | Sev | Summary | Evidence |
+|---|---|---|---|
+| N1 | P1 | Regression: `powershell -ep Bypass -Command "<write>"` allowed (`-ep`, `-of`, `-if` are aliases, not prefixes; the first positional word `Bypass` is taken as the command text) | reproduced; base blocked |
+| N2 | P2 | Regression: a bash variable holding a whole command line (`c="rm README.md"; $c`, `c="git commit -m x"; $c`, `bash -c "$c"`) is resolved to its first word; the value's arguments are dropped | reproduced; base blocked |
+| N3 | P2 | Regression: PowerShell `}&$n` (call glued after a block) is not seen as a call; `$n='Set-Content'; if(1){1}&$n README.md x` allowed | reproduced; base blocked |
+| N4 | P2 | Nested backticks: `` echo `echo \`rm README.md\`` `` allowed (the escaped inner backticks are not un-escaped before the recursive parse) | reproduced; bash really runs the inner command |
+| N5 | P2 | Worker git with a computed name that never spells `git`: `$(echo g)it commit -m x`, `g=g; ${g}it commit -m x`, `g=g; i=it; $g$i commit -m x`, `& (Get-Command g*t) commit -m x` allowed (gate needs the word `git`) | reproduced; also in base (sibling of F8/F9 not swept) |
+| N6 | P3 | cmd delayed expansion `cmd /v:on /c "set c=del&!c! README.md"` allowed (`%x%` heads are opaque, `!x!` heads are not) | reproduced; base the same |
+| N7 | P3 | Pre-existing launcher/wrapper residuals: `bash -c -- "rm f"`, `ksh -c`, `busybox sh -c`, `source <(echo rm f)` (but `. <(...)` blocks), `parallel rm ::: f`, `powershell -x y -c ...` | reproduced; base the same |
+| N8 | P3 | F14 prefix rule not implemented as the PM asked: `Set-Content ".tmp/$name.txt" x` still blocks (documented, safe-direction deviation) | reproduced |
+| N9 | P3 | Unchanged code: any `\?\` / `//?/` extended path crashes `PathPolicy._check_path` (`StopIteration`, `shell_targets.py:1822`); the crash path blocks it, so WG-07 passes for the wrong reason and `\?\...\.tmp\x.txt` is a false block | reproduced; base the same |
+
+## Per-finding status (round 1 -> fix round 1)
+
+| ID | Status | Note |
+|---|---|---|
+| F1 | fixed | unquoted backticks parsed as substitution; nested/escaped form still open (N4) |
+| F2 | fixed | `{}` placeholders resolve `find -exec` / `xargs -I` targets |
+| F3 | fixed | `>&` and `<>` write targets recognised |
+| F4 | fixed | sed `w file` seen as a write |
+| F5 | partly fixed, regressed | `cmd //c` and positional `powershell "cmd"` work; the new value-option table misses the aliases `-ep`, `-of`, `-if` (N1); `-x y -c` residual (N7) |
+| F6 | fixed | `iwr/irm -o/-O` |
+| F7 | fixed | pipeline source of `Move-Item` is a target |
+| F8 | partly fixed | `& (Get-Command git)` and `gcm git` fixed; computed names that never spell `git` open (N5) |
+| F9 | partly fixed | `('Set-'+'Content')` and `iex (...)` fixed; a variable holding a multi-word command and `}&$n` open (N2, N3) |
+| F10 | fixed | program on stdin into `& $PY` / `python` / `py -3` / `uv run python` blocked |
+| F11 | fixed | probe uses only a configured shell path, warn-only, writes no state, Bash stays unlocked (hook JSON verified) |
+| F12 | fixed | `--help` exempt |
+| F13 | recorded residual | accepted as a documented false block |
+| F14 | partly fixed | `$PWD`, `mkdir -p runs`, pipeline `Remove-Item` fixed; `.tmp/$name` still blocks (N8, safe direction) |
+| F15 | fixed | worker `git stash list/show` allowed; alias-config chain blocked |
+| F16 | fixed | residuals documented (N7 adds siblings) |
+| F17 | fixed | mode and symlink kept by `eol_check --fix` |
+| F18 | fixed | README matches the SessionStart hook |
+| F19 | fixed | construct-wrapped property and real-shape probe test added (they still missed N1-N5, see below) |
+| G1-G6 | fixed | quoted `::"WriteAllText"`, `Alias:`/`Function:` sinks, `1<>`, `Set-Variable`/`sv`, `.gitattributes` CI path, `[` in `in_test` |
+
+## Details of the new findings
+
+### N1 (P1, regression, `reproduced`) `-ep`, `-of`, `-if` aliases mis-parsed
+- Input: `powershell -NoProfile -ep Bypass -Command "Set-Content README.md x"` (Bash tool) and `powershell -ep Bypass -Command "sc README.md x"` (PowerShell tool), pm mode, hook JSON to `tool_guard.py --git-mode pm`.
+- Observed: new exit 0, base `be70de85` exit 2. Controls: `-ExecutionPolicy Bypass` and `rm README.md` exit 2.
+- Cause: `process_guard._inner_command`, ps branch: `PS_EXE_VALUE_OPTS` matches by prefix (`v.startswith(name)`), so alias-only spellings (`-ep`, `-of`, `-if`) are not value options; `Bypass` becomes the first positional and the positional rule (`elif a: return " ".join(args[k:])`) returns before the later `-Command` is reached.
+- Bug class: option table by prefix instead of the real alias list; positional rule ahead of a later explicit `-Command`. Siblings probed: `pwsh -ep/-of/-if -c`; `-ex`, `-wd`, `-version`, `-Config`, `-sta/-mta/-noni/-nol/-noe` all block.
+- Minimal fix: add the alias-only spellings to the value-option table; on a positional, keep scanning for an explicit `-Command`/`-File`/`-EncodedCommand` and fail closed (opaque) if an unknown dashed option is met first. Add FR tests for `-ep`, `-of`, `-if`.
+
+### N2 (P2, regression, `reproduced`) bound value with arguments reduced to its first word
+- Input: `c="rm README.md"; $c`; worker: `c="git commit -m x"; $c`; pm: `c="git push -f"; $c`.
+- Observed: new exit 0, base exit 2.
+- Cause: `shell_targets.head_names` bash branch takes `value.split()[:1]`, and `write_targets` swaps only the head (`_renamed(cmd, name)`), so `README.md` and `commit -m x` are dropped; `rm` with no target is no write.
+- Minimal fix: when a bound value has more than one word, splice the remaining words in as arguments, or mark the head opaque (fail closed under the write trigger or git word).
+
+### N3 (P2, regression, `reproduced`) PowerShell `}&$n` not seen as a call
+- Input: `$n='Set-Content'; if(1){1}&$n README.md x` (PowerShell tool).
+- Observed: new exit 0, base exit 2.
+- Cause: the `shell_targets._ps_called` lookbehind `(?<![\w$)\]}.])` excludes `}`, so `}&` is not a call.
+- Minimal fix: allow `}` before `&` (a statement boundary); keep `$`, `)` and `]` excluded.
+
+### N4 (P2, `reproduced`) nested backticks
+- Input (Bash): echo, then a backtick, `echo \`rm README.md\``, then a closing backtick (inner backticks escaped with a backslash).
+- Observed: exit 0; bash runs the inner `rm`.
+- Cause: the `process_guard._parse` backtick branch passes `text[i+1:j]` to the recursive parse without un-escaping the backslash-backtick, `\$` and `\\` sequences, so the inner substitution stays invisible.
+- Minimal fix: un-escape those three sequences in the captured body before recursing.
+
+### N5 (P2, `reproduced`, same in base) worker git with a computed name
+- Input (worker): `$(echo g)it commit -m x`; `g=g; i=it; $g$i commit -m x`; `& (Get-Command g*t) commit -m x`.
+- Observed: exit 0 (base 0).
+- Cause: `tool_guard.check_git` gates opaque heads on `mentions_git and dangerous` (or a built string), and the word `git` never appears. This is the sibling of F8/F9 that the fix did not sweep.
+- Minimal fix: gate "name"-kind opaque entries on `dangerous` (commit/add/push/reset/checkout and so on) alone, in worker and pm modes.
+
+### N6-N9 (P3)
+- N6: cmd `!x!` heads are not opaque (`cmd /v:on /c "set c=del&!c! README.md"` allowed). Fix: treat `!x!` like `%x%`.
+- N7: launcher/wrapper residuals (same in base): `bash -c -- "rm f"`, `ksh -c`, `busybox sh -c`, `source <(echo rm f)`, `parallel rm ::: f`, `powershell -x y -c ...`. Add to the README residual list or close with the N1 option scan.
+- N8: the F14 `.tmp/$name` prefix rule is not implemented (documented safe-direction deviation).
+- N9: unchanged code: `\\?\` and `//?/` paths raise `StopIteration` at `shell_targets.py:1822` in `PathPolicy._check_path`; the crash path blocks, so WG-07 passes for the wrong reason and `\\?\...\.tmp\x.txt` is a false block. Fix: `next((k for ...), len(parts))`.
+
+The tracked tests (FR1 rows and the properties) missed N1-N5: add one row per finding and an alias-completeness property over the `powershell`/`pwsh` option table.
+
+## Checks run
+
+- Hook JSON to the real `tool_guard.py` (worktree vs `be70de85` archive): N1, N2, N3 regress (new 0, base 2); N4, N5, N6 allowed in both; controls correct.
+- Bypass hunt on the new branches: about 800 table rows (git, interpreters, cmd, PowerShell and bash variable tracking, redirects, sed, find/xargs, launchers). Only N1-N7 survived.
+- False-block sweep (cli_worker, test_slot, git read commands, `python -B -I script.py`, `.tmp/` and `runs/` writes, sed read forms, find/xargs read forms, `curl -o`, `iwr -o`): clean, apart from F13/N8/N9.
+- SessionStart: end to end with the real event shape; silent by default, warn only, no state written, Bash unlocked, shell from a configured path only.
+- Changed tests once through `test_slot.py`: green. Hypothesis `--hypothesis-profile=explore` once on the tokenisers: green.
+- Config audit: the new values (probe shell paths per OS, env var name, exempt flags) are validated configuration with an example, an override test and a refusal test; no hidden defaults. `eol_check.py`, the CI workflow and the README changes are consistent.
+
+## Coverage table (round 2)
+
+| Dimension | Result |
+|---|---|
+| Round-1 findings | all rows above; F5/F8/F9/F14 partial |
+| New parser branches (bypass) | N1-N5 |
+| False blocks | clean |
+| SessionStart probe | clean |
+| Configuration audit | clean |
+| Lifecycle/cleanup | probes only parse; no process left; scratch removed |
+| Tests/docs | tests green but did not catch N1-N5; docs consistent |
+
+## not_run (round 2)
+
+Live harness events, a live worker, Linux/Ubuntu CI, 8.3 short names, mutants (superseded by the reproduced regressions).
+
+**Verdict: RETURN.** Fix N1 (P1) and N2-N5 (P2) in one attempt with the class sweep (option tables by alias, bound multi-word values, statement-boundary lookbehind, escape handling in nested substitutions, name-kind opaque gating) and tracked tests.

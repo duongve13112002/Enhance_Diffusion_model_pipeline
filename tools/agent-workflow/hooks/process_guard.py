@@ -16,6 +16,7 @@ processes from inside an interpreter (`python -c "os.kill(...)"`) is not inspect
 from __future__ import annotations
 
 import datetime as dt
+import functools
 import json
 import os
 import re
@@ -75,7 +76,14 @@ WRAPPERS = {
     "%",
     "foreach",
     "where-object",
+    "source",
+    "busybox",  # `busybox sh -c ...`, `busybox rm f`: the applet is the command
+    "parallel",  # GNU parallel runs its command with arguments from `:::` or stdin, like xargs
 }
+# Wrappers that run the command in their own arguments; their options may take a separate value (`sudo -u root`,
+# `env -u NAME`, `timeout -s KILL`), so the word after an option may be its value, not the command (review N7).
+ARGV_WRAPPERS = {"sudo", "env", "nohup", "nice", "ionice", "stdbuf", "timeout", "time", "exec"}
+ARGV_WRAPPERS |= {"command", "builtin", "busybox", "wsl", "parallel"}
 # xargs options whose value is the next word (xargs(1), GNU findutils 4.9); the command follows the value.
 XARGS_VALUE_OPTS = {"-I", "-d", "-E", "-a", "-L", "-n", "-P", "-s"}
 SHELLS = {
@@ -85,8 +93,16 @@ SHELLS = {
     "sh": "bash",
     "zsh": "bash",
     "dash": "bash",
+    "ksh": "bash",
+    "mksh": "bash",
+    "ash": "bash",
     "cmd": "cmd",
 }
+# A shell launcher's arguments are all scanned as inner command text (`_launcher_texts`); more than this many are
+# not split (parser-bound) and fail closed.
+MAX_LAUNCHER_ARGS = 64
+# A value glued to an option of any spelling: `-opt:value`, `--opt=value`, `/opt:value`, `//opt=value`.
+GLUED_OPTION_VALUE = re.compile(r"^(?:-{1,2}|/{1,2})[A-Za-z][\w-]*[:=](.+)$", re.S)
 SHELL_C_OPTS = {"-c", "-command", "-commandwithargs", "/c", "/k", "/r", "-lc", "-ec", "-cwa"}
 ENCODED_OPTS = {"-e", "-ec", "-enc", "-encodedcommand"}
 # PowerShell accepts any unambiguous prefix of a parameter name (about_PowerShell_exe); aliases are explicit.
@@ -324,13 +340,26 @@ def _substitutions(raw: str, shell: str) -> list[str]:
             out.append(raw[i + 2 : j - 1] if depth == 0 else raw[i + 2 :])
             i = j
         elif shell == "bash" and c == "`":
-            end = raw.find("`", i + 1)
-            end = n if end < 0 else end
-            out.append(raw[i + 1 : end])
+            body, end = _backtick_body(raw, i)
+            out.append(body)
             i = end + 1
         else:
             i += 1
     return out
+
+
+# Inside backticks a backslash quotes only `$`, a backtick or a backslash (bash(1), Command Substitution).
+BACKTICK_ESCAPE = re.compile(r"\\([$`\\])")
+
+
+def _backtick_body(text: str, i: int) -> tuple[str, int]:
+    """The command text of the backtick substitution opening at text[i], un-escaped so a nested substitution
+    (`` `echo \\`rm f\\`` ``) parses, and the index of its closing backtick (len(text) when unterminated)."""
+    j = i + 1
+    while j < len(text) and text[j] != "`":
+        j += 2 if text[j] == "\\" else 1
+    j = min(j, len(text))
+    return BACKTICK_ESCAPE.sub(r"\1", text[i + 1 : j]), j
 
 
 def _read_delimiter(text: str, j: int) -> tuple[str, bool, int]:
@@ -545,10 +574,8 @@ def _parse(text: str, shell: str, executed: bool = False) -> Parsed:
         if shell == "bash" and c == "`":
             # Unquoted command substitution: its text runs (like `$(...)`); the word keeps it, so a backtick in
             # command position is a computed command name.
-            j = i + 1
-            while j < n and text[j] != "`":
-                j += 2 if text[j] == "\\" else 1
-            seg_subs.append(text[i + 1 : min(j, n)])
+            body, j = _backtick_body(text, i)
+            seg_subs.append(body)
             cur.append(text[i : j + 1])
             cur_plain = in_word = True
             i = j + 1
@@ -674,6 +701,14 @@ def _command_head(words: list[Word]) -> tuple[int | None, bool]:
         else:
             break
     return (i if i < len(words) else None), seen_wrapper
+
+
+def _wrapper_option(before_head: list[Word]) -> bool:
+    """An argv wrapper with an option before the head (`sudo -u root pkill x`): the head may be the option's value."""
+    names = {_head(w) for w in before_head}
+    return bool(names & ARGV_WRAPPERS) and any(
+        str(w).startswith("-") and not w.quoted for w in before_head
+    )
 
 
 def _strip_assignments(words: list[Word]) -> list[Word]:
@@ -901,6 +936,27 @@ def _inner_command(args: list[str], shell_kind: str) -> str | None:
     return None
 
 
+def _launcher_texts(args: list[str], shell_kind: str, split: bool = False) -> list[str] | None:
+    """Every text a shell launcher may run, fail closed (review N1/N7): the inner command its options name, plus
+    each argument suffix and each glued option value read as inner command text, so an alias, an unknown option,
+    an option prefix (`-`, `--`, `/`, `//`) or its case cannot hide the command. Text that runs nothing parses to
+    nothing. `split`: the arguments may also arrive joined in one word (`Start-Process pwsh -ArgumentList '-c','..'`).
+    None when there are more than MAX_LAUNCHER_ARGS arguments (the caller fails closed)."""
+    lists = [args, [t for a in args for t in re.split(r"[\s,]+", a) if t]] if split else [args]
+    if any(len(words) > MAX_LAUNCHER_ARGS for words in lists):
+        return None
+    texts: list[str] = []
+    for words in lists:
+        texts.append(_inner_command(words, shell_kind) or "")
+        for k, a in enumerate(words):
+            texts.append(" ".join(words[k:]))
+            glued = GLUED_OPTION_VALUE.match(a) or CMD_COMMAND_OPT.match(a)
+            if glued:
+                value = glued.group(1) if glued.re is GLUED_OPTION_VALUE else a[glued.end() :]
+                texts.append(" ".join([value, *words[k + 1 :]]))
+    return [t for t in dict.fromkeys(texts) if t.strip()]
+
+
 def _shell_kind(word: str) -> str | None:
     return SHELLS.get(_head(word))
 
@@ -979,6 +1035,8 @@ def _embedded_scripts(text: str) -> list[str]:
     return [next(g for g in m.groups() if g is not None) for m in EMBEDDED_SCRIPT.finditer(text)]
 
 
+# Pure; cached so the launcher scan (every argument suffix, at every nesting level) stays polynomial.
+@functools.lru_cache(maxsize=4096)
 def _classify(text: str, shell: str, depth: int, executed: bool = False) -> str | None:
     if depth > MAX_DEPTH:
         # Too deep to inspect: fail closed when a guarded verb appears anywhere in it.
@@ -1015,10 +1073,20 @@ def _classify(text: str, shell: str, depth: int, executed: bool = False) -> str 
     return None
 
 
-def _classify_segment(words: list[Word], piped: bool, shell: str, depth: int) -> str | None:
+def _classify_segment(
+    words: list[Word], piped: bool, shell: str, depth: int, scan: bool = True
+) -> str | None:
     i, seen_wrapper = _command_head(words)
     if i is None:
         return None
+    if scan and _wrapper_option(words[:i]):
+        # `sudo -u root pkill x`: every later word may start the real command (review N7). One level: a suffix of
+        # a suffix is itself scanned here.
+        for k in range(i + 1, len(words)):
+            if not str(words[k]).startswith("-"):
+                reason = _classify_segment(words[k:], piped, shell, depth, scan=False)
+                if reason:
+                    return reason
     if seen_wrapper and words[i].quoted and re.search(r"\s", words[i]):
         return _classify(str(words[i]), shell, depth + 1, True)  # e.g. `iex "taskkill /IM x"`
     head = _head(words[i])
@@ -1042,20 +1110,27 @@ def _classify_segment(words: list[Word], piped: bool, shell: str, depth: int) ->
             reason = _classify(encoded, "ps", depth + 1, True)
             if reason:
                 return reason
-        inner = _inner_command(args, inner_shell)
-        if inner is None and seen_wrapper and any(re.search(r"[\s,]", a) for a in args):
-            # `Start-Process powershell -ArgumentList '-Command','...'`: the option and its text arrive as one word.
-            inner = _inner_command(
-                [t for a in args for t in re.split(r"[\s,]+", a) if t], inner_shell
-            )
-        if inner:
-            return _classify(inner, inner_shell, depth + 1, True)
+        # `Start-Process powershell -ArgumentList '-Command','...'`: the option and its text arrive as one word.
+        split = seen_wrapper and any(re.search(r"[\s,]", a) for a in args)
+        texts = _launcher_texts(args, inner_shell, split)
+        if texts is None:
+            if LOOSE_VERB.search(" ".join(args)):
+                return f"`{head}` with more than {MAX_LAUNCHER_ARGS} arguments mentions a process-stopping verb"
+            return None
+        for inner in texts:
+            reason = _classify(inner, inner_shell, depth + 1, True)
+            if reason:
+                return reason
     return None
+
+
+CLASSIFY_CACHE = _classify  # cleared on every top-level call
 
 
 def classify(command: str, tool_name: str = "Bash") -> str | None:
     """Return a short reason when the command stops processes other than by literal numeric PID, else None."""
     shell = "ps" if tool_name == "PowerShell" else "bash"
+    CLASSIFY_CACHE.cache_clear()
     try:
         return _classify(command, shell, 0)
     except Exception:

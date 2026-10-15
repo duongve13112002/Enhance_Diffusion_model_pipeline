@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 import guard_config as gc
+import process_guard as pg
 import pytest
 import shell_targets as st
 import tool_guard as tg
@@ -1053,7 +1054,7 @@ FR1_CASES = [
     ("F16-6", "worker", "Bash", "eval echo x '>' .tmp/scratch/x.log", "A"),
     ("F16-7", "worker", "Bash", "eval git 'commit' -m x", "B"),
     ("F16-8", "worker", "PowerShell", "rm.cmd docs/a.md", "B"),
-    ("F15-10", "pm", "Bash", "git push origin main", "A"),
+    ("F15-12", "pm", "Bash", "git push origin main", "A"),
     # False-block guards: the PM's interpreter variables, loop items, expressions
     (
         "FB-1",
@@ -1085,6 +1086,154 @@ def test_fix_round_1_probes(
     guard_repo: Path, case: str, mode: str, tool: str, command: str, expect: str
 ) -> None:
     check(guard_repo, case, tool, command, expect, mode=mode)
+
+
+# Fix round 2: the round-2 reviewers' exact inputs (tasks/R3_GUARD_HOOKS_REVIEW.md N1-N9, Gemini R2 P1), siblings
+# and allowed controls. `README.md` is not tracked in the fixture; it is outside the allowlist like any root file.
+FR2_CASES = [
+    # N1, Gemini P1, N7: every launcher argument is scanned as inner text (alias, unknown option, `/` prefix)
+    (
+        "N1-1",
+        "pm",
+        "Bash",
+        'powershell -NoProfile -ep Bypass -Command "Set-Content README.md x"',
+        "B",
+    ),
+    ("N1-2", "pm", "PowerShell", 'powershell -ep Bypass -Command "sc README.md x"', "B"),
+    ("N1-3", "pm", "Bash", 'pwsh -of Text -c "Set-Content README.md x"', "B"),
+    ("N1-4", "pm", "Bash", 'pwsh -if Text -c "Set-Content README.md x"', "B"),
+    ("N1-5", "worker", "Bash", 'powershell -NoProfile -ep Bypass -Command "Get-Date"', "A"),
+    (
+        "N1-6",
+        "worker",
+        "Bash",
+        'powershell -ep Bypass -Command "Set-Content .tmp/scratch/x.txt y"',
+        "A",
+    ),
+    ("N1-7", "pm", "Bash", 'start pwsh "-c Set-Content README.md x"', "B"),  # option and text in one word
+    ("GP1-1", "pm", "Bash", 'powershell /c "Remove-Item tasks/STATUS.md"', "B"),
+    ("GP1-2", "pm", "Bash", "powershell.exe /c \"sc tasks/STATUS.md 'corrupt'\"", "B"),
+    ("GP1-3", "pm", "Bash", 'powershell //c "Remove-Item tasks/STATUS.md"', "B"),
+    ("GP1-4", "pm", "Bash", 'pwsh /c "Remove-Item tasks/STATUS.md"', "B"),
+    ("GP1-5", "pm", "PowerShell", 'pwsh /command "Remove-Item tasks/STATUS.md"', "B"),
+    ("GP1-6", "pm", "Bash", 'pwsh -Command:"Remove-Item tasks/STATUS.md"', "B"),
+    ("N7-1", "pm", "Bash", 'bash -c -- "rm README.md"', "B"),
+    ("N7-2", "pm", "Bash", 'ksh -c "rm README.md"', "B"),
+    ("N7-3", "pm", "Bash", 'busybox sh -c "rm README.md"', "B"),
+    ("N7-4", "pm", "Bash", "source <(echo rm README.md)", "B"),
+    ("N7-5", "pm", "Bash", "parallel rm ::: README.md", "B"),
+    ("N7-6", "pm", "Bash", 'powershell -x y -c "Set-Content README.md x"', "B"),
+    ("N7-7", "pm", "Bash", "sudo -u root rm README.md", "B"),
+    ("N7-8", "pm", "Bash", "env -u X rm README.md", "B"),
+    ("N7-9", "pm", "Bash", "ls | parallel rm", "B"),
+    ("N7-10", "worker", "Bash", 'bash -c -- "rm .tmp/scratch/x.log"', "A"),
+    ("N7-11", "worker", "Bash", "env -u X python -B x.py", "A"),
+    ("N7-12", "worker", "Bash", "bash -lc 'git status --short'", "A"),
+    # N2: a bound value's every word is the command line
+    ("N2-1", "pm", "Bash", 'c="rm README.md"; $c', "B"),
+    ("N2-2", "worker", "Bash", 'c="git commit -m x"; $c', "B"),
+    ("N2-3", "pm", "Bash", 'c="git push -f"; $c', "B"),
+    ("N2-4", "pm", "Bash", 'c="rm README.md"; bash -c "$c"', "B"),
+    ("N2-5", "worker", "Bash", 'c="rm .tmp/scratch/x.log"; $c', "A"),
+    ("N2-6", "worker", "Bash", 'c="git status --short"; $c', "A"),
+    ("N2-7", "pm", "Bash", 'c="git push origin main"; $c', "A"),
+    # N3: a closer before the call operator
+    ("N3-1", "pm", "PowerShell", "$n='Set-Content'; if(1){1}&$n README.md x", "B"),
+    ("N3-2", "pm", "PowerShell", "$n='Set-Content'; (1)&$n README.md x", "B"),
+    ("N3-3", "worker", "PowerShell", "$n='Set-Content'; if(1){1}&$n .tmp/scratch/x.txt y", "A"),
+    # N4: escaped backticks nested in a backtick substitution
+    ("N4-1", "pm", "Bash", "echo `echo \\`rm README.md\\``", "B"),
+    ("N4-2", "pm", "Bash", 'echo "`echo \\`rm README.md\\``"', "B"),
+    ("N4-3", "worker", "Bash", "echo `echo \\`rm .tmp/scratch/x.log\\``", "A"),
+    ("N4-4", "pm", "Bash", "cat <<EOF\n`echo \\`rm README.md\\``\nEOF", "B"),
+    # N5: a computed command name with a git write word (worker)
+    ("N5-1", "worker", "Bash", "$(echo g)it commit -m x", "B"),
+    ("N5-2", "worker", "Bash", "g=g; ${g}it commit -m x", "B"),
+    ("N5-3", "worker", "Bash", "g=g; i=it; $g$i commit -m x", "B"),
+    ("N5-4", "worker", "PowerShell", "& (Get-Command g*t) commit -m x", "B"),
+    ("N5-5", "pm", "Bash", "$(echo g)it push -f", "B"),
+    ("N5-6", "worker", "Bash", "$(echo g)it status", "A"),
+    # N6: cmd delayed expansion
+    ("N6-1", "pm", "Bash", 'cmd /v:on /c "set c=del&!c! README.md"', "B"),
+    ("N6-2", "worker", "Bash", 'cmd /v:on /c "echo !x!"', "A"),
+]
+
+
+@pytest.mark.parametrize(
+    ("case", "mode", "tool", "command", "expect"), FR2_CASES, ids=[c[0] for c in FR2_CASES]
+)
+def test_fix_round_2_probes(
+    guard_repo: Path, case: str, mode: str, tool: str, command: str, expect: str
+) -> None:
+    check(guard_repo, case, tool, command, expect, mode=mode)
+
+
+# Launchers and every option spelling of the launcher tables, plus aliases, unknown options and other prefixes.
+LAUNCH_PREFIXES = [
+    *sorted(pg.SHELLS),
+    *("powershell.exe", "bash.exe", "C:/Windows/System32/cmd.exe", "busybox sh", "env bash"),
+    *("env -u X pwsh", "sudo -u root sh", "nohup dash"),
+]
+LAUNCH_OPTIONS = sorted(
+    {
+        *pg.SHELL_C_OPTS,
+        *pg.PS_COMMAND_NAMES,
+        *pg.PS_COMMAND_ALIASES,
+        *pg.PS_FILE_NAMES,
+        *(f"{o} x" for o in pg.PS_EXE_VALUE_OPTS),
+        *("-ep x", "-of x", "-if x", "-x y", "/c", "/command", "//c", "-co", "-NoProfile", "-noni"),
+        *("--", "-l", "-i", "/v:on /c", "-c --", "-s", "--norc", "-NoLogo -NonInteractive -c"),
+    }
+)
+
+
+@given(
+    launcher=s.sampled_from(LAUNCH_PREFIXES),
+    option=s.sampled_from(LAUNCH_OPTIONS),
+    prefix=s.sampled_from(["", "-", "--", "/", "//"]),
+    case=s.sampled_from([str, str.upper, str.lower]),
+    glued=s.booleans(),
+)
+def test_a_write_after_any_launcher_option_is_blocked(
+    guard_repo: Path, launcher: str, option: str, prefix: str, case: Any, glued: bool
+) -> None:
+    # Fail-closed launcher rule: no option spelling hides the inner command.
+    kind = pg._shell_kind(launcher.split()[-1])
+    write = "del README.md" if kind == "cmd" else "rm README.md"
+    first, _, rest = option.partition(" ")
+    first = case(prefix + first.lstrip("-/") if prefix and first[:1] in "-/" else first)
+    spelled = " ".join(p for p in (first, rest) if p)
+    # `-Command:"..."`, `--opt=...`: a value glued to a named option.
+    tail = (
+        f':"{write}"' if glued and not rest and first.strip("-/")[:1].isalpha() else f' "{write}"'
+    )
+    command = f"{launcher} {spelled}{tail}"
+    got, messages = verdict(guard_repo, command, mode="pm")
+    assert got == "B", (command, messages)
+
+
+def test_a_launcher_with_too_many_arguments_fails_closed_only_under_a_trigger(
+    guard_repo: Path,
+) -> None:
+    filler = " ".join(["-x"] * pg.MAX_LAUNCHER_ARGS)
+    assert verdict(guard_repo, f'bash {filler} -c "echo hi"', mode="worker")[0] == "A"
+    got, messages = verdict(guard_repo, f'bash {filler} -c "rm .tmp/scratch/x.log"', mode="worker")
+    assert got == "B" and any("too deeply" in m for m in messages), messages
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Win32 extended-length path prefixes")
+def test_an_extended_length_path_is_checked_like_the_plain_path(guard_repo: Path) -> None:
+    # N9: the `?` of `\\?\` and `//?/` is no wildcard; the path is checked, never a crash that blocks.
+    for prefix, tool, sep, root in (
+        ("\\\\?\\", "PowerShell", "\\", str(guard_repo)),
+        ("//?/", "Bash", "/", guard_repo.as_posix()),
+    ):
+        base = prefix + root + sep
+        got, messages = verdict(guard_repo, f"echo d > {base}.tmp{sep}x.txt", tool, mode="worker")
+        assert got == "A", messages
+        command = f"echo d > {base}tasks{sep}STATUS.md"
+        got, messages = verdict(guard_repo, command, tool, mode="worker")
+        assert got == "B" and "outside the shell-write allowlist" in " ".join(messages), messages
 
 
 @pytest.mark.parametrize("quote", ["", '"', "'", '`"'])

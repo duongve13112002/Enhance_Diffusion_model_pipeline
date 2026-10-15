@@ -32,6 +32,8 @@ PYTHON_NAMES = {"py", "pythonw"}
 START_PROCESS = {"start-process", "saps", "start"}  # PowerShell Start-Process and its aliases
 # Wrappers that run a command or code given at run time; with no literal command after them the name is unknown.
 RUN_TIME_WRAPPERS = {"iex", "invoke-expression", "eval", "source", ".", "&", *START_PROCESS}
+# Wrappers that also take their command's arguments from stdin or `:::` (see write_targets).
+STDIN_ARG_WRAPPERS = {"xargs", "parallel"}
 # Strings that are not files (protocol-bound device names and PowerShell sinks).
 SINKS = {
     "/dev/null",
@@ -77,7 +79,7 @@ class Cmd(NamedTuple):
 class Walk(NamedTuple):
     cmds: list[Cmd]
     texts: list[tuple[str, str, str]]  # (raw text, masked text, shell) of every parsed text
-    too_deep: bool
+    too_deep: bool  # nested deeper than MAX_DEPTH, or a launcher with more than pg.MAX_LAUNCHER_ARGS arguments
 
 
 def shell_of(tool: str) -> str:
@@ -104,6 +106,9 @@ class _Walker:
     def __init__(self, state: Walk, launchers: set[str]) -> None:
         self.state, self.launchers = state, launchers
         self.deep = False
+        # Launcher texts already walked: the fail-closed scans overlap, and nested launchers would otherwise
+        # rescan every suffix at every level.
+        self.seen: set[tuple[str, str]] = set()
 
     def text(self, text: str, shell: str, depth: int, executed: bool) -> bool:
         if depth > MAX_DEPTH:
@@ -155,7 +160,9 @@ class _Walker:
                 self.text(script, script_shell, depth + 1, False)
         return self.deep
 
-    def cmd(self, words: list[Word], shell: str, depth: int, **ctx: object) -> None:
+    def cmd(
+        self, words: list[Word], shell: str, depth: int, scan: bool = True, **ctx: object
+    ) -> None:
         if depth > MAX_DEPTH:
             self.deep = True
             return
@@ -212,13 +219,26 @@ class _Walker:
             encoded = pg._decode_encoded(args, inner_shell == "ps")
             if encoded:
                 self.text(encoded, "ps", depth + 1, True)
-            inner = pg._inner_command(args, inner_shell)
-            if inner is None and wrappers and any(re.search(r"[\s,]", a) for a in args):
-                inner = pg._inner_command(
-                    [t for a in args for t in re.split(r"[\s,]+", a) if t], inner_shell
-                )
-            if inner:
-                self.text(inner, inner_shell, depth + 1, True)
+            # Every argument suffix and glued option value is read as inner text (fail closed, review N1); a
+            # configured launcher script's own command (`-File test_slot.py -- <cmd>`) is walked as launched below.
+            if launched is not None:
+                script = (k for k, a in enumerate(args) if _norm_name(a) in self.launchers)
+                args = args[: next(script, len(args))]
+            split = bool(wrappers) and any(re.search(r"[\s,]", a) for a in args)
+            texts = pg._launcher_texts(args, inner_shell, split)
+            if texts is None:
+                self.deep = True  # too many arguments to scan: fails closed like deep nesting
+            for inner in texts or []:
+                if (inner, inner_shell) not in self.seen:
+                    self.seen.add((inner, inner_shell))
+                    self.text(inner, inner_shell, depth + 1, True)
+        if scan and pg._wrapper_option(words[:head]):
+            # `sudo -u root rm f`, `env -u X rm f`: a wrapper option's value was taken as the command name, so
+            # every later word may start the real command (fail closed, review N7). One level: a suffix of a
+            # suffix is itself scanned here.
+            for k in range(head + 1, len(words)):
+                if not str(words[k]).startswith("-"):
+                    self.cmd(words[k:], shell, depth + 1, scan=False, **{**ctx, "redirects": []})
         if launched is not None:
             self.cmd(
                 launched,
@@ -1362,8 +1382,10 @@ MAX_EXPANSIONS = 16  # parser-bound: words produced by substituting variable val
 
 
 def _ps_called(word: str, walked: Walk) -> bool:
-    """`& <word>` or `. <word>` in PowerShell text (the parser drops `&`, a separator, before the command)."""
-    call = re.compile(r"(?<![\w$)\]}.])[&.]\s*['\"]?" + re.escape(word) + r"(?![\w:])", re.I)
+    """`& <word>` or `. <word>` in PowerShell text (the parser drops `&`, a separator, before the command). A
+    closer before the operator (`if(1){1}&$n`, `(x).$n`) still counts (review N3): a member access read as a
+    call only adds checks."""
+    call = re.compile(r"(?<![\w$.])[&.]\s*['\"]?" + re.escape(word) + r"(?![\w:])", re.I)
     return any(shell == "ps" and call.search(raw) for raw, _masked, shell in walked.texts)
 
 
@@ -1371,6 +1393,26 @@ def head_names(cmd: Cmd, walked: Walk) -> list[str] | None:
     """The command names this command can run: its literal name, or the literal values its variable is bound to
     in this command (`$PY = '...python.exe'; & $PY`). [] when it runs no command; None when the name is computed
     at run time (substitution, string building, an unknown or special variable): fail closed."""
+    heads = head_words(cmd, walked)
+    return None if heads is None else [h[0] for h in heads]
+
+
+def resolved_cmds(cmd: Cmd, walked: Walk) -> list[Cmd] | None:
+    """The command with its head replaced by each command line it can run (`head_words`); None when computed."""
+    heads = head_words(cmd, walked)
+    if heads is None:
+        return None
+    unique = dict.fromkeys(tuple(h) for h in heads)
+    return [cmd if list(h) == [cmd.name] else _renamed(cmd, list(h)) for h in unique]
+
+
+# cmd `%x%` and delayed-expansion `!x!` (`cmd /v:on`) are never resolved.
+CMD_VARIABLE = re.compile(r"[%!]")
+
+
+def head_words(cmd: Cmd, walked: Walk) -> list[list[str]] | None:
+    """`head_names` with each name's whole command line: a bash variable bound to `rm README.md` runs `rm` with
+    `README.md` as its first argument (review N2), so every word of the value is checked."""
     if cmd.head is None:
         return None if set(cmd.wrappers) & RUN_TIME_WRAPPERS else []
     word = cmd.words[cmd.head]
@@ -1378,19 +1420,20 @@ def head_names(cmd: Cmd, walked: Walk) -> list[str] | None:
     called = cmd.shell != "ps" or bool(cmd.wrappers) or _ps_called(text, walked)
     if not called and word.literal:
         return []  # a PowerShell string statement (`$c = 'Set-Content'`) is a value, not a call
-    if not RUN_TIME_CHARS.search(text) and not (cmd.shell == "cmd" and "%" in text):
-        return [cmd.name]
+    cmd_var = cmd.shell == "cmd" and bool(CMD_VARIABLE.search(text))
+    if not RUN_TIME_CHARS.search(text) and not cmd_var:
+        return [[cmd.name]]
     if not called:
         # Without `&`/`.` a PowerShell statement that starts with a value is an expression, not a call.
         if text[:1] in "$@([" or text[:1].isdigit() or word.quoted:
-            return [cmd.name]
+            return [[cmd.name]]
         return None
     if (cmd.shell == "ps" or word.literal) and not set(cmd.wrappers) & EVALUATORS:
         # A computed directory with a literal program name (`& "$R/.venv/Scripts/python.exe"`); bash splits an
         # unquoted expansion into words, so there only a fully quoted word keeps its basename.
         base = cmd.name
-        if base and not RUN_TIME_CHARS.search(base) and "%" not in base:
-            return [base]
+        if base and not RUN_TIME_CHARS.search(base) and "%" not in base and not cmd_var:
+            return [[base]]
     var = PLAIN_VAR.get(cmd.shell)
     match = var.fullmatch(text) if var else None
     if not match or set(cmd.wrappers) & EVALUATORS:
@@ -1402,22 +1445,22 @@ def head_names(cmd: Cmd, walked: Walk) -> list[str] | None:
     if values is None:
         return None
     if not values:
-        return [cmd.name]  # not set in this command: an environment value, read like before
-    names = []
+        return [[cmd.name]]  # not set in this command: an environment value, read like before
+    heads = []
     for value in values:
         if cmd.shell == "bash":
             # An unquoted bash variable is split into words: a value holding another variable may hold any.
-            first = value.split()[:1] if "$" not in value else []
+            parts = value.split() if "$" not in value else []
         else:
             # `& $x` runs the whole value as one name; only its basename matters.
-            first = [value.strip()]
-        base = pg._head(first[0]) if first else ""
+            parts = [value.strip()]
+        base = pg._head(parts[0]) if parts else ""
         if not base or RUN_TIME_CHARS.search(base):
             return None
         if base in RUN_TIME_WRAPPERS or base in pg.WRAPPERS or base in pg.SHELLS:
             return None
-        names.append(base)
-    return names
+        heads.append([base, *parts[1:]])
+    return heads
 
 
 def _bindings(name: str, walked: Walk, shell: str) -> list[str] | None:
@@ -1531,11 +1574,11 @@ def opaque_constructs(walked: Walk) -> list[tuple[str, str]]:
     return list(dict.fromkeys(found))
 
 
-def _renamed(cmd: Cmd, name: str) -> Cmd:
-    """The command with its head replaced by a resolved name."""
+def _renamed(cmd: Cmd, head: str | list[str]) -> Cmd:
+    """The command with its head replaced by a resolved name, or by the words of a resolved command line."""
     assert cmd.head is not None
-    words = [*cmd.words[: cmd.head], Word(name), *cmd.words[cmd.head + 1 :]]
-    return cmd._replace(words=words)
+    new = [Word(w) for w in ([head] if isinstance(head, str) else head)]
+    return cmd._replace(words=[*cmd.words[: cmd.head], *new, *cmd.words[cmd.head + 1 :]])
 
 
 def _cmd_targets(cmd: Cmd, writes: Writes) -> None:
@@ -1564,14 +1607,15 @@ def write_targets(walked: Walk) -> Writes:
             writes.cwd_changes.append(str(pos[0]) if pos else "~")
             continue
         before = len(writes.targets) + len(writes.problems)
-        names = head_names(cmd, walked)
-        for name in dict.fromkeys([cmd.name] if names is None else names):
-            _cmd_targets(cmd if name == cmd.name else _renamed(cmd, name), writes)
+        resolved = resolved_cmds(cmd, walked)
+        for one in [cmd] if resolved is None else resolved:
+            _cmd_targets(one, writes)
         wrote = len(writes.targets) + len(writes.problems) > before
-        if "xargs" in cmd.wrappers and (
-            wrote or WRITE_TRIGGER.search(trigger_text(" ".join(cmd.words)))
-        ):
-            writes.problems.append(f"`xargs {cmd.name}` takes its targets from stdin")
+        stdin_args = STDIN_ARG_WRAPPERS.intersection(cmd.wrappers)
+        if stdin_args and (wrote or WRITE_TRIGGER.search(trigger_text(" ".join(cmd.words)))):
+            writes.problems.append(
+                f"`{min(stdin_args)} {cmd.name}` takes its targets from stdin or `:::`"
+            )
     for raw, masked, shell in walked.texts:
         if shell == "ps":
             _dotnet_targets(raw, masked, writes)
@@ -1783,11 +1827,12 @@ class PathPolicy:
         dynamic = "$`%" + ("{}" if target.shell == "bash" else "")
         if any(ch in text for ch in dynamic) or text.startswith("@"):
             return f"{target.verb} target `{text}` is built at run time (variable, substitution or expansion)"
-        glob = bool(re.search(r"[*?\[]", text))
         paths = self._candidates(text, target.shell, bases)
         if isinstance(paths, str):
             return f"{target.verb} target `{text}`: {paths}"
         for path in paths:
+            # Checked after the `\\?\` prefix is removed: its `?` is no wildcard (review N9).
+            glob = bool(re.search(r"[*?\[]", str(path)))
             reason = self._check_path(path, glob, target)
             if reason:
                 return f"{target.verb} target `{text}`: {reason}"
@@ -1819,7 +1864,9 @@ class PathPolicy:
             # A wildcard may match anything below its literal directory, so that directory is the checked target:
             # it must itself lie strictly inside an allowed directory and hold no tracked file or work tree.
             parts = re.split(r"[\\/]", str(path))
-            first = next(k for k, p in enumerate(parts) if re.search(r"[*?\[]", p))
+            first = next((k for k, p in enumerate(parts) if re.search(r"[*?\[]", p)), None)
+            if first is None:
+                return "a wildcard the guard cannot place in the path"
             if any(p == ".." for p in parts[first:]):
                 return "a wildcard followed by `..`"
             if first == len(parts) - 1 and self._is_allowed_dir(Path(os.sep.join(parts[:first]))):
