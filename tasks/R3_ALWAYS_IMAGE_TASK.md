@@ -668,6 +668,82 @@ One fixture fact, recorded so it is not misread: the chain double paints only in
 
 **Cleanup.** `.tmp/b1/` and the mutant scratch removed; no process left running.
 
+## B1 review (fresh reviewer Sonnet 5.5, `git diff f4741768 ac588ec7`; R-261, decisions 112, 130, 243, 375-378, 382, 384)
+
+**Step 0 (read-only role).** Unknowns: whether any path serves `passed` for bytes or a state the pass gate did not cover (restored, incident, wait, `correct_when=always`, caps); whether the AST test is a real single-writer guard; header/body/client agreement. No question needed; no assumption about model or permissions. Plan: read the diff, probe the pass gate end to end with the repo's doubles, run the changed files once, `explore` Hypothesis, 3 mutants on a scratch copy.
+
+**Verdict: RETURN** (one P2, reproduced). Everything else is P3 or clean.
+
+### Findings
+
+| # | Sev | Class | Where | Evidence |
+|---|---|---|---|---|
+| F1 | **P2** | False pass: a pass-blocking job cap is dropped from the correction's label | `generation_pipeline.py:1299-1304` (correction label built without `caps`), with `_correction_pass_is_bound` `:1076-1100` (checks only `reference_verification_unavailable` and `identity_unreferenced`) | reproduced |
+| F2 | P3 | Single-writer AST test misses forwarded and non-literal writers | `tests/unit/test_deliverable_label.py:297-320` | reproduced |
+| F3 | P3 | Client binding: a reason-code-only mismatch is untested | `generation_http_client.py:791` | reproduced (mutant survived) |
+| F4 | P3 | Lost assertion: `selected_candidate_unverified` branch of the e2e script has no test left | `scripts/r3_e2e/run_generation_e2e.py:916`, `tests/unit/test_r3_e2e_generation_http.py:723` | reasoned |
+| F5 | P3 | Claim path has no same-bytes or offer-digest cross-check | `generation_pipeline.py:1297-1305` vs `:1309` | reasoned |
+| F6 | P3 | Duplicate of an existing artifact constant | `generation_correction.py:80` vs `correction_jobs.py:264-265` | reasoned |
+| F7 | P3 | Docs still say correction off means 409 (B6 owns docs, decision 113) | `docs/generation-pipeline.md:107`, `docs/note/R3-correct-http.md:6` | reasoned |
+
+**F1 (P2, reproduced).** Bug class: the label of a correction image is computed from the decision only, so caps that the generation side treats as "never a pass" vanish.
+
+- Input: scripted job with a failing chunk (as `test_ft16...`: `on_generate` raises on call 2, `n=4`, caps `['n_incomplete']`), `corrected(correct_when="not_passed")`, `CorrectedStub()` (a bound passing correction). Second probe: `retrieval_setup({}, error=httpx.ConnectError("down"))` (cap `retrieval_unavailable`) plus the same correction.
+- Observed: state `completed`, reason `corrected_checks_passed`, `record.deliverable = {kind: correction, label: passed, reason_codes: []}`, `result.label == passed`, `GET /deliverable` serves `X-Image-Status: passed` for `caps == ['n_incomplete']` and `['retrieval_unavailable']`. `result.reason_codes == ['capped_n_incomplete']` sits beside it.
+- Expected: S0.2 ("`passed` with any reason or cap is refused"), E3 (enhancement/knowledge down: label `unverified`, reasons name the skipped stage) and the `_verdict_gate` rule "a pass that carries a cap is inconsistent evidence, never a pass" (`:1070-1072`). The same caps with a passing generation end `failed verdict_cap_mismatch`, never `completed`.
+- Why: `_terminal_for_verdict` lets a bound correction complete a job whose generation verdict is capped (pre-existing: oracle `test_generation_correction_stage.py:858-865` lists only two caps). Before B1 that was a `completed` state with `result.passed`; B1 now publishes it as the single `passed` label with empty reasons, and `deliverable_image` requires `completed` to carry `passed` (`:2198`), so the label cannot be honest without a state change.
+- Impact: a capped, partly unverified job reaches the user as a verified pass (false pass class). Reachable with `correction.mode=after_generation`, `correct_when` either value, any non-excluded job cap (`n_incomplete`, `retrieval_unavailable`, `cap_verification_timeout`, enhancement caps).
+- Minimal fix: make `_correction_pass_is_bound` require `not facts.job_caps` (the same rule `_verdict_gate` applies to the generation pass); the job then ends in the generation verdict's own non-pass state and the correction image competes by label (decision 384(3)). Update the oracle at `test_generation_correction_stage.py:858` and add a test that fails for each job cap. PM decision: this changes a pre-existing terminal mapping, so say so in the fix round.
+
+**F2 (P3, reproduced).** `_passed_constructions` only flags a `label=`/`DeliverableLabel`/`from_record` call or a `{"label": ...}` dict that names `passed` literally. Probe over 11 sibling forms: caught `DeliverableLabel(**{"label": "passed"})`, `dict(label="passed")`; MISSED `object.__setattr__(label, "label", "passed")`, `setattr(...)`, `result["label"] = "passed"`, `headers["X-Image-Status"] = "passed"`, `{"X-Image-Status": "passed"}`, `DeliverableLabel("pass" + "ed")`, `DeliverableLabel(state_name)`, `DeliverableLabel(*args)`, `DeliverableLabel.from_record(offer)`. Today no `src` function does any of these to mint a pass (`_correction_image`'s `from_record(offer)` is demoted at its only call site, mutant 2 below), so there is no wrong result now; the guard is weaker than the test name says. Fix: also allow-list the callers of `DeliverableLabel(...)`/`from_record` by function, and flag `__setattr__`/subscript stores of `"label"`/`X-Image-Status`.
+
+**F3 (P3, reproduced).** Mutant 3 (drop `recorded.reason_codes != label.reason_codes` in `_require_declared`) survives `test_generation_deliverable.py` + `test_generation_http_client.py` (165 passed). Code is right; add a case with equal label, different reasons.
+
+**F4 (P3).** The S0.6 change of `test_a_selected_candidate_that_was_never_verified_...` moves the asserted code to `deliverable_selection_mismatch`; the old branch (`record has no deliverable` -> candidate verified by download) stays in the script and is reachable for jobs that still have no deliverable (failed-with-candidate until B2). Nothing tests it now. B6 removes or tests it; do not drop it silently.
+
+**F5 (P3).** The claim branch builds the correction image from `claim.result_sha256` and never compares it with the correction store's own deliverable digest (`offered.sha256`) or with the generation candidate (the `elif` branch does). The two come from different artifacts (`AUTOMATIC_DISPOSITION` vs `DELIVERABLE`). Not reproduced; add a defence-in-depth check (`claim.result_sha256 == offered.sha256` when an offer exists) or record why not.
+
+### Sibling forms probed (clean unless listed)
+
+- Restored: pass-after-recheck (`_apply_restored`, `stored_sha256` is the re-hashed digest, `_verdict_gate` binds it), recheck failure -> `needs_review` + `unverified`, no candidate bytes -> no deliverable. Clean.
+- Incident: first stored candidate, `unverified`, only for `completed_unverified` with candidates; cancelled/failed clear any inherited record (`_terminal_attempts` binds the record to the written state, minimal fallback keeps it only when the state survives). Clean.
+- Wait: `awaiting_review` of the top-ranked candidate only when stored sha equals the ranked sha; a correction offer never replaces a wait; the record is not served after the state moves on (`deliverable_record`, `deliverable_image`). Clean.
+- `correct_when=always`: generation pass + correction pass -> generation served, `tie_generation_wins`, `pass_proof.deliverable == generation`, both digests; generation pass + worse correction -> generation; generation fail + correction pass -> correction. Clean apart from F1 (caps).
+- Tie/better: `prefer_second` strict; every-pair Hypothesis property under `explore` (2000 examples): 109 passed. Correction offer demoted at the call site (mutant 2). `awaiting_review`/`not_edited` rank 0 never replace a generation image.
+- Headers: values come from `DeliverableLabel.headers(sha)` after `from_record` re-validation. `REASON_TOKEN`, `REQUIREMENT_ID`, `SHA256_HEX` with `fullmatch` refuse `\n`, `\r`, `é` and spaces (probed: all False). Worst case about 4.1 KB reasons + 8.3 KB unmet = 12.4 KB, under h11's 16 KiB head limit (arithmetic, not run against a real server; no test pins it). The unmet header cuts at 64 ids and the record carries `unmet_list_truncated`; the client compares the record's first 64 ids. Receipt `record.deliverable` is state-bound (`_receipt`); `job_document` is used only by tests and the e2e script.
+- Client: `deliverable_image` refuses invalid headers (`deliverable_label_invalid`), a body whose sha differs from `X-Image-Sha256` or the record, a label that differs from the record (502). `deliverable_bytes` (no `declared`) still returns bytes with no label to the caller; its only user is the e2e script, which binds the digest itself (B6).
+- Record size: 256 unmet ids x about 135 bytes is far below `MAX_RECORD_BYTES` (1 MiB+).
+
+### Checks run (limiter, worktree cwd, `-o pythonpath=<worktree>/src`, basetemp `<worktree>/.tmp/b1-review/pt`)
+
+- Changed and new files once (`-n 2`): `test_deliverable_label`, `_generation_correction_adapter`, `_generation_correction_lifecycle`, `_generation_correction_stage`, `_generation_deliverable`, `_generation_http_client`, `_generation_jobs_api`, `test_r3_e2e_generation_http`, `test_evidence_hash_scopes`: **562 passed** in 152.66 s.
+- `--hypothesis-profile=explore` on the label file and the deliverable file (`-k "property or generation or label"`): 109 passed.
+- Mutants on a scratch copy (PYTHONPATH and `-o pythonpath` = scratch `src`; `test_zz_origin.py` asserts `image_correction.__file__` is under the scratch `src`, passed each time):
+
+| # | Mutant | Result |
+|---|---|---|
+| R1 | `_unmet_ids` drops the identity digest check | survived, **equivalent**: `CandidateVerdict` already refuses `identity.candidate_sha256 != candidate_sha256` (`generation_acceptance.py:517`) |
+| R2 | `_choose_deliverable` uses the correction offer without `demote_unbound` | killed (3 tests) |
+| R3 | `_require_declared` ignores `reason_codes` | **survived** (F3) |
+
+- Not run: ruff/mypy (PM ran them), `test_auto_reference_reader_inventory.py`, `test_h200_profile.py` (known, fixed on the batch), the full suite, any server, GPU, network or paid call.
+
+### Coverage table
+
+| Dimension | Result |
+|---|---|
+| False pass / evidence binding (served sha, restored, incident, wait, always) | F1 (P2); other paths clean |
+| Decision 384(3) (better label, generation wins ties incl. both passed, `tie_generation_wins`, digests, `pass_proof.deliverable`) | clean |
+| Single writer (`passed`) | works for literal forms; F2 |
+| Headers / body / client binding, injection, size | clean; F3 (test gap) |
+| S0.6 test changes | honest; the e2e default switch is explained and the tie is tested elsewhere; F4 |
+| Step A (five scopes, `deliverable_label.py` plus the new `audit_plan.py` import both listed; `test_evidence_hash_scopes` 93 passed in the set) | clean |
+| Configuration audit / literal classes (none new; vocabulary, headers, tokens, bounds protocol-bound; kinds artifact-bound) | clean; F6 (duplicate constant) |
+| Tests / lifecycle / cleanup / cross-actor / sweep | clean |
+| Docs | F7 (deferred to B6 by decision 113) |
+
+**Cleanup.** `.tmp/b1-review/` (scratch copy, probes, logs) deleted; no process left running.
+
 ## Run limit
 
 Implementation after the PM reads Step 0. Targeted tests only; full suite on CI. No GPU, no paid calls.
