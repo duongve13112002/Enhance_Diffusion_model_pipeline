@@ -32,7 +32,8 @@ permissions:
 
 env:
   # Decision 269: number of test shards per OS; equals the length of matrix.shard.
-  CI_SHARD_TOTAL: "2"
+  # Decision 390 (2026-10-16): 4 shards per OS, because 2 shards took close to 2 hours.
+  CI_SHARD_TOTAL: "4"
 
 jobs:
   test:
@@ -49,7 +50,7 @@ jobs:
         os: ${{ github.event_name == 'workflow_dispatch' && fromJSON('["windows-latest", "ubuntu-24.04"]') || fromJSON('["ubuntu-24.04"]') }}
         # User decision 269 (2026-10-11): the test step runs as parallel shards per OS.
         # The workflow-level CI_SHARD_TOTAL must equal the length of this list.
-        shard: [1, 2]
+        shard: [1, 2, 3, 4]
     env:
       PIP_REQUIRE_VIRTUALENV: "1"
       PYTHONNOUSERSITE: "1"
