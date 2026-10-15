@@ -9,6 +9,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import httpx
 import pytest
@@ -51,7 +52,7 @@ from image_correction.managed_service_server import (
     generation_listener_digest,
     global_edit_listener_projection,
 )
-from tests.config_factories import generator_client
+from tests.config_factories import generator_client, generator_output_geometry_payload
 
 
 def test_compatible_concurrent_qwen_edits_form_one_batch_of_two() -> None:
@@ -382,6 +383,9 @@ def test_no_listener_generation_identity_check(flux):
         )
 
         client["request"] = policy().model_dump()
+        # The generator's served sizes must fit its request bounds (output_geometry validator).
+        generators: Any = values["generation_pipeline"]["generators"]
+        generators["flux2-klein"]["output_geometry"] = generator_output_geometry_payload(client)
         client["identity"] = {
             "model": FLUX2_MODEL_ID,
             "provider_id": FLUX2_PROVIDER_ID,

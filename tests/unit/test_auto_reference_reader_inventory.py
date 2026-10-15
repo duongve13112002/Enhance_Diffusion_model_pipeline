@@ -132,7 +132,9 @@ PRODUCER_EXPECTED = Counter(
         ("auto_reference_access.py", "prepare", "hand_off"): 1,
         # Name collision, not a reader: the generation pipeline's own ``_resolve``
         # method (submission -> ResolvedSubmission) shares the producer's name.
+        # ``validate_submission`` (R3-REQUEST-V2, 7b029f23) screens a request through it too.
         ("generation_pipeline.py", "submit", "_resolve"): 1,
+        ("generation_pipeline.py", "validate_submission", "_resolve"): 1,
         ("generation_pipeline.py", "_restore_submission", "_resolve"): 1,
         # Name collision, not a reader: the method comparison's own ``_resolve``
         # (project-path containment -> Path); the module imports no reference access.

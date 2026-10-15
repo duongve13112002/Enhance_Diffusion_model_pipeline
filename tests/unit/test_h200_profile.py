@@ -53,6 +53,20 @@ def _raw_payload(project_root: Path) -> dict[str, Any]:
     return raw
 
 
+def _select_embedding_gpus(payload: dict[str, Any], ids: tuple[int, ...]) -> None:
+    """Point ``knowledge.embedding.resources`` at ``ids`` (svcres B1, e8394184).
+
+    The shared resources block replaced ``device_ids``/``worker_count``; its per-GPU VRAM
+    budget keys must equal ``gpu_ids`` and the ids must be unique and ascending, so the
+    selection is sorted and each selected GPU reuses the profile's budget.
+    """
+
+    resources = payload["knowledge"]["embedding"]["resources"]
+    budget = next(iter(resources["gpu_vram_budget_bytes"].values()))
+    ordered = tuple(sorted(ids))
+    resources.update(gpu_ids=ordered, gpu_vram_budget_bytes=dict.fromkeys(ordered, budget))
+
+
 def _set_topology(payload: dict[str, Any], ids: tuple[int, ...]) -> dict[str, Any]:
     """Select ``ids`` for the dispatcher and the managed VLM server together (R-132)."""
 
@@ -65,8 +79,7 @@ def _set_topology(payload: dict[str, Any], ids: tuple[int, ...]) -> dict[str, An
     for service in payload["editor"]["local_services"].values():
         service.update(topology, gpu_count=len(ids))
         service["max_concurrent_requests"] = max(service["max_concurrent_requests"], len(ids))
-    embedding = payload["knowledge"]["embedding"]
-    embedding.update(device_ids=tuple(f"CUDA{index}" for index in ids), worker_count=len(ids))
+    _select_embedding_gpus(payload, ids)
     payload["vision"].update(
         server_strategy="replicated",
         server_gpu_devices=tuple(f"CUDA{index}" for index in ids),
@@ -899,7 +912,7 @@ def test_managed_section_outside_the_host_gpus_is_refused(
 
 def test_embedding_outside_the_host_gpus_is_refused(project_root: Path) -> None:
     payload = _payload(project_root)
-    payload["knowledge"]["embedding"]["device_ids"] = ("CUDA1",)
+    _select_embedding_gpus(payload, (1,))
     with pytest.raises(ValidationError, match=r"outside execution.gpu_ids"):
         _validate(payload)
 
