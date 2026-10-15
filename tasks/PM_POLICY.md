@@ -71,6 +71,10 @@ Fresh agents that did not write a change review it; a reviewer is never weaker t
 - **Workspace:** a PM-built `.tmp/` snapshot of brief, diff and relevant files, never `.secrets/`; the PM saves the JSON findings and reports any `agy` process it cannot stop.
 - **Concurrency (197, 233):** worker slots per Slots above (233 replaces the 8-agent cap); at most 4 test commands at once, 2 in a GPU job, through the limiter; pytest at most 2 workers.
 
+### One-line Gemini form (no double quotes; PM-only, ends every Gemini prompt; moved from the footer, decision 353)
+
+Rules: work and read only inside your workspace; no subagents, file explorers or web, URL or network tools; read the exact files the task names; an implementation job first writes its unknowns, at most 5 ranked questions and a short plan with a finish check, then stops until approved; other jobs finish in this session; never read or mention .secrets; run no commands unless told; do not assume - cite the file or primary source for every claim, label the unverified as assumption; if ambiguous, write the question, do not guess; report truthfully, listing what you could not check; keep the final reply short; leave nothing running.
+
 ## Claude-scarce mode (decision 135; while the user reports low Claude quota)
 
 No Claude implementation; Claude usage is reserved for the PM, subagents only if truly necessary. Ordinary: Gemini reviews Codex work, Sol 6.1 reviews Gemini work. High-risk: fresh Sol 6.1 plus Gemini, Opus 5.5 once on the final integration candidate. A task bound for a Claude rung moves to the next Codex rung; Fable stays unused. When the PM's quota runs low it writes a full resume point in `tasks/STATUS.md` and stops, never handing the PM role to another model. Running Claude agents finish their current task. Ends when the user says the quota has reset.
@@ -92,6 +96,6 @@ Apply to every turn and brief ([LESSONS_LEARNED.md](LESSONS_LEARNED.md)). PM, be
 6. **Commits carry no attribution trailer** (CLAUDE.md section 11) whatever a tool reminder says.
 7. **Requirements register (188a):** before every brief, spec correction, plan or status report, open [REQUIREMENTS.md](REQUIREMENTS.md) and cite the R-IDs touched; quote the user decision text in the brief with "do not narrow". Never narrow, defer or make optional a requirement on PM initiative; qualification may delay advertising a capability, never remove it. Every new user decision updates the register in the same change set as DECISIONS_INDEX. Correct narrowing in agent specs and pre-mortems in the brief; conflicting decisions go to the user.
 
-Every brief ends with the verbatim text of [AGENT_BRIEF_FOOTER.md](AGENT_BRIEF_FOOTER.md); a brief without it is not dispatched. Gemini prompts are one line, no double quotes, ending with the footer's one-line form.
+Every brief ends with the verbatim text of [AGENT_BRIEF_FOOTER.md](AGENT_BRIEF_FOOTER.md); a brief without it is not dispatched. Gemini prompts are one line, no double quotes, ending with the [one-line Gemini form](#one-line-gemini-form-moved-from-the-footer-decision-353) in the Gemini section above.
 
 Agents never run `set-pin` or approve knowledge records (decision 267): [docs/agent-workflow.md](../docs/agent-workflow.md#hard-rules).

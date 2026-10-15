@@ -3,6 +3,7 @@ name: sonnet-qa-high
 description: Independent review of a delegated change; active routing is in tasks/PM_POLICY.md (Claude and Gemini). Inactive since decision 209 (Codex ended, may return) - cross-family review of a moderately hard Codex change (Sol 6.1 or medium Luna work) that is not high-risk, with high-risk work going to opus-qa-high.
 model: claude-sonnet-5-5
 effort: high
+tools: Read, Grep, Glob, Edit, Write, PowerShell, Bash, Skill, ToolSearch, Monitor
 skills:
   - config-audit
   - handoff-report

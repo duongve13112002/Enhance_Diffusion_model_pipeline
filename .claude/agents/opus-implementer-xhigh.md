@@ -3,6 +3,7 @@ name: opus-implementer-xhigh
 description: Hard implementation task where a mistake can silently break already-qualified routes or their bound evidence, such as dependency migrations, new model backends or edits to evidence-hashed shared code.
 model: claude-opus-5-5
 effort: xhigh
+tools: Read, Grep, Glob, Edit, Write, PowerShell, Bash, Skill, ToolSearch, Monitor
 skills:
   - config-audit
   - gpu-live-run
