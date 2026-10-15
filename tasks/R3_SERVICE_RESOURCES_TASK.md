@@ -571,7 +571,7 @@ Retained literals in the changed path:
 | `request_timeout_seconds` | `le=3600` | defect | deadline is a deployment choice; same owner |
 | `close_timeout_seconds` | `le=3600` | defect | deadline is a deployment choice; same owner |
 
-  The five `defect` rows have no endorsed ceiling today (the `le=` bounds are the only reason a committed profile cannot exceed them); every committed profile value is far below the bound, so no committed profile is affected. PM decision pending user review: remove them in the DINO follow-up batch with override + refusal tests.
+  The six `defect` rows have no endorsed ceiling today (the `le=` bounds are the only reason a committed profile cannot exceed them); every committed profile value is far below the bound, so no committed profile is affected. PM decision pending user review: remove them in the DINO follow-up batch with override + refusal tests.
 - `ManagedEmbeddingSettings max_length_tokens le=32768`: **artifact-bound** (model context length).
 - `workers_per_gpu == 1`, `allocated == 0`: **safety-bound** (above).
 - **defect (residual, outside the B1 key list; PM decides the batch):** `ManagedEmbeddingSettings` / `KnowledgeEmbeddingSettings` keep `dimensions le MAX_EMBEDDING_DIMENSIONS`, `instruction max_length 4096`, `max_batch_inputs le 2048`, `max_concurrent_requests le 1024`, `max_queue_requests le 4096`, `max_input_characters le 16777216`, `max_total_characters le 67108864`, `request_timeout_seconds le 3600`, `close_timeout_seconds le 3600`, `backend_close_timeout_seconds le 600`, `batch_window_seconds le 1.0`.

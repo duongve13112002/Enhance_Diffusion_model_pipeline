@@ -96,3 +96,58 @@ Base tree: copy of the worktree `src/tests/configs/prompts/contracts/scripts/tas
 ## Verdict: RETURN
 
 Three P2 findings, all cheap, none touching committed-profile runtime behaviour: F1 (a code decision on `warm` plus two test rows), F2 and F3 (documentation and audit corrections only). Re-review only the delta: F1 refusal (or the `warm_pool` binding), the corrected F2 comment and U11 lines, the F3 audit rows.
+
+## Delta re-review (fix round 1)
+
+Delta `31c51fc0..cfa257a7` (12 files). Fresh Sonnet 5.5 reviewer, read-only; Gemini out of quota (decision 243).
+
+**Step 0 (read-only):** unknowns: whether any path keeps an embedding model resident after drain; whether the F2 claim is true; whether the DINO table is complete. Plan: read the diff, check the lifecycle validators, run the seven changed test files once, two mutants, remove scratch. Finish line: F1-F3 each fixed or not, plus a verdict.
+
+### Evidence
+
+| Check | Result |
+|---|---|
+| Seven changed test files (`test_embedding_resources`, `test_managed_embeddings`, `test_embedding_gemma2_config`, `test_b3_cluster_smoke`, `test_b3_best_effort`, `test_auto_reference_off_golden`, `test_wp12_service_boundary`; `-n 2`, one run, limiter, worktree cwd, `image_correction` origin = worktree `src`) | `683 passed, 2 skipped` (POSIX ownership and POSIX symlink probe, both win32 skips) |
+| Mutant A: CUDA embedding table re-admits `warm` (scratch copy) | killed (`test_a_warm_lifecycle_is_refused_until_a_warm_pool_block_exists[exclusive-5.0]`) |
+| Mutant B: CPU embedding table re-admits `warm` | killed (`test_a_cpu_warm_lifecycle_is_refused_too`) |
+| ruff, mypy | not rerun (no concrete suspicion) |
+
+### F1: fixed
+
+- `embedding_resources.py:22,28`: both tables are `unloads={"on_drain"}`. `check_capabilities` (`resource_settings.py:147`) runs from `validate_embedding_resources`, which both `ManagedEmbeddingSettings.model_post_init` (`managed_embeddings.py:136`) and the profile-side managed branch (`config.py:4814`) call, so the refusal holds at profile load and in the runtime DTO alone (test `test_the_runtime_settings_refuse_a_warm_lifecycle_on_their_own`).
+- No resident path remains for a valid profile: `ResourceUnload` is `Literal["on_drain","warm"]` (other spellings fail validation), and the lifecycle validator (`resource_settings.py:49-55`) requires `idle_timeout_seconds` exactly when `warm`, so an idle timeout without `warm` is refused (row at `test_embedding_resources.py:195`). `on_drain` therefore always yields `idle_timeout_seconds == 0.0`. Grep over `configs/**/*.yaml` finds no `unload: warm`.
+- The scheduler idle-wait branch (`managed_embeddings.py:625-630`) is still in production code but reachable only by a test `model_copy` that bypasses validation (P3 note, not a defect).
+
+### F2: fixed (documentation)
+
+- Reasoned, confirmed with git: `test_auto_reference_off_golden.py` was last edited at `f68db715`, which is an ancestor of S4 `b19684c3`, which is an ancestor of base `a0b43de8`; S4 added the `scaling` block to `dev.yaml` (absent at `b19684c3^`, present at `a0b43de8`). `runtime_settings_identity_payload` (`config.py:10110`) hashes the full `model_dump`, so `scaling` changes the digest. `correction.example.yaml` is byte-identical at `31c51fc0` and `a0b43de8`, so B1 did not move it. The nine real base digests in the comment and in the U11 bullet (task line 606) match the first review's reproduced table. No probe rerun (the first review's probe is `reproduced`; the head pins pass in this run).
+- The U11 bullet states that the re-pin absorbs S4 and lists the stale scope. Fine.
+
+### F3: fixed (classification)
+
+- `DinoSettings` (`config.py:5097-5128`) has eleven `le=` ceilings; the new table has all eleven. Classes: `dimensions le=1536` artifact-bound (checkpoint width); `norm_epsilon`, `max_image_pixels`, `max_image_bytes`, `max_patch_tokens` safety-bound (numerical, decompression and body guards; defensible, `max_patch_tokens` is the weakest); six `defect` rows (`max_batch_size`, `batch_window_seconds`, `max_queue_depth`, `max_images_per_request`, `request_timeout_seconds`, `close_timeout_seconds`), each with an owner and "PM decision pending user review".
+- The `le=3600` lease timeout is relabelled `defect (B2 removes)` in the task file (line 557) and `implementation-notes.md`, matching U10. Nothing is hidden: the follow-up is listed in both the task file and the notes.
+
+### Extra fix: the three `test_wp12_service_boundary` tests
+
+- They still test their boundary: key to gateway actor, fail-closed absent key file, bearer 401 matrix, public `/health`, docs routes. The knowledge half builds from `dev.yaml` with the injected never-load factory (an `AssertionError` would fail the test if a model loaded); the embedding half builds from `configs/services/embedding.example.yaml` with `inbound_api_key_file` set. The example's HTTPS listener is replaced by plain loopback in the payload only (key probe, not a TLS probe; stated in the test comment). `gpu_lease.mode == "dedicated"` is a stricter assertion than the old `None or host_lease`.
+- No production code changed for them: the source diff is `embedding_resources.py` (two table entries and the docstring) and the `managed_embeddings.py` docstring only.
+
+### New findings
+
+- **P3 (reasoned), `tasks/R3_SERVICE_RESOURCES_TASK.md:574`:** the text says "The five `defect` rows" but the table has six. Wrong count only; fix the word.
+- **P3 (reasoned), `max_patch_tokens le=65_536` labelled safety-bound:** the reason (bound on the returned tensor) is closer to a deployment memory choice than a security invariant. Acceptable; the PM may move it to the `defect` rows in the follow-up batch.
+- No P0-P2. No regression in the changed lines.
+
+### Coverage (delta)
+
+| Dimension | Result |
+|---|---|
+| F1 refusal, siblings (idle without warm, spellings, runtime DTO, CPU, committed profiles) | Clean |
+| F2 evidence honesty | Clean |
+| F3 classification, hidden defects | Clean (P3 notes above) |
+| wp12 boundary tests | Clean |
+| Lifecycle / configuration audit row | Row updated ("embedding: `on_drain`; `warm` refused"), refusal tests green |
+| Scratch | Removed (`.tmp/r3-review2` deleted); no processes started |
+
+**Verdict: ACCEPT.** F1-F3 are fixed; two P3 notes are non-blocking. F4/F5 and the ceiling follow-up stay PM decisions.
