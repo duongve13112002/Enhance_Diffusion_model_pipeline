@@ -4,13 +4,15 @@ Runs on `startup`, `resume` and `compact` (configured by the settings matcher). 
 documented SessionStart JSON output (`hookSpecificOutput.additionalContext`) with, in priority order:
 - the PM continuation note sections whose heading starts with one of the configured `inject_headings` (agreements,
   `## IN-FLIGHT`, `## NOW`; at most `note_inject_chars`), so they reach the context even if the PM forgets to read the
-  note after a compaction;
+  note after a compaction. If memory_hooks.json is missing, broken or lacks these two fields, the base behaviour stays
+  (`FALLBACK_HEADINGS`, `FALLBACK_NOTE_CHARS`) and the problem is shown on a `not configured` line;
 - one line per configuration problem (`not configured: <field>`);
 - decisions from `applied_from_decision` on whose index row says `applied: pending` (decisions_applied.py), and a count
   of rows without a valid marker;
 - `git branch --no-merged <batch_branch>` and `git worktree list` (read-only, bounded by `git_timeout_seconds`);
 - the head of `.tmp/pm-state/settled.md` (written by `recall.py build --settled`);
-- a compact index of the newest decisions in `tasks/DECISIONS_INDEX.md` (`--decisions N`, default 8, 0 turns it off), with
+- a compact index of the newest decisions in `tasks/DECISIONS_INDEX.md` (`--decisions N`, default `decisions_default`,
+  at most `decisions_max`, 0 turns it off), with
   the `recall.py search` command for details; a missing or malformed index file just leaves the index out;
 - every live document over its character budget in `doc_budgets.json` (project files, the PM continuation note and the
   PM memory directory next to the session transcript).
@@ -49,9 +51,10 @@ CONFIG_MODULE = TOOLS / "memory_hooks_config.py"
 APPLIED_MODULE = TOOLS / "decisions_applied.py"
 WORKER_ENV_FLAG = "CLAUDE_CODE_DISABLE_AUTO_MEMORY"
 DECISIONS_REL = "tasks/DECISIONS_INDEX.md"
-DEFAULT_DECISIONS = 8
-MAX_DECISIONS = 50  # a larger index is no longer "compact"
-DECISION_TEXT_CHARS = 100
+# Fail-safe of the base behaviour (safety-bound): when memory_hooks.json cannot supply the note settings, the agreements
+# still reach the session with the headings and cut that the hook had before decision 353. The problem is shown.
+FALLBACK_HEADINGS = ("## USER AGREEMENTS", "## IN-FLIGHT", "## NOW")
+FALLBACK_NOTE_CHARS = 8000
 DECISION_ROW = re.compile(r"^\|\s*(\d+)([a-z]?)\s*\|\s*(\d{4}-\d{2}-\d{2})\s*\|([^|]*)")
 # The project .venv interpreter (CLAUDE.md section 4); its path differs by OS, so it is named, not spelled.
 RECALL_COMMAND = '<.venv python> -B -I tools/agent-workflow/recall.py search "<query>"'
@@ -119,7 +122,7 @@ def note_sections(text: str, headings: tuple[str, ...], max_chars: int) -> str:
     return joined
 
 
-def decision_index(text: str, count: int) -> str:
+def decision_index(text: str, count: int, text_chars: int) -> str:
     """One line per newest decision row (`| N | date | rule | ... |`): number, date, first characters of the rule."""
     rows: list[tuple[int, str, str, str]] = []
     for line in text.split("\n"):
@@ -131,11 +134,7 @@ def decision_index(text: str, count: int) -> str:
     rows.sort(key=lambda row: (row[0], row[1]), reverse=True)
     out = []
     for number, suffix, date, rule in rows[: max(count, 0)]:
-        clipped = (
-            rule
-            if len(rule) <= DECISION_TEXT_CHARS
-            else rule[:DECISION_TEXT_CHARS].rstrip() + "..."
-        )
+        clipped = rule if len(rule) <= text_chars else rule[:text_chars].rstrip() + "..."
         out.append(f"- {number}{suffix} ({date}): {clipped}")
     if not out:
         return ""
@@ -145,15 +144,14 @@ def decision_index(text: str, count: int) -> str:
     )
 
 
-def parse_options(argv: list[str]) -> int:
-    """Return the decision-index size; an invalid option must never fail the hook, so it falls back to the default."""
+def parse_options(argv: list[str]) -> int | None:
+    """The explicit `--decisions N`, or None; an invalid option must never fail the hook (None = use the default)."""
     parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
-    parser.add_argument("--decisions", type=int, default=DEFAULT_DECISIONS)
+    parser.add_argument("--decisions", type=int, default=None)
     try:
-        count = int(parser.parse_known_args(argv)[0].decisions)
+        return parser.parse_known_args(argv)[0].decisions  # type: ignore[no-any-return]
     except SystemExit:
-        return DEFAULT_DECISIONS
-    return min(max(count, 0), MAX_DECISIONS)
+        return None
 
 
 def over_budget(memory_dir: Path | None) -> list[str]:
@@ -221,26 +219,33 @@ def clipped_lines(lines: list[str], limit: int) -> list[str]:
     return shown
 
 
-def worktree_lines(porcelain: str) -> list[str]:
-    """`worktree list --porcelain` records (blank-line separated) as `path [branch|detached] [locked] [prunable]`."""
-    out = []
+def worktree_lines(porcelain: str, unmerged: frozenset[str] = frozenset()) -> list[str]:
+    """`worktree list --porcelain` records (blank-line separated) as `path [branch|detached] [locked] [prunable]`.
+
+    Worktrees on an unmerged branch come first (the ones that still need a ledger row), then the others, last
+    registered first; git does not promise a creation order, so the unmerged-branch rule is the one that matters."""
+    open_work: list[str] = []
+    others: list[str] = []
     for record in porcelain.split("\n\n"):
         fields = [line for line in record.split("\n") if line.strip()]
         if not fields or not fields[0].startswith("worktree "):
             continue
-        path, flags = fields[0][len("worktree ") :], []
+        path, flags, branch = fields[0][len("worktree ") :], [], ""
         for line in fields[1:]:
             if line.startswith("branch "):
-                flags.append(line[len("branch ") :].removeprefix("refs/heads/"))
+                branch = line[len("branch ") :].removeprefix("refs/heads/")
+                flags.append(branch)
             elif line == "detached" or line.split(" ")[0] in ("bare", "locked", "prunable"):
                 flags.append(line.split(" ")[0])
-        out.append(f"{path} [{', '.join(flags)}]" if flags else path)
-    return out
+        text = f"{path} [{', '.join(flags)}]" if flags else path
+        (open_work if branch in unmerged else others).append(text)
+    return open_work + others[::-1]
 
 
 def git_block(branch: str, timeout: int, max_branches: int, max_worktrees: int) -> str:
     deadline = time.monotonic() + timeout
     parts = []
+    unmerged: frozenset[str] = frozenset()
     branches, why = run_git(
         ["branch", "--no-merged", branch, "--format=%(refname:short)"], deadline
     )
@@ -248,6 +253,7 @@ def git_block(branch: str, timeout: int, max_branches: int, max_worktrees: int) 
         parts.append(f"Unmerged branches: `git branch --no-merged {branch}` unavailable ({why}).")
     else:
         names = [line.strip() for line in branches.split("\n") if line.strip()]
+        unmerged = frozenset(names)
         parts.append(
             f"Branches not merged into {branch} (check each has a ledger row):\n"
             + "\n".join(f"- {line}" for line in clipped_lines(names, max_branches))
@@ -258,7 +264,7 @@ def git_block(branch: str, timeout: int, max_branches: int, max_worktrees: int) 
     if worktrees is None:
         parts.append(f"Worktrees: `git worktree list` unavailable ({why}).")
     else:
-        lines = worktree_lines(worktrees.replace("\r\n", "\n"))
+        lines = worktree_lines(worktrees.replace("\r\n", "\n"), unmerged)
         parts.append(
             "Worktrees:\n" + "\n".join(f"- {line}" for line in clipped_lines(lines, max_worktrees))
             if lines
@@ -268,9 +274,9 @@ def git_block(branch: str, timeout: int, max_branches: int, max_worktrees: int) 
 
 
 def pending_block(index_text: str, from_decision: int, max_rows: int) -> str:
-    rows = load_module(APPLIED_MODULE, "decisions_applied").scan(index_text, from_decision)
+    rows = load_module(APPLIED_MODULE, "decisions_applied").scan(index_text, from_decision, ROOT)
     pending = [row.ident for row in rows if row.state == "pending"]
-    bad = [row.ident for row in rows if row.state in ("missing", "malformed")]
+    bad = [row.ident for row in rows if row.state not in ("applied", "pending")]
     lines = []
     if pending:
         shown = ", ".join(pending[:max_rows])
@@ -331,7 +337,7 @@ def assemble(blocks: list[tuple[str, str]], limit: int) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    decisions = parse_options(argv or [])
+    requested = parse_options(argv or [])
     try:
         event = json.loads(read_event() or "{}")
     except ValueError:
@@ -363,35 +369,37 @@ def main(argv: list[str] | None = None) -> int:
 
     blocks: list[tuple[str, str]] = []
     source = event.get("source", "?")
-    headings = setting("tuple_", "inject_headings")
-    note_chars = setting("int_", "note_inject_chars")
-    sections = ""
-    if headings is not None and note_chars is not None:
-        try:
-            # utf-8-sig: an editor (Notepad, PowerShell 5.1 `Set-Content`) may have saved the note with a BOM, which
-            # would otherwise glue to the first heading; errors="replace": a stray byte must not drop the agreements.
-            sections = note_sections(
-                (STATE / NOTE_NAME).read_text(encoding="utf-8-sig", errors="replace"),
-                headings,
-                note_chars,
-            )
-        except OSError:
-            sections = ""
-    if sections:
-        blocks.append(
-            (
-                "continuation note",
-                f"Session start ({source}). The PM continuation note .tmp/pm-state/{NOTE_NAME} records these "
-                f"user agreements and current state:\n{sections}",
-            )
+    headings = setting("tuple_", "inject_headings") or FALLBACK_HEADINGS
+    note_chars = setting("int_", "note_inject_chars") or FALLBACK_NOTE_CHARS
+    total = setting("int_", "total_inject_chars")
+    if total is None:
+        # Protocol-bound ceiling (memory_hooks_config.HARD_INJECT_CAP): the harness shows nothing beyond it.
+        total = 10000
+    room = total - min(NOTICE_RESERVE, total // 4)
+    if note_chars > room:
+        notes.append(
+            f"note_inject_chars {note_chars} is above the room in total_inject_chars ({room}): "
+            "the note is cut by the total budget"
         )
-    elif headings is not None and note_chars is not None:
-        blocks.append(
-            (
-                "continuation note",
-                f"Session start ({source}). The PM continuation note has no agreements or NOW section.",
-            )
+    try:
+        # utf-8-sig: an editor (Notepad, PowerShell 5.1 `Set-Content`) may have saved the note with a BOM, which
+        # would otherwise glue to the first heading; errors="replace": a stray byte must not drop the agreements.
+        sections = note_sections(
+            (STATE / NOTE_NAME).read_text(encoding="utf-8-sig", errors="replace"),
+            headings,
+            note_chars,
         )
+    except OSError:
+        sections = ""
+    blocks.append(
+        (
+            "continuation note",
+            f"Session start ({source}). The PM continuation note .tmp/pm-state/{NOTE_NAME} records these "
+            f"user agreements and current state:\n{sections}"
+            if sections
+            else f"Session start ({source}). The PM continuation note has no agreements or NOW section.",
+        )
+    )
     index_text = ""
     try:
         index_text = (ROOT / DECISIONS_REL).read_text(encoding="utf-8-sig", errors="replace")
@@ -421,9 +429,13 @@ def main(argv: list[str] | None = None) -> int:
     head_chars = setting("int_", "settled_head_chars")
     settled = settled_block(STATE / SETTLED_NAME, head_chars) if head_chars is not None else ""
     newest = ""
-    if decisions and index_text:
+    default_count = setting("int_", "decisions_default")
+    max_count = setting("int_", "decisions_max")
+    text_chars = setting("int_", "decision_text_chars")
+    if index_text and None not in (default_count, max_count, text_chars):
+        count = min(max(default_count if requested is None else requested, 0), max_count)
         try:
-            newest = decision_index(index_text, decisions)
+            newest = decision_index(index_text, count, text_chars) if count else ""
         except Exception:
             newest = ""
     try:
@@ -432,10 +444,6 @@ def main(argv: list[str] | None = None) -> int:
         Exception
     ) as exc:  # the agreements above must reach the session even if the budget check breaks
         budgets = [f"budget check failed: {type(exc).__name__}"]
-    total = setting("int_", "total_inject_chars")
-    if total is None:
-        # Protocol-bound ceiling (memory_hooks_config.HARD_INJECT_CAP): the harness shows nothing beyond it.
-        total = 10000
     blocks += [
         ("configuration problems", "\n".join(dict.fromkeys(notes))),
         ("pending decisions", pending),

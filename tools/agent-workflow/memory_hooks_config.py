@@ -17,6 +17,9 @@ CONFIG_PATH = Path(__file__).resolve().parent / "memory_hooks.json"
 # Protocol-bound: Claude Code caps a hook's `additionalContext` and plain stdout at 10,000 characters and does not show
 # the excess to the model (https://code.claude.com/docs/en/hooks, SessionStart section).
 HARD_INJECT_CAP = 10000
+# Protocol-bound: events share the PostToolUse `additionalContext` (10,000 characters) with the nudge and loop lines, so
+# the PM event queue may hold at most 9,000 of them. hooks/ctx_nudge.py PM_EVENTS_MAX_CHARS must equal this value.
+HARD_EVENTS_CAP = 9000
 BRANCH_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*")
 
 
@@ -77,8 +80,13 @@ SPEC: dict[str, Callable[[object], object]] = {
     "max_worktree_lines": _int(1),
     "total_inject_chars": _int(1, HARD_INJECT_CAP),
     "note_inject_chars": _int(1),
+    "decisions_default": _int(0),
+    "decisions_max": _int(1),
+    "decision_text_chars": _int(20),
     "inject_headings": _text_list(1, "## "),
     "inflight_snapshot_chars": _int(1),
+    "precompact_git_timeout_seconds": _int(1),
+    "precompact_git_status_lines": _int(1),
     "settled_max_chars": _int(1),
     "settled_head_chars": _int(1),
     "settled_line_chars": _int(20),
@@ -86,7 +94,7 @@ SPEC: dict[str, Callable[[object], object]] = {
     "settled_stopwords": _text_list(0),
     "applied_from_decision": _int(1),
     "pending_rows_max": _int(1),
-    "inbox_max_chars": _int(1),
+    "inbox_max_chars": _int(1, HARD_EVENTS_CAP),
 }
 
 

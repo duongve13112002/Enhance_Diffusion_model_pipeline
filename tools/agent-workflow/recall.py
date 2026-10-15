@@ -395,8 +395,9 @@ def search(
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 SETTLED_ROW = re.compile(r"^\|\s*(\d+)([a-z]?)\s*\|\s*(\d{4}-\d{2}-\d{2})\s*\|([^|]*)")
 _REF = r"\d+[a-z]?(?:\(\d+\))?(?![A-Za-z0-9%])"
+# A decision id list after the verb must end the clause ("replaces 2 flaky tests" is not a supersession).
 SUPERSEDE = re.compile(
-    rf"\b(?:amends|supersedes|replaces)\s+(?:decisions?\s+)?({_REF}(?:\s*(?:,|/|&|and)\s*{_REF})*)",
+    rf"\b(?:amends|supersedes|replaces)\s+(?:decisions?\s+)?({_REF}(?:\s*(?:,|/|&|and)\s*{_REF})*)(?=\s*(?:[.,;:(]|$))",
     re.IGNORECASE,
 )
 REFERENCE = re.compile(r"(\d+)([a-z]?)(\((\d+)\))?", re.IGNORECASE)
@@ -478,7 +479,7 @@ def settled_text(
             targets = [
                 key
                 for key in rows
-                if key[0] == ref_number and (not ref_suffix or key[1] == ref_suffix)
+                if key[0] == ref_number and key[1] == ref_suffix  # "188" is not "188a"
             ]
             for key in targets:
                 (partial if is_partial else replaced)[key] = label

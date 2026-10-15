@@ -25,8 +25,6 @@ ROOT = Path(__file__).resolve().parents[3]
 STATE = Path(os.environ.get("AGENT_WORKFLOW_STATE_DIR") or ROOT / ".tmp" / "pm-state")
 NOTE = STATE / "pm-continuation.md"
 # Bounded git call: a hung git must never delay compaction for long.
-GIT_TIMEOUT_SECONDS = 20
-GIT_STATUS_LINES = 15
 SNAPSHOT_HEADING = "## AUTO SNAPSHOT"
 # Note format names, shared with the PM's note and session_context.py (protocol-bound).
 INFLIGHT_HEADING = "## IN-FLIGHT"
@@ -34,6 +32,7 @@ TOOLS = Path(__file__).resolve().parents[1]
 CONFIG = TOOLS / "memory_hooks.json"
 # Hooks run with `python -I` (no script directory on sys.path): the settings loader is imported by file path.
 CONFIG_MODULE = TOOLS / "memory_hooks_config.py"
+# Protocol-bound (OS file locking, not a deployment choice): the retry budget is about 2 s in total.
 # The PM may have the note open in an editor or a reader may hold it: `os.replace` onto it fails on Windows while
 # another process holds it without delete sharing, usually for milliseconds.
 REPLACE_ATTEMPTS = 40
@@ -57,7 +56,24 @@ def worker_registry() -> dict[str, dict]:
     return {k: v for k, v in workers.items() if isinstance(v, dict)}
 
 
+def int_setting(field: str) -> int:
+    """A required integer of memory_hooks.json; raises NotConfigured (a path-loaded class: catch Exception)."""
+    spec = importlib.util.spec_from_file_location("memory_hooks_config", CONFIG_MODULE)
+    if spec is None or spec.loader is None:
+        raise ImportError(CONFIG_MODULE.name)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.load(CONFIG).int_(field)  # type: ignore[no-any-return]
+
+
 def git_status() -> list[str]:
+    try:
+        timeout = int_setting("precompact_git_timeout_seconds")
+        max_lines = int_setting("precompact_git_status_lines")
+    except (
+        Exception
+    ) as exc:  # NotConfigured or a broken loader: say so, keep the rest of the snapshot
+        return [f"git status skipped: {exc}"]
     try:
         out = subprocess.run(
             ["git", "-C", str(ROOT), "status", "--short", "--branch"],
@@ -65,13 +81,13 @@ def git_status() -> list[str]:
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=GIT_TIMEOUT_SECONDS,
+            timeout=timeout,
             check=False,
         ).stdout.splitlines()
     except (OSError, subprocess.TimeoutExpired) as exc:
         return [f"git status unavailable: {type(exc).__name__}"]
-    if len(out) > GIT_STATUS_LINES:
-        out = [*out[:GIT_STATUS_LINES], f"... {len(out) - GIT_STATUS_LINES} more lines"]
+    if len(out) > max_lines:
+        out = [*out[:max_lines], f"... {len(out) - max_lines} more lines"]
     return out
 
 
@@ -93,12 +109,7 @@ def gemini_open_jobs() -> list[str]:
 def inflight_copy(note_text: str) -> list[str]:
     """Snapshot lines for the note's `## IN-FLIGHT` section, bounded by `inflight_snapshot_chars`."""
     try:
-        spec = importlib.util.spec_from_file_location("memory_hooks_config", CONFIG_MODULE)
-        if spec is None or spec.loader is None:
-            raise ImportError(CONFIG_MODULE.name)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        limit = module.load(CONFIG).int_("inflight_snapshot_chars")
+        limit = int_setting("inflight_snapshot_chars")
     except (
         Exception
     ) as exc:  # NotConfigured or a broken loader: say so, keep the rest of the snapshot

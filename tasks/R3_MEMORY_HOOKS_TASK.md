@@ -28,7 +28,7 @@ Developer `sonnet-memory-hooks` (Claude Sonnet 5.5, effort high). Worktree `r3-m
 
 1. **Total injection budget and priority.** Proposal: new validated `total_inject_chars` (default 9,500, hard maximum 10,000 as the documented cap) in `memory_hooks.json`. Blocks in priority order: note sections (agreements, NOW, IN-FLIGHT; existing 8,000 cap becomes a config value), pending-`applied` rows, unmerged branches and worktrees, settled head, newest decisions, budget warnings. Each lower block is clipped to the remaining space with a visible "[cut]" marker; the note block is never cut by a lower block. If you prefer a fixed per-block split, say so.
 2. **IN-FLIGHT delivery.** Proposal: do both: `precompact_snapshot.py` copies the PM's `## IN-FLIGHT` into the snapshot (dated record, as briefed) and `session_context.py` injects `## IN-FLIGHT` directly from the note (added to the configured injected headings, not to the snapshot, so nothing is injected twice). An absent section is reported once as "no IN-FLIGHT section" in the snapshot.
-3. **PM inbox delivery (WP-12).** Proposal: `supervisor_events.py` appends to `.tmp/pm-state/inbox/pm.md` (atomic, same claim-by-rename protocol), and `ctx_nudge.py --role pm` delivers it once with a `[supervisor-event]` prefix. This is a small change to `ctx_nudge.py` that the brief does not list; it needs no settings change if the live PM hook already runs `--role pm` (I will only read the live setting, not edit it). "Step 0 ready" = a worker that went busy to idle with `turns == 1`; later turns say "turn done". The PM-supervisor line I give you is the one call that runs `supervisor_events.py` on each poll. Alternative without touching `ctx_nudge.py`: none that delivers to the PM, so please approve the edit or say to stop.
+3. **PM inbox delivery (WP-12).** Proposal: `supervisor_events.py` appends to `.tmp/pm-state/inbox/pm.events.md` (atomic, same claim-by-rename protocol), and `ctx_nudge.py --role pm` delivers it once with a `[supervisor-event]` prefix. This is a small change to `ctx_nudge.py` that the brief does not list; it needs no settings change if the live PM hook already runs `--role pm` (I will only read the live setting, not edit it). "Step 0 ready" = a worker that went busy to idle with `turns == 1`; later turns say "turn done". The PM-supervisor line I give you is the one call that runs `supervisor_events.py` on each poll. Alternative without touching `ctx_nudge.py`: none that delivers to the PM, so please approve the edit or say to stop.
 4. **Config location.** Proposal: new tracked `tools/agent-workflow/memory_hooks.json` holding `batch_branch`, `git_timeout_seconds`, `max_branch_lines`, `max_worktree_lines`, `settled_max_chars`, `settled_head_chars`, `applied_from_decision` (340), `pending_rows_max`, `total_inject_chars`, `inbox_max_chars`; every field required and validated, a missing or invalid field makes the affected block print a visible "not configured: <field>" line (the hook still exits 0), no source default. The PM edits `batch_branch` when the batch changes. Alternative: read the batch branch from the first `git branch --no-merged` line in `.tmp/pm-state/branches.md` (untracked, so not testable in CI): I prefer the JSON.
 5. **WP-15 marker and lint.** Proposal: marker `applied: <path>[, <path>...]` or `applied: pending`, written anywhere in the row; no column is added (I may not edit `DECISIONS_INDEX.md`, and a column would break `recall.py` and `session_context.py` row parsing). Lint = `supervisor_events.py`-independent module `tools/agent-workflow/decisions_applied.py` with CLI exit 1 when a row at or above `applied_from_decision` lacks the marker; session start lists `pending` ids and one count line for unmarked rows. Unit tests use fixture indexes only, so CI does not fail on the live index before the PM fills the markers.
 
@@ -63,7 +63,7 @@ Finish line: Done check above plus a written Configuration audit row per config 
 
 ## Configuration impact
 
-New operational values, all in `tools/agent-workflow/memory_hooks.json` (validated by one loader; fields listed in Q4): batch branch, git timeout and line caps, settled size and head size, `applied_from_decision`, pending-row cap, total injection cap, inbox message cap. Existing `MAX_INJECT_CHARS`, `DEFAULT_DECISIONS`, `GIT_TIMEOUT_SECONDS` literals in the changed path move into this file or are classified (protocol-bound: the documented 10,000 cap). Paths come from `AGENT_WORKFLOW_STATE_DIR` or the existing root-relative `.tmp/pm-state`, all inside the project root.
+New operational values, all in `tools/agent-workflow/memory_hooks.json` (validated by one loader; fields listed in Q4): batch branch, git timeout and line caps, settled size and head size, `applied_from_decision`, pending-row cap, total injection cap, inbox message cap. Existing `MAX_INJECT_CHARS`, `DEFAULT_DECISIONS`, `MAX_DECISIONS`, `DECISION_TEXT_CHARS`, `GIT_TIMEOUT_SECONDS`, `GIT_STATUS_LINES` literals in the changed path moved into this file (fix round 1) or are classified (protocol-bound: the documented 10,000 cap). Paths come from `AGENT_WORKFLOW_STATE_DIR` or the existing root-relative `.tmp/pm-state`, all inside the project root.
 
 ## Steps
 
@@ -73,21 +73,25 @@ Done: `memory_hooks.json` + `memory_hooks_config.py`; `decisions_applied.py` (WP
 
 Defects found by the new tests and fixed: (1) `decisions_applied.py` used a `@dataclass`, which fails when a hook loads the file by path (no `sys.modules` entry), so the pending block silently vanished; now a `NamedTuple`. (2) `recall.py main` passed the default `CONFIG` bound at definition time; it now passes the module `CONFIG`. (3) A marker like `(applied: x.py)` was accepted with the path `x.py)`; parentheses in a path are now refused.
 
-Limits: the settled line is the start of the rule, so some rows open with boilerplate ("User answers ..."); at 90 characters, 4 keywords and 4,000 characters it lists 25 rows (328-353) of the live index. `supervisor_events.py` cannot see a worker that went busy and idle between two polls. The first poll is a baseline.
+Limits: the settled line is the start of the rule, so some rows open with boilerplate ("User answers ..."); at 90 characters, 4 keywords and 4,000 characters it lists 25 rows (328-353) of the live index. The first supervisor poll is a baseline.
+
+Deviations from the approved Step 0:
+
+- **Inbox file name (R12):** the PM events file is `inbox/pm.events.md`, not `inbox/pm.md` as Q3 proposed: the dot cannot occur in a sanitized session id, so it never collides with a worker's `<session>.md`.
+- **Note cap (R1):** the first delivery committed `note_inject_chars` 6000; the approved default is 8,000 (the base hook's cap). Fix round 1 restores 8000 in `memory_hooks.json` (and as `FALLBACK_NOTE_CHARS` when the file is unusable). The note stays inside `total_inject_chars` 9500: when the total leaves less room than the cap a `configuration problems` line says so, lower-priority blocks are dropped first and a cut of the note is named (`[cut: continuation note over the injection budget]`). Live-size check: a 6,200-character agreements section arrives whole (`test_note_cap_default_keeps_a_long_note_whole_and_a_cut_is_named`).
 
 ## Tests and checks
 
 | Check | Result |
 |---|---|
-| `tests/unit/test_r3_memory_hooks_session.py` + `_tools.py` | passed (config, git fixture repo, assembler property, precompact copy, settled, lint, supervisor, ctx_nudge pm) |
-| Existing hook tests (session_context, precompact_snapshot, recall, ctx_nudge, hook_robustness, clean_checkout, pm_supervisor, context_audit) with the new files | 229 passed in one run |
-| `ruff format --check` (tools/agent-workflow + the 2 new test files) | `34 files already formatted` |
+| `tests/unit/test_r3_memory_hooks_session.py` + `_tools.py` + all of `tools/agent-workflow/tests` (one run through the limiter, fix round 1) | `1083 passed in 40.85s` |
+| `ruff format --check` (11 changed files: 9 source/test files of this task plus `test_session_context.py`, `test_hook_robustness.py`) | `11 files already formatted` |
 | `ruff check` (same set) | `All checks passed!` |
-| `mypy` on the new files | no issues in `decisions_applied.py`, `memory_hooks_config.py`, `supervisor_events.py`; 5 errors remain in `precompact_snapshot.py`, `session_context.py`, `ctx_nudge.py`, all on lines that exist in the base (`dict` without type arguments, `stream.read()` returning Any) |
+| `mypy` on the 7 changed source files | `Found 5 errors in 3 files (checked 7 source files)`; the same 5 as the base: `session_context.py:91`, `ctx_nudge.py:266` (`Returning Any`), `precompact_snapshot.py:51`, `:138` (`dict` without type arguments), `:203` (`Returning Any`); no error in a line of this task |
 
 ## Configuration audit
 
-Every field is required in `memory_hooks.json`. Refusal of a missing field: `test_every_missing_field_is_refused_by_name` (parametrized over all 16 fields) plus the visible `not configured:` line per consumer. Invalid values: `test_invalid_values_are_refused`. Override: `test_values_override_and_the_documented_cap_is_accepted` and the per-field tests below. Example/profile: the committed file. Validators are minimums only (decision 315); the one maximum is the protocol-bound 10,000.
+Every field is required in `memory_hooks.json`. Refusal of a missing field: `test_every_missing_field_is_refused_by_name` (parametrized over all 21 fields) plus the visible `not configured:` line per consumer. Invalid values: `test_invalid_values_are_refused`. Override: `test_values_override_and_the_documented_cap_is_accepted` and the per-field tests below. Example/profile: the committed file. Validators are minimums only (decision 315); the two maxima are protocol-bound (`total_inject_chars` 10,000; `inbox_max_chars` 9,000).
 
 | Value | Validation | Override test | Consumer refusal test | Literal class |
 |---|---|---|---|---|
@@ -95,14 +99,16 @@ Every field is required in `memory_hooks.json`. Refusal of a missing field: `tes
 | `git_timeout_seconds` | int >= 1 | `test_git_timeout_is_the_configured_value` | same test, `[git_timeout_seconds]` | configurable |
 | `max_branch_lines`, `max_worktree_lines` | int >= 1 | `test_branch_and_worktree_line_caps_are_configurable` | same test, `[...]` | configurable |
 | `total_inject_chars` | int 1..10000 | `test_total_budget_cuts_lower_blocks_never_the_note` | `test_unconfigured_note_and_total_fields_follow_the_documented_fallbacks` | configurable; ceiling `HARD_INJECT_CAP` 10000 = protocol-bound (harness limit on hook `additionalContext`, https://code.claude.com/docs/en/hooks) |
-| `note_inject_chars`, `inject_headings` | int >= 1; text list, each starting `## ` | `test_long_section_is_cut_and_flagged` | same fallback test (note omitted) | configurable |
+| `note_inject_chars` (8000), `inject_headings` | int >= 1; text list, each starting `## ` | `test_long_section_is_cut_and_flagged`, `test_note_cap_default_keeps_a_long_note_whole_and_a_cut_is_named` | `test_unconfigured_note_and_total_fields_follow_the_documented_fallbacks` (R2: agreements, NOW and IN-FLIGHT still injected, `not configured` line shown) | configurable |
+| `decisions_default` (>= 0), `decisions_max` (>= 1), `decision_text_chars` (>= 20) | int | `test_newest_decisions_follow_the_configured_default_cap_and_text_length` | same test (`decisions_max` removed: block off, line shown); `test_invalid_values_are_refused` | configurable |
+| `precompact_git_timeout_seconds`, `precompact_git_status_lines` | int >= 1 | `test_git_status_limits_are_configured_and_a_missing_value_is_named` | same test (value named, snapshot continues); `test_invalid_values_are_refused` | configurable |
 | `inflight_snapshot_chars` | int >= 1 | `test_copy_is_bounded_and_says_so` | `test_missing_section_and_missing_setting_are_reported_not_hidden` | configurable |
 | `settled_max_chars`, `settled_line_chars` (>= 20), `settled_keywords_per_row`, `settled_stopwords` | int, text list | `test_settled_limits_are_configurable`, `test_settled_size_bound_holds_for_any_limits` | `test_build_refuses_a_missing_setting_by_name[...]` | configurable |
 | `settled_head_chars` | int >= 1 | `test_settled_head_is_cut_at_a_line_and_a_missing_file_says_how_to_build_it` | fallback: block omitted with the `not configured` line | configurable |
 | `applied_from_decision`, `pending_rows_max` | int >= 1 | `test_override_of_the_first_decision_changes_the_result`, `test_pending_decisions_are_listed_with_a_count_of_unmarked_rows` | `test_cli_passes_fails_and_refuses` (exit 2) | configurable |
-| `inbox_max_chars` | int >= 1 | `test_inbox_is_bounded_and_says_how_much_was_dropped` | `test_inbox_limit_is_required` (exit 2, no state written) | configurable |
+| `inbox_max_chars` | int 1..9000 | `test_inbox_is_bounded_and_says_how_much_was_dropped` | `test_inbox_limit_is_required`, `test_inbox_limit_above_the_hook_maximum_is_refused` (exit 2, no state written) | configurable; ceiling `HARD_EVENTS_CAP` 9000 = protocol-bound |
 
-Retained literals in the changed path: `HARD_INJECT_CAP` 10000 and `INBOX_MAX_CHARS` 20000 in `ctx_nudge.py` (existing message cap): protocol-bound. `PM_EVENTS_NAME`, `INFLIGHT_HEADING`, `SETTLED_TAIL` text, the read-only `git` argument lists: protocol-bound (writer and reader, or wire, must agree). `NOTICE_RESERVE` 160, `MIN_CUT_KEEP` 40, `GIT_LINE_CHARS` 200, `FIELD_CHARS` 100: protocol-bound layout of the injected text (not a deployment choice). `.tmp/pm-state` file names, `tasks/DECISIONS_INDEX.md` and the archive glob: artifact-bound paths inside the root. Fixture values: test-only. Defects: none left. Removed from source: `MAX_INJECT_CHARS`, `INJECT_HEADINGS` and the section-size and git-time literals (now configuration).
+Retained literals in the changed path: `HARD_INJECT_CAP` 10000 (config) and `HARD_EVENTS_CAP` 9000 (config; equal to `PM_EVENTS_MAX_CHARS` in `ctx_nudge.py`, pinned by `test_pm_event_cap_equals_the_config_maximum_and_stays_below_the_hook_limit`): protocol-bound (the 10,000 hook limit; events share it with the nudge and loop lines). `INBOX_MAX_CHARS` 20000 in `ctx_nudge.py` (existing worker-inbox message cap, unchanged): protocol-bound. `FALLBACK_HEADINGS` and `FALLBACK_NOTE_CHARS` 8000 in `session_context.py` (the base behaviour kept when `memory_hooks.json` cannot supply the note settings): safety-bound, they exist so a broken file never removes the agreements. `REPLACE_ATTEMPTS`, `REPLACE_WAIT_SECONDS` in `precompact_snapshot.py` (about 2 s of retries when an editor holds the note): protocol-bound (OS file locking). `PM_EVENTS_NAME`, `INFLIGHT_HEADING`, `SETTLED_TAIL` text, the read-only `git` argument lists: protocol-bound (writer and reader, or wire, must agree). `NOTICE_RESERVE` 160, `MIN_CUT_KEEP` 40, `GIT_LINE_CHARS` 200, `FIELD_CHARS` 100: protocol-bound layout of the injected text (not a deployment choice). `.tmp/pm-state` file names, `tasks/DECISIONS_INDEX.md` and the archive glob: artifact-bound paths inside the root. Fixture values: test-only. Defects: none left. Removed from source: `MAX_INJECT_CHARS`, `INJECT_HEADINGS`, `DEFAULT_DECISIONS`, `MAX_DECISIONS`, `DECISION_TEXT_CHARS`, `GIT_TIMEOUT_SECONDS`, `GIT_STATUS_LINES` and the section-size literals (now configuration).
 
 ## Mutants
 
@@ -126,6 +132,19 @@ Scratch copy under `.tmp/r3-memory-hooks/mut/` (tools/agent-workflow without its
 
 Replay of 1, 3, 4 after the new tests: all killed. 13 of 13 killed.
 
+Fix round 1 (same scratch copy, rebuilt; green baseline `158 passed`; two test files, one mutant at a time):
+
+| # | File | Mutant | Result |
+|---|---|---|---|
+| 14 | recall | clause terminator `(?=\s*(?:[.,;:(]|$))` removed | killed |
+| 15 | recall | a suffix-less reference also hits suffixed rows | killed |
+| 16 | memory_hooks_config | `inbox_max_chars` maximum removed | killed |
+| 17 | session_context | `FALLBACK_HEADINGS` loses `## NOW` | killed |
+| 18 | decisions_applied | a second marker accepted (`> 1` -> `> 2`) | killed (`test_parse_marker[... malformed ...]`) |
+| 19 | supervisor_events | `turns` growth ignored | killed |
+
+6 of 6 killed.
+
 ## Change for the PM (`pm-supervisor.ps1`, not edited here)
 
 Tracked `tools/agent-workflow/pm-supervisor.ps1`: add as the first line of `function Check-Cli` (line 70), before `$rows = Get-CliRows`:
@@ -140,4 +159,25 @@ The helper prints nothing on success (`--verbose` prints the lines), exits 2 whe
 - A real compaction, a real SessionStart in a PM session, and the supervisor wiring (needs the PM's one-line change and `settings.local.json`).
 - The five mypy errors that exist in the base: not touched.
 - The full test suite: not run in a worktree (CI is canonical).
-- Mutation replays beyond the 13 above; the Hypothesis `explore` profile.
+- Mutation replays beyond the 13 + 6 above; the Hypothesis `explore` profile.
+- A live `decisions_applied.py check` of the real index (the PM fills the markers; rows 340-353 are expected to fail until then).
+
+## Fix round 1 (review RETURN, `tasks/R3_MEMORY_HOOKS_REVIEW.md`)
+
+| Finding | Closed by | Evidence |
+|---|---|---|
+| R1 (P2) note cap | `note_inject_chars` 8000 in `memory_hooks.json`; the total still binds; a cut and an over-large cap are named; deviation recorded in Steps | `test_committed_config_is_complete_and_valid`, `test_note_cap_default_keeps_a_long_note_whole_and_a_cut_is_named` |
+| R2 (P2) base injection survives a bad config | `session_context.main` always injects the note with `FALLBACK_HEADINGS` / `FALLBACK_NOTE_CHARS` when the file or the two fields are missing or broken; only the new blocks degrade to `not configured` | `test_unconfigured_note_and_total_fields_follow_the_documented_fallbacks` (changed: asserts agreements, IN-FLIGHT and NOW stay for missing fields, broken JSON and a missing file) |
+| R3 (P2) supersession | `recall.SUPERSEDE` needs the id list to end the clause (`.`, `,`, `;`, `:`, `(` or end of cell); a suffix-less id matches only the unsuffixed row. Real index: `331` replaces `330`, `334` amends `333` in part, unchanged | `test_a_number_after_the_verb_that_is_not_a_decision_reference_removes_nothing`, `test_a_reference_ending_the_clause_still_replaces`, `test_a_suffixless_reference_never_touches_suffixed_rows`, Hypothesis `test_a_number_followed_by_a_word_never_removes_that_row`, mutants 14, 15 |
+| R4 (P2) literals | `DEFAULT_DECISIONS`, `MAX_DECISIONS`, `DECISION_TEXT_CHARS`, git timeout and status lines moved to 5 config fields; retained literals classified in the audit | override and refusal tests in the audit table |
+| R5 (P3) missed turns | `supervisor_events.py` stores `turns`; an `idle` worker whose `turns` grew, or a new or restarted idle worker with `turns` >= 1, yields an event; busy-to-idle and the error path kept; old state without `turns` works | `test_a_turn_between_two_polls_is_detected_by_the_turns_counter`, `test_a_new_or_restarted_worker_that_finished_its_first_turn_is_announced`, `test_state_written_by_an_older_version_without_turns_still_works`, mutant 19 |
+| R6 (P3) marker | one marker per row (a second is `malformed`); `**applied:**` accepted; value `pending` or relative path-shaped existing files inside the root (`unresolved` otherwise); placeholders, absolute, drive, backslash and `..` paths rejected; CLI `--root`, hook passes `ROOT` | `test_parse_marker` (new cases), `test_unresolved_files_are_an_error_only_with_a_root`, `test_cli_passes_fails_and_refuses`, mutant 18 |
+| R8 (P3) PM event cap | `ctx_nudge.PM_EVENTS_MAX_CHARS` 9000 (protocol-bound, equal to `memory_hooks_config.HARD_EVENTS_CAP`); `inbox_max_chars` validated 1..9000; classification corrected | `test_pm_event_cap_equals_the_config_maximum_and_stays_below_the_hook_limit`, `test_pm_events_are_truncated_at_the_inbox_limit`, `test_inbox_limit_above_the_hook_maximum_is_refused`, mutant 16 |
+| R11 (P3) worktree order | worktrees on unmerged branches first, then the others, last registered first | `test_worktrees_on_unmerged_branches_come_first_then_newest_first` |
+| R12 (P3) task file | inbox name corrected and R1 recorded in the deviations list (Steps) | this file |
+
+Residuals (recorded, not fixed):
+
+- **R7:** the settled head repeats rows that the "Newest decisions" block also shows, keywords are weak for rows that open with boilerplate, and the file carries no build date. Mitigation: `recall.py search`.
+- **R9:** PM event delivery is at-most-once on the hook side (the claimed file is deleted even when the tool call fails afterwards) and a full inbox drops the oldest new events (a one-line count says so, stderr of the supervisor).
+- **R10:** the git timeout on Windows relies on `subprocess.run(timeout=)`, which kills the child but not a process tree it started; the shared deadline bounds the total.

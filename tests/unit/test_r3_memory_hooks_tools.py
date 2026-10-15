@@ -87,6 +87,65 @@ def test_non_references_and_forward_references_change_nothing(recall) -> None:
     assert all(f" | {ident} | " in out for ident in ("5", "7", "9"))
 
 
+def ids_of(out: str) -> list[str]:
+    return [line.split(" | ")[1] for line in out.split("\n") if line.startswith("- ")]
+
+
+def test_a_number_after_the_verb_that_is_not_a_decision_reference_removes_nothing(recall) -> None:
+    text = (
+        "| 1 | 2026-01-01 | Keep the gate. | x |\n"
+        "| 2 | 2026-01-02 | Keep the cache. | x |\n"
+        "| 3 | 2026-01-03 | This replaces 2 flaky tests with a fixture. | x |\n"
+        "| 4 | 2026-01-04 | Supersedes 1 old habit; amends 2 sources. | x |\n"
+    )
+    assert ids_of(settled(recall, text)) == ["4", "3", "2", "1"]
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "Replaces 1.",
+        "Supersedes 1, and the cache.",
+        "Amends decision 1;",
+        "Replaces 1",
+        "Replaces 1 (stale).",
+    ],
+)
+def test_a_reference_ending_the_clause_still_replaces(recall, phrase) -> None:
+    text = f"| 1 | 2026-01-01 | Keep the gate. | x |\n| 2 | 2026-01-02 | New gate. {phrase} | x |\n"
+    assert ids_of(settled(recall, text)) == ["2"]
+
+
+def test_a_suffixless_reference_never_touches_suffixed_rows(recall) -> None:
+    text = (
+        "| 188 | 2026-01-01 | Base rule. | x |\n| 188a | 2026-01-02 | Sub rule a. | x |\n"
+        "| 188b | 2026-01-03 | Sub rule b. | x |\n| 190 | 2026-01-04 | Amends 188. | x |\n"
+    )
+    assert ids_of(settled(recall, text)) == ["190", "188b", "188a"]  # only 188 is replaced
+    only_suffixed = text.replace("| 188 |", "| 187 |")
+    assert ids_of(settled(recall, only_suffixed)) == [
+        "190",
+        "188b",
+        "188a",
+        "187",
+    ]  # "188" names no row
+    named = text + "| 191 | 2026-01-05 | Replaces 188a. | x |\n"
+    assert ids_of(settled(recall, named)) == ["191", "190", "188b"]
+
+
+@given(
+    n=st.integers(min_value=1, max_value=60),
+    word=st.from_regex(r"[A-Za-z]{2,12}", fullmatch=True),
+    verb=st.sampled_from(["replaces", "supersedes", "amends", "Replaces", "AMENDS"]),
+)
+def test_a_number_followed_by_a_word_never_removes_that_row(n, word, verb) -> None:
+    recall = load(TOOLS / "recall.py", "recall_prop")
+    lines = [f"| {k} | 2026-01-01 | Rule {k} text. | x |" for k in range(1, 61)]
+    lines.append(f"| 61 | 2026-01-02 | This {verb} {n} {word} in the suite. | x |")
+    out = recall.settled_text(["\n".join(lines)], 100000, 90, 3, set())
+    assert f" | {n} | " in out
+
+
 def test_row_lines_are_clipped_and_long_quotes_collapse(recall) -> None:
     text = row(settled(recall, line=40), "6").split(" | ", 2)[2]
     assert text.endswith("...") and len(text) <= 43
@@ -208,6 +267,20 @@ def applied() -> ModuleType:
         (" rule. applied: a b.py", "malformed", ()),
         (" no marker, only unapplied: x", "missing", ()),
         (" applied: old.py ... applied: pending", "malformed", ()),
+        (" a. applied: src/a.py | b. applied: src/b.py", "malformed", ()),
+        (" a. **applied:** src/a.py", "applied", ("src/a.py",)),
+        (" a. **applied: pending**", "pending", ()),
+        (" a. applied: `src/a.py`", "applied", ("src/a.py",)),
+        (" a. applied: tools/agent-workflow/", "applied", ("tools/agent-workflow/",)),
+        *[
+            (f" a. applied: {word}", "malformed", ())
+            for word in ("none", "todo", "tbd", "yes", "n/a", "done", "TODO", "-", "x", "a, none")
+        ],
+        *[
+            (f" a. applied: {path}", "malformed", ())
+            for path in ("../x.py", "src/../../x.py", "/etc/x.py", "C:/x.py", "c:x.py")
+        ],
+        *[(f" a. applied: {path}", "malformed", ()) for path in ("src\\x.py", "~/x.py", "./", ".")],
     ],
 )
 def test_parse_marker(applied, cell, state, files) -> None:
@@ -235,6 +308,23 @@ def test_parse_marker_never_raises_and_returns_a_known_state(text) -> None:
     state, files = module.parse_marker(text)
     assert state in ("applied", "pending", "missing", "malformed")
     assert (state == "applied") == bool(files)
+    assert all(module.path_shaped(item) for item in files)  # never absolute, drive-lettered or `..`
+
+
+def test_unresolved_files_are_an_error_only_with_a_root(applied, tmp_path) -> None:
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "a.py").write_text("x", encoding="utf-8")
+    text = (
+        "| 1 | 2026-01-01 | ok. applied: src/a.py | x |\n"
+        "| 2 | 2026-01-01 | gone. applied: src/a.py, src/gone.py | x |\n"
+        "| 3 | 2026-01-01 | out. applied: ../outside.txt | x |\n"
+    )
+    assert [r.state for r in applied.scan(text, 1, tmp_path)] == [
+        "applied",
+        "unresolved",
+        "malformed",
+    ]
+    assert [r.state for r in applied.scan(text, 1)] == ["applied", "applied", "malformed"]
 
 
 def run_lint(*args: str) -> subprocess.CompletedProcess[str]:
@@ -249,21 +339,26 @@ def run_lint(*args: str) -> subprocess.CompletedProcess[str]:
 
 def test_cli_passes_fails_and_refuses(tmp_path) -> None:
     config = write_config(tmp_path / "c.json", applied_from_decision=10)
+    (tmp_path / "p.py").write_text("x", encoding="utf-8")
     index = tmp_path / "idx.md"
     index.write_text(
         "| 9 | 2026-01-01 | old | x |\n| 10 | 2026-01-01 | a. applied: p.py | x |\n"
         "| 11 | 2026-01-01 | b. applied: pending | x |\n",
         encoding="utf-8",
     )
-    ok = run_lint("check", "--index", str(index), "--config", str(config))
+    root = ("--root", str(tmp_path))
+    ok = run_lint("check", "--index", str(index), "--config", str(config), *root)
     assert ok.returncode == 0 and "pending 1 (11); bad 0" in ok.stdout
+    elsewhere = ("--root", str(tmp_path / "src"))
+    missing = run_lint("check", "--index", str(index), "--config", str(config), *elsewhere)
+    assert missing.returncode == 1 and "decision 10: unresolved" in missing.stdout
     index.write_text(
         index.read_text(encoding="utf-8") + "| 12 | 2026-01-01 | c. | x |\n", encoding="utf-8"
     )
-    bad = run_lint("check", "--index", str(index), "--config", str(config))
+    bad = run_lint("check", "--index", str(index), "--config", str(config), *root)
     assert bad.returncode == 1 and "idx.md:4 decision 12: missing" in bad.stdout
     gone = write_config(tmp_path / "g.json", remove=("applied_from_decision",))
-    refused = run_lint("check", "--index", str(index), "--config", str(gone))
+    refused = run_lint("check", "--index", str(index), "--config", str(gone), *root)
     assert refused.returncode == 2 and "not configured: applied_from_decision" in refused.stderr
     unreadable = run_lint("check", "--index", str(tmp_path / "none.md"), "--config", str(config))
     assert unreadable.returncode == 2 and "cannot read" in unreadable.stderr
@@ -371,14 +466,52 @@ def test_error_status_is_reported_and_other_changes_are_not(events, tmp_path) ->
         b=worker("busy", session="s9"),
         c=worker("retired"),
         d=worker("busy"),
-        e=worker("idle"),
+        e=worker("idle", 0),
     )
     env.poll()
     text = env.inbox()
     assert "turn ended with error: a T1 (error rc=3)" in text
     assert (
         text.count("\n") == 1
-    )  # restarted session, retired, idle->busy and a new worker: no events
+    )  # restarted session, retired, idle->busy and a new worker without a turn: no events
+
+
+def test_a_turn_between_two_polls_is_detected_by_the_turns_counter(events, tmp_path) -> None:
+    env = Env(events, tmp_path)
+    env.registry_with(w1=worker("idle", 2), w2=worker("idle", 4), w3=worker("busy", 1))
+    env.poll()  # baseline: idle, idle, busy
+    env.registry_with(w1=worker("idle", 3), w2=worker("idle", 4), w3=worker("idle", 2))
+    env.poll()  # w1 ran a whole turn unseen; w2 did nothing; w3 busy -> idle
+    lines = env.inbox().strip().split("\n")
+    assert len(lines) == 2 and "turn done: w1 T1 (turn 3)" in lines[0] and "w3" in lines[1]
+    env.registry_with(w1=worker("idle", 3), w2=worker("idle", 4), w3=worker("idle", 2))
+    env.poll()
+    assert env.inbox().count("\n") == 2  # no repeat
+
+
+def test_a_new_or_restarted_worker_that_finished_its_first_turn_is_announced(
+    events, tmp_path
+) -> None:
+    env = Env(events, tmp_path)
+    env.registry_with(w1=worker("busy", 1))
+    env.poll()
+    env.registry_with(w1=worker("idle", 1, session="s2"), w2=worker("idle", 1, label="T2"))
+    env.poll()
+    text = env.inbox()
+    assert (
+        "Step 0 ready / turn done: w1 T1 (turn 1)" in text
+        and "Step 0 ready / turn done: w2 T2" in text
+    )
+
+
+def test_state_written_by_an_older_version_without_turns_still_works(events, tmp_path) -> None:
+    env = Env(events, tmp_path)
+    (tmp_path / "ev.json").write_text(
+        json.dumps({"seen": {"w1": {"status": "busy", "session_id": "s1"}}}), encoding="utf-8"
+    )
+    env.registry_with(w1=worker("idle", 5))
+    env.poll()
+    assert "turn done: w1 T1 (turn 5)" in env.inbox()
 
 
 def test_unreadable_registry_keeps_the_state(events, tmp_path, capsys) -> None:
@@ -410,6 +543,12 @@ def test_inbox_limit_is_required(events, tmp_path, capsys) -> None:
     env.registry_with(w1=worker("busy"))
     assert env.poll() == 2 and "not configured: inbox_max_chars" in capsys.readouterr().err
     assert not (tmp_path / "ev.json").exists()
+
+
+def test_inbox_limit_above_the_hook_maximum_is_refused(events, tmp_path, capsys) -> None:
+    env = Env(events, tmp_path, write_config(tmp_path / "c.json", inbox_max_chars=9001))
+    env.registry_with(w1=worker("busy"))
+    assert env.poll() == 2 and "inbox_max_chars" in capsys.readouterr().err
 
 
 def test_labels_cannot_inject_lines(events, tmp_path) -> None:
@@ -471,6 +610,12 @@ def test_pm_role_delivers_the_events_once_and_workers_do_not_consume_them(tmp_pa
     assert run_nudge(tmp_path, "--role", "pm", *base) is None
 
 
+def test_pm_event_cap_equals_the_config_maximum_and_stays_below_the_hook_limit() -> None:
+    config = load(TOOLS / "memory_hooks_config.py", "memory_hooks_config_cap")
+    nudge = load(NUDGE, "ctx_nudge_cap")
+    assert nudge.PM_EVENTS_MAX_CHARS == config.HARD_EVENTS_CAP == 9000 < config.HARD_INJECT_CAP
+
+
 def test_pm_events_are_truncated_at_the_inbox_limit(tmp_path) -> None:
     inbox = tmp_path / "inbox"
     inbox.mkdir()
@@ -479,5 +624,5 @@ def test_pm_events_are_truncated_at_the_inbox_limit(tmp_path) -> None:
         tmp_path, "--role", "pm", "--inbox-dir", str(inbox), "--thresholds", "300000,350000"
     )
     context = str(out["hookSpecificOutput"]["additionalContext"]) if out else ""  # type: ignore[index]
-    assert context.endswith("[truncated by the hook]") and len(context) < 20200
+    assert context.endswith("[truncated by the hook]") and len(context) < 9200
     assert not list(inbox.iterdir())

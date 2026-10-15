@@ -1,7 +1,8 @@
 """Queue cli_worker turn-end events for the PM (decision 353, WP-12).
 
-`poll` compares the worker registry (`.tmp/pm-state/cli-workers.json`) with the statuses it saw last time
-(`.tmp/pm-state/supervisor-events.json`). A worker that was `busy` and now is `idle` (same session) yields
+`poll` compares the worker registry (`.tmp/pm-state/cli-workers.json`) with the statuses and `turns` counters it saw
+last time (`.tmp/pm-state/supervisor-events.json`). A worker that was `busy` and now is `idle` (same session), or is
+`idle` with a larger `turns` counter (a turn that began and ended between two polls), yields
 `turn done: <worker> <task>`, labelled `Step 0 ready / ` when its `turns` counter is 1; one that ended in an `error ...`
 status yields `turn ended with error: ...`. Lines are appended to `.tmp/pm-state/inbox/pm.events.md`, which
 `hooks/ctx_nudge.py --role pm` delivers once at the PM's next tool call. The first poll only records a baseline.
@@ -64,35 +65,50 @@ def field(value: object) -> str:
     return CONTROL.sub(" ", str(value if value is not None else "")).strip()[:FIELD_CHARS]
 
 
+def turn_count(value: object) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
 def event_lines(seen: dict[str, Any], rows: dict[str, dict[str, Any]], stamp: str) -> list[str]:
-    """Events for workers that were busy in `seen` (same session) and no longer are, in registry order."""
+    """Events for workers whose turn ended since `seen`, in registry order.
+
+    A turn ended when the worker was `busy` and is `idle` or in error now (same session), when it is `idle` and its
+    `turns` counter grew (a whole turn between two polls), or when it is new or restarted and idle with `turns` >= 1."""
     out = []
     for name, row in rows.items():
         status = str(row.get("status", ""))
-        before = seen.get(name)
-        if (
-            status == "retired"
-            or not isinstance(before, dict)
-            or before.get("status") != "busy"
-            or before.get("session_id") != row.get("session_id")
-            or status == "busy"
-        ):
+        if status in ("retired", "busy"):
             continue
+        before = seen.get(name)
+        prev: dict[str, Any] = before if isinstance(before, dict) else {}
+        known = bool(prev) and prev.get("session_id") == str(row.get("session_id", ""))
+        was_busy = known and prev.get("status") == "busy"
+        turns = turn_count(row.get("turns"))
         who = f"{field(name)} {field(row.get('label'))}".strip()
         if status == "idle":
-            step0 = "Step 0 ready / " if row.get("turns") == 1 else ""
-            out.append(f"- {stamp} {step0}turn done: {who} (turn {field(row.get('turns'))})")
-        elif status.startswith("error"):
+            earlier = turn_count(prev.get("turns"))
+            grew = turns is not None and earlier is not None and turns > earlier
+            if (was_busy or grew) if known else bool(turns):
+                step0 = "Step 0 ready / " if turns == 1 else ""
+                out.append(f"- {stamp} {step0}turn done: {who} (turn {field(row.get('turns'))})")
+        elif status.startswith("error") and was_busy:
             out.append(f"- {stamp} turn ended with error: {who} ({field(status)})")
     return out
 
 
-def snapshot(rows: dict[str, dict[str, Any]]) -> dict[str, dict[str, str]]:
-    return {
-        name: {"status": str(row.get("status", "")), "session_id": str(row.get("session_id", ""))}
-        for name, row in rows.items()
-        if row.get("status") != "retired"
-    }
+def snapshot(rows: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    out: dict[str, dict[str, Any]] = {}
+    for name, row in rows.items():
+        if row.get("status") == "retired":
+            continue
+        out[name] = {
+            "status": str(row.get("status", "")),
+            "session_id": str(row.get("session_id", "")),
+        }
+        turns = turn_count(row.get("turns"))
+        if turns is not None:
+            out[name]["turns"] = turns
+    return out
 
 
 def append_events(inbox: Path, lines: list[str], limit: int) -> int:

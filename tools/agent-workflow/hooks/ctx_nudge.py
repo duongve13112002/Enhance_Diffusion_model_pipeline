@@ -42,6 +42,9 @@ DEFAULT_INBOX = STATE_DIR / "inbox"
 INBOX_MAX_CHARS = 20000
 # Queue file of the PM's own events, written by tools/agent-workflow/supervisor_events.py (same directory).
 PM_EVENTS_NAME = "pm.events.md"
+# Protocol-bound: PostToolUse `additionalContext` holds 10,000 characters in all, shared with the nudge and loop lines.
+# Must equal memory_hooks_config.HARD_EVENTS_CAP, the maximum of `inbox_max_chars` (a test pins both).
+PM_EVENTS_MAX_CHARS = 9000
 PM_NOTE = ".tmp/pm-state/pm-continuation.md"
 # PM compaction point named in the nudge: the user's 400K window minus the measured offset of about 30K (configurable).
 PM_COMPACTION_NEAR = 370000
@@ -249,8 +252,8 @@ def pm_event_lines(inbox: Path) -> list[str]:
             claimed.unlink()
     if not text:
         return []
-    if len(text) > INBOX_MAX_CHARS:
-        text = text[:INBOX_MAX_CHARS] + " [truncated by the hook]"
+    if len(text) > PM_EVENTS_MAX_CHARS:
+        text = text[:PM_EVENTS_MAX_CHARS] + " [truncated by the hook]"
     return ["[supervisor-event] Worker events since your last tool call:\n" + text]
 
 

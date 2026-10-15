@@ -53,6 +53,12 @@ def test_committed_config_is_complete_and_valid() -> None:
     assert set(settings.values) == set(CONFIG_MODULE.SPEC)
     assert settings.int_("total_inject_chars") <= CONFIG_MODULE.HARD_INJECT_CAP == 10000
     assert settings.int_("applied_from_decision") == 340
+    assert settings.int_("note_inject_chars") == 8000  # the approved default (review R1)
+    assert settings.int_("inbox_max_chars") <= CONFIG_MODULE.HARD_EVENTS_CAP == 9000
+    assert (
+        load(HOOKS / "ctx_nudge.py", "ctx_nudge").PM_EVENTS_MAX_CHARS
+        == CONFIG_MODULE.HARD_EVENTS_CAP
+    )
 
 
 @pytest.mark.parametrize("field", sorted(CONFIG_MODULE.SPEC))
@@ -85,6 +91,13 @@ def test_every_missing_field_is_refused_by_name(tmp_path: Path, field: str) -> N
         ("settled_line_chars", 5),
         ("settled_stopwords", [1]),
         ("applied_from_decision", 0),
+        ("decisions_default", -1),
+        ("decisions_max", 0),
+        ("decision_text_chars", 5),
+        ("precompact_git_timeout_seconds", 0),
+        ("precompact_git_status_lines", 0),
+        ("inbox_max_chars", 0),
+        ("inbox_max_chars", 9001),
     ],
 )
 def test_invalid_values_are_refused(tmp_path: Path, field: str, bad: object) -> None:
@@ -102,8 +115,13 @@ def test_values_override_and_the_documented_cap_is_accepted(tmp_path: Path) -> N
             total_inject_chars=10000,
             inject_headings=["## A", "## B"],
             settled_stopwords=[],
+            inbox_max_chars=9000,
+            decisions_default=0,
+            precompact_git_status_lines=3,
         )
     )
+    assert settings.int_("inbox_max_chars") == 9000 and settings.int_("decisions_default") == 0
+    assert settings.int_("precompact_git_status_lines") == 3
     assert settings.str_("batch_branch") == "release/2"
     assert settings.int_("total_inject_chars") == 10000
     assert settings.tuple_("inject_headings") == ("## A", "## B")
@@ -320,6 +338,9 @@ def test_pending_decisions_are_listed_with_a_count_of_unmarked_rows(
     hook, repo, monkeypatch, capsys
 ) -> None:
     (repo / "tasks").mkdir()
+    for name in ("src/a.py", "docs/b.md"):
+        (repo / name).parent.mkdir(exist_ok=True)
+        (repo / name).write_text("x", encoding="utf-8")
     (repo / "tasks" / "DECISIONS_INDEX.md").write_text(
         "| 339 | 2026-10-15 | old, no marker | x |\n"
         "| 340 | 2026-10-15 | done. applied: src/a.py, docs/b.md | x |\n"
@@ -398,16 +419,84 @@ def test_unconfigured_git_field_switches_off_only_the_git_block(
 def test_unconfigured_note_and_total_fields_follow_the_documented_fallbacks(
     hook, monkeypatch, capsys
 ) -> None:
-    reconfigure(hook, remove=("inject_headings",))
-    text = run(hook, monkeypatch, capsys)
-    assert "not configured: inject_headings" in text and "ask before CI" not in text
+    # Review R2: a missing setting must never remove the agreements, NOW and IN-FLIGHT.
+    for removed in ("inject_headings", "note_inject_chars"):
+        reconfigure(hook, remove=(removed,))
+        text = run(hook, monkeypatch, capsys)
+        assert f"not configured: {removed}" in text
+        for needed in ("ask before CI", "worker w1", "user question: Q9", "worker x busy"):
+            assert needed in text
+        assert "old detail" not in text
     reconfigure(hook, remove=("total_inject_chars",))
-    text = run(
-        hook, monkeypatch, capsys
-    )  # the protocol-bound 10,000 ceiling applies, the problem is shown
+    text = run(hook, monkeypatch, capsys)  # the protocol-bound 10,000 ceiling applies
     assert "not configured: total_inject_chars" in text and "ask before CI" in text
     hook.CONFIG.write_text("{broken", encoding="utf-8")
-    assert "memory_hooks.json unusable" in run(hook, monkeypatch, capsys)
+    text = run(hook, monkeypatch, capsys)
+    assert "memory_hooks.json unusable" in text
+    assert "ask before CI" in text and "worker w1" in text and "worker x busy" in text
+    hook.CONFIG.unlink()
+    text = run(hook, monkeypatch, capsys)
+    assert "unusable" in text and "ask before CI" in text and "worker w1" in text
+
+
+def test_note_cap_default_keeps_a_long_note_whole_and_a_cut_is_named(
+    hook, repo, monkeypatch, capsys
+) -> None:
+    agreements = "".join(
+        f"- agreement {n:04d} " + "a" * 60 + "\n" for n in range(80)
+    )  # ~6,200 chars
+    hook.STATE.joinpath("pm-continuation.md").write_text(
+        "## USER AGREEMENTS\n" + agreements + "## IN-FLIGHT\n- last-line-of-flight\n",
+        encoding="utf-8",
+    )
+    text = run(hook, monkeypatch, capsys)
+    assert "agreement 0079" in text and "last-line-of-flight" in text and "[cut" not in text
+    assert "note_inject_chars" not in text
+    # The note is cut last, and a cut is named; a cap above the room the total leaves is said so.
+    hook.STATE.joinpath("settled.md").write_text("- s | 1 | row\n" * 400, encoding="utf-8")
+    reconfigure(hook, batch_branch="batch", total_inject_chars=3000, note_inject_chars=8000)
+    short = run(hook, monkeypatch, capsys)
+    assert len(short) <= 3000 and "[cut: continuation note over the injection budget]" in short
+    assert "[not injected, injection budget: configuration problems, branches" in short
+    reconfigure(hook, batch_branch="batch", total_inject_chars=10000, note_inject_chars=9990)
+    assert "note_inject_chars 9990 is above the room" in run(hook, monkeypatch, capsys)
+    assert "agreement 0000" in short and "Settled decisions (head" not in short
+
+
+def test_newest_decisions_follow_the_configured_default_cap_and_text_length(
+    hook, repo, monkeypatch, capsys
+) -> None:
+    (repo / "tasks").mkdir()
+    (repo / "tasks" / "DECISIONS_INDEX.md").write_text(
+        "".join(f"| {n} | 2026-01-01 | rule {n} " + "w" * 60 + " | x |\n" for n in range(1, 40)),
+        encoding="utf-8",
+    )
+    reconfigure(hook, batch_branch="batch", decisions_default=3, decisions_max=5)
+    default = run(hook, monkeypatch, capsys, ())
+    assert "rule 39" in default and "rule 37" in default and "rule 36" not in default
+    capped = run(hook, monkeypatch, capsys, ("--decisions", "99"))
+    assert "rule 35" in capped and "rule 34" not in capped  # decisions_max wins over the option
+    reconfigure(hook, batch_branch="batch", decision_text_chars=25)
+    assert "w" * 30 not in run(hook, monkeypatch, capsys, ("--decisions", "2"))
+    reconfigure(hook, remove=("decisions_max",))
+    text = run(hook, monkeypatch, capsys, ("--decisions", "2"))
+    assert "not configured: decisions_max" in text and "rule 39" not in text
+    assert "ask before CI" in text
+
+
+def test_worktrees_on_unmerged_branches_come_first_then_newest_first(hook) -> None:
+    porcelain = "\n\n".join(
+        f"worktree /w/{name}\nHEAD abc\nbranch refs/heads/{name}"
+        for name in ("main", "old-merged", "open-1", "new-merged", "open-2")
+    )
+    lines = hook.worktree_lines(porcelain, frozenset({"open-1", "open-2"}))
+    assert [line.split(" ")[0] for line in lines] == [
+        "/w/open-1",
+        "/w/open-2",
+        "/w/new-merged",
+        "/w/old-merged",
+        "/w/main",
+    ]
 
 
 def test_email_like_text_is_replaced(hook, monkeypatch, capsys) -> None:
@@ -495,6 +584,37 @@ def test_a_heading_inside_the_section_cannot_start_a_fake_section(snapshot, monk
     text = compact(snapshot, monkeypatch)
     assert text.count("\n## ") + text.startswith("## ") == 3  # IN-FLIGHT, NOW, AUTO SNAPSHOT
     assert "  ### sub" in text
+
+
+def test_git_status_limits_are_configured_and_a_missing_value_is_named(
+    tmp_path, monkeypatch
+) -> None:
+    module = load(HOOKS / "precompact_snapshot.py", "precompact_snapshot_git")
+    seen = []
+
+    def fake_run(
+        args, **kwargs
+    ):  # labelled double: a fixed short status, records the timeout handed over
+        seen.append(kwargs["timeout"])
+        status = "\n".join(f" M f{n}.py" for n in range(6))
+        return subprocess.CompletedProcess(args, 0, stdout=status, stderr="")
+
+    monkeypatch.setattr(module.subprocess, "run", fake_run)
+    monkeypatch.setattr(
+        module,
+        "CONFIG",
+        write_config(
+            tmp_path / "g.json", precompact_git_timeout_seconds=7, precompact_git_status_lines=2
+        ),
+    )
+    lines = module.git_status()
+    assert seen == [7] and len(lines) == 3 and lines[-1] == "... 4 more lines"
+    for field in ("precompact_git_timeout_seconds", "precompact_git_status_lines"):
+        monkeypatch.setattr(
+            module, "CONFIG", write_config(tmp_path / f"{field}.json", remove=(field,))
+        )
+        lines = module.git_status()
+        assert len(lines) == 1 and f"not configured: {field}" in lines[0]
 
 
 def test_missing_section_and_missing_setting_are_reported_not_hidden(snapshot, monkeypatch) -> None:
