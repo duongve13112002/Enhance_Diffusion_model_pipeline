@@ -500,6 +500,57 @@ Left at 2 on purpose (they do not write a deliverable, or they test the bound): 
 
 **Cleanup.** `.tmp/b5fix/` removed; nothing left running.
 
+## B5 fix round 2 report (implementer Sonnet 5.5, on `a3344d06`; fix round 2 of 3; R-261, decisions 35, 301d, 375, 376a, 384)
+
+**Step 0.** The brief fixes the list; no second Step 0 (same reading as round 1). Nothing committed; no doc edits (B6).
+
+**Result.** P2-2, P3-4, P3-5 fixed on CPU with real pipeline objects (labelled editor and VLM doubles).
+
+| Finding | Fix | Test |
+|---|---|---|
+| P2-2 (bug class: a source-binding check compares against the wrong origin) | `correction_jobs.py`: for a composite, `_raw_candidate_structurally_verified` calls `_raw_report_source_bound`. The raw report's source must equal `provenance.sent_source_sha256 or provenance.source_sha256` (the `CompositeRecord` validator's rule: the sent, downscaled source on a decision-35 route; the pass source on a 301d chain), **and** the provenance source must be linked to the job's one stored source: equal to it for a single pass, or, when the report carries `chained_support`, reached through the stored chain (`candidate_coordinator._stored_chain_origin`, reused by a call-time import to avoid a second copy; `verify_stored_composite` and `_has_durable_composite_integrity` use the same function). The provenance is re-validated by `CompositeProvenance` (resize evidence complete and consistent), so an unbound sent source fails closed. Without a composite the bare `== stored source` comparison stays. A foreign source, a cut chain link, a missing chain marker or a tampered raw report fail closed. | `test_g21_delivers_the_raw_candidate_of_a_downscaled_or_chained_composite[downscaled\|chain]` (real downscaled composite and real 2-pass chain through `CandidateCoordinator.run_until_pause`, G21 forced; each asserts the trap, that the raw report's source is not the stored one, then `completed_unverified`, raw artifact served, label `unverified` + `composite_not_certified`, evidence bound); `test_a_foreign_stored_source_still_refuses_the_raw_delivery[plain\|downscaled\|chain]` (FAILED, no deliverable); `test_the_stored_report_source_binding_holds_exactly_for_the_untampered_report` (10 cases over a real stored report: true as stored, false for a tampered raw-report source, a tampered provenance source, a cut chain origin, a dropped chain marker) |
+| P3-4 | `automatic_review.py`: `_UNPROVEN_BYTES_STATUS` (`completed_unverified`, protocol-bound) is the `pipeline_status` of every rebound or minimal delivered record. | asserted in `_assert_evidence_names_the_served_bytes` (non-credit case) and in the Hypothesis property |
+| P3-5 | test only | `test_several_stored_sources_fail_closed` (two SOURCE_IMAGE artifacts: refused, job unchanged, no deliverable) |
+
+One fixture fact, recorded so it is not misread: the chain double paints only inside the support, so its raw and final bytes can be equal. Then the ranked sha equals the served sha and the verifier credit rightly stays (same bytes); the chain test sets `credit` only in that case.
+
+**Sweep: every `source_sha256` comparison in the delivery path.**
+
+| Site | Class / action |
+|---|---|
+| `correction_jobs._raw_candidate_structurally_verified` (store, composite branch) | the defect; fixed (provenance + chain) |
+| same, no-composite branch (`technical_report.source_sha256 == stored source`) | for a plain native or composite-failed attempt the report names the stored source; kept. A downscaled or chained attempt with no composite has no stored provenance that proves the sent source, so it stays a refusal (fail closed) |
+| `candidate_coordinator._is_composite_failed_raw` (`technical.source_sha256 == replay_key.source_sha256`, composite is None, no chain) | same class for a downscaled route whose composite failed verification: the report names the sent source, so G21's failed-composite delivery stays a refusal there. Pre-existing and not changed: without a composite no stored provenance binds the sent digest to the stored source (`result.sent_resize` is an unverified planning record); needs a PM decision (open point) |
+| `candidate_coordinator._has_bound_raw_candidate` (`:3305-3325`) | correct by design: composite branch compares `provenance.source_sha256` to the chain's pass source and the final's technical report to the replay (original) source; not changed |
+| `pipeline`/`CompositeRecord` validators (`correction_pipeline.py:354-358`, `:651-663`) | the origin of the rule; unchanged |
+| `candidate_coordinator.verify_stored_composite`, `_has_durable_composite_integrity`, `_stored_chain_origin` | already bind through provenance and chain; unchanged, now reused |
+| `_certified_composite` (`correction_jobs.py`, the certified composite served on a pass) | binds final, mask and counts, not a source; unchanged |
+| `automatic_review`, `generation_correction`, `correction_jobs_api` | no `source_sha256` comparison in the delivery or evidence path |
+
+**Checks (limiter, `-n 2`, once on the final bytes).**
+
+- 14 files (the B5 files `test_composite_raw_delivery`, `test_deliverable_label`, `test_automatic_coordinator`, `test_correction_jobs`; the neighbours M1 hit `test_automatic_mode`, `test_partial_result`; and `test_automatic_ranking_and_store`, `test_automatic_p3_lifecycle`, `test_correction_deliverable`, `test_correction_deliverable_api`, `test_candidate_coordinator`, `test_generation_correction_adapter`, `test_reviewed_fork`, `test_edit_batching_evidence`): `795 passed, 1 skipped` (directory links unavailable on this host).
+- `ruff format --check` (3 files): `3 files already formatted`. `ruff check`: `All checks passed!` (one import-order fix applied by `ruff check --fix` in the new test). `flake8` (3 files): no output, exit 0. `mypy --platform win32` and `--platform linux` (`src/image_correction`): `Success: no issues found in 319 source files` each.
+
+**Mutants (scratch copy, `test_composite_raw_delivery.py`).**
+
+| # | Mutant | Result |
+|---|---|---|
+| M1 | raw report must equal `provenance.source_sha256` (drop the sent source) | killed (downscaled, 2 tests) |
+| M2 | no chain link (`linked = provenance.source_sha256`) | killed (chain, 2 tests) |
+| M3 | drop the raw-report source equality | killed (3 tamper cases) |
+| M4 | `_stored_source_sha256` `len(digests) >= 1` (the review's M2) | killed by `test_several_stored_sources_fail_closed` |
+| M5 | rebound record keeps the attempt's `pipeline_status` | killed (6 tests) |
+| M6 | accept any non-None link instead of `== stored` | killed (5 tests incl. the three foreign-source cases) |
+
+**Configuration audit.** Configuration impact: none. No user or deployment choice added; the changed literals are protocol-bound (`completed_unverified` status token, `chained_support` key, report field names) or safety-bound (the fail-closed source link). Rows (model, provider, device, workers, geometry, retries, paths, lifecycle, thresholds): unchanged. Defects: none.
+
+**not_run.** Full suite (CI owns it); `--hypothesis-profile=explore`; mypy on `tests/`; GPU, network, paid calls.
+
+**Open point for the PM.** A downscaled route whose composite *failed verification* (composite is None) still ends G21 as a refusal: `_is_composite_failed_raw` compares the raw report's source with the replay source, and the report names the sent source. Delivering it needs a stored proof that the sent source derives from the stored one, which only a built composite carries; options are to store the planned `sent_resize` with its own re-derivation, or to accept the refusal. Not tested or changed here.
+
+**Cleanup.** `.tmp/b5fix/` removed; nothing left running.
+
 ## Run limit
 
 Implementation after the PM reads Step 0. Targeted tests only; full suite on CI. No GPU, no paid calls.

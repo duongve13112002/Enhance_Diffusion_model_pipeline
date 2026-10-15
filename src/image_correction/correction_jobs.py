@@ -5002,6 +5002,35 @@ def _stored_source_sha256(artifacts: Iterable[CorrectionArtifactRecord]) -> str 
     return digests[0] if len(digests) == 1 else None
 
 
+def _raw_report_source_bound(
+    summary: dict[str, Any], composite: dict[str, Any], technical: dict[str, Any], stored: str
+) -> bool:
+    """Whether a composite's raw technical report names a source linked to the stored one.
+
+    The raw report names the image the editor was sent: the downscaled source on a decision-35
+    route, the previous pass's final on a decision-301d chain. Both are bound by the composite
+    provenance, which records the sent digest beside its source (and its resize evidence,
+    validated by the model). That source is the job's stored one directly, or through the
+    stored chain back to the original. Any link that does not hold fails closed.
+    """
+
+    from image_correction.candidate_coordinator import _stored_chain_origin
+    from image_correction.deterministic_composite import CompositeProvenance
+
+    try:
+        provenance = CompositeProvenance.model_validate(composite.get("provenance"))
+    except ValueError:
+        return False
+    linked = (
+        _stored_chain_origin(summary, provenance)
+        if "chained_support" in summary
+        else provenance.source_sha256
+    )
+    return linked == stored and technical.get("source_sha256") == (
+        provenance.sent_source_sha256 or provenance.source_sha256
+    )
+
+
 def _raw_candidate_structurally_verified(
     summary: dict[str, Any], raw: CorrectionArtifactRecord, source_sha256: str | None
 ) -> bool:
@@ -5009,7 +5038,9 @@ def _raw_candidate_structurally_verified(
 
     Safety-bound: a raw candidate that was never human-reviewable (its composite failed) is
     delivered only when its raw technical report did not fail, for exactly the bytes served
-    and against exactly the job's stored source (``source_sha256``; none stored fails closed).
+    and against a source bound to the job's stored one (``source_sha256``; none stored fails
+    closed): directly without a composite, through the composite provenance with one (a
+    downscaled or chained route sends another image, see ``_raw_report_source_bound``).
     ``failed`` is the structural outcome (source identity, size, digest, decoding, invalid
     mask), so an undecodable or foreign image is never handed out as unverified. Quality drift
     (``not_completed``, ``needs_review``) is normal for a composite route, whose composite
@@ -5024,15 +5055,18 @@ def _raw_candidate_structurally_verified(
         else summary.get("technical_report")
     )
     candidate = summary.get("candidate")
-    return (
-        isinstance(technical, dict)
-        and technical.get("outcome") in {"passed", "not_completed", "needs_review"}
-        and technical.get("candidate_sha256") == raw.sha256
-        and source_sha256 is not None
-        and technical.get("source_sha256") == source_sha256
-        and isinstance(candidate, dict)
-        and candidate.get("sha256") == raw.sha256
-    )
+    if (
+        source_sha256 is None
+        or not isinstance(technical, dict)
+        or technical.get("outcome") not in {"passed", "not_completed", "needs_review"}
+        or technical.get("candidate_sha256") != raw.sha256
+        or not isinstance(candidate, dict)
+        or candidate.get("sha256") != raw.sha256
+    ):
+        return False
+    if isinstance(composite, dict):
+        return _raw_report_source_bound(summary, composite, technical, source_sha256)
+    return technical.get("source_sha256") == source_sha256
 
 
 def _parse_deliverable(record: CorrectionArtifactRecord, data: bytes) -> DurableDeliverable:

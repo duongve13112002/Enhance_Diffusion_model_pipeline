@@ -68,8 +68,16 @@ def _failed_composite(job_id: str, mode: str = "leak") -> CorrectionPipelineResu
     return _with_job(result, job_id)
 
 
-def _composite_job(project_tmp, result: CorrectionPipelineResult, **route_changes: Any):
-    """An automatic job over one composite route that returns ``result``."""
+def _composite_job(
+    project_tmp,
+    result: CorrectionPipelineResult,
+    source: bytes | None = None,
+    **route_changes: Any,
+):
+    """An automatic job over one composite route that returns ``result``.
+
+    The stored source is the one the pipeline fixtures read unless ``source`` replaces it.
+    """
 
     from test_support_assembly import SOURCE
 
@@ -85,7 +93,9 @@ def _composite_job(project_tmp, result: CorrectionPipelineResult, **route_change
         capability_id=selected.capability_id,
         candidate_review_mode="automatic",
     )
-    store.add_artifact(job.job_id, CorrectionArtifactKind.SOURCE_IMAGE, "image/png", SOURCE)
+    store.add_artifact(
+        job.job_id, CorrectionArtifactKind.SOURCE_IMAGE, "image/png", source or SOURCE
+    )
     coordinator = CandidateCoordinator(
         store=store,
         routes=(selected,),
@@ -601,6 +611,8 @@ def _assert_evidence_names_the_served_bytes(
         return recorded
     assert delivered["requirements_satisfied"] == 0 and delivered["mandatory_satisfied"] == 0
     assert delivered["satisfied_requirement_ids"] == []
+    # P3-4: the status of the served bytes, never the attempt's ``passed_automated_checks``.
+    assert delivered["pipeline_status"] == "completed_unverified"
     assert recorded["verifier_relation"] is None
     if partial is not None:
         assert partial["candidate_sha256"] == served_sha256
@@ -688,6 +700,7 @@ def test_property_every_delivered_record_names_the_served_bytes(
     else:
         assert bound.requirements_satisfied == 0 and bound.mandatory_satisfied == 0
         assert bound.satisfied_requirement_ids == () and bound.verifier is None
+        assert bound.pipeline_status == "completed_unverified"
         assert partial["verified_requirement_ids"] == [] and partial["label"] == "nothing_verified"
         assert set(satisfied) <= set(bound.unmet_requirement_ids)
 
@@ -844,3 +857,184 @@ def test_an_uncertified_composite_delivered_by_a_ranked_gate_names_the_raw_bytes
     # The ranking entry still names the verified artifact it ranked, never a delivery claim.
     assert [item["candidate_sha256"] for item in recorded["ranking"]] == [composite_sha]
     assert read_partial_result(store, settled) == recorded["partial_result"]
+
+
+def test_several_stored_sources_fail_closed(project_tmp) -> None:
+    """P3-5: the raw report cannot be bound to a source when the job stores more than one."""
+
+    store = job_store(project_tmp)
+    job = automatic_running_job(store, "b5-two-sources")
+    _raw_candidate(store, job.job_id)
+    store.add_artifact(
+        job.job_id, CorrectionArtifactKind.SOURCE_IMAGE, "image/png", b"b5-second-source"
+    )
+    with pytest.raises(CorrectionJobConflictError):
+        store.transition(
+            job.job_id,
+            CorrectionJobState.COMPLETED_UNVERIFIED,
+            expected_etag=job.etag,
+            reason_code="composite_evidence_unbound",
+            candidate_index=0,
+            uncertified_composite=True,
+        )
+    assert store.get_job(job.job_id) == job
+    _no_deliverable(store, job.job_id)
+
+
+def _real_route_result(monkeypatch: pytest.MonkeyPatch, route: str) -> CorrectionPipelineResult:
+    """A real pipeline result of one composite route shape (labelled editor and VLM doubles).
+
+    ``plain``: the stored source is sent as it is. ``downscaled`` (decision 35): the editor
+    is sent a smaller canvas and its raw report names that sent source. ``chain`` (decision
+    301d): a 2-pass chain whose last pass's raw report names the previous pass's final.
+    """
+
+    import test_support_assembly as assembly_fixtures
+    from test_composite_transforms import MAX_RESOLUTION
+    from test_composite_transforms import SOURCE as LARGE_SOURCE
+    from test_composite_transforms import _compose as compose_scaled
+    from test_composite_transforms import _strategy as scaled_strategy
+
+    if route == "plain":
+        return composite_result(f"b5-{route}")
+    if route == "downscaled":
+        monkeypatch.setattr(assembly_fixtures, "SOURCE", LARGE_SOURCE)
+        monkeypatch.setattr(
+            assembly_fixtures, "SOURCE_SHA", hashlib.sha256(LARGE_SOURCE).hexdigest()
+        )
+        binding, _editor, _visual = compose_scaled(scaled_strategy(max_resolution=MAX_RESOLUTION))
+        result = _with_job(binding.runner(binding.work), f"b5-{route}")
+        assert result.composite is not None
+        assert result.composite.provenance.sent_source_sha256 is not None
+        return result
+    from test_edit_batching_execution import BoxEditor, BoxVisual, batching, independent_request
+
+    from tests.unit.test_reference_pass_execution import execute
+
+    chained, *_ = execute(
+        monkeypatch,
+        support_override=independent_request(),
+        edit_batching=batching(maximum=1),
+        editor=BoxEditor(),
+        visual=BoxVisual(),
+    )
+    assert chained.chained_support == "whole" and len(chained.multipass) == 2
+    return _with_job(chained, f"b5-{route}")
+
+
+def _force_g21(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("_has_automatic_composite_evidence", "_has_automatic_global_evidence"):
+        monkeypatch.setattr(CandidateCoordinator, name, lambda *_a, **_k: False)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["downscaled", "chain"])
+async def test_g21_delivers_the_raw_candidate_of_a_downscaled_or_chained_composite(
+    project_tmp, monkeypatch: pytest.MonkeyPatch, route: str
+) -> None:
+    """P2-2: the raw report of these routes names the sent source or the pass source, not the
+    stored one; the composite provenance and the stored chain link it back, so the raw
+    candidate is still delivered ``unverified`` (real pipeline objects, not byte doubles)."""
+
+    result = _real_route_result(monkeypatch, route)
+    assert result.composite is not None
+    from test_support_assembly import SOURCE
+
+    # The trap: the raw report's source is not the stored source on either route.
+    assert result.composite.raw_technical_report.source_sha256 != hashlib.sha256(SOURCE).hexdigest()
+    store, job, coordinator = _composite_job(project_tmp, result)
+    _force_g21(monkeypatch)
+    final = await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
+    assert final.state is CorrectionJobState.COMPLETED_UNVERIFIED, final.reason_code
+    assert final.reason_code == "composite_evidence_unbound"
+    record, data = store.read_deliverable(job.job_id)  # type: ignore[misc]
+    (attempt,) = store.candidates_for_job(job.job_id)
+    assert attempt.raw_candidate_artifact_id is not None
+    assert data == store.read_artifact(attempt.raw_candidate_artifact_id)
+    assert record.artifact_id == attempt.raw_candidate_artifact_id
+    # The chain double paints only inside the support, so its raw and final bytes can be equal;
+    # the served artifact is still the raw one, never a composite artifact.
+    composites = _artifacts(store, job.job_id, CorrectionArtifactKind.COMPOSITE_CANDIDATE)
+    assert composites and record.artifact_id not in {item.artifact_id for item in composites}
+    assert record.kind == "raw_candidate" and record.label.label == LABEL_UNVERIFIED
+    assert REASON_COMPOSITE_NOT_CERTIFIED in record.label.reason_codes
+    # Credit survives only if the verified final and the served raw are the same bytes.
+    same_bytes = record.sha256 == result.composite.provenance.final_sha256
+    _assert_evidence_names_the_served_bytes(store, job.job_id, record.sha256, credit=same_bytes)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["plain", "downscaled", "chain"])
+async def test_a_foreign_stored_source_still_refuses_the_raw_delivery(
+    project_tmp, monkeypatch: pytest.MonkeyPatch, route: str
+) -> None:
+    """P2-2 negative: the provenance and the chain bind the source the job stored; a job
+    that stored another image gets no raw delivery (no image-less completion)."""
+
+    result = _real_route_result(monkeypatch, route)
+    store, job, coordinator = _composite_job(
+        project_tmp, result, source=b"\x89PNG\r\n\x1a\nforeign-source"
+    )
+    _force_g21(monkeypatch)
+    final = await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
+    assert final.state is CorrectionJobState.FAILED
+    assert final.reason_code == "composite_evidence_unbound"
+    _no_deliverable(store, job.job_id)
+
+
+def _tamper_technical(summary: dict[str, Any], route: str) -> None:
+    summary["composite"]["raw_technical_report"]["source_sha256"] = "0" * 64
+
+
+def _tamper_provenance_source(summary: dict[str, Any], route: str) -> None:
+    summary["composite"]["provenance"]["source_sha256"] = "0" * 64
+
+
+def _tamper_chain_origin(summary: dict[str, Any], route: str) -> None:
+    summary["replay_key"]["source_sha256"] = "0" * 64
+
+
+def _drop_chain_marker(summary: dict[str, Any], route: str) -> None:
+    del summary["chained_support"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("route", "tamper"),
+    [
+        ("plain", None),
+        ("downscaled", None),
+        ("chain", None),
+        ("plain", _tamper_technical),
+        ("downscaled", _tamper_technical),
+        ("chain", _tamper_technical),
+        ("plain", _tamper_provenance_source),
+        ("downscaled", _tamper_provenance_source),
+        ("chain", _tamper_chain_origin),
+        ("chain", _drop_chain_marker),
+    ],
+)
+async def test_the_stored_report_source_binding_holds_exactly_for_the_untampered_report(
+    project_tmp, monkeypatch: pytest.MonkeyPatch, route: str, tamper: Any
+) -> None:
+    """The store predicate over a real stored report: true as stored, false for each link cut."""
+
+    from image_correction.correction_jobs import (
+        _raw_candidate_structurally_verified,
+        _stored_source_sha256,
+    )
+
+    result = _real_route_result(monkeypatch, route)
+    store, job, coordinator = _composite_job(project_tmp, result)
+    _force_g21(monkeypatch)
+    await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
+    (attempt,) = store.candidates_for_job(job.job_id)
+    artifacts = {item.artifact_id: item for item in store.artifacts_for_job(job.job_id)}
+    assert attempt.raw_candidate_artifact_id is not None
+    raw = artifacts[attempt.raw_candidate_artifact_id]
+    summary = json.loads(store.read_artifact(attempt.result_artifact_id))
+    stored = _stored_source_sha256(artifacts.values())
+    assert stored is not None
+    if tamper is not None:
+        tamper(summary, route)
+    assert _raw_candidate_structurally_verified(summary, raw, stored) is (tamper is None)

@@ -979,6 +979,11 @@ def _settle_once(
     return settled
 
 
+# Protocol-bound: the status of served bytes no verifier read (the pipeline status of the
+# attempt describes its composite, and may read ``passed_automated_checks``).
+_UNPROVEN_BYTES_STATUS: Final = CorrectionJobState.COMPLETED_UNVERIFIED.value
+
+
 def _attempt_record(
     store: CorrectionJobStore, job_id: str, ordinal: int
 ) -> CandidateAttemptRecord | None:
@@ -1030,8 +1035,9 @@ def _bound_to_served(
     A ranking names the verified artifact of its attempt (the composite final when there is
     one). When the served bytes differ (the raw editor candidate of an uncertified or failed
     composite), nothing the verifier said about the composite transfers: the digest becomes
-    the served one, no requirement counts as satisfied, the verifier relation is dropped
-    (an untrusted record never lists verified ids) and the unmeasured drift ranks last.
+    the served one, the status is the unverified one (the attempt's own may read a pass),
+    no requirement counts as satisfied, the verifier relation is dropped (an untrusted
+    record never lists verified ids) and the unmeasured drift ranks last.
     Violations stay as recorded: they only withhold credit. Without a ranking, the minimal
     record names the attempt and the served digest and claims nothing verified.
     """
@@ -1041,7 +1047,7 @@ def _bound_to_served(
         return CandidateRanking(
             ordinal=record.ordinal,
             service_id=record.service_id,
-            pipeline_status=record.pipeline_status,
+            pipeline_status=_UNPROVEN_BYTES_STATUS,
             requirements_total=0,
             requirements_satisfied=0,
             requirements_violated=0,
@@ -1065,6 +1071,7 @@ def _bound_to_served(
         return ranking
     return replace(
         ranking,
+        pipeline_status=_UNPROVEN_BYTES_STATUS,
         requirements_satisfied=0,
         requirements_unverifiable=ranking.requirements_unverifiable
         + ranking.requirements_satisfied,
