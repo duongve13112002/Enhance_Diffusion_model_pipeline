@@ -61,9 +61,9 @@ Ideas from evaluating ECC and claude-mem; **neither is installed**; re-implement
 | Hook | Effect |
 |---|---|
 | `process_guard.py` (PreToolUse) | Blocks stopping processes by name or pattern; literal PIDs pass |
-| `ctx_nudge.py` (PostToolUse) | Context nudge at token thresholds and loop warning on repeated identical calls; warns only |
-| `precompact_snapshot.py` (PreCompact) | Appends a mechanical snapshot to the PM continuation note |
-| `session_context.py` (SessionStart) | Re-injects the user agreements and reports documents over budget |
+| `ctx_nudge.py` (PostToolUse) | Warns at token thresholds and on repeated identical calls; delivers worker turn-done events to the PM |
+| `precompact_snapshot.py` (PreCompact) | Appends a snapshot (with `## IN-FLIGHT`) to the PM continuation note |
+| `session_context.py` (SessionStart) | Re-injects agreements, `## IN-FLIGHT`, unmerged branches, pending and settled decisions (`memory_hooks.json`); reports documents over budget |
 
 They are a safety net, not a sandbox. Approved 2026-10-15 (decisions 352-354; [tool audit](note/R3-tool-audit.md), [workflow review](note/R3-fable-workflow-review.md)): guards on shell writes, worker Git, inline Python, unslotted pytest and broken Bash, plus memory hooks; progress in [STATUS](../tasks/STATUS.md).
 
