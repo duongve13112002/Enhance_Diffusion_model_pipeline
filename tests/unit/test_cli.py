@@ -11,6 +11,8 @@ import pytest
 
 import image_correction.cli as cli_module
 from image_correction.cli import main
+from image_correction.config import RuntimeSettings, resolve_runtime_settings
+from tests.support.embedding_service_profile import embedding_service_payload
 
 
 def test_doctor_reports_project_environment_without_checking_secret_values(
@@ -134,6 +136,18 @@ def test_knowledge_serve_truthfully_refuses_uninjected_trusted_gateway_profile(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(cli_module, "_require_project_environment", lambda _resolved: None)
+    real_serve = cli_module.serve_curator_service
+
+    async def never_loaded(_settings: object, *, device_id: int) -> object:
+        raise AssertionError("the refused listener must not load a model")
+
+    # The listener refuses an in-process managed embedding first (decision 364(3)); the test
+    # injects the labelled backend factory so the trusted-gateway refusal is the one under test.
+    monkeypatch.setattr(
+        cli_module,
+        "serve_curator_service",
+        lambda resolved: real_serve(resolved, managed_embedding_backend_factory=never_loaded),
+    )
 
     result = main(
         [
@@ -151,6 +165,49 @@ def test_knowledge_serve_truthfully_refuses_uninjected_trusted_gateway_profile(
         "status": "unsupported",
         "reason": "trusted_gateway_integration_required",
     }
+
+
+def test_knowledge_serve_refuses_an_in_process_managed_embedding(
+    project_root: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(cli_module, "_require_project_environment", lambda _resolved: None)
+
+    result = main(
+        [
+            "knowledge-serve",
+            "--project-root",
+            str(project_root),
+            "--config",
+            "configs/linux-h200.yaml",
+        ]
+    )
+
+    assert result == 2
+    assert json.loads(capsys.readouterr().out) == {
+        "status": "failed",
+        "reason": "knowledge_service_setup",
+    }
+
+
+EMBEDDING_PROFILE = "configs/services/embedding.example.yaml"
+
+
+def _download_enabled_embedding_profile(
+    project_root: Path, project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> str:
+    """The standalone embedding example with artifact download authorised.
+
+    A profile outside the approved configuration directories cannot be loaded by path, so the
+    resolved settings are handed to the CLI loader instead.
+    """
+
+    payload = embedding_service_payload(project_root)
+    payload["model_setup"].update(download_missing=True, allow_network=True)
+    resolved = resolve_runtime_settings(RuntimeSettings.model_validate(payload), project_tmp)
+    monkeypatch.setattr(cli_module, "load_runtime_settings", lambda *_args, **_kwargs: resolved)
+    return EMBEDDING_PROFILE
 
 
 def test_embedding_serve_uses_configured_runtime_without_opening_a_real_port(
@@ -171,7 +228,7 @@ def test_embedding_serve_uses_configured_runtime_without_opening_a_real_port(
             "--project-root",
             str(project_root),
             "--config",
-            "configs/dev.yaml",
+            "configs/services/embedding.example.yaml",
         ]
     )
 
@@ -199,7 +256,7 @@ def test_embedding_bootstrap_consumes_explicit_policy_without_loading_model(
             "--project-root",
             str(project_root),
             "--config",
-            "configs/dev.yaml",
+            EMBEDDING_PROFILE,
         ]
     )
     payload = json.loads(capsys.readouterr().out)
@@ -242,7 +299,7 @@ def test_embedding_bootstrap_rejects_external_or_unconfirmed_token_mode(
             "--project-root",
             str(project_root),
             "--config",
-            "configs/dev.yaml",
+            EMBEDDING_PROFILE,
             "--use-hf-token",
         ]
     )
@@ -252,6 +309,7 @@ def test_embedding_bootstrap_rejects_external_or_unconfirmed_token_mode(
 
 def test_embedding_bootstrap_passes_opaque_token_loader_only_when_confirmed(
     project_root: Path,
+    project_tmp: Path,
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -271,7 +329,7 @@ def test_embedding_bootstrap_passes_opaque_token_loader_only_when_confirmed(
             "--project-root",
             str(project_root),
             "--config",
-            "configs/dev.yaml",
+            _download_enabled_embedding_profile(project_root, project_tmp, monkeypatch),
             "--download",
             "--use-hf-token",
         ]
@@ -311,7 +369,7 @@ def test_embedding_live_smoke_requires_confirmation_and_reports_evidence(
         "--project-root",
         str(project_root),
         "--config",
-        "configs/dev.yaml",
+        "configs/services/embedding.example.yaml",
         "--output-dir",
         "runs/embedding",
     ]

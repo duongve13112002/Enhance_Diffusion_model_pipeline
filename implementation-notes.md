@@ -3459,6 +3459,17 @@ Full rows: `tasks/R3_P3_FIXES_TASK.md`. Each finding is fixed at its bug class.
 - Ignored local profiles: PM script `.tmp/pm-scripts/patch_local_profiles.py` (dry run by default; `--apply` needs `ruamel.yaml` in `.venv`).
 - Evidence: CPU tests, scanner trio, 10 targeted mutants. Not run: GPU, live services, Windows/Linux dispatch, CI.
 
+## 2026-10-15 R3-SERVICE-RESOURCES Batch B1 (R-254, R-255; decisions 315, 364, 366, 371, 373)
+
+- DINO (`dino.resources`) and the managed embedding engine (`embedding.engine.resources`) use the shared `ResourceSettings` block; the embedding service has its own `embedding` section (`engine` + `api`, `STANDALONE_SECTIONS["embedding"]`). Old keys are refused by name (embedding: `device_ids, gpu_sharing, idle_timeout_seconds, max_ram_bytes, max_vram_bytes_per_worker, unload_when_idle, worker_count`; DINO likewise); six ceilings left with them (`worker_count 64`, `device_ids 64`, `cpu_threads 128`, `idle_timeout 600`, `idle_ram_tolerance 1 GiB`, `resource_probe_timeout 60`). Audit and the per-key tests: [task](tasks/R3_SERVICE_RESOURCES_TASK.md) "B1 Configuration audit".
+- Admission (373): each GPU is charged `workers_per_gpu x (gpu_vram_budget_bytes + gpu_reserve_bytes)`; both services accept exactly one worker per device slot (one OS lease lock and one allocator baseline per GPU), so the 2-worker rows test the shared claim function and the services' refusal of 2.
+- Embedding close now proves `allocator_zero` (`memory_allocated == 0`, fail closed) and admits a worker only with `budget + reserve` free; `cpu_threads` is applied with `torch.set_num_threads`. Both are new behaviour, not yet run on a GPU.
+- Knowledge never hosts a managed embedding model (364(3)): `knowledge-serve` refuses it unless a test injects `managed_embedding_backend_factory`; production binds `embedding-serve` as an external `openai_embeddings` service.
+- Interim (gpu-lease/2 stays until B2): a `gpu_lease` block beside `resources` (`lease_directory`, `lease_timeout_seconds`, `host_service_set`) feeds a derived `gpu_sharing` view; `exclusive` maps to the dedicated lease, `time_shared` to the host lease. The `le=3600` lease timeout (`GpuSharingSettings`, `GpuLeasePolicy`) is a `defect (B2 removes)` per U10, kept only because gpu-lease/2 and unmigrated services share it; the derived view still refuses a `gpu_lease.lease_timeout_seconds` above 3600 s until then.
+- Fix round 1 (decision 336, review `tasks/R3_SERVICE_RESOURCES_B1_REVIEW.md`): (F1) the embedding capability tables (CUDA and CPU) no longer admit `unload: warm`, because no `warm_pool` binding exists and `check_warm_binding` has no caller; a profile asking for `warm` is refused ("does not support unload=warm") until an approved warm-pool block exists, and the scheduler idle-wait branch stays reachable only from tests that swap resources in with `model_copy`. (F2) The nine golden digests were already stale at base `a0b43de8` (S4 `b19684c3` added `scaling`); the B1 re-pin absorbed that, and `correction.example` moved with S4, not B1. (F3) The DINO ceilings are classified in the task file: `dimensions` artifact-bound; `norm_epsilon`, `max_image_pixels`, `max_image_bytes`, `max_patch_tokens` safety-bound; `max_batch_size`, `batch_window_seconds`, `max_queue_depth`, `max_images_per_request`, `request_timeout_seconds`, `close_timeout_seconds` are `defect`.
+- Open (PM decision pending user review): `knowledge.embedding_service` is read by no served path (`known-defect` row); the remaining `ManagedEmbeddingSettings` and DINO deployment ceilings (`max_concurrent_requests 1024`, `request_timeout 3600`, DINO `max_batch_size 64`, and others) are `defect` outside the B1 key list; F4 (`workers_per_gpu == 1` class) and F5 (CPU DINO `process_exit`) remain PM decisions.
+- Evidence manifests of the flux-http, qwen-http, served, capacity-one, global-edit and gemini-reference scopes gained 5 modules (`embedding_resources`, `resource_admission`, `resource_settings`, `service_signals`, `store_instance`); their hashes and the changed profiles' hashes are stale (list in the task file). Not run: GPU, live services, Windows/Linux dispatch, CI.
+
 ## 2026-10-15 R3-REQUEST-V2 (R-258, R-260, R-261; decisions 355 Phase A, 375; pending PM acceptance)
 
 - Contract `generation-jobs/2` ([generation pipeline](docs/generation-pipeline.md#request-contract-generation-jobs2-r-260-f-13-decision-355-phase-a)); v1 is refused by name, never upgraded (Q2): a body without `schema_version` is `generation_contract_unsupported`, a stored v1 document `resume_request_schema_retired`. The digest binds raw `requested` and profile-`resolved` values, so None stays distinct from a default value (AC-07).
@@ -3469,3 +3480,28 @@ Full rows: `tasks/R3_P3_FIXES_TASK.md`. Each finding is fixed at its bug class.
 - E2E plan `r3-e2e-generation-plan/2` adds per-case `aspect_ratio`/`size`; `method_comparison` still reads /1 run evidence with the same identity as /2 nulls.
 - Residual: P3-4, no named memory budget for request image bytes (consumer tasks); `method_comparison` needs a bool `allow_cloud` while plans write null (pre-existing).
 - Evidence and audit: [task](tasks/R3_REQUEST_V2_TASK.md). Not run: full suite (Ubuntu CI is canonical), GPU, live services, Windows dispatch.
+
+## 2026-10-15 R3-NAME-IDENTITY (R-239, R-261; decisions 355, 374, 375, 380, 336; accepted after fix rounds 1-3 and the P3 round, `05fe2ef1`)
+
+Behaviour, format, protocol and keys: [docs/retrieval.md](docs/retrieval.md#numeral-names-and-unreferenced-identity), [configs/README.md](configs/README.md). Evidence and reviews: [task](tasks/R3_NAME_IDENTITY_TASK.md), [review](tasks/R3_NAME_IDENTITY_REVIEW.md). No contract file lists the auto-bundle request, so `contracts/` is unchanged.
+
+- **Decided.**
+  - P3 `name-key-v1` in `auto-bundle-request-v2`, matched only on the service echo of an approved label or alias; P4 cap `identity_unreferenced`; quoted literal text exempt (decision 374); planner V14 identity typing.
+  - Number words and Roman numerals (I-LXXXIX) in name form are record-gated (decision 380). Round 3 (PM decision): the key keeps the token boundary, with every numeral piece wrapped in `|`.
+  - `name-key-v1` was amended in place because no stored record or merged branch holds it (checked; keys are derived per call from the frozen evidence document).
+  - The cardinal number-word tables moved verbatim to `number_words.py`, because `knowledge_name_match` cannot import the gate (the gate imports `knowledge_auto_bundles`, which imports it).
+- **Rejected alternatives.**
+  - Refusing keys whose Roman letters could shift across a dropped separator (round 2, `fed69b59`): safe, but 131 of 306 name/numeral pairs lost their key (Edward VII, William II, Richard III, Michael VIII), which defeats decision 380.
+  - Dropping a literal `|` in a query (P3 round): it would glue the numeral to the word before it ("Hari|II" would read "HariII") and lose a real numeral; it is a separator instead.
+  - A worded-numeral overlap refusal (`number_word_overlap`): unneeded once "Fourteen" is one token.
+  - Re-keying a key with the marks read as spaces as the server check: `|0|l` is the key of "0L" but "0 l" has none; the server checks the key's shape instead.
+  - Capping every no-match ENTITY keyword (caps "a girl", "a dog"); a version bump of `name-key-v1` (nothing stores v1).
+- **PM decisions pending user review (conservative, reversible).**
+  - `name_numerals: refuse` stays the exact pre-380 behaviour (no key, no naming IDENTITY), for a v1-only service.
+  - A plain-ENTITY name numeral ("Henry VIII" with no IDENTITY) is record-gated too, otherwise the planner's typing would bypass the gate.
+  - An ENTITY in name form whose text has no key ("O'Neil VIII") is refused and capped.
+  - A literal `|` in a query is read as a separator.
+  - Consecutive numeral pieces get no key ("Audi A8 L", "Route 1 V"), as does a digit run split by a separator ("Route 1-10").
+  - Punctuation ends a word on the query side only (so "Henry VIII." holds the key); a bare Roman or worded name ("XI") stays keyable.
+- **Risks and residuals.** Fold collisions between two approved labels give one key; "anh Ba" and "anh Bà" share a key; labels above LXXXIX or with other languages' number words are plain name text; XML entities cap; the standalone correction service has no P4; the live planner V14 effect and a live knowledge service are `not_run`.
+- **Local profiles.** The ignored local profiles (list in the task completion report) need the three keys `retrieval.name_numerals`, `acceptance.identity_without_reference` and `acceptance.quoted_identity_exempt`; they are user files and were not edited.

@@ -907,10 +907,7 @@ def gpu_ids_from_profile(service: str, raw: Mapping[str, Any]) -> tuple[int, ...
         section = raw["segmentation"] if service == "sam3" else raw["editor"]["local"]
         ids = list(section["gpu_ids"])
     elif service == "embedding":
-        ids = [
-            int(device.removeprefix("CUDA"))
-            for device in raw["knowledge"]["embedding"]["device_ids"]
-        ]
+        ids = list(raw["embedding"]["engine"]["resources"]["gpu_ids"])
     else:
         return ()
     if not ids or len(set(ids)) != len(ids) or any(type(gpu) is not int or gpu < 0 for gpu in ids):
@@ -1077,7 +1074,7 @@ def validate_overlay_profiles(
     vision = profiles["vlm"].settings.require_vision()
     if (
         profiles["editor"].settings.editor.local is None
-        or profiles["embedding"].settings.knowledge is None
+        or profiles["embedding"].settings.embedding is None
         or profiles["knowledge"].settings.knowledge is None
         or correction.segmentation is None
         or correction.vision is None
@@ -1113,11 +1110,11 @@ def server_lease_budgets(
     vision = profiles["vlm"].settings.require_vision()
     sam = profiles["sam3"].settings.require_segmentation()
     editor = profiles["editor"].settings.editor.local
-    knowledge = profiles["embedding"].settings.knowledge
-    if knowledge is None or editor is None or vision.service is None:
+    embedding_service = profiles["embedding"].settings.embedding
+    if embedding_service is None or editor is None or vision.service is None:
         raise LauncherError("setup_refused")
-    embedding = knowledge.embedding
-    embedding_api = knowledge.embedding_service
+    embedding = embedding_service.engine
+    embedding_api = embedding_service.api
     correction_sam = profiles["correction"].settings.require_segmentation()
     correction = profiles["correction"].settings
     knowledge_client = profiles["knowledge"].settings.knowledge
@@ -1272,6 +1269,15 @@ def build_overlays(
             "host_service_set": None,
         }
 
+    def resource_sharing(section: dict[str, Any], service: str) -> None:
+        # ``resources.share`` replaces ``gpu_sharing.mode``; the lease placement is ``gpu_lease``.
+        section["resources"]["share"] = "time_shared"
+        section["gpu_lease"] = {
+            "lease_directory": f"{run_relative}/leases",
+            "lease_timeout_seconds": waits[service],
+            "host_service_set": None,
+        }
+
     for service in SERVICES:
         raw = documents[service]
         gpu_ids = gpu_ids_from_profile(service, raw)
@@ -1326,26 +1332,26 @@ def build_overlays(
             client(binding, service)
             raw["editor"]["openai_images_routes"] = {"editor-images-edit": binding}
             raw["editor"]["services"] = copy.deepcopy(documents["correction"]["editor"]["services"])
-        if service in {"embedding", "knowledge"}:
+        if service == "embedding":
+            embedding_section = raw["embedding"]
+            embedding = embedding_section["engine"]
+            resource_sharing(embedding, service)
+            embedding.update(
+                cache_path=f".cache/{identifier}/embedding",
+                temp_path=f"{run_relative}/embedding",
+                allow_download=False,
+            )
+            listener(embedding_section["api"], service)
+        if service == "knowledge":
             knowledge = raw["knowledge"]
             knowledge["store"].update(
                 database_path=f"data/{identifier}/{service}.sqlite3",
                 blob_root=f"data/{identifier}/{service}-blobs",
             )
             knowledge["index"]["snapshot_path"] = f"data/{identifier}/{service}-index.sqlite3"
-            if service == "embedding":
-                embedding = knowledge["embedding"]
-                sharing(embedding, service)
-                embedding.update(
-                    cache_path=f".cache/{identifier}/embedding",
-                    temp_path=f"{run_relative}/embedding",
-                    allow_download=False,
-                )
-                listener(knowledge["embedding_service"], service)
-            else:
-                client(knowledge["embedding"], "embedding", external=True)
-                listener(knowledge["api"], service)
-                knowledge["api"]["allowed_origins"] = []
+            client(knowledge["embedding"], "embedding", external=True)
+            listener(knowledge["api"], service)
+            knowledge["api"]["allowed_origins"] = []
         if service == "correction":
             listener(raw["correction"]["service"], service)
             raw["correction"]["service"].update(

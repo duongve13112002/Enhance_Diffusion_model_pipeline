@@ -565,7 +565,8 @@ def test_an_output_geometry_entry_may_differ_from_the_profile_size_inside_the_bo
         "default_aspect_ratio": "16:9",
         "aspect_sizes": {"16:9": "1536x864", "5:4": "1280x1024"},
     }
-    geometry = pipeline_of(raw).generators["flux2-klein"].output_geometry  # type: ignore[union-attr]
+    generators = pipeline_of(raw).generators
+    geometry = generators["flux2-klein"].output_geometry  # type: ignore[union-attr]
     assert geometry is not None and geometry.default_size() == "1536x864"
 
 

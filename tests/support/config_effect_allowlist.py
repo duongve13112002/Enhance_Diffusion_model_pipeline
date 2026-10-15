@@ -153,6 +153,7 @@ _RECORD_CLASSES = (
     "references.ReferenceAssertion",
     "references.ReferenceAsset",
     "references.ReferenceBindingCandidate",
+    "references.ReferenceConcept",
     "requirement_ledger.RequirementLedger",
     "requirement_ledger.RequirementPlannerPayload",
     "requirement_reconciliation.ObservationReconciliation",
@@ -164,6 +165,7 @@ _RECORD_CLASSES = (
     "sam3_contracts.SamRequest",
     "sam3_contracts.SamResponse",
     "sam_count_route._ConceptWire",
+    "service_signals.CapacitySnapshot",
     "technical_verifier.PixelChangeMetrics",
     "technical_verifier.TechnicalVerificationReport",
     "verification_contracts.StructuralComparison",
@@ -283,6 +285,10 @@ _PREFLIGHT = (
     "enforce_preflight; no served path imports it"
 )
 _WP8 = "WP8 evaluation driver (offline suite scoring and live runs); no served path imports it"
+_SERVICE_RESOURCES = (
+    "R3-SERVICE-RESOURCES B0/S0 shared types and pure checks; services adopt them in later "
+    "batches (remove the row when a served path imports the module)"
+)
 REVIEWED_UNREACHABLE: tuple[tuple[str, str], ...] = (
     ("api", "Sprint 1 unconfigured discovery app; no serve command or entry point imports it"),
     ("edit_e2e_service", "R3 end-to-end driver service, imported only by scripts/r3_e2e"),
@@ -301,6 +307,12 @@ REVIEWED_UNREACHABLE: tuple[tuple[str, str], ...] = (
     ("sam_count_sweep_profile", _SWEEP),
     ("sam_mask_rle", _SWEEP),
     ("sam_phrase_variants", _SWEEP),
+    ("service_dispatch", _SERVICE_RESOURCES),
+    (
+        "store_interfaces",
+        "R3-SERVICE-RESOURCES S4 structural Protocols, checked by mypy only; a shared store "
+        "implementation imports them (remove the row then)",
+    ),
     ("sprint4_evaluation", "evaluation scoring helper imported only by the WP8 live driver"),
     ("verifier_switch", "verifier comparison helper imported only by method_comparison"),
     ("vlm_diagnostic", "driven by scripts/wp9_gemini_diagnostic.py; constructed only in tests"),
@@ -413,6 +425,19 @@ DERIVATIONS: tuple[Derivation, ...] = (
     Derivation(
         "image_correction.vlm_selection.VlmSelectionSettings.descriptor",
         "resolves the VLM provider descriptor used by prompt_enhancement and requirement_runtime",
+    ),
+    Derivation(
+        "image_correction.config.gpu_sharing_view",
+        "gpu-lease/2 stopgap (B2 deletes it): the lease placement every shared-GPU service reads "
+        "through its derived gpu_sharing view",
+    ),
+    Derivation(
+        "image_correction.config.DinoSettings.gpu_sharing",
+        "lease placement of the DINO service (dino_backend, dino_artifacts)",
+    ),
+    Derivation(
+        "image_correction.config.KnowledgeEmbeddingSettings.gpu_sharing",
+        "lease placement of the managed embedding service (gpu_lease, embedding_server)",
     ),
 )
 
@@ -1075,7 +1100,9 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         "",
         (
             "config.KnowledgeEmbeddingSettings.allow_download",
-            "config.KnowledgeEmbeddingSettings.unload_when_idle",
+            # Decision 364(3): the managed listener is the standalone ``embedding`` section; the
+            # knowledge copy is validated (limits, ports, keys) and no served path reads it.
+            "config.KnowledgeSettings.embedding_service",
             "config.RetrievalSettings.device",
         ),
     ),
@@ -1419,6 +1446,20 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         "service_profile",
         "config.py|load_service_settings",
         SERVICE_PROFILE_TEST,
+    ),
+    # S4: no launcher starts replicas yet; the bound's effect is refusing a stateful
+    # profile that declares more than one (replicas are deployed outside this project).
+    *_gates(
+        "config.RuntimeSettings",
+        "scaling",
+        "config.py|RuntimeSettings.validate_replicas_against_local_stores",
+        _TESTS + "test_store_instance.py::test_more_replicas_are_refused_naming_the_local_stores",
+    ),
+    *_gates(
+        "config.ScalingSettings",
+        "max_replicas",
+        "config.py|RuntimeSettings.validate_replicas_against_local_stores",
+        _TESTS + "test_store_instance.py::test_more_replicas_are_refused_naming_the_local_stores",
     ),
     *_exempt(
         "consumed-by-tool:scripts/wp9_gemini_diagnostic.py",

@@ -564,7 +564,13 @@ def mount_generation_routes(
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         async with inner(application):
-            recovered = await service.start()
+            try:
+                recovered = await service.start()
+            except BaseException:
+                # A refused or failed startup stops what it started and releases the
+                # store's instance lock now, not at garbage collection (review S4 F8).
+                await service.aclose()
+                raise
             if recovered:
                 _LOGGER.warning("generation_jobs_recovered", extra={"count": len(recovered)})
             try:

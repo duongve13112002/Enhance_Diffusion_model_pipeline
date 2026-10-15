@@ -7,6 +7,8 @@ verification:
   timeout_seconds: 120.0
   independence_scope: trust_all
 service_profile: null
+scaling:
+  max_replicas: 1
 paths:
   cache_root: ./.cache
   temp_root: ./.tmp
@@ -1526,22 +1528,16 @@ knowledge:
     revision: 97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3
     snapshot_path: ./models/embeddings/qwen3-embedding-0.6b-97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3
     allow_download: false
-    device_ids: [CUDA0]
     dtype: float16
     allow_tf32: false
     attention_implementation: sdpa
     max_length_tokens: 8192
-    worker_count: 1
     backend_close_timeout_seconds: 10.0
     batch_window_seconds: 0.01
-    idle_timeout_seconds: 0.0
-    max_ram_bytes: 8589934592
     idle_ram_tolerance_bytes: 67108864
-    max_vram_bytes_per_worker: 6442450944
     resource_probe_timeout_seconds: 10.0
     cache_path: ./.cache/embeddings
     temp_path: ./.tmp/embeddings
-    unload_when_idle: true
     protocol_revision: null
     backend_revision: null
     endpoint_route: null
@@ -1556,8 +1552,22 @@ knowledge:
     transport_retries: null
     backend_extension_policy: null
     prompt_owner: null
-    gpu_sharing:
-      mode: host_lease
+    resources:
+      device: cuda
+      gpu_ids: [0]
+      workers_per_gpu: 1
+      gpu_vram_budget_bytes:
+        0: 6442450944
+      gpu_reserve_bytes: 1073741824
+      ram_budget_bytes: 8589934592
+      cpu_threads: 4
+      share: time_shared
+      cap: none
+      lifecycle:
+        unload: on_drain
+        idle_timeout_seconds: null
+        release_proof: allocator_zero
+    gpu_lease:
       lease_directory: ./.tmp/gpu-leases
       lease_timeout_seconds: 30.0
       host_service_set: null
@@ -1993,6 +2003,7 @@ generation_pipeline:
       [latin, han, cyrillic, greek, arabic, hebrew, devanagari, bengali, tamil, thai,
       malayalam, telugu, gujarati, kannada, georgian, ethiopic, khmer, sinhala, lao, myanmar,
       armenian, gurmukhi]
+    name_numerals: record_match
     knowledge: null
     # R3-REF-VERIFY (R-250): the configured VLM checks each retrieved reference against the
     # original request and drops a conflicting or off-concept one (not a cap); a check that
@@ -2030,6 +2041,8 @@ generation_pipeline:
     dino: null
     max_identity_references_per_call: 4
     max_identity_extra_calls: 1
+    identity_without_reference: cap
+    quoted_identity_exempt: true
 policy:
   allow_cloud: false
   allow_pose_change: true

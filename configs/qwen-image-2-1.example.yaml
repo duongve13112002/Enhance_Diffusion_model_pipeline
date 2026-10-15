@@ -78,6 +78,8 @@ verification:
   timeout_seconds: 120.0
   independence_scope: trust_all
 service_profile: null
+scaling:
+  max_replicas: 1
 vision:
   provider: openai_compatible
   protocol: openai_chat_completions
@@ -695,6 +697,7 @@ generation_pipeline:
       [latin, han, cyrillic, greek, arabic, hebrew, devanagari, bengali, tamil, thai,
       malayalam, telugu, gujarati, kannada, georgian, ethiopic, khmer, sinhala, lao, myanmar,
       armenian, gurmukhi]
+    name_numerals: record_match
     knowledge: null
     # R3-REF-VERIFY (R-250): the configured VLM checks each retrieved reference against the
     # original request and drops a conflicting or off-concept one (not a cap); a check that
@@ -724,6 +727,8 @@ generation_pipeline:
     dino: null  # null, or the DINO client block (see configs/dev.yaml for its fields)
     max_identity_references_per_call: 4
     max_identity_extra_calls: 1
+    identity_without_reference: cap
+    quoted_identity_exempt: true
 
 retrieval:
   backend: local_semantic_index

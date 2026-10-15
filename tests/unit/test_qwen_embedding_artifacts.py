@@ -27,6 +27,7 @@ from image_correction.qwen_embedding_artifacts import (
     bootstrap_qwen3_embedding_snapshot,
     verify_qwen3_embedding_snapshot,
 )
+from tests.support.resource_profiles import embedding_resource_block
 
 
 def _settings(root: Path) -> ManagedEmbeddingSettings:
@@ -41,11 +42,10 @@ def _settings(root: Path) -> ManagedEmbeddingSettings:
             "allow_download": False,
             "dimensions": 32,
             "instruction": "Retrieve evidence.",
-            "device_ids": ("cpu",),
+            "resources": embedding_resource_block(ram=4_000_000_000),
             "dtype": "float32",
             "attention_implementation": "eager",
             "max_length_tokens": 128,
-            "worker_count": 1,
             "max_batch_inputs": 4,
             "max_concurrent_requests": 2,
             "max_queue_requests": 2,
@@ -55,14 +55,10 @@ def _settings(root: Path) -> ManagedEmbeddingSettings:
             "close_timeout_seconds": 1.0,
             "backend_close_timeout_seconds": 1.0,
             "batch_window_seconds": 0.0,
-            "idle_timeout_seconds": 0.0,
-            "max_ram_bytes": 4_000_000_000,
             "idle_ram_tolerance_bytes": 64_000_000,
-            "max_vram_bytes_per_worker": 0,
             "resource_probe_timeout_seconds": 1.0,
             "cache_path": root / ".cache/embedding-test",
             "temp_path": root / ".tmp/embedding-test",
-            "unload_when_idle": True,
         }
     )
 

@@ -2039,9 +2039,14 @@ def test_concrete_service_is_the_default_auto_bundle_service(
 ) -> None:
     root = _owned_root(project_tmp)
     payload = _composition_payload(project_root, root, curator_key=None)
-    # The concrete service composes the profile's managed embedding (never loaded here).
+    # The concrete service composes the profile's managed embedding; only an injected factory
+    # may host it in-process (decision 364(3)), and it must never load here.
     payload["knowledge"]["embedding"]["dimensions"] = 1024
-    composition = _compose(payload, root)
+
+    async def never_loaded(_settings: Any, *, device_id: str) -> Any:
+        raise AssertionError("the managed embedding must not load in this test")
+
+    composition = _compose(payload, root, managed_embedding_backend_factory=never_loaded)
     with TestClient(composition.app, raise_server_exceptions=False) as client:
         missing = client.get(
             f"{AUTO_BUNDLE_ROUTE_PREFIX}/{UNUSED_BUNDLE_ID}", headers=SERVICE_HEADERS

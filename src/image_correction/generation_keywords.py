@@ -46,6 +46,21 @@ f. A skeleton is lifted in the normalized query and the roster subject only when
    occurrence of it was proven above, in the separate spans and in the merged spans the
    query is built from; one unproven occurrence keeps the refusal for that skeleton.
 
+Name digits (P3, decision 355): with ``name_numerals`` ``record_match``,
+``name_digit_waiver`` lifts an ASCII digit run under rules a-d and f, with the gate's
+``digit_in_name_position`` as rule e, and only when the ENTITY text has a ``name-key-v1``
+key; the keyword carries that key and the knowledge service must match it exactly to an
+approved label or alias, else the keyword is capped ``query_unsupported``.
+
+Name numerals (decision 380): under ``record_match`` a number word or Roman numeral that
+rule e admits in NAME form ("Henry VIII", "Louis XIV", "Elizabeth II", "Apollo Eleven") is
+treated like a name digit: it is lifted only when the ENTITY text has a ``name-key-v1`` key
+(that key then rides on the keyword and the service must match it, else the keyword is
+capped), and an IDENTITY naming exactly the ENTITY no longer vetoes it. The kinship form is
+no name and stays unkeyed. Under ``refuse`` nothing changes from R-239 (no key, no naming
+IDENTITY), so a deployment whose knowledge service takes only v1 requests keeps its
+behaviour.
+
 The correction path keeps ``auto_reference_keywords`` and its closed vocabulary unchanged;
 this module reuses that module's span merging and COUNT rule without editing it.
 """
@@ -55,7 +70,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import Final
+from typing import Final, Literal, get_args
 
 from image_correction.audit_plan import RequirementKind
 from image_correction.auto_reference_evidence import AutoExcludedRequirement, ExclusionReason
@@ -71,15 +86,19 @@ from image_correction.generation_keyword_gate import (
     DENIAL_REFUSALS,
     CueWaiver,
     KeywordGate,
+    NameDigitWaiver,
     NumberWaiver,
     denial_cues,
     denial_refusal,
+    digit_in_name_position,
+    digit_runs,
     keyword_refusal,
-    number_in_name_position,
+    number_position_form,
     number_tokens,
 )
 from image_correction.generation_planning import is_trusted_generation_ledger
 from image_correction.generation_references import LEDGER_UNTRUSTED
+from image_correction.knowledge_name_match import compact_name_text, name_key
 from image_correction.prompt_segments import PromptSegment, PromptSegmentationError, segment_prompt
 from image_correction.prompts import ParseStatus, PromptEnvelope, PromptFormat
 from image_correction.requirement_ledger import (
@@ -90,13 +109,16 @@ from image_correction.requirement_ledger import (
 )
 from image_correction.reviewed_ledger import ReviewedLedgerError, reviewed_negative_scope
 
+# The values of ``generation_pipeline.retrieval.name_numerals`` (config mirrors them).
+NameNumerals = Literal["record_match", "refuse"]
 # Protocol-bound exclusion and cap reason of an unproven negative scope.
 NEGATION_SCOPE_UNPROVEN: Final[ExclusionReason] = "negation_scope_unproven"
 # Safety-bound: characters ignored at the end of a segment when deciding whether a
 # NEGATIVE span reaches it (the reviewed ledger strips the same set).
 _SEGMENT_TAIL = " \t\r\n.!?"
 # Safety-bound (R-239 rule c): the only requirement kinds that may overlap a waived number
-# word; COUNT and ATTRIBUTE bind quantities, and NEGATIVE, IDENTITY and GLOBAL are refused.
+# word; COUNT and ATTRIBUTE bind quantities, and NEGATIVE, IDENTITY and GLOBAL are refused
+# (P3 name digits alone admit an IDENTITY naming exactly that ENTITY: ``_SenseScope.contains``).
 _SENSE_CONTAINERS: Final = frozenset(
     {RequirementKind.ENTITY, RequirementKind.RELATION, RequirementKind.EVENT}
 )
@@ -113,13 +135,18 @@ class GenerationKeywordExtraction(KeywordExtraction):
 
     ``waived_numbers`` maps a requested candidate's requirement id to the number skeletons
     the roster subject gate may lift for that same ENTITY text (R-239); ``waived_cues`` to
-    the liftable cue skeletons the ledger accounted for in it (282g).
+    the liftable cue skeletons the ledger accounted for in it (282g); ``waived_digits`` to
+    the name digit runs and ``name_keys`` to the ``name-key-v1`` key of its ENTITY (P3).
     """
 
     waived_numbers: Mapping[str, frozenset[str]] = field(
         default_factory=lambda: MappingProxyType({})
     )
     waived_cues: Mapping[str, frozenset[str]] = field(default_factory=lambda: MappingProxyType({}))
+    waived_digits: Mapping[str, frozenset[str]] = field(
+        default_factory=lambda: MappingProxyType({})
+    )
+    name_keys: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
 
 
 def _negative_paths(requirements: Sequence[LedgerRequirement]) -> frozenset[str]:
@@ -190,6 +217,24 @@ def generation_negative_scope(
     format, a requirement has no offsets inside one segment, or a dependency is unknown.
     """
 
+    scope = set(ledger_negative_scope(ledger, original=original))
+    if original.declared_format is not PromptFormat.NATURAL_LANGUAGE:
+        try:
+            scope.update(
+                reviewed_negative_scope(ledger, original=original, settings=planner_settings)
+            )
+        except ReviewedLedgerError as error:
+            raise NegationScopeUnprovenError(str(error)) from error
+    return _closed_over_dependents(ledger.requirements, scope)
+
+
+def ledger_negative_scope(ledger: RequirementLedger, *, original: PromptEnvelope) -> frozenset[str]:
+    """The planner-typed part of :func:`generation_negative_scope`, closed over dependents:
+    NEGATIVE paths, NEGATIVE overlap and NEGATIVE-declared segments, without the reviewed
+    path-wide scope of a structured prompt (a subset of the full scope). Raises
+    ``NegationScopeUnprovenError`` on the same unproven structure or offsets.
+    """
+
     prompt_format = original.declared_format
     if (
         original.parse_status is not ParseStatus.PARSED
@@ -219,13 +264,6 @@ def generation_negative_scope(
                 for identifier, (start, end) in spans.items()
                 if segment.start <= start and end <= segment.end
             )
-    if prompt_format is not PromptFormat.NATURAL_LANGUAGE:
-        try:
-            scope.update(
-                reviewed_negative_scope(ledger, original=original, settings=planner_settings)
-            )
-        except ReviewedLedgerError as error:
-            raise NegationScopeUnprovenError(str(error)) from error
     return _closed_over_dependents(requirements, scope)
 
 
@@ -381,7 +419,46 @@ def _sense_provenance(ledger: RequirementLedger) -> bool:
     )
 
 
-def number_waiver(
+@dataclass(frozen=True, slots=True)
+class _SenseScope:
+    """Rules a, c and d for one ENTITY: where a waived token may lie and what may hold it."""
+
+    entity_id: str
+    entity: tuple[int, int]
+    segment: tuple[int, int]
+    located: tuple[tuple[int, int, LedgerRequirement], ...]
+    negative: frozenset[str]
+
+    def contains(self, start: int, end: int, *, naming: bool = False) -> bool:
+        """Rule c: inside the ENTITY span, held only by sense containers, that ENTITY alone.
+
+        With ``naming`` (P3 name digits only) an IDENTITY that names exactly this ENTITY (the
+        same span, depending on it alone) confirms the name instead of refusing the digit.
+        """
+
+        first, last = self.entity
+        if not first <= start < end <= last:
+            return False
+        overlapping = [
+            (low, high, item) for low, high, item in self.located if low < end and start < high
+        ]
+        for low, high, item in overlapping:
+            if item.id in self.negative:
+                return False
+            if item.kind in _SENSE_CONTAINERS:
+                continue
+            if not (
+                naming
+                and item.kind is RequirementKind.IDENTITY
+                and (low, high) == self.entity
+                and item.depends_on == (self.entity_id,)
+            ):
+                return False
+        entities = [item.id for _, _, item in overlapping if item.kind is RequirementKind.ENTITY]
+        return entities == [self.entity_id]
+
+
+def _sense_scope(
     ledger: RequirementLedger,
     entity: LedgerRequirement,
     *,
@@ -389,11 +466,9 @@ def number_waiver(
     spans: tuple[tuple[int, int], ...],
     segments: tuple[tuple[int, int], ...],
     negative: frozenset[str],
-) -> NumberWaiver | None:
-    """The number words of ``entity``'s query whose ledger sense is proven (rules a-e).
+) -> _SenseScope | None:
+    """Rules a and d plus the located ENTITY and its one segment; None when unprovable.
 
-    ``spans`` are the query's raw spans in ``original``; ``segments`` the planner segment
-    bounds. Returns None when nothing is waived, so the gate refuses every number word.
     Trust and the prompt digest are checked again here, so no caller can skip them.
     """
 
@@ -419,22 +494,55 @@ def number_waiver(
     holding = [bounds for bounds in segments if bounds[0] <= first and last <= bounds[1]]
     if len(holding) != 1:
         return None
-    segment = holding[0]
+    return _SenseScope(entity.id, (first, last), holding[0], tuple(located), negative)
+
+
+def number_waiver(
+    ledger: RequirementLedger,
+    entity: LedgerRequirement,
+    *,
+    original: PromptEnvelope,
+    spans: tuple[tuple[int, int], ...],
+    segments: tuple[tuple[int, int], ...],
+    negative: frozenset[str],
+    record_match: bool = False,
+    key: str | None = None,
+) -> NumberWaiver | None:
+    """The number words of ``entity``'s query whose ledger sense is proven (rules a-e).
+
+    ``spans`` are the query's raw spans in ``original``; ``segments`` the planner segment
+    bounds. Returns None when nothing is waived, so the gate refuses every number word.
+    Trust and the prompt digest are checked again here, so no caller can skip them.
+    With ``record_match`` (decision 380) a token in name form is waived only when ``key``,
+    the ENTITY's ``name-key-v1`` key, exists, an IDENTITY naming exactly the ENTITY does not
+    veto it, and the waiver is ``named`` (the keyword must then be matched to a label).
+    """
+
+    scope = _sense_scope(
+        ledger, entity, original=original, spans=spans, segments=segments, negative=negative
+    )
+    if scope is None:
+        return None
     raw = original.raw_content
     whole = {
-        (segment[0] + start, segment[0] + end, skeleton)
-        for start, end, skeleton in number_tokens(raw[segment[0] : segment[1]])
+        (scope.segment[0] + start, scope.segment[0] + end, skeleton)
+        for start, end, skeleton in number_tokens(raw[scope.segment[0] : scope.segment[1]])
     }
 
+    name_formed: set[str] = set()
+
     def proven(start: int, end: int, skeleton: str) -> bool:
-        if (start, end, skeleton) not in whole or not first <= start < end <= last:
+        if (start, end, skeleton) not in whole:
             return False
-        overlapping = [item for low, high, item in located if low < end and start < high]
-        if any(item.kind not in _SENSE_CONTAINERS or item.id in negative for item in overlapping):
+        form = number_position_form(raw, start, end, entity=scope.entity, segment=scope.segment)
+        if form is None:
             return False
-        if [item.id for item in overlapping if item.kind is RequirementKind.ENTITY] != [entity.id]:
-            return False
-        return number_in_name_position(raw, start, end, entity=(first, last), segment=segment)
+        if form == "name" and record_match:
+            if key is None or not scope.contains(start, end, naming=True):
+                return False
+            name_formed.add(skeleton)
+            return True
+        return scope.contains(start, end)
 
     waived: list[frozenset[tuple[int, int]]] = []
     words: set[str] = set()
@@ -462,7 +570,62 @@ def number_waiver(
     words -= refused
     if not words:
         return None
-    return NumberWaiver(spans=tuple(waived), words=frozenset(words))
+    return NumberWaiver(
+        spans=tuple(waived), words=frozenset(words), named=bool(name_formed & words)
+    )
+
+
+def name_digit_waiver(
+    ledger: RequirementLedger,
+    entity: LedgerRequirement,
+    *,
+    original: PromptEnvelope,
+    spans: tuple[tuple[int, int], ...],
+    segments: tuple[tuple[int, int], ...],
+    negative: frozenset[str],
+) -> tuple[NameDigitWaiver, str] | None:
+    """The name digit runs of ``entity``'s query and the ENTITY's name key (P3).
+
+    Rules a-d and f as for ``number_waiver``; rule e is the gate's ``digit_in_name_position``
+    veto. A waiver exists only when the ENTITY's own text has a ``name-key-v1`` key, which
+    the keyword then carries so the knowledge service can match it to an approved label.
+    """
+
+    scope = _sense_scope(
+        ledger, entity, original=original, spans=spans, segments=segments, negative=negative
+    )
+    if scope is None:
+        return None
+    raw = original.raw_content
+    key = name_key(raw[scope.entity[0] : scope.entity[1]])
+    if key is None:
+        return None
+
+    def proven(start: int, end: int) -> bool:
+        return scope.contains(start, end, naming=True) and digit_in_name_position(
+            raw, start, end, entity=scope.entity, segment=scope.segment
+        )
+
+    waived: list[frozenset[tuple[int, int]]] = []
+    words: set[str] = set()
+    refused: set[str] = set()
+    for low, high in spans:
+        kept: set[tuple[int, int]] = set()
+        for start, end in digit_runs(raw[low:high]):
+            if proven(low + start, low + end):
+                kept.add((start, end))
+                words.add(raw[low + start : low + end])
+            else:
+                refused.add(raw[low + start : low + end])
+        waived.append(frozenset(kept))
+    for low, high in _merged(spans):
+        for start, end in digit_runs(raw[low:high]):
+            run = raw[low + start : low + end]
+            (words if proven(low + start, low + end) else refused).add(run)
+    words -= refused
+    if not words:
+        return None
+    return NameDigitWaiver(spans=tuple(waived), words=frozenset(words)), key
 
 
 def extract_generation_keywords(
@@ -472,11 +635,18 @@ def extract_generation_keywords(
     planner_settings: RequirementPlannerSettings,
     gate: KeywordGate,
     max_keywords: int,
+    name_numerals: NameNumerals,
 ) -> GenerationKeywordExtraction:
-    """Return the admitted ENTITY keywords of a trusted generation ledger in ledger order."""
+    """Return the admitted ENTITY keywords of a trusted generation ledger in ledger order.
+
+    ``name_numerals`` is ``generation_pipeline.retrieval.name_numerals``: ``record_match``
+    builds ``name_digit_waiver`` for each keyword, ``refuse`` never lifts a digit.
+    """
 
     if type(max_keywords) is not int or max_keywords < 1:
         raise ValueError("max_keywords must be a positive integer")
+    if name_numerals not in get_args(NameNumerals):
+        raise ValueError("name_numerals must be record_match or refuse")
     if not isinstance(gate, KeywordGate):
         raise TypeError("gate must be a KeywordGate")
     if ledger.original_prompt_sha256 != original.sha256:
@@ -501,6 +671,8 @@ def extract_generation_keywords(
     candidates: list[KeywordCandidate] = []
     waived_numbers: dict[str, frozenset[str]] = {}
     waived_cues: dict[str, frozenset[str]] = {}
+    waived_digits: dict[str, frozenset[str]] = {}
+    name_keys: dict[str, str] = {}
     for entity in ledger.requirements:
         if entity.kind is not RequirementKind.ENTITY:
             continue
@@ -516,8 +688,19 @@ def extract_generation_keywords(
             reason = NEGATION_SCOPE_UNPROVEN
         waiver: NumberWaiver | None = None
         lift: CueWaiver | None = None
+        named: tuple[NameDigitWaiver, str] | None = None
+        entity_key: str | None = None
         if reason is None:
             if query.spans:
+                if (
+                    name_numerals == "record_match"
+                    and entity.source.start is not None
+                    and entity.source.end is not None
+                ):
+                    entity_key = name_key(raw[entity.source.start : entity.source.end])
+                    if entity_key is not None and entity_key not in compact_name_text(query.text):
+                        # The service refuses a key its query does not hold; keep the refusal.
+                        entity_key = None
                 waiver = number_waiver(
                     ledger,
                     entity,
@@ -525,9 +708,30 @@ def extract_generation_keywords(
                     spans=query.spans,
                     segments=segment_bounds,
                     negative=negative,
+                    record_match=name_numerals == "record_match",
+                    key=entity_key,
                 )
                 lift = _cue_waiver(raw, spans=query.spans, segments=segment_bounds, account=account)
-            refusal = keyword_refusal(raw_texts, query.text, gate, waiver=waiver, cue_waiver=lift)
+                if name_numerals == "record_match":
+                    named = name_digit_waiver(
+                        ledger,
+                        entity,
+                        original=original,
+                        spans=query.spans,
+                        segments=segment_bounds,
+                        negative=negative,
+                    )
+                if named is not None and named[1] not in compact_name_text(query.text):
+                    # The service refuses a key its query does not hold; keep the refusal.
+                    named = None
+            refusal = keyword_refusal(
+                raw_texts,
+                query.text,
+                gate,
+                waiver=waiver,
+                cue_waiver=lift,
+                digit_waiver=None if named is None else named[0],
+            )
             if refusal in DENIAL_REFUSALS:
                 reason = NEGATION_SCOPE_UNPROVEN
         if reason is not None:
@@ -544,6 +748,11 @@ def extract_generation_keywords(
             waived_numbers[entity.id] = waiver.words
         if status == "request" and lift is not None:
             waived_cues[entity.id] = lift.words
+        if status == "request" and named is not None:
+            waived_digits[entity.id] = named[0].words
+            name_keys[entity.id] = named[1]
+        elif status == "request" and waiver is not None and waiver.named and entity_key:
+            name_keys[entity.id] = entity_key
         candidates.append(
             KeywordCandidate(
                 keyword_id=f"K{len(candidates) + 1}",
@@ -559,6 +768,8 @@ def extract_generation_keywords(
         excluded=tuple(excluded),
         waived_numbers=MappingProxyType(waived_numbers),
         waived_cues=MappingProxyType(waived_cues),
+        waived_digits=MappingProxyType(waived_digits),
+        name_keys=MappingProxyType(name_keys),
     )
 
 
@@ -637,9 +848,12 @@ def original_denied_texts(
 __all__ = [
     "NEGATION_SCOPE_UNPROVEN",
     "GenerationKeywordExtraction",
+    "NameNumerals",
     "NegationScopeUnprovenError",
     "extract_generation_keywords",
     "generation_negative_scope",
+    "ledger_negative_scope",
+    "name_digit_waiver",
     "number_waiver",
     "original_denied_texts",
 ]

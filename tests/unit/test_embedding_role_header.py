@@ -62,6 +62,10 @@ from image_correction.openai_embeddings import (
 )
 from image_correction.openai_transport_safety import FORBIDDEN_AMBIENT_OPENAI_VARIABLES
 from image_correction.qwen_embedding_backend import format_qwen_embedding_query
+from tests.support.embedding_service_profile import (
+    embedding_service_payload,
+    embedding_service_resolved,
+)
 
 SECRET = "unit-test-secret-never-expose"
 INSTRUCTION = "Represent the query for retrieval:"
@@ -967,24 +971,26 @@ class RecordingQwenFactory:
         return Backend()
 
 
-def _gemma_service_payload(project_root: Path) -> dict[str, Any]:
-    payload = load_runtime_settings("configs/dev.yaml", project_root).settings.model_dump(
-        mode="python"
+def _gemma_service_payload(
+    project_root: Path, *, api: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    return embedding_service_payload(
+        project_root,
+        engine={
+            "family": "embeddinggemma2",
+            "model": _GEMMA_MODEL,
+            "revision": _GEMMA_REVISION,
+            "snapshot_path": f"./models/embeddings/embeddinggemma-2-{_GEMMA_REVISION}",
+            "dimensions": 768,
+            "instruction": None,
+            "query_prompt_name": "SearchQuery",
+            "document_prompt_name": "Document",
+            "modalities": ("text",),
+            "dtype": "bfloat16",
+            "max_length_tokens": 512,
+        },
+        api=api,
     )
-    payload["knowledge"]["embedding"].update(
-        family="embeddinggemma2",
-        model=_GEMMA_MODEL,
-        revision=_GEMMA_REVISION,
-        snapshot_path=f"./models/embeddings/embeddinggemma-2-{_GEMMA_REVISION}",
-        dimensions=768,
-        instruction=None,
-        query_prompt_name="SearchQuery",
-        document_prompt_name="Document",
-        modalities=("text",),
-        dtype="bfloat16",
-        max_length_tokens=512,
-    )
-    return payload
 
 
 async def _served_chain(
@@ -1050,13 +1056,12 @@ async def test_server_owned_qwen_chain_applies_the_instruction_once(
     project_root: Path,
     project_tmp: Path,
 ) -> None:
-    resolved = load_runtime_settings("configs/dev.yaml", project_root)
-    knowledge = resolved.settings.knowledge
-    assert knowledge is not None and knowledge.embedding.instruction is not None
+    resolved = embedding_service_resolved(project_root, project_tmp)
+    embedding = resolved.settings.embedding
+    assert embedding is not None and embedding.engine.instruction is not None
+    instruction = embedding.engine.instruction
     factory = RecordingQwenFactory()
-    composition = compose_managed_embedding_service(
-        resolve_runtime_settings(resolved.settings, project_tmp), backend_factory=factory
-    )
+    composition = compose_managed_embedding_service(resolved, backend_factory=factory)
     settings = _server_owned(
         "qwen3_embedding",
         config=_header_config(model=_QWEN_MODEL, dimensions=1024, max_response_bytes=1_048_576),
@@ -1066,9 +1071,9 @@ async def test_server_owned_qwen_chain_applies_the_instruction_once(
 
     # Only the server's backend adds the instruction, and only for the query role.
     assert factory.calls == [
-        (knowledge.embedding.instruction, ("probe",)),
+        (instruction, ("probe",)),
         (None, ("probe",)),
-        (knowledge.embedding.instruction, ("red scarf",)),
+        (instruction, ("red scarf",)),
         (None, ("Hoan Kiem Lake",)),
     ]
     assert not any(text.startswith("Instruct:") for _, texts in factory.calls for text in texts)
@@ -1078,8 +1083,7 @@ async def test_default_input_kind_override_selects_the_document_prompt_role(
     project_root: Path,
     project_tmp: Path,
 ) -> None:
-    payload = _gemma_service_payload(project_root)
-    payload["knowledge"]["embedding_service"]["default_input_kind"] = "document"
+    payload = _gemma_service_payload(project_root, api={"default_input_kind": "document"})
     factory = RecordingGemmaFactory()
     composition = compose_managed_embedding_service(
         resolve_runtime_settings(RuntimeSettings.model_validate(payload), project_tmp),

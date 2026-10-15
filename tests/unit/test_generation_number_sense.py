@@ -115,7 +115,12 @@ def _v2(text: str, items: Sequence[tuple[str, str]]) -> tuple[PromptEnvelope, Re
 
 def _extract(original: PromptEnvelope, ledger: RequirementLedger) -> GenerationKeywordExtraction:
     return extract_generation_keywords(
-        ledger, original=original, planner_settings=PLANNER, gate=GATE, max_keywords=8
+        ledger,
+        original=original,
+        planner_settings=PLANNER,
+        gate=GATE,
+        max_keywords=8,
+        name_numerals="record_match",
     )
 
 
@@ -295,7 +300,6 @@ def test_atk_239_idn_01_an_image_noun_index_or_deixis_is_never_waived(tags: str)
         "entity:Charles Third",
         "entity:anh Nhì",
         "entity:Papa Primo",
-        "entity:Henry 8",
         "entity:cats x Two",
         "entity:HENRY VIII",
         "entity:Henry viii",
@@ -303,7 +307,8 @@ def test_atk_239_idn_01_an_image_noun_index_or_deixis_is_never_waived(tags: str)
 )
 def test_an_ordinal_numeral_character_or_non_name_shape_is_never_waived(tags: str) -> None:
     # Pre-mortem flaw 3: no INDEX kind exists, so ordinals stay refused in name form too;
-    # digits, a one-letter head, an all-capitals segment and a lower-case numeral refuse.
+    # a one-letter head, an all-capitals segment and a lower-case numeral refuse. ASCII
+    # name digits ("Henry 8") are the P3 record-match path (test_generation_name_identity).
     keyword_set = _keyword_set(tags)
     assert [item.status for item in keyword_set.keywords] == ["query_unsupported"], tags
     assert keyword_set.keywords[0].waived_numbers == frozenset()

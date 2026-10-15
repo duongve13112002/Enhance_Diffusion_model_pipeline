@@ -85,7 +85,8 @@ def test_every_knowledge_profile_declares_the_route_disabled(project_root: Path)
             "blobs",
         }, path
         declared += 1
-    assert declared >= 14
+    # Standalone embedding profiles (decision 364) carry no knowledge section and are not counted.
+    assert declared >= 13
 
 
 def test_dev_profile_values_and_a_full_override(project_root: Path) -> None:

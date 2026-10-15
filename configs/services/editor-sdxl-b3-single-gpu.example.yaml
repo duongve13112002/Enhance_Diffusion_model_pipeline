@@ -17,6 +17,8 @@ verification:
   timeout_seconds: 120.0
   independence_scope: trust_all
 service_profile: editor
+scaling:
+  max_replicas: 1
 loopback_test_security: null
 # B3 qualifier override (docs/deployment.md section 10): set an explicit owned .tmp run,
 # disable model_setup.hf_token_file, retain service TLS, bind to a literal loopback IP

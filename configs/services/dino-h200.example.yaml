@@ -8,6 +8,8 @@ verification:
   timeout_seconds: 120.0
   independence_scope: trust_all
 service_profile: dino
+scaling:
+  max_replicas: 1
 model_setup: null
 vlm_diagnostic: null
 dino:
@@ -35,20 +37,29 @@ dino:
   - 0.229
   - 0.224
   - 0.225
-  device_ids:
-  - cuda:0
-  - cuda:1
-  worker_count: 2
-  cpu_threads: 4
+  resources:
+    device: cuda
+    gpu_ids: [0, 1]
+    workers_per_gpu: 1
+    gpu_vram_budget_bytes:
+      0: 68719476736
+      1: 68719476736
+    gpu_reserve_bytes: 1073741824
+    ram_budget_bytes: 68719476736
+    cpu_threads: 4
+    share: time_shared
+    cap: allocator_fraction
+    lifecycle:
+      unload: on_drain
+      idle_timeout_seconds: null
+      release_proof: allocator_zero
   max_batch_size: 16
   batch_window_seconds: 0.01
   max_queue_depth: 64
   max_images_per_request: 8
   request_timeout_seconds: 120.0
   close_timeout_seconds: 120.0
-  max_ram_bytes: 68719476736
   max_staging_bytes_per_worker: 8589934592
-  max_vram_bytes_per_worker: 68719476736
   resource_probe_timeout_seconds: 5.0
   max_image_pixels: 16777216
   max_patch_tokens: 4096
@@ -59,8 +70,7 @@ dino:
   - image/webp
   cache_path: ./.cache/dino
   temp_path: ./.tmp/dino
-  gpu_sharing:
-    mode: host_lease
+  gpu_lease:
     lease_directory: ./.tmp/gpu-leases
     lease_timeout_seconds: 30.0
     host_service_set: null

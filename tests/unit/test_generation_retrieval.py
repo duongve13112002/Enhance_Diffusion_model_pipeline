@@ -147,6 +147,7 @@ def retrieval_settings(**updates: Any) -> GenerationRetrievalSettings:
         "pre_check": "off",
         "max_keyword_characters": 128,
         "keyword_scripts": ("latin",),
+        "name_numerals": "record_match",
         "knowledge": KNOWLEDGE,
         # Pre-existing retrieval tests stay unverified; R3-REF-VERIFY tests opt in.
         "reference_verification": {**REFERENCE_VERIFICATION, "mode": "off"},
@@ -752,6 +753,7 @@ class Service:
                 (item.requirement_id, item.query, self.refs.get(item.requirement_id, []))
                 for item in parsed.keywords
             ]
+            v2 = parsed.request_version == "auto-bundle-request-v2"
             self.built = build_bundle(
                 specs,
                 job_id=parsed.job_id,
@@ -759,6 +761,9 @@ class Service:
                 principal_id=self.signer,
                 min_cosine=self.min_cosine,
                 per_keyword=3,
+                name_keys={item.requirement_id: item.name_key for item in parsed.keywords}
+                if v2
+                else None,
             )
             return httpx.Response(
                 200,

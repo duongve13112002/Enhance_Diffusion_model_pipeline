@@ -45,6 +45,7 @@ from .embedding_gemma2_artifacts import (
     verify_embeddinggemma2_snapshot,
 )
 from .embedding_inputs import EmbeddingImage
+from .embedding_resources import allocator_is_zero
 from .managed_embeddings import (
     ManagedEmbeddingBackendResult,
     ManagedEmbeddingRole,
@@ -58,6 +59,7 @@ from .qwen_embedding_backend import (
     _parse_device,
     _release_host_working_set,
 )
+from .resource_admission import admit_free
 from .resource_envelope import (
     ResourceInventory,
     ResourceInventoryProbe,
@@ -202,6 +204,7 @@ class TransformersEmbeddingGemma2BackendFactory:
             settings.temp_path.mkdir(parents=True, exist_ok=True)
             libraries = self._library_loader()
             _validate_libraries(libraries, settings, selection)
+            libraries.torch.set_num_threads(settings.resources.cpu_threads)
             torch_dtype = getattr(libraries.torch, settings.dtype, None)
             if torch_dtype is None:
                 raise EmbeddingGemma2BackendError(
@@ -703,6 +706,11 @@ def _release_runtime_allocations(
             )
         clear_cublas()
         cuda.empty_cache()
+        if not allocator_is_zero(cuda, device.inventory_id):
+            raise EmbeddingGemma2BackendError(
+                "managed_embedding_cleanup_failed",
+                "Managed embedding CUDA allocator did not return to zero after release.",
+            )
     host_memory_releaser()
 
 
@@ -821,18 +829,14 @@ def _admit_resources(
             "Managed embedding host RAM budget is unavailable or insufficient.",
         )
     if selection.inventory_id is None:
-        if settings.max_vram_bytes_per_worker != 0:
-            raise EmbeddingGemma2BackendError(
-                "managed_embedding_vram_invalid",
-                "CPU embedding workers cannot reserve device VRAM.",
-            )
         return
+    budget = settings.vram_budget_bytes(f"CUDA{selection.inventory_id}")
     by_id = {item.device_id: item for item in inventory.devices}
     device = by_id.get(selection.inventory_id)
     if (
         device is None
-        or settings.max_vram_bytes_per_worker < weight_bytes
-        or device.available_bytes < settings.max_vram_bytes_per_worker
+        or budget < weight_bytes
+        or not admit_free(budget, settings.resources.gpu_reserve_bytes, device.available_bytes)
     ):
         raise EmbeddingGemma2BackendError(
             "managed_embedding_vram_unavailable",

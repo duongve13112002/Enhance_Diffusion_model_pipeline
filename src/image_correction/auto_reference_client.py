@@ -69,9 +69,9 @@ from image_correction.knowledge_auto_bundles import (
     AutoBundleError,
     AutoBundleRequest,
     AutoReferenceBundle,
+    auto_bundle_request_sha256,
     normalize_auto_bundle_request,
 )
-from image_correction.knowledge_contracts import canonical_json_bytes
 from image_correction.knowledge_service_identity import AUTO_BUNDLE_ROUTE_PREFIX
 from image_correction.outbound_tls import OutboundTlsError, client_verify
 from image_correction.secrets import LoadedSecret
@@ -168,25 +168,7 @@ class AutoReferenceKnowledgeClient:
             )
         except AutoBundleError:
             raise AutoReferenceClientError("request_invalid") from None
-        expected_request_sha256 = hashlib.sha256(
-            canonical_json_bytes(
-                {
-                    "principal_id": self._principal_id,
-                    "request_version": request.request_version,
-                    "job_id": request.job_id,
-                    "ledger_sha256": request.ledger_sha256,
-                    "destination": request.destination,
-                    "keywords": [
-                        {
-                            "requirement_id": item.requirement_id,
-                            "query_text": item.query_text,
-                            "facets": [list(facet) for facet in item.facets],
-                        }
-                        for item in keywords
-                    ],
-                }
-            )
-        ).hexdigest()
+        expected_request_sha256 = auto_bundle_request_sha256(self._principal_id, request, keywords)
         deadline = self._monotonic() + self._settings.total_deadline_seconds
         settings = self._settings
         timeout = httpx.Timeout(
@@ -235,6 +217,7 @@ class AutoReferenceKnowledgeClient:
                 requested={
                     item.requirement_id: (item.query_text, item.facets) for item in keywords
                 },
+                name_keys={item.requirement_id: item.name_key for item in keywords},
                 now=now,
             )
             members = {
@@ -558,6 +541,7 @@ def _verify_binding(
     principal_id: str = SERVICE_PRINCIPAL_ID,
     expected_request_sha256: str,
     requested: Mapping[str, tuple[str, tuple[tuple[str, str], ...]]],
+    name_keys: Mapping[str, str | None],
     now: datetime,
 ) -> None:
     if (
@@ -578,6 +562,9 @@ def _verify_binding(
         for item in bundle.keywords
     }
     if resolved != dict(requested):
+        raise AutoReferenceClientError("bundle_keyword_mismatch")
+    # P3: each resolution echoes exactly the name key its keyword asked for (None for v1).
+    if {item.requirement_id: item.name_key for item in bundle.keywords} != dict(name_keys):
         raise AutoReferenceClientError("bundle_keyword_mismatch")
     if bundle.expires_at <= now:
         raise AutoReferenceClientError("bundle_expired")

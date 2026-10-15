@@ -22,7 +22,10 @@ from uuid import uuid4
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt
 
 from .config import ResolvedRuntimeSettings
-from .knowledge_runtime import assemble_knowledge_runtime_settings
+from .knowledge_runtime import (
+    KnowledgeRuntimeConfigurationError,
+    assemble_embedding_service_settings,
+)
 from .managed_embeddings import ManagedEmbeddingBackendFactory, ManagedEmbeddingService
 from .qwen_embedding_artifacts import (
     QWEN3_EMBEDDING_MANIFEST_SHA256,
@@ -178,10 +181,10 @@ async def run_managed_embedding_live_smoke(
 
     if not isinstance(resolved, ResolvedRuntimeSettings):
         raise TypeError("resolved settings are invalid")
-    runtime = assemble_knowledge_runtime_settings(resolved)
-    managed = runtime.managed_embedding
-    if managed is None:
-        raise EmbeddingLiveSmokeError("managed embedding is not configured")
+    try:
+        managed, _api = assemble_embedding_service_settings(resolved)
+    except KnowledgeRuntimeConfigurationError:
+        raise EmbeddingLiveSmokeError("managed embedding is not configured") from None
     from .resources import initialize_owned_torch_precision
 
     initialize_owned_torch_precision((managed.allow_tf32,), "embedding_live_smoke")

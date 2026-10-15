@@ -167,7 +167,13 @@ from image_correction.generation_resume import (
     remaining_ranges,
     request_document,
 )
-from image_correction.generation_retrieval import GenerationKeywordSet, GenerationRetrievalOutcome
+from image_correction.generation_retrieval import (
+    IDENTITY_UNREFERENCED,
+    GenerationKeywordSet,
+    GenerationRetrievalOutcome,
+    check_identity_unreferenced,
+    original_prompt_envelope,
+)
 from image_correction.image_generation import (
     MAX_CANDIDATES_PER_JOB,
     GenerationError,
@@ -183,6 +189,7 @@ from image_correction.json_depth import (
 from image_correction.prompts import PromptRole
 from image_correction.requirement_ledger import RequirementLedger
 from image_correction.result_gate import FinalResultStatus
+from image_correction.store_instance import StoreInstanceHold, ensure_store_instance
 
 logger = logging.getLogger(__name__)
 
@@ -1055,12 +1062,15 @@ def _correction_pass_is_bound(facts: _Facts) -> bool:
     the same selected bytes, the original trusted ledger and the frozen bundle, a delivered
     image digest, and no cap or unverifiable reason (an allowlist: every field must match).
     A job whose reference verification could not complete is never a pass (decision 286a),
-    so no correction can complete it either."""
+    so no correction can complete it either; nor can it complete a job capped
+    ``identity_unreferenced`` (P4 on the correction path, decision 355): the correction
+    reuses this ledger and frozen bundle, and judges identity only for sent references."""
 
     claim = facts.correction
     return (
         claim is not None
         and REFERENCE_VERIFICATION_UNAVAILABLE not in facts.job_caps
+        and IDENTITY_UNREFERENCED not in facts.job_caps
         and claim.passed
         and facts.stored_sha256 is not None
         and claim.source_sha256 == facts.stored_sha256
@@ -1467,6 +1477,7 @@ class GenerationPipelineService:
         # queue slot and every submit and lookup retries their terminal write.
         self._stranded: set[str] = set()
         self._closing = False
+        self._instance: StoreInstanceHold | None = None
 
     # --- lifecycle -------------------------------------------------------------------
 
@@ -1484,6 +1495,10 @@ class GenerationPipelineService:
         ends ``failed`` / ``correction_interrupted``.
         """
 
+        # S4: one process per local store; a second process is refused here, before its
+        # recovery could fail the first one's live jobs (held until ``aclose``). A hold
+        # released by an earlier ``aclose`` is taken again, never trusted.
+        self._instance = ensure_store_instance(self._instance, self._store.database_path)
         recovered = list(
             await asyncio.to_thread(
                 self._store.recover_interrupted,
@@ -1591,9 +1606,16 @@ class GenerationPipelineService:
         )
         self._pending.clear()
         self._restored.clear()
-        if self._corrector is not None:
-            await self._corrector.aclose()
-        await self._stages.aclose()
+        try:
+            if self._corrector is not None:
+                await self._corrector.aclose()
+            await self._stages.aclose()
+        finally:
+            # Every job task has ended above, so nothing of this service writes the store
+            # any more: the lock is released even when a stage fails to close (the same
+            # policy as the correction dispatcher; review S4 F8).
+            if self._instance is not None:
+                self._instance.release()
 
     def _start_runner(self, run: _Run, point: _ResumePoint | None = None) -> None:
         task = asyncio.create_task(self._run(run, point))
@@ -2743,6 +2765,15 @@ class GenerationPipelineService:
         run.caps.update(prompt.cap_reasons)
         send = prompt.send_references and bool(references)
         sent_records = references if send else ()
+        # P4 (decision 355), on every path (retrieval off, fresh or resumed): an in-scope
+        # IDENTITY with no SENT reference never passes on the checker's memory alone.
+        if check_identity_unreferenced(
+            plan.ledger,
+            original=original_prompt_envelope(run.job_id, run.submission.prompt),
+            sent_requirement_ids={key for item in sent_records for key in item.requirement_ids},
+            settings=settings.acceptance,
+        ):
+            run.caps.add(IDENTITY_UNREFERENCED)
         licence: list[dict[str, Any]]
         if resumed_prompt:
             licence = list(run.record.get("licence", ()))

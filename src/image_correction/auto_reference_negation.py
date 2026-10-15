@@ -205,6 +205,34 @@ def vietnamese_syllable(token: str) -> bool:
     return _VIETNAMESE_SYLLABLE.fullmatch(toneless) is not None
 
 
+# Safety-bound: the closed Vietnamese letter inventory beyond ASCII. The seven letters with
+# their own quality mark (or stroke), and every vowel with exactly one of the five tone
+# marks; a tone mark on a consonant or a second mark on a vowel is no Vietnamese spelling.
+_TONE_BEARING_VOWELS = "aăâeêioôơuưy"
+_TONED_VOWELS = frozenset(
+    unicodedata.normalize("NFC", vowel + tone)
+    for vowel in _TONE_BEARING_VOWELS
+    for tone in _TONE_MARKS
+)
+_VIETNAMESE_NON_ASCII = frozenset("ăâđêôơư") | _TONED_VOWELS
+
+
+def strict_vietnamese_syllable(token: str) -> bool:
+    """Whether ``token`` is one Vietnamese syllable spelled only with Vietnamese letters.
+
+    Stricter than ``vietnamese_syllable``, which removes a tone mark wherever it sits: after
+    NFKC, case folding and NFC every non-ASCII character must be a Vietnamese letter, and at
+    most one of them carries a tone mark (``bañ``, ``baṇ`` and ``bà́n`` are refused).
+    """
+
+    folded = _folded(token)
+    return (
+        all(character.isascii() or character in _VIETNAMESE_NON_ASCII for character in folded)
+        and sum(character in _TONED_VOWELS for character in folded) <= 1
+        and vietnamese_syllable(folded)
+    )
+
+
 def _tokens(text: str) -> list[tuple[str, int, int, str]] | None:
     """Letter runs as (kind, start, end, text); None when another script appears.
 
@@ -302,5 +330,6 @@ __all__ = [
     "ascii_skeleton",
     "clause_negation_proven",
     "positive_text_supported",
+    "strict_vietnamese_syllable",
     "vietnamese_syllable",
 ]

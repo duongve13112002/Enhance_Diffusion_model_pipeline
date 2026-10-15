@@ -42,6 +42,7 @@ from image_correction.managed_embeddings import ManagedEmbeddingSettings
 from image_correction.qwen_embedding_backend import _DeviceSelection
 from image_correction.resource_envelope import DeviceMemory, HostMemory, ResourceInventory
 from tests.support.precision import configured_cudnn
+from tests.support.resource_profiles import embedding_resource_block
 
 _QUERY_PROMPT = "task: search result | query: "
 _DOCUMENT_PROMPT = "title: none | text: "
@@ -50,7 +51,16 @@ _BOS, _EOS, _PAD = 2, 1, 0
 _BOI, _SOFT, _EOI = 255_999, 258_880, 258_882
 
 
-def _settings(root: Path, **overrides: object) -> ManagedEmbeddingSettings:
+def _settings(
+    root: Path,
+    *,
+    gpus: tuple[int, ...] = (),
+    vram: int = 6 << 30,
+    reserve: int = 0,
+    ram: int = 4_000_000_000,
+    **overrides: object,
+) -> ManagedEmbeddingSettings:
+    """No ``gpus`` builds the CPU slot; ``vram``/``reserve`` are the per-GPU budget terms."""
     values: dict[str, object] = {
         "allow_tf32": False,
         "provider": "managed_local",
@@ -70,11 +80,10 @@ def _settings(root: Path, **overrides: object) -> ManagedEmbeddingSettings:
         "max_image_bytes": 1_048_576,
         "max_image_pixels": 1_048_576,
         "allowed_image_media_types": ("image/png",),
-        "device_ids": ("cpu",),
+        "resources": embedding_resource_block(gpus, vram=vram, ram=ram, reserve=reserve),
         "dtype": "float32",
         "attention_implementation": "eager",
         "max_length_tokens": 128,
-        "worker_count": 1,
         "max_batch_inputs": 8,
         "max_concurrent_requests": 4,
         "max_queue_requests": 4,
@@ -84,14 +93,10 @@ def _settings(root: Path, **overrides: object) -> ManagedEmbeddingSettings:
         "close_timeout_seconds": 5.0,
         "backend_close_timeout_seconds": 1.0,
         "batch_window_seconds": 0.0,
-        "idle_timeout_seconds": 0.0,
-        "max_ram_bytes": 4_000_000_000,
         "idle_ram_tolerance_bytes": 64_000_000,
-        "max_vram_bytes_per_worker": 0,
         "resource_probe_timeout_seconds": 0.25,
         "cache_path": root / ".cache/embedding-test",
         "temp_path": root / ".tmp/embedding-test",
-        "unload_when_idle": True,
     }
     values.update(overrides)
     return ManagedEmbeddingSettings.model_validate(values)
@@ -877,42 +882,28 @@ async def test_family_device_and_artifact_failures_precede_any_library_load(
     ("overrides", "inventory", "code"),
     [
         # bf16 text+image weights are 877,520,944 bytes; text only 542,005,296.
-        (
-            {"dtype": "bfloat16", "max_ram_bytes": 877_520_943},
-            None,
-            "managed_embedding_ram_unavailable",
-        ),
+        ({"dtype": "bfloat16", "ram": 877_520_943}, None, "managed_embedding_ram_unavailable"),
         # float32 doubles them.
-        ({"max_ram_bytes": 1_755_041_887}, None, "managed_embedding_ram_unavailable"),
-        ({"max_ram_bytes": 20_000_000_000}, None, "managed_embedding_ram_unavailable"),
-        ({"max_vram_bytes_per_worker": 1}, None, "managed_embedding_vram_invalid"),
+        ({"ram": 1_755_041_887}, None, "managed_embedding_ram_unavailable"),
+        ({"ram": 20_000_000_000}, None, "managed_embedding_ram_unavailable"),
         (
-            {
-                "allow_tf32": False,
-                "device_ids": ("CUDA0",),
-                "dtype": "bfloat16",
-                "max_vram_bytes_per_worker": 877_520_943,
-            },
+            {"gpus": (0,), "dtype": "bfloat16", "vram": 877_520_943},
             _inventory(cuda_available=8_000_000_000),
             "managed_embedding_vram_unavailable",
         ),
         (
-            {
-                "allow_tf32": False,
-                "device_ids": ("CUDA0",),
-                "dtype": "bfloat16",
-                "max_vram_bytes_per_worker": 3_000_000_000,
-            },
+            {"gpus": (0,), "dtype": "bfloat16", "vram": 3_000_000_000},
             _inventory(cuda_available=2_000_000_000),
             "managed_embedding_vram_unavailable",
         ),
+        # The free memory must cover budget plus reserve, not the budget alone.
         (
-            {
-                "allow_tf32": False,
-                "device_ids": ("CUDA0",),
-                "dtype": "bfloat16",
-                "max_vram_bytes_per_worker": 3_000_000_000,
-            },
+            {"gpus": (0,), "dtype": "bfloat16", "vram": 3_000_000_000, "reserve": 1_000_000_000},
+            _inventory(cuda_available=3_999_999_999),
+            "managed_embedding_vram_unavailable",
+        ),
+        (
+            {"gpus": (0,), "dtype": "bfloat16", "vram": 3_000_000_000},
             _inventory(),
             "managed_embedding_vram_unavailable",
         ),
@@ -938,25 +929,20 @@ async def test_admission_uses_the_per_modality_weight_bytes_before_any_load(
 @pytest.mark.asyncio
 async def test_text_only_admission_needs_only_the_text_weights(project_tmp: Path) -> None:
     assert EMBEDDINGGEMMA2_TEXT_ONLY_WEIGHT_BYTES < EMBEDDINGGEMMA2_TEXT_IMAGE_WEIGHT_BYTES
-    settings = _text_only(project_tmp, dtype="bfloat16", max_ram_bytes=542_005_296)
+    settings = _text_only(project_tmp, dtype="bfloat16", ram=542_005_296)
     runtime = _Runtime()
 
     backend = await _factory(settings, runtime)(settings, device_id="cpu")
     await backend.aclose()
     with pytest.raises(EmbeddingGemma2BackendError) as image_budget:
-        image_settings = _settings(project_tmp, dtype="bfloat16", max_ram_bytes=542_005_296)
+        image_settings = _settings(project_tmp, dtype="bfloat16", ram=542_005_296)
         await _factory(image_settings, _Runtime())(image_settings, device_id="cpu")
     assert image_budget.value.code == "managed_embedding_ram_unavailable"
 
 
 @pytest.mark.asyncio
 async def test_cuda_device_without_a_usable_runtime_fails_closed(project_tmp: Path) -> None:
-    settings = _settings(
-        project_tmp,
-        device_ids=("CUDA0",),
-        dtype="bfloat16",
-        max_vram_bytes_per_worker=3_000_000_000,
-    )
+    settings = _settings(project_tmp, gpus=(0,), dtype="bfloat16", vram=3_000_000_000)
     runtime = _Runtime()
     runtime.libraries = EmbeddingGemma2Libraries(
         torch=SimpleNamespace(  # type: ignore[arg-type]
@@ -988,8 +974,12 @@ class _TrackedModel:
 
 
 class _ObservedCuda:
-    def __init__(self, events: list[str]) -> None:
+    def __init__(self, events: list[str], allocated: object = 0) -> None:
         self._events = events
+        self._allocated = allocated
+
+    def memory_allocated(self, _device_id: int) -> object:
+        return self._allocated
 
     def synchronize(self, _device_id: int) -> None:
         self._events.append("synchronized")
@@ -1012,10 +1002,11 @@ def _backend(
     events: list[str],
     device: _DeviceSelection,
     releaser: Any,
+    allocated: object = 0,
 ) -> EmbeddingGemma2Backend:
     libraries = EmbeddingGemma2Libraries(
         torch=SimpleNamespace(  # type: ignore[arg-type]
-            cuda=_ObservedCuda(events),
+            cuda=_ObservedCuda(events, allocated),
             _C=_ObservedCore(events),
         ),
         auto_config=object,  # type: ignore[arg-type]
@@ -1057,6 +1048,28 @@ async def test_close_follows_the_qwen_release_sequence(project_tmp: Path) -> Non
         "cache_cleared",
         "host_released",
     ]
+    assert backend._executor._shutdown  # type: ignore[attr-defined]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("allocated", [1, 4096, -1, None, 0.0, True, "0"])
+async def test_close_fails_closed_unless_the_allocator_is_exactly_zero(
+    project_tmp: Path, allocated: object
+) -> None:
+    events: list[str] = []
+    backend = _backend(
+        _settings(project_tmp, gpus=(0,)),
+        events=events,
+        device=_DeviceSelection(torch_device="cuda:0", inventory_id=0),
+        releaser=lambda: events.append("host_released"),
+        allocated=allocated,
+    )
+
+    with pytest.raises(EmbeddingGemma2BackendError) as caught:
+        await backend.aclose()
+    assert caught.value.code == "managed_embedding_cleanup_failed"
+    assert "allocator did not return to zero" in str(caught.value)
+    assert "host_released" not in events
     assert backend._executor._shutdown  # type: ignore[attr-defined]
 
 

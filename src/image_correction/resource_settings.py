@@ -57,7 +57,11 @@ class ResourceLifecycle(_ResourceModel):
 
 
 class ResourceSettings(_ResourceModel):
-    """All keys required; nothing is defaulted from source (R-255)."""
+    """All keys required; nothing is defaulted from source (R-255).
+
+    ``gpu_vram_budget_bytes`` and ``gpu_reserve_bytes`` apply to each worker process on
+    that GPU: ``workers_per_gpu`` workers occupy ``workers_per_gpu * (budget + reserve)``.
+    """
 
     device: ResourceDevice
     gpu_ids: tuple[StrictInt, ...]

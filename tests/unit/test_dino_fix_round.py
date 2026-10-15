@@ -24,6 +24,8 @@ from image_correction.dino_capacity import DinoCapacityError
 from image_correction.dino_server import create_dino_app
 from image_correction.dino_service import DinoService
 from image_correction.dino_settings import DinoSettings
+from image_correction.resource_settings import ResourceSettings
+from tests.support.resource_profiles import gpu_resource_overrides, resource_block
 from tests.unit.test_dino_artifacts_backend import closure, synthetic_snapshot, variant_settings
 from tests.unit.test_dino_service import ROOT, LabelledBackend, image, profile
 
@@ -143,32 +145,22 @@ def test_peer_build_never_changes_preprocessing_dtype(
 def test_activation_budget_rejects_worst_case_batch(family: str, variant: str, device: str) -> None:
     settings = variant_settings(family, variant)
     raw = settings.model_dump()
-    if device != "cpu":
-        raw.update(
-            device_ids=[device],
-            gpu_sharing={
-                "mode": "host_lease",
-                "lease_directory": ".tmp/leases",
-                "lease_timeout_seconds": 1.0,
-                "host_service_set": None,
-            },
-        )
+    gpu_ids = [] if device == "cpu" else [0]
     # Admission is bounded separately; activation envelope is the stricter refusal.
     raw.update(
+        gpu_resource_overrides(gpu_ids, ram=8 << 30, vram=1 << 30),
         max_batch_size=64,
         max_queue_depth=2,
         max_image_pixels=224 * 224,
         max_images_per_request=1,
         preprocessing_mode="native",
         max_patch_tokens=4096,
-        max_ram_bytes=8 << 30,
-        max_vram_bytes_per_worker=0 if device == "cpu" else 1 << 30,
     )
     with pytest.raises(ValidationError, match=r"max_batch_size.*activation.*budget"):
         DinoSettings.model_validate(raw)
     raw["max_batch_size"] = 2
     if device != "cpu":
-        raw["max_vram_bytes_per_worker"] = 8 << 30
+        raw.update(gpu_resource_overrides(gpu_ids, ram=8 << 30, vram=8 << 30))
     assert DinoSettings.model_validate(raw).max_batch_size == 2
 
 
@@ -179,7 +171,9 @@ async def test_precompute_refusal_does_not_fault_service(tmp_path: Path) -> None
     from transformers import BitImageProcessor, Dinov2Config, Dinov2Model
 
     settings = profile(max_image_pixels=896 * 896, max_patch_tokens=4096)
-    reduced = settings.model_copy(update={"max_ram_bytes": 1 << 30})
+    reduced = settings.model_copy(
+        update={"resources": ResourceSettings.model_validate(resource_block(ram=1 << 30))}
+    )
     owners: list[TransformersDinoBackend] = []
 
     class RandomBackend(TransformersDinoBackend):
@@ -232,7 +226,9 @@ def test_load_consumes_precision_and_thread_configuration(
     """API double, no CUDA calls or artifacts; assert values at the load consumer."""
     import image_correction.dino_backend as module
 
-    settings = profile(cpu_threads=cpu_threads).model_copy(update={"allow_tf32": allow_tf32})
+    settings = profile(resources=resource_block(cpu_threads=cpu_threads)).model_copy(
+        update={"allow_tf32": allow_tf32}
+    )
     threads: list[int] = []
     torch = SimpleNamespace(
         __version__="2.14.0",
@@ -278,16 +274,8 @@ async def test_missing_discovered_gpu_refused_with_microbatching(
     import image_correction.dino_backend as module
 
     settings = profile(
-        device_ids=["cuda:0", "cuda:1"],
-        worker_count=2,
+        **gpu_resource_overrides([0, 1], vram=8 << 30),
         max_batch_size=2,
-        max_vram_bytes_per_worker=8 << 30,
-        gpu_sharing={
-            "mode": "host_lease",
-            "lease_directory": ".tmp/leases",
-            "lease_timeout_seconds": 1.0,
-            "host_service_set": None,
-        },
     )
     torch = SimpleNamespace(
         __version__="2.14.0",

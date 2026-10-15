@@ -9,6 +9,8 @@ verification:
   timeout_seconds: 120.0
   independence_scope: trust_all
 service_profile: ocr
+scaling:
+  max_replicas: 1
 model_setup: null
 vlm_diagnostic: null
 ocr:

@@ -44,6 +44,10 @@ from image_correction.managed_embeddings import (
     ManagedEmbeddingService,
     ManagedEmbeddingSettings,
 )
+from tests.support.embedding_service_profile import (
+    embedding_service_payload,
+    embedding_service_resolved,
+)
 
 
 class RecordingBackend:
@@ -92,9 +96,8 @@ class RecordingFactory:
         )
 
 
-def _resolved(project_root: Path, runtime_root: Path) -> ResolvedRuntimeSettings:
-    settings = load_runtime_settings("configs/dev.yaml", project_root).settings
-    return resolve_runtime_settings(settings, runtime_root)
+def _resolved(project_root: Path, runtime_root: Path, **api: Any) -> ResolvedRuntimeSettings:
+    return embedding_service_resolved(project_root, runtime_root, api=api)
 
 
 def test_embedding_body_depth_is_422_before_jiter_or_backend(
@@ -223,15 +226,7 @@ def test_configured_document_default_and_usage_fail_closed(
     project_root: Path,
     project_tmp: Path,
 ) -> None:
-    payload_config = load_runtime_settings("configs/dev.yaml", project_root).settings.model_dump(
-        mode="python"
-    )
-    knowledge = payload_config["knowledge"]
-    assert isinstance(knowledge, dict)
-    api = knowledge["embedding_service"]
-    assert isinstance(api, dict)
-    api["default_input_kind"] = "document"
-    resolved = resolve_runtime_settings(RuntimeSettings.model_validate(payload_config), project_tmp)
+    resolved = _resolved(project_root, project_tmp, default_input_kind="document")
     factory = RecordingFactory()
     composition = compose_managed_embedding_service(resolved, backend_factory=factory)
 
@@ -276,17 +271,9 @@ def test_concurrent_requests_microbatch_without_http_serialization(
     project_root: Path,
     project_tmp: Path,
 ) -> None:
-    payload_config = load_runtime_settings("configs/dev.yaml", project_root).settings.model_dump(
-        mode="python"
-    )
-    knowledge = payload_config["knowledge"]
-    assert isinstance(knowledge, dict)
-    embedding = knowledge["embedding"]
-    assert isinstance(embedding, dict)
-    embedding["batch_window_seconds"] = 0.2
     factory = RecordingFactory()
     composition = compose_managed_embedding_service(
-        resolve_runtime_settings(RuntimeSettings.model_validate(payload_config), project_tmp),
+        embedding_service_resolved(project_root, project_tmp, engine={"batch_window_seconds": 0.2}),
         backend_factory=factory,
     )
 
@@ -320,15 +307,7 @@ def test_request_and_response_bounds_fail_closed(
     assert response.json()["error"]["code"] == "request_too_large"
     assert factory.calls == []
 
-    payload = load_runtime_settings("configs/dev.yaml", project_root).settings.model_dump(
-        mode="python"
-    )
-    knowledge = payload["knowledge"]
-    assert isinstance(knowledge, dict)
-    api = knowledge["embedding_service"]
-    assert isinstance(api, dict)
-    api["max_response_bytes"] = 1_024
-    bounded = resolve_runtime_settings(RuntimeSettings.model_validate(payload), project_tmp)
+    bounded = _resolved(project_root, project_tmp, max_response_bytes=1_024)
     response_factory = RecordingFactory()
     response_composition = compose_managed_embedding_service(
         bounded, backend_factory=response_factory
@@ -378,30 +357,22 @@ def test_non_default_server_values_reach_runner(
     project_root: Path,
     project_tmp: Path,
 ) -> None:
-    payload = load_runtime_settings("configs/dev.yaml", project_root).settings.model_dump(
-        mode="python"
+    resolved = _resolved(
+        project_root,
+        project_tmp,
+        bind_host="::1",
+        port=18093,
+        max_request_bytes=3_145_728,
+        max_response_bytes=5_242_880,
+        max_concurrent_requests=3,
+        request_timeout_seconds=70.0,
+        cleanup_timeout_seconds=6.0,
+        server_backlog=192,
+        keep_alive_timeout_seconds=7,
+        server_graceful_shutdown_seconds=12,
+        access_log_enabled=False,
+        server_header_enabled=True,
     )
-    knowledge = payload["knowledge"]
-    assert isinstance(knowledge, dict)
-    service = knowledge["embedding_service"]
-    assert isinstance(service, dict)
-    service.update(
-        {
-            "bind_host": "::1",
-            "port": 18093,
-            "max_request_bytes": 3_145_728,
-            "max_response_bytes": 5_242_880,
-            "max_concurrent_requests": 3,
-            "request_timeout_seconds": 70.0,
-            "cleanup_timeout_seconds": 6.0,
-            "server_backlog": 192,
-            "keep_alive_timeout_seconds": 7,
-            "server_graceful_shutdown_seconds": 12,
-            "access_log_enabled": False,
-            "server_header_enabled": True,
-        }
-    )
-    resolved = resolve_runtime_settings(RuntimeSettings.model_validate(payload), project_tmp)
     calls: list[dict[str, Any]] = []
 
     serve_managed_embedding_service(
@@ -450,7 +421,6 @@ def test_external_profile_cannot_compose_managed_service(
         ({"server_workers": 2}, "Input should be 1"),
         ({"proxy_headers_enabled": True}, "exactly in proxy TLS mode"),
         ({"server_graceful_shutdown_seconds": 4}, "cover"),
-        ({"port": 8092}, "share one bind"),
     ],
 )
 def test_embedding_service_configuration_rejects_unsafe_overrides(
@@ -458,14 +428,7 @@ def test_embedding_service_configuration_rejects_unsafe_overrides(
     override: dict[str, object],
     match: str,
 ) -> None:
-    payload = load_runtime_settings("configs/dev.yaml", project_root).settings.model_dump(
-        mode="python"
-    )
-    knowledge = payload["knowledge"]
-    assert isinstance(knowledge, dict)
-    service = knowledge["embedding_service"]
-    assert isinstance(service, dict)
-    service.update(override)
+    payload = embedding_service_payload(project_root, api=override)
 
     with pytest.raises(ValueError, match=match):
         RuntimeSettings.model_validate(payload)
@@ -538,8 +501,8 @@ def _cuda_app(
 
     policy = GpuLeasePolicy("dedicated", project_tmp / "gpu-leases", None)
     factory = LeasedBackendFactory(inner, GpuLeaseManager(policy))
-    settings = embedding_settings(project_tmp, device_ids=("cuda:0",))
-    api = _resolved(project_root, project_tmp).settings.knowledge.embedding_service
+    settings = embedding_settings(project_tmp, gpus=(0,))
+    api = _resolved(project_root, project_tmp).settings.embedding.api
     app = create_managed_embedding_app(
         service=ManagedEmbeddingService(settings, factory),
         api_settings=api,
@@ -618,7 +581,7 @@ def test_failed_unload_strands_the_lease_and_marks_the_service_unhealthy(
         refused = client.post("/v1/embeddings", json=payload)
         assert time.monotonic() - started < 2, "a new load waited on its own stranded lease"
         assert refused.status_code == 503
-    assert loads == ["cuda:0"]
+    assert loads == ["CUDA0"]
 
 
 @pytest.mark.asyncio
@@ -656,7 +619,7 @@ def test_backend_cleanup_failure_without_a_lease_is_unhealthy_and_503(
     service = ManagedEmbeddingService(settings, inner)
     app = create_managed_embedding_app(
         service=service,
-        api_settings=_resolved(project_root, project_tmp).settings.knowledge.embedding_service,
+        api_settings=_resolved(project_root, project_tmp).settings.embedding.api,
         model=settings.model,
         dimensions=settings.dimensions,
     )

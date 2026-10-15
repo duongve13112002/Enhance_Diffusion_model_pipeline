@@ -19,6 +19,7 @@ from image_correction.config import (
     VisionSettings,
     load_runtime_settings,
 )
+from tests.support.resource_profiles import embedding_resource_block
 
 
 def _profile_payload(path: str) -> dict[str, object]:
@@ -326,9 +327,10 @@ def test_correction_service_rejects_occupied_port_and_undercut_planner_deadline(
         ("model", "another-embedding-model", "approved artifact"),
         ("snapshot_path", None, "requires every local setting"),
         ("base_url", "https://embeddings.example/v1", "cannot claim an external endpoint"),
-        ("allow_download", True, "offline and unload when idle"),
-        ("device_ids", ["CUDA0", "CUDA0"], "device IDs must be unique"),
-        ("worker_count", 2, "workers must equal selected devices"),
+        ("allow_download", True, "must be offline"),
+        ("device_ids", ["CUDA0", "CUDA0"], r"no longer accepts device_ids .*resources\.gpu_ids"),
+        ("worker_count", 2, r"no longer accepts worker_count .*resources\.workers_per_gpu"),
+        ("unload_when_idle", True, r"no longer accepts unload_when_idle"),
     ],
 )
 def test_managed_embedding_profile_rejects_identity_resource_and_provider_drift(
@@ -353,7 +355,8 @@ def test_embedding_aggregate_character_limit_cannot_undercut_one_input() -> None
 @pytest.mark.parametrize(
     ("field", "value", "error"),
     [
-        ("device_ids", ["CUDA0"], "cannot claim managed model resources"),
+        ("device_ids", ["CUDA0"], "no longer accepts device_ids"),
+        ("resources", embedding_resource_block(()), "cannot claim managed model resources"),
         ("backend_revision", "invalid/revision", "revision must be explicit and bounded"),
         ("capability_evidence_sha256", "X" * 64, "SHA-256 is invalid"),
         ("allow_remote_endpoint", False, "requires remote endpoint approval"),
