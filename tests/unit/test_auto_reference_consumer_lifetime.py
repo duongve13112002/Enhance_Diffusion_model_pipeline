@@ -295,7 +295,7 @@ def test_fresh_resolution_cannot_return_bytes_after_admission_ends(
 
 def test_maintenance_reads_are_classified_and_export_metadata_only(tmp_path):
     expected = {
-        ("correction_jobs.py", "add_artifact", "_read_stable_artifact"): 1,
+        ("correction_jobs.py", "_stage_artifact", "_read_stable_artifact"): 1,
         ("correction_jobs.py", "_drain_auto_reference_images", "_read_stable_artifact"): 1,
     }
     for site, count in expected.items():
