@@ -33,6 +33,7 @@ from image_correction.dino_settings import DinoSettings, load_dino_service_setti
 from image_correction.embedding_inputs import EmbeddingImage
 from tests.config_factories import make_runtime_settings, verification_settings
 from tests.support.module_view import ModuleView
+from tests.support.resource_profiles import gpu_resource_overrides, lease_block, resource_block
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -42,11 +43,8 @@ def profile(**overrides: Any) -> DinoSettings:
         "dino"
     ]
     raw.update(
-        device_ids=["cpu"],
+        gpu_resource_overrides(ram=8589934592, cpu_threads=2),
         dtype="float32",
-        worker_count=1,
-        max_vram_bytes_per_worker=0,
-        gpu_sharing=None,
         preprocessing_mode="native",
         batch_window_seconds=0.0,
         request_timeout_seconds=30.0,
@@ -186,18 +184,18 @@ def test_every_setting_required(field: str) -> None:
         ("preprocessing_mode", "pad"),
         ("rgb_mean", [0.485, 0.456, 0.4059]),
         ("rgb_std", [0.229, 0.224, 0.2251]),
-        ("device_ids", ["cpu", "cpu"]),
-        ("worker_count", 2),
-        ("cpu_threads", 0),
+        ("resources", resource_block(workers_per_gpu=2)),
+        ("resources", resource_block(cpu_threads=0)),
+        ("resources", {**resource_block(), "gpu_vram_budget_bytes": {0: 1}}),
+        ("gpu_lease", lease_block()),
         ("max_batch_size", 1),
         ("batch_window_seconds", float("nan")),
         ("max_queue_depth", 1),
         ("max_images_per_request", 0),
         ("request_timeout_seconds", 0.0),
         ("close_timeout_seconds", float("inf")),
-        ("max_ram_bytes", 0),
+        ("resources", resource_block(ram=0)),
         ("max_staging_bytes_per_worker", 0),
-        ("max_vram_bytes_per_worker", 1),
         ("resource_probe_timeout_seconds", 0.0),
         ("max_image_pixels", 0),
         ("max_patch_tokens", 0),
@@ -206,20 +204,59 @@ def test_every_setting_required(field: str) -> None:
         ("snapshot_path", "models/../escape"),
         ("cache_path", "C:/outside"),
         ("temp_path", "../temp"),
-        (
-            "gpu_sharing",
-            {
-                "mode": "host_lease",
-                "lease_directory": ".tmp/gpu-leases",
-                "lease_timeout_seconds": 1.0,
-                "host_service_set": None,
-            },
-        ),
         ("api", {}),
     ],
 )
 def test_config_refusals(field: str, value: Any) -> None:
     with pytest.raises(ValidationError):
+        profile(**{field: value})
+
+
+@pytest.mark.parametrize(
+    "resource,message",
+    [
+        ({"workers_per_gpu": 2}, "exactly one worker per device slot"),
+        ({"share": "exclusive"}, "does not support share=exclusive"),
+        ({"cap": "none"}, "does not support cap=none"),
+        ({"cap": "library_budget"}, "does not support cap=library_budget"),
+        ({"release_proof": "process_exit"}, "does not support release_proof=process_exit"),
+        (
+            {"unload": "warm", "idle_timeout_seconds": 5.0},
+            "does not support unload=warm",
+        ),
+        ({"share": "budgeted"}, "share=budgeted needs the per-GPU ledger"),
+    ],
+)
+def test_cuda_capability_refusals(resource: dict[str, Any], message: str) -> None:
+    with pytest.raises(ValidationError, match=message):
+        profile(**gpu_resource_overrides([0, 1], **resource))
+
+
+def test_cuda_block_requires_a_lease_and_cpu_refuses_one() -> None:
+    with pytest.raises(ValidationError, match="requires an explicit gpu_lease"):
+        profile(resources=resource_block([0]), gpu_lease=None)
+    with pytest.raises(ValidationError, match="cannot configure a gpu_lease"):
+        profile(resources=resource_block(), gpu_lease=lease_block())
+    with pytest.raises(ValidationError, match="lease timeout must be shorter than its deadline"):
+        profile(**gpu_resource_overrides([0], lease=lease_block(timeout_seconds=30.0)))
+    with pytest.raises(ValidationError, match="gpu_ids must be unique ascending"):
+        profile(**gpu_resource_overrides([1, 0]))
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("device_ids", ["cpu"]),
+        ("worker_count", 1),
+        ("cpu_threads", 2),
+        ("max_ram_bytes", 8589934592),
+        ("max_vram_bytes_per_worker", 0),
+        ("gpu_sharing", None),
+    ],
+)
+def test_pre_resources_keys_are_refused_by_name(field: str, value: Any) -> None:
+    # No fallback: the old resource keys moved into ``resources``/``gpu_lease`` (B1).
+    with pytest.raises(ValidationError, match=rf"DINO no longer accepts .*{field}"):
         profile(**{field: value})
 
 
@@ -249,8 +286,14 @@ def test_override_all_operational_settings() -> None:
         manifest_sha256=identity.manifest_sha256,
         dimensions=384,
         snapshot_path="models/n4/custom",
-        device_ids=["cuda:2", "cuda:3"],
-        worker_count=2,
+        **gpu_resource_overrides(
+            [2, 3],
+            cpu_threads=3,
+            ram=2147483648,
+            vram=123456789,
+            reserve=4096,
+            lease=lease_block(directory=".tmp/custom-leases", timeout_seconds=2.0),
+        ),
         dtype="bfloat16",
         allow_tf32=True,
         attention_implementation="eager",
@@ -258,16 +301,13 @@ def test_override_all_operational_settings() -> None:
         norm_epsilon=1e-8,
         output_format="patch_tokens",
         preprocessing_mode="processor",
-        cpu_threads=3,
         max_batch_size=3,
         batch_window_seconds=0.1,
         max_queue_depth=6,
         max_images_per_request=2,
         request_timeout_seconds=31.0,
         close_timeout_seconds=32.0,
-        max_ram_bytes=2147483648,
         max_staging_bytes_per_worker=123456789,
-        max_vram_bytes_per_worker=123456789,
         resource_probe_timeout_seconds=3.0,
         max_image_pixels=1024,
         max_patch_tokens=400,
@@ -275,14 +315,15 @@ def test_override_all_operational_settings() -> None:
         allowed_image_media_types=["image/png"],
         cache_path=".cache/custom",
         temp_path=".tmp/custom",
-        gpu_sharing={
-            "mode": "host_lease",
-            "lease_directory": ".tmp/custom-leases",
-            "lease_timeout_seconds": 2.0,
-            "host_service_set": None,
-        },
     )
     assert settings.device_ids == ("cuda:2", "cuda:3")
+    assert settings.worker_count == 2 and settings.cpu_threads == 3
+    assert settings.max_ram_bytes == 2147483648
+    assert settings.vram_budget_bytes("cuda:3") == 123456789
+    assert settings.resources.gpu_reserve_bytes == 4096
+    assert settings.gpu_sharing is not None
+    assert settings.gpu_sharing.lease_directory == ".tmp/custom-leases"
+    assert settings.gpu_sharing.lease_timeout_seconds == 2.0
     assert settings.pooling_mode == "mean" and settings.dtype == "bfloat16"
     assert settings.max_queue_depth == 6 and settings.max_patch_tokens == 400
 
@@ -291,9 +332,12 @@ def test_ram_refuses_unadmitted_decoders_and_processor_scratch() -> None:
     # The older queue+wire estimate admits 2.1 GB; overlapping decoded requests
     # and worker preprocessing make it insufficient even before model loading.
     with pytest.raises(ValidationError, match="RAM budget"):
-        profile(max_ram_bytes=2_100_000_000)
+        profile(**gpu_resource_overrides(ram=2_100_000_000))
     assert (
-        profile(max_ram_bytes=2_100_000_000, max_images_per_request=1).max_images_per_request == 1
+        profile(
+            **gpu_resource_overrides(ram=2_100_000_000), max_images_per_request=1
+        ).max_images_per_request
+        == 1
     )
     assert profile().admission_ram_bytes() <= profile().max_ram_bytes
 
@@ -312,16 +356,8 @@ async def test_processor_panorama_refused_before_backend(tmp_path: Path) -> None
 @pytest.mark.asyncio
 async def test_batch_one_requires_peer_load_before_inference(tmp_path: Path) -> None:
     settings = profile(
-        device_ids=["cuda:0", "cuda:1"],
-        worker_count=2,
+        **gpu_resource_overrides([0, 1], vram=8 << 30),
         max_batch_size=1,
-        max_vram_bytes_per_worker=8 << 30,
-        gpu_sharing={
-            "mode": "host_lease",
-            "lease_directory": ".tmp/leases",
-            "lease_timeout_seconds": 1.0,
-            "host_service_set": None,
-        },
     )
     gate, peer_started = asyncio.Event(), asyncio.Event()
     backends = []
@@ -353,16 +389,8 @@ async def test_batch_one_requires_peer_load_before_inference(tmp_path: Path) -> 
 @pytest.mark.asyncio
 async def test_batch_one_peer_refusal_never_runs_single_worker(tmp_path: Path) -> None:
     settings = profile(
-        device_ids=["cuda:0", "cuda:1"],
-        worker_count=2,
+        **gpu_resource_overrides([0, 1], vram=8 << 30),
         max_batch_size=1,
-        max_vram_bytes_per_worker=8 << 30,
-        gpu_sharing={
-            "mode": "host_lease",
-            "lease_directory": ".tmp/leases",
-            "lease_timeout_seconds": 1.0,
-            "host_service_set": None,
-        },
     )
     backends = []
 
@@ -501,17 +529,9 @@ async def test_multiworker_overlap_and_global_drain(
     tmp_path: Path, sides: list[int], batch_size: int
 ) -> None:
     settings = profile(
-        device_ids=["cuda:0", "cuda:1"],
-        worker_count=2,
+        **gpu_resource_overrides([0, 1], vram=8 << 30),
         dtype="bfloat16",
         max_batch_size=batch_size,
-        max_vram_bytes_per_worker=8 << 30,
-        gpu_sharing={
-            "mode": "host_lease",
-            "lease_directory": ".tmp/leases",
-            "lease_timeout_seconds": 1.0,
-            "host_service_set": None,
-        },
     )
     gate = asyncio.Event()
     service, backends = service_with(settings, tmp_path, gate=gate)

@@ -120,10 +120,10 @@ def member_gpu_claim(
         vision = settings.require_vision()
         groups = vision.replica_device_groups()
         return vision.gpu_sharing, frozenset(index for group in groups for index in group)
-    knowledge = settings.knowledge
-    if knowledge is None:
-        raise HostServiceSetError("embedding member has no knowledge section")
-    return knowledge.embedding.gpu_sharing, frozenset(knowledge.embedding.cuda_device_indices())
+    binding = settings.served_embedding_binding()
+    if binding is None:
+        raise HostServiceSetError("embedding member has no embedding section")
+    return binding.gpu_sharing, frozenset(binding.cuda_device_indices())
 
 
 def load_host_service_set(project_root: Path, configured: str) -> HostServiceSet:

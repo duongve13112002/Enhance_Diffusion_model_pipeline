@@ -212,7 +212,6 @@ IMPLEMENTATION_FILES = (
     "ocr_identity.py",
     "ocr_settings.py",
     "ocr_worker_wire.py",
-    "resource_settings.py",
     # R3-NAME-IDENTITY: the keyword gate and auto-bundle client key numeral names.
     "knowledge_name_match.py",
     "number_words.py",
@@ -375,6 +374,13 @@ IMPLEMENTATION_FILES = (
     "requirement_reconciliation.py",
     "requirement_runtime.py",
     "resource_envelope.py",
+    # R3-SERVICE-RESOURCES B1: the shared resource block, its admission and the embedding
+    # resource rules config.py now imports, with the modules they pull in.
+    "embedding_resources.py",
+    "resource_admission.py",
+    "resource_settings.py",
+    "service_signals.py",
+    "store_instance.py",
     "resources.py",
     "result_gate.py",
     "reviewed_authorizations.py",

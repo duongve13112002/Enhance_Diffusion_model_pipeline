@@ -25,12 +25,7 @@ from hypothesis import strategies as st
 from PIL import Image
 
 import image_correction.embedding_gemma2_backend as gemma_backend_module
-from image_correction.config import (
-    ResolvedRuntimeSettings,
-    RuntimeSettings,
-    load_runtime_settings,
-    resolve_runtime_settings,
-)
+from image_correction.config import ResolvedRuntimeSettings
 from image_correction.embedding_families import embeddinggemma2_prompt_identity
 from image_correction.embedding_gemma2_artifacts import (
     EmbeddingGemma2ArtifactError,
@@ -48,6 +43,7 @@ from image_correction.managed_embeddings import (
     ManagedEmbeddingBackendResult,
     ManagedEmbeddingSettings,
 )
+from tests.support.embedding_service_profile import embedding_service_resolved
 
 _MODEL = "google/embeddinggemma-2"
 _REVISION = "914f7f89142e33e77833254d9c9b90c3cef7303b"
@@ -60,11 +56,8 @@ _PROMPTS = EmbeddingGemma2Prompts(
 )
 
 
-def _gemma_payload(project_root: Path, **overrides: object) -> dict[str, Any]:
-    payload = load_runtime_settings("configs/dev.yaml", project_root).settings.model_dump(
-        mode="python"
-    )
-    embedding = payload["knowledge"]["embedding"]
+def _gemma_engine(**overrides: object) -> dict[str, Any]:
+    embedding: dict[str, Any] = {}
     embedding.update(
         family="embeddinggemma2",
         model=_MODEL,
@@ -82,17 +75,15 @@ def _gemma_payload(project_root: Path, **overrides: object) -> dict[str, Any]:
         allowed_image_media_types=("image/png", "image/jpeg", "image/webp"),
         dtype="bfloat16",
         max_length_tokens=512,
-        max_vram_bytes_per_worker=3_221_225_472,
     )
     embedding.update(overrides)
-    return payload
+    return embedding
 
 
 def _resolved(
     project_root: Path, runtime_root: Path, **overrides: object
 ) -> ResolvedRuntimeSettings:
-    settings = RuntimeSettings.model_validate(_gemma_payload(project_root, **overrides))
-    return resolve_runtime_settings(settings, runtime_root)
+    return embedding_service_resolved(project_root, runtime_root, engine=_gemma_engine(**overrides))
 
 
 def _vector(key: str, dimensions: int) -> tuple[float, ...]:
@@ -636,9 +627,8 @@ def test_composition_fails_closed_on_unverified_or_mismatched_prompts(
 
 
 def _qwen_composition(project_root: Path, project_tmp: Path) -> Any:
-    resolved = load_runtime_settings("configs/dev.yaml", project_root)
     return compose_managed_embedding_service(
-        resolve_runtime_settings(resolved.settings, project_tmp), backend_factory=RoleFactory()
+        embedding_service_resolved(project_root, project_tmp), backend_factory=RoleFactory()
     )
 
 

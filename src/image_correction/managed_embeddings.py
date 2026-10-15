@@ -21,12 +21,18 @@ from image_correction.embedding_families import (
     validate_embedding_family_contract,
 )
 from image_correction.embedding_inputs import EmbeddingImage
+from image_correction.embedding_resources import (
+    embedding_device_ids,
+    embedding_vram_budget_bytes,
+    validate_embedding_resources,
+)
 from image_correction.gpu_lease import (
     GPU_LEASE_CONFLICT_CODE,
     GpuLeaseConflictError,
     LeasedBackendFactory,
 )
 from image_correction.openai_embeddings import MAX_EMBEDDING_DIMENSIONS, EmbeddingBatchResult
+from image_correction.resource_settings import ResourceSettings
 from image_correction.resources import validate_inprocess_embedding_precision
 
 QWEN3_EMBEDDING_MODEL: Literal["Qwen/Qwen3-Embedding-0.6B"] = "Qwen/Qwen3-Embedding-0.6B"
@@ -81,12 +87,14 @@ class ManagedEmbeddingSettings(BaseModel):
     max_image_bytes: StrictInt | None = None
     max_image_pixels: StrictInt | None = None
     allowed_image_media_types: tuple[str, ...] = ()
-    device_ids: tuple[str, ...] = Field(min_length=1, max_length=64)
+    # Devices, workers, RAM, CPU threads, per-GPU VRAM budgets and the unload policy live in
+    # ``resources``; the derived properties below keep the backend vocabulary.
+    resources: ResourceSettings
     dtype: Literal["float32", "float16", "bfloat16"]
     allow_tf32: StrictBool
     attention_implementation: Literal["eager", "sdpa", "flash_attention_2"]
+    # Artifact-bound: the approved embedding models' context length (embedding_families).
     max_length_tokens: StrictInt = Field(ge=1, le=32_768)
-    worker_count: StrictInt = Field(ge=1, le=64)
     max_batch_inputs: StrictInt = Field(ge=1, le=2_048)
     max_concurrent_requests: StrictInt = Field(ge=2, le=1_024)
     max_queue_requests: StrictInt = Field(ge=2, le=4_096)
@@ -96,16 +104,36 @@ class ManagedEmbeddingSettings(BaseModel):
     close_timeout_seconds: StrictFloat = Field(gt=0.0, le=3_600.0)
     backend_close_timeout_seconds: StrictFloat = Field(gt=0.0, le=600.0)
     batch_window_seconds: StrictFloat = Field(ge=0.0, le=1.0)
-    idle_timeout_seconds: StrictFloat = Field(ge=0.0, le=600.0)
-    max_ram_bytes: StrictInt = Field(ge=1)
-    idle_ram_tolerance_bytes: StrictInt = Field(ge=0, le=1_073_741_824)
-    max_vram_bytes_per_worker: StrictInt = Field(ge=0)
-    resource_probe_timeout_seconds: StrictFloat = Field(gt=0.0, le=60.0)
+    idle_ram_tolerance_bytes: StrictInt = Field(ge=0)
+    resource_probe_timeout_seconds: StrictFloat = Field(gt=0.0)
     cache_path: Path
     temp_path: Path
-    unload_when_idle: StrictBool
+
+    @property
+    def device_ids(self) -> tuple[str, ...]:
+        return embedding_device_ids(self.resources)
+
+    @property
+    def worker_count(self) -> int:
+        return self.resources.worker_count
+
+    @property
+    def max_ram_bytes(self) -> int:
+        return self.resources.ram_budget_bytes
+
+    @property
+    def idle_timeout_seconds(self) -> float:
+        """Seconds a drained worker waits for more work; 0 unloads as soon as the queue drains.
+
+        A validated profile is always 0 (``warm`` is refused until a warm-pool block exists).
+        """
+        return self.resources.lifecycle.idle_timeout_seconds or 0.0
+
+    def vram_budget_bytes(self, device_id: str) -> int:
+        return embedding_vram_budget_bytes(self.resources, device_id)
 
     def model_post_init(self, __context: object) -> None:
+        validate_embedding_resources(self.resources)
         validate_inprocess_embedding_precision(self.allow_tf32, self.worker_count)
         root = self.project_root.resolve()
         if not root.is_dir():
@@ -114,22 +142,13 @@ class ManagedEmbeddingSettings(BaseModel):
             resolved = getattr(self, name).resolve()
             if not resolved.is_relative_to(root):
                 raise ValueError(f"{name} must remain inside project_root")
-        if len(self.device_ids) != len(set(self.device_ids)):
-            raise ValueError("device_ids must be unique")
-        if any(not item.strip() or len(item) > 128 for item in self.device_ids):
-            raise ValueError("device_ids must contain bounded explicit identifiers")
-        if self.worker_count != len(self.device_ids):
-            raise ValueError("worker_count must equal the configured device topology")
         if self.max_total_characters < self.max_input_characters:
             raise ValueError("max_total_characters cannot be smaller than one input limit")
-        if not self.unload_when_idle:
-            raise ValueError("managed heavy workers must unload when idle")
         for name in (
             "request_timeout_seconds",
             "close_timeout_seconds",
             "backend_close_timeout_seconds",
             "batch_window_seconds",
-            "idle_timeout_seconds",
             "resource_probe_timeout_seconds",
         ):
             if not math.isfinite(getattr(self, name)):

@@ -540,12 +540,32 @@ def test_editor_serve_wires_the_inbound_key_as_its_authorization_value(
     assert_raw_key_contract(apps[0], "/v1/service-info")
 
 
-def dev_payload(project_root: Path) -> dict[str, Any]:
+KNOWLEDGE_PROFILE = "configs/dev.yaml"
+EMBEDDING_PROFILE = "configs/services/embedding.example.yaml"
+
+
+async def never_loaded_embedding(_settings: Any, *, device_id: str) -> Any:
+    """Test seam of decision 364(3): composing the curator must not load a model."""
+
+    raise AssertionError(f"no embedding model may load on {device_id}")
+
+
+def profile_payload(project_root: Path, profile: str) -> dict[str, Any]:
     from image_correction.config import load_runtime_settings
 
-    return load_runtime_settings("configs/dev.yaml", project_root).settings.model_dump(
-        mode="python"
-    )
+    payload = load_runtime_settings(profile, project_root).settings.model_dump(mode="python")
+    if profile == EMBEDDING_PROFILE:
+        # The example serves HTTPS with service certificates; these tests probe the key only,
+        # so the listener is a plain loopback one.
+        payload["embedding"]["api"]["bind_host"] = "127.0.0.1"
+        payload["embedding"]["api"]["allow_remote_bind"] = False
+        payload["embedding"]["api"]["tls"] = {
+            "mode": "none",
+            "certificate_file": None,
+            "private_key_file": None,
+            "trusted_proxy_addresses": [],
+        }
+    return payload
 
 
 def keyed_listener(section: dict[str, Any], key_file: str, actor: str | None) -> None:
@@ -578,10 +598,12 @@ def test_knowledge_key_maps_to_the_configured_gateway_actor(
 ) -> None:
     root = owned_root(project_tmp)
     key_file = write_secret(root, "knowledge.key", DUMMY_KEY.encode())
-    payload = dev_payload(project_root)
+    payload = profile_payload(project_root, KNOWLEDGE_PROFILE)
     keyed_listener(payload["knowledge"]["api"], key_file, "knowledge-gateway")
     resolved = resolve_runtime_settings(RuntimeSettings.model_validate(payload), root)
-    composition = compose_curator_service(resolved)
+    composition = compose_curator_service(
+        resolved, managed_embedding_backend_factory=never_loaded_embedding
+    )
     assert_bearer_contract(composition.app, "/knowledge-v1/dashboard")
 
 
@@ -589,16 +611,17 @@ def test_knowledge_and_embedding_fail_closed_without_their_key_file(
     project_root: Path, project_tmp: Path
 ) -> None:
     root = owned_root(project_tmp)
-    payload = dev_payload(project_root)
-    # Two listeners never share one inbound key file (QA round 3 P3-B), so each names
-    # its own absent file.
+    # The two services are separate profiles (decision 364): each names its own absent file.
+    knowledge = profile_payload(project_root, KNOWLEDGE_PROFILE)
     keyed_listener(
-        payload["knowledge"]["api"], ".secrets/absent-knowledge.key", "knowledge-gateway"
+        knowledge["knowledge"]["api"], ".secrets/absent-knowledge.key", "knowledge-gateway"
     )
-    keyed_listener(payload["knowledge"]["embedding_service"], ".secrets/absent-embedding.key", None)
-    resolved = resolve_runtime_settings(RuntimeSettings.model_validate(payload), root)
+    resolved = resolve_runtime_settings(RuntimeSettings.model_validate(knowledge), root)
     with pytest.raises(KnowledgeRuntimeConfigurationError, match="key is unavailable"):
-        compose_curator_service(resolved)
+        compose_curator_service(resolved, managed_embedding_backend_factory=never_loaded_embedding)
+    embedding = profile_payload(project_root, EMBEDDING_PROFILE)
+    keyed_listener(embedding["embedding"]["api"], ".secrets/absent-embedding.key", None)
+    resolved = resolve_runtime_settings(RuntimeSettings.model_validate(embedding), root)
     with pytest.raises(KnowledgeRuntimeConfigurationError, match="key is unavailable"):
         compose_managed_embedding_service(resolved)
 
@@ -608,8 +631,8 @@ def test_embedding_requires_its_key_and_keeps_health_public(
 ) -> None:
     root = owned_root(project_tmp)
     key_file = write_secret(root, "embedding.key", DUMMY_KEY.encode())
-    payload = dev_payload(project_root)
-    keyed_listener(payload["knowledge"]["embedding_service"], key_file, None)
+    payload = profile_payload(project_root, EMBEDDING_PROFILE)
+    keyed_listener(payload["embedding"]["api"], key_file, None)
     resolved = resolve_runtime_settings(RuntimeSettings.model_validate(payload), root)
     composition = compose_managed_embedding_service(resolved)
     assert_bearer_contract(composition.app, "/v1/service-info")
@@ -623,7 +646,8 @@ def test_embedding_requires_its_key_and_keeps_health_public(
             headers={"Authorization": f"Bearer {WRONG_KEY}"},
         )
     assert denied.status_code == 401
-    assert info["gpu_lease"] is None or info["gpu_lease"]["mode"] == "host_lease"
+    # The example declares ``share: exclusive``, which maps to the dedicated lease.
+    assert info["gpu_lease"]["mode"] == "dedicated"
 
 
 def test_correction_serve_requires_the_key_and_maps_it_to_the_gateway_actor(

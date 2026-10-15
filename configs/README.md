@@ -226,9 +226,18 @@ The serve commands load their profile with `load_service_settings` and refuse a 
 | `sam3.example.yaml` | SAM 3 | `0.0.0.0`, service TLS, raw-header key | `dedicated`, GPU 0 |
 | `editor-sdxl.example.yaml` | SDXL editor route `sdxl` | same | `dedicated`, GPU 1 |
 | `vlm.example.yaml` | Qwen VLM gateway (`vision.service`) in front of loopback `llama-server` replicas | same, Bearer key | `dedicated`, GPU 2 |
-| `embedding.example.yaml` | managed Qwen3 embedding (`knowledge.embedding_service`) | same, Bearer key | `dedicated`, GPU 3 |
+| `embedding.example.yaml` | managed Qwen3 embedding (standalone `embedding` section, `embedding.api` listener) | same, Bearer key | `exclusive` (`dedicated` lease), GPU 3 |
 | `knowledge.example.yaml` | knowledge curator API | same, Bearer key mapped to `gateway_actor_id: knowledge-gateway` | none (external HTTPS embedding) |
 | `correction.example.yaml` | correction jobs API | same, Bearer key mapped to the correction gateway actor | none (every downstream is an HTTPS endpoint with its own key and identity) |
+
+**Shared `resources` block (R-254, R-255; decisions 364, 366, 371, 373).** DINO (`dino.resources`) and the managed embedding engine (`embedding.engine.resources`) declare their devices, budgets and lifecycle in one block. Every key is required; a missing or old key is refused by name.
+- `device` (`cuda` or `cpu`), `gpu_ids` (unique, ascending PCI-bus integers; empty for `cpu`), `workers_per_gpu`, `gpu_vram_budget_bytes` (one positive entry per GPU id; `{}` for `cpu`), `gpu_reserve_bytes`, `ram_budget_bytes`, `cpu_threads`, `share` (`exclusive` or `time_shared`; `budgeted` is refused until the per-GPU ledger lands), `cap` and `lifecycle` (`unload`, `idle_timeout_seconds`, `release_proof`). There is no source ceiling on any number; the capability table of each service decides what it can honour.
+- **Admission charge (decision 373).** Each GPU is charged `workers_per_gpu x (gpu_vram_budget_bytes + gpu_reserve_bytes)`. A set of services whose charges exceed the GPU total is refused at one worker count and may fit at another; the boundary is exact (equality fits, one byte over is refused).
+- **DINO:** `cuda` needs `share: time_shared`, `cap: allocator_fraction`, `unload: on_drain` and `release_proof: allocator_zero`; `cpu` needs `exclusive`, `none` and `process_exit`. DINO runs exactly one worker per device slot (`workers_per_gpu: 1`).
+- **Embedding:** `cuda` takes `share: exclusive` or `time_shared`, `cap: none`, `unload: on_drain` (with `idle_timeout_seconds: null`; `warm` is refused, it needs an approved warm-pool block that this profile does not have) and `release_proof: allocator_zero`; `cpu` needs `exclusive`, `none` and `process_exit`. One worker per device slot (`workers_per_gpu: 1`).
+- **`gpu_lease`** (beside `resources`, `null` for `cpu`) keeps the gpu-lease/2 stopgap until the ledger replaces it: `lease_directory` (project-local, under `.tmp/`), `lease_timeout_seconds` and `host_service_set`. `exclusive` maps to the dedicated lease (needs `host_service_set` and a `null` timeout); `time_shared` maps to the host lease (needs a finite timeout shorter than the request deadline). A `cuda` block without it is refused.
+- **Removed keys** (refused by name, no fallback): embedding `device_ids`, `gpu_sharing`, `idle_timeout_seconds`, `max_ram_bytes`, `max_vram_bytes_per_worker`, `unload_when_idle`, `worker_count`; the matching DINO keys likewise. Each message names its replacement under `resources`.
+- **Standalone `embedding` section (decision 364).** `embedding-serve` reads `embedding.engine` (the managed binding, `provider: managed_local`) and `embedding.api` (the enabled listener) from a profile that carries no `knowledge` section. The knowledge service no longer hosts a managed embedding model in-process (only an injected test factory can); it binds `knowledge.embedding` to the running `embedding-serve` as an external `openai_embeddings` service.
 
 These are templates. The `*.internal.example` hosts, the `.secrets/` key and certificate files, and the evidence paths must be replaced by the operator.
 
@@ -243,7 +252,7 @@ acquisition and cloud policies off. Public CA files stay under the canonical
 `tls/` directory. See [deployment B3 guidance](../docs/deployment.md#10-b3-loopback-test-credentials-cpu-boundary-only)
 for the full boundary and the current anonymous qualification-runner limit.
 
-**Listener fields.** They apply to SAM and editor `service`, `vision.service`, `knowledge.api`, `knowledge.embedding_service` and `correction.service`. All are required, with no default:
+**Listener fields.** They apply to SAM and editor `service`, `vision.service`, `knowledge.api`, `embedding.api` (and the full profiles' `knowledge.embedding_service`) and `correction.service`. All are required, with no default:
 - `inbound_api_key_file`: `null` or a direct child of `.secrets/`. Every service uses one key grammar: at least 32 characters of the RFC 6750 `b64token` alphabet (`A-Z a-z 0-9 - . _ ~ + /`, optionally ending in `=` padding). A key outside it fails at load, for the Bearer services and the raw-header SAM and editor services alike.
 - `tls.mode`: `none`, `service` or `proxy`.
 - `tls.certificate_file` and `tls.private_key_file`: only in `service` mode. They must be separate direct children of `.secrets/` and are checked with `load_cert_chain` before binding. An encrypted private key is refused at once with the redacted "certificate or key is invalid" error; the preflight never waits for a passphrase.
@@ -278,7 +287,7 @@ The connection guard can be exhausted by unauthenticated clients before any key 
 
 A full profile may set it to `null`.
 
-**`gpu_sharing`** is required on `segmentation`, each managed editor route (`editor.local` and each `local_services` entry), managed `vision` and `knowledge.embedding`. It is `null` for CPU and external providers.
+**`gpu_sharing`** is required on `segmentation`, each managed editor route (`editor.local` and each `local_services` entry) and managed `vision`. It is `null` for CPU and external providers. DINO and the embedding service no longer carry it: they derive it from the shared `resources` block and a `gpu_lease` block (see "Shared `resources` block" below).
 - Fields: `mode` (`host_lease` or `dedicated`), `lease_directory` (under `.tmp/`), `lease_timeout_seconds` (required for `host_lease`, below the service deadline; `null` for `dedicated`) and `host_service_set`.
 - The development profiles use `host_lease` in `./.tmp/gpu-leases` with timeouts of SAM 60 s, editors 120 s, VLM 60 s and embedding 30 s (PM decision approved, decision 159). `dedicated` requires a standalone profile and a host service set.
 
@@ -483,16 +492,16 @@ floating parameter, GGUF F32 conservatively counts the expanded full component c
 plus the configured reserve. Same-policy scopes may overlap under `allow_tf32: false`.
 Under `true`, a process refuses an overlapping scope (it does not queue it) because the independent legacy
 matmul selector becomes unobservable during a scope. Managed embedding therefore
-requires `knowledge.embedding.worker_count: 1` when `allow_tf32: true`; larger values
-are refused at validation/startup with `unsupported_precision_topology`. One worker
+requires exactly one worker (one entry in `resources.gpu_ids`, or a CPU block) when
+`allow_tf32: true`; larger topologies are refused at validation/startup with `unsupported_precision_topology`. One worker
 still accepts concurrent requests and micro-batches them. Multiple embedding workers
 remain supported under `false`. One owned process accepts only one policy for its
 entire lifetime.
 
 | Managed embedding configuration | Supported in-process topology |
 |---|---|
-| `knowledge.embedding.allow_tf32: false` | Validated `worker_count`/`device_ids`, including multiple workers. |
-| `knowledge.embedding.allow_tf32: true` | `worker_count: 1`; multiple workers refuse with `unsupported_precision_topology`. Concurrent admission and one-worker micro-batching remain supported. |
+| `embedding.engine.allow_tf32: false` | Validated `resources.gpu_ids`, one worker per GPU slot, including several GPUs. |
+| `embedding.engine.allow_tf32: true` | One GPU slot; several refuse with `unsupported_precision_topology`. Concurrent admission and one-worker micro-batching remain supported. |
 Mixed hosted policies refuse before Torch/model loading; use independent owned workers
 for different policies. Library processes without verified startup refuse with
 `unsupported_precision_baseline`. SDXL retains Diffusers'

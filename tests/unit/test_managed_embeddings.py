@@ -19,10 +19,27 @@ from image_correction.managed_embeddings import (
     ManagedEmbeddingService,
     ManagedEmbeddingSettings,
 )
+from image_correction.resource_settings import ResourceSettings
+from tests.support.resource_profiles import embedding_resource_block
 
 
-def settings(root: Path, **overrides: object) -> ManagedEmbeddingSettings:
+def settings(
+    root: Path,
+    *,
+    gpus: tuple[int, ...] = (),
+    idle_timeout_seconds: float = 0.01,
+    max_ram_bytes: int = 512_000_000,
+    vram: int = 6 << 30,
+    **overrides: object,
+) -> ManagedEmbeddingSettings:
+    """No ``gpus`` builds the CPU slot; a positive idle timeout is a warm worker.
+
+    A profile refuses ``warm`` (no warm-pool block), so the validated settings are on-drain and
+    the warm resources are swapped in afterwards: test-only, to exercise the scheduler's
+    idle-wait path.
+    """
     data: dict[str, object] = {
+        "resources": embedding_resource_block(gpus, vram=vram, ram=max_ram_bytes),
         "allow_tf32": False,
         "provider": "managed_local",
         "model": QWEN3_EMBEDDING_MODEL,
@@ -32,11 +49,9 @@ def settings(root: Path, **overrides: object) -> ManagedEmbeddingSettings:
         "allow_download": False,
         "dimensions": 3,
         "instruction": "Represent the requirement for exact retrieval.",
-        "device_ids": ("cpu",),
         "dtype": "float32",
         "attention_implementation": "eager",
         "max_length_tokens": 256,
-        "worker_count": 1,
         "max_batch_inputs": 8,
         "max_concurrent_requests": 4,
         "max_queue_requests": 4,
@@ -46,17 +61,21 @@ def settings(root: Path, **overrides: object) -> ManagedEmbeddingSettings:
         "close_timeout_seconds": 0.5,
         "backend_close_timeout_seconds": 0.2,
         "batch_window_seconds": 0.02,
-        "idle_timeout_seconds": 0.01,
-        "max_ram_bytes": 512_000_000,
         "idle_ram_tolerance_bytes": 64_000_000,
-        "max_vram_bytes_per_worker": 0,
         "resource_probe_timeout_seconds": 0.25,
         "cache_path": root / ".cache/embeddings",
         "temp_path": root / ".tmp/embeddings",
-        "unload_when_idle": True,
     }
     data.update(overrides)
-    return ManagedEmbeddingSettings.model_validate(data)
+    validated = ManagedEmbeddingSettings.model_validate(data)
+    if idle_timeout_seconds <= 0.0:
+        return validated
+    warm = ResourceSettings.model_validate(
+        embedding_resource_block(
+            gpus, vram=vram, ram=max_ram_bytes, idle_timeout_seconds=idle_timeout_seconds
+        )
+    )
+    return validated.model_copy(update={"resources": warm})
 
 
 class Backend:
@@ -142,11 +161,10 @@ def test_settings_expose_non_default_operational_controls(project_tmp: Path) -> 
         project_tmp,
         dimensions=7,
         instruction="Custom retrieval instruction",
-        device_ids=("cuda:2", "cuda:5"),
+        gpus=(2, 5),
         dtype="bfloat16",
         attention_implementation="sdpa",
         max_length_tokens=1024,
-        worker_count=2,
         max_batch_inputs=11,
         max_concurrent_requests=6,
         max_queue_requests=9,
@@ -159,7 +177,7 @@ def test_settings_expose_non_default_operational_controls(project_tmp: Path) -> 
         idle_timeout_seconds=0.04,
         max_ram_bytes=999_999,
         idle_ram_tolerance_bytes=64_000_000,
-        max_vram_bytes_per_worker=888_888,
+        vram=888_888,
         resource_probe_timeout_seconds=0.75,
         snapshot_path=project_tmp / "models/custom",
         cache_path=project_tmp / ".cache/custom",
@@ -167,11 +185,14 @@ def test_settings_expose_non_default_operational_controls(project_tmp: Path) -> 
     )
 
     assert config.dimensions == 7
-    assert config.device_ids == ("cuda:2", "cuda:5")
+    assert config.device_ids == ("CUDA2", "CUDA5")
+    assert config.worker_count == 2
+    assert config.max_ram_bytes == 999_999
     assert config.max_batch_inputs == 11
     assert config.idle_timeout_seconds == 0.04
     assert config.idle_ram_tolerance_bytes == 64_000_000
-    assert config.max_vram_bytes_per_worker == 888_888
+    assert config.vram_budget_bytes("CUDA2") == config.vram_budget_bytes("CUDA5") == 888_888
+    assert config.resources.cpu_threads == 2
     assert config.max_length_tokens == 1024
 
 
@@ -182,17 +203,11 @@ def test_settings_expose_non_default_operational_controls(project_tmp: Path) -> 
         ({"revision": "main"}, "revision"),
         ({"allow_download": True}, "allow_download"),
         ({"snapshot_path": Path("C:/outside/model")}, "snapshot_path"),
-        ({"device_ids": ("cpu", "cpu")}, "unique"),
-        (
-            {"device_ids": ("cpu:0", "cpu:1"), "worker_count": 1},
-            "must equal",
-        ),
-        ({"worker_count": 2}, "device topology"),
         ({"max_concurrent_requests": 1}, "greater than or equal to 2"),
         ({"max_total_characters": 12}, "smaller"),
-        ({"device_ids": (" ",)}, "bounded explicit identifiers"),
         ({"request_timeout_seconds": float("nan")}, "less than or equal"),
-        ({"unload_when_idle": False}, "unload"),
+        ({"idle_ram_tolerance_bytes": -1}, "greater than or equal to 0"),
+        ({"resource_probe_timeout_seconds": 0.0}, "greater than 0"),
     ],
 )
 def test_settings_fail_closed_for_invalid_identity_paths_and_capacity(
@@ -344,8 +359,7 @@ async def test_independent_requests_overlap_on_each_configured_device_and_unload
     service = ManagedEmbeddingService(
         settings(
             project_tmp,
-            device_ids=("cpu:0", "cpu:1"),
-            worker_count=2,
+            gpus=(0, 1),
             max_batch_inputs=1,
             max_concurrent_requests=2,
             batch_window_seconds=0.0,
@@ -358,7 +372,7 @@ async def test_independent_requests_overlap_on_each_configured_device_and_unload
 
     # Liveness bound only; overlap is proven because both start before release.
     await asyncio.wait_for(both_started.wait(), timeout=5.0)
-    assert set(started_devices) == {"cpu:0", "cpu:1"}
+    assert set(started_devices) == {"CUDA0", "CUDA1"}
     assert not first.done()
     assert not second.done()
 
@@ -366,7 +380,7 @@ async def test_independent_requests_overlap_on_each_configured_device_and_unload
     await asyncio.gather(first, second)
     await _wait_for_state(service, lambda state: state.worker_count == 0)
     assert service.snapshot().worker_count == 0
-    assert sorted(factory.closed) == ["cpu:0", "cpu:1"]
+    assert sorted(factory.closed) == ["CUDA0", "CUDA1"]
     await service.close()
 
 

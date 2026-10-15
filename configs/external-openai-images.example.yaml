@@ -73,6 +73,8 @@ verification:
   timeout_seconds: 120.0
   independence_scope: trust_all
 service_profile: null
+scaling:
+  max_replicas: 1
 editor:
   gemini: null
   local: null

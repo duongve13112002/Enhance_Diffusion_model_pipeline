@@ -39,8 +39,10 @@ from image_correction.knowledge_production import compose_production_embedding_r
 from image_correction.knowledge_runtime import (
     KnowledgeRuntimeConfigurationError,
     KnowledgeRuntimeSettings,
+    assemble_embedding_service_settings,
     assemble_knowledge_runtime_settings,
 )
+from image_correction.managed_embeddings import ManagedEmbeddingSettings
 
 GEMMA_EXAMPLE = "configs/services/embedding-gemma2.example.yaml"
 KNOWLEDGE_EXAMPLE = "configs/services/knowledge.example.yaml"
@@ -61,15 +63,41 @@ def _payload(project_root: Path, name: str = GEMMA_EXAMPLE) -> dict[str, Any]:
     return load_runtime_settings(name, project_root).settings.model_dump(mode="python")
 
 
-def _gemma(project_root: Path, **embedding: Any) -> dict[str, Any]:
+def _gemma(project_root: Path, **engine: Any) -> dict[str, Any]:
+    """The Gemma example with ``embedding.engine`` overrides; ``resources`` merges key by key."""
     payload = _payload(project_root)
-    payload["knowledge"]["embedding"].update(embedding)
+    section = payload["embedding"]["engine"]
+    for block in ("resources", "gpu_lease"):
+        if isinstance(engine.get(block), dict):
+            engine[block] = {**(section[block] or {}), **engine[block]}
+    section.update(engine)
     return payload
+
+
+def _managed(payload: dict[str, Any], runtime_root: Path) -> ManagedEmbeddingSettings:
+    settings = RuntimeSettings.model_validate(payload)
+    managed, _api = assemble_embedding_service_settings(
+        resolve_runtime_settings(settings, runtime_root)
+    )
+    return managed
 
 
 def _runtime(payload: dict[str, Any], runtime_root: Path) -> KnowledgeRuntimeSettings:
     settings = RuntimeSettings.model_validate(payload)
     return assemble_knowledge_runtime_settings(resolve_runtime_settings(settings, runtime_root))
+
+
+def _knowledge_with_managed_gemma(project_root: Path) -> dict[str, Any]:
+    """A full profile whose knowledge service still describes a managed Gemma embedding.
+
+    Only the test-only in-process path (decision 364) assembles this shape; knowledge-serve
+    refuses it unless a test injects the backend factory.
+    """
+
+    payload = _payload(project_root, "configs/dev.yaml")
+    payload["knowledge"]["embedding"] = _payload(project_root)["embedding"]["engine"]
+    payload["knowledge"]["embedding_service"]["max_request_bytes"] = 33_554_432
+    return payload
 
 
 def _external(project_root: Path, **embedding: Any) -> dict[str, Any]:
@@ -92,16 +120,15 @@ def _external(project_root: Path, **embedding: Any) -> dict[str, Any]:
 
 def test_gemma_example_loads_and_reaches_the_managed_settings(project_root: Path) -> None:
     resolved = load_service_settings(GEMMA_EXAMPLE, project_root, "embedding")
-    knowledge = resolved.settings.knowledge
-    assert knowledge is not None
+    section = resolved.settings.embedding
+    assert section is not None and resolved.settings.knowledge is None
     assert resolved.settings.service_profile == "embedding"
-    assert knowledge.embedding.gpu_sharing is not None
-    assert knowledge.embedding.gpu_sharing.mode == "host_lease"
+    assert section.engine.gpu_sharing is not None
+    assert section.engine.gpu_sharing.mode == "host_lease"
+    assert section.engine.resources is not None and section.engine.resources.share == "time_shared"
 
-    runtime = assemble_knowledge_runtime_settings(resolved)
+    managed, api = assemble_embedding_service_settings(resolved)
 
-    managed = runtime.managed_embedding
-    assert managed is not None and runtime.external_embedding is None
     assert (managed.family, managed.model, managed.revision) == (
         "embeddinggemma2",
         _MODEL,
@@ -118,13 +145,9 @@ def test_gemma_example_loads_and_reaches_the_managed_settings(project_root: Path
     assert (managed.dtype, managed.max_length_tokens) == ("bfloat16", 8_192)
     assert (managed.device_ids, managed.worker_count) == (("CUDA0",), 1)
     assert managed.snapshot_path.name == f"embeddinggemma-2-{_REVISION}"
-    assert managed.allow_download is False and managed.unload_when_idle is True
-    assert (runtime.retrieval.embedding_model, runtime.retrieval.embedding_revision) == (
-        _MODEL,
-        _REVISION,
-    )
-    assert runtime.retrieval.dimensions == 768
-    api = runtime.managed_embedding_api
+    assert managed.allow_download is False
+    assert managed.idle_timeout_seconds == 0.0 and managed.resources.lifecycle.unload == "on_drain"
+    assert managed.vram_budget_bytes("CUDA0") == 3_221_225_472
     assert (api.enabled, api.port, api.max_request_bytes) == (True, 8094, 33_554_432)
     assert api.default_input_kind == "query"
 
@@ -165,14 +188,42 @@ _OVERRIDES: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {
         {"snapshot_path": "./models/embeddings/gemma2-operator-copy"},
         {"snapshot_path": "gemma2-operator-copy"},
     ),
-    "device_ids_two_gpus": (
-        {"device_ids": ("CUDA1", "CUDA2"), "worker_count": 2},
+    "gpu_ids_two_gpus": (
+        {
+            "resources": {
+                "gpu_ids": [1, 2],
+                "gpu_vram_budget_bytes": {1: 3_221_225_472, 2: 3_221_225_472},
+            }
+        },
         {"device_ids": ("CUDA1", "CUDA2"), "worker_count": 2},
     ),
-    "device_ids_cpu": (
-        {"device_ids": ("cpu",), "gpu_sharing": None},
+    "cpu_device": (
+        {
+            "resources": {
+                "device": "cpu",
+                "gpu_ids": [],
+                "gpu_vram_budget_bytes": {},
+                "gpu_reserve_bytes": 0,
+                "share": "exclusive",
+                "lifecycle": {
+                    "unload": "on_drain",
+                    "idle_timeout_seconds": None,
+                    "release_proof": "process_exit",
+                },
+            },
+            "gpu_lease": None,
+        },
         {"device_ids": ("cpu",)},
     ),
+    "gpu_vram_budget_bytes": (
+        {"resources": {"gpu_vram_budget_bytes": {0: 2_147_483_648}}},
+        {"resources.gpu_vram_budget_bytes": {0: 2_147_483_648}},
+    ),
+    "gpu_reserve_bytes": (
+        {"resources": {"gpu_reserve_bytes": 536_870_912}},
+        {"resources.gpu_reserve_bytes": 536_870_912},
+    ),
+    "cpu_threads": ({"resources": {"cpu_threads": 11}}, {"resources.cpu_threads": 11}),
     "attention_implementation": (
         {"attention_implementation": "eager"},
         {"attention_implementation": "eager"},
@@ -183,15 +234,13 @@ _OVERRIDES: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {
         {"backend_close_timeout_seconds": 5.0},
     ),
     "batch_window_seconds": ({"batch_window_seconds": 0.05}, {"batch_window_seconds": 0.05}),
-    "idle_timeout_seconds": ({"idle_timeout_seconds": 1.5}, {"idle_timeout_seconds": 1.5}),
-    "max_ram_bytes": ({"max_ram_bytes": 4_294_967_296}, {"max_ram_bytes": 4_294_967_296}),
+    "ram_budget_bytes": (
+        {"resources": {"ram_budget_bytes": 4_294_967_296}},
+        {"max_ram_bytes": 4_294_967_296},
+    ),
     "idle_ram_tolerance_bytes": (
         {"idle_ram_tolerance_bytes": 33_554_432},
         {"idle_ram_tolerance_bytes": 33_554_432},
-    ),
-    "max_vram_bytes_per_worker": (
-        {"max_vram_bytes_per_worker": 2_147_483_648},
-        {"max_vram_bytes_per_worker": 2_147_483_648},
     ),
     "resource_probe_timeout_seconds": (
         {"resource_probe_timeout_seconds": 3.5},
@@ -215,32 +264,35 @@ def test_every_embedding_field_override_reaches_the_gemma_settings(
     case: str,
 ) -> None:
     overrides, expected = _OVERRIDES[case]
-    default = _runtime(_payload(project_root), project_tmp).managed_embedding
-    assert default is not None
+    default = _managed(_payload(project_root), project_tmp)
 
-    managed = _runtime(_gemma(project_root, **overrides), project_tmp).managed_embedding
+    managed = _managed(_gemma(project_root, **overrides), project_tmp)
 
-    assert managed is not None and managed.family == "embeddinggemma2"
+    assert managed.family == "embeddinggemma2"
     for name, value in expected.items():
-        actual = getattr(managed, name)
-        before = getattr(default, name)
+        actual, before = _attribute(managed, name), _attribute(default, name)
         if isinstance(actual, Path):
             assert actual.name == value and before.name != value
         else:
             assert actual == value and before != value
 
 
-def test_gpu_sharing_override_selects_the_lease_wrapper(
+def _attribute(target: object, dotted: str) -> Any:
+    for part in dotted.split("."):
+        target = getattr(target, part)
+    return target
+
+
+def test_gpu_lease_override_selects_the_lease_wrapper(
     project_root: Path,
     project_tmp: Path,
 ) -> None:
     def factory(*_args: object, **_kwargs: object) -> object:
         raise AssertionError("composition must not load a worker")
 
-    sharing = dict(_payload(project_root)["knowledge"]["embedding"]["gpu_sharing"])
     leased = resolve_runtime_settings(
         RuntimeSettings.model_validate(
-            _gemma(project_root, gpu_sharing={**sharing, "lease_timeout_seconds": 12.5})
+            _gemma(project_root, gpu_lease={"lease_timeout_seconds": 12.5})
         ),
         project_tmp,
     )
@@ -248,17 +300,17 @@ def test_gpu_sharing_override_selects_the_lease_wrapper(
     assert isinstance(wrapped, LeasedBackendFactory)
     assert wrapped.manager.policy.timeout_seconds == 12.5
 
+    cpu_resources = _OVERRIDES["cpu_device"][0]
     cpu = resolve_runtime_settings(
-        RuntimeSettings.model_validate(_gemma(project_root, device_ids=("cpu",), gpu_sharing=None)),
-        project_tmp,
+        RuntimeSettings.model_validate(_gemma(project_root, **cpu_resources)), project_tmp
     )
     assert leased_embedding_backend_factory(cpu, factory) is factory
-    # A CUDA worker needs a sharing policy, and the lease wait stays below the deadline.
+    # A CUDA worker needs a lease block, and the lease wait stays below the deadline.
     with pytest.raises(ValueError):
-        RuntimeSettings.model_validate(_gemma(project_root, gpu_sharing=None))
+        RuntimeSettings.model_validate(_gemma(project_root, gpu_lease=None))
     with pytest.raises(ValueError, match="shorter than its deadline"):
         RuntimeSettings.model_validate(
-            _gemma(project_root, gpu_sharing={**sharing, "lease_timeout_seconds": 60.0})
+            _gemma(project_root, gpu_lease={"lease_timeout_seconds": 60.0})
         )
 
 
@@ -298,11 +350,44 @@ def test_gpu_sharing_override_selects_the_lease_wrapper(
         ({"modalities": ("text",)}, "require the image modality"),
         ({"prompt_owner": "server"}, "cannot claim an external endpoint"),
         ({"backend_extension_policy": "input_kind_header_v1"}, "cannot claim an external"),
-        # Safety-bound single values shared with Qwen: offline load, unload when idle.
-        ({"allow_download": True}, "must be offline and unload when idle"),
-        ({"unload_when_idle": False}, "must be offline and unload when idle"),
-        ({"device_ids": ("CUDA0", "CUDA0"), "worker_count": 2}, "device IDs must be unique"),
-        ({"worker_count": 2}, "workers must equal selected devices"),
+        # Safety-bound single value shared with Qwen: offline load.
+        ({"allow_download": True}, "must be offline"),
+        # The shared resources block: refused by the embedding service's own table.
+        ({"resources": {"workers_per_gpu": 2}}, "exactly one worker per device slot"),
+        ({"resources": {"cap": "allocator_fraction"}}, "does not support cap=allocator_fraction"),
+        ({"resources": {"share": "budgeted"}}, "budgeted"),
+        # Warm residency needs an approved warm-pool block, which the embedding service lacks.
+        (
+            {
+                "resources": {
+                    "lifecycle": {
+                        "unload": "warm",
+                        "idle_timeout_seconds": 1.5,
+                        "release_proof": "allocator_zero",
+                    }
+                }
+            },
+            "does not support unload=warm",
+        ),
+        (
+            {
+                "resources": {
+                    "lifecycle": {
+                        "unload": "on_drain",
+                        "idle_timeout_seconds": None,
+                        "release_proof": "process_exit",
+                    }
+                }
+            },
+            "does not support release_proof=process_exit",
+        ),
+        ({"resources": {"gpu_ids": [0, 0]}}, "gpu_ids"),
+        ({"resources": {"gpu_vram_budget_bytes": {1: 3_221_225_472}}}, "gpu_vram_budget_bytes"),
+        ({"resources": {"cpu_threads": 0}}, "cpu_threads"),
+        ({"resources": {"ram_budget_bytes": 0}}, "ram_budget_bytes"),
+        ({"resources": {"share": "exclusive"}}, "host_service_set"),
+        ({"resources": None}, "managed embedding requires every local setting"),
+        ({"gpu_lease": None}, "explicit gpu_lease block"),
     ],
 )
 def test_gemma_profile_rejects_invalid_family_values(
@@ -314,17 +399,53 @@ def test_gemma_profile_rejects_invalid_family_values(
         RuntimeSettings.model_validate(_gemma(project_root, **overrides))
 
 
+@pytest.mark.parametrize(
+    "removed",
+    [
+        "device_ids",
+        "gpu_sharing",
+        "idle_timeout_seconds",
+        "max_ram_bytes",
+        "max_vram_bytes_per_worker",
+        "unload_when_idle",
+        "worker_count",
+    ],
+)
+@pytest.mark.parametrize("section", ["embedding", "knowledge"])
+def test_removed_embedding_keys_are_refused_by_name_without_fallback(
+    project_root: Path, section: str, removed: str
+) -> None:
+    if section == "embedding":
+        payload = _gemma(project_root)
+        payload["embedding"]["engine"][removed] = None
+    else:
+        payload = _external(project_root)
+        payload["knowledge"]["embedding"][removed] = None
+
+    with pytest.raises(ValueError, match=rf"no longer accepts .*\b{removed}\b"):
+        RuntimeSettings.model_validate(payload)
+
+
+@pytest.mark.parametrize("key", ["resources", "gpu_lease"])
+def test_embedding_binding_must_declare_the_resource_keys(project_root: Path, key: str) -> None:
+    payload = _gemma(project_root)
+    del payload["embedding"]["engine"][key]
+
+    with pytest.raises(ValueError, match="must declare every setting explicitly"):
+        RuntimeSettings.model_validate(payload)
+
+
 def test_request_body_bound_must_carry_one_maximum_size_image(project_root: Path) -> None:
     required = base64_encoded_length(16_777_216) + EMBEDDING_IMAGE_REQUEST_ENVELOPE_BYTES
     # The example's comment states this arithmetic; keep the two in lockstep.
     assert required == 22_373_720
     payload = _payload(project_root)
-    payload["knowledge"]["embedding_service"]["max_request_bytes"] = required
+    payload["embedding"]["api"]["max_request_bytes"] = required
     accepted = RuntimeSettings.model_validate(payload)
-    assert accepted.knowledge is not None
-    assert accepted.knowledge.embedding_service.max_request_bytes == required
+    assert accepted.embedding is not None
+    assert accepted.embedding.api.max_request_bytes == required
 
-    payload["knowledge"]["embedding_service"]["max_request_bytes"] = required - 1
+    payload["embedding"]["api"]["max_request_bytes"] = required - 1
     with pytest.raises(ValueError, match="cannot carry one maximum-size image"):
         RuntimeSettings.model_validate(payload)
 
@@ -347,7 +468,8 @@ def test_image_bounds_cannot_exceed_the_knowledge_import_limits(
     value: object,
     message: str,
 ) -> None:
-    payload = _payload(project_root)
+    payload = _knowledge_with_managed_gemma(project_root)
+    RuntimeSettings.model_validate(payload)
     payload["knowledge"]["import_limits"][limit] = value
 
     with pytest.raises(ValueError, match=message):
@@ -367,7 +489,20 @@ def test_every_tracked_profile_declares_its_embedding_family(project_root: Path)
             families[name] = knowledge["embedding"]["family"]
 
     assert "configs/dev.yaml" in families and KNOWLEDGE_EXAMPLE in families
-    assert {name for name, family in families.items() if family != "qwen3_embedding"} == {
+    assert {name for name, family in families.items() if family != "qwen3_embedding"} == set()
+
+    standalone = {
+        name: yaml.safe_load((project_root / name).read_text(encoding="utf-8"))["embedding"][
+            "engine"
+        ]["family"]
+        for name in subprocess.check_output(
+            ["git", "ls-files", "--", "configs/services/embedding*.yaml"],
+            cwd=project_root,
+            text=True,
+        ).splitlines()
+    }
+    assert standalone[GEMMA_EXAMPLE] == "embeddinggemma2"
+    assert {name for name, family in standalone.items() if family != "qwen3_embedding"} == {
         GEMMA_EXAMPLE
     }
 
@@ -496,9 +631,8 @@ def test_external_prompt_ownership_fails_closed(
 
 
 def test_in_process_managed_embedding_refuses_embeddinggemma2(project_root: Path) -> None:
-    runtime = assemble_knowledge_runtime_settings(
-        load_service_settings(GEMMA_EXAMPLE, project_root, "embedding")
-    )
+    settings = RuntimeSettings.model_validate(_knowledge_with_managed_gemma(project_root))
+    runtime = assemble_knowledge_runtime_settings(resolve_runtime_settings(settings, project_root))
 
     class NeverFactory:
         async def __call__(self, *_args: object, **_kwargs: object) -> object:

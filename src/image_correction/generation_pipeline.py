@@ -189,6 +189,7 @@ from image_correction.json_depth import (
 from image_correction.prompts import PromptRole
 from image_correction.requirement_ledger import RequirementLedger
 from image_correction.result_gate import FinalResultStatus
+from image_correction.store_instance import StoreInstanceHold, ensure_store_instance
 
 logger = logging.getLogger(__name__)
 
@@ -1476,6 +1477,7 @@ class GenerationPipelineService:
         # queue slot and every submit and lookup retries their terminal write.
         self._stranded: set[str] = set()
         self._closing = False
+        self._instance: StoreInstanceHold | None = None
 
     # --- lifecycle -------------------------------------------------------------------
 
@@ -1493,6 +1495,10 @@ class GenerationPipelineService:
         ends ``failed`` / ``correction_interrupted``.
         """
 
+        # S4: one process per local store; a second process is refused here, before its
+        # recovery could fail the first one's live jobs (held until ``aclose``). A hold
+        # released by an earlier ``aclose`` is taken again, never trusted.
+        self._instance = ensure_store_instance(self._instance, self._store.database_path)
         recovered = list(
             await asyncio.to_thread(
                 self._store.recover_interrupted,
@@ -1600,9 +1606,16 @@ class GenerationPipelineService:
         )
         self._pending.clear()
         self._restored.clear()
-        if self._corrector is not None:
-            await self._corrector.aclose()
-        await self._stages.aclose()
+        try:
+            if self._corrector is not None:
+                await self._corrector.aclose()
+            await self._stages.aclose()
+        finally:
+            # Every job task has ended above, so nothing of this service writes the store
+            # any more: the lock is released even when a stage fails to close (the same
+            # policy as the correction dispatcher; review S4 F8).
+            if self._instance is not None:
+                self._instance.release()
 
     def _start_runner(self, run: _Run, point: _ResumePoint | None = None) -> None:
         task = asyncio.create_task(self._run(run, point))
