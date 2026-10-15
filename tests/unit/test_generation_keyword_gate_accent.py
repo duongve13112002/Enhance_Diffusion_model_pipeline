@@ -2,9 +2,11 @@
 
 Invariant under test (``generation_keyword_gate._accent_exempt``), an allowlist: a token
 escapes the English-table reading of its ASCII skeleton only when it is a marked Vietnamese
-syllable of Latin letters whose skeleton is in ``_ACCENT_EXEMPT_SKELETONS`` (``ban``,
-``non``) and that is no Vietnamese cue. Every other token, the never-lifted ``no``/``not``
-families included, is read on its skeleton as before. The corpus is synthetic.
+syllable (Vietnamese letters only, at most one tone mark, on a vowel) whose skeleton is in
+``_ACCENT_EXEMPT_SKELETONS`` (``ban``, ``non``). Every other token, the never-lifted
+``no``/``not`` families included, is read on its skeleton as before. The oracle for the
+spelling is the explicit letter table below, written out here and not taken from the
+implementation. The corpus is synthetic.
 """
 
 from __future__ import annotations
@@ -17,7 +19,11 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from image_correction import generation_keyword_gate as gate
-from image_correction.auto_reference_negation import vietnamese_syllable
+from image_correction.auto_reference_negation import (
+    clause_negation_proven,
+    strict_vietnamese_syllable,
+    vietnamese_syllable,
+)
 from image_correction.generation_keyword_gate import (
     _ACCENT_EXEMPT_SKELETONS,
     _ENGLISH_NEGATION,
@@ -38,6 +44,76 @@ from tests.unit.test_generation_retrieval_attacks import Item, _prose, _set
 
 LATIN = KeywordGate(max_characters=128, scripts=frozenset({"latin"}))
 _ENGLISH_TABLES = _ZERO_WORDS | _ENGLISH_NEGATION | _LIFTABLE_CUES
+
+# Independent oracle: the Vietnamese letters beyond ASCII, written out. Every vowel row is the
+# plain vowel's five tone variants (grave, acute, hook above, tilde, dot below), precomposed.
+_TONED_ROWS = {
+    "a": "àáảãạ",
+    "ă": "ằắẳẵặ",
+    "â": "ầấẩẫậ",
+    "e": "èéẻẽẹ",
+    "ê": "ềếểễệ",
+    "i": "ìíỉĩị",
+    "o": "òóỏõọ",
+    "ô": "ồốổỗộ",
+    "ơ": "ờớởỡợ",
+    "u": "ùúủũụ",
+    "ư": "ừứửữự",
+    "y": "ỳýỷỹỵ",
+}
+_TONED_LETTERS = frozenset("".join(_TONED_ROWS.values()))
+_VIETNAMESE_LETTERS = frozenset("ăâđêôơư") | _TONED_LETTERS
+
+
+def _inventory_spelling(token: str) -> bool:
+    """Oracle: every non-ASCII character is a Vietnamese letter, at most one carries a tone."""
+
+    folded = unicodedata.normalize("NFC", unicodedata.normalize("NFKC", token).casefold())
+    return (
+        all(character.isascii() or character in _VIETNAMESE_LETTERS for character in folded)
+        and sum(character in _TONED_LETTERS for character in folded) <= 1
+    )
+
+
+# Every strict spelling of ``ban`` and ``non`` that carries a Vietnamese mark: the vowel is
+# a, a-breve or a-circumflex (o, o-circumflex, o-horn) with at most one tone, never plain.
+_EXPECTED_ADMITTED = frozenset(
+    {f"b{vowel}n" for family in "aăâ" for vowel in _TONED_ROWS[family]}
+    | {f"b{vowel}n" for vowel in "ăâ"}
+    | {f"n{vowel}n" for family in "oôơ" for vowel in _TONED_ROWS[family]}
+    | {f"n{vowel}n" for vowel in "ôơ"}
+)
+_COMBINING = [
+    "\N{COMBINING GRAVE ACCENT}",
+    "\N{COMBINING ACUTE ACCENT}",
+    "\N{COMBINING TILDE}",
+    "\N{COMBINING HOOK ABOVE}",
+    "\N{COMBINING DOT BELOW}",
+    "\N{COMBINING CIRCUMFLEX ACCENT}",
+    "\N{COMBINING BREVE}",
+    "\N{COMBINING HORN}",
+    "\N{COMBINING DIAERESIS}",
+    "\N{COMBINING RING ABOVE}",
+    "\N{COMBINING MACRON}",
+    "\N{COMBINING CARON}",
+    "\N{COMBINING CEDILLA}",
+    "\N{COMBINING OGONEK}",
+    "\N{COMBINING DOT ABOVE}",
+]
+
+
+def _insertions(skeleton: str) -> set[str]:
+    """Every spelling of ``skeleton`` with one or two combining marks in any gap."""
+
+    found = set()
+    for count in (1, 2):
+        for gaps in itertools.combinations_with_replacement(range(len(skeleton)), count):
+            for marks in itertools.product(_COMBINING, repeat=count):
+                letters = [[letter] for letter in skeleton]
+                for gap, mark in zip(gaps, marks, strict=True):
+                    letters[gap].append(mark)
+                found.add("".join("".join(group) for group in letters))
+    return found
 
 
 def _requested(keyword_set: GenerationKeywordSet) -> list[str]:
@@ -147,10 +223,31 @@ def test_unmarked_and_english_spellings_keep_the_skeleton_reading(text: str) -> 
         "n\N{GREEK SMALL LETTER OMICRON}n",
         "nó\N{LATIN SMALL LETTER ENG}n",  # an unprovable letter
         "bàħn",
+        # A tone mark on a consonant, or stacked tone marks, is no Vietnamese spelling.
+        "ba\N{LATIN SMALL LETTER N WITH ACUTE}",
+        "ba\N{LATIN SMALL LETTER N WITH TILDE}",
+        "ba\N{LATIN SMALL LETTER N WITH GRAVE}",
+        "ba\N{LATIN SMALL LETTER N WITH DOT BELOW}",
+        "ban\N{COMBINING HOOK ABOVE}",
+        "b\N{COMBINING ACUTE ACCENT}an",
+        "\N{LATIN SMALL LETTER B WITH DOT BELOW}an",
+        "no\N{LATIN SMALL LETTER N WITH TILDE}",
+        "no\N{LATIN SMALL LETTER N WITH ACUTE}",
+        "\N{LATIN CAPITAL LETTER N WITH GRAVE}on",
+        "ba\N{COMBINING GRAVE ACCENT}\N{COMBINING ACUTE ACCENT}n",
+        "bàñ",
+        "bá\N{LATIN SMALL LETTER N WITH ACUTE}",
+        "Draw ba\N{LATIN SMALL LETTER N WITH ACUTE} plastic",
+        "Draw ba\N{LATIN SMALL LETTER N WITH TILDE} plastic",
+        "Draw no\N{LATIN SMALL LETTER N WITH TILDE}-smoker",
+        "ba\N{COMBINING TILDE}\N{COMBINING TILDE}n",
+        "b\N{COMBINING GRAVE ACCENT}\N{COMBINING GRAVE ACCENT}an",
+        "ban\N{COMBINING DOT BELOW}\N{COMBINING ACUTE ACCENT}",
     ],
 )
 def test_a_look_alike_or_non_vietnamese_spelling_never_escapes(text: str) -> None:
     assert not _admitted(text), text
+    assert denial_cue_spans(text), text
 
 
 def test_a_vietnamese_cue_is_never_exempt() -> None:
@@ -187,18 +284,25 @@ def _marked_syllables(skeleton: str) -> list[str]:
         if (
             word != skeleton
             and word.isalpha()
-            and vietnamese_syllable(word)
+            and strict_vietnamese_syllable(word)
             and gate._skeleton(word) == skeleton
         ):
             found.append(word)
     return found
 
 
+# The longest string the syllable shape can match (``ngh`` + three vowels + ``ng``); a longer
+# cue cannot share its skeleton with any Vietnamese syllable, and the enumeration stays small.
+_LONGEST_SYLLABLE = 8
+
+
 def test_a_new_english_cue_with_a_marked_vietnamese_syllable_needs_a_review() -> None:
     # Drift guard: the English-table skeletons that some marked Vietnamese syllable shares.
     # A cue added later that joins this set fails here until its exemption is decided.
     shared = {
-        cue for cue in _ENGLISH_TABLES if len(cue) <= 6 and cue.isalpha() and _marked_syllables(cue)
+        cue
+        for cue in _ENGLISH_TABLES
+        if len(cue) <= _LONGEST_SYLLABLE and cue.isalpha() and _marked_syllables(cue)
     }
     assert shared == {"no", "not", "ban", "non"}
     assert shared - _ACCENT_EXEMPT_SKELETONS == {"no", "not"}
@@ -211,6 +315,67 @@ def test_every_marked_syllable_of_the_exempt_skeletons_is_admitted() -> None:
         for word in words:
             assert _admitted(word), word
             assert _admitted(f"{word} lá"), word
+
+
+def test_the_admitted_spellings_of_ban_and_non_are_exactly_the_inventory_spellings() -> None:
+    # Oracle independent of the implementation: of every spelling of ``ban`` and ``non`` with
+    # one or two combining marks (tone, quality and foreign marks, in every gap), the gate
+    # admits exactly the explicit Vietnamese spellings, in NFC and in NFD.
+    assert len(_EXPECTED_ADMITTED) == 34
+    universe = _insertions("ban") | _insertions("non") | _EXPECTED_ADMITTED
+    admitted = {
+        unicodedata.normalize("NFC", token) for token in universe if denial_refusal(token) is None
+    }
+    assert admitted == _EXPECTED_ADMITTED
+    for token in _EXPECTED_ADMITTED:
+        assert denial_refusal(unicodedata.normalize("NFD", token)) is None, token
+    assert {token for token in universe if strict_vietnamese_syllable(token)} - {
+        token for token in universe if _inventory_spelling(token)
+    } == set()
+
+
+def test_the_strict_syllable_predicate_matches_the_letter_table() -> None:
+    assert len(_TONED_LETTERS) == 60
+    for row in _TONED_ROWS:
+        for toned in _TONED_ROWS[row]:
+            assert strict_vietnamese_syllable(f"b{toned}n"), toned
+            assert strict_vietnamese_syllable(unicodedata.normalize("NFD", f"b{toned}n")), toned
+    # One tone mark only, and only on a vowel; the shape check is the lax predicate's.
+    assert not strict_vietnamese_syllable("b\N{COMBINING ACUTE ACCENT}an")
+    assert not strict_vietnamese_syllable("báà")
+    assert not strict_vietnamese_syllable("ba\N{LATIN SMALL LETTER N WITH TILDE}")
+    assert vietnamese_syllable("ba\N{LATIN SMALL LETTER N WITH TILDE}")  # the lax reading
+
+
+@pytest.mark.parametrize(
+    "token",
+    [
+        "si\N{LATIN SMALL LETTER N WITH TILDE}",
+        "ne\N{COMBINING GRAVE ACCENT}\N{COMBINING ACUTE ACCENT}",
+        "\N{LATIN SMALL LETTER N WITH ACUTE}ie",
+        "s\N{COMBINING DOT BELOW}em",
+    ],
+)
+def test_a_foreign_negator_with_a_stray_tone_mark_still_refuses(token: str) -> None:
+    # Sweep of the other ``vietnamese_syllable`` caller in the gate (foreign plain cues): the
+    # lax reading let these through; a real marked syllable ("sẹm", one tone on a vowel) is
+    # still matched exactly.
+    assert denial_refusal(token) == NEGATION_CUE, token
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "ba\N{LATIN SMALL LETTER N WITH TILDE}",
+        "no\N{LATIN SMALL LETTER N WITH TILDE}",
+        "ba\N{COMBINING GRAVE ACCENT}\N{COMBINING ACUTE ACCENT}n nicht",
+        "\N{LATIN SMALL LETTER B WITH DOT BELOW}an",
+    ],
+)
+def test_the_clause_proof_does_not_trust_a_stray_tone_mark(text: str) -> None:
+    # Sweep of the caller in ``auto_reference_negation``: a lax Vietnamese reading there only
+    # ever refuses, because every token of a Vietnamese clause must be a positive word.
+    assert not clause_negation_proven(text, [])
 
 
 def test_every_marked_syllable_of_the_core_negators_is_refused() -> None:
@@ -287,6 +452,7 @@ def test_a_cue_skeleton_token_is_admitted_only_through_the_allowlist_property(to
         return
     assert not folded.isascii(), token
     assert gate._skeleton(folded) in _ACCENT_EXEMPT_SKELETONS, token
+    assert _inventory_spelling(folded), token
     assert vietnamese_syllable(folded), token
     assert folded not in gate._ACCENTED_CUES, token
 

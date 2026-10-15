@@ -173,7 +173,57 @@ No model, provider, path, device, concurrency, timeout or lifecycle setting is t
 
 ## Handoff
 
-- **Current status:** implemented to the finish line; uncommitted in the worktree (PM commits). Changed: `src/image_correction/generation_keyword_gate.py`, new `tests/unit/test_generation_keyword_gate_accent.py`, `docs/generation-pipeline.md`, `tasks/R3_VOCAB_WIDEN_TASK.md`, this file.
+- **Current status:** first attempt committed as `b2995de0` (review: RETURN, `tasks/R3_GATE_ACCENT_REVIEW.md`); fix round 1 is uncommitted in the worktree (PM commits), see `## Fix round 1 report`. Changed in the first attempt: `src/image_correction/generation_keyword_gate.py`, new `tests/unit/test_generation_keyword_gate_accent.py`, `docs/generation-pipeline.md`, `tasks/R3_VOCAB_WIDEN_TASK.md`, this file.
 - **What was already done:** steps 1-4, mutants, cost measurement, scratch cleanup.
 - **What the next agent must do:** review the delta (gate predicate and the new test file); the PM decides on classes (b)/(c) and the `no`/`not` families as separate tasks and records the Q4 note in STATUS.
 - **What must not be repeated:** the mutant run (only the second, valid run counts); the cost measurement; re-deriving the `{no, not, ban, non}` set (pinned by the drift test).
+
+## Fix round 1 report (round 1 of 3; decisions 112, 130, 336, 385; R-239, R-261)
+
+Fixes the whole review list (`tasks/R3_GATE_ACCENT_REVIEW.md`) in one attempt. Not committed (the PM commits).
+
+### Findings
+
+| Finding | Fix | Evidence |
+|---|---|---|
+| F1 (P1, spelling validation too lax) | New `strict_vietnamese_syllable` in `auto_reference_negation.py` (exported; `vietnamese_syllable` unchanged): after NFKC, case folding and NFC every non-ASCII character is a Vietnamese letter (`ăâđêôơư` or one of the 60 vowel-with-one-tone letters), at most one character carries a tone, and the toneless shape matches. `_accent_exempt` uses it. Step 0 condition 2 now reads this way; the shipped predicate keeps three conditions (two dead ones were removed earlier, Steps item 2). | `bań bañ baǹ baṇ ḅan b́an noñ noń Ǹon bà́n bàñ báń` and the sentence forms are refused (parametrized rows); set test below |
+| F1 sweep, caller `_vietnamese_clause` in `auto_reference_negation.py` | Clean, no change. A lax "Vietnamese clause" only switches the foreign-negator test to exact words, but then every token of that clause must be in `POSITIVE_WORDS`, so a stray-mark token still returns unproven; in a non-Vietnamese clause any non-ASCII token returns unproven. Probe: the 10 reviewer spellings, alone and with `nicht`: `clause_negation_proven` is False for all. | probe; test `test_the_clause_proof_does_not_trust_a_stray_tone_mark` (4 rows) |
+| F1 sweep, caller in `generation_keyword_gate.py` (`_word_cue`, foreign and Vietnamese plain cues) | **Real hole, same class, fixed.** `not vietnamese_syllable(folded)` let a real foreign negator with a stray tone mark escape (`siñ`, `nè́`, `ńie`, `ṣem`). Probe over every ASCII word of `_FOREIGN_PLAIN` with 1-2 tone marks inserted: 5965 lax-only spellings checked, 5965 admitted before, 0 after; 18 foreign negators were reachable (`ga geen kein mai nao ne nee nein nem ni nie niet noch non nooit rien sem sin`). Now `strict_vietnamese_syllable`; a real marked syllable (one tone on a vowel) is matched exactly as before. | 4 tests `test_a_foreign_negator_with_a_stray_tone_mark_still_refuses`; mutant M5 |
+| F2 (P2, test oracle shared the defect) | The test file holds an explicit letter table (`_TONED_ROWS`: 12 vowel rows x 5 tones, plus `ăâđêôơư`). P3 asserts `_inventory_spelling` from that table. The refusal test gets the reviewer's spellings (as `\N{...}` escapes) and the sentence forms, and also asserts a cue span. New enumeration test: every 1- and 2-mark insertion (15 combining marks, every gap) into `ban`/`non`; the admitted set must equal the explicit 34 spellings (17 per skeleton), in NFC and NFD. New unit test pins the predicate to the table and shows the lax reading still accepts `bañ`. | accent file: 101 tests |
+| F3 (P3, docs) | `_accent_exempt` docstring states the strict rule; `docs/generation-pipeline.md:133` names the exact boundary (a tone mark on a consonant, a second tone mark, look-alike letters and other marks refuse); the Handoff status above shows commit `b2995de0`. The gate module docstring (lines 70-75) is accurate as written. | read back |
+| F4 (P3, drift guard cap) | The 6-letter filter is now `_LONGEST_SYLLABLE = 8` with a comment (the longest string the syllable shape matches: `ngh` + three vowels + `ng`); the enumeration stays small. The shared set is still `{no, not, ban, non}`. | drift test passes |
+
+### Checks (each once on the final bytes)
+
+- Gate test files through the limiter (`-n 2`, `-o pythonpath=<worktree>/src`): accent + `test_generation_keyword_gate.py` + `test_generation_number_sense.py`: **1083 passed** (1054 + 29 new). Delta check for the changed caller (keyword_scripts, negation_ledger, retrieval_attacks, retrieval, index_heads, name_*, auto_reference_negation, auto_reference_keywords, retrieval_config): 1282 passed. Accent properties with `--hypothesis-profile=explore`: 2 passed.
+- Mutants on a scratch copy, focused tests accent + gate; the unmutated copy passed (871 passed). All 7 killed:
+
+  | Mutant | Result |
+  |---|---|
+  | M1 inventory check always true | killed |
+  | M2 tone-count check dropped | killed |
+  | M3 tone-count limit 2 instead of 1 | killed |
+  | M4 shape check dropped from the strict predicate | killed |
+  | M5 foreign-cue caller back on the lax predicate | killed |
+  | M6 o-horn removed from the tone-bearing vowels (`nờn` refused) | killed |
+  | M7 `_accent_exempt` on the lax predicate | killed |
+
+- `ruff format --check`: `3 files already formatted`; `ruff check`: `All checks passed!`; `flake8` 7.3.0: no output (the three changed files). `mypy --platform win32` and `--platform linux`, repository config only, no test paths: `Success: no issues found in 320 source files` (both).
+- Cost count, rerun on the same 122 lines (counts only; the source at `03dbe611`, `b2995de0`, now): refused lines 53 -> 46 -> **46**; class-(a) cue tokens (`bàn bạn nón bán bản bẩn nôn`) 13 -> 0 -> **0**; synthetic Vietnamese phrases refused 45/45 -> 0/45 -> **0/45**; synthetic negation phrases refused 30/30 -> 30/30 -> **30/30**. The first attempt's synthetic corpus was deleted, so the 45 + 30 phrases were rewritten in the scratch probe (same sizes, not the same strings); the 122-line counts read the user's files read-only and keep no text. The strict predicate changes no count on the real lines.
+- `not_run`: full suite (worktree rule; Ubuntu CI is canonical), Windows/Ubuntu CI dispatch, Gemini pass (later, decision 243).
+
+### Configuration audit (delta)
+
+| Value | Class | Note |
+|---|---|---|
+| `_TONE_BEARING_VOWELS`, `_TONED_VOWELS`, `_VIETNAMESE_NON_ASCII` (new, `auto_reference_negation.py`) | artifact-bound (the closed Vietnamese letter inventory, not a deployment choice) | pinned by the explicit table in the tests (60 toned letters, 34 admitted spellings) |
+| `_ACCENT_EXEMPT_SKELETONS`, cue tables | safety-bound, unchanged | |
+| `_LONGEST_SYLLABLE = 8` (test file) | test-only | |
+
+No configurable value, schema, profile, model, path, device or lifecycle setting is touched; no `defect` literal.
+
+### Residuals and notes
+
+- Still accepted (Q6): `bàn plastic` (a real marked syllable) passes the liftable-cue gate. The strict rule closes arbitrary diacritics, not real Vietnamese spellings. The tone/final-consonant orthography (stops `c ch p t` take only two tones) is not enforced; `ban` and `non` end in `n`, so it cannot matter for the exempt skeletons.
+- Evidence-hash scope: the caller change in `_word_cue` makes the status stricter for foreign negators with stray tone marks (fail closed); no hash covers the gate source.
+- Scratch under `.tmp/gate-fix/` deleted at handoff.

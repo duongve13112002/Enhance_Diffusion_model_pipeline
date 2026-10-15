@@ -88,7 +88,7 @@ from image_correction.auto_reference_negation import (
     ACCENTED_NEGATORS,
     FOREIGN_NEGATORS,
     VIETNAMESE_EXCLUSIONS,
-    vietnamese_syllable,
+    strict_vietnamese_syllable,
 )
 from image_correction.auto_reference_safety import skeleton_tokens
 from image_correction.editor_contracts import MAX_REFERENCE_SUBJECT
@@ -801,16 +801,17 @@ def _accent_exempt(token: _Token) -> bool:
     """Whether ``token`` is a marked Vietnamese syllable that escapes the English skeleton cues.
 
     An allowlist: every condition must hold, else the token is read on its skeleton as before.
-    ``vietnamese_syllable`` matches Latin letters only, so a look-alike letter of another
-    script never qualifies. The Vietnamese cue tables and the unprovable-letter check are
-    applied by ``_word_cue`` whatever this returns.
+    ``strict_vietnamese_syllable`` admits only Vietnamese letters with at most one tone mark,
+    on a vowel, so a look-alike letter of another script, a tone mark on a consonant and
+    stacked tone marks never qualify. The Vietnamese cue tables and the unprovable-letter
+    check are applied by ``_word_cue`` whatever this returns.
     """
 
     folded = token.folded
     return (
         not folded.isascii()
         and token.skeleton in _ACCENT_EXEMPT_SKELETONS
-        and vietnamese_syllable(folded)
+        and strict_vietnamese_syllable(folded)
     )
 
 
@@ -838,8 +839,9 @@ def _word_cue(token: _Token) -> tuple[str, bool] | None:
     elif folded.isascii():
         if folded in _FOREIGN_PLAIN:
             named.append(folded not in _FOREIGN_NEVER_LIFTED)
-    elif not vietnamese_syllable(folded) and skeleton in _FOREIGN_PLAIN:
-        # A marked Vietnamese syllable is matched exactly ("chó" is not "chớ").
+    elif not strict_vietnamese_syllable(folded) and skeleton in _FOREIGN_PLAIN:
+        # A marked Vietnamese syllable is matched exactly ("chó" is not "chớ"); a tone mark
+        # on a consonant or a second tone mark ("siñ", "nè́") is no Vietnamese syllable.
         named.append(skeleton not in _FOREIGN_NEVER_LIFTED)
     return (NEGATION_CUE, all(named)) if named else None
 
