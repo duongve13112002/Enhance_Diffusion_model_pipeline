@@ -1,6 +1,6 @@
 # R3-CONFIG-EFFECT-FOLLOWUP (decision 354; R-254, R-255; decisions 315, 337(1))
 
-Worktree `.tmp/worktrees/r3-config-followup`, branch `r3-config-followup-20261015`, base `a01c50ed`. State: **Step 0 approved by the PM (defaults Q1-Q5 accepted, pending user review); attempt 1 = Batches 1-3 (accepted, `388e2acf`); attempt 2 = Batch 4, built, awaiting two reviews, no commit (the PM commits).**
+Worktree `.tmp/worktrees/r3-config-followup`, branch `r3-config-followup-20261015`, base `a01c50ed`. State: **Step 0 approved by the PM (defaults Q1-Q5 accepted, pending user review); attempt 1 = Batches 1-3 (accepted, `388e2acf`); attempt 2 = Batch 4 (accepted, `777dd4ab`; Opus ACCEPT with four P3, Gemini READY); cleanup round F1-F4 plus docs once for Batches 1-4 in progress, no commit (the PM commits).**
 
 ## Attempt 1 working notes (Batches 1-3)
 
@@ -116,22 +116,22 @@ Result (attempt 2, built; awaiting two reviews). Ratchet: known-defect EXEMPTION
 | Row | Outcome | Decision / category | Refusal or effect test |
 |---|---|---|---|
 | `PolicySettings`, `contracts.CorrectionPolicy` `reference_asset_paste`, `generated_region_reinsert` | `StrictBool = False`, after-validator `refuse_pixel_integrity_bypass` refuses true; `validation-gate` | Section 10, `safety-bound` | `test_config_effect_gates` pixel test, `test_contracts` |
-| `OpenAIImages.model_license_acknowledgement` | Pin removed: unstripped `StrictStr \| None`, exact match with the artifact-bound `OPENAI_IMAGES_RESTRICTED_LICENSES`; `validation-gate` | 13a, R-167 | `test_the_openai_images_binding_gates_the_model_license` (9B base), `test_h200_profile` |
+| `OpenAIImages.model_license_acknowledgement` | Pin removed: unstripped `StrictStr \| None`, exact match with the artifact-bound `OPENAI_IMAGES_RESTRICTED_LICENSES`; `validation-gate` | 13a, R-167 | `test_the_openai_images_binding_gates_the_model_license` (9B base), `test_the_license_gate_refuses_near_spellings` (cleanup F2), `test_h200_profile` |
 | `ClaudeSettings.approved_model_ids` | `validation-gate` (`coherent_profile`) | 316(3) | existing refusal test, named |
 | `ClaudeEscalationBudget.max_calls_per_key_per_day` | `validation-gate` (`job_fits_day`) | 296a, 312c | `test_per_key_day_ceiling_is_required_and_bounds_the_share` |
-| `ClaudeEscalation.model_id` | Wired: `ClaudeEscalationController.model_id` reads it; equality kept | 316(3), Q5 | `test_the_controller_names_the_escalation_model_id` |
+| `ClaudeEscalation.model_id` | Wired: `ClaudeEscalationController.model_id` reads it; the controller refuses a value that differs from `claude.model_id` (cleanup F1) | 316(3), Q5 | `test_the_controller_refuses_a_split_escalation_model_id` |
 | `GenerationPipeline.host_class`, `Generator.host_scope` | `validation-gate` (`generation_registry` validator) | 280, 313(d) | `test_generation_registry` Vast test |
 | `VisionSettings.protocol`, `provider` | `schema-pinned` + client guard `qwen_client.VISION_WIRE` | 315, Q1 (`protocol-bound`) | `test_the_vision_transport_refuses_another_wire` |
 | `OpenAIImages.backend_extension_policy` | `schema-pinned` + guard `OPENAI_IMAGES_EXTENSION_POLICY` | 315, Q1 | `test_openai_images_refuses_another_backend_extension_policy` |
 | `SegmentationSettings.backend` | `schema-pinned` + guard `sam3_adapter.SAM3_BACKEND` | Section 10, Q1 | `test_the_sam3_adapter_refuses_another_backend` |
 | `server_workers` (ManagedServiceApi, VisionService, DinoApi, CorrectionService) | Removed; `safety-bound` `owned_service_events.LISTENER_SERVER_WORKERS = 1` | Q2 (in-process queues, leases, ledgers) | `test_a_removed_safety_pin_is_refused_by_name`, `test_correction_production` workers assert, listener digest golden |
-| `local_files_only`, `offline_only_startup` (Segmentation, LocalEditor) | Removed; `safety-bound` `config.OFFLINE_ARTIFACT_LOADING` | Q2, section 6 | same parametrized test, `test_r3_precision_fix1` |
+| `local_files_only`, `offline_only_startup` (Segmentation, LocalEditor) | Removed; `safety-bound`: loaders hard-wire `local_files_only=True` (`sam3_adapter.py:74,102,155`, `editor_safetensors.py:530,934`, `local_editor.py:532`, `qwen21_component_mapping.py:356`); `config.OFFLINE_ARTIFACT_LOADING` is the digest/CLI record (`managed_service_server.py:644`, `cli.py:944`) | Q2, section 6 | same parametrized test, `test_r3_precision_fix1` |
 | `CorrectionCloudBudget.retry_ambiguous_outcomes` | Removed; coordinator constant `False` | Q2 (never re-send an ambiguous paid call) | same parametrized test, `test_candidate_coordinator` |
 | `CorrectionStore.recovery_policy` | Removed; restart recovery fails closed | Q2 (never auto-resume) | same parametrized test |
 
 Deferred: `KnowledgeApi`/`ManagedEmbeddingApi` `server_workers`, `Retrieval.backend_extension_policy` (Batch 6); `transport_retries` ×4, `guidance_mode`, `weellm_cache_to_ram` (Batch 5).
 
-Digest effects: `generation_listener_digest` re-emits the constants, so listener bytes do not change (golden test). `runtime_config_sha256` (nine `test_auto_reference_off_golden` pins re-pinned), `edit_evidence_projection` and `runtime_settings_identity_payload` lose the removed keys, so reviewed authorizations and evidence bound to the old digests need re-binding.
+Digest effects: `generation_listener_digest` re-emits the constants, so listener bytes do not change (golden test). `runtime_config_sha256` (nine `test_auto_reference_off_golden` pins re-pinned), `edit_evidence_projection`, `runtime_settings_identity_payload`, `vlm_selection.connection_payload`/`connection_sha256` (`vlm_selection.py:295-298,418`; `validate_role_call_identity` at `:430` refuses a connection captured before Batch 4) and the WP8 planning digest `wp8_evaluation.planning_identity` (`wp8_evaluation.py:1018-1037`, over the `vision` and `segmentation` dumps) lose the removed keys, so reviewed authorizations and evidence bound to the old digests need re-binding. Each effect fails closed: every removed key had one value, so no other configuration can compare equal. The served reports under the main checkout's `runs/r3-gpu/` still carry `local_files_only`/`offline_only_startup` and are refused by `validate_served_report` (`images_edit_served_evidence.py:887`, `:816` in B3 mode); they already carried Batch 1-3 keys, so that break predates Batch 4.
 
 Files touched (75): `src/image_correction/` `candidate_coordinator`, `claude_escalation`, `cli`, `config`, `contracts`, `correction_production`, `correction_runtime`, `dino_server`, `external_openai_services`, `managed_service_server`, `owned_service_events`, `qwen_client`, `sam3_adapter`, `sam3_artifacts`, `sam3_parity`, `vlm_gateway`; 36 profiles under `configs/` (removed keys only) plus `configs/README.md`; `contracts/DATA_MODEL.md`; `docs/note/` N067, N068, R3-config-effect-findings, README; tests: `config_factories`, `support/config_effect_allowlist`, `test_auto_reference_off_golden`, `test_b3_tls_qualifier`, `test_claude_escalation`, `test_config`, `test_config_effect_gates`, `test_contracts`, `test_correction_production`, `test_dino_service`, `test_external_openai_services`, `test_gemini_counted_retries`, `test_generation_registry`, `test_image_generation_followup`, `test_managed_service_server`, `test_r3_precision_fix1`, `test_wp12_service_boundary`, `test_wp12_service_profiles`; this file. No `knowledge.*`/retrieval block and no `model_runtime.py` edit.
 
@@ -152,7 +152,18 @@ Checks (Batch 4; each through `test_slot.py`, own basetemp under `.tmp/r3cf4/`):
 | `count_verification.sam.concept_copy_max_distance` (wired guard; not a new limit) | Absent (`null`) in every committed profile | None: the guard runs only with `concept_timeout_seconds`, which no committed profile sets |
 | `transport_retries` ×4 (Q3), `weellm_cache_to_ram` (Q4), `allow_warm_pool` | `0` / `false` / `false` everywhere | None: the values allow no retry, no RAM cache and no warm pool, as today |
 
-Next: two reviews of Batch 4; Batch 5 only after the user answers the Q5 list; Batch 6 after the `r3-kb-import` merge.
+### Cleanup round (P3 from the Batch 4 reviews; built, no git writes)
+
+- Gemini review copied byte-identical to `tasks/R3_CONFIG_EFFECT_FOLLOWUP_B4_REVIEW_GEMINI.md` (`cmp`).
+- F1: `ClaudeEscalationController.__init__` raises `ClaudeSetupError` when `claude.escalation.model_id != claude.model_id` (checked on the client's current settings); test renamed `test_the_controller_refuses_a_split_escalation_model_id` (equal ids construct, a swapped split is refused).
+- F2: `test_the_license_gate_refuses_near_spellings` (10 cases: trailing/leading space, newline, NBSP, zero-width space, BOM, en dash, fullwidth `f`, Cyrillic `es`, upper case; non-ASCII built with `chr()`).
+- F3 (smaller change: wording, loaders unchanged): `OFFLINE_ARTIFACT_LOADING` is the digest/CLI record (`managed_service_server.py:644`, `cli.py:944`); loaders hard-wire `local_files_only=True` (`sam3_adapter.py:74,102,155`, `editor_safetensors.py:530,934`, `local_editor.py:532`, `qwen21_component_mapping.py:356`). Fixed in `config.py` comments, `configs/README.md`, N067 2.2/8.4 and the Batch 4 table.
+- F4: digest-effects paragraph above now lists VLM `connection_sha256`, the WP8 planning digest and the `runs/r3-gpu` served reports.
+- Docs once for Batches 1-4: `implementation-notes.md` (new entry), `tasks/REQUIREMENTS.md` R-235/R-254 status wording, findings note status, notes index; `configs/README.md`, N067-N069, R3-auto-add and `contracts/DATA_MODEL.md` checked by grep for every removed key (already current).
+- Checks (limiter, own basetemps): detector trio + `test_claude_escalation` + `test_h200_profile`: 327 passed; after the Ruff fix, `test_claude_escalation` + `test_config_effect_gates`: 181 passed. `test_claude_count_route` (controller caller): 6 failed, 32 passed, and the same 6 fail on a HEAD export (`--preflight-profile` required; pre-existing). Ruff check + format on 4 changed Python files: pass (after RUF043/RUF001/E501 fixes); mypy 298 files: pass. Mutants (scratch, baseline 15 passed): C1 F1 check removed, C2 F2 stripped compare, C3 F3 digest record flipped: 3/3 killed. F4 is docs only: no mutant.
+- `not_run`: full suite (worktree rule), CI, GPU/live services.
+
+Next: Batch 5 only after the user answers the Q5 list; Batch 6 after R3-CONCEPT-RETRIEVAL lands.
 
 ## Step 0
 

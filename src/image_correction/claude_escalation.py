@@ -55,6 +55,10 @@ class ClaudeEscalationController:
             raise TypeError("Claude escalation needs a stage client and its call ledger")
         if allow_cloud is not True or not client.settings.escalation.enabled:
             raise ClaudeSetupError("Claude escalation requires allow_cloud and an enabled profile")
+        # The client sends claude.model_id, so a split label would misname the billed model
+        # (316(3)); refuse it even if the settings were swapped after validation.
+        if client.settings.escalation.model_id != client.settings.model_id:
+            raise ClaudeSetupError("Claude escalation model_id must equal claude.model_id")
         self._client = client
         self._ledger = ledger
         self._settings = client.settings.escalation
@@ -68,7 +72,7 @@ class ClaudeEscalationController:
 
     @property
     def model_id(self) -> str:
-        # The escalation's own model (316(3) keeps it equal to the client's while enabled).
+        # The escalation's own model; __init__ refuses one that differs from the client's.
         return self._settings.model_id
 
     @property

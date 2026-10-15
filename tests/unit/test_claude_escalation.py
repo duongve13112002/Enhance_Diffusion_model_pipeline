@@ -1120,10 +1120,10 @@ async def test_expired_deadline_aborts_before_reserve_and_secret(tmp_path: Path)
     assert store.escalation_counts()["in_flight"] == 0
 
 
-def test_the_controller_names_the_escalation_model_id(tmp_path: Path) -> None:
+def test_the_controller_refuses_a_split_escalation_model_id(tmp_path: Path) -> None:
     # Test-only: the stage client revalidates its settings (316(3) equality), so the diverged
-    # copy is assigned after construction; the controller must report
-    # claude.escalation.model_id, not claude.model_id.
+    # copy is assigned after construction; the controller must refuse it rather than label
+    # calls billed to claude.model_id with claude.escalation.model_id.
     configured = escalation_settings()
     diverged = configured.model_copy(
         update={
@@ -1133,9 +1133,12 @@ def test_the_controller_names_the_escalation_model_id(tmp_path: Path) -> None:
         }
     )
     transport, store, _ = client(tmp_path, configured=configured, fake=ScriptedClaude())
+    assert ClaudeEscalationController(transport, store, allow_cloud=True).model_id == (
+        configured.escalation.model_id
+    )
     transport.settings = diverged
-    controller = ClaudeEscalationController(transport, store, allow_cloud=True)
-    assert controller.model_id == "claude-escalation-only" != configured.model_id
+    with pytest.raises(ClaudeSetupError, match=r"escalation model_id must equal claude\.model_id"):
+        ClaudeEscalationController(transport, store, allow_cloud=True)
 
 
 @pytest.mark.asyncio

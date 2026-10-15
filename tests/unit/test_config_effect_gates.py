@@ -271,6 +271,44 @@ def test_the_openai_images_binding_gates_the_model_license(project_root: Path) -
     )
 
 
+@pytest.mark.parametrize(
+    "spelling",
+    [
+        "flux-non-commercial-license ",
+        " flux-non-commercial-license",
+        "flux-non-commercial-license\n",
+        # Non-ASCII spellings are built with chr() so the source stays ASCII (Ruff RUF001).
+        "flux-non-commercial-license" + chr(0x00A0),
+        chr(0x200B) + "flux-non-commercial-license",
+        "flux-non-commercial-license" + chr(0xFEFF),
+        "flux" + chr(0x2013) + "non-commercial-license",
+        chr(0xFF46) + "lux-non-commercial-license",
+        "flux-non-" + chr(0x0441) + "ommercial-license",
+        "FLUX-non-commercial-license",
+    ],
+    ids=[
+        "trailing-space",
+        "leading-space",
+        "trailing-newline",
+        "nbsp",
+        "zero-width-space",
+        "bom",
+        "en-dash",
+        "fullwidth-f",
+        "cyrillic-es",
+        "upper-case",
+    ],
+)
+def test_the_license_gate_refuses_near_spellings(project_root: Path, spelling: str) -> None:
+    # validate_endpoint_and_bounds compares model_license_acknowledgement unstripped and
+    # unnormalized, so whitespace, invisible and look-alike spellings never acknowledge it.
+    base = _section(project_root, KLEIN_9B, "editor.openai_images").model_dump(mode="python")
+    drifted = base | {"model_license_acknowledgement": spelling}
+    with pytest.raises(ValidationError, match="license acknowledgement") as refusal:
+        OpenAIImagesEditorSettings.model_validate(drifted)
+    assert "OpenAIImagesEditorSettings" in str(refusal.value)
+
+
 @pytest.mark.parametrize("owner", [PolicySettings, CorrectionPolicy])
 def test_the_policy_refuses_pixel_integrity_bypass(owner: type[BaseModel]) -> None:
     # Section 10: refuse_pixel_integrity_bypass refuses reference_asset_paste and

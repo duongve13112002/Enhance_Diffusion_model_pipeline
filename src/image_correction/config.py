@@ -151,8 +151,11 @@ MAX_QWEN_GPU_DEVICES = 16
 # Vision keys added after profiles were written (R2 WP12-A2); absent means null. The warm
 # footprint is null unless the execution warm pool is on, and then it is required.
 _OPTIONAL_VISION_KEYS = frozenset({"weight_quantization", "warm_footprint"})
-# Safety-bound (section 6): managed SAM 3 and editor artifacts load only from verified local
-# files, offline at startup. Evidence that bound the former profile keys records these values.
+# Safety-bound (section 6): the digest/CLI record of offline loading, read by
+# generation_listener_digest and the SAM 3 bootstrap in cli. Evidence that bound the former
+# profile keys records these values. The loaders do not read it: each hard-wires
+# local_files_only=True (sam3_adapter, editor_safetensors, local_editor,
+# qwen21_component_mapping).
 OFFLINE_ARTIFACT_LOADING: Mapping[str, bool] = MappingProxyType(
     {"local_files_only": True, "offline_only_startup": True}
 )
@@ -1550,8 +1553,8 @@ class VisionSettings(FrozenConfigModel):
 
 class SegmentationSettings(FrozenConfigModel):
     # R-255: every field is declared by the profile (``require_explicit_profile``); external
-    # routes declare local fields null. Offline loading is safety-bound, not a profile key
-    # (OFFLINE_ARTIFACT_LOADING).
+    # routes declare local fields null. Offline loading is safety-bound, not a profile key: the
+    # adapter hard-wires local_files_only=True; OFFLINE_ARTIFACT_LOADING records it for digests.
     backend: Literal["transformers_sam3"]
     deployment_mode: Literal["managed_local", "external"]
     base_url: str
