@@ -92,13 +92,15 @@ from image_correction.generation_pipeline import (
     GenerationSubmission,
     StageFailureError,
 )
+from image_correction.generation_registry import ASPECT_RATIO_PATTERN, SIZE_PATTERN
 from image_correction.gpu_preflight import RunBinding, add_preflight_argument, enforce_preflight
 from image_correction.method_comparison import method_labels
 from image_correction.outbound_tls import OutboundTlsError
 from image_correction.paths import ProjectPathError, ProjectPaths
 from image_correction.planner_attribution import summarize_attributions
 
-PLAN_SCHEMA: Final = "r3-e2e-generation-plan/1"
+# /2 adds each case's output geometry (``generation-jobs/2``); a /1 plan is refused by name.
+PLAN_SCHEMA: Final = "r3-e2e-generation-plan/2"
 # Decision 305 F4: the edit flow (an edit prompt on a source image per case), same evidence.
 EDIT_PLAN_SCHEMA: Final = "r3-e2e-edit-plan/1"
 # Single local operator, as in ``generation-run``: the job store scopes by actor.
@@ -129,7 +131,13 @@ _PLAN_KEYS: Final = frozenset(
         "cases",
     }
 )
-_CASE_KEYS: Final = frozenset({"case_id", "prompt", "n", "generator_id", "seed", "allow_cloud"})
+_CASE_KEYS: Final = frozenset(
+    {"case_id", "prompt", "n", "generator_id", "seed", "allow_cloud", "aspect_ratio", "size"}
+)
+# Protocol-bound: the request grammar; the generator's profile table and bounds decide at
+# submit whether a value is served.
+_ASPECT_RATIO: Final = re.compile(ASPECT_RATIO_PATTERN, re.ASCII)
+_SIZE: Final = re.compile(SIZE_PATTERN, re.ASCII)
 # An edit plan has no hosted-image budget (it never permits a cloud edit) and states the
 # request fields every case sends.
 _EDIT_PLAN_KEYS: Final = (_PLAN_KEYS - {"gemini_success_budget"}) | {
@@ -185,6 +193,9 @@ class CaseSpec:
     generator_id: str | None
     seed: int | None
     allow_cloud: bool | None
+    # At most one; both null take the generator's profile default geometry.
+    aspect_ratio: str | None
+    size: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -355,6 +366,15 @@ def _parse_case(raw: object) -> CaseSpec:
     if allow_cloud and count is None:
         # The budget guard needs the worst case, so a cloud-capable case names its n.
         raise E2EError("plan_cloud_case_needs_n")
+    aspect_ratio, size = raw["aspect_ratio"], raw["size"]
+    if aspect_ratio is not None and (
+        type(aspect_ratio) is not str or _ASPECT_RATIO.fullmatch(aspect_ratio) is None
+    ):
+        raise E2EError("plan_aspect_ratio_invalid")
+    if size is not None and (type(size) is not str or _SIZE.fullmatch(size) is None):
+        raise E2EError("plan_size_invalid")
+    if aspect_ratio is not None and size is not None:
+        raise E2EError("plan_geometry_conflict")
     return CaseSpec(
         case_id=case_id,
         prompt=prompt,
@@ -362,6 +382,8 @@ def _parse_case(raw: object) -> CaseSpec:
         generator_id=_optional_text(raw["generator_id"], "plan_generator_id_invalid"),
         seed=seed_value,
         allow_cloud=allow_cloud,
+        aspect_ratio=aspect_ratio,
+        size=size,
     )
 
 
@@ -966,6 +988,8 @@ async def _run_case(
                 generator_id=case.generator_id,
                 seed=case.seed,
                 allow_cloud=case.allow_cloud,
+                aspect_ratio=case.aspect_ratio,
+                size=case.size,
             ),
         )
     except GenerationPipelineError as error:
@@ -1461,6 +1485,8 @@ def _case_document(case: CaseSpec | EditCaseSpec) -> dict[str, Any]:
         "generator_id": case.generator_id,
         "seed": case.seed,
         "allow_cloud": case.allow_cloud,
+        "aspect_ratio": case.aspect_ratio,
+        "size": case.size,
     }
 
 

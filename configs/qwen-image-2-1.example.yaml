@@ -662,6 +662,21 @@ generation_pipeline:
         measured_binding_sha256: null
         parallel_calls: 1
         seconds_per_call: null
+      # R3-REQUEST-V2 (Q3, PM decision pending user review): the aspect ratios a request may
+      # name and the exact size each is served as (geometry multiple 32), inside client.request
+      # bounds and, while the batch is measured, not above request.size in pixels;
+      # default_aspect_ratio serves a request that names neither aspect_ratio nor size. Keys
+      # are quoted (YAML 1.1 reads 1:1 as a number).
+      output_geometry:
+        default_aspect_ratio: "1:1"
+        aspect_sizes:
+          "1:1": 1024x1024
+          "4:3": 1024x768
+          "3:4": 768x1024
+          "3:2": 960x640
+          "2:3": 640x960
+          "16:9": 1024x576
+          "9:16": 576x1024
       # R-245: the generator's own tokenizer measures the prompt budget (no byte estimate).
       prompt_budget:
         rule: qwen_image21_raw

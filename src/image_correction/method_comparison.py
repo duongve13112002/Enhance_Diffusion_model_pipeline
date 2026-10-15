@@ -59,8 +59,10 @@ SPEC_SCHEMA: Final = "method-comparison-spec/1"
 LABELS_SCHEMA: Final = "method-comparison-labels/1"
 REPORT_SCHEMA: Final = "method-comparison-report/1"
 # Protocol-bound: the R3-E2E driver's plan schemas (``run_generation_e2e.PLAN_SCHEMA`` and
-# ``EDIT_PLAN_SCHEMA``, the edit flow).
-E2E_PLAN_SCHEMA: Final = "r3-e2e-generation-plan/1"
+# ``EDIT_PLAN_SCHEMA``, the edit flow). A /1 plan is earlier run evidence: its cases have no
+# geometry keys and took the profile default, as a /2 case with both null does.
+E2E_PLAN_SCHEMA: Final = "r3-e2e-generation-plan/2"
+E2E_PLAN_SCHEMA_V1: Final = "r3-e2e-generation-plan/1"
 E2E_EDIT_PLAN_SCHEMA: Final = "r3-e2e-edit-plan/1"
 # Protocol-bound parser limits: a document above these is not one this module reads.
 MAX_SPEC_BYTES: Final = 1_048_576
@@ -298,7 +300,8 @@ JOB_CLASSES: Final[tuple[JobClass, ...]] = (
     "unmeasured",
 )
 _SHA256_PATTERN: Final = r"^[0-9a-f]{64}$"
-_CASE_KEYS: Final = frozenset({"case_id", "prompt", "n", "generator_id", "seed", "allow_cloud"})
+_CASE_KEYS_V1: Final = frozenset({"case_id", "prompt", "n", "generator_id", "seed", "allow_cloud"})
+_CASE_KEYS: Final = _CASE_KEYS_V1 | {"aspect_ratio", "size"}
 _EDIT_CASE_KEYS: Final = frozenset({"case_id", "prompt", "source_image", "source_sha256"})
 
 
@@ -355,6 +358,8 @@ class CaseIdentity:
     seed: int | None
     allow_cloud: bool
     edit: str | None = None
+    aspect_ratio: str | None = None
+    size: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -484,9 +489,9 @@ def _environment(document: object) -> tuple[str, tuple[str, ...] | None, MethodK
     return runtime_sha, None if gpu is None else tuple(gpu), labels
 
 
-def _case(value: object) -> CaseIdentity:
+def _case(value: object, keys: frozenset[str]) -> CaseIdentity:
     case = _mapping(value, "plan_invalid")
-    if set(case) != _CASE_KEYS:
+    if set(case) != keys:
         raise ComparisonError("plan_invalid")
     case_id, prompt = case["case_id"], case["prompt"]
     n, generator_id, seed, allow_cloud = (
@@ -495,6 +500,7 @@ def _case(value: object) -> CaseIdentity:
         case["seed"],
         case["allow_cloud"],
     )
+    aspect_ratio, size = case.get("aspect_ratio"), case.get("size")
     if (
         not isinstance(case_id, str)
         or not isinstance(prompt, str)
@@ -502,6 +508,8 @@ def _case(value: object) -> CaseIdentity:
         or not (generator_id is None or isinstance(generator_id, str))
         or not (seed is None or type(seed) is int)
         or type(allow_cloud) is not bool
+        or not (aspect_ratio is None or isinstance(aspect_ratio, str))
+        or not (size is None or isinstance(size, str))
     ):
         raise ComparisonError("plan_invalid")
     return CaseIdentity(
@@ -511,6 +519,8 @@ def _case(value: object) -> CaseIdentity:
         generator_id=generator_id,
         seed=seed,
         allow_cloud=allow_cloud,
+        aspect_ratio=aspect_ratio,
+        size=size,
     )
 
 
@@ -552,7 +562,7 @@ def _plan(document: object) -> tuple[str, str, float, tuple[CaseIdentity, ...]]:
     plan_sha = _digest(outer.get("plan_sha256"), "plan_invalid")
     plan = _mapping(outer.get("plan"), "plan_invalid")
     schema = plan.get("schema")
-    if schema not in {E2E_PLAN_SCHEMA, E2E_EDIT_PLAN_SCHEMA}:
+    if schema not in {E2E_PLAN_SCHEMA, E2E_PLAN_SCHEMA_V1, E2E_EDIT_PLAN_SCHEMA}:
         raise ComparisonError("plan_invalid")
     output_root = plan.get("output_root")
     deadline = plan.get("job_deadline_seconds")
@@ -571,7 +581,8 @@ def _plan(document: object) -> tuple[str, str, float, tuple[CaseIdentity, ...]]:
         request = _edit_request(plan)
         identities = tuple(_edit_case(item, request) for item in cases)
     else:
-        identities = tuple(_case(item) for item in cases)
+        keys = _CASE_KEYS if schema == E2E_PLAN_SCHEMA else _CASE_KEYS_V1
+        identities = tuple(_case(item, keys) for item in cases)
     if len({item.case_id for item in identities}) != len(identities):
         raise ComparisonError("plan_invalid")
     return plan_sha, output_root, float(deadline), identities
@@ -844,7 +855,8 @@ def _false_pass(jobs: Sequence[JobRow], labelled: bool) -> dict[str, Any]:
 
 
 def _prompt_set_sha256(cases: Iterable[CaseIdentity]) -> str:
-    # An edit case appends its ``edit`` digest; a generation case keeps its earlier digest.
+    # An edit case appends its ``edit`` digest and a case with a requested geometry appends
+    # it; a profile-default generation case keeps its earlier (/1) digest.
     canonical = json.dumps(
         [
             [
@@ -855,6 +867,11 @@ def _prompt_set_sha256(cases: Iterable[CaseIdentity]) -> str:
                 item.seed,
                 item.allow_cloud,
                 *(() if item.edit is None else (item.edit,)),
+                *(
+                    ()
+                    if item.aspect_ratio is None and item.size is None
+                    else ([item.aspect_ratio, item.size],)
+                ),
             ]
             for item in cases
         ],

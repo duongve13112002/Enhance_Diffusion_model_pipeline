@@ -54,11 +54,12 @@ RUN_DIR = "runs/e2e-test/live-1"
 
 def _identity(**updates: Any) -> dict[str, Any]:
     values: dict[str, Any] = {
-        "contract": "generation-jobs/1",
+        "contract": "generation-jobs/2",
         "service_id": "correction",
         "config_sha256": RUNTIME_SHA,
         "correction_mode": "after_generation",
         "correction_provider_profile_id": "profile-1",
+        "unsupported_fields": [],
     }
     values.update(updates)
     return values
@@ -139,6 +140,8 @@ def _prepare(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, profile: Any = Non
                 "generator_id": None,
                 "seed": None,
                 "allow_cloud": False,
+                "aspect_ratio": None,
+                "size": None,
             }
         ],
         poll_interval_seconds=0.05,
@@ -205,7 +208,7 @@ def test_http_mode_runs_through_the_real_routes_and_binds_the_evidence(
     assert mode["authenticated"] is False and mode["profile_digest_match"] is True
     assert mode["server_runtime_config_sha256"] == RUNTIME_SHA
     assert mode["local_runtime_config_sha256"] == RUNTIME_SHA
-    assert mode["service_id"] == "correction" and mode["contract"] == "generation-jobs/1"
+    assert mode["service_id"] == "correction" and mode["contract"] == "generation-jobs/2"
     assert mode["correction_mode"] == "after_generation"
     assert mode["correction_provider_profile_id"] == "profile-1"
     assert mode["client_config"] == CLIENT_CONFIG.as_posix()
@@ -276,7 +279,8 @@ def test_a_service_that_is_not_the_expected_one_is_refused_and_the_client_closed
 @pytest.mark.parametrize(
     "text",
     [
-        "contract: generation-jobs/1\n",
+        "contract: generation-jobs/2\n",
+        CLIENT_YAML.replace("generation-jobs/2", "generation-jobs/1"),
         "not: [valid\n",
         "- a list\n",
         CLIENT_YAML.replace("max_attempts: 3", "max_attempts: 9"),

@@ -47,10 +47,12 @@ from image_correction.generation_registry import (
     REMOVED_N_MAX_MESSAGE,
     DeadlineInfeasibleError,
     GenerationCall,
+    GeneratorSettings,
     RequestParserBoundError,
     batch_measurement_binding,
     check_deadline_feasible,
     plan_generation_calls,
+    size_exceeds_measured_capacity,
 )
 from image_correction.image_generation import GenerationError, normalize_generation
 from image_correction.image_generation_client import AsyncImageGenerationClient
@@ -59,6 +61,7 @@ from tests.config_factories import (
     generation_pipeline_payload,
     generator_batch_payload,
     generator_client,
+    generator_output_geometry_payload,
     generator_prompt_budget_payload,
 )
 
@@ -336,6 +339,7 @@ def test_vast_only_slot_is_enabled_only_on_a_vast_host() -> None:
         raw["generation_pipeline"]["generators"]["flux2-klein"]["prompt_budget"]
     )
     slot["batch"] = generator_batch_payload()
+    slot["output_geometry"] = generator_output_geometry_payload(slot["client"])
     slot["client"]["request"]["mode"] = "qualification"
     with pytest.raises(ValidationError, match="Vast-only"):
         pipeline_of(raw)
@@ -478,6 +482,109 @@ _MEASURED = {"status": "measured", "measurement_sha256": "a" * 64}
 
 def _measured(**fields: Any) -> dict[str, Any]:
     return {**_MEASURED, "measured_binding_sha256": _dev_binding(), **fields}
+
+
+COMMITTED_GENERATOR_PROFILES = (
+    "dev.yaml",
+    "linux-h200.yaml",
+    "evaluation/r3-gen-8gb.example.yaml",
+    "evaluation/r3-gen-8gb-correction.example.yaml",
+    "qwen-image-2-1.example.yaml",
+    "external-sglang-qwen-image-2-1.example.yaml",
+)
+
+
+@pytest.mark.parametrize("name", COMMITTED_GENERATOR_PROFILES)
+def test_committed_output_geometry_defaults_to_the_existing_request_size(name: str) -> None:
+    """R3-REQUEST-V2 B2: a request naming no geometry keeps today's size (342(7))."""
+
+    pipeline = pipeline_of(profile(name))
+    clients = 0
+    for generator in pipeline.generators.values():
+        if not isinstance(generator, GeneratorSettings) or generator.client is None:
+            continue
+        clients += 1
+        geometry = generator.output_geometry
+        assert geometry is not None and geometry.default_aspect_ratio == "1:1"
+        assert geometry.default_size() == generator.client.request.size
+        assert len(geometry.aspect_sizes) > 1
+    assert clients >= 1
+
+
+def test_output_geometry_is_required_exactly_with_a_defined_client() -> None:
+    raw = profile("dev.yaml")
+    raw["generation_pipeline"]["generators"]["flux2-klein"].pop("output_geometry")
+    with pytest.raises(ValidationError, match="output_geometry is required exactly"):
+        pipeline_of(raw)
+    raw = profile("dev.yaml")
+    generators = raw["generation_pipeline"]["generators"]
+    generators[TURBO]["output_geometry"] = copy.deepcopy(
+        generators["flux2-klein"]["output_geometry"]
+    )
+    with pytest.raises(ValidationError, match="output_geometry is required exactly"):
+        pipeline_of(raw)
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"aspect_sizes": {}}, "at least 1 item"),
+        ({"default_aspect_ratio": "5:4"}, "must be a key of aspect_sizes"),
+        ({"default_aspect_ratio": None}, "valid string"),
+        ({"aspect_sizes": {"1:1": "1024x1024", "4:3": "1024x1024"}}, "not exactly 4:3"),
+        ({"aspect_sizes": {"1:1": "1024x1024", "16:9": "1024x512"}}, "not exactly 16:9"),
+        ({"aspect_sizes": {"1:1": "1024x1024", "2:2": "1024x1024"}}, "not in lowest terms"),
+        # AC-20: not a multiple of the generator's 16; AC-23: above max_side / max_pixels.
+        ({"aspect_sizes": {"1:1": "1024x1024", "4:3": "1000x750"}}, "request bounds"),
+        ({"aspect_sizes": {"1:1": "1024x1024", "4:3": "2048x1536"}}, "request bounds"),
+        ({"aspect_sizes": {"1:1": "1536x1536"}}, "request bounds"),
+        ({"aspect_sizes": {"1:1": "32x32"}}, "request bounds"),
+        # AC-19: no zero, negative or malformed term reaches a generator.
+        ({"aspect_sizes": {"1:1": "0x0"}}, "should match pattern"),
+        ({"aspect_sizes": {"1:1": "-512x-512"}}, "should match pattern"),
+        ({"aspect_sizes": {"0:1": "1024x1024"}}, "should match pattern"),
+        ({"aspect_sizes": {"16/9": "1024x576"}}, "should match pattern"),
+        ({"aspect_sizes": {"1:1": "1024X1024"}}, "should match pattern"),
+        ({"aspect_sizes": {"1:1": "1024x1024 "}}, "should match pattern"),
+        ({"aspect_sizes": {"1:1": [1024, 1024]}}, "valid string"),
+        ({"surprise": 1}, "Extra inputs"),
+    ],
+)
+def test_an_output_geometry_outside_its_rules_is_refused_at_load(
+    change: dict[str, Any], message: str
+) -> None:
+    raw = profile("dev.yaml")
+    raw["generation_pipeline"]["generators"]["flux2-klein"]["output_geometry"].update(change)
+    with pytest.raises(ValidationError, match=message):
+        pipeline_of(raw)
+
+
+def test_an_output_geometry_entry_may_differ_from_the_profile_size_inside_the_bounds() -> None:
+    raw = profile("dev.yaml")
+    raw["generation_pipeline"]["generators"]["flux2-klein"]["output_geometry"] = {
+        "default_aspect_ratio": "16:9",
+        "aspect_sizes": {"16:9": "1536x864", "5:4": "1280x1024"},
+    }
+    geometry = pipeline_of(raw).generators["flux2-klein"].output_geometry  # type: ignore[union-attr]
+    assert geometry is not None and geometry.default_size() == "1536x864"
+
+
+def test_a_measured_batch_refuses_a_served_size_above_the_measured_pixels() -> None:
+    """The measured call time bounds only sizes up to the measured ``request.size``."""
+
+    raw = _with_batch(**_measured())
+    geometry = raw["generation_pipeline"]["generators"]["flux2-klein"]["output_geometry"]
+    geometry["aspect_sizes"]["16:9"] = "1536x864"  # 1,327,104 pixels > 1024x1024
+    with pytest.raises(ValidationError, match="more pixels than the measured"):
+        pipeline_of(raw)
+    geometry["aspect_sizes"]["16:9"] = "1280x720"
+    generator = pipeline_of(raw).generators["flux2-klein"]
+    assert isinstance(generator, GeneratorSettings)
+    assert size_exceeds_measured_capacity(generator, "1040x1040")
+    assert not size_exceeds_measured_capacity(generator, "1024x1024")
+    provisional = pipeline_of(profile("dev.yaml")).generators["flux2-klein"]
+    assert isinstance(provisional, GeneratorSettings)
+    assert not size_exceeds_measured_capacity(provisional, "1536x1024")
 
 
 @pytest.mark.parametrize(
@@ -801,6 +908,7 @@ def test_enhancement_evidence_is_required_for_every_enabled_managed_generator(
         "client": second,
         "prompt_budget": generator_prompt_budget_payload(second),
         "batch": generator_batch_payload(),
+        "output_geometry": generator_output_geometry_payload(second),
     }
     settings = RuntimeSettings.model_validate(raw)
     assert len(settings.enabled_generation_clients()) == 2
@@ -831,6 +939,7 @@ def test_c01_an_external_generator_registered_first_does_not_skip_a_later_manage
             "client": external,
             "prompt_budget": generator_prompt_budget_payload(external),
             "batch": generator_batch_payload(),
+            "output_geometry": generator_output_geometry_payload(external),
         },
         **generators,
     }

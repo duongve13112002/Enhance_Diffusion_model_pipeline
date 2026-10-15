@@ -1,5 +1,6 @@
 """Explicit test-only configuration factories."""
 
+import math
 import shutil
 import time
 from collections.abc import Callable
@@ -657,13 +658,15 @@ def generation_pipeline_payload(
     host_scope: str = "any",
     prompt_budget: dict[str, object] | None = None,
     batch: dict[str, object] | None = None,
+    output_geometry: dict[str, object] | None = None,
 ) -> dict[str, object]:
     """A raw ``generation_pipeline`` block holding one registered generator.
 
     ``prompt_budget`` defaults to the approved tokenizer binding of the client's family,
     because an enabled generator is refused without one (R-245); a disabled-policy client
     keeps it too, so enabling a test generator is a one-field change. ``batch`` defaults to
-    the provisional block of the tracked dev profile when a client is defined.
+    the provisional block of the tracked dev profile and ``output_geometry`` to the client's
+    own ``request.size`` as the only entry when a client is defined.
     """
 
     entry: dict[str, object] = {"kind": "openai_images", "host_scope": host_scope, "client": client}
@@ -674,6 +677,11 @@ def generation_pipeline_payload(
         entry["prompt_budget"] = budget
     if client is not None:
         entry["batch"] = generator_batch_payload() if batch is None else batch
+        entry["output_geometry"] = (
+            generator_output_geometry_payload(client)
+            if output_geometry is None
+            else output_geometry
+        )
     return {
         "enabled": enabled,
         "host_class": host_class,
@@ -695,6 +703,19 @@ def generator_batch_payload(**overrides: object) -> dict[str, object]:
     }
     block.update(overrides)
     return block
+
+
+def generator_output_geometry_payload(client: dict[str, object]) -> dict[str, object]:
+    """A raw ``output_geometry`` serving only the client's ``request.size`` (by default)."""
+
+    request = client["request"]
+    assert isinstance(request, dict)
+    size = request["size"]
+    assert isinstance(size, str)
+    width, height = (int(side) for side in size.split("x"))
+    divisor = math.gcd(width, height)
+    ratio = f"{width // divisor}:{height // divisor}"
+    return {"default_aspect_ratio": ratio, "aspect_sizes": {ratio: size}}
 
 
 def generator_prompt_budget_payload(client: dict[str, object]) -> dict[str, object] | None:
@@ -742,6 +763,22 @@ def gemini_generator_payload(**changes: object) -> dict[str, object]:
         "api_key_file": "./.secrets/gemini.api-key",
         "image_size": "1K",
         "aspect_ratio": None,
+        "allowed_aspect_ratios": [
+            "1:1",
+            "2:3",
+            "3:2",
+            "3:4",
+            "4:3",
+            "4:5",
+            "5:4",
+            "9:16",
+            "16:9",
+            "21:9",
+            "1:8",
+            "8:1",
+            "1:4",
+            "4:1",
+        ],
         "thinking_level": "minimal",
         "max_calls_per_job": 4,
         "max_calls_total": 20,
