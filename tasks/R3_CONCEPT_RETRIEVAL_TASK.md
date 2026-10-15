@@ -167,7 +167,7 @@ Loader refuses a manifest hash mismatch, duplicate ids, unknown gold ids, gold/f
 | 7.3 threshold manifest | test (batch 4) | Refused at load when the manifest identity differs from the active score identity |
 | 8.1 synthetic quarantine | test (batch 1) | Store paths must resolve inside `runs/retrieval-eval/`. `data/knowledge/`, `data/requirement_experiment/` and the curator are refused; records keep deny-all rights and `synthetic_test_data`. Rejected here: a production-loader flag check, because that surface is kb-import's (PM hold) |
 | 8.2 spend ceiling | test (batch 3) | Temp ledger: the 26th reservation of a run is refused (`max_calls_per_job` 25), and the calendar-day count + planned > 40 is refused before any call. The remaining concepts keep description-only cards. No crash |
-| Gap 1 negation tables | accepted in part | No new file. The existing cue lists are `generation_keyword_gate.denial_cue_spans` (en, vi, zh, de/es/fr/id/it/nl/pt, zero quantity); U4 corrected. Scope = the clause that holds a cue (delimiters `, ; . ! ? :`, newline and CJK punctuation). Kana, Hangul and Thai have no cue list: those clauses are excluded under the committed fail-closed policy, so `xling_ja/ko/th` recall is reported both with and without exclusion (profile value `uncovered_script_negation`: `exclude`/`keep_flagged`, PM decision pending user review) |
+| Gap 1 negation tables | accepted in part | No new file. The existing cue lists are `generation_keyword_gate.denial_cue_spans` (en, vi, zh, de/es/fr/id/it/nl/pt, zero quantity); U4 corrected. Scope = the clause that holds a cue (delimiters `, ; . ! ? :`, newline and CJK punctuation). Kana, Hangul and Thai have no cue list: those clauses are excluded under the committed fail-closed policy, so `xling_ja/ko/th` recall is reported both with and without exclusion (profile value `uncovered_script_negation`: `exclude`/`keep_flagged`, user-approved (decision 370)) |
 | Gap 4 reranker placement | accepted in part | A local Transformers backend is used on the 8 GB profile: the same backend inside a managed on-demand service process (Q3, own profile, lease, unload on drain), not inside the knowledge service. The vLLM `/v1/rerank` client serves L40S/H200. vLLM on Windows is not required |
 
 ## PM approval (2026-10-15)
@@ -204,3 +204,53 @@ Loader refuses a manifest hash mismatch, duplicate ids, unknown gold ids, gold/f
    - Both load through `_knowledge_settings` with root = canonical root.
 
    Blocked: the baseline waits for the PM's mock base id and tune queries (`runs/retrieval-eval/` holds only `spec/`).
+10. The PM accepted batch 1 (commit `aececdd0`) and its deviations: direct backend embedding without `embed-serve`, single device reported as capacity, the vector key, and the phrase veto.
+    - **User-approved (decision 370) (`uncovered_script_negation`):** the zh/ja/ko/th negation prompts become a separate reported slice `uncovered_script`. Expected outcome: abstain, or no negated concept. It is reported apart from the gated aggregate until kb-import fixes the F1 folding residual (Thai, Lao, Khmer and Myanmar combining marks). Thresholds are never tuned on it.
+    - Independent work while Gemini writes the base and queries:
+      - (1) local Qwen concept cards for the 16 real concepts (`semantic_text_v4`) up to the Haiku point, with the Haiku run prepared as "paid run pending user permission";
+      - (2) the reranker managed-service profile and `/v1/rerank` client contract tests with a labelled double.
+    - `models/` holds no reranker, so there is no weight download and no live reranker run.
+    - Plan, in order:
+      - (a) the `semantic_text_v4` projection plus a card model (names per language, captions) with model-free acceptance (folded-name collision; self-retrieval rank 1 when vectors exist);
+      - (b) the `concept_cards` VLM stage role (F2) and the `concept_card` Claude role (F3), plus a card runner (local route, Haiku plan only);
+      - (c) reranker settings, wire models, the HTTP client, and tests;
+      - (d) a live local card run under the GPU lease (`gpu-live-run` skill).
+11. Card and reranker design (code inspection, 2026-10-15). Probe `probes/closure_probe.py`: `config`, `vlm_runtime`, `vlm_selection`, `qwen_client`, `claude_settings`, `claude_call_ledger` and `knowledge_text_projection` are in all 5 evidence closures. Editing their content changes no closure list, but a new import would.
+    - **F2 wiring, minimal:**
+      - `concept_cards` is added to `VlmStageRole`/`VLM_STAGE_ROLES`, `VlmRole` and `STAGE_TO_ROLE`.
+      - `VlmRoleSelection.concept_cards` is optional (None, excluded from dumps, the existing optional-field pattern, so other profile digests stay unchanged). `descriptor("concept_cards")` refuses when it is absent.
+      - `request_parameters` uses the planner overrides, as `prompt_enhancer` does.
+      - `dev.yaml` declares `concept_cards: qwen-requirement-planner`.
+      - The `config_effect_allowlist` row gains the field.
+    - **`r3-gen-8gb` has no `vlm:` block,** so the card run uses `configs/dev.yaml` (managed-local Qwen3.5-2B, host lease).
+    - **Runner path:** `managed_qwen_supervisor_pool(resolved)` plus `ManagedQwenClientPool(resolved, pool=pool)`.
+      - An outer `pool.lease()` keeps one server for the run. Each card uses `clients.session(stage="concept_cards")` and `client.request_inline_completion(system_text, user_text, images=InlineImageAttachment…, response_schema)`.
+      - Images are converted from WebP to lossless PNG in memory, because `_read_image` needs `runs/`.
+      - `pool.stop()` runs at the end.
+    - **Card settings:** a standalone validated card profile (`configs/evaluation/r3-concept-cards.example.yaml`), not `knowledge.concept_cards` in `config.py`. Production wiring into the index builder and `KnowledgeSettings` is the later integration step (deviation to report).
+    - **`semantic_text_v4`** lives in the new `src/image_correction/concept_cards.py`, which imports `knowledge_text_projection` and is not imported by any entry root. The text is v3 plus `Names (<lang>): …` and `Image: …` lines. Neighbours are kept out of the text (they are hard negatives only). Overflow raises an error, never truncates.
+    - **Acceptance:**
+      - Folded-name collision is symmetric and independent of order: a name is rejected when another concept's keyword or generated name has the same fold.
+      - Self-retrieval rank 1 is a pure function over scores. It runs when the base vectors exist, so the Haiku count prepared now is provisional.
+      - A card fails when the call or parse fails after `local_attempts`, or when a configured language has no accepted name.
+    - **Haiku plan, no call:**
+      - The ledger is opened read-only (`mode=ro`). The calendar-day count in the profile zone mirrors `_day_spent` over `_SPEND_STATES`, weighted by attempts.
+      - The cost uses `claude_usd_budget.price_for` and `worst_case_cost` from the profile's price table.
+      - The `concept_card` Claude role (`claude_settings`) is wired only when the user allows the run.
+    - **Reranker:** a new module `src/image_correction/reranker.py` holds the settings, the `/v1/rerank` wire models and an HTTP client with a deadline. A standalone profile `configs/services/reranker.example.yaml` is validated by the module loader. The service process and the Transformers backend come in batch 4: there are no weights, so they are `not_run`.
+    - **Next:** the edits above, then the tests, ruff, mypy and test_slot once, mutants, then the live card run.
+12. Card and reranker code written (untested; 2026-10-15).
+    - Done: F2 wiring (step 11); `src/image_correction/concept_cards.py` (settings, code-owned prompt `CONCEPT_CARD_V01`, response schema, strict parse, symmetric folded collision, self-retrieval over scores, `card_failure`, folded copies, `semantic_text_v4`, `concept_card_v1` record build/load); `configs/evaluation/r3-concept-cards.example.yaml`; `scripts/retrieval_eval/build_concept_cards.py` (`generate` local Qwen via `configs/dev.yaml` managed pool with one outer lease, WebP sent as PNG; `embed` card names + base texts through the refactored `evaluate_concept_retrieval.embed_texts`; `accept` collision + self-retrieval + neighbours by document cosine; `plan-escalation` read-only ledger calendar-day count (all purposes, every state except `cancelled`), seeded real-first order, worst-case USD from `claude_client`'s token bound, monthly credit shown, status "paid run pending user permission"); `src/image_correction/reranker.py` (identity digest, service/client/profile settings, `rerank-v1` client after the DINO client pattern, strict response parser). ruff/format clean on the card files; mypy fix applied (rerun pending).
+    - Real data: `data/requirement_experiment/database/` (16 folders, 1-4 images each, jpg/webp); rights class `rnd_noncommercial` (local_vlm, cloud_vlm as in `r3-gen-8gb`). dev.yaml Claude credit for `2026-10` is 0.0, so the USD guard would refuse a Haiku run until the user sets a credit (to report).
+    - PM message: mock base ready at `.tmp/agy-work/mockconcepts-g/out/` → import into `runs/retrieval-eval/base/mock-g1/`, list refused records, embed once for both embedders; after current steps.
+    - Next: fix the reranker client loopback check (from the URL host, not `allow_remote_endpoint`); `configs/services/reranker.example.yaml`; tests (cards, runner plan/ledger, reranker contract with a labelled double); ruff/mypy/test_slot once; mutants; live `generate`; base import + embed; card `embed`/`accept`/`plan-escalation`.
+13. Card and reranker tests (2026-10-15).
+    - Done: loopback from the URL host; managed_local port compared with `urlsplit(...).port`; `_cosine` refuses a zero or non-finite norm (`CardRunError`); `zip` replaced with `itertools.pairwise`. New tests: `tests/unit/test_concept_cards.py` (settings missing/invalid/override, strict parse, collision symmetry plus a Hypothesis order and no-shared-fold invariant, self-retrieval ties/NaN, v4 text, record roundtrip, optional `concept_cards` role), `tests/unit/test_build_concept_cards.py` (labelled fake Qwen session: parse, retry, fail-closed, WebP→PNG; image-file refusals; profile refusals; ledger day count by zone with cancelled/undated/yesterday rows; seeded real-first order; accept with literal vectors; plan run cap, day room, spent day, refusals), `tests/unit/test_reranker.py` (profile missing/invalid/override, file refusals, `httpx.MockTransport` contract with streamed bodies, retry/backoff/deadline, error codes, oversize, request refusals, real loopback `http.server` double with two concurrent calls, Hypothesis parse invariant plus well-formed acceptance).
+    - Checks: `ruff format --check` "11 files already formatted"; `ruff check` "All checks passed!"; mypy 9 errors in the test file only (`**dict[str, object]`), fixed, file rerun "Success: no issues found in 1 source file"; test_slot `-n 2` on the 3 new files plus config-effect gates/scan, evidence hash scopes, retrieval-eval cli/metrics/store, vlm_selection and a2: 551 passed.
+    - Decision 370: the `uncovered_script_negation` lines now read user-approved.
+    - Live run blocker: canonical `configs/dev.yaml` lacks the `concept_cards` role (worktree-only edit); the run needs a runtime profile under the canonical `configs/` with the role.
+    - Mutants (scratch copy, focused tests, deleted after): 10/10 killed. They covered the collision own-claim, self-retrieval tie `>=`, the `;` refusal, the ledger NULL `reserved_at`, the plan day room, the real-first order, rerank sort order, the non-retryable status, the identity header and the external-loopback rule.
+    - Mock base import (`import-base --base-id mock-g1`, infor limits 16384/4096 from `configs/knowledge-curator-import.example.yaml`): **refused**, nothing written. The read-only audit (`.tmp/r3-concept-retrieval/base-audit.json`) lists 15 records, none edited:
+      - `cultural.jsonl` line 2, slug `ao_tu_than`: same id and keyword as the real concept `ao_tu_than`;
+      - `near.jsonl` lines 44-57: `near_of: vinh_ha_long`, but the real folder id is `Vinh_ha_long` (ids are case-sensitive), so the import reports an unknown neighbour.
+    - Blocked, waiting on the PM: (1) corrected Gemini files, or a PM rule for these records, before the import and the two embeddings; (2) a runtime profile under the canonical `configs/` that carries the `concept_cards` role, for the live `generate`. Then: card embed/accept/plan.

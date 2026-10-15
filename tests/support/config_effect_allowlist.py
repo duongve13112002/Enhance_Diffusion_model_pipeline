@@ -484,6 +484,7 @@ CONSUMER_MAPPINGS: tuple[ConsumerRow, ...] = (
         (
             "vlm_selection.VlmRoleSelection.planner",
             "vlm_selection.VlmRoleSelection.prompt_enhancer",
+            "vlm_selection.VlmRoleSelection.concept_cards",
         ),
     ),
     *_mapping(

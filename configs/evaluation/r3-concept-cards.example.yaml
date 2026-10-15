@@ -1,0 +1,30 @@
+# Concept-card profile of the retrieval evaluation (R3-CONCEPT-RETRIEVAL; R-258, R-261).
+# Read by scripts/retrieval_eval/build_concept_cards.py; every key is required.
+# The card VLM comes from the runtime profile's vlm.roles.concept_cards (configs/dev.yaml).
+concept_cards:
+  # Names are asked per language; the folded copies add the diacritic-free spelling
+  # (labelled "<lang>-folded") of the listed languages.
+  language_list: [vi, en, zh, ja, ko, fr, th]
+  folded_copy_languages: [vi]
+  max_names_per_language: 3
+  max_name_characters: 80
+  # Images per card (the first ones in file-name order); one caption each.
+  max_captions_per_concept: 4
+  max_caption_characters: 240
+  # Nearest other concepts by document cosine, kept as reranker hard negatives.
+  neighbour_count: 5
+  acceptance_rules: [no_folded_collision, self_retrieval_rank_1]
+  prompt_revision: CONCEPT_CARD_V01
+  local_attempts: 1
+  deadline_seconds: 120.0
+  # haiku_escalation plans Haiku cards for failed local cards; every run needs the user's
+  # explicit permission (decisions 365, 367). none allows no cloud call.
+  cloud_route: haiku_escalation
+  max_cloud_calls_per_run: 25
+  max_cloud_calls_per_calendar_day: 40
+  calendar_day_zone: Asia/Ho_Chi_Minh
+  escalation_seed: 20261015
+  card_store_path: runs/retrieval-eval/cards
+  source_rights_class: rnd_noncommercial
+  rights_class_uses:
+    rnd_noncommercial: [local_vlm, cloud_vlm]

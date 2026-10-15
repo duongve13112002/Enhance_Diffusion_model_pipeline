@@ -17,7 +17,10 @@ from typing import Any, Literal
 from .model_artifacts import APPROVED_LLAMA_CPP_RELEASE_TAG, APPROVED_LLAMA_CPP_REVISION
 
 VlmRuntime = Literal["llama_cpp", "vllm", "sglang"]
-VlmStageRole = Literal["base", "planner", "audit", "verification", "prompt_enhancer"]
+# ``concept_cards`` builds offline knowledge concept cards (R3-CONCEPT-RETRIEVAL F2).
+VlmStageRole = Literal[
+    "base", "planner", "audit", "verification", "prompt_enhancer", "concept_cards"
+]
 ReasoningTokenSource = Literal[
     "runtime_usage", "not_reported_by_runtime", "runtime_usage_inconsistent"
 ]
@@ -29,6 +32,7 @@ VLM_STAGE_ROLES: tuple[VlmStageRole, ...] = (
     "audit",
     "verification",
     "prompt_enhancer",
+    "concept_cards",
 )
 
 # Artifact-bound: the only runtime versions whose chat-completions protocol N030 pinned.

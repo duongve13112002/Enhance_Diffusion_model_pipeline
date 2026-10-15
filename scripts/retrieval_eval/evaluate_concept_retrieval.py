@@ -259,6 +259,24 @@ def _texts_to_embed(
 
 
 async def _embed(arguments: argparse.Namespace) -> dict[str, Any]:
+    root = resolve_root(arguments.project_root)
+    knowledge = _knowledge_settings(root, inside(root, arguments.profile))
+    query_texts, document_texts = _texts_to_embed(
+        arguments, root, knowledge.retrieval.text_projection
+    )
+    return await embed_texts(
+        knowledge,
+        inside(root, arguments.vectors_root, base=store_root(root)),
+        query_texts,
+        document_texts,
+    )
+
+
+async def embed_texts(
+    knowledge: Any, vectors_root: Path, query_texts: list[str], document_texts: list[str]
+) -> dict[str, Any]:
+    """Embed the texts the cache lacks with the profile's family backend (one device)."""
+
     from image_correction.embedding_families import EMBEDDINGGEMMA2_FAMILY, QWEN3_EMBEDDING_FAMILY
     from image_correction.managed_embeddings import ManagedEmbeddingBackendResult
     from image_correction.resources import initialize_owned_torch_precision
@@ -272,16 +290,9 @@ async def _embed(arguments: argparse.Namespace) -> dict[str, Any]:
         write_vector,
     )
 
-    root = resolve_root(arguments.project_root)
-    profile = inside(root, arguments.profile)
-    knowledge = _knowledge_settings(root, profile)
     settings = knowledge.managed_embedding
-    vectors_root = inside(root, arguments.vectors_root, base=store_root(root))
     query_identity, document_identity = score_identities(
         settings, knowledge.retrieval.text_projection
-    )
-    query_texts, document_texts = _texts_to_embed(
-        arguments, root, knowledge.retrieval.text_projection
     )
     device_id, _ = single_device(settings)
 

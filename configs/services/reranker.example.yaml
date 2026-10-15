@@ -1,0 +1,66 @@
+# Reranker service and its caller (R3-CONCEPT-RETRIEVAL; R-258, R-261). Every key is
+# required; validated by image_correction.reranker.load_reranker_profile.
+# PM decision pending user review: Qwen3-Reranker-0.6B on CPU for the 8 GB host; the
+# service process and backend come in batch 4 (no weights under models/ yet, so the
+# snapshot is downloaded once from the pinned revision and its manifest pinned then).
+reranker:
+  service:
+    identity:
+      family: qwen3_reranker
+      model: Qwen/Qwen3-Reranker-0.6B
+      revision: e61197ed45024b0ed8a2d74b80b4d909f1255473
+      # Provisional; part of the score identity, so thresholds are refitted on a change.
+      instruction: Given an image prompt, judge whether the document describes a concept the prompt names
+      dtype: float32
+      max_length_tokens: 1024
+    snapshot_path: ./models/reranker/qwen3-reranker-0.6b-e61197ed45024b0ed8a2d74b80b4d909f1255473
+    manifest_sha256: null
+    allow_download: true
+    device_ids: [cpu]
+    max_batch_pairs: 16
+    max_documents_per_request: 64
+    max_query_characters: 2000
+    max_document_characters: 8192
+    max_concurrent_requests: 2
+    max_queue_requests: 16
+    request_timeout_seconds: 60.0
+    load_timeout_seconds: 300.0
+    close_timeout_seconds: 60.0
+    unload_when_idle: true
+    idle_timeout_seconds: 0.0
+    max_ram_bytes: 6442450944
+    max_vram_bytes_per_worker: 0
+    gpu_sharing: null
+    cache_path: ./.cache/reranker
+    temp_path: ./.tmp/reranker
+    api:
+      bind_host: 127.0.0.1
+      port: 8095
+      allow_remote_bind: false
+      inbound_api_key_file: .secrets/reranker.service-key
+      tls:
+        mode: none
+        certificate_file: null
+        private_key_file: null
+  client:
+    provider: managed_local
+    base_url: http://127.0.0.1:8095
+    allow_remote_endpoint: false
+    api_key_file: .secrets/reranker.service-key
+    tls_ca_bundle_file: null
+    identity:
+      family: qwen3_reranker
+      model: Qwen/Qwen3-Reranker-0.6B
+      revision: e61197ed45024b0ed8a2d74b80b4d909f1255473
+      instruction: Given an image prompt, judge whether the document describes a concept the prompt names
+      dtype: float32
+      max_length_tokens: 1024
+    max_documents_per_request: 64
+    max_query_characters: 2000
+    max_document_characters: 8192
+    connect_timeout_seconds: 5.0
+    read_timeout_seconds: 60.0
+    total_deadline_seconds: 90.0
+    max_attempts: 2
+    retry_backoff_seconds: 0.5
+    max_response_bytes: 1048576
