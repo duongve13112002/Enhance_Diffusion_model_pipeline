@@ -41,6 +41,8 @@ REASON_MASK_FREE_BEST_EFFORT: Final = "mask_free_best_effort"
 REASON_EDITOR_MASK_REQUIRED: Final = "editor_mask_required"
 REASON_OUT_OF_REGION_DROPPED: Final = "out_of_region_dropped"
 REASON_COMPLETED_WITH_DEFECTS: Final = "completed_with_defects"
+REASON_CANDIDATE_REPORT_UNREADABLE: Final = "candidate_report_unreadable"
+REASON_UNMET_LIST_TRUNCATED: Final = "unmet_list_truncated"
 
 # Protocol-bound token grammar; identical to the durable store's reason grammar.
 REASON_TOKEN = re.compile(r"^[a-z][a-z0-9_.:-]{0,127}$")
@@ -48,9 +50,12 @@ REASON_TOKEN = re.compile(r"^[a-z][a-z0-9_.:-]{0,127}$")
 REQUIREMENT_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 SHA256_HEX = re.compile(r"^[0-9a-f]{64}$")
 
-# Protocol-bound bounds of the two lists, so one record always fits a response header.
+# Protocol-bound bounds of the lists. A record keeps up to MAX_UNMET_REQUIREMENTS ids (about
+# 135 bytes each, well inside the stored-record bound); the X-Image-Unmet-Requirements header
+# carries at most MAX_HEADER_UNMET_REQUIREMENTS of them and says so with a reason token.
 MAX_REASON_CODES: Final = 32
-MAX_UNMET_REQUIREMENTS: Final = 64
+MAX_UNMET_REQUIREMENTS: Final = 256
+MAX_HEADER_UNMET_REQUIREMENTS: Final = 64
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,6 +89,11 @@ class DeliverableLabel:
             raise ValueError("only a not_met label lists unmet requirements")
         if self.label != LABEL_PASSED and not self.reason_codes:
             raise ValueError("a label other than passed states its reason")
+        if (
+            len(self.unmet_requirement_ids) > MAX_HEADER_UNMET_REQUIREMENTS
+            and REASON_UNMET_LIST_TRUNCATED not in self.reason_codes
+        ):
+            raise ValueError("a list longer than the header budget states that it is truncated")
 
     @property
     def is_pass(self) -> bool:
@@ -99,7 +109,12 @@ class DeliverableLabel:
         }
 
     def headers(self, sha256: str) -> dict[str, str]:
-        """The ``X-Image-*`` response headers for these bytes; unmet only on ``not_met``."""
+        """The ``X-Image-*`` response headers for these bytes; unmet only on ``not_met``.
+
+        The unmet header lists at most ``MAX_HEADER_UNMET_REQUIREMENTS`` ids; a longer list
+        is cut here only, and the record's reason codes (hence the reason header) already
+        carry ``unmet_list_truncated``.
+        """
 
         if SHA256_HEX.fullmatch(sha256) is None:
             raise ValueError("deliverable sha256 is invalid")
@@ -109,7 +124,9 @@ class DeliverableLabel:
             HEADER_REASON_CODES: ",".join(self.reason_codes),
         }
         if self.label == LABEL_NOT_MET:
-            headers[HEADER_UNMET_REQUIREMENTS] = ",".join(self.unmet_requirement_ids)
+            headers[HEADER_UNMET_REQUIREMENTS] = ",".join(
+                self.unmet_requirement_ids[:MAX_HEADER_UNMET_REQUIREMENTS]
+            )
         return headers
 
     @classmethod
@@ -157,13 +174,15 @@ def edit_label_for(
     unmet_list_available: bool = True,
     source_unedited: bool = False,
     composite_certified: bool = True,
+    report_readable: bool = True,
 ) -> DeliverableLabel:
     """The single function that names ``passed`` for the edit flow (S0.4 state map).
 
     ``completed`` is a pass only when nothing contradicts it: a defect, a violated
-    requirement, an uncertified composite or an unedited source each make it an unverified
-    delivery instead. ``completed_unverified`` is ``not_edited`` for the unedited source,
-    ``not_met`` when its report names violated requirements, else ``unverified``.
+    requirement, an uncertified composite, an unreadable candidate report or an unedited
+    source each make it an unverified delivery instead. ``completed_unverified`` is
+    ``not_edited`` for the unedited source, ``not_met`` when its report names violated
+    requirements, else ``unverified``.
     """
 
     reasons = _unique(
@@ -172,13 +191,14 @@ def edit_label_for(
             *defect_reasons,
             *(() if composite_certified else (REASON_COMPOSITE_NOT_CERTIFIED,)),
             *(() if unmet_list_available else (REASON_UNMET_LIST_UNAVAILABLE,)),
+            *(() if report_readable else (REASON_CANDIDATE_REPORT_UNREADABLE,)),
         )
     )
     if state == "awaiting_candidate_review":
         return DeliverableLabel(LABEL_AWAITING_REVIEW, reasons or (REASON_REASON_NOT_RECORDED,))
     if state == "completed":
         if not (defect_reasons or violated_requirement_ids or source_unedited) and (
-            composite_certified and unmet_list_available
+            composite_certified and unmet_list_available and report_readable
         ):
             return DeliverableLabel(LABEL_PASSED)
         contradicted = _unique((*reasons, REASON_COMPLETED_WITH_DEFECTS))
@@ -196,7 +216,10 @@ def _unverified_or_not_met(
     reasons: tuple[str, ...], violated_requirement_ids: tuple[str, ...]
 ) -> DeliverableLabel:
     if violated_requirement_ids:
-        return DeliverableLabel(LABEL_NOT_MET, reasons, _unique(violated_requirement_ids))
+        unmet = _unique(violated_requirement_ids)
+        if len(unmet) > MAX_HEADER_UNMET_REQUIREMENTS:
+            reasons = _unique((*reasons, REASON_UNMET_LIST_TRUNCATED))
+        return DeliverableLabel(LABEL_NOT_MET, reasons, unmet)
     return DeliverableLabel(LABEL_UNVERIFIED, reasons)
 
 
@@ -211,8 +234,10 @@ __all__ = [
     "LABEL_NOT_MET",
     "LABEL_PASSED",
     "LABEL_UNVERIFIED",
+    "MAX_HEADER_UNMET_REQUIREMENTS",
     "MAX_REASON_CODES",
     "MAX_UNMET_REQUIREMENTS",
+    "REASON_CANDIDATE_REPORT_UNREADABLE",
     "REASON_COMPLETED_WITH_DEFECTS",
     "REASON_COMPOSITE_NOT_CERTIFIED",
     "REASON_EDITOR_MASK_REQUIRED",
@@ -220,6 +245,7 @@ __all__ = [
     "REASON_OUT_OF_REGION_DROPPED",
     "REASON_REASON_NOT_RECORDED",
     "REASON_TOKEN",
+    "REASON_UNMET_LIST_TRUNCATED",
     "REASON_UNMET_LIST_UNAVAILABLE",
     "REQUIREMENT_ID",
     "SHA256_HEX",

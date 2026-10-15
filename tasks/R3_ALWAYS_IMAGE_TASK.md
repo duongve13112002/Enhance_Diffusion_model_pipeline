@@ -316,18 +316,70 @@ Left at 2 on purpose (they do not write a deliverable, or they test the bound): 
 
 **Cleanup.** Scratch copy and the mypy cache under `.tmp/b3a/` removed before handoff; no process left running.
 
+## B3a P3 round (implementer Sonnet 5.5, on `98fce996` + review `0eb72580`; fixes P3-1 to P3-7)
+
+**Result.** All seven items handled; no Git writes. One deviation from the PM text (P3-2, below) needs a PM confirmation. One B3a miss fixed on the way (config-effect allowlist).
+
+| Item | Change | Test |
+|---|---|---|
+| P3-1 | `_plan_source_deliverable` refuses when `candidates_for_job` is non-empty; `_verify_deliverable_plan` re-checks `correction_candidates` inside the write transaction. The `_SOURCE_DELIVERABLE_FROM` comment now says so (candidate states stay listed because no candidate may exist yet there). Covers `candidate_queued` (also after a rejected review) and `candidate_running`. | `test_source_deliverable_is_refused_while_a_candidate_is_retained[candidate_queued, candidate_running]`; `test_a_candidate_retained_between_planning_and_commit_refuses_the_source` |
+| P3-2 | `edit_label_for(report_readable=...)`: `completed` whose report cannot be ranked keeps its state and is `unverified` + `candidate_report_unreadable` (+ `completed_with_defects`). New token `REASON_CANDIDATE_REPORT_UNREADABLE`. Predicate in `_plan_candidate_deliverable`: `ranking_expected` = automatic job or a report that carries `frozen_registries`. | `test_an_automatic_completed_job_with_an_unreadable_report_is_never_passed`; `test_a_human_gated_report_that_carries_registries_must_rank` (malformed and non-covering); Hypothesis now includes `report_readable` |
+| P3-3 | Single-writer AST test rewritten around `_passed_constructions`: flags positional and keyword `label=`, `DeliverableLabel`/`from_record` through name or module attribute, record literals `{"label": "passed"}`, and any call with `label=` naming passed; module check now walks every function and method. Detector self-tests prove each bypass form is caught and benign forms are not. Tamper test pinned to 500 `deliverable_integrity_failed` (both routes). M2 killer: record digest differing from the stored bytes (monkeypatched record) gives the same 500 at the route and `CorrectionJobIntegrityError` in the store. | `test_the_passed_detector_catches_every_construction_form` (9), `..._ignores_other_labels...` (5), `test_only_the_label_function_names_passed_in_the_source_tree`, `test_bytes_that_no_longer_hash_to_the_record_are_refused`, `test_a_record_digest_that_differs_from_the_stored_bytes_is_refused`, `test_the_recorded_sha256_is_checked_against_the_bytes_independently` |
+| P3-4 | `CorrectionStoreSettings.max_transaction_records` refuses values below 3 with the reason in the message (validator at `config.py:5885`). Classified `safety-bound` (integrity minimum: state, event and deliverable commit together). `CorrectionStoreLimits` (the store dataclass) keeps `gt=0`, because the existing bound tests build stores with 1 and 2. | `test_profile_accepts_a_transaction_bound_that_covers_a_deliverable` (3, 4, 100, 1000); `test_profile_refuses_a_transaction_bound_below_three` (2, 1, 0, -1, True, 2.0, "3", None); `test_the_refusal_states_its_reason`; `test_a_profile_without_the_bound_is_refused`; `test_every_committed_profile_meets_the_transaction_minimum` |
+| P3-6 | The record keeps the full unmet list (bound `MAX_UNMET_REQUIREMENTS` 64 -> 256, about 34 KB, inside the 64 KiB record bound). `headers()` cuts `X-Image-Unmet-Requirements` to `MAX_HEADER_UNMET_REQUIREMENTS` (64). A list over 64 carries the reason `unmet_list_truncated` in the record, so it is also in `X-Image-Reason-Codes` (header equals record); the constructor refuses a long list without it. Only a list over 256 still becomes `unverified` + `unmet_list_unavailable`. Sizing note: 64 ids x 129 bytes is about 8.3 KB in one header value, above aiohttp's default 8190-byte field limit; real ids are short, and a client with a stricter limit reads the full list from the receipt. | `test_a_long_unmet_list_stays_whole_in_the_record_and_is_cut_only_in_the_header`; `test_a_long_unmet_list_is_kept_whole_in_the_stored_record`; inconsistent-label table (65 without the token, 257 with it) |
+| P3-7 | Test only (no code): a job that completed before a cancel request still serves its passed deliverable. | `test_a_job_that_completed_before_a_cancel_request_keeps_its_deliverable` (store) and `..._still_serves_its_image` (route, receipt shows `completed` + `passed`) |
+| P3-5 | No code. Upstream size bounds on the stored candidate bytes: `editor_client.py:410-413` (decoded editor candidate must be `0 < len <= max_candidate_bytes`, itself `<= MAX_CANDIDATE_IMAGE_BYTES` at `editor_client.py:177`); `local_editor.py:627` (SDXL output `<= max_output_bytes`); composite final `correction_composition.py:87,124,313` (`max_final_bytes` = `max_candidate_bytes`, `config.py:6436` `le=536_870_912`). The store itself still has no size cap on `RAW_CANDIDATE`/`COMPOSITE_CANDIDATE` (residual, as the review says). | none |
+
+**P3-2 deviation (PM to confirm).** `frozen_registries` are written into the stored report only for automatic jobs (`candidate_coordinator.py:3693`). Applied literally to every `completed` job, "report cannot be ranked => `unverified`" would downgrade every human-accepted manual job, including the `passed` asserts of `test_review_pause_and_accept_write_their_deliverable_with_the_state` and the API accept test. I therefore apply the fail-closed rule where a ranking is expected (automatic job, or a report that carries registries) and keep the human decision for manual reports that never had one (`test_a_human_gated_report_without_registries_keeps_the_human_decision` documents it). It is one predicate (`ranking_expected`, `correction_jobs.py:1871`); to make it literal, replace it with `True` and update those two asserts.
+
+**B3a miss fixed.** `tests/unit/test_config_key_effect.py::test_every_validated_model_is_a_scanned_root_or_a_skipped_root` failed because `correction_jobs_api.CorrectionDeliverableDocument` (added in B3a) was not in `_RECORD_CLASSES`; it is a wire record like `CorrectionJobReceipt`, so it is now listed in `tests/support/config_effect_allowlist.py`. My B3a run list did not include the config-effect tests (listed under `not_run` there as "other files"); this round ran them.
+
+**Changed asserts (S0.6).** None loosened; no test deleted. The tamper test went from `!= 200` to `== 500` plus the exact body (stricter). The inconsistent-label table gained 257 and kept 65 (65 is refused without the truncation token).
+
+**Commands and results.** Limiter, `-n 2` at most, basetemp/TEMP/TMP under `.tmp/b3a/`, `PYTHONNOUSERSITE=1`, `PYTHONDONTWRITEBYTECODE=1`, pythonpath = worktree `src`:
+
+- 11 files (3 deliverable files, store, coordinator, automatic mode and ranking, a8 config, runtime, jobs API, config-effect gates): `720 passed, 1 skipped` (pre-existing "links unavailable").
+- `test_config.py`, `test_config_effect_scan.py`, `test_config_key_effect.py`, `test_config_preservation.py`, `test_config_r1_edges.py`: first run `1 failed, 417 passed` (the allowlist miss above); after the fix `test_config_key_effect.py`, `test_config_effect_scan.py`, `test_config_effect_gates.py`: `116 passed`.
+- `ruff format --check` on the 7 changed Python files: `7 files already formatted`. `ruff check`: `All checks passed!`
+- `mypy` (`deliverable_label.py`, `correction_jobs.py`, `correction_jobs_api.py`, `config.py`): `Success: no issues found in 4 source files`.
+
+**Mutants** (scratch copy of `src`, `tests`, `prompts`, `configs`, `contracts`, `scripts`, `tasks`; four applied together, each killed by its own tests; scratch removed).
+
+| # | Mutant | Killed by |
+|---|---|---|
+| R1 | `_plan_source_deliverable`: drop the retained-candidate refusal | both `test_source_deliverable_is_refused_while_a_candidate_is_retained` cases |
+| R2 | `report_readable=True` always | the automatic unreadable test and both registries-must-rank cases |
+| R3 | config validator `< 3` -> `< 2` | `test_the_refusal_states_its_reason[2]`, `test_profile_refuses_a_transaction_bound_below_three[2]` |
+| R4 | `headers()`: no cut to 64 ids | `test_a_long_unmet_list_stays_whole_in_the_record_and_is_cut_only_in_the_header`, `test_a_long_unmet_list_is_kept_whole_in_the_stored_record` |
+
+**Configuration audit (rows touched).** Impact: one safety-bound minimum added, no user setting.
+
+| Row | Value | Config / profile | Non-default override test | Refusal test |
+|---|---|---|---|---|
+| transaction record bound | `max_transaction_records >= 3` (`safety-bound`: state + event + deliverable in one transaction) | existing key; every committed profile is 100 or 1000 (`test_every_committed_profile_meets_the_transaction_minimum`) | 3, 4, 100, 1000 accepted | 2, 1, 0, -1, bool, float, string, null, missing refused; message states the reason |
+| unmet list bounds 256 / 64 | `protocol-bound` (record fits the 64 KiB record bound; header budget) | none (wire constants) | n/a | 257 ids refused by the label; 65 without the truncation token refused |
+| `candidate_report_unreadable`, `unmet_list_truncated` | `protocol-bound` tokens | none | n/a | grammar refusal as for every token |
+| `ranking_expected` rule | `safety-bound` | none | n/a | see P3-2 tests |
+
+**Residuals left on purpose (PM instruction).** (1) A rights purge that lands between staging and the write transaction leaves one unreferenced `deliverable-<sha>.blob` of at most 64 KiB (`plan = None` path in `_transition_locked`; unlink would fix it). (2) `candidates/{negative ordinal}` answers 404 before authentication (reveals nothing). (3) The store has no size cap for candidate artifacts; upstream bounds are cited in P3-5.
+
+**not_run.** The full suite (CI owns it); the rest of the config test files beyond the five above; no GPU, network or paid calls. **Cleanup.** `.tmp/b3a/` removed; nothing left running.
+
 ## Run limit
 
 Implementation after the PM reads Step 0. Targeted tests only; full suite on CI. No GPU, no paid calls.
 
-## AUTO PROGRESS 2026-10-15T21:16:39+07:00 (PreCompact, trigger=auto)
+## AUTO PROGRESS 2026-10-15T22:01:00+07:00 (PreCompact, trigger=auto)
 Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
 - git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image):
   - `## r3-always-image-20261015`
+  - `M src/image_correction/config.py`
   - `M src/image_correction/correction_jobs.py`
-  - `M src/image_correction/correction_jobs_api.py`
-  - `M src/image_correction/correction_runtime.py`
+  - `M src/image_correction/deliverable_label.py`
   - `M tasks/R3_ALWAYS_IMAGE_TASK.md`
-  - `?? src/image_correction/deliverable_label.py`
-- last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/src/image_correction/correction_jobs_api.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/src/image_correction/correction_jobs.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/tasks/R3_ALWAYS_IMAGE_TASK.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/src/image_correction/correction_runtime.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/src/image_correction/deliverable_label.py`
-- last assistant text: I'm looking for an existing test helper that builds a ranking-valid report. mypy is still running in the background.
+  - `M tests/support/config_effect_allowlist.py`
+  - `M tests/unit/test_correction_deliverable.py`
+  - `M tests/unit/test_correction_deliverable_api.py`
+  - `M tests/unit/test_deliverable_label.py`
+- last changed files: `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image\tasks\R3_ALWAYS_IMAGE_TASK.md`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image\.tmp\b3a\mut\src\image_correction\deliverable_label.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image\.tmp\b3a\mut\src\image_correction\config.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image\.tmp\b3a\mut\src\image_correction\correction_jobs.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image\tests\support\config_effect_allowlist.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image\tests\unit\test_correction_deliverable_api.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image\tests\unit\test_correction_deliverable.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image\tests\unit\test_deliverable_label.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image\src\image_correction\config.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image\src\image_correction\correction_jobs.py`
+- last assistant text: Now replacing the in-progress block with the final '## B3a P3 round' section.

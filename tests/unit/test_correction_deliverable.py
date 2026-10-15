@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import threading
+from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -44,8 +45,11 @@ from image_correction.deliverable_label import (
     LABEL_NOT_MET,
     LABEL_PASSED,
     LABEL_UNVERIFIED,
+    MAX_HEADER_UNMET_REQUIREMENTS,
     MAX_UNMET_REQUIREMENTS,
+    REASON_CANDIDATE_REPORT_UNREADABLE,
     REASON_COMPOSITE_NOT_CERTIFIED,
+    REASON_UNMET_LIST_TRUNCATED,
     REASON_UNMET_LIST_UNAVAILABLE,
 )
 
@@ -586,13 +590,15 @@ async def test_source_deliverable_is_refused_once_a_candidate_is_retained(projec
     assert current is not None and current.label.label == LABEL_AWAITING_REVIEW
 
 
-def servable_candidate(store: CorrectionJobStore, job_id: str, **report) -> str:
+def servable_candidate(store: CorrectionJobStore, job_id: str, *, mutate=None, **report) -> str:
     """Retain one reviewable production candidate with a raw image and a stored report."""
 
     raw, _ = store.add_artifact(
         job_id, CorrectionArtifactKind.RAW_CANDIDATE, "image/png", SOURCE_BYTES + b"-raw"
     )
     summary = _report(job_id, candidate_sha=raw.sha256, **report)
+    if mutate is not None:
+        mutate(summary)
     stored, _ = store.add_artifact(
         job_id,
         CorrectionArtifactKind.FINAL_REPORT,
@@ -651,6 +657,260 @@ def test_automatic_unverified_delivery_names_what_is_unmet_or_says_it_cannot(
     assert record.label.unmet_requirement_ids == unmet
     assert reason in record.label.reason_codes
     assert record.transition_version == settled.version
+
+
+def test_a_long_unmet_list_is_kept_whole_in_the_stored_record(project_tmp) -> None:
+    count = MAX_HEADER_UNMET_REQUIREMENTS + 1
+    store = job_store(project_tmp)
+    job = queue_candidate(store, "auto-job", "sdxl", candidate_review_mode="automatic")
+    servable_candidate(store, job.job_id, satisfied=0, violated=count)
+    store.transition(
+        job.job_id,
+        CorrectionJobState.COMPLETED_UNVERIFIED,
+        expected_etag=job.etag,
+        reason_code="candidate_routes_exhausted",
+    )
+    record, _data = store.read_deliverable(job.job_id)  # type: ignore[misc]
+    assert record.label.label == LABEL_NOT_MET
+    assert record.label.unmet_requirement_ids == tuple(f"q{index}" for index in range(count))
+    assert REASON_UNMET_LIST_TRUNCATED in record.label.reason_codes
+    headers = record.label.headers(record.sha256)
+    assert len(headers["X-Image-Unmet-Requirements"].split(",")) == MAX_HEADER_UNMET_REQUIREMENTS
+    assert REASON_UNMET_LIST_TRUNCATED in headers["X-Image-Reason-Codes"].split(",")
+
+
+def automatic_completed(store: CorrectionJobStore, job_id: str, **report):
+    job = queue_candidate(store, job_id, "sdxl", candidate_review_mode="automatic")
+    job = store.transition(job_id, CorrectionJobState.CANDIDATE_RUNNING, expected_etag=job.etag)
+    servable_candidate(store, job_id, **report)
+    store.transition(
+        job_id,
+        CorrectionJobState.COMPLETED,
+        expected_etag=job.etag,
+        reason_code="candidate_accepted_automatically",
+    )
+    record = store.current_deliverable(job_id)
+    assert record is not None
+    return record
+
+
+def test_an_automatic_completed_job_with_an_unreadable_report_is_never_passed(
+    project_tmp,
+) -> None:
+    store = job_store(project_tmp)
+    readable = automatic_completed(store, "readable-job")
+    assert readable.label.label == LABEL_PASSED
+    unreadable = automatic_completed(store, "unreadable-job", registries=False)
+    assert unreadable.state is CorrectionJobState.COMPLETED
+    assert unreadable.label.label == LABEL_UNVERIFIED
+    assert REASON_CANDIDATE_REPORT_UNREADABLE in unreadable.label.reason_codes
+    job = store.get_job("unreadable-job")
+    assert job is not None and job.state is CorrectionJobState.COMPLETED
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda summary: summary.update(frozen_registries={"requirements": "not-a-list"}),
+        lambda summary: summary["frozen_registries"].update(requirements=[]),
+    ],
+    ids=["registries-malformed", "registries-do-not-cover-the-checks"],
+)
+def test_a_human_gated_report_that_carries_registries_must_rank(project_tmp, mutate) -> None:
+    store = job_store(project_tmp)
+    job = queue_candidate(store, "manual-job", "sdxl")
+    job = store.transition(
+        "manual-job", CorrectionJobState.CANDIDATE_RUNNING, expected_etag=job.etag
+    )
+    servable_candidate(store, "manual-job", mutate=mutate)
+    parked = store.transition(
+        "manual-job", CorrectionJobState.AWAITING_CANDIDATE_REVIEW, expected_etag=job.etag
+    )
+    store.transition(
+        "manual-job",
+        CorrectionJobState.COMPLETED,
+        expected_etag=parked.etag,
+        reason_code="candidate_accepted",
+    )
+    record = store.current_deliverable("manual-job")
+    assert record is not None and record.state is CorrectionJobState.COMPLETED
+    assert record.label.label == LABEL_UNVERIFIED
+    assert REASON_CANDIDATE_REPORT_UNREADABLE in record.label.reason_codes
+
+
+def test_a_human_gated_report_without_registries_keeps_the_human_decision(project_tmp) -> None:
+    # Manual reports carry no frozen registries by design (candidate_coordinator), so the
+    # accepted candidate is not downgraded for a ranking that never existed.
+    store = job_store(project_tmp)
+    job = queue_candidate(store, "manual-job", "sdxl")
+    job = store.transition(
+        "manual-job", CorrectionJobState.CANDIDATE_RUNNING, expected_etag=job.etag
+    )
+    servable_candidate(store, "manual-job", registries=False)
+    parked = store.transition(
+        "manual-job", CorrectionJobState.AWAITING_CANDIDATE_REVIEW, expected_etag=job.etag
+    )
+    store.transition(
+        "manual-job",
+        CorrectionJobState.COMPLETED,
+        expected_etag=parked.etag,
+        reason_code="candidate_accepted",
+    )
+    record = store.current_deliverable("manual-job")
+    assert record is not None and record.label.label == LABEL_PASSED
+
+
+@pytest.mark.parametrize("state", ["candidate_queued", "candidate_running"])
+def test_source_deliverable_is_refused_while_a_candidate_is_retained(
+    project_tmp, state: str
+) -> None:
+    store = job_store(project_tmp)
+    job = source_job(store, "source-job")
+    for step in (CorrectionJobState.AWAITING_PLAN_REVIEW, CorrectionJobState.CANDIDATE_QUEUED):
+        job = store.transition("source-job", step, expected_etag=job.etag)
+    if state == "candidate_running":
+        job = store.transition(
+            "source-job", CorrectionJobState.CANDIDATE_RUNNING, expected_etag=job.etag
+        )
+    servable_candidate(store, "source-job")
+    events = event_versions(store, "source-job")
+    with pytest.raises(CorrectionJobConflictError, match="retained candidate"):
+        store.transition(
+            "source-job",
+            CorrectionJobState.COMPLETED_UNVERIFIED,
+            expected_etag=job.etag,
+            source_deliverable_reasons=("no_edit_requested",),
+        )
+    current = store.get_job("source-job")
+    assert current is not None and current.state.value == state
+    assert event_versions(store, "source-job") == events
+    assert deliverable_records(store, "source-job") == []
+
+
+def test_a_candidate_retained_between_planning_and_commit_refuses_the_source(
+    project_tmp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = job_store(project_tmp)
+    job = source_job(store, "source-job")
+    original = store._plan_source_deliverable
+
+    def plan_then_retain(*args, **kwargs):
+        plan = original(*args, **kwargs)
+        servable_candidate(store, "source-job")
+        return plan
+
+    monkeypatch.setattr(store, "_plan_source_deliverable", plan_then_retain)
+    with pytest.raises(CorrectionJobConflictError, match="retained before commit"):
+        store.transition(
+            "source-job",
+            CorrectionJobState.COMPLETED_UNVERIFIED,
+            expected_etag=job.etag,
+            source_deliverable_reasons=("no_edit_requested",),
+        )
+    current = store.get_job("source-job")
+    assert current is not None and current.state is CorrectionJobState.PLANNING
+    assert deliverable_records(store, "source-job") == []
+
+
+@pytest.mark.asyncio
+async def test_the_recorded_sha256_is_checked_against_the_bytes_independently(
+    project_tmp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dataclasses import replace
+
+    store = job_store(project_tmp)
+    await parked_job(store, "job-1")
+    real = store.current_deliverable("job-1")
+    assert real is not None
+    monkeypatch.setattr(
+        store, "current_deliverable", lambda _job_id: replace(real, sha256="0" * 64)
+    )
+    with pytest.raises(CorrectionJobIntegrityError, match="recorded sha256"):
+        store.read_deliverable("job-1")
+
+
+@pytest.mark.asyncio
+async def test_a_job_that_completed_before_a_cancel_request_keeps_its_deliverable(
+    project_tmp,
+) -> None:
+    store = job_store(project_tmp)
+    coordinator, paused = await parked_job(store, "job-1")
+    done = coordinator.review_candidate(
+        "job-1", decision=CandidateReviewDecision.ACCEPT, expected_etag=paused.etag
+    )
+    assert done.state is CorrectionJobState.COMPLETED
+    # Completion won the race; a later cancel request is refused or changes no state.
+    with suppress(CorrectionJobConflictError):
+        store.request_cancel("job-1", expected_etag=done.etag)
+    after = store.get_job("job-1")
+    assert after is not None and after.state is CorrectionJobState.COMPLETED
+    record, data = store.read_deliverable("job-1")  # type: ignore[misc]
+    assert record.label.label == LABEL_PASSED
+    assert hashlib.sha256(data).hexdigest() == record.sha256
+
+
+def _store_profile() -> dict:
+    import yaml
+
+    root = Path(__file__).resolve().parents[2]
+    return yaml.safe_load((root / "configs" / "dev.yaml").read_text(encoding="utf-8"))[
+        "correction"
+    ]["store"]
+
+
+@pytest.mark.parametrize("value", [3, 4, 100, 1000])
+def test_profile_accepts_a_transaction_bound_that_covers_a_deliverable(value: int) -> None:
+    from image_correction.config import CorrectionStoreSettings
+
+    payload = _store_profile() | {"max_transaction_records": value}
+    assert CorrectionStoreSettings.model_validate(payload).max_transaction_records == value
+
+
+@pytest.mark.parametrize("value", [2, 1, 0, -1, True, 2.0, "3", None])
+def test_profile_refuses_a_transaction_bound_below_three(value: object) -> None:
+    from pydantic import ValidationError
+
+    from image_correction.config import CorrectionStoreSettings
+
+    payload = _store_profile() | {"max_transaction_records": value}
+    with pytest.raises(ValidationError):
+        CorrectionStoreSettings.model_validate(payload)
+
+
+@pytest.mark.parametrize("value", [2, 1])
+def test_the_refusal_states_its_reason(value: int) -> None:
+    from pydantic import ValidationError
+
+    from image_correction.config import CorrectionStoreSettings
+
+    payload = _store_profile() | {"max_transaction_records": value}
+    with pytest.raises(ValidationError, match=r"at least 3.*deliverable"):
+        CorrectionStoreSettings.model_validate(payload)
+
+
+def test_a_profile_without_the_bound_is_refused() -> None:
+    from pydantic import ValidationError
+
+    from image_correction.config import CorrectionStoreSettings
+
+    payload = _store_profile()
+    del payload["max_transaction_records"]
+    with pytest.raises(ValidationError):
+        CorrectionStoreSettings.model_validate(payload)
+
+
+def test_every_committed_profile_meets_the_transaction_minimum() -> None:
+    import re
+
+    root = Path(__file__).resolve().parents[2] / "configs"
+    values = [
+        int(match)
+        for path in root.rglob("*.yaml")
+        for match in re.findall(
+            r"^\s*max_transaction_records:\s*(\d+)\s*$", path.read_text(encoding="utf-8"), re.M
+        )
+    ]
+    assert values and min(values) >= 3
 
 
 @pytest.mark.asyncio

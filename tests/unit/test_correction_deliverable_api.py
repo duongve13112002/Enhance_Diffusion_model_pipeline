@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
 import httpx
@@ -199,9 +199,54 @@ async def test_bytes_that_no_longer_hash_to_the_record_are_refused(project_tmp) 
         path.write_bytes(original[:-1] + bytes([original[-1] ^ 0xFF]))
         for route in ("deliverable", "candidates/0"):
             response = await client.get(f"/v1/correction/jobs/{JOB}/{route}", headers=OWNER)
-            assert response.status_code != 200, route
+            assert response.status_code == 500, route
+            assert response.json() == {"error": "deliverable_integrity_failed"}
             assert "x-image-status" not in response.headers
-            assert response.content != path.read_bytes()
+
+
+@pytest.mark.asyncio
+async def test_a_record_digest_that_differs_from_the_stored_bytes_is_refused(
+    project_tmp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dataclasses import replace
+
+    async with served_job(project_tmp) as (runtime, client, _parked):
+        real = runtime.store.current_deliverable(JOB)
+        assert real is not None
+        # The artifact row and bytes agree; only the deliverable record names another digest.
+        monkeypatch.setattr(
+            runtime.store, "current_deliverable", lambda _job_id: replace(real, sha256="0" * 64)
+        )
+        for route in ("deliverable", "candidates/0"):
+            response = await client.get(f"/v1/correction/jobs/{JOB}/{route}", headers=OWNER)
+            assert response.status_code == 500, route
+            assert response.json() == {"error": "deliverable_integrity_failed"}
+            assert "x-image-status" not in response.headers
+            assert "x-image-sha256" not in response.headers
+
+
+@pytest.mark.asyncio
+async def test_a_job_that_completed_before_a_cancel_request_still_serves_its_image(
+    project_tmp,
+) -> None:
+    from image_correction.correction_jobs import CorrectionJobConflictError
+
+    async with served_job(project_tmp) as (runtime, client, parked):
+        accepted = await client.post(
+            f"/v1/correction/jobs/{JOB}/candidate-review",
+            json={"expected_etag": parked["etag"], "decision": "accept"},
+            headers=OWNER,
+        )
+        assert accepted.status_code in {200, 202}
+        final = await wait_for_state(client, JOB, {"completed"})
+        with suppress(CorrectionJobConflictError):
+            runtime.store.request_cancel(JOB, expected_etag=str(final["etag"]))
+        response = await client.get(f"/v1/correction/jobs/{JOB}/deliverable", headers=OWNER)
+        assert response.status_code == 200
+        assert response.headers["x-image-status"] == "passed"
+        status = await client.get(f"/v1/correction/jobs/{JOB}", headers=OWNER)
+        assert status.json()["state"] == "completed"
+        assert status.json()["deliverable"]["label"] == "passed"
 
 
 @pytest.mark.asyncio

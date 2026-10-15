@@ -21,9 +21,13 @@ from image_correction.deliverable_label import (
     LABEL_NOT_MET,
     LABEL_PASSED,
     LABEL_UNVERIFIED,
+    MAX_HEADER_UNMET_REQUIREMENTS,
+    MAX_UNMET_REQUIREMENTS,
+    REASON_CANDIDATE_REPORT_UNREADABLE,
     REASON_COMPLETED_WITH_DEFECTS,
     REASON_COMPOSITE_NOT_CERTIFIED,
     REASON_REASON_NOT_RECORDED,
+    REASON_UNMET_LIST_TRUNCATED,
     REASON_UNMET_LIST_UNAVAILABLE,
     DeliverableLabel,
     edit_label_for,
@@ -71,6 +75,7 @@ def test_vocabulary_is_exactly_the_decided_labels_and_headers() -> None:
         ("not_met", ("why",), ("",)),
         ("unverified", tuple(f"r{index}" for index in range(33)), ()),
         ("not_met", ("why",), tuple(f"R{index}" for index in range(65))),
+        ("not_met", ("why", "unmet_list_truncated"), tuple(f"R{i}" for i in range(257))),
     ],
 )
 def test_inconsistent_labels_cannot_be_built(
@@ -132,6 +137,40 @@ def test_headers_equal_the_record_and_list_unmet_only_for_not_met() -> None:
             DeliverableLabel(LABEL_PASSED).headers(bad)
 
 
+def test_a_long_unmet_list_stays_whole_in_the_record_and_is_cut_only_in_the_header() -> None:
+    ids = tuple(f"R{index}" for index in range(MAX_HEADER_UNMET_REQUIREMENTS + 7))
+    label = edit_label_for("completed_unverified", reason_code="why", violated_requirement_ids=ids)
+    assert label.label == LABEL_NOT_MET
+    assert label.unmet_requirement_ids == ids
+    assert REASON_UNMET_LIST_TRUNCATED in label.reason_codes
+    assert DeliverableLabel.from_record(label.record()).unmet_requirement_ids == ids
+    headers = label.headers(DIGEST)
+    assert headers[HEADER_UNMET_REQUIREMENTS] == ",".join(ids[:MAX_HEADER_UNMET_REQUIREMENTS])
+    assert REASON_UNMET_LIST_TRUNCATED in headers[HEADER_REASON_CODES].split(",")
+    # At the header budget nothing is cut and nothing is flagged.
+    exact = edit_label_for(
+        "completed_unverified",
+        reason_code="why",
+        violated_requirement_ids=ids[:MAX_HEADER_UNMET_REQUIREMENTS],
+    )
+    assert REASON_UNMET_LIST_TRUNCATED not in exact.reason_codes
+    assert exact.headers(DIGEST)[HEADER_UNMET_REQUIREMENTS].count(",") + 1 == (
+        MAX_HEADER_UNMET_REQUIREMENTS
+    )
+    # The record bound is the only refusal: past it the label cannot be built at all.
+    with pytest.raises(ValueError):
+        DeliverableLabel(
+            LABEL_NOT_MET,
+            ("why", REASON_UNMET_LIST_TRUNCATED),
+            tuple(f"R{index}" for index in range(MAX_UNMET_REQUIREMENTS + 1)),
+        )
+    DeliverableLabel(
+        LABEL_NOT_MET,
+        ("why", REASON_UNMET_LIST_TRUNCATED),
+        tuple(f"R{index}" for index in range(MAX_UNMET_REQUIREMENTS)),
+    )
+
+
 def test_state_map_of_the_edit_flow() -> None:
     assert edit_label_for("completed", reason_code=None) == DeliverableLabel(LABEL_PASSED)
     assert edit_label_for(
@@ -162,6 +201,7 @@ def test_state_map_of_the_edit_flow() -> None:
         ({"source_unedited": True}, LABEL_NOT_EDITED, REASON_COMPLETED_WITH_DEFECTS),
         ({"composite_certified": False}, LABEL_UNVERIFIED, REASON_COMPOSITE_NOT_CERTIFIED),
         ({"unmet_list_available": False}, LABEL_UNVERIFIED, REASON_UNMET_LIST_UNAVAILABLE),
+        ({"report_readable": False}, LABEL_UNVERIFIED, REASON_CANDIDATE_REPORT_UNREADABLE),
     ],
 )
 def test_a_completed_state_with_any_contradiction_is_never_passed(
@@ -182,6 +222,7 @@ def test_a_completed_state_with_any_contradiction_is_never_passed(
     unmet_available=st.booleans(),
     source_unedited=st.booleans(),
     certified=st.booleans(),
+    readable=st.booleans(),
 )
 def test_any_defect_input_never_yields_passed(
     state: str,
@@ -191,6 +232,7 @@ def test_any_defect_input_never_yields_passed(
     unmet_available: bool,
     source_unedited: bool,
     certified: bool,
+    readable: bool,
 ) -> None:
     label = edit_label_for(
         state,  # type: ignore[arg-type]
@@ -200,8 +242,16 @@ def test_any_defect_input_never_yields_passed(
         unmet_list_available=unmet_available,
         source_unedited=source_unedited,
         composite_certified=certified,
+        report_readable=readable,
     )
-    defective = bool(defects or violated or source_unedited or not certified or not unmet_available)
+    defective = bool(
+        defects
+        or violated
+        or source_unedited
+        or not certified
+        or not unmet_available
+        or not readable
+    )
     if label.is_pass:
         assert state == "completed" and not defective
         assert label.reason_codes == () and label.unmet_requirement_ids == ()
@@ -226,6 +276,70 @@ def _names_passed(node: ast.AST) -> bool:
     return False
 
 
+def _call_name(call: ast.Call) -> str:
+    if isinstance(call.func, ast.Name):
+        return call.func.id
+    return call.func.attr if isinstance(call.func, ast.Attribute) else ""
+
+
+def _passed_constructions(tree: ast.AST) -> list[int]:
+    """Lines that build a label naming ``passed``: any call form or a record literal."""
+
+    lines: list[int] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            by_keyword = any(
+                keyword.arg == "label" and _names_passed(keyword.value) for keyword in node.keywords
+            )
+            by_builder = _call_name(node) in {"DeliverableLabel", "from_record"} and any(
+                _names_passed(part) for part in (*node.args, *(k.value for k in node.keywords))
+            )
+            if by_keyword or by_builder:
+                lines.append(node.lineno)
+        elif isinstance(node, ast.Dict):
+            for key, value in zip(node.keys, node.values, strict=True):
+                if (
+                    isinstance(key, ast.Constant)
+                    and key.value == "label"
+                    and value is not None
+                    and _names_passed(value)
+                ):
+                    lines.append(node.lineno)
+    return lines
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        'DeliverableLabel("passed")',
+        'DeliverableLabel(label="passed")',
+        "DeliverableLabel(LABEL_PASSED)",
+        "DeliverableLabel(label=LABEL_PASSED, reason_codes=())",
+        'deliverable_label.DeliverableLabel("passed")',
+        'DeliverableLabel.from_record({"label": "passed", "reason_codes": []})',
+        'module.DeliverableLabel.from_record(record | {"label": LABEL_PASSED})',
+        'replace(existing, label="passed")',
+        'record = {"label": "passed"}',
+    ],
+)
+def test_the_passed_detector_catches_every_construction_form(source: str) -> None:
+    assert _passed_constructions(ast.parse(source)) != []
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        'DeliverableLabel("unverified", ("why",))',
+        'DeliverableLabel.from_record({"label": "not_met"})',
+        'status = "passed"',
+        'check = {"status": "passed"}',
+        "DeliverableLabel(label)",
+    ],
+)
+def test_the_passed_detector_ignores_other_labels_and_unrelated_statuses(source: str) -> None:
+    assert _passed_constructions(ast.parse(source)) == []
+
+
 def test_only_the_label_function_names_passed_in_the_source_tree() -> None:
     """Single writer: no other function in ``src`` decides that a delivered image passed."""
 
@@ -234,6 +348,7 @@ def test_only_the_label_function_names_passed_in_the_source_tree() -> None:
         if path.name == "deliverable_label.py":
             continue
         tree = ast.parse(path.read_text(encoding="utf-8"))
+        offenders.extend(f"{path.name}:{line}" for line in _passed_constructions(tree))
         for node in ast.walk(tree):
             if isinstance(node, ast.Name) and node.id == "LABEL_PASSED":
                 offenders.append(f"{path.name}:{node.lineno}")
@@ -243,21 +358,14 @@ def test_only_the_label_function_names_passed_in_the_source_tree() -> None:
                 offenders.append(f"{path.name}:{node.lineno}")
             if isinstance(node, ast.Attribute) and node.attr == "LABEL_PASSED":
                 offenders.append(f"{path.name}:{node.lineno}")
-            if (
-                isinstance(node, ast.Call)
-                and getattr(node.func, "id", "") == "DeliverableLabel"
-                and node.args
-                and _names_passed(node.args[0])
-            ):
-                offenders.append(f"{path.name}:{node.lineno}")
     assert offenders == []
 
     module = ast.parse((SRC / "deliverable_label.py").read_text(encoding="utf-8"))
-    writers = [
+    writers = {
         node.name
-        for node in module.body
-        if isinstance(node, ast.FunctionDef) and _names_passed(node)
-    ]
+        for node in ast.walk(module)
+        if isinstance(node, ast.FunctionDef) and _passed_constructions(node)
+    }
     # Only the edit-flow label function constructs a passed label; the class validates one.
-    assert writers == ["edit_label_for"]
+    assert writers == {"edit_label_for"}
     assert vocabulary.LABEL_PASSED == "passed"

@@ -653,8 +653,10 @@ _LABEL_STATES: Final[dict[CorrectionJobState, EditLabelState]] = {
     CorrectionJobState.COMPLETED_UNVERIFIED: "completed_unverified",
     CorrectionJobState.AWAITING_CANDIDATE_REVIEW: "awaiting_candidate_review",
 }
-# Safety-bound: the states from which the unedited source may be delivered; every one precedes
-# any retained candidate, and a later state already has its own candidate deliverable.
+# Safety-bound: the states from which the unedited source may be delivered. Candidate states
+# are listed because a job may still hold no candidate there; ``_plan_source_deliverable`` and
+# ``_verify_deliverable_plan`` refuse once one is retained, and a later state already has its
+# own candidate deliverable.
 _SOURCE_DELIVERABLE_FROM = frozenset(
     {
         CorrectionJobState.PLANNING,
@@ -1756,6 +1758,11 @@ class CorrectionJobStore:
     ) -> _DeliverablePlan:
         """Prove the stored source is the one the request digest names, then plan it."""
 
+        if self.candidates_for_job(current.job_id):
+            # A retained candidate (also after a rejected review) has its own deliverable.
+            raise CorrectionJobConflictError(
+                "a job with a retained candidate cannot deliver its source"
+            )
         artifacts = self.artifacts_for_job(current.job_id)
         inputs = {
             kind: [item for item in artifacts if item.kind is kind] for kind in _REQUEST_INPUT_KINDS
@@ -1858,6 +1865,13 @@ class CorrectionJobStore:
         unmet_available = ranked or to_state is not CorrectionJobState.COMPLETED_UNVERIFIED
         if len(violated) > MAX_UNMET_REQUIREMENTS:
             violated, unmet_available = (), False
+        # Safety-bound: a report written with frozen registries (always in automatic mode) must
+        # rank. If it does not, the completed job keeps its state but is never a pass. A
+        # human-gated report carries no registries by design, so the human decision stands.
+        ranking_expected = (
+            current.candidate_review_mode == "automatic"
+            or summary.get("frozen_registries") is not None
+        )
         label = edit_label_for(
             _LABEL_STATES[to_state],
             reason_code=reason_code,
@@ -1865,6 +1879,8 @@ class CorrectionJobStore:
             violated_requirement_ids=violated,
             unmet_list_available=unmet_available,
             composite_certified=certified,
+            report_readable=ranked
+            or not (to_state is CorrectionJobState.COMPLETED and ranking_expected),
         )
         return _DeliverablePlan(
             kind=kind,
@@ -1899,6 +1915,10 @@ class CorrectionJobStore:
                 rows
             ) != len(plan.proof_rows):
                 raise CorrectionJobConflictError("source deliverable proof changed before commit")
+            if connection.execute(
+                "SELECT 1 FROM correction_candidates WHERE job_id = ? LIMIT 1", (job_id,)
+            ).fetchone():
+                raise CorrectionJobConflictError("a candidate was retained before commit")
             return
         retained = connection.execute(
             "SELECT reviewable, production_eligible, evaluation_only "
