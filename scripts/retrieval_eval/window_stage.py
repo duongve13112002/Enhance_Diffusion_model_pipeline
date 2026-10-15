@@ -15,7 +15,9 @@ the plan's kept segments (``prompt_and_segments``); the dense channel always rea
 
 Under ``unaccented_cue_spans: keep_flagged`` the plan's rule-6 ambiguous windows are scored
 apart (``flagged_lexical_texts``, a separate ``WindowBest``): they never change the plain
-rankings, and only add candidates that need the reranker stage's negation check.
+rankings, and only add candidates that need the reranker stage's negation check. The
+whole-prompt dense ranking (``whole_prompt_ranking``, lever (b)) and the plain windows of a
+restored prompt (lever (c)) are kept apart the same way.
 
 Acceptance is provisional (no reranker yet): the first concept of a stage's ranking whose
 best window cosine reaches that stage's floor in the acceptance profile. A refused mention
@@ -164,6 +166,13 @@ def _by_score(scores: Mapping[str, float]) -> list[str]:
     return sorted(scores, key=lambda concept: (-scores[concept], concept))
 
 
+def whole_prompt_ranking(cosines: Mapping[str, float]) -> list[str]:
+    """Lever (b): concepts by the whole prompt's dense cosine (ties by concept id). It reads
+    no negation scope, so its candidates only add and need a check before acceptance."""
+
+    return _by_score(cosines)
+
+
 def stage_rankings(
     best: WindowBest,
     *,
@@ -222,5 +231,6 @@ __all__ = [
     "lexical_texts",
     "plan_windows",
     "stage_rankings",
+    "whole_prompt_ranking",
     "window_texts",
 ]

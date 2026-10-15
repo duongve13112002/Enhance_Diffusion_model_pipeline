@@ -835,6 +835,59 @@ Loader refuses a manifest hash mismatch, duplicate ids, unknown gold ids, gold/f
         - Superseded: the step-22 figures on n 838 and the step-23 union figures on 838 rows (0.939 → 0.988).
     - Next: `## Step 0 (next batch)` below; STOP for the PM.
 
+24. **Next batch, part 1 (2026-10-16; PM answers Q1-Q5 and user decision 387).**
+    - PM answers (decisions pending user review, then accepted by the user in decision 387): Q2 v1 approved; Q3 values approved (`max_documents_per_request` 80, `whole_prompt_pool_size` 5, `restored_pool_size` 10); Q4 GPU identity (re-embed 515 documents and windows on the GPU under the lease, re-measure the r23 baseline under it); Q5 pre-mortem waits for Gemini, so (a1)/(a2) are NOT wired to `passed`. Decision 387 (replaces Q1): profile value `restored_prompt_scoring` (`max_of_original_and_restored` committed, `original_only` reported for comparison).
+    - Restorer listing at the pin (`.tmp/concept-b5/restorer_meta.json`): license `apache-2.0`; 10 files; `training_args.bin` (6,033 B, pickle) and `.gitattributes` excluded; `model.safetensors` 903,834,408 B.
+    - Card and config (primary, at the pin): `T5ForConditionalGeneration`, stored float32, trained in bf16, input and target length 256 ("long sentences truncate at 256 sub-word tokens"), example `generate(max_length=256)` with default (greedy) decoding; eos 1, pad 0, decoder start 0; card: "the model does not change letters, only adds tone/vowel marks".
+    - Manifest `configs/artifacts/vn-diacritic-vit5-base-30ea5a9e….json` (worktree; file sha256 `f9050735…5d8e`, canonical `f6681af2…3796`, 8 files, 909,071,471 B; small files checked against their git blob id). Acquired by `ArtifactBootstrapper.ensure` into `models/restorers/vn-diacritic-vit5-base-30ea5a9e…`: `verified … downloaded True 8`. Disk before: 230.9 GB free.
+    - Research (installed source, `.venv`: transformers 5.17.0, torch 2.14.0+cu130, tokenizers 0.23.2, no `sentencepiece`): T5 `_supports_sdpa = True` (`modeling_t5.py:542`); `from_pretrained(use_safetensors=...)` honoured (`modeling_utils.py:539-642`). The transformers 5 `T5Tokenizer` rebuilds a Unigram model and fails on this snapshot's BPE `tokenizer.json` (`TypeError … while processing 'vocab'`, `tokenization_t5.py:113`); `PreTrainedTokenizerFast(tokenizer_file=…)` loads it as serialised (eos 1, pad 0, unk 2; round trip exact on marked text).
+    - Code written (not yet tested): `diacritics_restoration.py` (profile, rules: eligibility, no truncation, character-exact fold integrity, completion; offline snapshot verifier refusing pickles and unlisted files); `diacritics_restorer_backend.py` (lease-wrappable factory, fp32 default, sdpa, greedy, release on close); `configs/services/diacritics-restorer.example.yaml`; `scripts/retrieval_eval/restore_prompts.py` + CLI `restore-prompts`; `embed` gains the host lease, required `--chunk-texts`/`--cool-down-seconds` on a GPU, and `--restorations`; `evaluate-windows` rows gain `whole_top`, `restoration`, `restored_top` (`--restorations`); `rerank_pool` gains `whole_prompt_pool_size`, `restored_pool_size`, `restored_prompt_scoring`, per-candidate `origins`, the original-prompt order and accept-eligible metrics (added candidates never credited); `concept_mentions.unaccented_prompt` made public; `reranker.example.yaml` 64 → 80.
+    - Deviation from Step 0: restorer dtype float32 (stored dtype; T5 float16 overflow is a known risk, not measured here), not fp16. Integrity is character-exact on the fold (stricter than word by word): an added newline or comma would move a negation scope.
+    - GPU smoke (`.tmp/concept-b5/restorer_smoke.py`, lease held, 8 prompts): load 11.3 s, first call 6.9 s (warm-up), then 0.09-0.17 s per prompt; batch of 8 0.34 s; peak reserved 956,301,312 B; unload 0.26 s; board 0 MiB after. Outputs: `khong co non la` → `không có nón lá`; `Chua Mot Cot o Ha Noi` → `Chùa Một Cột ở Hà Nội`; `bo ao dai mau do` → `bộ áo dài màu đỏ`; wrong: `Pho bo nong hoi` → `Phó bộ nóng hổi` (gold `Phở bò`), `a cat on a sofa` → `a cát on a sofa`. So restored text only adds candidates.
+    - Next: tests for the new code; GPU profile `configs/evaluation/r3-concept-eval-gemma2-gpu.local.yaml` (root, float32 on `CUDA0`, lease); re-embed; restore fit prompts; evaluate-windows `g24` (GPU identity, `--restorations`); r23-equivalent baseline and the lever run; report.
+
+25. **Next batch, part 2 (2026-10-16): tests, checks, mutants; STOP at stop point (ii).**
+    - Tests added:
+      - `test_diacritics_restoration.py`: each structural signal fails (a1) alone (synthetic plans: excluded, ambiguous, ambiguous windows, unverifiable or ambiguous window, refusal, non-plan input); generation and attention overrides reach the model (`max_new_tokens` 32, `num_beams` 2, `eager`).
+      - `test_retrieval_eval_cli.py`, with labelled doubles `FakeRestorer` (the real eligibility and `classify_restoration` over scripted outputs) and `PromptAwareReranker`:
+        - `restore-prompts`: statuses, bound rows, cool-down between chunks only, latency only for model calls, unload on failure and on timeout (no report), existing run, profile outside `configs/`, two devices, host lease held on a GPU;
+        - `load_restorations`: another query set, a changed text, an inconsistent status;
+        - evaluate-windows with `--restorations`: plain rows and `whole_top` identical with and without, `restored_top`, uncached restored windows refused, inputs bound by sha256;
+        - embed: a GPU without pacing or without the lease is refused; the lease is held during the cool-downs; the pacing pair goes together;
+        - rerank-pool: the added groups append in order after the plain pool; max mode scores twice and keeps the max; `original_only` never scores the restored prompt; restored group alone; `_assemble` example; an added gold is never accept-eligible; a Hypothesis property (plain prefix unchanged, unique pool, eligible recall = plain-gold recall ≤ full recall); refusals for the three keys (missing, -1, 1.0, None, "2", unknown mode, no restorations, more than kept); the document cap counts the added pools; the committed profile is 5 / 10 / max with 75 ≤ 80.
+      - Own test bug found and fixed (bug class: a refusal asserted by exit code only): an `_embed` CLI call inside an async test exited 2 on `asyncio.run` in a running loop, not on the pacing rule (a `RuntimeWarning` showed it). Moved to a sync test that checks the message. The sweep of my new exit-code asserts: two more now check their message. The last run used `-W error::RuntimeWarning`.
+    - Checks (final bytes):
+      - pytest (`test_slot`, `-n 2`): the two files give `205 passed in 28.91s`; window_stage, build_concept_cards and concept_mentions give `156 passed in 5.59s`;
+      - `ruff check`: "All checks passed!" on the 11 changed files; `ruff format --check`: "11 files already formatted" (hand-applied with Edit; the last two edited test files were rechecked: "1 file already formatted" each);
+      - mypy as in CI (`files = src/image_correction`): "Success: no issues found in 309 source files"; the 5 changed `scripts/retrieval_eval` files with `MYPYPATH=src --explicit-package-bases`: "Success: no issues found in 5 source files".
+    - Mutants round 10 (`.tmp/concept-b5/mutants.py`, scratch copy, focused files, `-n 2`): 9/10 killed (eligibility credit, `_assemble` re-add, max → min, integrity always true, GPU embed without the lease, cool-down before the first chunk, unfinished counted, rows not bound to the text, pickle allowed). M5 (`structural_check` ignores `ambiguous_windows`) survived: on planner output it is equivalent (`concept_mentions.py:763-775` sets ambiguous windows only with ambiguous spans), but the check takes any `MentionPlan`. The signal-alone test kills it on replay. Result: 10/10 (`mutants-round1.json`, `mutants.json`).
+    - GPU eval profile written (root, ignored): `configs/evaluation/r3-concept-eval-gemma2-gpu.local.yaml`, from the CPU profile with `CUDA0`, 3 GiB VRAM and the host lease. Float32, not the example's bfloat16, so the CPU-to-GPU delta measures the device only (**PM decision pending user review**). Not used yet.
+    - **STOP, stop point (ii):** the restorer cold load measured 11.3 s (GPU smoke, item 24), above the Step 0 budget of about 3-8 s. Breakdown: snapshot verification (sha256 of 909 MB) takes 0.74 s with a warm cache (`verify_time.py`, 3 runs); the other ≈ 10.5 s is the Torch/Transformers import, CUDA initialisation and `from_pretrained` (not split further). The first call took 6.9 s (warm-up); later calls took 0.09-0.17 s, within the 0.3/0.8 s budget. No GPU batch run was started: no restore, re-embed, `g24` or rerank run.
+    - Options for the PM (my recommendation first):
+      1. Accept the measured restorer cold load as the 8 GB figure and run the batch as planned (about 1.5 h of GPU). On-demand loads stay as they are, and the H200 estimate is revised with this number.
+      2. Measure the load parts first: import, CUDA initialisation, `from_pretrained` and the first-call warm-up. About 2 min of GPU.
+      3. A warm restorer, which needs a user-approved warm-pool profile (CLAUDE.md section 8).
+    - **Configuration audit (items 24-25):**
+
+      | Setting | Where / committed value | Validated (missing / invalid refused) | Override test | Status |
+      |---|---|---|---|---|
+      | restorer identity: family, model, revision, `dtype`, `allow_tf32`, `max_input_tokens`, `max_new_tokens`, `num_beams` | `diacritics-restorer.example.yaml`: `vit5_diacritics`, pinned model @`30ea5a9e…`, float32, false, 256, 256, 1 | yes / yes (every key missing; int8, 0, 1.0, "false", t5, `main`; off-pin identity) | bfloat16 and 2 beams; 4 tokens (over limit); 32 new tokens and 2 beams reach `generate` | pass |
+      | snapshot path, `manifest_sha256`, `allow_download` | `./models/restorers/…`, `f6681af2…`, false | yes / yes (outside `models/`, bad digest, download true, missing snapshot, a pickle in the manifest or the snapshot) | committed manifest = pinned snapshot | pass |
+      | `device_ids`, `gpu_sharing`, `max_ram_bytes`, `max_vram_bytes_per_worker` | `[cuda:0]`, host lease `./.tmp/gpu-leases` 60 s, 4 GiB, 2 GiB | yes / yes (`cuda:100`, mixed, empty; GPU without lease or VRAM; CPU with VRAM) | CPU profile; admission refusals at 100 MB RAM and 500 MB VRAM; lease held (CLI) | pass |
+      | `attention_implementation`, `max_batch_prompts`, `max_prompt_characters` | sdpa, 8, 2000 | yes / yes (`flash_attention_2`, 0, None) | eager reaches the load; batch 2; 40 characters | pass |
+      | request/load/close/probe timeouts, `cache_path`, `temp_path` | 60/300/60/10 s, `./.cache/restorer`, `./.tmp/restorer` | yes / yes (NaN, 0; cache under `models/`, temp outside the root) | request timeout 0.01 s refused with unload (CLI) | pass |
+      | `rerank_eval.whole_prompt_pool_size`, `restored_pool_size`, `restored_prompt_scoring` | `r3-rerank-eval.example.yaml`: 5, 10, `max_of_original_and_restored` (decision 387) | yes / yes (missing; -1, 1.0, None, "2"; unknown mode; > the run's kept top; > 0 or max mode without restorations) | 2/2/2 with both modes; restored group alone | pass |
+      | `reranker.service.max_documents_per_request` (service and client) | `reranker.example.yaml`: 80 | yes / yes (pool + added pools > cap refused before any call) | cap 5 refused, 6 accepted | pass |
+      | CLI `embed --chunk-texts`, `--cool-down-seconds`, `--restorations` | required on a GPU (pair), optional on CPU | yes / yes (only one of the pair; GPU without them or without the lease; `--restorations` without window arguments) | 2 texts / 1.5 s | pass |
+      | CLI `restore-prompts` (`--restorer-profile`, `--split`, `--side`, `--chunk-size`, `--cool-down-seconds`, `--run-id`) and `evaluate-windows --restorations` | required arguments | yes / yes (reused run id, outside `configs/`, two devices, foreign query set, uncached windows) | chunk 3 / 4.5 s, side `all` | pass |
+
+    - Literal classification (changed path):
+      - `RESTORER_MODEL`, `RESTORER_REVISION`, `RESTORER_MANIFEST_*`, `RESTORER_SNAPSHOT_BYTES`, `RESTORER_MODEL_WEIGHT_BYTES`, the file set, the eos/pad/unk ids, the architecture name, the pinned transformers and torch versions: `artifact-bound`.
+      - `PICKLE_SUFFIXES`, "added candidates accept only on `passed`" (`_INELIGIBLE` placeholder), the device grammar `cuda:0-99`: `safety-bound`.
+      - `PROFILE_KEY`, `RESTORATION_STATUSES`, `GENERATED_STATUSES`, `RESTORER_LEASE_LABEL`, `SIDE_CHOICES`, `ADDED_ORIGINS`, `ORDERS`, `RESTORED_PROMPT_SCORING`, `ADDED_NEGATION_CHECK = "not_run"`, `dense_whole_prompt_cosine_v1`, report field names: `protocol-bound`.
+      - Fixture prompts, scripted outputs and numbers: `test-only`. No `defect`.
+    - Scratch: `.tmp/concept-b5/` keeps the small cited files (`restorer_meta.json`, `mutants*.json` and the scripts); the pytest, mypy and mutant trees were deleted. Root `.tmp/concept-b5-small/` was deleted. Root `.cache/huggingface-meta` gained the restorer listing calls (Hub metadata only; the shell guard blocks deletes under `.cache/`, so the PM cleans it up).
+
 ## Step 0 (next batch)
 
 PM reply to turn 10, 2026-10-16. Requirements: R-258 and R-261 (T8 latency). Decisions: 344, 383, 385, 386.
@@ -971,53 +1024,65 @@ Warm total: about 4-6 s p95 on 8 GB and about 1 s on the H200. Cold loads domina
 
 ## Handoff
 
-Dated 2026-10-16, after step 23 and the P2 fix. Under workflow D, the next batch runs in a fresh session.
+Dated 2026-10-16, after item 25 (next batch, part 2). The handoff after step 23 is archived verbatim in `tasks/archive/R3_CONCEPT_RETRIEVAL-handoff-step23-to-20261016.md`.
 
 - **Current status:**
-  - Worktree `.tmp/worktrees/r3-concept-retrieval` on `e9f9fb95`, uncommitted. No Git writes.
-  - On the corrected metric the stop rule is hit: accept-eligible fit r@5 is 0.877 (< 0.90) and the messy drop is 27.5 points (> 10).
-  - `## Step 0 (next batch)` above waits for the PM.
-  - Nothing is running. The board was at 0 MiB at the r23 teardown.
+  - Worktree `.tmp/worktrees/r3-concept-retrieval` on `fefc04af`, uncommitted. No Git writes.
+  - **STOP at stop point (ii)** (item 25): the restorer cold load was 11.3 s against the Step 0 budget of about 3-8 s. The PM picks one of the three options in item 25.
+  - Levers (b), (c) and decision 387 are coded and tested on CPU. (a1) `structural_check` is written but not wired. (a2) and (d) are not written: (a2) waits for the Gemini pre-mortem (about 2026-10-17 15:45); (d) is after it.
+  - No fit figures exist yet for the levers. The accept-eligible baseline is still 0.877, from the CPU identity.
+  - Nothing is running; the GPU was not used in part 2.
 - **What was already done:**
-  - Steps 1-23 (see Steps), most recently:
-    - `phrase_v1` cue scopes; rule 6 (unaccented cue spans are flagged and only add candidates);
-    - a fail-closed `WindowEvidence.negation_check`;
-    - the pinned `Qwen3-Reranker-0.6B` backend with its manifest, and `rerank-pool`;
-    - GPU runs `r22`/`r23`;
-    - the `generic_single` cause and the abstention costs;
-    - the restorer scout;
-    - the P2 empty-pool fix with its test, and the restated figures.
-  - Approved profile values, pending user review: `flagged_pool_size: 10`, and `allow_cloud: false` in the runtime local profile.
-  - The reranker manifest is in the worktree at `configs/artifacts/qwen3-reranker-0.6b-e61197ed45024b0ed8a2d74b80b4d909f1255473.json` (untracked). The root copy is also untracked; the PM cleans it up.
+  - Steps 1-23 (see Steps). Items 24-25:
+    - the pinned restorer download plus manifest, its backend and the `restore-prompts` CLI;
+    - GPU embed pacing and the lease;
+    - `whole_top`/`restored_top` in evaluate-windows;
+    - `rerank_pool` added origins, accept-eligible metrics and `restored_prompt_scoring`;
+    - `negation_checks.structural_check`;
+    - 205 + 156 focused tests; ruff, format and mypy clean; mutants round 10 10/10;
+    - the root GPU eval profile (unused).
+  - Approved profile values (user decision 387): `flagged_pool_size: 10`, `whole_prompt_pool_size: 5`, `restored_pool_size: 10`, `restored_prompt_scoring: max_of_original_and_restored`, `max_documents_per_request: 80`, `allow_cloud: false`.
+  - Pending user review: float32 for the GPU eval profile.
 - **What the next agent must do:**
-  1. Read CLAUDE.md, the brief, Steps 21-23, `## Step 0 (next batch)` and the PM's answer to it; then follow its order.
-  2. Keep these out of this task, as separate tasks:
+  1. After the PM's go, run the GPU batch in this order, one model at a time under the lease, chunked with a cool-down:
+     - `restore-prompts --side fit` (run `rs24-fit`, chunk 200 / 30 s);
+     - re-embed with `.venv-embedding-gemma2` and the GPU profile: the 515 documents, all queries and windows (`keep_flagged`), plus `--restorations rs24-fit`, with `--chunk-texts`/`--cool-down-seconds`;
+     - a bootstrap acceptance profile for the GPU query identity (floors 1.0, fail-closed, labelled; the rerank figures do not use the floors);
+     - `evaluate-windows g24` with the settings recorded in `runs/retrieval-eval/reports/h23-gemma2/report.json` (`--k 5 --k 10 --k 20 --k 50`, split `splits/s1`, `--production-check-every 50`) plus `--restorations rs24-fit`;
+     - `rerank-pool` twice from `g24`: the r23-equivalent baseline (an ignored `configs/evaluation/*.local.yaml` with flagged 10, whole 0, restored 0, `original_only`), then the committed profile (5 / 10 / max).
+     - Report: the CPU-to-GPU baseline delta; accept-eligible r@5 for the max mode and for `original_only`; clean and messy, slices; per-stage p50/p95; peak VRAM; teardown at 0 MiB. Then stop point (i).
+  2. After the pre-mortem catalogue arrives: (a2), the catalogue tests, then wire (a1)/(a2) to `passed`; then (d).
+  3. Keep these out of this task, as separate tasks:
      - the runtime profile no longer loads with the current code (the local-profile helper takes it, decision 386(3));
      - the keyword-gate skeleton defect;
      - vector packing;
      - the 4B reranker (only if fit is still < 0.90 after (a)-(d), with a PM go).
-  3. Docs at acceptance only: `docs/knowledge-platform.md`, `docs/retrieval.md` and the prompts README registry row. Include the step-20 keys (`--negation-scope`, `--lexical-input`, `--acceptance-profile`, `fit-floors`, `self_retrieval_max_rank`) and the new ones (`--unaccented-cue-spans`, `negation_check`, `rerank-pool` and its `rerank_eval` keys).
-  4. Reviews: one Sonnet review at the end; the high-risk second reviewer per the PM.
-  5. Environment notes:
-     - Gemma embeds need `.venv-embedding-gemma2`; plain `.venv` refuses them.
-     - The shell guard refuses inline Python over 200 characters, computed command names and relative `Remove-Item`. Use scripts under `.tmp/r3-concept-retrieval/` and absolute paths.
+  4. Docs at acceptance only: `docs/knowledge-platform.md`, `docs/retrieval.md`, `docs/model-storage.md` (the restorer artifact) and the prompts README registry row. Include the step-20 keys (`--negation-scope`, `--lexical-input`, `--acceptance-profile`, `fit-floors`, `self_retrieval_max_rank`), the step-22/23 ones (`--unaccented-cue-spans`, `negation_check`, `rerank-pool` and its `rerank_eval` keys) and items 24-25 (`restore-prompts`, the restorer profile, `--restorations`, embed pacing, the three new `rerank_eval` keys, cap 80).
+  5. Reviews: one Sonnet review at the end; the high-risk second reviewer per the PM.
+  6. Environment notes:
+     - Gemma embeds need `.venv-embedding-gemma2`; plain `.venv` refuses them. The restorer and the reranker run in `.venv`.
+     - The shell guard refuses inline Python over 200 characters, computed command names and relative `Remove-Item`. Use scripts under `.tmp/concept-b5/` and absolute paths.
      - Scripts that import worktree code run with `PYTHONPATH='src;.'`.
      - mypy for `scripts/` needs `MYPYPATH=src --explicit-package-bases`.
+     - Do not call the CLI `main` inside an async test (`asyncio.run` in a running loop exits 2); assert refusal messages, not only exit codes.
 - **What must not be repeated:**
   - the GPU runs `r22`/`r23` (restated from their rows, `corrected.py`);
-  - the `h21`/`h23` window runs and the cached embeds (the 757 flagged texts included);
+  - the `h21`/`h23` window runs and the cached CPU embeds (the 757 flagged texts included);
   - the scout and the `generic_single`, abstention and whole-check analyses;
   - the profile revert;
-  - mutant rounds 1-9;
-  - the step-20 items (handoff archived verbatim in `tasks/archive/R3_CONCEPT_RETRIEVAL-handoff-step20-to-20261016.md`);
+  - mutant rounds 1-10;
+  - the restorer download, manifest and GPU smoke (item 24), and the verify timing (item 25);
+  - the step-20 and step-23 items (handoffs archived verbatim in `tasks/archive/`);
   - paid calls (none approved).
 - **`not_run`:**
-  - the confirm side;
-  - the decision stage and the N059 fit;
+  - the GPU batch: restore, re-embed, `g24`, the baseline and lever rerank runs, so there are no lever fit figures and no CPU-to-GPU delta (stop point (ii));
+  - the pre-mortem catalogue and its tests (Gemini, PM dispatch); (a2); the wiring of (a1)/(a2); (d);
+  - the confirm side; the decision stage and the N059 fit;
   - the sealed set (PM only);
-  - the restorer download (approved; next batch);
   - the 4B reranker;
   - Windows/Ubuntu CI (no push) and the full suite (worktree rule);
-  - the Sonnet review.
+  - the Sonnet review and the high-risk second review.
 - **Pre-existing failures (not this task):** 6 `test_claude_count_route.py` and 1 `test_sam_count_route.py` script tests; `test_vlm_diagnostic_config.py` on `r3-e2e-collector.example.yaml`.
-- **Scratch kept:** the small scripts and `*.out` files in `.tmp/r3-concept-retrieval/` (cited above). The mutant copies were removed.
+- **Known gap, pinned for the pre-mortem:** `structural_check` passes `phở chang phở` (grammar D2 reads ASCII `chang` in a marked prompt as a syllable); test `test_known_gap_an_unaccented_negator_in_a_marked_prompt_passes`.
+- **Left for the PM:** root `.cache/huggingface-meta` (restorer listing calls; deletes under `.cache/` are blocked). The ignored root profile `configs/evaluation/r3-concept-eval-gemma2-gpu.local.yaml`.
+- **Scratch kept:** small cited files in `.tmp/concept-b5/` (`restorer_meta.json`, `mutants*.json`, the scripts) and in `.tmp/r3-concept-retrieval/`.

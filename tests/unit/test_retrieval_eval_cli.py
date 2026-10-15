@@ -20,8 +20,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, ClassVar
 
+import hypothesis
 import pytest
 import yaml
+from hypothesis import strategies as st
 
 import image_correction.qwen_embedding_backend as qwen_backend
 import image_correction.qwen_reranker_backend as reranker_backend
@@ -1212,6 +1214,9 @@ def _rerank_profile(space: dict[str, Any], pool_report: dict[str, Any], **change
         "pool_stage": "fused",
         "pool_size": 3,
         "flagged_pool_size": 0,
+        "whole_prompt_pool_size": 0,
+        "restored_pool_size": 0,
+        "restored_prompt_scoring": "original_only",
         "pool_embedder": {key: identity[key] for key in ("family", "model", "revision")},
         "query_chunk_size": 2,
         "cool_down_seconds": 2.5,
@@ -1553,8 +1558,686 @@ def test_the_committed_rerank_profile_names_the_gemma_pool_and_the_reranker() ->
     assert path == RERANK_EXAMPLE.resolve()
     assert (profile.pool_stage, profile.pool_size, profile.query_chunk_size) == ("fused", 50, 200)
     assert profile.flagged_pool_size == 10
+    # Levers (b), (c) and decision 387 (user-accepted values).
+    assert (profile.whole_prompt_pool_size, profile.restored_pool_size) == (5, 10)
+    assert profile.restored_prompt_scoring == "max_of_original_and_restored"
     assert (profile.cool_down_seconds, profile.stop_p95_seconds) == (30.0, 10.0)
     assert profile.pool_embedder.family == "embeddinggemma2"
     reranker = load_reranker_profile(REPOSITORY, REPOSITORY / profile.reranker_profile)
-    total = profile.pool_size + profile.flagged_pool_size
-    assert total <= reranker.service.max_documents_per_request
+    assert reranker.service.max_documents_per_request == 80
+    assert profile.documents_per_query == 75 <= reranker.service.max_documents_per_request
+
+
+# Lever (c): restore-prompts, restored windows, and levers (b)/(c) in rerank-pool.
+
+RESTORER_EXAMPLE = REPOSITORY / "configs/services/diacritics-restorer.example.yaml"
+# Test-only: an unaccented gold prompt; the restored text names "phở bò".
+UNACCENTED_GOLD = query_row("q11", "pho bo nong hoi", gold=("pho_bo",))
+# Test-only scripted restorer outputs (marks added, fold-equal unless noted).
+RESTORER_SCRIPT = {
+    "khong doi non la": "không đội nón lá",
+    "a cat on a sofa, khong doi non la": "a cát on a sofa, không đội nón lá",
+    "a cat on a sofa": "a cát on a sofa",
+    "pho bo nong hoi": "phở bò nóng hổi",
+    "something unusual": "something unusual extra",  # adds a word: integrity fails
+}
+
+
+class FakeRestorer:
+    """Labelled double: the scripted outputs through the real eligibility and rules."""
+
+    def __init__(self, *, probe: Any = None, delay: float = 0.0, fail: bool = False) -> None:
+        self.calls: list[list[str]] = []
+        self.probe = probe
+        self.delay = delay
+        self.fail = fail
+        self.closed = False
+
+    async def restore(self, prompts: Sequence[str]) -> tuple[Any, ...]:
+        from image_correction.diacritics_restoration import restoration_eligible
+        from image_correction.diacritics_restorer_backend import Restoration, classify_restoration
+
+        self.calls.append(list(prompts))
+        if self.probe is not None:
+            self.probe()
+        if self.fail:
+            raise RuntimeError("restorer failed")
+        if self.delay:
+            await asyncio.sleep(self.delay)
+        outcomes = []
+        for prompt in prompts:
+            if not restoration_eligible(prompt):
+                outcomes.append(Restoration("not_eligible", None, None, None))
+                continue
+            decoded = RESTORER_SCRIPT.get(prompt, prompt)
+            words = len(prompt.split())
+            outcomes.append(
+                classify_restoration(
+                    prompt, decoded, finished=True, input_tokens=words, output_tokens=words
+                )
+            )
+        return tuple(outcomes)
+
+    def peak_vram_bytes(self) -> int:
+        return 77
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+class FakeRestorerFactory:
+    def __init__(self, backend: FakeRestorer) -> None:
+        self.backend = backend
+        self.devices: list[str] = []
+
+    async def __call__(self, settings: Any, *, device_id: str) -> FakeRestorer:
+        self.devices.append(device_id)
+        return self.backend
+
+
+def _restorer_profile(space: dict[str, Any], *, gpu: bool = False, **changes: Any) -> str:
+    data = yaml.safe_load(RESTORER_EXAMPLE.read_text(encoding="utf-8"))
+    block = data["diacritics_restorer"]
+    if not gpu:
+        block.update(device_ids=["cpu"], gpu_sharing=None, max_vram_bytes_per_worker=0)
+    block.update(changes)
+    path = space["root"] / "configs" / "services" / "restorer.yaml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    return "configs/services/restorer.yaml"
+
+
+def _restored_space(space: dict[str, Any]) -> dict[str, Any]:
+    """The fixture queries plus the unaccented negations and gold, imported as set ``s4``."""
+
+    out = space["root"] / "gemini" / "queries-s4"
+    for name, rows in QUERIES.items():
+        extra = {
+            "negatives.jsonl": [UNACCENTED_NEGATION, MIXED_NEGATION],
+            "positives_mock.jsonl": [UNACCENTED_GOLD],
+        }.get(name, [])
+        write_jsonl(out / name, [*rows, *extra])
+    arguments = ["import-queries", *space["common"], "--base", str(space["base"])]
+    assert cli.main([*arguments, "--gemini-out", str(out), "--set-id", "s4"]) == 0
+    space = {**space, "queries": store_root(space["root"]) / "queries" / "s4"}
+    arguments = ["split", *space["common"], "--base", str(space["base"])]
+    arguments += ["--queries", str(space["queries"]), "--seed", "7"]
+    assert cli.main([*arguments, "--fit-fraction", "0.5", "--split-id", "p4"]) == 0
+    return {**space, "split": store_root(space["root"]) / "splits" / "p4" / cli.SPLIT_NAME}
+
+
+def _restore(
+    space: dict[str, Any], run_id: str, backend: FakeRestorer, *extra: str
+) -> tuple[dict[str, Any], FakeRestorerFactory, list[float]]:
+    from scripts.retrieval_eval import restore_prompts
+
+    factory = FakeRestorerFactory(backend)
+    pauses: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        pauses.append(seconds)
+
+    arguments = cli.build_parser().parse_args(
+        [
+            "restore-prompts",
+            *space["common"],
+            "--restorer-profile",
+            _restorer_profile(space) if "--restorer-profile" not in extra else extra[1],
+            "--base",
+            str(space["base"]),
+            "--queries",
+            str(space["queries"]),
+            "--split",
+            str(space["split"]),
+            "--side",
+            "all",
+            "--run-id",
+            run_id,
+            "--chunk-size",
+            "3",
+            "--cool-down-seconds",
+            "4.5",
+            *(extra[2:] if "--restorer-profile" in extra else extra),
+        ]
+    )
+    return restore_prompts.run(arguments, inner_factory=factory, sleep=sleep), factory, pauses
+
+
+def _restorations(space: dict[str, Any], run_id: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    run_dir = store_root(space["root"]) / "restorations" / run_id
+    report = json.loads((run_dir / cli.REPORT_NAME).read_text(encoding="utf-8"))
+    lines = (run_dir / cli.PER_QUERY_NAME).read_text("utf-8").splitlines()
+    return report, {row["query_id"]: row for row in map(json.loads, lines)}
+
+
+def test_restore_prompts_restores_eligible_prompts_and_binds_every_row(
+    workspace: dict[str, Any],
+) -> None:
+    space = _restored_space(workspace)
+    backend = FakeRestorer()
+    summary, factory, pauses = _restore(space, "rs1", backend)
+    report, rows = _restorations(space, "rs1")
+    texts = {
+        row["query_id"]: row["text"]
+        for path in sorted(space["queries"].glob("*.jsonl"))
+        for row in map(json.loads, path.read_text("utf-8").splitlines())
+    }
+    assert set(rows) == set(texts) and factory.devices == ["cpu"] and backend.closed
+    statuses = {query_id: row["status"] for query_id, row in rows.items()}
+    assert statuses["q1"] == statuses["q5"] == "not_eligible"  # marked prompts
+    assert statuses["q8"] == statuses["q9"] == statuses["q11"] == statuses["q3"] == "restored"
+    assert statuses["q7"] == "integrity_failed"
+    assert rows["q11"]["restored_text"] == "phở bò nóng hổi"
+    for query_id, row in rows.items():
+        assert row["text_sha256"] == sha256_bytes(texts[query_id].encode("utf-8"))
+        assert (row["restored_text"] is not None) == (row["status"] == "restored")
+        # Only a call that ran the model has a model latency.
+        assert (row["latency_seconds"] is None) == (row["status"] == "not_eligible")
+    # One prompt per call, chunks of 3 with the cool-down between them, never after the last.
+    assert all(len(call) == 1 for call in backend.calls) and len(backend.calls) == len(texts)
+    assert pauses == [4.5] * ((len(texts) - 1) // 3)
+    run = report["run"]
+    assert run["statuses"]["restored"] == 4 and run["model_calls"] == summary["run"]["model_calls"]
+    assert run["peak_vram_reserved_bytes"] == 77 and report["kind"] == "restorations"
+    committed = yaml.safe_load(RESTORER_EXAMPLE.read_text("utf-8"))["diacritics_restorer"]
+    assert report["inputs"]["manifest_sha256"] == committed["manifest_sha256"]
+    assert report["settings"]["chunk_size"] == 3 and workspace["precision"][-1][1] == "cli"
+
+
+def test_restore_prompts_unloads_on_failure_and_timeout_and_refuses_bad_inputs(
+    workspace: dict[str, Any],
+) -> None:
+    space = _restored_space(workspace)
+    failing = FakeRestorer(fail=True)
+    with pytest.raises(RuntimeError, match="restorer failed"):
+        _restore(space, "rs2", failing)
+    assert failing.closed
+    slow = FakeRestorer(delay=1.0)
+    quick = _restorer_profile(space, request_timeout_seconds=0.01)
+    with pytest.raises(cli.EvaluationError, match="request timeout"):
+        _restore(space, "rs3", slow, "--restorer-profile", quick)
+    assert slow.closed
+    root = store_root(space["root"]) / "restorations"
+    assert not (root / "rs2").exists() and not (root / "rs3").exists()
+    _restore(space, "rs4", FakeRestorer())
+    with pytest.raises(cli.EvaluationError, match="already exists"):
+        _restore(space, "rs4", FakeRestorer())
+    outside = space["root"] / "restorer.yaml"
+    outside.write_text("diacritics_restorer: {}\n", encoding="utf-8")
+    with pytest.raises(cli.EvaluationError, match="under the code root's configs"):
+        _restore(space, "rs5", FakeRestorer(), "--restorer-profile", str(outside))
+    two = _restorer_profile(space, gpu=True, device_ids=["cuda:0", "cuda:1"])
+    with pytest.raises(cli.EvaluationError, match="exactly one device"):
+        _restore(space, "rs5", FakeRestorer(), "--restorer-profile", two)
+
+
+def test_restore_prompts_holds_the_host_lease_on_a_gpu(workspace: dict[str, Any]) -> None:
+    from image_correction.gpu_lease import GpuLeaseTimeoutError, gpu_lease_manager_from_settings
+    from image_correction.paths import ProjectPaths
+
+    space = _restored_space(workspace)
+    sharing = SimpleNamespace(
+        mode="host_lease", lease_directory="./.tmp/gpu-leases", lease_timeout_seconds=0.05
+    )
+    other = gpu_lease_manager_from_settings(ProjectPaths(space["root"]), sharing, label="peer")
+    assert other is not None
+    refused: list[bool] = []
+
+    def probe() -> None:
+        try:
+            other.acquire((0,)).release()
+        except GpuLeaseTimeoutError:
+            refused.append(True)
+        else:
+            refused.append(False)
+
+    backend = FakeRestorer(probe=probe)
+    profile = _restorer_profile(space, gpu=True)
+    _, factory, _ = _restore(space, "rs6", backend, "--restorer-profile", profile)
+    assert factory.devices == ["cuda:0"] and refused and all(refused) and backend.closed
+    other.acquire((0,)).release()
+
+
+def test_a_restorations_run_is_bound_to_its_query_texts(workspace: dict[str, Any]) -> None:
+    from scripts.retrieval_eval.restore_prompts import load_restorations
+
+    space = _restored_space(workspace)
+    _restore(space, "rs7", FakeRestorer())
+    report, rows = _restorations(space, "rs7")
+    texts = {
+        row["query_id"]: row["text"]
+        for path in sorted(space["queries"].glob("*.jsonl"))
+        for row in map(json.loads, path.read_text("utf-8").splitlines())
+    }
+    base_sha, query_sha = report["inputs"]["base_sha256"], report["inputs"]["queries_sha256"]
+    assert load_restorations(space["root"], "rs7", base_sha, query_sha, texts)[2] == rows
+    with pytest.raises(cli.EvaluationError, match="another base or query set"):
+        load_restorations(space["root"], "rs7", base_sha, "0" * 64, texts)
+    with pytest.raises(cli.EvaluationError, match="not bound to the query text"):
+        load_restorations(space["root"], "rs7", base_sha, query_sha, {**texts, "q11": "pho bo"})
+    path = store_root(space["root"]) / "restorations" / "rs7" / cli.PER_QUERY_NAME
+    tampered = [
+        {**row, "restored_text": None} if row["query_id"] == "q11" else row for row in rows.values()
+    ]
+    path.write_text("".join(json.dumps(row) + "\n" for row in tampered), encoding="utf-8")
+    with pytest.raises(cli.EvaluationError, match="inconsistent status"):
+        load_restorations(space["root"], "rs7", base_sha, query_sha, texts)
+
+
+def _restored_pool_run(space: dict[str, Any], run_id: str = "w1") -> dict[str, Any]:
+    """A keep_flagged evaluate-windows run that reads restorations run ``rs1``."""
+
+    _restore(space, "rs1", FakeRestorer())
+    window = (*WINDOW_ARGUMENTS, *KEEP_FLAGGED)
+    assert _embed(space, *window, "--restorations", "rs1") == 0
+    restored = (*KEEP_FLAGGED, "--restorations", "rs1")
+    assert _evaluate_windows(space, run_id, *restored, sides=("--split", str(space["split"]))) == 0
+    return _report(space, run_id)[0]
+
+
+def test_restored_windows_and_the_whole_prompt_only_add_candidates(
+    workspace: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    space = _restored_space(workspace)
+    _restore(space, "rs1", FakeRestorer())
+    window = (*WINDOW_ARGUMENTS, *KEEP_FLAGGED)
+    sides = ("--split", str(space["split"]))
+    assert _embed(space, *window) == 0
+    capsys.readouterr()
+    # The restored windows are not cached yet: refused before any output.
+    assert _evaluate_windows(space, "v0", *KEEP_FLAGGED, "--restorations", "rs1", sides=sides) == 2
+    assert "no cached query vector for a text" in capsys.readouterr().err
+    assert not (store_root(space["root"]) / "reports" / "v0").exists()
+    assert _embed(space, *window, "--restorations", "rs1") == 0
+    assert _evaluate_windows(space, "v1", *KEEP_FLAGGED, sides=sides) == 0
+    assert _evaluate_windows(space, "v2", *KEEP_FLAGGED, "--restorations", "rs1", sides=sides) == 0
+    plain, restored = _window_rows(space, "v1"), _window_rows(space, "v2")
+    assert plain.keys() == restored.keys()
+    fields = ("top", "accepted", "outcome", "windows", "excluded_spans", "flagged_top")
+    for key, row in plain.items():
+        for field in (*fields, "whole_top"):
+            assert restored[key][field] == row[field], (key, field)
+        assert row["restoration"] is None and row["restored_top"] == []
+    for stage in STAGES:
+        q11 = restored[("q11", stage)]
+        assert q11["restoration"] == "restored"
+        assert q11["restored_top"][0]["concept_id"] == "pho_bo"
+        # The restored negation "không đội nón lá" leaves no plain window for nón lá.
+        q8 = restored[("q8", stage)]
+        assert q8["restoration"] == "restored" and q8["restored_top"] == []
+        assert restored[("q1", stage)]["restoration"] == "not_eligible"
+        assert restored[("q7", stage)]["restored_top"] == []  # integrity failed
+        whole = restored[("q1", stage)]["whole_top"]
+        cosines = [item["whole_cosine"] for item in whole]
+        assert cosines == sorted(cosines, reverse=True) and whole[0]["concept_id"] == "pho_bo"
+    report, _ = _report(space, "v2")
+    assert report["inputs"]["restorations_run_id"] == "rs1"
+    digest = sha256_bytes(
+        (store_root(space["root"]) / "restorations" / "rs1" / cli.REPORT_NAME).read_bytes()
+    )
+    assert report["inputs"]["restorations_report_sha256"] == digest
+    assert report["settings"]["whole_prompt_ranking"] == "dense_whole_prompt_cosine_v1"
+    assert _report(space, "v1")[0]["inputs"]["restorations_run_id"] is None
+    # --restorations needs the window arguments on embed.
+    capsys.readouterr()
+    assert _embed(space, "--restorations", "rs1") == 2
+    assert "--restorations needs the window arguments" in capsys.readouterr().err
+
+
+class GpuScriptedFactory(ScriptedFactory):
+    async def __call__(self, settings: Any, *, device_id: str) -> ScriptedBackend:
+        backend = ScriptedBackend(self.calls)
+        self.backends.append(backend)
+        return backend
+
+
+async def test_a_gpu_embed_needs_pacing_and_holds_the_lease(
+    workspace: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from image_correction.gpu_lease import GpuLeaseTimeoutError, gpu_lease_manager_from_settings
+    from image_correction.paths import ProjectPaths
+
+    root = workspace["root"]
+    sharing = SimpleNamespace(
+        mode="host_lease", lease_directory="./.tmp/gpu-leases", lease_timeout_seconds=0.05
+    )
+    settings = knowledge(root, devices=("CUDA0",))
+    settings.managed_embedding.gpu_sharing = sharing
+    monkeypatch.setattr(qwen_backend, "TransformersQwenEmbeddingBackendFactory", GpuScriptedFactory)
+    texts = [f"text {index}" for index in range(5)]
+    with pytest.raises(cli.EvaluationError, match="pacing"):
+        await cli.embed_texts(
+            settings, workspace["vectors"], texts, [], project_root=root, pacing=None
+        )
+    settings.managed_embedding.gpu_sharing = None
+    with pytest.raises(cli.EvaluationError, match="host lease"):
+        await cli.embed_texts(
+            settings,
+            workspace["vectors"],
+            texts,
+            [],
+            project_root=root,
+            pacing=cli.EmbedPacing(2, 1.5),
+        )
+    settings.managed_embedding.gpu_sharing = sharing
+    other = gpu_lease_manager_from_settings(ProjectPaths(root), sharing, label="peer")
+    assert other is not None
+    pauses: list[float] = []
+    refused: list[bool] = []
+
+    async def sleep(seconds: float) -> None:
+        pauses.append(seconds)
+        try:
+            other.acquire((0,)).release()
+        except GpuLeaseTimeoutError:
+            refused.append(True)
+
+    summary = await cli.embed_texts(
+        settings,
+        workspace["vectors"],
+        texts,
+        [],
+        project_root=root,
+        pacing=cli.EmbedPacing(2, 1.5),
+        sleep=sleep,
+    )
+    # Batches of 2: a cool-down before the 2nd and 3rd batch; the lease held throughout.
+    assert pauses == [1.5, 1.5] and refused == [True, True]
+    assert summary["pacing"] == {"chunk_texts": 2, "cool_down_seconds": 1.5}
+    assert GpuScriptedFactory.backends[-1].closed
+    other.acquire((0,)).release()
+
+
+@pytest.mark.parametrize("pair", [("--chunk-texts", "2"), ("--cool-down-seconds", "1.5")])
+def test_the_embed_pacing_arguments_go_together(
+    workspace: dict[str, Any], pair: tuple[str, str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _embed(workspace, *pair) == 2
+    assert "--chunk-texts and --cool-down-seconds go together" in capsys.readouterr().err
+
+
+def _rerank_restored(
+    space: dict[str, Any], run_id: str, backend: Any, *extra: str
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    _rerank(space, run_id, backend, "--side", "all", *extra)
+    return _report(space, run_id)
+
+
+class PromptAwareReranker(FakeReranker):
+    """Ascending scores for the original prompt, descending for a marked (restored) one."""
+
+    async def score(self, query: str, documents: Sequence[str]) -> RerankBackendResult:
+        self.calls.append((query, tuple(documents)))
+        count = len(documents)
+        marked = any(ord(character) > 127 for character in query)
+        values = [(count - index if marked else index + 1) / (count + 1) for index in range(count)]
+        return RerankBackendResult(tuple(values), (1,) * count, (False,) * count)
+
+
+def test_rerank_pool_appends_whole_and_restored_candidates_and_scores_the_restored_prompt(
+    workspace: dict[str, Any],
+) -> None:
+    space = _restored_space(workspace)
+    pool_report = _restored_pool_run(space)
+    changes = {
+        "flagged_pool_size": 2,
+        "whole_prompt_pool_size": 2,
+        "restored_pool_size": 2,
+        "restored_prompt_scoring": "max_of_original_and_restored",
+    }
+    _rerank_profile(space, pool_report, **changes)
+    backend = PromptAwareReranker()
+    report, rows = _rerank_restored(space, "x1", backend)
+    fused = {q: row for (q, stage), row in _window_rows(space, "w1").items() if stage == "fused"}
+    _, restorations = _restorations(space, "rs1")
+    added_any = dict.fromkeys(rerank_pool.ADDED_ORIGINS, 0)
+    for query_id, row in rows.items():
+        source = fused[query_id]
+        expected = [item["concept_id"] for item in source["top"][:3]]
+        for origin, field in (
+            ("flagged_only", "flagged_top"),
+            ("whole_only", "whole_top"),
+            ("restored_only", "restored_top"),
+        ):
+            group = [c["concept_id"] for c in source[field][:2] if c["concept_id"] not in expected]
+            assert row[origin] == group, (query_id, origin)
+            added_any[origin] += len(group)
+            expected += group
+        # Groups only add, in order: the plain pool keeps its order and comes first.
+        assert row["pool_order"] == expected
+        restored = restorations.get(query_id, {}).get("restored_text")
+        assert row["restored_scored"] == (restored is not None and bool(expected))
+        if row["restored_scored"]:
+            assert restored in {query for query, _ in backend.calls}
+            for concept in row["pool_order"]:
+                assert row["scores"][concept] == max(
+                    row["scores_original"][concept], row["scores_restored"][concept]
+                )
+        elif expected:
+            assert row["scores"] == {c: row["scores_original"][c] for c in row["reranked_order"]}
+        if row["gold"]:
+            ineligible = {c for c in row["pool_order"] if row["origins"][c] != "plain"}
+            order = [
+                c if c not in ineligible or c in row["optional"] else "\x00ineligible"
+                for c in row["reranked_order"]
+            ]
+            assert row["accept_eligible_metrics"] == rank_metrics(
+                order, row["gold"], row["optional"], [1, 3]
+            )
+    # Four fixture concepts: the flagged and whole groups already add the one missing concept.
+    assert added_any["flagged_only"] and added_any["whole_only"], added_any
+    scored_on_restored = sum(1 for row in rows.values() if row["restored_scored"])
+    assert report["run"]["queries_scored_on_restored_prompt"] == scored_on_restored > 0
+    section = report["sections"]["all"]
+    assert set(section["added"]) == set(rerank_pool.ADDED_ORIGINS)
+    assert "original" in section["forbidden_top1"] and "accept_eligible" in section
+    assert report["settings"]["restored_prompt_scoring"] == "max_of_original_and_restored"
+    assert report["inputs"]["restorations_run_id"] == "rs1"
+    # original_only: the restored prompt is never scored, the restored windows still add.
+    _rerank_profile(space, pool_report, **{**changes, "restored_prompt_scoring": "original_only"})
+    plain_backend = PromptAwareReranker()
+    report2, rows2 = _rerank_restored(space, "x2", plain_backend)
+    assert not any(row["restored_scored"] for row in rows2.values())
+    originals = {
+        row["text"]
+        for path in space["queries"].glob("*.jsonl")
+        for row in map(json.loads, path.read_text("utf-8").splitlines())
+    }
+    assert {query for query, _ in plain_backend.calls} <= originals
+    assert report2["run"]["queries_scored_on_restored_prompt"] == 0
+    assert [row["restored_only"] for row in rows2.values()] == [
+        row["restored_only"] for row in rows.values()
+    ]
+    for row in rows2.values():
+        assert row["reranked_order"] == row["reranked_original_order"]
+    # The restored group alone (the fixture's plain pools already hold every restored top
+    # concept, so the non-empty restored add is pinned on _assemble directly below).
+    alone = {**changes, "flagged_pool_size": 0, "whole_prompt_pool_size": 0}
+    _rerank_profile(space, pool_report, **alone)
+    _, rows3 = _rerank_restored(space, "x3", PromptAwareReranker())
+    for query_id, row in rows3.items():
+        plain = [item["concept_id"] for item in fused[query_id]["top"][:3]]
+        restored_top = [item["concept_id"] for item in fused[query_id]["restored_top"][:2]]
+        assert not row["flagged_only"] and not row["whole_only"]
+        assert row["restored_only"] == [c for c in restored_top if c not in plain]
+        assert row["pool_order"] == plain + row["restored_only"]
+
+
+def test_assemble_appends_each_added_group_after_the_plain_pool() -> None:
+    profile = SimpleNamespace(
+        pool_size=2, flagged_pool_size=1, whole_prompt_pool_size=2, restored_pool_size=2
+    )
+    pool_row = {
+        "top": [{"concept_id": c} for c in ("a", "b", "c")],
+        "flagged_top": [{"concept_id": c} for c in ("b", "c")],
+        "whole_top": [{"concept_id": c} for c in ("c", "d", "e")],
+        "restored_top": [{"concept_id": c} for c in ("d", "f", "g")],
+    }
+    pool, origins = rerank_pool._assemble(pool_row, profile)
+    # flagged: its first 1 is "b" (already plain); whole: "c", "d"; restored: "d" seen, "f".
+    assert pool == ["a", "b", "c", "d", "f"]
+    assert origins == {
+        "a": "plain",
+        "b": "plain",
+        "c": "whole_only",
+        "d": "whole_only",
+        "f": "restored_only",
+    }
+
+
+def test_an_added_gold_is_never_credited_as_accept_eligible() -> None:
+    # A direct row: the reranker puts the whole-prompt gold first, acceptance may not.
+    pool_row = {
+        "query_id": "z1",
+        "side": "fit",
+        "slice": "s",
+        "source_slice": "s",
+        "uncovered_script": False,
+        "language": "vi",
+        "style": "plain",
+        "mode": "generate",
+        "gold": ["g"],
+        "optional": [],
+        "forbid": [],
+    }
+    item = rerank_pool._Work(
+        pool_row, "t", None, ["a", "b", "g"], {"a": "plain", "b": "plain", "g": "whole_only"}, []
+    )
+    result = RerankBackendResult((0.1, 0.2, 0.9), (1, 1, 1), (False, False, False))
+    row = rerank_pool._row(item, result, None, (0.5, None), [1, 3])
+    assert row["reranked_order"][0] == "g" and row["reranked_metrics"]["recall_at"]["1"] == 1.0
+    assert row["accept_eligible_metrics"]["recall_at"] == {"1": 0.0, "3": 0.0}
+    assert row["top1_origin"] == "whole_only" and row["gold_origin"] == {"g": "whole_only"}
+    assert row["added_negation_check"] == "not_run" and row["latency_seconds"] == 0.5
+
+
+_CONCEPTS = st.lists(st.sampled_from("abcdefgh"), min_size=1, max_size=8, unique=True)
+
+
+@hypothesis.given(_CONCEPTS, st.data())
+def test_property_added_candidates_never_change_the_plain_pool_or_get_credit(
+    plain: list[str], data: st.DataObject
+) -> None:
+    others = [c for c in "abcdefghij" if c not in plain]
+    groups = {
+        field: data.draw(st.lists(st.sampled_from("abcdefghij"), max_size=4, unique=True))
+        for field in ("flagged_top", "whole_top", "restored_top")
+    }
+    sizes = {key: data.draw(st.integers(0, 4)) for key in ("f", "w", "r")}
+    profile = rerank_pool.RerankEvalProfile.model_validate(
+        {
+            "reranker_profile": "configs/x.yaml",
+            "pool_stage": "fused",
+            "pool_size": len(plain),
+            "flagged_pool_size": sizes["f"],
+            "whole_prompt_pool_size": sizes["w"],
+            "restored_pool_size": sizes["r"],
+            "restored_prompt_scoring": "original_only",
+            "pool_embedder": {"family": "f", "model": "m", "revision": "r"},
+            "query_chunk_size": 1,
+            "cool_down_seconds": 0.0,
+            "stop_p95_seconds": 1.0,
+        }
+    )
+    pool_row = {
+        "top": [{"concept_id": c} for c in plain],
+        **{field: [{"concept_id": c} for c in group] for field, group in groups.items()},
+    }
+    pool, origins = rerank_pool._assemble(pool_row, profile)
+    assert pool[: len(plain)] == plain and len(pool) == len(set(pool))
+    assert all(origins[c] == "plain" for c in plain)
+    assert all(origins[c] != "plain" for c in pool[len(plain) :])
+    gold = data.draw(st.lists(st.sampled_from(plain + others), min_size=1, max_size=3, unique=True))
+    scores = data.draw(
+        st.lists(st.floats(0, 1, allow_nan=False), min_size=len(pool), max_size=len(pool))
+    )
+    item = rerank_pool._Work(
+        {
+            "query_id": "p",
+            "side": "fit",
+            "slice": "s",
+            "source_slice": "s",
+            "uncovered_script": False,
+            "language": "vi",
+            "style": "plain",
+            "mode": "generate",
+            "gold": gold,
+            "optional": [],
+            "forbid": [],
+        },
+        "t",
+        None,
+        pool,
+        origins,
+        [],
+    )
+    result = RerankBackendResult(tuple(scores), (1,) * len(pool), (False,) * len(pool))
+    row = rerank_pool._row(item, result, None, (0.1, None), [1, 3])
+    eligible = row["accept_eligible_metrics"]["recall_at"]
+    full = row["reranked_metrics"]["recall_at"]
+    plain_gold = [g for g in gold if origins.get(g) == "plain"]
+    for k in ("1", "3"):
+        assert eligible[k] <= full[k]
+        top = row["reranked_order"][: int(k)]
+        assert eligible[k] == sum(1 for g in plain_gold if g in top) / len(gold)
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"whole_prompt_pool_size": -1}, "whole_prompt_pool_size"),
+        ({"whole_prompt_pool_size": 1.0}, "whole_prompt_pool_size"),
+        ({"whole_prompt_pool_size": None}, "whole_prompt_pool_size"),
+        ({"whole_prompt_pool_size": 4}, "fewer whole-prompt candidates"),  # kept top 3
+        ({"restored_pool_size": -1}, "restored_pool_size"),
+        ({"restored_pool_size": "2"}, "restored_pool_size"),
+        ({"restored_pool_size": 1}, "needs a pool run with restorations"),
+        ({"restored_prompt_scoring": "max"}, "restored_prompt_scoring must be one of"),
+        ({"restored_prompt_scoring": None}, "restored_prompt_scoring"),
+        (
+            {"restored_prompt_scoring": "max_of_original_and_restored"},
+            "needs a pool run with restorations",
+        ),
+    ],
+)
+def test_rerank_pool_refuses_invalid_added_pool_settings(
+    workspace: dict[str, Any], changes: dict[str, Any], message: str
+) -> None:
+    pool_report = _pool_run(workspace)
+    _rerank_profile(workspace, pool_report, **changes)
+    backend = FakeReranker()
+    with pytest.raises(cli.EvaluationError, match=message):
+        _rerank(workspace, "r20", backend)
+    assert not backend.calls
+
+
+@pytest.mark.parametrize(
+    "key", ["whole_prompt_pool_size", "restored_pool_size", "restored_prompt_scoring"]
+)
+def test_rerank_pool_refuses_a_profile_without_an_added_pool_key(
+    workspace: dict[str, Any], key: str
+) -> None:
+    path = _rerank_profile(workspace, _pool_run(workspace))
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    del data["rerank_eval"][key]
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    with pytest.raises(cli.EvaluationError, match=key):
+        _rerank(workspace, "r21", FakeReranker())
+
+
+def test_the_added_pools_count_against_the_document_cap(workspace: dict[str, Any]) -> None:
+    space = _restored_space(workspace)
+    pool_report = _restored_pool_run(space)
+    _rerank_profile(
+        space,
+        pool_report,
+        flagged_pool_size=1,
+        whole_prompt_pool_size=1,
+        restored_pool_size=1,
+        restored_prompt_scoring="original_only",
+    )
+    _reranker_profile(space, max_documents_per_request=5)  # 3 + 1 + 1 + 1 = 6 > 5
+    with pytest.raises(cli.EvaluationError, match="max_documents_per_request"):
+        _rerank(space, "r22", FakeReranker(), "--side", "all")
+    _reranker_profile(space, max_documents_per_request=6)
+    _rerank(space, "r22", FakeReranker(), "--side", "all")

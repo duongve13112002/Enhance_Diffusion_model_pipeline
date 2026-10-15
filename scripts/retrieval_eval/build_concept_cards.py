@@ -428,7 +428,17 @@ def command_embed(arguments: argparse.Namespace) -> dict[str, Any]:
 
     root = resolve_root(arguments.project_root)
     knowledge, vectors_root, names, documents, _, _ = _embedding_inputs(arguments, root)
-    return asyncio.run(embed_texts(knowledge, vectors_root, names, sorted(set(documents.values()))))
+    # No pacing: a GPU profile is refused here (card names are embedded on the CPU).
+    return asyncio.run(
+        embed_texts(
+            knowledge,
+            vectors_root,
+            names,
+            sorted(set(documents.values())),
+            project_root=root,
+            pacing=None,
+        )
+    )
 
 
 def _cosine(left: Sequence[float], right: Sequence[float]) -> float:

@@ -21,7 +21,8 @@ reranker:
     device_ids: [cuda:0]
     attention_implementation: sdpa
     max_batch_pairs: 16
-    max_documents_per_request: 64
+    # 50 plain + 10 flagged + 5 whole-prompt + 10 restored = 75 (user decision 387).
+    max_documents_per_request: 80
     max_query_characters: 2000
     max_document_characters: 8192
     max_concurrent_requests: 2
@@ -63,7 +64,7 @@ reranker:
       dtype: float16
       allow_tf32: false
       max_length_tokens: 1024
-    max_documents_per_request: 64
+    max_documents_per_request: 80
     max_query_characters: 2000
     max_document_characters: 8192
     connect_timeout_seconds: 5.0

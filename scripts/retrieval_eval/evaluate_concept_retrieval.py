@@ -22,6 +22,9 @@ Subcommands:
 - ``leak-check``: word n-grams shared by a reference text file and generated rows.
 - ``rerank-pool``: the reranker over one stage's candidate pool of an ``evaluate-windows``
   run, in-process under the host GPU lease (``rerank_pool``).
+- ``restore-prompts``: diacritics restoration of the unaccented prompts of one side, in
+  process under the host GPU lease (``restore_prompts``); ``embed`` and
+  ``evaluate-windows`` read it with ``--restorations``.
 
 Every path is resolved and must stay inside the project root; every written file lives
 under ``runs/retrieval-eval/``, and an existing output directory is never overwritten.
@@ -105,6 +108,7 @@ from .window_stage import (
     lexical_texts,
     plan_windows,
     stage_rankings,
+    whole_prompt_ranking,
     window_texts,
 )
 
@@ -357,22 +361,68 @@ def _texts_to_embed(
 ) -> tuple[list[str], list[str]]:
     from .vectors import concept_text
 
-    concepts, _ = _load_base(arguments, root)
+    concepts, base_manifest = _load_base(arguments, root)
     documents = sorted({concept_text(concept, text_projection) for concept in concepts})
     windows = _window_settings(arguments)
+    if arguments.restorations is not None and (windows is None or len(arguments.queries) != 1):
+        raise EvaluationError("--restorations needs the window arguments and one --queries set")
     queries: set[str] = set()
     for directory in arguments.queries:
-        loaded, _ = load_queries(root, directory, concepts)
+        loaded, query_manifest = load_queries(root, directory, concepts)
         queries |= {query.text for query in loaded}
         # Window texts are queries too: same instruction, same score identity.
         if windows is not None:
             queries |= window_texts((query.text for query in loaded), windows)
+        if arguments.restorations is not None and windows is not None:
+            queries |= window_texts(
+                _restored_texts(
+                    root, arguments.restorations, base_manifest, query_manifest, loaded
+                ),
+                windows,
+            )
     return sorted(queries), documents
+
+
+def _restored_texts(
+    root: Path,
+    run_id: str,
+    base_manifest: Mapping[str, Any],
+    query_manifest: Mapping[str, Any],
+    queries: Sequence[Query],
+) -> list[str]:
+    from .restore_prompts import load_restorations
+
+    _, _, rows = load_restorations(
+        root,
+        run_id,
+        base_manifest["sha256"],
+        query_manifest["sha256"],
+        {query.query_id: query.text for query in queries},
+    )
+    return sorted(row["restored_text"] for row in rows.values() if row["status"] == "restored")
+
+
+@dataclass(frozen=True)
+class EmbedPacing:
+    """Decision 383: GPU embedding runs in chunks of texts with a cool-down between them."""
+
+    chunk_texts: int
+    cool_down_seconds: float
+
+
+def _embed_pacing(arguments: argparse.Namespace) -> EmbedPacing | None:
+    values = (arguments.chunk_texts, arguments.cool_down_seconds)
+    if all(value is None for value in values):
+        return None
+    if any(value is None for value in values):
+        raise EvaluationError("--chunk-texts and --cool-down-seconds go together")
+    return EmbedPacing(arguments.chunk_texts, arguments.cool_down_seconds)
 
 
 async def _embed(arguments: argparse.Namespace) -> dict[str, Any]:
     root = resolve_root(arguments.project_root)
     knowledge = _knowledge_settings(root, inside(root, arguments.profile))
+    pacing = _embed_pacing(arguments)
     query_texts, document_texts = _texts_to_embed(
         arguments, root, knowledge.retrieval.text_projection
     )
@@ -381,16 +431,34 @@ async def _embed(arguments: argparse.Namespace) -> dict[str, Any]:
         inside(root, arguments.vectors_root, base=store_root(root)),
         query_texts,
         document_texts,
+        project_root=root,
+        pacing=pacing,
     )
 
 
 async def embed_texts(
-    knowledge: Any, vectors_root: Path, query_texts: list[str], document_texts: list[str]
+    knowledge: Any,
+    vectors_root: Path,
+    query_texts: list[str],
+    document_texts: list[str],
+    *,
+    project_root: Path,
+    pacing: EmbedPacing | None,
+    sleep: Callable[[float], Any] = asyncio.sleep,
 ) -> dict[str, Any]:
-    """Embed the texts the cache lacks with the profile's family backend (one device)."""
+    """Embed the texts the cache lacks with the profile's family backend (one device).
+
+    On a GPU the backend loads under the profile's host lease and ``pacing`` is required.
+    """
 
     from image_correction.embedding_families import EMBEDDINGGEMMA2_FAMILY, QWEN3_EMBEDDING_FAMILY
+    from image_correction.gpu_lease import (
+        EMBEDDING_LEASE_LABEL,
+        LeasedBackendFactory,
+        gpu_lease_manager_from_settings,
+    )
     from image_correction.managed_embeddings import ManagedEmbeddingBackendResult
+    from image_correction.paths import ProjectPaths
     from image_correction.resources import initialize_owned_torch_precision
 
     from .vectors import (
@@ -406,7 +474,9 @@ async def embed_texts(
     query_identity, document_identity = score_identities(
         settings, knowledge.retrieval.text_projection
     )
-    device_id, _ = single_device(settings)
+    device_id, device_kind = single_device(settings)
+    if device_kind != "cpu" and (pacing is None or settings.gpu_sharing is None):
+        raise EvaluationError("a GPU embed needs the host lease and --chunk-texts pacing")
 
     def missing(identity: Any, texts: list[str]) -> list[str]:
         result = []
@@ -434,25 +504,38 @@ async def embed_texts(
         return summary
     # The precision baseline must be set before anything imports Torch.
     initialize_owned_torch_precision((settings.allow_tf32,), "embedding_server")
+    factory: Any
     if settings.family == QWEN3_EMBEDDING_FAMILY:
         from image_correction.qwen_embedding_backend import TransformersQwenEmbeddingBackendFactory
 
-        backend: Any = await TransformersQwenEmbeddingBackendFactory()(
-            settings, device_id=device_id
-        )
+        factory = TransformersQwenEmbeddingBackendFactory()
     elif settings.family == EMBEDDINGGEMMA2_FAMILY:
         from image_correction.embedding_gemma2_backend import (
             TransformersEmbeddingGemma2BackendFactory,
         )
 
-        backend = await TransformersEmbeddingGemma2BackendFactory()(settings, device_id=device_id)
+        factory = TransformersEmbeddingGemma2BackendFactory()
     else:
         raise EvaluationError(f"embedding family {settings.family!r} is not supported")
+    if device_kind != "cpu":
+        # Checked above: a GPU embed always has its host lease.
+        manager = gpu_lease_manager_from_settings(
+            ProjectPaths(project_root), settings.gpu_sharing, label=EMBEDDING_LEASE_LABEL
+        )
+        if manager is not None:
+            factory = LeasedBackendFactory(factory, manager)
+    started = time.perf_counter()
+    backend: Any = await factory(settings, device_id=device_id)
+    summary["load_seconds"] = time.perf_counter() - started
     seconds: dict[str, float] = {}
+    since_pause = 0
     try:
         for identity, kind, texts in work:
             started = time.perf_counter()
             for offset in range(0, len(texts), settings.max_batch_inputs):
+                if pacing is not None and since_pause >= pacing.chunk_texts:
+                    await sleep(pacing.cool_down_seconds)
+                    since_pause = 0
                 chunk = tuple(texts[offset : offset + settings.max_batch_inputs])
                 if settings.family == QWEN3_EMBEDDING_FAMILY:
                     result = await backend.encode(
@@ -467,10 +550,14 @@ async def embed_texts(
                     raise EvaluationError("the backend returned another number of vectors")
                 for text, vector in zip(chunk, vectors, strict=True):
                     write_vector(vectors_root, identity, text, tuple(float(v) for v in vector))
+                since_pause += len(chunk)
             seconds[kind] = time.perf_counter() - started
+        peak = getattr(backend, "peak_vram_bytes", None)
+        summary["peak_vram_reserved_bytes"] = peak() if callable(peak) else None
     finally:
         await backend.aclose()
     summary["seconds"] = seconds
+    summary["pacing"] = None if pacing is None else asdict(pacing)
     return summary
 
 
@@ -960,14 +1047,16 @@ async def _score_windows(
     plans: Mapping[str, Any],
     deadline_seconds: float,
     lexical_input: LexicalInput,
-) -> list[tuple[Query, WindowBest, WindowBest, float]]:
-    """Bulk scores per query, plain and rule-6 flagged windows apart; each sampled text is
-    also scored by production and compared."""
+    restored_plans: Mapping[str, Any],
+) -> list[tuple[Query, WindowBest, WindowBest, WindowBest | None, dict[str, float], float]]:
+    """Bulk scores per query: plain, rule-6 flagged and restored-prompt windows apart, plus
+    the whole prompt's cosines; each sampled text is also scored by production and compared."""
 
     from .vectors import read_vector
 
     sampled = check.sample(
         [w.text for plan in plans.values() for w in plan.windows + plan.ambiguous_windows]
+        + [w.text for plan in restored_plans.values() for w in plan.windows]
     )
 
     async def best_of(
@@ -1006,9 +1095,21 @@ async def _score_windows(
             [window.text for window in plan.ambiguous_windows],
             flagged_lexical_texts(plan, lexical_input),
         )
+        restored: WindowBest | None = None
+        restored_checking = 0.0
+        restored_plan = restored_plans.get(query.query_id)
+        if restored_plan is not None:
+            restored, restored_checking = await best_of(
+                [window.text for window in restored_plan.windows],
+                lexical_texts(restored_plan, lexical_input),
+            )
+        whole_vector = read_vector(scoring.vectors_root, scoring.query_identity, query.text)
+        whole = dict(
+            zip(scorer.record_ids, scorer.cosines([whole_vector])[0].tolist(), strict=True)
+        )
         # The latency covers the bulk scoring only, not the production comparison.
-        latency = time.perf_counter() - started - checking - flagged_checking
-        scored.append((query, best, flagged, latency))
+        latency = time.perf_counter() - started - checking - flagged_checking - restored_checking
+        scored.append((query, best, flagged, restored, whole, latency))
     if sampled:
         raise EvaluationError("some sampled window texts were never checked against production")
     return scored
@@ -1035,10 +1136,30 @@ def command_evaluate_windows(arguments: argparse.Namespace) -> dict[str, Any]:
         query.query_id: plan_windows(query.text, windows, arguments.uncovered_script_negation)
         for query in scoring.queries
     }
+    restorations: dict[str, dict[str, Any]] = {}
+    restorations_report_sha: str | None = None
+    if arguments.restorations is not None:
+        from .restore_prompts import load_restorations
+
+        _, restorations_report_sha, restorations = load_restorations(
+            scoring.root,
+            arguments.restorations,
+            scoring.base_manifest["sha256"],
+            scoring.query_manifest["sha256"],
+            {query.query_id: query.text for query in scoring.queries},
+        )
+    # Lever (c): a restored prompt is planned like a prompt; only its plain windows are read.
+    restored_plans = {
+        query_id: plan_windows(row["restored_text"], windows, arguments.uncovered_script_negation)
+        for query_id, row in restorations.items()
+        if row["status"] == "restored"
+    }
     all_texts = {
         window.text for plan in plans.values() for window in plan.windows + plan.ambiguous_windows
     }
-    # Every window vector must be cached before the snapshot exists (the read is discarded).
+    all_texts |= {window.text for plan in restored_plans.values() for window in plan.windows}
+    all_texts |= {query.text for query in scoring.queries}
+    # Every vector must be cached before the snapshot exists (the read is discarded).
     for text in sorted(all_texts):
         read_vector(scoring.vectors_root, scoring.query_identity, text)
     retrieval, snapshot, retriever = _activate(scoring)
@@ -1053,10 +1174,31 @@ def command_evaluate_windows(arguments: argparse.Namespace) -> dict[str, Any]:
                 plans,
                 arguments.query_deadline_seconds,
                 arguments.lexical_input,
+                restored_plans,
             )
         )
     stage_rows: dict[str, list[dict[str, Any]]] = {stage: [] for stage in STAGES}
-    for query, best, flagged, latency in scored:
+    keep = max(scoring.ks)
+
+    def added_top(extra: WindowBest) -> list[dict[str, Any]]:
+        # Rule 6 and lever (c): candidates of windows kept apart, never merged into the
+        # plain stages.
+        order = stage_rankings(
+            extra,
+            per_channel_limit=arguments.per_channel_limit,
+            rrf_k=arguments.rrf_k,
+            channel_weights=weights,
+        )[FUSED]
+        return [
+            {
+                "concept_id": concept,
+                "best_window_cosine": extra.cosine[concept],
+                "best_window_lexical": extra.lexical.get(concept, 0.0),
+            }
+            for concept in order[:keep]
+        ]
+
+    for query, best, flagged, restored, whole, latency in scored:
         plan = plans[query.query_id]
         rankings = stage_rankings(
             best,
@@ -1064,21 +1206,13 @@ def command_evaluate_windows(arguments: argparse.Namespace) -> dict[str, Any]:
             rrf_k=arguments.rrf_k,
             channel_weights=weights,
         )
-        # Rule 6: candidates of the flagged windows only, never merged into the plain stages.
-        flagged_order = stage_rankings(
-            flagged,
-            per_channel_limit=arguments.per_channel_limit,
-            rrf_k=arguments.rrf_k,
-            channel_weights=weights,
-        )[FUSED]
-        flagged_top = [
-            {
-                "concept_id": concept,
-                "best_window_cosine": flagged.cosine[concept],
-                "best_window_lexical": flagged.lexical.get(concept, 0.0),
-            }
-            for concept in flagged_order[: max(scoring.ks)]
+        flagged_top = added_top(flagged)
+        restored_top = [] if restored is None else added_top(restored)
+        whole_top = [
+            {"concept_id": concept, "whole_cosine": whole[concept]}
+            for concept in whole_prompt_ranking(whole)[:keep]
         ]
+        restoration = restorations.get(query.query_id)
         for stage in STAGES:
             order = rankings[stage]
             accepted = accept(order, best.cosine, floors[stage])
@@ -1112,6 +1246,10 @@ def command_evaluate_windows(arguments: argparse.Namespace) -> dict[str, Any]:
             row["flagged_windows"] = len(plan.ambiguous_windows)
             row["ambiguous_spans"] = [span.reason for span in plan.ambiguous]
             row["flagged_top"] = flagged_top
+            row["whole_top"] = whole_top
+            # None: the restorations run did not select this query (or none was given).
+            row["restoration"] = None if restoration is None else restoration["status"]
+            row["restored_top"] = restored_top
             row["latency_seconds"] = latency
             stage_rows[stage].append(row)
     counts = [float(len(plan.windows)) for plan in plans.values()]
@@ -1120,6 +1258,8 @@ def command_evaluate_windows(arguments: argparse.Namespace) -> dict[str, Any]:
     del report["settings"]["min_dense_cosine"]
     report["inputs"]["acceptance_profile"] = profile_path.relative_to(scoring.root).as_posix()
     report["inputs"]["acceptance_profile_sha256"] = _file_sha256(profile_path)
+    report["inputs"]["restorations_run_id"] = arguments.restorations
+    report["inputs"]["restorations_report_sha256"] = restorations_report_sha
     report["settings"].update(
         {
             "acceptance": "provisional_best_window_cosine_floor_top1",
@@ -1140,6 +1280,7 @@ def command_evaluate_windows(arguments: argparse.Namespace) -> dict[str, Any]:
             "fusion_algorithm": "rrf_v1",
             "rrf_k": arguments.rrf_k,
             "rrf_channel_weights": weights,
+            "whole_prompt_ranking": "dense_whole_prompt_cosine_v1",
         }
     )
     report["stages"] = {
@@ -1349,6 +1490,11 @@ def build_parser() -> argparse.ArgumentParser:
     embed.add_argument("--vectors-root", type=Path, required=True)
     # Optional as a group: with them, every window text of the queries is embedded too.
     _window_arguments(embed, required=False)
+    # With the window arguments: the windows of a restorations run's restored texts too.
+    embed.add_argument("--restorations", type=_identifier)
+    # Required together on a GPU (decision 383): a cool-down after every chunk of texts.
+    embed.add_argument("--chunk-texts", type=_positive_int)
+    embed.add_argument("--cool-down-seconds", type=_non_negative_float)
     embed.set_defaults(handler=command_embed)
 
     evaluate = commands.add_parser("evaluate", help="score whole prompts from the cache")
@@ -1370,6 +1516,8 @@ def build_parser() -> argparse.ArgumentParser:
     windows.add_argument("--acceptance-profile", type=Path, required=True)
     # Every N-th unique window text (sorted) is also scored by production and compared.
     windows.add_argument("--production-check-every", type=_positive_int, required=True)
+    # Lever (c): the restorations run whose restored prompts add ``restored_top`` candidates.
+    windows.add_argument("--restorations", type=_identifier)
     windows.set_defaults(handler=command_evaluate_windows)
 
     fit = commands.add_parser(
@@ -1418,6 +1566,25 @@ def build_parser() -> argparse.ArgumentParser:
     rerank.add_argument("--side", choices=SIDE_CHOICES, required=True)
     rerank.add_argument("--k", type=_positive_int, action="append", required=True)
     rerank.set_defaults(handler=command_rerank_pool)
+
+    from .restore_prompts import SIDE_CHOICES as RESTORE_SIDES
+    from .restore_prompts import command_restore_prompts
+
+    restore = commands.add_parser(
+        "restore-prompts", help="diacritics restoration of one side of a query set"
+    )
+    _base_arguments(restore)
+    restore.add_argument("--code-root", type=Path)
+    restore.add_argument("--restorer-profile", type=Path, required=True)
+    restore.add_argument("--base", type=Path, required=True)
+    restore.add_argument("--queries", type=Path, required=True)
+    restore.add_argument("--split", type=Path, required=True)
+    restore.add_argument("--side", choices=RESTORE_SIDES, required=True)
+    restore.add_argument("--run-id", type=_identifier, required=True)
+    # Decision 383: GPU model work runs in chunks with a cool-down between them.
+    restore.add_argument("--chunk-size", type=_positive_int, required=True)
+    restore.add_argument("--cool-down-seconds", type=_non_negative_float, required=True)
+    restore.set_defaults(handler=command_restore_prompts)
     return parser
 
 

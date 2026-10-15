@@ -1,0 +1,374 @@
+"""Vietnamese diacritics restoration for unaccented prompts (R3-CONCEPT-RETRIEVAL lever (c)).
+
+A prompt written without any Latin mark cannot tell a Vietnamese negator from another
+syllable (``concept_mentions`` rule 6). The restorer, the pinned seq2seq model
+``nrl-ai/vn-diacritic-vit5-base``, writes the marks back; the restored text then only
+*adds* candidates, and never changes the plain reading of the original prompt.
+
+Fail-closed rules:
+
+1. Eligibility: only a prompt with a Latin letter and no Latin mark (no ``đ``) is restored
+   (``restoration_eligible``); every other prompt is ``not_eligible``.
+2. Over-limit input is refused (``over_limit``), never truncated: the model card says longer
+   inputs are cut at its 256-token training length.
+3. Integrity: the restored text is kept only when its trigram fold equals the original's
+   character for character (``restoration_integrity``). The model may add marks or turn
+   ``d`` into ``đ``; any other change (a letter, a space, a delimiter, a dropped or added
+   word) discards it (``integrity_failed``), because an inserted delimiter or a changed
+   word could move a negation scope.
+4. A generation that stops at its token budget without the end token is ``incomplete``.
+
+Only ``restored`` yields a restored text; ``unchanged`` means the model added nothing.
+
+The profile (block ``diacritics_restorer``) is validated here; every key is required. The
+snapshot is verified offline against the committed manifest (repository, revision,
+manifest digest, safetensors-only file set, sizes, sha256) and never downloaded at run time.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from pathlib import Path, PurePosixPath
+from typing import Final, Literal, Self
+
+import yaml
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictFloat,
+    StrictInt,
+    StrictStr,
+    field_validator,
+    model_validator,
+)
+
+from .concept_mentions import normalize_query, unaccented_prompt
+from .model_artifacts import (
+    ArtifactBootstrapError,
+    ArtifactBootstrapper,
+    ArtifactDownloadRequest,
+    ArtifactManifest,
+    ArtifactManifestError,
+    ArtifactRole,
+    ArtifactSource,
+    ArtifactVerificationError,
+    DownloadPolicy,
+    load_artifact_manifest,
+    relocate_artifact_manifest,
+)
+from .paths import ProjectPaths
+
+# Artifact-bound: the approved immutable snapshot identity (PM go, 2026-10-16).
+RESTORER_MODEL: Final = "nrl-ai/vn-diacritic-vit5-base"
+RESTORER_REVISION: Final = "30ea5a9e4a0b9436e18915fd4dbb5876eaee7325"
+RESTORER_MANIFEST_PATH: Final = (
+    "configs/artifacts/vn-diacritic-vit5-base-30ea5a9e4a0b9436e18915fd4dbb5876eaee7325.json"
+)
+RESTORER_MANIFEST_SHA256: Final = "f6681af2bb8bb96d2af97acd34ca270928e8cc2a439e3ec81ecd476c6dab3796"
+RESTORER_SNAPSHOT_BYTES: Final = 909_071_471
+# Artifact-bound: the pinned file set; the repository's pickle ``training_args.bin`` and
+# ``.gitattributes`` are excluded, and no listed file may be a pickle.
+_RESTORER_FILES: Final = frozenset(
+    {
+        (ArtifactRole.DOCUMENTATION, "README.md"),
+        (ArtifactRole.MODEL_CONFIG, "config.json"),
+        (ArtifactRole.MODEL_CONFIG, "generation_config.json"),
+        (ArtifactRole.MODEL, "model.safetensors"),
+        (ArtifactRole.TOKENIZER, "special_tokens_map.json"),
+        (ArtifactRole.TOKENIZER, "spiece.model"),
+        (ArtifactRole.TOKENIZER, "tokenizer.json"),
+        (ArtifactRole.TOKENIZER, "tokenizer_config.json"),
+    }
+)
+# Safety-bound: suffixes of pickle-based weight or state files, never loaded.
+PICKLE_SUFFIXES: Final = frozenset({".bin", ".pt", ".pth", ".pkl", ".pickle", ".ckpt"})
+
+# Protocol-bound: the restoration states (module rules 1-4).
+RestorationStatus = Literal[
+    "not_eligible", "over_limit", "incomplete", "integrity_failed", "unchanged", "restored"
+]
+RESTORATION_STATUSES: Final[tuple[str, ...]] = (
+    "not_eligible",
+    "over_limit",
+    "incomplete",
+    "integrity_failed",
+    "unchanged",
+    "restored",
+)
+
+# Protocol-bound: Hugging Face repository ids, git revisions, device ids and digests.
+_REPOSITORY: Final = r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$"
+_REVISION: Final = r"^[0-9a-f]{40}$"
+# Safety-bound: the CUDA index range the host lease recognises (gpu_lease.cuda_index_of),
+# so no accepted GPU id can load outside the lease.
+_DEVICE: Final = re.compile(r"cpu|cuda:(0|[1-9][0-9]?)")
+_SHA256: Final = re.compile(r"[0-9a-f]{64}")
+# Wire-bound: a restorer profile is a small YAML file.
+_MAX_PROFILE_BYTES: Final = 65_536
+PROFILE_KEY: Final = "diacritics_restorer"
+
+RestorerFamily = Literal["vit5_diacritics"]
+RestorerDtype = Literal["float32", "float16", "bfloat16"]
+RestorerAttention = Literal["eager", "sdpa"]
+
+
+class RestorerArtifactError(RuntimeError):
+    """Raised when the exact offline restorer snapshot cannot be trusted."""
+
+    def __init__(self) -> None:
+        super().__init__("The diacritics restorer snapshot is unavailable or invalid.")
+
+
+def restoration_eligible(text: str) -> bool:
+    """Rule 1: the normalised prompt has an ASCII letter and no Latin mark (no ``đ``)."""
+
+    normalized = normalize_query(text).text
+    return any(c.isascii() and c.isalpha() for c in normalized) and unaccented_prompt(normalized)
+
+
+def restoration_integrity(original: str, restored: str) -> bool:
+    """Rule 3: the restored text differs from the original only by Latin marks and ``đ``."""
+
+    return normalize_query(restored).folded == normalize_query(original).folded
+
+
+class _Model(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+
+def _relative_under(value: str, first: str, label: str) -> str:
+    normalized = value.replace("\\", "/")
+    path = PurePosixPath(normalized.removeprefix("./"))
+    if (
+        normalized.startswith("/")
+        or ":" in normalized
+        or len(path.parts) < 2
+        or path.parts[0] != first
+        or any(part in {"", ".", ".."} for part in path.parts)
+    ):
+        raise ValueError(f"{label} must be a relative path under {first}/")
+    return value
+
+
+class RestorerIdentity(_Model):
+    """Everything a restoration depends on."""
+
+    family: RestorerFamily
+    model: StrictStr = Field(pattern=_REPOSITORY, max_length=256)
+    revision: StrictStr = Field(pattern=_REVISION)
+    dtype: RestorerDtype
+    # TF32 matmuls change float32 outputs, so the policy is part of the identity.
+    allow_tf32: StrictBool
+    max_input_tokens: StrictInt = Field(ge=1)
+    max_new_tokens: StrictInt = Field(ge=1)
+    num_beams: StrictInt = Field(ge=1)
+
+
+class RestorerHostLease(_Model):
+    mode: Literal["host_lease"]
+    lease_directory: StrictStr
+    lease_timeout_seconds: StrictFloat = Field(gt=0)
+
+    @field_validator("lease_directory")
+    @classmethod
+    def under_tmp(cls, value: str) -> str:
+        return _relative_under(value, ".tmp", "restorer lease_directory")
+
+    @field_validator("lease_timeout_seconds")
+    @classmethod
+    def finite(cls, value: float) -> float:
+        if not math.isfinite(value):
+            raise ValueError("restorer lease_timeout_seconds must be finite")
+        return value
+
+
+class RestorerSettings(_Model):
+    """The restorer host: artifacts, device, admission, bounds and lifecycle."""
+
+    identity: RestorerIdentity
+    snapshot_path: StrictStr
+    manifest_sha256: StrictStr
+    allow_download: StrictBool
+    device_ids: tuple[StrictStr, ...] = Field(min_length=1)
+    attention_implementation: RestorerAttention
+    max_batch_prompts: StrictInt = Field(ge=1)
+    max_prompt_characters: StrictInt = Field(ge=1)
+    request_timeout_seconds: StrictFloat = Field(gt=0)
+    load_timeout_seconds: StrictFloat = Field(gt=0)
+    close_timeout_seconds: StrictFloat = Field(gt=0)
+    resource_probe_timeout_seconds: StrictFloat = Field(gt=0)
+    max_ram_bytes: StrictInt = Field(ge=1)
+    max_vram_bytes_per_worker: StrictInt = Field(ge=0)
+    gpu_sharing: RestorerHostLease | None
+    cache_path: StrictStr
+    temp_path: StrictStr
+
+    @field_validator("snapshot_path")
+    @classmethod
+    def under_models(cls, value: str) -> str:
+        return _relative_under(value, "models", "restorer snapshot_path")
+
+    @field_validator("cache_path")
+    @classmethod
+    def under_cache(cls, value: str) -> str:
+        return _relative_under(value, ".cache", "restorer cache_path")
+
+    @field_validator("temp_path")
+    @classmethod
+    def under_tmp(cls, value: str) -> str:
+        return _relative_under(value, ".tmp", "restorer temp_path")
+
+    @field_validator("manifest_sha256")
+    @classmethod
+    def manifest_digest(cls, value: str) -> str:
+        if _SHA256.fullmatch(value) is None:
+            raise ValueError("restorer manifest_sha256 must be sha256 hex")
+        return value
+
+    @field_validator("device_ids")
+    @classmethod
+    def devices(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        if any(_DEVICE.fullmatch(item) is None for item in value):
+            raise ValueError("restorer device ids are cpu or cuda:<index>")
+        if len(set(value)) != len(value):
+            raise ValueError("restorer device ids must be unique")
+        if "cpu" in value and len(value) > 1:
+            raise ValueError("restorer cpu cannot be mixed with GPU devices")
+        return value
+
+    @model_validator(mode="after")
+    def consistent(self) -> Self:
+        timeouts = (
+            self.request_timeout_seconds,
+            self.load_timeout_seconds,
+            self.close_timeout_seconds,
+            self.resource_probe_timeout_seconds,
+        )
+        if any(not math.isfinite(value) for value in timeouts):
+            raise ValueError("restorer timeouts must be finite")
+        on_cpu = self.device_ids == ("cpu",)
+        if on_cpu and (self.gpu_sharing is not None or self.max_vram_bytes_per_worker != 0):
+            raise ValueError("a CPU restorer takes no GPU lease and no VRAM budget")
+        if not on_cpu and (self.gpu_sharing is None or self.max_vram_bytes_per_worker == 0):
+            raise ValueError("a GPU restorer needs the host lease and a VRAM budget")
+        # The snapshot is acquired once from the pinned revision, never at run time.
+        if self.allow_download:
+            raise ValueError("a pinned restorer snapshot is verified, not downloaded")
+        return self
+
+
+def load_restorer_profile(root: Path, profile: Path) -> RestorerSettings:
+    """The ``diacritics_restorer`` block of a YAML profile under ``<root>/configs``."""
+
+    from .config import UniqueKeySafeLoader
+
+    base = (root / "configs").resolve()
+    path = (profile if profile.is_absolute() else root / profile).resolve()
+    if not path.is_relative_to(base):
+        raise ValueError("the restorer profile must lie under configs/")
+    data = path.read_bytes()
+    if not 0 < len(data) <= _MAX_PROFILE_BYTES:
+        raise ValueError("the restorer profile is empty or too large")
+    try:
+        raw = yaml.load(data.decode("utf-8"), Loader=UniqueKeySafeLoader)
+    except (UnicodeError, yaml.YAMLError) as error:
+        raise ValueError("the restorer profile is not valid YAML") from error
+    if not isinstance(raw, dict) or set(raw) != {PROFILE_KEY}:
+        raise ValueError(f"the restorer profile holds exactly one {PROFILE_KEY!r} block")
+    return RestorerSettings.model_validate(raw[PROFILE_KEY])
+
+
+class _RejectingOfflineDownloader:
+    def download(self, _request: ArtifactDownloadRequest) -> Path:
+        raise AssertionError("restorer verification must not download artifacts")
+
+
+def verify_restorer_snapshot(
+    root: Path,
+    settings: RestorerSettings,
+    *,
+    manifest_root: Path | None = None,
+    bootstrapper: ArtifactBootstrapper | None = None,
+) -> Path:
+    """Return the exact verified local snapshot without network or credential access.
+
+    ``root`` holds ``models/``; ``manifest_root`` (default ``root``) is the checkout whose
+    ``configs/artifacts/`` holds the committed manifest. The verifier refuses any file the
+    manifest does not list, so a pickle dropped into the snapshot fails verification.
+    """
+
+    try:
+        identity = settings.identity
+        if (
+            identity.model != RESTORER_MODEL
+            or identity.revision != RESTORER_REVISION
+            or settings.manifest_sha256 != RESTORER_MANIFEST_SHA256
+        ):
+            raise ValueError("restorer identity is not the pinned offline snapshot")
+        paths = ProjectPaths(root)
+        manifest_paths = paths if manifest_root is None else ProjectPaths(manifest_root)
+        source_manifest = load_artifact_manifest(manifest_paths, RESTORER_MANIFEST_PATH)
+        validate_restorer_manifest(source_manifest)
+        snapshot = paths.resolve(settings.snapshot_path, approved_directories={"models"})
+        manifest = relocate_artifact_manifest(paths, source_manifest, snapshot)
+        verifier = bootstrapper or ArtifactBootstrapper(
+            paths, _RejectingOfflineDownloader(), policy=DownloadPolicy(enabled=False)
+        )
+        if verifier.paths.root != paths.root:
+            raise ValueError("restorer verifier uses a different project root")
+        verified = verifier.verify(manifest)
+        if verified.directory != snapshot:
+            raise ValueError("verified restorer directory does not match configuration")
+        return verified.directory
+    except (
+        ArtifactBootstrapError,
+        ArtifactManifestError,
+        ArtifactVerificationError,
+        OSError,
+        ValueError,
+    ):
+        raise RestorerArtifactError() from None
+
+
+def validate_restorer_manifest(manifest: ArtifactManifest) -> None:
+    """The pinned safetensors-only file set, digest and byte total."""
+
+    if any(
+        PurePosixPath(item.filename).suffix.lower() in PICKLE_SUFFIXES for item in manifest.files
+    ):
+        raise ArtifactManifestError("restorer manifest lists a pickle file")
+    if (
+        manifest.source is not ArtifactSource.HUGGING_FACE
+        or manifest.repository != RESTORER_MODEL
+        or manifest.revision != RESTORER_REVISION
+        or manifest.sha256 != RESTORER_MANIFEST_SHA256
+        or manifest.archives
+        or {(item.role, item.filename) for item in manifest.files} != _RESTORER_FILES
+        or sum(item.size_bytes or 0 for item in manifest.files) != RESTORER_SNAPSHOT_BYTES
+    ):
+        raise ArtifactManifestError(
+            "restorer manifest does not match the approved safetensors snapshot"
+        )
+
+
+__all__ = [
+    "PICKLE_SUFFIXES",
+    "RESTORATION_STATUSES",
+    "RESTORER_MANIFEST_PATH",
+    "RESTORER_MANIFEST_SHA256",
+    "RESTORER_MODEL",
+    "RESTORER_REVISION",
+    "RESTORER_SNAPSHOT_BYTES",
+    "RestorationStatus",
+    "RestorerArtifactError",
+    "RestorerIdentity",
+    "RestorerSettings",
+    "load_restorer_profile",
+    "restoration_eligible",
+    "restoration_integrity",
+    "validate_restorer_manifest",
+    "verify_restorer_snapshot",
+]

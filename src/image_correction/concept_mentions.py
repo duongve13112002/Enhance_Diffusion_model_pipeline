@@ -568,7 +568,7 @@ def _subtract(
     return pieces
 
 
-def _unaccented_prompt(text: str) -> bool:
+def unaccented_prompt(text: str) -> bool:
     """Rule 6: no Latin letter of ``text`` carries a mark and none is ``đ``."""
 
     return trigram_fold(text) == unicodedata.normalize("NFC", text.casefold())
@@ -593,7 +593,7 @@ def _phrase_scopes(
     if not liftable:
         return [], []
     prompt = _Prompt.of(text, liftable)
-    unaccented = flag_unaccented and _unaccented_prompt(text)
+    unaccented = flag_unaccented and unaccented_prompt(text)
     certain: list[tuple[int, int]] = []
     ambiguous: list[tuple[int, int]] = []
     for (start, end), lift in liftable.items():
@@ -865,5 +865,6 @@ __all__ = [
     "WindowKind",
     "normalize_query",
     "trigram_fold",
+    "unaccented_prompt",
     "word_windows",
 ]

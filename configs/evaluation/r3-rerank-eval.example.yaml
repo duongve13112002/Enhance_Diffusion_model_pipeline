@@ -7,9 +7,17 @@ rerank_eval:
   reranker_profile: configs/services/reranker.example.yaml
   pool_stage: fused
   pool_size: 50
-  # Step 23: rule-6 flagged candidates appended after the plain pool (0 adds none; the pool
-  # run must use keep_flagged cue spans). pool_size + this <= max_documents_per_request.
+  # Added candidates, appended in this order after the plain pool (0 adds none); each needs
+  # a negation check before acceptance. pool_size + the three sizes must not exceed the
+  # reranker max_documents_per_request (50 + 10 + 5 + 10 = 75 <= 80).
+  # Step 23: rule-6 flagged windows (the pool run must use keep_flagged cue spans).
   flagged_pool_size: 10
+  # Lever (b): the whole-prompt dense top k (the pool run must carry whole_top rows).
+  whole_prompt_pool_size: 5
+  # Lever (c): the restored prompt's windows (the pool run must read a restorations run).
+  restored_pool_size: 10
+  # Decision 387: max_of_original_and_restored | original_only.
+  restored_prompt_scoring: max_of_original_and_restored
   # The pool run's report must carry this query identity.
   pool_embedder:
     family: embeddinggemma2

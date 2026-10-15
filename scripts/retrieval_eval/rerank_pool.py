@@ -6,11 +6,24 @@ rank breaks ties). Recall is reported for the reranked and the pool order of the
 so the lift is measured on identical candidates; a gold outside the pool stays a miss. A
 query whose pool is empty is never scored but keeps its row, counted as a miss.
 
-With ``flagged_pool_size > 0`` (step 23) the pool also takes the first concepts of the run's
-``flagged_top`` (rule-6 ambiguous windows of ``concept_mentions``) that the plain pool lacks,
-appended after it and marked ``flagged_only``. Such a concept needs the reranker stage's
-negation check before it may be accepted; no check runs here (``not_run``), so the report
-counts it apart and never treats it as an acceptance.
+Added candidates only add: each group is appended after the pool built so far, in this
+order, and takes only the concepts the pool lacks:
+
+- ``flagged_pool_size`` (step 23): the run's ``flagged_top`` (rule-6 ambiguous windows of
+  ``concept_mentions``), marked ``flagged_only``;
+- ``whole_prompt_pool_size`` (lever (b)): the first concepts of the whole-prompt dense
+  ranking ``whole_top``, marked ``whole_only``; it reads no negation scope;
+- ``restored_pool_size`` (lever (c)): the run's ``restored_top`` (plain windows of the
+  restored prompt of a ``restore-prompts`` run), marked ``restored_only``.
+
+An added candidate needs a negation check before it may be accepted. No check is wired
+here (``not_run``; the pre-mortem catalogue comes first), so it is never accept-eligible:
+in the ``accept_eligible`` metrics it keeps its rank slot and is never credited as gold.
+
+``restored_prompt_scoring`` (decision 387) chooses how the reranker reads a restored
+prompt: ``max_of_original_and_restored`` scores the pool against the original and the
+restored prompt and keeps the higher score per candidate; ``original_only`` scores the
+original prompt only. Either way the original-prompt order is reported too.
 
 The run loads the in-process reranker backend once under the host GPU lease, scores the
 queries of one side in chunks with a cool-down between them, stops when the cumulative
@@ -29,8 +42,9 @@ import math
 import platform
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, get_args
 
 import yaml
 from pydantic import (
@@ -64,8 +78,25 @@ from .window_stage import STAGES
 PROFILE_KEY = "rerank_eval"
 RERANKER_LEASE_LABEL = "reranker"
 SIDE_CHOICES = ("fit", "confirm", "all")
-# Protocol-bound: this evaluation runs no negation check on flagged-only candidates.
+# Protocol-bound: this evaluation runs no negation check on added candidates.
 FLAGGED_NEGATION_CHECK = "not_run"
+ADDED_NEGATION_CHECK = "not_run"
+# Protocol-bound: the origin of a pool candidate; added groups in append order, each with
+# the pool-run row field it is read from.
+PLAIN = "plain"
+ADDED_ORIGINS = ("flagged_only", "whole_only", "restored_only")
+_ADDED_SOURCES = {
+    "flagged_only": ("flagged_top", "flagged_pool_size"),
+    "whole_only": ("whole_top", "whole_prompt_pool_size"),
+    "restored_only": ("restored_top", "restored_pool_size"),
+}
+# Protocol-bound placeholder for an ineligible candidate in the accept-eligible order: it
+# keeps its slot and matches no gold (concept ids never contain a NUL).
+_INELIGIBLE = "\x00ineligible"
+RestoredPromptScoring = Literal["max_of_original_and_restored", "original_only"]
+RESTORED_PROMPT_SCORING: tuple[str, ...] = get_args(RestoredPromptScoring)
+# Protocol-bound: the orders and metric families every gold row reports.
+ORDERS = ("reranked", "pool", "original", "accept_eligible", "accept_eligible_original")
 # Wire-bound: the evaluation profile is a small YAML file.
 _MAX_PROFILE_BYTES = 65_536
 
@@ -88,8 +119,11 @@ class RerankEvalProfile(BaseModel):
     reranker_profile: StrictStr = Field(min_length=1)
     pool_stage: StrictStr
     pool_size: StrictInt = Field(ge=1)
-    # Rule-6 flagged candidates appended after the plain pool; 0 adds none.
+    # Added candidates, appended in this order after the plain pool; 0 adds none.
     flagged_pool_size: StrictInt = Field(ge=0)
+    whole_prompt_pool_size: StrictInt = Field(ge=0)
+    restored_pool_size: StrictInt = Field(ge=0)
+    restored_prompt_scoring: StrictStr
     pool_embedder: PoolEmbedder
     query_chunk_size: StrictInt = Field(ge=1)
     cool_down_seconds: StrictFloat = Field(ge=0)
@@ -102,12 +136,32 @@ class RerankEvalProfile(BaseModel):
             raise ValueError(f"pool_stage must be one of {', '.join(STAGES)}")
         return value
 
+    @field_validator("restored_prompt_scoring")
+    @classmethod
+    def known_scoring(cls, value: str) -> str:
+        if value not in RESTORED_PROMPT_SCORING:
+            raise ValueError(
+                f"restored_prompt_scoring must be one of {', '.join(RESTORED_PROMPT_SCORING)}"
+            )
+        return value
+
     @field_validator("cool_down_seconds", "stop_p95_seconds")
     @classmethod
     def finite(cls, value: float) -> float:
         if not math.isfinite(value):
             raise ValueError("must be finite")
         return value
+
+    @property
+    def documents_per_query(self) -> int:
+        """The largest pool one query can reach: the plain pool plus every added group."""
+
+        return (
+            self.pool_size
+            + self.flagged_pool_size
+            + self.whole_prompt_pool_size
+            + self.restored_pool_size
+        )
 
 
 def _under_configs(code_root: Path, path: Path) -> Path:
@@ -174,23 +228,62 @@ def _check_pool_run(
         expected.revision,
     ):
         raise EvaluationError("the pool run used another embedder than the profile names")
-    if profile.pool_size > max(report["settings"]["ks"]):
+    kept = max(report["settings"]["ks"])
+    if profile.pool_size > kept:
         raise EvaluationError("the pool run keeps fewer candidates than pool_size")
     if profile.flagged_pool_size:
         if report["settings"].get("unaccented_cue_spans") != "keep_flagged":
             raise EvaluationError("flagged_pool_size needs a pool run with keep_flagged cue spans")
-        if profile.flagged_pool_size > max(report["settings"]["ks"]):
+        if profile.flagged_pool_size > kept:
             raise EvaluationError("the pool run keeps fewer flagged candidates than requested")
+    if profile.whole_prompt_pool_size:
+        if "whole_prompt_ranking" not in report["settings"]:
+            raise EvaluationError("whole_prompt_pool_size needs a pool run with whole_top rows")
+        if profile.whole_prompt_pool_size > kept:
+            raise EvaluationError("the pool run keeps fewer whole-prompt candidates than requested")
+    restorations = inputs.get("restorations_run_id")
+    if profile.restored_pool_size:
+        if restorations is None:
+            raise EvaluationError("restored_pool_size needs a pool run with restorations")
+        if profile.restored_pool_size > kept:
+            raise EvaluationError("the pool run keeps fewer restored candidates than requested")
+    if profile.restored_prompt_scoring != "original_only" and restorations is None:
+        # The setting would be silently ignored without restored prompts.
+        raise EvaluationError(
+            f"restored_prompt_scoring {profile.restored_prompt_scoring} needs a pool run "
+            "with restorations"
+        )
+
+
+def _added_summary(
+    rows: Sequence[Mapping[str, Any]], gold: Sequence[Mapping[str, Any]], origin: str
+) -> dict[str, Any]:
+    first = [row for row in rows if row["top1_origin"] == origin]
+    return {
+        "queries_with_candidates": sum(1 for row in rows if row[origin]),
+        # Gold queries whose every pooled gold came from this group alone.
+        "gold_only_via": sum(
+            1
+            for row in gold
+            if any(value == origin for value in row["gold_origin"].values())
+            and all(value in (origin, None) for value in row["gold_origin"].values())
+        ),
+        # A top-1 from an added group is never an acceptance here: no check is run.
+        "top1": len(first),
+        "top1_gold": sum(1 for row in first if row["reranked_order"][0] in row["gold"]),
+        "top1_forbidden": sum(1 for row in first if row["reranked_order"][0] in row["forbid"]),
+        "top1_without_gold": sum(1 for row in first if not row["gold"]),
+    }
 
 
 def _summary(rows: Sequence[Mapping[str, Any]], ks: Sequence[int]) -> dict[str, Any]:
-    """Mean recall of the reranked and the pool order over gold rows; top scores of the rest."""
+    """Mean recall per order over gold rows; top scores of the rest."""
 
     gold = [row for row in rows if row["gold"]]
     others = [row for row in rows if not row["gold"]]
     summary: dict[str, Any] = {"queries": len(rows), "gold_queries": len(gold)}
     if gold:
-        for name in ("reranked", "pool"):
+        for name in ORDERS:
             metrics = [row[f"{name}_metrics"] for row in gold]
             summary[name] = {
                 "recall_at": {
@@ -217,6 +310,7 @@ def _summary(rows: Sequence[Mapping[str, Any]], ks: Sequence[int]) -> dict[str, 
         "queries": len(forbidding),
         "reranked": forbidden_first("reranked_order"),
         "pool": forbidden_first("pool_order"),
+        "original": forbidden_first("reranked_original_order"),
     }
     flagged_top1 = [row for row in rows if row["top1_flagged_only"]]
     summary["flagged_only"] = {
@@ -230,6 +324,8 @@ def _summary(rows: Sequence[Mapping[str, Any]], ks: Sequence[int]) -> dict[str, 
         ),
         "top1_without_gold": sum(1 for row in flagged_top1 if not row["gold"]),
     }
+    summary["added"] = {origin: _added_summary(rows, gold, origin) for origin in ADDED_ORIGINS}
+    summary["restored_scored_queries"] = sum(1 for row in rows if row["restored_scored"])
     return summary
 
 
@@ -249,23 +345,82 @@ def _sections(rows: Sequence[Mapping[str, Any]], ks: Sequence[int]) -> dict[str,
     }
 
 
+@dataclass(frozen=True)
+class _Work:
+    """One query's pool: candidates in append order with their origin, and the prompts."""
+
+    pool_row: Mapping[str, Any]
+    text: str
+    # The restored prompt the reranker also reads, or None.
+    restored_text: str | None
+    pool: list[str]
+    origins: dict[str, str]
+    documents: list[str]
+
+
+def _assemble(
+    pool_row: Mapping[str, Any], profile: RerankEvalProfile
+) -> tuple[list[str], dict[str, str]]:
+    """The plain pool, then each added group's first concepts the pool lacks (only adds)."""
+
+    pool = [item["concept_id"] for item in pool_row["top"][: profile.pool_size]]
+    origins = dict.fromkeys(pool, PLAIN)
+    for origin in ADDED_ORIGINS:
+        field, size_key = _ADDED_SOURCES[origin]
+        size = getattr(profile, size_key)
+        if not size:
+            continue
+        for item in pool_row[field][:size]:
+            concept = item["concept_id"]
+            if concept not in origins:
+                origins[concept] = origin
+                pool.append(concept)
+    return pool, origins
+
+
+def _order(pool: Sequence[str], scores: Mapping[str, float]) -> list[str]:
+    position = {concept: index for index, concept in enumerate(pool)}
+    return sorted(pool, key=lambda concept: (-scores[concept], position[concept]))
+
+
+def _eligible(
+    order: Sequence[str], origins: Mapping[str, str], optional: Sequence[str]
+) -> list[str]:
+    """The order acceptance may use: an added candidate keeps its slot but is never gold.
+
+    Optional concepts stay (the metrics drop them anyway)."""
+
+    return [
+        concept if origins[concept] == PLAIN or concept in optional else _INELIGIBLE
+        for concept in order
+    ]
+
+
 def _row(
-    pool_row: Mapping[str, Any],
-    pool: Sequence[str],
-    flagged_only: Sequence[str],
+    item: _Work,
     result: Any | None,
-    latency: float | None,
+    restored_result: Any | None,
+    latencies: tuple[float, float | None] | None,
     ks: Sequence[int],
 ) -> dict[str, Any]:
     """One report row; an empty pool has no ``result`` and no latency."""
 
-    scores = result.scores if result is not None else ()
-    token_counts = result.token_counts if result is not None else ()
-    truncated = result.truncated if result is not None else ()
-    by_concept = dict(zip(pool, scores, strict=True))
-    position = {concept: index for index, concept in enumerate(pool)}
-    reranked = sorted(pool, key=lambda concept: (-by_concept[concept], position[concept]))
+    pool_row, pool, origins = item.pool_row, item.pool, item.origins
+    original = dict(zip(pool, result.scores if result is not None else (), strict=True))
+    restored = (
+        None if restored_result is None else dict(zip(pool, restored_result.scores, strict=True))
+    )
+    final = (
+        original
+        if restored is None
+        else {concept: max(original[concept], restored[concept]) for concept in pool}
+    )
+    reranked = _order(pool, final)
+    original_order = _order(pool, original)
+    results = [r for r in (result, restored_result) if r is not None]
+    tokens = [count for r in results for count in r.token_counts]
     gold, optional = pool_row["gold"], pool_row["optional"]
+    added = {origin: [c for c in pool if origins[c] == origin] for origin in ADDED_ORIGINS}
     row: dict[str, Any] = {
         key: pool_row[key]
         for key in (
@@ -286,31 +441,50 @@ def _row(
         {
             "pool_order": list(pool),
             "reranked_order": reranked,
-            "scores": {concept: by_concept[concept] for concept in reranked},
-            "max_score": max(scores, default=None),
-            "gold_in_pool": any(concept in by_concept for concept in gold),
-            "flagged_only": list(flagged_only),
-            "flagged_negation_check": FLAGGED_NEGATION_CHECK if flagged_only else None,
-            "top1_flagged_only": bool(reranked) and reranked[0] in flagged_only,
+            "reranked_original_order": original_order,
+            "scores": {concept: final[concept] for concept in reranked},
+            "scores_original": original,
+            "scores_restored": restored,
+            "restored_scored": restored is not None,
+            "max_score": max(final.values(), default=None),
+            "gold_in_pool": any(concept in origins for concept in gold),
+            "origins": dict(origins),
+            **added,
+            "flagged_negation_check": FLAGGED_NEGATION_CHECK if added["flagged_only"] else None,
+            "added_negation_check": ADDED_NEGATION_CHECK if any(added.values()) else None,
+            "top1_origin": origins[reranked[0]] if reranked else None,
+            "top1_flagged_only": bool(reranked) and origins[reranked[0]] == "flagged_only",
+            "gold_origin": {g: origins.get(g) for g in gold},
             "gold_only_via_flagged": bool(gold)
-            and any(g in flagged_only for g in gold)
-            and not any(g in by_concept and g not in flagged_only for g in gold),
-            "gold_scores": {g: by_concept.get(g) for g in gold},
-            "forbid_scores": {f: by_concept[f] for f in pool_row["forbid"] if f in by_concept},
-            "max_pair_tokens": max(token_counts, default=None),
-            "truncated_pairs": sum(truncated),
-            "latency_seconds": latency,
+            and any(origins.get(g) == "flagged_only" for g in gold)
+            and not any(origins.get(g) not in ("flagged_only", None) for g in gold),
+            "gold_scores": {g: final.get(g) for g in gold},
+            "forbid_scores": {f: final[f] for f in pool_row["forbid"] if f in final},
+            "max_pair_tokens": max(tokens, default=None),
+            "truncated_pairs": sum(sum(r.truncated) for r in results),
+            "latency_seconds": None
+            if latencies is None
+            else sum(value for value in latencies if value is not None),
+            "latency_original_seconds": None if latencies is None else latencies[0],
+            "latency_restored_seconds": None if latencies is None else latencies[1],
         }
     )
     if gold:
         row["reranked_metrics"] = rank_metrics(reranked, gold, optional, ks)
         row["pool_metrics"] = rank_metrics(pool, gold, optional, ks)
+        row["original_metrics"] = rank_metrics(original_order, gold, optional, ks)
+        row["accept_eligible_metrics"] = rank_metrics(
+            _eligible(reranked, origins, optional), gold, optional, ks
+        )
+        row["accept_eligible_original_metrics"] = rank_metrics(
+            _eligible(original_order, origins, optional), gold, optional, ks
+        )
     return row
 
 
 async def _rerank(
     backend: Any,
-    work: Sequence[tuple[Mapping[str, Any], str, list[str], list[str], list[str]]],
+    work: Sequence[_Work],
     profile: RerankEvalProfile,
     request_timeout: float,
     ks: Sequence[int],
@@ -319,35 +493,66 @@ async def _rerank(
     rows: list[dict[str, Any]] = []
     latencies: list[float] = []
     stopped: dict[str, Any] = {"stopped": False, "chunks": 0}
+
+    async def score(item: _Work, text: str) -> tuple[Any, float]:
+        started = time.perf_counter()
+        try:
+            result = await asyncio.wait_for(
+                backend.score(text, item.documents), timeout=request_timeout
+            )
+        except TimeoutError:
+            raise EvaluationError(
+                f"query {item.pool_row['query_id']} exceeded the reranker request timeout"
+            ) from None
+        if len(result.scores) != len(item.pool):
+            raise EvaluationError("the reranker returned another number of scores")
+        return result, time.perf_counter() - started
+
     for offset in range(0, len(work), profile.query_chunk_size):
         if offset:
             await sleep(profile.cool_down_seconds)
-        chunk = work[offset : offset + profile.query_chunk_size]
-        for pool_row, text, pool, flagged_only, documents in chunk:
-            if not pool:
+        for item in work[offset : offset + profile.query_chunk_size]:
+            if not item.pool:
                 # Nothing to score: the row stays in the report as a miss.
-                rows.append(_row(pool_row, pool, flagged_only, None, None, ks))
+                rows.append(_row(item, None, None, None, ks))
                 continue
-            started = time.perf_counter()
-            try:
-                result = await asyncio.wait_for(
-                    backend.score(text, documents), timeout=request_timeout
-                )
-            except TimeoutError:
-                raise EvaluationError(
-                    f"query {pool_row['query_id']} exceeded the reranker request timeout"
-                ) from None
-            latency = time.perf_counter() - started
-            if len(result.scores) != len(pool):
-                raise EvaluationError("the reranker returned another number of scores")
-            latencies.append(latency)
-            rows.append(_row(pool_row, pool, flagged_only, result, latency, ks))
+            result, first = await score(item, item.text)
+            restored_result, second = None, None
+            if item.restored_text is not None:
+                restored_result, second = await score(item, item.restored_text)
+            latencies.append(first + (second or 0.0))
+            rows.append(_row(item, result, restored_result, (first, second), ks))
         stopped["chunks"] += 1
         p95 = nearest_rank(latencies, 0.95)
         if p95 is not None and p95 > profile.stop_p95_seconds:
             stopped.update({"stopped": True, "reason": "p95_latency_exceeded", "p95": p95})
             break
     return rows, stopped
+
+
+def _restored_prompts(
+    root: Path,
+    pool_report: Mapping[str, Any],
+    base_sha: str,
+    query_sha: str,
+    texts: Mapping[str, str],
+) -> dict[str, str]:
+    """The restored prompts of the pool run's restorations run, bound to its report digest."""
+
+    from .restore_prompts import load_restorations
+
+    inputs = pool_report["inputs"]
+    run_id = inputs.get("restorations_run_id")
+    if run_id is None:
+        return {}
+    _, digest, rows = load_restorations(root, run_id, base_sha, query_sha, texts)
+    if digest != inputs["restorations_report_sha256"]:
+        raise EvaluationError("the restorations run changed after the pool run read it")
+    return {
+        query_id: row["restored_text"]
+        for query_id, row in rows.items()
+        if row["status"] == "restored"
+    }
 
 
 def run(
@@ -370,9 +575,9 @@ def run(
     service = reranker.service
     if len(service.device_ids) != 1:
         raise EvaluationError("the evaluation runs one reranker worker on exactly one device")
-    if profile.pool_size + profile.flagged_pool_size > service.max_documents_per_request:
+    if profile.documents_per_query > service.max_documents_per_request:
         raise EvaluationError(
-            "pool_size plus flagged_pool_size exceeds the reranker max_documents_per_request"
+            "pool_size plus the added pool sizes exceeds the reranker max_documents_per_request"
         )
     ks = sorted(set(arguments.k))
     if max(ks) > profile.pool_size:
@@ -388,29 +593,29 @@ def run(
     _check_pool_run(pool_report, profile, base_manifest["sha256"], query_manifest["sha256"])
     projection = pool_report["settings"]["text_projection"]
     texts = {query.query_id: query.text for query in queries}
+    restored_prompts = (
+        {}
+        if profile.restored_prompt_scoring == "original_only"
+        else _restored_prompts(
+            root, pool_report, base_manifest["sha256"], query_manifest["sha256"], texts
+        )
+    )
     documents = {concept.concept_id: concept_text(concept, projection) for concept in concepts}
-    work = []
+    work: list[_Work] = []
     for pool_row in pool_rows:
         text = texts.get(pool_row["query_id"])
-        pool = [item["concept_id"] for item in pool_row["top"][: profile.pool_size]]
-        flagged = (
-            [item["concept_id"] for item in pool_row["flagged_top"][: profile.flagged_pool_size]]
-            if profile.flagged_pool_size
-            else []
-        )
-        # Flagged candidates only add: appended after the plain pool, never reordering it.
-        flagged_only = [concept for concept in flagged if concept not in pool]
-        pool += flagged_only
+        pool, origins = _assemble(pool_row, profile)
         if text is None or any(concept not in documents for concept in pool):
             raise EvaluationError(f"pool row {pool_row['query_id']} is not in the base or set")
+        restored = restored_prompts.get(pool_row["query_id"])
         pool_documents = [documents[concept] for concept in pool]
         # Refuse before the model loads; the backend applies the same bounds per request.
-        if len(text) > service.max_query_characters or any(
-            len(document) > service.max_document_characters for document in pool_documents
-        ):
+        if any(
+            len(prompt) > service.max_query_characters for prompt in (text, restored or "")
+        ) or any(len(document) > service.max_document_characters for document in pool_documents):
             raise EvaluationError(f"query {pool_row['query_id']} exceeds the reranker bounds")
-        work.append((pool_row, text, pool, flagged_only, pool_documents))
-    empty = sum(1 for item in work if not item[2])
+        work.append(_Work(pool_row, text, restored, pool, origins, pool_documents))
+    empty = sum(1 for item in work if not item.pool)
 
     # The precision baseline must be set before anything imports Torch.
     from image_correction import resources
@@ -446,7 +651,18 @@ def run(
 
     rows, stopped, timing = asyncio.run(execute())
     latencies = [row["latency_seconds"] for row in rows if row["latency_seconds"] is not None]
+    original_latencies = [
+        row["latency_original_seconds"]
+        for row in rows
+        if row["latency_original_seconds"] is not None
+    ]
+    restored_latencies = [
+        row["latency_restored_seconds"]
+        for row in rows
+        if row["latency_restored_seconds"] is not None
+    ]
     tokens = [float(row["max_pair_tokens"]) for row in rows if row["max_pair_tokens"] is not None]
+    sizes = [float(len(row["pool_order"])) for row in rows]
     report = {
         "run_id": arguments.run_id,
         "created_utc": dt.datetime.now(dt.UTC).isoformat(timespec="seconds"),
@@ -462,6 +678,8 @@ def run(
             "pool_run_id": arguments.pool_run_id,
             "pool_report_sha256": pool_report_sha,
             "pool_query_identity": pool_report["inputs"]["query_identity"],
+            "restorations_run_id": pool_report["inputs"].get("restorations_run_id"),
+            "restorations_report_sha256": pool_report["inputs"].get("restorations_report_sha256"),
             "base_sha256": base_manifest["sha256"],
             "queries_sha256": query_manifest["sha256"],
             "split_sha256": pool_report["inputs"]["split_sha256"],
@@ -474,6 +692,7 @@ def run(
             "device_id": device_id,
             "order": "score_desc_then_pool_rank",
             "flagged_only_negation_check": FLAGGED_NEGATION_CHECK,
+            "added_negation_check": ADDED_NEGATION_CHECK,
             # In-process backend calls, one prompt at a time: not a service latency.
             "latency_scope": "in_process_per_prompt",
         },
@@ -483,7 +702,15 @@ def run(
             "queries_selected": len(pool_rows),
             "queries_scored": len(latencies),
             "queries_with_empty_pool": empty,
+            "queries_scored_on_restored_prompt": len(restored_latencies),
             "latency_seconds": latency_summary(latencies),
+            "latency_original_seconds": latency_summary(original_latencies),
+            "latency_restored_seconds": latency_summary(restored_latencies),
+            "pool_size": {
+                "p50": nearest_rank(sizes, 0.5),
+                "p95": nearest_rank(sizes, 0.95),
+                "max": max(sizes, default=None),
+            },
             "max_pair_tokens": {
                 "p95": nearest_rank(tokens, 0.95),
                 "max": max(tokens, default=None),

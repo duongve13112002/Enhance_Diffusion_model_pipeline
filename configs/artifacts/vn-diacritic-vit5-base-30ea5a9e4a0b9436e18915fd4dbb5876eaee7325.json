@@ -1,0 +1,59 @@
+{
+  "schema_version": 1,
+  "source": "hugging_face",
+  "repository": "nrl-ai/vn-diacritic-vit5-base",
+  "revision": "30ea5a9e4a0b9436e18915fd4dbb5876eaee7325",
+  "destination": "models/restorers/vn-diacritic-vit5-base-30ea5a9e4a0b9436e18915fd4dbb5876eaee7325",
+  "platform": null,
+  "files": [
+    {
+      "role": "documentation",
+      "filename": "README.md",
+      "sha256": "43b0e4c3d766985d780071f5bbeb86ed6231470076276e8c0a3b2d9794408a14",
+      "size_bytes": 6790
+    },
+    {
+      "role": "model_config",
+      "filename": "config.json",
+      "sha256": "ffd95f81f1665bd7dba68bccb1cc88f10787f9abe355af8a373f2d0f2eac5430",
+      "size_bytes": 725
+    },
+    {
+      "role": "model_config",
+      "filename": "generation_config.json",
+      "sha256": "eaaf16b98e47131e3ce155054140429e36c4ed6a23c6ff32c2946ef66ce121ff",
+      "size_bytes": 152
+    },
+    {
+      "role": "model",
+      "filename": "model.safetensors",
+      "sha256": "0dc3361b608903048dfd00fd8dcb3d6174a6cfd4025394504c722ca2487bf52d",
+      "size_bytes": 903834408
+    },
+    {
+      "role": "tokenizer",
+      "filename": "special_tokens_map.json",
+      "sha256": "1bf246679a41f9204ef9085d6ebe314cb3ec1c916db54e2a3be6e49c9c839453",
+      "size_bytes": 2117
+    },
+    {
+      "role": "tokenizer",
+      "filename": "spiece.model",
+      "sha256": "59986b62f9f0b90edafb9b073ea7b93d21114a5841219a1ea2399ade73f729c6",
+      "size_bytes": 820370
+    },
+    {
+      "role": "tokenizer",
+      "filename": "tokenizer.json",
+      "sha256": "637fb80d3a85ec307efea089e10a42e1fa22fdbd19abe612e38cb771b78de8fd",
+      "size_bytes": 4386852
+    },
+    {
+      "role": "tokenizer",
+      "filename": "tokenizer_config.json",
+      "sha256": "10fe5aebb65886903db4ddb439d2192e28fc44db7cd87f988377a5d3f913cb97",
+      "size_bytes": 20057
+    }
+  ],
+  "archives": []
+}
