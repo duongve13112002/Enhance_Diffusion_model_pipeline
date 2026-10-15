@@ -27,6 +27,7 @@ from test_openai_images_editor import evidence as images_evidence
 from wp12_tls_material import loopback_server
 
 from image_correction.editor_contracts import (
+    MAX_TRANSPORT_PROMPT,
     EditorCapabilities,
     EditorResult,
     EditorResultStatus,
@@ -43,7 +44,6 @@ from image_correction.editor_contracts import (
 )
 from image_correction.editor_service import (
     EditorManagedService,
-    EditorServiceConfig,
     create_editor_app,
 )
 from image_correction.images_edit_endpoint import (
@@ -75,6 +75,7 @@ from image_correction.qwen_prompt_contract import (
     QwenPromptContract,
 )
 from image_correction.references import ReferenceRole
+from tests.config_factories import make_editor_service_config
 
 KEY = "images-edit-test-key-0123456789abcdef"
 BEARER = {"Authorization": f"Bearer {KEY}"}
@@ -106,7 +107,11 @@ class RecordingBackend:
         self.loaded = True
         time.sleep(self.record.get("delay", 0.0))
         outcome = self.record.get("outcome", "complete")
-        return tuple(_result(item.request, outcome) for item in work_items)
+        # Optional per-seed outcomes (R3-FIX-282-B D3 n > 1 item failures).
+        outcomes = self.record.get("outcomes", {})
+        return tuple(
+            _result(item.request, outcomes.get(item.request.seed, outcome)) for item in work_items
+        )
 
     def unload(self) -> None:
         self.loaded = False
@@ -119,9 +124,11 @@ def _png(size: tuple[int, int], color: tuple[int, int, int], image_format: str =
 
 
 def _result(request: EditRequest, outcome: str) -> EditorResult:
-    if outcome == "complete":
+    if outcome in {"complete", "seeded"}:
         size = request.source.descriptor.size
-        data = _png((size.width, size.height), (9, 8, 7))
+        # ``seeded``: the candidate depends on the seed, as a diffusion backend's does.
+        blue = 7 if outcome == "complete" else (request.seed or 0) % 256
+        data = _png((size.width, size.height), (9, 8, blue))
         digest = hashlib.sha256(data).hexdigest()
         return EditorResult(
             request_id=request.request_id,
@@ -239,7 +246,7 @@ def _service(
         return registry
 
     return EditorManagedService(
-        EditorServiceConfig(
+        make_editor_service_config(
             max_image_bytes=100_000,
             max_image_pixels=1_000_000,
             max_request_body_bytes=400_000,
@@ -367,7 +374,11 @@ async def _get_info(app: Any) -> dict[str, Any]:
     [
         ({"quality": "high"}, "unsupported_field", 400),
         ({"model": "another-model"}, "model_mismatch", 400),
-        ({"n": "2"}, "n_unsupported", 400),
+        ({"n": "0"}, "n_invalid", 400),
+        ({"n": "02"}, "n_invalid", 400),
+        ({"n": "-1"}, "n_invalid", 400),
+        ({"n": "2.0"}, "n_invalid", 400),
+        ({"n": "1234567"}, "n_invalid", 400),
         ({"response_format": "url"}, "response_format_unsupported", 400),
         ({"output_format": "jpeg"}, "output_format_unsupported", 400),
         ({"stream": "true"}, "stream_unsupported", 400),
@@ -613,6 +624,26 @@ def test_route_masks_refuse_non_8_bit_and_apng_structure() -> None:
 
 
 @pytest.mark.asyncio
+async def test_an_oversized_prompt_is_refused_naming_the_transport_limit() -> None:
+    # P2: the limit is the named transport bound; the body carries numbers, never the prompt.
+    app, managed = _sdxl_app(_record())
+    try:
+        text = "p" * (MAX_TRANSPORT_PROMPT + 1)
+        data, files = _form(fields={"prompt": text}, mask=_alpha_mask())
+        response = await _post(app, data, files)
+        assert response.status_code == 400
+        error = response.json()["error"]
+        assert error["code"] == "prompt_too_large"
+        assert error["message"] == (
+            "Images Edit request failed: prompt: "
+            f"{MAX_TRANSPORT_PROMPT + 1} requested, character limit {MAX_TRANSPORT_PROMPT}"
+        )
+        assert text not in response.text
+    finally:
+        managed.close()
+
+
+@pytest.mark.asyncio
 async def test_multipart_structure_is_strict() -> None:
     record = _record()
     app, managed = _sdxl_app(record)
@@ -642,6 +673,10 @@ async def test_multipart_structure_is_strict() -> None:
         )
         extra = await _post(app, data, files)
         assert extra.json()["error"]["code"] == "reference_limit_exceeded"
+        # R2: the refusal names the limit that stopped the upload.
+        assert extra.json()["error"]["message"] == (
+            "Images Edit request failed: images: more than 1 uploaded, upload limit 1"
+        )
         # A declared media type that differs from the bytes.
         data, files = _form(images=(("000-source.jpg", source, "image/jpeg"),), mask=_alpha_mask())
         mislabeled = await _post(app, data, files)

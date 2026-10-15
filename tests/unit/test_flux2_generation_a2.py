@@ -160,9 +160,9 @@ def test_generation_package_changes_refuse_old_record(project_tmp: Path, layout,
 @pytest.mark.parametrize("field", ["images_generations", "flux_global_edit"])
 @pytest.mark.parametrize("missing", [True, False])
 def test_managed_flux_requires_nonnull_operation_objects(field, missing):
-    raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text())["editor"]["local_services"][
-        "flux2-klein"
-    ]
+    raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))["editor"][
+        "local_services"
+    ]["flux2-klein"]
     if missing:
         raw.pop(field)
     else:
@@ -174,9 +174,9 @@ def test_managed_flux_requires_nonnull_operation_objects(field, missing):
 @pytest.mark.parametrize("mode", ["disabled", "qualification"])
 @pytest.mark.parametrize("field", ["images_generations", "flux_global_edit"])
 def test_nonflux_listener_refuses_foreign_operation_blocks(mode, field):
-    raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text())["editor"]["local_services"][
-        "qwen-image"
-    ]
+    raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))["editor"][
+        "local_services"
+    ]["qwen-image"]
     raw[field] = (
         policy(mode=mode) if field == "images_generations" else global_policy(mode=mode)
     ).model_dump()
@@ -186,9 +186,9 @@ def test_nonflux_listener_refuses_foreign_operation_blocks(mode, field):
 
 @pytest.mark.parametrize("mode", ["disabled", "qualification"])
 def test_flux_refuses_legacy_qwen_generation_policy(mode):
-    raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text())["editor"]["local_services"][
-        "flux2-klein"
-    ]
+    raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))["editor"][
+        "local_services"
+    ]["flux2-klein"]
     raw["images_generations"]["mode"] = mode
     for key in ("geometry_multiple", "guidance_mode", "min_seed"):
         raw["images_generations"].pop(key)
@@ -344,7 +344,7 @@ def test_global_record_rechecked_per_request_native_discovery_survives(
             if tamper == "delete":
                 target.unlink()
             else:
-                target.write_text("{}")
+                target.write_text("{}", encoding="utf-8")
             response = await client.post(
                 "/v1/images/edits",
                 data={"model": managed.capabilities.model_id, "prompt": "change lighting"},
@@ -365,7 +365,7 @@ def test_global_record_rechecked_per_request_native_discovery_survives(
 
 @pytest.mark.parametrize("flux", [False, True])
 def test_no_listener_generation_identity_check(flux):
-    values = yaml.safe_load((ROOT / "configs/dev.yaml").read_text())
+    values = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
     values["editor"]["local"] = None
     values["editor"]["local_services"] = {}
     values["editor"]["services"] = {}

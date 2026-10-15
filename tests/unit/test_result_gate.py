@@ -10,6 +10,7 @@ from PIL import Image, ImageDraw
 
 from image_correction.masking import encode_binary_mask
 from image_correction.result_gate import (
+    BLOCK_OPTIONAL_CHECKS,
     CandidateExecutionStatus,
     FinalResultStatus,
     ResultGateInput,
@@ -55,6 +56,7 @@ def technical_report() -> object:
             max_candidate_bytes=100_000,
             max_image_pixels=100,
             support_mask_png=encode_binary_mask(support),
+            outside_support_mode="gate",
         )
     )
 
@@ -139,6 +141,7 @@ def gate(report: VerificationReport | None, **updates: object) -> ResultGateInpu
         "requirements": REQUIREMENTS,
         "preservation_goals": PRESERVATIONS,
         "preservation_mode": "semantic",
+        "optional_policy": BLOCK_OPTIONAL_CHECKS,
         "technical_report": technical_report(),
         "visual_report": report,
     }
@@ -202,6 +205,7 @@ def test_upstream_unsupported_and_failed_remain_distinct() -> None:
         requirements=REQUIREMENTS,
         preservation_goals=PRESERVATIONS,
         preservation_mode="semantic",
+        optional_policy=BLOCK_OPTIONAL_CHECKS,
     )
     failed = unsupported.model_copy(update={"execution_status": CandidateExecutionStatus.FAILED})
 

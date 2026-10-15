@@ -9,8 +9,10 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import re
 import struct
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any, BinaryIO
 
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
@@ -28,6 +30,36 @@ MAX_GENERATION = 2**63 - 1
 
 class WorkerProtocolError(RuntimeError):
     """A generation-fatal protocol violation with no untrusted error text."""
+
+
+# Protocol-bound: a failure diagnostic names classes and a code only, never a message or
+# payload: ``Class[:code][<-CauseClass]``.
+_NAME = r"[A-Za-z_][A-Za-z0-9_]{0,63}"
+_CODE = re.compile(r"[a-z_]{1,64}")
+_DIAGNOSTIC = re.compile(rf"{_NAME}(?::[a-z_]{{1,64}})?(?:<-{_NAME})?")
+UNNAMED_DIAGNOSTIC = "unnamed"
+
+
+def failure_diagnostic(error: BaseException) -> str:
+    """The class, bounded code and cause class of a failure, for operator logs only."""
+
+    text = type(error).__name__
+    code = getattr(error, "code", None)
+    if isinstance(code, str) and _CODE.fullmatch(code):
+        text += f":{code}"
+    if error.__cause__ is not None:
+        text += f"<-{type(error.__cause__).__name__}"
+    return text if _DIAGNOSTIC.fullmatch(text) else UNNAMED_DIAGNOSTIC
+
+
+def check_diagnostic(value: object) -> str:
+    """A worker-sent diagnostic, refused unless it has the bounded name form."""
+
+    if not isinstance(value, str) or not (
+        value == UNNAMED_DIAGNOSTIC or _DIAGNOSTIC.fullmatch(value)
+    ):
+        raise WorkerProtocolError("worker failure diagnostic is invalid")
+    return value
 
 
 def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -80,9 +112,23 @@ def _read_exact(stream: BinaryIO, size: int) -> bytes:
     return bytes(data)
 
 
+def read_frame_or_eof(stream: BinaryIO, limit: int) -> dict[str, Any] | None:
+    """Read one frame, or ``None`` when the peer closed the stream between frames."""
+
+    validate_limit(limit)
+    first = stream.read(1)
+    if not first:
+        return None
+    return _read_body(stream, limit, first + _read_exact(stream, 3))
+
+
 def read_frame(stream: BinaryIO, limit: int) -> dict[str, Any]:
     validate_limit(limit)
-    size = struct.unpack("!I", _read_exact(stream, 4))[0]
+    return _read_body(stream, limit, _read_exact(stream, 4))
+
+
+def _read_body(stream: BinaryIO, limit: int, header: bytes) -> dict[str, Any]:
+    size = struct.unpack("!I", header)[0]
     if not 0 < size <= limit:
         raise WorkerProtocolError("worker frame exceeds its bound")
     try:
@@ -97,6 +143,62 @@ def read_frame(stream: BinaryIO, limit: int) -> dict[str, Any]:
     if not isinstance(payload, dict):
         raise WorkerProtocolError("worker frame must be an object")
     return payload
+
+
+@dataclass(frozen=True, slots=True)
+class WorkerResidencyReport:
+    """Memory of a persistent worker, measured by the worker itself (warm-pool proof)."""
+
+    rss_bytes: int
+    cuda_reserved_bytes: int | None
+    cuda_free_bytes: int | None
+    cuda_total_bytes: int | None
+
+    def as_wire(self) -> dict[str, int | None]:
+        return {
+            "rss_bytes": self.rss_bytes,
+            "cuda_reserved_bytes": self.cuda_reserved_bytes,
+            "cuda_free_bytes": self.cuda_free_bytes,
+            "cuda_total_bytes": self.cuda_total_bytes,
+        }
+
+
+_REPORT_KEYS = frozenset(
+    {"rss_bytes", "cuda_reserved_bytes", "cuda_free_bytes", "cuda_total_bytes"}
+)
+
+
+def report_frame(generation: int, report: WorkerResidencyReport | None) -> dict[str, Any]:
+    """Build the frame a persistent worker sends after ``ready`` and after every result."""
+
+    return envelope(generation, "report", report=None if report is None else report.as_wire())
+
+
+def parse_report(payload: dict[str, Any], generation: int) -> WorkerResidencyReport | None:
+    """Validate one ``report`` frame; ``None`` means the worker could not measure itself."""
+
+    check_envelope(payload, generation, "report", {"report"})
+    return residency_report_from_wire(payload["report"])
+
+
+def residency_report_from_wire(raw: object) -> WorkerResidencyReport | None:
+    """Validate the wire form of a residency report (shared by every persistent worker)."""
+
+    if raw is None:
+        return None
+    if not isinstance(raw, dict) or set(raw) != _REPORT_KEYS:
+        raise WorkerProtocolError("worker residency report is invalid")
+    values = {name: raw[name] for name in sorted(_REPORT_KEYS)}
+    if any(
+        value is not None and (type(value) is not int or value < 0) for value in values.values()
+    ):
+        raise WorkerProtocolError("worker residency report values are invalid")
+    cuda = (values["cuda_reserved_bytes"], values["cuda_free_bytes"], values["cuda_total_bytes"])
+    if values["rss_bytes"] is None or values["rss_bytes"] <= 0:
+        raise WorkerProtocolError("worker residency report has no resident size")
+    if any(item is None for item in cuda) != all(item is None for item in cuda):
+        raise WorkerProtocolError("worker residency report CUDA fields are incomplete")
+    return WorkerResidencyReport(**values)
 
 
 def check_envelope(payload: dict[str, Any], generation: int, kind: str, fields: set[str]) -> None:

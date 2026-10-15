@@ -39,7 +39,6 @@ from image_correction.requirement_planner import (
     PlannerProviderCompletion,
     PlannerProviderError,
     PlannerProviderKind,
-    RequirementPlannerService,
 )
 from image_correction.reviewed_ledger import (
     ReviewedLedgerError,
@@ -47,6 +46,7 @@ from image_correction.reviewed_ledger import (
     require_reviewed_negative_operations,
 )
 from image_correction.reviewed_plan_lineage import decode_lineage
+from tests.config_factories import make_requirement_planner_service
 from tests.unit.test_requirement_planner import ScriptedProvider, invocation
 from tests.unit.test_reviewed_fork import (
     QWEN_MODEL_ID,
@@ -434,7 +434,7 @@ async def test_real_planner_terminal_sequences_match_admission(shape: str) -> No
             ),
         )
     provider = ScriptedProvider(PlannerProviderKind.QWEN, outputs)
-    service = RequirementPlannerService(
+    service = make_requirement_planner_service(
         qwen=provider,
         fallback=None,
         fallback_enabled=False,
@@ -442,6 +442,8 @@ async def test_real_planner_terminal_sequences_match_admission(shape: str) -> No
         max_atomic_excerpt_units=4,
         min_blocking_uncovered_run_units=1,
         max_uncovered_unit_fraction=0.34,
+        primary_repair_attempts=0,
+        max_attempts=4,
     )
     planned = await service.plan(invocation(raw="red cup"))
     assert planned.ledger.status is LedgerStatus.COMPLETE
@@ -466,7 +468,7 @@ async def test_real_planner_does_not_relabel_foreign_completion_identity(field: 
             return completion.model_copy(update={field: "foreign-model-or-provider"})
 
     provider = ForeignCompletionProvider(PlannerProviderKind.QWEN, ["{}", "{}"])
-    service = RequirementPlannerService(
+    service = make_requirement_planner_service(
         qwen=provider,
         fallback=None,
         fallback_enabled=False,
@@ -474,6 +476,8 @@ async def test_real_planner_does_not_relabel_foreign_completion_identity(field: 
         max_atomic_excerpt_units=4,
         min_blocking_uncovered_run_units=1,
         max_uncovered_unit_fraction=0.34,
+        primary_repair_attempts=0,
+        max_attempts=4,
     )
     planned = await service.plan(invocation(raw="red cup"))
     assert all(
@@ -502,7 +506,7 @@ async def test_real_planner_infrastructure_never_proves_qwen_output(code: str) -
         else None,
     )
     provider = ScriptedProvider(PlannerProviderKind.QWEN, [failure, failure])
-    service = RequirementPlannerService(
+    service = make_requirement_planner_service(
         qwen=provider,
         fallback=None,
         fallback_enabled=False,
@@ -510,6 +514,8 @@ async def test_real_planner_infrastructure_never_proves_qwen_output(code: str) -
         max_atomic_excerpt_units=4,
         min_blocking_uncovered_run_units=1,
         max_uncovered_unit_fraction=0.34,
+        primary_repair_attempts=0,
+        max_attempts=4,
     )
     planned = await service.plan(invocation(raw="red cup"))
     assert all(item.response_sha256 is None for item in planned.ledger.planner_attempts)

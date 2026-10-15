@@ -55,7 +55,8 @@ SERVICE_VLM = "configs/services/vlm.example.yaml"
 
 
 def profile_payload(profile: str = "configs/dev.yaml") -> dict[str, Any]:
-    return yaml.safe_load((ROOT / profile).read_text(encoding="utf-8"))  # type: ignore[no-any-return]
+    text = (ROOT / profile).read_text(encoding="utf-8")
+    return yaml.safe_load(text)  # type: ignore[no-any-return]
 
 
 def loaded_payload(profile: str) -> dict[str, Any]:
@@ -101,7 +102,8 @@ def test_qwen_descriptor_records_the_runtime_revision_of_both_deployments() -> N
     managed = load_runtime_settings("configs/dev.yaml", ROOT)
     external = load_runtime_settings(EXTERNAL, ROOT)
     for resolved in (managed, external):
-        expected = resolved.settings.vlm.descriptor("planner").runtime_revision  # type: ignore[union-attr]
+        planner = resolved.settings.vlm.descriptor("planner")  # type: ignore[union-attr]
+        expected = planner.runtime_revision
         assert _qwen_descriptor(resolved).runtime_revision == expected
         assert expected is not None
 
@@ -284,6 +286,9 @@ def test_verification_needs_the_planner_profile_at_load() -> None:
     raw["requirement_planner"] = None
     raw["placement_planning"] = None
     raw["placement_semantic_guard"] = None
+    raw["correction"]["review"]["automatic_add"]["enabled"] = False
+    # Count removal also needs the planner's audit; off, so the enhancement refusal is reached.
+    raw["correction"]["review"]["automatic_count_removal"]["enabled"] = False
     with pytest.raises(ValidationError, match="requires the requirement_planner profile"):
         RuntimeSettings.model_validate(raw)
     raw["vlm"]["enhancement"] = raw["vlm"]["enhancement"] | {
@@ -346,6 +351,34 @@ def test_enhancer_cleanup_reserve_must_fit_the_planner_cleanup_budget(
     assert enhancer._cleanup_seconds == planner_cleanup
 
 
+@pytest.mark.parametrize(
+    ("error", "expected_reason"),
+    [
+        (
+            ConfigurationError("service credential context is invalid"),
+            "enhancer_credential_context_refused",
+        ),
+        (UnsupportedVlmSetupError("role_selection_not_configured"), "enhancer_setup_unsupported"),
+    ],
+)
+def test_enhancer_separates_a_credential_context_refusal_from_unsupported_setup(
+    monkeypatch: pytest.MonkeyPatch, error: ValueError, expected_reason: str
+) -> None:
+    """Labelled double: role_settings raises; the reason code must tell the two apart."""
+    from image_correction.prompt_enhancement import PromptEnhancer
+
+    def refuse(*_args: Any, **_kwargs: Any) -> Any:
+        raise error
+
+    raw = profile_payload()
+    raw["vlm"]["enhancement"]["mode"] = "vlm"
+    resolved = resolve_runtime_settings(RuntimeSettings.model_validate(raw), ROOT)
+    monkeypatch.setattr("image_correction.vlm_selection.role_settings", refuse)
+    enhancer = PromptEnhancer.from_resolved(resolved)
+    assert enhancer._context is None
+    assert enhancer._setup_reason == expected_reason
+
+
 # F5: the requirement planner must use vlm.roles.planner.
 
 
@@ -358,7 +391,8 @@ def test_requirement_planner_provider_must_match_the_planner_role() -> None:
     with pytest.raises(ValidationError, match=r"must match vlm\.roles\.planner"):
         RuntimeSettings.model_validate(raw)
     raw["vlm"]["roles"]["planner"] = "other-provider"
-    assert RuntimeSettings.model_validate(raw).requirement_planner.provider == "other-provider"  # type: ignore[union-attr]
+    planner = RuntimeSettings.model_validate(raw).requirement_planner  # type: ignore[union-attr]
+    assert planner.provider == "other-provider"
 
 
 # F3: every vlm.connections entry joins the key-ownership and loopback inventories.

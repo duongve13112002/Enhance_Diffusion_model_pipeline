@@ -130,6 +130,19 @@ PRODUCER_EXPECTED = Counter(
         ("auto_reference_access.py", "_release_in_worker", "_Release"): 1,
         ("auto_reference_access.py", "prepare", "_Release"): 1,
         ("auto_reference_access.py", "prepare", "hand_off"): 1,
+        # Name collision, not a reader: the generation pipeline's own ``_resolve``
+        # method (submission -> ResolvedSubmission) shares the producer's name.
+        ("generation_pipeline.py", "submit", "_resolve"): 1,
+        ("generation_pipeline.py", "_restore_submission", "_resolve"): 1,
+        # Name collision, not a reader: the method comparison's own ``_resolve``
+        # (project-path containment -> Path); the module imports no reference access.
+        ("method_comparison.py", "read_spec", "_resolve"): 1,
+        ("method_comparison.py", "_labels", "_resolve"): 1,
+        ("method_comparison.py", "load_run", "_resolve"): 2,
+        # Name collision, not a reader: the SAM count route's own ``_read`` (caller-supplied
+        # source and candidate payloads -> counts, run in a worker thread); the module
+        # imports no reference access (R3-COUNT-ROUTES, 37f84502).
+        ("count_route_reading.py", "read", "_read"): 1,
     }
 )
 RELEASE_METHODS = {"__init__", "_resolve", "hand_off", "clear", "retry_delays"}

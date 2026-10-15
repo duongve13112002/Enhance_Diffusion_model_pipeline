@@ -66,6 +66,7 @@ from .flux2_editor import (
 )
 from .local_editor import LocalEditorError
 from .paths import ProjectPathError, resolve_project_path
+from .process_origin import child_origin_refusal
 from .qwen_smoke import _gpu_memory_snapshot, _process_rss_bytes
 from .resource_envelope import (
     GIB_BYTES,
@@ -931,6 +932,12 @@ def _backend_config(
             if effective_ram_budget_gb is None
             else effective_ram_budget_gb
         ),
+        # Protocol-bound: this single-image qualification smoke never evaluates references.
+        reference_evaluation_enabled=False,
+        reference_hard_limit=0,
+        reference_soft_limit=0,
+        reference_overflow_mode="strict",
+        max_total_reference_pixels=1,
         safetensors_package_json=None if selection is None else selection.model_dump_json(),
     )
 
@@ -1414,6 +1421,8 @@ def main() -> int:
     args = parser.parse_args()
     if not args.qualification_child or args.parent_pid is None or args.launch is None:
         return 2
+    if (refused := child_origin_refusal()) is not None:
+        return refused
     return _run_child(args.launch, args.parent_pid)
 
 

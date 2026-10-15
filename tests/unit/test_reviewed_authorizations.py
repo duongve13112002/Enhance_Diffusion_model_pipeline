@@ -33,6 +33,7 @@ from image_correction.reviewed_authorizations import (
     decode_reviewed_execution_authorization,
     encode_reviewed_execution_authorization,
 )
+from image_correction.support_assembly import policy_sha256
 from image_correction.visual_composition import ReviewedVisualContext
 from tests.registry_authority_fixtures import (
     request_artifacts,
@@ -91,7 +92,9 @@ class StoredReviewProbe(CorrectionJobStore):
         return None
 
     def artifacts_for_job(self, job_id):
-        assert job_id == self.job.job_id
+        # Like the real store, an unknown job owns no artifacts (the automatic ADD probe asks).
+        if job_id != self.job.job_id:
+            return ()
         return tuple(self.records.values())
 
     def read_artifact(self, artifact_id):
@@ -213,7 +216,14 @@ def _stored_review_probe(support=None, *, frozen_references=None):
 
 def test_v2_authorization_exact_bytes_with_empty_a3_route_attempt_fields() -> None:
     """The pre-A3 v2 wire stays exact even though both runtime fields now exist."""
-    _, _, authorization, _ = _stored_review_probe()
+    # The pin predates decision 282c's unset request defaults, so its policy states the
+    # values it was recorded with; the wire shape under test is unchanged.
+    pinned_policy = _policy().model_copy(update={"max_edit_rounds": 1, "max_reference_images": 8})
+    base = _request()
+    evidence = replace(base.evidence, policy_sha256=policy_sha256(pinned_policy))
+    _, _, authorization, _ = _stored_review_probe(
+        replace(base, policy=pinned_policy, evidence=evidence)
+    )
     authorization = replace(authorization, created_at=datetime(2028, 1, 1, tzinfo=UTC))
     support = replace(authorization.support_request, auto_references=None, auto_reference_use=None)
     expected = (

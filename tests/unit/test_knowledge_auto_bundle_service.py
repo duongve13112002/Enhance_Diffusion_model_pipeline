@@ -456,6 +456,21 @@ async def test_auto_freeze_resolves_every_keyword_against_one_snapshot(
     assert bundle.expires_at == NOW + timedelta(seconds=600)
 
 
+@pytest.mark.parametrize("form", ["canonical_json_v1", "semantic_text_v2"])
+async def test_bundle_threshold_set_binds_the_configured_text_projection(
+    project_root: Path, project_tmp: Path, form: str
+) -> None:
+    async with _service(project_root, project_tmp, index={"text_projection": form}) as env:
+        request = _request(_keyword("req-insignia", "blue shoulder insignia"))
+        bundle = await env.service.freeze_auto_bundle(request, principal_id=SERVICE_PRINCIPAL_ID)
+        active = env.service._active
+        assert active is not None
+        assert active.snapshot.descriptor.text_projection == form
+    assert bundle.keywords[0].status == "matched"
+    assert bundle.threshold_set.record_text_form == form
+    assert bundle.threshold_set.version == "auto-threshold-set-v3"
+
+
 async def test_auto_freeze_is_idempotent_per_principal_job_and_ledger_con_03(
     project_root: Path, project_tmp: Path
 ) -> None:

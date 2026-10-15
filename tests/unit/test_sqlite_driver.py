@@ -176,7 +176,13 @@ def test_selected_driver_unavailable_no_fallback(monkeypatch, project_tmp):
 
     monkeypatch.setattr(importlib, "import_module", blocked)
     with pytest.raises(SqliteSetupError, match=r"pysqlite3.*unavailable"):
-        GeminiCallLedger(project_tmp, ".tmp/no.sqlite3", sqlite_policy=policy("pysqlite3"))
+        GeminiCallLedger(
+            project_tmp,
+            ".tmp/no.sqlite3",
+            sqlite_policy=policy("pysqlite3"),
+            image_edit_limit=5,
+            planner_limit=6,
+        )
     assert seen == ["pysqlite3.dbapi2"]
     assert not (project_tmp / ".tmp/no.sqlite3").exists()
 
@@ -294,7 +300,8 @@ def test_profile_policy_and_override(project_tmp):
             continue
         for section in ("knowledge", "correction", "requirement_planner", "vlm_diagnostic"):
             block = data.get(section)
-            if isinstance(block, dict):
+            # An overlay such as the escalation chain carries no store settings.
+            if isinstance(block, dict) and set(block) != {"chain"}:
                 owner = block["store"] if section in ("knowledge", "correction") else block
                 assert owner["sqlite_driver"] == "pysqlite3", profile
                 assert owner["sqlite_minimum_version"] == "3.51.3", profile
@@ -338,7 +345,12 @@ def test_wired_owner_dbapi_failures(driver, owner, project_tmp):
         assert store.sqlite_identity == driver.identity
     elif owner == "ledger":
         store = GeminiCallLedger(
-            project_tmp, ".tmp/ledger.sqlite3", sqlite_policy=driver.policy, busy_timeout_ms=25
+            project_tmp,
+            ".tmp/ledger.sqlite3",
+            sqlite_policy=driver.policy,
+            busy_timeout_ms=25,
+            image_edit_limit=5,
+            planner_limit=6,
         )
         selected = store._sqlite
         connection = store._connect()
@@ -388,7 +400,12 @@ def test_wired_owner_dbapi_failures(driver, owner, project_tmp):
 
 def test_real_busy_codes_and_integrity_mapping(driver, project_tmp):
     ledger = GeminiCallLedger(
-        project_tmp, ".tmp/busy.sqlite3", sqlite_policy=driver.policy, busy_timeout_ms=1000
+        project_tmp,
+        ".tmp/busy.sqlite3",
+        sqlite_policy=driver.policy,
+        busy_timeout_ms=1000,
+        image_edit_limit=5,
+        planner_limit=6,
     )
     with ledger._connection() as blocker, ledger._connection() as blocked:
         blocked.execute("pragma busy_timeout=10")
@@ -508,7 +525,12 @@ def test_smoke_sql_helpers_translate_selected_exceptions(driver, fault, project_
     from image_correction import gemini_reference_smoke as smoke
 
     ledger = GeminiCallLedger(
-        project_tmp, ".tmp/smoke.sqlite3", sqlite_policy=driver.policy, reference_evidence_limit=6
+        project_tmp,
+        ".tmp/smoke.sqlite3",
+        sqlite_policy=driver.policy,
+        reference_evidence_limit=6,
+        image_edit_limit=5,
+        planner_limit=6,
     )
     resolved = SimpleNamespace(
         settings=SimpleNamespace(
@@ -658,7 +680,13 @@ def test_store_binding_progress_interrupt_is_translated(driver, owner, project_t
         check = store._validate_database_binding
         expected = KnowledgeStoreError
     else:
-        store = GeminiCallLedger(project_tmp, ".tmp/progress.sqlite3", sqlite_policy=driver.policy)
+        store = GeminiCallLedger(
+            project_tmp,
+            ".tmp/progress.sqlite3",
+            sqlite_policy=driver.policy,
+            image_edit_limit=5,
+            planner_limit=6,
+        )
 
         def check(connection):
             return store._validate_open_database(connection, pre_connect=None)

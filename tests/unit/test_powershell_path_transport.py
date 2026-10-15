@@ -155,8 +155,9 @@ def _subprocess_calls() -> list[tuple[str, ast.Call]]:
 
 
 def test_native_tool_sweep_has_no_other_text_transport_to_native_tools() -> None:
-    # Sibling sweep guard (Class A). Text input to a child exists only at the two
-    # PowerShell sites, both through the shared ASCII encoder and explicit codec. Any other
+    # Sibling sweep guard (Class A). Text input to a child exists only at the reviewed
+    # PowerShell DACL sites (the secret loader, the B3 smoke and the curator PIN file), all
+    # through the shared ASCII encoder and explicit codec. Any other
     # text-mode call may only read ASCII output and must not feed a path to the child;
     # worker pipes are binary. A new site fails here until it is reviewed.
     calls = _subprocess_calls()
@@ -164,8 +165,16 @@ def test_native_tool_sweep_has_no_other_text_transport_to_native_tools() -> None
     text_mode_readers = set()
     for module, call in calls:
         keywords = {item.arg: item.value for item in call.keywords if item.arg}
+        if "input" in keywords and module == "vast_remote_session.py":
+            # Reviewed binary site (R3-VAST-B): ssh stdin carries per-session service keys as
+            # bytes, never path text, so no text mode and no codec may be set.
+            assert ast.unparse(keywords["input"]) == "stdin"
+            assert not {"text", "universal_newlines", "encoding"} & set(keywords)
+            continue
         if "input" in keywords:
-            assert module in {"secrets.py", "b3_cluster_smoke.py"}, module
+            assert module in {"secrets.py", "b3_cluster_smoke.py", "knowledge_curator_pin.py"}, (
+                module
+            )
             assert ast.unparse(keywords["input"]) == "encode_powershell_path(path)"
             assert ast.unparse(keywords["encoding"]) == "POWERSHELL_PIPE_ENCODING"
             assert "text" not in keywords and "universal_newlines" not in keywords
@@ -174,8 +183,9 @@ def test_native_tool_sweep_has_no_other_text_transport_to_native_tools() -> None
                 assert "encoding" not in keywords
                 assert "input" not in keywords
                 text_mode_readers.add(module)
-    # Output-only ASCII readers: `git rev-parse HEAD` and `nvidia-smi` CSV.
-    assert text_mode_readers == {"llama_build.py", "qwen_smoke.py"}
+    # Output-only ASCII readers: `git rev-parse HEAD`, `nvidia-smi` CSV and the Linux Vast host
+    # runner (fixed argv, stdin closed, `nvidia-smi` CSV and package-version JSON; no path text).
+    assert text_mode_readers == {"llama_build.py", "qwen_smoke.py", "vast_host.py"}
 
 
 def test_dacl_script_writes_only_the_protected_dacl(

@@ -57,6 +57,7 @@ from image_correction.embedding_inputs import (
 )
 from image_correction.gpu_lease import (
     GPU_LEASE_CONFLICT_CODE,
+    GpuLeaseManager,
     LeasedBackendFactory,
     leased_embedding_backend_factory,
 )
@@ -168,6 +169,8 @@ class ManagedEmbeddingComposition:
     service: ManagedEmbeddingService
     api_settings: ManagedEmbeddingApiSettings
     security: InboundSecurity
+    # The ``gpu-lease/2`` declaration to withdraw when the listener stops (None: no lease).
+    declaration: GpuLeaseManager | None = None
 
 
 class _EmbeddingBoundaryMiddleware:
@@ -598,6 +601,7 @@ def compose_managed_embedding_service(
         service=service,
         api_settings=api,
         security=security,
+        declaration=lease_manager,
     )
 
 
@@ -626,26 +630,30 @@ def serve_managed_embedding_service(
         )
     composition = compose_managed_embedding_service(resolved)
     api = composition.api_settings
-    run_listener(
-        run_server,
-        composition.app,
-        host=_required(api.bind_host),
-        port=_required(api.port),
-        workers=_required(api.server_workers),
-        backlog=_required(api.server_backlog),
-        # Uvicorn 0.52 rejects at equality, so one protocol bookkeeping slot
-        # is required in addition to the application's configured capacity.
-        limit_concurrency=_required(api.max_concurrent_requests) + 1,
-        timeout_keep_alive=_required(api.keep_alive_timeout_seconds),
-        timeout_graceful_shutdown=_required(api.server_graceful_shutdown_seconds),
-        access_log=_required(api.access_log_enabled),
-        server_header=_required(api.server_header_enabled),
-        reload=False,
-        factory=False,
-        ws="none",
-        # Always proxy_headers=False; proxy TLS mode wraps the app explicitly.
-        **composition.security.uvicorn_kwargs(),
-    )
+    try:
+        run_listener(
+            run_server,
+            composition.app,
+            host=_required(api.bind_host),
+            port=_required(api.port),
+            workers=_required(api.server_workers),
+            backlog=_required(api.server_backlog),
+            # Uvicorn 0.52 rejects at equality, so one protocol bookkeeping slot
+            # is required in addition to the application's configured capacity.
+            limit_concurrency=_required(api.max_concurrent_requests) + 1,
+            timeout_keep_alive=_required(api.keep_alive_timeout_seconds),
+            timeout_graceful_shutdown=_required(api.server_graceful_shutdown_seconds),
+            access_log=_required(api.access_log_enabled),
+            server_header=_required(api.server_header_enabled),
+            reload=False,
+            factory=False,
+            ws="none",
+            # Always proxy_headers=False; proxy TLS mode wraps the app explicitly.
+            **composition.security.uvicorn_kwargs(),
+        )
+    finally:
+        if composition.declaration is not None:
+            composition.declaration.retract_protocol()
 
 
 def served_embedding_identity(

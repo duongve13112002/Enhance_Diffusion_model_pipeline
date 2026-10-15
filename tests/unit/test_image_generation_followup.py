@@ -37,9 +37,9 @@ STATES = (
 
 def local_settings() -> LocalEditorSettings:
     return LocalEditorSettings.model_validate(
-        yaml.safe_load((ROOT / "configs/dev.yaml").read_text())["editor"]["local_services"][
-            "qwen-image"
-        ]
+        yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))["editor"][
+            "local_services"
+        ]["qwen-image"]
     )
 
 
@@ -162,6 +162,7 @@ SERVER_CODE_STATUSES = (
     ("generation_binding_mismatch", 400),
     ("generation_binding_mismatch", 502),
     ("generation_disabled", 503),
+    ("generation_deadline_infeasible", 504),
     ("generation_encoder_not_configured", 503),
     ("generation_evidence_invalid", 503),
     ("generation_scope_missing", 503),
@@ -225,7 +226,8 @@ async def test_server_codes_preserve_exact_status(tmp_path: Path, code: str, sta
             ),
         )
 
-    config = client_settings(runtime="vllm_omni")
+    # A loaded CI runner can spend over 1 s on the first real SDK request.
+    config = client_settings(runtime="vllm_omni", request_timeout_seconds=5.0)
     client = AsyncImageGenerationClient(config, tmp_path, lambda: "dummy", transport=object())
     client._transport = None
     client._client = openai.AsyncOpenAI(
@@ -312,6 +314,7 @@ def test_parent_preserves_output_mode_error_frame(
 LISTENER_FIELDS = (
     "allow_remote_endpoint",
     "allow_warm_pool",
+    "warm_pool",
     "artifact_manifest_path",
     "artifact_repository",
     "artifact_revision",

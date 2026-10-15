@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+import unicodedata
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 from enum import StrEnum
-from typing import Annotated, Any, Literal, Self
+from typing import Annotated, Any, Final, Literal, Self
 
 from pydantic import (
     AfterValidator,
@@ -13,12 +15,14 @@ from pydantic import (
     ConfigDict,
     Field,
     PlainSerializer,
+    StrictBool,
     StrictFloat,
     ValidationInfo,
     field_validator,
     model_validator,
 )
 
+from image_correction.add_counts import COUNT_VALUE_MAX
 from image_correction.contracts import CorrectionPolicy, RegistryId
 from image_correction.immutables import deep_freeze, deep_thaw
 
@@ -91,12 +95,91 @@ class RegionKind(StrEnum):
     HOST_SUBREGION = "host_subregion"
     PLACEMENT = "placement"
     GLOBAL = "global"
+    # Schema 0.6 (decision 289a): the editor chooses where an added object goes. Never a
+    # GLOBAL region: no global permission, ADD edits only, application-assembled only.
+    EDITOR_PLACED = "editor_placed"
+
+
+# Protocol-bound: the wire version that admits ``editor_placed``; 0.5 plans never carry it.
+EDITOR_PLACED_SCHEMA_VERSION: Literal["0.6"] = "0.6"
+
+
+# Protocol-bound: the wire version that admits a ``count`` selection (F2, decision 295).
+COUNT_SELECTION_SCHEMA_VERSION: Literal["0.7"] = "0.7"
+# Protocol-bound refusal name (decision 303b): two counted removals of one target.
+COUNT_REMOVAL_SAME_ENTITY: Final = "count_removal_same_entity"
+
+
+def count_removal_names(
+    requirement_id: str,
+    depends_on: Iterable[str],
+    sam_text: str,
+    entity_ids: Iterable[str] = (),
+) -> frozenset[tuple[str, str]]:
+    """Decision 303b: the names one counted removal's target goes by.
+
+    Two counted removals whose names meet remove from one target: the same requirement or
+    bound requirement item, the same plan entity, or the same NFKC-casefolded SAM text
+    (``count_removals_meet`` also joins texts the count grammar reads against each other). Their
+    independent selections over one SAM set could double-count or contradict, so the
+    application merges change-form removals of one target into one counted removal of the
+    summed k (decision 306a) and otherwise refuses them by name (``count_removal_same_entity``),
+    never coupled or picked. Removals of different targets are never refused for overlapping
+    instances (decision 306b): each removal's count check and the keep rows decide the run.
+    """
+
+    folded = " ".join(unicodedata.normalize("NFKC", sam_text).casefold().split())
+    return frozenset(
+        {
+            ("item", requirement_id),
+            ("text", folded),
+            *(("item", item) for item in depends_on),
+            *(("entity", item) for item in entity_ids),
+        }
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class CountRemovalIdentity:
+    """What one counted removal's target goes by: its names, member texts and SAM text."""
+
+    names: frozenset[tuple[str, str]]
+    texts: tuple[str, ...]
+    sam_text: str
+
+
+def count_removals_meet(left: CountRemovalIdentity, right: CountRemovalIdentity) -> bool:
+    """R3-COUNT-SAME-TARGET: whether two counted removals name one target.
+
+    Their names meet (``count_removal_names``), or the closed count grammar reads a member
+    text of one as a change or total of the other's SAM text ("remove one cup" against
+    "cups"; ``count_observation.reads_target``). Spellings the grammar cannot fold and
+    synonyms are left to the SAM instance check (``count_removal.check_removals_distinct``).
+    """
+
+    # Deferred: the grammar module imports this one.
+    from image_correction.count_observation import reads_target
+
+    if left.names & right.names:
+        return True
+    return any(reads_target(text, right.sam_text) for text in left.texts) or any(
+        reads_target(text, left.sam_text) for text in right.texts
+    )
 
 
 class RegionSelection(StrEnum):
     ONE = "one"
     ALL = "all"
     ROI = "roi"
+    # Schema 0.7 (F2): remove exactly ``selection_count`` of the segmented instances.
+    # Application-assembled only; the instances are chosen at automatic authorization.
+    COUNT = "count"
+
+
+# Selections that retrieve every SAM instance of the query (preview, limits, frozen set).
+PLURAL_SELECTIONS: frozenset[RegionSelection] = frozenset(
+    {RegionSelection.ALL, RegionSelection.COUNT}
+)
 
 
 class EditOperationKind(StrEnum):
@@ -260,6 +343,11 @@ class RegionProposal(AuditModel):
     parent_region_id: RegistryId | None
     box_xyxy_norm: NormalizedBox | None
     purpose: BoundedText
+    # Schema 0.7 only, required exactly for a ``count`` selection. Left out of dumps when
+    # None so every pre-0.7 plan keeps its canonical bytes and digest.
+    selection_count: Annotated[int, Field(strict=True, ge=1, le=COUNT_VALUE_MAX)] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @field_validator("sam_text", "purpose")
     @classmethod
@@ -275,6 +363,9 @@ class RegionProposal(AuditModel):
 
     @model_validator(mode="after")
     def validate_kind_shape(self) -> Self:
+        # Non-existing kinds forbid ``selection``, so this also confines the count field.
+        if (self.selection is RegionSelection.COUNT) != (self.selection_count is not None):
+            raise ValueError("selection_count is required exactly for a count selection")
         if self.kind is RegionKind.EXISTING:
             if not self.target_entity_ids:
                 raise ValueError("existing regions require at least one target entity")
@@ -282,6 +373,10 @@ class RegionProposal(AuditModel):
                 raise ValueError("existing regions require sam_text and selection")
             if self.parent_region_id is not None or self.box_xyxy_norm is not None:
                 raise ValueError("existing regions forbid parent_region_id and box_xyxy_norm")
+            if self.selection is RegionSelection.COUNT and (
+                len(self.target_entity_ids) != 1 or self.selector_box_xyxy_norm is not None
+            ):
+                raise ValueError("a count selection targets one entity without a selector box")
         elif self.kind is RegionKind.HOST_SUBREGION:
             if not self.target_entity_ids:
                 raise ValueError("host_subregion regions require at least one target entity")
@@ -300,7 +395,21 @@ class RegionProposal(AuditModel):
                 raise ValueError("placement regions forbid SAM query fields")
             if self.selector_box_xyxy_norm is not None:
                 raise ValueError("placement regions forbid selector boxes")
-        else:
+        elif self.kind is RegionKind.EDITOR_PLACED:
+            if not self.target_entity_ids:
+                raise ValueError("editor_placed regions require at least one target entity")
+            if any(
+                value is not None
+                for value in (
+                    self.sam_text,
+                    self.selection,
+                    self.selector_box_xyxy_norm,
+                    self.parent_region_id,
+                    self.box_xyxy_norm,
+                )
+            ):
+                raise ValueError("editor_placed regions forbid query, parent, and box fields")
+        elif self.kind is RegionKind.GLOBAL:
             if self.target_entity_ids:
                 raise ValueError("global regions must not claim target entities")
             if any(
@@ -314,6 +423,9 @@ class RegionProposal(AuditModel):
                 )
             ):
                 raise ValueError("global regions forbid query, parent, and box fields")
+        else:
+            # Fail closed: a new kind adds its own branch instead of inheriting one.
+            raise ValueError("region kind is unsupported")
         return self
 
 
@@ -385,6 +497,12 @@ class AuditPlanValidationContext(AuditModel):
     reference_ids: frozenset[RegistryId] = frozenset()
     reference_requirement_allowlist: FrozenIdSetMapping = Field(default_factory=dict)
     policy: CorrectionPolicy
+    # Decision 289a: only a builder on the configured ``placement_mode: editor_placed`` path
+    # sets this; every other context refuses ``editor_placed`` regions. Left out of dumps at
+    # False so stored authorization digests keep their bytes.
+    editor_placed_permitted: StrictBool = Field(
+        default=False, exclude_if=lambda value: value is False
+    )
 
     @field_validator("original_prompt")
     @classmethod
@@ -457,7 +575,9 @@ def _require_acyclic(graph: Mapping[str, tuple[str, ...]], label: str) -> None:
 
 
 class _PlanData(AuditModel):
-    schema_version: Literal["0.5"]
+    # ``0.6`` exists only for an application-assembled editor-placed plan, ``0.7`` only for
+    # an application-assembled count-removal plan.
+    schema_version: Literal["0.5", "0.6", "0.7"]
     stage: Literal["audit_plan"]
     requirements: Annotated[tuple[Requirement, ...], Field(min_length=1, max_length=MAX_PLAN_ITEMS)]
     entities: Annotated[tuple[Entity, ...], Field(max_length=MAX_PLAN_ITEMS)]
@@ -684,6 +804,9 @@ class _PlanData(AuditModel):
                 ):
                     raise ValueError("global operations and global regions must be used together")
 
+        _validate_editor_placed(self, context, entity_by_id)
+        _validate_count_regions(self)
+
         from image_correction.global_edits import approved_global_regions
 
         approved_global_regions(
@@ -729,21 +852,171 @@ class _PlanData(AuditModel):
         return self
 
 
+def _validate_editor_placed(
+    plan: _PlanData,
+    context: AuditPlanValidationContext,
+    entity_by_id: Mapping[str, Entity],
+) -> None:
+    """Fail-closed allowlist for ``editor_placed`` regions (decision 289a).
+
+    Admitted only on schema 0.6, only under the trusted configured permission, only in a
+    plan whose every edit is an ADD on its own ``editor_placed`` regions targeting absent
+    entities. Schema 0.6 carries nothing else, so a 0.6 plan without one is refused too.
+    """
+
+    editor_regions = {
+        region.id: region for region in plan.regions if region.kind is RegionKind.EDITOR_PLACED
+    }
+    if not editor_regions:
+        if plan.schema_version == EDITOR_PLACED_SCHEMA_VERSION:
+            raise ValueError("schema 0.6 requires editor_placed regions")
+        return
+    if plan.schema_version != EDITOR_PLACED_SCHEMA_VERSION:
+        raise ValueError("editor_placed regions require schema 0.6")
+    if not context.editor_placed_permitted:
+        raise ValueError("editor_placed regions require the configured editor-placed mode")
+    if type(plan) is not AuditPlan:
+        raise ValueError("editor_placed regions belong only to an executable AuditPlan")
+    if len(editor_regions) != len(plan.regions):
+        raise ValueError("an editor_placed plan carries only editor_placed regions")
+    owned: list[str] = []
+    for edit in plan.edits:
+        if edit.operation is not EditOperationKind.ADD:
+            raise ValueError("editor_placed regions are permitted only on ADD edits")
+        if edit.reference_ids:
+            raise ValueError("editor_placed ADD edits carry no references")
+        owned.extend(edit.region_ids)
+        for region_id in edit.region_ids:
+            region = editor_regions[region_id]
+            if set(region.target_entity_ids) != set(edit.target_entity_ids):
+                raise ValueError("an editor_placed region must target exactly its edit's entities")
+        if any(
+            entity_by_id[target].visibility is not EntityVisibility.NOT_OBSERVED
+            for target in edit.target_entity_ids
+        ):
+            raise ValueError("editor_placed ADD edits target only absent entities")
+    if len(owned) != len(set(owned)):
+        raise ValueError("every editor_placed region belongs to exactly one edit")
+
+
+def _validate_count_regions(plan: _PlanData) -> None:
+    """Fail-closed allowlist for ``count`` selections (F2, decision 295).
+
+    Admitted only on schema 0.7 and only in an executable AuditPlan. Each is owned by
+    exactly one REMOVE edit whose only region it is and which addresses one non-negative
+    requirement, or (decision 306a) merges distinct non-COUNT, non-negative removals of one
+    target. Decision 302b: that edit is one plan edit and may share the plan, and an editor
+    request, with other edits. Decision 303b: a plan may carry several, each on its own
+    target; two of one target refuse by name (``count_removals_meet``). The plan grants
+    no instance: the automatic authorization selects and binds them, and every other path
+    refuses the selection.
+    """
+
+    count_regions = [region for region in plan.regions if region.selection is RegionSelection.COUNT]
+    if not count_regions:
+        if plan.schema_version == COUNT_SELECTION_SCHEMA_VERSION:
+            raise ValueError("schema 0.7 requires a count selection")
+        return
+    if plan.schema_version != COUNT_SELECTION_SCHEMA_VERSION:
+        raise ValueError("a count selection requires schema 0.7")
+    if type(plan) is not AuditPlan:
+        raise ValueError("a count selection belongs only to an executable AuditPlan")
+    requirement_by_id = {item.id: item for item in plan.requirements}
+    seen: list[CountRemovalIdentity] = []
+    for region in count_regions:
+        owners = [edit for edit in plan.edits if region.id in edit.region_ids]
+        if len(owners) != 1:
+            raise ValueError("a count selection belongs to exactly one edit")
+        edit = owners[0]
+        if (
+            edit.operation is not EditOperationKind.REMOVE
+            or edit.region_ids != (region.id,)
+            or edit.target_entity_ids != region.target_entity_ids
+            or edit.reference_ids
+        ):
+            raise ValueError("a count selection is the only region of its own REMOVE edit")
+        members = [requirement_by_id[item] for item in edit.requirement_ids]
+        # Decision 306a: several requirements only as a merged removal of one target, every
+        # member a non-COUNT, non-negative removal item (T2) named once.
+        single = len(members) == 1 and members[0].kind is not RequirementKind.NEGATIVE
+        merged = (
+            len(members) > 1
+            and len(set(edit.requirement_ids)) == len(members)
+            and all(
+                item.kind not in {RequirementKind.COUNT, RequirementKind.NEGATIVE}
+                for item in members
+            )
+        )
+        if not single and not merged:
+            raise ValueError(
+                "a count removal addresses one non-negative requirement or merges removals"
+            )
+        names = frozenset().union(
+            *(
+                count_removal_names(
+                    item.id, item.depends_on, region.sam_text or "", region.target_entity_ids
+                )
+                for item in members
+            )
+        )
+        identity = CountRemovalIdentity(
+            names, tuple(item.text for item in members), region.sam_text or ""
+        )
+        if any(count_removals_meet(identity, other) for other in seen):
+            raise ValueError(f"{COUNT_REMOVAL_SAME_ENTITY}: two counted removals of one target")
+        seen.append(identity)
+
+
 class AuditPlan(_PlanData):
     """An executable plan whose contextual placement permission was checked."""
+
+    @classmethod
+    def model_json_schema(cls, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        """The model-facing schema: the 0.5 plan a VLM may emit.
+
+        ``editor_placed`` regions and schema 0.6 (decision 289a), like ``count`` selections
+        and schema 0.7 (F2), are assembled by the application only; a model reply carrying
+        them is refused by the trusted context or the authorization. Dropping them keeps the
+        rendered audit prompts byte-identical to schema 0.5.
+        """
+
+        schema = super().model_json_schema(*args, **kwargs)
+        kinds = schema["$defs"]["RegionKind"]
+        kinds["enum"] = [item for item in kinds["enum"] if item != RegionKind.EDITOR_PLACED]
+        selections = schema["$defs"]["RegionSelection"]
+        selections["enum"] = [item for item in selections["enum"] if item != RegionSelection.COUNT]
+        schema["$defs"]["RegionProposal"]["properties"].pop("selection_count")
+        version = schema["properties"]["schema_version"]
+        title = version["title"]
+        version.clear()
+        version.update({"const": "0.5", "title": title, "type": "string"})
+        return schema
 
 
 class PlacementPlanData(_PlanData):
     """Non-executable candidate data sharing every structural plan validation."""
 
     @model_validator(mode="after")
-    def require_one_placement_group(self) -> Self:
-        # F4's single-group restriction is an explicit safety-bound invariant.
+    def require_add_placement_groups(self) -> Self:
+        # Safety-bound: every edit is an ADD on its own placement footprints, so no other
+        # operation inherits a placement acceptance. One group per object kind; only a
+        # count-reading plan carries more than one (decision 282b), the F4 human path
+        # still re-derives exactly one group.
+        placement_ids = {
+            region.id for region in self.regions if region.kind is RegionKind.PLACEMENT
+        }
+        owned = [
+            [region_id for region_id in edit.region_ids if region_id in placement_ids]
+            for edit in self.edits
+        ]
+        flattened = [region_id for item in owned for region_id in item]
         if (
             self.recommendation is not Recommendation.EDIT
-            or len(self.edits) != 1
-            or self.edits[0].operation is not EditOperationKind.ADD
-            or not any(region.kind is RegionKind.PLACEMENT for region in self.regions)
+            or not self.edits
+            or any(edit.operation is not EditOperationKind.ADD for edit in self.edits)
+            or any(not item for item in owned)
+            or len(flattened) != len(set(flattened))
+            or set(flattened) != placement_ids
         ):
-            raise ValueError("placement proposal requires one ADD group")
+            raise ValueError("placement proposal requires ADD groups only")
         return self

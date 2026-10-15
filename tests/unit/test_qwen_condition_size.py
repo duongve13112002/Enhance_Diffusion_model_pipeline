@@ -75,6 +75,7 @@ from image_correction.openai_images_editor import (
     _OpenAIImagesValidationCore,
 )
 from image_correction.paths import ProjectPaths
+from image_correction.process_origin import PARENT_PACKAGE_ROOT, package_root
 from image_correction.qwen_condition_diagnostic import (
     QwenDiagnosticProcess,
     diagnostic_inference,
@@ -97,7 +98,7 @@ from image_correction.qwen_prompt_tokens import (
     QwenPromptError,
     prompt_sizing_plan,
 )
-from tests.config_factories import gguf_package_identity
+from tests.config_factories import gguf_package_identity, make_editor_external_client_config
 
 ROOT = Path(__file__).resolve().parents[2]
 assert (
@@ -484,7 +485,7 @@ def comparison_fixture(
     source = tmp_path / "runs/source.png"
     source.parent.mkdir()
     source.write_bytes(png_bytes(1536, 1024, (1, 2, 3)))
-    (source.parent / "prompt.txt").write_text("Paint the mug blue.")
+    (source.parent / "prompt.txt").write_text("Paint the mug blue.", encoding="utf-8")
     arguments = argparse.Namespace(
         project_root=str(tmp_path),
         config="configs/dev.yaml",
@@ -533,6 +534,14 @@ def comparison_fixture(
         lambda _: SimpleNamespace(model_dump=lambda **_: {"label": "mock_contract"}),
     )
     monkeypatch.setattr(module, "_files_sha256", lambda _: {"double": "f" * 64})
+    # The private-eval runtime distribution is not installed in the CPU CI environment;
+    # the report only records its version, so a labelled double version stands in for it.
+    real_version = importlib.metadata.version
+    monkeypatch.setattr(
+        module.importlib.metadata,
+        "version",
+        lambda name: "0.0.0+test-double" if name == "weellm" else real_version(name),
+    )
     monkeypatch.setattr(
         module,
         "_gpu_sample",
@@ -570,6 +579,11 @@ def comparison_fixture(
             self.closed = True
             self.running = False
             self._admission.unload()
+            # Each real arm is its own process; end this virtual process's owned precision.
+            from image_correction import resources
+
+            resources._TF32_OWNER = None
+            resources._TF32_STARTED = False
 
         def snapshot(self) -> Any:
             from image_correction.editor_process import EditorProcessSnapshot
@@ -954,7 +968,6 @@ def test_a_result_crosses_real_worker_frame_and_parent_decode(
 def test_a_result_crosses_editor_client_json_body(tmp_path: Path) -> None:
     from image_correction.editor_client import (
         EditorExternalClient,
-        EditorExternalClientConfig,
         MultipartResponse,
     )
 
@@ -972,7 +985,7 @@ def test_a_result_crosses_editor_client_json_body(tmp_path: Path) -> None:
         def close(self) -> None:
             pass
 
-    cfg = EditorExternalClientConfig(
+    cfg = make_editor_external_client_config(
         base_url="https://editor.example.test:443/v1",
         authorization_value="dummy-test-owned",
         timeout_seconds=30.0,
@@ -1076,8 +1089,9 @@ def test_default_provenance_bytes_omit_optional_geometry_and_source_hash(tmp_pat
     result = core.edit_batch((EditorWorkItem(request("runtime_default")),))[0]
     provenance = result.provenance
     assert provenance is not None
+    # Nested models (execution_precision) need their JSON form to be dumped by json.dumps.
     expected = {
-        name: getattr(provenance, name)
+        name: provenance.model_dump(mode="json")[name]
         for name in type(provenance).model_fields
         if name not in {"qwen_geometry", "source_sha256"}
     }
@@ -1202,7 +1216,7 @@ def test_active_qwen_profiles_explicitly_declare_default() -> None:
                 walk(child)
 
     for name in ("dev.yaml", "qwen-image-2-1.example.yaml"):
-        walk(yaml.safe_load((ROOT / "configs" / name).read_text()))
+        walk(yaml.safe_load((ROOT / "configs" / name).read_text(encoding="utf-8")))
 
 
 def test_observer_rejects_mismatch_before_encoder_runs() -> None:
@@ -1240,7 +1254,9 @@ def test_child_environment_binds_source_and_disables_dependency_writes(
     monkeypatch.setattr(process_module, "validate_managed_cuda_environment", lambda: None)
     env = process_module.project_editor_environment(process_config(qwen_config(tmp_path)))
     assert env["PYTHONNOUSERSITE"] == "1" and env["PYTHONDONTWRITEBYTECODE"] == "1"
-    assert Path(env["PYTHONPATH"]) == tmp_path / "src"
+    # The child imports this process's package root (``process_origin``).
+    assert Path(env["PYTHONPATH"]) == package_root()
+    assert env[PARENT_PACKAGE_ROOT] == str(package_root())
     assert Path(env["TMP"]).is_relative_to(tmp_path)
 
 
@@ -1491,19 +1507,23 @@ def test_comparison_completed_result_survives_post_result_failures(
     assert entry["raw_candidate_sha256"] == result.raw_candidate_sha256
     assert entry["source_sha256"] == report["source_sha256"] == result.source_sha256
     assert entry["geometry"] == result.geometry.model_dump(mode="json")
-    retained = json.loads((output / f"result-{arm}.json").read_text())
+    retained = json.loads((output / f"result-{arm}.json").read_text(encoding="utf-8"))
     assert retained["geometry"] == entry["geometry"]
     assert retained["raw_candidate_sha256"] == entry["raw_candidate_sha256"]
     assert retained["wall_seconds"] == entry["wall_seconds"] >= 0
     with Image.open(output / f"candidate-{arm}.png") as image:
         assert image.size == ((1536, 1024) if arm == "A" else (1248, 832))
     if stage != "snapshot":
-        timing = json.loads((output / f"timing-{arm}.json").read_text())
+        timing = json.loads((output / f"timing-{arm}.json").read_text(encoding="utf-8"))
         assert timing == entry["inference_process"]
         assert timing["last_startup_seconds"] == 0.1 and timing["last_inference_seconds"] == 0.2
-    assert json.loads((output / f"arm-{arm}.json").read_text()) == json.loads(json.dumps(entry))
-    assert json.loads((output / "comparison.json").read_text()) == json.loads(json.dumps(report))
-    manifest = json.loads((output / "manifest.json").read_text())
+    assert json.loads((output / f"arm-{arm}.json").read_text(encoding="utf-8")) == json.loads(
+        json.dumps(entry)
+    )
+    assert json.loads((output / "comparison.json").read_text(encoding="utf-8")) == json.loads(
+        json.dumps(report)
+    )
+    manifest = json.loads((output / "manifest.json").read_text(encoding="utf-8"))
     for name, digest in manifest.items():
         assert hashlib.sha256((output / name).read_bytes()).hexdigest() == digest
     assert report["diagnostic_only"] is True and report["production_capability_minted"] is False

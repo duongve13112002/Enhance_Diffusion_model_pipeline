@@ -38,14 +38,12 @@ from test_local_editor import (
 
 from image_correction.contracts import ImageSize
 from image_correction.correction_api import (
-    CorrectionApiLimits,
     ExecutionBinaryMetadata,
     ExecutionPayloadRole,
     ReviewedCorrectionBinding,
     ReviewedCorrectionExecutionEnvelope,
     _parse_envelope,
     _request_image,
-    create_correction_app,
     reviewed_editor_metadata_sha256,
 )
 from image_correction.correction_composition import (
@@ -80,7 +78,6 @@ from image_correction.editor_process import (
     _creation_flags,
     project_editor_python,
 )
-from image_correction.editor_service import EditorServiceConfig
 from image_correction.editor_worker import _run_generation
 from image_correction.editor_worker_protocol import (
     MAX_BATCH_ITEMS,
@@ -105,7 +102,14 @@ from image_correction.local_editor import (
     EditorWorkItem,
     LocalEditorError,
 )
+from image_correction.process_origin import PARENT_PACKAGE_ROOT, package_root
 from image_correction.sam3_contracts import SamQuery, SamRequest, SamWorkItem
+from tests.config_factories import (
+    make_correction_api_limits,
+    make_correction_app,
+    make_editor_external_client_config,
+    make_editor_service_config,
+)
 
 
 def external_config(**updates: object) -> EditorExternalClientConfig:
@@ -120,7 +124,7 @@ def external_config(**updates: object) -> EditorExternalClientConfig:
         "max_response_bytes": editor_response_body_limit(1_000_000),
     }
     values.update(updates)
-    return EditorExternalClientConfig(**values)  # type: ignore[arg-type]
+    return make_editor_external_client_config(**values)  # type: ignore[arg-type]
 
 
 def process_config(root: Path, **updates: object) -> EditorProcessConfig:
@@ -520,7 +524,7 @@ def test_editor_service_config_rejects_incoherent_capacity(
     }
     values.update(updates)
     with pytest.raises(ValueError, match=message):
-        EditorServiceConfig(**values)  # type: ignore[arg-type]
+        make_editor_service_config(**values)  # type: ignore[arg-type]
 
 
 class FakeBackend:
@@ -864,6 +868,7 @@ def test_worker_generation_success_and_oom_are_framed_and_cleanup_bound(
             "enable_model_cpu_offload": backend.enable_model_cpu_offload,
             "enable_vae_tiling": backend.enable_vae_tiling,
             "enable_vae_slicing": backend.enable_vae_slicing,
+            "max_prompt_characters": backend.max_prompt_characters,
         },
         "max_image_bytes": 1_000_000,
         "max_request_body_bytes": 2_000_000,
@@ -895,9 +900,8 @@ def test_worker_generation_success_and_oom_are_framed_and_cleanup_bound(
         def unload(self) -> None:
             state["unloads"] += 1
 
-    monkeypatch.setattr(
-        worker_module, "__file__", str(project_tmp / "src/image_correction/editor_worker.py")
-    )
+    # As launched: the parent names its package root (``process_origin``).
+    monkeypatch.setenv(PARENT_PACKAGE_ROOT, str(package_root()))
     monkeypatch.setattr(worker_module.sys, "prefix", str(project_tmp / ".venv"))
     monkeypatch.setattr(worker_module.sys, "base_prefix", str(project_tmp / "base"))
     monkeypatch.setattr(local_module, "EditorBackendRegistry", FakeRegistry)
@@ -948,7 +952,7 @@ def test_correction_api_limits_reject_unbounded_requests(
     updates: dict[str, object], message: str
 ) -> None:
     with pytest.raises(ValueError, match=message):
-        CorrectionApiLimits(**updates)  # type: ignore[arg-type]
+        make_correction_api_limits(**updates)  # type: ignore[arg-type]
 
 
 def binary_metadata(
@@ -1074,12 +1078,12 @@ async def test_correction_api_maps_registry_runner_and_deadline_failures() -> No
 
     apps = (
         (
-            create_correction_app(resolver=broken_registry),
+            make_correction_app(resolver=broken_registry),
             500,
             "reviewed_execution_registry_failed",
         ),
         (
-            create_correction_app(
+            make_correction_app(
                 resolver=lambda _: ReviewedCorrectionBinding(
                     "api-failure",
                     work,
@@ -1090,7 +1094,7 @@ async def test_correction_api_maps_registry_runner_and_deadline_failures() -> No
             "correction_execution_failed",
         ),
         (
-            create_correction_app(
+            make_correction_app(
                 resolver=lambda _: ReviewedCorrectionBinding(
                     "api-failure",
                     work,
@@ -1116,7 +1120,7 @@ async def test_correction_api_maps_registry_runner_and_deadline_failures() -> No
 
     expired = work.model_copy(update={"deadline_monotonic": 0.0})
     binding = ReviewedCorrectionBinding("api-failure", expired, no_op_pipeline([]).run)
-    app = create_correction_app(resolver=lambda _: binding)
+    app = make_correction_app(resolver=lambda _: binding)
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
         base_url="http://test",
@@ -1131,7 +1135,7 @@ async def test_correction_api_maps_registry_runner_and_deadline_failures() -> No
 
 @pytest.mark.asyncio
 async def test_correction_api_rejects_multipart_transport_ambiguity() -> None:
-    app = create_correction_app(resolver=lambda _: None)
+    app = make_correction_app(resolver=lambda _: None)
     requests = (
         ({}, b"not multipart"),
         ({"content-type": "application/json"}, b"{}"),

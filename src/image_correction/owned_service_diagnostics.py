@@ -37,6 +37,7 @@ from .owned_service_events import (
     SETUP_REFUSED as SETUP_REFUSED,
 )
 from .paths import ProjectPaths
+from .process_origin import child_origin_refusal
 from .service_boundary import ServiceBoundaryError, load_inbound_security
 
 # Protocol-bound diagnostic vocabulary shared with the owning launcher/qualifier.
@@ -280,6 +281,8 @@ def main() -> int:
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--service-id")
     args = parser.parse_args()
+    if (refused := child_origin_refusal()) is not None:
+        return refused
     kind = cast(ServiceProfileKind, args.command.removesuffix("-serve"))
     argv = [args.command, "--project-root", str(args.project_root), "--config", str(args.config)]
     if args.service_id is not None:

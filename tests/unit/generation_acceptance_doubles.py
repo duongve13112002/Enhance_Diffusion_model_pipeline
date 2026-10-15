@@ -1,0 +1,516 @@
+"""Labelled doubles for the GEN-SELECT-ACCEPT tests (no network, model, GPU or credential).
+
+The verifier transport, the identity judge and the DINO backend here are scripted test
+doubles; nothing in this module is live inference. Images are tiny synthetic PNGs, ledgers
+come from the real structured-tags ledger builder or the real planner-payload binder (with a
+scripted planner reply), and reports are assembled by the real
+``assemble_generation_verification_payload`` so they pass the same strict validation as a
+served reply.
+"""
+
+from __future__ import annotations
+
+import functools
+import hashlib
+import io
+import json
+from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
+from PIL import Image
+
+from image_correction.audit_plan import RequirementKind
+from image_correction.config import RequirementPlannerSettings, load_runtime_settings
+from image_correction.contracts import ImageSize
+from image_correction.count_observation import text_numerals
+from image_correction.editor_contracts import (
+    ImageDescriptor,
+    ImageMediaType,
+    ImagePayload,
+    ImageRole,
+)
+from image_correction.generation_acceptance import (
+    GenerationCandidate,
+    GenerationReferenceItem,
+    IdentityEvidence,
+    IdentityItemVerdict,
+    build_generation_verification_request,
+    candidate_request_id,
+    references_sha256,
+)
+from image_correction.generation_planning import is_trusted_generation_ledger
+from image_correction.observation_verify import (
+    assemble_generation_verification_payload,
+    generation_revision,
+)
+from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
+from image_correction.qwen_client import InlineImageAttachment
+from image_correction.requirement_ledger import (
+    ExtractionMethod,
+    RequirementLedger,
+    RequirementPlannerPayload,
+    build_structured_requirement_ledger,
+    ledger_from_planner_payload,
+    planner_segments,
+)
+from image_correction.verification_contracts import (
+    VerificationEvidenceSource,
+    VerificationPayload,
+)
+from image_correction.visual_verifier import (
+    GenerationVerificationProvenance,
+    GenerationVerificationReport,
+    GenerationVerificationRequest,
+    VisualVerifier,
+    VisualVerifierCall,
+    VisualVerifierSettings,
+    generation_prompt_sha256,
+    generation_references_sha256,
+    generation_requirements_sha256,
+)
+
+_ROOT = Path(__file__).resolve().parents[2]
+JOB_ID = "gen-job-1"
+# No count tag: a structured-tags ledger never binds a COUNT item to an ENTITY, so its count
+# is unverifiable (R3-COUNT-READING invariant I3) and the default job could never pass. Count
+# behaviour runs on planner-bound ledgers (``COUNT_PROMPT``, ``count_ledger``).
+PROMPT_TAGS = "entity:horse, attribute:brown mane, negative:spoon, attribute:black fur"
+SATISFIED = "yes - clearly shown"
+NEGATIVE_SATISFIED = "yes - forbidden item absent"
+NEGATIVE_VIOLATED = "no - forbidden item present"
+DIFFERENT = "no - shown but different"
+MISSING = "no - missing"
+UNCLEAR = "cannot tell - hidden or unclear"
+
+
+def count_reading(text: str, answer: str) -> dict[str, Any]:
+    """The count fields an honest reader gives a COUNT item (decision 295 F1).
+
+    A numeral the application reads (digit, Han or English word) is read as an exact number,
+    counted as shown when the answer is satisfied and one more otherwise; text without one
+    (or with an unreadable one) is read as no number, counted once.
+    """
+
+    values = text_numerals(text)
+    if not values:
+        return {"requested_form": "no number", "requested_number": "none", "counted": 1}
+    shown = values[0] if answer == SATISFIED else values[0] + 1
+    return {"requested_form": "exactly", "requested_number": values[0], "counted": shown}
+
+
+def png_bytes(color: str, size: tuple[int, int] = (8, 6)) -> bytes:
+    with io.BytesIO() as output:
+        Image.new("RGB", size, color).save(output, format="PNG")
+        return output.getvalue()
+
+
+def image_payload(
+    image_id: str, role: ImageRole, color: str, size: tuple[int, int] = (8, 6)
+) -> ImagePayload:
+    data = png_bytes(color, size)
+    return ImagePayload(
+        descriptor=ImageDescriptor(
+            image_id=image_id,
+            role=role,
+            sha256=hashlib.sha256(data).hexdigest(),
+            media_type=ImageMediaType.PNG,
+            size=ImageSize(width=size[0], height=size[1]),
+            byte_count=len(data),
+        ),
+        data=data,
+    )
+
+
+def tags_ledger(text: str = PROMPT_TAGS) -> tuple[str, RequirementLedger]:
+    """The raw original prompt and its trusted structured ledger."""
+
+    envelope = build_prompt_envelope(
+        prompt_id="original-prompt",
+        role=PromptRole.ORIGINAL,
+        raw_content=text,
+        declared_format=PromptFormat.TAGS,
+    )
+    return text, build_structured_requirement_ledger(envelope, max_atomic_excerpt_units=4)
+
+
+# A natural-language count job: the COUNT span holds the ENTITY span, so the planner ledger
+# binds them by span (``depends_on``) and the count is comparable.
+COUNT_PROMPT = "Two horses with black fur."
+COUNT_ITEMS = (
+    ("entity", "horses"),
+    ("count", "Two horses"),
+    ("attribute", "horses with black fur"),
+)
+
+
+@functools.cache
+def _planner() -> RequirementPlannerSettings:
+    planner = load_runtime_settings("configs/dev.yaml", _ROOT).settings.requirement_planner
+    assert planner is not None
+    return planner
+
+
+def count_ledger(
+    text: str = COUNT_PROMPT, items: Sequence[tuple[str, str]] = COUNT_ITEMS
+) -> tuple[str, RequirementLedger]:
+    """The raw original prompt and its trusted planner ledger (labelled double: the planner
+    reply is scripted as ``items``, each ``(kind, excerpt)``; binding and coverage are the real
+    ledger code with the dev profile's planner limits)."""
+
+    envelope = build_prompt_envelope(
+        prompt_id="original-prompt",
+        role=PromptRole.ORIGINAL,
+        raw_content=text,
+        declared_format=PromptFormat.NATURAL_LANGUAGE,
+    )
+    planner = _planner()
+    segments = planner_segments(envelope, max_atomic_excerpt_units=planner.max_atomic_excerpt_units)
+    payload = RequirementPlannerPayload.model_validate(
+        {
+            "contract_version": "2",
+            "requirements": [
+                {
+                    "segment": next(item.index for item in segments if excerpt in item.text),
+                    "kind": kind,
+                    "excerpt": excerpt,
+                }
+                for kind, excerpt in items
+            ],
+        }
+    )
+    ledger = ledger_from_planner_payload(
+        original=envelope,
+        enhanced=None,
+        payload=payload,
+        extraction_method=ExtractionMethod.QWEN,
+        provider_id="planner-double",
+        attempts=(),
+        max_atomic_excerpt_units=planner.max_atomic_excerpt_units,
+        min_blocking_uncovered_run_units=planner.min_blocking_uncovered_run_units,
+        max_uncovered_unit_fraction=planner.max_uncovered_unit_fraction,
+    )
+    assert is_trusted_generation_ledger(ledger)
+    return text, ledger
+
+
+INDEX_SEED: Any = object()
+
+
+def generation_candidate(
+    index: int = 0,
+    color: str = "red",
+    *,
+    seed: int | None = INDEX_SEED,
+    size: tuple[int, int] = (8, 6),
+) -> GenerationCandidate:
+    """A candidate whose seed is its index unless ``seed`` (possibly ``None``) is given."""
+
+    image = image_payload(f"cand-{index}", ImageRole.CANDIDATE, color, size)
+    return GenerationCandidate(
+        index=index,
+        seed=index if seed is INDEX_SEED else seed,
+        image=image,
+        expected_sha256=image.descriptor.sha256,
+    )
+
+
+def reference_item(
+    keyword_id: str,
+    color: str,
+    requirement_ids: Sequence[str],
+    description: str = "a horse",
+    size: tuple[int, int] = (8, 6),
+) -> GenerationReferenceItem:
+    return GenerationReferenceItem(
+        keyword_id=keyword_id,
+        description=description,
+        image=image_payload(f"ref-{keyword_id}", ImageRole.REFERENCE, color, size),
+        requirement_ids=tuple(requirement_ids),
+    )
+
+
+def verifier_settings(**overrides: Any) -> VisualVerifierSettings:
+    values: dict[str, Any] = {
+        "independence_scope": "trust_all",
+        "verifier_provider_id": "qwen",
+        "verifier_model_id": "qwen-model",
+        "protocol": "observation_first_v1",
+        "timeout_seconds": 30.0,
+    }
+    values.update(overrides)
+    return VisualVerifierSettings(**values)
+
+
+def observation_reply(
+    call: VisualVerifierCall,
+    answers: Mapping[str, str] | None = None,
+    *,
+    damage: str = "no other damage",
+) -> str:
+    """A reply that restates every requested item with a scripted answer.
+
+    ``answers`` maps a requirement-key (``r0``) or a requirement label to the answer; the
+    default is the satisfying answer of the item's kind.
+    """
+
+    schema = call.response_schema
+    reply: dict[str, Any] = {}
+    for key, prop in schema["properties"].items():
+        if key == "other":
+            reply[key] = {"evidence": "Nothing else is visibly wrong.", "answer": damage}
+            continue
+        label = prop["properties"]["requirement"]["const"]
+        options = prop["properties"]["answer"]["enum"]
+        negative = "yes - forbidden item absent" in options
+        default = NEGATIVE_SATISFIED if negative else SATISFIED
+        chosen = (answers or {}).get(key, (answers or {}).get(label, default))
+        reply[key] = {
+            "requirement": label,
+            "evidence": f"The image shows it ({key}).",
+            "answer": chosen,
+        }
+        if "counted" in prop["properties"]:
+            reply[key].update(count_reading(label, chosen))
+    return json.dumps(reply, ensure_ascii=False)
+
+
+class ScriptedTransport:
+    """A labelled verifier transport double: scripted answers, recorded calls."""
+
+    def __init__(
+        self,
+        answers: Mapping[str, str] | None = None,
+        *,
+        damage: str = "no other damage",
+        raw: object | None = None,
+        per_call: Callable[[VisualVerifierCall], str] | None = None,
+        error: Exception | None = None,
+    ) -> None:
+        self.answers = answers
+        self.damage = damage
+        self.raw = raw
+        self.per_call = per_call
+        self.error = error
+        self.calls: list[VisualVerifierCall] = []
+
+    async def __call__(self, call: VisualVerifierCall) -> object:
+        self.calls.append(call)
+        if self.error is not None:
+            raise self.error
+        if self.per_call is not None:
+            return self.per_call(call)
+        if self.raw is not None:
+            return self.raw
+        return observation_reply(call, self.answers, damage=self.damage)
+
+
+def real_verifier(transport: ScriptedTransport, **overrides: Any) -> VisualVerifier:
+    return VisualVerifier(".", verifier_settings(**overrides), transport)
+
+
+def make_report(
+    ledger: RequirementLedger,
+    candidate: GenerationCandidate,
+    *,
+    original_prompt: str,
+    statuses: Mapping[str, str] | None = None,
+    damage: str = "no other damage",
+    job_id: str = JOB_ID,
+    independence_scope: str = "trust_all",
+    planner_model: str = "qwen-planner",
+    verifier_model: str = "qwen-model",
+    references: Sequence[GenerationReferenceItem] = (),
+) -> GenerationVerificationReport:
+    """Assemble a report through the real strict path; ``statuses`` maps ``rN`` to an answer."""
+
+    request = build_generation_verification_request(
+        job_id=job_id,
+        candidate=candidate,
+        ledger=ledger,
+        original_prompt=original_prompt,
+        references=references,
+        planner_provider_id="qwen",
+        planner_model_id=planner_model,
+    )
+    return report_for_request(
+        request,
+        statuses=statuses,
+        damage=damage,
+        independence_scope=independence_scope,
+        planner_model=planner_model,
+        verifier_model=verifier_model,
+    )
+
+
+def report_for_request(
+    request: GenerationVerificationRequest,
+    *,
+    statuses: Mapping[str, str] | None = None,
+    damage: str = "no other damage",
+    independence_scope: str = "trust_all",
+    planner_model: str = "qwen-planner",
+    verifier_model: str = "qwen-model",
+) -> GenerationVerificationReport:
+    """The report an honest verifier returns for exactly ``request`` (whatever it contains).
+
+    The provenance digests are computed from the request's own rows and prompt, the way
+    ``verify_generation_live`` does; a test builds a request with other rows or another
+    prompt to produce a report that judged something else.
+    """
+
+    reply: dict[str, Any] = {}
+    for index, item in enumerate(request.requirements):
+        key = f"r{index}"
+        negative = item.kind.value == "negative"
+        default = NEGATIVE_SATISFIED if negative else SATISFIED
+        reply[key] = {
+            "requirement": item.text,
+            "evidence": f"The image shows {key}.",
+            "answer": (statuses or {}).get(key, default),
+        }
+        if item.kind is RequirementKind.COUNT:
+            reply[key].update(count_reading(item.count_text or item.text, reply[key]["answer"]))
+    reply["other"] = {"evidence": "Nothing else is visibly wrong.", "answer": damage}
+    rows = tuple(
+        (item.requirement_id, item.text, item.mandatory, item.applicable, item.kind)
+        for item in request.requirements
+    )
+    assembled = assemble_generation_verification_payload(
+        reply,
+        requirements=rows,
+        count_texts={
+            item.requirement_id: item.count_text
+            for item in request.requirements
+            if item.kind is RequirementKind.COUNT and item.count_text is not None
+        },
+        count_entities={
+            item.requirement_id: item.count_entities
+            for item in request.requirements
+            if item.count_entities
+        },
+    )
+    payload = VerificationPayload.validate_payload(assembled, context=request.validation_context())
+    return GenerationVerificationReport(
+        payload=payload,
+        provenance=GenerationVerificationProvenance(
+            independence_scope=independence_scope,  # type: ignore[arg-type]
+            relation=_relation(planner_model, verifier_model),
+            request_id=request.request_id,
+            verifier_provider_id="qwen",
+            verifier_model_id=verifier_model,
+            planner_provider_id="qwen",
+            planner_model_id=planner_model,
+            evidence_source=VerificationEvidenceSource.LIVE_SERVICE,
+            prompt_revision=generation_revision(
+                tuple((text, applicable, kind) for _, text, _, applicable, kind in rows)
+            ),
+            prompt_sha256="a" * 64,
+            ledger_sha256=request.ledger_sha256,
+            requirements_sha256=generation_requirements_sha256(
+                (item.requirement_id, item.kind.value, item.text) for item in request.requirements
+            ),
+            original_prompt_sha256=generation_prompt_sha256(request.original_prompt),
+            references_sha256=generation_references_sha256(
+                (
+                    item.reference_id,
+                    item.image.descriptor.sha256,
+                    item.role_description,
+                    item.requirement_ids,
+                )
+                for item in request.references
+            ),
+            candidate_sha256=request.candidate.descriptor.sha256,
+        ),
+    )
+
+
+def _relation(planner_model: str, verifier_model: str) -> Any:
+    return "same_model" if planner_model == verifier_model else "same_provider_different_model"
+
+
+def identity_evidence(
+    candidate: GenerationCandidate,
+    references: Sequence[GenerationReferenceItem],
+    verdicts: Mapping[str, tuple[str, str]] | None = None,
+    *,
+    job_id: str = JOB_ID,
+) -> IdentityEvidence:
+    """Identity entries of ``candidate`` in reference order; default ``match``/``consistent``."""
+
+    values = verdicts or {}
+    return IdentityEvidence(
+        items=tuple(
+            IdentityItemVerdict(
+                keyword_id=item.keyword_id,
+                verdict=values.get(
+                    item.keyword_id,
+                    ("match", "consistent"),
+                )[0],  # type: ignore[arg-type]
+                consistency=values.get(
+                    item.keyword_id,
+                    ("match", "consistent"),
+                )[1],  # type: ignore[arg-type]
+                reference_sha256=item.image.descriptor.sha256,
+            )
+            for item in references
+        ),
+        template_sha256="b" * 64,
+        response_sha256s=(),
+        calls=1,
+        candidate_sha256=hashlib.sha256(candidate.image.data).hexdigest(),
+        owner_run_id=candidate_request_id(job_id, candidate.index),
+        references_sha256=references_sha256(references),
+    )
+
+
+class ScriptedJudge:
+    """A labelled identity-judge double (sync ``JudgeCallable``): scripted verdicts."""
+
+    def __init__(
+        self,
+        verdicts: Mapping[str, tuple[str, str]] | None = None,
+        *,
+        content: str | None = None,
+        error: Exception | None = None,
+    ) -> None:
+        self.verdicts = verdicts or {}
+        self.content = content
+        self.error = error
+        self.calls: list[dict[str, Any]] = []
+
+    def __call__(
+        self,
+        *,
+        system_text: str,
+        user_text: str,
+        images: Sequence[InlineImageAttachment],
+        owner_run_id: str,
+        response_schema: Mapping[str, Any],
+    ) -> tuple[str, str]:
+        self.calls.append(
+            {"images": tuple(images), "owner_run_id": owner_run_id, "user_text": user_text}
+        )
+        if self.error is not None:
+            raise self.error
+        if self.content is not None:
+            content = self.content
+        else:
+            ids = response_schema["properties"]["verdicts"]["items"]["properties"]["keyword_id"][
+                "enum"
+            ]
+            content = json.dumps(
+                {
+                    "verdicts": [
+                        {
+                            "keyword_id": keyword_id,
+                            "reference_consistency": self.verdicts.get(
+                                keyword_id, ("match", "consistent")
+                            )[1],
+                            "verdict": self.verdicts.get(keyword_id, ("match", "consistent"))[0],
+                        }
+                        for keyword_id in ids
+                    ]
+                }
+            )
+        return content, hashlib.sha256(content.encode("utf-8")).hexdigest()

@@ -202,9 +202,10 @@ def settings(
         max_editor_logical_calls=1,
         max_safe_transport_attempts=3,
         retry_ambiguous_outcomes=False,
-        max_edit_rounds=len(service_ids),
         gpu_ids=(0,),
         max_gpu_workers=1,
+        placement_fallback="primary_only",
+        relative_count_method="unverified",
     )
 
 
@@ -293,6 +294,7 @@ def route(
     production_eligible: bool = True,
     evaluation_only: bool = False,
     resource_domain: str = "gpu-editors",
+    mask_free: bool = False,
 ) -> CandidateRoute:
     return CandidateRoute(
         service_id=service_id,
@@ -304,6 +306,7 @@ def route(
         supports=lambda _job_id: True,
         execute=execute,
         cancel_and_cleanup=lambda _job_id: cleanup(),
+        mask_free=mask_free,
     )
 
 
@@ -446,10 +449,10 @@ async def test_candidate_editor_prompt_evidence_binds_the_sent_request(
         ({"candidate_timeout_seconds": 0}, "finite and positive"),
         ({"shutdown_timeout_seconds": 5.0}, "fit inside"),
         ({"support_timeout_seconds": 5.0}, "fit inside"),
-        ({"max_editor_logical_calls": 2}, "one logical call"),
-        ({"max_safe_transport_attempts": 4}, "transport-attempt ceiling"),
+        ({"max_editor_logical_calls": 2}, "cloud editor logical-call count 2 is not supported"),
+        ({"max_editor_logical_calls": 0}, "positive integer"),
+        ({"max_safe_transport_attempts": 0}, "transport-attempt count"),
         ({"retry_ambiguous_outcomes": True}, "cannot be retried"),
-        ({"max_edit_rounds": 0}, "edit-round limit"),
         ({"gpu_ids": (0, 0)}, "GPU identities"),
         ({"gpu_ids": (-1,)}, "GPU identities"),
         ({"max_gpu_workers": 2}, "must match selected devices"),
@@ -2375,7 +2378,7 @@ async def test_resumed_later_composite_route_rechecks_durable_evidence(project_t
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("change", ["max_edit_rounds", "strategy", "service", "unchanged"])
+@pytest.mark.parametrize("change", ["strategy", "service", "unchanged"])
 async def test_review_accept_binds_persisted_route_after_configuration_change(
     project_tmp, change: str
 ) -> None:
@@ -2402,9 +2405,7 @@ async def test_review_accept_binds_persisted_route_after_configuration_change(
     assert paused.reason_code == "candidate_review_required"
     assert paused.candidate_index == 1
     changed_settings = original_settings
-    if change == "max_edit_rounds":
-        changed_settings = replace(original_settings, max_edit_rounds=1)
-    elif change == "strategy":
+    if change == "strategy":
         second = replace(second, preservation_strategy=PreservationStrategyName.NATIVE_ONLY)
     elif change == "service":
         second = replace(second, service_id="replacement")
@@ -2627,6 +2628,7 @@ async def test_automatic_composite_self_verification_obeys_scope(project_tmp, sc
     from test_support_assembly import SOURCE
 
     from image_correction.result_gate import (
+        BLOCK_OPTIONAL_CHECKS,
         CandidateExecutionStatus,
         ResultGateInput,
         apply_result_gate,
@@ -2650,6 +2652,7 @@ async def test_automatic_composite_self_verification_obeys_scope(project_tmp, sc
             requirements=binding.work.requirements,
             preservation_goals=binding.work.preservation_goals,
             preservation_mode=binding.work.requested_preservation_mode,
+            optional_policy=BLOCK_OPTIONAL_CHECKS,
             exact_pixel_evidence=False,
             technical_report=result.technical_report,
             visual_report=visual,

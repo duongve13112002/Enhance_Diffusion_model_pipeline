@@ -12,7 +12,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ConfigDict, StrictBool, model_validator
 
@@ -22,7 +22,9 @@ from image_correction.automatic_review import (
     record_automatic_pass,
     settle_automatic_exit,
 )
+from image_correction.contracts import require_supported_cloud_logical_calls
 from image_correction.correction_jobs import (
+    PLACEMENT_REPLAN_REQUIRED,
     AutoReferenceRevokedError,
     CandidateAttemptRecord,
     CorrectionArtifactKind,
@@ -38,11 +40,16 @@ from image_correction.correction_pipeline import (
     CorrectionPipelineResult,
     PipelineStage,
     PipelineStatus,
+    _re_edited,
+    attempt_stage_timings,
+    editor_placed_settled,
 )
 from image_correction.deterministic_composite import (
     CANDIDATE_ROUTE_UNSUPPORTED,
     COMPOSITE_PRECALL_REFUSALS,
     COMPOSITE_VERIFICATION_SCHEMA,
+    EDITOR_PLACED_ROUTE_MASK_BOUND,
+    PIXEL_EXACT_UNSUPPORTED,
     ROUTE_ELIGIBILITY_REFUSALS,
     CompositeCode,
     CompositeInputs,
@@ -50,6 +57,7 @@ from image_correction.deterministic_composite import (
     CompositeOutcome,
     CompositeProvenance,
     PreservationStrategyName,
+    RouteFacts,
     first_eligible_route_index,
     route_ineligibility,
     verify_composite_outcome,
@@ -61,14 +69,28 @@ from image_correction.json_depth import (
     loads_bounded,
     validate_json_bounded,
 )
+from image_correction.masking import MaskValidationError, combine_masks
 from image_correction.reference_prompt_compiler import editor_prompt_record
 from image_correction.resources import run_non_abandonable_thread
-from image_correction.result_gate import FinalResultStatus
+from image_correction.result_gate import EDITOR_PLACED_UNVERIFIED_REASON, FinalResultStatus
 from image_correction.technical_verifier import (
     TechnicalCheckId,
     TechnicalCheckStatus,
     TechnicalOutcome,
+    is_editor_placed_shape,
 )
+
+if TYPE_CHECKING:
+    from image_correction.count_observation import CountObservation
+    from image_correction.count_qualification import QualifiedCountRoute
+    from image_correction.count_removal import CountBinding
+    from image_correction.count_route_reading import (
+        CountRouteReader,
+        CountRouteReadings,
+        CountRouteRow,
+    )
+    from image_correction.count_source import SourceCounterIdentity
+    from image_correction.verification_contracts import VerificationReport
 
 # Job reason for an empty reviewed support mask on a composite route (verified no-op).
 COMPOSITE_EMPTY_MASK_JOB_REASON = "candidate_support_mask_empty"
@@ -78,6 +100,16 @@ COMPOSITE_EVIDENCE_UNBOUND = "composite_evidence_unbound"
 CANDIDATE_REVIEW_ROUTE_MISMATCH = "candidate_review_route_mismatch"
 # Protocol-bound reason: a placement child's candidate needs a human final count.
 PLACEMENT_FINAL_COUNT_REQUIRED = "placement_final_count_required"
+# Protocol-bound pass reason: a qualified verifier route attested the final count (295 F4).
+FINAL_COUNT_VERIFIER_ATTESTED = "final_count_verifier_attested"
+# Decision 317(1): an editor-placed ADD counted by the verifier's own status, not a route.
+COUNT_BASIS_VERIFIER_STATUS = "count_basis_verifier_status_unqualified"
+# R-256: why a final count could not be attested by a route (kept in the disposition).
+COUNT_ROUTE_NONE = "count_route_none"
+COUNT_ROUTE_UNQUALIFIED = "count_route_unqualified"
+# Protocol-bound reason: a placement job (F4 child or automatic ADD) runs only the primary
+# route its record binds; a configured fallback list is skipped by this name (RR1).
+PLACEMENT_FALLBACK_NOT_APPLICABLE = "fallback_not_applicable_to_placement"
 # Protocol-bound reason of a zero-call route skip and of a job no route can serve.
 # Candidate records that prove no editor ran and no quality verdict exists.
 _UNSUPPORTED_SKIP_CODES = frozenset({CANDIDATE_ROUTE_UNSUPPORTED}) | ROUTE_ELIGIBILITY_REFUSALS
@@ -164,6 +196,16 @@ def _revalidated_attestation(value: object) -> RelationCandidateAttestation:
     return rebuilt
 
 
+class CandidateRouteRefusalError(Exception):
+    """A route refused the job before any provider call (MASKFREE N2).
+
+    ``code`` must be a route-eligibility refusal (``ROUTE_ELIGIBILITY_REFUSALS``); the
+    coordinator then settles the job under that name instead of an ambiguous outcome.
+    """
+
+    code: str
+
+
 @dataclass(frozen=True, slots=True)
 class CandidateExecutionContext:
     """Per-attempt control values; no provider choice is hidden in the context."""
@@ -204,6 +246,11 @@ class CandidateRoute:
     cancel_and_cleanup: Callable[[str], None]
     # Advertised capability of the route (editor capabilities, never a source default).
     supports_pixel_exact: bool = False
+    # The qualified capability sends no mask (289a); absent means mask-bound (fail closed).
+    mask_free: bool = False
+    # Decision 300: a capacity-one Images Edit binding serves only editor-placed ADD jobs.
+    # ``candidate_routes_from_runtime`` always sets it from the configuration.
+    editor_placed_only: bool = False
 
     def __post_init__(self) -> None:
         for label, value in (
@@ -217,6 +264,10 @@ class CandidateRoute:
             raise TypeError("candidate preservation strategy is invalid")
         if type(self.supports_pixel_exact) is not bool:
             raise TypeError("candidate pixel-exact capability is invalid")
+        if type(self.mask_free) is not bool:
+            raise TypeError("candidate mask transport capability is invalid")
+        if type(self.editor_placed_only) is not bool:
+            raise TypeError("candidate editor-placed-only fact is invalid")
         if self.evaluation_only and self.production_eligible:
             raise ValueError("evaluation-only routes cannot be production eligible")
         if not callable(self.supports):
@@ -236,12 +287,15 @@ class CandidateRouteCallbacks:
     execute: CandidateExecutor
     cancel_and_cleanup: Callable[[str], None]
     supports_pixel_exact: bool = False
+    mask_free: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.capability_id, str) or not self.capability_id:
             raise ValueError("candidate route callback capability identity is invalid")
         if type(self.supports_pixel_exact) is not bool:
             raise TypeError("candidate route callback pixel-exact capability is invalid")
+        if type(self.mask_free) is not bool:
+            raise TypeError("candidate route callback mask transport capability is invalid")
         if not callable(self.supports) or not callable(self.execute):
             raise TypeError("candidate route callbacks are invalid")
         if not callable(self.cancel_and_cleanup):
@@ -253,6 +307,7 @@ class CandidateCoordinatorSettings:
     """Operational policy injected from validated correction configuration."""
 
     policy_mode: CandidatePolicyMode
+    # The whole route chain: configured order, then the editor fallback list (282c).
     ordered_service_ids: tuple[str, ...]
     review_mode: CandidateReviewMode
     max_concurrent_jobs: int
@@ -263,22 +318,66 @@ class CandidateCoordinatorSettings:
     max_editor_logical_calls: int
     max_safe_transport_attempts: int
     retry_ambiguous_outcomes: bool
-    max_edit_rounds: int
     gpu_ids: tuple[int, ...]
     max_gpu_workers: int
+    # R-255: both come from the validated profile; no source default (decisions 287a, 304).
+    placement_fallback: str
+    relative_count_method: str
     allow_global_edit: bool = False
     # Safety-bound: absent means a global edit is never passed automatically (rule 5).
     automatic_global_pass: str | None = None
+    # Safety-bound: absent means a final count is never attested by the verifier (G17).
+    # Mapped from ``count_verification``: ``count_verified`` exactly for ``use: attest``.
+    automatic_count_pass: str | None = None
+    # R-256: the configured count route (``none`` skips count checks, decision 316(2)).
+    count_route: str = "none"
+    # Decision 317(1), pre-mortem flaw 2. Safety-bound: absent means an editor-placed ADD's
+    # count also needs the qualified route; ``verifier_status`` trusts the result gate.
+    editor_placed_count: str = "qualified_route"
+    # R-073: the verified, passing qualification report of the verifier route in use; it is
+    # required by, and only allowed with, ``count_verified`` (R3-COUNT-VERIFIER-QUAL).
+    count_qualification: QualifiedCountRoute | None = None
+    # Decision 317(3): method B's configured vlm or claude SOURCE counter; a stored count
+    # record serves F4 only when it names exactly this counter (``None`` for SAM).
+    source_counter: SourceCounterIdentity | None = None
 
     def __post_init__(self) -> None:
         if type(self.allow_global_edit) is not bool:
             raise ValueError("deployment global permission must be boolean")
+        if self.source_counter is not None:
+            from image_correction.count_source import SourceCounterIdentity
+
+            if not isinstance(self.source_counter, SourceCounterIdentity):
+                raise TypeError("source counter identity is invalid")
+        if self.count_qualification is not None:
+            from image_correction.count_qualification import QualifiedCountRoute
+
+            if not isinstance(self.count_qualification, QualifiedCountRoute):
+                raise TypeError("count qualification is invalid")
+        if (self.automatic_count_pass == "count_verified") != (
+            self.count_qualification is not None
+        ):
+            raise ValueError("count_verified requires a verified count qualification, and only it")
+        from image_correction.count_source import RELATIVE_COUNT_METHODS
+
+        if self.relative_count_method not in RELATIVE_COUNT_METHODS:
+            raise ValueError("relative count method is invalid")
+        if self.count_route not in ("vlm", "claude", "sam", "agreement", "none"):
+            raise ValueError("count route is invalid")
+        if self.automatic_count_pass == "count_verified" and self.count_route == "none":
+            raise ValueError("count route none never attests")
+        if self.editor_placed_count not in ("qualified_route", "verifier_status"):
+            raise ValueError("editor-placed count enforcement is invalid")
+        if self.placement_fallback not in ("primary_only", "replan"):
+            raise ValueError("automatic ADD placement fallback policy is invalid")
         if self.automatic_global_pass not in (
             None,
             "completed_unverified_only",
             "structure_verified",
         ):
             raise ValueError("automatic global pass policy is invalid")
+        if self.automatic_count_pass not in (None, "completed_unverified_only", "count_verified"):
+            raise ValueError("automatic count pass policy is invalid")
         if not isinstance(self.policy_mode, CandidatePolicyMode):
             raise TypeError("candidate policy mode is invalid")
         if not isinstance(self.review_mode, CandidateReviewMode):
@@ -309,17 +408,15 @@ class CandidateCoordinatorSettings:
             raise ValueError("candidate shutdown timeout must fit inside its stage timeout")
         if self.support_timeout_seconds >= self.candidate_timeout_seconds:
             raise ValueError("support timeout must fit inside candidate timeout")
-        if type(self.max_editor_logical_calls) is not int or self.max_editor_logical_calls != 1:
-            raise ValueError("each cloud editor route permits one logical call")
+        require_supported_cloud_logical_calls("cloud editor", self.max_editor_logical_calls)
+        # The count is the profile's 1 + transport_retries; the role call limit bounds spend.
         if (
             type(self.max_safe_transport_attempts) is not int
-            or not 1 <= self.max_safe_transport_attempts <= 3
+            or self.max_safe_transport_attempts < 1
         ):
-            raise ValueError("safe transport-attempt ceiling is invalid")
+            raise ValueError("safe transport-attempt count is invalid")
         if type(self.retry_ambiguous_outcomes) is not bool or self.retry_ambiguous_outcomes:
             raise ValueError("ambiguous provider outcomes cannot be retried")
-        if type(self.max_edit_rounds) is not int or self.max_edit_rounds < 1:
-            raise ValueError("candidate edit-round limit is invalid")
         if len(self.gpu_ids) != len(set(self.gpu_ids)) or any(
             type(item) is not int or item < 0 for item in self.gpu_ids
         ):
@@ -367,11 +464,26 @@ class CandidateCoordinator:
         store: CorrectionJobStore,
         routes: tuple[CandidateRoute, ...],
         settings: CandidateCoordinatorSettings,
+        count_reader: CountRouteReader | None = None,
     ) -> None:
         if not isinstance(store, CorrectionJobStore):
             raise TypeError("candidate coordinator store is invalid")
         if not isinstance(settings, CandidateCoordinatorSettings):
             raise TypeError("candidate coordinator settings are invalid")
+        # R-256: an attesting route that reads with its own calls (claude, sam, agreement)
+        # needs its reader, else its count would silently never attest; a reader serves only
+        # its own route; route vlm reads in the job's own verification and needs none.
+        if (
+            count_reader is None
+            and settings.count_route not in ("vlm", "none")
+            and settings.automatic_count_pass == "count_verified"
+        ):
+            raise ValueError(
+                f"count route {settings.count_route} attests with a route reader, and none is "
+                "composed: pass count_reader or configure count_verification without attest"
+            )
+        if count_reader is not None and count_reader.route_kind != settings.count_route:
+            raise ValueError("candidate count route reader does not match the count route")
         route_by_id = {route.service_id: route for route in routes}
         if len(route_by_id) != len(routes):
             raise ValueError("candidate route service IDs must be unique")
@@ -393,6 +505,7 @@ class CandidateCoordinator:
         self._max_admitted = settings.max_concurrent_jobs + settings.max_queue_jobs
         self._cancel_events: dict[str, threading.Event] = {}
         self._active_routes: dict[str, CandidateRoute] = {}
+        self._count_reader = count_reader
 
     @property
     def review_mode(self) -> CandidateReviewMode:
@@ -468,8 +581,9 @@ class CandidateCoordinator:
 
         cancel_event = self._cancel_events.setdefault(job_id, threading.Event())
         # Unknown scope facts never skip a route; the ``_may_advance`` backstop applies.
-        stored_global, stored_mode = self._stored_scope_facts(job_id)
+        stored_global, stored_mode, stored_editor_placed = self._stored_plan_facts(job_id)
         global_edit = stored_global is True
+        editor_placed = stored_editor_placed is True
         for ordinal in range(job.candidate_index, len(routes)):
             job = self._store.get_job(job_id)
             if job is None:
@@ -499,22 +613,34 @@ class CandidateCoordinator:
                 supports_pixel_exact=route.supports_pixel_exact,
                 preservation_mode=job.effective_preservation_mode or stored_mode,
                 global_edit=global_edit,
+                editor_placed=editor_placed,
+                mask_free=route.mask_free,
+                editor_placed_only=route.editor_placed_only,
             )
             if refusal is not None:
                 # Zero editor calls and no authorization: the route cannot serve this
                 # job, so the chain moves on exactly as for a confirmed pre-call skip.
+                ineligibility: dict[str, object] = {
+                    "refusal": refusal,
+                    "preservation_mode": job.effective_preservation_mode or stored_mode,
+                    "global_edit": global_edit,
+                    "preservation_strategy": route.preservation_strategy.value,
+                    "supports_pixel_exact": route.supports_pixel_exact,
+                }
+                if editor_placed:
+                    # Recorded only for an editor-placed job: other skip summaries keep
+                    # their stored shape.
+                    ineligibility |= {"editor_placed": True, "mask_free": route.mask_free}
+                elif route.editor_placed_only:
+                    # Decision 300: name the per-job refusal of the capacity-one route.
+                    ineligibility |= {"editor_placed": False, "editor_placed_only": True}
                 job = self._skip_ineligible_route(
                     job,
                     routes,
                     ordinal,
                     automatic_exits=automatic_exits,
-                    ineligibility={
-                        "refusal": refusal,
-                        "preservation_mode": job.effective_preservation_mode or stored_mode,
-                        "global_edit": global_edit,
-                        "preservation_strategy": route.preservation_strategy.value,
-                        "supports_pixel_exact": route.supports_pixel_exact,
-                    },
+                    ineligibility=ineligibility,
+                    editor_placed=editor_placed,
                 )
                 if job.state is not CorrectionJobState.CANDIDATE_QUEUED:
                     return job
@@ -531,6 +657,16 @@ class CandidateCoordinator:
                     and datetime.now(UTC) >= authorization.expires_at
                 )
             ):
+                if automatic_exits and ordinal >= 1 and self._replans_placement(job_id):
+                    # Decision 287a: the next route needs its own selection, so the job
+                    # rests for the automatic re-plan (``authorize_automatically``).
+                    return self._store.transition(
+                        job_id,
+                        CorrectionJobState.AWAITING_ROUTE_AUTHORIZATION,
+                        expected_etag=job.etag,
+                        reason_code=PLACEMENT_REPLAN_REQUIRED,
+                        candidate_index=ordinal,
+                    )
                 if automatic_exits:
                     return self._automatic_exit(
                         job_id,
@@ -549,6 +685,7 @@ class CandidateCoordinator:
                 job_id,
                 CorrectionJobState.CANDIDATE_RUNNING,
                 expected_etag=job.etag,
+                reason_code=self._placement_route_note(job_id),
                 candidate_index=ordinal,
             )
             try:
@@ -582,11 +719,7 @@ class CandidateCoordinator:
                         CorrectionJobState.NEEDS_REVIEW,
                         expected_etag=current.etag,
                         reason_code="candidate_routes_exhausted",
-                        candidate_index=(
-                            ordinal
-                            if self._store.placement_for_child(job_id) is not None
-                            else next_index
-                        ),
+                        candidate_index=(ordinal if self._is_placement_job(job_id) else next_index),
                     )
                 job = self._store.transition(
                     job_id,
@@ -658,6 +791,7 @@ class CandidateCoordinator:
             result: CorrectionPipelineResult | None = None
             execution_error = False
             authority_refused = False
+            route_refusal: str | None = None
             cleanup_ok = True
             domain_gate = self._domain_gates.setdefault(
                 route.resource_domain,
@@ -710,6 +844,11 @@ class CandidateCoordinator:
             except AutoReferenceRevokedError:
                 execution_error = True
                 authority_refused = True
+            except CandidateRouteRefusalError as error:
+                execution_error = True
+                # Only an allowlisted name is recorded; anything else stays ambiguous.
+                if getattr(error, "code", None) in ROUTE_ELIGIBILITY_REFUSALS:
+                    route_refusal = error.code
             except Exception:
                 execution_error = True
             finally:
@@ -761,6 +900,18 @@ class CandidateCoordinator:
                         CorrectionJobState.FAILED,
                         expected_etag=current.etag,
                         reason_code="auto_reference_authority_revoked",
+                    )
+                if route_refusal is not None:
+                    # The route refused before any provider call, so the outcome is known.
+                    if automatic_exits:
+                        return self._automatic_exit(
+                            job_id, "G34", route_refusal, expected_etag=current.etag
+                        )
+                    return self._store.transition(
+                        job_id,
+                        CorrectionJobState.NEEDS_REVIEW,
+                        expected_etag=current.etag,
+                        reason_code=route_refusal,
                     )
                 if automatic_exits:
                     # Never retried: the provider may have been reached (PM rule 6).
@@ -832,6 +983,8 @@ class CandidateCoordinator:
                 raise CandidateCoordinatorError("candidate job disappeared")
             # Relation and decision-148 count pauses precede every completion path,
             # including automatic unverified completion, in both modes.
+            count_attested = False
+            count_unqualified = False
             if _is_reviewable(result):
                 if automatic_exits and result.relation_envelopes:
                     # No relation attestation is minted: the candidate is delivered as
@@ -842,9 +995,47 @@ class CandidateCoordinator:
                         RELATION_CANDIDATE_REVIEW_REQUIRED,
                         expected_etag=current.etag,
                     )
-                if automatic_exits and self._requires_final_count(job_id, route.service_id):
+                # Automatic only: an editor-placed count lives in the result gate; a
+                # manual reviewer still counts by hand. Under qualified_route (flaw 2,
+                # decision 320(4)) a passing editor-placed result needs the route like any
+                # ADD; one that cannot pass keeps its own unverified exit (G38).
+                editor_placed = automatic_exits and self._is_editor_placed(job_id, result)
+                count_unqualified = (
+                    editor_placed and self._settings.editor_placed_count == "verifier_status"
+                )
+                gate_counted = count_unqualified or (
+                    editor_placed and result.status is not PipelineStatus.PASSED_AUTOMATED_CHECKS
+                )
+                # Decision 295 F4: a qualified count route attests the count itself;
+                # the editor-placed policy above keeps its own count (no double count). A
+                # reading route (R-256) reads first; its refusal reason joins G17.
+                route_readings: CountRouteReadings | None = None
+                if (
+                    automatic_exits
+                    and not gate_counted
+                    and self._requires_final_count(job_id, route.service_id)
+                ):
+                    route_readings = await self._read_count_route(route, job_id, result)
+                    count_attested = self._count_attested(route, job_id, result, route_readings)
+                gate_counted = gate_counted or count_attested
+                if (
+                    automatic_exits
+                    and self._requires_final_count(job_id, route.service_id)
+                    and not gate_counted
+                ):
                     return self._automatic_exit(
-                        job_id, "G17", PLACEMENT_FINAL_COUNT_REQUIRED, expected_etag=current.etag
+                        job_id,
+                        "G17",
+                        PLACEMENT_FINAL_COUNT_REQUIRED,
+                        expected_etag=current.etag,
+                        extra_reasons=(
+                            *self._count_route_reasons(),
+                            *(
+                                ()
+                                if route_readings is None or route_readings.refusal is None
+                                else (route_readings.refusal,)
+                            ),
+                        ),
                     )
                 if result.relation_envelopes:
                     return self._store.transition(
@@ -853,7 +1044,7 @@ class CandidateCoordinator:
                         expected_etag=current.etag,
                         reason_code=RELATION_CANDIDATE_REVIEW_REQUIRED,
                     )
-                if self._requires_final_count(job_id, route.service_id):
+                if not gate_counted and self._requires_final_count(job_id, route.service_id):
                     return self._store.transition(
                         job_id,
                         CorrectionJobState.AWAITING_CANDIDATE_REVIEW,
@@ -1013,9 +1204,25 @@ class CandidateCoordinator:
                             self._store,
                             passed,
                             ordinal=ordinal,
-                            reason_codes=("candidate_accepted_automatically", *result.reason_codes),
+                            reason_codes=(
+                                "candidate_accepted_automatically",
+                                *((FINAL_COUNT_VERIFIER_ATTESTED,) if count_attested else ()),
+                                *((COUNT_BASIS_VERIFIER_STATUS,) if count_unqualified else ()),
+                                *result.reason_codes,
+                            ),
                         )
                     return passed
+                if (
+                    automatic_exits
+                    and route.production_eligible
+                    and not route.evaluation_only
+                    and editor_placed_settled(result)
+                ):
+                    # Decision 291a: clean except for the exterior no mask can prove; the
+                    # job ends delivered as unverified, never passed.
+                    return self._automatic_exit(
+                        job_id, "G38", EDITOR_PLACED_UNVERIFIED_REASON, expected_etag=current.etag
+                    )
                 if automatic_exits:
                     if (
                         result.status is PipelineStatus.NOT_COMPLETED
@@ -1100,7 +1307,7 @@ class CandidateCoordinator:
                     return self._automatic_exit(
                         job_id,
                         "G34" if unsupported else "G25",
-                        CANDIDATE_ROUTE_UNSUPPORTED
+                        _automatic_unsupported_reason(editor_placed=editor_placed)
                         if unsupported
                         else "candidate_routes_exhausted",
                         expected_etag=current.etag,
@@ -1112,11 +1319,7 @@ class CandidateCoordinator:
                     reason_code=(
                         CANDIDATE_ROUTE_UNSUPPORTED if unsupported else "candidate_routes_exhausted"
                     ),
-                    candidate_index=(
-                        ordinal
-                        if self._store.placement_for_child(job_id) is not None
-                        else next_index
-                    ),
+                    candidate_index=(ordinal if self._is_placement_job(job_id) else next_index),
                 )
             job = self._store.transition(
                 job_id,
@@ -1316,7 +1519,7 @@ class CandidateCoordinator:
         doubt pauses for a count that only an attested placement child can supply.
         """
 
-        if self._store.placement_for_child(job_id) is not None:
+        if self._is_placement_job(job_id):
             return True
         from image_correction.reviewed_placement import authorization_requires_final_count
 
@@ -1329,6 +1532,732 @@ class CandidateCoordinator:
             return True
         return authorization_requires_final_count(payload)
 
+    def _is_editor_placed(self, job_id: str, result: CorrectionPipelineResult) -> bool:
+        """Decisions 291a, 295, 317(1): an editor-placed ADD result, counted in its gate.
+
+        The count is a mandatory visual requirement inside the result gate, which passes
+        only under ``visual`` with every requirement satisfied. The caller trusts that
+        count only under ``enforcement.editor_placed_add: verifier_status`` (recorded as
+        ``count_basis_verifier_status_unqualified``); under ``qualified_route`` (pre-mortem
+        flaw 2) a passing result still needs the route's attestation (``_count_attested``).
+        A box placement job keeps G17.
+        """
+
+        decision = result.final_decision
+        technical = result.technical_report
+        return (
+            decision is not None
+            and decision.editor_placed_policy is not None
+            and technical is not None
+            and technical.editor_placed
+            and not self._is_placement_job(job_id)
+        )
+
+    def _count_route_reasons(self) -> tuple[str, ...]:
+        """Why no route could attest the final count, when the route itself rules it out."""
+
+        if self._settings.count_route == "none":
+            return (COUNT_ROUTE_NONE,)
+        if self._settings.automatic_count_pass != "count_verified":
+            return (COUNT_ROUTE_UNQUALIFIED,)
+        return ()
+
+    async def _read_count_route(
+        self, route: CandidateRoute, job_id: str, result: CorrectionPipelineResult
+    ) -> CountRouteReadings | None:
+        """The reading route's readings of this result, or ``None`` (verifier route, no plan).
+
+        Calls are made only for a result whose stored plan the route could attest
+        (``_final_count_plan``); a plan with a row shape the route never measured (a T2
+        removal, a row bound to several entities) refuses with
+        ``count_route_row_unmeasured`` and makes no call. The source is the job's stored
+        source the verifier compared, the candidate the retained one, the cloud permission
+        the job's own ``policy.allow_cloud``, and the planner ids the verifier's.
+        """
+
+        from image_correction.count_route_reading import (
+            COUNT_ROUTE_ROW_UNMEASURED,
+            CountRouteReadings,
+            candidate_payload,
+            stored_route_inputs,
+        )
+
+        reader = self._count_reader
+        plan = None if reader is None else self._final_count_plan(route, job_id, result)
+        if reader is None or plan is None:
+            return None
+        rows = self._count_rows(plan)
+        if not rows:
+            return CountRouteReadings((), COUNT_ROUTE_ROW_UNMEASURED)
+        visual, retained = result.visual_report, result.final_candidate
+        if visual is None or retained is None:
+            return None
+        provenance = visual.provenance
+        try:
+            source, allow_cloud = await asyncio.to_thread(
+                stored_route_inputs, self._store, job_id, provenance.source_sha256
+            )
+            candidate = candidate_payload(retained)
+        except (CorrectionJobStoreError, ValueError, TypeError, KeyError, OSError):
+            return CountRouteReadings((), COUNT_ROUTE_ROW_UNMEASURED)
+        return await reader.read(
+            job_id=job_id,
+            service_id=route.service_id,
+            rows=rows,
+            source=source,
+            candidate=candidate,
+            planner_provider_id=provenance.planner_provider_id,
+            planner_model_id=provenance.planner_model_id,
+            allow_cloud=allow_cloud,
+        )
+
+    def _final_count_plan(
+        self, route: CandidateRoute, job_id: str, result: CorrectionPipelineResult
+    ) -> _FinalCountPlan | None:
+        """The stored final-count obligations of a passing result, else ``None`` (G17).
+
+        Decision 295 F4 (R-073): the deployment attests through its configured count route
+        (``count_verification.use: attest``, mapped to ``count_verified``; never route
+        ``none``) and holds the verified, passing qualification report of that route kind;
+        the result passed with trusted, live, count-revision evidence bound to the retained
+        candidate; the stored plan is not global (the G19/G20 structure checks skip
+        final-count jobs); every edit that introduces content names a COUNT requirement; and
+        every COUNT item is bound by id (``depends_on``) to recorded ENTITY texts (I3), its
+        exact total read by the application from the stored text with the decision-278
+        grammar (I1: the reply's form and number can only refuse). A relative COUNT ("add two
+        more mugs") needs method B with the SAM source counter (decision 304): its reference
+        is the SAM count the automatic grant stored for its one entity, this job and the
+        verified source (``stored_count_source``). Decision 302c: a T2 counted removal names
+        no total; every edit on a ``count`` region that names no COUNT item must be such a
+        bound removal. Bindings come from plan ids (``stored_count_bindings``). Anything
+        unread, untyped, unbound, lenient, comparative, negated or doubtful is ``None``. The
+        ADD record stores no per-requirement total, so the application-read total is the one
+        an ADD must reach.
+        """
+
+        from image_correction.audit_plan import RequirementKind
+        from image_correction.automatic_review import AUTOMATIC_REVIEWER_ID
+        from image_correction.count_observation import attested_total
+        from image_correction.count_removal import stored_count_bindings
+        from image_correction.count_source import CROSS_CHECK_COUNTERS, stored_count_source
+        from image_correction.observation_verify import COUNT_REVISIONS
+        from image_correction.placement_authority import (
+            edit_introduces_content,
+            payload_edit_facts,
+        )
+        from image_correction.verification_contracts import VerificationEvidenceSource
+
+        qualification = self._settings.count_qualification
+        if (
+            self._settings.automatic_count_pass != "count_verified"
+            or qualification is None
+            or self._settings.count_route == "none"
+            or qualification.route_kind != self._settings.count_route
+        ):
+            return None
+        decision, visual = result.final_decision, result.visual_report
+        # EDIT-BATCHING N1: a pass-level result of a chain is a chain too, so it never
+        # attests through the single-result path.
+        chained = bool(
+            result.multipass
+            or result.multipass_final_verifications
+            or result.chained_support is not None
+        )
+        if (
+            result.status is not PipelineStatus.PASSED_AUTOMATED_CHECKS
+            or decision is None
+            or decision.status is not FinalResultStatus.PASSED_AUTOMATED_CHECKS
+            or not decision.trusted_visual_evidence
+            or visual is None
+            or (chained and not _whole_verified_chain(result))
+        ):
+            return None
+        provenance = visual.provenance
+        if (
+            not provenance.is_trusted_verifier
+            or provenance.evidence_source is not VerificationEvidenceSource.LIVE_SERVICE
+            or provenance.prompt_revision not in COUNT_REVISIONS
+            or decision.candidate_retained_sha256 is None
+            or provenance.candidate_sha256 != decision.candidate_retained_sha256
+            or self._requires_global_structure(job_id, route.service_id)
+        ):
+            return None
+        try:
+            record = self._store.authorization_for_job_route(job_id, route.service_id)
+            if record is None:
+                return None
+            raw = loads_bounded(
+                self._store.read_artifact(record.payload_artifact_id),
+                object_pairs_hook=_reject_duplicate_keys,
+                max_depth=MAX_STORED_JSON_DEPTH,
+            )
+            plan = raw["support_request"]["reviewed_plan"]["plan"]
+            evidence = raw["support_request"].get("evidence")
+            facts = payload_edit_facts(plan)
+            bindings = stored_count_bindings(plan)
+            # Decision 295 F2 and 302c: a T2 counted removal names no total, so only its own
+            # bound M - k reading attests it; an unrelated matched COUNT item never does.
+            counted = {item["id"] for item in plan["regions"] if item.get("selection") == "count"}
+            kinds = {item["id"]: item["kind"] for item in plan["requirements"]}
+            removals: set[str] = set()
+            for edit in plan["edits"]:
+                named = edit["requirement_ids"]
+                if not counted.intersection(edit["region_ids"]) or any(
+                    kinds[item] == RequirementKind.COUNT.value for item in named
+                ):
+                    continue
+                if not named or any(
+                    item not in bindings or bindings[item].removed is None for item in named
+                ):
+                    return None
+                removals.update(named)
+            # I1: the exact total each COUNT requirement states, read by the application from
+            # the stored plan's text; the reply's own form and number never decide a pass.
+            # Ledger entities are the only places a count's location tail may name.
+            requirements = plan["requirements"]
+            if not isinstance(requirements, list):
+                return None
+            # I3: the counted noun must be the recorded text of an ENTITY the COUNT item is
+            # bound to by id (``depends_on``); an unbound or unknown target never attests.
+            entity_texts: dict[str, str] = {}
+            for item in requirements:
+                if item["kind"] == RequirementKind.ENTITY.value:
+                    if not isinstance(item["id"], str) or not isinstance(item["text"], str):
+                        return None
+                    if item["id"] in entity_texts:
+                        return None
+                    entity_texts[item["id"]] = item["text"]
+            entities = tuple(entity_texts.values())
+            texts: dict[str, str] = {}
+            relatives: dict[str, str] = {}
+            bound: dict[str, tuple[str, ...]] = {}
+            for item in requirements:
+                if item["kind"] == RequirementKind.COUNT.value:
+                    targets = item["depends_on"]
+                    if not isinstance(item["id"], str) or not isinstance(item["text"], str):
+                        return None
+                    if item["id"] in bound or not isinstance(targets, list) or not targets:
+                        return None
+                    if not all(isinstance(t, str) and t in entity_texts for t in targets):
+                        return None
+                    bound[item["id"]] = tuple(entity_texts[t] for t in targets)
+                    binding = bindings.get(item["id"])
+                    if binding is None or binding.entities != bound[item["id"]]:
+                        return None
+                    # F-A4-1: a relative COUNT ("add two more mugs") reads the verifier's
+                    # own M; only method B's stored independent M of its one entity can
+                    # attest it (decisions 304, 317(3)). Method A never attests it.
+                    if binding.source:
+                        if self._settings.relative_count_method not in CROSS_CHECK_COUNTERS:
+                            return None
+                        relatives[item["id"]] = item["text"]
+                        continue
+                    if attested_total(item["text"], bound[item["id"]], entities) is None:
+                        return None
+                    texts[item["id"]] = item["text"]
+            source_sha256 = ""
+            references: dict[str, int | None] = {}
+            if relatives:
+                # The SAM records must name the reviewed source the verifier compared.
+                source_sha256 = raw["support_request"]["reviewed_plan"]["provenance"][
+                    "source_sha256"
+                ]
+                if (
+                    not isinstance(source_sha256, str)
+                    or visual.provenance.source_sha256 != source_sha256
+                ):
+                    return None
+                # Decision 304: the stored SAM M of each relative item's entity.
+                references = {
+                    key: stored_count_source(
+                        evidence,
+                        key,
+                        bindings[key],
+                        job_id=job_id,
+                        source_sha256=source_sha256,
+                        automatic_reviewer_id=AUTOMATIC_REVIEWER_ID,
+                        method=self._settings.relative_count_method,
+                        counter=self._settings.source_counter,
+                    )
+                    for key in relatives
+                }
+            count_ids = set(texts) | set(relatives)
+            removal_texts = {
+                item["id"]: item["text"] for item in requirements if item["id"] in removals
+            }
+            edits = plan["edits"]
+            if not isinstance(edits, list) or len(edits) != len(facts):
+                return None
+            for edit, fact in zip(edits, facts, strict=True):
+                named = edit["requirement_ids"]
+                if not isinstance(named, list) or not all(isinstance(i, str) for i in named):
+                    return None
+                if edit_introduces_content(fact) and not count_ids.intersection(named):
+                    return None
+        except (CorrectionJobStoreError, ValueError, TypeError, KeyError, OSError, AttributeError):
+            return None
+        return _FinalCountPlan(
+            decision_candidate_sha256=decision.candidate_retained_sha256,
+            visual=visual,
+            chained=chained,
+            requirements=tuple(requirements),
+            evidence=evidence,
+            bindings=bindings,
+            entities=entities,
+            texts=texts,
+            relatives=relatives,
+            bound=bound,
+            references=references,
+            removals=frozenset(removals),
+            removal_texts=removal_texts,
+        )
+
+    @staticmethod
+    def _count_rows(plan: _FinalCountPlan) -> tuple[CountRouteRow, ...] | None:
+        """The rows a reading route must read for ``plan``, else ``None`` (no call).
+
+        Only shapes the qualification measured: a total or a method-B relative COUNT bound to
+        exactly one ENTITY. A T2 removal or a row bound to several entities has no measured
+        shape, so the result keeps G17 and no paid call is made.
+        """
+
+        from image_correction.count_route_reading import CountRouteRow
+
+        if plan.removals or not (plan.texts or plan.relatives):
+            return None
+        rows: list[CountRouteRow] = []
+        try:
+            for item in plan.requirements:
+                key = item["id"]
+                if key in plan.texts:
+                    if len(plan.bound[key]) != 1:
+                        return None
+                    rows.append(CountRouteRow(key, "total", plan.texts[key], plan.bound[key][0]))
+                elif key in plan.relatives:
+                    reference = plan.references.get(key)
+                    if len(plan.bound[key]) != 1 or reference is None:
+                        return None
+                    rows.append(
+                        CountRouteRow(
+                            key, "relative", plan.relatives[key], plan.bound[key][0], reference
+                        )
+                    )
+        except (ValueError, TypeError, KeyError):
+            return None
+        return tuple(rows)
+
+    def _count_attested(
+        self,
+        route: CandidateRoute,
+        job_id: str,
+        result: CorrectionPipelineResult,
+        readings: CountRouteReadings | None = None,
+    ) -> bool:
+        """Decision 295 F4 (R-073, R-256): the final count is attested by the count route.
+
+        The obligations come from ``_final_count_plan``. Route ``vlm`` reads every COUNT and
+        T2 row inside the job's own verification (``readings`` must be ``None``); routes
+        ``claude``, ``sam`` and ``agreement`` read each row with their own counters
+        (``readings``, ``_route_readings_attest``; an agreement's ``vlm`` member reads in the
+        job's verification). Either way each reading must attest the application-read total
+        (``attested_match``), a relative item's stored independent M plus its change
+        (``relative_attested``), or a T2 removal's stored M minus exactly its
+        ``selection_count`` with at least one left (``removal_attested``,
+        ``stored_removal_source``, F-A4-1, route ``vlm`` only), and the bound qualification
+        must admit it (reader, kind revision, qualified maximum, the claim's language
+        set). Decision 303a: a batched chain attests
+        only through its whole verification against the original source
+        (``_whole_verified_chain``), and only when every other stored requirement (the
+        must-keep items) is satisfied and every preservation check passed there.
+        """
+
+        plan = self._final_count_plan(route, job_id, result)
+        if plan is None:
+            return False
+        try:
+            if self._settings.count_route == "vlm":
+                attested = readings is None and self._verifier_checks_attest(plan, job_id)
+            else:
+                attested = self._route_readings_attest(plan, job_id, route, readings)
+            return attested and self._must_keep_held(plan)
+        except (CorrectionJobStoreError, ValueError, TypeError, KeyError, OSError, AttributeError):
+            return False
+
+    def _verifier_checks_attest(self, plan: _FinalCountPlan, job_id: str) -> bool:
+        """Route ``vlm``: the job's own verification attests every COUNT and T2 row."""
+
+        from image_correction.audit_plan import RequirementStatus
+        from image_correction.count_observation import attested_match
+        from image_correction.count_qualification import CountReading
+        from image_correction.count_removal import removal_attested, stored_removal_source
+        from image_correction.count_source import relative_attested
+        from image_correction.observation_verify import SOURCE_REVISIONS
+
+        qualification = self._settings.count_qualification
+        if qualification is None:
+            return False
+        visual = plan.visual
+        provenance = visual.provenance
+        texts, relatives, removals = plan.texts, plan.relatives, plan.removals
+        matched: set[str] = set()
+        for check in visual.payload.checks:
+            key = check.requirement_id
+            if check.status is not RequirementStatus.SATISFIED:
+                continue
+            if key in removals:
+                # F-A4-1: the verifier's M must be the stored SAM M of the selection.
+                binding = plan.bindings[key]
+                stored = stored_removal_source(plan.evidence, key, binding)
+                if removal_attested(plan.removal_texts[key], check.count, binding, stored):
+                    matched.add(key)
+            elif key in relatives:
+                # Decision 304: the verifier's M must be the stored SAM M of the entity.
+                if relative_attested(
+                    self._settings.relative_count_method,
+                    relatives[key],
+                    check.count,
+                    plan.bindings[key],
+                    plan.references.get(key),
+                ):
+                    matched.add(key)
+            elif key in texts and attested_match(
+                texts[key], check.count, plan.bound[key], plan.entities
+            ):
+                matched.add(key)
+        # Only a call that asked the SOURCE count can carry a relative reading.
+        if (removals or relatives) and provenance.prompt_revision not in SOURCE_REVISIONS:
+            return False
+        checked = {check.requirement_id for check in visual.payload.checks}
+        required = set(texts) | set(relatives) | set(removals)
+        # Every COUNT and T2 requirement is checked and matched; at least one exists.
+        if not required or not required <= checked or matched != required:
+            return False
+        # R-073: every attested reading lies inside the bound, passing qualification of
+        # the route in use: its provider and model, the kind's prompt revision (a total
+        # at V04, a relative COUNT or T2 removal at V06) and qualified maximum.
+        # Decision 317(2): each reading carries its stored text and bound entities, so the
+        # claim's language set must be one the report measured.
+        readings = [
+            CountReading(
+                kind="total" if key in texts else "relative",
+                observed=None if check.count is None else check.count.observed,
+                text=(
+                    texts[key]
+                    if key in texts
+                    else relatives[key]
+                    if key in relatives
+                    else plan.removal_texts[key]
+                ),
+                entities=plan.bound[key] if key in plan.bound else plan.bindings[key].entities,
+            )
+            for check in visual.payload.checks
+            if (key := check.requirement_id) in matched
+        ]
+        return qualification.admits(provenance, readings)
+
+    def _route_readings_attest(
+        self,
+        plan: _FinalCountPlan,
+        job_id: str,
+        route: CandidateRoute,
+        readings: CountRouteReadings | None,
+    ) -> bool:
+        """Routes ``claude``, ``sam`` and ``agreement``: every row attested by its counters.
+
+        Each counter of the route (the route itself, or the agreement's two members) must
+        give every COUNT row exactly one reading of its own (``_claude_observations``,
+        ``_sam_observations``, ``_vlm_observations``): bound to this job, row, candidate and
+        source, SATISFIED, typed and from the qualified reader or SAM identity. An agreement
+        row needs both members' observed counts (and, relative, SOURCE counts) to be equal
+        (rule ``equal_typed_total_v1``). The reading must then attest the application-read
+        total (``attested_match``) or the stored independent M plus the change
+        (``relative_attested``), and lie inside the qualified kinds (``readings_admitted``).
+        No T2 removal and no multi-entity row is read, so neither ever attests here.
+        """
+
+        from image_correction.count_observation import attested_match
+        from image_correction.count_qualification import CountReading
+        from image_correction.count_route_reading import CountRouteReadings
+        from image_correction.count_source import relative_attested
+
+        qualification = self._settings.count_qualification
+        if (
+            qualification is None
+            or not isinstance(readings, CountRouteReadings)
+            or readings.refusal is not None
+            or plan.removals
+        ):
+            return False
+        required = set(plan.texts) | set(plan.relatives)
+        counters = qualification.counters()
+        if not required or not counters:
+            return False
+        observed: list[dict[str, CountObservation]] = []
+        for counter in counters:
+            if counter == "claude":
+                found = self._claude_observations(plan, job_id, route, readings, qualification)
+            elif counter == "sam":
+                found = self._sam_observations(plan, job_id, readings, qualification)
+            elif counter == "vlm":
+                found = self._vlm_observations(plan, qualification)
+            else:
+                return False
+            if found is None or set(found) != required:
+                return False
+            observed.append(found)
+        admitted: list[CountReading] = []
+        for key in sorted(required):
+            relative = key in plan.relatives
+            first = observed[0][key]
+            if any(
+                other[key].observed != first.observed
+                or (relative and other[key].source != first.source)
+                for other in observed[1:]
+            ):
+                return False
+            text = plan.relatives[key] if relative else plan.texts[key]
+            if relative:
+                if not relative_attested(
+                    self._settings.relative_count_method,
+                    text,
+                    first,
+                    plan.bindings[key],
+                    plan.references.get(key),
+                ):
+                    return False
+            elif not attested_match(text, first, plan.bound[key], plan.entities):
+                return False
+            admitted.append(
+                CountReading(
+                    kind="relative" if relative else "total",
+                    observed=first.observed,
+                    text=text,
+                    entities=plan.bound[key],
+                )
+            )
+        return qualification.readings_admitted(admitted)
+
+    @staticmethod
+    def _row_bound(plan: _FinalCountPlan, row: CountRouteRow) -> str | None:
+        """The row's stored text when ``row`` is exactly the plan's row, else ``None``."""
+
+        key = row.requirement_id
+        relative = key in plan.relatives
+        text = plan.relatives.get(key) if relative else plan.texts.get(key)
+        if (
+            text is None
+            or row.kind != ("relative" if relative else "total")
+            or row.text != text
+            or plan.bound.get(key) != (row.entity,)
+            or row.source_total != (plan.references.get(key) if relative else None)
+        ):
+            return None
+        return text
+
+    def _claude_observations(
+        self,
+        plan: _FinalCountPlan,
+        job_id: str,
+        route: CandidateRoute,
+        readings: CountRouteReadings,
+        qualification: QualifiedCountRoute,
+    ) -> dict[str, CountObservation] | None:
+        """One labelled Claude call per row (CR1-CR4), else ``None``.
+
+        The request is the qualified shape of exactly this row (``route_row_request``: the
+        stored text, the one bound entity, the stored M of a relative row); the report
+        answers that request's prompt for the retained candidate and the verified source,
+        live and trusted, from the qualified Claude reader, with one SATISFIED check.
+        """
+
+        from image_correction.audit_plan import RequirementStatus
+        from image_correction.count_qualification import REQUIREMENT_ID
+        from image_correction.count_route_reading import CountRouteReading, route_request_id
+        from image_correction.verification_contracts import VerificationEvidenceSource
+        from image_correction.visual_verifier import observation_prompt
+
+        candidate_sha256 = plan.decision_candidate_sha256
+        source_sha256 = plan.visual.provenance.source_sha256
+        found: dict[str, CountObservation] = {}
+        for reading in readings.readings:
+            if not isinstance(reading, CountRouteReading):
+                continue
+            row, request, report = reading.row, reading.request, reading.report
+            key = row.requirement_id
+            text = self._row_bound(plan, row)
+            if (
+                text is None
+                or key in found
+                or request.request_id
+                != route_request_id(job_id, route.service_id, candidate_sha256, key)
+                or len(request.requirements) != 1
+            ):
+                return None
+            relative = row.kind == "relative"
+            asked = request.requirements[0]
+            references = request.count_source_references
+            if (
+                asked.count_text != text
+                or tuple(asked.count_entities) != (row.entity,)
+                or asked.count_source is not relative
+                or (relative and (len(references) != 1 or references[0].count != row.source_total))
+                or (not relative and references)
+                or request.candidate.descriptor.sha256 != candidate_sha256
+                or request.source.descriptor.sha256 != source_sha256
+            ):
+                return None
+            provenance = report.provenance
+            checks = report.payload.checks
+            if (
+                not provenance.is_trusted_verifier
+                or provenance.evidence_source is not VerificationEvidenceSource.LIVE_SERVICE
+                or provenance.candidate_sha256 != candidate_sha256
+                or provenance.source_sha256 != source_sha256
+                or provenance.prompt_sha256 != observation_prompt(request).prompt_sha256
+                or not qualification.reader_admits("claude", provenance, row.kind)
+                or len(checks) != 1
+                or checks[0].requirement_id != REQUIREMENT_ID
+                or checks[0].status is not RequirementStatus.SATISFIED
+                or checks[0].count is None
+            ):
+                return None
+            found[key] = checks[0].count
+        return found
+
+    def _sam_observations(
+        self,
+        plan: _FinalCountPlan,
+        job_id: str,
+        readings: CountRouteReadings,
+        qualification: QualifiedCountRoute,
+    ) -> dict[str, CountObservation] | None:
+        """One SAM reading per row (design 4, 4a), else ``None``.
+
+        The reader's SAM identity must be the qualified one; the concept record must be this
+        job's, of the row's one entity read in the claim's language set, with an accepted
+        phrase (verbatim only for exactly ``{en}``, otherwise converted by the qualified
+        translator); the counts must be clean counts of that phrase on the retained
+        candidate (and, relative, the verified source), re-judged under the qualified copy
+        guard (``guarded_counts``). ``sam_reading`` builds the application's observation;
+        only SATISFIED counts.
+        """
+
+        from image_correction.audit_plan import RequirementStatus
+        from image_correction.count_claims import claim_languages
+        from image_correction.count_route_reading import SamRouteReading
+        from image_correction.sam_count_route import (
+            CLEAN_SAM_COUNTS,
+            concept_source,
+            guarded_counts,
+            sam_reading,
+        )
+
+        sam = qualification.sam
+        if sam is None:
+            return None
+        candidate_sha256 = plan.decision_candidate_sha256
+        source_sha256 = plan.visual.provenance.source_sha256
+        found: dict[str, CountObservation] = {}
+        for reading in readings.readings:
+            if not isinstance(reading, SamRouteReading):
+                continue
+            row, concept = reading.row, reading.concept
+            key = row.requirement_id
+            text = self._row_bound(plan, row)
+            relative = row.kind == "relative"
+            languages = claim_languages(row.text, (row.entity,))
+            converted = concept.concept_source == "vlm_english_v1"
+            counted = (reading.candidate, reading.source) if relative else (reading.candidate,)
+            if (
+                text is None
+                or key in found
+                or reading.identity != sam.identity
+                or concept.job_id != job_id
+                or concept.entity_text != row.entity
+                or concept.languages != tuple(sorted(languages))
+                or concept.concept_source != concept_source(languages)
+                or concept.phrase is None
+                or (converted and concept.vlm_identity_sha256 != sam.translator_sha256)
+                or (not relative and reading.source is not None)
+                or any(
+                    item is None
+                    or item.phrase != concept.phrase
+                    or item.status not in CLEAN_SAM_COUNTS
+                    for item in counted
+                )
+                or reading.candidate is None
+                or reading.candidate.image_sha256 != candidate_sha256
+                or (
+                    relative
+                    and (reading.source is None or reading.source.image_sha256 != source_sha256)
+                )
+            ):
+                return None
+            # The copy guard: a concept that copies the claim's words never attests
+            # absence, and never counts for a claim that cannot be English.
+            candidate, source = guarded_counts(
+                reading.candidate.count,
+                None if reading.source is None else reading.source.count,
+                phrase=concept.phrase,
+                concept_source=concept.concept_source,
+                entity=row.entity,
+                languages=languages,
+                max_distance=sam.copy_max_distance,
+            )
+            status, observation = sam_reading(
+                text, row.entity, candidate, relative=relative, source=source
+            )
+            if status is not RequirementStatus.SATISFIED or observation is None:
+                return None
+            found[key] = observation
+        return found
+
+    def _vlm_observations(
+        self, plan: _FinalCountPlan, qualification: QualifiedCountRoute
+    ) -> dict[str, CountObservation] | None:
+        """An agreement's ``vlm`` member: the job's own verification, from the qualified
+        reader at each kind's F4 prompt revision, SATISFIED and typed, else ``None``."""
+
+        from image_correction.audit_plan import RequirementStatus
+
+        provenance = plan.visual.provenance
+        found: dict[str, CountObservation] = {}
+        for check in plan.visual.payload.checks:
+            key = check.requirement_id
+            if key not in plan.texts and key not in plan.relatives:
+                continue
+            kind = "relative" if key in plan.relatives else "total"
+            if (
+                key in found
+                or check.status is not RequirementStatus.SATISFIED
+                or check.count is None
+                or not qualification.reader_admits("vlm", provenance, kind)
+            ):
+                return None
+            found[key] = check.count
+        return found
+
+    def _must_keep_held(self, plan: _FinalCountPlan) -> bool:
+        """Decision 303a: a chain's must-keep items hold in the same whole verification."""
+
+        from image_correction.audit_plan import RequirementStatus
+        from image_correction.verification_contracts import PreservationStatus
+
+        if not plan.chained:
+            return True
+        visual = plan.visual
+        satisfied = {
+            check.requirement_id
+            for check in visual.payload.checks
+            if check.status is RequirementStatus.SATISFIED
+        }
+        return all(
+            isinstance(item["id"], str) and item["id"] in satisfied for item in plan.requirements
+        ) and all(
+            check.status is PreservationStatus.PASSED
+            for check in visual.payload.preservation_checks
+        )
+
     def first_eligible_route_index(self, job_id: str, *, start: int) -> int | None:
         """First route at or after ``start`` that can serve the job, else ``None``."""
 
@@ -1336,19 +2265,29 @@ class CandidateCoordinator:
         if job is None:
             raise CandidateCoordinatorError("candidate job does not exist")
         routes = self._eligible_routes(job_id)
-        stored_global, stored_mode = self._stored_scope_facts(job_id)
+        stored_global, stored_mode, stored_editor_placed = self._stored_plan_facts(job_id)
         return first_eligible_route_index(
-            [(route.preservation_strategy, route.supports_pixel_exact) for route in routes],
+            [
+                RouteFacts(
+                    route.preservation_strategy,
+                    route.supports_pixel_exact,
+                    route.mask_free,
+                    route.editor_placed_only,
+                )
+                for route in routes
+            ],
             start=start,
             preservation_mode=job.effective_preservation_mode or stored_mode,
             global_edit=stored_global is True,
+            editor_placed=stored_editor_placed is True,
         )
 
-    def _stored_scope_facts(self, job_id: str) -> tuple[bool | None, str | None]:
-        """Global-region flag and request mode of the stored plan; ``None`` when unreadable.
+    def _stored_plan_facts(self, job_id: str) -> tuple[bool | None, str | None, bool | None]:
+        """Global-region flag, request mode and editor-placed flag of the stored plan.
 
-        The plan is job-bound, so any stored route authorization of the job carries it.
-        The mode only backs up a job admitted before the durable mode existed.
+        ``None`` means unreadable. The plan is job-bound, so any stored route authorization
+        of the job carries it. The mode only backs up a job admitted before the durable
+        mode existed.
         """
 
         for route in self._routes:
@@ -1364,17 +2303,23 @@ class CandidateCoordinator:
                 support = raw["support_request"]
                 regions = support["reviewed_plan"]["plan"]["regions"]
                 global_edit: bool | None = None
+                editor_placed: bool | None = None
                 if isinstance(regions, list):
-                    global_edit = any(
-                        isinstance(item, dict) and item.get("kind") == RegionKind.GLOBAL.value
-                        for item in regions
-                    )
+                    kinds = [
+                        item.get("kind") if isinstance(item, dict) else None for item in regions
+                    ]
+                    global_edit = RegionKind.GLOBAL.value in kinds
+                    editor_placed = RegionKind.EDITOR_PLACED.value in kinds
                 policy = support.get("policy")
                 mode = policy.get("preservation_mode") if isinstance(policy, dict) else None
-                return global_edit, mode if mode in ("semantic", "pixel_exact") else None
+                return (
+                    global_edit,
+                    mode if mode in ("semantic", "pixel_exact") else None,
+                    editor_placed,
+                )
             except (CorrectionJobStoreError, ValueError, TypeError, KeyError, OSError):
-                return None, None
-        return None, None
+                return None, None, None
+        return None, None, None
 
     def _only_unsupported_records(self, job_id: str) -> bool:
         """True when every stored candidate is a zero-call unsupported skip or refusal."""
@@ -1394,6 +2339,7 @@ class CandidateCoordinator:
         *,
         automatic_exits: bool,
         ineligibility: Mapping[str, object],
+        editor_placed: bool,
     ) -> DurableCorrectionJob:
         """Record a zero-call skip and advance; a chain with no eligible route fails."""
 
@@ -1403,6 +2349,7 @@ class CandidateCoordinator:
             job_id,
             CorrectionJobState.CANDIDATE_RUNNING,
             expected_etag=job.etag,
+            reason_code=self._placement_route_note(job_id),
             candidate_index=ordinal,
         )
         self._persist_unsupported_skip(job_id, route, ordinal, ineligibility=ineligibility)
@@ -1418,7 +2365,10 @@ class CandidateCoordinator:
                 # (FAILED, G34) with its disposition recorded.
                 if unsupported:
                     return self._automatic_exit(
-                        job_id, "G34", CANDIDATE_ROUTE_UNSUPPORTED, expected_etag=current.etag
+                        job_id,
+                        "G34",
+                        _automatic_unsupported_reason(editor_placed=editor_placed),
+                        expected_etag=current.etag,
                     )
                 return self._automatic_exit(
                     job_id, "G25", "candidate_routes_exhausted", expected_etag=current.etag
@@ -1430,9 +2380,7 @@ class CandidateCoordinator:
                 reason_code=(
                     CANDIDATE_ROUTE_UNSUPPORTED if unsupported else "candidate_routes_exhausted"
                 ),
-                candidate_index=(
-                    ordinal if self._store.placement_for_child(job_id) is not None else next_index
-                ),
+                candidate_index=(ordinal if self._is_placement_job(job_id) else next_index),
             )
         return self._store.transition(
             job_id,
@@ -1486,12 +2434,13 @@ class CandidateCoordinator:
         change raises a conflict instead of being overwritten, as on the human path.
         ``extra_reasons`` are the precise stage reason codes kept in the disposition.
         """
+        note = self._placement_route_note(job_id)
         return settle_automatic_exit(
             self._store,
             job_id,
             gate_id=gate_id,
             reason_code=reason_code,
-            extra_reasons=extra_reasons,
+            extra_reasons=extra_reasons if note is None else (*extra_reasons, note),
             integrity_check=self._candidate_integrity,
             exclude_ordinals=exclude,
             expected_etag=expected_etag,
@@ -1514,10 +2463,49 @@ class CandidateCoordinator:
         except (CandidateCoordinatorError, CorrectionJobStoreError, ValueError, TypeError, OSError):
             return False
 
+    def _is_placement_job(self, job_id: str) -> bool:
+        """An F4 child or an automatic ADD job (R-193): both run one route."""
+
+        return self._store.placement_for_child(job_id) is not None or any(
+            item.kind is CorrectionArtifactKind.AUTOMATIC_PLACEMENT
+            for item in self._store.artifacts_for_job(job_id)
+        )
+
+    def _replans_placement(self, job_id: str) -> bool:
+        """Decision 287a ``replan``: an automatic ADD job (never an F4 child) runs the chain,
+        each later route with its own freshly planned, route-bound selection."""
+
+        return (
+            self._settings.placement_fallback == "replan"
+            and self._store.placement_for_child(job_id) is None
+            and any(
+                item.kind is CorrectionArtifactKind.AUTOMATIC_PLACEMENT
+                for item in self._store.artifacts_for_job(job_id)
+            )
+        )
+
+    def _placement_route_note(self, job_id: str) -> str | None:
+        """The named skip of a configured fallback list on a placement job (RR1), if any."""
+
+        if (
+            len(self._routes) > 1
+            and self._is_placement_job(job_id)
+            and not self._replans_placement(job_id)
+        ):
+            return PLACEMENT_FALLBACK_NOT_APPLICABLE
+        return None
+
     def _eligible_routes(self, job_id: str) -> tuple[CandidateRoute, ...]:
-        if self._store.placement_for_child(job_id) is not None:
+        if self._replans_placement(job_id):
+            # Each route past the first runs only after its own re-plan has been minted.
+            return self._routes
+        if self._is_placement_job(job_id):
+            # The placement record and its reviewed boxes bind route 0's service; the
+            # configured fallbacks are skipped by name (``_placement_route_note``).
             return self._routes[:1]
-        return self._routes[: self._settings.max_edit_rounds]
+        # Edit rounds are route-owned same-editor re-edits (282c), so every chained route
+        # stays eligible; a route runs only after the earlier ones ended uncompleted.
+        return self._routes
 
     def _persist_candidate(
         self,
@@ -1540,7 +2528,7 @@ class CandidateCoordinator:
                 candidate.data,
             )
             raw_artifact_id = raw_artifact.artifact_id
-        for pass_result in result.multipass:
+        for pass_result in (*result.multipass, *result.edit_rounds):
             pass_candidate = pass_result.final_candidate
             raw = None if pass_result.editor_result is None else pass_result.editor_result.candidate
             if raw is not None:
@@ -1593,19 +2581,14 @@ class CandidateCoordinator:
                     reviewed_mask,
                 )
                 reviewed_mask_artifact_id = reviewed_artifact.artifact_id
-        summary = _result_summary(
-            result,
-            composite_artifact_id=composite_artifact_id,
-            support_mask_artifact_id=support_mask_artifact_id,
-            reviewed_support_mask_artifact_id=reviewed_mask_artifact_id,
+        summary_bytes = _summary_bytes(
+            _result_summary(
+                result,
+                composite_artifact_id=composite_artifact_id,
+                support_mask_artifact_id=support_mask_artifact_id,
+                reviewed_support_mask_artifact_id=reviewed_mask_artifact_id,
+            )
         )
-        summary_bytes = json.dumps(
-            summary,
-            ensure_ascii=False,
-            sort_keys=True,
-            separators=(",", ":"),
-            allow_nan=False,
-        ).encode("utf-8")
         digest = hashlib.sha256(summary_bytes).hexdigest()
         result_artifact, _ = self._store.add_artifact(
             result.job_id,
@@ -1716,6 +2699,7 @@ class CandidateCoordinator:
             # Reapply the unchanged mandatory coverage/preservation gate to the
             # registry's frozen goals, rather than trusting a success-shaped status.
             from image_correction.result_gate import (
+                BLOCK_OPTIONAL_CHECKS,
                 CandidateExecutionStatus,
                 ResultGateInput,
                 apply_result_gate,
@@ -1733,6 +2717,9 @@ class CandidateCoordinator:
                     ),
                     preservation_goals=goals,
                     preservation_mode="semantic",
+                    # Every production item is mandatory, so the policy cannot change this
+                    # re-gate; an advisory pass therefore never re-gates equal (fail closed).
+                    optional_policy=BLOCK_OPTIONAL_CHECKS,
                     require_global_structure=True,
                     technical_report=technical,
                     visual_report=visual,
@@ -1802,16 +2789,23 @@ class CandidateCoordinator:
             return False
         provenance = composite.provenance
         metrics = technical.pixel_metrics
+        # Decision 301d: a chain's whole check measures the final against the original
+        # source over the union of every pass support, and every pass composite is exact.
+        chained = result.chained_support is not None
+        support_pixels = _chain_support_pixels(result) if chained else provenance.support_pixels
+        visual_source = result.replay_key.source_sha256 if chained else provenance.source_sha256
         # Safety-bound: legacy/defaulted zeros alone are not a measured verification record.
         if (
-            provenance.outcome != "composited"
+            (chained and result.chained_support != "whole")
+            or support_pixels is None
+            or provenance.outcome != "composited"
             or provenance.verification_schema != COMPOSITE_VERIFICATION_SCHEMA
             or provenance.outside_mismatch_pixels != 0
             or provenance.core_mismatch_pixels != 0
             or provenance.band_out_of_range_pixels != 0
             or provenance.editor_outside_preservation_claimed is not False
             or metrics is None
-            or metrics.support_pixels != provenance.support_pixels
+            or metrics.support_pixels != support_pixels
             or metrics.outside_support_changed_pixels != 0
             or technical.outcome is not TechnicalOutcome.PASSED
             or {check.check_id for check in technical.checks} != set(TechnicalCheckId)
@@ -1819,7 +2813,7 @@ class CandidateCoordinator:
                 check.status in {TechnicalCheckStatus.FAILED, TechnicalCheckStatus.UNVERIFIABLE}
                 for check in technical.checks
             )
-            or visual.provenance.source_sha256 != provenance.source_sha256
+            or visual.provenance.source_sha256 != visual_source
             or visual.provenance.candidate_sha256 != provenance.final_sha256
             or not visual.provenance.is_trusted_verifier
             or not decision.trusted_visual_evidence
@@ -1894,26 +2888,42 @@ class CandidateCoordinator:
             final_id = stored.get("artifact_id")
             mask_id = stored.get("support_mask_artifact_id")
             reviewed_id = stored.get("reviewed_support_mask_artifact_id")
-            if expected_result is not None and summary != _result_summary(
-                expected_result,
-                composite_artifact_id=final_id,
-                support_mask_artifact_id=mask_id,
-                reviewed_support_mask_artifact_id=reviewed_id,
+            # The stored bytes, not a parsed copy: a summary holds tuples (``asdict``) that
+            # only the canonical JSON encoding makes comparable with the stored report.
+            if expected_result is not None and report != _summary_bytes(
+                _result_summary(
+                    expected_result,
+                    composite_artifact_id=final_id,
+                    support_mask_artifact_id=mask_id,
+                    reviewed_support_mask_artifact_id=reviewed_id,
+                )
             ):
                 return False
+            source_kind = CorrectionArtifactKind.SOURCE_IMAGE
+            if "chained_support" in summary:
+                # Decision 301d: the composite source is the previous pass's stored
+                # composite final; the stored chain must link it back to the original.
+                origin = _stored_chain_origin(summary, provenance)
+                originals = [
+                    item
+                    for item in artifacts.values()
+                    if item.kind is CorrectionArtifactKind.SOURCE_IMAGE and item.sha256 == origin
+                ]
+                if (
+                    origin is None
+                    or len(originals) != 1
+                    or not bound(originals[0].artifact_id, source_kind, origin)
+                ):
+                    return False
+                source_kind = CorrectionArtifactKind.COMPOSITE_CANDIDATE
             sources = [
                 item
                 for item in artifacts.values()
-                if item.kind is CorrectionArtifactKind.SOURCE_IMAGE
-                and item.sha256 == provenance.source_sha256
+                if item.kind is source_kind and item.sha256 == provenance.source_sha256
             ]
             return (
                 len(sources) == 1
-                and bound(
-                    sources[0].artifact_id,
-                    CorrectionArtifactKind.SOURCE_IMAGE,
-                    provenance.source_sha256,
-                )
+                and bound(sources[0].artifact_id, source_kind, provenance.source_sha256)
                 and bound(
                     record.raw_candidate_artifact_id,
                     CorrectionArtifactKind.RAW_CANDIDATE,
@@ -2015,9 +3025,28 @@ def candidate_settings_from_runtime(resolved: object) -> CandidateCoordinatorSet
         raise ValueError("correction runtime is not configured")
     service = correction.service
     cloud = correction.cloud_budget
+    gemini_editor = resolved.settings.editor.gemini
+    from image_correction.count_source import relative_count_method
+
+    block = resolved.settings.count_verification
+    if block is None:
+        raise ValueError("count_verification is not configured")
+    attest = block.use == "attest"
+    qualification = None
+    source_counter = None
+    if attest:
+        # Verified again at composition: the report may have changed since load (R-073).
+        from image_correction.count_qualification import CountQualificationError, verified_route
+        from image_correction.count_source_counter import source_counter_identity
+
+        try:
+            qualification = verified_route(resolved.settings, resolved.project_paths)
+            source_counter = source_counter_identity(resolved.settings)
+        except CountQualificationError as error:
+            raise ValueError(f"count_verified qualification is refused: {error}") from error
     return CandidateCoordinatorSettings(
         policy_mode=CandidatePolicyMode(correction.candidate_policy.mode),
-        ordered_service_ids=correction.candidate_policy.ordered_service_ids,
+        ordered_service_ids=correction.candidate_policy.route_chain,
         review_mode=CandidateReviewMode(correction.review.mode),
         max_concurrent_jobs=service.max_concurrent_jobs,
         max_queue_jobs=service.max_queue_jobs,
@@ -2025,13 +3054,28 @@ def candidate_settings_from_runtime(resolved: object) -> CandidateCoordinatorSet
         candidate_timeout_seconds=service.candidate_timeout_seconds,
         shutdown_timeout_seconds=service.cleanup_timeout_seconds,
         max_editor_logical_calls=cloud.max_editor_logical_calls,
-        max_safe_transport_attempts=cloud.max_safe_transport_attempts,
+        # Counted attempts of the paid editor transport: 1 + the Gemini editor's
+        # ``transport_retries``; routes without a counted retry mechanism only require >= 1.
+        max_safe_transport_attempts=(
+            1 + gemini_editor.transport_retries if gemini_editor is not None else 1
+        ),
         retry_ambiguous_outcomes=cloud.retry_ambiguous_outcomes,
-        max_edit_rounds=resolved.settings.execution.max_edit_rounds,
         gpu_ids=resolved.settings.execution.gpu_ids,
         max_gpu_workers=resolved.settings.execution.max_gpu_workers,
         allow_global_edit=resolved.settings.policy.allow_global_edit,
         automatic_global_pass=correction.review.automatic_global_pass,
+        automatic_count_pass="count_verified" if attest else None,
+        count_route=block.route,
+        editor_placed_count=block.enforcement.editor_placed_add,
+        # Safety-bound: no automatic ADD configured means no replan (decision 287a).
+        placement_fallback=(
+            "primary_only"
+            if correction.review.automatic_add is None
+            else correction.review.automatic_add.placement_fallback
+        ),
+        relative_count_method=relative_count_method(block),
+        count_qualification=qualification,
+        source_counter=source_counter,
     )
 
 
@@ -2051,7 +3095,7 @@ def candidate_routes_from_runtime(
     correction = resolved.settings.correction
     if correction is None:
         raise ValueError("correction runtime is not configured")
-    ordered = correction.candidate_policy.ordered_service_ids
+    ordered = correction.candidate_policy.route_chain
     if set(callbacks) != set(ordered):
         raise ValueError("candidate callbacks must cover exactly the configured routes")
     routes: list[CandidateRoute] = []
@@ -2094,6 +3138,8 @@ def candidate_routes_from_runtime(
                 execute=callback.execute,
                 cancel_and_cleanup=callback.cancel_and_cleanup,
                 supports_pixel_exact=callback.supports_pixel_exact,
+                mask_free=callback.mask_free,
+                editor_placed_only=resolved.settings.route_serves_editor_placed_only(service_id),
             )
         )
     return tuple(routes)
@@ -2108,6 +3154,12 @@ def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return values
 
 
+def _automatic_unsupported_reason(*, editor_placed: bool) -> str:
+    """The G34 reason of a chain no route can serve; the operator mint refuses the same."""
+
+    return EDITOR_PLACED_ROUTE_MASK_BOUND if editor_placed else CANDIDATE_ROUTE_UNSUPPORTED
+
+
 def _is_eligibility_refusal(result: CorrectionPipelineResult) -> bool:
     return (
         result.status is PipelineStatus.UNSUPPORTED
@@ -2115,6 +3167,58 @@ def _is_eligibility_refusal(result: CorrectionPipelineResult) -> bool:
         and result.editor_result is None
         and bool(result.reason_codes)
         and set(result.reason_codes) <= ROUTE_ELIGIBILITY_REFUSALS
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class _FinalCountPlan:
+    """The stored final-count obligations of one passing result (``_final_count_plan``)."""
+
+    decision_candidate_sha256: str
+    visual: VerificationReport
+    chained: bool
+    requirements: tuple[Any, ...]
+    evidence: Any
+    bindings: Mapping[str, CountBinding]
+    entities: tuple[str, ...]
+    texts: Mapping[str, str]
+    relatives: Mapping[str, str]
+    bound: Mapping[str, tuple[str, ...]]
+    references: Mapping[str, int | None]
+    removals: frozenset[str]
+    removal_texts: Mapping[str, str]
+
+
+def _whole_verified_chain(result: CorrectionPipelineResult) -> bool:
+    """Decision 303a: whether a chain's count may be read from its own visual report.
+
+    Only a batched chain qualifies, and only when that report is its final whole verification
+    against the original source S0, every whole entry passed, and every pass passed (a failed
+    pass only when the next round of its own pass re-edited it, 282c). A legacy multipass, a
+    pass-level result and a partial chain never qualify, so a pass verification never counts.
+    """
+
+    finals = result.multipass_final_verifications
+    visual = result.visual_report
+    if (
+        result.chained_support != "whole"
+        or not result.multipass_whole_verified
+        or not finals
+        or len(finals) != len(result.multipass)
+        or visual is None
+        or visual != finals[-1].visual_report
+        or visual.provenance.source_sha256 != result.replay_key.source_sha256
+        or any(
+            item.chained_support != "whole"
+            or item.status is not PipelineStatus.PASSED_AUTOMATED_CHECKS
+            for item in finals
+        )
+    ):
+        return False
+    return all(
+        item.chained_support == "pass"
+        and (item.status is PipelineStatus.PASSED_AUTOMATED_CHECKS or _re_edited(item, later))
+        for item, later in zip(result.multipass, (*result.multipass[1:], None), strict=True)
     )
 
 
@@ -2132,7 +3236,9 @@ def _is_reviewable(result: CorrectionPipelineResult) -> bool:
         and editor is not None
         and editor.candidate is not None
         and technical is not None
-        and technical.outcome is TechnicalOutcome.PASSED
+        # Decision 291a: an editor-placed candidate is clean except for its exterior, which
+        # no mask can prove; its result gate already decided how that limit ends.
+        and (technical.outcome is TechnicalOutcome.PASSED or is_editor_placed_shape(technical))
         and (result.status is not PipelineStatus.NOT_COMPLETED or _has_bound_raw_candidate(result))
     )
 
@@ -2157,9 +3263,18 @@ def _has_bound_raw_candidate(result: CorrectionPipelineResult) -> bool:
     delivered_sha256 = (
         candidate.descriptor.sha256 if composite is None else composite.provenance.final_sha256
     )
+    # Decision 301d: a chained pass composites onto the previous candidate, its compiled
+    # source; the chain validator binds that candidate back to the original source.
+    composite_source = (
+        result.replay_key.source_sha256
+        if result.chained_support is None
+        else None
+        if result.compiled_instruction is None
+        else result.compiled_instruction.images[0].descriptor.sha256
+    )
     if composite is not None and (
         composite.provenance.raw_candidate_sha256 != candidate.descriptor.sha256
-        or composite.provenance.source_sha256 != result.replay_key.source_sha256
+        or composite.provenance.source_sha256 != composite_source
         or composite.raw_technical_report.candidate_sha256 != candidate.descriptor.sha256
     ):
         return False
@@ -2175,11 +3290,97 @@ def _has_bound_raw_candidate(result: CorrectionPipelineResult) -> bool:
         and provenance.raw_candidate_sha256 == candidate.descriptor.sha256
         and provenance.raw_candidate_byte_count == len(candidate.data)
         and provenance.raw_candidate_retained
+        # A chained pass report compares with its pass source, so only a chain's whole
+        # verification against the original source binds a chained candidate.
         and technical.source_sha256 == result.replay_key.source_sha256
         and technical.candidate_sha256 == delivered_sha256
         and decision.candidate_retained_sha256 == delivered_sha256
         and decision.reason_codes == result.reason_codes
     )
+
+
+def _chain_support_pixels(result: CorrectionPipelineResult) -> int | None:
+    """The union support area of a chain's passes; None unless every pass is exact (301d)."""
+
+    final = None if result.composite is None else result.composite.final
+    masks: list[bytes] = []
+    for item in result.multipass:
+        composite = item.composite
+        if (
+            composite is None
+            or composite.provenance.outcome != "composited"
+            or composite.provenance.verification_schema != COMPOSITE_VERIFICATION_SCHEMA
+            or composite.provenance.outside_mismatch_pixels != 0
+            or composite.provenance.core_mismatch_pixels != 0
+            or composite.provenance.band_out_of_range_pixels != 0
+            or composite.provenance.editor_outside_preservation_claimed is not False
+        ):
+            return None
+        masks.append(composite.support_mask_png)
+    if final is None or not masks:
+        return None
+    size = final.descriptor.size
+    try:
+        return combine_masks(tuple(masks), width=size.width, height=size.height).area_pixels
+    except MaskValidationError:
+        return None
+
+
+def _stored_chain_origin(
+    summary: Mapping[str, object], provenance: CompositeProvenance
+) -> str | None:
+    """The original source digest when the stored chain links the composite back to it.
+
+    Decision 301d: each stored pass sends the previous pass's final as its source, starting
+    at the original source; the composite is the last pass's. None when a link differs.
+    """
+
+    replay = summary.get("replay_key")
+    entries = summary.get("multipass")
+    if not isinstance(replay, dict) or not isinstance(entries, list) or not entries:
+        return None
+    origin = replay.get("source_sha256")
+    previous: object = origin
+    source: object = None
+    for entry in entries:
+        if not isinstance(entry, dict) or entry.get("chained_support") != "pass":
+            return None
+        source = _stored_pass_source(entry)
+        if source is None or source != previous:
+            return None
+        previous = _stored_pass_final(entry)
+        if previous is None:
+            return None
+    if (
+        not isinstance(origin, str)
+        or source != provenance.source_sha256
+        or previous != provenance.final_sha256
+    ):
+        return None
+    return origin
+
+
+def _stored_pass_source(entry: Mapping[str, object]) -> str | None:
+    """The stored compiled source digest of one pass (the first compiled image)."""
+
+    inputs = entry.get("multipass_inputs")
+    first = inputs[0] if isinstance(inputs, list) and inputs else None
+    descriptor = first.get("descriptor") if isinstance(first, dict) else None
+    digest = descriptor.get("sha256") if isinstance(descriptor, dict) else None
+    return digest if isinstance(digest, str) else None
+
+
+def _stored_pass_final(entry: Mapping[str, object]) -> str | None:
+    """The stored delivered digest of one pass: its composite final, else its candidate."""
+
+    composite = entry.get("composite")
+    if composite is not None:
+        stored = composite.get("provenance") if isinstance(composite, dict) else None
+        digest = stored.get("final_sha256") if isinstance(stored, dict) else None
+    else:
+        candidate = entry.get("candidate")
+        digest = candidate.get("sha256") if isinstance(candidate, dict) else None
+    return digest if isinstance(digest, str) else None
 
 
 def _is_empty_mask_no_op(result: CorrectionPipelineResult) -> bool:
@@ -2225,11 +3426,24 @@ def verify_stored_composite(
     mask_id = composite.get("support_mask_artifact_id")
     if not isinstance(final_id, str) or not isinstance(mask_id, str):
         raise StoredCompositeError("stored composite artifacts are not linked")
+    artifacts = store.artifacts_for_job(record.job_id)
+    source_kind = CorrectionArtifactKind.SOURCE_IMAGE
+    if "chained_support" in summary:
+        # Decision 301d: a chained pass composited onto the previous pass's final, and the
+        # stored chain links it back to the job's one stored original source.
+        origin = _stored_chain_origin(summary, provenance)
+        originals = [
+            item
+            for item in artifacts
+            if item.kind is CorrectionArtifactKind.SOURCE_IMAGE and item.sha256 == origin
+        ]
+        if origin is None or len(originals) != 1:
+            raise StoredCompositeError("stored composite chain is not linked")
+        source_kind = CorrectionArtifactKind.COMPOSITE_CANDIDATE
     sources = [
         item
-        for item in store.artifacts_for_job(record.job_id)
-        if item.kind is CorrectionArtifactKind.SOURCE_IMAGE
-        and item.sha256 == provenance.source_sha256
+        for item in artifacts
+        if item.kind is source_kind and item.sha256 == provenance.source_sha256
     ]
     if len(sources) != 1:
         raise StoredCompositeError("stored composite source is not uniquely bound")
@@ -2265,13 +3479,16 @@ def _may_advance(result: CorrectionPipelineResult, route: CandidateRoute) -> boo
     if result.status is PipelineStatus.UNSUPPORTED:
         if result.terminal_stage is PipelineStage.SUPPORT:
             # Backstop for a route-fact refusal the pre-authorization skip could not
-            # decide: only an editor-free result of the durable pixel_exact mode.
-            return (
-                result.editor_result is None
-                and bool(result.reason_codes)
-                and set(result.reason_codes) <= ROUTE_ELIGIBILITY_REFUSALS
-                and result.effective_preservation_mode == "pixel_exact"
-                and not route.supports_pixel_exact
+            # decide: only an editor-free result whose refusal the route's own facts
+            # confirm (the durable pixel_exact mode, or a mask-bound editor-placed route).
+            codes = set(result.reason_codes)
+            return result.editor_result is None and (
+                (
+                    codes == {PIXEL_EXACT_UNSUPPORTED}
+                    and result.effective_preservation_mode == "pixel_exact"
+                    and not route.supports_pixel_exact
+                )
+                or (codes == {EDITOR_PLACED_ROUTE_MASK_BOUND} and not route.mask_free)
             )
         return (
             result.terminal_stage is PipelineStage.PREFLIGHT
@@ -2315,12 +3532,25 @@ def _may_advance(result: CorrectionPipelineResult, route: CandidateRoute) -> boo
     )
 
 
+def _summary_bytes(summary: Mapping[str, object]) -> bytes:
+    """The canonical stored encoding of a candidate summary (the hash-bound final report)."""
+
+    return json.dumps(
+        summary,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    ).encode("utf-8")
+
+
 def _result_summary(
     result: CorrectionPipelineResult,
     *,
     composite_artifact_id: str | None,
     support_mask_artifact_id: str | None = None,
     reviewed_support_mask_artifact_id: str | None = None,
+    nested: bool = False,
 ) -> dict[str, object]:
     editor = result.editor_result
     candidate = None if editor is None else editor.candidate
@@ -2420,13 +3650,30 @@ def _result_summary(
         )
     if result.multipass:
         summary["multipass"] = [
-            _result_summary(item, composite_artifact_id=None) for item in result.multipass
+            _result_summary(item, composite_artifact_id=None, nested=True)
+            for item in result.multipass
         ]
         summary["multipass_final_verifications"] = [
-            _result_summary(item, composite_artifact_id=None)
+            _result_summary(item, composite_artifact_id=None, nested=True)
             for item in result.multipass_final_verifications
         ]
         summary["multipass_whole_verified"] = result.multipass_whole_verified
+    if result.chained_support is not None:
+        # Decision 301d: present only for a batched chain, so earlier summaries keep shape.
+        summary["chained_support"] = result.chained_support
+    if result.edit_rounds:
+        # Decision 282c: every same-editor round, the full first round first.
+        summary["edit_rounds"] = [
+            _result_summary(item, composite_artifact_id=None, nested=True)
+            for item in result.edit_rounds
+        ]
+    timings = () if nested else attempt_stage_timings(result)
+    if timings:
+        # Decision 305.1: the attempt's stage calls once each, scoped; observations for the
+        # method comparison report, never a gate input. Present only when timed.
+        summary["stage_timings"] = [
+            {"scope": scope, **item.model_dump(mode="json")} for scope, item in timings
+        ]
     if result.multipass_verification_reference_inputs:
         summary["multipass_verification_reference_inputs"] = [
             item.model_dump(mode="json") for item in result.multipass_verification_reference_inputs
@@ -2453,7 +3700,9 @@ __all__ = [
     "CANDIDATE_REVIEW_ROUTE_MISMATCH",
     "COMPOSITE_EMPTY_MASK_JOB_REASON",
     "COMPOSITE_EVIDENCE_UNBOUND",
+    "FINAL_COUNT_VERIFIER_ATTESTED",
     "PLACEMENT_FINAL_COUNT_REQUIRED",
+    "PLACEMENT_REPLAN_REQUIRED",
     "RELATION_ATTESTATION_INVALID",
     "RELATION_ATTESTATION_REQUIRED",
     "RELATION_ATTESTATION_UNEXPECTED",

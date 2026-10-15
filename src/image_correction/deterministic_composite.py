@@ -18,7 +18,7 @@ import warnings
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Any, Literal, Self
+from typing import Any, Literal, NamedTuple, Self
 
 import PIL
 from PIL import Image, ImageChops, ImageFilter, PngImagePlugin
@@ -43,9 +43,20 @@ MAX_MASK_DILATION_PX = 64
 # Bounded validation limits for a route's longest sent side (R2 WP12-A2 decision 35).
 MIN_ROUTE_RESOLUTION = 64
 MAX_ROUTE_RESOLUTION = 8_192
-# Resampling filters (R2 WP12-A2 decision 35; Pillow 12.3.0, N039): the candidate is
-# restored with bicubic, never Lanczos; masks use nearest so they stay binary.
-RESTORE_RESAMPLE: Literal["bicubic"] = "bicubic"
+# Resampling filters (R2 WP12-A2 decision 35; Pillow 12.3.0, N039). The route's
+# ``restore_resample`` (R3-EXPLICIT-CONFIG, decision 314) names the filter that restores a
+# downscaled candidate: the allowlist is the Pillow ``Resampling`` members that interpolate
+# without a mode-specific caveat (protocol-bound names); profiles state ``bicubic``, the
+# decision 35 value. The downscale of the sent source stays bicubic because the sent-source
+# digest binds it; masks use nearest so they stay binary.
+RestoreResample = Literal["bilinear", "bicubic", "lanczos"]
+# Protocol-bound: the sent-source digest binds the downscale filter (decision 35).
+SENT_SOURCE_RESAMPLE: RestoreResample = "bicubic"
+RESTORE_RESAMPLE_FILTERS: dict[str, Image.Resampling] = {
+    "bilinear": Image.Resampling.BILINEAR,
+    "bicubic": Image.Resampling.BICUBIC,
+    "lanczos": Image.Resampling.LANCZOS,
+}
 # EXIF orientation tag (protocol-bound, EXIF 2.32 table 4).
 _EXIF_ORIENTATION_TAG = 0x0112
 # Only these decoded modes map to RGBA8 without an interpretation choice (safety-bound).
@@ -97,6 +108,9 @@ class PreservationStrategy:
     max_final_bytes: int | None
     max_image_pixels: int | None
     candidate_color_metadata: CandidateColorMetadata | None
+    # R3-EXPLICIT-CONFIG: the filter that restores a downscaled candidate; null for
+    # ``native_only``, required for ``deterministic_composite`` (no source default).
+    restore_resample: RestoreResample | None
     # R2 WP12-A2 decision 30: square (chessboard) dilation of the reviewed support mask
     # for both the editor mask and the composite; the band is edit-permitted only here.
     mask_dilation_px: int = 0
@@ -126,6 +140,7 @@ class PreservationStrategy:
             if (
                 any(value is not None for value in values)
                 or self.candidate_color_metadata is not None
+                or self.restore_resample is not None
                 or self.mask_dilation_px
                 or self.max_resolution is not None
             ):
@@ -135,6 +150,8 @@ class PreservationStrategy:
             raise ValueError("deterministic composite requires every integer setting")
         if not isinstance(self.candidate_color_metadata, CandidateColorMetadata):
             raise ValueError("deterministic composite requires a candidate colour declaration")
+        if self.restore_resample not in RESTORE_RESAMPLE_FILTERS:
+            raise ValueError("deterministic composite requires a restore resample filter")
         assert self.inner_feather_px is not None
         assert self.png_compress_level is not None
         assert self.max_final_bytes is not None
@@ -158,6 +175,7 @@ NATIVE_ONLY_PRESERVATION = PreservationStrategy(
     max_final_bytes=None,
     max_image_pixels=None,
     candidate_color_metadata=None,
+    restore_resample=None,
 )
 
 
@@ -221,9 +239,31 @@ COMPOSITE_PRECALL_REFUSALS = frozenset(
 # R-182): the coordinator skips such a route, the operator never authorizes it and the
 # ``_may_advance`` backstop admits the same codes only for a result without editor output.
 PIXEL_EXACT_UNSUPPORTED = "pixel_exact_unsupported"
+# Decision 289a: an editor-placed ADD has no box, so a route that sends a mask cannot run it.
+EDITOR_PLACED_ROUTE_MASK_BOUND = "editor_placed_route_mask_bound"
+# Decision 300: a capacity-one Images Edit route (the managed FLUX global projection) is
+# admitted only for an editor-placed ADD job; every other job skips it with this code.
+CAPACITY_ONE_ROUTE_EDITOR_PLACED_ONLY = "capacity_one_route_editor_placed_only"
 # Protocol-bound terminal reason of a chain no configured route can serve.
 CANDIDATE_ROUTE_UNSUPPORTED = "candidate_route_unsupported"
-ROUTE_ELIGIBILITY_REFUSALS = frozenset({PIXEL_EXACT_UNSUPPORTED})
+ROUTE_ELIGIBILITY_REFUSALS = frozenset(
+    {
+        PIXEL_EXACT_UNSUPPORTED,
+        EDITOR_PLACED_ROUTE_MASK_BOUND,
+        CAPACITY_ONE_ROUTE_EDITOR_PLACED_ONLY,
+    }
+)
+
+
+class RouteFacts(NamedTuple):
+    """Route facts eligibility reads: configured strategy, qualified capability."""
+
+    strategy: PreservationStrategyName
+    supports_pixel_exact: bool
+    # The qualified capability's mask transport is NONE (the route sends no mask).
+    mask_free: bool
+    # The configured binding is a capacity-one Images Edit route (decision 300).
+    editor_placed_only: bool
 
 
 def route_ineligibility(
@@ -232,6 +272,9 @@ def route_ineligibility(
     supports_pixel_exact: bool,
     preservation_mode: str | None,
     global_edit: bool,
+    editor_placed: bool,
+    mask_free: bool,
+    editor_placed_only: bool,
 ) -> str | None:
     """Return the refusal code that makes a route unable to serve a job, else ``None``.
 
@@ -240,8 +283,21 @@ def route_ineligibility(
     ``pixel_exact`` that means a certified native backend, or a composite route on a
     local edit (a composite cannot make a global edit exact). ``None`` for the mode means
     the fact is unknown, which this function cannot decide (the backstop then applies).
+    An editor-placed plan (289a) runs only on a mask-free route, and a capacity-one route
+    (decision 300) serves only an editor-placed plan: per job, never per profile, so a
+    remove, replace, attribute, count or reviewed job skips it for the next route in the
+    order and is never serialized behind it. This is the only route eligibility predicate:
+    the operator mint, the coordinator skip, the coordinator's authorization check and the
+    support preflight all call it, so they cannot disagree on the facts they pass. The
+    support preflight holds no route binding and passes ``editor_placed_only=False``: the
+    capacity-one rule is decided by the other three callers and by the route executor's
+    own plan check (MASKFREE N1).
     """
 
+    if editor_placed and not mask_free:
+        return EDITOR_PLACED_ROUTE_MASK_BOUND
+    if editor_placed_only and not editor_placed:
+        return CAPACITY_ONE_ROUTE_EDITOR_PLACED_ONLY
     if preservation_mode is None or preservation_mode == "semantic":
         return None
     if preservation_mode != "pixel_exact":
@@ -254,22 +310,26 @@ def route_ineligibility(
 
 
 def first_eligible_route_index(
-    routes: Sequence[tuple[PreservationStrategyName, bool]],
+    routes: Sequence[RouteFacts],
     *,
     start: int,
     preservation_mode: str | None,
     global_edit: bool,
+    editor_placed: bool,
 ) -> int | None:
     """Index of the first eligible route at or after ``start`` (coordinator and operator)."""
 
     for index in range(start, len(routes)):
-        strategy, supports_pixel_exact = routes[index]
+        facts = routes[index]
         if (
             route_ineligibility(
-                strategy=strategy,
-                supports_pixel_exact=supports_pixel_exact,
+                strategy=facts.strategy,
+                supports_pixel_exact=facts.supports_pixel_exact,
                 preservation_mode=preservation_mode,
                 global_edit=global_edit,
+                editor_placed=editor_placed,
+                mask_free=facts.mask_free,
+                editor_placed_only=facts.editor_placed_only,
             )
             is None
         ):
@@ -635,11 +695,12 @@ def sent_geometry(
     return sent[0], sent[1]
 
 
-def resize_rgb(image: Image.Image, size: tuple[int, int]) -> Image.Image:
-    """Bicubic resize of opaque pixels; alpha is dropped so no premultiplication runs."""
+def resize_rgb(image: Image.Image, size: tuple[int, int], resample: RestoreResample) -> Image.Image:
+    """Resize opaque pixels with the named filter; alpha is dropped so no
+    premultiplication runs."""
 
     rgb = image.convert("RGB") if image.mode != "RGB" else image
-    return rgb.resize(size, Image.Resampling.BICUBIC)
+    return rgb.resize(size, RESTORE_RESAMPLE_FILTERS[resample])
 
 
 def resize_mask(mask: Image.Image, size: tuple[int, int]) -> Image.Image:
@@ -666,7 +727,7 @@ def downscaled_png(image: CanonicalImage, size: tuple[int, int], compress_level:
     source bytes from the reviewed source and binds the raw candidate to them.
     """
 
-    resized = resize_rgb(image.rgba, size)
+    resized = resize_rgb(image.rgba, size, SENT_SOURCE_RESAMPLE)
     if image.decoded_mode == "RGBA":
         resized = resized.convert("RGBA")
     return encode_color_png(resized, image.color, compress_level)
@@ -678,6 +739,7 @@ def _restored_candidate(
     resize: CompositeResize | None,
     max_resolution: int | None,
     compress_level: int,
+    restore_resample: RestoreResample | None,
 ) -> tuple[CanonicalImage, str | None]:
     """Return the candidate on the source canvas, resized back when it was downscaled.
 
@@ -703,7 +765,9 @@ def _restored_candidate(
         raise CompositeRefusalError(CompositeCode.VERIFICATION_FAILED)
     if candidate.size != expected:
         raise CompositeRefusalError(CompositeCode.CANDIDATE_CANVAS_MISMATCH)
-    restored = resize_rgb(candidate.rgba, source.size).convert("RGBA")
+    if restore_resample is None:
+        raise CompositeRefusalError(CompositeCode.VERIFICATION_FAILED)
+    restored = resize_rgb(candidate.rgba, source.size, restore_resample).convert("RGBA")
     digest = hashlib.sha256(struct.pack(">II", *restored.size) + restored.tobytes()).hexdigest()
     return (
         CanonicalImage(rgba=restored, decoded_mode=candidate.decoded_mode, color=candidate.color),
@@ -858,7 +922,7 @@ class CompositeProvenance(BaseModel):
     size_multiple: StrictInt | None = Field(default=None, ge=1)
     sent_source_sha256: Sha256Digest | None = None
     restored_candidate_sha256: Sha256Digest | None = None
-    restore_resample: Literal["bicubic"] | None = None
+    restore_resample: RestoreResample | None = None
     inner_feather_px: StrictInt = Field(ge=0, le=MAX_INNER_FEATHER_PX)
     png_compress_level: StrictInt = Field(ge=0, le=MAX_PNG_COMPRESS_LEVEL)
     support_pixels: StrictInt = Field(ge=0)
@@ -1099,6 +1163,7 @@ def deterministic_composite(
         inputs.resize,
         strategy.max_resolution,
         strategy.png_compress_level,
+        strategy.restore_resample,
     )
     interpretation = candidate_color_interpretation(source.color, candidate.color)
     if interpretation is None:
@@ -1168,7 +1233,7 @@ def deterministic_composite(
         size_multiple=None if resize is None else resize.size_multiple,
         sent_source_sha256=None if resize is None else resize.sent_source_sha256,
         restored_candidate_sha256=restored_sha256,
-        restore_resample=None if resize is None else RESTORE_RESAMPLE,
+        restore_resample=None if resize is None else strategy.restore_resample,
         inner_feather_px=strategy.inner_feather_px,
         png_compress_level=strategy.png_compress_level,
         support_pixels=measurements.support_pixels,
@@ -1246,7 +1311,12 @@ def verify_composite_outcome(
         inputs.raw_candidate_bytes, max_image_pixels=max_image_pixels, role="candidate"
     )
     candidate, restored_sha256 = _restored_candidate(
-        raw_candidate, source, resize, provenance.max_resolution, provenance.png_compress_level
+        raw_candidate,
+        source,
+        resize,
+        provenance.max_resolution,
+        provenance.png_compress_level,
+        provenance.restore_resample,
     )
     final = canonical_rgba8(outcome.final_png, max_image_pixels=max_image_pixels, role="final")
     interpretation = candidate_color_interpretation(source.color, candidate.color)
@@ -1294,7 +1364,8 @@ __all__ = [
     "MAX_ROUTE_RESOLUTION",
     "MIN_ROUTE_RESOLUTION",
     "NATIVE_ONLY_PRESERVATION",
-    "RESTORE_RESAMPLE",
+    "RESTORE_RESAMPLE_FILTERS",
+    "SENT_SOURCE_RESAMPLE",
     "CandidateColorInterpretation",
     "CandidateColorMetadata",
     "CanonicalImage",
@@ -1309,6 +1380,7 @@ __all__ = [
     "CompositeResize",
     "PreservationStrategy",
     "PreservationStrategyName",
+    "RestoreResample",
     "SupportMask",
     "band_weights",
     "candidate_color_interpretation",

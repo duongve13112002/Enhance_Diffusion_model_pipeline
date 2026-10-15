@@ -125,7 +125,7 @@ Configuration keys (proposal; every key declared in the profile, no hidden sourc
 | `api_key_file` | direct child of `.secrets` | `.secrets/claude.api-key` | name only; owner `("provider","claude")` |
 | `base_url` | `null` or HTTPS origin without credentials/query | `null` | always passed explicitly (protocol-bound literal `https://api.anthropic.com` when null) |
 | `request_timeout_seconds` | float (0,600] | profile | passed as SDK `timeout`; also bounded by planner work deadline |
-| `sdk_max_retries` | `Literal[0]` | `0` | SDK default is 2, which would add hidden billed attempts |
+| `sdk_max_retries` | int >= 0 (decision 321(2)) | `0` | SDK default is 2, which would add hidden billed attempts; the ledger reserves 1 + retries calls and worst cases per call |
 | `max_attempts_per_call` | int 1..3 | `1` | >1 only after 429 with `retry-after`, ledger `retryable` (Q-open 2) |
 | `max_output_tokens` | int 1..snapshot `max_tokens` | profile | must leave room for thinking |
 | `thinking_mode` | `default / adaptive / disabled / enabled` checked against snapshot `thinking.types` | `adaptive` | `enabled` needs `thinking_budget_tokens` (>=1024, < max) |
@@ -138,7 +138,7 @@ Configuration keys (proposal; every key declared in the profile, no hidden sourc
 | `prompt_cache` | `off / system` | `off` | usage fields recorded either way |
 | `capability_snapshot_path` + `_sha256` | project-contained file, paired | profile | pattern of `gemini_*_evidence_path/sha256` (`config.py:2989-2993`) |
 | `ledger.path`, `ledger.busy_timeout_ms` | as Gemini | `./.tmp/claude-call-ledger.sqlite3` | own file, never the Gemini ledger |
-| `ledger.max_successful_calls` | int 1..60 (safety-bound ceiling, user rule) | profile | global across roles |
+| `ledger.max_successful_calls` | required int at least 1 (profile value, no source ceiling; decisions 312c, 315; committed 60) | profile | global across roles |
 | `ledger.role_limits.{role}` | ints, sum may exceed global; each <= global | profile | |
 | `ledger.max_api_errors` | int | profile | stops a failing loop |
 | `roles.{planner_fallback,audit,verification,enhancement,comparison,draft_rater}.enabled` | bool, per role | all `false` | like `VlmDiagnosticStageProviders` (`config.py:3486-3512`) |

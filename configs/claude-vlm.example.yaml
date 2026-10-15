@@ -18,6 +18,33 @@ model_setup: null
 loopback_test_security: null
 # Explicit SAM 3 binding (SAM-declare); same values as vlm-llamacpp.example.yaml.
 segmentation:
+  # R-255: declared explicitly (formerly a source default).
+  backend: transformers_sam3
+  deployment_mode: managed_local
+  base_url: http://127.0.0.1:8090/v1
+  allow_remote_endpoint: false
+  service_api_key_file: null
+  artifact_repository: facebook/sam3
+  artifact_revision: 3c879f39826c281e95690f02c7821c4de09afae7
+  artifact_manifest_path: ./configs/artifacts/sam3-facebook-3c879f39826c281e95690f02c7821c4de09afae7.json
+  model_snapshot_path: ./models/sam3/facebook-sam3-3c879f39826c281e95690f02c7821c4de09afae7
+  device: cuda
+  dtype: bfloat16
+  attention_backend: sdpa
+  instance_threshold: 0.5
+  mask_threshold: 0.5
+  reuse_vision_features: true
+  max_queries_per_request: 16
+  max_query_bytes: 4096
+  gpu_ids: [0]
+  gpu_count: 1
+  max_gpu_workers: 1
+  max_cpu_workers: 1
+  worker_shutdown_seconds: 2.0
+  worker_kill_seconds: 2.0
+  worker_max_frame_bytes: 134217728
+  worker_max_response_bytes: 134217728
+  worker_cpu_threads: 1
   allow_tf32: false
   # Default loopback HTTP endpoint; no custom CA trust.
   tls_ca_bundle_file: null
@@ -54,11 +81,18 @@ segmentation:
   max_concurrent_requests: 2
   batch_window_milliseconds: 10
   request_deadline_seconds: 120.0
+  resource_residency: unload_when_idle
+  idle_grace_seconds: 0
+  allow_warm_pool: false
+  warm_pool: null
 placement_planning: null
 vlm_diagnostic: null
 claude:
   enabled: false
   model_id: claude-haiku-5-5
+  # Decision 316(3): the approved Claude identities; client, escalation and count models
+  # must each be one of these and have a USD price row.
+  approved_model_ids: [claude-haiku-5-5]
   api_key_file: ./.secrets/claude.api-key
   base_url: null
   request_timeout_seconds: 120.0
@@ -66,7 +100,8 @@ claude:
   max_attempts_per_call: 1
   max_response_bytes: 1048576
   max_prompt_bytes: 294912
-  max_output_tokens: 4096
+  # Planner replies with thinking can exceed 4096 (decision 294); thinking counts toward it.
+  max_output_tokens: 8192
   thinking_mode: adaptive
   thinking_budget_tokens: null
   thinking_display: omitted
@@ -88,6 +123,8 @@ claude:
     busy_timeout_ms: 5000
     max_successful_calls: 60
     max_api_errors: 20
+    # Rolling window (seconds) of the per-day escalation counts: 86400 = 24 h.
+    escalation_window_seconds: 86400
     role_limits:
       planner: 60
       audit: 60
@@ -95,6 +132,8 @@ claude:
   roles:
     planner_primary:
       enabled: false
+      # 0 or 1 repair call of a Claude primary planner; 1 needs enabled: true.
+      repair_attempts: 0
     planner_fallback:
       enabled: false
     audit:
@@ -102,6 +141,64 @@ claude:
     verification:
       enabled: false
   evidence_directory: ./runs/claude-provider/evidence
+  # Decision 236 escalation; see configs/overlays/claude-escalation.example.yaml.
+  # Decision 296a: this local example replaces dev.yaml on the 8 GB host and shares
+  # its ledger, so it carries the same share of 15 of the per-key 25 per rolling 24 h.
+  escalation:
+    enabled: false
+    model_id: claude-haiku-5-5
+    roles:
+      planner:
+        enabled: false
+      prompt_enhancement:
+        enabled: false
+      verification:
+        enabled: false
+      # R-256 primary Claude count route (label primary_count_route); on exactly when
+      # count_verification uses claude.
+      count:
+        enabled: false
+      audit:
+        enabled: false
+    triggers:
+      per_request:
+        enabled: false
+        # 0 or 1 strict Claude repair after an untrusted escalated reply (R-246, decision 296b).
+        repair_attempts: 0
+      failure_rate_window:
+        enabled: false
+        window_jobs: 10
+        failure_threshold: 0.5
+        cooldown_jobs: 10
+    budget:
+      max_calls_per_job: 3
+      # Per-key rolling 24 h ceiling (decision 312c); this host share below must not exceed it.
+      max_calls_per_key_per_day: 25
+      max_calls_per_day: 15
+      max_api_errors: 20
+      # Decision 297c: monthly USD guard. Credit and pacing are per ledger (per host).
+      usd:
+        time_zone: Asia/Ho_Chi_Minh
+        pacing: even_daily
+        monthly_credit_usd:
+          '2026-10': 100.0
+        prices_usd_per_mtok:
+          claude-haiku-5-5:
+            standard:
+              input: 0.1
+              cache_write_5m: 0.125
+              cache_write_1h: 0.2
+              cache_read: 0.01
+              output: 0.5
+            long_prompt:
+              over_prompt_tokens: 100000
+              input: 0.5
+              cache_write_5m: 0.625
+              cache_write_1h: 1.0
+              cache_read: 0.05
+              output: 2.5
+            us_inference_multiplier: 1.1
+    disagreement_directory: ./runs/claude-provider/escalation-disagreements
 
 retrieval:
   backend: local_semantic_index
@@ -130,3 +227,19 @@ retrieval:
 policy:
   preservation_mode: semantic
   allow_global_edit: false
+  allow_partial_result: false
+# R-255: execution topology declared explicitly (formerly a source default).
+execution:
+  strategy: dynamic_queue
+  gpu_ids: [0]
+  gpu_count: 1
+  max_gpu_workers: 1
+  max_concurrent_requests: 1
+  max_edit_rounds: 1
+  max_extra_vlm_calls: 1
+  resource_residency: unload_when_idle
+  idle_grace_seconds: 0
+  allow_warm_pool: false
+  warm_pool: null
+  gpu_sharing: null
+  save_artifacts: true

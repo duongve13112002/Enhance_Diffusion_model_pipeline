@@ -1,0 +1,18 @@
+{
+  "schema": "method-comparison-spec/1",
+  "latency_target_seconds": 40.0,
+  "target_percentile": 95,
+  "small_n_threshold": 20,
+  "runs": [
+    {
+      "run_directory": "runs/r3-e2e-h200/method-b-warm",
+      "state": "warm",
+      "labels": "runs/r3-e2e-h200/method-b-warm-labels.json"
+    },
+    {
+      "run_directory": "runs/r3-e2e-h200/method-a-warm",
+      "state": "warm",
+      "labels": null
+    }
+  ]
+}

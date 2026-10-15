@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import copy
 import gc
-import os
 import pickle
 import subprocess
 import sys
@@ -42,6 +41,7 @@ from image_correction.support_assembly import (
     SupportAssemblyRequest,
     assemble_correction_pipeline_input,
 )
+from tests.support.source_root import source_environment, source_root
 from tests.unit.auto_reference_doubles import NOW
 from tests.unit.test_auto_reference_execution import Stored, _prepare, _resolved, _support
 from tests.unit.test_auto_reference_revocation import revoke
@@ -52,11 +52,7 @@ from tests.unit.test_support_assembly import SamExecutor, _approved, _mask
 
 @pytest.fixture(autouse=True)
 def assert_source_origin() -> None:
-    assert (
-        Path(image_correction.__file__)
-        .resolve()
-        .is_relative_to(Path(os.environ["PYTHONPATH"]).resolve())
-    )
+    assert Path(image_correction.__file__).resolve().is_relative_to(source_root())
 
 
 def prepared_at(root: Path) -> tuple[Any, Any, Any]:
@@ -216,13 +212,17 @@ else:
     raise AssertionError('reconstruction dispatched')
 """
     result = subprocess.run(
-        [str(Path(sys.executable).resolve()), "-B", "-c", program],
+        # Unresolved: on Linux the venv interpreter is a symlink, and resolving it starts the
+        # base interpreter without the venv's site-packages.
+        [sys.executable, "-B", "-c", program],
+        env=source_environment(),
         capture_output=True,
         text=True,
         timeout=30,
         check=False,
     )
-    assert result.returncode == 0, result.stderr
+    # CI prints one line per failure (--tb=line); put the exception line first.
+    assert result.returncode == 0, " | ".join(reversed(result.stderr.strip().splitlines()[-4:]))
     assert result.stdout.strip() == "refused without live registry"
 
 

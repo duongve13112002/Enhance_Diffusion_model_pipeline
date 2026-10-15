@@ -5,6 +5,33 @@
 # the all-zero digest fails closed until then.
 schema_version: "0.5"
 segmentation:
+  # R-255: declared explicitly (formerly a source default).
+  backend: transformers_sam3
+  deployment_mode: managed_local
+  base_url: http://127.0.0.1:8090/v1
+  allow_remote_endpoint: false
+  service_api_key_file: null
+  artifact_repository: facebook/sam3
+  artifact_revision: 3c879f39826c281e95690f02c7821c4de09afae7
+  artifact_manifest_path: ./configs/artifacts/sam3-facebook-3c879f39826c281e95690f02c7821c4de09afae7.json
+  model_snapshot_path: ./models/sam3/facebook-sam3-3c879f39826c281e95690f02c7821c4de09afae7
+  device: cuda
+  dtype: bfloat16
+  attention_backend: sdpa
+  instance_threshold: 0.5
+  mask_threshold: 0.5
+  reuse_vision_features: true
+  max_queries_per_request: 16
+  max_query_bytes: 4096
+  gpu_ids: [0]
+  gpu_count: 1
+  max_gpu_workers: 1
+  max_cpu_workers: 1
+  worker_shutdown_seconds: 2.0
+  worker_kill_seconds: 2.0
+  worker_max_frame_bytes: 134217728
+  worker_max_response_bytes: 134217728
+  worker_cpu_threads: 1
   allow_tf32: false
   # Default loopback HTTP endpoint; no custom CA trust.
   tls_ca_bundle_file: null
@@ -41,6 +68,10 @@ segmentation:
   max_concurrent_requests: 2
   batch_window_milliseconds: 10
   request_deadline_seconds: 120.0
+  resource_residency: unload_when_idle
+  idle_grace_seconds: 0
+  allow_warm_pool: false
+  warm_pool: null
 profile: qwen_image_2_1_example
 verification:
   provider_id: qwen
@@ -88,8 +119,8 @@ vision:
   thinking: false
   thinking_budget_tokens: null
   structured_output: json_schema
-  context_size: 16384
-  max_output_tokens: 4096
+  context_size: 28672
+  max_output_tokens: 8192
   sampling_temperature: 0.0
   sampling_top_p: 0.95
   sampling_top_k: 40
@@ -162,12 +193,19 @@ requirement_planner:
   gemini_call_ledger_path: ./.tmp/gemini-call-ledger.sqlite3
   gemini_ledger_busy_timeout_ms: 5000
   gemini_planner_logical_call_limit: 6
+  gemini_reference_evidence_logical_call_limit: 6
+  max_attempts: 4
+  chain:
+    - member: local_vlm
+      attempts: 2
   gemini_fallback:
     enabled: false
     model: gemini-3.1-flash-lite
+    repair_attempts: 0
     transport_retries: 0
     sampling_temperature: null
     response_format_mode: provider_json_schema
+    max_output_tokens: 8192
 editor:
   openai_images: null
   # R2 WP12-A2: per-route Images Edit bindings (none in this profile).
@@ -307,6 +345,7 @@ editor:
     reference_overflow_mode: strict
     max_total_reference_pixels: 1048576
     max_pixels_per_reference: null
+    flux_reference_ceiling: null
     max_output_bytes: 16777216
     max_prompt_characters: 16384
     max_queue_depth: 16
@@ -326,6 +365,7 @@ editor:
     resource_residency: unload_when_idle
     idle_grace_seconds: 0
     allow_warm_pool: false
+    warm_pool: null
     gpu_sharing:
       mode: host_lease
       lease_directory: ./.tmp/gpu-leases
@@ -385,6 +425,7 @@ placement_planning: null
 policy:
   preservation_mode: semantic
   allow_global_edit: false
+  allow_partial_result: false
 
 # D3 safetensors examples: merge ONE override below into editor.local.
 # Supply a separately reviewed ArtifactManifest and matching .artifact-manifest.json
@@ -484,11 +525,28 @@ policy:
 #   max_prompt_tokens: 2048
 
 
+# R-256 (R3-COUNT-ROUTES): the count verifier route; see
+# configs/services/correction.example.yaml. No correction section, so no relative count
+# arises here (method unverified, no source counter).
+count_verification:
+  route: vlm
+  use: qualify_only
+  qualification:
+    set_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+    min_cases: 60
+    max_false_attestations: 1
+    confidence: 0.95
+  enforcement:
+    generation: qualified_route
+    editor_placed_add: qualified_route
+  relative_count:
+    method: unverified
+
 # R3 GEN-CONFIG: the generator registry replaces the root generation block (N078 3.4).
 # A request names one generator id or takes default_generator; an unknown or disabled id is
-# refused and never rerouted. n.default is the images per request; n.max is this machine's
-# limit (provisional until the R-216 measurement); per-call max_n inside each client stays
-# the worker batch limit that only splits a larger n into calls. Committed profiles keep the
+# refused and never rerouted. n.default is the images per request; there is no product
+# maximum (decision 278). Per-call max_n inside each client is the worker batch limit that
+# splits a larger n into calls, queued per generators.<id>.batch (decisions 281a, 282a). Committed profiles keep the
 # pipeline and every generator off until a live qualification.
 generation_pipeline:
   enabled: false
@@ -496,7 +554,41 @@ generation_pipeline:
   default_generator: qwen-image-2.1
   n:
     default: 2
-    max: 4
+  # GEN-PIPELINE (R-165, R-219): job and stage deadlines in seconds (the stage times must fit in
+  # job_seconds; a manual selection wait is outside the job, see acceptance), the durable job store
+  # (project-contained; idempotency and byte retention TTLs), concurrent admission, and how each
+  # generator family names its reference images.
+  deadlines:
+    job_seconds: 3600
+    planning_seconds: 120
+    retrieval_seconds: 120
+    enhancement_seconds: 360
+    generation_seconds: 1800
+    verification_seconds: 900
+  store:
+    sqlite_driver: pysqlite3
+    sqlite_minimum_version: 3.51.3
+    sqlite_accepted_risk: null
+    database_path: ./data/generation/jobs.sqlite3
+    artifact_root: ./runs/generation
+    busy_timeout_ms: 5000
+    idempotency_ttl_seconds: 86400
+    retention_seconds: 604800
+    max_recovery_jobs: 1000
+    interruption_policy: fail
+    max_resumes_per_job: 2
+  admission:
+    max_concurrent_jobs: 4
+    max_queue_jobs: 16
+    max_concurrent_heavy_stages: 4
+    generator_busy_retries: 2
+    generator_busy_backoff_seconds: 5.0
+    max_prompt_characters: 8192
+    default_allow_cloud: false
+  roster_style:
+    flux2: image_n
+    qwen_image: qwen_angle
+    gemini: image_n
   generators:
     qwen-image-2.1:
       kind: openai_images
@@ -566,6 +658,23 @@ generation_pipeline:
           max_reference_bytes: 16777216
           max_reference_pixels: 16777216
           max_total_pixels: 167772160
+      # Decisions 281a, 282a: client.request.max_n is the per-call batch and the rest of n is
+      # queued, parallel_calls calls in flight (at most client.max_concurrent_requests).
+      # Provisional until scripts/generation_batch_measure.py records a measurement: then
+      # status measured, its measurement_sha256, the record's measured_binding_sha256 and
+      # seconds_per_call (only a measured time may refuse a request as
+      # generation_deadline_infeasible).
+      batch:
+        status: provisional
+        measurement_sha256: null
+        measured_binding_sha256: null
+        parallel_calls: 1
+        seconds_per_call: null
+      # R-245: the generator's own tokenizer measures the prompt budget (no byte estimate).
+      prompt_budget:
+        rule: qwen_image21_raw
+        tokenizer_path: ./models/editors/qwen-image-2.1/official/processor
+        tokenizer_manifest_sha256: c6abd8954c582b2ac3bbb893c71dc37fbd8d9686dc5eed675d14ffe6b763e949
   retrieval:
     mode: "off"
     max_keywords: 4
@@ -574,7 +683,22 @@ generation_pipeline:
     keyword_source: original
     enhanced_keyword_budget_calls: 0
     pre_check: "off"
+    max_keyword_characters: 128
+    keyword_scripts:
+      [latin, han, cyrillic, greek, arabic, hebrew, devanagari, bengali, tamil, thai,
+      malayalam, telugu, gujarati, kannada, georgian, ethiopic, khmer, sinhala, lao, myanmar,
+      armenian, gurmukhi]
     knowledge: null
+    # R3-REF-VERIFY (R-250): the configured VLM checks each retrieved reference against the
+    # original request and drops a conflicting or off-concept one (not a cap); a check that
+    # cannot complete sends no reference and caps the job. Applies while retrieval is auto.
+    reference_verification:
+      mode: "on"  # on | off (quote both)
+      vlm_stage: verification  # verification | audit: the VLM stage connection used
+      timeout_seconds: 120  # counted with the stage deadlines against job_seconds
+      max_references_per_call: 2  # n * image_max_tokens + stage output must fit one slot
+      max_image_pixels: 16777216  # per reference; above it the check is unavailable
+      max_image_bytes: 16777216  # per reference; at most vision.max_image_bytes
   enhancement:
     mode: "off"  # off | caller_supplied | vlm | caller_or_vlm (R-188, R-231); quote off
     verify_caller_supplied: false  # one ledger call on a caller prompt; needs caller_supplied or caller_or_vlm
@@ -584,6 +708,15 @@ generation_pipeline:
       qwen_image: PROMPT_ENHANCER_GEN_QWEN_IMAGE_V01
       gemini: PROMPT_ENHANCER_GEN_GEMINI_V01
     max_reference_images: 4  # references the enhancer role sees; must fit the role's per-slot context
+  # GEN-SELECT-ACCEPT (R-221, R-222): candidate selection and acceptance. The DINO identity
+  # metric is report-only and never changes a verdict; dino: null records not_configured.
+  acceptance:
+    identity_metric: report  # off | report (gate is refused until a calibrated threshold exists)
+    selection: automatic  # automatic | manual (manual: deadline_default after the wait)
+    selection_deadline_seconds: 3600  # manual waits this long, then the top-ranked candidate is taken
+    dino: null  # null, or the DINO client block (see configs/dev.yaml for its fields)
+    max_identity_references_per_call: 4
+    max_identity_extra_calls: 1
 
 retrieval:
   backend: local_semantic_index
@@ -637,5 +770,28 @@ vlm:
     calls_per_request: 1
     verification_calls_per_request: 1
     call_timeout_seconds: 30.0
-    timeout_seconds: 60.0
-    max_output_tokens: 2048
+    # Static budget: managed startup (vision.startup_timeout_seconds, GPU wait included) +
+    # (calls + verification calls) * call_timeout_seconds + deadline_margin_seconds, and it plus
+    # requirement_planner.cleanup_timeout_seconds must fit generation_pipeline.deadlines.
+    # enhancement_seconds. 180 + 2 * 30 + 30 = 270 <= 300; 300 + 25 <= the stage deadline.
+    timeout_seconds: 300.0
+    deadline_margin_seconds: 30.0
+    max_output_tokens: 8192
+# R-255: execution topology declared explicitly (formerly a source default).
+execution:
+  strategy: dynamic_queue
+  gpu_ids: [0]
+  gpu_count: 1
+  max_gpu_workers: 1
+  max_concurrent_requests: 1
+  max_edit_rounds: 1
+  max_extra_vlm_calls: 1
+  resource_residency: unload_when_idle
+  idle_grace_seconds: 0
+  allow_warm_pool: false
+  warm_pool: null
+  gpu_sharing: null
+  save_artifacts: true
+gemini:
+  approved_models:
+    - gemini-3.1-flash-lite

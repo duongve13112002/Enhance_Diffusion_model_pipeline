@@ -19,6 +19,7 @@ from pydantic import InstanceOf
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, validate_json_bounded
 
 from .audit_plan import (
+    PLURAL_SELECTIONS,
     AuditPlan,
     EditOperationKind,
     Recommendation,
@@ -30,10 +31,12 @@ from .audit_plan import (
 )
 from .auto_reference_access import AutomaticReferenceEvidence
 from .auto_reference_evidence import AutoReferenceOverlay
-from .config import RELATION_ENVELOPE_FRACTION_CEILING, SupportPreviewSettings
+from .automatic_review import AUTOMATIC_REVIEWER_ID
+from .config import SupportPreviewSettings
 from .contracts import CorrectionPolicy, ImageSize
 from .correction_jobs import AutoReferenceUse
 from .correction_pipeline import CorrectionPipelineInput, SupportStatus
+from .count_source import CountSourceRecord
 from .deterministic_composite import PreservationStrategy, route_ineligibility
 from .editor_contracts import (
     CanvasMode,
@@ -78,6 +81,7 @@ from .reference_prompt_compiler import reference_subject
 from .references import EDITOR_INPUT_ROLES, BindingDecision, ReferenceBinding
 from .sam3_contracts import (
     NormalizedBox,
+    SamCandidate,
     SamProvenance,
     SamQuery,
     SamRequest,
@@ -152,9 +156,9 @@ class ReferenceImageEvidence:
             raise ValueError("reference image evidence must contain bytes")
 
 
-def _owned_approval[ApprovalT: (PluralCandidateApproval, RelationEnvelopeApproval)](
-    item: object, kind: type[ApprovalT], message: str
-) -> ApprovalT:
+def _owned_approval[
+    ApprovalT: (PluralCandidateApproval, RelationEnvelopeApproval, CountSourceRecord)
+](item: object, kind: type[ApprovalT], message: str) -> ApprovalT:
     """Return an evidence-owned, strictly revalidated snapshot of one approval.
 
     ``model_copy(update=...)`` and ``model_construct`` build the exact class without
@@ -204,8 +208,26 @@ class SupportAssemblyEvidence:
     preview_sha256: str | None = None
     # N055 v4 relation certificates; empty keeps every earlier meaning unchanged.
     relation_envelopes: tuple[RelationEnvelopeApproval, ...] = ()
+    # Decision 304 method B: the automatic grant's SAM source counts of relative COUNT
+    # requirements, one per requirement; empty keeps the stored bytes unchanged.
+    count_sources: tuple[CountSourceRecord, ...] = ()
 
     def __post_init__(self) -> None:
+        if type(self.count_sources) is not tuple:
+            raise ValueError("count source records are invalid")
+        sources = tuple(
+            _owned_approval(item, CountSourceRecord, "count source records are invalid")
+            for item in self.count_sources
+        )
+        object.__setattr__(self, "count_sources", sources)
+        if len({item.requirement_id for item in sources}) != len(sources):
+            raise ValueError("count source records must name each requirement once")
+        if sources and (
+            self.reviewed_by != AUTOMATIC_REVIEWER_ID
+            or any(item.source_sha256 != self.source_sha256 for item in sources)
+        ):
+            # A person's evidence never carries a count record; each binds this source.
+            raise ValueError("count source records are invalid")
         accepted = dict(self.accepted_candidates)
         images = dict(self.reference_images)
         if type(self.relation_envelopes) is not tuple:
@@ -590,7 +612,13 @@ def _assemble_support(
             width=source.descriptor.size.width,
             height=source.descriptor.size.height,
         )
-        diagnostic_support_mask_png = diagnostic_support.png
+        # Decision 289a: an editor-placed region is a full-canvas stand-in, never support
+        # evidence; without a diagnostic mask the leakage check stays unverifiable.
+        diagnostic_support_mask_png = (
+            None
+            if any(region.kind is RegionKind.EDITOR_PLACED for region in plan.regions)
+            else diagnostic_support.png
+        )
     except ValueError:
         return _pipeline_input(
             request,
@@ -687,7 +715,7 @@ def _preflight(
     if relation_problem is not None:
         return relation_problem
     if (
-        any(item.selection is RegionSelection.ALL for item in plan.regions)
+        any(item.selection in PLURAL_SELECTIONS for item in plan.regions)
         and evidence.preview_artifact_id is None
     ):
         return _SupportFailure(SupportStatus.NEEDS_REVIEW, "sam_frozen_preview_missing")
@@ -697,21 +725,41 @@ def _preflight(
         MaskTransport.VISUAL_HINT,
     }:
         return _SupportFailure(SupportStatus.UNSUPPORTED, "mask_transport_unavailable")
+    if any(item.selection is RegionSelection.COUNT for item in plan.regions):
+        # F2, safety-bound: only a hard mask keeps the kept instances out of the edit; a
+        # mask-free or hint route would remove an unapproved instance or none, and a
+        # dilation band could reach a kept instance beside a removed one.
+        if capabilities.mask_transport is not MaskTransport.NATIVE_MASK:
+            return _SupportFailure(SupportStatus.UNSUPPORTED, "count_removal_mask_unsupported")
+        if strategy.mask_dilation_px:
+            return _SupportFailure(SupportStatus.UNSUPPORTED, "count_removal_dilation_forbidden")
+        # Decision 302b: the removal is one plan edit and may share its editor request with
+        # other edits (an overlapping region included); the pass and whole verifications
+        # check the count and every kept instance, so no mixed-plan refusal applies here.
     placement_ids = {item.id for item in plan.regions if item.kind is RegionKind.PLACEMENT}
     global_ids = {item.id for item in plan.regions if item.kind is RegionKind.GLOBAL}
+    editor_ids = {item.id for item in plan.regions if item.kind is RegionKind.EDITOR_PLACED}
     # The shared eligibility rule (coordinator skip, operator authorization and this
     # refusal can never disagree): a composite delivers exact outside pixels only for a
     # local edit; a global edit keeps the raw candidate, which only a certified native
-    # backend could make exact.
+    # backend could make exact. Decision 289a: with no box there is no mask to send, so
+    # a mask-bound route would edit an unapproved area or none; only a route that sends
+    # no mask may place content (``editor_placed_route_mask_bound``).
     ineligible = route_ineligibility(
         strategy=strategy.name,
         supports_pixel_exact=capabilities.supports_pixel_exact,
         preservation_mode=request.policy.preservation_mode,
         global_edit=bool(global_ids),
+        editor_placed=bool(editor_ids),
+        mask_free=capabilities.mask_transport is MaskTransport.NONE,
+        # The capacity-one, editor-placed-only fact (decision 300) is a route binding, not
+        # a capability (Gemini also advertises capacity one); the coordinator, the
+        # operator mint and the route executor that hold the binding enforce it.
+        editor_placed_only=False,
     )
     if ineligible is not None:
         return _SupportFailure(SupportStatus.UNSUPPORTED, ineligible)
-    if placement_ids != evidence.approved_placement_region_ids:
+    if placement_ids | editor_ids != evidence.approved_placement_region_ids:
         return _SupportFailure(SupportStatus.NEEDS_REVIEW, "placement_evidence_missing")
     if global_ids:
         from image_correction.global_edits import approved_global_regions
@@ -737,7 +785,24 @@ def _preflight(
     content = plan_content(plan_edit_facts(plan))
     if content == "forbidden":
         return _SupportFailure(SupportStatus.UNSUPPORTED, "placement_not_permitted")
-    if content == "introduces" or (
+    if editor_ids:
+        # Decision 289a: the registry-resolved editor-placed authority is the only one;
+        # it binds no box, capability or seed because the editor places the content.
+        from .placement_authority import (
+            RegistryResolvedEditorPlacement,
+            editor_placement_authorizes_plan,
+        )
+
+        if not editor_placement_authorizes_plan(placement_authority, plan, request.policy):
+            return _SupportFailure(SupportStatus.UNSUPPORTED, "placement_not_permitted")
+        assert isinstance(placement_authority, RegistryResolvedEditorPlacement)
+        if (
+            placement_authority.job_id != request.job_id
+            or placement_authority.config_sha256 != provenance.config_sha256
+            or placement_authority.region_ids != evidence.approved_placement_region_ids
+        ):
+            return _SupportFailure(SupportStatus.NEEDS_REVIEW, "placement_authority_stale")
+    elif content == "introduces" or (
         placement_ids and request.policy.placement_approval != "approved_scope"
     ):
         from .placement_authority import RegistryResolvedPlacement, placement_authorizes_plan
@@ -772,6 +837,54 @@ def _preflight(
         has_selector = region.selector_box_xyxy_norm is not None
         if (region.selection is RegionSelection.ROI) != has_selector:
             return _SupportFailure(SupportStatus.NEEDS_REVIEW, "region_selection_undefined")
+    return None
+
+
+def _count_selection_problem(
+    request: SupportAssemblyRequest,
+    region_id: str,
+    candidates: tuple[SamCandidate, ...],
+    *,
+    width: int,
+    height: int,
+) -> _SupportFailure | None:
+    """F2: re-derive the bound counted removal from the plan and the frozen SAM response.
+
+    The task (trigger, k, labels, request digest) and the binding (mask and union digests)
+    are recomputed here, so an approval minted for another plan,
+    request, SAM set or selection never edits.
+    """
+
+    from .count_removal import CountRemovalError, bind_selection, removal_task
+
+    assert request.evidence is not None
+    approval = request.evidence.plural_candidates[region_id].count_selection
+    assert approval is not None
+    try:
+        task = removal_task(
+            request.reviewed_plan.plan, region_id, candidates, width=width, height=height
+        )
+        if task.request_sha256 != approval.request_sha256:
+            return _SupportFailure(SupportStatus.NEEDS_REVIEW, "count_selection_request_mismatch")
+        binding = bind_selection(
+            task,
+            approval.selected_candidate_ids,
+            candidates,
+            width=width,
+            height=height,
+            selection_evidence_sha256=approval.selection_evidence_sha256,
+        )
+    except CountRemovalError as error:
+        return _SupportFailure(SupportStatus.NEEDS_REVIEW, error.code)
+    if (binding.requirement_id, binding.selection_count) != (
+        approval.requirement_id,
+        approval.selection_count,
+    ):
+        return _SupportFailure(SupportStatus.NEEDS_REVIEW, "count_selection_requirement_mismatch")
+    if binding.selected_mask_sha256s != approval.selected_mask_sha256s:
+        return _SupportFailure(SupportStatus.NEEDS_REVIEW, "count_selection_mask_mismatch")
+    if binding.union_mask_sha256 != approval.union_mask_sha256:
+        return _SupportFailure(SupportStatus.NEEDS_REVIEW, "count_selection_union_mismatch")
     return None
 
 
@@ -810,7 +923,7 @@ def _resolve_regions(
     }
     if set(request.evidence.accepted_candidates) != expected_candidate_regions:
         return _SupportFailure(SupportStatus.NEEDS_REVIEW, "candidate_approval_incomplete")
-    plural_regions = {item.id for item in existing if item.selection is RegionSelection.ALL}
+    plural_regions = {item.id for item in existing if item.selection in PLURAL_SELECTIONS}
     preview_bound = request.evidence.preview_artifact_id is not None
     if set(request.evidence.plural_candidates) != (plural_regions if preview_bound else set()):
         return _SupportFailure(SupportStatus.NEEDS_REVIEW, "plural_candidate_approval_incomplete")
@@ -868,6 +981,7 @@ def _resolve_regions(
         if request.deadline_monotonic is not None and monotonic() >= request.deadline_monotonic:
             return _SupportFailure(SupportStatus.NEEDS_REVIEW, "support_deadline_expired")
         result_by_id = {item.query_id: item for item in response.results}
+        count_sets: dict[str, tuple[SamCandidate, ...]] = {}
         for region in existing:
             result = result_by_id[region.id]
             plural_approval = request.evidence.plural_candidates.get(region.id)
@@ -896,7 +1010,7 @@ def _resolve_regions(
             if result.status == "resource_limited":
                 return _SupportFailure(SupportStatus.UNSUPPORTED, "sam_resource_limited")
             if result.status == "review_required" and (
-                not preview_bound or region.selection is RegionSelection.ALL
+                not preview_bound or region.selection in PLURAL_SELECTIONS
             ):
                 return _SupportFailure(SupportStatus.NEEDS_REVIEW, "sam_review_required")
             candidates: list[MaskCandidate] = []
@@ -925,8 +1039,28 @@ def _resolve_regions(
                 candidates.append(
                     MaskCandidate(candidate.candidate_id, mask_bytes, trusted=trusted)
                 )
+            if (region.selection is RegionSelection.COUNT) != (
+                plural_approval is not None and plural_approval.count_selection is not None
+            ):
+                # F2: a count region needs its bound selection; no other region carries one.
+                return _SupportFailure(
+                    SupportStatus.NEEDS_REVIEW, "count_selection_approval_mismatch"
+                )
+            if region.selection is RegionSelection.COUNT:
+                count_problem = _count_selection_problem(
+                    request, region.id, result.candidates, width=size.width, height=size.height
+                )
+                if count_problem is not None:
+                    return count_problem
+                assert plural_approval is not None and plural_approval.count_selection is not None
+                # Only the k approved masks are unioned; the kept instances stay unedited.
+                chosen = set(plural_approval.count_selection.selected_candidate_ids)
+                candidates = [item for item in candidates if item.candidate_id in chosen]
+                count_sets[region.id] = tuple(
+                    item for item in result.candidates if item.candidate_id in chosen
+                )
             selection: Literal["one", "all"] = (
-                "all" if region.selection is RegionSelection.ALL else "one"
+                "all" if region.selection in PLURAL_SELECTIONS else "one"
             )
             if selection == "all" and len(candidates) > 1 and plural_approval is None:
                 # The audit wire does not carry a source-bound plural authorization.
@@ -988,6 +1122,24 @@ def _resolve_regions(
                         )
             except ValueError:
                 return _SupportFailure(SupportStatus.NEEDS_REVIEW, "sam_candidate_invalid")
+        if len(count_sets) > 1:
+            # R3-COUNT-SAME-TARGET, re-checked here so a minted pair that breaks it never
+            # edits: no physical instance is selected by two removals (decision 306b: one
+            # removal's selection may still touch another's kept instance).
+            from .count_removal import CountRemovalError, check_removals_distinct
+
+            settings = request.support_preview_settings
+            if settings is None:
+                return _SupportFailure(SupportStatus.NEEDS_REVIEW, "support_preview_unconfigured")
+            try:
+                check_removals_distinct(
+                    count_sets,
+                    width=size.width,
+                    height=size.height,
+                    min_overlap=settings.same_instance_min_overlap,
+                )
+            except CountRemovalError as error:
+                return _SupportFailure(SupportStatus.NEEDS_REVIEW, error.code)
 
     resolved: dict[str, ValidatedMask] = {}
 
@@ -1048,6 +1200,9 @@ def _resolve_regions(
                         "review_required", None, "placement", "insufficient_host_contact"
                     )
         else:
+            # GLOBAL, or EDITOR_PLACED (289a): the editor may touch the whole canvas, so
+            # outside-support preservation is unverifiable downstream, never a vacuous pass.
+            assert region.kind in {RegionKind.GLOBAL, RegionKind.EDITOR_PLACED}
             result = build_edit_support(
                 CandidateMaskSelection("review_required", None, (), "no_candidates"),
                 width=size.width,
@@ -1099,7 +1254,7 @@ def _relation_preflight(
         return _SupportFailure(SupportStatus.NEEDS_REVIEW, "support_preview_unconfigured")
     if settings.relation_envelope_mode != "reviewed_hull":
         return _SupportFailure(SupportStatus.UNSUPPORTED, "relation_envelope_mode_disabled")
-    if not 0 < settings.max_envelope_fraction <= RELATION_ENVELOPE_FRACTION_CEILING:
+    if not 0 < settings.max_envelope_fraction <= settings.relation_envelope_fraction_ceiling:
         # Settings validation already refuses this; an unvalidated copy cannot widen it.
         return _SupportFailure(SupportStatus.UNSUPPORTED, "relation_envelope_cap_exceeded")
     if len(approvals) > _MAX_RELATION_GROUPS:
@@ -1398,7 +1553,9 @@ def _sam_work_item(
     queries: list[SamQuery] = []
     for region in regions:
         retrieval: dict[str, int] = {}
-        if region.selection is RegionSelection.ALL and request.support_preview_settings is not None:
+        # F2: a ``count`` region retrieves every instance like ``all``; the approval narrows it.
+        plural = region.selection in PLURAL_SELECTIONS
+        if plural and request.support_preview_settings is not None:
             # Protocol-bound response ceiling; one extra detection proves cap overflow.
             # At the ceiling the SAM parser's review_required flag proves truncation.
             retrieval["max_candidates"] = min(
@@ -1416,7 +1573,7 @@ def _sam_work_item(
                 text=region.sam_text,
                 boxes=boxes,
                 box_labels=(1,) if boxes else (),
-                selection="all" if region.selection is RegionSelection.ALL else "one",
+                selection="all" if plural else "one",
                 **retrieval,
             )
         )
@@ -1492,9 +1649,7 @@ def _reference_bindings(
     capabilities = request.capabilities
     if capabilities.reference_support is ReferenceSupport.NONE:
         return _SupportFailure(SupportStatus.UNSUPPORTED, "references_unsupported")
-    if len(ordered_assets) > min(
-        capabilities.max_reference_images, request.policy.max_reference_images
-    ):
+    if len(ordered_assets) > request.policy.reference_budget(capabilities.max_reference_images):
         return _SupportFailure(SupportStatus.UNSUPPORTED, "reference_limit_exceeded")
     bindings_by_asset: dict[str, list[ReferenceBinding]] = {}
     for binding in request.evidence.reference_bindings:
@@ -1652,6 +1807,7 @@ def _edit_request(
                 RegionKind.HOST_SUBREGION: RegionSupportKind.HOST_SUBREGION,
                 RegionKind.PLACEMENT: RegionSupportKind.PLACEMENT,
                 RegionKind.GLOBAL: RegionSupportKind.GLOBAL,
+                RegionKind.EDITOR_PLACED: RegionSupportKind.EDITOR_PLACED,
             }[region.kind],
             requirement_ids=tuple(
                 dict.fromkeys(

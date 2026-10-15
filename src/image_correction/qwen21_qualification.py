@@ -52,6 +52,7 @@ from pydantic import (
 )
 
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded, validate_json_bounded
+from image_correction.language_tables import language_data_binding_bytes
 
 from .concurrency import (
     ConcurrencySnapshot,
@@ -344,6 +345,7 @@ HTTP_IMPLEMENTATION_FILES = (
     "openai_transport_safety.py",
     "outbound_tls.py",
     "private_flux_evaluation.py",
+    "process_memory.py",
     "qwen21_capacity_one.py",
     "qwen21_component_mapping.py",
     "prompt_enhancement.py",
@@ -364,6 +366,29 @@ HTTP_IMPLEMENTATION_FILES = (
     # excluded. Only other CLI commands, services and route types stay unhashed.
     "audit_plan.py",
     "audit_service.py",
+    # R3-AUTO-ADD: the automatic ADD selection record and its offline review page.
+    "automatic_add_review_page.py",
+    "add_counts.py",
+    # R3-COUNT-FIX: the verifier count observation and comparison.
+    "count_claims.py",
+    "count_numerals.py",
+    "language_tables.py",
+    "count_observation.py",
+    # R3-COUNT-REMOVE: the automatic REMOVE-k selection task and binding (decision 295 F2).
+    "count_removal.py",
+    # R3-METHOD-METRICS: the relative COUNT SAM source count and cross-check (decision 304).
+    "count_source.py",
+    # R3-COUNT-VERIFIER-QUAL: the count_verified qualification gate and its latency rank.
+    "count_qualification.py",
+    # R3-COUNT-ROUTES: the claude and sam count routes and their per-job reading.
+    "claude_count_route.py",
+    "count_route_reading.py",
+    "sam_count_route.py",
+    "count_source_counter.py",
+    "process_origin.py",
+    "method_comparison.py",
+    "verifier_switch.py",
+    "automatic_placement.py",
     # R3-AUTO-MODE: the automatic-mode gate allowlist, ranking and disposition record.
     "automatic_review.py",
     # R3-A3: correction-side automatic reference retrieval.
@@ -376,12 +401,18 @@ HTTP_IMPLEMENTATION_FILES = (
     "auto_reference_execution.py",
     "auto_reference_keywords.py",
     "auto_reference_negation.py",
+    "auto_reference_negation_judge.py",
     "auto_reference_safety.py",
     "auto_reference_stage.py",
     "auto_reference_synthesis.py",
     "auto_references.py",
     "reference_multipass.py",
     "reference_pass_execution.py",
+    "edit_rounds.py",
+    # R3-EDIT-BATCHING: the per-request edit partition (decision 301d).
+    "edit_batching.py",
+    # R3-ADD-EDITOR-PLACED: the editor-placed exterior judgement.
+    "editor_placed_exterior.py",
     "commit_identity.py",
     "correction_api.py",
     "correction_gate.py",
@@ -391,6 +422,7 @@ HTTP_IMPLEMENTATION_FILES = (
     "evaluation_replay.py",
     "gemini_call_ledger.py",
     "gemini_flash_lite_planner.py",
+    "gemini_models.py",
     "gemini_requirement_provider.py",
     "generation_registry.py",
     "immutables.py",
@@ -421,9 +453,13 @@ HTTP_IMPLEMENTATION_FILES = (
     "sam3_client.py",
     "support_assembly.py",
     "support_preview.py",
+    # R3-PRES-REPORT: exterior-preservation metric and calibration manifest.
+    "preservation_calibration.py",
+    "preservation_metric.py",
     "technical_verifier.py",
     "structural_verification.py",
     "verification_contracts.py",
+    "verification_merge.py",
     "visual_composition.py",
     "visual_verifier.py",
     "vlm_evidence.py",
@@ -453,6 +489,7 @@ HTTP_IMPLEMENTATION_FILES = (
     "knowledge_server.py",
     "knowledge_service_identity.py",
     "knowledge_store.py",
+    "knowledge_text_projection.py",
     "sqlite_driver.py",
     "knowledge_unicode.py",
     "llama_build.py",
@@ -476,10 +513,12 @@ HTTP_IMPLEMENTATION_FILES = (
     "claude_call_ledger.py",
     "claude_capabilities.py",
     "claude_client.py",
+    "claude_escalation.py",
     "claude_requirement_provider.py",
     "claude_runtime.py",
     "claude_schema.py",
     "claude_settings.py",
+    "claude_usd_budget.py",
     "claude_visual_transport.py",
 )
 # Requirement and instruction text bound of the editor contract (protocol-bound).
@@ -3146,6 +3185,7 @@ def _files_sha256(names: Sequence[str]) -> str:
     for name in names:
         digest.update(name.encode("ascii") + b"\0")
         digest.update(Path(__file__).with_name(name).read_bytes() + b"\0")
+    digest.update(language_data_binding_bytes(names))
     return digest.hexdigest()
 
 

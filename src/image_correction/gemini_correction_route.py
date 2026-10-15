@@ -20,11 +20,15 @@ from image_correction.config import (
     ResolvedRuntimeSettings,
     placement_host_contact_fraction,
 )
+from image_correction.contracts import (
+    require_supported_cloud_logical_calls,
+)
 from image_correction.correction_composition import (
     CorrectionEditorRoute,
     ReviewedCorrectionComposer,
     TechnicalVerificationProfile,
     adapt_external_sam_executor,
+    optional_check_policy_from,
 )
 from image_correction.correction_pipeline import (
     CorrectionPipelineResult,
@@ -32,7 +36,9 @@ from image_correction.correction_pipeline import (
     route_size_multiple,
 )
 from image_correction.correction_runtime import DurableCorrectionRuntime
+from image_correction.count_source_counter import editor_count_source_references
 from image_correction.edit_compiler import CompiledEditorInstruction
+from image_correction.edit_rounds import run_edit_rounds
 from image_correction.editor_contracts import (
     EditorCapabilities,
     EditorResult,
@@ -40,6 +46,7 @@ from image_correction.editor_contracts import (
     EditRequest,
     MaskTransport,
 )
+from image_correction.editor_placed_exterior import editor_placed_verification
 from image_correction.gemini_editor import (
     GeminiEditorAdapter,
     gemini_adapter_settings_from_runtime,
@@ -256,6 +263,10 @@ class GeminiCorrectionRouteExecutor:
         dispatch_cancel_requested = context.dispatch_cancel_requested
         if dispatch_cancel_requested is None:
             raise GeminiCorrectionRouteError("Gemini synchronous cancellation admission missing")
+        try:
+            require_supported_cloud_logical_calls("Gemini cloud editor", context.max_logical_calls)
+        except ValueError as exc:
+            raise GeminiCorrectionRouteError(str(exc)) from exc
         authorization = self._registry.for_job_route(context.job_id, self._service_id)
         execution = self._resolved.settings.execution
         if (
@@ -264,8 +275,7 @@ class GeminiCorrectionRouteExecutor:
             or authorization.authorization_id != context.authorization_id
             or authorization.capability_id != context.capability_id
             or context.capability_id != self._capabilities.capability_id
-            or context.max_logical_calls != 1
-            or context.max_safe_transport_attempts != 1
+            or context.max_safe_transport_attempts != 1 + self._gemini_settings.transport_retries
             or context.retry_ambiguous_outcomes
             or context.gpu_ids != execution.gpu_ids
             or context.max_gpu_workers != execution.max_gpu_workers
@@ -289,12 +299,17 @@ class GeminiCorrectionRouteExecutor:
         try:
             sam = self._sam_client_factory()
             owned.own_cleanup(sam.close)
+            runtime_settings = self._resolved.settings
             visual = visual_pipeline_verifier_from_settings(
                 self._resolved,
                 context=authorization.visual_context,
                 reviewed_plan=authorization.support_request.reviewed_plan,
                 authority=self._registry.resolve_authority(authorization),
                 allow_cloud=authorization.support_request.policy.allow_cloud,
+                escalation_job_id=context.job_id,
+                count_source_references=editor_count_source_references(
+                    runtime_settings, authorization.support_request
+                ),
             )
             owned.own_cleanup(visual.close)
             pass_source: bytes | None = None
@@ -444,12 +459,19 @@ class GeminiCorrectionRouteExecutor:
                         source_geometry=self._source_geometry,
                         # R3-A1: Gemini's interleaved captions and final text.
                         compiler=compile_gemini_instruction,
+                        # Decision 289a: a soft-guide route is mask-bound, never editor-placed.
+                        editor_placed=editor_placed_verification(
+                            self._resolved.settings, visual.complete_inline
+                        )
+                        if self._capabilities.mask_transport is MaskTransport.NONE
+                        else None,
                     )
                     if capabilities == self._capabilities
                     else None
                 ),
                 sam_executor=adapt_external_sam_executor(sam.segment),
                 min_host_contact_fraction=placement_host_contact_fraction(self._resolved.settings),
+                optional_policy=optional_check_policy_from(self._resolved.settings),
             )
             support = replace(
                 authorization.support_request,
@@ -519,7 +541,7 @@ class GeminiCorrectionRouteExecutor:
                     }
                 )
                 work = work.model_copy(update={"edit_request": request})
-            return finalize_auto_reference_result(
+            first = finalize_auto_reference_result(
                 binding.runner(work),
                 auto_references,
                 registry=self._registry,
@@ -529,6 +551,20 @@ class GeminiCorrectionRouteExecutor:
                 judge=None if auto_references is None else visual.complete_inline,
                 owner_run_id=f"{context.job_id}.auto-reference-identity",
                 deadline_monotonic=context.deadline_monotonic,
+            )
+            # Decision 282c: same-editor rounds re-edit only the failed edits.
+            return run_edit_rounds(
+                first=first,
+                first_binding=binding,
+                auto_references=auto_references,
+                composer=composer,
+                registry=self._registry,
+                authorization=authorization,
+                resolved=self._resolved,
+                support=support,
+                deadline_monotonic=context.deadline_monotonic,
+                cancelled=lambda: owned.cancelled.is_set() or context.cancel_requested(),
+                select_transport_source=select_pass_source,
             )
         finally:
             try:

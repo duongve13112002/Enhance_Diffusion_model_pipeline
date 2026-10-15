@@ -1,0 +1,82 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
+<title>Count review $set_id</title>
+<style>
+body{font-family:system-ui,sans-serif;margin:1rem auto;max-width:1200px;padding:0 1rem;color:#111}
+.case{border:1px solid #bbb;border-radius:6px;margin:1rem 0;padding:.75rem}
+.case h3{margin:0 0 .5rem}.pair{display:flex;gap:1rem;flex-wrap:wrap}
+.side{flex:1 1 480px}.side img{width:100%;height:auto;border:1px solid #888}
+.entity{font-size:1.4rem;font-weight:600}.muted{color:#555;font-size:.9rem}
+input[type=number]{width:6rem;font-size:1.2rem}label{display:block;margin:.4rem 0}
+#bar{position:sticky;top:0;background:#fff;border-bottom:1px solid #888;padding:.5rem 0}
+button{font-size:1rem;padding:.4rem .8rem}.warn{color:#a40000}
+</style></head><body>
+<div id="bar"><strong>Count review $set_id</strong> <span id="progress"></span> <button id="export">Export CSV</button>
+<div class="muted">Count what you SEE. Never copy a number from the prompt; use 0 when nothing is there. Counts stay in this browser until you export.</div></div>
+$cases
+$edit
+<script id="data" type="application/json">$data</script>
+<script>
+const DATA = JSON.parse(document.getElementById('data').textContent);
+const STORE = 'count-review:' + DATA.set_id;
+let state = {};
+try { state = JSON.parse(localStorage.getItem(STORE) || '{}'); } catch (e) { state = {}; }
+state.counts = state.counts || {}; state.unusable = state.unusable || {}; state.confirmed = state.confirmed || {};
+for (const [sha, count] of Object.entries(DATA.carried)) { if (!(sha in state.counts)) state.counts[sha] = String(count); }
+function save() { try { localStorage.setItem(STORE, JSON.stringify(state)); } catch (e) {} }
+function csvField(value) { const text = String(value); return /[",\r\n]/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text; }
+function csvText(columns, rows) {
+  const lines = [columns.join(',')];
+  for (const row of rows) lines.push(columns.map(c => csvField(row[c] === undefined ? '' : row[c])).join(','));
+  return '\ufeff' + lines.join('\r\n') + '\r\n';
+}
+function download(name, text) {
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(new Blob([text], {type: 'text/csv;charset=utf-8'}));
+  link.download = name; document.body.appendChild(link); link.click(); link.remove();
+}
+function valid(text) { return /^[0-9]{1,3}$$/.test(text || ''); }
+function refresh() {
+  let filled = 0, bad = 0, flagged = 0;
+  for (const image of DATA.images) {
+    if (state.unusable[image.sha256]) flagged++;
+    else if (valid(state.counts[image.sha256])) filled++;
+    else if ((state.counts[image.sha256] || '') !== '') bad++;
+  }
+  document.getElementById('progress').textContent =
+    filled + ' of ' + DATA.images.length + ' images counted, ' + flagged + ' marked unusable' + (bad ? ', ' + bad + ' invalid' : '');
+  for (const box of document.querySelectorAll('[data-sha]')) {
+    if (box.type === 'checkbox') box.checked = !!state.unusable[box.dataset.sha];
+    else box.value = state.counts[box.dataset.sha] || '';
+  }
+  for (const box of document.querySelectorAll('[data-confirm]')) box.checked = !!state.confirmed[box.dataset.confirm];
+}
+document.addEventListener('input', event => {
+  const box = event.target;
+  if (box.dataset.sha) {
+    if (box.type === 'checkbox') state.unusable[box.dataset.sha] = box.checked;
+    else state.counts[box.dataset.sha] = box.value.trim();
+  } else if (box.dataset.confirm) state.confirmed[box.dataset.confirm] = box.checked;
+  save(); refresh();
+});
+document.getElementById('export').addEventListener('click', () => {
+  const byId = {}; for (const image of DATA.images) byId[image.id] = image;
+  const rows = DATA.cases.map(item => {
+    const source = byId[item.source], candidate = byId[item.candidate];
+    const flagged = [source, candidate].filter(i => state.unusable[i.sha256]).map(i => i.id);
+    return Object.assign({}, item.row, {
+      source_count: state.unusable[source.sha256] ? '' : (state.counts[source.sha256] || ''),
+      candidate_count: state.unusable[candidate.sha256] ? '' : (state.counts[candidate.sha256] || ''),
+      source_sha256: source.sha256, candidate_sha256: candidate.sha256, unusable_images: flagged.join(';')});
+  });
+  const missing = rows.filter(r => (r.source_count === '' || r.candidate_count === '') && r.unusable_images === '').length;
+  if (missing && !confirm(missing + ' case(s) still have an empty count; build-set will refuse them. Export anyway?')) return;
+  download('count-review-filled.csv', csvText(DATA.columns, rows));
+});
+const exportEdit = document.getElementById('export-edit');
+if (exportEdit) exportEdit.addEventListener('click', () => {
+  const rows = DATA.edit.map(item => ({case_id: item.case_id, source_image: item.file, source_sha256: item.sha256,
+    stated_start_count: item.stated === null ? '' : item.stated, confirmed: state.confirmed[item.case_id] ? 'yes' : 'no'}));
+  download('edit-sources-confirmed.csv', csvText(DATA.edit_columns, rows));
+});
+refresh();
+</script></body></html>

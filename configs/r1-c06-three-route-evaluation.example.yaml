@@ -62,8 +62,8 @@ vision:
   thinking: false
   thinking_budget_tokens: null
   structured_output: json_schema
-  context_size: 16384
-  max_output_tokens: 4096
+  context_size: 28672
+  max_output_tokens: 8192
   sampling_temperature: 0.0
   sampling_top_p: 0.95
   sampling_top_k: 40
@@ -153,6 +153,7 @@ segmentation:
   resource_residency: unload_when_idle
   idle_grace_seconds: 0
   allow_warm_pool: false
+  warm_pool: null
   gpu_sharing:
     mode: host_lease
     lease_directory: ./.tmp/gpu-leases
@@ -270,6 +271,7 @@ editor:
     reference_overflow_mode: strict
     max_total_reference_pixels: 1
     max_pixels_per_reference: null
+    flux_reference_ceiling: null
     max_output_bytes: 16777216
     max_prompt_characters: 16384
     # R3-A1: an optional negative prompt sent on every SDXL call. Null sends
@@ -293,6 +295,7 @@ editor:
     resource_residency: unload_when_idle
     idle_grace_seconds: 0
     allow_warm_pool: false
+    warm_pool: null
     gpu_sharing:
       mode: host_lease
       lease_directory: ./.tmp/gpu-leases
@@ -461,6 +464,7 @@ editor:
       reference_overflow_mode: strict
       max_total_reference_pixels: 1
       max_pixels_per_reference: null
+      flux_reference_ceiling: 3
       max_output_bytes: 16777216
       max_prompt_characters: 16384
       max_queue_depth: 16
@@ -482,6 +486,7 @@ editor:
       resource_residency: unload_when_idle
       idle_grace_seconds: 0
       allow_warm_pool: false
+      warm_pool: null
       gpu_sharing:
         mode: host_lease
         lease_directory: ./.tmp/gpu-leases
@@ -580,12 +585,19 @@ requirement_planner:
   gemini_call_ledger_path: ./.tmp/gemini-call-ledger.sqlite3
   gemini_ledger_busy_timeout_ms: 5000
   gemini_planner_logical_call_limit: 6
+  gemini_reference_evidence_logical_call_limit: 6
+  max_attempts: 4
+  chain:
+    - member: local_vlm
+      attempts: 2
   gemini_fallback:
     enabled: false
     model: gemini-3.1-flash-lite
+    repair_attempts: 0
     transport_retries: 0
     sampling_temperature: null
     response_format_mode: provider_json_schema
+    max_output_tokens: 8192
 knowledge:
   enabled: true
   store:
@@ -705,6 +717,9 @@ knowledge:
     snapshot_path: ./data/knowledge/index/current.sqlite3
     build_timeout_seconds: 1800.0
     lexical_backend: sqlite_fts5
+    # Indexed text form (N076): canonical_json_v1 is the current whole-payload JSON; semantic_text_v2
+    # is the allowlist projection. Changing it needs an index rebuild; a mismatched index is refused.
+    text_projection: canonical_json_v1
     dense_backend: exact_cosine
     fusion_algorithm: weighted_sum_v1
     lexical_weight: 0.45
@@ -794,6 +809,7 @@ policy:
   allow_pose_change: false
   allow_layout_change: false
   allow_global_edit: false
+  allow_partial_result: false
   placement_approval: review_required
   preservation_mode: semantic
   require_same_size: true
@@ -805,21 +821,51 @@ execution:
   gpu_count: 1
   max_gpu_workers: 1
   max_concurrent_requests: 2
-  max_edit_rounds: 3
+  # Decision 282c: rounds are same-editor re-edits, no longer one per route; the
+  # recorded R1 three-route reproduction keeps one edit per route.
+  max_edit_rounds: 1
   max_extra_vlm_calls: 1
   resource_residency: unload_when_idle
   idle_grace_seconds: 0
   allow_warm_pool: false
+  warm_pool: null
+  gpu_sharing: null
   save_artifacts: true
+# R-256 (R3-COUNT-ROUTES, decisions 313, 316, 317): the count verifier route of generation
+# and correction; see configs/services/correction.example.yaml. qualify_only: no route
+# attests until the user binds a passing report (decision 316(4)), so every COUNT
+# requirement ends completed_unverified meanwhile.
+count_verification:
+  route: vlm
+  use: qualify_only
+  qualification:
+    set_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+    min_cases: 60
+    max_false_attestations: 1
+    confidence: 0.95
+  enforcement:
+    generation: qualified_route
+    editor_placed_add: qualified_route
+  relative_count:
+    method: cross_check
+    source_counter: sam
+  sam:
+    max_count: 127
+    timeout_seconds: 300.0
 correction:
   support_preview:
     envelope_dilation_px: 8
     max_envelope_fraction: 0.4
-    max_plural_candidates: 8
+    # Decision 278 / audit D5: the SAM response ceiling, not a product cap.
+    max_plural_candidates: 128
     preview_max_side: 256
     # N055 / decision 148: reviewed relation support stays off until a profile
     # explicitly selects reviewed_hull; enabling grants nothing without v4 approval.
     relation_envelope_mode: disabled
+    # R3-COUNT-SAME-TARGET: two counted removals sharing a SAM instance (this fraction
+    # of the smaller mask) refuse; provisional, not yet calibrated on live masks.
+    same_instance_min_overlap: 0.5
+    relation_envelope_fraction_ceiling: 0.4
     expected_external_sam_provenance: null
   service:
     enabled: true
@@ -874,6 +920,8 @@ correction:
     recovery_policy: pause_incomplete
   review:
     mode: always_review
+    optional_check_policy: block
+    optional_violation_policy: block
   # WP12-A2 (user decision 9): this order names project_editor_v1 routes, so the
   # profile loads but durable correction refuses to compose it; correction reaches an
   # editor only through an Images Edit (openai_images_edit) or Gemini route. WP8 uses
@@ -881,6 +929,7 @@ correction:
   candidate_policy:
     mode: ordered
     ordered_service_ids: [flux2-klein, sdxl, gemini-c06]
+    fallback_service_ids: []
   technical_verification:
     sdxl:
       max_candidate_bytes: 33554432
@@ -922,6 +971,7 @@ correction:
       png_compress_level: null
       max_feather_pixel_passes: null
       candidate_color_metadata: null
+      restore_resample: null
       # R2 WP12-A2 decisions 30 and 35: no mask dilation and no
       # downscale; non-default values need deterministic_composite.
       mask_dilation_px: 0
@@ -932,6 +982,7 @@ correction:
       png_compress_level: null
       max_feather_pixel_passes: null
       candidate_color_metadata: null
+      restore_resample: null
       # R2 WP12-A2 decisions 30 and 35: no mask dilation and no
       # downscale; non-default values need deterministic_composite.
       mask_dilation_px: 0
@@ -942,6 +993,7 @@ correction:
       png_compress_level: null
       max_feather_pixel_passes: null
       candidate_color_metadata: null
+      restore_resample: null
       # R2 WP12-A2 decisions 30 and 35: no mask dilation and no
       # downscale; non-default values need deterministic_composite.
       mask_dilation_px: 0
@@ -949,8 +1001,17 @@ correction:
   cloud_budget:
     max_planner_logical_calls: 1
     max_editor_logical_calls: 1
-    max_safe_transport_attempts: 1
     retry_ambiguous_outcomes: false
+  # Decision 301d (R-252): each route has its own maximum of plan edits per editor
+  # request; more run as the fewest balanced chained passes (see configs/dev.yaml), sized
+  # to this 900 s candidate deadline.
+  edit_batching:
+    mode: batched
+    max_edits_per_request_by_route:
+      flux2-klein: 5
+      sdxl: 5
+      gemini-c06: 5
+    pass_timeout_seconds: 145.0
   # R3-A3 automatic reference retrieval (quote off: YAML 1.1 reads it as false).
   # off makes no knowledge call and keeps
   # every byte unchanged (PM decision pending user review: enable per deployment
@@ -1041,4 +1102,8 @@ vlm:
     verification_calls_per_request: 1
     call_timeout_seconds: 30.0
     timeout_seconds: 60.0
-    max_output_tokens: 2048
+    max_output_tokens: 8192
+gemini:
+  approved_models:
+    - gemini-3.1-flash-lite-image
+    - gemini-3.1-flash-lite

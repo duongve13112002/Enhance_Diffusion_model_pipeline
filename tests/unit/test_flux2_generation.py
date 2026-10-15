@@ -34,7 +34,6 @@ from image_correction.config import LocalEditorSettings, load_runtime_settings
 from image_correction.editor_contracts import EditRequest
 from image_correction.editor_service import (
     EditorManagedService,
-    EditorServiceConfig,
     create_editor_app,
 )
 from image_correction.flux2_image_backend import Flux2ImageBackend
@@ -55,6 +54,7 @@ from image_correction.managed_service_server import (
     generation_listener_digest,
     global_edit_listener_projection,
 )
+from tests.config_factories import make_editor_service_config
 from tests.support.precision import precision_backends
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -275,9 +275,9 @@ def test_generation_missing_key_refusal(key: str) -> None:
     values.pop(key)
     # Additive generic compatibility fields retain Qwen defaults; FLUX listener enforces them.
     if key in {"geometry_multiple", "guidance_mode"}:
-        local = yaml.safe_load((ROOT / "configs/dev.yaml").read_text())["editor"]["local_services"][
-            "flux2-klein"
-        ]
+        local = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))["editor"][
+            "local_services"
+        ]["flux2-klein"]
         local["images_generations"] = {**values, "mode": "qualification"}
         with pytest.raises((ValueError, ValidationError)):
             LocalEditorSettings.model_validate(local)
@@ -428,7 +428,7 @@ def service(core: Flux2ImageBackend, *, workers: int = 1) -> EditorManagedServic
         return registry
 
     return EditorManagedService(
-        EditorServiceConfig(
+        make_editor_service_config(
             max_image_bytes=100_000,
             max_image_pixels=4096,
             max_request_body_bytes=400_000,
@@ -589,7 +589,8 @@ def test_profiles_explicit_modes_missing_keys_and_h200_topology() -> None:
             assert (
                 global_edit_listener_projection(local.model_copy(update={key: value})) != original
             )
-    assert resolved.settings.editor.local_services["flux2-klein"].gpu_ids == (0, 1)
+    # The H200 profile selects one GPU everywhere (single-host subset rule, R3-H200-PROFILE).
+    assert resolved.settings.editor.local_services["flux2-klein"].gpu_ids == (0,)
 
 
 def test_global_reference_cap_above_legacy_native_limit_through_http(project_tmp: Path) -> None:
@@ -773,7 +774,7 @@ def test_seed_floor_and_geometry_count_boundary_overrides() -> None:
 def test_managed_flux_generation_configuration_binding_and_unsupported_variant() -> None:
     from image_correction.config import RuntimeSettings
 
-    values = yaml.safe_load((ROOT / "configs/dev.yaml").read_text())
+    values = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
     local = values["editor"]["local_services"]["flux2-klein"]
     local["images_generations"]["mode"] = "qualification"
     generation = values["generation_pipeline"]["generators"]["flux2-klein"]["client"]
@@ -1121,6 +1122,8 @@ def test_h200_topology_budget_overrides_and_missing_keys(change: dict[str, Any])
         "flux2-klein"
     ]
     values = local.model_dump()
+    # The profile selects one GPU; a two-GPU listener is the fixture for the worker rule.
+    values.update(gpu_ids=(0, 1), gpu_count=2, max_gpu_workers=2)
     values.update(change)
     changed = LocalEditorSettings.model_validate(values)
     for key, value in change.items():
@@ -1130,7 +1133,7 @@ def test_h200_topology_budget_overrides_and_missing_keys(change: dict[str, Any])
         with pytest.raises(ValidationError):
             LocalEditorSettings.model_validate(missing)
     inconsistent = local.model_dump()
-    inconsistent["max_gpu_workers"] = 1
+    inconsistent.update(gpu_ids=(0, 1), gpu_count=2, max_gpu_workers=1)
     with pytest.raises(ValidationError, match="one worker for every selected GPU"):
         LocalEditorSettings.model_validate(inconsistent)
 

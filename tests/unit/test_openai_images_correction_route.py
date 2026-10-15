@@ -63,6 +63,7 @@ from image_correction.openai_images_correction_route import (
 )
 from image_correction.openai_transport_safety import FORBIDDEN_AMBIENT_OPENAI_VARIABLES
 from image_correction.qwen_prompt_tokens import QwenPromptCounter
+from image_correction.result_gate import BLOCK_OPTIONAL_CHECKS
 from image_correction.support_assembly import assemble_correction_pipeline_input
 from tests.support.images_edit_mocks import (
     VLLM_OMNI_FLUX2_KLEIN,
@@ -133,12 +134,14 @@ def qwen_dispatch(
     executor._prompt_token_counter = counter
     executor._resolved = SimpleNamespace(
         settings=SimpleNamespace(
-            execution=SimpleNamespace(gpu_ids=(), max_gpu_workers=1),
+            execution=SimpleNamespace(gpu_ids=(), max_gpu_workers=1, max_edit_rounds=1),
             placement_planning=None,
             correction=None,
+            count_verification=None,
         )
     )
     executor._transport_slots = _TransportGate(2)
+    executor._editor_placed_only = False
     executor._lock, executor._calls = threading.Lock(), {}
     executor._sam_client_factory = lambda: SimpleNamespace(
         close=lambda: None, segment=lambda _: None
@@ -199,6 +202,10 @@ def qwen_dispatch(
             return SimpleNamespace(runner=runner, work=result)
 
     monkeypatch.setattr(route_module, "ReviewedCorrectionComposer", ComposerDouble)
+    # The settings double above is not a RuntimeSettings; the production helper stays strict.
+    monkeypatch.setattr(
+        route_module, "optional_check_policy_from", lambda _settings: BLOCK_OPTIONAL_CHECKS
+    )
     monkeypatch.setattr(
         route_module, "visual_pipeline_verifier_from_settings", lambda *_a, **_k: Visual()
     )
@@ -478,6 +485,7 @@ def resolved_for(
             "png_compress_level": 6,
             "max_feather_pixel_passes": 1073741824,
             "candidate_color_metadata": "undeclared",
+            "restore_resample": "bicubic",
             "mask_dilation_px": 0,
             "max_resolution": None,
             **(preservation or {}),
@@ -565,6 +573,11 @@ class Visual:
     def __call__(self, *_args: object, **_kwargs: object) -> None:
         # The example profile composites, so the final arrives as ``final_candidate``.
         return None
+
+    def complete_inline(self, *_args: object, **_kwargs: object) -> str:
+        # A mask-free route binds the exterior judge eagerly (decision 289a); these box-plan
+        # tests never call it.
+        raise AssertionError("labelled double: no exterior judgement expected")
 
     def close(self) -> None:
         Visual.closed += 1
@@ -977,10 +990,11 @@ async def test_candidate_deadline_cancels_the_request_and_times_the_job_out(
 def test_example_profiles_fail_composition_without_real_evidence(project_tmp: Path) -> None:
     """The all-zero example digest can never bind an endpoint or mint a capability."""
 
-    from image_correction.config import ConfigurationError, load_runtime_settings
+    from image_correction.config import RuntimeSettings, load_runtime_settings
 
     for profile, route in (
         ("configs/external-vllm-omni-flux2-klein.example.yaml", "vllm-omni-flux2-klein"),
+        ("configs/external-sglang-qwen-image-2-1.example.yaml", "sglang-qwen-image-2-1"),
     ):
         resolved = load_runtime_settings(profile, ROOT)
         with pytest.raises(CorrectionProductionError, match="evidence is unavailable"):
@@ -992,10 +1006,16 @@ def test_example_profiles_fail_composition_without_real_evidence(project_tmp: Pa
         evidence.write_bytes(b"{}")
         with pytest.raises(CorrectionProductionError, match="evidence is unavailable"):
             _load_route_capabilities(rehomed, route)
-    # SGLang's prompt-position algorithm is not documented/qualified for this exact
-    # WeeLLM contract. Its tracked example explicitly refuses profile validation.
-    with pytest.raises(ConfigurationError, match="configuration did not pass validation"):
-        load_runtime_settings("configs/external-sglang-qwen-image-2-1.example.yaml", ROOT)
+    # The SGLang example carries the runtime-specific contract derived from SGLang source;
+    # a WeeLLM contract under the SGLang runtime label is still refused at validation.
+    raw = yaml.safe_load(
+        (ROOT / "configs/external-sglang-qwen-image-2-1.example.yaml").read_text(encoding="utf-8")
+    )
+    contract = raw["editor"]["openai_images"]["qwen_prompt_contract"]
+    contract["algorithm_revision"] = "qwen21-raw-template-rope-v1"
+    contract["condition_resolution"] = 1024
+    with pytest.raises(ValueError, match="unsupported for this model/runtime"):
+        RuntimeSettings.model_validate(raw)
 
 
 def test_production_composition_refuses_the_example_before_any_service_starts(
@@ -1127,7 +1147,6 @@ def test_executor_refuses_identity_drift_and_changed_controls(
     )
     for changed in (
         replace(context, service_id="other"),
-        replace(context, max_logical_calls=2),
         replace(context, retry_ambiguous_outcomes=True),
         replace(context, max_safe_transport_attempts=0),
         replace(context, capability_id="other"),
@@ -1135,6 +1154,12 @@ def test_executor_refuses_identity_drift_and_changed_controls(
     ):
         with pytest.raises(OpenAIImagesCorrectionRouteError, match="controls"):
             executor.execute(changed)
+    # Decision 322: a configurable logical-call count above the supported one is named.
+    for count in (2, 5_000):
+        with pytest.raises(
+            OpenAIImagesCorrectionRouteError, match=r"logical-call count .* not supported"
+        ):
+            executor.execute(replace(context, max_logical_calls=count))
     with pytest.raises(OpenAIImagesCorrectionRouteError, match="deadline"):
         executor.execute(replace(context, deadline_monotonic=now - 1))
     with pytest.raises(OpenAIImagesCorrectionRouteError, match="deadline"):

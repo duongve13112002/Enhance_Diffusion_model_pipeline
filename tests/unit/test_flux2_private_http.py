@@ -34,7 +34,9 @@ from image_correction.flux2_private_http import (
     implementation_sha256,
     validate_flux_http_report,
 )
+from image_correction.process_origin import PARENT_PACKAGE_ROOT, package_root
 from tests.config_factories import gguf_package_identity, safetensors_package_identity
+from tests.support.module_view import ModuleView
 
 REFERENCE_PROFILE = "configs/r1-private-flux-evaluation.example.yaml"
 FLUX_IDENTITY = gguf_package_identity("flux2_klein_native_mask")
@@ -2011,6 +2013,8 @@ def test_qualification_child_entrypoint_preserves_linux_parent_death_and_windows
         "flux2-klein-editor",
     ]
     monkeypatch.setattr(module.sys, "argv", args)
+    # As launched: the parent names its package root (``process_origin``).
+    monkeypatch.setenv(PARENT_PACKAGE_ROOT, str(package_root()))
     assert module.main() == 0
     assert events == ["flux2-klein-editor"]
     args[3] = str(os.getppid() + 10_000)
@@ -2042,6 +2046,11 @@ def test_qualification_child_entrypoint_preserves_linux_parent_death_and_windows
 def test_windows_venv_launcher_and_real_child_share_the_owned_job(
     project_root: Path, project_tmp: Path
 ) -> None:
+    if not (project_root / ".venv").exists():
+        pytest.skip(
+            "needs the project-root .venv interpreter; a git worktree reuses the canonical "
+            ".venv read-only and has none of its own (AGENTS.md section 4)"
+        )
     from image_correction.editor_process import _creation_flags, project_editor_python
     from image_correction.sam3_process_ownership import WindowsJob
 
@@ -2845,8 +2854,8 @@ def test_settled_service_info_waits_for_bounded_idle_teardown(
         clock[0] += seconds
 
     monkeypatch.setattr(module, "_service_info", service_info)
-    monkeypatch.setattr(module.time, "sleep", sleep)
-    monkeypatch.setattr(module.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(module, "time", ModuleView(module.time, sleep=sleep))
+    monkeypatch.setattr(module, "time", ModuleView(module.time, monotonic=lambda: clock[0]))
     settled = module._settled_service_info(
         "http://127.0.0.1:8101/v1",
         2,

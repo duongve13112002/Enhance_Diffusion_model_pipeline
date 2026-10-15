@@ -55,6 +55,7 @@ from image_correction.requirement_planner import (
 from image_correction.requirement_reconciliation import reconcile_audit_plan
 from image_correction.support_assembly import SupportAssemblyRequest
 from image_correction.vlm_prompts import ImageManifestEntry, RenderedVlmPrompt
+from tests.config_factories import make_requirement_planner_service
 
 SOURCE = b"gate-source-bytes"
 SOURCE_SHA = hashlib.sha256(SOURCE).hexdigest()
@@ -334,12 +335,14 @@ def _gate_invocation(tmp_path: Path) -> CorrectionGateInvocation:
 
 def _coordinator(auditor: ScriptedAuditor) -> RequirementAuditCoordinator:
     return RequirementAuditCoordinator(
-        planner=RequirementPlannerService(
+        planner=make_requirement_planner_service(
             min_blocking_uncovered_run_units=1,
             max_uncovered_unit_fraction=0.34,
             include_source_image=False,
             max_atomic_excerpt_units=4,
             qwen=UnusedQwenProvider(),
+            primary_repair_attempts=0,
+            max_attempts=4,
         ),
         auditor=auditor,
     )
@@ -360,12 +363,15 @@ async def test_no_op_is_terminal_before_sam_or_editor_construction(tmp_path: Pat
 async def test_structurally_complete_untrusted_coverage_blocks_no_op(tmp_path: Path) -> None:
     auditor = ScriptedAuditor(mode="no_op")
     coordinator = RequirementAuditCoordinator(
-        planner=UntrustedCoveragePlanner(
+        planner=make_requirement_planner_service(
+            UntrustedCoveragePlanner,
             qwen=UnusedQwenProvider(),
             include_source_image=False,
             max_atomic_excerpt_units=4,
             min_blocking_uncovered_run_units=1,
             max_uncovered_unit_fraction=0.34,
+            primary_repair_attempts=0,
+            max_attempts=4,
         ),
         auditor=auditor,
     )
@@ -423,12 +429,15 @@ async def test_incomplete_planner_and_audit_failure_fail_closed(tmp_path: Path) 
     assert outcome.review_bundle is None
 
     incomplete = RequirementAuditCoordinator(
-        planner=IncompletePlanner(
+        planner=make_requirement_planner_service(
+            IncompletePlanner,
             qwen=UnusedQwenProvider(),
             include_source_image=False,
             max_atomic_excerpt_units=4,
             min_blocking_uncovered_run_units=1,
             max_uncovered_unit_fraction=0.34,
+            primary_repair_attempts=0,
+            max_attempts=4,
         ),
         auditor=ScriptedAuditor(mode="edit"),
     )
@@ -463,12 +472,15 @@ async def test_missing_reconciliation_fails_closed_before_review_handoff(tmp_pat
 async def test_mismatched_complete_ledger_is_rejected_before_audit(tmp_path: Path) -> None:
     auditor = ScriptedAuditor(mode="edit")
     coordinator = RequirementAuditCoordinator(
-        planner=MismatchedLedgerPlanner(
+        planner=make_requirement_planner_service(
+            MismatchedLedgerPlanner,
             qwen=UnusedQwenProvider(),
             include_source_image=False,
             max_atomic_excerpt_units=4,
             min_blocking_uncovered_run_units=1,
             max_uncovered_unit_fraction=0.34,
+            primary_repair_attempts=0,
+            max_attempts=4,
         ),
         auditor=auditor,
     )
@@ -688,22 +700,27 @@ async def test_gate_maps_unexpected_planner_and_auditor_failures_to_review(
 
     invocation = _gate_invocation(tmp_path)
     planner_failure = RequirementAuditCoordinator(
-        planner=FailingPlanner(
+        planner=make_requirement_planner_service(
+            FailingPlanner,
             qwen=UnusedQwenProvider(),
             include_source_image=False,
             max_atomic_excerpt_units=4,
             min_blocking_uncovered_run_units=1,
             max_uncovered_unit_fraction=0.34,
+            primary_repair_attempts=0,
+            max_attempts=4,
         ),
         auditor=ScriptedAuditor(),
     )
     audit_failure = RequirementAuditCoordinator(
-        planner=RequirementPlannerService(
+        planner=make_requirement_planner_service(
             min_blocking_uncovered_run_units=1,
             max_uncovered_unit_fraction=0.34,
             include_source_image=False,
             max_atomic_excerpt_units=4,
             qwen=UnusedQwenProvider(),
+            primary_repair_attempts=0,
+            max_attempts=4,
         ),
         auditor=FailingAuditor(),
     )
@@ -824,12 +841,14 @@ def test_gate_type_guards_reject_non_contract_objects() -> None:
         )
     with pytest.raises(TypeError, match="auditor"):
         RequirementAuditCoordinator(
-            planner=RequirementPlannerService(
+            planner=make_requirement_planner_service(
                 min_blocking_uncovered_run_units=1,
                 max_uncovered_unit_fraction=0.34,
                 include_source_image=False,
                 max_atomic_excerpt_units=4,
                 qwen=UnusedQwenProvider(),
+                primary_repair_attempts=0,
+                max_attempts=4,
             ),
             auditor=cast(ScriptedAuditor, object()),
         )

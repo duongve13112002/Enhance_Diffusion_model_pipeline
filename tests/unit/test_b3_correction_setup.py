@@ -68,6 +68,8 @@ def overlay_inputs(tmp_path: Path, project_root: Path, monkeypatch: pytest.Monke
         destination = tmp_path / prompt_relative
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(project_root / prompt_relative, destination)
+    # The root's language data (R-255): served-report hashes bind its table digests.
+    shutil.copytree(project_root / "configs/languages", tmp_path / "configs/languages")
     settings = driver.LauncherSettings.model_validate_json(
         (project_root / "scripts/b3-launcher.example.json").read_bytes()
     )
@@ -103,9 +105,9 @@ def test_qualifier_preserves_declared_fields(overlay_inputs: Any, fields: list[s
         ]
         # The source profile remains unchanged; the listener still supports its superset.
         assert (
-            yaml.safe_load((root / PROFILE).read_text())["editor"]["openai_images_routes"][ROUTE][
-                "extension_fields"
-            ]
+            yaml.safe_load((root / PROFILE).read_text(encoding="utf-8"))["editor"][
+                "openai_images_routes"
+            ][ROUTE]["extension_fields"]
             == fields
         )
         qualifier["extension_fields"].append("test-only-mutation")

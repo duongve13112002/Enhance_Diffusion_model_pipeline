@@ -26,6 +26,7 @@ from image_correction.correction_runtime import CorrectionRuntimeError
 from image_correction.knowledge_production import ConcreteKnowledgeProductionService
 from image_correction.knowledge_store import KnowledgeStore, KnowledgeStoredJsonError
 from image_correction.model_artifacts import ArtifactLockLostError, InterProcessArtifactLock
+from tests.config_factories import make_correction_api_limits, make_correction_app
 
 DEEP = b"[" * 65 + b"0" + b"]" * 65
 
@@ -136,7 +137,7 @@ async def test_freeze_bundle_stored_read_siblings_refuse_integrity(
         record = active.snapshot.records[0]
         # Labelled immutable snapshot corruption; retrieval output is preserved so
         # the real selected-document reader, rather than a changed retrieval, runs.
-        replacement = record.model_copy(update={"searchable_text": DEEP.decode()})
+        replacement = record.model_copy(update={"evidence_document": DEEP.decode()})
         snapshot = active.snapshot.model_copy(
             update={"records": (replacement, *active.snapshot.records[1:])}
         )
@@ -403,13 +404,11 @@ async def test_execute_separates_integrity_from_operational_store_errors(
 ) -> None:
     from test_correction_api import envelope, multipart, no_op_work
 
-    from image_correction.correction_api import create_correction_app
-
     def resolver(_identity: str) -> None:
         raise error
 
     item = envelope("depth-execution", no_op_work("depth-job"))
-    app = create_correction_app(resolver=resolver)
+    app = make_correction_app(resolver=resolver)
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"
     ) as client:
@@ -424,9 +423,8 @@ async def test_execute_separates_integrity_from_operational_store_errors(
 async def test_validate_size_cap_override_returns_413_before_parser(
     cap: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from image_correction.correction_api import CorrectionApiLimits, create_correction_app
 
-    app = create_correction_app(limits=CorrectionApiLimits(max_metadata_bytes=cap))
+    app = make_correction_app(limits=make_correction_api_limits(max_metadata_bytes=cap))
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"
     ) as client:

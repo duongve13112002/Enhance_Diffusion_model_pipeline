@@ -3,15 +3,16 @@
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import ipaddress
 import math
 import re
 import unicodedata
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from types import MappingProxyType
-from typing import Annotated, Any, ClassVar, Literal, Self, cast
+from typing import Annotated, Any, ClassVar, Final, Literal, Self, cast
 from urllib.parse import urlsplit
 
 import yaml
@@ -33,6 +34,7 @@ from pydantic import (
 
 from .claude_capabilities import load_capabilities, resolve_claude_storage
 from .claude_settings import ClaudeSettings
+from .contracts import PLANNER_ATTEMPT_PROTOCOL_LIMIT, Sha256Digest
 from .deterministic_composite import (
     MAX_INNER_FEATHER_PX,
     MAX_MASK_DILATION_PX,
@@ -45,10 +47,28 @@ from .embedding_families import validate_embedding_family_contract
 from .embedding_inputs import base64_encoded_length
 from .flux2_operations import FluxGlobalEditSettings
 from .flux_prompt_contract import FluxPromptContract
-from .generation_registry import LEGACY_GENERATION_MESSAGE
+from .gemini_call_ledger import GEMINI_CALL_LIMIT_STORAGE_BOUND
+from .gemini_models import (
+    GEMINI_REVIEWED_MODELS,
+    GeminiModelKind,
+    require_output_resolution,
+    require_reviewed_gemini_model,
+)
+from .generation_registry import (
+    GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES as GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES,
+)
+from .generation_registry import (
+    GEMINI_FLASH_LITE_MAX_INPUT_IMAGES as GEMINI_FLASH_LITE_MAX_INPUT_IMAGES,
+)
+from .generation_registry import (
+    LEGACY_GENERATION_MESSAGE,
+    GeminiGeneratorSettings,
+    GeneratorSettings,
+)
 from .generation_registry import GenerationPipelineSettings as GeneratorRegistrySettings
 from .image_generation import (
     GEOMETRY_MULTIPLE,
+    MAX_CANDIDATES_PER_JOB,
     FluxGenerationSettings,
     GenerationSettings,
     strict_generation_json,
@@ -61,7 +81,9 @@ from .knowledge_contracts import (
     MAX_REGION_LINKS,
     MAX_REGIONS_PER_ASSET,
 )
-from .model_artifacts import APPROVED_QWEN_MODEL_ID
+from .knowledge_text_projection import TextProjection
+from .language_tables import configure_language_data_root_if_present
+from .model_artifacts import APPROVED_QWEN_MODEL_ID, APPROVED_VLM_GGUF_IDENTITIES
 from .openai_transport_safety import validate_openai_model_identifier
 from .outbound_tls import (
     OutboundTlsError,
@@ -69,6 +91,13 @@ from .outbound_tls import (
     validate_ca_bundle_setting,
 )
 from .paths import APPROVED_PROJECT_DIRECTORIES, ProjectPathError, ProjectPaths
+from .preservation_calibration import (
+    CalibrationError,
+    load_manifest,
+    validate_gate_precondition,
+    verify_pre_registration,
+)
+from .preservation_metric import PreservationMetricParameters
 from .qwen_prompt_contract import (
     QwenPromptContract,
     require_supported_condition_transport,
@@ -101,7 +130,12 @@ from .vlm_runtime import (
     runtime_adapter,
     validate_stop_sequences,
 )
-from .vlm_selection import LEGACY_VERIFIER_ROLE_MESSAGE, VlmSelectionSettings
+from .vlm_selection import (
+    DERIVED_ROLE_CONNECTION_CONTEXT,
+    LEGACY_VERIFIER_ROLE_MESSAGE,
+    VlmSelectionSettings,
+    require_vision_registry_identity,
+)
 
 MAX_CONFIG_BYTES = 262_144
 # Safety-bound: cap YAML container nesting, including paths through aliases,
@@ -114,8 +148,15 @@ MAX_CORRECTION_JOB_TIMEOUT_SECONDS = 86_400.0
 # VLM diagnostic arm (R2 WP9).
 _VLM_DIAGNOSTIC_PROFILE_DIRECTORY = "configs/evaluation"
 MAX_QWEN_GPU_DEVICES = 16
-# Vision keys added after profiles were written (R2 WP12-A2); absent means null.
-_OPTIONAL_VISION_KEYS = frozenset({"weight_quantization"})
+# Vision keys added after profiles were written (R2 WP12-A2); absent means null. The warm
+# footprint is null unless the execution warm pool is on, and then it is required.
+_OPTIONAL_VISION_KEYS = frozenset({"weight_quantization", "warm_footprint"})
+# The only execution key a profile may omit: a single-valued protocol constant.
+_EXECUTION_INVARIANT_KEYS = frozenset({"strategy"})
+# Safety-bound segmentation invariants: the only values the validators accept.
+_SEGMENTATION_INVARIANT_KEYS = frozenset({"local_files_only", "offline_only_startup"})
+# Wire-bound: a decision number as written in tasks/DECISIONS_INDEX.md ("275", "188a").
+_APPROVAL_DECISION_PATTERN = r"[0-9]{3}[a-z]?"
 
 
 def _validate_explicit_origins(
@@ -152,6 +193,14 @@ def _validate_explicit_origins(
             raise ValueError(f"{boundary_name} origin must be normalized")
         if require_loopback and hostname not in {"127.0.0.1", "::1", "localhost"}:
             raise ValueError(f"development {boundary_name} origins must be loopback")
+
+
+def _undeclared_settings(label: str, missing: set[str]) -> ValueError:
+    """Refuse an omitted setting by its schema name (decision 315); never a value."""
+
+    return ValueError(
+        f"{label} must declare every setting explicitly; missing: {', '.join(sorted(missing))}"
+    )
 
 
 KNOWLEDGE_IMPORT_MEDIA_TYPES = frozenset(
@@ -278,6 +327,9 @@ QWEN21_ROPE_POSITION_LIMIT = 8_192
 # Artifact-bound: the Qwen-Image-2.1 model card documents up to ten input images,
 # which include the SOURCE image, so at most nine ordered references.
 QWEN21_MAX_REFERENCE_IMAGES = 9
+# Artifact-bound: BFL documents FLUX.2 [klein] editing with up to four references (N086
+# E2). ``LocalEditorSettings.flux_reference_ceiling`` selects the operator's bound below it.
+FLUX2_KLEIN_MAX_REFERENCE_IMAGES = 4
 # ``QWEN21_MAX_CONDITION_IMAGES`` (ten, no SOURCE) and the wire bounds of the reference
 # list are defined in ``reference_generation`` and imported above (``config`` imports that
 # module's clients, so the constants cannot live here without a cycle). The FLUX.2 Klein
@@ -602,6 +654,107 @@ class GpuSharingSettings(FrozenConfigModel):
             if self.lease_timeout_seconds is None or not math.isfinite(self.lease_timeout_seconds):
                 raise ValueError("host-lease GPU sharing requires a finite lease timeout")
         return self
+
+
+class WarmPoolSettings(FrozenConfigModel):
+    """Budgets and approval of one resident (warm) worker pool (decisions 275, 320).
+
+    The block is the explicit, user-approved profile that the lifecycle rules require
+    before a model stays loaded after its queue drains. Every value is a deployment
+    choice: there is no source ceiling, only finite positive numbers.
+    """
+
+    approval_decision: str = Field(pattern=rf"^{_APPROVAL_DECISION_PATTERN}$")
+    profile_label: str = Field(pattern=r"^[a-z0-9][a-z0-9._-]{0,63}$")
+    max_resident_workers: StrictInt = Field(ge=1)
+    ram_budget_bytes: StrictInt = Field(ge=1)
+    vram_budget_bytes: StrictInt | None = Field(ge=1)
+    cpu_threads_budget: StrictInt = Field(ge=1)
+    shared_gpu_residency: Literal["refuse", "allow"]
+    contention_poll_seconds: StrictFloat | None = Field(gt=0.0)
+
+    @model_validator(mode="after")
+    def validate_contention_poll(self) -> WarmPoolSettings:
+        poll = self.contention_poll_seconds
+        if self.shared_gpu_residency == "allow":
+            if poll is None or not math.isfinite(poll):
+                raise ValueError(
+                    "warm pool shared_gpu_residency allow requires a finite contention_poll_seconds"
+                )
+        elif poll is not None:
+            raise ValueError("warm pool contention_poll_seconds is only valid with allow")
+        return self
+
+
+class WarmFootprintSettings(FrozenConfigModel):
+    """What one resident managed resource occupies, charged against a warm pool's budgets.
+
+    A deployment choice measured by the operator for the exact model and runtime; the pool
+    never infers it. ``vram_bytes`` is null for a CPU-only resource.
+    """
+
+    ram_bytes: StrictInt = Field(ge=1)
+    vram_bytes: StrictInt | None = Field(ge=1)
+    cpu_threads: StrictInt = Field(ge=1)
+
+
+def _validate_warm_residency(
+    *,
+    label: str,
+    residency: str,
+    idle_grace_seconds: float,
+    allow_warm_pool: bool,
+    warm_pool: WarmPoolSettings | None,
+) -> bool:
+    """Check that the residency keys describe one state; return whether it is warm."""
+
+    warm = residency == "warm_pool"
+    if allow_warm_pool != warm:
+        raise ValueError(f"{label} allow_warm_pool must equal (resource_residency == warm_pool)")
+    if not math.isfinite(idle_grace_seconds) or idle_grace_seconds < 0:
+        raise ValueError(f"{label} idle_grace_seconds must be finite and non-negative")
+    if warm != (idle_grace_seconds > 0):
+        raise ValueError(f"{label} idle_grace_seconds is positive if and only if the pool is warm")
+    if warm != (warm_pool is not None):
+        raise ValueError(f"{label} warm_pool block is present if and only if the pool is warm")
+    return warm
+
+
+def _validate_worker_warm_pool(
+    pool: WarmPoolSettings,
+    *,
+    uses_gpu: bool,
+    workers: int,
+    worker_cpu_threads: int,
+    teardown_seconds: float,
+    sharing: GpuSharingSettings | None,
+) -> None:
+    """Check a process-worker warm pool against its workers, devices and GPU sharing."""
+
+    if uses_gpu:
+        if pool.vram_budget_bytes is None:
+            raise ValueError("warm pool on a GPU requires vram_budget_bytes")
+    elif pool.vram_budget_bytes is not None:
+        raise ValueError("warm pool on the CPU cannot declare vram_budget_bytes")
+    if pool.max_resident_workers > workers:
+        raise ValueError("warm pool max_resident_workers exceeds the configured workers")
+    if pool.cpu_threads_budget < worker_cpu_threads:
+        raise ValueError("warm pool cpu_threads_budget cannot be below worker_cpu_threads")
+    shared = sharing is not None and sharing.mode == "host_lease"
+    if shared and pool.shared_gpu_residency != "allow":
+        raise ValueError(
+            "warm_pool_shared_gpu_refused: a warm pool on a shared GPU (host_lease) "
+            "requires shared_gpu_residency allow"
+        )
+    if not shared and pool.shared_gpu_residency == "allow":
+        raise ValueError("warm pool shared_gpu_residency allow requires gpu_sharing host_lease")
+    if sharing is not None and sharing.lease_timeout_seconds is not None:
+        assert pool.contention_poll_seconds is not None
+        if pool.contention_poll_seconds + teardown_seconds >= sharing.lease_timeout_seconds:
+            raise ValueError(
+                "warm pool contention poll plus worker teardown must be shorter than "
+                "the GPU lease timeout"
+            )
 
 
 def _validate_gpu_sharing(
@@ -996,6 +1149,11 @@ class VisionSettings(FrozenConfigModel):
     # optional authenticated gateway used by ``vlm-serve``. Both are declared explicitly.
     gpu_sharing: GpuSharingSettings | None
     service: VisionServiceSettings | None
+    # Footprint of one managed replica for the execution warm pool (decision 320(2)); the
+    # runtime profile requires it exactly when ``execution.allow_warm_pool`` is on.
+    warm_footprint: WarmFootprintSettings | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="before")
     @classmethod
@@ -1395,76 +1553,76 @@ class VisionSettings(FrozenConfigModel):
 
 
 class SegmentationSettings(FrozenConfigModel):
-    backend: Literal["transformers_sam3"] = "transformers_sam3"
-    deployment_mode: Literal["managed_local", "external"] = "managed_local"
-    base_url: str = "http://127.0.0.1:8090/v1"
-    allow_remote_endpoint: StrictBool = False
-    service_api_key_file: str | None = None
+    # R-255: every field except the safety-bound invariants below is declared by the
+    # profile (``require_explicit_profile``); external routes declare local fields null.
+    backend: Literal["transformers_sam3"]
+    deployment_mode: Literal["managed_local", "external"]
+    base_url: str
+    allow_remote_endpoint: StrictBool
+    service_api_key_file: str | None
     # R2 WP12-A1 QA P1-1: explicit CA trust for this HTTPS binding (null: defaults).
     tls_ca_bundle_file: str | None
-    artifact_repository: str | None = SAM3_REPOSITORY
-    artifact_revision: str | None = SAM3_REVISION
-    artifact_manifest_path: str | None = SAM3_ARTIFACT_MANIFEST_PATH
-    model_snapshot_path: str | None = SAM3_MODEL_SNAPSHOT_PATH
+    artifact_repository: str | None
+    artifact_revision: str | None
+    artifact_manifest_path: str | None
+    model_snapshot_path: str | None
     local_files_only: Literal[True] = True
     offline_only_startup: Literal[True] = True
-    device: Literal["cpu", "cuda"] | None = "cuda"
-    dtype: Literal["float32", "float16", "bfloat16"] | None = "bfloat16"
+    device: Literal["cpu", "cuda"] | None
+    dtype: Literal["float32", "float16", "bfloat16"] | None
     allow_tf32: StrictBool
-    attention_backend: Literal["sdpa", "eager"] | None = "sdpa"
-    instance_threshold: StrictFloat = Field(default=0.5, ge=0, le=1)
-    mask_threshold: StrictFloat = Field(default=0.5, ge=0, le=1)
-    reuse_vision_features: StrictBool = True
-    max_queries_per_request: StrictInt = Field(default=16, ge=1, le=128)
-    max_query_bytes: StrictInt = Field(default=4_096, ge=1, le=65_536)
-    max_image_bytes: StrictInt = Field(default=16_777_216, ge=1, le=134_217_728)
-    max_image_pixels: StrictInt = Field(default=16_777_216, ge=1, le=67_108_864)
-    max_request_body_bytes: StrictInt = Field(default=33_554_432, ge=1, le=268_435_456)
-    max_queue_depth: StrictInt = Field(default=32, ge=2, le=4_096)
-    max_batch_size: StrictInt = Field(default=2, ge=2, le=32)
-    max_concurrent_requests: StrictInt = Field(default=2, ge=2, le=128)
-    batch_window_milliseconds: StrictInt = Field(default=10, ge=0, le=1_000)
-    request_deadline_seconds: StrictFloat = Field(default=120.0, gt=0, le=3_600)
-    # Spawn-to-ready budget of one transient SAM worker. No source default: a managed
-    # profile must declare it, and an external profile must leave it null.
-    worker_startup_timeout_seconds: StrictFloat | None = Field(default=None, gt=0, le=600)
-    gpu_ids: tuple[StrictInt, ...] | None = (0,)
-    gpu_count: StrictInt | None = Field(default=1, ge=0)
-    max_gpu_workers: StrictInt | None = Field(default=1, ge=0)
-    max_cpu_workers: StrictInt | None = Field(default=1, ge=1, le=32)
-    worker_shutdown_seconds: StrictFloat | None = Field(default=2.0, gt=0, le=60)
-    worker_kill_seconds: StrictFloat | None = Field(default=2.0, gt=0, le=60)
-    worker_max_frame_bytes: StrictInt | None = Field(
-        default=134_217_728,
-        ge=1,
-        le=536_870_912,
-    )
-    worker_max_response_bytes: StrictInt | None = Field(
-        default=134_217_728,
-        ge=1,
-        le=536_870_912,
-    )
-    worker_cpu_threads: StrictInt | None = Field(default=1, ge=1, le=64)
-    resource_residency: Literal["unload_when_idle"] = "unload_when_idle"
-    idle_grace_seconds: Literal[0] = 0
-    allow_warm_pool: Literal[False] = False
+    attention_backend: Literal["sdpa", "eager"] | None
+    instance_threshold: StrictFloat = Field(ge=0, le=1)
+    mask_threshold: StrictFloat = Field(ge=0, le=1)
+    reuse_vision_features: StrictBool
+    max_queries_per_request: StrictInt = Field(ge=1, le=128)
+    max_query_bytes: StrictInt = Field(ge=1, le=65_536)
+    max_image_bytes: StrictInt = Field(ge=1, le=134_217_728)
+    max_image_pixels: StrictInt = Field(ge=1, le=67_108_864)
+    max_request_body_bytes: StrictInt = Field(ge=1, le=268_435_456)
+    max_queue_depth: StrictInt = Field(ge=2, le=4_096)
+    max_batch_size: StrictInt = Field(ge=2, le=32)
+    max_concurrent_requests: StrictInt = Field(ge=2, le=128)
+    batch_window_milliseconds: StrictInt = Field(ge=0, le=1_000)
+    request_deadline_seconds: StrictFloat = Field(gt=0, le=3_600)
+    # Spawn-to-ready budget of one transient SAM worker: a managed profile declares it,
+    # an external profile declares null.
+    worker_startup_timeout_seconds: StrictFloat | None = Field(gt=0, le=600)
+    gpu_ids: tuple[StrictInt, ...] | None
+    gpu_count: StrictInt | None = Field(ge=0)
+    max_gpu_workers: StrictInt | None = Field(ge=0)
+    max_cpu_workers: StrictInt | None = Field(ge=1, le=32)
+    worker_shutdown_seconds: StrictFloat | None = Field(gt=0, le=60)
+    worker_kill_seconds: StrictFloat | None = Field(gt=0, le=60)
+    worker_max_frame_bytes: StrictInt | None = Field(ge=1, le=536_870_912)
+    worker_max_response_bytes: StrictInt | None = Field(ge=1, le=536_870_912)
+    worker_cpu_threads: StrictInt | None = Field(ge=1, le=64)
+    # R3 POLICY (b): residency is a profile choice. ``warm_pool`` keeps the SAM worker
+    # resident for ``idle_grace_seconds`` after its queue drains, under the budgets of the
+    # ``warm_pool`` block (null iff ``unload_when_idle``); decisions 275, 320.
+    resource_residency: Literal["unload_when_idle", "warm_pool"]
+    idle_grace_seconds: StrictInt | StrictFloat
+    allow_warm_pool: StrictBool
+    warm_pool: WarmPoolSettings | None
     # R2 WP12-A1: required key, null for CPU or external segmentation.
     gpu_sharing: GpuSharingSettings | None
-    service: ManagedServiceApiSettings | None = None
+    service: ManagedServiceApiSettings | None
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if not isinstance(value, Mapping):
+            return value
+        missing = set(cls.model_fields).difference(value, _SEGMENTATION_INVARIANT_KEYS)
+        if missing:
+            raise _undeclared_settings("segmentation profile", missing)
+        return value
 
     @field_validator("local_files_only", "offline_only_startup", mode="before")
     @classmethod
     def require_exact_local_only(cls, value: object) -> object:
         if value is not True:
             raise ValueError("segmentation offline-only invariant must be the boolean true")
-        return value
-
-    @field_validator("idle_grace_seconds", "allow_warm_pool", mode="before")
-    @classmethod
-    def require_exact_unload_invariants(cls, value: object, info: ValidationInfo) -> object:
-        expected: object = 0 if info.field_name == "idle_grace_seconds" else False
-        if type(value) is not type(expected) or value != expected:
-            raise ValueError("segmentation unload-when-idle invariant has the wrong value")
         return value
 
     @field_validator(
@@ -1614,7 +1772,17 @@ class SegmentationSettings(FrozenConfigModel):
                 self.worker_shutdown_seconds + self.worker_kill_seconds
             ):
                 raise ValueError("segmentation server shutdown cannot cover worker teardown")
+            self._validate_warm_pool()
         else:
+            if self.resource_residency != "unload_when_idle" or self.warm_pool is not None:
+                raise ValueError("external segmentation cannot claim a warm pool")
+            _validate_warm_residency(
+                label="segmentation",
+                residency=self.resource_residency,
+                idle_grace_seconds=self.idle_grace_seconds,
+                allow_warm_pool=self.allow_warm_pool,
+                warm_pool=self.warm_pool,
+            )
             if not self.allow_remote_endpoint:
                 raise ValueError("external segmentation requires remote endpoint approval")
             if self.service_api_key_file is None:
@@ -1630,6 +1798,37 @@ class SegmentationSettings(FrozenConfigModel):
             if self.gpu_sharing is not None:
                 raise ValueError("external segmentation cannot claim GPU sharing settings")
         return self
+
+    def _validate_warm_pool(self) -> None:
+        warm = _validate_warm_residency(
+            label="segmentation",
+            residency=self.resource_residency,
+            idle_grace_seconds=self.idle_grace_seconds,
+            allow_warm_pool=self.allow_warm_pool,
+            warm_pool=self.warm_pool,
+        )
+        pool = self.warm_pool
+        if not warm or pool is None:
+            return
+        # The managed SAM route always runs a child process (``warm_pool_requires_process_worker``):
+        # only process exit is accepted as the proof that a worker released its memory.
+        assert self.worker_cpu_threads is not None
+        assert self.worker_shutdown_seconds is not None
+        assert self.worker_kill_seconds is not None
+        if self.device == "cuda":
+            assert self.max_gpu_workers is not None
+            workers = self.max_gpu_workers
+        else:
+            assert self.max_cpu_workers is not None
+            workers = self.max_cpu_workers
+        _validate_worker_warm_pool(
+            pool,
+            uses_gpu=self.device == "cuda",
+            workers=workers,
+            worker_cpu_threads=self.worker_cpu_threads,
+            teardown_seconds=self.worker_shutdown_seconds + self.worker_kill_seconds,
+            sharing=self.gpu_sharing,
+        )
 
 
 def minimum_worker_frame_bytes(
@@ -1660,13 +1859,6 @@ def minimum_worker_response_bytes(
     )
 
 
-# Protocol-bound: Google documents at most 14 input images for gemini-3.1-flash-lite-image
-# (https://ai.google.dev/gemini-api/docs/image-generation, checked 2026-10-01). The edited
-# SOURCE always takes one slot, and an optional soft guide takes another at request time.
-GEMINI_FLASH_LITE_MAX_INPUT_IMAGES = 14
-GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES = GEMINI_FLASH_LITE_MAX_INPUT_IMAGES - 1
-
-
 # These budgets control request admission and micro-batching. A YAML profile must
 # state them explicitly so a source default cannot change deployment cost or capacity.
 SAM3_ADMISSION_BATCHING_FIELDS = frozenset(
@@ -1683,13 +1875,38 @@ SAM3_ADMISSION_BATCHING_FIELDS = frozenset(
 )
 
 
+class GeminiSettings(FrozenConfigModel):
+    """Which reviewed hosted Gemini models this deployment may call (decision 319(5)).
+
+    A model id is usable only when it is listed here AND reviewed in
+    ``GEMINI_REVIEWED_MODELS`` for the requested kind; no USD price table exists, spend is
+    bounded by the per-role call ledgers.
+    """
+
+    approved_models: tuple[str, ...] = Field(min_length=1, max_length=64)
+
+    @field_validator("approved_models")
+    @classmethod
+    def require_reviewed_unique_ids(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        if len(set(value)) != len(value):
+            raise ValueError("gemini.approved_models must not repeat a model id")
+        for model_id in value:
+            if model_id not in GEMINI_REVIEWED_MODELS:
+                raise ValueError(f"gemini.approved_models lists unreviewed model {model_id!r}")
+        return value
+
+
 class GeminiEditorSettings(FrozenConfigModel):
     enabled: StrictBool = True
-    model: Literal["gemini-3.1-flash-lite-image"] = "gemini-3.1-flash-lite-image"
+    # Valid iff in ``gemini.approved_models`` AND reviewed as an image model (checked on the
+    # runtime settings); the model, not source, decides which output sizes are admitted.
+    model: StrictStr
     api_key_file: str = "./.secrets/gemini.api-key"
-    output_resolution: Literal[1024] = 1024
+    output_resolution: StrictInt = Field(ge=1)
     thinking_level: Literal["minimal", "high"] = "minimal"
-    max_calls_per_run: StrictInt = Field(default=5, ge=1, le=5)
+    # Required (decision 314(1), R-254): the image-edit call ceiling is the user's value; the
+    # ledger's storage bound (signed 64-bit SQLite integer) is the only upper limit.
+    max_calls_per_run: StrictInt = Field(ge=1, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
     max_concurrent_requests: StrictInt = Field(default=2, ge=2, le=6)
     max_reference_images: StrictInt = Field(
         default=4, ge=0, le=GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES
@@ -1699,7 +1916,10 @@ class GeminiEditorSettings(FrozenConfigModel):
     max_output_bytes: StrictInt = Field(default=16_777_216, ge=1, le=67_108_864)
     max_output_pixels: StrictInt = Field(default=4_194_304, ge=1, le=16_777_216)
     request_timeout_seconds: StrictFloat = Field(default=180.0, gt=0, le=600)
-    transport_retries: Literal[0] = 0
+    # Counted retries after a durably recorded RATE_LIMITED response (decision 319(7)); the
+    # profile states 0. Each retry is one more paid dispatch charged to ``max_calls_per_run``;
+    # SDK-internal retries stay off (they are not countable before dispatch).
+    transport_retries: StrictInt = Field(ge=0, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
 
     @model_validator(mode="before")
     @classmethod
@@ -1711,17 +1931,25 @@ class GeminiEditorSettings(FrozenConfigModel):
             raise ValueError("Gemini editor profile must declare every setting explicitly")
         return value
 
-    @field_validator("transport_retries", mode="before")
+    @field_validator("model")
     @classmethod
-    def require_zero_retries(cls, value: object) -> object:
-        if type(value) is not int or value != 0:
-            raise ValueError("Gemini editing does not permit automatic retries")
+    def require_reviewed_image_model(cls, value: str) -> str:
+        require_reviewed_gemini_model(
+            value,
+            approved=GEMINI_REVIEWED_MODELS,
+            kind=GeminiModelKind.IMAGE,
+            what="editor.gemini.model",
+        )
         return value
 
     @model_validator(mode="after")
     def validate_image_budgets(self) -> GeminiEditorSettings:
         if self.max_total_image_bytes < self.max_image_bytes:
             raise ValueError("Gemini total image budget cannot be smaller than one image")
+        if self.transport_retries + 1 > self.max_calls_per_run:
+            raise ValueError(
+                "Gemini editor max_calls_per_run cannot cover one call with its transport_retries"
+            )
         return self
 
 
@@ -1925,13 +2153,18 @@ class SafetensorsEditorPackageSettings(FrozenConfigModel):
         return self
 
 
+EDIT_EVIDENCE_EXCLUDED_POLICIES: Final[frozenset[str]] = frozenset(
+    {"images_generations", "flux_global_edit", "reference_generation"}
+)
+
+# Validation context for parsing a recorded ``edit_evidence_projection()`` (protocol-bound).
+EDIT_EVIDENCE_PROJECTION_CONTEXT: Final = "edit_evidence_projection"
+
+
 class LocalEditorSettings(FrozenConfigModel):
     def edit_evidence_projection(self) -> dict[str, Any]:
         """Bind shared/native Edit settings, excluding independent operation policies."""
-        return self.model_dump(
-            mode="json",
-            exclude={"images_generations", "flux_global_edit", "reference_generation"},
-        )
+        return normalize_listener_evidence_projection(self)
 
     # Omission retains the existing GGUF route. New layouts have no implicit choices.
     safetensors_package: SafetensorsEditorPackageSettings | None = None
@@ -2034,6 +2267,11 @@ class LocalEditorSettings(FrozenConfigModel):
     reference_soft_limit: StrictInt = Field(default=0, ge=0, le=64)
     reference_overflow_mode: Literal["strict", "warning"] = "strict"
     max_total_reference_pixels: StrictInt = Field(default=1, ge=1, le=67_108_864)
+    # R3-ADD-OPTIONS (N086 proposal 2): the largest ``reference_hard_limit`` a FLUX.2 Klein
+    # listener accepts. R-255: a required key with no source default, so the bound is part
+    # of every digest and of the edit evidence; null on every other backend. The route
+    # advertises only the hard limit its live report exercised (``flux2_private_http``).
+    flux_reference_ceiling: StrictInt | None = Field(ge=1, le=FLUX2_KLEIN_MAX_REFERENCE_IMAGES)
     # R2 WP12-B2c decision 59: the largest single reference a managed FLUX.2 Klein
     # reference listener admits. A larger one is refused with ``reference_too_large`` and
     # never resized by the provider. Required key with no default; null on every other
@@ -2067,9 +2305,14 @@ class LocalEditorSettings(FrozenConfigModel):
     worker_kill_seconds: StrictFloat | None = Field(default=5.0, gt=0, le=60)
     worker_max_frame_bytes: StrictInt | None = Field(default=134_217_728, ge=1, le=536_870_912)
     worker_cpu_threads: StrictInt | None = Field(default=2, ge=1, le=64)
-    resource_residency: Literal["unload_when_idle"] | None = "unload_when_idle"
-    idle_grace_seconds: Literal[0] | None = 0
-    allow_warm_pool: Literal[False] | None = False
+    # R3 POLICY (320): a managed SDXL listener may keep its compute child resident for
+    # ``idle_grace_seconds`` under an approved ``warm_pool`` block (null iff
+    # ``unload_when_idle``). Required keys (315); null on an external listener. FLUX and
+    # Qwen cores are single-use, so they refuse a warm pool (``validate_editor_warm_pool``).
+    resource_residency: Literal["unload_when_idle", "warm_pool"] | None
+    idle_grace_seconds: StrictInt | StrictFloat | None
+    allow_warm_pool: StrictBool | None
+    warm_pool: WarmPoolSettings | None
     # R2 WP12-A1: required key (``require_explicit_profile``), null for CPU or external.
     gpu_sharing: GpuSharingSettings | None = None
     # Every profile declares ``service`` explicitly (``require_explicit_profile``).
@@ -2096,8 +2339,20 @@ class LocalEditorSettings(FrozenConfigModel):
 
     @model_validator(mode="before")
     @classmethod
-    def require_explicit_profile(cls, value: object) -> object:
+    def require_explicit_profile(cls, value: object, info: ValidationInfo) -> object:
         if not isinstance(value, Mapping):
+            return value
+        if info.context == EDIT_EVIDENCE_PROJECTION_CONTEXT:
+            # A recorded ``edit_evidence_projection()`` carries every setting except the
+            # independent operation policies. An absent policy keeps its unset default and
+            # is never read from a projection; a present one is validated as usual.
+            missing = (
+                set(cls.model_fields).difference(value)
+                - _LOCAL_EDITOR_OPTIONAL_KEYS
+                - EDIT_EVIDENCE_EXCLUDED_POLICIES
+            )
+            if missing:
+                raise ValueError("local editor profile must declare every setting explicitly")
             return value
         missing = set(cls.model_fields).difference(value) - _LOCAL_EDITOR_OPTIONAL_KEYS
         if (
@@ -2123,16 +2378,6 @@ class LocalEditorSettings(FrozenConfigModel):
             return value
         if value is not True:
             raise ValueError("local editor invariant must be the boolean true")
-        return value
-
-    @field_validator("idle_grace_seconds", "allow_warm_pool", mode="before")
-    @classmethod
-    def require_unload_invariants(cls, value: object, info: ValidationInfo) -> object:
-        if value is None:
-            return value
-        expected: object = 0 if info.field_name == "idle_grace_seconds" else False
-        if type(value) is not type(expected) or value != expected:
-            raise ValueError("local editor warm residency is forbidden")
         return value
 
     @field_validator("maximum_ram_fraction", "maximum_vram_fraction")
@@ -2179,9 +2424,12 @@ class LocalEditorSettings(FrozenConfigModel):
         return self.request_deadline_seconds + (self.worker_startup_timeout_seconds or 0.0)
 
     @model_validator(mode="after")
-    def validate_generation_listener(self) -> LocalEditorSettings:
+    def validate_generation_listener(self, info: ValidationInfo) -> LocalEditorSettings:
         gen = self.images_generations
         global_edit = self.flux_global_edit
+        if info.context == EDIT_EVIDENCE_PROJECTION_CONTEXT and gen is None and global_edit is None:
+            # The projection records neither policy, so their cross-checks have no subject.
+            return self
         managed_flux = (
             self.backend == "flux2_klein_native_mask" and self.deployment_mode == "managed_local"
         )
@@ -2450,6 +2698,47 @@ class LocalEditorSettings(FrozenConfigModel):
                 "Edit listener with capacity, batch and queue 1, no window and no references"
             )
 
+    def _validate_editor_warm_pool(self) -> None:
+        """Validate the managed listener's residency choice (decision 320)."""
+
+        assert self.resource_residency is not None
+        assert self.idle_grace_seconds is not None
+        assert self.allow_warm_pool is not None
+        warm = _validate_warm_residency(
+            label="editor",
+            residency=self.resource_residency,
+            idle_grace_seconds=self.idle_grace_seconds,
+            allow_warm_pool=self.allow_warm_pool,
+            warm_pool=self.warm_pool,
+        )
+        pool = self.warm_pool
+        if not warm or pool is None:
+            return
+        if self.backend != "sdxl_inpainting":
+            # The FLUX.2 and Qwen-Image compute cores raise ``lifecycle_reuse_unsupported``
+            # on a second inference (``_inference_consumed``), so only SDXL can stay warm.
+            raise ValueError(
+                "editor warm pool is supported for the SDXL inpainting backend only: the "
+                "FLUX.2 and Qwen-Image compute cores are single-use"
+            )
+        assert self.worker_cpu_threads is not None
+        assert self.worker_shutdown_seconds is not None
+        assert self.worker_kill_seconds is not None
+        if self.device == "cuda":
+            assert self.max_gpu_workers is not None
+            workers = self.max_gpu_workers
+        else:
+            assert self.max_cpu_workers is not None
+            workers = self.max_cpu_workers
+        _validate_worker_warm_pool(
+            pool,
+            uses_gpu=self.device == "cuda",
+            workers=workers,
+            worker_cpu_threads=self.worker_cpu_threads,
+            teardown_seconds=self.worker_shutdown_seconds + self.worker_kill_seconds,
+            sharing=self.gpu_sharing,
+        )
+
     @model_validator(mode="after")
     def validate_tls_ca_bundle(self) -> LocalEditorSettings:
         validate_ca_bundle_setting(
@@ -2503,6 +2792,11 @@ class LocalEditorSettings(FrozenConfigModel):
             raise ValueError("editor request budget cannot be smaller than one image")
         if self.reference_soft_limit > self.reference_hard_limit:
             raise ValueError("editor reference soft limit exceeds hard limit")
+        if (self.flux_reference_ceiling is None) != (self.backend != "flux2_klein_native_mask"):
+            raise ValueError(
+                "flux_reference_ceiling is required for a FLUX.2 Klein listener and null "
+                "on every other backend"
+            )
         if self.reference_evaluation_enabled:
             if (
                 self.backend not in WEELLM_EDITOR_BACKENDS
@@ -2512,8 +2806,11 @@ class LocalEditorSettings(FrozenConfigModel):
                 raise ValueError(
                     "editor references require a managed FLUX or Qwen-Image route with a hard limit"
                 )
-            if self.backend == "flux2_klein_native_mask" and self.reference_hard_limit > 3:
-                raise ValueError("reference_hard_limit exceeds provisional FLUX ceiling")
+            if (
+                self.flux_reference_ceiling is not None
+                and self.reference_hard_limit > self.flux_reference_ceiling
+            ):
+                raise ValueError("reference_hard_limit exceeds the configured FLUX ceiling")
             if (
                 self.backend == "qwen_image_2_1"
                 and self.reference_hard_limit > QWEN21_MAX_REFERENCE_IMAGES
@@ -2618,6 +2915,7 @@ class LocalEditorSettings(FrozenConfigModel):
                 self.worker_shutdown_seconds + self.worker_kill_seconds
             ):
                 raise ValueError("editor server shutdown cannot cover worker teardown")
+            self._validate_editor_warm_pool()
             if self.service.capability_evidence_path is None:
                 raise ValueError("managed local editor requires capability evidence")
             if self.images_edit is not None:
@@ -2835,6 +3133,7 @@ class LocalEditorSettings(FrozenConfigModel):
                     *flux_artifacts,
                     *package_identity,
                     *local_execution,
+                    self.warm_pool,
                     *flux_execution,
                     *resource_execution,
                     self.guidance_scale,
@@ -2860,6 +3159,22 @@ class LocalEditorSettings(FrozenConfigModel):
             if revision is not None and not re.fullmatch(r"[0-9a-f]{40}", revision):
                 raise ValueError("editor artifact revision must be immutable")
         return self
+
+
+def normalize_listener_evidence_projection(
+    listener: LocalEditorSettings | Mapping[str, Any],
+) -> dict[str, Any]:
+    """Project listener settings for Edit evidence, without the independent operation policies."""
+
+    if isinstance(listener, LocalEditorSettings):
+        return listener.model_dump(mode="json", exclude=set(EDIT_EVIDENCE_EXCLUDED_POLICIES))
+    if isinstance(listener, Mapping):
+        return {
+            key: value
+            for key, value in listener.items()
+            if key not in EDIT_EVIDENCE_EXCLUDED_POLICIES
+        }
+    raise ValueError(f"expected LocalEditorSettings or Mapping, got {type(listener).__name__}")
 
 
 # Per-request Images Edit extension fields the adapter knows how to send (protocol-bound).
@@ -2929,6 +3244,49 @@ OPENAI_IMAGES_RESTRICTED_LICENSES = MappingProxyType(
 # boundary is listed here is evaluation-only, like Gemini. Configuration, the candidate
 # coordinator and the route executor all enforce it; it is not an operator setting.
 EVALUATION_ONLY_IMAGES_DATA_BOUNDARIES: frozenset[str] = frozenset({"third_party"})
+
+
+_DEFAULT_URL_PORTS = MappingProxyType({"http": 80, "https": 443})
+_LOOPBACK_ENDPOINT_HOST = "loopback"
+
+
+def canonical_service_endpoint(base_url: str) -> tuple[str, int, str]:
+    """Return the ``(host, port, path)`` identity of the server a base URL reaches.
+
+    Spelling must not change the answer: scheme and host case, a trailing dot, an omitted
+    default port, a trailing slash and every loopback alias (``localhost``, ``127.0.0.0/8``,
+    ``::1``, an IPv4-mapped ``::ffff:127.0.0.1``) name one server. The scheme is dropped
+    because one host and port speaks one scheme.
+    """
+
+    parts = urlsplit(base_url)
+    scheme = parts.scheme.casefold()
+    host = (parts.hostname or "").rstrip(".").casefold()
+    port = parts.port if parts.port is not None else _DEFAULT_URL_PORTS.get(scheme)
+    if not host or port is None:
+        raise ValueError("base_url needs a host and a known port")
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        address = None
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        address = address.ipv4_mapped
+    if host == "localhost" or (address is not None and address.is_loopback):
+        host = _LOOPBACK_ENDPOINT_HOST
+    elif address is not None:
+        host = address.compressed
+    return host, port, parts.path.rstrip("/")
+
+
+def served_model_key(model: str) -> str:
+    """Compare served model names across the generator and editor schemas.
+
+    A generator names ``Qwen/Qwen-Image-2.1`` where an editor names ``qwen-image-2.1``; the
+    provider and runtime labels use different vocabularies in the two schemas, so only the
+    model name is comparable across them.
+    """
+
+    return model.casefold().rsplit("/", 1)[-1]
 
 
 class OpenAIImagesEditorSettings(FrozenConfigModel):
@@ -3117,12 +3475,13 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
                 if self.qwen_prompt_contract
                 else "runtime_default",
             )
+            assert self.qwen_prompt_contract is not None
             require_supported_qwen_prompt_mapping(
                 self.model,
                 self.runtime_revision,
-                self.qwen_prompt_contract.condition_size_policy
-                if self.qwen_prompt_contract
-                else "runtime_default",
+                self.qwen_prompt_contract.condition_size_policy,
+                algorithm_revision=self.qwen_prompt_contract.algorithm_revision,
+                runtime_id=self.runtime_id,
             )
             if self.source_size_multiple != 32:
                 raise ValueError("Qwen Images Edit source geometry requires multiple 32")
@@ -3253,6 +3612,56 @@ def managed_flux_listener_serves(
         and listener is not None
         and listener.deployment_mode == "managed_local"
         and listener.backend == MANAGED_FLUX_LISTENER_BACKEND
+    )
+
+
+def binds_flux_global_projection(
+    binding: OpenAIImagesEditorSettings, listener: LocalEditorSettings | None
+) -> bool:
+    """Return whether a binding targets the managed FLUX listener's global (mask-free) edit.
+
+    Decision 299c: the listener serves a mask-less upload through its global projection
+    (``flux2_operations.global_edit_capability``): no mask, capacity one, the global
+    reference policy and no ``strength``. Only a ``mask_encoding: none`` binding to a
+    managed FLUX listener that declares ``flux_global_edit`` can mean it; whether the
+    projection is enabled and qualified is decided by the listener and the evidence.
+    """
+
+    return (
+        binding.mask_encoding == "none"
+        and managed_flux_listener_serves(binding, listener)
+        and listener is not None
+        and listener.flux_global_edit is not None
+    )
+
+
+def capacity_one_route_orderable(
+    *,
+    route_id: str,
+    route_chain: Sequence[str],
+    placement_fallback: str,
+    editor_placed: bool,
+    global_projection: bool,
+) -> bool:
+    """Decision 56 with the 299c/300 exception: when may a capacity-one route be ordered?
+
+    A capacity-one endpoint cannot overlap, so ordering it normally lets concurrent
+    correction jobs meet its refusal. The one admitted case is the primary route of an
+    editor-placed placement job on the FLUX listener's global projection: the route is
+    first in the chain, the placement fallback is ``primary_only``, and the route
+    executor serializes its own calls through a bounded client-side admission
+    (``openai_images_correction_route``). Being ordered is not being eligible: the
+    route serves only an editor-placed ADD job (``route_ineligibility``,
+    ``capacity_one_route_editor_placed_only``), so every other job skips it with zero
+    calls for the mask routes ordered after it, and an editor-placed job never runs
+    those (``editor_placed_route_mask_bound``). Everything else stays refused.
+    """
+
+    return (
+        global_projection
+        and editor_placed
+        and placement_fallback == "primary_only"
+        and tuple(route_chain[:1]) == (route_id,)
     )
 
 
@@ -3538,6 +3947,24 @@ class EditorSettings(FrozenConfigModel):
             return None
         return self.openai_images_routes.get(service_id, self.openai_images)
 
+    def managed_listener_for(
+        self, binding: OpenAIImagesEditorSettings
+    ) -> LocalEditorSettings | None:
+        """Return the managed listener this profile runs at the binding's URL, if any."""
+
+        from image_correction.qwen_client import validate_base_url
+
+        url = validate_base_url(binding.base_url, allow_remote_endpoint=True)
+        for local in (self.local, *self.local_services.values()):
+            if (
+                local is not None
+                and local.deployment_mode == "managed_local"
+                and local.base_url
+                and validate_base_url(local.base_url, allow_remote_endpoint=True) == url
+            ):
+                return local
+        return None
+
     def openai_images_bindings(self) -> tuple[OpenAIImagesEditorSettings, ...]:
         """Return every configured Images Edit binding: the shared one, then per route."""
 
@@ -3592,6 +4019,39 @@ class EditorSettings(FrozenConfigModel):
         return self
 
     @model_validator(mode="after")
+    def validate_openai_images_route_endpoints_are_distinct(self) -> EditorSettings:
+        """One Images Edit endpoint serves one model identity.
+
+        R3-H200-PROFILE: an H200 profile declares a Qwen and a FLUX route side by side, and
+        a copied ``base_url`` would send one model's requests to the other's server while
+        each binding still passed its own identity checks. Routes may share an endpoint
+        (alternative request profiles of one model) only with the same served identity.
+        """
+
+        from image_correction.qwen_client import validate_base_url
+
+        served: dict[tuple[str, int, str, str], tuple[str, str, str, str, str]] = {}
+        for route_id, route in self.services.items():
+            images = self.openai_images_for_route(route_id)
+            if not route.enabled or route.protocol != "openai_images_edit" or images is None:
+                continue
+            validate_base_url(images.base_url, allow_remote_endpoint=images.allow_remote_endpoint)
+            endpoint = (
+                *canonical_service_endpoint(images.base_url),
+                "/" + images.endpoint_route.strip("/"),
+            )
+            identity = (
+                images.model,
+                images.model_variant,
+                images.provider_id,
+                images.runtime_id,
+                images.runtime_revision,
+            )
+            if served.setdefault(endpoint, identity) != identity:
+                raise ValueError("an OpenAI Images endpoint cannot serve two model identities")
+        return self
+
+    @model_validator(mode="after")
     def validate_managed_images_edit_bindings(self) -> EditorSettings:
         """An Images Edit binding to a managed ``editor-serve`` must fit what it serves.
 
@@ -3638,21 +4098,34 @@ class EditorSettings(FrozenConfigModel):
             served = local.images_edit
             if served is None:
                 raise ValueError("Images Edit binding targets an editor that serves no endpoint")
+            global_projection = binds_flux_global_projection(images, local)
+            global_policy = local.flux_global_edit if global_projection else None
             listener_key = None if local.service is None else local.service.inbound_api_key_file
             if (
                 images.data_boundary != "self_hosted"
                 # A binding to the project's listener names that runtime; the token guard
                 # itself follows the listener backend, not this label (WP12-B2d).
                 or images.runtime_id != PROJECT_EDITOR_RUNTIME_ID
-                or images.mask_encoding != served.mask_encoding
-                or not set(images.extension_fields).issubset(served.extension_fields)
+                or (images.mask_encoding != served.mask_encoding and not global_projection)
+                or not set(images.extension_fields).issubset(
+                    set(served.extension_fields) - {"strength"}
+                    if global_projection
+                    else served.extension_fields
+                )
                 or images.source_size_multiple != local.source_size_multiple
                 or images.reference_max_aspect_error != local.reference_max_aspect_error
             ):
                 raise ValueError("Images Edit binding differs from its managed editor endpoint")
             if (listener_key is None) != (images.service_api_key_file is None):
                 raise ValueError("Images Edit binding key differs from its managed listener")
-            if (images.max_concurrent_requests == 1) != (local.concurrency_mode == "capacity_one"):
+            if global_projection:
+                # Decision 299c: the global projection is capacity one on a micro-batch
+                # listener; a binding that claims overlap on it, or a mask, is refused.
+                if images.max_concurrent_requests != 1 or local.concurrency_mode != "micro_batch":
+                    raise ValueError("Images Edit binding capacity differs from its managed editor")
+            elif (images.max_concurrent_requests == 1) != (
+                local.concurrency_mode == "capacity_one"
+            ):
                 # Decision 56: a capacity-one binding needs a capacity-one listener, and a
                 # capacity-one listener cannot back a binding that claims overlap.
                 raise ValueError("Images Edit binding capacity differs from its managed editor")
@@ -3668,7 +4141,11 @@ class EditorSettings(FrozenConfigModel):
                 # client-side cap must bring every reference under it before transport.
                 raise ValueError("Images Edit binding reference cap exceeds its managed editor")
             served_references = (
-                local.reference_hard_limit if local.reference_evaluation_enabled else 0
+                global_policy.reference_hard_limit
+                if global_policy is not None
+                else local.reference_hard_limit
+                if local.reference_evaluation_enabled
+                else 0
             )
             if (
                 images.max_reference_images > served_references
@@ -3733,10 +4210,18 @@ class GeminiPlannerFallbackSettings(FrozenConfigModel):
     """Optional, metered cloud fallback after the bounded Qwen attempts."""
 
     enabled: StrictBool = False
-    model: Literal["gemini-3.1-flash-lite"] = "gemini-3.1-flash-lite"
-    transport_retries: Literal[0] = 0
+    # Valid iff approved AND reviewed as a text model (checked on the runtime settings).
+    model: StrictStr
+    # Counted retries after a recorded RATE_LIMITED response (decision 319(7)); each is one more
+    # paid dispatch under the PLANNER call limit. 0 = none.
+    transport_retries: StrictInt = Field(ge=0, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
+    # One strict repair of a readable but untrusted reply is a further planner attempt (a
+    # distinct paid call). Capability-bound: the provider implements at most one repair.
+    repair_attempts: StrictInt = Field(ge=0, le=1)
     sampling_temperature: StrictFloat | None = Field(default=None, ge=0.0, le=2.0)
     response_format_mode: Literal["provider_json_schema", "prompt_only"]
+    # Sent as ``max_output_tokens`` (thinking included); a cut reply is a response failure.
+    max_output_tokens: StrictInt = Field(ge=1, le=65_536)
 
     @model_validator(mode="before")
     @classmethod
@@ -3750,12 +4235,63 @@ class GeminiPlannerFallbackSettings(FrozenConfigModel):
             )
         return value
 
-    @field_validator("transport_retries", mode="before")
+    @field_validator("model")
     @classmethod
-    def require_zero_retries(cls, value: object) -> object:
-        if type(value) is not int or value != 0:
-            raise ValueError("Gemini planner does not permit automatic retries")
+    def require_reviewed_text_model(cls, value: str) -> str:
+        require_reviewed_gemini_model(
+            value,
+            approved=GEMINI_REVIEWED_MODELS,
+            kind=GeminiModelKind.TEXT,
+            what="requirement_planner.gemini_fallback.model",
+        )
         return value
+
+
+PlannerChainMemberKind = Literal["local_vlm", "gemini", "claude", "claude_escalation"]
+# Protocol-bound: the planner service runs one primary and at most one fallback.
+PLANNER_CHAIN_MAX_MEMBERS = 2
+# Capability-bound: the local planner makes one normal call and at most one retry.
+PLANNER_LOCAL_MAX_ATTEMPTS = 2
+# Allowlist of orderings the planner service can execute; any other order is refused by name.
+PLANNER_CHAIN_COMBINATIONS: frozenset[tuple[PlannerChainMemberKind, ...]] = frozenset(
+    {
+        ("local_vlm",),
+        ("local_vlm", "gemini"),
+        ("local_vlm", "claude"),
+        ("local_vlm", "claude_escalation"),
+        ("claude",),
+        ("claude", "gemini"),
+        ("gemini",),
+        ("gemini", "local_vlm"),
+    }
+)
+CLOUD_PLANNER_MEMBERS: frozenset[str] = frozenset({"gemini", "claude", "claude_escalation"})
+
+
+class PlannerChainMember(FrozenConfigModel):
+    """One member of the ordered requirement-planner chain."""
+
+    member: PlannerChainMemberKind
+    # Provider calls the local planner may make (normal, then one retry); local_vlm only.
+    attempts: StrictInt | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if not isinstance(value, Mapping):
+            return value
+        if value.get("member") == "local_vlm" and "attempts" not in value:
+            raise ValueError("a local_vlm chain member must declare its attempts")
+        return value
+
+    @model_validator(mode="after")
+    def validate_attempts(self) -> PlannerChainMember:
+        if self.member == "local_vlm":
+            if self.attempts is None or not 1 <= self.attempts <= PLANNER_LOCAL_MAX_ATTEMPTS:
+                raise ValueError(f"local_vlm attempts must be in [1, {PLANNER_LOCAL_MAX_ATTEMPTS}]")
+        elif self.attempts is not None:
+            raise ValueError("only a local_vlm chain member declares attempts")
+        return self
 
 
 class SqliteSettings(FrozenConfigModel):
@@ -3809,6 +4345,9 @@ class SqliteRuntimeIdentity(FrozenConfigModel):
 class RequirementPlannerSettings(SqliteSettings):
     """Qwen-first requirement planning admission and fallback policy."""
 
+    # Schema-bound presence marker, not a deployment choice (decision 315 review P3): a profile
+    # chooses planning by carrying or omitting the whole ``requirement_planner`` block (null =
+    # off), so ``enabled: false`` would be a second, contradictory way to say "no planner".
     enabled: Literal[True] = True
     provider: str = Field(min_length=1, max_length=256)
     max_concurrent_requests: StrictInt = Field(default=2, ge=2, le=64)
@@ -3826,7 +4365,19 @@ class RequirementPlannerSettings(SqliteSettings):
     audit_protocol: Literal["observation_first_v1", "full_audit_plan_v06"]
     gemini_call_ledger_path: str = "./.tmp/gemini-call-ledger.sqlite3"
     gemini_ledger_busy_timeout_ms: StrictInt = Field(default=5_000, ge=1, le=60_000)
-    gemini_planner_logical_call_limit: StrictInt = Field(ge=1, le=12)
+    gemini_planner_logical_call_limit: StrictInt = Field(ge=1, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
+    # Ceiling of the D2 reference-influence evidence role (decision 106 approved 6: the
+    # five-call matrix plus one reserve call); required, no source default (decision 314(1)).
+    gemini_reference_evidence_logical_call_limit: StrictInt = Field(
+        ge=1, le=GEMINI_CALL_LIMIT_STORAGE_BOUND
+    )
+    # Most provider calls one planning request may make (normal, retry, escalation, repair).
+    # Lowering it ends the sequence early into the review ledger; the evidence schema bounds it.
+    max_attempts: StrictInt = Field(ge=1, le=PLANNER_ATTEMPT_PROTOCOL_LIMIT)
+    # The only source of planner order (decision 319(4)): one primary, at most one fallback.
+    chain: tuple[PlannerChainMember, ...] = Field(
+        min_length=1, max_length=PLANNER_CHAIN_MAX_MEMBERS
+    )
     gemini_fallback: GeminiPlannerFallbackSettings
 
     @model_validator(mode="before")
@@ -3844,17 +4395,44 @@ class RequirementPlannerSettings(SqliteSettings):
         return value
 
     @model_validator(mode="after")
+    def validate_chain(self) -> RequirementPlannerSettings:
+        kinds = tuple(member.member for member in self.chain)
+        if len(set(kinds)) != len(kinds):
+            raise ValueError("requirement planner chain repeats a member")
+        if kinds not in PLANNER_CHAIN_COMBINATIONS:
+            raise ValueError(f"chain_combination_unsupported: {', '.join(kinds)}")
+        if self.gemini_fallback.enabled != ("gemini" in kinds):
+            raise ValueError(
+                "requirement_planner.gemini_fallback.enabled must match the chain: "
+                "the gemini member is present exactly when it is enabled"
+            )
+        if self.gemini_fallback.repair_attempts and not self.gemini_fallback.enabled:
+            raise ValueError("Gemini planner repair needs the gemini chain member")
+        if self.gemini_fallback.repair_attempts and kinds[0] != "gemini":
+            raise ValueError("Gemini planner repair is implemented for a Gemini primary only")
+        return self
+
+    @property
+    def chain_kinds(self) -> tuple[PlannerChainMemberKind, ...]:
+        return tuple(member.member for member in self.chain)
+
+    @property
+    def local_attempts(self) -> int:
+        """Provider calls the local planner may make; zero when it is not in the chain."""
+
+        for member in self.chain:
+            if member.member == "local_vlm":
+                assert member.attempts is not None
+                return member.attempts
+        return 0
+
+    @model_validator(mode="after")
     def cleanup_fits_absolute_deadline(self) -> RequirementPlannerSettings:
         if self.cleanup_timeout_seconds >= self.request_timeout_seconds:
             raise ValueError("planner cleanup timeout must be smaller than its absolute deadline")
         return self
 
 
-# Safety-bound: user decision 18 (R2 WP9) approved at most 15 logical paid Gemini
-# diagnostic calls (five cases times three stages); user decisions 47 and 48 raised
-# it to 25 for the bisect probes and one re-run of the schema arm after the
-# array-bounds rejection was fixed.
-VLM_DIAGNOSTIC_PAID_CALL_CEILING = 25
 # Protocol-bound: the Gemini Developer API limit for one request with inline data.
 GEMINI_INLINE_REQUEST_BYTE_LIMIT = 20 * 1024 * 1024
 VlmDiagnosticStageProvider = Literal["configured_vision", "gemini_diagnostic"]
@@ -3903,12 +4481,17 @@ class VlmDiagnosticSettings(SqliteSettings):
     purpose: Literal["evaluation_only"]
     data_boundary: Literal["third_party"]
     provider: Literal["gemini_developer_api"]
-    model: Literal["gemini-3.1-flash-lite"]
+    # Valid iff approved AND reviewed as a text model (checked on the runtime settings).
+    model: StrictStr
     thinking_level: Literal["minimal", "low", "medium", "high"]
     api_key_file: str = Field(min_length=1, max_length=512)
-    max_paid_calls: StrictInt = Field(ge=1, le=VLM_DIAGNOSTIC_PAID_CALL_CEILING)
-    transport_retries: Literal[0]
-    max_attempts_per_call: Literal[1]
+    # The user's paid-call cap (decisions 18, 47, 48 approved 25); required, no source ceiling
+    # beyond the ledger's storage bound (decisions 314(1), 315; R-254).
+    max_paid_calls: StrictInt = Field(ge=1, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
+    # Counted retries after a recorded 429 (decision 319(7)); ``max_attempts_per_call`` states
+    # the same budget as paid dispatches per logical call and must equal 1 + transport_retries.
+    transport_retries: StrictInt = Field(ge=0, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
+    max_attempts_per_call: StrictInt = Field(ge=1, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
     call_ledger_path: str = Field(min_length=1, max_length=512)
     ledger_busy_timeout_ms: StrictInt = Field(ge=1, le=60_000)
     request_timeout_seconds: StrictFloat = Field(gt=0, le=600)
@@ -3929,28 +4512,33 @@ class VlmDiagnosticSettings(SqliteSettings):
             raise ValueError("VLM diagnostic profile must declare every setting explicitly")
         return value
 
-    @field_validator("transport_retries", mode="before")
-    @classmethod
-    def require_zero_retries(cls, value: object) -> object:
-        if type(value) is not int or value != 0:
-            raise ValueError("the VLM diagnostic does not permit automatic retries")
-        return value
-
-    @field_validator("max_attempts_per_call", mode="before")
-    @classmethod
-    def require_one_attempt(cls, value: object) -> object:
-        if type(value) is not int or value != 1:
-            raise ValueError("the VLM diagnostic permits exactly one attempt per logical call")
-        return value
-
     @field_validator("api_key_file")
     @classmethod
     def require_secret_child(cls, value: str) -> str:
         _require_direct_secret_child(value, "VLM diagnostic API key file")
         return value
 
+    @field_validator("model")
+    @classmethod
+    def require_reviewed_text_model(cls, value: str) -> str:
+        require_reviewed_gemini_model(
+            value,
+            approved=GEMINI_REVIEWED_MODELS,
+            kind=GeminiModelKind.TEXT,
+            what="vlm_diagnostic.model",
+        )
+        return value
+
     @model_validator(mode="after")
     def stage_routing_matches_switch(self) -> VlmDiagnosticSettings:
+        if self.max_attempts_per_call != self.transport_retries + 1:
+            raise ValueError(
+                "the VLM diagnostic max_attempts_per_call must equal 1 + transport_retries"
+            )
+        if self.max_attempts_per_call > self.max_paid_calls:
+            raise ValueError(
+                "the VLM diagnostic max_paid_calls cannot cover one call with its retries"
+            )
         routed = self.stage_routes.gemini_stages()
         if self.enabled and not routed:
             raise ValueError("an enabled VLM diagnostic must route at least one stage to Gemini")
@@ -4218,6 +4806,9 @@ class KnowledgeIndexSettings(FrozenConfigModel):
     snapshot_path: str
     build_timeout_seconds: StrictFloat = Field(gt=0.0, le=86_400.0)
     lexical_backend: Literal["sqlite_fts5"]
+    # Required, no default: the indexed text form changes retrieval quality and is bound
+    # into the snapshot, the persisted manifest and the threshold-set digest (N076).
+    text_projection: TextProjection
     dense_backend: Literal["exact_cosine"]
     fusion_algorithm: Literal["weighted_sum_v1"]
     lexical_weight: StrictFloat = Field(ge=0.0, le=1.0)
@@ -4867,6 +5458,12 @@ class PolicySettings(FrozenConfigModel):
     allow_pose_change: StrictBool = False
     allow_layout_change: StrictBool = False
     allow_global_edit: StrictBool = False
+    # R3-POLICY-CHOICES (decision 321(3)): a request may ask for the verified part of a job
+    # that cannot meet every requirement, delivered labelled partial and never as a pass.
+    # Required explicitly (decision 315): today's committed value is false; opening it needs
+    # the automatic review mode (checked on the runtime settings), whose disposition record
+    # carries the label.
+    allow_partial_result: StrictBool
     placement_approval: Literal["review_required", "approved_scope"] = "review_required"
     preservation_mode: Literal["pixel_exact", "semantic"] = "semantic"
     require_same_size: StrictBool = True
@@ -4877,7 +5474,7 @@ class PolicySettings(FrozenConfigModel):
     @classmethod
     def require_explicit_preservation_permissions(cls, value: object) -> object:
         if isinstance(value, dict):
-            for key in ("preservation_mode", "allow_global_edit"):
+            for key in ("preservation_mode", "allow_global_edit", "allow_partial_result"):
                 if key not in value:
                     raise ValueError(f"policy.{key} is required explicitly")
         return value
@@ -4891,26 +5488,73 @@ class PolicySettings(FrozenConfigModel):
 
 
 class ExecutionSettings(FrozenConfigModel):
+    # R-255, decision 315: the profile declares every setting, residency and warm pool
+    # included; only the single-valued protocol constant ``strategy`` may be omitted.
     strategy: Literal["dynamic_queue"] = "dynamic_queue"
-    gpu_ids: tuple[StrictInt, ...] = (0,)
-    gpu_count: StrictInt = Field(default=1, ge=0)
-    max_gpu_workers: StrictInt = Field(default=1, ge=0)
-    max_concurrent_requests: StrictInt = Field(default=1, ge=1)
-    max_edit_rounds: StrictInt = Field(default=1, ge=1)
-    max_extra_vlm_calls: StrictInt = Field(default=1, ge=0)
-    resource_residency: Literal["unload_when_idle"] = "unload_when_idle"
-    idle_grace_seconds: Literal[0] = 0
-    allow_warm_pool: Literal[False] = False
-    save_artifacts: StrictBool = True
+    gpu_ids: tuple[StrictInt, ...]
+    gpu_count: StrictInt = Field(ge=0)
+    max_gpu_workers: StrictInt = Field(ge=0)
+    max_concurrent_requests: StrictInt = Field(ge=1)
+    # Decision 282c: the maximum number of same-editor edit rounds per candidate route
+    # (edit, verify, re-edit only the failed part); editor fallback is a separate list.
+    max_edit_rounds: StrictInt = Field(ge=1, le=100)
+    max_extra_vlm_calls: StrictInt = Field(ge=0)
+    # R3 POLICY (320): the ``ResourceManager`` keeps a drained resource loaded for
+    # ``idle_grace_seconds`` only under an approved ``warm_pool`` block. Every committed
+    # profile declares the safe unload-when-idle state; a missing key is refused (315).
+    resource_residency: Literal["unload_when_idle", "warm_pool"]
+    idle_grace_seconds: StrictInt | StrictFloat
+    allow_warm_pool: StrictBool
+    warm_pool: WarmPoolSettings | None
+    # Host-lease sharing of the execution GPUs (320(2)); required to share them.
+    gpu_sharing: GpuSharingSettings | None
+    save_artifacts: StrictBool
 
-    @field_validator("idle_grace_seconds", "allow_warm_pool", mode="before")
+    @model_validator(mode="before")
     @classmethod
-    def require_exact_disabled_residency(cls, value: object, info: ValidationInfo) -> object:
-        field_name = info.field_name
-        expected: object = 0 if field_name == "idle_grace_seconds" else False
-        if type(value) is not type(expected) or value != expected:
-            raise ValueError("warm residency invariant has the wrong exact type or value")
+    def require_explicit_profile(cls, value: object) -> object:
+        if not isinstance(value, Mapping):
+            return value
+        missing = set(cls.model_fields).difference(value, _EXECUTION_INVARIANT_KEYS)
+        if missing:
+            raise _undeclared_settings("execution profile", missing)
         return value
+
+    @model_validator(mode="after")
+    def validate_warm_pool(self) -> ExecutionSettings:
+        warm = _validate_warm_residency(
+            label="execution",
+            residency=self.resource_residency,
+            idle_grace_seconds=self.idle_grace_seconds,
+            allow_warm_pool=self.allow_warm_pool,
+            warm_pool=self.warm_pool,
+        )
+        pool = self.warm_pool
+        sharing = self.gpu_sharing
+        if sharing is not None and (not warm or sharing.mode != "host_lease" or not self.gpu_ids):
+            raise ValueError("execution gpu_sharing is host_lease for a warm pool on GPUs only")
+        if not warm or pool is None:
+            return self
+        if pool.vram_budget_bytes is not None and not self.gpu_ids:
+            raise ValueError("execution warm pool vram_budget_bytes requires gpu_ids")
+        shared = sharing is not None
+        if sharing is not None and sharing.host_service_set is None:
+            # Without a declared peer set the pool could never prove a peer writes markers.
+            raise ValueError("execution warm pool on a shared GPU requires a host_service_set")
+        if shared and pool.shared_gpu_residency != "allow":
+            raise ValueError(
+                "warm_pool_shared_gpu_refused: a warm pool on a shared GPU (host_lease) "
+                "requires shared_gpu_residency allow"
+            )
+        if not shared and pool.shared_gpu_residency == "allow":
+            raise ValueError("warm pool shared_gpu_residency allow requires gpu_sharing host_lease")
+        if sharing is not None and sharing.lease_timeout_seconds is not None:
+            assert pool.contention_poll_seconds is not None
+            if pool.contention_poll_seconds >= sharing.lease_timeout_seconds:
+                raise ValueError(
+                    "warm pool contention poll must be shorter than the GPU lease timeout"
+                )
+        return self
 
     @model_validator(mode="after")
     def gpu_count_matches_ids(self) -> ExecutionSettings:
@@ -4921,6 +5565,29 @@ class ExecutionSettings(FrozenConfigModel):
         if self.max_gpu_workers != self.gpu_count:
             raise ValueError("execution requires one worker budget for every selected GPU")
         return self
+
+
+def _standalone_execution_placeholder() -> ExecutionSettings:
+    """The value of a standalone service profile, whose contract forbids an execution section.
+
+    Protocol-bound: no standalone service reads it, and ``restrict_standalone_sections``
+    refuses a full or correction profile that omits the section.
+    """
+
+    return ExecutionSettings(
+        gpu_ids=(0,),
+        gpu_count=1,
+        max_gpu_workers=1,
+        max_concurrent_requests=1,
+        max_edit_rounds=1,
+        max_extra_vlm_calls=1,
+        resource_residency="unload_when_idle",
+        idle_grace_seconds=0,
+        allow_warm_pool=False,
+        warm_pool=None,
+        gpu_sharing=None,
+        save_artifacts=True,
+    )
 
 
 class CorrectionServiceSettings(FrozenConfigModel):
@@ -5051,6 +5718,410 @@ class CorrectionStoreSettings(SqliteSettings):
     recovery_policy: Literal["pause_incomplete"]
 
 
+AddPlacementMode = Literal["boxes", "editor_placed"]
+
+
+class EditorPlacedSettings(FrozenConfigModel):
+    """Decisions 289a, 291a: an instruction editor places the added object with no box or mask.
+
+    ``unverified`` always ends COMPLETED_UNVERIFIED: no mask means nothing
+    certifies that the rest of the image is unchanged. ``visual`` passes only when every
+    mandatory requirement is satisfied and a strict, digest-bound VLM exterior verdict reads
+    ``no_change``; any other reply is unverifiable. ``timeout_seconds`` bounds that one
+    exterior call and is required: it is a deadline choice of the deployment.
+    """
+
+    # R-255: declared by the profile (digest-bound), never a source default.
+    pass_policy: Literal["unverified", "visual"]
+    # Also capped by ``correction.service.candidate_timeout_seconds`` at profile load.
+    timeout_seconds: StrictFloat = Field(gt=0.0, le=7_200.0, allow_inf_nan=False)
+
+
+class AutomaticAddSettings(FrozenConfigModel):
+    """R-193..R-195: automatic ADD placement without a human attestation.
+
+    Every value is declared explicitly. The area bounds can only narrow the
+    ``placement_planning`` limits (cross-checked at profile load); the aspect range is
+    measured in pixels of the EXIF-normalized source. There is no limit on how many objects
+    a request asks for (decision 278): a count is read up to the parser bound 999, and only
+    feasibility (these area and aspect bounds, non-overlap, the protected regions, the
+    planning deadline) or a named protocol bound can refuse it. ``vlm_reading`` places more
+    than 64 objects of one kind by successive placement calls (D4) and every object kind of
+    the plan, kinds batched per call by ``max_placement_context_bytes``; the closed grammar
+    keeps one kind and the 64-box reply bound.
+    """
+
+    enabled: StrictBool
+    # Footprint area of one selected box, as a fraction of the image area.
+    min_area_fraction: StrictFloat = Field(gt=0.0, lt=1.0)
+    max_area_fraction: StrictFloat = Field(gt=0.0, le=1.0)
+    # Width over height of one selected box in source pixels.
+    min_aspect: StrictFloat = Field(gt=0.0, le=1.0)
+    max_aspect: StrictFloat = Field(ge=1.0, le=1_000.0)
+    # R-195: read "a second mug" (2nd..999th) as a final total n and add exactly one object
+    # when n - 1 are visible; false keeps it terminal.
+    ordinal_requests: StrictBool
+    # Decision 282d: ``vlm_reading`` lets the placement call read the count from the
+    # original prompt in any language, with a deterministic numeral cross-check
+    # (``add_counts``); ``closed_grammar`` keeps the English count grammar of C2.
+    count_reading: Literal["closed_grammar", "vlm_reading"]
+    # Decision 282b: how a plan that adds several object kinds is edited. ``one_pass`` sends
+    # every kind in one editor call; ``sequential`` runs one route-owned pass per kind
+    # (``correction.references.multipass``) and then one whole-request verification. Only
+    # ``vlm_reading`` places more than one kind.
+    multi_kind_mode: Literal["one_pass", "sequential"]
+    # D6: UTF-8 bytes of keep and must-not-appear context (prompt lists and their schema
+    # sections) one ``vlm_reading`` placement call may carry; more refuses as
+    # ``placement_context_limit_exceeded``. Size it inside the VLM context window per slot.
+    # Null exactly when ``closed_grammar`` keeps the item caps of the F4 protocol.
+    max_placement_context_bytes: StrictInt | None = Field(ge=256, le=262_144)
+    review_page_enabled: StrictBool
+    # A bare file name below the job's run output directory.
+    review_page_name: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\.html$")
+    # Decision 287a: ``primary_only`` places with the first ordered route alone and skips the
+    # rest of the chain as ``fallback_not_applicable_to_placement``; ``replan`` re-plans after
+    # a failed route, with fresh VLM boxes bound to the next route of the chain, within the
+    # job deadline. Declared by every profile and part of its digest (R-255).
+    placement_fallback: Literal["primary_only", "replan"]
+    # Decision 289a: ``boxes`` places every added object in a VLM box (the frozen path);
+    # ``editor_placed`` lets a mask-free instruction editor place it and needs the
+    # ``editor_placed`` block. In ``editor_placed`` mode the box keys above (area, aspect,
+    # ``ordinal_requests``, ``count_reading``, context bytes, review page) and
+    # ``placement_planning`` are not read by the automatic ADD. Declared by every profile and
+    # part of its digest (R-255).
+    placement_mode: AddPlacementMode
+    # Decision 299c: the per-editor default. A placement job runs the first ordered route
+    # alone, so that route's entry here, else ``placement_mode``, is the placement mode of
+    # the profile (``CorrectionSettings.editor_placed_mode``). FLUX.2 and Qwen-Image-2.1
+    # name ``editor_placed``; SDXL and Gemini keep ``boxes``. An entry states a preference,
+    # never a capability: a route that sends a mask or is not qualified still refuses an
+    # editor-placed plan by name (G34 ``editor_placed_route_mask_bound``).
+    placement_mode_by_route: dict[str, AddPlacementMode]
+    # Null exactly when no mode names ``editor_placed``.
+    editor_placed: EditorPlacedSettings | None
+
+    @field_validator("placement_mode_by_route")
+    @classmethod
+    def validate_route_ids(cls, value: dict[str, AddPlacementMode]) -> dict[str, AddPlacementMode]:
+        if len(value) > 64 or any(
+            re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,127}", route) is None for route in value
+        ):
+            raise ValueError("automatic ADD placement_mode_by_route route ID is invalid")
+        return value
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
+            raise ValueError("automatic ADD profile must declare every setting explicitly")
+        return value
+
+    @model_validator(mode="after")
+    def bounds_are_ordered(self) -> AutomaticAddSettings:
+        if self.min_area_fraction >= self.max_area_fraction:
+            raise ValueError("automatic ADD minimum area must be below the maximum")
+        if (self.max_placement_context_bytes is None) != (self.count_reading == "closed_grammar"):
+            raise ValueError(
+                "automatic ADD max_placement_context_bytes is required for vlm_reading and "
+                "null for closed_grammar"
+            )
+        if self.multi_kind_mode == "sequential" and self.count_reading != "vlm_reading":
+            raise ValueError("automatic ADD sequential multi-kind mode requires vlm_reading")
+        if (self.editor_placed is None) == self.declares_editor_placed:
+            raise ValueError(
+                "automatic ADD editor_placed settings are required exactly for "
+                "placement_mode editor_placed (the profile mode or a placement_mode_by_route "
+                "entry)"
+            )
+        if self.placement_mode == "editor_placed":
+            # A route entry is inert while its route is not first; ``enabled``, the
+            # fallback and the multi-kind mode are then checked against the resolved
+            # primary route (``RuntimeSettings._validate_editor_placed``).
+            if not self.enabled:
+                raise ValueError("automatic ADD placement_mode editor_placed requires enabled")
+            if self.placement_fallback == "replan":
+                # Pre-mortem 7.2: a re-plan binds fresh boxes; there are none to bind.
+                raise ValueError("automatic ADD placement_fallback replan requires boxes")
+            if self.multi_kind_mode == "sequential":
+                # Pre-mortem 7.3: a mask-free later pass may redraw an earlier kind.
+                raise ValueError("automatic ADD editor_placed requires multi_kind_mode one_pass")
+        return self
+
+    @property
+    def declares_editor_placed(self) -> bool:
+        """Whether the profile mode or any route entry names ``editor_placed``."""
+
+        return self.placement_mode == "editor_placed" or (
+            "editor_placed" in self.placement_mode_by_route.values()
+        )
+
+    def editor_placed_for(self, service_id: str) -> bool:
+        """Whether an ADD placed through this primary route is placed by the editor."""
+
+        mode = self.placement_mode_by_route.get(service_id, self.placement_mode)
+        return self.enabled and mode == "editor_placed"
+
+
+class AutomaticCountRemovalSettings(FrozenConfigModel):
+    """Decision 295 F2 (R-073, R-195): REMOVE-k of a typed exact counted surplus.
+
+    When enabled, the observation-first audit may offer ``remove_count`` and the automatic
+    authorizer asks the configured VLM to pick exactly k of the frozen SAM instances
+    (``support_preview.max_plural_candidates`` bounds them). Every value is explicit.
+    """
+
+    enabled: StrictBool
+    # One selection call; also capped by the remaining job deadline.
+    request_timeout_seconds: StrictFloat = Field(gt=0.0, le=600.0, allow_inf_nan=False)
+    # The client spends at most one structural repair (``request_validated``).
+    max_schema_repairs: StrictInt = Field(ge=0, le=1)
+
+
+# Protocol-bound parser limit: the labelled cases one count-verifier set may hold.
+MAX_COUNT_QUALIFICATION_CASES: Final = 10_000
+
+
+class CountVerifierQualificationSettings(FrozenConfigModel):
+    """R-073 qualification of the configured count-verifier route (R3-COUNT-VERIFIER-QUAL).
+
+    ``set_sha256`` pins the user-registered labelled count set before any run (all zeros:
+    not registered, so the runner refuses). Pass rule (decisions 308b, 309), run-wide over
+    all tested totals: at least ``min_cases`` distinct labelled CANDIDATE images (one per
+    case), at most ``max_false_attestations`` false attestations over all the probes (N,
+    N-1, N+1), an absolute count with no rounding, no failed call and at least one negative
+    probe. The per-kind breakdown and the one-sided Clopper-Pearson bound at ``confidence``
+    are reported beside it, not gated. ``use: attest`` (R-256) also needs ``report_path``
+    and ``report_sha256``, which load verifies (``count_qualification.verified_route``).
+    """
+
+    set_sha256: Sha256Digest
+    min_cases: StrictInt = Field(ge=1, le=MAX_COUNT_QUALIFICATION_CASES)
+    max_false_attestations: StrictInt = Field(ge=0, le=MAX_COUNT_QUALIFICATION_CASES)
+    confidence: StrictFloat = Field(gt=0.0, lt=1.0, allow_inf_nan=False)
+    # Omitted from dumps while absent, so a threshold-only block keeps its digest stable.
+    # POSIX project-relative under runs/ (no backslash, drive, dot segment or hidden name),
+    # so one profile resolves alike on Windows and Linux.
+    report_path: StrictStr | None = Field(
+        default=None,
+        max_length=512,
+        pattern=r"^runs(?:/[A-Za-z0-9_-][A-Za-z0-9._-]*)+$",
+        exclude_if=lambda value: value is None,
+    )
+    report_sha256: Sha256Digest | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @model_validator(mode="after")
+    def validate_report_binding(self) -> CountVerifierQualificationSettings:
+        if (self.report_path is None) != (self.report_sha256 is None):
+            raise ValueError(
+                "count_verification.qualification report_path and report_sha256 go together"
+            )
+        return self
+
+
+# R3-COUNT-ROUTES (decisions 313, 316, 317, R-256): the count verifier is a configured route.
+CountRouteKind = Literal["vlm", "claude", "sam", "agreement", "none"]
+CountCounterKind = Literal["vlm", "claude", "sam"]
+COUNT_COUNTER_KINDS: Final[tuple[CountCounterKind, ...]] = ("vlm", "claude", "sam")
+CountEnforcement = Literal["qualified_route", "verifier_status"]
+# Protocol-bound: ``SamQuery.max_candidates`` accepts at most 128 and a count query asks for
+# ``max_count + 1`` candidates (cap+1 sentinel), so ``max_count`` is at most 127.
+SAM_COUNT_MAX: Final = 127
+# Protocol-bound: ``SamRequest.timeout_seconds`` accepts at most 600 s.
+SAM_COUNT_TIMEOUT_MAX: Final = 600.0
+# Protocol-bound: the routes whose candidate reading production jobs can make (every route
+# but ``none``, which never attests).
+COUNT_ATTEST_READER_ROUTES: Final[frozenset[str]] = frozenset({"vlm", "claude", "sam", "agreement"})
+LEGACY_COUNT_REVIEW_KEYS: Final = (
+    "automatic_count_pass",
+    "count_verifier_qualification",
+    "relative_count_method",
+)
+
+
+class CountRouteEnforcementSettings(FrozenConfigModel):
+    """Decision 317(1): whether generation and editor-placed ADD need the qualified route.
+
+    ``qualified_route`` (every committed profile) passes a COUNT row only through the
+    configured route's attestation. ``verifier_status`` keeps the verifier's own status for
+    that path (an experiment option); every pass through it records
+    ``count_basis: verifier_status_unqualified``. Correction F4 has no such option (R-073).
+    """
+
+    generation: CountEnforcement
+    editor_placed_add: CountEnforcement
+
+
+class RelativeCountSettings(FrozenConfigModel):
+    """Decisions 304, 317(3): how a relative COUNT or a T2 removal is verified.
+
+    ``cross_check`` (method B) passes only when ``source_counter``, a counter other than the
+    route (and its agreement members), reads the same SOURCE count M >= 1 as the route;
+    ``unverified`` (method A) always ends unverified and names no counter.
+    """
+
+    method: Literal["cross_check", "unverified"]
+    source_counter: CountCounterKind | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @model_validator(mode="after")
+    def validate_counter(self) -> RelativeCountSettings:
+        if (self.method == "cross_check") != (self.source_counter is not None):
+            raise ValueError("relative_count source_counter belongs exactly to method cross_check")
+        return self
+
+
+class ClaudeCountRouteSettings(FrozenConfigModel):
+    """Decision 316(3): Claude as a primary, labelled, ledger-budgeted count reader."""
+
+    # The configured Claude client model; it must be ``claude.model_id`` and priced.
+    model_id: StrictStr = Field(pattern=r"^claude-[a-z0-9.-]{3,64}$")
+    # Paid count attempts of one job (each call reserves 1 + claude.sdk_max_retries,
+    # decision 321(2)); also bounded by the escalation ledger's per-job cap.
+    max_calls_per_job: StrictInt = Field(ge=1)
+    timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+
+
+class SamCountRouteSettings(FrozenConfigModel):
+    """SAM 3 instance counts: method B's SOURCE counter, and the ``sam`` route's reader with
+    its English-concept call (decision 316(5), ``sam_count_route``).
+
+    A count query asks for ``max_count + 1`` candidates; more than ``max_count`` detections
+    is ``over_limit`` (no reading), so a truncated answer never counts.
+    """
+
+    max_count: StrictInt = Field(ge=1, le=SAM_COUNT_MAX)
+    timeout_seconds: StrictFloat = Field(gt=0.0, le=SAM_COUNT_TIMEOUT_MAX, allow_inf_nan=False)
+    # The VLM English-concept call of one ENTITY text (``SAM_CONCEPT_EN_V01``). Required when
+    # SAM reads the candidate count (route ``sam`` or an agreement member); a SAM block used
+    # only as method B's SOURCE counter makes no concept call and leaves it out.
+    concept_timeout_seconds: StrictFloat | None = Field(
+        default=None,
+        gt=0.0,
+        le=SAM_COUNT_TIMEOUT_MAX,
+        allow_inf_nan=False,
+        exclude_if=lambda value: value is None,
+    )
+    # The concept copy guard (rule ``entity_copy_v2``): a converted phrase within this edit
+    # distance (casefolded, accents and stroke or ligature letters folded) of a word of a claim
+    # that cannot read English is refused, and with English among the claim's languages its 0
+    # reading never attests absence. Present exactly with ``concept_timeout_seconds``.
+    concept_copy_max_distance: StrictInt | None = Field(
+        default=None, ge=0, exclude_if=lambda value: value is None
+    )
+
+    @model_validator(mode="after")
+    def validate_concept(self) -> SamCountRouteSettings:
+        if (self.concept_timeout_seconds is None) != (self.concept_copy_max_distance is None):
+            raise ValueError(
+                "count_verification.sam.concept_copy_max_distance belongs exactly with "
+                "concept_timeout_seconds (the English-concept call)"
+            )
+        return self
+
+
+class AgreementCountRouteSettings(FrozenConfigModel):
+    """Two independent counters must both read the application's total."""
+
+    members: tuple[CountCounterKind, CountCounterKind]
+
+    @field_validator("members")
+    @classmethod
+    def distinct_members(
+        cls, value: tuple[CountCounterKind, CountCounterKind]
+    ) -> tuple[CountCounterKind, CountCounterKind]:
+        if value[0] == value[1]:
+            raise ValueError("agreement members must be two distinct counters")
+        return value
+
+
+class CountVerificationSettings(FrozenConfigModel):
+    """R-256: the one count-verifier block of generation and correction (R3-COUNT-ROUTES).
+
+    ``route: none`` skips count checks (316(2)): no route call and no qualification; every
+    COUNT requirement ends ``completed_unverified``. Any other route needs ``use`` and the
+    ``qualification`` block: ``qualify_only`` declares the route for the qualification runner
+    only (jobs make no route call and end unverified); ``attest`` binds a passing report of
+    exactly this route (R-073), verified at load (``count_qualification.verified_route``).
+    The sub-blocks are present exactly for the counters the route or the relative source
+    counter uses.
+    """
+
+    route: CountRouteKind
+    use: Literal["attest", "qualify_only"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    qualification: CountVerifierQualificationSettings | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    enforcement: CountRouteEnforcementSettings
+    relative_count: RelativeCountSettings
+    claude: ClaudeCountRouteSettings | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    sam: SamCountRouteSettings | None = Field(default=None, exclude_if=lambda value: value is None)
+    agreement: AgreementCountRouteSettings | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    def counters(self) -> tuple[CountCounterKind, ...]:
+        """The counters that read the candidate count (empty for ``none``)."""
+
+        if self.route == "none":
+            return ()
+        if self.route == "agreement":
+            return () if self.agreement is None else self.agreement.members
+        return (self.route,)
+
+    def source_counter(self) -> CountCounterKind | None:
+        """Method B's independent SOURCE counter, or ``None`` (method A or ``none``)."""
+
+        if self.route == "none":
+            return None
+        return self.relative_count.source_counter
+
+    @model_validator(mode="after")
+    def validate_route(self) -> CountVerificationSettings:
+        if self.route == "none":
+            if self.use is not None or self.qualification is not None:
+                raise ValueError("count route none takes no use or qualification")
+            if self.relative_count.method != "unverified":
+                raise ValueError("count route none runs no count check: relative method unverified")
+        else:
+            if self.use is None or self.qualification is None:
+                raise ValueError(f"count route {self.route} requires use and qualification")
+            bound = self.qualification.report_path is not None
+            if (self.use == "attest") != bound:
+                raise ValueError(
+                    "count route use attest requires the qualification report binding "
+                    "(report_path, report_sha256), and only it"
+                )
+        if (self.route == "agreement") != (self.agreement is not None):
+            raise ValueError("the agreement block belongs exactly to route agreement")
+        counters = self.counters()
+        source = self.source_counter()
+        if source is not None and source in counters:
+            raise ValueError(
+                "relative_count source_counter must differ from the route and its agreement "
+                "members (decision 317(3))"
+            )
+        needed = {*counters, *(() if source is None else (source,))}
+        for kind in ("claude", "sam"):
+            if (kind in needed) != (getattr(self, kind) is not None):
+                raise ValueError(
+                    f"the {kind} block belongs exactly to a route, agreement member or "
+                    f"source counter {kind}"
+                )
+        if self.sam is not None and ("sam" in counters) != (
+            self.sam.concept_timeout_seconds is not None
+        ):
+            raise ValueError(
+                "count_verification.sam.concept_timeout_seconds belongs exactly to a sam "
+                "route or agreement member (the English-concept call, decision 316(5))"
+            )
+        return self
+
+
 class CorrectionReviewSettings(FrozenConfigModel):
     mode: Literal["always_review", "policy_selectable", "automatic"]
     # Frozen before the human sees an F4 proposal; null explicitly delegates seed
@@ -5069,9 +6140,50 @@ class CorrectionReviewSettings(FrozenConfigModel):
     automatic_global_pass: Literal["completed_unverified_only", "structure_verified"] | None = (
         Field(default=None, exclude_if=lambda value: value is None)
     )
+    # The final-count policy (decision 295 F4), the qualification (R-073) and the relative
+    # method (decision 304) live in the top-level ``count_verification`` block (R-256).
+    # R3-POLICY-CHOICES (decisions 315, 319(3)): how an optional check that the verifier
+    # could not read, or that failed, weighs on the final status. ``block`` (today) sends
+    # the result to review; ``advisory`` lets it pass as a distinct, labelled advisory
+    # pass. Mandatory failures, untrusted or disagreeing verifiers and every other review
+    # reason are never affected. Required in every profile.
+    optional_check_policy: Literal["block", "advisory"]
+    optional_violation_policy: Literal["block", "advisory"]
+    # R-193..R-195: null keeps the automatic ADD terminal (G02) unchanged.
+    automatic_add: AutomaticAddSettings | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # Decision 295 F2: null keeps every count region terminal (G29) unchanged.
+    automatic_count_removal: AutomaticCountRemovalSettings | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def refuse_legacy_count_keys(cls, value: object) -> object:
+        # Moved, never mapped silently (R3-COUNT-ROUTES migration).
+        if isinstance(value, Mapping):
+            present = [key for key in LEGACY_COUNT_REVIEW_KEYS if key in value]
+            if present:
+                raise ValueError(
+                    f"correction.review {', '.join(present)} moved to the top-level "
+                    "count_verification block (route, use, qualification, relative_count)"
+                )
+        return value
 
     @model_validator(mode="after")
     def validate_automatic_keys(self) -> CorrectionReviewSettings:
+        if self.optional_violation_policy == "advisory" and self.optional_check_policy == "block":
+            raise ValueError(
+                "optional_policy_inconsistent: optional_violation_policy advisory requires "
+                "optional_check_policy advisory"
+            )
+        if self.automatic_add is not None and self.mode != "automatic":
+            raise ValueError("automatic_add review settings require review mode automatic")
+        if self.automatic_count_removal is not None and self.mode != "automatic":
+            raise ValueError(
+                "automatic_count_removal review settings require review mode automatic"
+            )
         automatic_keys = (self.automatic_protected_evidence, self.automatic_global_pass)
         if self.mode == "automatic":
             if any(value is None for value in automatic_keys):
@@ -5085,10 +6197,27 @@ class CorrectionReviewSettings(FrozenConfigModel):
 
 
 class CorrectionCandidatePolicySettings(FrozenConfigModel):
+    """Primary editor order plus the separate editor fallback list (decision 282c).
+
+    The route chain is ``ordered_service_ids`` then ``fallback_service_ids``; a later
+    route runs only after every earlier route ended without a completed result. Edit
+    rounds (``execution.max_edit_rounds``) re-edit with the same route and never count
+    routes. Tracked profiles state ``fallback_service_ids`` explicitly, even when empty.
+    A placement job (F4 child or automatic ADD) runs only the first ordered route its
+    record binds; a configured chain beyond it is skipped as
+    ``fallback_not_applicable_to_placement`` in the job timeline and disposition.
+    """
+
     mode: Literal["single", "ordered", "capability_aware"]
     ordered_service_ids: tuple[str, ...] = Field(min_length=1, max_length=64)
+    # Absent means no fallback (fail closed, never an implied route). An empty list is
+    # left out of dumps and the settings hash so evidence bound to a profile without
+    # fallback routes stays current and dumped settings still validate.
+    fallback_service_ids: tuple[str, ...] = Field(
+        default=(), max_length=64, exclude_if=lambda value: not value
+    )
 
-    @field_validator("ordered_service_ids")
+    @field_validator("ordered_service_ids", "fallback_service_ids")
     @classmethod
     def validate_service_ids(cls, value: tuple[str, ...]) -> tuple[str, ...]:
         if len(value) != len(set(value)):
@@ -5099,13 +6228,45 @@ class CorrectionCandidatePolicySettings(FrozenConfigModel):
 
     @model_validator(mode="after")
     def validate_mode(self) -> CorrectionCandidatePolicySettings:
-        if self.mode == "single" and len(self.ordered_service_ids) != 1:
+        if self.mode == "single" and (
+            len(self.ordered_service_ids) != 1 or self.fallback_service_ids
+        ):
             raise ValueError("single candidate policy requires exactly one service")
+        if set(self.ordered_service_ids).intersection(self.fallback_service_ids):
+            raise ValueError("editor fallback list repeats an ordered editor service")
         return self
+
+    @property
+    def route_chain(self) -> tuple[str, ...]:
+        """Every route a correction job may try, primary order first."""
+
+        return (*self.ordered_service_ids, *self.fallback_service_ids)
 
 
 # Bounded parser limit for one technical-verification canvas.
 MAX_TECHNICAL_IMAGE_PIXELS = 268_435_456
+
+
+class PreservationMetricCalibrationSettings(FrozenConfigModel):
+    """Hash-bound calibration evidence that a route's ``gate`` mode must present at load."""
+
+    manifest_path: StrictStr = Field(min_length=1, max_length=512)
+    manifest_sha256: Sha256Digest
+    # The manifest binds the pre-registration digest; load re-hashes this file against it.
+    pre_registration_path: StrictStr = Field(min_length=1, max_length=512)
+    max_miss_rate_upper_bound: StrictFloat = Field(gt=0.0, lt=1.0, allow_inf_nan=False)
+    confidence: StrictFloat = Field(gt=0.0, lt=1.0, allow_inf_nan=False)
+
+
+class PreservationMetricSettings(FrozenConfigModel):
+    """Exterior-preservation metric (R-060): parameters and, for ``gate``, its calibration."""
+
+    parameters: PreservationMetricParameters
+    calibration: PreservationMetricCalibrationSettings | None = None
+
+
+def _omit_absent_metric(value: object) -> bool:
+    return value is None
 
 
 class CorrectionTechnicalVerificationSettings(FrozenConfigModel):
@@ -5117,14 +6278,24 @@ class CorrectionTechnicalVerificationSettings(FrozenConfigModel):
     pixel_change_threshold: StrictInt = Field(ge=0, le=255)
     fixed_canvas_width: StrictInt | None = Field(default=None, ge=1, le=16_384)
     fixed_canvas_height: StrictInt | None = Field(default=None, ge=1, le=16_384)
+    # Omitted from dumps while absent so profiles without the metric keep their digests.
+    preservation_metric: PreservationMetricSettings | None = Field(
+        default=None, exclude_if=_omit_absent_metric
+    )
 
     @model_validator(mode="after")
     def validate_geometry(self) -> CorrectionTechnicalVerificationSettings:
-        if self.outside_support_mode == "gate":
+        metric = self.preservation_metric
+        if self.outside_support_mode == "gate" and (metric is None or metric.calibration is None):
             raise ValueError(
-                "outside_support_mode: gate requires calibration; "
-                "no calibrated profile is available"
+                "outside_support_mode: gate requires calibration; configure "
+                "preservation_metric with a hash-bound calibration manifest"
             )
+        if metric is not None:
+            if self.outside_support_mode == "off":
+                raise ValueError("preservation_metric requires outside_support_mode report or gate")
+            if self.outside_support_mode == "report" and metric.calibration is not None:
+                raise ValueError("outside_support_mode report is uncalibrated; drop calibration")
         if not math.isfinite(
             self.max_outside_support_change_ratio + self.max_protected_change_ratio
         ):
@@ -5173,10 +6344,12 @@ class CorrectionPreservationSettings(FrozenConfigModel):
     band becomes edit-permitted only on this route; the band is recorded separately.
     ``max_resolution`` (decision 35) bounds the longest side sent to the editor: a larger
     source is downscaled (bicubic, aspect kept, sides rounded down to the route's size
-    multiple, masks nearest-neighbour), and the candidate is resized back with bicubic
-    and composited inside the mask only. Both keys are optional for ignored local
-    profiles written before WP12-A2 and default to no transform (0 and null); tracked
-    profiles declare them. A non-default value requires ``deterministic_composite``.
+    multiple, masks nearest-neighbour), and the candidate is resized back with the
+    route's ``restore_resample`` and composited inside the mask only. ``max_resolution``
+    and ``mask_dilation_px`` are optional for ignored local profiles written before
+    WP12-A2 and default to no transform (0 and null); tracked profiles declare them.
+    ``restore_resample`` is required (R-255). A non-default value requires
+    ``deterministic_composite``.
     """
 
     strategy: Literal["native_only", "deterministic_composite"]
@@ -5184,6 +6357,9 @@ class CorrectionPreservationSettings(FrozenConfigModel):
     png_compress_level: StrictInt | None = Field(ge=0, le=MAX_PNG_COMPRESS_LEVEL)
     max_feather_pixel_passes: StrictInt | None = Field(ge=0, le=MAX_FEATHER_PIXEL_PASSES)
     candidate_color_metadata: Literal["untagged", "undeclared"] | None
+    # R3-EXPLICIT-CONFIG (decision 314): the Pillow filter that restores a downscaled
+    # candidate to the source size; required key, null for ``native_only``.
+    restore_resample: Literal["bilinear", "bicubic", "lanczos"] | None
     mask_dilation_px: StrictInt = Field(default=0, ge=0, le=MAX_MASK_DILATION_PX)
     max_resolution: StrictInt | None = Field(
         default=None, ge=MIN_ROUTE_RESOLUTION, le=MAX_ROUTE_RESOLUTION
@@ -5196,6 +6372,7 @@ class CorrectionPreservationSettings(FrozenConfigModel):
             self.png_compress_level,
             self.max_feather_pixel_passes,
             self.candidate_color_metadata,
+            self.restore_resample,
         )
         if self.strategy == "native_only" and any(item is not None for item in composite_values):
             raise ValueError("native_only preservation must set composite settings to null")
@@ -5211,21 +6388,32 @@ class CorrectionPreservationSettings(FrozenConfigModel):
         ):
             raise ValueError(
                 "deterministic_composite requires inner_feather_px, compression, the feather "
-                "pass bound and candidate_color_metadata"
+                "pass bound, candidate_color_metadata and restore_resample"
             )
         return self
 
 
 class CorrectionCloudBudgetSettings(FrozenConfigModel):
-    max_planner_logical_calls: Literal[1]
-    max_editor_logical_calls: Literal[1]
-    max_safe_transport_attempts: StrictInt = Field(ge=1, le=3)
+    # Configurable (decisions 314, 322): required profile values with no source cap (decision
+    # 315). Every committed profile sets 1. The planner fallback and the cloud editor routes
+    # consume one reserved logical call each, so the runtime and routes refuse a larger
+    # count with CloudLogicalCallCapabilityError (capability-bound, not a policy ceiling).
+    # Spend is bounded by the per-role ledger limits; counted retries are per role
+    # (``transport_retries`` of the Gemini editor, planner and diagnostic blocks).
+    max_planner_logical_calls: StrictInt = Field(ge=1)
+    max_editor_logical_calls: StrictInt = Field(ge=1)
+    # Safety-bound: a retry after an ambiguous outcome (timeout, lost connection) could pay twice.
     retry_ambiguous_outcomes: Literal[False]
 
-
-# Safety-bound (user decision 148): the largest per-group, aggregate and final support
-# fraction a reviewed relation envelope may use; profiles may configure a lower value.
-RELATION_ENVELOPE_FRACTION_CEILING = 0.4
+    @model_validator(mode="before")
+    @classmethod
+    def refuse_retired_transport_attempts(cls, value: object) -> object:
+        if isinstance(value, Mapping) and "max_safe_transport_attempts" in value:
+            raise ValueError(
+                "cloud_budget.max_safe_transport_attempts is retired; state transport_retries "
+                "on editor.gemini, requirement_planner.gemini_fallback or vlm_diagnostic"
+            )
+        return value
 
 
 class SupportPreviewSettings(FrozenConfigModel):
@@ -5240,6 +6428,16 @@ class SupportPreviewSettings(FrozenConfigModel):
     # Required, no source default. ``disabled`` refuses every relation approval;
     # ``reviewed_hull`` only makes the v4 operator approval gate reachable.
     relation_envelope_mode: Literal["disabled", "reviewed_hull"]
+    # R3-COUNT-SAME-TARGET: two instances selected by different counted removals are one
+    # physical instance when their intersection covers at least this fraction of the
+    # smaller mask; such a pair of removals refuses (``count_removal_shared_instance``).
+    # Required, no source default; the profiles document 0.5 (provisional, not yet
+    # calibrated on live SAM masks).
+    same_instance_min_overlap: StrictFloat = Field(gt=0.0, le=1.0, allow_inf_nan=False)
+    # R3-EXPLICIT-CONFIG (decision 314; was a source constant, user decision 148): the
+    # largest per-group, aggregate and final support fraction a reviewed relation envelope
+    # may use. Required, no source default; the profiles state 0.4, the decision 148 value.
+    relation_envelope_fraction_ceiling: StrictFloat = Field(gt=0.0, le=1.0, allow_inf_nan=False)
 
     @model_validator(mode="after")
     def relation_cap_within_ceiling(self) -> SupportPreviewSettings:
@@ -5248,16 +6446,18 @@ class SupportPreviewSettings(FrozenConfigModel):
         # approved ceiling, because the same value bounds the group and final support.
         if (
             self.relation_envelope_mode == "reviewed_hull"
-            and self.max_envelope_fraction > RELATION_ENVELOPE_FRACTION_CEILING
+            and self.max_envelope_fraction > self.relation_envelope_fraction_ceiling
         ):
             raise ValueError(
                 "max_envelope_fraction exceeds the relation envelope ceiling "
-                f"{RELATION_ENVELOPE_FRACTION_CEILING}"
+                f"{self.relation_envelope_fraction_ceiling}"
             )
         return self
 
 
-def validate_knowledge_client_url(base_url: str, *, allow_remote_endpoint: bool) -> str:
+def validate_knowledge_client_url(
+    base_url: str, *, allow_remote_endpoint: bool, label: str = "knowledge client"
+) -> str:
     """Validate and normalize the knowledge-v1 client origin (R3-A3, ATK-PRO-01/06).
 
     The value is an origin only (scheme, host and explicit port); the versioned route
@@ -5268,26 +6468,26 @@ def validate_knowledge_client_url(base_url: str, *, allow_remote_endpoint: bool)
     """
 
     if not isinstance(base_url, str) or not base_url:
-        raise ValueError("knowledge client base_url is required")
+        raise ValueError(f"{label} base_url is required")
     if any(ord(character) < 33 or ord(character) == 127 for character in base_url):
-        raise ValueError("knowledge client base_url contains a control or space character")
+        raise ValueError(f"{label} base_url contains a control or space character")
     parsed = urlsplit(base_url)
     scheme = parsed.scheme.lower()
     if scheme not in {"http", "https"}:
-        raise ValueError("knowledge client base_url must use HTTP or HTTPS")
+        raise ValueError(f"{label} base_url must use HTTP or HTTPS")
     if parsed.username is not None or parsed.password is not None:
-        raise ValueError("knowledge client base_url must not contain credentials")
+        raise ValueError(f"{label} base_url must not contain credentials")
     if parsed.query or parsed.fragment or parsed.path not in {"", "/"}:
-        raise ValueError("knowledge client base_url must be an origin without path or query")
+        raise ValueError(f"{label} base_url must be an origin without path or query")
     try:
         port = parsed.port
     except ValueError as error:
-        raise ValueError("knowledge client base_url port is invalid") from error
+        raise ValueError(f"{label} base_url port is invalid") from error
     if parsed.hostname is None or port is None:
-        raise ValueError("knowledge client base_url must include an explicit host and port")
+        raise ValueError(f"{label} base_url must include an explicit host and port")
     if port == 0:
         # Port 0 is not a connectable destination (R3-A3 review 2 F5).
-        raise ValueError("knowledge client base_url port must be between 1 and 65535")
+        raise ValueError(f"{label} base_url port must be between 1 and 65535")
     try:
         address: ipaddress.IPv4Address | ipaddress.IPv6Address | None = ipaddress.ip_address(
             parsed.hostname
@@ -5296,9 +6496,9 @@ def validate_knowledge_client_url(base_url: str, *, allow_remote_endpoint: bool)
         address = None
     loopback = address is not None and address.is_loopback
     if not loopback and not allow_remote_endpoint:
-        raise ValueError("a non-loopback knowledge client endpoint requires explicit approval")
+        raise ValueError(f"a non-loopback {label} endpoint requires explicit approval")
     if not loopback and scheme != "https":
-        raise ValueError("a non-loopback knowledge client endpoint must use HTTPS")
+        raise ValueError(f"a non-loopback {label} endpoint must use HTTPS")
     if address is not None:
         host = f"[{address.compressed}]" if address.version == 6 else address.compressed
     else:
@@ -5395,6 +6595,39 @@ class CorrectionReferenceMultipassSettings(FrozenConfigModel):
     pass_timeout_seconds: StrictFloat = Field(gt=0, le=7_200, allow_inf_nan=False)
 
 
+class CorrectionNegationJudgementSettings(FrozenConfigModel):
+    """Who proves a correction keyword's clause negation-free (T4; N086 proposal 4).
+
+    ``word_list`` (the documented default) keeps the closed per-language negation lexicon
+    of ``auto_reference_negation``. ``vlm`` asks the VLM stage that serves the reference
+    audit, once per job and in any language, whether each pending keyword is negated in
+    the ORIGINAL request; ``timeout_seconds`` bounds that one call. Only ``vlm`` takes a
+    timeout, so no setting is silently ignored.
+    """
+
+    mode: Literal["word_list", "vlm"]
+    timeout_seconds: StrictInt | None = Field(ge=1, le=86_400)
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and set(cls.model_fields) - set(value):
+            raise ValueError("correction negation judgement must declare every setting")
+        return value
+
+    @model_validator(mode="after")
+    def validate_mode(self) -> Self:
+        if (self.mode == "vlm") != (self.timeout_seconds is not None):
+            raise ValueError("only negation judgement mode vlm takes timeout_seconds")
+        return self
+
+
+# The documented default: the word-list proof, omitted from dumps (configuration digest).
+DEFAULT_NEGATION_JUDGEMENT = CorrectionNegationJudgementSettings(
+    mode="word_list", timeout_seconds=None
+)
+
+
 class CorrectionReferenceSettings(FrozenConfigModel):
     """Automatic reference retrieval in correction (R3-A3, decisions 155-157).
 
@@ -5425,6 +6658,10 @@ class CorrectionReferenceSettings(FrozenConfigModel):
     dispatch (decision 190c). The flag stays ``false`` in every tracked profile until the
     A5 on/off evaluation (decision 162b). With a flag off the keyword stays text-only
     and caps the job.
+
+    ``negation_judgement`` (optional, R3-ADD-OPTIONS option 4) selects the T4 clause
+    proof; an omitted block is the word-list default and is left out of dumps, so every
+    existing digest stays the same. ``vlm`` needs mode ``auto``.
     """
 
     mode: Literal["off", "auto"]
@@ -5444,13 +6681,18 @@ class CorrectionReferenceSettings(FrozenConfigModel):
     )
     knowledge: CorrectionReferenceKnowledgeSettings | None
     multipass: CorrectionReferenceMultipassSettings
+    negation_judgement: CorrectionNegationJudgementSettings = Field(
+        default=DEFAULT_NEGATION_JUDGEMENT,
+        exclude_if=lambda value: value == DEFAULT_NEGATION_JUDGEMENT,
+    )
 
     @model_validator(mode="before")
     @classmethod
     def require_explicit_profile(cls, value: object) -> object:
         if not isinstance(value, Mapping):
             return value
-        if set(cls.model_fields) - set(value):
+        # ``negation_judgement`` is optional: its default is today's behaviour.
+        if set(cls.model_fields) - {"negation_judgement"} - set(value):
             raise ValueError("correction references must declare every setting explicitly")
         return value
 
@@ -5461,6 +6703,8 @@ class CorrectionReferenceSettings(FrozenConfigModel):
         if self.mode == "off":
             if self.knowledge is not None:
                 raise ValueError("references mode off cannot claim a knowledge client")
+            if self.negation_judgement.mode != "word_list":
+                raise ValueError("negation judgement mode vlm needs references mode auto")
             return self
         if self.knowledge is None:
             raise ValueError("references mode auto requires the knowledge client block")
@@ -5479,6 +6723,63 @@ def _omit_off_references(value: CorrectionReferenceSettings | None) -> bool:
     return value is None or (value.mode == "off" and not value.multipass.enabled)
 
 
+# Protocol-bound upper bound of one route's configured maximum, the same 64 as the
+# multipass pass and route inventory bounds; each profile chooses its value below it.
+MAX_EDITS_PER_EDITOR_REQUEST = 64
+# Protocol-bound: a batched chain exists only above the per-request maximum, so it has at
+# least two passes; a profile must fit that shortest chain.
+SHORTEST_EDIT_BATCH_CHAIN_PASSES = 2
+
+
+class CorrectionEditBatchingSettings(FrozenConfigModel):
+    """Bounded plan edits per editor request (decision 301d, R-252).
+
+    One plan edit is one edit (an ADD of N objects counts once). ``batched`` sends at most
+    the route's ``max_edits_per_request_by_route`` edits in one editor request; a larger
+    plan runs as chained passes, the fewest passes with balanced sizes (6 -> 3 + 3), and
+    coupled edits (same object, region or dependency) share a pass. Pass k edits the
+    output of pass k-1 inside its own support only; every pass verifies its own edits,
+    then one whole verification compares the final with the ORIGINAL source. Edit rounds
+    re-edit only the failed edits of their pass. ``one_pass`` refuses a plan above the
+    maximum (``edit_batch_size_exceeded``); ``sequential`` runs one pass per coupled
+    group. The pass count has no product cap (R-248): ``pass_timeout_seconds`` bounds
+    each pass and each whole-verification window, and the runtime refuses a chain the
+    candidate deadline cannot hold (``edit_batch_deadline_exceeded``, with the needed and
+    available seconds as evidence). No window is reserved for edit rounds: a round runs
+    only while every remaining window still fits, else the chain stops as
+    ``multipass_deadline_budget_unavailable`` (on the dev timings, usually the case). An
+    absent block keeps one request per plan (no per-request bound); every tracked profile
+    declares it.
+    """
+
+    mode: Literal["batched", "one_pass", "sequential"]
+    max_edits_per_request_by_route: dict[
+        str, Annotated[StrictInt, Field(ge=1, le=MAX_EDITS_PER_EDITOR_REQUEST)]
+    ] = Field(min_length=1, max_length=64)
+    pass_timeout_seconds: StrictFloat = Field(gt=0, le=7_200, allow_inf_nan=False)
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and set(cls.model_fields) - set(value):
+            raise ValueError("correction edit batching must declare every setting")
+        return value
+
+    @field_validator("max_edits_per_request_by_route")
+    @classmethod
+    def validate_route_ids(cls, value: dict[str, int]) -> dict[str, int]:
+        if any(re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,127}", route) is None for route in value):
+            raise ValueError("edit batching max_edits_per_request_by_route route ID is invalid")
+        return value
+
+    def max_edits_for(self, service_id: str) -> int:
+        """The route's own maximum; a route without an entry is never given a default."""
+
+        if service_id not in self.max_edits_per_request_by_route:
+            raise ValueError("edit batching has no maximum for this editor route")
+        return self.max_edits_per_request_by_route[service_id]
+
+
 class GenerationRetrievalKnowledgeSettings(CorrectionReferenceKnowledgeSettings):
     """Outbound client of the knowledge-v1 automatic-bundle routes for generation.
 
@@ -5488,6 +6789,39 @@ class GenerationRetrievalKnowledgeSettings(CorrectionReferenceKnowledgeSettings)
     """
 
     _label: ClassVar[str] = "generation knowledge client"
+
+
+class GenerationReferenceVerificationSettings(FrozenConfigModel):
+    """VLM verification of retrieved generation references (R3-REF-VERIFY, R-250).
+
+    ``on`` asks the configured VLM, once per job after retrieval and before the first
+    generator call, whether each reference fits the ORIGINAL request; a conflicting or
+    off-concept reference is dropped (never a cap, R-225) and a verification that cannot
+    complete sends no reference and caps the job (fail closed). ``off`` keeps the bundle
+    as retrieved. ``vlm_stage`` names the configured VLM stage whose connection, request
+    parameters and lease serve the call; ``timeout_seconds`` bounds the whole stage and
+    counts against ``deadlines.job_seconds``. ``max_references_per_call`` bounds the images
+    of one call (the runtime check fits it into the stage's per-slot context);
+    ``max_image_pixels`` and ``max_image_bytes`` bound each reference shown, and a
+    reference above them makes the verification unavailable (it is never resampled).
+    """
+
+    mode: Literal["off", "on"]
+    vlm_stage: Literal["verification", "audit"]
+    timeout_seconds: StrictInt = Field(ge=1, le=86_400)
+    # Bounded by ``total_reference_limit``'s own ceiling.
+    max_references_per_call: StrictInt = Field(ge=1, le=64)
+    # Protocol-bound ceilings: the inline attachment's 32768-pixel sides and the vision
+    # block's own ``max_image_bytes`` ceiling (the runtime check binds the actual value).
+    max_image_pixels: StrictInt = Field(ge=1, le=32_768 * 32_768)
+    max_image_bytes: StrictInt = Field(ge=1, le=134_217_728)
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and set(cls.model_fields) - set(value):
+            raise ValueError("generation reference verification must declare every setting")
+        return value
 
 
 class GenerationRetrievalSettings(FrozenConfigModel):
@@ -5508,6 +6842,12 @@ class GenerationRetrievalSettings(FrozenConfigModel):
     (planner invocations allowed for that prompt, one retry included), while ``original``
     requires zero so no setting is silently ignored. ``pre_check`` is recorded in the
     frozen bundle for the orchestrator, which owns the audit it selects.
+
+    Keywords are open-vocabulary (R3-VOCAB-WIDEN): ``max_keyword_characters`` bounds the
+    normalized keyword query (at most the knowledge contract cap) and ``keyword_scripts``
+    names the letter-script families the surface gate admits, from its closed allowlist
+    (the families the local embedding tokenizers cover). Only Latin and CJK have lexical
+    negation cue lists; the other scripts rely on the planner ledger alone (decision 282g).
     """
 
     mode: Literal["off", "auto"]
@@ -5517,7 +6857,39 @@ class GenerationRetrievalSettings(FrozenConfigModel):
     keyword_source: Literal["original", "original_plus_caller_enhanced"]
     enhanced_keyword_budget_calls: StrictInt = Field(ge=0, le=2)
     pre_check: Literal["off", "reference_audit_text"]
+    max_keyword_characters: StrictInt = Field(ge=1, le=KNOWLEDGE_AUTO_BUNDLE_MAX_QUERY_CHARACTERS)
+    # The admitted families mirror ``generation_keyword_gate.KeywordScript`` (a unit test
+    # pins the parity; importing the gate here would be circular).
+    keyword_scripts: tuple[
+        Literal[
+            "latin",
+            "han",
+            "cyrillic",
+            "greek",
+            "arabic",
+            "hebrew",
+            "devanagari",
+            "bengali",
+            "tamil",
+            "thai",
+            "malayalam",
+            "telugu",
+            "gujarati",
+            "kannada",
+            "georgian",
+            "ethiopic",
+            "khmer",
+            "sinhala",
+            "lao",
+            "myanmar",
+            "armenian",
+            "gurmukhi",
+        ],
+        ...,
+    ] = Field(min_length=1, max_length=22)
     knowledge: GenerationRetrievalKnowledgeSettings | None
+    # R3-REF-VERIFY: applies whenever retrieval runs (``mode`` auto).
+    reference_verification: GenerationReferenceVerificationSettings
 
     @model_validator(mode="before")
     @classmethod
@@ -5532,6 +6904,8 @@ class GenerationRetrievalSettings(FrozenConfigModel):
     def validate_retrieval(self) -> Self:
         if self.per_keyword_max_references > self.total_reference_limit:
             raise ValueError("generation retrieval per-keyword limit exceeds the total limit")
+        if len(set(self.keyword_scripts)) != len(self.keyword_scripts):
+            raise ValueError("generation retrieval keyword scripts must be unique")
         enhanced = self.keyword_source == "original_plus_caller_enhanced"
         if enhanced and self.enhanced_keyword_budget_calls < 1:
             raise ValueError("enhanced keywords need at least one planner call in the budget")
@@ -5542,6 +6916,114 @@ class GenerationRetrievalSettings(FrozenConfigModel):
                 raise ValueError("generation retrieval mode off cannot claim a knowledge client")
         elif self.knowledge is None:
             raise ValueError("generation retrieval mode auto requires the knowledge client block")
+        return self
+
+
+class GenerationDinoClientSettings(FrozenConfigModel):
+    """Outbound client of the DINO embedding service (``dino-v1``) for the identity metric.
+
+    The metric calls only the versioned ``POST /v1/embeddings`` route with the receiver's
+    service key, a direct ``.secrets`` child. A loopback IP literal may use plain HTTP;
+    every other host needs HTTPS and the explicit remote approval. ``model`` is the served
+    model name the service checks. ``max_attempts`` counts transport attempts of one
+    idempotent call and ``total_deadline_seconds`` bounds all of them.
+    """
+
+    base_url: str = Field(min_length=1, max_length=2_048)
+    allow_remote_endpoint: StrictBool
+    api_key_file: str = Field(min_length=1, max_length=4_096)
+    tls_ca_bundle_file: str | None
+    model: str = Field(min_length=1, max_length=256)
+    connect_timeout_seconds: StrictFloat = Field(gt=0.0, le=120.0)
+    read_timeout_seconds: StrictFloat = Field(gt=0.0, le=600.0)
+    total_deadline_seconds: StrictFloat = Field(gt=0.0, le=3_600.0)
+    max_attempts: StrictInt = Field(ge=1, le=5)
+    retry_backoff_seconds: StrictFloat = Field(ge=0.0, le=60.0)
+    max_response_bytes: StrictInt = Field(ge=1_024, le=268_435_456)
+
+    _label: ClassVar[str] = "generation DINO client"
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if not isinstance(value, Mapping):
+            return value
+        if set(cls.model_fields) - set(value):
+            raise ValueError(f"{cls._label} must declare every setting explicitly")
+        return value
+
+    @field_validator("api_key_file")
+    @classmethod
+    def require_secret_child(cls, value: str) -> str:
+        _require_direct_secret_child(value, f"{cls._label} API key file")
+        return value
+
+    @model_validator(mode="after")
+    def validate_client(self) -> Self:
+        label = self._label
+        normalized = validate_knowledge_client_url(
+            self.base_url, allow_remote_endpoint=self.allow_remote_endpoint, label=label
+        )
+        if normalized != self.base_url:
+            raise ValueError(f"{label} base_url must be in canonical form")
+        validate_ca_bundle_setting(self.tls_ca_bundle_file, base_url=self.base_url, label=label)
+        values = (
+            self.connect_timeout_seconds,
+            self.read_timeout_seconds,
+            self.total_deadline_seconds,
+            self.retry_backoff_seconds,
+        )
+        if any(not math.isfinite(value) for value in values):
+            raise ValueError(f"{label} timeouts must be finite")
+        if self.total_deadline_seconds <= self.retry_backoff_seconds * (self.max_attempts - 1):
+            raise ValueError(f"{label} deadline cannot cover its retries")
+        return self
+
+
+class GenerationAcceptanceSettings(FrozenConfigModel):
+    """Candidate selection and acceptance (GEN-SELECT-ACCEPT, R-221, R-222, R-218).
+
+    ``identity_metric`` is the automatic DINO candidate-to-reference cosine. ``off``
+    computes nothing and refuses a configured client (it would be ignored). ``report``
+    records the mean cosine per candidate and uses it only to break ranking ties after
+    every verdict criterion; it never changes a verdict. With ``dino`` null, ``report``
+    records ``not_configured`` for every candidate. ``gate`` is refused: it needs a
+    calibrated threshold artifact that no release defines yet (N078 section 11), so no
+    uncalibrated number can ever gate a pass.
+
+    ``selection`` is the profile's mode: ``automatic`` takes the top-ranked candidate and
+    refuses a manual choice; ``manual`` waits for a choice by ``candidate_index`` for at
+    most ``selection_deadline_seconds`` and then takes the top-ranked candidate with
+    ``selection_status: deadline_default`` (decision 237 (b)). Neither changes a verdict.
+    No request can override the mode (``generation_acceptance.resolve_selection``).
+    """
+
+    identity_metric: Literal["off", "report", "gate"]
+    selection: Literal["automatic", "manual"]
+    selection_deadline_seconds: StrictInt = Field(ge=1, le=604_800)
+    dino: GenerationDinoClientSettings | None
+    # GEN-PIPELINE: bound the references and extra calls of one identity judgement.
+    max_identity_references_per_call: StrictInt = Field(ge=1, le=64)
+    max_identity_extra_calls: StrictInt = Field(ge=0, le=8)
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if not isinstance(value, Mapping):
+            return value
+        if set(cls.model_fields) - set(value):
+            raise ValueError("generation acceptance must declare every setting explicitly")
+        return value
+
+    @model_validator(mode="after")
+    def validate_acceptance(self) -> Self:
+        if self.identity_metric == "gate":
+            raise ValueError(
+                "identity_metric gate requires a calibrated threshold artifact, "
+                "which no release defines yet"
+            )
+        if self.identity_metric == "off" and self.dino is not None:
+            raise ValueError("a DINO client is ignored while identity_metric is off")
         return self
 
 
@@ -5559,6 +7041,25 @@ class CorrectionSettings(FrozenConfigModel):
     references: CorrectionReferenceSettings | None = Field(
         default=None, exclude_if=_omit_off_references
     )
+    # Decision 301d: optional for profiles written before it; absent keeps one request per
+    # plan and is left out of dumps (every existing digest stays the same). Every tracked
+    # profile declares it (test_edit_batching_config).
+    edit_batching: CorrectionEditBatchingSettings | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @property
+    def editor_placed_mode(self) -> bool:
+        """Decisions 289a, 299c: whether an automatic ADD is placed by the editor.
+
+        The one place that answers it: a placement job runs the first ordered route alone,
+        so that route's entry (else the profile mode) decides for the whole job.
+        """
+
+        automatic_add = self.review.automatic_add
+        return automatic_add is not None and automatic_add.editor_placed_for(
+            self.candidate_policy.ordered_service_ids[0]
+        )
 
     @model_validator(mode="after")
     def validate_multipass_deadlines(self) -> CorrectionSettings:
@@ -5576,12 +7077,44 @@ class CorrectionSettings(FrozenConfigModel):
                 )
         return self
 
+    @model_validator(mode="after")
+    def validate_edit_batching(self) -> CorrectionSettings:
+        batching = self.edit_batching
+        if batching is None:
+            return self
+        # Exactly the verified routes, as for ``preservation``: every editor a chain may
+        # order (the runtime keeps the chain inside them) has its own maximum, never a
+        # default, and no entry names an unknown route.
+        if set(batching.max_edits_per_request_by_route) != set(self.technical_verification):
+            raise ValueError(
+                "edit batching max_edits_per_request_by_route must name exactly the verified routes"
+            )
+        # The shortest chain (every pass plus one whole-verification window per pass, as
+        # for multipass) must fit; a longer chain is checked against its real deadline.
+        required = (
+            self.service.support_timeout_seconds
+            + 2 * SHORTEST_EDIT_BATCH_CHAIN_PASSES * batching.pass_timeout_seconds
+            + self.service.cleanup_timeout_seconds
+        )
+        if required > self.service.candidate_timeout_seconds:
+            raise ValueError(
+                "edit batching shortest chain and final verification cannot fit candidate deadline"
+            )
+        automatic_add = self.review.automatic_add
+        if automatic_add is not None and (automatic_add.multi_kind_mode == "sequential") != (
+            batching.mode == "sequential"
+        ):
+            raise ValueError(
+                "automatic ADD multi_kind_mode sequential must match edit batching mode sequential"
+            )
+        return self
+
     @model_validator(mode="before")
     @classmethod
     def require_explicit_profile(cls, value: object) -> object:
         if not isinstance(value, Mapping):
             return value
-        missing = set(cls.model_fields).difference(value) - {"references"}
+        missing = set(cls.model_fields).difference(value) - {"references", "edit_batching"}
         if missing:
             raise ValueError("correction profile must declare every setting explicitly")
         return value
@@ -5667,6 +7200,7 @@ STANDALONE_SECTIONS: Mapping[str, frozenset[str]] = MappingProxyType(
         "correction": frozenset(
             {
                 "correction",
+                "count_verification",
                 "requirement_planner",
                 "vision",
                 "segmentation",
@@ -5679,7 +7213,19 @@ STANDALONE_SECTIONS: Mapping[str, frozenset[str]] = MappingProxyType(
 )
 # Sections a standalone profile may declare but need not; absence keeps the feature off.
 STANDALONE_OPTIONAL_SECTIONS: Mapping[str, frozenset[str]] = MappingProxyType(
-    {"correction": frozenset({"placement_planning", "placement_semantic_guard", "claude"})}
+    {
+        "correction": frozenset(
+            {
+                "placement_planning",
+                "placement_semantic_guard",
+                "claude",
+                "gemini",
+                "generation_pipeline",
+            }
+        ),
+        # The editor service hosts the Gemini editor, whose model must be approved.
+        "editor": frozenset({"gemini"}),
+    }
 )
 
 
@@ -5794,23 +7340,34 @@ def _loopback_outbound_destinations(settings: RuntimeSettings) -> list[object]:
     return destinations
 
 
+# Safety-bound (I1): what the closed grammar implements; a test keeps it equal to
+# ``observation_audit.MAX_AUTONOMOUS_PLACEMENT_GROUPS``.
+PLACEMENT_GROUPS_IMPLEMENTED = 1
+# Protocol-bound: wire ceiling of ``PlacementLimits``; a test keeps it equal to
+# ``observation_audit.MAX_PLACEMENT_GROUPS``.
+PLACEMENT_GROUPS_WIRE_BOUND = 8
+
+
 class PlacementPlanningSettings(FrozenConfigModel):
     """Bounded Qwen placement of an object that a requirement adds (user decision 123).
 
-    The upper bound of ``max_added_instances`` is the protocol limit ``MAX_ADDED_INSTANCES``
-    in ``observation_audit``, and ``max_placements_per_audit`` is pinned to the safety
-    invariant ``MAX_AUTONOMOUS_PLACEMENT_GROUPS``; a unit test keeps both equal. Every
-    setting must be declared explicitly.
+    ``max_placements_per_audit`` is a profile value (R3-POLICY-CHOICES, decisions 315, 319(1)).
+    It governs the closed English grammar and human F4 only: the automatic ``vlm_reading``
+    planner has no kind count (decisions 278, 282b). A value above what the closed grammar
+    implements (``PLACEMENT_GROUPS_IMPLEMENTED``, safety invariant I1) is refused by name as
+    "not implemented", not as a clamp. How many instances of one object a request adds has
+    no setting (decision 278); only feasibility and named protocol bounds refuse a count.
+    Every setting must be declared explicitly.
     """
 
     enabled: StrictBool
-    # Objects to add that one audit may place; one Qwen call (plus repair) each. Autonomous
-    # placement is single-object in this release (safety invariant I1: no pairwise proof
-    # that two texts name different objects), so 1 is the only accepted value and any
-    # larger one fails at load. Two or more objects in a plan go to review.
-    max_placements_per_audit: StrictInt = Field(ge=1, le=1)
-    # Instances of one object that a single placement may add (count requirements).
-    max_added_instances: StrictInt = Field(ge=1, le=8)
+    # Objects to add that one closed-grammar audit may place; one Qwen call (plus repair).
+    # The closed grammar has no pairwise proof that two texts name different objects
+    # (safety invariant I1), so a value above ``PLACEMENT_GROUPS_IMPLEMENTED`` is refused
+    # at load as not implemented; the wire bound is the protocol ceiling. The automatic
+    # ``vlm_reading`` planner places every object kind of the plan regardless (decisions
+    # 278, 282b) within the planning deadline.
+    max_placements_per_audit: StrictInt = Field(ge=1, le=PLACEMENT_GROUPS_WIRE_BOUND)
     # Footprint area of one added instance, as a fraction of the image area.
     min_box_area_fraction: StrictFloat = Field(gt=0.0, lt=1.0)
     max_box_area_fraction: StrictFloat = Field(gt=0.0, le=1.0)
@@ -5822,6 +7379,11 @@ class PlacementPlanningSettings(FrozenConfigModel):
     # ``observation_audit.MIN_HOST_SUPPORT_FRACTION`` (a unit test keeps them equal):
     # less contact only grazes the host.
     min_host_contact_fraction: StrictFloat = Field(ge=0.1, le=1.0)
+    # R3-EXPLICIT-CONFIG (decision 314; was ``observation_audit.HOST_MATCH_MIN_IOU``,
+    # decision 126): smallest IoU between a kept object's reported box and the anchor box
+    # for that object to count as the host of an "on" or "in" relation (both boxes come
+    # from the same reply on the same integer grid). Required; profiles state 0.9.
+    host_match_min_iou: StrictFloat = Field(gt=0.0, le=1.0, allow_inf_nan=False)
     # Largest gap, as a fraction of the image side, that still counts as "next to".
     max_adjacency_gap_fraction: StrictFloat = Field(ge=0.0, le=1.0)
     # Largest area ratio between a new instance and the mean visible instance.
@@ -5840,6 +7402,16 @@ class PlacementPlanningSettings(FrozenConfigModel):
         if missing:
             raise ValueError("placement planning profile must declare every setting explicitly")
         return value
+
+    @model_validator(mode="after")
+    def placement_groups_are_implemented(self) -> PlacementPlanningSettings:
+        if self.max_placements_per_audit > PLACEMENT_GROUPS_IMPLEMENTED:
+            raise ValueError(
+                f"max_placements_per_audit {self.max_placements_per_audit} is not implemented: "
+                "the closed grammar has no pairwise distinctness proof (invariant I1); "
+                "several object kinds are added by automatic_add count_reading vlm_reading"
+            )
+        return self
 
     @model_validator(mode="after")
     def area_bounds_are_ordered(self) -> PlacementPlanningSettings:
@@ -6012,6 +7584,14 @@ class VerificationSettings(FrozenConfigModel):
     independence_scope: Literal["trust_all", "model", "provider"]
 
 
+# Protocol-bound refusal texts (stable, searchable codes before the colon).
+GENERATION_VERIFICATION_ESCALATION_PROTOCOL = (
+    "generation_verification_escalation_protocol: claude.escalation.roles.verification "
+    "with an enabled generation_pipeline needs verification.protocol 'observation_first_v1' "
+    "(generation verification is observation-first only, decision 248)"
+)
+
+
 class GenerationEnhancementSettings(FrozenConfigModel):
     """Optional prompt enhancement of the generation pipeline (R-006, R-184, R-226, R-231).
 
@@ -6065,22 +7645,350 @@ class GenerationEnhancementSettings(FrozenConfigModel):
         return self
 
 
+class GenerationDeadlineSettings(FrozenConfigModel):
+    """Wall-clock bounds of one generation job (GEN-PIPELINE, R-165, R-219).
+
+    ``job_seconds`` bounds the whole job from the first stage to the terminal state; each
+    stage seconds value bounds one stage, and a stage call is bounded by the smaller of its
+    stage time and what remains of the job. The stage times must fit inside the job time.
+    The wait of a manual selection is outside the job (``acceptance.selection_deadline_
+    seconds`` bounds it) and holds no resource.
+    """
+
+    job_seconds: StrictInt = Field(ge=1, le=86_400)
+    planning_seconds: StrictInt = Field(ge=1, le=86_400)
+    retrieval_seconds: StrictInt = Field(ge=1, le=86_400)
+    enhancement_seconds: StrictInt = Field(ge=1, le=86_400)
+    generation_seconds: StrictInt = Field(ge=1, le=86_400)
+    verification_seconds: StrictInt = Field(ge=1, le=86_400)
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
+            raise ValueError("generation deadlines must declare every setting explicitly")
+        return value
+
+    @model_validator(mode="after")
+    def stages_fit_in_job(self) -> Self:
+        stages = (
+            self.planning_seconds
+            + self.retrieval_seconds
+            + self.enhancement_seconds
+            + self.generation_seconds
+            + self.verification_seconds
+        )
+        if stages > self.job_seconds:
+            raise ValueError(
+                "generation stage deadlines cannot exceed generation_pipeline job_seconds"
+            )
+        return self
+
+
+class GenerationStoreSettings(SqliteSettings):
+    """Durable generation job store (GEN-PIPELINE, PM-4).
+
+    ``database_path`` and ``artifact_root`` stay inside the project (contained after
+    resolving links). ``idempotency_ttl_seconds`` is how long a key replays its job;
+    ``retention_seconds`` is how long a terminal job keeps its candidate and reference
+    bytes before they are purged; it is at least 1 so the caller can always read the result
+    it was just given. Reference bytes are also purged at their frozen bundle's expiry,
+    whichever comes first. ``interruption_policy`` is what a restart does with a job a
+    previous process left running (decision 245): ``fail`` ends it ``failed`` with
+    ``interrupted``; ``resume`` continues it from its last durable stage with every binding
+    re-checked (decision 246) and counts each restart against ``max_resumes_per_job``, after
+    which the job ends ``failed`` with ``max_resumes_exceeded``. A job in its correction
+    stage always ends ``failed`` with ``correction_interrupted`` (decision 253). A job that
+    only waits for a manual selection (nothing is running) keeps waiting under either policy
+    and its selection deadline still applies.
+    """
+
+    database_path: str
+    artifact_root: str
+    busy_timeout_ms: StrictInt = Field(gt=0, le=60_000)
+    idempotency_ttl_seconds: StrictInt = Field(ge=1, le=31_536_000)
+    retention_seconds: StrictInt = Field(ge=1, le=31_536_000)
+    max_recovery_jobs: StrictInt = Field(gt=0, le=100_000)
+    interruption_policy: Literal["fail", "resume"]
+    # Restarts one job may be resumed by (decision 246 d); the next one ends it failed. The
+    # upper bound is the safety bound ``generation_jobs.MAX_RESUMES_BOUND``.
+    max_resumes_per_job: StrictInt = Field(ge=0, le=10)
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
+            raise ValueError("generation store must declare every setting explicitly")
+        return value
+
+
+class GenerationAdmissionSettings(FrozenConfigModel):
+    """Concurrent admission of generation jobs and the busy-generator retry bound.
+
+    Jobs overlap up to ``max_concurrent_jobs`` (at least two, so independent work is not
+    serialized by policy); GPU stages still serialize behind the host lease. Above
+    ``max_concurrent_jobs + max_queue_jobs`` a new job is refused with a 429.
+    ``max_concurrent_heavy_stages`` bounds how many jobs run a model stage (planner, enhancer,
+    generator, verifier) at once: 1 keeps one heavy model resident on the 8 GB profile. A generator
+    that answers ``overloaded`` is retried ``generator_busy_retries`` times inside the
+    stage deadline, then the job fails; it is never sent to another generator.
+    ``max_prompt_characters`` bounds each caller-supplied prompt at admission, so a request
+    can never grow a job record past the store's bound.
+    """
+
+    max_concurrent_jobs: StrictInt = Field(ge=2, le=64)
+    max_queue_jobs: StrictInt = Field(ge=0, le=4_096)
+    max_concurrent_heavy_stages: StrictInt = Field(ge=1, le=64)
+    generator_busy_retries: StrictInt = Field(ge=0, le=10)
+    generator_busy_backoff_seconds: StrictFloat = Field(gt=0.0, le=60.0, allow_inf_nan=False)
+    # Characters allowed in the prompt and, separately, in the enhanced prompt of one
+    # request; a longer text is refused with a 413 before a job exists. The 65_536 upper
+    # bound is the prompt envelope's own limit (protocol-bound).
+    max_prompt_characters: StrictInt = Field(ge=1, le=65_536)
+    # The cloud permission of a request that does not state one (decision 296d). True only in
+    # the 8 GB profiles, whose Claude escalation then runs without a per-job opt-in; a request
+    # may still set ``allow_cloud`` false. A hosted generator always needs an explicit true.
+    default_allow_cloud: StrictBool
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
+            raise ValueError("generation admission must declare every setting explicitly")
+        return value
+
+
+class GenerationRosterStyleSettings(FrozenConfigModel):
+    """How each generator family's prompt names its reference images (N078 3.2 item 5).
+
+    The code compiles the roster (image 1..N); a family accepts only the tag conventions
+    its model documents: FLUX.2 ``image N`` or a captioned ``IMAGE N OF T``, Qwen-Image-2.1
+    ``<imageN>`` or ``Picture N`` (N058). Gemini receives its (rights-checked) references as
+    ordered image blocks before the text, so it names them ``image N`` or a captioned
+    ``IMAGE N OF T`` line.
+    """
+
+    flux2: Literal["image_n", "caption"]
+    qwen_image: Literal["qwen_angle", "picture_n"]
+    gemini: Literal["image_n", "caption"]
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
+            raise ValueError("generation roster style must declare every family explicitly")
+        return value
+
+
+class GenerationCorrectionPermissions(FrozenConfigModel):
+    """Permissions the generation-to-editing handoff may put into its correction request.
+
+    Decision 319(6): each is a profile choice (every committed profile states ``false``, the
+    flow starts closed) bounded by the deployment ``policy.allow_*`` of the same name, which
+    is checked on the runtime settings. A true value only lets the handoff ask; the audit
+    gates, placement approval and the verifier still decide every pass.
+    """
+
+    pose_change: StrictBool
+    layout_change: StrictBool
+    global_edit: StrictBool
+    # Lets the handoff ask for the verified part of a correction that cannot meet every
+    # requirement; it is delivered labelled partial and never as a pass.
+    partial_result: StrictBool
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
+            raise ValueError("generation correction permissions must declare every key")
+        return value
+
+    @model_validator(mode="after")
+    def validate_permissions(self) -> Self:
+        if self.pose_change and not self.layout_change:
+            raise ValueError("generation correction pose_change requires layout_change")
+        return self
+
+
+class GenerationCorrectionSettings(FrozenConfigModel):
+    """Optional generate-then-correct stage (GEN-CORRECT, R-008, R-165).
+
+    ``mode`` ``off`` runs generation alone (the user first runs generation alone, Q-3);
+    ``after_generation`` runs one correction job on the selected candidate after selection,
+    reusing the generation job's ledger and frozen bundle (no second plan, no second
+    retrieval). ``correct_when`` ``not_passed`` corrects only a candidate whose verdict is
+    not a pass; ``always`` corrects every selected candidate. The generation-only result is
+    always kept beside the correction result. ``timeout_seconds`` bounds the whole stage
+    (it starts after selection and is independent of the generation stage deadlines).
+    The policy fields feed the correction request; ``permissions`` states which widening
+    permissions (pose, layout, global edit, partial results) the handoff may ask for.
+    """
+
+    mode: Literal["off", "after_generation"]
+    correct_when: Literal["not_passed", "always"]
+    timeout_seconds: StrictInt = Field(ge=1, le=86_400)
+    provider_profile_id: str | None = Field(
+        pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]*$", min_length=1, max_length=128
+    )
+    preservation_mode: Literal["semantic", "pixel_exact"]
+    # Same-editor edit rounds the correction request asks for (decision 282c, at least 1).
+    max_edit_rounds: StrictInt = Field(ge=1, le=100)
+    max_reference_images: StrictInt = Field(ge=0, le=64)
+    max_extra_vlm_calls: StrictInt = Field(ge=0, le=100)
+    permissions: GenerationCorrectionPermissions
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
+            raise ValueError("generation correction must declare every setting explicitly")
+        return value
+
+    @model_validator(mode="after")
+    def validate_correction(self) -> Self:
+        if self.mode == "after_generation" and self.provider_profile_id is None:
+            raise ValueError("generation correction after_generation needs provider_profile_id")
+        return self
+
+
+_CORRECTION_OUTPUT_SEGMENT: Final = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+
+
+def generation_correction_output_root(artifact_root: str) -> str:
+    """The POSIX run directory below which a generate-then-correct job nests its correction
+    output (``<root>/<generation job id>/correction``): the generation store's own artifact
+    root, which must itself sit below ``runs`` because the correction request contract only
+    accepts run directories there. Raises ``ValueError`` otherwise."""
+
+    parts = [item for item in PurePosixPath(artifact_root.replace("\\", "/")).parts if item != "."]
+    if (
+        not parts
+        or parts[0] != "runs"
+        or len(parts) < 2
+        or any(_CORRECTION_OUTPUT_SEGMENT.fullmatch(item) is None for item in parts)
+    ):
+        raise ValueError(
+            "generation_pipeline.store.artifact_root must be a safe directory below runs "
+            "when generation_pipeline.correction is after_generation"
+        )
+    return "/".join(parts)
+
+
+class GenerationCountReseedSettings(FrozenConfigModel):
+    """Extra generate-and-verify rounds for a count-only shortfall (decision 295 F3, R-249).
+
+    With ``enabled`` true, a self-hosted job in which no candidate passed, but some
+    candidate missed a pass only on typed count readings (a surplus or a deficit), runs up
+    to ``max_rounds`` more rounds. Each round generates ``candidates_per_round`` new
+    candidates and verifies only them, and the verdicts are ranked together. Every pass
+    rule is unchanged. ``seed_policy`` ``next_candidate`` continues the request's
+    consecutive seeds; ``new_seed`` draws a fresh in-range seed per round (at most
+    ``max_seed_draws`` draws) and records it.
+    A round starts only if its worst case (``generation_seconds + verification_seconds``)
+    still fits inside ``deadline_share`` of ``job_seconds`` and inside the time the job has
+    left. Absent or disabled, generation runs exactly one round. The extra rounds are
+    outside the R-249 normal-path latency target and are reported in the job record.
+    """
+
+    enabled: StrictBool
+    # The material values live in the profile (R3-DAY-CEILING G2): the round count and the
+    # round size are cost choices bounded by ``deadline_share`` and the job's candidate
+    # limit. The parser bound is the protocol-bound candidate index space of one job
+    # (``MAX_CANDIDATES_PER_JOB``), the same bound the request parser uses for ``n``.
+    max_rounds: StrictInt = Field(ge=1, le=MAX_CANDIDATES_PER_JOB)
+    candidates_per_round: StrictInt = Field(ge=1, le=MAX_CANDIDATES_PER_JOB)
+    deadline_share: StrictFloat = Field(gt=0.0, le=1.0, allow_inf_nan=False)
+    seed_policy: Literal["next_candidate", "new_seed"]
+    # Random draws a ``new_seed`` round makes for a start disjoint from the planned seeds
+    # before it stops ``seed_range_exhausted``. A draw costs no model call. Safety-bound, not a
+    # candidate index: the upper bound only keeps the synchronous CPU loop finite.
+    max_seed_draws: StrictInt = Field(ge=1, le=MAX_CANDIDATES_PER_JOB)
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
+            raise ValueError("generation count_reseed must declare every setting explicitly")
+        return value
+
+
 class GenerationPipelineSettings(GeneratorRegistrySettings):
     """The ``generation_pipeline`` block: GEN-CONFIG owns the generator registry and
-    product ``n``; GEN-RETRIEVAL owns ``retrieval``; ENHANCE-WIRING owns ``enhancement``
-    (GEN_PIPELINE_TASK_SPLIT)."""
+    product ``n``; GEN-RETRIEVAL owns ``retrieval``; ENHANCE-WIRING owns ``enhancement``;
+    GEN-SELECT-ACCEPT owns ``acceptance``; GEN-PIPELINE owns ``deadlines``, ``store``,
+    ``admission`` and ``roster_style`` (GEN_PIPELINE_TASK_SPLIT)."""
 
     retrieval: GenerationRetrievalSettings
     enhancement: GenerationEnhancementSettings
+    acceptance: GenerationAcceptanceSettings
+    deadlines: GenerationDeadlineSettings
+    store: GenerationStoreSettings
+    admission: GenerationAdmissionSettings
+    roster_style: GenerationRosterStyleSettings
+    # GEN-CORRECT: absent means correction off (generation alone); omitted from dumps while
+    # absent so the settings hash of an undeclared profile stays put.
+    correction: GenerationCorrectionSettings | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # Decision 295 F3: absent means one round (no reseed); omitted from dumps while absent so
+    # the settings hash of an undeclared profile stays put.
+    count_reseed: GenerationCountReseedSettings | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="before")
     @classmethod
     def require_explicit_profile(cls, value: object) -> object:
         if not isinstance(value, Mapping):
             return value
-        if set(cls.model_fields) - set(value):
+        if set(cls.model_fields) - set(value) - {"correction", "count_reseed"}:
             raise ValueError("generation pipeline must declare every section explicitly")
         return value
+
+    @model_validator(mode="after")
+    def validate_count_reseed(self) -> Self:
+        reseed = self.count_reseed
+        if reseed is None or not reseed.enabled:
+            return self
+        if self.store.interruption_policy == "resume":
+            # A resumed job re-checks its stored seeds against the request's planned seeds
+            # (decision 246); reseeded seeds are outside that plan.
+            raise ValueError("generation count_reseed cannot run with interruption_policy resume")
+        deadlines = self.deadlines
+        round_seconds = deadlines.generation_seconds + deadlines.verification_seconds
+        if round_seconds > reseed.deadline_share * deadlines.job_seconds:
+            raise ValueError(
+                "generation count_reseed deadline_share cannot fit one round of "
+                "generation_seconds + verification_seconds"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def validate_correction_output_location(self) -> Self:
+        if self.correction is not None and self.correction.mode == "after_generation":
+            generation_correction_output_root(self.store.artifact_root)
+        return self
+
+    @model_validator(mode="after")
+    def reference_verification_fits_in_job(self) -> Self:
+        verification = self.retrieval.reference_verification
+        if verification.mode == "off":
+            return self
+        deadlines = self.deadlines
+        stages = (
+            deadlines.planning_seconds
+            + deadlines.retrieval_seconds
+            + verification.timeout_seconds
+            + deadlines.enhancement_seconds
+            + deadlines.generation_seconds
+            + deadlines.verification_seconds
+        )
+        if stages > deadlines.job_seconds:
+            raise ValueError(
+                "generation stage deadlines with reference_verification.timeout_seconds "
+                "cannot exceed generation_pipeline job_seconds"
+            )
+        return self
 
 
 class RuntimeSettings(FrozenConfigModel):
@@ -6107,6 +8015,9 @@ class RuntimeSettings(FrozenConfigModel):
     )
     requirement_planner: RequirementPlannerSettings | None = None
     claude: ClaudeSettings | None = Field(default=None, exclude_if=lambda value: value is None)
+    # Required whenever the profile declares any Gemini model (editor, planner fallback,
+    # diagnostic or generator); absent otherwise, so the dump of such profiles is unchanged.
+    gemini: GeminiSettings | None = Field(default=None, exclude_if=lambda value: value is None)
     # C2: absent means disabled, so an added object routes to review with
     # ``placement_not_configured``. Omitted from dumps while absent, which keeps the
     # settings hash of every profile that does not declare it unchanged.
@@ -6121,9 +8032,18 @@ class RuntimeSettings(FrozenConfigModel):
     knowledge: KnowledgeSettings | None = None
     dino: DinoSettings | None = Field(default=None, exclude_if=lambda value: value is None)
     retrieval: RetrievalSettings = RetrievalSettings()
-    policy: PolicySettings = PolicySettings(preservation_mode="semantic", allow_global_edit=False)
-    execution: ExecutionSettings = ExecutionSettings()
+    policy: PolicySettings = PolicySettings(
+        preservation_mode="semantic", allow_global_edit=False, allow_partial_result=False
+    )
+    # R-255: a full or correction profile declares it (``restrict_standalone_sections``); a
+    # standalone service profile forbids the section and carries the inert placeholder.
+    execution: ExecutionSettings = Field(default_factory=_standalone_execution_placeholder)
     correction: CorrectionSettings | None = None
+    # R-256 (R3-COUNT-ROUTES): the count verifier route of generation and correction; every
+    # profile with either declares it (no hidden default).
+    count_verification: CountVerificationSettings | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     # R2 WP9: evaluation-only Gemini diagnostic arm. ``load_runtime_settings``
     # requires every YAML profile to declare it (null or an explicit block).
     vlm_diagnostic: VlmDiagnosticSettings | None = None
@@ -6144,8 +8064,134 @@ class RuntimeSettings(FrozenConfigModel):
         return [
             generator.client
             for generator in pipeline.generators.values()
-            if generator.client is not None and generator.enabled
+            if isinstance(generator, GeneratorSettings)
+            and generator.client is not None
+            and generator.enabled
         ]
+
+    def enabled_gemini_generators(self) -> dict[str, GeminiGeneratorSettings]:
+        """Every enabled cloud Gemini generator by registry id, in registry order."""
+
+        pipeline = self.generation_pipeline
+        if pipeline is None:
+            return {}
+        return {
+            name: generator
+            for name, generator in pipeline.generators.items()
+            if isinstance(generator, GeminiGeneratorSettings) and generator.enabled
+        }
+
+    @model_validator(mode="after")
+    def validate_generation_permissions_within_deployment(self) -> RuntimeSettings:
+        """The handoff may never ask for more than the deployment policy permits (G1)."""
+
+        pipeline = self.generation_pipeline
+        correction = None if pipeline is None else pipeline.correction
+        if correction is None:
+            return self
+        permissions = correction.permissions
+        for name, wanted, allowed in (
+            ("pose_change", permissions.pose_change, self.policy.allow_pose_change),
+            ("layout_change", permissions.layout_change, self.policy.allow_layout_change),
+            ("global_edit", permissions.global_edit, self.policy.allow_global_edit),
+            ("partial_result", permissions.partial_result, self.policy.allow_partial_result),
+        ):
+            if wanted and not allowed:
+                raise ValueError(
+                    f"generation_pipeline.correction.permissions.{name} exceeds policy.allow_{name}"
+                )
+        return self
+
+    @model_validator(mode="after")
+    def validate_partial_result_needs_automatic_review(self) -> RuntimeSettings:
+        """A partial result is labelled in the automatic disposition record (decision 321(3))."""
+
+        if self.policy.allow_partial_result and (
+            self.correction is None or self.correction.review.mode != "automatic"
+        ):
+            raise ValueError(
+                "policy.allow_partial_result requires correction.review.mode automatic"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def validate_generation_correction_boundary(self) -> RuntimeSettings:
+        """Generate-then-correct submits to this host's correction service, so it needs the
+        correction block."""
+
+        pipeline = self.generation_pipeline
+        correction = None if pipeline is None else pipeline.correction
+        if correction is None or correction.mode == "off":
+            return self
+        if self.correction is None:
+            raise ValueError("generation_pipeline.correction after_generation needs correction")
+        return self
+
+    @model_validator(mode="after")
+    def validate_gemini_generator_boundary(self) -> RuntimeSettings:
+        """An enabled Gemini generator is cloud work: it needs the cloud policy and its own
+        durable call ledger, and a loopback test profile can never enable it."""
+
+        enabled = self.enabled_gemini_generators()
+        if not enabled:
+            return self
+        if not self.policy.allow_cloud:
+            raise ValueError("an enabled Gemini generator requires policy.allow_cloud")
+        if self.loopback_test_security is not None:
+            raise ValueError("a Gemini generator excludes loopback test security")
+        ledgers = [_normalized_project_path(item.call_ledger_path) for item in enabled.values()]
+        if len(set(ledgers)) != len(ledgers):
+            raise ValueError("each Gemini generator needs its own call ledger")
+        others: list[str] = []
+        if self.requirement_planner is not None:
+            others.append(self.requirement_planner.gemini_call_ledger_path)
+        if self.vlm_diagnostic is not None:
+            others.append(self.vlm_diagnostic.call_ledger_path)
+        if self.claude is not None:
+            others.append(self.claude.ledger.path)
+        if set(ledgers) & {_normalized_project_path(path) for path in others}:
+            raise ValueError("a Gemini generator needs its own call ledger")
+        return self
+
+    @model_validator(mode="after")
+    def validate_gemini_model_identities(self) -> RuntimeSettings:
+        """Every Gemini model must be approved AND reviewed AND of the right kind (M1)."""
+
+        uses: list[tuple[str, str, GeminiModelKind]] = []
+        gemini_editor = self.editor.gemini
+        if gemini_editor is not None:
+            uses.append(("editor.gemini.model", gemini_editor.model, GeminiModelKind.IMAGE))
+        if self.requirement_planner is not None:
+            uses.append(
+                (
+                    "requirement_planner.gemini_fallback.model",
+                    self.requirement_planner.gemini_fallback.model,
+                    GeminiModelKind.TEXT,
+                )
+            )
+        if self.vlm_diagnostic is not None:
+            uses.append(("vlm_diagnostic.model", self.vlm_diagnostic.model, GeminiModelKind.TEXT))
+        if self.generation_pipeline is not None:
+            for name, generator in self.generation_pipeline.generators.items():
+                if isinstance(generator, GeminiGeneratorSettings):
+                    uses.append(
+                        (
+                            f"generation_pipeline.generators.{name}.model",
+                            generator.model,
+                            GeminiModelKind.IMAGE,
+                        )
+                    )
+        if not uses:
+            return self
+        if self.gemini is None:
+            raise ValueError("gemini.approved_models is required when a Gemini model is declared")
+        for what, model_id, kind in uses:
+            reviewed = require_reviewed_gemini_model(
+                model_id, approved=self.gemini.approved_models, kind=kind, what=what
+            )
+            if gemini_editor is not None and what == "editor.gemini.model":
+                require_output_resolution(reviewed, gemini_editor.output_resolution, what)
+        return self
 
     @model_validator(mode="after")
     def validate_claude_boundary(self) -> RuntimeSettings:
@@ -6171,6 +8217,18 @@ class RuntimeSettings(FrozenConfigModel):
             and planner.gemini_fallback.enabled
         ):
             raise ValueError("only one configured cloud planner fallback may be enabled")
+        escalation = claude.escalation
+        if escalation.allows("planner"):
+            # Decision 236: the escalation takes the planner's single fallback slot.
+            if planner is None:
+                raise ValueError("Claude planner escalation requires requirement_planner")
+            if claude.roles.allows("planner") or planner.gemini_fallback.enabled:
+                raise ValueError(
+                    "Claude planner escalation excludes the Claude planner roles and "
+                    "the Gemini planner fallback"
+                )
+        if escalation.allows("verification") and self.verification.provider_id != "qwen":
+            raise ValueError("Claude verification escalation requires the local Qwen verifier")
         gemini_paths = []
         if planner is not None:
             gemini_paths.append(planner.gemini_call_ledger_path)
@@ -6184,17 +8242,19 @@ class RuntimeSettings(FrozenConfigModel):
         return self
 
     @model_validator(mode="after")
-    def validate_verification_selection(self) -> RuntimeSettings:
+    def validate_verification_selection(self, info: ValidationInfo) -> RuntimeSettings:
         """Refuse a verifier selection whose provider, model, policy or role disagree."""
 
         selection = self.verification
         claude = self.claude
         claude_role = claude is not None and claude.roles.verification.enabled
         if selection.provider_id == "qwen":
-            if selection.model_id != APPROVED_QWEN_MODEL_ID:
+            # The verifier is the host's selected VLM: its id must be a registered VLM
+            # identity (never inferred from a filename or alias).
+            if selection.model_id not in APPROVED_VLM_GGUF_IDENTITIES:
                 raise ValueError(
-                    "verification.provider_id qwen requires verification.model_id "
-                    f"{APPROVED_QWEN_MODEL_ID}"
+                    "verification.provider_id qwen requires verification.model_id to be an "
+                    f"approved VLM id: {sorted(APPROVED_VLM_GGUF_IDENTITIES)}"
                 )
             if claude_role:
                 raise ValueError(
@@ -6209,23 +8269,43 @@ class RuntimeSettings(FrozenConfigModel):
                     raise ValueError(
                         "verification.timeout_seconds cannot exceed vision.request_timeout_seconds"
                     )
-                # The wire alias only names the transport model; it must resolve to the
-                # verifier's canonical identity through the descriptors bound to this connection.
-                if vision.model_alias != selection.model_id:
-                    bound = (
-                        []
-                        if self.vlm is None
-                        else [
-                            descriptor.model_id
-                            for descriptor in self.vlm.providers.values()
-                            if descriptor.connection == "vision"
-                        ]
+                # The wire alias only names the transport model; the verifier's canonical
+                # identity must equal what the descriptors bound to this connection resolve to.
+                bound = (
+                    []
+                    if self.vlm is None
+                    else [
+                        descriptor.model_id
+                        for descriptor in self.vlm.providers.values()
+                        if descriptor.connection == "vision"
+                    ]
+                )
+                if any(model != selection.model_id for model in bound):
+                    raise ValueError(
+                        "verification.model_id differs from the model_id of a vlm descriptor "
+                        "bound to the vision connection"
                     )
-                    if not bound or any(model != selection.model_id for model in bound):
-                        raise ValueError(
-                            "vision.model_alias differs from verification.model_id and does not "
-                            "resolve to it through the vlm descriptors of the vision connection"
-                        )
+                # Id strings prove nothing about the served weights: the connection must
+                # carry the registered artifact of the verifier id, and every bound
+                # descriptor must pass the same support check the role stages run. The
+                # descriptors of a safetensors runtime (vLLM, SGLang) are structural only:
+                # no registry entry qualifies them, every role call refuses them, and the
+                # connection itself is pinned to the 2B repository revision.
+                # A settings object derived for one role call swaps in that role's
+                # connection (``role_settings``); the verifier binds the primary connection,
+                # which the validated source profile already checked in full.
+                derived = (info.context or {}).get(DERIVED_ROLE_CONNECTION_CONTEXT) is True
+                if not derived:
+                    require_vision_registry_identity(vision, selection.model_id)
+                if not derived and self.vlm is not None and vision.required_weight_format == "gguf":
+                    for descriptor in self.vlm.providers.values():
+                        if descriptor.connection == "vision":
+                            descriptor.require_supported(vision)
+                if vision.model_alias != selection.model_id and not bound:
+                    raise ValueError(
+                        "vision.model_alias differs from verification.model_id and does not "
+                        "resolve to it through the vlm descriptors of the vision connection"
+                    )
             return self
         if not self.policy.allow_cloud:
             raise ValueError("verification.provider_id claude-api requires policy.allow_cloud")
@@ -6423,8 +8503,76 @@ class RuntimeSettings(FrozenConfigModel):
         return self
 
     @model_validator(mode="after")
+    def validate_count_removal(self) -> RuntimeSettings:
+        count = None if self.correction is None else self.correction.review.automatic_count_removal
+        if count is None or not count.enabled:
+            return self
+        planner = self.requirement_planner
+        if planner is None or planner.audit_protocol != "observation_first_v1":
+            # F2 offers ``remove_count`` and selects instances only in the observation-first audit.
+            raise ValueError("automatic_count_removal requires the observation_first_v1 audit")
+        if self.claude is not None and self.claude.enabled and self.claude.roles.audit.enabled:
+            raise ValueError("automatic_count_removal requires the configured Qwen audit service")
+        return self
+
+    @model_validator(mode="after")
     def validate_placement_planning(self) -> RuntimeSettings:
         placement = self.placement_planning
+        automatic_add = None if self.correction is None else self.correction.review.automatic_add
+        if automatic_add is not None and self.correction is not None:
+            unknown = set(automatic_add.placement_mode_by_route).difference(self.editor.services)
+            if unknown:
+                raise ValueError(
+                    "automatic ADD placement_mode_by_route names an unknown editor route: "
+                    f"{sorted(unknown)}"
+                )
+            block = automatic_add.editor_placed
+            if (
+                block is not None
+                and block.timeout_seconds > self.correction.service.candidate_timeout_seconds
+            ):
+                # Checked whenever the block exists: a mapped route that is not primary
+                # today becomes primary by reordering, and must not carry an unusable deadline.
+                raise ValueError(
+                    "automatic ADD editor_placed timeout cannot exceed the candidate timeout"
+                )
+        editor_placed_mode = self.correction is not None and self.correction.editor_placed_mode
+        if automatic_add is not None and editor_placed_mode:
+            self._validate_editor_placed(automatic_add)
+        elif automatic_add is not None and automatic_add.enabled:
+            if placement is None or not placement.enabled:
+                raise ValueError("automatic ADD placement requires enabled placement planning")
+            if (
+                automatic_add.min_area_fraction < placement.min_box_area_fraction
+                or automatic_add.max_area_fraction > placement.max_box_area_fraction
+            ):
+                raise ValueError(
+                    "automatic ADD area bounds must stay inside the placement_planning bounds"
+                )
+            if (
+                automatic_add.placement_fallback == "replan"
+                and self.correction is not None
+                and len(self.correction.candidate_policy.route_chain) < 2
+            ):
+                # Pre-mortem 6.2C: a re-plan needs a route to re-plan for.
+                raise ValueError(
+                    "automatic ADD placement_fallback replan requires a fallback route"
+                )
+            references = None if self.correction is None else self.correction.references
+            batching = None if self.correction is None else self.correction.edit_batching
+            # A plan with more kinds than ``multipass.max_passes`` (sized by the candidate
+            # deadline) refuses at run time as ``multipass_pass_limit_exceeded``. With
+            # ``correction.edit_batching`` (decision 301d) its sequential mode owns the
+            # passes and their budget instead.
+            if (
+                automatic_add.multi_kind_mode == "sequential"
+                and batching is None
+                and (references is None or not references.multipass.enabled)
+            ):
+                raise ValueError(
+                    "automatic ADD sequential multi-kind mode requires enabled "
+                    "correction.references.multipass"
+                )
         # A declared placement_semantic_guard stays inert while placement is off: no
         # proposal exists for it to qualify, so disabling placement keeps the guard block.
         if placement is None or not placement.enabled:
@@ -6439,9 +8587,12 @@ class RuntimeSettings(FrozenConfigModel):
             raise ValueError("placement call timeout cannot exceed the vision request timeout")
         correction = self.correction
         if correction is not None:
-            # Worst case: every object to add spends its call and its repair at the full
-            # per-call timeout, all inside the correction planning stage. The object count is
-            # the validated ``max_placements_per_audit``, which is always 1 in this release.
+            # One placement call and its repairs at the full per-call timeout must fit the
+            # correction planning stage. The closed grammar spends one call per implemented
+            # group (``max_placements_per_audit`` is validated to be at most
+            # ``PLACEMENT_GROUPS_IMPLEMENTED``); a ``vlm_reading`` plan may spend more, each
+            # admitted only while it fits this stage deadline (Q4) and otherwise refused as
+            # ``placement_deadline_exceeded``.
             worst_case = (
                 placement.max_placements_per_audit
                 * (1 + placement.max_schema_repairs)
@@ -6454,12 +8605,43 @@ class RuntimeSettings(FrozenConfigModel):
                 )
         return self
 
+    def _validate_editor_placed(self, automatic_add: AutomaticAddSettings) -> None:
+        """Refuse the combinations an editor-placed ADD cannot honour (pre-mortem 7.1-7.3).
+
+        Mask-bound routes are refused at run time by their qualified capability
+        (``editor_placed_route_mask_bound``); a deterministic composite needs a support
+        mask this mode never has, so a chain route that declares one is refused here.
+        """
+
+        correction = self.correction
+        assert correction is not None and automatic_add.editor_placed is not None
+        planner = self.requirement_planner
+        if planner is None or planner.audit_protocol != "observation_first_v1":
+            raise ValueError(
+                "automatic ADD editor_placed requires the observation-first Qwen audit"
+            )
+        if self.claude is not None and self.claude.roles.audit.enabled:
+            # The Claude auditor never assembles editor-placed edits.
+            raise ValueError("automatic ADD editor_placed excludes the Claude audit role")
+        if automatic_add.placement_fallback == "replan":
+            raise ValueError("automatic ADD placement_fallback replan requires boxes")
+        if automatic_add.multi_kind_mode == "sequential":
+            raise ValueError("automatic ADD editor_placed requires multi_kind_mode one_pass")
+        for route in correction.candidate_policy.route_chain:
+            preservation = correction.preservation.get(route)
+            if preservation is not None and preservation.strategy == "deterministic_composite":
+                raise ValueError(
+                    "automatic ADD editor_placed cannot use a deterministic_composite route"
+                )
+
     @model_validator(mode="before")
     @classmethod
     def restrict_standalone_sections(cls, value: object) -> object:
         if not isinstance(value, Mapping):
             return value
         kind = value.get("service_profile")
+        if kind is None and "execution" not in value:
+            raise ValueError("a full single-host profile must declare execution explicitly")
         if not isinstance(kind, str) or kind not in STANDALONE_SECTIONS:
             return value
         sections = STANDALONE_SECTIONS[kind]
@@ -6490,7 +8672,7 @@ class RuntimeSettings(FrozenConfigModel):
         if section is None:
             return True
         field = cls.model_fields.get(key)
-        default = field.default if field is not None else None
+        default = field.get_default(call_default_factory=True) if field is not None else None
         if isinstance(default, BaseModel):
             return section == default or section == default.model_dump(mode="python")
         return False
@@ -6540,7 +8722,174 @@ class RuntimeSettings(FrozenConfigModel):
         if self.requirement_planner is not None and self.vision is None:
             raise ValueError("configured Qwen planner requires an explicit vision profile")
         self._validate_generation_enhancement()
+        self._validate_generation_reference_verification()
+        self._validate_generation_pipeline_enabled()
         return self
+
+    # Defined after require_configured_qwen_profile so a missing vision profile is
+    # reported by its general check first; this one names only count-route gaps.
+    @model_validator(mode="after")
+    def validate_count_verification(self) -> RuntimeSettings:
+        """R-256: the count route block is explicit and its counters are configured.
+
+        A ``vlm`` counter needs a vision profile and, under ``use: attest``, the local
+        observation-first verifier (``verification`` with ``qwen``, observation_first_v1; a
+        Claude verifier is route ``claude``); a ``claude`` counter is the enabled Claude
+        client's own, priced model; a ``sam`` counter needs segmentation and the vision
+        profile of its English-concept call (decision 316(5)).
+        """
+
+        block = self.count_verification
+        if block is None:
+            if self.generation_pipeline is not None or self.correction is not None:
+                raise ValueError(
+                    "count_verification is required with generation_pipeline or correction "
+                    "(route vlm | claude | sam | agreement | none)"
+                )
+            return self
+        counters = {*block.counters()}
+        source = block.source_counter()
+        if source is not None:
+            counters.add(source)
+        if ("vlm" in counters or "sam" in counters) and self.vision is None:
+            raise ValueError("a vlm or sam count counter needs the vision profile")
+        # Only an attesting vlm counter must be the observation-first verifier here; a
+        # qualify_only profile may run another verifier (the runner's route_identity
+        # refuses to qualify it, and nothing attests without a bound report).
+        if (
+            "vlm" in counters
+            and block.use == "attest"
+            and (
+                self.verification.provider_id != "qwen"
+                or self.verification.protocol != "observation_first_v1"
+            )
+        ):
+            raise ValueError(
+                "a vlm count counter is the local qwen observation_first_v1 verifier "
+                "(a Claude verifier is count route claude)"
+            )
+        if "sam" in counters and self.segmentation is None:
+            raise ValueError("a sam count counter needs the segmentation block")
+        if "sam" in block.counters():
+            # The thresholds are part of the qualified identity (design section 2), so a
+            # reading route takes them from the profile, never from a source default.
+            segmentation = self.require_segmentation()
+            if not {"instance_threshold", "mask_threshold"} <= segmentation.model_fields_set:
+                raise ValueError(
+                    "a sam count route needs segmentation.instance_threshold and "
+                    "mask_threshold stated in the profile"
+                )
+            # The English concept is converted by the configured local VLM (316(5)).
+            if self.verification.provider_id != "qwen":
+                raise ValueError(
+                    "a sam count route converts its English concept with the local qwen "
+                    "verification VLM"
+                )
+        claude = self.claude
+        count_role = claude is not None and claude.escalation.roles.count.enabled
+        if block.claude is not None:
+            if claude is None or not claude.enabled:
+                raise ValueError("a claude count counter needs the enabled claude block")
+            # Equal to the enabled client model, so ClaudeSettings has already checked it is
+            # approved and priced, and validate_claude_boundary that policy.allow_cloud is on.
+            if block.claude.model_id != claude.model_id:
+                raise ValueError("count_verification.claude.model_id must be claude.model_id")
+            escalation = claude.escalation
+            if not (escalation.enabled and count_role):
+                raise ValueError(
+                    "a claude count counter needs claude.escalation enabled with "
+                    "roles.count (the labelled primary_count_route budget)"
+                )
+            if block.claude.max_calls_per_job > escalation.budget.max_calls_per_job:
+                raise ValueError(
+                    "count_verification.claude.max_calls_per_job exceeds the Claude ledger's "
+                    "per-job cap"
+                )
+            # Decision 321(2): the ledger reserves 1 + sdk_max_retries attempts per call.
+            if block.claude.max_calls_per_job < claude.attempts_per_call:
+                raise ValueError(
+                    "count_verification.claude.max_calls_per_job cannot hold one call with "
+                    "claude.sdk_max_retries"
+                )
+        elif count_role:
+            raise ValueError(
+                "claude.escalation.roles.count is on but no count route, agreement member or "
+                "source counter is claude"
+            )
+        return self
+
+    def _validate_generation_reference_verification(self) -> None:
+        """The reference verification call must fit its VLM stage (R3-REF-VERIFY).
+
+        The images of one call, beside the stage's output budget, must fit one slot's
+        context, and the image byte bounds must fit the connection's own bounds, so a
+        configured value is never silently clipped by the client at the first job.
+        """
+
+        pipeline = self.generation_pipeline
+        if pipeline is None or pipeline.retrieval.reference_verification.mode == "off":
+            return
+        verification = pipeline.retrieval.reference_verification
+        if self.vision is None:
+            if pipeline.retrieval.mode == "off":
+                return
+            raise ValueError(
+                "generation_pipeline.retrieval.reference_verification requires the vision profile"
+            )
+        vision = self.vision
+        if verification.vlm_stage != "verification" and self.vlm is not None:
+            connection = self.vlm.descriptor(verification.vlm_stage).connection
+            if connection != "vision":
+                vision = VisionSettings.model_validate(self.vlm.connections[connection])
+        if verification.max_image_bytes > vision.max_image_bytes or (
+            verification.max_references_per_call * verification.max_image_bytes
+            > vision.max_total_image_bytes
+        ):
+            raise ValueError(
+                "generation_pipeline.retrieval.reference_verification image bytes exceed the "
+                "VLM connection's image bounds"
+            )
+        if (
+            vision.context_size is None
+            or vision.server_parallel_slots is None
+            or vision.image_max_tokens is None
+        ):
+            return
+        needed = (
+            verification.max_references_per_call * vision.image_max_tokens
+            + vision.request_parameters(verification.vlm_stage).max_output_tokens
+        )
+        if needed >= vision.context_size // vision.server_parallel_slots:
+            raise ValueError(
+                "generation_pipeline.retrieval.reference_verification.max_references_per_call "
+                "does not fit the VLM stage's per-slot context"
+            )
+
+    def _validate_generation_pipeline_enabled(self) -> None:
+        """An enabled pipeline needs the planner, a Qwen verifier and a hosting profile.
+
+        Generation verifies with ``VisualVerifier.verify_generation_live``, whose provenance
+        is a Qwen observation, so ``verification.provider_id`` must be ``qwen``; a Claude
+        verifier is refused here instead of failing at the first job. The decision 248 Claude
+        verification escalation additionally needs the observation-first protocol. A standalone
+        profile other than the correction service cannot host the pipeline.
+        """
+
+        pipeline = self.generation_pipeline
+        if pipeline is None or not pipeline.enabled:
+            return
+        if self.requirement_planner is None:
+            raise ValueError("an enabled generation_pipeline requires the requirement_planner")
+        if self.verification.provider_id != "qwen":
+            raise ValueError("an enabled generation_pipeline requires the qwen verifier")
+        if self.service_profile not in (None, "correction"):
+            raise ValueError("generation_pipeline can only be hosted by the correction service")
+        if (
+            self.claude is not None
+            and self.claude.escalation.allows("verification")
+            and self.verification.protocol != "observation_first_v1"
+        ):
+            raise ValueError(GENERATION_VERIFICATION_ESCALATION_PROTOCOL)
 
     def _validate_generation_enhancement(self) -> None:
         pipeline = self.generation_pipeline
@@ -6635,6 +8984,54 @@ class RuntimeSettings(FrozenConfigModel):
             raise ValueError("dedicated GPU sharing requires a standalone service profile")
         return self
 
+    @model_validator(mode="after")
+    def validate_execution_warm_pool_consumer(self) -> RuntimeSettings:
+        """The execution warm pool keeps managed Qwen replicas loaded; it has no other consumer.
+
+        A pool without a managed local VLM, a footprint, or with a second host lease on the
+        same GPUs would validate and then have no effect (or deadlock), so each is refused.
+        """
+
+        execution = self.execution
+        vision = self.vision
+        footprint = None if vision is None else vision.warm_footprint
+        if not execution.allow_warm_pool:
+            if footprint is not None:
+                raise ValueError("vision.warm_footprint requires execution.allow_warm_pool")
+            return self
+        pool = execution.warm_pool
+        assert pool is not None
+        if vision is None or vision.deployment_mode != "managed_local":
+            raise ValueError(
+                "execution warm pool keeps managed Qwen replicas resident and needs "
+                "a managed_local vision profile"
+            )
+        if footprint is None:
+            raise ValueError("execution warm pool requires vision.warm_footprint")
+        if execution.gpu_sharing != vision.gpu_sharing:
+            # The pool holds one host lease for the replicas it keeps loaded, so the VLM's own
+            # per-start lease is replaced by it: both blocks must describe the same lease.
+            raise ValueError(
+                "execution warm pool holds the host lease of its managed VLM; "
+                "execution.gpu_sharing must equal vision.gpu_sharing"
+            )
+        if (footprint.vram_bytes is None) != (pool.vram_budget_bytes is None):
+            raise ValueError(
+                "vision.warm_footprint vram_bytes and the pool vram_budget_bytes must be "
+                "both set or both null"
+            )
+        if (
+            footprint.ram_bytes > pool.ram_budget_bytes
+            or footprint.cpu_threads > pool.cpu_threads_budget
+            or (
+                footprint.vram_bytes is not None
+                and pool.vram_budget_bytes is not None
+                and footprint.vram_bytes > pool.vram_budget_bytes
+            )
+        ):
+            raise ValueError("vision.warm_footprint exceeds the execution warm pool budgets")
+        return self
+
     def _gpu_sharing_settings(self) -> tuple[GpuSharingSettings | None, ...]:
         values: list[GpuSharingSettings | None] = []
         if self.vision is not None:
@@ -6664,6 +9061,45 @@ class RuntimeSettings(FrozenConfigModel):
             )
         return self
 
+    def route_serves_editor_placed_only(self, route_id: str) -> bool:
+        """Whether a route may serve only an editor-placed ADD job (decision 300).
+
+        Every capacity-one Images Edit binding qualifies, not only the one the ordering
+        exception admits, so the per-job refusal can never be narrower than the ban.
+        The coordinator, the operator mint and the route executor read this one fact.
+        """
+
+        images = self.editor.openai_images_for_route(route_id)
+        return images is not None and images.max_concurrent_requests == 1
+
+    def capacity_one_ordering_allowed(self, route_id: str) -> bool:
+        """Whether the correction chain may order this capacity-one route (decision 299c).
+
+        The one answer for the composition validator and the route executor, so the
+        configuration and the client-side admission cannot disagree.
+        """
+
+        correction = self.correction
+        images = self.editor.openai_images_for_route(route_id)
+        if correction is None or images is None:
+            return False
+        automatic_add = correction.review.automatic_add
+        listener = self.editor.managed_listener_for(images)
+        return capacity_one_route_orderable(
+            route_id=route_id,
+            route_chain=correction.candidate_policy.route_chain,
+            placement_fallback=(
+                "primary_only" if automatic_add is None else automatic_add.placement_fallback
+            ),
+            editor_placed=correction.editor_placed_mode,
+            # A disabled or qualification-only projection is not served to production
+            # callers, so the route stays unorderable until the listener says qualified.
+            global_projection=binds_flux_global_projection(images, listener)
+            and listener is not None
+            and listener.flux_global_edit is not None
+            and listener.flux_global_edit.mode == "qualified",
+        )
+
     @model_validator(mode="after")
     def validate_correction_composition(self) -> RuntimeSettings:
         correction = self.correction
@@ -6671,7 +9107,7 @@ class RuntimeSettings(FrozenConfigModel):
             return self
         if not correction.service.enabled:
             raise ValueError("configured correction runtime must enable its service")
-        ordered = correction.candidate_policy.ordered_service_ids
+        ordered = correction.candidate_policy.route_chain
         missing = set(ordered).difference(self.editor.services)
         if missing:
             raise ValueError("candidate policy references an unknown editor service")
@@ -6682,10 +9118,13 @@ class RuntimeSettings(FrozenConfigModel):
         if any(
             (images := self.editor.openai_images_for_route(service_id)) is not None
             and images.max_concurrent_requests == 1
+            and not self.capacity_one_ordering_allowed(service_id)
             for service_id in ordered
         ):
             # Decision 56: concurrent correction jobs would receive 429 from a
-            # capacity-one endpoint instead of overlapping, so it is never ordered.
+            # capacity-one endpoint instead of overlapping, so it is never ordered,
+            # except the editor-placed global-projection primary of decisions 299c and
+            # 300, which only editor-placed ADD jobs may run (per job, at dispatch).
             raise ValueError("candidate policy cannot order a capacity-one Images Edit route")
         for route_id, preservation in correction.preservation.items():
             images = self.editor.openai_images_for_route(route_id)
@@ -6710,8 +9149,6 @@ class RuntimeSettings(FrozenConfigModel):
             # reproductions; their correction composition refuses the same routes
             # before any store opens (PM decision pending user review).
             raise ValueError("standalone correction orders editors only through Images Edit routes")
-        if self.execution.max_edit_rounds < len(ordered):
-            raise ValueError("execution edit-round limit cannot cover candidate policy")
         if self.execution.max_concurrent_requests < correction.service.max_concurrent_jobs:
             raise ValueError("execution concurrency cannot undercut correction admission")
         if not self.execution.save_artifacts:
@@ -6825,15 +9262,19 @@ class RuntimeSettings(FrozenConfigModel):
             for service_id in ordered
             if (images := self.editor.openai_images_for_route(service_id)) is not None
         )
+        # Decision 282c: one candidate stage runs up to max_edit_rounds same-editor rounds.
         if editor_budgets and service.candidate_timeout_seconds < (
-            service.support_timeout_seconds + max(editor_budgets) + service.cleanup_timeout_seconds
+            service.support_timeout_seconds
+            + self.execution.max_edit_rounds * max(editor_budgets)
+            + service.cleanup_timeout_seconds
         ):
             raise ValueError(
-                "correction candidate stage must cover support, one editor worker startup plus "
-                "request deadline, and cleanup"
+                "correction candidate stage must cover support, every edit round's editor "
+                "worker startup plus request deadline, and cleanup"
             )
-        # R2 WP5 carry-over (a): the ordered routes run one after another inside one job,
-        # so the job budget must cover planning plus one candidate stage per route.
+        # R2 WP5 carry-over (a): the chained routes (ordered, then fallback) run one after
+        # another inside one job, so the job budget covers planning plus one candidate
+        # stage per route.
         if service.job_timeout_seconds < (
             service.planning_timeout_seconds + len(ordered) * service.candidate_timeout_seconds
         ):
@@ -6977,8 +9418,17 @@ class RuntimeSettings(FrozenConfigModel):
                     ),
                 )
             )
+        dino_client = None if pipeline is None else pipeline.acceptance.dino
+        if dino_client is not None:
+            # GEN-SELECT-ACCEPT: the DINO identity client sends the DINO receiver's key.
+            owned.append(
+                (dino_client.api_key_file, ("outbound", *_outbound_listener(dino_client.base_url)))
+            )
         if self.editor.gemini is not None:
             owned.append((self.editor.gemini.api_key_file, ("provider", "gemini")))
+        for generator in self.enabled_gemini_generators().values():
+            # The generator uses the same Gemini provider credential role.
+            owned.append((generator.api_key_file, ("provider", "gemini")))
         if self.vlm_diagnostic is not None:
             # The diagnostic uses the same Gemini provider credential role (R2 WP9).
             owned.append((self.vlm_diagnostic.api_key_file, ("provider", "gemini")))
@@ -7046,6 +9496,73 @@ class RuntimeSettings(FrozenConfigModel):
             or retrieval.per_keyword_max_references > auto.per_keyword_max_references
         ):
             raise ValueError("generation retrieval limits exceed the knowledge auto-bundle limits")
+        return self
+
+    @model_validator(mode="after")
+    def validate_generation_enhancement_budget(self) -> RuntimeSettings:
+        """The enhancement budget is static and must fit the pipeline stage deadline.
+
+        When a generation profile lets the VLM write or check a prompt, the enhancer's own
+        deadline ``vlm.enhancement.timeout_seconds`` must cover the managed server startup
+        (GPU-lease wait and model load share ``vision.startup_timeout_seconds``), every call
+        and the declared ``deadline_margin_seconds``; and that deadline plus the teardown
+        reserve (and one Claude window when escalation covers prompt enhancement) must fit
+        ``deadlines.enhancement_seconds``. Nothing grows at run time; telemetry records the
+        measured values. PM decision pending user review.
+        """
+
+        pipeline = self.generation_pipeline
+        if pipeline is None or self.vlm is None:
+            return self
+        enhancement = pipeline.enhancement
+        if (
+            enhancement.mode not in {"vlm", "caller_or_vlm"}
+            and not enhancement.verify_caller_supplied
+        ):
+            return self
+        settings = self.vlm.enhancement
+        margin = settings.deadline_margin_seconds
+        if margin is None:
+            raise ValueError(
+                "vlm.enhancement.deadline_margin_seconds is required when "
+                "generation_pipeline.enhancement uses the VLM"
+            )
+        connection = self.vlm.descriptor("prompt_enhancer").connection
+        vision = (
+            self.vision
+            if connection == "vision"
+            else VisionSettings.model_validate(self.vlm.connections[connection])
+        )
+        startup = 0.0
+        if (
+            vision is not None
+            and vision.deployment_mode == "managed_local"
+            and vision.startup_timeout_seconds is not None
+        ):
+            startup = vision.startup_timeout_seconds
+        calls = settings.calls_per_request + settings.verification_calls_per_request
+        required = startup + calls * settings.call_timeout_seconds + margin
+        if settings.timeout_seconds < required:
+            raise ValueError(
+                "vlm.enhancement.timeout_seconds must cover the managed startup timeout, "
+                "every call and deadline_margin_seconds "
+                f"(needs at least {required:g} seconds)"
+            )
+        planner = self.requirement_planner
+        cleanup = 0.0 if planner is None else planner.cleanup_timeout_seconds
+        claude = self.claude
+        claude_window = (
+            settings.timeout_seconds
+            if claude is not None and claude.escalation.allows("prompt_enhancement")
+            else 0.0
+        )
+        total = settings.timeout_seconds + cleanup + claude_window
+        if total > pipeline.deadlines.enhancement_seconds:
+            raise ValueError(
+                "vlm.enhancement.timeout_seconds plus the cleanup reserve (and the Claude "
+                "escalation window) must fit generation_pipeline.deadlines.enhancement_seconds "
+                f"(needs {total:g} seconds)"
+            )
         return self
 
     @model_validator(mode="after")
@@ -7139,6 +9656,146 @@ class RuntimeSettings(FrozenConfigModel):
                 raise ValueError("correction media types exceed what the knowledge service serves")
             if references.max_keywords > auto.max_keywords:
                 raise ValueError("correction keyword bound exceeds the knowledge keyword bound")
+        return self
+
+    @model_validator(mode="after")
+    def validate_managed_gpu_sections_fit_the_host(self) -> RuntimeSettings:
+        """A single-host profile's managed GPU sections stay inside ``execution.gpu_ids``.
+
+        Managed sections of one profile share the host's GPUs through host leases
+        (``docs/gpu-execution.md``), so a section naming a GPU the host topology does not
+        select would start on hardware the dispatcher never plans for, or fail on a smaller
+        host (R-132). A standalone service profile runs on its own host and is exempt; the
+        managed VLM is bound to the exact list by ``validate_managed_qwen_topology``.
+        """
+
+        if self.service_profile is not None:
+            return self
+        host = set(self.execution.gpu_ids)
+        sections: list[tuple[str, tuple[int, ...]]] = []
+        segmentation = self.segmentation
+        if (
+            segmentation is not None
+            and segmentation.deployment_mode == "managed_local"
+            and segmentation.gpu_ids is not None
+        ):
+            sections.append(("segmentation", segmentation.gpu_ids))
+        for name, local in (
+            ("editor.local", self.editor.local),
+            *self.editor.local_services.items(),
+        ):
+            if local is not None and local.deployment_mode == "managed_local" and local.gpu_ids:
+                sections.append((name, local.gpu_ids))
+        if self.knowledge is not None and self.knowledge.embedding.provider == "managed_local":
+            sections.append(("knowledge.embedding", self.knowledge.embedding.cuda_device_indices()))
+        for name, ids in sections:
+            if not host.issuperset(ids):
+                raise ValueError(
+                    f"{name} selects GPUs {sorted(set(ids) - host)} outside execution.gpu_ids"
+                )
+        return self
+
+    @model_validator(mode="after")
+    def validate_image_service_endpoints_are_distinct(self) -> RuntimeSettings:
+        """One image service endpoint serves one model across generators and editor routes.
+
+        A generator and an editor route of the same model may share a service (Images
+        Generations and Images Edit of one server); a different model behind the same
+        canonical host, port and path is a copy-paste hazard that would send one model's
+        requests to another's server (R3-H200-PROFILE). A disabled generator is not bound
+        to its listener, so it claims nothing until it is enabled.
+        """
+
+        from image_correction.generation_registry import GeneratorSettings
+
+        owners: dict[tuple[str, int, str], tuple[str, str]] = {}
+
+        def claim(owner: str, base_url: str, model: str) -> None:
+            endpoint = canonical_service_endpoint(base_url)
+            first_owner, first_model = owners.setdefault(endpoint, (owner, served_model_key(model)))
+            if first_model != served_model_key(model):
+                raise ValueError(
+                    f"{owner} and {first_owner} share one image service endpoint but "
+                    "name different models"
+                )
+
+        for route_id, route in self.editor.services.items():
+            images = self.editor.openai_images_for_route(route_id)
+            if route.enabled and route.protocol == "openai_images_edit" and images is not None:
+                claim(f"editor route {route_id}", images.base_url, images.model)
+        if self.generation_pipeline is not None:
+            for generator_id, generator in self.generation_pipeline.generators.items():
+                if (
+                    isinstance(generator, GeneratorSettings)
+                    and generator.client is not None
+                    and generator.enabled
+                ):
+                    claim(
+                        f"generator {generator_id}",
+                        generator.client.base_url,
+                        generator.client.identity["model"],
+                    )
+        return self
+
+    @model_validator(mode="after")
+    def validate_planner_chain(self) -> RuntimeSettings:
+        """Make the chain the one planner order and bound its attempts (decision 319(4))."""
+
+        planner = self.requirement_planner
+        if planner is None:
+            return self
+        kinds = planner.chain_kinds
+        claude = getattr(self, "claude", None)
+        claude_active = claude is not None and claude.enabled
+        roles = claude.roles if claude is not None and claude.enabled else None
+        primary_claude = roles is not None and roles.planner_primary.enabled
+        fallback_claude = roles is not None and roles.planner_fallback.enabled
+        escalation = claude is not None and claude_active and claude.escalation.allows("planner")
+        if kinds[0] == "gemini":
+            if primary_claude or fallback_claude or escalation:
+                raise ValueError(
+                    "a Gemini-first planner chain excludes every Claude planner switch"
+                )
+        else:
+            expected: list[str] = ["claude" if primary_claude else "local_vlm"]
+            if planner.gemini_fallback.enabled:
+                expected.append("gemini")
+            if fallback_claude:
+                expected.append("claude")
+            if escalation:
+                expected.append("claude_escalation")
+            if list(kinds) != expected:
+                raise ValueError(
+                    "requirement_planner.chain disagrees with the Claude planner switches: "
+                    f"configured {list(kinds)}, switches give {expected}"
+                )
+        if any(kind in CLOUD_PLANNER_MEMBERS for kind in kinds) and not self.policy.allow_cloud:
+            raise ValueError("a cloud planner chain member requires policy.allow_cloud")
+        attempts = 0
+        for member in planner.chain:
+            if member.member == "local_vlm":
+                assert member.attempts is not None
+                attempts += member.attempts
+            elif member.member == "gemini":
+                attempts += 1 + planner.gemini_fallback.repair_attempts
+            elif member.member == "claude":
+                assert roles is not None
+                attempts += 1 + (roles.planner_primary.repair_attempts if primary_claude else 0)
+            else:
+                assert claude is not None
+                attempts += 1 + claude.escalation.triggers.per_request.repair_attempts
+        if attempts > planner.max_attempts:
+            raise ValueError(
+                f"requirement_planner.max_attempts {planner.max_attempts} is below the "
+                f"{attempts} attempts the chain can make; a member would be unreachable"
+            )
+        if "gemini" in kinds and self.correction is not None:
+            gemini_calls = 1 + planner.gemini_fallback.repair_attempts
+            if self.correction.cloud_budget.max_planner_logical_calls < gemini_calls:
+                raise ValueError(
+                    "correction.cloud_budget.max_planner_logical_calls is below the "
+                    f"{gemini_calls} Gemini planner calls one job can make"
+                )
         return self
 
     @model_validator(mode="after")
@@ -7411,6 +10068,78 @@ def _require_enhancement_generation_support(
             raise ConfigurationError(message)
 
 
+def _verify_preservation_metrics(settings: RuntimeSettings, project_paths: ProjectPaths) -> None:
+    """Fail at load unless every configured metric can run and every ``gate`` is calibrated."""
+
+    correction = settings.correction
+    if correction is None:
+        return
+    for route, profile in correction.technical_verification.items():
+        metric = profile.preservation_metric
+        if metric is None:
+            continue
+        if importlib.util.find_spec("numpy") is None:
+            raise ConfigurationError(
+                f"correction.technical_verification.{route}.preservation_metric "
+                "requires numpy, which is not installed"
+            )
+        calibration = metric.calibration
+        if profile.outside_support_mode != "gate" or calibration is None:
+            continue
+        label = f"correction.technical_verification.{route}.preservation_metric.calibration"
+        try:
+            path = project_paths.resolve(
+                calibration.manifest_path,
+                approved_directories={"configs", "runs"},
+                require_exists=True,
+            )
+            manifest = load_manifest(path, expected_sha256=calibration.manifest_sha256)
+            verify_pre_registration(
+                project_paths.resolve(
+                    calibration.pre_registration_path,
+                    approved_directories={"docs", "configs", "runs"},
+                    require_exists=True,
+                ),
+                expected_sha256=manifest.pre_registration_sha256,
+            )
+            validate_gate_precondition(
+                manifest,
+                route_id=route,
+                parameters=metric.parameters,
+                max_miss_rate_upper_bound=calibration.max_miss_rate_upper_bound,
+                confidence=calibration.confidence,
+            )
+        except (ProjectPathError, CalibrationError) as error:
+            raise ConfigurationError(f"{label}: gate requires calibration; {error}") from error
+
+
+def _verify_count_qualification(settings: RuntimeSettings, project_paths: ProjectPaths) -> None:
+    """Fail at load unless ``use: attest`` presents a bound, passing report (R-073, R-256).
+
+    Checked here as well as in the validator: ``model_copy`` and ``model_construct`` bypass
+    validators, so the gate never trusts the literal alone.
+    """
+
+    block = settings.count_verification
+    if block is None or block.use != "attest":
+        return
+    label = "count_verification"
+    qualification = block.qualification
+    if qualification is None or qualification.report_path is None:
+        raise ConfigurationError(f"{label}: use attest requires a bound qualification report")
+    if block.route not in COUNT_ATTEST_READER_ROUTES:
+        # Never a profile that loads as attesting while no job can read its route.
+        raise ConfigurationError(
+            f"{label}: count route {block.route} has no production reader; use qualify_only"
+        )
+    from image_correction.count_qualification import CountQualificationError, verified_route
+
+    try:
+        verified_route(settings, project_paths)
+    except CountQualificationError as error:
+        raise ConfigurationError(f"{label}: {error}") from error
+
+
 def resolve_runtime_settings(
     settings: RuntimeSettings,
     project_root: str | Path,
@@ -7418,6 +10147,8 @@ def resolve_runtime_settings(
     """Resolve every managed location against one explicit project root."""
 
     project_paths = ProjectPaths(Path(project_root))
+    _verify_preservation_metrics(settings, project_paths)
+    _verify_count_qualification(settings, project_paths)
     _require_enhancement_generation_support(settings, project_paths)
     if settings.vlm is not None:
 
@@ -7544,6 +10275,22 @@ def resolve_runtime_settings(
             settings.requirement_planner.gemini_call_ledger_path,
             approved_directories={".tmp", "runs"},
         )
+    if settings.generation_pipeline is not None:
+        for name, generator in settings.generation_pipeline.generators.items():
+            if isinstance(generator, GeminiGeneratorSettings):
+                # Resolved (never read) even while disabled, so a bad path fails at load.
+                credentials[f"generation_gemini_{name}"] = _resolve_direct_secret(
+                    project_paths, generator.api_key_file
+                )
+                components[f"generation_gemini_{name}_call_ledger"] = project_paths.resolve(
+                    generator.call_ledger_path, approved_directories={".tmp", "runs"}
+                )
+            elif generator.prompt_budget is not None:
+                # Containment is checked at load even while the directory is absent; the
+                # counter verifies its files when it is built (R-245).
+                components[f"generation_prompt_tokenizer_{name}"] = project_paths.resolve(
+                    generator.prompt_budget.tokenizer_path, approved_directories={"models"}
+                )
     if settings.vlm_diagnostic is not None:
         # Resolved (never read) even while disabled, so a bad path fails at load.
         credentials["vlm_diagnostic_gemini"] = _resolve_direct_secret(
@@ -7570,6 +10317,20 @@ def resolve_runtime_settings(
                 approved_directories={"runs"},
             ),
         )
+    if settings.generation_pipeline is not None:
+        generation_store = settings.generation_pipeline.store
+        components.update(
+            generation_database=project_paths.resolve(
+                generation_store.database_path,
+                approved_directories={"data", "runs"},
+            ),
+            generation_artifact_root=project_paths.resolve(
+                generation_store.artifact_root,
+                approved_directories={"runs"},
+            ),
+        )
+        if components["generation_database"] == components["generation_artifact_root"]:
+            raise ConfigurationError("the generation database and artifact root must differ")
     segmentation = settings.segmentation
     optional_model_paths = {
         "segmentation_snapshot": (
@@ -7787,6 +10548,15 @@ def resolve_runtime_settings(
             service_paths,
             settings.retrieval.service_api_key_file,
         )
+    dino_client = (
+        None
+        if settings.generation_pipeline is None
+        else settings.generation_pipeline.acceptance.dino
+    )
+    if dino_client is not None:
+        credentials["generation_dino_service"] = _resolve_direct_secret(
+            service_paths, dino_client.api_key_file
+        )
     if (
         settings.knowledge is not None
         and settings.knowledge.embedding.provider == "openai_embeddings"
@@ -7812,6 +10582,7 @@ def load_runtime_settings(
 ) -> ResolvedRuntimeSettings:
     """Load one project-local YAML file without reading either configured credential."""
 
+    configure_language_data_root_if_present(project_root)
     try:
         project_paths = ProjectPaths(Path(project_root))
         resolved_config = project_paths.resolve(
@@ -7854,7 +10625,7 @@ def load_runtime_settings(
     # Correction permissions and preservation may never be selected by omission.
     if "policy" in raw or raw.get("service_profile") in {None, "correction"}:
         policy_profile = raw.get("policy")
-        for key in ("preservation_mode", "allow_global_edit"):
+        for key in ("preservation_mode", "allow_global_edit", "allow_partial_result"):
             if not isinstance(policy_profile, dict) or key not in policy_profile:
                 raise ConfigurationError(
                     f"policy.{key} is required explicitly in every policy profile"
@@ -7870,10 +10641,15 @@ def load_runtime_settings(
                             f"correction.technical_verification.{route}.{key} "
                             "is required explicitly"
                         )
-                if profile["outside_support_mode"] == "gate":
+                metric_block = profile.get("preservation_metric")
+                if profile["outside_support_mode"] == "gate" and not (
+                    isinstance(metric_block, dict)
+                    and isinstance(metric_block.get("calibration"), dict)
+                ):
                     raise ConfigurationError(
                         f"correction.technical_verification.{route}.outside_support_mode: "
-                        "gate requires calibration; no calibrated profile is available"
+                        "gate requires calibration; configure preservation_metric.calibration "
+                        "with a hash-bound manifest"
                     )
     # R2 WP12-A1: every YAML profile states whether it is a full single-host profile
     # (null) or one standalone service, and a full profile states its SAM 3 binding.

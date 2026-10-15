@@ -105,6 +105,7 @@ def _strategy(
         max_final_bytes=BYTE_BOUND,
         max_image_pixels=PIXEL_BOUND,
         candidate_color_metadata=color,
+        restore_resample="bicubic",
     )
 
 
@@ -260,6 +261,7 @@ def _compose(
     pixel_exact: bool = False,
     editor: Editor | None = None,
     capabilities=None,  # type: ignore[no-untyped-def]
+    profile: TechnicalVerificationProfile | None = None,
 ):  # type: ignore[no-untyped-def]
     sam = SamExecutor((_mask(mask_box),))
     capability = capabilities or _capabilities()
@@ -293,7 +295,7 @@ def _compose(
     route = CorrectionEditorRoute(
         capabilities=capability,
         editor=adapt_contract_editor(active_editor),
-        technical_profile=_profile(strategy)
+        technical_profile=profile or _profile(strategy)
         if strategy.is_composite
         else TechnicalVerificationProfile(
             outside_support_mode="gate",
@@ -843,3 +845,54 @@ def test_assembly_requires_an_explicit_strategy() -> None:
             _request(),
             preservation_strategy="native_only",  # type: ignore[arg-type]
         )
+
+
+def test_preservation_report_measures_the_raw_candidate_never_the_composite_final() -> None:
+    # FP-01: the metric binds the raw editor candidate; the zero-tolerance composite-final
+    # check stays the legacy pixel-ratio gate and never carries a metric report.
+    from image_correction.preservation_metric import (
+        PreservationMetricBinding,
+        PreservationMetricParameters,
+        PreservationMetricState,
+    )
+
+    parameters = PreservationMetricParameters(
+        metric_id="aligned_tiled_residual_v1",
+        tile_px=8,
+        exterior_margin_px=0,
+        max_registration_shift_px=2.0,
+        registration_min_overlap_fraction=0.5,
+        registration_trim_fraction=0.1,
+        local_shift_radius_px=0,
+        colour_fit_trim_fraction=0.1,
+        colour_fit_max_samples=1024,
+        max_colour_gain_deviation=0.2,
+        max_colour_offset=20.0,
+        min_exterior_tiles=1,
+        min_tile_exterior_fraction=0.5,
+        min_measured_exterior_fraction=0.5,
+        tile_delta_e_threshold=2.3,
+        tile_structure_threshold=2.0,
+        pass_max_flagged_tile_ratio=0.0,
+        reject_above_flagged_tile_ratio=0.1,
+    )
+    profile = TechnicalVerificationProfile(
+        outside_support_mode="report",
+        max_candidate_bytes=BYTE_BOUND,
+        max_image_pixels=PIXEL_BOUND,
+        preservation=_strategy(),
+        preservation_metric=PreservationMetricBinding(parameters=parameters),
+    )
+    binding, _, _ = _compose(_strategy(), profile=profile)
+    result = binding.runner(binding.work)
+
+    composite = result.composite
+    assert composite is not None and result.technical_report is not None
+    raw_report = composite.raw_technical_report.preservation_report
+    assert raw_report is not None
+    assert raw_report.candidate_sha256 == composite.provenance.raw_candidate_sha256
+    assert raw_report.candidate_sha256 != composite.provenance.final_sha256
+    assert raw_report.state is not PreservationMetricState.WITHIN_CALIBRATED_BOUNDS
+    assert raw_report.affects_outcome is False
+    assert result.technical_report.candidate_sha256 == composite.provenance.final_sha256
+    assert result.technical_report.preservation_report is None

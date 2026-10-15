@@ -18,6 +18,7 @@ from hypothesis import strategies as st
 from PIL import Image
 from pydantic import ValidationError
 
+from image_correction import dino_service as dino_service_module
 from image_correction.config import (
     DinoApiSettings,
     RuntimeSettings,
@@ -30,13 +31,16 @@ from image_correction.dino_server import DinoRequest, create_dino_app
 from image_correction.dino_service import DinoService
 from image_correction.dino_settings import DinoSettings, load_dino_service_settings
 from image_correction.embedding_inputs import EmbeddingImage
-from tests.config_factories import verification_settings
+from tests.config_factories import make_runtime_settings, verification_settings
+from tests.support.module_view import ModuleView
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
 def profile(**overrides: Any) -> DinoSettings:
-    raw = yaml.safe_load((ROOT / "configs/services/dino.example.yaml").read_text())["dino"]
+    raw = yaml.safe_load((ROOT / "configs/services/dino.example.yaml").read_text(encoding="utf-8"))[
+        "dino"
+    ]
     raw.update(
         device_ids=["cpu"],
         dtype="float32",
@@ -143,15 +147,14 @@ def test_profiles_load(name: str) -> None:
 
 
 def test_absent_block_preserves_old_serialization() -> None:
-    raw = yaml.safe_load((ROOT / "configs/services/dino.example.yaml").read_text())
+    raw = yaml.safe_load((ROOT / "configs/services/dino.example.yaml").read_text(encoding="utf-8"))
     assert RuntimeSettings.model_validate(raw).service_profile == "dino"
     raw["dino"] = None
     with pytest.raises(ValidationError):
         RuntimeSettings.model_validate(raw)
-    # Decision 194a/196 made the verification block required for every profile.
-    old = RuntimeSettings.model_validate(
-        {"profile": "test", "verification": verification_settings("trust_all")}
-    )
+    # Decision 194a/196 made the verification block required for every profile, decision
+    # 315 (R-255) the execution block for a full single-host profile.
+    old = make_runtime_settings(profile="test", verification=verification_settings("trust_all"))
     assert "dino" not in old.model_dump()
 
 
@@ -660,7 +663,9 @@ async def test_close_timeout_retains_work_until_gate_release(
                 timed_out.set()
             raise
 
-    monkeypatch.setattr(asyncio, "wait_for", observed_wait_for)
+    monkeypatch.setattr(
+        dino_service_module, "asyncio", ModuleView(asyncio, wait_for=observed_wait_for)
+    )
     request = asyncio.create_task(service.embed((image(),)))
     while not backends:
         await asyncio.sleep(0)

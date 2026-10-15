@@ -74,6 +74,10 @@ PRESERVATION_CHECK_FAILED = "preservation_check_failed"
 AUTOMATIC_NOT_ATTEMPTED = "automatic_authorization_not_attempted"
 AUTOMATIC_REVIEWED_FORK_UNAVAILABLE = "automatic_reviewed_fork_unavailable"
 CANDIDATE_NOT_DELIVERABLE = "candidate_not_deliverable"
+# Protocol-bound: reason codes of a partial-result delivery (decision 321(3)).
+PARTIAL_RESULT_DELIVERED = "partial_result_delivered"
+PARTIAL_RESULT_NOTHING_VERIFIED = "partial_result_nothing_verified"
+PARTIAL_RESULT_SCHEMA: Final = "correction-partial-result-v1"
 # Protocol-bound: the human path's own stop codes, reused so every mode reports them alike.
 CANCELLATION_ACKNOWLEDGED = "cancellation_acknowledged"
 JOB_DEADLINE_EXCEEDED = "job_deadline_exceeded"
@@ -156,6 +160,7 @@ AUTOMATIC_GATES: Final[Mapping[str, AutomaticGate]] = _gates(
     AutomaticGate(
         "G37", GateOutcome.UNVERIFIED_ELSE_TERMINAL, "job or candidate deadline reached", True
     ),
+    AutomaticGate("G38", GateOutcome.UNVERIFIED_ELSE_TERMINAL, "editor-placed exterior unproven"),
 )
 
 
@@ -163,16 +168,18 @@ class AutomaticRefusal(Exception):  # noqa: N818 - a disposition carrier, not a 
     """The automatic authorizer refused a plan before any candidate existed.
 
     ``gate_id`` selects the allowlist outcome (a terminal non-success or a hard refusal)
-    and ``reason_code`` is the precise, gate-specific job reason.
+    and ``reason_code`` is the precise, gate-specific job reason. ``detail`` holds the
+    numbers behind the refusal (never user text); it is not part of the reason code.
     """
 
-    def __init__(self, gate_id: str, reason_code: str) -> None:
-        super().__init__(reason_code)
+    def __init__(self, gate_id: str, reason_code: str, detail: str = "") -> None:
+        super().__init__(f"{reason_code}: {detail}" if detail else reason_code)
         gate = AUTOMATIC_GATES.get(gate_id)
         if gate is None or gate.outcome is GateOutcome.PROCEED:
             raise ValueError("automatic refusal gate is invalid")
         self.gate_id = gate_id
         self.reason_code = reason_code
+        self.detail = detail
 
 
 @dataclass(frozen=True, slots=True)
@@ -347,6 +354,10 @@ class CandidateRanking:
     violated_requirement_ids: tuple[str, ...]
     failed_preservation_ids: tuple[str, ...]
     verifier: Mapping[str, object] | None
+    # Check order, applicable checks only; they back the partial-result label.
+    satisfied_requirement_ids: tuple[str, ...] = ()
+    unmet_requirement_ids: tuple[str, ...] = ()
+    unmet_preservation_ids: tuple[str, ...] = ()
 
     @property
     def satisfied_fraction(self) -> float:
@@ -398,6 +409,9 @@ class CandidateRanking:
             "result_sha256": self.result_sha256,
             "violated_requirement_ids": list(self.violated_requirement_ids),
             "failed_preservation_ids": list(self.failed_preservation_ids),
+            "satisfied_requirement_ids": list(self.satisfied_requirement_ids),
+            "unmet_requirement_ids": list(self.unmet_requirement_ids),
+            "unmet_preservation_ids": list(self.unmet_preservation_ids),
         }
 
 
@@ -564,6 +578,17 @@ def read_ranking(store: CorrectionJobStore, record: CandidateAttemptRecord) -> C
         violated_requirement_ids=violated,
         failed_preservation_ids=failed_preservation,
         verifier=_verifier_record(visual) if visual else None,
+        satisfied_requirement_ids=_ids(applicable, "satisfied"),
+        unmet_requirement_ids=tuple(
+            str(item["requirement_id"])
+            for item in applicable
+            if item.get("status") != "satisfied" and isinstance(item.get("requirement_id"), str)
+        ),
+        unmet_preservation_ids=tuple(
+            str(item["preservation_id"])
+            for item in preservation
+            if item.get("status") != "passed" and isinstance(item.get("preservation_id"), str)
+        ),
     )
 
 
@@ -621,6 +646,7 @@ def write_disposition(
     delivered: CandidateRanking | None,
     reason_codes: tuple[str, ...],
     passed_automated_checks: bool,
+    partial_result: Mapping[str, object] | None = None,
 ) -> None:
     """Persist the R-075 false-pass record for a settled automatic job.
 
@@ -630,7 +656,12 @@ def write_disposition(
     """
     if passed_automated_checks and job.state is not CorrectionJobState.COMPLETED:
         raise AutomaticReviewError("only a completed job can carry a pass")
-    record = {
+    if partial_result is not None and (
+        passed_automated_checks or job.state is not CorrectionJobState.COMPLETED_UNVERIFIED
+    ):
+        # Decision 321(3): a partial result is delivered unverified and is never a pass.
+        raise AutomaticReviewError("a partial result is never a pass")
+    record: dict[str, object] = {
         "schema": AUTOMATIC_DISPOSITION_SCHEMA,
         "job_id": job.job_id,
         "review_mode": "automatic",
@@ -647,6 +678,8 @@ def write_disposition(
         "excluded": [] if pool is None else [list(item) for item in pool.excluded],
         "defect_reasons": [] if delivered is None else list(delivered.defect_reasons),
     }
+    if partial_result is not None:
+        record["partial_result"] = dict(partial_result)
     try:
         store.add_artifact(
             job.job_id,
@@ -666,6 +699,83 @@ def _unique(codes: Iterable[str]) -> tuple[str, ...]:
     for code in codes:
         seen.setdefault(_reason(code))
     return tuple(seen)
+
+
+def partial_result_requested(store: CorrectionJobStore, job_id: str) -> bool:
+    """Whether the stored request asked for a partial result; unreadable means it did not."""
+    try:
+        records = [
+            item
+            for item in store.artifacts_for_job(job_id)
+            if item.kind is CorrectionArtifactKind.REQUEST
+        ]
+        if not records:
+            return False
+        request = loads_bounded(
+            store.read_artifact(records[-1].artifact_id), max_depth=MAX_STORED_JSON_DEPTH
+        )
+    except (CorrectionJobStoreError, OSError, ValueError, TypeError):
+        return False
+    policy = _as_dict(request).get("policy")
+    return _as_dict(policy).get("allow_partial_result") is True
+
+
+def partial_result_record(
+    best: CandidateRanking, reason_codes: tuple[str, ...]
+) -> dict[str, object]:
+    """The labelled partial result of one delivered candidate (decision 321(3)).
+
+    Only a candidate read by a trusted verifier has a verified part; otherwise nothing it
+    reports as satisfied counts and every applicable requirement is listed unmet. The
+    record never carries a pass: ``passed`` is the constant false.
+    """
+    trusted = best.verifier is not None and best.verifier.get("trusted") is True
+    verified = best.satisfied_requirement_ids if trusted else ()
+    unmet = best.unmet_requirement_ids + (() if trusted else best.satisfied_requirement_ids)
+    return {
+        "schema": PARTIAL_RESULT_SCHEMA,
+        "label": "partial" if verified else "nothing_verified",
+        "passed": False,
+        "candidate_sha256": best.candidate_sha256,
+        "verified_requirement_ids": list(verified),
+        "unmet_requirement_ids": list(unmet),
+        "unmet_preservation_ids": list(best.unmet_preservation_ids),
+        "reason_codes": list(reason_codes),
+    }
+
+
+def read_partial_result(
+    store: CorrectionJobStore, job: DurableCorrectionJob
+) -> dict[str, Any] | None:
+    """The partial-result record of a settled job, or None (fail closed on any mismatch)."""
+    if job.state is not CorrectionJobState.COMPLETED_UNVERIFIED:
+        return None
+    try:
+        records = [
+            item
+            for item in store.artifacts_for_job(job.job_id)
+            if item.kind is CorrectionArtifactKind.AUTOMATIC_DISPOSITION
+        ]
+        if not records:
+            return None
+        document = _as_dict(
+            loads_bounded(
+                store.read_artifact(records[-1].artifact_id), max_depth=MAX_STORED_JSON_DEPTH
+            )
+        )
+    except (CorrectionJobStoreError, OSError, ValueError, TypeError):
+        return None
+    partial = document.get("partial_result")
+    if (
+        document.get("schema") != AUTOMATIC_DISPOSITION_SCHEMA
+        or document.get("job_id") != job.job_id
+        or document.get("passed_automated_checks") is not False
+        or not isinstance(partial, dict)
+        or partial.get("schema") != PARTIAL_RESULT_SCHEMA
+        or partial.get("passed") is not False
+    ):
+        return None
+    return partial
 
 
 def settle_automatic_exit(
@@ -804,15 +914,29 @@ def _settle_once(
     if settled.state is CorrectionJobState.FAILED and outcome == "completed_unverified":
         # The store converted the transition (revoked automatic-reference authority).
         outcome, best = "terminal", None
+    delivered = best if settled.state is CorrectionJobState.COMPLETED_UNVERIFIED else None
+    partial: dict[str, object] | None = None
+    if delivered is not None and partial_result_requested(store, job_id):
+        partial = partial_result_record(delivered, reasons)
+        reasons = _unique(
+            (
+                *reasons,
+                PARTIAL_RESULT_DELIVERED
+                if partial["label"] == "partial"
+                else PARTIAL_RESULT_NOTHING_VERIFIED,
+            )
+        )
+        partial["reason_codes"] = list(reasons)
     write_disposition(
         store,
         settled,
         gate_id=gate.gate_id,
         outcome=outcome,
         pool=pool,
-        delivered=best if settled.state is CorrectionJobState.COMPLETED_UNVERIFIED else None,
+        delivered=delivered,
         reason_codes=reasons,
         passed_automated_checks=False,
+        partial_result=partial,
     )
     return settled
 
@@ -866,6 +990,9 @@ __all__ = [
     "GLOBAL_STRUCTURE_CHECK_UNQUALIFIED",
     "JOB_DEADLINE_EXCEEDED",
     "MANDATORY_REQUIREMENT_VIOLATED",
+    "PARTIAL_RESULT_DELIVERED",
+    "PARTIAL_RESULT_NOTHING_VERIFIED",
+    "PARTIAL_RESULT_SCHEMA",
     "PRESERVATION_CHECK_FAILED",
     "AutomaticAuthorizationResult",
     "AutomaticGate",
@@ -876,7 +1003,10 @@ __all__ = [
     "RankedPool",
     "automatic_grant_expiry",
     "is_reserved_reviewer_id",
+    "partial_result_record",
+    "partial_result_requested",
     "rank_candidates",
+    "read_partial_result",
     "read_ranking",
     "record_automatic_pass",
     "settle_automatic_exit",

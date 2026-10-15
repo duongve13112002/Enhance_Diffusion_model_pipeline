@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import os
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -167,9 +168,13 @@ def test_artifact_replacement_before_open_is_detected(
     replacement.write_bytes(b"new")
     real_open = os.open
 
-    def replace_then_open(path: os.PathLike[str] | str, flags: int) -> int:
-        replacement.replace(artifact)
-        return real_open(path, flags)
+    # POSIX callers (including directory cleanup) pass mode and dir_fd; replace only once.
+    def replace_then_open(
+        path: os.PathLike[str] | str, flags: int, *args: Any, **kwargs: Any
+    ) -> int:
+        if replacement.exists():
+            replacement.replace(artifact)
+        return real_open(path, flags, *args, **kwargs)
 
     monkeypatch.setattr(artifact_io.os, "open", replace_then_open)
     with pytest.raises(ValueError, match="changed before bounded read"):

@@ -9,6 +9,7 @@ import os
 import threading
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import MISSING, dataclass, fields, replace
 from dataclasses import field as dataclass_field
 from datetime import UTC, datetime, timedelta
@@ -36,6 +37,7 @@ from pydantic import (
 )
 
 from image_correction.audit_plan import (
+    PLURAL_SELECTIONS,
     AuditPlan,
     AuditPlanValidationContext,
     KnowledgeApplicability,
@@ -49,7 +51,8 @@ from image_correction.auto_reference_access import (
     dispatch_scope,
 )
 from image_correction.auto_reference_evidence import AutoReferenceEvidence
-from image_correction.automatic_review import automatic_grant_expiry
+from image_correction.automatic_placement import VerifiedAutomaticPlacement
+from image_correction.automatic_review import AUTOMATIC_REVIEWER_ID, automatic_grant_expiry
 from image_correction.config import (
     CorrectionReferenceSettings,
     ResolvedRuntimeSettings,
@@ -76,6 +79,7 @@ from image_correction.correction_jobs import (
     _validate_authorization,
 )
 from image_correction.correction_pipeline import SupportStatus
+from image_correction.count_source import CountSourceRecord
 from image_correction.evaluation_replay import (
     PlannerEvidenceSource,
     ReviewedPlanProvenance,
@@ -87,10 +91,14 @@ from image_correction.image_headers import read_encoded_image_header, validate_e
 from image_correction.immutables import deep_thaw
 from image_correction.placement_authority import (
     _PLACEMENT_RESOLUTION_KEY,
+    RegistryResolvedEditorPlacement,
     RegistryResolvedPlacement,
+    authority_authorizes_plan,
+    editor_placement_authorizes_plan,
     placement_authorizes_plan,
     plan_content,
     plan_edit_facts,
+    plan_sha256_of,
 )
 from image_correction.reference_bundles import FrozenReferenceBundle
 from image_correction.reference_bundles import _digest as reference_bundle_digest
@@ -99,7 +107,11 @@ from image_correction.reference_pipeline import (
     bind_schema_05_request,
     bind_schema_06_request,
 )
-from image_correction.requirement_ledger import CoverageVerdict, RequirementLedger
+from image_correction.requirement_ledger import (
+    LEDGER_CONTRACT_VERSION,
+    CoverageVerdict,
+    RequirementLedger,
+)
 from image_correction.requirement_reconciliation import ObservationReconciliation
 from image_correction.support_assembly import (
     CandidateApproval,
@@ -255,6 +267,7 @@ _EvidenceWire = _dataclass_wire(
     preview_sha256=Sha256Digest | None,
     reference_images=dict[RegistryId, _ReferenceImageWire],
     relation_envelopes=tuple[RelationEnvelopeApproval, ...],
+    count_sources=tuple[CountSourceRecord, ...],
 )
 _SupportWire = _dataclass_wire(
     SupportAssemblyRequest,
@@ -352,6 +365,33 @@ class _AutoReferenceGrant:
         return self.material.bundle.job_id
 
 
+@dataclass(slots=True)
+class _EvaluationScope:
+    """Per-call memo of derivations whose inputs one automatic-reference check already read.
+
+    A scope lives only inside one registry call (a check, a mint or a material
+    resolution) and is dropped when that call returns, so no result is ever served to a
+    later call. It holds only derivations; every revocation, purge and clock read stays
+    live. Failures are never stored.
+    """
+
+    owner: ReviewedExecutionRegistry
+    placements: dict[
+        tuple[str, str], RegistryResolvedPlacement | RegistryResolvedEditorPlacement
+    ] = dataclass_field(default_factory=dict)
+    bindings: list[tuple[str, AuditPlanValidationContext, dict[str, Any]]] = dataclass_field(
+        default_factory=list
+    )
+    loads: list[tuple[CorrectionAuthorizationRecord, ReviewedExecutionAuthorization]] = (
+        dataclass_field(default_factory=list)
+    )
+
+
+_EVALUATION_SCOPE: ContextVar[_EvaluationScope | None] = ContextVar(
+    "reviewed_authorization_evaluation_scope", default=None
+)
+
+
 class ReviewedExecutionRegistry:
     """Persist and reload typed authorizations without trusting SkipValidation JSON."""
 
@@ -393,6 +433,22 @@ class ReviewedExecutionRegistry:
     def store(self) -> CorrectionJobStore:
         """The consuming store identity, carried independently of a reference use."""
         return self._store
+
+    @contextmanager
+    def _evaluation_scope(self) -> Iterator[None]:
+        """Share derivations inside one call; never held across a consumer dispatch."""
+        if self._active_scope() is not None:
+            yield
+            return
+        token = _EVALUATION_SCOPE.set(_EvaluationScope(self))
+        try:
+            yield
+        finally:
+            _EVALUATION_SCOPE.reset(token)
+
+    def _active_scope(self) -> _EvaluationScope | None:
+        scope = _EVALUATION_SCOPE.get()
+        return scope if scope is not None and scope.owner is self else None
 
     def register(
         self,
@@ -559,13 +615,34 @@ class ReviewedExecutionRegistry:
 
     def resolve_placement(
         self, child_job_id: str, *, actor_id: str
-    ) -> RegistryResolvedPlacement | None:
-        """Resolve only the one durable, accepted and claimed placement child."""
+    ) -> RegistryResolvedPlacement | RegistryResolvedEditorPlacement | None:
+        """Resolve only the one durable, accepted and claimed placement child.
+
+        An automatic job of an ``editor_placed`` deployment resolves instead to the
+        editor-placed authority of its one durable plan bundle (decisions 148, 289a).
+        """
+        scope = self._active_scope()
+        if scope is None:
+            return self._resolve_placement(child_job_id, actor_id=actor_id)
+        key = (child_job_id, actor_id)
+        resolved = scope.placements.get(key)
+        if resolved is None:
+            resolved = self._resolve_placement(child_job_id, actor_id=actor_id)
+            if resolved is not None:
+                scope.placements[key] = resolved
+        return resolved
+
+    def _resolve_placement(
+        self, child_job_id: str, *, actor_id: str
+    ) -> RegistryResolvedPlacement | RegistryResolvedEditorPlacement | None:
         from image_correction.audit_plan import PlacementPlanData
 
         publication = self._store.placement_for_child(child_job_id)
         if publication is None:
-            return None
+            automatic = self._resolve_automatic_placement(child_job_id, actor_id=actor_id)
+            if automatic is not None:
+                return automatic
+            return self._resolve_editor_placement(child_job_id, actor_id=actor_id)
         from image_correction.config import ResolvedRuntimeSettings
         from image_correction.reviewed_placement import (
             resolve_attested_decision,
@@ -652,6 +729,349 @@ class ReviewedExecutionRegistry:
             _key=_PLACEMENT_RESOLUTION_KEY,
         )
 
+    def automatic_placement_facts(
+        self, job_id: str, *, actor_id: str
+    ) -> VerifiedAutomaticPlacement | None:
+        """The re-derived automatic ADD selection of a job, or None when it holds none."""
+        verified = self._verified_automatic(job_id, actor_id=actor_id)
+        return None if verified is None else verified[0]
+
+    def _verified_automatic(
+        self, job_id: str, *, actor_id: str
+    ) -> tuple[VerifiedAutomaticPlacement, CorrectionRequest | CorrectionRequestV06] | None:
+        """Re-derive an automatic ADD selection (R-193) only from stored evidence.
+
+        The same job holds one AUTOMATIC_PLACEMENT artifact and no F4 publication row. Its
+        bytes are never trusted: the request, the stored planning evidence and the live
+        configuration rebuild the expected record, which the stored bytes must equal.
+        """
+        from image_correction.automatic_placement import (
+            AUTOMATIC_PLACEMENT_MEDIA_TYPE,
+            AutomaticPlacementError,
+            active_placement_route,
+            replan_artifacts,
+            verify_stored_record,
+        )
+
+        kinds = frozenset(item.kind for item in self._store.artifacts_for_job(job_id))
+        if CorrectionArtifactKind.AUTOMATIC_PLACEMENT not in kinds:
+            return None
+        if not isinstance(self._resolved, ResolvedRuntimeSettings):
+            raise ReviewedAuthorizationError("placement resolution requires current settings")
+        settings = self._resolved.settings
+        correction = settings.correction
+        automatic_add = None if correction is None else correction.review.automatic_add
+        if (
+            correction is None
+            or correction.review.mode != "automatic"
+            or automatic_add is None
+            or not automatic_add.enabled
+            or settings.placement_planning is None
+        ):
+            raise ReviewedAuthorizationError("automatic placement is not enabled")
+        job = self._store.get_job(job_id)
+        if (
+            job is None
+            or job.actor_id != actor_id
+            or job.candidate_review_mode != "automatic"
+            or job.cancel_requested
+            or job.state
+            not in {
+                CorrectionJobState.SUBMITTED,
+                CorrectionJobState.QUEUED,
+                CorrectionJobState.PLANNING,
+                CorrectionJobState.AWAITING_PLAN_REVIEW,
+                CorrectionJobState.AWAITING_ROUTE_AUTHORIZATION,
+                CorrectionJobState.CANDIDATE_QUEUED,
+                CorrectionJobState.CANDIDATE_RUNNING,
+            }
+            or self._now() >= job.deadline_at
+        ):
+            raise ReviewedAuthorizationError("automatic placement job binding changed")
+        # Decision 287a: at fallback cursor k >= 1 under ``replan`` only route k's own
+        # re-planned record and evidence bind the job; route 0's boxes are never reused.
+        route_index = active_placement_route(
+            job, kinds, replan=automatic_add.placement_fallback == "replan"
+        )
+        route_chain = correction.candidate_policy.route_chain
+        if route_index == 0:
+            record_bytes, record_media_type = self._artifact_bytes(
+                job_id, CorrectionArtifactKind.AUTOMATIC_PLACEMENT
+            )
+            planning_bytes, _ = self._artifact_bytes(
+                job_id, CorrectionArtifactKind.PLANNING_EVIDENCE
+            )
+        elif route_index < len(route_chain):
+            try:
+                planning_bytes, record_bytes = replan_artifacts(
+                    self._store,
+                    job_id,
+                    route_index=route_index,
+                    service_id=route_chain[route_index],
+                )
+            except AutomaticPlacementError as error:
+                raise ReviewedAuthorizationError(
+                    "automatic placement route binding changed"
+                ) from error
+            record_media_type = AUTOMATIC_PLACEMENT_MEDIA_TYPE
+        else:
+            raise ReviewedAuthorizationError("automatic placement route binding changed")
+        request = self._stored_request_without_references(job_id)
+        if record_media_type != AUTOMATIC_PLACEMENT_MEDIA_TYPE or (
+            job.request_sha256 != self._request_digest(job_id)
+        ):
+            raise ReviewedAuthorizationError("automatic placement artifact binding changed")
+        try:
+            verified = verify_stored_record(
+                record_bytes=record_bytes,
+                planning_evidence=planning_bytes,
+                request=request,
+                job_id=job_id,
+                job_actor_id=actor_id,
+                request_sha256=job.request_sha256,
+                planning=settings.placement_planning,
+                guard=settings.placement_semantic_guard,
+                limits=automatic_add,
+                config_sha256=self._config_sha256,
+                policy_sha256=policy_sha256(request.policy),
+            )
+        except (AutomaticPlacementError, ValueError, TypeError) as error:
+            raise ReviewedAuthorizationError("automatic placement binding changed") from error
+        if (
+            verified.record.service_id != route_chain[route_index]
+            or verified.record.editor_seed != correction.review.placement_editor_seed
+        ):
+            raise ReviewedAuthorizationError("automatic placement route binding changed")
+        return verified, request
+
+    def _resolve_automatic_placement(
+        self, job_id: str, *, actor_id: str
+    ) -> RegistryResolvedPlacement | None:
+        from image_correction.audit_plan import PlacementPlanData
+        from image_correction.automatic_placement import proposal_id_for
+
+        found = self._verified_automatic(job_id, actor_id=actor_id)
+        if found is None:
+            return None
+        verified, request = found
+        job = self._store.get_job(job_id)
+        assert job is not None
+        plan = PlacementPlanData.validate_payload(
+            verified.derived.plan_payload,
+            context=AuditPlanValidationContext(
+                original_prompt=request.original_prompt, policy=request.policy
+            ),
+        )
+        return RegistryResolvedPlacement(
+            job_id=job_id,
+            actor_id=actor_id,
+            proposal_id=proposal_id_for(job_id, verified.record_sha256),
+            proposal_sha256=verified.record_sha256,
+            config_sha256=self._config_sha256,
+            policy_sha256=policy_sha256(request.policy),
+            plan_sha256=verified.derived.plan_sha256,
+            edit_ids=frozenset(edit.id for edit in plan.edits),
+            region_ids=frozenset(
+                region.id for region in plan.regions if region.kind is RegionKind.PLACEMENT
+            ),
+            deadline_at=job.deadline_at,
+            evaluated_at=self._now(),
+            service_id=verified.record.service_id,
+            capability_id=verified.record.capability_id,
+            editor_seed=verified.record.editor_seed,
+            _key=_PLACEMENT_RESOLUTION_KEY,
+        )
+
+    def _resolve_editor_placement(
+        self, job_id: str, *, actor_id: str
+    ) -> RegistryResolvedEditorPlacement | None:
+        """Resolve the editor-placed ADD authority of an automatic job (decisions 148, 289a).
+
+        Only a deployment whose automatic ADD mode is ``editor_placed`` and a job whose one
+        durable review bundle holds a schema 0.6 plan qualify; any other job resolves to
+        None. The stored bytes are untrusted: the stored request rebuilds the validation
+        context, and the plan is re-validated and re-hashed at every resolution.
+        """
+        from image_correction.audit_plan import EDITOR_PLACED_SCHEMA_VERSION
+
+        if not isinstance(self._resolved, ResolvedRuntimeSettings):
+            return None
+        correction = self._resolved.settings.correction
+        automatic_add = None if correction is None else correction.review.automatic_add
+        if (
+            correction is None
+            or correction.review.mode != "automatic"
+            or automatic_add is None
+            or not correction.editor_placed_mode
+        ):
+            return None
+        records = [
+            item
+            for item in self._store.artifacts_for_job(job_id)
+            if item.kind is CorrectionArtifactKind.PLAN_REVIEW_BUNDLE
+        ]
+        if not records:
+            return None
+        if len(records) != 1:
+            raise ReviewedAuthorizationError("editor-placed review evidence is ambiguous")
+        try:
+            payload = _review_bundle_payload(self._store.read_artifact(records[0].artifact_id))
+        except (TypeError, ValueError) as error:
+            raise ReviewedAuthorizationError("editor-placed review bundle is invalid") from error
+        plan_payload = payload.get("audit_plan")
+        if (
+            not isinstance(plan_payload, dict)
+            or plan_payload.get("schema_version") != EDITOR_PLACED_SCHEMA_VERSION
+        ):
+            return None
+        job = self._store.get_job(job_id)
+        if (
+            job is None
+            or job.actor_id != actor_id
+            or job.candidate_review_mode != "automatic"
+            or job.cancel_requested
+            or job.state
+            not in {
+                CorrectionJobState.SUBMITTED,
+                CorrectionJobState.QUEUED,
+                CorrectionJobState.PLANNING,
+                CorrectionJobState.AWAITING_PLAN_REVIEW,
+                CorrectionJobState.AWAITING_ROUTE_AUTHORIZATION,
+                CorrectionJobState.CANDIDATE_QUEUED,
+                CorrectionJobState.CANDIDATE_RUNNING,
+            }
+            or self._now() >= job.deadline_at
+        ):
+            raise ReviewedAuthorizationError("editor-placed job binding changed")
+        request = self._stored_request_without_references(job_id)
+        if job.request_sha256 != self._request_digest(job_id) or (
+            payload.get("request_id") != job_id
+            or payload.get("original_prompt_sha256")
+            != hashlib.sha256(request.original_prompt.encode()).hexdigest()
+            or payload.get("policy_sha256") != policy_sha256(request.policy)
+        ):
+            raise ReviewedAuthorizationError("editor-placed review binding changed")
+        try:
+            plan = AuditPlan.validate_payload(
+                plan_payload,
+                context=AuditPlanValidationContext(
+                    original_prompt=request.original_prompt,
+                    policy=request.policy,
+                    editor_placed_permitted=True,
+                ),
+            )
+        except (TypeError, ValueError) as error:
+            raise ReviewedAuthorizationError("editor-placed plan is invalid") from error
+        plan_sha256 = plan_sha256_of(plan)
+        if plan_sha256 != payload.get("audit_plan_sha256"):
+            raise ReviewedAuthorizationError("editor-placed plan canonical hash mismatch")
+        return RegistryResolvedEditorPlacement(
+            job_id=job_id,
+            actor_id=actor_id,
+            config_sha256=self._config_sha256,
+            policy_sha256=policy_sha256(request.policy),
+            plan_sha256=plan_sha256,
+            edit_ids=frozenset(edit.id for edit in plan.edits),
+            region_ids=frozenset(region.id for region in plan.regions),
+            deadline_at=job.deadline_at,
+            evaluated_at=self._now(),
+            _key=_PLACEMENT_RESOLUTION_KEY,
+        )
+
+    def _validate_automatic_support(
+        self,
+        authorization: ReviewedExecutionAuthorization,
+        evidence: SupportAssemblyEvidence | None,
+    ) -> None:
+        """Bind the support recipe of an automatic ADD to the re-derived selection."""
+        from image_correction.automatic_placement import (
+            AutomaticPlacementError,
+            protected_mask_pngs,
+        )
+
+        found = self._verified_automatic(authorization.job_id, actor_id=authorization.actor_id)
+        correction = (
+            self._resolved.settings.correction
+            if isinstance(self._resolved, ResolvedRuntimeSettings)
+            else None
+        )
+        if found is None or correction is None or evidence is None:
+            raise ReviewedAuthorizationError("authorization placement support recipe changed")
+        verified, request = found
+        try:
+            masks = protected_mask_pngs(
+                verified.derived.protected_boxes,
+                width=request.source_size.width,
+                height=request.source_size.height,
+            )
+        except (AutomaticPlacementError, ValueError, TypeError) as error:
+            raise ReviewedAuthorizationError(
+                "authorization placement support recipe changed"
+            ) from error
+        if (
+            evidence.reviewed_by != AUTOMATIC_REVIEWER_ID
+            or evidence.protected_masks != masks
+            or not evidence.protected_evidence_complete
+            or evidence.accepted_candidates
+            or evidence.approved_global_region_ids
+            or authorization.support_request.max_image_pixels != correction.service.max_image_pixels
+        ):
+            raise ReviewedAuthorizationError("authorization placement support recipe changed")
+
+    def _request_digest(self, job_id: str) -> str:
+        request_bytes, _ = self._artifact_bytes(job_id, CorrectionArtifactKind.REQUEST)
+        source_bytes, _ = self._artifact_bytes(job_id, CorrectionArtifactKind.SOURCE_IMAGE)
+        reference_bytes, _ = self._artifact_bytes(
+            job_id, CorrectionArtifactKind.REFERENCE_BUNDLE, required=False
+        )
+        return hashlib.sha256(
+            b"correction-request-v1\0"
+            + request_bytes
+            + b"\0"
+            + hashlib.sha256(source_bytes).digest()
+            + b"\0"
+            + hashlib.sha256(reference_bytes).digest()
+        ).hexdigest()
+
+    def _stored_request_without_references(
+        self, job_id: str
+    ) -> CorrectionRequest | CorrectionRequestV06:
+        """Parse the stored request of an automatic ADD job; references are refused."""
+        request_bytes, _ = self._artifact_bytes(job_id, CorrectionArtifactKind.REQUEST)
+        source_bytes, source_media_type = self._artifact_bytes(
+            job_id, CorrectionArtifactKind.SOURCE_IMAGE
+        )
+        reference_bytes, _ = self._artifact_bytes(
+            job_id, CorrectionArtifactKind.REFERENCE_BUNDLE, required=False
+        )
+        try:
+            if reference_bytes:
+                raise ValueError("automatic placement does not accept reference images")
+            raw = _strict_json(request_bytes)
+            request_type: type[CorrectionRequest | CorrectionRequestV06] = (
+                CorrectionRequestV06 if raw.get("schema_version") == "0.6" else CorrectionRequest
+            )
+            request = validate_json_bounded(
+                request_type,
+                request_bytes,
+                strict=True,
+                extra="forbid",
+                max_depth=MAX_STORED_JSON_DEPTH,
+            )
+            if request.request_id != job_id or request.explicit_reference_ids:
+                raise ValueError("stored request differs from the job")
+            validate_encoded_image_header(
+                source_bytes,
+                expected_sha256=request.source_sha256,
+                expected_width=request.source_size.width,
+                expected_height=request.source_size.height,
+                expected_media_type=source_media_type,
+                max_image_pixels=request.source_size.width * request.source_size.height,
+            )
+        except (ValueError, TypeError) as error:
+            raise ReviewedAuthorizationError("stored automatic request is invalid") from error
+        return request
+
     def _auto_reference_owner(
         self, authorization: ReviewedExecutionAuthorization, evidence: AutoReferenceEvidence | None
     ) -> str:
@@ -699,7 +1119,16 @@ class ReviewedExecutionRegistry:
         hash-checked only inside dispatch. None means the job has no automatic evidence
         (references off). Purged images (T11) fail closed, and a bundle whose rights
         have expired is purged now and fails closed.
+
+        Derivations repeated inside this one call share a single evaluation; the
+        purge state, rights expiry and registry reads stay live.
         """
+        with self._evaluation_scope():
+            return self._auto_reference_material(authorization)
+
+    def _auto_reference_material(
+        self, authorization: ReviewedExecutionAuthorization
+    ) -> AutoReferenceMaterial | None:
         from image_correction.auto_reference_artifacts import (
             StoredReplyError,
             purge_and_report,
@@ -721,6 +1150,12 @@ class ReviewedExecutionRegistry:
         if evidence is None:
             return None
         try:
+            negation = evidence.negation_judgement
+            if negation is not None:
+                # Option 4: the VLM negation reply binds a stored reply even without a bundle.
+                verify_stored_replies(
+                    self._store, job_id, {"negation_judgement": negation.reply_sha256s}
+                )
             if evidence.bundle_sha256 is None:
                 return AutoReferenceMaterial(evidence=evidence, bundle=None)
             if self._store.auto_reference_purge_state(job_id) != "none":
@@ -864,9 +1299,13 @@ class ReviewedExecutionRegistry:
 
     def _check_auto_reference_grant(self, use: AutoReferenceUse) -> datetime:
         """Read lifetime and digest from verified registry evidence on every check."""
+        grant = self._auto_reference_grant(use)
+        with self._evaluation_scope():
+            return self._check_auto_reference_grant_scoped(grant)
+
+    def _check_auto_reference_grant_scoped(self, grant: _AutoReferenceGrant) -> datetime:
         from image_correction.auto_reference_client import AutoReferenceClientError
 
-        grant = self._auto_reference_grant(use)
         authorization = self._fresh_auto_reference_authorization(grant.authorization)
         try:
             self.require_auto_reference_current(authorization.job_id)
@@ -1085,17 +1524,39 @@ class ReviewedExecutionRegistry:
         if record is None or self._load(record) != authorization:
             raise ReviewedAuthorizationError("reviewed route authorization changed")
         placement = self.resolve_placement(authorization.job_id, actor_id=authorization.actor_id)
-        if placement is not None:
+        if type(placement) is RegistryResolvedEditorPlacement:
+            # Decision 289a: no proposal, dispatch row or route binding exists; the claim
+            # is the job itself (the mask-free route is checked at assembly preflight).
             job = self._store.get_job(authorization.job_id)
-            dispatch = self._store.placement_dispatch(placement.proposal_id)
             if (
                 job is None
                 or job.state is not CorrectionJobState.CANDIDATE_RUNNING
                 or job.cancel_requested
                 or self._now() >= job.deadline_at
-                or dispatch is None
-                or dispatch.child_job_id != authorization.job_id
-                or dispatch.authorization_id != authorization.authorization_id
+            ):
+                raise ReviewedAuthorizationError("placement dispatch claim is not current")
+        elif placement is not None:
+            assert isinstance(placement, RegistryResolvedPlacement)
+            job = self._store.get_job(authorization.job_id)
+            # An automatic selection has no F4 dispatch row; its claim is the job itself,
+            # which the re-derived authority already binds to this actor and request.
+            from image_correction.automatic_placement import AUTOMATIC_PROPOSAL_PREFIX
+
+            automatic = placement.proposal_id.startswith(AUTOMATIC_PROPOSAL_PREFIX)
+            dispatch = None if automatic else self._store.placement_dispatch(placement.proposal_id)
+            if (
+                job is None
+                or job.state is not CorrectionJobState.CANDIDATE_RUNNING
+                or job.cancel_requested
+                or self._now() >= job.deadline_at
+                or (
+                    not automatic
+                    and (
+                        dispatch is None
+                        or dispatch.child_job_id != authorization.job_id
+                        or dispatch.authorization_id != authorization.authorization_id
+                    )
+                )
                 or placement.service_id != authorization.service_id
                 or placement.capability_id != authorization.capability_id
             ):
@@ -1154,6 +1615,21 @@ class ReviewedExecutionRegistry:
                 raise ReviewedAuthorizationError("destination dispatch admission refused")
 
     def _load(self, record: CorrectionAuthorizationRecord) -> ReviewedExecutionAuthorization:
+        scope = self._active_scope()
+        if scope is None:
+            return self._load_uncached(record)
+        # The record is read live by the caller; an unchanged record in the same call
+        # shares one validation, a changed or replaced record is validated afresh.
+        for known, loaded in scope.loads:
+            if known == record:
+                return loaded
+        loaded = self._load_uncached(record)
+        scope.loads.append((record, loaded))
+        return loaded
+
+    def _load_uncached(
+        self, record: CorrectionAuthorizationRecord
+    ) -> ReviewedExecutionAuthorization:
         try:
             _validate_authorization(record)
         except (TypeError, ValueError) as error:
@@ -1284,7 +1760,9 @@ class ReviewedExecutionRegistry:
             addition_authority = self.resolve_placement(
                 authorization.job_id, actor_id=authorization.actor_id
             )
-            if addition_authority is None or not placement_authorizes_plan(
+            # Decision 289a adds the one other authority: the registry-resolved
+            # editor-placed plan of an automatic job of an editor_placed deployment.
+            if addition_authority is None or not authority_authorizes_plan(
                 addition_authority, replay.plan, support.policy
             ):
                 raise ReviewedAuthorizationError("addition requires attested placement authority")
@@ -1365,10 +1843,22 @@ class ReviewedExecutionRegistry:
         provenance = support.reviewed_plan.provenance
         plan = support.reviewed_plan.plan
         evidence = support.evidence
-        if any(r.selection is RegionSelection.ALL for r in plan.regions) and (
+        if any(r.selection in PLURAL_SELECTIONS for r in plan.regions) and (
             evidence is None or evidence.preview_artifact_id is None
         ):
             raise ReviewedAuthorizationError("authorization frozen support preview is missing")
+        counted = any(r.selection is RegionSelection.COUNT for r in plan.regions)
+        if (
+            counted
+            or (
+                evidence is not None
+                and any(
+                    item.count_selection is not None for item in evidence.plural_candidates.values()
+                )
+            )
+        ) and (evidence is None or evidence.reviewed_by != AUTOMATIC_REVIEWER_ID):
+            # F2 (decision 295): only the automatic count selection binds a counted removal.
+            raise ReviewedAuthorizationError("authorization count selection is automatic only")
         if evidence is not None and evidence.relation_envelopes:
             self._validate_relation_negative_scope(plan, evidence, binding)
         if evidence is not None and evidence.preview_artifact_id is not None:
@@ -1406,6 +1896,25 @@ class ReviewedExecutionRegistry:
         placement_authority = self.resolve_placement(
             authorization.job_id, actor_id=authorization.actor_id
         )
+        if type(placement_authority) is RegistryResolvedEditorPlacement:
+            # Decision 289a: the editor places the content, so the recipe carries exactly
+            # the plan's editor_placed regions and nothing that could widen it.
+            if (
+                not editor_placement_authorizes_plan(placement_authority, plan, support.policy)
+                or placement_authority.config_sha256 != self._config_sha256
+                or evidence is None
+                or evidence.approved_placement_region_ids != placement_authority.region_ids
+                or evidence.accepted_candidates
+                or evidence.approved_global_region_ids
+                or evidence.preview_artifact_id is not None
+                or evidence.relation_envelopes
+            ):
+                raise ReviewedAuthorizationError("authorization editor-placed scope changed")
+            placement_authority = None
+        elif placement_authority is not None and type(placement_authority) is not (
+            RegistryResolvedPlacement
+        ):
+            raise ReviewedAuthorizationError("authorization placement scope changed")
         if placement_authority is not None and (
             not placement_authorizes_plan(placement_authority, plan, support.policy)
             or placement_authority.service_id != authorization.service_id
@@ -1415,7 +1924,13 @@ class ReviewedExecutionRegistry:
             or evidence.approved_placement_region_ids != placement_authority.region_ids
         ):
             raise ReviewedAuthorizationError("authorization placement scope changed")
-        if placement_authority is not None:
+        from image_correction.automatic_placement import AUTOMATIC_PROPOSAL_PREFIX
+
+        if placement_authority is not None and placement_authority.proposal_id.startswith(
+            AUTOMATIC_PROPOSAL_PREFIX
+        ):
+            self._validate_automatic_support(authorization, evidence)
+        elif placement_authority is not None:
             from image_correction.reviewed_placement import (
                 placement_support_masks,
                 validate_stored_proposal,
@@ -1447,7 +1962,12 @@ class ReviewedExecutionRegistry:
                 or evidence.reviewed_by != provenance.reviewed_by
             ):
                 raise ReviewedAuthorizationError("authorization support evidence binding changed")
-            placement = {item.id for item in plan.regions if item.kind is RegionKind.PLACEMENT}
+            # Editor-placed regions (289a) ride the same approved-placement slot.
+            placement = {
+                item.id
+                for item in plan.regions
+                if item.kind in {RegionKind.PLACEMENT, RegionKind.EDITOR_PLACED}
+            }
             global_regions = {item.id for item in plan.regions if item.kind is RegionKind.GLOBAL}
             candidate_regions = {
                 item.id
@@ -1633,11 +2153,61 @@ class ReviewedExecutionRegistry:
     def _stored_review_binding(
         self, job_id: str, audit_context: AuditPlanValidationContext
     ) -> dict[str, Any]:
-        records = [
-            item
-            for item in self._store.artifacts_for_job(job_id)
-            if item.kind is CorrectionArtifactKind.PLAN_REVIEW_BUNDLE
-        ]
+        scope = self._active_scope()
+        if scope is None:
+            return self._stored_review_binding_uncached(job_id, audit_context)
+        for known_job, known_context, known in scope.bindings:
+            if known_job == job_id and known_context == audit_context:
+                return dict(known)
+        binding = self._stored_review_binding_uncached(job_id, audit_context)
+        scope.bindings.append((job_id, audit_context, binding))
+        return dict(binding)
+
+    def _review_bundle_records(self, job_id: str) -> list[Any]:
+        """The review bundle(s) binding the job now: route k's own one while re-planning."""
+        from image_correction.automatic_placement import (
+            AutomaticPlacementError,
+            active_placement_route,
+            replan_bundle_artifact,
+        )
+
+        artifacts = self._store.artifacts_for_job(job_id)
+        job = self._store.get_job(job_id)
+        correction = (
+            self._resolved.settings.correction
+            if isinstance(self._resolved, ResolvedRuntimeSettings)
+            else None
+        )
+        automatic_add = None if correction is None else correction.review.automatic_add
+        if (
+            job is None
+            or automatic_add is None
+            or active_placement_route(
+                job,
+                frozenset(item.kind for item in artifacts),
+                replan=automatic_add.placement_fallback == "replan",
+            )
+            == 0
+        ):
+            return [
+                item for item in artifacts if item.kind is CorrectionArtifactKind.PLAN_REVIEW_BUNDLE
+            ]
+        verified = self._verified_automatic(job_id, actor_id=job.actor_id)
+        if verified is None:
+            raise ReviewedAuthorizationError("planning review evidence is unavailable")
+        try:
+            return [
+                replan_bundle_artifact(
+                    self._store, job_id, plan_sha256=verified[0].derived.plan_sha256
+                )
+            ]
+        except AutomaticPlacementError as error:
+            raise ReviewedAuthorizationError("automatic placement route binding changed") from error
+
+    def _stored_review_binding_uncached(
+        self, job_id: str, audit_context: AuditPlanValidationContext
+    ) -> dict[str, Any]:
+        records = self._review_bundle_records(job_id)
         if len(records) != 1:
             raise ReviewedAuthorizationError("planning review evidence is unavailable")
         record = records[0]
@@ -1645,33 +2215,15 @@ class ReviewedExecutionRegistry:
         if limit is not None and record.size_bytes > limit:
             raise ReviewedAuthorizationError("placement review metadata exceeds its bound")
 
-        def unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-            value: dict[str, Any] = {}
-            for key, item in pairs:
-                if key in value:
-                    raise ValueError("duplicate review bundle key")
-                value[key] = item
-            return value
-
-        from .prompts import require_stored_json_depth
-
         try:
-            stored_bytes = self._store.read_artifact(record.artifact_id)
-            require_stored_json_depth(stored_bytes)
-            payload = loads_bounded(
-                stored_bytes,
-                parse_constant=lambda _: (_ for _ in ()).throw(
-                    ValueError("non-finite review bundle value")
-                ),
-                object_pairs_hook=unique_object,
-                max_depth=MAX_STORED_JSON_DEPTH,
-            )
-            if not isinstance(payload, dict):
-                raise ValueError("review bundle is not an object")
+            payload = _review_bundle_payload(self._store.read_artifact(record.artifact_id))
             # Durable bytes are untrusted, including fields marked SkipValidation by
             # the in-process bundle. Decode each before running the gate validator.
             ledger = RequirementLedger.model_validate(payload["ledger"])
-            if ledger.upgraded_from_version is not None or ledger.contract_version != "2":
+            if (
+                ledger.upgraded_from_version is not None
+                or ledger.contract_version != LEDGER_CONTRACT_VERSION
+            ):
                 raise ReviewedAuthorizationError(
                     "stored review ledger version requires needs_review"
                 )
@@ -1979,6 +2531,33 @@ class ReviewedExecutionRegistry:
         return self._resolved.settings.correction.service.max_metadata_bytes
 
 
+def _review_bundle_payload(stored_bytes: bytes) -> dict[str, Any]:
+    """Parse untrusted review bundle bytes: bounded depth, unique keys, finite numbers."""
+
+    def unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        value: dict[str, Any] = {}
+        for key, item in pairs:
+            if key in value:
+                raise ValueError("duplicate review bundle key")
+            value[key] = item
+        return value
+
+    from .prompts import require_stored_json_depth
+
+    require_stored_json_depth(stored_bytes)
+    payload = loads_bounded(
+        stored_bytes,
+        parse_constant=lambda _: (_ for _ in ()).throw(
+            ValueError("non-finite review bundle value")
+        ),
+        object_pairs_hook=unique_object,
+        max_depth=MAX_STORED_JSON_DEPTH,
+    )
+    if not isinstance(payload, dict):
+        raise ValueError("review bundle is not an object")
+    return payload
+
+
 def _validate_reference_requirement_scope(
     plan: Any,
     destination_references: BoundReferenceContext,
@@ -2097,6 +2676,9 @@ def _encode_authorization(
     if isinstance(evidence, dict) and not relation:
         # Without relation approvals the payload stays byte-identical to v2.
         evidence.pop("relation_envelopes", None)
+    if isinstance(evidence, dict) and not evidence.get("count_sources"):
+        # Decision 304: without SAM source counts the payload bytes are unchanged.
+        evidence.pop("count_sources", None)
     # R3-A3: the route-attempt field is never stored, so authorization bytes are
     # unchanged by it.
     support.pop("auto_references", None)
@@ -2173,6 +2755,13 @@ def _decode_authorization(
         elif has_relation_field:
             # Older versions never carried the field, not even empty or null.
             raise ValueError("relation envelope approvals require the v3 authorization")
+        if (
+            isinstance(raw_evidence, dict)
+            and "count_sources" in raw_evidence
+            and (legacy or not raw_evidence["count_sources"])
+        ):
+            # Written only when non-empty, and never by a v1 grant.
+            raise ValueError("count source records are invalid")
         audit_context = validate_json_bounded(
             AuditPlanValidationContext,
             _canonical_json(wire.audit_context),

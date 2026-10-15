@@ -8,6 +8,7 @@ on:
       - "docs/**"
       - "**/*.md"
       - ".claude/**"
+      - "tools/agent-workflow/**"
       - "frontend/**"
   pull_request:
     paths-ignore:
@@ -15,6 +16,7 @@ on:
       - "docs/**"
       - "**/*.md"
       - ".claude/**"
+      - "tools/agent-workflow/**"
       - "frontend/**"
   # User decision 118 (2026-10-02): pushes and pull requests run Ubuntu only. The
   # Windows leg runs, together with Ubuntu, through this manual dispatch whenever a feature is complete
@@ -28,17 +30,26 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  # Decision 269: number of test shards per OS; equals the length of matrix.shard.
+  CI_SHARD_TOTAL: "2"
+
 jobs:
   test:
-    name: ${{ matrix.os }} / Python 3.12
+    name: ${{ matrix.os }} / Python 3.12 / shard ${{ matrix.shard }}
     runs-on: ${{ matrix.os }}
     # User decision 159 (2026-10-07): Ubuntu also measures coverage on the 2-core runner and
     # reached only 97 % within 60 minutes on slower runners, so it gets 90; Windows keeps 60.
-    timeout-minutes: ${{ matrix.os == 'ubuntu-24.04' && 90 || 60 }}
+    # User decision 261 (2026-10-11): the larger R3 suite reached 92 % (Ubuntu, 90 min) and
+    # 83 % (Windows, 60 min) without hanging, so the per-job limits are 120 and 90.
+    timeout-minutes: ${{ matrix.os == 'ubuntu-24.04' && 120 || 90 }}
     strategy:
       fail-fast: false
       matrix:
         os: ${{ github.event_name == 'workflow_dispatch' && fromJSON('["windows-latest", "ubuntu-24.04"]') || fromJSON('["ubuntu-24.04"]') }}
+        # User decision 269 (2026-10-11): the test step runs as parallel shards per OS.
+        # The workflow-level CI_SHARD_TOTAL must equal the length of this list.
+        shard: [1, 2]
     env:
       PIP_REQUIRE_VIRTUALENV: "1"
       PYTHONNOUSERSITE: "1"
@@ -85,6 +96,8 @@ jobs:
           & $python -m pip check
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Run Flake8
+        # Lint, type and gate checks do not depend on the test shard; shard 1 runs them once.
+        if: matrix.shard == 1
         shell: pwsh
         run: |
           $env:TEMP = (Resolve-Path .tmp).Path
@@ -94,6 +107,8 @@ jobs:
           & $python -m flake8 src tests
           exit $LASTEXITCODE
       - name: Run Ruff
+        # Lint, type and gate checks do not depend on the test shard; shard 1 runs them once.
+        if: matrix.shard == 1
         shell: pwsh
         run: |
           $env:TEMP = (Resolve-Path .tmp).Path
@@ -105,6 +120,8 @@ jobs:
           & $python -m ruff format --check src tests scripts
           exit $LASTEXITCODE
       - name: Run mypy
+        # Lint, type and gate checks do not depend on the test shard; shard 1 runs them once.
+        if: matrix.shard == 1
         shell: pwsh
         run: |
           $env:TEMP = (Resolve-Path .tmp).Path
@@ -114,7 +131,7 @@ jobs:
           & $python -m mypy
           exit $LASTEXITCODE
       - name: Print runner account SID (diagnostic)
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && matrix.shard == 1
         shell: pwsh
         run: whoami /user
       - name: Run CPU tests and coverage
@@ -128,20 +145,33 @@ jobs:
           # slowest tests are listed for follow-up, and the 85% coverage gate is measured
           # on Ubuntu only because coverage tracing slows the Windows leg most. Tests
           # marked serial_lifecycle (tests/conftest.py) start real owned child processes
-          # under short deadlines, so they run afterwards on one worker.
-          if ($IsWindows) {
-            & $python -m pytest -q -n 2 --durations=30 -m "not serial_lifecycle"
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            & $python -m pytest -q --durations=15 -m serial_lifecycle
-            exit $LASTEXITCODE
-          }
-          & $python -m pytest -q -n 2 --durations=30 -m "not serial_lifecycle" --cov=image_correction --cov-report= --cov-fail-under=0
+          # under short deadlines, so they run afterwards on one worker. Decision 269:
+          # each job runs one shard of the test files (scripts/ci_test_shard.py); a shard
+          # without serial_lifecycle tests makes the second pytest exit 5 (no tests).
+          & $python scripts/ci_test_shard.py --index ${{ matrix.shard }} --total $env:CI_SHARD_TOTAL --output .tmp/ci-shard.txt
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $python -m pytest -q --durations=15 -m serial_lifecycle --cov=image_correction --cov-append --cov-report=term-missing --cov-fail-under=0
+          $shardArgs = "@.tmp/ci-shard.txt"
+          $cov = if ($IsWindows) { @() } else { @("--cov=image_correction", "--cov-report=", "--cov-fail-under=0") }
+          & $python -m pytest -q -rfE --tb=line -n 2 --durations=30 -m "not serial_lifecycle" @cov $shardArgs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $python -m coverage report --fail-under=85
-          exit $LASTEXITCODE
+          $covAppend = if ($IsWindows) { @() } else { @("--cov=image_correction", "--cov-append", "--cov-report=", "--cov-fail-under=0") }
+          & $python -m pytest -q -rfE --tb=line --durations=15 -m serial_lifecycle @covAppend $shardArgs
+          if ($LASTEXITCODE -eq 5) { Write-Host "No serial_lifecycle tests in this shard." }
+          elseif ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not $IsWindows) { Move-Item -LiteralPath .coverage -Destination ".coverage.shard${{ matrix.shard }}" }
+          exit 0
+      - name: Upload shard coverage data
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: coverage-shard-${{ matrix.shard }}
+          path: .coverage.shard${{ matrix.shard }}
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 3
       - name: Compile Python sources
+        # Lint, type and gate checks do not depend on the test shard; shard 1 runs them once.
+        if: matrix.shard == 1
         shell: pwsh
         run: |
           $env:TEMP = (Resolve-Path .tmp).Path
@@ -150,10 +180,49 @@ jobs:
           & $python -m compileall -q src tests
           exit $LASTEXITCODE
       - name: Verify synchronized implementation gates
+        # Lint, type and gate checks do not depend on the test shard; shard 1 runs them once.
+        if: matrix.shard == 1
         shell: pwsh
         run: |
           $env:TEMP = (Resolve-Path .tmp).Path
           $env:TMP = $env:TEMP
           $python = if ($IsWindows) { ".venv/Scripts/python.exe" } else { ".venv/bin/python" }
           & $python -c "from pathlib import Path; agents = Path('AGENTS.md').read_bytes(); assert agents == Path('CLAUDE.md').read_bytes(); text = agents.decode(); assert '## Non-negotiable gates' in text; assert '**Configuration audit gate.**' in text; template = Path('tasks/AGENT_TASK_TEMPLATE.md').read_text(encoding='utf-8'); assert '### Configuration impact' in template; assert '### Configuration audit' in template"
+          exit $LASTEXITCODE
+
+  coverage:
+    # Decision 269: the 85% gate applies to the union of the Ubuntu shards.
+    name: Coverage gate (ubuntu-24.04, all shards)
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      PIP_REQUIRE_VIRTUALENV: "1"
+      PYTHONNOUSERSITE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1, Node 24
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0, Node 24
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: coverage-shard-*
+          path: .tmp/coverage
+          merge-multiple: true
+      - name: Combine shard coverage and apply the gate
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path .cache/pip | Out-Null
+          $env:TEMP = (Resolve-Path .tmp).Path
+          $env:TMP = $env:TEMP
+          $env:PIP_CACHE_DIR = (Resolve-Path .cache/pip).Path
+          python -m venv .venv
+          # coverage is the version pytest-cov 7.1.0 resolved in the tested project venv.
+          .venv/bin/python -m pip install --only-binary=:all: coverage==7.16.0
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $shards = @(Get-ChildItem -LiteralPath .tmp/coverage -Force -Filter ".coverage.shard*")
+          if ($shards.Count -ne [int]$env:CI_SHARD_TOTAL) { throw "Expected one coverage file per Ubuntu shard, found $($shards.Count)" }
+          .venv/bin/python -m coverage combine .tmp/coverage
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .venv/bin/python -m coverage report --fail-under=85
           exit $LASTEXITCODE

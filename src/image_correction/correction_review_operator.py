@@ -16,7 +16,8 @@ from __future__ import annotations
 
 import hashlib
 import re
-from collections.abc import Callable, Sequence
+import time
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, Literal, Self, cast
@@ -39,6 +40,13 @@ from image_correction.audit_plan import (
     RegionSelection,
 )
 from image_correction.audit_service import QwenAuditExecutionReceipt
+from image_correction.automatic_placement import (
+    AutomaticPlacementError,
+    active_placement_route,
+    protected_mask_pngs,
+    replan_artifacts,
+    replan_bundle_artifact,
+)
 from image_correction.automatic_review import (
     AUTOMATIC_AUTHORIZATION_REFUSED,
     AUTOMATIC_PLACEMENT_UNAVAILABLE,
@@ -92,12 +100,32 @@ from image_correction.correction_runtime import (
     DurableCorrectionRuntime,
     correction_request_sha256,
 )
+from image_correction.count_removal import (
+    CountRemovalError,
+    CountRemovalTask,
+    CountSelectionOutcome,
+    bind_selection,
+    check_removals_distinct,
+    removal_task,
+)
+from image_correction.count_source import (
+    CROSS_CHECK_COUNTERS,
+    SAM_CROSS_CHECK,
+    CountSourceRecord,
+    plan_relative_targets,
+    relative_count_method,
+    run_count_sources,
+    stored_records,
+)
+from image_correction.count_source_counter import SourceCounter, SourceImage, run_counter_sources
 from image_correction.deterministic_composite import (
     CANDIDATE_ROUTE_UNSUPPORTED,
+    EDITOR_PLACED_ROUTE_MASK_BOUND,
     PreservationStrategyName,
+    RouteFacts,
     first_eligible_route_index,
 )
-from image_correction.editor_contracts import EditorCapabilities
+from image_correction.editor_contracts import EditorCapabilities, MaskTransport
 from image_correction.evaluation_replay import (
     PlannerEvidenceSource,
     ReviewedPlanProvenance,
@@ -111,6 +139,7 @@ from image_correction.reference_bundles import FrozenReferenceBundle
 from image_correction.reference_bundles import _digest as reference_bundle_digest
 from image_correction.reference_pipeline import BoundReferenceContext, ReferencePipelineError
 from image_correction.requirement_ledger import (
+    LEDGER_CONTRACT_VERSION,
     QWEN_PLANNER_PROVIDER_ID,
     CoverageVerdict,
     LedgerStatus,
@@ -150,7 +179,7 @@ from image_correction.reviewed_plan_lineage import (
     lineage_sha256,
     semantic_content_sha256,
 )
-from image_correction.sam3_contracts import SamProvenance
+from image_correction.sam3_contracts import SamCandidate, SamProvenance
 from image_correction.support_assembly import (
     CandidateApproval,
     ReferenceImageEvidence,
@@ -168,6 +197,7 @@ from image_correction.support_assembly import (
 )
 from image_correction.support_preview import (
     PREVIEW_MEDIA_TYPE,
+    CountSelectionApproval,
     FrozenSupportPreview,
     PluralCandidateApproval,
     PreviewModel,
@@ -230,6 +260,113 @@ def _preview_sam_provenance(
     if expected is None:
         raise SupportPreviewError("sam_provenance_unavailable")
     return expected
+
+
+def _relative_count_sources(
+    composition: CorrectionProductionComposition,
+    job: Any,
+    *,
+    plan: AuditPlan,
+    plan_sha256: str,
+    source_sha256: str,
+    source_image_id: str,
+    source_bytes: bytes,
+    width: int,
+    height: int,
+    routes: tuple[str, ...],
+    sam_executor: SamSupportExecutor,
+    evaluated_at: datetime,
+    source_counter: SourceCounter | None = None,
+    source_image: SourceImage | None = None,
+    allow_cloud: bool = False,
+) -> tuple[CountSourceRecord, ...]:
+    """Decisions 304, 317(3) method B: the source count of each relative COUNT.
+
+    The configured counter reads it: SAM (one batched request), or the vlm or claude
+    counter (one single-image call per target, ``count_source_counter``). An earlier grant
+    of this job holds the records the key reuse may answer from (decision 305.3); an
+    unreadable earlier grant offers none, so the counter is asked again. A vlm or claude
+    counter that is not composed records nothing (the form stays unverifiable).
+    """
+
+    targets = plan_relative_targets(plan)
+    if not targets:
+        return ()
+    resolved = composition.resolved
+    if not isinstance(resolved, ResolvedRuntimeSettings) or resolved.settings.correction is None:
+        raise OperatorReviewError("automatic authorization configuration is unavailable")
+    settings = resolved.settings
+    correction = resolved.settings.correction
+    count_block = settings.count_verification
+    method = relative_count_method(count_block)
+    store = composition.runtime.store
+    prior = _prior_count_sources(store, job.job_id, routes)
+    remaining = (job.deadline_at - evaluated_at).total_seconds()
+    if method != SAM_CROSS_CHECK:
+        if (
+            source_counter is None
+            or source_image is None
+            or CROSS_CHECK_COUNTERS.get(method) != source_counter.identity.kind
+        ):
+            return ()
+        return run_counter_sources(
+            source_counter,
+            targets=targets,
+            job_id=job.job_id,
+            source=source_image,
+            allow_cloud=allow_cloud,
+            deadline_monotonic=time.monotonic() + remaining,
+            prior=prior,
+        )
+    sam_counter = None if count_block is None else count_block.sam
+    if sam_counter is None:
+        # Unreachable: method B with the SAM source counter requires the sam block (R-256).
+        raise OperatorReviewError("count_verification.sam is not configured")
+    try:
+        expected: SamProvenance | None = _preview_sam_provenance(
+            settings.require_segmentation(), correction.support_preview
+        )
+    except ValueError:
+        # Recorded as ``sam_unavailable``: the form stays unverifiable, the job runs.
+        expected = None
+    return run_count_sources(
+        targets=targets,
+        job_id=job.job_id,
+        request_digest=hashlib.sha256(f"{job.job_id}\0{plan_sha256}".encode()).hexdigest(),
+        source_image_id=source_image_id,
+        source_sha256=source_sha256,
+        source_bytes=source_bytes,
+        width=width,
+        height=height,
+        expected_provenance=expected,
+        executor=sam_executor,
+        # R-256: the SAM counter's own cap (cap+1 sentinel, at most 127) and deadline.
+        max_plural_candidates=sam_counter.max_count,
+        timeout_seconds=sam_counter.timeout_seconds,
+        deadline_monotonic=time.monotonic() + remaining,
+        prior=prior,
+    )
+
+
+def _prior_count_sources(
+    store: Any, job_id: str, routes: tuple[str, ...]
+) -> list[CountSourceRecord]:
+    """The count records of this job's earlier grants (unreadable grants offer none)."""
+
+    prior: list[CountSourceRecord] = []
+    for service_id in routes:
+        try:
+            granted = store.authorization_for_job_route(job_id, service_id)
+            if granted is None:
+                continue
+            raw = loads_bounded(
+                store.read_artifact(granted.payload_artifact_id), max_depth=MAX_STORED_JSON_DEPTH
+            )
+            records = stored_records(raw["support_request"].get("evidence"))
+        except (CorrectionJobStoreError, ValueError, TypeError, KeyError, OSError):
+            continue
+        prior.extend(records or ())
+    return prior
 
 
 def preview_reviewed_support(
@@ -1042,6 +1179,14 @@ def register_human_reviewed_plan(
     placement = composition.runtime.store.placement_for_child(decision.job_id)
     if placement is not None and _placement_key is not _PLACEMENT_OPERATOR_KEY:
         raise OperatorReviewError("placement decisions accept only the frozen proposal")
+    holds_automatic_placement = any(
+        item.kind is CorrectionArtifactKind.AUTOMATIC_PLACEMENT
+        for item in composition.runtime.store.artifacts_for_job(decision.job_id)
+    )
+    if holds_automatic_placement and not automatic:
+        # An automatic ADD selection is never reviewed or re-authorized by a person here.
+        raise OperatorReviewError("an automatic placement job accepts only the automatic mint")
+    placement_scope = placement is not None or holds_automatic_placement
     if evaluated_at.tzinfo is None or evaluated_at.utcoffset() is None:
         raise OperatorReviewError("review evaluation time must include a timezone")
     if decision.reviewed_at.tzinfo is None or decision.reviewed_at.utcoffset() is None:
@@ -1073,13 +1218,19 @@ def register_human_reviewed_plan(
         raise OperatorReviewError("current requirement planner is unavailable")
     if correction is None:
         raise OperatorReviewError("human-reviewed editor route is not selected")
+    # Decision 287a: an automatic ADD job may run each route on its own re-planned boxes,
+    # and those boxes bind only the route at the job cursor.
+    replan_scope = placement is None and holds_automatic_placement and _replans_placement(resolved)
+    if replan_scope and route_index != job.candidate_index:
+        raise OperatorReviewError("re-planned placement binds only the cursor route")
     capability = _require_selected_route(
         composition,
         resolved,
         service_id=decision.service_id,
         capability_id=decision.capability_id,
         candidate_index=route_index,
-        placement=placement is not None,
+        placement=placement_scope,
+        replan=replan_scope,
     )
 
     assets = composition.runtime.load_request_assets(
@@ -1095,7 +1246,12 @@ def register_human_reviewed_plan(
         or decision.reference_images
     ):
         raise OperatorReviewError("reviewed reference provenance requires a reviewed fork lineage")
-    context = _reference_context(request, assets.references)
+    # Only the automatic mint of an editor_placed deployment may read an editor-placed plan.
+    context = _reference_context(
+        request,
+        assets.references,
+        editor_placed=automatic and _editor_placed_deployment(resolved),
+    )
     record, bundle = _durable_review_bundle(
         composition, decision.job_id, decision.expected_bundle_sha256, context
     )
@@ -1115,7 +1271,12 @@ def register_human_reviewed_plan(
     if decision.approved_plan_sha256 != bundle.audit_plan_sha256:
         raise OperatorReviewError("reviewer did not approve the stored plan hash")
     if lineage_record is None:
-        _verify_qwen_live_receipt(resolved, bundle, request.output_dir)
+        if holds_automatic_placement:
+            _verify_automatic_placement_receipt(
+                composition, resolved, decision.job_id, bundle, request
+            )
+        else:
+            _verify_qwen_live_receipt(resolved, bundle, request.output_dir)
         evidence_source = PlannerEvidenceSource.QWEN_LIVE
         planner_provider_id: str = QWEN_PLANNER_PROVIDER_ID
         planner_model_id = configured_planner_identity(resolved)[1]
@@ -1152,6 +1313,12 @@ def register_human_reviewed_plan(
     config_sha256 = runtime_config_sha256(resolved)
     if evidence.config_sha256 != config_sha256:
         raise OperatorReviewError("support evidence is stale for current configuration")
+    if not automatic and (
+        any(item.selection is RegionSelection.COUNT for item in bundle.audit_plan.regions)
+        or any(item.count_selection is not None for item in evidence.plural_candidates.values())
+    ):
+        # F2 (decision 295): a counted removal is bound only by the automatic VLM selection.
+        raise OperatorReviewError("counted removal selection is automatic only")
     _require_affirmative_relation_groups(
         bundle, request, settings.requirement_planner, evidence.relation_envelopes
     )
@@ -1179,9 +1346,11 @@ def register_human_reviewed_plan(
         job=job if _route_index is None else None,
         service_id=decision.service_id,
         candidate_index=route_index,
-        placement=placement is not None,
+        placement=placement_scope,
         preservation_mode=request.policy.preservation_mode,
         global_edit=any(item.kind is RegionKind.GLOBAL for item in replay.plan.regions),
+        replan=replan_scope,
+        editor_placed=any(item.kind is RegionKind.EDITOR_PLACED for item in replay.plan.regions),
     )
     support_timeout = correction.service.support_timeout_seconds
     if support_timeout > 600:
@@ -1295,6 +1464,104 @@ _SUPPORT_GATES: dict[str, tuple[str, str]] = {
 }
 
 
+# F2 (decision 295): the configured VLM picks exactly k instances of one counted surplus.
+# It reads the task, the reviewed ledger and the remaining seconds, and returns the outcome
+# and the digest of the raw reply that chose it.
+CountSelector = Callable[
+    [CountRemovalTask, RequirementLedger, float], tuple[CountSelectionOutcome, str | None]
+]
+
+
+def _count_refusal(code: str) -> AutomaticRefusal:
+    reason = f"automatic_{code}"
+    return AutomaticRefusal(
+        "G29", reason if _SAFE_REASON.fullmatch(reason) else AUTOMATIC_PLURAL_APPROVAL_UNAVAILABLE
+    )
+
+
+def _count_selection_approval(
+    plan: AuditPlan,
+    ledger: RequirementLedger,
+    region_id: str,
+    preview: FrozenSupportPreview,
+    selector: CountSelector,
+    *,
+    width: int,
+    height: int,
+    deadline_seconds: float,
+) -> CountSelectionApproval:
+    """Select and bind the k instances of one counted region on the frozen SAM response.
+
+    Every failure (untyped count, unread or mismatched visible count, wrong or ambiguous
+    selection) refuses; nothing is approved by default. Decision 307: a selection touching
+    a kept instance is bound, and the pass and whole verifications decide.
+    """
+
+    results = (
+        ()
+        if preview.response is None
+        else tuple(item for item in preview.response.results if item.query_id == region_id)
+    )
+    if len(results) != 1:
+        raise AutomaticRefusal("G30", AUTOMATIC_SAM_REVIEW_REQUIRED)
+    candidates = results[0].candidates
+    try:
+        task = removal_task(plan, region_id, candidates, width=width, height=height)
+        outcome, evidence_sha256 = selector(task, ledger, deadline_seconds)
+        if outcome.refusal is not None:
+            raise _count_refusal(outcome.refusal)
+        if outcome.selected_candidate_ids is None or evidence_sha256 is None:
+            raise _count_refusal("count_removal_selection_failed")
+        binding = bind_selection(
+            task,
+            outcome.selected_candidate_ids,
+            candidates,
+            width=width,
+            height=height,
+            selection_evidence_sha256=evidence_sha256,
+        )
+    except CountRemovalError as error:
+        raise _count_refusal(error.code) from None
+    return CountSelectionApproval(
+        requirement_id=binding.requirement_id,
+        selection_count=binding.selection_count,
+        selected_candidate_ids=binding.selected_candidate_ids,
+        selected_mask_sha256s=binding.selected_mask_sha256s,
+        union_mask_sha256=binding.union_mask_sha256,
+        request_sha256=binding.request_sha256,
+        selection_evidence_sha256=binding.selection_evidence_sha256,
+    )
+
+
+def _check_selections_distinct(
+    preview: FrozenSupportPreview,
+    approvals: dict[str, PluralCandidateApproval],
+    *,
+    width: int,
+    height: int,
+    min_overlap: float,
+) -> None:
+    """Refuse at G29 when two counted removals selected one physical instance."""
+
+    found = (
+        {}
+        if preview.response is None
+        else {item.query_id: item.candidates for item in preview.response.results}
+    )
+    selections: dict[str, tuple[SamCandidate, ...]] = {}
+    for region_id, approval in approvals.items():
+        if approval.count_selection is None:
+            raise _count_refusal("count_removal_selection_failed")
+        chosen = set(approval.count_selection.selected_candidate_ids)
+        selections[region_id] = tuple(
+            item for item in found.get(region_id, ()) if item.candidate_id in chosen
+        )
+    try:
+        check_removals_distinct(selections, width=width, height=height, min_overlap=min_overlap)
+    except CountRemovalError as error:
+        raise _count_refusal(error.code) from None
+
+
 def _automatic_refusal(error: OperatorSupportRefusal) -> AutomaticRefusal:
     """Map a support refusal to its allowlist gate: hard refusals keep their own code."""
     if error.status is SupportStatus.UNSUPPORTED:
@@ -1310,18 +1577,14 @@ def _automatic_refusal(error: OperatorSupportRefusal) -> AutomaticRefusal:
     )
 
 
-def automatic_route_bound(ordered: Sequence[str], max_edit_rounds: int) -> tuple[str, ...]:
-    """The ordered routes an automatic mint may ever cover: a bounded prefix, never more."""
-
-    return tuple(ordered[: max(0, min(len(ordered), max_edit_rounds))])
-
-
 def register_automatic_plan(
     composition: CorrectionProductionComposition,
     job_id: str,
     *,
     evaluated_at: datetime,
     sam_executor: SamSupportExecutor,
+    count_selector: CountSelector | None = None,
+    source_counter: SourceCounter | None = None,
 ) -> AutomaticAuthorizationResult:
     """Mint the per-job route authorization of an automatic job (PM rule 2, D-A1).
 
@@ -1331,6 +1594,9 @@ def register_automatic_plan(
     from the job cursor on, each with its own declared capability, and never anything an
     operator could not grant. Relation, plural, placement and final-count attestations
     are never minted: such plans raise ``AutomaticRefusal`` before any candidate exists.
+    The one exception is F2 (decision 295): a ``count`` region of a typed exact surplus
+    is approved when ``automatic_count_removal`` is enabled and ``count_selector`` binds
+    exactly k of its frozen SAM instances.
     """
 
     if not isinstance(composition, CorrectionProductionComposition):
@@ -1367,8 +1633,18 @@ def register_automatic_plan(
         # A reviewed fork carries a person's reviewed plan; import is refused under an
         # automatic profile, so this is the defence for a pre-existing fork.
         raise AutomaticRefusal("G36", AUTOMATIC_REVIEWED_FORK_UNAVAILABLE)
-    ordered = correction.candidate_policy.ordered_service_ids
-    routes = automatic_route_bound(ordered, settings.execution.max_edit_rounds)
+    try:
+        facts = composition.registry.automatic_placement_facts(job_id, actor_id=job.actor_id)
+    except ReviewedAuthorizationError:
+        raise AutomaticRefusal("G36", AUTOMATIC_AUTHORIZATION_REFUSED) from None
+    placement_job = facts is not None
+    # Decision 287a ``replan``: each route of the chain runs on its own re-planned boxes.
+    replan = placement_job and _replans_placement(resolved)
+    # The whole route chain (ordered, then the editor fallback list, decision 282c).
+    routes = correction.candidate_policy.route_chain
+    if placement_job and not replan:
+        # A placement job only ever runs route 0 (the same window as an F4 child).
+        routes = routes[:1]
     cursor = job.candidate_index
     if cursor >= len(routes):
         raise AutomaticRefusal("G36", AUTOMATIC_AUTHORIZATION_REFUSED)
@@ -1376,11 +1652,21 @@ def register_automatic_plan(
         selected = settings.editor.services.get(service_id)
         if selected is None or not selected.production_eligible or selected.evaluation_only:
             raise AutomaticRefusal("G34", "automatic_route_not_production_eligible")
-    bundle_records = [
-        item
-        for item in store.artifacts_for_job(job_id)
-        if item.kind is CorrectionArtifactKind.PLAN_REVIEW_BUNDLE
-    ]
+    if replan and facts is not None and _placement_route_index(composition, resolved, job) > 0:
+        # Route k >= 1 binds only its own re-planned record, evidence and bundle; the
+        # registry already re-derived them (``facts``), so a missing one never reaches here.
+        try:
+            bundle_records = [
+                replan_bundle_artifact(store, job_id, plan_sha256=facts.derived.plan_sha256)
+            ]
+        except AutomaticPlacementError as error:
+            raise AutomaticRefusal("G25", error.reason_code) from None
+    else:
+        bundle_records = [
+            item
+            for item in store.artifacts_for_job(job_id)
+            if item.kind is CorrectionArtifactKind.PLAN_REVIEW_BUNDLE
+        ]
     if len(bundle_records) != 1:
         raise OperatorReviewError("automatic authorization needs exactly one stored plan")
     assets = composition.runtime.load_request_assets(
@@ -1389,9 +1675,12 @@ def register_automatic_plan(
         evaluated_at=evaluated_at,
     )
     request = assets.references.correction_request
-    context = _reference_context(request, assets.references)
+    context = _reference_context(
+        request, assets.references, editor_placed=_editor_placed_deployment(resolved)
+    )
     record, bundle = _durable_review_bundle(composition, job_id, bundle_records[0].sha256, context)
     plan_regions = bundle.audit_plan.regions
+    editor_placed = any(item.kind is RegionKind.EDITOR_PLACED for item in plan_regions)
     # Only routes the coordinator would run are minted; an ineligible route is skipped
     # there with zero editor calls and needs no grant (same rule as a person's review).
     eligible = tuple(
@@ -1400,28 +1689,84 @@ def register_automatic_plan(
         if _first_eligible_service_id(
             resolved,
             candidate_index=index,
-            placement=False,
+            placement=placement_job,
             preservation_mode=request.policy.preservation_mode,
             global_edit=any(item.kind is RegionKind.GLOBAL for item in plan_regions),
+            replan=replan,
+            editor_placed=editor_placed,
         )
         == routes[index]
     )
     if not eligible:
-        raise AutomaticRefusal("G34", CANDIDATE_ROUTE_UNSUPPORTED)
+        raise AutomaticRefusal(
+            "G34", EDITOR_PLACED_ROUTE_MASK_BOUND if editor_placed else CANDIDATE_ROUTE_UNSUPPORTED
+        )
+    if replan:
+        # The boxes bind exactly the cursor route; a later route gets its own re-plan, never
+        # a grant over these boxes. The coordinator rests only at eligible ordinals, so a
+        # gap here is a refusal, not a skip.
+        if eligible[0] != cursor:
+            raise AutomaticRefusal("G34", CANDIDATE_ROUTE_UNSUPPORTED)
+        eligible = eligible[:1]
     # Cheap structural refusals first, before any SAM spend (PM rule 3, D-A2).
-    if any(item.kind is RegionKind.PLACEMENT for item in plan_regions):
+    if not placement_job and any(item.kind is RegionKind.PLACEMENT for item in plan_regions):
         raise AutomaticRefusal("G31", AUTOMATIC_PLACEMENT_UNAVAILABLE)
     existing = tuple(item for item in plan_regions if item.kind is RegionKind.EXISTING)
-    if any(item.selection is RegionSelection.ALL for item in existing):
+    # The only plural regions an automatic ADD may carry are the hosts of its own placements
+    # (location constraints; the candidate set is bound, never an envelope), one per kind.
+    host_region_ids = (
+        frozenset() if facts is None else frozenset(facts.derived.host_region_ids) - {None}
+    )
+    if any(
+        item.selection is RegionSelection.ALL and item.id not in host_region_ids
+        for item in existing
+    ):
         raise AutomaticRefusal("G29", AUTOMATIC_PLURAL_APPROVAL_UNAVAILABLE)
-    if review_settings.automatic_protected_evidence != "deployment_attests_no_masks":
+    counted = tuple(item for item in existing if item.selection is RegionSelection.COUNT)
+    count_settings = review_settings.automatic_count_removal
+    if counted and (
+        placement_job
+        or count_selector is None
+        or count_settings is None
+        or not count_settings.enabled
+    ):
+        raise AutomaticRefusal("G29", AUTOMATIC_PLURAL_APPROVAL_UNAVAILABLE)
+    if placement_job and any(
+        item.kind is not RegionKind.PLACEMENT and item.id not in host_region_ids
+        for item in plan_regions
+    ):
+        raise AutomaticRefusal("G31", AUTOMATIC_PLACEMENT_UNAVAILABLE)
+    if (
+        not placement_job
+        and review_settings.automatic_protected_evidence != "deployment_attests_no_masks"
+    ):
+        # An ADD derives its protected evidence from the C2 keep boxes, not from this attestation.
+        raise AutomaticRefusal("G28", AUTOMATIC_PROTECTED_EVIDENCE_UNATTESTED)
+    protected_evidence = review_settings.automatic_protected_evidence
+    if protected_evidence is None:
         raise AutomaticRefusal("G28", AUTOMATIC_PROTECTED_EVIDENCE_UNATTESTED)
     config_sha256 = runtime_config_sha256(resolved)
+    mints: list[tuple[int, str, str, str]] = []
+    for index in eligible:
+        service_id = routes[index]
+        capability_id = composition.route_capability_ids[service_id]
+        digest = hashlib.sha256(
+            f"{job_id}\0{service_id}\0{capability_id}\0{record.sha256}\0{config_sha256}".encode()
+        ).hexdigest()
+        mints.append((index, service_id, capability_id, digest))
+    # Review F4: a resume whose every route grant of this exact plan already exists reuses
+    # them with no SAM preview or VLM selection spend; a partial set derives its evidence.
+    resumed = all(
+        (found := store.authorization_for_job_route(job_id, service_id)) is not None
+        and found.authorization_id == f"auto-{digest[:48]}"
+        for _, service_id, _, digest in mints
+    )
     accepted: dict[str, CandidateApproval] = {}
+    plural: dict[str, PluralCandidateApproval] = {}
     preview_artifact_id: str | None = None
     preview_sha256: str | None = None
     expected_sam: SamProvenance | None = None
-    if existing:
+    if existing and not resumed:
         try:
             expected_sam = _preview_sam_provenance(
                 settings.require_segmentation(), correction.support_preview
@@ -1459,14 +1804,87 @@ def register_automatic_plan(
                 raise AutomaticRefusal("G30", AUTOMATIC_SAM_REVIEW_REQUIRED)
             if not entry.candidate_ids:
                 raise AutomaticRefusal("G30", AUTOMATIC_SAM_NO_CANDIDATES)
+            if region.selection is RegionSelection.COUNT:
+                assert count_selector is not None
+                remaining = (job.deadline_at - evaluated_at).total_seconds()
+                plural[region.id] = PluralCandidateApproval(
+                    region_id=region.id,
+                    candidate_ids=entry.candidate_ids,
+                    sam_response_sha256=preview.sam_response_sha256,
+                    approve_envelope=False,
+                    count_selection=_count_selection_approval(
+                        bundle.audit_plan,
+                        bundle.ledger,
+                        region.id,
+                        preview,
+                        count_selector,
+                        width=request.source_size.width,
+                        height=request.source_size.height,
+                        deadline_seconds=remaining,
+                    ),
+                )
+                continue
+            if region.selection is RegionSelection.ALL:
+                plural[region.id] = PluralCandidateApproval(
+                    region_id=region.id,
+                    candidate_ids=entry.candidate_ids,
+                    sam_response_sha256=preview.sam_response_sha256,
+                    approve_envelope=False,
+                )
+                continue
             if len(entry.candidate_ids) != 1:
                 raise AutomaticRefusal("G30", AUTOMATIC_SAM_SELECTION_AMBIGUOUS)
             accepted[region.id] = CandidateApproval(
                 candidate_id=entry.candidate_ids[0],
                 sam_response_sha256=preview.sam_response_sha256,
             )
+        # Decision 306b: a selection that touches another removal's kept instance is not
+        # refused; each removal's typed M - k check and every must-keep row decide. Two
+        # selections of one physical instance refuse (R3-COUNT-SAME-TARGET).
+        if len(counted) > 1:
+            _check_selections_distinct(
+                preview,
+                {item.id: plural[item.id] for item in counted},
+                width=request.source_size.width,
+                height=request.source_size.height,
+                min_overlap=correction.support_preview.same_instance_min_overlap,
+            )
+    count_sources: tuple[CountSourceRecord, ...] = ()
+    if (
+        not resumed
+        and relative_count_method(settings.count_verification) in CROSS_CHECK_COUNTERS
+        and settings.count_verification is not None
+        and settings.count_verification.use == "attest"
+    ):
+        # Decisions 304, 317(3) method B: only a route qualified to attest a count spends
+        # the source count; every outcome is recorded, none refuses the grant.
+        count_sources = _relative_count_sources(
+            composition,
+            job,
+            plan=bundle.audit_plan,
+            plan_sha256=bundle.audit_plan_sha256,
+            source_sha256=bundle.source_sha256,
+            source_image_id=request.source_image_id,
+            source_bytes=assets.source_bytes,
+            width=request.source_size.width,
+            height=request.source_size.height,
+            routes=routes,
+            sam_executor=sam_executor,
+            evaluated_at=evaluated_at,
+            source_counter=source_counter,
+            source_image=SourceImage(
+                image_id=request.source_image_id,
+                sha256=bundle.source_sha256,
+                media_type=assets.source_record.media_type,
+                width=request.source_size.width,
+                height=request.source_size.height,
+                path=store.artifact_path(assets.source_record.artifact_id),
+                data=assets.source_bytes,
+            ),
+            allow_cloud=request.policy.allow_cloud is True,
+        )
     approved_global: frozenset[str] = frozenset()
-    if any(item.kind is RegionKind.GLOBAL for item in plan_regions):
+    if not resumed and any(item.kind is RegionKind.GLOBAL for item in plan_regions):
         try:
             approved_global = frozenset(
                 composition.registry.automatic_global_region_approval(
@@ -1478,6 +1896,16 @@ def register_automatic_plan(
             )
         except ReviewedAuthorizationError:
             raise AutomaticRefusal("G34", "global_edit_not_permitted") from None
+    protected_masks: tuple[bytes, ...] = ()
+    if facts is not None:
+        try:
+            protected_masks = protected_mask_pngs(
+                facts.derived.protected_boxes,
+                width=request.source_size.width,
+                height=request.source_size.height,
+            )
+        except AutomaticPlacementError as error:
+            raise AutomaticRefusal("G02", error.reason_code) from None
     evidence_digest = hashlib.sha256(
         f"{job_id}\0{record.sha256}\0{config_sha256}".encode()
     ).hexdigest()
@@ -1492,27 +1920,28 @@ def register_automatic_plan(
         reviewed=True,
         frozen=True,
         accepted_candidates=accepted,
-        plural_candidates={},
+        plural_candidates=plural,
         preview_artifact_id=preview_artifact_id,
         preview_sha256=preview_sha256,
-        approved_placement_region_ids=frozenset(),
+        # Editor-placed regions (289a) are approved by the configured mode, like placements.
+        approved_placement_region_ids=frozenset(
+            item.id
+            for item in plan_regions
+            if item.kind in {RegionKind.PLACEMENT, RegionKind.EDITOR_PLACED}
+        ),
         approved_global_region_ids=approved_global,
-        protected_masks=(),
+        protected_masks=protected_masks,
         protected_evidence_complete=True,
         reference_bindings=(),
         reference_images={},
         relation_envelopes=(),
+        count_sources=count_sources,
     )
     authorization_ids: list[str] = []
     service_ids: list[str] = []
     capability_ids: list[str] = []
     expiries: list[datetime] = [job.deadline_at]
-    for index in eligible:
-        service_id = routes[index]
-        capability_id = composition.route_capability_ids[service_id]
-        digest = hashlib.sha256(
-            f"{job_id}\0{service_id}\0{capability_id}\0{record.sha256}\0{config_sha256}".encode()
-        ).hexdigest()
+    for index, service_id, capability_id, digest in mints:
         authorization_id = f"auto-{digest[:48]}"
         existing_record = store.authorization_for_job_route(job_id, service_id)
         if existing_record is not None:
@@ -1520,6 +1949,9 @@ def register_automatic_plan(
             if existing_record.authorization_id != authorization_id:
                 raise AutomaticRefusal("G36", AUTOMATIC_AUTHORIZATION_REFUSED)
             registered_id = existing_record.authorization_id
+        elif resumed:
+            # A grant seen moments ago is gone: never mint from evidence never derived.
+            raise AutomaticRefusal("G36", AUTOMATIC_AUTHORIZATION_REFUSED)
         else:
             review = HumanPlanReview(
                 job_id=job_id,
@@ -1535,7 +1967,7 @@ def register_automatic_plan(
                 reviewed_at=evaluated_at,
                 support_evidence=evidence,
                 expected_sam_provenance=expected_sam,
-                editor_seed=None,
+                editor_seed=None if facts is None else facts.record.editor_seed,
             )
             try:
                 registered_id, _ = register_human_reviewed_plan(
@@ -1566,7 +1998,7 @@ def register_automatic_plan(
         service_ids=tuple(service_ids),
         capability_ids=tuple(capability_ids),
         scope_expires_at=min(expiries).astimezone(UTC).isoformat(),
-        protected_evidence=review_settings.automatic_protected_evidence,
+        protected_evidence=protected_evidence,
         config_sha256=config_sha256,
     )
 
@@ -1836,14 +2268,43 @@ def fork_reviewed_child(
     )
 
 
-def _route_window(resolved: ResolvedRuntimeSettings, *, placement: bool) -> tuple[str, ...]:
-    """Routes the coordinator may run for this job (mirrors ``_eligible_routes``)."""
+def _replans_placement(resolved: ResolvedRuntimeSettings) -> bool:
+    """Decision 287a ``replan``: an automatic ADD job may run every route of the chain."""
+
+    correction = resolved.settings.correction
+    automatic_add = None if correction is None else correction.review.automatic_add
+    return (
+        automatic_add is not None
+        and automatic_add.enabled
+        and automatic_add.placement_fallback == "replan"
+    )
+
+
+def _placement_route_index(
+    composition: CorrectionProductionComposition,
+    resolved: ResolvedRuntimeSettings,
+    job: DurableCorrectionJob,
+) -> int:
+    """The route whose placement artifacts bind the job now (0 unless re-planning)."""
+
+    kinds = frozenset(item.kind for item in composition.runtime.store.artifacts_for_job(job.job_id))
+    return active_placement_route(job, kinds, replan=_replans_placement(resolved))
+
+
+def _route_window(
+    resolved: ResolvedRuntimeSettings, *, placement: bool, replan: bool = False
+) -> tuple[str, ...]:
+    """Routes the coordinator may run for this job (mirrors ``_eligible_routes``).
+
+    ``replan`` (decision 287a) marks an automatic ADD job whose fallback routes each get
+    their own re-planned selection; an F4 placement child always keeps route 0 only.
+    """
 
     correction = resolved.settings.correction
     if correction is None:
         raise OperatorReviewError("human-reviewed editor route is not selected")
-    ordered = correction.candidate_policy.ordered_service_ids
-    return ordered[: 1 if placement else resolved.settings.execution.max_edit_rounds]
+    window = correction.candidate_policy.route_chain
+    return window[:1] if placement and not replan else window
 
 
 def _first_eligible_service_id(
@@ -1854,33 +2315,51 @@ def _first_eligible_service_id(
     preservation_mode: str | None,
     global_edit: bool,
     supports_pixel_exact: Callable[[str], bool] | None = None,
+    replan: bool = False,
+    editor_placed: bool = False,
+    mask_free: Callable[[str], bool] | None = None,
 ) -> str | None:
     """The route the coordinator will run first: same predicate, routes from the cursor.
 
-    Capabilities are read lazily and only under ``pixel_exact``, the sole mode in which
-    they decide eligibility, so an unrelated later route cannot block an earlier one.
+    Capabilities are read lazily and only under ``pixel_exact`` or an editor-placed plan,
+    the only cases in which they decide eligibility, so an unrelated later route cannot
+    block an earlier one. An editor-placed plan (289a) runs only on a route whose qualified
+    capability sends no mask, and a capacity-one route (decision 300) serves only an
+    editor-placed plan, a configured fact read for every job; the shared
+    ``route_ineligibility`` decides both.
     """
 
     correction = resolved.settings.correction
     if correction is None:
         raise OperatorReviewError("human-reviewed editor route is not selected")
-    window = _route_window(resolved, placement=placement)
+    window = _route_window(resolved, placement=placement, replan=replan)
     read_capability = supports_pixel_exact or (
         lambda sid: _load_route_capabilities(resolved, sid).supports_pixel_exact
     )
-    facts: list[tuple[PreservationStrategyName, bool]] = []
+    read_mask_free = mask_free or (
+        lambda sid: _load_route_capabilities(resolved, sid).mask_transport is MaskTransport.NONE
+    )
+    facts: list[RouteFacts] = []
     for index, sid in enumerate(window):
         strategy = PreservationStrategyName(correction.preservation[sid].strategy)
         # Routes before the cursor are never read; their entries only keep indices aligned.
-        needs_capability = index >= candidate_index and preservation_mode == "pixel_exact"
-        facts.append((strategy, read_capability(sid) if needs_capability else False))
+        current = index >= candidate_index
+        facts.append(
+            RouteFacts(
+                strategy,
+                read_capability(sid) if current and preservation_mode == "pixel_exact" else False,
+                read_mask_free(sid) if current and editor_placed else False,
+                resolved.settings.route_serves_editor_placed_only(sid),
+            )
+        )
         if (
-            index >= candidate_index
+            current
             and first_eligible_route_index(
                 facts,
                 start=index,
                 preservation_mode=preservation_mode,
                 global_edit=global_edit,
+                editor_placed=editor_placed,
             )
             == index
         ):
@@ -1898,6 +2377,8 @@ def _require_first_eligible_route(
     placement: bool,
     preservation_mode: str,
     global_edit: bool,
+    replan: bool = False,
+    editor_placed: bool = False,
 ) -> None:
     """Authorize only the first route that can serve the job; none ends it unsupported."""
 
@@ -1907,6 +2388,8 @@ def _require_first_eligible_route(
         placement=placement,
         preservation_mode=preservation_mode,
         global_edit=global_edit,
+        replan=replan,
+        editor_placed=editor_placed,
     )
     if first is None:
         if job is not None:
@@ -1930,9 +2413,10 @@ def _require_selected_route(
     capability_id: str,
     candidate_index: int,
     placement: bool,
+    replan: bool = False,
 ) -> EditorCapabilities:
     settings = resolved.settings
-    window = _route_window(resolved, placement=placement)
+    window = _route_window(resolved, placement=placement, replan=replan)
     if candidate_index < 0 or service_id not in window[candidate_index:]:
         raise OperatorReviewError("human-reviewed editor route is not selected")
     selected = settings.editor.services.get(service_id)
@@ -1950,6 +2434,8 @@ def _require_selected_route(
 def _reference_context(
     request: CorrectionRequest,
     references: BoundReferenceContext,
+    *,
+    editor_placed: bool = False,
 ) -> AuditPlanValidationContext:
     """Validation context whose reference scope is exactly the destination rights."""
 
@@ -1959,7 +2445,15 @@ def _reference_context(
         policy=request.policy,
         reference_ids=frozenset(scope),
         reference_requirement_allowlist={key: frozenset(value) for key, value in scope.items()},
+        editor_placed_permitted=editor_placed,
     )
+
+
+def _editor_placed_deployment(resolved: ResolvedRuntimeSettings) -> bool:
+    """Whether the configured automatic ADD mode lets the editor place objects (289a)."""
+
+    correction = resolved.settings.correction
+    return correction is not None and correction.editor_placed_mode
 
 
 def _destination_reference_scope(references: BoundReferenceContext) -> dict[str, set[str]]:
@@ -2261,7 +2755,10 @@ def _parent_failure_outcome(
         or outcome.placement_proposal is not None
         or (
             ledger is not None
-            and (ledger.contract_version != "2" or ledger.upgraded_from_version is not None)
+            and (
+                ledger.contract_version != LEDGER_CONTRACT_VERSION
+                or ledger.upgraded_from_version is not None
+            )
         )
         or (
             not allow_reviewed_ledger
@@ -2413,11 +2910,35 @@ def _durable_review_bundle(
     expected_bundle_sha256: str,
     context: AuditPlanValidationContext,
 ) -> tuple[CorrectionArtifactRecord, CorrectionReviewBundle]:
-    records = tuple(
-        item
-        for item in composition.runtime.store.artifacts_for_job(job_id)
-        if item.kind is CorrectionArtifactKind.PLAN_REVIEW_BUNDLE
+    current = composition.runtime.store.get_job(job_id)
+    resolved = composition.resolved
+    # Decision 287a: an automatic ADD job re-planned for route k binds route k's own bundle.
+    replanned = (
+        current is not None
+        and isinstance(resolved, ResolvedRuntimeSettings)
+        and _placement_route_index(composition, resolved, current) > 0
     )
+    if replanned:
+        assert current is not None
+        try:
+            facts = composition.registry.automatic_placement_facts(
+                job_id, actor_id=current.actor_id
+            )
+            if facts is None:
+                raise OperatorReviewError("re-planned placement evidence is unavailable")
+            records: tuple[CorrectionArtifactRecord, ...] = (
+                replan_bundle_artifact(
+                    composition.runtime.store, job_id, plan_sha256=facts.derived.plan_sha256
+                ),
+            )
+        except (AutomaticPlacementError, ReviewedAuthorizationError):
+            raise OperatorReviewError("human-reviewed bundle is missing or changed") from None
+    else:
+        records = tuple(
+            item
+            for item in composition.runtime.store.artifacts_for_job(job_id)
+            if item.kind is CorrectionArtifactKind.PLAN_REVIEW_BUNDLE
+        )
     if len(records) != 1 or records[0].sha256 != expected_bundle_sha256:
         raise OperatorReviewError("human-reviewed bundle is missing or changed")
     raw = _strict_json(composition.runtime.store.read_artifact(records[0].artifact_id))
@@ -2448,7 +2969,77 @@ def _verify_qwen_live_receipt(
     bundle: CorrectionReviewBundle,
     output_dir: str,
 ) -> None:
-    receipt = bundle.qwen_live_receipt
+    _verify_planner_receipt(resolved, bundle.qwen_live_receipt, output_dir)
+
+
+def _verify_automatic_placement_receipt(
+    composition: CorrectionProductionComposition,
+    resolved: ResolvedRuntimeSettings,
+    job_id: str,
+    bundle: CorrectionReviewBundle,
+    request: CorrectionRequest | CorrectionRequestV06,
+) -> None:
+    """R-193: the automatic bundle keeps its receipt slot empty, so verify the stored one.
+
+    The placement receipt of the stopped plan lives in PLANNING_EVIDENCE (as the human child
+    keeps it in lineage). It must bind this request, source and prompt and name the configured
+    planner, and its response artifact is re-read exactly as for any live plan.
+    """
+
+    store = composition.runtime.store
+    job = store.get_job(job_id)
+    route_index = 0 if job is None else _placement_route_index(composition, resolved, job)
+    if route_index > 0:
+        # Decision 287a: route k's receipt lives in its own re-planned evidence.
+        correction = resolved.settings.correction
+        if correction is None:
+            raise OperatorReviewError("automatic placement planning evidence is unavailable")
+        try:
+            planning_bytes, _ = replan_artifacts(
+                store,
+                job_id,
+                route_index=route_index,
+                service_id=correction.candidate_policy.route_chain[route_index],
+            )
+        except (AutomaticPlacementError, IndexError):
+            raise OperatorReviewError(
+                "automatic placement planning evidence is unavailable"
+            ) from None
+    else:
+        evidence = [
+            item
+            for item in store.artifacts_for_job(job_id)
+            if item.kind is CorrectionArtifactKind.PLANNING_EVIDENCE
+        ]
+        if len(evidence) != 1:
+            raise OperatorReviewError("automatic placement planning evidence is unavailable")
+        planning_bytes = store.read_artifact(evidence[0].artifact_id)
+    try:
+        raw = _strict_json(planning_bytes)
+        receipt = QwenAuditExecutionReceipt.model_validate(raw["placement_receipt"])
+        stopped_plan_sha256 = raw["audit_plan_sha256"]
+    except (KeyError, TypeError, ValueError) as error:
+        raise OperatorReviewError("automatic placement receipt is unavailable") from error
+    if (
+        receipt.request_id != request.request_id
+        or receipt.source_sha256 != bundle.source_sha256
+        or receipt.original_prompt_sha256 != bundle.original_prompt_sha256
+        or receipt.plan_sha256 != stopped_plan_sha256
+    ):
+        raise OperatorReviewError("automatic placement receipt does not bind this request")
+    if route_index > 0:
+        _verify_planner_receipt(resolved, receipt, request.output_dir, replan_route=route_index)
+    else:
+        _verify_planner_receipt(resolved, receipt, request.output_dir)
+
+
+def _verify_planner_receipt(
+    resolved: ResolvedRuntimeSettings,
+    receipt: QwenAuditExecutionReceipt | None,
+    output_dir: str,
+    *,
+    replan_route: int = 0,
+) -> None:
     vision = resolved.settings.require_vision()
     if receipt is None or receipt.model_id != configured_planner_identity(resolved)[1]:
         raise OperatorReviewError("a validated live Qwen audit receipt is unavailable")
@@ -2463,7 +3054,11 @@ def _verify_qwen_live_receipt(
             approved_directories={"runs"},
             require_exists=True,
         )
-        if artifact_path.parent != run_path / "vlm":
+        # A decision-287a re-plan of route k writes its replies under ``vlm/replan-<k>``.
+        response_directory = run_path / "vlm"
+        if replan_route > 0:
+            response_directory = response_directory / f"replan-{replan_route:02d}"
+        if artifact_path.parent != response_directory:
             raise OperatorReviewError("Qwen audit artifact is outside the reviewed run")
         with artifact_path.open("rb") as stream:
             raw = stream.read(vision.max_response_bytes + 1)

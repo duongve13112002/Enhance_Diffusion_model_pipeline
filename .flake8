@@ -2,3 +2,9 @@
 max-line-length = 100
 extend-ignore = E203,W503
 exclude = .venv,.venv-embedding-gemma2,.tmp,.cache,build,wheelhouse
+# config.py and generation_registry.py are source-hashed into the R3 requalification evidence
+# (decision 257 batch); their F401 explicit re-exports (`X as X`) and the F402 repeated local
+# import are fixed at the next requalification.
+per-file-ignores =
+    src/image_correction/config.py:F401,F402
+    src/image_correction/generation_registry.py:F401

@@ -1,0 +1,21 @@
+{
+  "schema": "r3-e2e-generation-plan/1",
+  "registered_set": "R3-E2E registered set (60 prompts); Gemini smoke cites a registered case id and copies its prompt verbatim",
+  "output_root": "runs/r3-e2e-gemini-smoke",
+  "job_deadline_seconds": 600,
+  "run_deadline_seconds": 1800,
+  "cancel_grace_seconds": 60,
+  "poll_interval_seconds": 5,
+  "inter_job_cooldown_seconds": 0,
+  "gemini_success_budget": 5,
+  "cases": [
+    {
+      "case_id": "e2e-006",
+      "prompt": "A shallow ceramic bowl resting on a dining table containing exactly three green apples.",
+      "n": 1,
+      "generator_id": "gemini",
+      "seed": null,
+      "allow_cloud": true
+    }
+  ]
+}

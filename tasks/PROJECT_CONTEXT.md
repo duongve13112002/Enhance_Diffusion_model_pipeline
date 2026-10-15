@@ -1,43 +1,25 @@
 # Project Context Snapshot
 
-Authoritative compact snapshot, rewritten 2026-10-08 (documentation release 0.23). Closed history: [archive/PROJECT_CONTEXT_THROUGH_R2.md](archive/PROJECT_CONTEXT_THROUGH_R2.md). Day-to-day detail: [STATUS.md](STATUS.md); decision provenance: [DECISIONS_INDEX.md](DECISIONS_INDEX.md); dispatch rules: [PM_POLICY.md](PM_POLICY.md); rules: [../CLAUDE.md](../CLAUDE.md).
+Authoritative compact snapshot, rewritten 2026-10-11 (documentation release 0.26, decision 277). Active requirements: [REQUIREMENTS.md](REQUIREMENTS.md); plan: [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md). Closed history: [archive/PROJECT_CONTEXT-to-20261011.md](archive/PROJECT_CONTEXT-to-20261011.md), [archive/PROJECT_CONTEXT_THROUGH_R2.md](archive/PROJECT_CONTEXT_THROUGH_R2.md). Day-to-day detail: [STATUS.md](STATUS.md); decision provenance: [DECISIONS_INDEX.md](DECISIONS_INDEX.md); dispatch rules: [PM_POLICY.md](PM_POLICY.md); rules: [../CLAUDE.md](../CLAUDE.md).
 
 ## Objective and scope
 
-- **Product:** generation (Qwen-Image-2.1 text-to-image, decision 185) plus correction of the generated image against the original prompt (objects, attributes, counts, identity, relations, events, global context, negation). Architecture: [../docs/architecture.md](../docs/architecture.md).
+- **Product:** generation (Qwen-Image-2.1 and FLUX.2 with equal capabilities, decisions 185, 188a, 202g; FLUX.2 Klein is the single model type for large 8 GB runs, 202e) plus correction of the generated image against the original prompt (objects, attributes, counts, identity, relations, events, global context, negation). Architecture: [../docs/architecture.md](../docs/architecture.md).
 - **Quality target (185, 186):** product level (Seedream, GPT Image, Gemini are the quality bar, not a baseline), judged by the approved quality acceptance protocol on R3-E2E; dev 8 GB first, H200 qualified separately; a shortfall needs a written proof, never a pass to finish.
-- **Services (each on its own host, versioned network protocols):** correction orchestration; VLM (selectable by config, Qwen3.5-2B GGUF default on 8 GB; Claude Haiku 5.5 as an optional cloud provider, decision 189); SAM 3 (Transformers); one image service per model serving both Images Generations and Images Edit (188a; FLUX.2 for editing, Qwen-Image-2.1, SDXL, Gemini); knowledge and embedding (Qwen3-Embedding-0.6B default, EmbeddingGemma 2 selectable); DINO service (190d, queued).
+- **Services (each on its own host, versioned network protocols):** correction orchestration; VLM (selectable by config, Qwen3.5-2B GGUF default on 8 GB; Claude Haiku 5.5 as an optional cloud provider, decision 189); SAM 3 (Transformers); one image service per model serving both Images Generations and Images Edit (188a; FLUX.2 for editing, Qwen-Image-2.1, SDXL, Gemini); knowledge and embedding (Qwen3-Embedding-0.6B default, EmbeddingGemma 2 selectable); DINO service (190d). H200 VLM is selectable among several models (204).
 - **Hardware:** Windows dev with one 8 GB GPU (RTX 5070 Laptop); later Linux H200. Agents default to CPU.
 
-## State: R3 `IMPLEMENTING` and `REVIEWING`
+## State: R3 `TESTING` and `REVIEWING` after code freeze (2026-10-11)
 
-- R1 and R2 closed (CI green 2026-10-07). R3 branches merge into `r3-integration-20261008`; accepted there: A1, DV2, fixture cleanup (`4d3bee1`), A3 merge (`eee5738`, merge reviews: Claude FAIL F1 P2, Sol PASS with N1/N2 P3; fix a1 running).
-- Accepted on branches, waiting for the batch: R2-P8FIX `4bc3f0e`, STORE-1 `0dea745`, QPREF `13b15a1`, QCS phase 2 `17bb08c`, E3 (fix 10 `18adb66`), N4 precision `bdd5637`, SQLite driver part 1 (`b4351d3`, `46dba32`), WeeLLM bump phase 1.
-- Running (Sol): SQLite merge plus native crash diagnosis (`r3-sqlite-p2`); R3-PREC fix round 1 (`r3-prec`, decision 179 precision settings); A3 fix a1 with the parent-bound reference authority (190c).
-- After the batch: local full suite at code freeze, WeeLLM phase 2, GPU requalification (QCS A/B folded in), one push, CI on Windows and Ubuntu.
-
-## Queued work (order is the PM's proposal)
-
-| Task | Source | Notes |
-|---|---|---|
-| R3-DINO-SERVICE | 181, 188b, 190d | DINO as a production service: family v2/v3 and variant by config, every DINOv2 field applies to v3, concurrency and micro-batching, all 8 variants vs user labels, v2 vs v3 report; 36 labels (3 bad) cannot rank, needs the 184b label round |
-| R3-SEMANTIC-DEFAULT | 187, N068 | `semantic` default; remove global-edit blockers (`allow_global_edit`, `whole_image`, global region approval) by config |
-| R3-AUTO-MODE | 190a, 192 | no plan or candidate review, on/off by config, default off until R3-E2E false passes at most 5%; unverifiable result returned as best candidate labelled unverified; high-risk, pre-mortem then two reviewers |
-| R3-VERIFIER-SELECT | 190b, 191a | verifier selectable by config; measure Qwen self-verification vs labels, switch to Haiku 5.5 if short |
-| R3-VLM-SELECT + prompt enhancement | 185, 186 | pre-mortem `.tmp/pm-state/vlm-select-enhance-premortem-gemini-20261008.md` |
-| GEN-QI21 | 185, 188a | add Images Generations to the Qwen-Image service; pre-mortem `gen-qi21-premortem-gemini-20261008.md` |
-| R3-CLAUDE-PROVIDER | 189, 193 | like Gemini; model id by config; key `.secrets/claude.api-key`; N069 research first; at most 60 successful PM calls |
-| R3-E2E | 182, 185 | 50 prompts in `.tmp/pm-input/r3-e2e/`; collector pre-mortem, label page spec `e2e-label-page-spec-gemini-20261008.md` |
-| R3-PRES-REPORT + label round | 184 | per-route off/report/gate; about 30 bad labels per route |
-| VLM comparison | 184c, 189 | Qwen vs Gemini (at most 40 successful calls) vs Haiku on R3-E2E |
-
-## Verified facts that drive the queue (N068)
-
-- `result_gate.py:206-219` + `verification_contracts.py:256-267`: same planner and verifier provider/model gives NEEDS_REVIEW `visual_evidence_not_independent`; Qwen-only can never pass automatically.
-- `correction_runtime.py:1124-1129`: every edit job waits at AWAITING_PLAN_REVIEW `reviewed_replay_required`, no config switch.
-- `support_assembly.py:499-509`: `pixel_exact` refuses global edits on every route.
-- `config.py:5080-5083`: `review.mode automatic` is refused only with non-production routes (`configs/README.md:157` is stale).
-- Research: N066 (no reliable automatic "nothing changed" check), N067 (feature matrix), N068 (blocking gates), N064 (no engine serves DINO; own family in the managed-embedding service).
+- R1 and R2 closed. R3 code is frozen on batch branch `r3-batch-20261011`; main holds docs and decisions only (no R3 code). Merge rule (decision 260): batch -> main + push is pre-approved once branch CI is green and the GPU batch is done; the PM runs GitHub Actions without asking but rarely, batching fixes (277, replacing 258); CI loops fix -> push -> redispatch until green (259). R3 code reaches main once (166).
+- User presence: see STATUS (mode line). Mode: Claude Code CLI workers chosen by difficulty (232, 233; Codex ended, 209).
+- **Live now:** see STATUS "Active, blocked and pending".
+- **Done since freeze:** LINTFIX, GPU batch run 1 (FLUX, Qwen-2048, embedding requalified; SDXL, Qwen 1536 HTTP and Qwen refs/base not), REQUAL-DIAG, PLANNER-DIAG (2B planner does not decompose long prompts; jobs end unverified, never pass), CIFIX (34 local failures; CI-only block `not_run: needs CI log`), HAIKU-PLANNER-DIAG (10 calls; no trusted ledger on first reply), e2e run 2 user judgement (user: all 11 images pass; the system marked them unverified, so planner and verification are the gap). Details: [STATUS.md](STATUS.md).
+- **Decisions 258-277:** merge pre-approval and CI loop (259, 260, 269, 270; Actions without asking but rarely, 277), planner/Haiku/Vast answers (261, 262, 265, 271, 274-276), document budgets (263), step-3 items (264), curator PIN (267), workflow ideas (272), provisional AUTO-ADD and PRES-REPORT limits (273).
+- **Not run:** 16 native-root and 8 native precision nodes (before the R3 merge); reference e2e arm B (needs at least one approved image each of Basenji, hoopoe, Nyckelharpa (257, R-234); approved 2026-10-11, needs an activated index); correction-on e2e (needs the HTTP adapter, R-165).
+- **Plan step-3 items (264):** R3-PRES-REPORT, R3-H200-PROFILE CPU part and R3-AUTO-ADD + ADD-REVIEW-PAGE merged; live evidence pending the requalification window.
+- **Pending PM decisions:** see STATUS (consolidated list); the planner contract and the SSH-tunnel exception are approved (265).
+- IMPLEMENTATION_PLAN and the REQUIREMENTS status column are stale (R-164, R-165 delivered); PM-owned, to be refreshed.
 
 ## Assets
 
@@ -47,12 +29,12 @@ Authoritative compact snapshot, rewritten 2026-10-08 (documentation release 0.23
 ## Environment and process facts
 
 - Interpreter: project `.venv`; worktrees reuse it read-only with `pytest -o pythonpath=<tree>/src` and the import-origin check; Gemma uses `.venv-embedding-gemma2`.
-- CI: Ubuntu per code push (90 min), Windows plus Ubuntu by manual dispatch; local gate `flake8`, `ruff check`, `ruff format --check`, `mypy`.
-- Agents: Codex Sol via the codex companion (the PM commits, Codex cannot write `.git`); Gemini via `agy-runner`; Claude agents via `.claude/agents/`. Every brief ends with [AGENT_BRIEF_FOOTER.md](AGENT_BRIEF_FOOTER.md). Pytest at most 2 workers; one heavy GPU job at a time with about 5 min cool-down.
-- Never delete `models/`, `.venv/`, `.secrets/`, `runs/` evidence, ledgers or Codex app data; never open `.secrets/`.
+- CI: Ubuntu per code push (120 min), Windows plus Ubuntu by manual dispatch (90 min); local gate `flake8`, `ruff check`, `ruff format --check`, `mypy`.
+- Agents: Claude Code CLI workers (by difficulty, 233; the PM commits, workers never write `.git`); dispatch rules in [PM_POLICY.md](PM_POLICY.md). Every brief ends with [AGENT_BRIEF_FOOTER.md](AGENT_BRIEF_FOOTER.md). Pytest at most 2 workers; one heavy GPU job at a time with about 5 min cool-down.
+- Never delete `models/`, `.venv/`, `.secrets/`, `runs/` evidence, ledgers; never open `.secrets/`.
 
 ## Next-agent essentials
 
 - **Do not repeat:** the N=3 Qwen 1536 reference chain on 8 GB; rebinding kept failure directories; re-evaluating R3-P thresholds on the used held-out set; the full suite in a worktree; asking the user for answers already given (check DECISIONS_INDEX first).
-- **Settled 191:** verifier = measure Qwen self-check then switch to Haiku by config; Claude key file `.secrets/claude.api-key` (never opened by agents); end state fully automatic with false passes minimised.
+- **Settled 202c, amended by 236:** the production verifier stays Qwen; Haiku 5.5 is an evaluation provider (at most 60 successful calls, 189, 202c) and, only in the user's local and Vast/H200 profiles, an escalation VLM when Qwen fails (at most 3 calls per job and 20 per day, off in committed profiles, 236); Claude key file `.secrets/claude.api-key` (never opened by agents); end state fully automatic with false passes minimised.
 - Evidence produced before a code or dependency change is stale for the changed path.

@@ -9,17 +9,45 @@ enhanced prompt is never given to this planner call.
 
 from __future__ import annotations
 
-from image_correction.production_prompt_formats import build_verified_prompt_envelope
-from image_correction.prompts import PromptRole
+from typing import Any, Final
+
+from image_correction.planner_attribution import attribute_ledger
+from image_correction.prompts import PromptEnvelope, PromptFormat, PromptRole, build_prompt_envelope
 from image_correction.requirement_ledger import CoverageVerdict, LedgerStatus, RequirementLedger
 from image_correction.requirement_planner import (
     RequirementPlannerService,
     RequirementPlanningInvocation,
 )
 
+# Protocol bounds of the persisted planner evidence: a planner sequence is one call plus at most
+# one retry plus one escalation and its repair, and a ledger keeps a handful of diagnostics.
+MAX_EVIDENCE_ATTEMPTS: Final = 8
+MAX_EVIDENCE_DIAGNOSTICS: Final = 8
+
 
 class GenerationPlanningError(RuntimeError):
     """The planner returned a ledger that is not bound to the submitted original prompt."""
+
+
+def generation_prompt_envelope(
+    request_id: str, role: PromptRole, raw_content: str
+) -> PromptEnvelope:
+    """The one envelope every generation stage builds for a prompt (decision 247, R-244).
+
+    A generation prompt is always declared natural language, so a tag-style, JSON or XML
+    prompt has no explicitly typed segments and goes through the VLM planner like any other
+    prompt. The code-owned structured parser would bind such a prompt without a model
+    attempt, and a ledger with no planner attempt names no planner identity, so a job could
+    never pass. The envelope id and digest do not depend on the declared format, so every
+    stage that builds this envelope binds to the same prompt.
+    """
+
+    return build_prompt_envelope(
+        prompt_id=f"{request_id}-{role.value}",
+        role=role,
+        raw_content=raw_content,
+        declared_format=PromptFormat.NATURAL_LANGUAGE,
+    )
 
 
 def is_trusted_generation_ledger(ledger: RequirementLedger) -> bool:
@@ -44,12 +72,16 @@ async def plan_generation_prompt(
     request_id: str,
     original_prompt: str,
     allow_cloud: bool,
+    escalation_job_id: str | None = None,
 ) -> RequirementLedger:
     """Plan one generation job from its original prompt, with one planner service call.
 
     The returned ledger may be untrusted (see :func:`is_trusted_generation_ledger`); the
     caller owns the ``ledger_untrusted`` cap and must skip retrieval and enhancement
     for such a ledger. This function never upgrades or hides that status.
+
+    ``escalation_job_id`` is the generation job's id, shared with the enhancer and
+    acceptance (decision 236); a service with Claude escalation refuses ``None``.
 
     Raises:
         PlannerSourceImageMissingError: the service is configured with
@@ -67,18 +99,14 @@ async def plan_generation_prompt(
         raise TypeError("original_prompt must be a string")
     if type(allow_cloud) is not bool:
         raise TypeError("allow_cloud must be a boolean")
-    original = build_verified_prompt_envelope(
-        request_id=request_id,
-        role=PromptRole.ORIGINAL,
-        raw_content=original_prompt,
-        evidence=None,
-    )
+    original = generation_prompt_envelope(request_id, PromptRole.ORIGINAL, original_prompt)
     invocation = RequirementPlanningInvocation(
         request_id=request_id,
         allow_cloud=allow_cloud,
         original_prompt=original,
         enhanced_prompt=None,
         source_image=None,
+        escalation_job_id=escalation_job_id,
     )
     ledger = (await service.plan(invocation)).ledger
     # A self-consistent ledger is not authority: it must name this exact prompt and carry
@@ -90,3 +118,52 @@ async def plan_generation_prompt(
     ):
         raise GenerationPlanningError("planner ledger is not bound to the original prompt")
     return ledger
+
+
+def planner_evidence(ledger: RequirementLedger) -> dict[str, Any]:
+    """Bounded, payload-free record of how the planner sequence ended, for the job record.
+
+    Only fixed labels, counts and digests: no prompt or reply text, so the record can name
+    why a ledger is untrusted (``diagnostic_codes``) and what every attempt returned
+    without retaining private content.
+    """
+
+    attempts: list[dict[str, Any]] = []
+    for attempt in ledger.planner_attempts[:MAX_EVIDENCE_ATTEMPTS]:
+        item: dict[str, Any] = {
+            "attempt": attempt.attempt.value,
+            "outcome": attempt.outcome.value,
+            "provider_id": attempt.provider_id,
+            "model_id": attempt.model_id,
+            "response_sha256": attempt.response_sha256,
+            "unmatched_excerpt_count": attempt.unmatched_excerpt_count,
+            "uncovered_word_segment_count": attempt.uncovered_word_segment_count,
+        }
+        if attempt.qwen_failure_code is not None:
+            item["qwen_failure_code"] = attempt.qwen_failure_code.value
+        if attempt.schema_error_category is not None:
+            item["schema_error_category"] = attempt.schema_error_category
+            item["schema_error_codes"] = list(attempt.schema_error_codes)
+        if attempt.escalation_trigger is not None:
+            item["escalation_trigger"] = attempt.escalation_trigger
+        if attempt.escalation_failure_code is not None:
+            item["escalation_failure_code"] = attempt.escalation_failure_code.value
+        attempts.append(item)
+    trusted = is_trusted_generation_ledger(ledger)
+    return {
+        "ledger_status": ledger.status.value,
+        "coverage_verdict": ledger.coverage_verdict.value,
+        "trusted": trusted,
+        "requirement_count": len(ledger.requirements),
+        "requirement_provider_ids": sorted(
+            {
+                item.source.provider_id
+                for item in ledger.requirements
+                if item.source.provider_id is not None
+            }
+        )[:MAX_EVIDENCE_ATTEMPTS],
+        "diagnostic_codes": [item.code for item in ledger.diagnostics[:MAX_EVIDENCE_DIAGNOSTICS]],
+        "attempts": attempts,
+        # Decision 296e: who authored the final ledger and, if untrusted, model vs prompt/system.
+        "attribution": attribute_ledger(ledger, trusted=trusted).as_record(),
+    }

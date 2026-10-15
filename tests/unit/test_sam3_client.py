@@ -38,6 +38,7 @@ from image_correction.sam3_contracts import (
     SamResponse,
     SamWorkItem,
 )
+from tests.config_factories import make_sam3_external_client_config
 
 
 def work_item() -> SamWorkItem:
@@ -130,7 +131,7 @@ class FakeTransport:
 
 
 def config() -> Sam3ExternalClientConfig:
-    return Sam3ExternalClientConfig(
+    return make_sam3_external_client_config(
         base_url="https://sam.example:443/v1",
         authorization_value="opaque-test-authorization",
         max_response_bytes=1_000_000,
@@ -176,7 +177,7 @@ def test_external_client_sends_versioned_binary_multipart_without_paths() -> Non
 )
 def test_external_client_rejects_insecure_or_ambiguous_endpoints(url: str) -> None:
     with pytest.raises(ValueError):
-        Sam3ExternalClientConfig(
+        make_sam3_external_client_config(
             base_url=url,
             authorization_value="opaque-test-authorization",
         )
@@ -242,7 +243,7 @@ def test_external_client_config_rejects_invalid_or_unbounded_values(
 ) -> None:
     values = {field: getattr(config(), field) for field in config().__dataclass_fields__}
     with pytest.raises(ValueError):
-        Sam3ExternalClientConfig(**(values | override))  # type: ignore[arg-type]
+        make_sam3_external_client_config(**(values | override))  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize(
@@ -294,7 +295,7 @@ def test_external_client_reports_only_allowlisted_deadline_codes(
 
 
 def test_external_client_rejects_oversized_response_before_json_parsing() -> None:
-    bounded = Sam3ExternalClientConfig(
+    bounded = make_sam3_external_client_config(
         base_url="https://sam.example:443/v1",
         authorization_value="opaque",
         max_response_bytes=4,

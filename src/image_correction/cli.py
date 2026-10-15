@@ -7,7 +7,7 @@ import asyncio
 import json
 import platform
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -81,6 +81,7 @@ from .knowledge_runtime import (
     assemble_knowledge_runtime_settings,
 )
 from .knowledge_server import TrustedGatewayIntegrationRequiredError, serve_curator_service
+from .language_tables import configure_language_data_root_if_present
 from .llama_build import LlamaBuildConfig, LlamaBuildError, LlamaSourceBuilder
 from .local_editor import LocalEditorError
 from .managed_service_server import (
@@ -110,7 +111,7 @@ from .model_artifacts import (
     relocate_artifact_manifest,
     relocate_manifest_for_files,
 )
-from .paths import ProjectPaths
+from .paths import ProjectPathError, ProjectPaths
 from .qwen21_acquisition import Qwen21AcquisitionError, acquire_qwen21_package
 from .qwen21_artifacts import Qwen21Component, Qwen21PackageError, Qwen21PackageSettings
 from .qwen21_qualification import (
@@ -190,7 +191,18 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Load the configured Hugging Face token only if a model download is required",
     )
-    bootstrap.add_argument("--build-jobs", type=int, default=2)
+    bootstrap.add_argument(
+        "--build-jobs",
+        type=int,
+        default=None,
+        help="Parallel jobs of a source build (required when the profile builds from source)",
+    )
+    bootstrap.add_argument(
+        "--build-timeout-seconds",
+        type=float,
+        default=None,
+        help="Deadline of a source build in seconds (required for a source build)",
+    )
     bootstrap.add_argument(
         "--cuda-architecture",
         action="append",
@@ -482,6 +494,25 @@ def _build_parser() -> argparse.ArgumentParser:
     correction_serve.add_argument("--project-root", type=Path, default=Path.cwd())
     correction_serve.add_argument("--config", type=Path, default=Path("configs/dev.yaml"))
 
+    generation_run = subparsers.add_parser(
+        "generation-run",
+        help="Run one generation job in this process (starts real stages; needs --confirm-live)",
+    )
+    generation_run.add_argument("--project-root", type=Path, default=Path.cwd())
+    generation_run.add_argument("--config", type=Path, default=Path("configs/dev.yaml"))
+    generation_run.add_argument("--prompt-file", type=Path, required=True)
+    generation_run.add_argument("--enhanced-prompt-file", type=Path, default=None)
+    generation_run.add_argument("--n", type=int, default=None)
+    generation_run.add_argument("--generator-id", default=None)
+    generation_run.add_argument("--seed", type=int, default=None)
+    # Unset takes the profile's admission.default_allow_cloud (decision 296d).
+    generation_run.add_argument(
+        "--allow-cloud", action=argparse.BooleanOptionalAction, default=None
+    )
+    generation_run.add_argument("--idempotency-key", required=True)
+    generation_run.add_argument("--output-dir", type=Path, required=True)
+    generation_run.add_argument("--confirm-live", action="store_true")
+
     correction_review = subparsers.add_parser(
         "correction-review-register",
         help="Register a locally reviewed durable correction plan for one exact editor route",
@@ -566,10 +597,25 @@ def _doctor(project_root: Path, config_path: Path) -> int:
         )
         if environment != expected_environment:
             raise ConfigurationError("doctor must run from the project virtual environment")
-    except ConfigurationError:
+    except (ConfigurationError, ProjectPathError):
         print(json.dumps({"status": "failed", "reason": "configuration_or_environment"}))
         return 2
 
+    # R-256: show which count route attests COUNT rows; a report binding was already
+    # re-verified by the load above.
+    count = resolved.settings.count_verification
+    count_route = (
+        None
+        if count is None
+        else {
+            "route": count.route,
+            "use": count.use,
+            "enforcement": {
+                "generation": count.enforcement.generation,
+                "editor_placed_add": count.enforcement.editor_placed_add,
+            },
+        }
+    )
     print(
         json.dumps(
             {
@@ -580,6 +626,7 @@ def _doctor(project_root: Path, config_path: Path) -> int:
                 "managed_paths_valid": True,
                 "credential_values_checked": False,
                 "models_loaded": False,
+                "count_verification": count_route,
             },
             sort_keys=True,
         )
@@ -664,7 +711,9 @@ def _qwen_bootstrap(args: argparse.Namespace) -> int:
             raise ConfigurationError("Hugging Face token use requires explicit download mode")
         _require_hf_token_path(setup, bool(args.use_hf_token))
 
-        qwen_manifest = approved_qwen_manifest()
+        # The registered identity is selected by the configured canonical model alias; an
+        # unregistered alias raises ArtifactManifestError and the bootstrap refuses.
+        qwen_manifest = approved_qwen_manifest(vision.model_alias)
         configured_qwen = (
             vision.artifact_repository,
             vision.artifact_revision,
@@ -755,12 +804,17 @@ def _qwen_bootstrap(args: argparse.Namespace) -> int:
                 "acquired": verified_runtime.downloaded,
             }
         elif vision.runtime_distribution == "source_build":
+            if args.build_jobs is None or args.build_timeout_seconds is None:
+                raise ConfigurationError(
+                    "a source build needs explicit --build-jobs and --build-timeout-seconds"
+                )
             built_runtime = LlamaSourceBuilder(
                 resolved.project_paths,
                 LlamaBuildConfig(
                     target,
                     allow_network=bool(args.download),
                     parallel_jobs=args.build_jobs,
+                    timeout_seconds=args.build_timeout_seconds,
                     cuda_architectures=tuple(args.cuda_architecture),
                 ),
             ).build()
@@ -1742,6 +1796,26 @@ def _correction_serve(args: argparse.Namespace) -> int:
     return 0
 
 
+# Protocol-bound extension commands. ``generation-run`` is implemented by ``generation_entry``,
+# which registers it, so the qualified evidence scopes (which contain this module) do not import
+# the generation pipeline (an import would change the implementation hashes of qualified routes).
+_COMMAND_EXTENSIONS: dict[str, Callable[[argparse.Namespace], int]] = {}
+
+
+def register_command_extension(command: str, handler: Callable[[argparse.Namespace], int]) -> None:
+    """Register (or replace) the handler of an extension subcommand."""
+
+    _COMMAND_EXTENSIONS[command] = handler
+
+
+def _generation_run(args: argparse.Namespace) -> int:
+    handler = _COMMAND_EXTENSIONS.get("generation-run")
+    if handler is None:
+        print(json.dumps({"status": "failed", "reason": "generation_entry_not_loaded"}))
+        return 2
+    return handler(args)
+
+
 def _correction_review_register(args: argparse.Namespace) -> int:
     try:
         if not args.confirm_reviewed_plan:
@@ -2223,6 +2297,8 @@ def main(
     """Run one bounded command without starting a long-lived service."""
 
     args = _build_parser().parse_args(argv)
+    if getattr(args, "project_root", None) is not None:
+        configure_language_data_root_if_present(args.project_root)
     if args.command == "embedding-live-smoke" and args.confirm_live:
         from .resources import TorchPrecisionError, initialize_owned_torch_precision
 
@@ -2296,6 +2372,8 @@ def main(
         return _embedding_live_smoke(args)
     if args.command == "correction-serve":
         return _correction_serve(args)
+    if args.command == "generation-run":
+        return _generation_run(args)
     if args.command == "correction-review-register":
         return _correction_review_register(args)
     if args.command == "correction-review-fork":

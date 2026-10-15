@@ -23,7 +23,9 @@ from test_sam3_service import FakeAdapter, config, response, work_item
 import image_correction.gpu_lease as lease_module
 from image_correction.concurrency import ServiceBusyError
 from image_correction.gpu_lease import (
+    EMBEDDING_LEASE_LABEL,
     GPU_LEASE_CONFLICT_CODE,
+    GpuLease,
     GpuLeaseConflictError,
     GpuLeaseError,
     GpuLeaseManager,
@@ -355,10 +357,10 @@ async def test_leased_embedding_factory_releases_when_loading_fails(project_tmp:
     assert manager.snapshot()["held_gpu_ids"] == []
 
 
-def test_embedding_factory_wrapper_follows_the_configured_sharing() -> None:
+def test_embedding_factory_wrapper_follows_the_configured_sharing(project_tmp: Path) -> None:
     sentinel = object()
     resolved = SimpleNamespace(
-        project_paths=ProjectPaths(ROOT),
+        project_paths=ProjectPaths(project_tmp),
         settings=SimpleNamespace(
             knowledge=SimpleNamespace(embedding=SimpleNamespace(gpu_sharing=None))
         ),
@@ -368,6 +370,11 @@ def test_embedding_factory_wrapper_follows_the_configured_sharing() -> None:
     wrapped = leased_embedding_backend_factory(resolved, sentinel)
     assert isinstance(wrapped, LeasedBackendFactory)
     assert wrapped.manager.policy.timeout_seconds == 60.0
+    # R3 POLICY (320): the embedding service names itself and publishes gpu-lease/2, so a
+    # warm SAM beside it (peer label "embedding") may share the GPU through the host lease.
+    assert wrapped.manager.policy.label == EMBEDDING_LEASE_LABEL == "embedding"
+    peer = host_lease(project_tmp / ".tmp" / "gpu-leases")
+    assert peer.missing_protocol(["embedding", "vlm"]) == ("vlm",)
 
 
 def test_sam_service_holds_the_slot_lease_only_while_the_model_is_resident(
@@ -422,15 +429,29 @@ def test_sam_service_keeps_the_lease_when_unload_fails(project_tmp: Path) -> Non
         def unload(self) -> None:
             raise RuntimeError("synthetic unload failure")
 
+    taken: list[GpuLease] = []
+
+    class RecordingLeases(SlotGpuLeases):
+        def acquire(self, slot: int, *, deadline: float | None = None) -> GpuLease:
+            lease = super().acquire(slot, deadline=deadline)
+            taken.append(lease)
+            return lease
+
     service = Sam3ManagedService(config(), lambda _slot: StuckAdapter())
-    service.attach_gpu_leases(SlotGpuLeases(manager, {0: (6,)}))
-    with pytest.raises(RuntimeError, match="synthetic unload failure"):
-        service.segment(work_item(1))
-    # Fail closed: the GPU may still hold the model, so the lease stays held.
-    assert manager.snapshot()["held_gpu_ids"] == [6]
-    with pytest.raises(RuntimeError):
-        service.close()
-    assert manager.snapshot()["held_gpu_ids"] == [6]
+    service.attach_gpu_leases(RecordingLeases(manager, {0: (6,)}))
+    try:
+        with pytest.raises(RuntimeError, match="synthetic unload failure"):
+            service.segment(work_item(1))
+        # Fail closed: the GPU may still hold the model, so the lease stays held.
+        assert manager.snapshot()["held_gpu_ids"] == [6]
+        with pytest.raises(RuntimeError):
+            service.close()
+        assert manager.snapshot()["held_gpu_ids"] == [6]
+    finally:
+        # The product keeps the lock open on purpose; the test must close its descriptor
+        # so Windows can remove the scratch directory.
+        for lease in taken:
+            lease.release()
 
 
 def test_sam_service_uses_one_lease_per_worker_slot_in_parallel(project_tmp: Path) -> None:

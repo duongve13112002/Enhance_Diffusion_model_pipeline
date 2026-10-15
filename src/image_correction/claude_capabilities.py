@@ -160,4 +160,8 @@ def resolve_claude_storage(paths: ProjectPaths, settings: ClaudeSettings) -> dic
         "claude_capability_snapshot": paths.resolve(
             settings.capability_snapshot_path.replace("\\", "/"), approved_directories={"configs"}
         ),
+        "claude_escalation_disagreements": paths.resolve(
+            settings.escalation.disagreement_directory.replace("\\", "/"),
+            approved_directories={"runs"},
+        ),
     }

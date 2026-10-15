@@ -24,7 +24,6 @@ from hypothesis.stateful import (
     rule,
     run_state_machine_as_test,
 )
-from pydantic import ValidationError
 
 from image_correction.correction_jobs import (
     CorrectionArtifactKind,
@@ -158,9 +157,9 @@ def test_real_requirement_fixtures_roundtrip_and_revalidate_in_durable_store(
     assert store.placement_claim(proposal.proposal_id) is None
 
 
-def test_c05_default_two_addition_cap_refuses_actual_three_children_fixture() -> None:
-    with pytest.raises(ValidationError, match="new_boxes"):
-        placement_fixture("C05", max_added_instances=2)
+def test_c05_three_children_fixture_needs_no_addition_cap() -> None:
+    # R-195: the removed `max_added_instances` limit no longer shapes the fixture.
+    assert len(placement_fixture("C05").proposal.evidence.reply_payload["new_boxes"]) == 3
 
 
 @settings(max_examples=12)
@@ -201,8 +200,9 @@ def test_t04_nonfinite_values_refuse_at_all_json_depths(constant: str, location:
         (("editor_seed",), True),
         (("editor_seed",), "1"),
         (("max_metadata_bytes",), True),
-        (("placement_settings", "max_added_instances"), "2"),
-        (("placement_settings", "max_added_instances"), True),
+        (("placement_settings", "max_schema_repairs"), "2"),
+        (("placement_settings", "max_schema_repairs"), True),
+        (("placement_settings", "max_added_instances"), 2),
         (("evidence", "edits", 0, "index"), True),
         (("evidence", "reply_payload", "visible_count"), True),
         (("evidence", "reply_payload", "new_boxes", 0, 0), "100"),

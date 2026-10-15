@@ -76,7 +76,7 @@ from image_correction.editor_contracts import (
     RequirementDisposition,
 )
 from image_correction.gemini_call_ledger import (
-    GEMINI_REFERENCE_EVIDENCE_CALL_LIMIT,
+    GEMINI_CALL_LIMIT_STORAGE_BOUND,
     GeminiCallLedger,
     GeminiCallRole,
 )
@@ -101,6 +101,7 @@ from image_correction.gemini_smoke import (
     _write_new_json,
 )
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, JsonDepthError, loads_bounded
+from image_correction.language_tables import language_data_bindings
 from image_correction.paths import resolve_project_path
 from image_correction.reference_prompt_compiler import compile_gemini_instruction
 from image_correction.references import ReferenceRole
@@ -187,6 +188,29 @@ IMPLEMENTATION_FILES = (
     "__init__.py",
     "audit_plan.py",
     "audit_service.py",
+    # R3-AUTO-ADD: the automatic ADD selection record and its offline review page.
+    "automatic_add_review_page.py",
+    "add_counts.py",
+    # R3-COUNT-FIX: the verifier count observation and comparison.
+    "count_claims.py",
+    "count_numerals.py",
+    "language_tables.py",
+    "count_observation.py",
+    # R3-COUNT-REMOVE: the automatic REMOVE-k selection task and binding (decision 295 F2).
+    "count_removal.py",
+    # R3-METHOD-METRICS: the relative COUNT SAM source count and cross-check (decision 304).
+    "count_source.py",
+    # R3-COUNT-VERIFIER-QUAL: the count_verified qualification gate and its latency rank.
+    "count_qualification.py",
+    # R3-COUNT-ROUTES: the claude and sam count routes and their per-job reading.
+    "claude_count_route.py",
+    "count_route_reading.py",
+    "sam_count_route.py",
+    "count_source_counter.py",
+    "process_origin.py",
+    "method_comparison.py",
+    "verifier_switch.py",
+    "automatic_placement.py",
     # R3-AUTO-MODE: the automatic-mode gate allowlist, ranking and disposition record.
     "automatic_review.py",
     # R3-A3: correction-side automatic reference retrieval.
@@ -199,12 +223,18 @@ IMPLEMENTATION_FILES = (
     "auto_reference_execution.py",
     "auto_reference_keywords.py",
     "auto_reference_negation.py",
+    "auto_reference_negation_judge.py",
     "auto_reference_safety.py",
     "auto_reference_stage.py",
     "auto_reference_synthesis.py",
     "auto_references.py",
     "reference_multipass.py",
     "reference_pass_execution.py",
+    "edit_rounds.py",
+    # R3-EDIT-BATCHING: the per-request edit partition (decision 301d).
+    "edit_batching.py",
+    # R3-ADD-EDITOR-PLACED: the editor-placed exterior judgement.
+    "editor_placed_exterior.py",
     "candidate_coordinator.py",
     "cli.py",
     "commit_identity.py",
@@ -259,6 +289,7 @@ IMPLEMENTATION_FILES = (
     "gemini_correction_route.py",
     "gemini_editor.py",
     "gemini_flash_lite_planner.py",
+    "gemini_models.py",
     "gemini_reference_smoke.py",
     "gemini_requirement_provider.py",
     "gemini_smoke.py",
@@ -280,6 +311,7 @@ IMPLEMENTATION_FILES = (
     "knowledge_server.py",
     "knowledge_service_identity.py",
     "knowledge_store.py",
+    "knowledge_text_projection.py",
     "sqlite_driver.py",
     "knowledge_unicode.py",
     "linux_process_ownership.py",
@@ -302,6 +334,7 @@ IMPLEMENTATION_FILES = (
     "planner_schema_diagnostics.py",
     "planner_wire_schema.py",
     "private_flux_evaluation.py",
+    "process_memory.py",
     "production_prompt_formats.py",
     "prompt_segments.py",
     "prompts.py",
@@ -359,9 +392,13 @@ IMPLEMENTATION_FILES = (
     "service_contracts.py",
     "support_assembly.py",
     "support_preview.py",
+    # R3-PRES-REPORT: exterior-preservation metric and calibration manifest.
+    "preservation_calibration.py",
+    "preservation_metric.py",
     "technical_verifier.py",
     "structural_verification.py",
     "verification_contracts.py",
+    "verification_merge.py",
     "visual_composition.py",
     "visual_verifier.py",
     "vlm_evidence.py",
@@ -376,10 +413,12 @@ IMPLEMENTATION_FILES = (
     "claude_call_ledger.py",
     "claude_capabilities.py",
     "claude_client.py",
+    "claude_escalation.py",
     "claude_requirement_provider.py",
     "claude_runtime.py",
     "claude_schema.py",
     "claude_settings.py",
+    "claude_usd_budget.py",
     "claude_visual_transport.py",
 )
 
@@ -514,7 +553,7 @@ class GeminiReferenceOptions(_StrictModel):
     """Explicit, recorded CLI choices; defaults live in the CLI parser."""
 
     experiment: Literal["diagonal-two"] | None = None
-    max_calls: StrictInt = Field(ge=1, le=GEMINI_REFERENCE_EVIDENCE_CALL_LIMIT)
+    max_calls: StrictInt = Field(ge=1, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
     allow_cloud: StrictBool
     output_directory: str = Field(min_length=1, max_length=512)
     color_distance: StrictFloat = Field(gt=0.0, le=MAX_COLOR_DISTANCE)
@@ -572,7 +611,7 @@ class ReferenceCall(_StrictModel):
     # The exact ledger reservation this call consumed (digest of its nonce-bearing request
     # identifier, 1-based sequence, final state and outbound attempt count).
     logical_call_sha256: str = Field(pattern=_SHA256)
-    sequence_number: StrictInt = Field(ge=1, le=GEMINI_REFERENCE_EVIDENCE_CALL_LIMIT)
+    sequence_number: StrictInt = Field(ge=1, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
     ledger_state: Literal[
         "reserved",
         "dispatch_started",
@@ -677,8 +716,8 @@ class GeminiReferenceExperimentReport(_StrictModel):
     ledger_path: str = Field(min_length=1, max_length=512)
     ledger_instance_id: str = Field(pattern=_NONCE)
     mask_transport: Literal[MaskTransport.NONE]
-    ledger_used_before: StrictInt = Field(ge=0, le=4)
-    ledger_used_after: StrictInt = Field(ge=1, le=GEMINI_REFERENCE_EVIDENCE_CALL_LIMIT)
+    ledger_used_before: StrictInt = Field(ge=0, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
+    ledger_used_after: StrictInt = Field(ge=1, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
     retries: Literal[0]
     raw_candidate_retained: Literal[True]
     client_postprocessing: Literal["none"]
@@ -1193,8 +1232,11 @@ def _implementation_hash() -> str:
     # Exact source scope including transport accounting, report parsing and compilation.
     return _canonical_sha256(
         {
-            name: hashlib.sha256(Path(__file__).with_name(name).read_bytes()).hexdigest()
-            for name in IMPLEMENTATION_FILES
+            **{
+                name: hashlib.sha256(Path(__file__).with_name(name).read_bytes()).hexdigest()
+                for name in IMPLEMENTATION_FILES
+            },
+            **language_data_bindings(IMPLEMENTATION_FILES),
         }
     )
 
@@ -1358,7 +1400,7 @@ def _binding(
         if experiment:
             offset = saved.get("ledger_used_before") if isinstance(saved, dict) else None
             if type(offset) is not int or not 0 <= offset <= (
-                GEMINI_REFERENCE_EVIDENCE_CALL_LIMIT - len(EXPERIMENT_CASE_IDS)
+                _reference_limit(resolved) - len(EXPERIMENT_CASE_IDS)
             ):
                 raise GeminiReferenceError("experiment provisioning offset is invalid")
             rows = _ledger_rows(resolved)[1]
@@ -1386,6 +1428,15 @@ def _binding(
         raise GeminiReferenceError("reference ledger provisioning is missing or invalid") from error
 
 
+def _reference_limit(resolved: ResolvedRuntimeSettings) -> int:
+    """The configured reference-evidence call ceiling (decision 106 budget, now a setting)."""
+
+    planner = resolved.settings.requirement_planner
+    if planner is None:
+        raise GeminiReferenceError("reference evidence requires the requirement planner profile")
+    return planner.gemini_reference_evidence_logical_call_limit
+
+
 def _open_ledger(resolved: ResolvedRuntimeSettings, instance_id: str) -> GeminiCallLedger:
     """Open the existing canonical ledger only; it is never created or replaced here."""
 
@@ -1401,7 +1452,7 @@ def _open_ledger(resolved: ResolvedRuntimeSettings, instance_id: str) -> GeminiC
         planner_limit=planner.gemini_planner_logical_call_limit,
         allow_inactive_planner_history=not planner.gemini_fallback.enabled,
         busy_timeout_ms=planner.gemini_ledger_busy_timeout_ms,
-        reference_evidence_limit=GEMINI_REFERENCE_EVIDENCE_CALL_LIMIT,
+        reference_evidence_limit=planner.gemini_reference_evidence_logical_call_limit,
         require_existing=True,
         expected_instance_id=instance_id,
     )
@@ -1436,7 +1487,7 @@ def provision_reference_ledger(
         )
     instance, used, identity = _ledger_snapshot(resolved)
     if (not experiment and used) or (
-        experiment and used + len(EXPERIMENT_CASE_IDS) > GEMINI_REFERENCE_EVIDENCE_CALL_LIMIT
+        experiment and used + len(EXPERIMENT_CASE_IDS) > _reference_limit(resolved)
     ):
         raise GeminiReferenceError("reference role already spent; first provisioning is refused")
     ledger = _open_ledger(resolved, instance)
@@ -1624,6 +1675,8 @@ async def _run_reference_qualification(
     options = GeminiReferenceOptions.model_validate(options.model_dump(mode="python"))
     if not options.allow_cloud:
         raise GeminiReferenceError("reference qualification requires --allow-cloud")
+    if options.max_calls > _reference_limit(resolved):
+        raise GeminiReferenceError("reference call options exceed the configured ceiling")
     paths = resolved.project_paths
     output = paths.resolve(options.output_directory, approved_directories={"runs"})
     ledger_path = _canonical_ledger_path(resolved)
@@ -2122,6 +2175,7 @@ def load_gemini_reference_evidence(
         or report.sdk_version != genai.__version__
         or report.implementation_sha256 != _implementation_hash()
         or report.config_sha256 != _config_hash(resolved)
+        or report.model_id != gemini_adapter_settings_from_runtime(resolved).model_id
     ):
         raise GeminiReferenceError("Gemini reference report is stale, non-live or unsuccessful")
     _verify_portable_accounting(resolved, report)
@@ -2347,6 +2401,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "Record this instance ID in tasks/STATUS.md."
             )
             return 0
+        if not args.allow_cloud:
+            raise GeminiReferenceError("reference qualification requires --allow-cloud")
         options = GeminiReferenceOptions(
             experiment=args.experiment,
             max_calls=(
@@ -2355,7 +2411,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 else (
                     len(EXPERIMENT_CASE_IDS)
                     if args.experiment
-                    else GEMINI_REFERENCE_EVIDENCE_CALL_LIMIT
+                    else _reference_limit(load_runtime_settings(args.config, args.project_root))
                 )
             ),
             allow_cloud=args.allow_cloud,
@@ -2366,8 +2422,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             diagnostic_only=args.diagnostic_only,
             diagnostics=tuple(tuple(item) for item in args.diagnostic),
         )
-        if not options.allow_cloud:
-            raise GeminiReferenceError("reference qualification requires --allow-cloud")
         resolved = load_runtime_settings(args.config, args.project_root)
         report = asyncio.run(run_reference_qualification(resolved, options))
     except (ValueError, OSError, RuntimeError):

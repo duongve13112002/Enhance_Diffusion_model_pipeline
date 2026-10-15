@@ -814,11 +814,20 @@ def _correction_consumer(
         # eligible route; the sentinel stops after the diagnostic report preflight.
         source["services"][old_route] = raw["editor"]["services"][old_route]
         source["openai_images_routes"][old_route] = raw["editor"]["openai_images_routes"][old_route]
+        unrelated = source["openai_images_routes"][old_route]
+        if unrelated["base_url"] == binding["base_url"]:
+            # Decision 271: one OpenAI Images endpoint serves one model identity, so the
+            # unrelated route needs its own endpoint.
+            unrelated["base_url"] = unrelated["base_url"].replace(":8443/", ":8444/")
     else:
         correction["candidate_policy"]["ordered_service_ids"] = [route_id]
     for field in ("preservation", "technical_verification"):
         if field in correction:
             correction[field] = {**correction[field], route_id: correction[field][old_route]}
+    if correction.get("edit_batching") is not None:
+        # Decision 301d: every verified route has its own edit-batching maximum.
+        batching = correction["edit_batching"]["max_edits_per_request_by_route"]
+        batching[route_id] = batching[old_route]
     raw["editor"] = source
     return resolve_runtime_settings(RuntimeSettings.model_validate(raw), tmp_path)
 
@@ -950,6 +959,18 @@ def test_reflected_token_never_enters_failure_exception_logs_or_artifact(
     assert key not in json.dumps(job.spawned[0], default=str)
 
 
+REFUSAL_CAUSES: dict[str, str] = {
+    "missing": "it is missing, too large or not the report the evidence binds",
+    "normal": "test mode requires a TLS/key-aware report schema",
+    "ca": "its test producer ca_certificates_sha256 differs from the profile",
+    "key": "its test producer service_key_sha256 differs from the profile",
+    "mode": "its test producer mode differs from the profile",
+    "service_id": "its test producer service_id differs from the profile",
+    "base_url": "its test producer base_url differs from the profile",
+    "invalid_listener": "its recorded listener settings are invalid",
+}
+
+
 @pytest.mark.parametrize("route_id", [FLUX_ROUTE, CAPACITY_ONE_ROUTE])
 @pytest.mark.parametrize(
     "change",
@@ -1023,11 +1044,13 @@ def test_correction_serve_composition_enforces_b3_report(
     else:
         with pytest.raises(
             production.CorrectionProductionError, match="evidence is unavailable or invalid"
-        ):
+        ) as refused:
             production.serve_correction_jobs(
                 resolved, run_server=lambda *a, **kw: pytest.fail("server started")
             )
         assert not calls
+        # A blanket refusal must not pass: each change names its own cause.
+        assert REFUSAL_CAUSES[change] in str(refused.value.__cause__)
 
 
 @pytest.mark.parametrize("route_id", [FLUX_ROUTE, CAPACITY_ONE_ROUTE])
@@ -1091,7 +1114,10 @@ def test_b3_consumer_refuses_unmarked_normal_evidence_through_composition(
 
 @pytest.mark.parametrize("route_id", [FLUX_ROUTE, CAPACITY_ONE_ROUTE])
 def test_marked_evidence_composes_in_test_mode_and_unmarked_in_normal_mode(
-    tmp_path: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch, route_id: str
+    tmp_path: Path,
+    project_root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    route_id: str,
 ) -> None:
     """Positive controls: each mode still accepts its own evidence."""
 
@@ -1278,8 +1304,11 @@ _MANAGED_ONLY_FIELDS = [
     "strength",
     "qwen_image",
     "gpu_sharing",
+    "warm_pool",
     "flux_prompt_contract",
     "qwen_prompt_contract",
+    # Required on a FLUX.2 Klein listener and null on every other (decision 314(2)).
+    "flux_reference_ceiling",
 ]
 
 
@@ -1314,7 +1343,11 @@ def _as_external_listener(managed: dict[str, Any]) -> dict[str, Any]:
 )
 @pytest.mark.parametrize("route_id", [FLUX_ROUTE, CAPACITY_ONE_ROUTE])
 def test_rehashed_listener_tampering_is_refused_through_composition(
-    tmp_path: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch, route_id: str, tamper: str
+    tmp_path: Path,
+    project_root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    route_id: str,
+    tamper: str,
 ) -> None:
     """The recorded listener is self-referential, so each of its own checks must fire."""
 

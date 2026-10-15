@@ -165,6 +165,21 @@ class FluxPromptTokenCounter:
             raise FluxPromptTokenizerError("FLUX prompt tokens could not be counted")
         return count
 
+    def reserved_tokens(self) -> tuple[str, ...]:
+        """The control strings of the verified tokenizer files (never a hand-written list)."""
+
+        try:
+            tokens = self._tokenizer.reserved_tokens()
+        except (AttributeError, KeyError, TypeError, ValueError) as error:
+            raise FluxPromptTokenizerError("FLUX reserved tokens are unreadable") from error
+        if (
+            type(tokens) is not tuple
+            or not tokens
+            or any(type(token) is not str or not token for token in tokens)
+        ):
+            raise FluxPromptTokenizerError("FLUX reserved tokens are unavailable")
+        return tokens
+
     def fits(self, prompt: str) -> bool:
         """Return whether ``prompt`` reaches the text encoder without truncation."""
 
@@ -221,6 +236,18 @@ class _PinnedChatTokenizer:
         if type(rendered) is not str:
             raise TypeError("the FLUX chat template did not return text")
         return rendered
+
+    def reserved_tokens(self) -> tuple[str, ...]:
+        """The control strings of the verified files: added tokens plus named special tokens.
+
+        Prompt text containing one is parsed by the encoder's tokenizer as control text
+        (it can open or close a chat turn), so it is not an ordinary prompt.
+        """
+
+        decoder = self._tokenizer.get_added_tokens_decoder()
+        added = [str(decoder[token_id].content) for token_id in sorted(decoder)]
+        named = [self._special_tokens[name] for name in sorted(self._special_tokens)]
+        return tuple(dict.fromkeys([*added, *named]))
 
     def __call__(self, text: str, *, truncation: bool) -> dict[str, list[int]]:
         if truncation is not False:

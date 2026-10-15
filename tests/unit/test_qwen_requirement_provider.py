@@ -11,6 +11,7 @@ from typing import Any, cast
 
 import pytest
 
+from image_correction import qwen_requirement_provider as provider_module
 from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
 from image_correction.qwen_client import (
     AsyncManagedQwenClientPool,
@@ -34,10 +35,11 @@ from image_correction.requirement_planner import (
     PlannerProviderKind,
     PlannerServiceDecision,
     RenderedPlannerPrompt,
-    RequirementPlannerService,
     RequirementPlanningInvocation,
     render_requirement_planner_prompt,
 )
+from tests.config_factories import make_requirement_planner_service
+from tests.support.module_view import ModuleView
 
 _IMAGE = b"\x89PNG\r\n\x1a\nqwen-requirement-provider-image"
 _CONTENT = '{"stage":"requirement_planning"}'
@@ -345,13 +347,15 @@ async def test_parallel_qwen_failure_codes_are_fixed_private_and_request_isolate
         client_context=context,
         request_timeout_seconds=1.0,
     )
-    service = RequirementPlannerService(
+    service = make_requirement_planner_service(
         min_blocking_uncovered_run_units=1,
         max_uncovered_unit_fraction=0.34,
         include_source_image=False,
         max_atomic_excerpt_units=4,
         qwen=provider,
         max_concurrency=2,
+        primary_repair_attempts=0,
+        max_attempts=4,
     )
     before = tuple(project_tmp.iterdir())
 
@@ -431,7 +435,7 @@ async def test_qwen_provider_enforces_work_cutoff_when_client_ignores_timeout(
         deadlines.append(deadline)
         return real_timeout_at(deadline)
 
-    monkeypatch.setattr(asyncio, "timeout_at", timeout_at)
+    monkeypatch.setattr(provider_module, "asyncio", ModuleView(asyncio, timeout_at=timeout_at))
 
     class IgnoringClient(_Client):
         async def request_inline_completion(self, **kwargs: Any) -> OwnedRawResponse:
@@ -490,7 +494,7 @@ async def test_managed_startup_failure_becomes_redacted_review_evidence() -> Non
         client_context=context,
         request_timeout_seconds=1.0,
     )
-    service = RequirementPlannerService(
+    service = make_requirement_planner_service(
         min_blocking_uncovered_run_units=1,
         max_uncovered_unit_fraction=0.34,
         include_source_image=False,
@@ -498,6 +502,8 @@ async def test_managed_startup_failure_becomes_redacted_review_evidence() -> Non
         qwen=provider,
         timeout_seconds=0.05,
         cleanup_timeout_seconds=0.01,
+        primary_repair_attempts=0,
+        max_attempts=4,
     )
 
     result = await service.plan(_invocation())
@@ -534,7 +540,7 @@ async def test_planner_deadline_cancels_qwen_and_exits_context_before_returning(
         client_context=context,
         request_timeout_seconds=1.0,
     )
-    service = RequirementPlannerService(
+    service = make_requirement_planner_service(
         min_blocking_uncovered_run_units=1,
         max_uncovered_unit_fraction=0.34,
         include_source_image=False,
@@ -542,6 +548,8 @@ async def test_planner_deadline_cancels_qwen_and_exits_context_before_returning(
         qwen=provider,
         timeout_seconds=0.5,
         cleanup_timeout_seconds=0.2,
+        primary_repair_attempts=0,
+        max_attempts=4,
     )
     planner_started_at = asyncio.get_running_loop().time()
     task = asyncio.create_task(service.plan(_invocation()))
@@ -626,7 +634,7 @@ async def test_managed_start_request_and_release_fit_absolute_deadline(
         request_timeout_seconds=1.0,
         cleanup_reserve_seconds=0.25,
     )
-    service = RequirementPlannerService(
+    service = make_requirement_planner_service(
         min_blocking_uncovered_run_units=1,
         max_uncovered_unit_fraction=0.34,
         include_source_image=False,
@@ -634,6 +642,8 @@ async def test_managed_start_request_and_release_fit_absolute_deadline(
         qwen=provider,
         timeout_seconds=0.6,
         cleanup_timeout_seconds=0.25,
+        primary_repair_attempts=0,
+        max_attempts=4,
     )
     started = time.monotonic()
 

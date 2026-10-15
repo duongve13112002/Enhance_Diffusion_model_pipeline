@@ -62,6 +62,7 @@ from image_correction.runtime_pins import (
     RuntimePinError,
     verify_vcs_distribution,
 )
+from tests.config_factories import make_flux2_backend_config
 from tests.support.precision import precision_backends
 
 
@@ -834,7 +835,7 @@ def backend_config(root: Path) -> Flux2BackendConfig:
     text_encoder.parent.mkdir(parents=True)
     transformer.write_bytes(b"fixture")
     text_encoder.write_bytes(b"fixture")
-    return Flux2BackendConfig(
+    return make_flux2_backend_config(
         allow_tf32=False,
         prompt_max_tokens=512,
         project_root=root,
@@ -1350,7 +1351,9 @@ def test_flux_config_binds_reference_enablement_to_a_positive_hard_limit(
     for update in (
         {"reference_evaluation_enabled": True, "reference_hard_limit": 0},
         {"reference_evaluation_enabled": False, "reference_hard_limit": 1},
-        {"reference_evaluation_enabled": True, "reference_hard_limit": 4},
+        # R3-ADD-OPTIONS: the worker bound is the documented Klein limit 4; the
+        # operator's lower ceiling is enforced at profile load.
+        {"reference_evaluation_enabled": True, "reference_hard_limit": 5},
     ):
         with pytest.raises(ValueError, match="reference evaluation policy"):
             replace(config, **update)

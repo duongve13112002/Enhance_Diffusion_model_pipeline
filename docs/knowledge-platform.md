@@ -63,6 +63,17 @@ For the curator API, `knowledge.api.cleanup_timeout_seconds` is a cleanup grace 
 
 Every checked-in profile declares these values explicitly. Managed artifacts, caches, temporary files, SQLite files, index snapshots and frontend package/browser/build files remain under the repository root and are ignored where appropriate.
 
+### Changing the index text projection
+
+`knowledge.index.text_projection` (required, no default) selects the string that is embedded and searched: `canonical_json_v1` (whole-payload JSON) or `semantic_text_v2` (allowlist of concept labels, `depicts` values and gate-vocabulary facets, [N076](note/N076-knowledge-embedding-text.md)). A snapshot records the form it was built with; the service never converts an index and never mixes forms. At startup an active snapshot built under another form, or a persisted manifest from before the field existed (`knowledge-production-snapshot-v1`), stops the service with a setup error that names this procedure. Supported steps:
+
+1. Stop the knowledge service. Set `knowledge.index.text_projection` to the new form and `knowledge.index.snapshot_path` to a new file under the same project-local index directory (every sidecar, including the active pointer, state and bundle directories, is derived from that name, so the old index stays intact).
+2. Start the service. It starts with no active index and refuses retrieval until one is activated.
+3. `POST /index/builds` (curator identity, `Idempotency-Key`), wait for `ready` on `GET /index/status`, then `POST /index/builds/{build_id}/activate` (the `If-Match` header is required; send the `etag` field of the `GET /index/status` body).
+4. Bundles frozen before the change live beside the old snapshot path and are not read through the new one. To return to the old form, restore both settings together.
+
+Do not delete the hidden `.<snapshot>.active-manifest.json` pointer: that discards the integrity pin of the old index rather than rebuilding.
+
 ## Safety and acceptance rules
 
 - Imports fail closed on duplicate identities, stale revisions, graph cycles, incompatible links, traversal/link escape, archive expansion, hash mismatch, media/type mismatch, truncated or trailing image content, excessive decoded pixels and invalid JSON.

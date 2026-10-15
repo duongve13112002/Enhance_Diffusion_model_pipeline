@@ -1,0 +1,20 @@
+{
+  "_comment": "Live-document character budgets (decision 165, extended 2026-10-11 decision 263). Checked by hooks/session_context.py at every PM session start, resume and compaction. Over budget: condense or archive verbatim in the same change set.",
+  "project": {
+    "CLAUDE.md": 27000,
+    "AGENTS.md": 27000,
+    "tasks/STATUS.md": 20000,
+    "tasks/PROJECT_CONTEXT.md": 12000,
+    "tasks/PM_POLICY.md": 14500,
+    "tasks/LESSONS_LEARNED.md": 20000,
+    "tasks/DECISIONS_INDEX.md": 35000,
+    "tasks/AGENT_BRIEF_FOOTER.md": 4000,
+    "docs/agent-workflow.md": 6000,
+    "tools/agent-workflow/CODEX_JOBS.md": 3000
+  },
+  "pm_note": 15000,
+  "memory": {
+    "index": 3000,
+    "topic": 4000
+  }
+}

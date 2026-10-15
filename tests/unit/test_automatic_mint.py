@@ -16,8 +16,6 @@ from typing import Any
 
 import pytest
 import test_correction_runtime as runtime_tests
-from hypothesis import given
-from hypothesis import strategies as st
 
 import image_correction.correction_review_operator as operator_module
 from image_correction.audit_plan import RegionKind, RegionSelection
@@ -37,7 +35,6 @@ from image_correction.correction_review_operator import (
     HumanPlanReview,
     OperatorReviewError,
     OperatorSupportRefusal,
-    automatic_route_bound,
     register_automatic_plan,
     register_human_reviewed_plan,
 )
@@ -456,27 +453,6 @@ async def test_a_first_route_support_refusal_is_a_hard_refusal(
         await h.runtime.close()
 
 
-def test_the_route_bound_never_exceeds_the_configured_order_or_round_budget() -> None:
-    assert automatic_route_bound(["a", "b", "c"], 2) == ("a", "b")
-    assert automatic_route_bound(["a", "b"], 5) == ("a", "b")
-    assert automatic_route_bound(["a"], 0) == ()
-
-
-@given(
-    ordered=st.lists(
-        st.text("abcdef", min_size=1, max_size=3), min_size=1, max_size=6, unique=True
-    ),
-    rounds=st.integers(min_value=0, max_value=8),
-)
-def test_property_authorization_scope_never_exceeds_the_configured_routes(
-    ordered: list[str], rounds: int
-) -> None:
-    bound = automatic_route_bound(ordered, rounds)
-    assert bound == tuple(ordered)[: len(bound)]
-    assert len(bound) <= min(len(ordered), rounds)
-    assert set(bound) <= set(ordered)
-
-
 def _foreign_grant(h: Any) -> Any:
     """A grant for this job and route that the automatic mint did not write (store level)."""
 
@@ -685,37 +661,24 @@ async def test_refuse_still_fails_closed_for_every_automatic_job(
         await h.runtime.close()
 
 
-@pytest.mark.parametrize("rounds", [0, 1, 2, 5])
 @pytest.mark.asyncio
-async def test_the_real_mint_never_covers_more_than_the_configured_route_bound(
+async def test_the_real_mint_covers_the_configured_route_chain_independent_of_rounds(
     project_tmp: Path,
     project_root: Path,
     monkeypatch: pytest.MonkeyPatch,
-    rounds: int,
 ) -> None:
-    """Scope property over the real mint: grants are a prefix of the configured order.
-
-    One planned parent is expensive (a full planning run), so the drawn dimension is the
-    round budget swept exhaustively over its relevant values instead of a Hypothesis loop;
-    the pure bound function keeps its own property above.
+    """Decision 282c: grants follow the configured route chain; edit rounds re-edit with one
+    route and never slice or extend it. The chain-shape property lives in
+    test_quantity_caps_messages.py.
     """
 
     h = await planned(project_tmp, project_root, monkeypatch)
-    original = operator_module.automatic_route_bound
-    monkeypatch.setattr(
-        operator_module, "automatic_route_bound", lambda ordered, _rounds: original(ordered, rounds)
-    )
-    ordered = h.resolved.settings.correction.candidate_policy.ordered_service_ids
+    policy = h.resolved.settings.correction.candidate_policy
     try:
-        if rounds == 0:
-            with pytest.raises(AutomaticRefusal):
-                mint(h, SamDouble(count=1))
-            assert routes_of(h) == []
-        else:
-            result = mint(h, SamDouble(count=1))
-            assert result.service_ids == tuple(ordered)[: len(result.service_ids)]
-            assert len(result.service_ids) <= min(len(ordered), rounds)
-            assert len(routes_of(h)) == len(result.service_ids)
+        result = mint(h, SamDouble(count=1))
+        assert result.service_ids
+        assert result.service_ids == policy.route_chain[: len(result.service_ids)]
+        assert len(routes_of(h)) == len(result.service_ids)
     finally:
         await h.runtime.close()
 

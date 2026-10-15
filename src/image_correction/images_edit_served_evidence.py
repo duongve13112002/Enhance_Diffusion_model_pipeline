@@ -49,19 +49,23 @@ import platform
 import re
 import ssl
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Final
 
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded, validate_json_bounded
+from image_correction.language_tables import language_data_binding_bytes
 
 from .config import (
+    EDIT_EVIDENCE_PROJECTION_CONTEXT,
     WEELLM_EDITOR_BACKENDS,
     EditorSettings,
     LocalEditorSettings,
     OpenAIImagesEditorSettings,
     ResolvedRuntimeSettings,
+    binds_flux_global_projection,
+    normalize_listener_evidence_projection,
     project_service_secret_loader,
 )
 from .editor_contracts import EditorCapabilities
@@ -96,6 +100,10 @@ CAPACITY_ONE_TLS_REPORT_SCHEMA_VERSION: Final = (
     "images_edit_capacity_one_qualification_v5_loopback_tls_v1"
 )
 LOOPBACK_SERVED_SECURITY_SCHEMA: Final = "images_edit_loopback_security_v1"
+# Protocol-bound: the FLUX.2 global-edit driver (decisions 299c, 300) has no TLS/key-aware
+# variant and refuses loopback test security, so it has only this normal schema.
+GLOBAL_EDIT_REPORT_SCHEMA_VERSION: Final = "flux2_global_edit_qualification_v1"
+GLOBAL_EDIT_REPORT_TEST: Final = "managed_flux2_global_edit_endpoint"
 # Protocol-bound: the served report's evidence type and passing flag.
 _REPORT_EVIDENCE_TYPE: Final = "http_gpu_live"
 # The binding fields written after the report (the evidence's own path and digest); every
@@ -185,6 +193,7 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     # R2 WP12-B2c: the capped FLUX reference listener (decision 59) this driver serves, and
     # the prompt token guard the Images Edit adapter imports (decision 64).
     "private_flux_evaluation.py",
+    "process_memory.py",
     "flux_prompt_tokens.py",
     "qwen_prompt_contract.py",
     "qwen_prompt_tokens.py",
@@ -249,6 +258,29 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     # excluded. Only other CLI commands, services and route types stay unhashed.
     "audit_plan.py",
     "audit_service.py",
+    # R3-AUTO-ADD: the automatic ADD selection record and its offline review page.
+    "automatic_add_review_page.py",
+    "add_counts.py",
+    # R3-COUNT-FIX: the verifier count observation and comparison.
+    "count_claims.py",
+    "count_numerals.py",
+    "language_tables.py",
+    "count_observation.py",
+    # R3-COUNT-REMOVE: the automatic REMOVE-k selection task and binding (decision 295 F2).
+    "count_removal.py",
+    # R3-METHOD-METRICS: the relative COUNT SAM source count and cross-check (decision 304).
+    "count_source.py",
+    # R3-COUNT-VERIFIER-QUAL: the count_verified qualification gate and its latency rank.
+    "count_qualification.py",
+    # R3-COUNT-ROUTES: the claude and sam count routes and their per-job reading.
+    "claude_count_route.py",
+    "count_route_reading.py",
+    "sam_count_route.py",
+    "count_source_counter.py",
+    "process_origin.py",
+    "method_comparison.py",
+    "verifier_switch.py",
+    "automatic_placement.py",
     # R3-AUTO-MODE: the automatic-mode gate allowlist, ranking and disposition record.
     "automatic_review.py",
     # R3-A3: correction-side automatic reference retrieval.
@@ -261,12 +293,18 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "auto_reference_execution.py",
     "auto_reference_keywords.py",
     "auto_reference_negation.py",
+    "auto_reference_negation_judge.py",
     "auto_reference_safety.py",
     "auto_reference_stage.py",
     "auto_reference_synthesis.py",
     "auto_references.py",
     "reference_multipass.py",
     "reference_pass_execution.py",
+    "edit_rounds.py",
+    # R3-EDIT-BATCHING: the per-request edit partition (decision 301d).
+    "edit_batching.py",
+    # R3-ADD-EDITOR-PLACED: the editor-placed exterior judgement.
+    "editor_placed_exterior.py",
     "commit_identity.py",
     "correction_api.py",
     "correction_gate.py",
@@ -276,6 +314,7 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "evaluation_replay.py",
     "gemini_call_ledger.py",
     "gemini_flash_lite_planner.py",
+    "gemini_models.py",
     "gemini_requirement_provider.py",
     "immutables.py",
     "observation_audit.py",
@@ -305,9 +344,13 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "sam3_client.py",
     "support_assembly.py",
     "support_preview.py",
+    # R3-PRES-REPORT: exterior-preservation metric and calibration manifest.
+    "preservation_calibration.py",
+    "preservation_metric.py",
     "technical_verifier.py",
     "structural_verification.py",
     "verification_contracts.py",
+    "verification_merge.py",
     "visual_composition.py",
     "visual_verifier.py",
     "vlm_evidence.py",
@@ -338,6 +381,7 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "knowledge_server.py",
     "knowledge_service_identity.py",
     "knowledge_store.py",
+    "knowledge_text_projection.py",
     "sqlite_driver.py",
     "knowledge_unicode.py",
     "llama_build.py",
@@ -361,10 +405,12 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "claude_call_ledger.py",
     "claude_capabilities.py",
     "claude_client.py",
+    "claude_escalation.py",
     "claude_requirement_provider.py",
     "claude_runtime.py",
     "claude_schema.py",
     "claude_settings.py",
+    "claude_usd_budget.py",
     "claude_visual_transport.py",
 )
 # The capacity-one driver of decision 56 binds its own file and the shared runner's
@@ -397,11 +443,27 @@ CAPACITY_ONE_REPORT_KIND: Final = ServedReportKind(
     test=CAPACITY_ONE_REPORT_TEST,
     implementation_files=CAPACITY_ONE_IMPLEMENTATION_FILES,
 )
-SERVED_REPORT_KINDS: Final = (MICRO_BATCH_REPORT_KIND, CAPACITY_ONE_REPORT_KIND)
+# Decision 300: the mask-free FLUX.2 route is served by the micro-batch listener; its report
+# binds the global-edit driver, the capacity-one driver it reuses and the shared runner.
+GLOBAL_EDIT_IMPLEMENTATION_FILES: Final = tuple(
+    # The driver parses its own report through the shared depth guard, which the
+    # capacity-one files already hash; naming it keeps the scope's static-caller check honest.
+    dict.fromkeys(
+        ("flux2_global_edit_qualification.py", "json_depth.py", *CAPACITY_ONE_IMPLEMENTATION_FILES)
+    )
+)
+GLOBAL_EDIT_REPORT_KIND: Final = ServedReportKind(
+    listener_mode="micro_batch",
+    schema_version=GLOBAL_EDIT_REPORT_SCHEMA_VERSION,
+    test=GLOBAL_EDIT_REPORT_TEST,
+    implementation_files=GLOBAL_EDIT_IMPLEMENTATION_FILES,
+)
+_TLS_CAPABLE_REPORT_KINDS: Final = (MICRO_BATCH_REPORT_KIND, CAPACITY_ONE_REPORT_KIND)
+SERVED_REPORT_KINDS: Final = (*_TLS_CAPABLE_REPORT_KINDS, GLOBAL_EDIT_REPORT_KIND)
 TLS_SERVED_REPORT_KINDS: Final = tuple(
     ServedReportKind(kind.listener_mode, schema, kind.test, kind.implementation_files)
     for kind, schema in zip(
-        SERVED_REPORT_KINDS,
+        _TLS_CAPABLE_REPORT_KINDS,
         (MICRO_BATCH_TLS_REPORT_SCHEMA_VERSION, CAPACITY_ONE_TLS_REPORT_SCHEMA_VERSION),
         strict=True,
     )
@@ -577,7 +639,7 @@ def loopback_served_security_report(
 def tls_report_schema_version(normal_schema: str) -> str:
     """Map only the two owned normal report protocols to their B3 protocols."""
 
-    for normal, tls in zip(SERVED_REPORT_KINDS, TLS_SERVED_REPORT_KINDS, strict=True):
+    for normal, tls in zip(_TLS_CAPABLE_REPORT_KINDS, TLS_SERVED_REPORT_KINDS, strict=True):
         if normal.schema_version == normal_schema:
             return tls.schema_version
     raise ServedReportError("unknown normal served report schema")
@@ -657,6 +719,7 @@ def implementation_sha256(files: Sequence[str]) -> str:
     for name in files:
         digest.update(name.encode("ascii") + b"\0")
         digest.update((here / name).read_bytes() + b"\0")
+    digest.update(language_data_binding_bytes(files))
     return digest.hexdigest()
 
 
@@ -749,8 +812,12 @@ def validate_loopback_external_served_report(
     if _report_kind(report) not in TLS_SERVED_REPORT_KINDS:
         raise ServedReportError("test mode requires a TLS/key-aware report schema")
     try:
+        # The report records ``edit_evidence_projection()``, not a full settings dump.
         listener = validate_json_bounded(
-            LocalEditorSettings, json.dumps(report.get("listener")), max_depth=MAX_STORED_JSON_DEPTH
+            LocalEditorSettings,
+            json.dumps(report.get("listener")),
+            max_depth=MAX_STORED_JSON_DEPTH,
+            context=EDIT_EVIDENCE_PROJECTION_CONTEXT,
         )
     except (TypeError, ValueError):
         raise ServedReportError("its recorded listener settings are invalid") from None
@@ -802,17 +869,18 @@ def validate_served_report(
     if kind.listener_mode != listener.concurrency_mode:
         # The hash scope follows the listener this profile runs, not the report's claim.
         raise ServedReportError("its listener mode is not the listener's concurrency mode")
+    if (kind == GLOBAL_EDIT_REPORT_KIND) != binds_flux_global_projection(binding, listener):
+        # The global-edit kind qualifies only the mask-free FLUX projection, and that
+        # projection accepts no other kind: neither report stands in for the other.
+        raise ServedReportError("its report kind does not match the route's mask-free projection")
     _require_current_files(report, kind)
     _require_current_runtime(report)
     _require_route_identity(report, editor, service_id, binding, test_mode=test_mode)
     recorded_listener = report.get("listener")
-    current_listener = listener.edit_evidence_projection()
-    if isinstance(recorded_listener, Mapping):
-        # Accept legacy full snapshots without letting their generation state bind Edit.
-        recorded_listener = dict(recorded_listener)
-        recorded_listener.pop("images_generations", None)
-        # R3 GEN-WIRE: the reference-generation listener block is generation state too.
-        recorded_listener.pop("reference_generation", None)
+    if not isinstance(recorded_listener, Mapping):
+        raise ServedReportError("it recorded no listener settings")
+    recorded_listener = normalize_listener_evidence_projection(recorded_listener)
+    current_listener = normalize_listener_evidence_projection(listener)
     if test_mode:
         recorded_listener = _without_security_paths(recorded_listener)
         current_listener = _without_security_paths(current_listener)
@@ -833,7 +901,7 @@ def validate_served_report(
     served = report.get("served")
     if not isinstance(served, Mapping):
         raise ServedReportError("its served capability differs from the evidence")
-    capabilities = _served_capabilities(served, evidence)
+    capabilities = _served_capabilities(served, evidence, kind)
     _require_served_configuration(served, project_paths, listener, capabilities)
     return report
 
@@ -987,9 +1055,14 @@ def _require_route_identity(
 
 
 def _served_capabilities(
-    served: Mapping[str, Any], evidence: OpenAIImagesEditCapabilityEvidence
+    served: Mapping[str, Any], evidence: OpenAIImagesEditCapabilityEvidence, kind: ServedReportKind
 ) -> EditorCapabilities:
-    """Parse the served capability strictly and require the evidence's identity."""
+    """Parse the served capability strictly and require the evidence's identity.
+
+    The global-edit kind records the listener's native capability; its evidence names the
+    internal mask-free projection of that capability, which is derived exactly as the
+    listener derives it (decision 300), so the identity is compared on the projection.
+    """
 
     recorded = served.get("capabilities")
     if not isinstance(recorded, Mapping):
@@ -1000,9 +1073,13 @@ def _served_capabilities(
         )
     except ValueError as error:
         raise ServedReportError("its served capability is not a valid capability") from error
-    if any(
-        getattr(capabilities, name) != getattr(evidence, name) for name in _SERVED_IDENTITY_FIELDS
-    ):
+    identity = capabilities
+    if kind == GLOBAL_EDIT_REPORT_KIND:
+        # Imported on use, like the editor service: the projection lives with the adapters.
+        from .flux2_operations import global_edit_capability
+
+        identity = global_edit_capability(capabilities, reference_cap=0)
+    if any(getattr(identity, name) != getattr(evidence, name) for name in _SERVED_IDENTITY_FIELDS):
         raise ServedReportError("its served capability differs from the evidence")
     return capabilities
 
@@ -1022,7 +1099,7 @@ def _require_served_configuration(
 
     # Imported on use: the editor service module loads every local adapter module, and
     # composition needs it only when it re-checks a managed listener.
-    from .editor_service import editor_service_config_from_settings
+    from .editor_service import editor_capacity_wire, editor_service_config_from_settings
     from .gpu_lease import slot_gpu_leases_from_settings
     from .images_edit_endpoint import ImagesEditEndpointConfig
 
@@ -1047,7 +1124,7 @@ def _require_served_configuration(
         )
     except (OSError, ValueError) as error:
         raise ServedReportError("the listener settings form no served configuration") from error
-    if served.get("capacity") != asdict(capacity):
+    if served.get("capacity") != editor_capacity_wire(capacity):
         raise ServedReportError("its served capacity differs from the listener's")
     recorded_lease = served.get("gpu_lease")
     expected_lease = None if leases is None else _lease_configuration(leases.snapshot())
@@ -1108,6 +1185,10 @@ __all__ = [
     "CAPACITY_ONE_REPORT_SCHEMA_VERSION",
     "CAPACITY_ONE_REPORT_TEST",
     "CAPACITY_ONE_TLS_REPORT_SCHEMA_VERSION",
+    "GLOBAL_EDIT_IMPLEMENTATION_FILES",
+    "GLOBAL_EDIT_REPORT_KIND",
+    "GLOBAL_EDIT_REPORT_SCHEMA_VERSION",
+    "GLOBAL_EDIT_REPORT_TEST",
     "LOOPBACK_SERVED_SECURITY_SCHEMA",
     "MAX_REPORT_BYTES",
     "MICRO_BATCH_IMPLEMENTATION_FILES",

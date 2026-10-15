@@ -22,6 +22,8 @@ import pytest
 
 import image_correction.linux_process_ownership as ownership
 from image_correction.sam3_process_ownership import ProcessOwnershipError
+from tests.config_factories import make_editor_service_config
+from tests.support.module_view import ModuleView
 
 
 @pytest.fixture(autouse=True)
@@ -125,7 +127,7 @@ def test_cleanup_uses_nondefault_grace_kill_and_adoption_with_mock_kernel(
     clock = [0.0]
     stages = [False, False, False, False, True]
     signals: list[int] = []
-    monkeypatch.setattr(ownership.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(ownership, "time", ModuleView(ownership.time, monotonic=lambda: clock[0]))
     monkeypatch.setattr(
         ownership.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds)
     )
@@ -138,7 +140,7 @@ def test_cleanup_uses_nondefault_grace_kill_and_adoption_with_mock_kernel(
 
 def test_cleanup_deadline_failure_cannot_certify_reaping(monkeypatch: pytest.MonkeyPatch) -> None:
     clock = [0.0]
-    monkeypatch.setattr(ownership.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(ownership, "time", ModuleView(ownership.time, monotonic=lambda: clock[0]))
     monkeypatch.setattr(
         ownership.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds)
     )
@@ -161,8 +163,8 @@ def test_reaping_requires_kernel_echild_and_retains_worker_status(
             raise event
         return event
 
-    monkeypatch.setattr(ownership.os, "WNOHANG", 1, raising=False)
-    monkeypatch.setattr(ownership.os, "waitpid", waitpid)
+    monkeypatch.setattr(ownership, "os", ModuleView(ownership.os, WNOHANG=1))
+    monkeypatch.setattr(ownership, "os", ModuleView(ownership.os, waitpid=waitpid))
     monkeypatch.setattr(
         ownership.os, "waitstatus_to_exitcode", lambda status: status >> 8, raising=False
     )
@@ -286,20 +288,20 @@ def test_guardian_thread_process_and_reap_bounds_fail_closed_mock(
 ) -> None:
     task = project_tmp / "101" / "task" / "101"
     task.mkdir(parents=True)
-    (task / "children").write_text("102 103 104")
+    (task / "children").write_text("102 103 104", encoding="utf-8")
     monkeypatch.setattr(ownership, "Path", lambda path: project_tmp)
     monkeypatch.setattr(ownership, "MAX_OWNED_PROCESSES", 2)
     with pytest.raises(ProcessOwnershipError, match="exceeded its bound"):
         ownership._children(101)
-    (task / "children").write_text("")
+    (task / "children").write_text("", encoding="utf-8")
     for name in ("102", "103"):
         other = task.parent / name
         other.mkdir()
-        (other / "children").write_text("")
+        (other / "children").write_text("", encoding="utf-8")
     with pytest.raises(ProcessOwnershipError, match="thread enumeration"):
         ownership._children(101)
-    monkeypatch.setattr(ownership.os, "WNOHANG", 1, raising=False)
-    monkeypatch.setattr(ownership.os, "waitpid", lambda *a: (102, 0))
+    monkeypatch.setattr(ownership, "os", ModuleView(ownership.os, WNOHANG=1))
+    monkeypatch.setattr(ownership, "os", ModuleView(ownership.os, waitpid=lambda *a: (102, 0)))
     assert ownership._reap(101, 0) == (False, 0)  # Batch limit is never ECHILD proof.
 
 
@@ -332,16 +334,18 @@ def test_control_eof_malformed_and_oversized_frames_fail_closed(
     "error", [OSError(errno.EIO, "I/O"), ChildProcessError(errno.EINVAL, "invalid")]
 )
 def test_non_echild_errno_never_proves_completeness_mock(monkeypatch, error) -> None:
-    monkeypatch.setattr(ownership.os, "WNOHANG", 1, raising=False)
-    monkeypatch.setattr(ownership.os, "waitpid", lambda *_a: (_ for _ in ()).throw(error))
+    monkeypatch.setattr(ownership, "os", ModuleView(ownership.os, WNOHANG=1))
+    monkeypatch.setattr(
+        ownership, "os", ModuleView(ownership.os, waitpid=lambda *_a: (_ for _ in ()).throw(error))
+    )
     with pytest.raises(OSError):
         ownership._reap(101, 0)
 
 
 @pytest.mark.parametrize("code", [None, 0])
 def test_live_child_is_not_completeness_even_after_worker_exit_mock(monkeypatch, code) -> None:
-    monkeypatch.setattr(ownership.os, "WNOHANG", 1, raising=False)
-    monkeypatch.setattr(ownership.os, "waitpid", lambda *_a: (0, 0))
+    monkeypatch.setattr(ownership, "os", ModuleView(ownership.os, WNOHANG=1))
+    monkeypatch.setattr(ownership, "os", ModuleView(ownership.os, waitpid=lambda *_a: (0, 0)))
     assert ownership._reap(101, code) == (False, code)
 
 
@@ -349,13 +353,17 @@ def test_signals_target_only_unreaped_direct_children_mock(monkeypatch) -> None:
     known = {101}
     sent = []
     monkeypatch.setattr(ownership, "_direct_children", lambda: (102, 103))
-    monkeypatch.setattr(ownership.os, "kill", lambda pid, sig: sent.append((pid, sig)))
+    monkeypatch.setattr(
+        ownership, "os", ModuleView(ownership.os, kill=lambda pid, sig: sent.append((pid, sig)))
+    )
     ownership._signal_direct(signal.SIGKILL, known)
     assert sent == [(101, signal.SIGKILL), (102, signal.SIGKILL), (103, signal.SIGKILL)]
-    monkeypatch.setattr(ownership.os, "WNOHANG", 1, raising=False)
-    monkeypatch.setattr(ownership.os, "waitstatus_to_exitcode", lambda _s: 7, raising=False)
+    monkeypatch.setattr(ownership, "os", ModuleView(ownership.os, WNOHANG=1))
+    monkeypatch.setattr(
+        ownership, "os", ModuleView(ownership.os, waitstatus_to_exitcode=lambda _s: 7)
+    )
     states = iter([(101, 0), (0, 0)])
-    monkeypatch.setattr(ownership.os, "waitpid", lambda *_a: next(states))
+    monkeypatch.setattr(ownership, "os", ModuleView(ownership.os, waitpid=lambda *_a: next(states)))
     statuses = {}
     assert ownership._reap(101, None, known, statuses) == (False, 7)
     assert known == {102, 103} and statuses == {101: 7}
@@ -755,7 +763,7 @@ def eof_before_launch(monkeypatch, reaps, expected: int = 0) -> tuple[list[objec
     )
     monkeypatch.setattr(ownership, "_reap", reap)
     monkeypatch.setattr(ownership, "_signal_direct", lambda sig, *a: events.append(sig))
-    monkeypatch.setattr(ownership.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(ownership, "time", ModuleView(ownership.time, sleep=lambda _s: None))
     monkeypatch.setattr(ownership, "_send", lambda _c, payload: events.append(payload))
     assert ownership._supervise(control, [sys.executable], 0.17, 0.29) == expected
     return events, calls
@@ -796,7 +804,7 @@ def test_supervisor_rewrites_parent_and_excludes_control_fd_mock(monkeypatch) ->
         set_inheritable=lambda value: captured.append(value), recv=lambda *a: b""
     )
     monkeypatch.setattr(ownership, "establish_linux_subreaper", lambda: None)
-    monkeypatch.setattr(ownership.os, "getpid", lambda: 222)
+    monkeypatch.setattr(ownership, "os", ModuleView(ownership.os, getpid=lambda: 222))
     monkeypatch.setattr(ownership.signal, "signal", lambda *_a: None)
     monkeypatch.setattr(ownership.select, "select", lambda *_a: ([], [], []))
 
@@ -860,7 +868,9 @@ class StopHarness:
             0.29,
         )
         self.process._lock = Lock()
-        monkeypatch.setattr(ownership.time, "monotonic", lambda: self.clock[0])
+        monkeypatch.setattr(
+            ownership, "time", ModuleView(ownership.time, monotonic=lambda: self.clock[0])
+        )
 
 
 def test_stop_uses_single_absolute_lock_send_receive_wait_deadline_mock(monkeypatch) -> None:
@@ -945,7 +955,7 @@ def test_guardian_keeps_ownership_after_unverified_cleanup_mock(monkeypatch, fai
     monkeypatch.setattr(ownership, "_reap", reap)
     monkeypatch.setattr(ownership, "_cleanup", lambda *_a: (_ for _ in ()).throw(failure))
     monkeypatch.setattr(ownership, "_signal_direct", lambda sig, *a: events.append(sig))
-    monkeypatch.setattr(ownership.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(ownership, "time", ModuleView(ownership.time, monotonic=lambda: clock[0]))
     monkeypatch.setattr(
         ownership.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds)
     )
@@ -960,7 +970,7 @@ def test_guardian_keeps_ownership_after_unverified_cleanup_mock(monkeypatch, fai
 def test_cleanup_errors_still_kill_known_child_and_use_absolute_window_mock(monkeypatch) -> None:
     clock = [0.0]
     sent = []
-    monkeypatch.setattr(ownership.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(ownership, "time", ModuleView(ownership.time, monotonic=lambda: clock[0]))
     monkeypatch.setattr(
         ownership.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds)
     )
@@ -968,7 +978,9 @@ def test_cleanup_errors_still_kill_known_child_and_use_absolute_window_mock(monk
     monkeypatch.setattr(
         ownership, "_direct_children", lambda: (_ for _ in ()).throw(PermissionError("denied"))
     )
-    monkeypatch.setattr(ownership.os, "kill", lambda pid, sig: sent.append((pid, sig)))
+    monkeypatch.setattr(
+        ownership, "os", ModuleView(ownership.os, kill=lambda pid, sig: sent.append((pid, sig)))
+    )
     with pytest.raises(ProcessOwnershipError, match="configured deadline"):
         ownership._cleanup(101, None, 0.017, 0.029)
     assert (101, signal.SIGTERM) in sent and (101, signal.SIGKILL) in sent
@@ -993,14 +1005,16 @@ def test_worker_status_survives_expired_cleanup_without_resignalling_reaped_pid_
             raise ChildProcessError(errno.ECHILD, "no children")
         return (0, 0)
 
-    monkeypatch.setattr(ownership.os, "WNOHANG", 1, raising=False)
-    monkeypatch.setattr(ownership.os, "waitpid", waitpid)
+    monkeypatch.setattr(ownership, "os", ModuleView(ownership.os, WNOHANG=1))
+    monkeypatch.setattr(ownership, "os", ModuleView(ownership.os, waitpid=waitpid))
     monkeypatch.setattr(
         ownership.os, "waitstatus_to_exitcode", lambda status: status >> 8, raising=False
     )
     monkeypatch.setattr(ownership, "_direct_children", lambda: (102,))
-    monkeypatch.setattr(ownership.os, "kill", lambda pid, sig: sent.append((pid, sig)))
-    monkeypatch.setattr(ownership.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(
+        ownership, "os", ModuleView(ownership.os, kill=lambda pid, sig: sent.append((pid, sig)))
+    )
+    monkeypatch.setattr(ownership, "time", ModuleView(ownership.time, monotonic=lambda: clock[0]))
     monkeypatch.setattr(
         ownership.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds)
     )
@@ -1287,7 +1301,9 @@ def test_retained_ownership_paces_each_unsuccessful_iteration_mock(monkeypatch) 
     signals: list[int] = []
     monkeypatch.setattr(ownership, "_reap", lambda *_a: next(script))
     monkeypatch.setattr(ownership, "_signal_direct", lambda sig, *a: signals.append(sig))
-    monkeypatch.setattr(ownership.time, "sleep", lambda seconds: sleeps.append(seconds))
+    monkeypatch.setattr(
+        ownership, "time", ModuleView(ownership.time, sleep=lambda seconds: sleeps.append(seconds))
+    )
     assert ownership._retain_ownership(101, 0, {101}) == 7
     assert sleeps == [ownership.REAPER_POLL_SECONDS] * 2  # Never a busy loop.
     assert signals == [signal.SIGKILL] * 2
@@ -1316,7 +1332,7 @@ def test_transient_cleanup_error_before_echild_is_reported_unverified_mock(
         if failure_point == "procfs" and calls["signal"] == 1:
             raise OSError("test-owned procfs enumeration failure")
 
-    monkeypatch.setattr(ownership.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(ownership, "time", ModuleView(ownership.time, monotonic=lambda: clock[0]))
     monkeypatch.setattr(
         ownership.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds)
     )
@@ -1596,7 +1612,7 @@ def test_prelaunch_failure_reaches_the_service_caller_and_keeps_service_healthy_
 ) -> None:
     from test_local_editor import capabilities, make_request
 
-    from image_correction.editor_service import EditorManagedService, EditorServiceConfig
+    from image_correction.editor_service import EditorManagedService
     from image_correction.local_editor import EditorBackendRegistry
     from image_correction.paths import ProjectPathError
 
@@ -1617,7 +1633,7 @@ def test_prelaunch_failure_reaches_the_service_caller_and_keeps_service_healthy_
         return registry
 
     service = EditorManagedService(
-        EditorServiceConfig(
+        make_editor_service_config(
             max_image_bytes=1_000_000,
             max_image_pixels=1_000_000,
             max_request_body_bytes=2_000_000,
@@ -1681,7 +1697,7 @@ def test_tree_telemetry_excludes_outer_and_nested_guardians_mock(project_tmp, mo
         folder.mkdir()
         (folder / "cmdline").write_bytes(command)
     monkeypatch.setattr(ownership, "Path", lambda _path: project_tmp)
-    monkeypatch.setattr(ownership.os, "getpid", lambda: 101)
+    monkeypatch.setattr(ownership, "os", ModuleView(ownership.os, getpid=lambda: 101))
     monkeypatch.setattr(
         ownership, "_children", lambda pid: (102,) if pid == 101 else (103,) if pid == 102 else ()
     )
@@ -1697,7 +1713,7 @@ def test_editor_handshake_uses_remaining_batch_startup_budget_mock(
 
     monkeypatch.setattr(module, "sys", SimpleNamespace(platform="linux"))
     monkeypatch.setattr(module, "project_editor_environment", lambda _c: {})
-    monkeypatch.setattr(module.time, "monotonic", lambda: 10.0)
+    monkeypatch.setattr(module, "time", ModuleView(module.time, monotonic=lambda: 10.0))
     captured = {}
 
     def spawn(**kwargs):
@@ -1717,7 +1733,7 @@ def _wait_marker(path: Path) -> list[int]:
     while time.monotonic() < deadline:
         if path.is_file():
             try:
-                return json.loads(path.read_text())
+                return json.loads(path.read_text(encoding="utf-8"))
             except ValueError:
                 pass
         time.sleep(0.01)
@@ -2713,7 +2729,11 @@ def test_retained_ownership_answers_custody_while_it_waits_for_echild_mock(monke
     stages = iter([(False, 0), (False, 0), (True, 0)])
     monkeypatch.setattr(ownership, "_reap", lambda *_a: next(stages))
     monkeypatch.setattr(ownership, "_signal_direct", lambda *_a: None)
-    monkeypatch.setattr(ownership.time, "sleep", lambda _s: pytest.fail("custody not serviced"))
+    monkeypatch.setattr(
+        ownership,
+        "time",
+        ModuleView(ownership.time, sleep=lambda _s: pytest.fail("custody not serviced")),
+    )
     assert ownership._retain_ownership(101, 0, {101}, custody=custody) == 0
     assert events == [("pause", ownership.REAPER_POLL_SECONDS)] * 2
 
@@ -2722,7 +2742,7 @@ def test_pause_sleeps_without_custody_sockets_and_services_them_otherwise_mock(
     monkeypatch,
 ) -> None:
     slept: list[float] = []
-    monkeypatch.setattr(ownership.time, "sleep", slept.append)
+    monkeypatch.setattr(ownership, "time", ModuleView(ownership.time, sleep=slept.append))
     events: list[object] = []
     ownership._pause(0.01, None)
     ownership._pause(0.02, RecordingCustody(events))
@@ -2739,7 +2759,7 @@ def test_custody_pause_services_readable_sockets_and_survives_select_errors_mock
     root.pause(0.01)
     assert root.held_count() == 0 and not any(is_open(value) for value in received[1:])
     slept: list[float] = []
-    monkeypatch.setattr(ownership.time, "sleep", slept.append)
+    monkeypatch.setattr(ownership, "time", ModuleView(ownership.time, sleep=slept.append))
     monkeypatch.setattr(
         ownership.select, "select", lambda *_a: (_ for _ in ()).throw(OSError("test-owned"))
     )
@@ -3182,7 +3202,12 @@ def _wait_exited(pid: int) -> None:
     deadline = time.monotonic() + 8.0
     while time.monotonic() < deadline:
         try:
-            state = (Path("/proc") / str(pid) / "stat").read_text().rsplit(")", 1)[1].split()[0]
+            state = (
+                (Path("/proc") / str(pid) / "stat")
+                .read_text(encoding="utf-8")
+                .rsplit(")", 1)[1]
+                .split()[0]
+            )
         except OSError:
             return
         if state in {"Z", "X"}:
@@ -3722,8 +3747,8 @@ def test_malformed_custody_input_never_unwinds_main_before_echild_mock(
     monkeypatch.setattr(ownership, "_retain_ownership", retain)
     monkeypatch.setattr(ownership, "_send", lambda _c, payload: events.append(payload["kind"]))
     monkeypatch.setattr(ownership.select, "select", select_)
-    monkeypatch.setattr(ownership.time, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(ownership.time, "sleep", sleep)
+    monkeypatch.setattr(ownership, "time", ModuleView(ownership.time, monotonic=lambda: clock[0]))
+    monkeypatch.setattr(ownership, "time", ModuleView(ownership.time, sleep=sleep))
     assert ownership.main() == 1  # Cleanup expired: a failure, recorded after ECHILD.
     assert events.count("malformed") >= 5  # Repeated in supervision, cleanup and retention.
     assert events.index("ready") < events.index("error") < events.index("retain")
@@ -3746,8 +3771,8 @@ def test_pause_contains_a_failing_custody_and_still_keeps_its_quantum_mock(monke
             clock[0] += 0.004
             raise RecursionError("test-owned custody defect")
 
-    monkeypatch.setattr(ownership.time, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(ownership.time, "sleep", sleep)
+    monkeypatch.setattr(ownership, "time", ModuleView(ownership.time, monotonic=lambda: clock[0]))
+    monkeypatch.setattr(ownership, "time", ModuleView(ownership.time, sleep=sleep))
     ownership._pause(0.01, FailingCustody([], sockets=[CustodySocket(40)]))
     assert slept == [pytest.approx(0.006)] and clock[0] == pytest.approx(0.01)
 
@@ -3852,8 +3877,8 @@ def test_continuously_readable_custody_never_shortens_retention_ticks_mock(monke
         ownership, "_recv_fds", lambda _s: (received.append(clock[0]), (b"flood\n", [], 0))[1]
     )
     monkeypatch.setattr(ownership.select, "select", lambda *_a: ([endpoint], [], []))
-    monkeypatch.setattr(ownership.time, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(ownership.time, "sleep", sleep)
+    monkeypatch.setattr(ownership, "time", ModuleView(ownership.time, monotonic=lambda: clock[0]))
+    monkeypatch.setattr(ownership, "time", ModuleView(ownership.time, sleep=sleep))
     monkeypatch.setattr(ownership, "_reap", lambda *_a: next(ticks))
     monkeypatch.setattr(ownership, "_signal_direct", lambda *_a: None)
     root = ownership._LeaseCustody(offer=True)
@@ -3895,7 +3920,7 @@ def test_custody_traffic_never_shortens_a_supervision_tick_mock(monkeypatch) -> 
     monkeypatch.setattr(ownership, "_reap", lambda *_a: next(ticks))
     monkeypatch.setattr(ownership, "_cleanup", lambda *_a: 0)
     monkeypatch.setattr(ownership, "_send", lambda *_a: None)
-    monkeypatch.setattr(ownership.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(ownership, "time", ModuleView(ownership.time, monotonic=lambda: clock[0]))
     assert ownership._supervise(control, [sys.executable], 0.17, 0.29, custody) == 0
     # Two pre-launch caller probes, then the rest of each tick waits for the caller only.
     assert waits == [0, 0, *[pytest.approx(ownership.REAPER_POLL_SECONDS - 0.004)] * 3]
@@ -3910,8 +3935,8 @@ def fake_clock(monkeypatch) -> tuple[list[float], list[float]]:
         slept.append(seconds)
         clock[0] += seconds
 
-    monkeypatch.setattr(ownership.time, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(ownership.time, "sleep", sleep)
+    monkeypatch.setattr(ownership, "time", ModuleView(ownership.time, monotonic=lambda: clock[0]))
+    monkeypatch.setattr(ownership, "time", ModuleView(ownership.time, sleep=sleep))
     return clock, slept
 
 

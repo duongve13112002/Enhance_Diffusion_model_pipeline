@@ -53,8 +53,8 @@ vision:
   thinking: false
   thinking_budget_tokens: null
   structured_output: json_schema
-  context_size: 16384
-  max_output_tokens: 4096
+  context_size: 28672
+  max_output_tokens: 8192
   sampling_temperature: 0.0
   sampling_top_p: 0.95
   sampling_top_k: 40
@@ -147,6 +147,7 @@ segmentation:
   resource_residency: unload_when_idle
   idle_grace_seconds: 0
   allow_warm_pool: false
+  warm_pool: null
   gpu_sharing:
     mode: host_lease
     lease_directory: ./.tmp/gpu-leases
@@ -222,6 +223,129 @@ editor:
       transport_retries: 0
       backend_extension_policy: forbid
       capability_evidence_path: ./runs/capability-evidence/sdxl-images-edit.json
+      capability_evidence_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+    # R3-H200-PROFILE (R-134, R-167, R-180): the H200 Qwen and Klein routes are declared but
+    # NOT qualified. Each is evaluation-only (see editor.services), absent from
+    # correction.candidate_policy, and its all-zero evidence digest only matches the
+    # placeholder: no evidence file hashes to it, so evidence verification refuses the route
+    # until an H200 live qualification writes real evidence. The host is a placeholder.
+    # R3-H200-PROFILE (user decision 271): the Qwen-Image-2.1 Images Edit route is the Images
+    # Edit half of the one external SGLang Diffusion service whose Images Generations half is
+    # generation_pipeline.generators.qwen-image-2.1 (same base URL, key file, runtime
+    # sglang:0.5.21 and model snapshot). Evaluation-only and unqualified like the Klein route.
+    # The contract is the one of configs/external-sglang-qwen-image-2-1.example.yaml.
+    qwen-image-2.1-images-edit:
+      protocol: openai_images_edit
+      protocol_revision: openai-3.13.0
+      endpoint_route: /images/edits
+      base_url: https://qwen-image.example.invalid:8443/v1
+      tls_ca_bundle_file: null
+      allow_remote_endpoint: true
+      service_api_key_file: ./.secrets/qwen-image-sglang.api-key
+      data_boundary: self_hosted
+      model: qwen-image-2.1
+      model_variant: qwen-image-2.1
+      model_license_acknowledgement: null
+      provider_id: self-hosted-sglang-diffusion
+      runtime_id: sglang-diffusion
+      runtime_revision: sglang:0.5.21
+      mask_encoding: none
+      extension_fields: [seed]
+      prompt_projection: qwen_image_indexed_v1
+      reference_tag_style: picture_n
+      qwen_prompt_contract:
+        processor_repository: Qwen/Qwen-Image-2.1
+        processor_revision: b3179ad355be050328e483a9dfdd9e60cd62adfa
+        processor_manifest_sha256: c6abd8954c582b2ac3bbb893c71dc37fbd8d9686dc5eed675d14ffe6b763e949
+        processor_files_sha256: 9f2ca3b54d21b3f0dc117be2d26bddd37661e98bb2c355d916b014f0537780ea
+        algorithm_revision: qwen21-raw-template-rope-sglang-v1
+        max_prompt_tokens: 2048
+        condition_resolution: null
+      source_size_multiple: 32
+      reference_max_aspect_error: 0.02
+      production_qualification: none
+      output_format: png
+      fixed_output_width: null
+      fixed_output_height: null
+      # SGLang documents no condition-image cap (N030, N079); its Qwen-Image-2.1 cookbook shows
+      # an edit with two ordered references (N081). The smallest documented figure, not a
+      # proven limit (the model card says 10, the vLLM-Omni models page 4): live evidence
+      # must prove or lower it.
+      max_reference_images: 2
+      reference_max_pixels: null
+      max_raw_reference_pixels: null
+      prompt_tokenizer_path: ./models/external/qwen-image-2.1-diffusers/processor
+      max_concurrent_requests: 2
+      request_timeout_seconds: 480.0
+      max_input_image_bytes: 16777216
+      max_total_input_bytes: 67108864
+      max_input_pixels: 16777216
+      max_response_bytes: 25165824
+      max_candidate_bytes: 16777216
+      max_output_pixels: 16777216
+      max_prompt_characters: 16384
+      transport_retries: 0
+      backend_extension_policy: forbid
+      capability_evidence_path: ./runs/linux-h200-qwen-image/capability_evidence.json
+      capability_evidence_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+    # Klein 9B is selected by overriding model_variant to flux2-klein-9b together with
+    # model_license_acknowledgement: flux-non-commercial-license (13a); the committed
+    # profile never acknowledges a licence on the operator's behalf.
+    flux2-klein-4b-images-edit:
+      protocol: openai_images_edit
+      protocol_revision: openai-3.13.0
+      endpoint_route: /images/edits
+      base_url: https://flux2-klein-edit.example.invalid:8443/v1
+      tls_ca_bundle_file: null
+      allow_remote_endpoint: true
+      service_api_key_file: ./.secrets/flux2-klein-edit-images.api-key
+      data_boundary: self_hosted
+      model: flux.2-klein-4b
+      model_variant: flux2-klein-4b
+      model_license_acknowledgement: null
+      provider_id: self-hosted-vllm-omni
+      runtime_id: vllm-omni
+      runtime_revision: v0.30.0rc1:59db6a4285e9086391efc85a6eff6030a6294878
+      mask_encoding: none
+      extension_fields: [seed]
+      prompt_projection: flux_reference_compact_v2
+      flux_prompt_contract:
+        max_tokens: 512
+        repository: black-forest-labs/FLUX.2-klein-4B
+        revision: e7b7dc27f91deacad38e78976d1f2b499d76a294
+        manifest_sha256: 7319c7e1226218780b5dc529d570dfcf3b8e5a379a24e9e77174b19616335e4d
+        files:
+          added_tokens.json: c0284b582e14987fbd3d5a2cb2bd139084371ed9acbae488829a1c900833c680
+          chat_template.jinja: a55ee1b1660128b7098723e0abcd92caa0788061051c62d51cbe87d9cf1974d8
+          merges.txt: 8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5
+          special_tokens_map.json: 76862e765266b85aa9459767e33cbaf13970f327a0e88d1c65846c2ddd3a1ecd
+          tokenizer.json: aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4
+          tokenizer_config.json: 443bfa629eb16387a12edbf92a76f6a6f10b2af3b53d87ba1550adfcf45f7fa0
+          vocab.json: ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910
+        chat_template_revision: transformers-5.17.0-flux-chat-v1
+      source_size_multiple: 32
+      reference_max_aspect_error: 0.02
+      production_qualification: none
+      output_format: png
+      fixed_output_width: null
+      fixed_output_height: null
+      # vLLM-Omni accepts four input images including the source (N030): 3 references.
+      max_reference_images: 3
+      reference_max_pixels: 1048576
+      max_raw_reference_pixels: 16777216
+      prompt_tokenizer_path: ./models/editors/flux2-klein/components/tokenizer
+      max_concurrent_requests: 2
+      request_timeout_seconds: 300.0
+      max_input_image_bytes: 16777216
+      max_total_input_bytes: 67108864
+      max_input_pixels: 1048576
+      max_response_bytes: 25165824
+      max_candidate_bytes: 16777216
+      max_output_pixels: 16777216
+      max_prompt_characters: 16384
+      transport_retries: 0
+      backend_extension_policy: forbid
+      capability_evidence_path: ./runs/linux-h200-flux2/images_edit_capability_evidence.json
       capability_evidence_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
   gemini:
     enabled: true
@@ -307,6 +431,7 @@ editor:
     reference_overflow_mode: strict
     max_total_reference_pixels: 1
     max_pixels_per_reference: null
+    flux_reference_ceiling: null
     max_output_bytes: 16777216
     max_prompt_characters: 16384
     # R3-A1: an optional negative prompt sent on every SDXL call. Null sends
@@ -329,6 +454,7 @@ editor:
     resource_residency: unload_when_idle
     idle_grace_seconds: 0
     allow_warm_pool: false
+    warm_pool: null
     gpu_sharing:
       mode: host_lease
       lease_directory: ./.tmp/gpu-leases
@@ -509,6 +635,7 @@ editor:
       reference_overflow_mode: strict
       max_total_reference_pixels: 1
       max_pixels_per_reference: null
+      flux_reference_ceiling: 3
       max_output_bytes: 16777216
       max_prompt_characters: 16384
       max_queue_depth: 16
@@ -519,9 +646,8 @@ editor:
       worker_startup_timeout_seconds: 300.0
       gpu_ids:
       - 0
-      - 1
-      gpu_count: 2
-      max_gpu_workers: 2
+      gpu_count: 1
+      max_gpu_workers: 1
       max_cpu_workers: 1
       worker_shutdown_seconds: 5.0
       worker_kill_seconds: 5.0
@@ -530,6 +656,7 @@ editor:
       resource_residency: unload_when_idle
       idle_grace_seconds: 0
       allow_warm_pool: false
+      warm_pool: null
       gpu_sharing:
         mode: host_lease
         lease_directory: ./.tmp/gpu-leases
@@ -577,7 +704,7 @@ editor:
         startup_timeout_seconds: 120.0
         readiness_poll_milliseconds: 200
         teardown_timeout_seconds: 30.0
-      resource_domain: gpu-0-1-flux2
+      resource_domain: gpu-0-flux2
     sdxl:
       protocol: project_editor_v1
       backend: sdxl_inpainting
@@ -602,6 +729,30 @@ editor:
       production_eligible: true
       evaluation_only: false
       resource_domain: gpu-0-editors
+    flux2-klein-4b-images-edit:
+      protocol: openai_images_edit
+      backend: external
+      model_id: flux.2-klein-4b
+      base_url: null
+      tls_ca_bundle_file: null
+      allow_remote_endpoint: false
+      service_api_key_file: null
+      enabled: true
+      production_eligible: false
+      evaluation_only: true
+      resource_domain: remote-flux2-klein
+    qwen-image-2.1-images-edit:
+      protocol: openai_images_edit
+      backend: external
+      model_id: qwen-image-2.1
+      base_url: null
+      tls_ca_bundle_file: null
+      allow_remote_endpoint: false
+      service_api_key_file: null
+      enabled: true
+      production_eligible: false
+      evaluation_only: true
+      resource_domain: remote-qwen-image
 requirement_planner:
   sqlite_driver: pysqlite3
   sqlite_minimum_version: 3.51.3
@@ -621,12 +772,19 @@ requirement_planner:
   gemini_call_ledger_path: ./.tmp/gemini-call-ledger.sqlite3
   gemini_ledger_busy_timeout_ms: 5000
   gemini_planner_logical_call_limit: 6
+  gemini_reference_evidence_logical_call_limit: 6
+  max_attempts: 4
+  chain:
+    - member: local_vlm
+      attempts: 2
   gemini_fallback:
     enabled: false
     model: gemini-3.1-flash-lite
+    repair_attempts: 0
     transport_retries: 0
     sampling_temperature: null
     response_format_mode: provider_json_schema
+    max_output_tokens: 8192
 knowledge:
   enabled: true
   store:
@@ -746,6 +904,9 @@ knowledge:
     snapshot_path: ./data/knowledge/index/current.sqlite3
     build_timeout_seconds: 1800.0
     lexical_backend: sqlite_fts5
+    # Indexed text form (N076): canonical_json_v1 is the current whole-payload JSON; semantic_text_v2
+    # is the allowlist projection. Changing it needs an index rebuild; a mismatched index is refused.
+    text_projection: canonical_json_v1
     dense_backend: exact_cosine
     fusion_algorithm: weighted_sum_v1
     lexical_weight: 0.45
@@ -844,21 +1005,50 @@ execution:
   gpu_count: 1
   max_gpu_workers: 1
   max_concurrent_requests: 16
-  max_edit_rounds: 1
+  # Decision 282c: same-editor edit rounds maximum (edit, verify, re-edit the missing part).
+  max_edit_rounds: 2
   max_extra_vlm_calls: 1
   resource_residency: unload_when_idle
   idle_grace_seconds: 0
   allow_warm_pool: false
+  warm_pool: null
+  gpu_sharing: null
   save_artifacts: true
+# R-256 (R3-COUNT-ROUTES, decisions 313, 316, 317): the count verifier route of generation
+# and correction; see configs/services/correction.example.yaml. qualify_only: no route
+# attests until the user binds a passing report (decision 316(4)), so every COUNT
+# requirement ends completed_unverified meanwhile.
+count_verification:
+  route: vlm
+  use: qualify_only
+  qualification:
+    set_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+    min_cases: 60
+    max_false_attestations: 1
+    confidence: 0.95
+  enforcement:
+    generation: qualified_route
+    editor_placed_add: qualified_route
+  relative_count:
+    method: cross_check
+    source_counter: sam
+  sam:
+    max_count: 127
+    timeout_seconds: 600.0
 correction:
   support_preview:
     envelope_dilation_px: 8
     max_envelope_fraction: 0.4
-    max_plural_candidates: 8
+    # Decision 278 / audit D5: the SAM response ceiling, not a product cap.
+    max_plural_candidates: 128
     preview_max_side: 256
     # N055 / decision 148: reviewed relation support stays off until a profile
     # explicitly selects reviewed_hull; enabling grants nothing without v4 approval.
     relation_envelope_mode: disabled
+    # R3-COUNT-SAME-TARGET: two counted removals sharing a SAM instance (this fraction
+    # of the smaller mask) refuse; provisional, not yet calibrated on live masks.
+    same_instance_min_overlap: 0.5
+    relation_envelope_fraction_ceiling: 0.4
     expected_external_sam_provenance: null
   service:
     enabled: true
@@ -918,9 +1108,63 @@ correction:
     mode: automatic
     automatic_protected_evidence: deployment_attests_no_masks
     automatic_global_pass: completed_unverified_only
+    optional_check_policy: block
+    optional_violation_policy: block
+    # R-193..R-195 (decision 264): automatic ADD placement; selections are recorded as
+    # automatic, never as a human attestation; candidates end completed_unverified.
+    automatic_add:
+      enabled: true
+      # Decision 273 / audit D8: the area and aspect ranges are provisional and
+      # uncalibrated; replace them from measured R3-E2E placements.
+      min_area_fraction: 0.002
+      max_area_fraction: 0.25
+      min_aspect: 0.25
+      max_aspect: 4.0
+      # R-195: "a second mug" adds one object when exactly one mug is visible.
+      ordinal_requests: true
+      # Decision 282d: the placement call reads the count from the original prompt in
+      # any language, cross-checked over every numeral system; closed_grammar keeps
+      # the English count grammar.
+      count_reading: vlm_reading
+      # Decision 282b: several object kinds are added in one editor call; sequential
+      # runs one pass per kind and needs correction.references.multipass enabled.
+      multi_kind_mode: one_pass
+      # D6, provisional (decision 273 style, uncalibrated): about 16 short keep and
+      # must-not-appear items; it must stay inside the VLM context of one slot.
+      max_placement_context_bytes: 4096
+      review_page_enabled: true
+      review_page_name: add-review.html
+      # R-255: declared explicitly (formerly an omitted optional key, left out of digests).
+      placement_fallback: primary_only
+      placement_mode: boxes
+      # Decision 299c (required keys, R-255): FLUX.2 and Qwen-Image-2.1 place an ADD through the
+      # editor (whole image plus instruction, no mask, ADD-only permission); SDXL keeps
+      # the profile mode `boxes`. Inert while sdxl-images-edit is the first ordered route:
+      # the entry applies once a qualified mask-free route is ordered first (decision 283a),
+      # and an unqualified or mask-bound route there ends G34 editor_placed_route_mask_bound.
+      # The pass policy stays `unverified` (decision 291a): these jobs end
+      # completed_unverified unless `pass_policy: visual` is selected.
+      placement_mode_by_route:
+        flux2-klein-4b-images-edit: editor_placed
+        qwen-image-2.1-images-edit: editor_placed
+      editor_placed:
+        pass_policy: unverified
+        timeout_seconds: 120.0
+    # Decision 295 F2: automatic REMOVE-k of a typed exact counted surplus; see
+    # configs/services/correction.example.yaml.
+    automatic_count_removal:
+      enabled: true
+      request_timeout_seconds: 120.0
+      max_schema_repairs: 1
   candidate_policy:
     mode: ordered
     ordered_service_ids: [sdxl-images-edit]
+    # Decision 282c: the H200 editor fallback list. Decision 283a orders the H200 chain
+    # flux2-klein-4b-images-edit, qwen-image-2.1-images-edit, sdxl-images-edit. Empty here
+    # until FLUX.2 and Qwen-Image-2.1 qualify live on H200: both are evaluation-only, and
+    # automatic review refuses non-production routes (the chain also needs a job budget
+    # covering three candidate stages). Blocked, not dropped (R3_FIX282_EDIT_TASK.md, Q8).
+    fallback_service_ids: []
   technical_verification:
     sdxl-images-edit:
       max_candidate_bytes: 33554432
@@ -932,16 +1176,19 @@ correction:
       fixed_canvas_width: null
       fixed_canvas_height: null
   # R2 WP11: explicit per-route strategy (native_only | deterministic_composite),
-  # no default and no fallback. native_only keeps the raw candidate as the final
-  # image; the PM switches a route to deterministic_composite after the real-raster
-  # review (docs/editors.md, "Deterministic composite").
+  # no default and no fallback. Decision 203a: SDXL uses deterministic_composite as on
+  # dev (hard edge, inner_feather_px 0, N035); the raw candidate stays evidence and the
+  # composite never claims editor preservation (docs/editors.md, "Deterministic
+  # composite"). candidate_color_metadata is undeclared because the H200 editor's PNG
+  # colour chunks are not inspected yet, so only the post-call comparison applies.
   preservation:
     sdxl-images-edit:
-      strategy: native_only
-      inner_feather_px: null
-      png_compress_level: null
-      max_feather_pixel_passes: null
-      candidate_color_metadata: null
+      strategy: deterministic_composite
+      inner_feather_px: 0
+      png_compress_level: 6
+      max_feather_pixel_passes: 1073741824
+      candidate_color_metadata: undeclared
+      restore_resample: bicubic
       # R2 WP12-A2 decisions 30 and 35: no mask dilation and no
       # downscale; non-default values need deterministic_composite.
       mask_dilation_px: 0
@@ -949,8 +1196,15 @@ correction:
   cloud_budget:
     max_planner_logical_calls: 1
     max_editor_logical_calls: 1
-    max_safe_transport_attempts: 3
     retry_ambiguous_outcomes: false
+  # Decision 301d (R-252): at most the route's maximum of plan edits per editor request;
+  # more run as the fewest balanced chained passes (see configs/dev.yaml). Sized to the
+  # 1800 s candidate deadline (PM decision pending user review: 195 s per pass).
+  edit_batching:
+    mode: batched
+    max_edits_per_request_by_route:
+      sdxl-images-edit: 5
+    pass_timeout_seconds: 195.0
   # R3-A3 automatic reference retrieval (quote off: YAML 1.1 reads it as false).
   # off makes no knowledge call and keeps
   # every byte unchanged (PM decision pending user review: enable per deployment
@@ -960,7 +1214,7 @@ correction:
   references:
     mode: "off"
     trigger: on_vlm_mismatch
-    total_reference_limit: 4
+    total_reference_limit: 10
     per_keyword_max_references: 2
     max_keywords: 8
     max_audit_reference_images: 2
@@ -984,36 +1238,93 @@ correction:
     knowledge: null
 # R3 GEN-CONFIG: the generator registry replaces the root generation block (N078 3.4).
 # A request names one generator id or takes default_generator; an unknown or disabled id is
-# refused and never rerouted. n.default is the images per request; n.max is this machine's
-# limit (provisional until the R-216 measurement); per-call max_n inside each client stays
-# the worker batch limit that only splits a larger n into calls. Committed profiles keep the
+# refused and never rerouted. n.default is the images per request; there is no product
+# maximum (decision 278). Per-call max_n inside each client is the worker batch limit that
+# splits a larger n into calls, queued per generators.<id>.batch (decisions 281a, 282a). Committed profiles keep the
 # pipeline and every generator off until a live qualification.
 # GEN-RETRIEVAL (R-219, R-225): automatic reference retrieval for generation under the
 # generation_retrieval principal. Off in every committed profile (R-233); an evaluation
 # profile turns it on and names the knowledge client. k, m and the total limit are
 # provisional until the R3-E2E measurement; the threshold set is shared with correction.
+# max_keyword_characters bounds the normalized open-vocabulary keyword (1..4096);
+# keyword_scripts lists the admitted letter scripts from the gate's closed allowlist (all
+# listed; only latin and han have lexical negation cue lists, decision 282g).
 generation_pipeline:
   enabled: false
   host_class: local
   default_generator: qwen-image-2.1
   n:
     default: 2
-    max: 8
+  # GEN-PIPELINE (R-165, R-219): job and stage deadlines in seconds (the stage times must fit in
+  # job_seconds; a manual selection wait is outside the job, see acceptance), the durable job store
+  # (project-contained; idempotency and byte retention TTLs), concurrent admission, and how each
+  # generator family names its reference images.
+  deadlines:
+    job_seconds: 3600
+    planning_seconds: 120
+    retrieval_seconds: 120
+    enhancement_seconds: 360
+    generation_seconds: 1800
+    verification_seconds: 900
+  store:
+    sqlite_driver: pysqlite3
+    sqlite_minimum_version: 3.51.3
+    sqlite_accepted_risk: null
+    database_path: ./data/generation/jobs.sqlite3
+    artifact_root: ./runs/generation
+    busy_timeout_ms: 5000
+    idempotency_ttl_seconds: 86400
+    retention_seconds: 604800
+    max_recovery_jobs: 1000
+    interruption_policy: fail
+    max_resumes_per_job: 2
+  admission:
+    max_concurrent_jobs: 4
+    max_queue_jobs: 16
+    max_concurrent_heavy_stages: 4
+    generator_busy_retries: 2
+    generator_busy_backoff_seconds: 5.0
+    max_prompt_characters: 8192
+    default_allow_cloud: false
+  roster_style:
+    flux2: image_n
+    qwen_image: qwen_angle
+    gemini: image_n
+  # GEN-CORRECT (R-008, R-165): declared explicitly (AUDIT-GEN F5); mode off runs generation
+  # alone. after_generation also needs provider_profile_id and an artifact_root below runs.
+  correction:
+    mode: "off"  # off | after_generation; quote off (YAML reads bare off as false)
+    correct_when: not_passed
+    timeout_seconds: 1800
+    provider_profile_id: null
+    preservation_mode: semantic
+    max_edit_rounds: 1
+    max_reference_images: 4
+    max_extra_vlm_calls: 1
+    # Decision 319(6): what the generation-to-editing handoff may ask for; each needs the
+    # matching policy.allow_*. The flow starts closed.
+    permissions:
+      pose_change: false
+      layout_change: false
+      global_edit: false
+      partial_result: false
   generators:
     qwen-image-2.1:
       kind: openai_images
       host_scope: any
       client:
-        runtime: vllm_omni
-        base_url: https://qwen-image.example.invalid/v1
+        runtime: sglang_diffusion
+        # The Images Generations half of the one SGLang service that also serves the
+        # qwen-image-2.1-images-edit route (user decision 271): same base URL, key and runtime.
+        base_url: https://qwen-image.example.invalid:8443/v1
         allow_remote_endpoint: true
-        service_api_key_file: .secrets/qwen-generation.key
+        service_api_key_file: .secrets/qwen-image-sglang.api-key
         tls_ca_bundle_file: null
         identity:
           model: Qwen/Qwen-Image-2.1
-          provider_id: vllm_omni
+          provider_id: sglang_diffusion
           model_revision: b3179ad355be050328e483a9dfdd9e60cd62adfa
-          runtime_revision: unqualified-runtime-revision
+          runtime_revision: sglang:0.5.21
         server_fixed_fields: [precision]  # Explicit daemon values, pending runtime qualification.
         extension_map: {}
         request:
@@ -1049,14 +1360,34 @@ generation_pipeline:
         max_response_bytes: 67108864
         max_candidate_bytes: 16777216
         # R3 GEN-WIRE: reference-conditioned generation on the Images Edit endpoint. Off until the
-        # endpoint is qualified; record that endpoint's own limit (the Qwen-Image-2.1 model card
-        # documents ten input images) before enabling.
+        # endpoint is qualified. The cap equals the shared Images Edit route's: SGLang documents
+        # no cap, so it is the two-reference edit its Qwen-Image-2.1 cookbook shows (N081), not
+        # the model card's ten or the vLLM-Omni page's four. Raise it only from a qualified
+        # endpoint.
         reference_generation:
           enabled: false
-          max_reference_images: 10
+          max_reference_images: 2
           max_reference_bytes: 16777216
           max_reference_pixels: 16777216
           max_total_pixels: 167772160
+      # R-245: the generator's own tokenizer measures the prompt budget (no byte estimate); the
+      # (qwen_image21_raw, sglang_diffusion) route is traced (N079).
+      # Decisions 281a, 282a: client.request.max_n is the per-call batch and the rest of n is
+      # queued, parallel_calls calls in flight (at most client.max_concurrent_requests).
+      # Provisional until scripts/generation_batch_measure.py records a measurement: then
+      # status measured, its measurement_sha256, the record's measured_binding_sha256 and
+      # seconds_per_call (only a measured time may refuse a request as
+      # generation_deadline_infeasible).
+      batch:
+        status: provisional
+        measurement_sha256: null
+        measured_binding_sha256: null
+        parallel_calls: 2
+        seconds_per_call: null
+      prompt_budget:
+        rule: qwen_image21_raw
+        tokenizer_path: ./models/editors/qwen-image-2.1/official/processor
+        tokenizer_manifest_sha256: c6abd8954c582b2ac3bbb893c71dc37fbd8d9686dc5eed675d14ffe6b763e949
     flux2-klein:
       kind: openai_images
       host_scope: any
@@ -1127,6 +1458,23 @@ generation_pipeline:
           max_reference_bytes: 16777216
           max_reference_pixels: 16777216
           max_total_pixels: 67108864
+      # Decisions 281a, 282a: client.request.max_n is the per-call batch and the rest of n is
+      # queued, parallel_calls calls in flight (at most client.max_concurrent_requests).
+      # Provisional until scripts/generation_batch_measure.py records a measurement: then
+      # status measured, its measurement_sha256, the record's measured_binding_sha256 and
+      # seconds_per_call (only a measured time may refuse a request as
+      # generation_deadline_infeasible).
+      batch:
+        status: provisional
+        measurement_sha256: null
+        measured_binding_sha256: null
+        parallel_calls: 2
+        seconds_per_call: null
+      # R-245: the generator's own tokenizer measures the prompt budget (no byte estimate).
+      prompt_budget:
+        rule: flux2_klein_4b_chat
+        tokenizer_path: ./models/editors/flux2-klein-native-mask/components/tokenizer
+        tokenizer_manifest_sha256: 7319c7e1226218780b5dc529d570dfcf3b8e5a379a24e9e77174b19616335e4d
     # Vast-only Turbo slot (R-217): reserved without an endpoint until its artifact is
     # pinned and qualified; only a host_class: vast profile may enable it.
     qwen-image-2.1-turbo:
@@ -1137,11 +1485,26 @@ generation_pipeline:
     mode: "off"
     max_keywords: 8
     per_keyword_max_references: 2
-    total_reference_limit: 9
+    total_reference_limit: 10
     keyword_source: original
     enhanced_keyword_budget_calls: 0
     pre_check: "off"
+    max_keyword_characters: 128
+    keyword_scripts:
+      [latin, han, cyrillic, greek, arabic, hebrew, devanagari, bengali, tamil, thai,
+      malayalam, telugu, gujarati, kannada, georgian, ethiopic, khmer, sinhala, lao, myanmar,
+      armenian, gurmukhi]
     knowledge: null
+    # R3-REF-VERIFY (R-250): the configured VLM checks each retrieved reference against the
+    # original request and drops a conflicting or off-concept one (not a cap); a check that
+    # cannot complete sends no reference and caps the job. Applies while retrieval is auto.
+    reference_verification:
+      mode: "on"  # on | off (quote both)
+      vlm_stage: verification  # verification | audit: the VLM stage connection used
+      timeout_seconds: 120  # counted with the stage deadlines against job_seconds
+      max_references_per_call: 2  # n * image_max_tokens + stage output must fit one slot
+      max_image_pixels: 16777216  # per reference; above it the check is unavailable
+      max_image_bytes: 16777216  # per reference; at most vision.max_image_bytes
   enhancement:
     mode: "off"  # off | caller_supplied | vlm | caller_or_vlm (R-188, R-231); quote off
     verify_caller_supplied: false  # one ledger call on a caller prompt; needs caller_supplied or caller_or_vlm
@@ -1151,25 +1514,48 @@ generation_pipeline:
       qwen_image: PROMPT_ENHANCER_GEN_QWEN_IMAGE_V01
       gemini: PROMPT_ENHANCER_GEN_GEMINI_V01
     max_reference_images: 4  # references the enhancer role sees; must fit the role's per-slot context
+  # GEN-SELECT-ACCEPT (R-221, R-222): candidate selection and acceptance. The DINO identity
+  # metric is report-only: it breaks ranking ties and never changes a verdict. dino: null
+  # records not_configured per candidate; gate is refused until a calibrated threshold
+  # artifact exists. To measure: set dino to an endpoint block with base_url,
+  # allow_remote_endpoint, api_key_file (a direct child of .secrets/ holding the DINO
+  # receiver key), tls_ca_bundle_file, model (the served name), connect_timeout_seconds,
+  # read_timeout_seconds, total_deadline_seconds, max_attempts, retry_backoff_seconds and
+  # max_response_bytes. selection: automatic takes the top-ranked candidate; manual waits
+  # selection_deadline_seconds for a choice, then takes the top-ranked one as deadline_default.
+  # A verdict is never changed by selection.
+  acceptance:
+    identity_metric: report
+    selection: automatic
+    selection_deadline_seconds: 3600
+    dino: null
+    max_identity_references_per_call: 4
+    max_identity_extra_calls: 1
 # R2 WP9: evaluation-only Gemini diagnostic arm; null keeps it absent.
 vlm_diagnostic: null
 # F4: retain bounded box proposals for exact human acceptance through the W2 fork.
-# The 60 s call and one repair fit this profile's 600 s planning stage. These are
-# configured limits, not measured H200 qualification or placement quality evidence.
+# The closed grammar places one object (safety invariant I1); automatic vlm_reading
+# places every object kind (decisions 278, 282b), each further 60 s call plus one repair
+# admitted only while it fits the 600 s planning stage (else placement_deadline_exceeded).
+# These are configured limits, not measured H200 qualification or placement quality
+# evidence.
 policy:
   # Global auto-pass requires exhaustive unchanged counts, protected identity and layout.
   # Missing structural evidence completes unverified; these invariants have no threshold.
   preservation_mode: semantic
   allow_global_edit: true
+  allow_partial_result: false
+  allow_pose_change: true
+  allow_layout_change: true
   placement_approval: review_required
 placement_planning:
   enabled: true
   max_placements_per_audit: 1
-  max_added_instances: 2
   min_box_area_fraction: 0.002
   max_box_area_fraction: 0.25
   max_occlusion_fraction: 0.3
   min_host_contact_fraction: 0.2
+  host_match_min_iou: 0.9
   max_adjacency_gap_fraction: 0.05
   max_instance_scale_ratio: 3.0
   max_schema_repairs: 1
@@ -1211,6 +1597,9 @@ placement_semantic_guard:
 claude:
   enabled: false
   model_id: claude-haiku-5-5
+  # Decision 316(3): the approved Claude identities; client, escalation and count models
+  # must each be one of these and have a USD price row.
+  approved_model_ids: [claude-haiku-5-5]
   api_key_file: ./.secrets/claude.api-key
   base_url: null
   request_timeout_seconds: 120.0
@@ -1218,7 +1607,7 @@ claude:
   max_attempts_per_call: 1
   max_response_bytes: 1048576
   max_prompt_bytes: 294912
-  max_output_tokens: 4096
+  max_output_tokens: 8192
   thinking_mode: adaptive
   thinking_budget_tokens: null
   thinking_display: omitted
@@ -1240,6 +1629,8 @@ claude:
     busy_timeout_ms: 5000
     max_successful_calls: 60
     max_api_errors: 20
+    # Rolling window (seconds) of the per-day escalation counts: 86400 = 24 h.
+    escalation_window_seconds: 86400
     role_limits:
       planner: 60
       audit: 60
@@ -1247,6 +1638,8 @@ claude:
   roles:
     planner_primary:
       enabled: false
+      # 0 or 1 repair call of a Claude primary planner; 1 needs enabled: true.
+      repair_attempts: 0
     planner_fallback:
       enabled: false
     audit:
@@ -1254,6 +1647,65 @@ claude:
     verification:
       enabled: false
   evidence_directory: ./runs/claude-provider/evidence
+  # Decision 236: Claude Haiku 5.5 escalation when the local VLM fails. Off in every
+  # committed profile; see configs/overlays/claude-escalation.example.yaml for a local
+  # profile. Decision 296a: the user's 25 calls per rolling 24 h are per API key, so this
+  # H200 host carries a share of 10 and the 8 GB profiles the other 15 (sum at most 25).
+  escalation:
+    enabled: false
+    model_id: claude-haiku-5-5
+    roles:
+      planner:
+        enabled: false
+      prompt_enhancement:
+        enabled: false
+      verification:
+        enabled: false
+      # R-256 primary Claude count route (label primary_count_route); on exactly when
+      # count_verification uses claude.
+      count:
+        enabled: false
+      audit:
+        enabled: false
+    triggers:
+      per_request:
+        enabled: false
+        # 0 or 1 strict Claude repair after an untrusted escalated reply (R-246, decision 296b).
+        repair_attempts: 0
+      failure_rate_window:
+        enabled: false
+        window_jobs: 10
+        failure_threshold: 0.5
+        cooldown_jobs: 10
+    budget:
+      max_calls_per_job: 3
+      # Per-key rolling 24 h ceiling (decision 312c); this host share below must not exceed it.
+      max_calls_per_key_per_day: 25
+      max_calls_per_day: 10
+      max_api_errors: 20
+      # Decision 297c: monthly USD guard. Credit and pacing are per ledger (per host).
+      usd:
+        time_zone: Asia/Ho_Chi_Minh
+        pacing: even_daily
+        monthly_credit_usd:
+          '2026-10': 0.0
+        prices_usd_per_mtok:
+          claude-haiku-5-5:
+            standard:
+              input: 0.1
+              cache_write_5m: 0.125
+              cache_write_1h: 0.2
+              cache_read: 0.01
+              output: 0.5
+            long_prompt:
+              over_prompt_tokens: 100000
+              input: 0.5
+              cache_write_5m: 0.625
+              cache_write_1h: 1.0
+              cache_read: 0.05
+              output: 2.5
+            us_inference_multiplier: 1.1
+    disagreement_directory: ./runs/claude-provider/escalation-disagreements
 
 retrieval:
   backend: local_semantic_index
@@ -1307,5 +1759,14 @@ vlm:
     calls_per_request: 1
     verification_calls_per_request: 1
     call_timeout_seconds: 30.0
-    timeout_seconds: 60.0
-    max_output_tokens: 2048
+    # Static budget: managed startup (vision.startup_timeout_seconds, GPU wait included) +
+    # (calls + verification calls) * call_timeout_seconds + deadline_margin_seconds, and it plus
+    # requirement_planner.cleanup_timeout_seconds must fit generation_pipeline.deadlines.
+    # enhancement_seconds. 180 + 2 * 30 + 30 = 270 <= 300; 300 + 25 <= the stage deadline.
+    timeout_seconds: 300.0
+    deadline_margin_seconds: 30.0
+    max_output_tokens: 8192
+gemini:
+  approved_models:
+    - gemini-3.1-flash-lite-image
+    - gemini-3.1-flash-lite

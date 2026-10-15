@@ -229,7 +229,7 @@ class SdxlBackendConfig:
     weights_variant: str
     artifact_manifest_path: str
     artifact_manifest_sha256: str
-    max_prompt_characters: int = 16_384
+    max_prompt_characters: int
     # R3-A1: the listener's optional negative prompt; None sends no negative prompt.
     negative_prompt: str | None = None
 

@@ -82,19 +82,25 @@ PLACEMENT_WIRE_CODES: tuple[str, ...] = (
     "placement_box_invalid",
     "placement_keep_evidence_missing",
     "placement_count_inconsistent",
-    "placement_count_exceeds_limit",
+    "placement_count_beyond_grammar",
+    "placement_reply_bounds",
     "placement_conflicts_with_negation",
     "placement_size_out_of_bounds",
     "placement_touches_protected",
     "placement_relation_unsatisfied",
     "placement_occlusion_exceeded",
     "placement_scale_implausible",
+    # Decision 282e: an automatic ordinal request whose instance is already visible.
+    "placement_nothing_to_add",
+    # Decision 282b: footprints of two object kinds touch each other or a kept object.
+    "placement_boxes_overlap",
+    # Q4: a further placement call would overrun the planning budget.
+    "placement_deadline_exceeded",
 )
 PLACEMENT_NOT_PERMITTED = "placement_not_permitted"
-# Safety-bound (decision 126): only the anchor host of an on/in relation whose boxes
-# match with IoU >= 0.9 may be partly covered; that covered area still counts toward
-# occlusion. Equal to observation_audit.HOST_MATCH_MIN_IOU at V08.
-ANCHOR_HOST_MIN_IOU = 0.9
+# Decision 126: only the anchor host of an on/in relation whose boxes match with IoU at
+# least the annotation's ``thresholds.anchor_host_min_iou`` may be partly covered; that
+# covered area still counts toward occlusion.
 ANCHOR_RELATIONS = frozenset({"on", "in"})
 # Protocol-bound reason codes of this gate.
 NO_V08_PROPOSAL = "no_v08_proposal"
@@ -222,6 +228,9 @@ class GroundingThresholds(_Strict):
     min_box_area_fraction: StrictFloat
     max_box_area_fraction: StrictFloat
     max_occlusion_fraction: StrictFloat
+    # The anchor-host IoU bound the annotation records; nothing compares it with the profile's
+    # ``placement_planning.host_match_min_iou`` (the annotation's value is used as is).
+    anchor_host_min_iou: StrictFloat
 
     @model_validator(mode="after")
     def bounded(self) -> Self:
@@ -229,6 +238,7 @@ class GroundingThresholds(_Strict):
             self.min_box_area_fraction,
             self.max_box_area_fraction,
             self.max_occlusion_fraction,
+            self.anchor_host_min_iou,
         )
         if not all(math.isfinite(item) for item in values):
             raise ValueError("grounding thresholds are finite")
@@ -236,6 +246,8 @@ class GroundingThresholds(_Strict):
             raise ValueError("grounding box area bounds are invalid")
         if not 0 <= self.max_occlusion_fraction <= 1:
             raise ValueError("grounding occlusion bound is invalid")
+        if not 0 < self.anchor_host_min_iou <= 1:
+            raise ValueError("grounding anchor host IoU bound is invalid")
         return self
 
 
@@ -422,7 +434,7 @@ def assess_proposal(
         annotation.relation in ANCHOR_RELATIONS
         and proposal.relation == annotation.relation
         and host_iou is not None
-        and host_iou >= ANCHOR_HOST_MIN_IOU
+        and host_iou >= thresholds.anchor_host_min_iou
     )
     # Decision 126: at most ONE kept object (the anchor host) may be exempt. When several
     # kept objects match the anchor box, the host is ambiguous and none is exempt.
@@ -431,7 +443,7 @@ def assess_proposal(
             item.object_id
             for item in annotation.kept_objects
             if annotation.anchor_host_box is not None
-            and box_iou(item.box, annotation.anchor_host_box) >= ANCHOR_HOST_MIN_IOU
+            and box_iou(item.box, annotation.anchor_host_box) >= thresholds.anchor_host_min_iou
         ]
         if anchor_matches
         else []
@@ -642,7 +654,6 @@ def parse_visual_review(data: bytes) -> VisualGroundingReview:
 
 __all__ = [
     "ACCEPTED_PLACEMENT_REVISION",
-    "ANCHOR_HOST_MIN_IOU",
     "ANCHOR_RELATIONS",
     "ANNOTATION_MISSING",
     "ANNOTATION_SCHEMA",

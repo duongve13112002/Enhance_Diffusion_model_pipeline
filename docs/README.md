@@ -1,6 +1,6 @@
 # System Design Index
 
-[DINO service](note/N065-dino-service.md): standalone image embeddings, deployment/API, local artifact trust and queue-drain lifecycle. Attempt 1 CPU/source scope; independent review and GPU/evaluation pending.
+[DINO service](note/N065-dino-service.md): standalone image embeddings, deployment/API, local artifact trust and queue-drain lifecycle. Attempt 1 CPU/source scope, merged into the R3 batch branch; GPU/evaluation `not_run`.
 
 Planner decision 106.3 adds the [payload v3 / wire v4 binding contract](../contracts/REQUIREMENT_PLANNER.md) and [prompt V11 guidance](../prompts/vlm/requirement-planner.md). [N044](note/N044-wp13-phase-c-atomic-decomposition.md) distinguishes this CPU/source extension from historical live prompt evaluations. See the [task report](../tasks/R2_PLANNER_BINDING_TASK.md) for validation and affected stale hash scopes.
 
@@ -29,7 +29,9 @@ Release 0.14 specifies the image-correction system and includes the delivered Sp
 | [upstream-integration.md](upstream-integration.md) | Existing generator boundary and callable/CLI interface. |
 | [deployment.md](deployment.md) | R2 WP12-D deployment guide: topology, standalone profiles, keys, TLS modes, GPU sharing, admission/backpressure, scaling and troubleshooting for running every service independently. |
 | [deployment-containers.md](deployment-containers.md) | R2 WP12-C per-service Dockerfiles, example compose file, base-image pins and known capability limits. Build/run itself stays `not_run`. |
+| [generation-pipeline.md](generation-pipeline.md) | Generation job stage machine, terminals, resume, enhancement deadline, Gemini route, Claude verification escalation. |
 | [migration-and-open-decisions.md](migration-and-open-decisions.md) | Changes from earlier handoffs and unresolved choices. |
+| [agent-workflow.md](agent-workflow.md) | Agent team overview: roles, lifecycle, tool map, guard hooks, hard rules. |
 | [sources.md](sources.md) | Inherited primary-source register; not a new API certification. |
 | [note/README.md](note/README.md) | Research-note manager: purpose, usage, evidence and status. |
 

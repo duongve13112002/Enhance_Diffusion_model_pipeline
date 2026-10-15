@@ -24,13 +24,12 @@ from image_correction.editor_contracts import (
 from image_correction.editor_service import (
     EditorBatchObservation,
     EditorManagedService,
-    EditorServiceConfig,
     create_editor_app,
     editor_service_config_from_settings,
     editor_service_from_settings,
 )
 from image_correction.local_editor import EditorBackendRegistry, EditorWorkItem, LocalEditorError
-from tests.config_factories import gguf_package_identity
+from tests.config_factories import gguf_package_identity, make_editor_service_config
 
 
 class TrackingBackend:
@@ -102,7 +101,7 @@ def service(
         return registry
 
     return EditorManagedService(
-        EditorServiceConfig(
+        make_editor_service_config(
             max_image_bytes=1_000_000,
             max_image_pixels=1_000_000,
             max_request_body_bytes=2_000_000,
@@ -174,7 +173,7 @@ def test_qualification_only_authority_is_not_asgi_exposable() -> None:
         return registry
 
     managed = EditorManagedService.for_concurrency_qualification(
-        EditorServiceConfig(
+        make_editor_service_config(
             max_image_bytes=1_000_000,
             max_image_pixels=1_000_000,
             max_request_body_bytes=2_000_000,
@@ -241,7 +240,7 @@ def test_active_timeout_keeps_admission_until_the_batch_really_drains() -> None:
         return registry
 
     managed = EditorManagedService.for_concurrency_qualification(
-        EditorServiceConfig(
+        make_editor_service_config(
             max_image_bytes=1_000_000,
             max_image_pixels=1_000_000,
             max_request_body_bytes=2_000_000,

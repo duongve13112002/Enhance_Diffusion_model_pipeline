@@ -35,7 +35,7 @@ import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Literal, get_args
+from typing import Annotated, Final, Literal, get_args
 
 from pydantic import (
     BaseModel,
@@ -44,6 +44,7 @@ from pydantic import (
     StrictBool,
     StrictFloat,
     StrictInt,
+    StringConstraints,
     field_validator,
     model_validator,
 )
@@ -64,6 +65,7 @@ from image_correction.knowledge_contracts import (
     knowledge_payload_sha256,
 )
 from image_correction.knowledge_index import _FACETS_BY_GATE, KnowledgeCandidateEvidence
+from image_correction.knowledge_text_projection import TextProjection
 from image_correction.knowledge_unicode import is_default_ignorable, letter_script_family
 from image_correction.reference_retrieval import RetrievalRecord, ScoredRetrievalRecord
 from image_correction.references import (
@@ -87,11 +89,15 @@ from image_correction.references import (
 # text-form, normalization, facet and multiplicity ids are part of the threshold digest
 # so that a semantic change invalidates every calibrated threshold.
 AUTO_BUNDLE_REQUEST_VERSION: Literal["auto-bundle-request-v1"] = "auto-bundle-request-v1"
-AUTO_BUNDLE_CONTRACT_VERSION: Literal["auto_reference_bundle_v2"] = "auto_reference_bundle_v2"
-AUTO_THRESHOLD_SET_VERSION: Literal["auto-threshold-set-v2"] = "auto-threshold-set-v2"
-RECORD_TEXT_FORM: Literal["canonical_json_v1"] = "canonical_json_v1"
-QUERY_NORMALIZATION: Literal["nfc-blank-space-drop-ignorable-casefold-v2"] = (
-    "nfc-blank-space-drop-ignorable-casefold-v2"
+# v3 (GEN-PIPELINE PM-1): every entry's rights block carries the licence id, the rights
+# holder and the attribution duties. A v2 peer cannot parse a v3 bundle and the reverse
+# (``extra="forbid"``), so the version names the schema and a mismatch is refused precisely.
+AUTO_BUNDLE_CONTRACT_VERSION: Literal["auto_reference_bundle_v3"] = "auto_reference_bundle_v3"
+AUTO_THRESHOLD_SET_VERSION: Literal["auto-threshold-set-v3"] = "auto-threshold-set-v3"
+# v3 (R3-FIX-282-B P3-c): casefolding keeps the Greek final sigma, so the embedded query
+# is a standard spelling ("χωρίς", not "χωρίσ"); a v2 peer is refused by the literal.
+QUERY_NORMALIZATION: Literal["nfc-blank-space-drop-ignorable-casefold-final-sigma-v3"] = (
+    "nfc-blank-space-drop-ignorable-casefold-final-sigma-v3"
 )
 # Artifact-bound: NFC and casefolding follow the runtime's Unicode data, so its version
 # is bound into the threshold set beside the normalization id.
@@ -119,6 +125,8 @@ _MAX_QUERY_INPUT_CHARACTERS = KNOWLEDGE_AUTO_BUNDLE_MAX_QUERY_CHARACTERS
 _MAX_FACET_VALUE_CHARACTERS = 1_024
 _MAX_REQUEST_KEYWORDS = 256
 _MAX_REASON_CODES = 64
+# Protocol-bound: licence attribution duties one frozen rights policy may carry.
+_MAX_ATTRIBUTION_DUTIES = 32
 # Safety-bound: categories a normalized key can never contain. Unassigned, private-use
 # and surrogate code points have no stable folding, so they are refused, not dropped.
 _REMOVED_CATEGORIES = frozenset({"Cc", "Cf"})
@@ -222,7 +230,7 @@ class AutoSelectionPolicy:
 class AutoThresholdSet(_AutoModel):
     """Every value that changes which candidates a keyword selects."""
 
-    version: Literal["auto-threshold-set-v2"]
+    version: Literal["auto-threshold-set-v3"]
     min_dense_cosine: StrictFloat = Field(ge=-1.0, le=1.0)
     per_keyword_max_references: StrictInt = Field(ge=1, le=16)
     candidate_window: StrictInt = Field(ge=1, le=10_000)
@@ -237,8 +245,8 @@ class AutoThresholdSet(_AutoModel):
     embedding_revision: str = Field(min_length=1, max_length=256)
     dimensions: StrictInt = Field(ge=1, le=65_536)
     embedding_identity: EmbeddingRunIdentity
-    record_text_form: Literal["canonical_json_v1"]
-    query_normalization: Literal["nfc-blank-space-drop-ignorable-casefold-v2"]
+    record_text_form: TextProjection
+    query_normalization: Literal["nfc-blank-space-drop-ignorable-casefold-final-sigma-v3"]
     unicode_version: str = Field(pattern=r"^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$")
     facet_policy: Literal["stated-must-match-unstated-unconstrained-v1"]
     multiplicity_policy: Literal["same-identity-or-top1-v2"]
@@ -303,6 +311,14 @@ class AutoBundleRights(_AutoModel):
     expires_at: datetime | None
     granted_actions: frozenset[RightsAction]
     cloud_retention_allowed: bool | None
+    # GEN-PIPELINE PM-1: the licence terms the policy was frozen with, so a generation job can
+    # record the duties of the references it used from this frozen bundle and never from a
+    # later registry read. Required (no default): a bundle without them fails to parse.
+    license_id: str | None = Field(max_length=512)
+    rights_holder: str | None = Field(max_length=1_024)
+    attribution_duties: tuple[Annotated[str, StringConstraints(max_length=1_024)], ...] = Field(
+        max_length=_MAX_ATTRIBUTION_DUTIES
+    )
 
     @field_validator("expires_at")
     @classmethod
@@ -390,7 +406,7 @@ class AutoProjectionEntry(_AutoModel):
 class AutoReferenceBundleBody(_AutoModel):
     """Every bound field of a bundle; the digest covers exactly this content."""
 
-    contract_version: Literal["auto_reference_bundle_v2"]
+    contract_version: Literal["auto_reference_bundle_v3"]
     owner_principal: RegistryId
     job_id: RegistryId
     ledger_sha256: Sha256Digest
@@ -451,7 +467,10 @@ def normalize_ingress_text(value: str, *, field: Literal["keyword", "facet"]) ->
     ``Cc``, ``Cf`` and Default_Ignorable_Code_Point characters (zero-width characters,
     the combining grapheme joiner, variation selectors) are removed. Then canonical
     caseless folding (NFD, casefold, NFC) and whitespace collapse. Casefolding is
-    locale-independent. The whole pass is applied again and must be a fixpoint.
+    locale-independent; it keeps the Greek final sigma where Unicode's Final_Sigma context
+    holds (``str.lower`` decides it), because the folded query is also the embedded text.
+    Every sigma form still folds to one spelling per position, so matching stays caseless.
+    The whole pass is applied again and must be a fixpoint.
     """
 
     normalized = _normalize_once(value, field)
@@ -751,7 +770,7 @@ def snapshot_asset(record: RetrievalRecord) -> ReferenceAsset:
     """Read the asset the immutable snapshot document joined for this record."""
 
     try:
-        document = loads_bounded(record.searchable_text, max_depth=MAX_STORED_JSON_DEPTH)
+        document = loads_bounded(record.evidence_document, max_depth=MAX_STORED_JSON_DEPTH)
         asset = ReferenceAsset.model_validate(document["asset"])
     except (KeyError, ValueError, TypeError):
         raise AutoBundleError(
@@ -777,7 +796,7 @@ def snapshot_authorization(record: RetrievalRecord) -> SnapshotAuthorization:
     failure = AutoBundleError(409, "evidence_not_current", "Selected evidence is not current.")
     asset = snapshot_asset(record)
     try:
-        document = loads_bounded(record.searchable_text, max_depth=MAX_STORED_JSON_DEPTH)
+        document = loads_bounded(record.evidence_document, max_depth=MAX_STORED_JSON_DEPTH)
         rights_document = document["rights"]
         transfer_document = document["transfer"]
         typed_rights = RightsPolicyPayload(rights_policy=record.rights_policy)
@@ -1107,6 +1126,9 @@ def _entry(accepted: _Accepted, blob: AutoBundleBlob, rank: int) -> AutoBundleEn
                 if policy.decision_for(action) is RightsDecision.GRANTED
             ),
             cloud_retention_allowed=policy.cloud_retention_allowed,
+            license_id=policy.license_id,
+            rights_holder=policy.rights_holder,
+            attribution_duties=policy.attribution_duties,
         ),
         transfer=AutoBundleTransfer(
             policy_id=authorization.transfer_policy_id,
@@ -1190,8 +1212,28 @@ def _normalize_once(value: str, field: Literal["keyword", "facet"]) -> str:
     return _collapse_spaces(_caseless("".join(characters)))
 
 
+_SIGMAS: Final = frozenset("Σσς")
+
+
 def _caseless(text: str) -> str:
-    return unicodedata.normalize("NFC", unicodedata.normalize("NFD", text).casefold())
+    """Casefold ``text``, keeping a final sigma (``ς``) where Final_Sigma holds."""
+
+    decomposed = unicodedata.normalize("NFD", text)
+    if _SIGMAS.isdisjoint(decomposed):
+        return unicodedata.normalize("NFC", decomposed.casefold())
+    # ``str.lower`` applies Final_Sigma to a capital sigma only, so every sigma form is
+    # probed as a capital; casefold alone maps every form to the medial sigma (U+03C3). The only
+    # code point whose lowercase is longer than one character (U+0130) decomposes under
+    # NFD, so the probe stays aligned; a future Unicode version that breaks this is refused.
+    probe = "".join("Σ" if character in _SIGMAS else character for character in decomposed)
+    probe = probe.lower()
+    if len(probe) != len(decomposed):
+        raise RuntimeError("str.lower changed the length of an NFD text; Final_Sigma unproven")
+    folded = "".join(
+        probe[index] if character in _SIGMAS else character.casefold()
+        for index, character in enumerate(decomposed)
+    )
+    return unicodedata.normalize("NFC", folded)
 
 
 def _collapse_spaces(text: str) -> str:
@@ -1224,7 +1266,6 @@ __all__ = [
     "MULTIPLICITY_POLICY",
     "QUERY_NORMALIZATION",
     "QUERY_UNICODE_VERSION",
-    "RECORD_TEXT_FORM",
     "SERVICE_PRINCIPAL_ID",
     "AutoBundleBlob",
     "AutoBundleDrop",

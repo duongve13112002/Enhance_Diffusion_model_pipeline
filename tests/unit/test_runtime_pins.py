@@ -16,6 +16,7 @@ from test_local_editor import backend_config
 import image_correction.editor_smoke as editor_smoke_module
 import image_correction.flux2_smoke as flux2_smoke_module
 import image_correction.local_editor as local_editor_module
+from image_correction import editor_artifacts
 from image_correction.config import WEELLM_REVISION
 from image_correction.editor_concurrency_smoke import SdxlServiceConcurrencyReport
 from image_correction.editor_model_packages import flux2_klein_gguf_descriptor
@@ -40,6 +41,7 @@ from image_correction.runtime_pins import (
     verify_pinned_diffusers,
     verify_vcs_distribution,
 )
+from tests.support.precision import precision_backends
 
 _V040_TAG_COMMIT = "d035dcd7cc7c88e0a154609b62887d50bba9fdc2"
 _LATER_MAIN_COMMIT = "4295ee3ec58efa6577bc459e9b84ca3f63aa9a96"
@@ -276,7 +278,14 @@ class _SdxlLoadFixture:
             SimpleNamespace(import_module=lambda name: {"diffusers": self.diffusers}[name]),
         )
         monkeypatch.setattr(local_editor_module, "verify_pinned_diffusers", verify)
-        torch = SimpleNamespace(float16="float16-dtype")
+        # Labelled double: snapshot manifest binding is covered in test_r3_precision.
+        monkeypatch.setattr(
+            editor_artifacts,
+            "verify_sdxl_inpaint_snapshot",
+            lambda _paths, *, snapshot_path, **_kwargs: snapshot_path,
+        )
+        # Labelled Torch global-state double: the loader requires an owned precision surface.
+        torch = SimpleNamespace(backends=precision_backends(), float16="float16-dtype")
         return SdxlDiffusersBackend(
             backend_config(root),
             torch_loader=lambda: torch,  # type: ignore[arg-type,return-value]

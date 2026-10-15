@@ -46,6 +46,7 @@ from image_correction.config import (
     VLM_DIAGNOSTIC_STAGES,
     VlmDiagnosticSettings,
 )
+from image_correction.count_observation import application_change
 from image_correction.gemini_call_ledger import (
     GeminiBudgetExhaustedError,
     GeminiCallLedger,
@@ -62,9 +63,13 @@ from image_correction.observation_audit import (
     render_observation_prompt,
 )
 from image_correction.observation_verify import (
-    OBSERVATION_VERIFY_REVISION,
+    COUNT_SYSTEM_TEXT,
+    SOURCE_COUNT_SYSTEM_TEXT,
     VERIFY_SYSTEM_TEXT,
+    asks_count,
+    asks_source,
     assemble_verification_payload,
+    edit_revision,
     render_verification_user_text,
     verification_schema,
 )
@@ -1243,6 +1248,27 @@ class GeminiDiagnosticStageClient:
         result = await self._dispatch(request, case_id, api_key, projected, reservation, validator)
         return self._record(request, result)
 
+    async def _claim_rate_limit_retry(
+        self,
+        failure: tuple[DiagnosticOutcome, str] | None,
+        reservation: GeminiCallReservation,
+    ) -> bool:
+        """Claim one more counted attempt after a recorded 429, if the budget allows it."""
+
+        if failure is None or failure[0] is not DiagnosticOutcome.RATE_LIMITED:
+            return False
+        limit = self._settings.max_attempts_per_call
+        try:
+            if await self._ledger.attempts_used(reservation) >= limit:
+                return False
+            if not await self._ledger.mark_retryable_failure(reservation, "rate_limited"):
+                return False
+            return await self._ledger.claim_transport_attempt(reservation, max_attempts=limit)
+        except GeminiBudgetExhaustedError:
+            return False
+        except GeminiCallLedgerError as error:
+            raise VlmDiagnosticError("the diagnostic call ledger failed closed") from error
+
     async def _dispatch(
         self,
         request: VlmStageRequest,
@@ -1264,58 +1290,65 @@ class GeminiDiagnosticStageClient:
         # The reserved slot is spent either way (conservative accounting).
         dispatched = False
         started = time.monotonic()
-        try:
-            contents = gemini_contents(request)
-            config = types.GenerateContentConfig(
-                system_instruction=request.system_text,
-                response_mime_type=("application/json" if projected is not None else None),
-                response_json_schema=None if projected is None else projected.schema,
-                temperature=settings.sampling_temperature,
-                max_output_tokens=settings.max_output_tokens,
-                thinking_config=types.ThinkingConfig(
-                    thinking_level=types.ThinkingLevel[settings.thinking_level.upper()],
-                    include_thoughts=False,
-                ),
-                automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
-                http_options=http_options,
-            )
-            client = self._client_factory(api_key=api_key, http_options=http_options)
-            dispatched = True
-            response = await asyncio.wait_for(
-                client.aio.models.generate_content(
-                    model=settings.model, contents=contents, config=config
-                ),
-                timeout=timeout,
-            )
-            ledger_state = "completed"
-        except (TimeoutError, TimeoutException):
-            failure = (DiagnosticOutcome.TIMEOUT, "deadline_exceeded")
-            ledger_state = "timed_out"
-        except (genai_errors.APIError, nextgen_errors.APIError) as error:
-            status = _api_status(error)
-            _LOGGER.warning("vlm_diagnostic_http_failure http_status=%s", status)
-            provider_error = provider_error_evidence(error, api_key)
-            if status == 429:
-                failure = (DiagnosticOutcome.RATE_LIMITED, "http_429")
-            elif status in {408, 504}:
-                failure = (DiagnosticOutcome.TIMEOUT, f"http_{status}")
-            else:
-                failure = (DiagnosticOutcome.PROVIDER_FAILURE, f"http_{status}")
-        except NetworkError:
-            failure = (DiagnosticOutcome.PROVIDER_FAILURE, "network")
-        except asyncio.CancelledError:
-            with suppress(GeminiCallLedgerError):
-                await self._ledger.settle(reservation, "cancelled")
-            raise
-        except Exception:
-            _LOGGER.warning("vlm_diagnostic_local_failure")
-            failure = (
-                DiagnosticOutcome.PROVIDER_FAILURE,
-                "local_transport_error" if dispatched else "local_request_error",
-            )
-        finally:
-            if client is not None:
-                await _close_client(client)
+        while True:
+            try:
+                contents = gemini_contents(request)
+                config = types.GenerateContentConfig(
+                    system_instruction=request.system_text,
+                    response_mime_type=("application/json" if projected is not None else None),
+                    response_json_schema=None if projected is None else projected.schema,
+                    temperature=settings.sampling_temperature,
+                    max_output_tokens=settings.max_output_tokens,
+                    thinking_config=types.ThinkingConfig(
+                        thinking_level=types.ThinkingLevel[settings.thinking_level.upper()],
+                        include_thoughts=False,
+                    ),
+                    automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
+                    http_options=http_options,
+                )
+                client = self._client_factory(api_key=api_key, http_options=http_options)
+                dispatched = True
+                response = await asyncio.wait_for(
+                    client.aio.models.generate_content(
+                        model=settings.model, contents=contents, config=config
+                    ),
+                    timeout=timeout,
+                )
+                ledger_state = "completed"
+            except (TimeoutError, TimeoutException):
+                failure = (DiagnosticOutcome.TIMEOUT, "deadline_exceeded")
+                ledger_state = "timed_out"
+            except (genai_errors.APIError, nextgen_errors.APIError) as error:
+                status = _api_status(error)
+                _LOGGER.warning("vlm_diagnostic_http_failure http_status=%s", status)
+                provider_error = provider_error_evidence(error, api_key)
+                if status == 429:
+                    failure = (DiagnosticOutcome.RATE_LIMITED, "http_429")
+                elif status in {408, 504}:
+                    failure = (DiagnosticOutcome.TIMEOUT, f"http_{status}")
+                else:
+                    failure = (DiagnosticOutcome.PROVIDER_FAILURE, f"http_{status}")
+            except NetworkError:
+                failure = (DiagnosticOutcome.PROVIDER_FAILURE, "network")
+            except asyncio.CancelledError:
+                with suppress(GeminiCallLedgerError):
+                    await self._ledger.settle(reservation, "cancelled")
+                raise
+            except Exception:
+                _LOGGER.warning("vlm_diagnostic_local_failure")
+                failure = (
+                    DiagnosticOutcome.PROVIDER_FAILURE,
+                    "local_transport_error" if dispatched else "local_request_error",
+                )
+            finally:
+                if client is not None:
+                    await _close_client(client)
+            if not await self._claim_rate_limit_retry(failure, reservation):
+                break
+            # A recorded 429 is the only retry-safe outcome; the next dispatch is a fresh,
+            # separately claimed paid attempt (decision 319(7)).
+            response, failure, provider_error = None, None, None
+            ledger_state, client = "failed", None
         latency = time.monotonic() - started
         try:
             await self._ledger.settle(reservation, ledger_state)
@@ -1660,10 +1693,30 @@ def verification_stage(
         raise ValueError("verification images must be labelled SOURCE and CANDIDATE")
     requirements = verification_requirements(ledger)
     kinds = {item.id: item.kind for item in ledger.requirements}
-    goals = tuple(preservation_goals)
-    schema = verification_schema(
-        tuple((text, True, kinds[identifier]) for identifier, text in requirements), goals
+    entity_texts = {
+        item.id: item.text for item in ledger.requirements if item.kind is RequirementKind.ENTITY
+    }
+    # A COUNT item is bound by id to the ENTITY items it depends on (I3), never by its text,
+    # and also reads the SOURCE count when its text names a change against SOURCE (302c).
+    count_entities = {
+        item.id: tuple(entity_texts[target] for target in item.depends_on)
+        for item in ledger.requirements
+        if item.kind is RequirementKind.COUNT
+        and item.depends_on
+        and all(target in entity_texts for target in item.depends_on)
+    }
+    count_sources = frozenset(
+        item.id
+        for item in ledger.requirements
+        if item.id in count_entities
+        and application_change(item.text, count_entities[item.id]) is not None
     )
+    goals = tuple(preservation_goals)
+    rows = tuple((text, True, kinds[identifier]) for identifier, text in requirements)
+    sources = frozenset(
+        index for index, (identifier, _) in enumerate(requirements) if identifier in count_sources
+    )
+    schema = verification_schema(rows, goals, sources=sources)
     manifest = [
         {
             "order": order,
@@ -1677,17 +1730,20 @@ def verification_stage(
     ]
     user_text = render_verification_user_text(
         original_prompt=original_prompt,
-        requirements=tuple((text, True, kinds[identifier]) for identifier, text in requirements),
+        requirements=rows,
         preservation_goals=goals,
         change_scope=dict(change_scope),
         image_manifest=manifest,
         schema=schema,
+        sources=sources,
     )
     request = VlmStageRequest.build(
         stage_role="verification",
         stage_name="verify",
-        prompt_revision=OBSERVATION_VERIFY_REVISION,
-        system_text=VERIFY_SYSTEM_TEXT,
+        prompt_revision=edit_revision(rows, structural=False, sources=sources),
+        system_text=VERIFY_SYSTEM_TEXT
+        + ("\n\n" + COUNT_SYSTEM_TEXT if asks_count(rows, sources) else "")
+        + ("\n\n" + SOURCE_COUNT_SYSTEM_TEXT if asks_source(rows, sources) else ""),
         user_text=user_text,
         images=(source, candidate),
         response_schema=schema,
@@ -1712,6 +1768,8 @@ def verification_stage(
                 for identifier, text in requirements
             ),
             preservation_goals=tuple((identifier, text, True) for identifier, text in preservation),
+            count_entities=count_entities,
+            count_sources=count_sources,
         )
         return VerificationPayload.validate_payload(assembled, context=context)
 

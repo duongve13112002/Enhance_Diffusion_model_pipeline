@@ -43,9 +43,13 @@ from hypothesis import strategies as st
 from pydantic import ValidationError
 
 from image_correction.generation_planning import (
+    MAX_EVIDENCE_ATTEMPTS,
+    MAX_EVIDENCE_DIAGNOSTICS,
     GenerationPlanningError,
+    generation_prompt_envelope,
     is_trusted_generation_ledger,
     plan_generation_prompt,
+    planner_evidence,
 )
 from image_correction.production_prompt_formats import build_verified_prompt_envelope
 from image_correction.prompts import PromptEnvelope, PromptFormat, PromptRole, build_prompt_envelope
@@ -53,9 +57,12 @@ from image_correction.qwen_client import AsyncQwenClient, OwnedRawResponse
 from image_correction.qwen_requirement_provider import QwenRequirementPlannerProvider
 from image_correction.requirement_ledger import (
     CoverageVerdict,
+    LedgerDiagnostic,
     LedgerStatus,
+    PlannerAttemptEvidence,
     PlannerAttemptKind,
     PlannerAttemptOutcome,
+    PlannerQwenFailureCode,
 )
 from image_correction.requirement_planner import (
     PLANNER_SOURCE_IMAGE_MISSING_CODE,
@@ -72,6 +79,7 @@ from image_correction.requirement_planner import (
     RequirementPlanningResult,
     render_requirement_planner_prompt,
 )
+from tests.config_factories import make_requirement_planner_service
 from tests.unit.claude_fixtures import FakeClient as ClaudeFakeClient
 from tests.unit.claude_fixtures import client as claude_client
 from tests.unit.claude_fixtures import message as claude_message
@@ -129,7 +137,7 @@ def make_service(
     max_concurrency: int = 2,
     max_queue_size: int = 8,
 ) -> RequirementPlannerService:
-    return RequirementPlannerService(
+    return make_requirement_planner_service(
         qwen=qwen,
         fallback=fallback,
         fallback_enabled=fallback is not None,
@@ -139,6 +147,8 @@ def make_service(
         max_atomic_excerpt_units=4,
         min_blocking_uncovered_run_units=1,
         max_uncovered_unit_fraction=0.34,
+        primary_repair_attempts=0,
+        max_attempts=4,
     )
 
 
@@ -335,6 +345,43 @@ def test_plan_generation_prompt_makes_one_service_call(monkeypatch: pytest.Monke
         ledger.status = LedgerStatus.NEEDS_REVIEW  # type: ignore[misc]
 
 
+TAGS = "entity:fox, attribute:red"
+
+
+@pytest.mark.parametrize("raw", [TAGS, "fox, red, snow", '{"subject": "a red fox"}'])
+def test_a_structured_style_prompt_goes_through_the_planner_for_generation(raw: str) -> None:
+    """Decision 247 (R-244): no planner-less shortcut, so the ledger names a planner identity
+    and the job can pass. The same prompt takes the code-owned parser in correction."""
+
+    provider = EchoProvider()
+    ledger = run(
+        plan_generation_prompt(
+            make_service(provider), request_id="gen-1", original_prompt=raw, allow_cloud=False
+        )
+    )
+    assert len(provider.calls) >= 1 and provider.original_texts[0] == raw
+    assert ledger.planner_attempts, "a structured shortcut ledger records no model attempt"
+    assert ledger.planner_attempts[0].provider_id == provider.descriptor.provider_id
+    assert ledger.original_prompt_sha256 == hashlib.sha256(raw.encode()).hexdigest()
+    # Correction still binds typed tags without a model call (nothing changed for it).
+    shortcut = EchoProvider()
+    result = run(make_service(shortcut).plan(text_only_invocation(raw)))
+    if raw == TAGS:
+        assert shortcut.calls == [] and result.ledger.planner_attempts == ()
+
+
+def test_the_generation_envelope_has_the_identity_of_the_routed_one_but_no_declared_format() -> (
+    None
+):
+    routed = build_verified_prompt_envelope(
+        request_id="gen-1", role=PromptRole.ORIGINAL, raw_content=TAGS, evidence=None
+    )
+    declared = generation_prompt_envelope("gen-1", PromptRole.ORIGINAL, TAGS)
+    assert routed.declared_format is PromptFormat.TAGS
+    assert declared.declared_format is PromptFormat.NATURAL_LANGUAGE
+    assert (declared.prompt_id, declared.sha256) == (routed.prompt_id, routed.sha256)
+
+
 def test_plan_generation_prompt_argument_contracts() -> None:
     service = make_service(EchoProvider())
     good: dict[str, Any] = {"request_id": "gen-1", "original_prompt": PROSE, "allow_cloud": False}
@@ -382,12 +429,15 @@ def test_plan_generation_prompt_rejects_unbound_ledger() -> None:
             return await super().plan(other)
 
     for mode in ("other_id", "other_text", "enhanced_identity"):
-        service = Substituting(
+        service = make_requirement_planner_service(
+            Substituting,
             qwen=EchoProvider(),
             max_atomic_excerpt_units=4,
             min_blocking_uncovered_run_units=1,
             max_uncovered_unit_fraction=0.34,
             include_source_image=False,
+            primary_repair_attempts=0,
+            max_attempts=4,
         )
         service.mode = mode
         with pytest.raises(GenerationPlanningError):
@@ -396,6 +446,96 @@ def test_plan_generation_prompt_rejects_unbound_ledger() -> None:
                     service, request_id="gen-1", original_prompt=PROSE, allow_cloud=False
                 )
             )
+
+
+def test_planner_evidence_records_outcomes_and_codes_but_no_text() -> None:
+    """R3-PLANNER-DIAG: an untrusted ledger must say why, without retaining prompt or reply text."""
+
+    secret = "private prompt words"
+    ledger = run(
+        plan_generation_prompt(
+            make_service(EchoProvider()),
+            request_id="gen-1",
+            original_prompt=PROSE,
+            allow_cloud=False,
+        )
+    )
+    digest = "a" * 64
+    attempts = (
+        PlannerAttemptEvidence(
+            provider_id="qwen",
+            model_id="planner",
+            attempt=PlannerAttemptKind.NORMAL,
+            outcome=PlannerAttemptOutcome.INCOMPLETE_COVERAGE,
+            response_sha256=digest,
+            unmatched_excerpt_count=1,
+            uncovered_word_segment_count=2,
+        ),
+        PlannerAttemptEvidence(
+            provider_id="qwen",
+            model_id="planner",
+            attempt=PlannerAttemptKind.REPAIR,
+            outcome=PlannerAttemptOutcome.RESPONSE_FAILURE,
+            qwen_failure_code=PlannerQwenFailureCode.TRUNCATED_RESPONSE,
+        ),
+    )
+    diagnostics = (
+        LedgerDiagnostic(code="planner_segment_not_atomic", message=secret),
+        LedgerDiagnostic(code="trusted_ledger_incomplete", message=secret),
+    )
+    untrusted = ledger.model_copy(
+        update={
+            "status": LedgerStatus.NEEDS_REVIEW,
+            "coverage_verdict": CoverageVerdict.NEEDS_REVIEW,
+            "planner_attempts": attempts,
+            "diagnostics": diagnostics,
+        }
+    )
+    evidence = planner_evidence(untrusted)
+    assert evidence["trusted"] is False
+    assert evidence["ledger_status"] == "needs_review"
+    assert evidence["coverage_verdict"] == "needs_review"
+    assert evidence["diagnostic_codes"] == [
+        "planner_segment_not_atomic",
+        "trusted_ledger_incomplete",
+    ]
+    first, second = evidence["attempts"]
+    assert (first["attempt"], first["outcome"]) == ("normal", "incomplete_coverage")
+    assert first["response_sha256"] == digest
+    assert (first["unmatched_excerpt_count"], first["uncovered_word_segment_count"]) == (1, 2)
+    assert "qwen_failure_code" not in first
+    assert (second["attempt"], second["outcome"]) == ("repair", "response_failure")
+    assert second["qwen_failure_code"] == "truncated_response"
+    assert evidence["requirement_count"] == len(untrusted.requirements)
+    dumped = json.dumps(evidence)
+    assert secret not in dumped and PROSE not in dumped
+
+
+def test_planner_evidence_is_bounded() -> None:
+    ledger = run(
+        plan_generation_prompt(
+            make_service(EchoProvider()),
+            request_id="gen-1",
+            original_prompt=PROSE,
+            allow_cloud=False,
+        )
+    )
+    attempt = PlannerAttemptEvidence(
+        provider_id="qwen",
+        model_id="planner",
+        attempt=PlannerAttemptKind.NORMAL,
+        outcome=PlannerAttemptOutcome.PROVIDER_FAILURE,
+    )
+    diagnostic = LedgerDiagnostic(code="trusted_ledger_incomplete", message="x")
+    many = ledger.model_copy(
+        update={
+            "planner_attempts": (attempt,) * (MAX_EVIDENCE_ATTEMPTS + 5),
+            "diagnostics": (diagnostic,) * (MAX_EVIDENCE_DIAGNOSTICS + 5),
+        }
+    )
+    evidence = planner_evidence(many)
+    assert len(evidence["attempts"]) == MAX_EVIDENCE_ATTEMPTS
+    assert len(evidence["diagnostic_codes"]) == MAX_EVIDENCE_DIAGNOSTICS
 
 
 def test_crlf_prompt_bytes_are_bound_unchanged() -> None:

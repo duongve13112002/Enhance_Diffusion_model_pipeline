@@ -20,7 +20,9 @@ import hypothesis.configuration
 import pytest
 from hypothesis import settings
 
+from image_correction.language_tables import configure_language_data_root
 from tests.fixture_cleanup import OwnedFixtureDirectory
+from tests.support.precision import rebind_loaded_module_attributes
 
 # Property-based tests (user decision 130). Hypothesis storage stays under the
 # project-local `.tmp`. The default `ci` profile is derandomized and keeps no example
@@ -38,6 +40,8 @@ settings.load_profile("ci")
 @pytest.hookimpl(tryfirst=True)
 def pytest_configure(config: pytest.Config) -> None:
     """Refuse delayed traceback timers before any test protocol can arm one."""
+    # Test modules read the language data while they are collected.
+    configure_language_data_root(Path(__file__).resolve().parents[1])
     # Safety boundary: delayed faulthandler timers crash Windows CPython 3.12.10.
     # Keep synchronous -X faulthandler enabled; bound waits inside the tests.
     if float(config.getini("faulthandler_timeout") or 0.0) > 0:
@@ -45,6 +49,17 @@ def pytest_configure(config: pytest.Config) -> None:
             "faulthandler_timeout must be <= 0: delayed traceback timers are unsafe; "
             "use -X faulthandler and tests' own timeouts"
         )
+
+
+@pytest.fixture(autouse=True)
+def language_data_root_is_the_repository() -> None:
+    """Every test reads the committed language data of this checkout (R-255).
+
+    A test that loads a configuration from a temporary project root with its own language
+    files repoints the process root; the next test starts from the repository again.
+    """
+
+    configure_language_data_root(Path(__file__).resolve().parents[1])
 
 
 @pytest.fixture(autouse=True)
@@ -60,23 +75,31 @@ def labelled_precision_unit_ownership(
         "test_flux2_editor.py",
         "test_qwen21_editor.py",
         "test_qwen21_qualification.py",
+        "test_qwen_condition_size.py",
         "test_image_generation.py",
         "test_image_generation_fix_round.py",
         "test_flux2_multireference.py",
         "test_flux2_generation.py",
         "test_flux2_generation_a2.py",
+        "test_flux_global_listener_admission.py",
+        "test_flux2_global_edit_listener_exercise.py",
         "test_reference_generation.py",
         "test_images_edit_transport.py",
         "test_editor_safetensors.py",
         "test_editor_smoke.py",
+        "test_runtime_pins.py",
+        "test_weellm_runtime_pin.py",
         "test_sam3_adapter.py",
+        "test_sam3_worker.py",
         "test_qwen_embedding_backend.py",
         "test_embedding_gemma2_backend.py",
+        "test_editor_step_telemetry.py",
+        "test_r3a1_prompt_settings.py",
+        "test_editor_smoke_validation.py",
     }
     if request.path.name not in selected:
         yield
         return
-    import sys
 
     import image_correction.resources as resources
 
@@ -126,14 +149,13 @@ def labelled_precision_unit_ownership(
             resources.initialize_owned_torch_precision((selected,), "cli", torch=torch)
         return original_require(torch, policy)
 
-    for module in list(sys.modules.values()):
-        if module is not None and getattr(module, "torch_tf32_scope", None) is original:
-            monkeypatch.setattr(module, "torch_tf32_scope", owned_scope)
-        if (
-            module is not None
-            and getattr(module, "require_owned_torch_precision", None) is original_require
-        ):
-            monkeypatch.setattr(module, "require_owned_torch_precision", owned_require)
+    rebind_loaded_module_attributes(
+        monkeypatch,
+        {
+            "torch_tf32_scope": (original, owned_scope),
+            "require_owned_torch_precision": (original_require, owned_require),
+        },
+    )
     yield
 
 
@@ -332,6 +354,41 @@ def _remove_project_tmp(path: Path) -> None:
         shutil.rmtree(path)
 
 
+# Filesystem functions that directory ownership checks and `shutil.rmtree` call (POSIX
+# rmtree opens directories with `dir_fd`). Captured at import so fixture teardown never
+# runs through a double a test installed on the shared `os` module.
+_TEARDOWN_OS_FUNCTIONS = {
+    name: getattr(os, name)
+    for name in (
+        "open",
+        "close",
+        "scandir",
+        "stat",
+        "lstat",
+        "fstat",
+        "rmdir",
+        "unlink",
+        "replace",
+        "rename",
+        "chmod",
+    )
+}
+
+
+@contextlib.contextmanager
+def _real_os_functions() -> Generator[None, None, None]:
+    """Run teardown with the real `os` functions, then restore whatever the test set."""
+
+    active = {name: getattr(os, name) for name in _TEARDOWN_OS_FUNCTIONS}
+    for name, function in _TEARDOWN_OS_FUNCTIONS.items():
+        setattr(os, name, function)
+    try:
+        yield
+    finally:
+        for name, function in active.items():
+            setattr(os, name, function)
+
+
 @contextlib.contextmanager
 def _project_tmp_scope(project_root: Path, node_id: str) -> Generator[Path, None, None]:
     """Own one per-test scratch directory and remove it when the scope ends."""
@@ -341,23 +398,29 @@ def _project_tmp_scope(project_root: Path, node_id: str) -> Generator[Path, None
     try:
         yield owned.directory
     finally:
-        owned.cleanup()
-        if owned.directory.exists():
-            # Strict teardown: OwnedFixtureDirectory reports failures as warnings, so a
-            # leaked handle would otherwise pass silently. Retry once only while the tree
-            # and its ancestors keep their recorded identity, so the OS refusal (WinError
-            # 32 for an open handle) fails the test; a replaced tree is never removed here.
-            owned_now = os.path.samestat(
-                owned.identity, os.stat(owned.directory, follow_symlinks=False)
-            ) and all(
-                os.path.samestat(expected, os.stat(path, follow_symlinks=False))
-                for path, expected in owned.ancestors
-            )
-            if not owned_now:
-                raise RuntimeError(
-                    f"Fixture directory lost its recorded ownership: {owned.directory}"
-                )
-            _remove_project_tmp(owned.directory)
+        with _real_os_functions():
+            _cleanup_owned_tmp(owned)
+
+
+def _cleanup_owned_tmp(owned: OwnedFixtureDirectory) -> None:
+    """Remove one owned fixture directory with strict ownership checks."""
+
+    owned.cleanup()
+    if not owned.directory.exists():
+        return
+    # Strict teardown: OwnedFixtureDirectory reports failures as warnings, so a leaked
+    # handle would otherwise pass silently. Retry once only while the tree and its
+    # ancestors keep their recorded identity, so the OS refusal (WinError 32 for an open
+    # handle) fails the test; a replaced tree is never removed here.
+    owned_now = os.path.samestat(
+        owned.identity, os.stat(owned.directory, follow_symlinks=False)
+    ) and all(
+        os.path.samestat(expected, os.stat(path, follow_symlinks=False))
+        for path, expected in owned.ancestors
+    )
+    if not owned_now:
+        raise RuntimeError(f"Fixture directory lost its recorded ownership: {owned.directory}")
+    _remove_project_tmp(owned.directory)
 
 
 @pytest.fixture

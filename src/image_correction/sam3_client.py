@@ -66,11 +66,12 @@ class Sam3ExternalClientConfig:
 
     base_url: str
     authorization_value: str | None
-    timeout_seconds: float = 120.0
-    max_image_bytes: int = 16_777_216
-    max_image_pixels: int = 16_777_216
-    max_request_body_bytes: int = 33_554_432
-    max_response_bytes: int = 134_217_728
+    timeout_seconds: float
+    max_image_bytes: int
+    max_image_pixels: int
+    max_request_body_bytes: int
+    max_response_bytes: int
+    # Safety-bound: plain HTTP is allowed only on loopback and only when the caller says so.
     allow_loopback_http: bool = False
     # Resolved, preflighted CA bundle (``segmentation.tls_ca_bundle_file``); None keeps
     # the default trust store.
@@ -269,6 +270,8 @@ def validate_sam_response(response: SamResponse, request: SamRequest) -> None:
 
     if response.request_id != request.request_id or response.image_id != request.image_id:
         raise Sam3ClientError("invalid_response", "SAM 3 response identity does not match request.")
+    if response.schema_version != request.schema_version:
+        raise Sam3ClientError("invalid_response", "SAM 3 response contract does not match request.")
     query_ids = tuple(query.query_id for query in request.queries)
     result_ids = tuple(result.query_id for result in response.results)
     if result_ids != query_ids:

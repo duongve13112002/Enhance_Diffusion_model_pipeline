@@ -63,11 +63,11 @@ from image_correction.prompts import PromptFormat, PromptRole, build_prompt_enve
 from image_correction.qwen_client import LocalImageAttachment
 from image_correction.requirement_planner import (
     PlannerImage,
-    RequirementPlannerService,
     RequirementPlanningInvocation,
 )
 from image_correction.requirement_runtime import RequirementAuditRuntime
 from image_correction.vlm_prompts import ImageManifestEntry
+from tests.config_factories import make_requirement_planner_service
 from tests.sqlite_support import TEST_SQLITE_POLICY
 
 
@@ -178,9 +178,10 @@ def candidate_settings() -> CandidateCoordinatorSettings:
         max_editor_logical_calls=1,
         max_safe_transport_attempts=3,
         retry_ambiguous_outcomes=False,
-        max_edit_rounds=1,
         gpu_ids=(0,),
         max_gpu_workers=1,
+        placement_fallback="primary_only",
+        relative_count_method="unverified",
     )
 
 
@@ -203,6 +204,7 @@ def runtime_settings() -> CorrectionRuntimeSettings:
         allow_pose_change=False,
         allow_layout_change=False,
         allow_global_edit=False,
+        allow_partial_result=False,
         preservation_mode="semantic",
         allow_approved_placement=False,
         require_same_size=True,
@@ -231,14 +233,17 @@ def composed_runtime(
     *,
     auditor: ScriptedAuditor | None = None,
     allow_cloud: bool = False,
+    allow_partial_result: bool = False,
 ) -> DurableCorrectionRuntime:
     store = durable_store(project_tmp)
-    planner = RequirementPlannerService(
+    planner = make_requirement_planner_service(
         min_blocking_uncovered_run_units=1,
         max_uncovered_unit_fraction=0.34,
         include_source_image=False,
         max_atomic_excerpt_units=4,
         qwen=UnusedQwenProvider(),
+        primary_repair_attempts=0,
+        max_attempts=4,
     )
     active_auditor = auditor or ScriptedAuditor(mode="edit")
     requirement_runtime = RequirementAuditRuntime(
@@ -246,7 +251,11 @@ def composed_runtime(
         planner=planner,
         auditor=active_auditor,  # type: ignore[arg-type]
         gemini_call_ledger=GeminiCallLedger(
-            project_tmp.parents[2], project_tmp / "gemini.sqlite3", sqlite_policy=TEST_SQLITE_POLICY
+            project_tmp.parents[2],
+            project_tmp / "gemini.sqlite3",
+            sqlite_policy=TEST_SQLITE_POLICY,
+            image_edit_limit=5,
+            planner_limit=6,
         ),
     )
 
@@ -274,7 +283,9 @@ def composed_runtime(
         store=store,
         requirement_runtime=requirement_runtime,
         candidates=candidates,
-        settings=replace(runtime_settings(), allow_cloud=allow_cloud),
+        settings=replace(
+            runtime_settings(), allow_cloud=allow_cloud, allow_partial_result=allow_partial_result
+        ),
     )
 
 
@@ -1023,6 +1034,9 @@ def test_configuration_factories_consume_non_default_operational_values(
     payload["correction"]["technical_verification"]["sdxl-images-edit"][
         "pixel_change_threshold"
     ] = 7
+    # Decision 282c: a non-default fallback list extends the bound route chain.
+    payload["correction"]["candidate_policy"]["fallback_service_ids"] = ("sdxl-images-edit",)
+    payload["execution"]["max_edit_rounds"] = 1
     resolved = resolve_runtime_settings(RuntimeSettings.model_validate(payload), root)
 
     job_store = correction_store_from_runtime(resolved)
@@ -1041,7 +1055,7 @@ def test_configuration_factories_consume_non_default_operational_values(
             execute=unused,  # type: ignore[arg-type]
             cancel_and_cleanup=lambda _job_id: None,
         )
-        for service_id in resolved.settings.correction.candidate_policy.ordered_service_ids
+        for service_id in resolved.settings.correction.candidate_policy.route_chain
     }
     routes = candidate_routes_from_runtime(resolved, callbacks)
 
@@ -1053,12 +1067,13 @@ def test_configuration_factories_consume_non_default_operational_values(
     assert runtime.job_timeout_seconds == 4600.0
     assert api.request_timeout_seconds == 111.0
     assert runtime.reference_timeout_seconds == 77.0
-    assert candidate.max_edit_rounds == resolved.settings.execution.max_edit_rounds
+    assert runtime.max_edit_rounds == 1
     assert candidate.gpu_ids == resolved.settings.execution.gpu_ids
     assert profiles["sdxl-images-edit"].pixel_change_threshold == 7
-    assert [route.service_id for route in routes] == list(
-        resolved.settings.correction.candidate_policy.ordered_service_ids
-    )
+    assert [route.service_id for route in routes] == [
+        "flux2-klein-images-edit",
+        "sdxl-images-edit",
+    ]
     assert (
         routes[-1].resource_domain
         == resolved.settings.editor.services["sdxl-images-edit"].resource_domain
@@ -1078,7 +1093,11 @@ def test_configuration_factories_consume_non_default_operational_values(
         ({"reference_timeout_seconds": 10.0}, "fit job timeout"),
         ({"max_request_bytes": 0}, "request byte bound"),
         ({"max_source_image_pixels": 0}, "source-image pixel bound"),
-        ({"max_planner_logical_calls": 2}, "one fallback planner"),
+        (
+            {"max_planner_logical_calls": 2},
+            "fallback planner logical-call count 2 is not supported",
+        ),
+        ({"max_planner_logical_calls": 0}, "positive integer"),
         ({"max_edit_rounds": 0}, "edit-round limit"),
         ({"max_extra_vlm_calls": -1}, "extra-VLM-call limit"),
         ({"allow_cloud": 1}, "must be a boolean"),
@@ -1097,8 +1116,8 @@ def test_runtime_settings_reject_invalid_operational_overrides(
 @pytest.mark.parametrize(
     ("policy_override", "message"),
     [
-        ({"max_edit_rounds": 2}, "edit rounds"),
-        ({"max_extra_vlm_calls": 2}, "VLM calls"),
+        ({"max_edit_rounds": 2}, r"edit rounds .*: 2 requested, deployment allows [0-9]+"),
+        ({"max_extra_vlm_calls": 2}, r"VLM calls .*: 2 requested, deployment allows [0-9]+"),
         ({"allow_cloud": True}, "cloud permission"),
         ({"allow_pose_change": True}, "pose permission"),
         ({"allow_layout_change": True}, "layout permission"),

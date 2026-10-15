@@ -1,0 +1,22 @@
+# R3-GPU-PREFLIGHT (decision 337(2); R-254, R-255): preflight profile for the r3_e2e_count_sets run.
+# Field documentation: configs/preflight/sam_count_dump.example.yaml. Copy and edit per run; the
+# entry point refuses a profile whose runtime_profiles, outputs or gpu_ids differ from its run.
+#   python scripts/gpu_preflight.py --project-root . --run r3_e2e_count_sets --profile configs/preflight/r3_e2e_count_sets.example.yaml
+schema: gpu-preflight-profile/1
+enabled: true
+run_kind: r3_e2e_count_sets
+runtime_profiles:
+  - configs/evaluation/r3-gen-8gb.example.yaml
+artifact_groups:
+  - editor_local
+artifact_check: full
+outputs:
+  - runs/count-verifier/count-verifier-r3/images
+required_credentials: []
+gpu:
+  gpu_ids: [0]
+  lease_directory: .tmp/gpu-leases
+  nvidia_smi: required
+  nvidia_smi_timeout_seconds: 10.0
+  max_used_memory_mib: 1024
+  allowed_resident_processes: []

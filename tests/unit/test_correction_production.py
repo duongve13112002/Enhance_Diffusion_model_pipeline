@@ -13,7 +13,10 @@ from test_support_assembly import _capabilities
 
 import image_correction.correction_production as production_module
 import image_correction.managed_service_server as managed_server_module
+from image_correction.candidate_coordinator import CandidateRouteCallbacks
 from image_correction.correction_production import (
+    EDITOR_BACKEND_ADAPTER_MISSING,
+    EDITOR_BACKEND_ADAPTERS,
     CorrectionProductionComposition,
     CorrectionProductionError,
     CorrectionTrustedGatewayIntegrationRequiredError,
@@ -28,7 +31,9 @@ from image_correction.correction_production import (
     serve_correction_jobs,
 )
 from image_correction.correction_runtime import CorrectionRuntimeError
+from image_correction.editor_contracts import MaskTransport
 from image_correction.paths import ProjectPaths
+from image_correction.qwen_prompt_contract import QWEN_PROMPT_ALGORITHM_REVISION
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -58,11 +63,13 @@ class Registry:
 def test_production_composition_requires_injected_trusted_gateway_before_setup() -> None:
     resolved = SimpleNamespace(
         settings=SimpleNamespace(
+            generation_pipeline=None,
+            count_verification=None,
             correction=SimpleNamespace(
                 service=SimpleNamespace(
                     enabled=True, trusted_gateway_required=True, gateway_actor_id=None
                 )
-            )
+            ),
         )
     )
 
@@ -77,7 +84,9 @@ def test_capability_loader_uses_shared_exact_evidence_verifier(monkeypatch) -> N
     resolved = SimpleNamespace(
         settings=SimpleNamespace(
             editor=SimpleNamespace(
-                services={"sdxl": SimpleNamespace(model_id="sdxl-inpaint-0.1")},
+                services={
+                    "sdxl": SimpleNamespace(model_id="sdxl-inpaint-0.1", backend="sdxl_inpainting")
+                },
                 local=local,
             )
         )
@@ -125,7 +134,9 @@ def test_capability_loader_rejects_oversized_exact_evidence(
         },
         settings=SimpleNamespace(
             editor=SimpleNamespace(
-                services={"sdxl": SimpleNamespace(model_id="sdxl-inpaint-0.1")},
+                services={
+                    "sdxl": SimpleNamespace(model_id="sdxl-inpaint-0.1", backend="sdxl_inpainting")
+                },
                 local=local,
             )
         ),
@@ -134,6 +145,84 @@ def test_capability_loader_rejects_oversized_exact_evidence(
 
     with pytest.raises(CorrectionProductionError, match="qualification evidence"):
         _load_route_capabilities(resolved, "sdxl")  # type: ignore[arg-type]
+
+
+def _registry_resolved(selected: object, local: object) -> SimpleNamespace:
+    return SimpleNamespace(
+        settings=SimpleNamespace(
+            editor=SimpleNamespace(services={"route": selected}, local=local),
+        )
+    )
+
+
+@pytest.mark.parametrize("backend", ["gemini", "not_a_backend", "", None, 7])
+def test_unknown_backend_refuses_without_sdxl_fallback(monkeypatch, backend: object) -> None:
+    called: list[object] = []
+    monkeypatch.setattr(
+        production_module, "_load_editor_capabilities", lambda *args: called.append(args)
+    )
+    resolved = _registry_resolved(
+        SimpleNamespace(model_id="sdxl-inpaint-0.1", backend=backend),
+        SimpleNamespace(service=object()),
+    )
+    with pytest.raises(CorrectionProductionError, match=EDITOR_BACKEND_ADAPTER_MISSING):
+        _load_route_capabilities(resolved, "route")  # type: ignore[arg-type]
+    assert called == []
+
+
+def test_absent_backend_attribute_refuses_instead_of_defaulting_to_sdxl(monkeypatch) -> None:
+    called: list[object] = []
+    monkeypatch.setattr(
+        production_module, "_load_editor_capabilities", lambda *args: called.append(args)
+    )
+    resolved = _registry_resolved(
+        SimpleNamespace(model_id="sdxl-inpaint-0.1"), SimpleNamespace(service=object())
+    )
+    with pytest.raises(CorrectionProductionError, match=EDITOR_BACKEND_ADAPTER_MISSING):
+        _load_route_capabilities(resolved, "route")  # type: ignore[arg-type]
+    assert called == []
+
+
+def test_backend_registry_covers_exactly_the_configurable_local_backends() -> None:
+    from typing import get_args
+
+    from image_correction.config import EditorServiceSelectionSettings
+
+    configurable = set(get_args(EditorServiceSelectionSettings.model_fields["backend"].annotation))
+    # "gemini" is served by its own protocol and never reaches the local registry.
+    assert set(EDITOR_BACKEND_ADAPTERS) == configurable - {"gemini"}
+    assert EDITOR_BACKEND_ADAPTERS["sdxl_inpainting"].expected_backend_id == "sdxl_inpaint"
+    assert EDITOR_BACKEND_ADAPTERS["external"].external is True
+    with pytest.raises(TypeError):
+        EDITOR_BACKEND_ADAPTERS["x"] = EDITOR_BACKEND_ADAPTERS["external"]  # type: ignore[index]
+
+
+def test_registry_dispatch_routes_each_backend_to_its_own_adapter(monkeypatch) -> None:
+    from dataclasses import replace
+
+    seen: list[str] = []
+
+    def fake(name: str):
+        def load(context):
+            seen.append(name)
+            return _capabilities(), context.selected.model_id
+
+        return load
+
+    patched = {
+        name: replace(adapter, load=fake(name), expected_backend_id=None)
+        for name, adapter in EDITOR_BACKEND_ADAPTERS.items()
+    }
+    monkeypatch.setattr(production_module, "EDITOR_BACKEND_ADAPTERS", patched)
+    for name in patched:
+        resolved = _registry_resolved(
+            SimpleNamespace(model_id=_capabilities().model_id, backend=name),
+            SimpleNamespace(service=object()),
+        )
+        if name == "external":
+            continue  # the external adapter additionally demands declared capacity
+        _load_route_capabilities(resolved, "route")  # type: ignore[arg-type]
+    assert seen == [name for name in patched if name != "external"]
 
 
 def test_reviewed_manifest_import_binds_actor_job_route_and_destination(monkeypatch) -> None:
@@ -245,9 +334,14 @@ def test_production_composition_wires_qualified_route_and_review_callbacks(
     executors: list[dict[str, object]] = []
     resolved = SimpleNamespace(
         settings=SimpleNamespace(
+            generation_pipeline=None,
+            count_verification=None,
             correction=SimpleNamespace(
+                review=SimpleNamespace(automatic_add=None),
                 service=service,
-                candidate_policy=SimpleNamespace(ordered_service_ids=("sdxl",)),
+                candidate_policy=SimpleNamespace(
+                    ordered_service_ids=("sdxl",), route_chain=("sdxl",)
+                ),
             ),
             editor=SimpleNamespace(
                 services={"sdxl": selected},
@@ -285,6 +379,11 @@ def test_production_composition_wires_qualified_route_and_review_callbacks(
             assert callable(kwargs.pop("placement_publisher"))
             # R3-AUTO-MODE: the runtime also receives the automatic authorizer (G35 otherwise).
             assert callable(kwargs.pop("automatic_authorizer"))
+            # R3-AUTO-ADD: both hooks stay off while the profile declares no automatic ADD.
+            assert kwargs.pop("automatic_placement_acceptor") is None
+            assert kwargs.pop("terminal_observer") is None
+            # Decision 287a: no placement re-plan without ``placement_fallback: replan``.
+            assert kwargs.pop("automatic_placement_replanner") is None
             assert kwargs == {
                 "store": store,
                 "requirement_runtime": requirement_runtime,
@@ -395,13 +494,18 @@ def test_managed_editor_project_route_is_refused_before_any_store_opens(
     # only through Images Edit.
     resolved = SimpleNamespace(
         settings=SimpleNamespace(
+            generation_pipeline=None,
+            count_verification=None,
             correction=SimpleNamespace(
+                review=SimpleNamespace(automatic_add=None),
                 service=SimpleNamespace(
                     enabled=True,
                     trusted_gateway_required=False,
                     gateway_actor_id=None,
                 ),
-                candidate_policy=SimpleNamespace(ordered_service_ids=("images", "local")),
+                candidate_policy=SimpleNamespace(
+                    ordered_service_ids=("images", "local"), route_chain=("images", "local")
+                ),
             ),
             editor=SimpleNamespace(
                 services={
@@ -679,11 +783,13 @@ def test_production_helpers_reject_unqualified_routes_and_absent_secrets(monkeyp
     assert _authorization_value(SimpleNamespace(), None) is None  # type: ignore[arg-type]
     resolved = SimpleNamespace(
         settings=SimpleNamespace(
+            generation_pipeline=None,
+            count_verification=None,
             correction=SimpleNamespace(
                 service=SimpleNamespace(
                     enabled=False, trusted_gateway_required=False, gateway_actor_id=None
                 )
-            )
+            ),
         )
     )
     with pytest.raises(CorrectionProductionError, match="not enabled"):
@@ -692,11 +798,16 @@ def test_production_helpers_reject_unqualified_routes_and_absent_secrets(monkeyp
     selected = SimpleNamespace(protocol="gemini_interactions", backend="gemini")
     enabled = SimpleNamespace(
         settings=SimpleNamespace(
+            generation_pipeline=None,
+            count_verification=None,
             correction=SimpleNamespace(
+                review=SimpleNamespace(automatic_add=None),
                 service=SimpleNamespace(
                     enabled=True, trusted_gateway_required=False, gateway_actor_id=None
                 ),
-                candidate_policy=SimpleNamespace(ordered_service_ids=("gemini",)),
+                candidate_policy=SimpleNamespace(
+                    ordered_service_ids=("gemini",), route_chain=("gemini",)
+                ),
             ),
             editor=SimpleNamespace(services={"gemini": selected}),
         )
@@ -733,7 +844,12 @@ def test_qwen_budget_programming_error_propagates_but_input_errors_refuse(failur
     def check(*_args, **_kwargs):
         raise error
 
-    counter = SimpleNamespace(contract=SimpleNamespace(condition_resolution=512), check=check)
+    counter = SimpleNamespace(
+        contract=SimpleNamespace(
+            condition_resolution=512, algorithm_revision=QWEN_PROMPT_ALGORITHM_REVISION
+        ),
+        check=check,
+    )
     route = _QwenRouteBudget(counter, 16384, None, 32, 0, "qwen_angle")
     size = ImageSize(width=256, height=256)
     if failure == "programming":
@@ -754,7 +870,9 @@ def test_qwen_budget_measures_a_reference_free_plan_without_reference_evidence()
     plan = validate(payload)
     checked: list[dict[str, object]] = []
     counter = SimpleNamespace(
-        contract=SimpleNamespace(condition_resolution=512),
+        contract=SimpleNamespace(
+            condition_resolution=512, algorithm_revision=QWEN_PROMPT_ALGORITHM_REVISION
+        ),
         check=lambda _prompt, **kwargs: checked.append(kwargs),
     )
     route = _QwenRouteBudget(counter, 16384, None, 32, 0, "qwen_angle")
@@ -781,8 +899,14 @@ def _pre_review_budget_check(
     counter_check,
     family="qwen",
     plan_override=None,
+    mask_transports=None,
+    route_callbacks=None,
 ):
-    """Compose production with test doubles and return its captured pre-review check."""
+    """Compose production with test doubles and return its captured pre-review check.
+
+    ``mask_transports`` maps a route to its qualified capability's mask transport (default
+    ``none``); ``route_callbacks`` receives the callbacks production binds per route.
+    """
 
     from test_audit_plan import valid_plan, validate
 
@@ -790,7 +914,9 @@ def _pre_review_budget_check(
 
     # Typed test double: construction must never load a tokenizer/model/provider.
     counter = QwenPromptCounter.__new__(QwenPromptCounter)
-    counter.contract = SimpleNamespace(condition_resolution=512)
+    counter.contract = SimpleNamespace(
+        condition_resolution=512, algorithm_revision=QWEN_PROMPT_ALGORITHM_REVISION
+    )
     monkeypatch.setattr(counter, "check", counter_check)
     if family == "flux":
         from prompt_token_fakes import fake_counter
@@ -819,13 +945,23 @@ def _pre_review_budget_check(
         captured.update(kwargs)
         return object()
 
+    def capture_routes(_resolved, callbacks):
+        if route_callbacks is not None:
+            route_callbacks.update(callbacks)
+        return ()
+
     resolved = SimpleNamespace(
         settings=SimpleNamespace(
+            generation_pipeline=None,
+            count_verification=None,
             correction=SimpleNamespace(
+                review=SimpleNamespace(automatic_add=None),
                 service=SimpleNamespace(
                     enabled=True, trusted_gateway_required=False, gateway_actor_id=None
                 ),
-                candidate_policy=SimpleNamespace(ordered_service_ids=route_ids),
+                candidate_policy=SimpleNamespace(
+                    ordered_service_ids=route_ids, route_chain=route_ids
+                ),
                 preservation={
                     route_id: SimpleNamespace(max_resolution=None) for route_id in route_ids
                 },
@@ -849,8 +985,10 @@ def _pre_review_budget_check(
         "technical_profiles_from_runtime": lambda _resolved: {
             route_id: object() for route_id in route_ids
         },
-        "_load_route_capabilities": lambda *_args: SimpleNamespace(
-            capability_id="qwen-capability", supports_pixel_exact=False
+        "_load_route_capabilities": lambda _resolved, service_id: SimpleNamespace(
+            capability_id="qwen-capability",
+            supports_pixel_exact=False,
+            mask_transport=(mask_transports or {}).get(service_id, MaskTransport.NONE),
         ),
         "_openai_images_route_config": lambda *_args: SimpleNamespace(
             prompt_projection=(
@@ -866,7 +1004,7 @@ def _pre_review_budget_check(
         "_openai_images_token_counter": lambda *_args: counter,
         "OpenAIImagesCorrectionRouteExecutor": ExecutorDouble,
         "openai_images_credential_provider": lambda *_args: None,
-        "candidate_routes_from_runtime": lambda *_args: (),
+        "candidate_routes_from_runtime": capture_routes,
         "candidate_settings_from_runtime": lambda *_args: object(),
         "CandidateCoordinator": lambda **_kwargs: object(),
         "requirement_audit_runtime_from_settings": capture_requirement,
@@ -882,6 +1020,31 @@ def _pre_review_budget_check(
     invocation = SimpleNamespace(request=SimpleNamespace(request_id="pre-review-job"))
     pre_review_check = captured["pre_review_check"]
     return lambda: pre_review_check(plan, invocation)
+
+
+def test_each_route_carries_its_qualified_mask_transport(monkeypatch: pytest.MonkeyPatch) -> None:
+    # R3-ADD-EDITOR-PLACED attempt 2 (F1): the coordinator's mask fact is the same qualified
+    # capability the operator mint reads; a mask-bound route is never marked mask-free.
+    callbacks: dict[str, CandidateRouteCallbacks] = {}
+    transports = {
+        "free": MaskTransport.NONE,
+        "native": MaskTransport.NATIVE_MASK,
+        "hint": MaskTransport.VISUAL_HINT,
+    }
+    _pre_review_budget_check(
+        monkeypatch,
+        route_ids=tuple(transports),
+        cloud_route_ids=frozenset(),
+        load_request_assets=None,
+        counter_check=None,
+        mask_transports=transports,
+        route_callbacks=callbacks,
+    )
+    assert {sid: item.mask_free for sid, item in callbacks.items()} == {
+        "free": True,
+        "native": False,
+        "hint": False,
+    }
 
 
 @pytest.mark.parametrize("family", ["flux", "qwen"])
@@ -952,7 +1115,6 @@ def test_compiler_refusal_surfaces_before_review_and_authorization(
 
     import image_correction.correction_production as production
     from image_correction.contracts import ImageSize
-    from image_correction.editor_contracts import MaskTransport
     from image_correction.qwen_prompt_tokens import QwenPromptCounter
     from image_correction.reference_prompt_compiler import ReferencePromptError
 
@@ -1013,7 +1175,9 @@ def test_compiler_refusal_surfaces_before_review_and_authorization(
         )
     else:
         counter = QwenPromptCounter.__new__(QwenPromptCounter)
-        counter.contract = SimpleNamespace(condition_resolution=512)
+        counter.contract = SimpleNamespace(
+            condition_resolution=512, algorithm_revision=QWEN_PROMPT_ALGORITHM_REVISION
+        )
         monkeypatch.setattr(counter, "check", forbidden)
         composition.qwen_budget_routes["selected"] = production._QwenRouteBudget(
             counter, 16384, None, 32, 0, "qwen_angle"

@@ -1,0 +1,54 @@
+{
+  "schema_version": "count-verifier-set/1",
+  "set_id": "count-verifier-example",
+  "cases": [
+    {
+      "case_id": "en-cups-001",
+      "language": "en",
+      "entity": "cups",
+      "source_image": "data/count-verifier/sources/en-cups-001.png",
+      "source_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "source_count": 2,
+      "candidate_image": "data/count-verifier/candidates/en-cups-001.png",
+      "candidate_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "candidate_count": 3,
+      "claims": ["2 cups", "3 cups", "4 cups", "add one more cup", "add two more cups"]
+    },
+    {
+      "case_id": "de-tassen-001",
+      "language": "de",
+      "entity": "Tassen",
+      "source_image": "data/count-verifier/sources/de-tassen-001.png",
+      "source_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "source_count": 1,
+      "candidate_image": "data/count-verifier/candidates/de-tassen-001.png",
+      "candidate_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "candidate_count": 3,
+      "claims": ["2 Tassen", "3 Tassen", "4 Tassen"]
+    },
+    {
+      "case_id": "vi-coc-001",
+      "language": "vi",
+      "entity": "cốc",
+      "source_image": "data/count-verifier/sources/vi-coc-001.png",
+      "source_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "source_count": 3,
+      "candidate_image": "data/count-verifier/candidates/vi-coc-001.png",
+      "candidate_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "candidate_count": 0,
+      "claims": ["loại bỏ 2 cốc"]
+    },
+    {
+      "case_id": "es-tazas-001",
+      "language": "es",
+      "entity": "tazas",
+      "source_image": "data/count-verifier/sources/es-tazas-001.png",
+      "source_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "source_count": 2,
+      "candidate_image": "data/count-verifier/candidates/es-tazas-001.png",
+      "candidate_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "candidate_count": 4,
+      "claims": ["añade 1 tazas más", "añade 2 tazas más", "añade 3 tazas más"]
+    }
+  ]
+}

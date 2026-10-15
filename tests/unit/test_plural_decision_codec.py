@@ -440,6 +440,10 @@ class _NestedBundleStoreDouble:
     def placement_for_child(self, _job_id: str) -> None:
         return None
 
+    def get_job(self, _job_id: str) -> None:
+        # No stored job: the route-0 plan-review bundle is read (decision 287a).
+        return None
+
     def read_artifact(self, _artifact_id: str) -> bytes:
         return self._payload
 
@@ -464,5 +468,6 @@ def test_sibling_stored_byte_decoders_refuse_deep_nesting_with_their_error_class
     # The registry's stored-bundle reader is driven directly over a labelled store double.
     registry = object.__new__(ReviewedExecutionRegistry)
     registry._store = _NestedBundleStoreDouble(raw)  # type: ignore[assignment]
+    registry._resolved = None  # type: ignore[assignment]
     with pytest.raises(ReviewedAuthorizationError, match="planning review evidence is invalid"):
         registry._stored_review_binding("job-1", cast(Any, None))

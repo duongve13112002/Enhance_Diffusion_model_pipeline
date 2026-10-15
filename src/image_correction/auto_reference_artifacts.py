@@ -53,8 +53,11 @@ _LOGGER = logging.getLogger(__name__)
 # Protocol-bound: the stored reply record version, its media type and its stages.
 AUTO_REFERENCE_REPLY_VERSION = "auto-reference-reply-v1"
 AUTO_REFERENCE_REPLY_MEDIA_TYPE = "application/json"
-ReplyStage = Literal["reference_audit", "reference_identity", "placement"]
-_REPLY_STAGES: frozenset[str] = frozenset({"reference_audit", "reference_identity", "placement"})
+# ``negation_judgement``: the option-4 VLM negation reply (R3-ADD-OPTIONS).
+ReplyStage = Literal["reference_audit", "reference_identity", "placement", "negation_judgement"]
+_REPLY_STAGES: frozenset[str] = frozenset(
+    {"reference_audit", "reference_identity", "placement", "negation_judgement"}
+)
 _REPLY_KEYS = frozenset({"schema_version", "stage", "sha256", "content"})
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 

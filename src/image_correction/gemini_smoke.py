@@ -37,7 +37,7 @@ from image_correction.editor_contracts import (
     MaskTransport,
 )
 from image_correction.gemini_call_ledger import (
-    GEMINI_IMAGE_EDIT_CALL_LIMIT,
+    GEMINI_CALL_LIMIT_STORAGE_BOUND,
     GeminiCallLedger,
     GeminiCallRole,
 )
@@ -106,7 +106,7 @@ class GeminiCallEvidence(_EvidenceModel):
     request_id: str = Field(min_length=1, max_length=128)
     request_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     mask_transport: Literal["none", "visual_hint"]
-    attempt_number: StrictInt = Field(ge=1, le=GEMINI_IMAGE_EDIT_CALL_LIMIT)
+    attempt_number: StrictInt = Field(ge=1, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
     provider_started_monotonic: StrictFloat = Field(ge=0)
     provider_ended_monotonic: StrictFloat = Field(ge=0)
     provider_response_id: str | None = Field(default=None, max_length=128)
@@ -154,9 +154,9 @@ class GeminiLiveDiagnosticReport(_EvidenceModel):
     config_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     request_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     requested_output_resolution: Literal[1024]
-    image_edit_budget_max: StrictInt = Field(ge=1, le=GEMINI_IMAGE_EDIT_CALL_LIMIT)
-    image_edit_budget_used_before: StrictInt = Field(ge=0, le=GEMINI_IMAGE_EDIT_CALL_LIMIT - 1)
-    image_edit_budget_used_after: StrictInt = Field(ge=1, le=GEMINI_IMAGE_EDIT_CALL_LIMIT)
+    image_edit_budget_max: StrictInt = Field(ge=1, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
+    image_edit_budget_used_before: StrictInt = Field(ge=0, le=GEMINI_CALL_LIMIT_STORAGE_BOUND - 1)
+    image_edit_budget_used_after: StrictInt = Field(ge=1, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
     call: GeminiCallEvidence
     clients_created: Literal[1]
     clients_closed: StrictBool
@@ -167,7 +167,10 @@ class GeminiLiveDiagnosticReport(_EvidenceModel):
 
     @model_validator(mode="after")
     def validate_diagnostic(self) -> Self:
-        if self.image_edit_budget_used_after != self.image_edit_budget_used_before + 1:
+        if (
+            self.image_edit_budget_used_after != self.image_edit_budget_used_before + 1
+            or self.image_edit_budget_used_after > self.image_edit_budget_max
+        ):
             raise ValueError("Gemini diagnostic call budget is inconsistent")
         if self.request_sha256 != self.call.request_sha256:
             raise ValueError("Gemini diagnostic request identity changed")
@@ -199,18 +202,18 @@ class GeminiLiveQualificationReport(_EvidenceModel):
     config_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     request_manifest_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     requested_output_resolution: Literal[1024]
-    image_edit_budget_max: StrictInt = Field(ge=2, le=GEMINI_IMAGE_EDIT_CALL_LIMIT)
-    image_edit_budget_used_before: StrictInt = Field(ge=0, le=3)
-    image_edit_budget_used_this_run: StrictInt = Field(ge=2, le=GEMINI_IMAGE_EDIT_CALL_LIMIT)
-    image_edit_budget_used_after: StrictInt = Field(ge=2, le=GEMINI_IMAGE_EDIT_CALL_LIMIT)
+    image_edit_budget_max: StrictInt = Field(ge=2, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
+    image_edit_budget_used_before: StrictInt = Field(ge=0, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
+    image_edit_budget_used_this_run: StrictInt = Field(ge=2, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
+    image_edit_budget_used_after: StrictInt = Field(ge=2, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
     calls: tuple[GeminiCallEvidence, ...] = Field(
         min_length=2,
-        max_length=GEMINI_IMAGE_EDIT_CALL_LIMIT,
+        max_length=GEMINI_CALL_LIMIT_STORAGE_BOUND,
     )
     overlap_case_ids: tuple[str, str]
     ab_case_ids: tuple[str, str] | None
     provider_overlap_seconds: StrictFloat = Field(ge=0, le=600)
-    clients_created: StrictInt = Field(ge=2, le=GEMINI_IMAGE_EDIT_CALL_LIMIT)
+    clients_created: StrictInt = Field(ge=2, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
     clients_closed: StrictBool
     retries: Literal[0]
     cloud_called: Literal[True]
@@ -624,7 +627,7 @@ def load_gemini_concurrency_evidence(
     if (
         report.sqlite_identity.model_dump(mode="json") != current_sqlite
         or not report.passed
-        or report.model_id != GEMINI_FLASH_LITE_IMAGE_MODEL
+        or report.model_id != gemini_adapter_settings_from_runtime(resolved).model_id
         or report.sdk_version != genai.__version__
         or report.implementation_sha256 != _implementation_sha256()
         or report.config_sha256 != _config_sha256(resolved)
@@ -673,8 +676,8 @@ def _validate_cases(
     cases: Sequence[GeminiQualificationCase],
 ) -> tuple[GeminiQualificationCase, ...]:
     matrix = tuple(cases)
-    if not 2 <= len(matrix) <= GEMINI_IMAGE_EDIT_CALL_LIMIT:
-        raise GeminiLiveSmokeError("Gemini qualification requires two to five reviewed cases")
+    if not 2 <= len(matrix) <= GEMINI_CALL_LIMIT_STORAGE_BOUND:
+        raise GeminiLiveSmokeError("Gemini qualification requires at least two reviewed cases")
     if len({item.case_id for item in matrix}) != len(matrix):
         raise GeminiLiveSmokeError("Gemini qualification case IDs must be unique")
     ab_cases = _optional_ab_cases(matrix)
@@ -846,6 +849,7 @@ def _implementation_sha256() -> str:
         "sqlite_driver.py",
         "config.py",
         "gemini_call_ledger.py",
+        "gemini_models.py",
         "json_depth.py",
         "reference_prompt_compiler.py",
         "contracts.py",

@@ -24,9 +24,9 @@ from image_correction.requirement_planner import (
     PlannerProviderKind,
     PlannerServiceDecision,
     RenderedPlannerPrompt,
-    RequirementPlannerService,
     render_requirement_planner_prompt,
 )
+from tests.config_factories import make_requirement_planner_service
 from tests.unit.test_requirement_planner import ScriptedProvider, invocation, valid_payload
 
 # Each row is a validator class, whether schema shape prevents it, and its exact
@@ -244,7 +244,7 @@ async def test_each_binding_failure_reaches_bounded_repair_without_rewriting(
 ) -> None:
     invalid = json.dumps(_reply(failure))
     qwen = CapturingProvider([invalid, invalid])
-    result = await RequirementPlannerService(
+    result = await make_requirement_planner_service(
         qwen=qwen,
         fallback=None,
         fallback_enabled=False,
@@ -252,6 +252,8 @@ async def test_each_binding_failure_reaches_bounded_repair_without_rewriting(
         max_atomic_excerpt_units=4,
         min_blocking_uncovered_run_units=1,
         max_uncovered_unit_fraction=0.34,
+        primary_repair_attempts=0,
+        max_attempts=4,
     ).plan(invocation(raw="red cup table"))
     assert result.decision is PlannerServiceDecision.NEEDS_REVIEW
     assert qwen.calls == [PlannerAttemptKind.NORMAL, PlannerAttemptKind.REPAIR]
@@ -270,7 +272,7 @@ async def test_each_binding_failure_reaches_bounded_repair_without_rewriting(
 @pytest.mark.asyncio
 async def test_precise_schema_repair_can_return_a_complete_legacy_payload() -> None:
     qwen = CapturingProvider([json.dumps(_reply("kind")), valid_payload()])
-    result = await RequirementPlannerService(
+    result = await make_requirement_planner_service(
         qwen=qwen,
         fallback=None,
         fallback_enabled=False,
@@ -278,6 +280,8 @@ async def test_precise_schema_repair_can_return_a_complete_legacy_payload() -> N
         max_atomic_excerpt_units=4,
         min_blocking_uncovered_run_units=1,
         max_uncovered_unit_fraction=0.34,
+        primary_repair_attempts=0,
+        max_attempts=4,
     ).plan(invocation())
     assert result.decision is PlannerServiceDecision.COMPLETE
     assert json.loads(qwen.prompts[1].user_text)["schema_validation_codes"] == [
@@ -291,7 +295,7 @@ async def test_precise_schema_repair_can_return_a_complete_v3_payload() -> None:
     corrected = copy.deepcopy(invalid)
     corrected["requirements"][0].pop("depends_on")
     qwen = CapturingProvider([json.dumps(invalid), json.dumps(corrected)])
-    result = await RequirementPlannerService(
+    result = await make_requirement_planner_service(
         qwen=qwen,
         fallback=None,
         fallback_enabled=False,
@@ -299,6 +303,8 @@ async def test_precise_schema_repair_can_return_a_complete_v3_payload() -> None:
         max_atomic_excerpt_units=4,
         min_blocking_uncovered_run_units=1,
         max_uncovered_unit_fraction=0.34,
+        primary_repair_attempts=0,
+        max_attempts=4,
     ).plan(invocation(raw="red cup table"))
     assert result.decision is PlannerServiceDecision.COMPLETE
     assert result.ledger.planner_payload_version == "3"

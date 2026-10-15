@@ -36,14 +36,18 @@ from image_correction.auto_reference_client import (
     AutoReferenceKnowledgeClient,
     RetrievedBundle,
 )
-from image_correction.auto_reference_keywords import (
-    KeywordCandidate,
-    KeywordExtraction,
-    extract_reference_keywords,
-)
+from image_correction.auto_reference_keywords import KeywordCandidate
+from image_correction.auto_reference_negation import ENGLISH_FUNCTION_WORDS
 from image_correction.config import GenerationRetrievalSettings, RequirementPlannerSettings
+from image_correction.generation_keyword_gate import KeywordGate, skeleton_text
+from image_correction.generation_keywords import (
+    GenerationKeywordExtraction,
+    extract_generation_keywords,
+    original_denied_texts,
+)
 from image_correction.generation_planning import (
     GenerationPlanningError,
+    generation_prompt_envelope,
     is_trusted_generation_ledger,
     plan_generation_prompt,
 )
@@ -69,7 +73,7 @@ from image_correction.knowledge_auto_bundles import (
     AutoBundleRequest,
 )
 from image_correction.knowledge_contracts import canonical_json_bytes
-from image_correction.production_prompt_formats import build_verified_prompt_envelope
+from image_correction.language_tables import active_keyword_gate_tables
 from image_correction.prompts import PromptEnvelope, PromptRole
 from image_correction.reference_prompt_compiler import reference_subject
 from image_correction.requirement_ledger import RequirementLedger
@@ -78,7 +82,6 @@ from image_correction.requirement_planner import (
     PlannerProviderError,
     RequirementPlannerService,
 )
-from image_correction.reviewed_ledger import ReviewedLedgerError, reviewed_negative_scope
 
 # Protocol-bound: namespace of an enhanced-prompt requirement id inside one bundle request,
 # so the two ledgers' ids (both start at R1) can never collide in one request.
@@ -92,9 +95,10 @@ _LEDGERS_BINDING = "generation-keyword-ledgers-v1"
 # Protocol-bound: exclusion reason of a caller-enhanced keyword that names an object the
 # original prompt negates.
 NEGATED_IN_ORIGINAL = "negated_in_original"
-# Safety-bound heuristic: words kept apart from the plural strip, and articles ignored.
-_MIN_PLURAL_WORD = 3
-_ARTICLES = frozenset({"a", "an", "the"})
+# Safety-bound heuristic: English function words (articles, prepositions, pronouns) are
+# ignored, so "of" never makes two texts overlap. The plural-strip and affix minima are
+# configurable (R-255, ``configs/languages/keyword_gate.json`` ``retrieval``).
+_IGNORED_WORDS = ENGLISH_FUNCTION_WORDS
 _WORD = re.compile(r"\w+")
 # Protocol-bound code of a client whose principal is not the generation principal.
 CLIENT_PRINCIPAL_INVALID = "client_principal_invalid"
@@ -165,9 +169,7 @@ class GenerationRetrievalOutcome:
 def original_prompt_envelope(request_id: str, prompt: str) -> PromptEnvelope:
     """The ORIGINAL-role envelope ``plan_generation_prompt`` binds its ledger to."""
 
-    return build_verified_prompt_envelope(
-        request_id=request_id, role=PromptRole.ORIGINAL, raw_content=prompt, evidence=None
-    )
+    return generation_prompt_envelope(request_id, PromptRole.ORIGINAL, prompt)
 
 
 async def plan_caller_enhanced_keywords(
@@ -177,11 +179,14 @@ async def plan_caller_enhanced_keywords(
     caller_enhanced_prompt: str,
     allow_cloud: bool,
     budget_calls: int,
+    escalation_job_id: str | None = None,
 ) -> EnhancedKeywordPlan:
     """Plan a caller-supplied enhanced prompt within ``budget_calls`` planner invocations.
 
     A busy or failing provider is retried while the budget lasts; a ledger that is not
     bound to the prompt or is not trusted yields no keyword (optional extras never cap).
+    ``escalation_job_id`` is the generation job's id, not the suffixed planner request
+    id, so Claude escalation counts this call within the same job (decision 236).
     """
 
     if type(budget_calls) is not int or budget_calls < 0:
@@ -200,6 +205,7 @@ async def plan_caller_enhanced_keywords(
                 request_id=enhanced_id,
                 original_prompt=caller_enhanced_prompt,
                 allow_cloud=allow_cloud,
+                escalation_job_id=escalation_job_id,
             )
         except (PlannerBusyError, PlannerProviderError):
             continue
@@ -222,6 +228,8 @@ def _candidate_keyword(
     *,
     keyword_id: str,
     source: GenerationKeywordSource,
+    waived_numbers: frozenset[str] = frozenset(),
+    waived_cues: frozenset[str] = frozenset(),
 ) -> GenerationKeyword:
     if source == "original":
         requirement_id = candidate.requirement_id
@@ -242,6 +250,8 @@ def _candidate_keyword(
         subject=_subject(ledger, candidate.requirement_id),
         stated_attributes=candidate.stated_attributes,
         facets=candidate.facets,
+        waived_numbers=waived_numbers,
+        waived_cues=waived_cues,
     )
 
 
@@ -289,8 +299,9 @@ def build_generation_keyword_set(
             enhanced_prompt_sha256=None,
         )
     k = settings.max_keywords
-    base = extract_reference_keywords(
-        ledger, None, original=original, planner_settings=planner_settings, max_keywords=k
+    gate = keyword_gate(settings)
+    base = extract_generation_keywords(
+        ledger, original=original, planner_settings=planner_settings, gate=gate, max_keywords=k
     )
     keywords: list[GenerationKeyword] = []
     excluded: list[GenerationExcludedRecord] = [
@@ -302,7 +313,12 @@ def build_generation_keyword_set(
     for candidate in base.candidates:
         keywords.append(
             _candidate_keyword(
-                candidate, ledger, keyword_id=f"G{len(keywords) + 1}", source="original"
+                candidate,
+                ledger,
+                keyword_id=f"G{len(keywords) + 1}",
+                source="original",
+                waived_numbers=base.waived_numbers.get(candidate.requirement_id, frozenset()),
+                waived_cues=base.waived_cues.get(candidate.requirement_id, frozenset()),
             )
         )
     used_source: EnhancedKeywordsSource = "none"
@@ -321,19 +337,16 @@ def build_generation_keyword_set(
         elif plan.ledger is not None and plan.envelope is not None:
             enhanced_sha = plan.envelope.sha256
             # A hand-built plan is checked like a planned one (F4 sibling): an untrusted
-            # caller ledger yields no extra, as does an unproven caller negative scope.
-            extra = (
-                extract_reference_keywords(
-                    plan.ledger,
-                    None,
-                    original=plan.envelope,
-                    planner_settings=planner_settings,
-                    max_keywords=k,
-                )
-                if is_trusted_generation_ledger(plan.ledger)
-                else None
+            # caller ledger yields no extra (failure ``ledger_untrusted``), as does an
+            # unproven caller negative scope.
+            extra = extract_generation_keywords(
+                plan.ledger,
+                original=plan.envelope,
+                planner_settings=planner_settings,
+                gate=gate,
+                max_keywords=k,
             )
-            if extra is None or extra.failure is not None:
+            if extra.failure is not None:
                 used_source = "caller_enhanced_untrusted"
             else:
                 _admit_caller_keywords(plan.ledger, extra, negated, keywords, excluded, k)
@@ -360,7 +373,7 @@ def build_generation_keyword_set(
 
 def _admit_caller_keywords(
     plan_ledger: RequirementLedger,
-    extra: KeywordExtraction,
+    extra: GenerationKeywordExtraction,
     negated: tuple[frozenset[str], tuple[str, ...]],
     keywords: list[GenerationKeyword],
     excluded: list[GenerationExcludedRecord],
@@ -405,6 +418,8 @@ def _admit_caller_keywords(
             plan_ledger,
             keyword_id=f"G{len(keywords) + 1}",
             source="caller_enhanced",
+            waived_numbers=extra.waived_numbers.get(candidate.requirement_id, frozenset()),
+            waived_cues=extra.waived_cues.get(candidate.requirement_id, frozenset()),
         )
         if keyword.status == "request":
             if used >= k:
@@ -414,26 +429,33 @@ def _admit_caller_keywords(
         keywords.append(keyword)
 
 
+def keyword_gate(settings: GenerationRetrievalSettings) -> KeywordGate:
+    """The surface-gate limits configured under ``generation_pipeline.retrieval``."""
+
+    return KeywordGate(
+        max_characters=settings.max_keyword_characters,
+        scripts=frozenset(settings.keyword_scripts),
+    )
+
+
 def _negated_texts(
     ledger: RequirementLedger,
     original: PromptEnvelope,
     planner_settings: RequirementPlannerSettings,
 ) -> tuple[frozenset[str], tuple[str, ...]] | None:
-    """Folded words and folded texts of every requirement in the ORIGINAL negative scope.
+    """Folded words and folded texts of every requirement the ORIGINAL prompt denies.
 
-    The scope holds NEGATIVE requirements, the ones they depend on and every requirement
-    sharing their segment; all kinds count, so a bare ``negative:dog`` is as binding as an
-    entity the prompt denies (over-excluding an optional extra is allowed). ``None`` when
-    the negative scope cannot be proven (the caller admits no extra then).
+    ``original_denied_texts`` takes them from the ledger: NEGATIVE requirements of every
+    kind and their dependency paths, requirements inside a NEGATIVE span or carrying a cue,
+    and whole segments whose cues the ledger does not account for (N1: a bystander such as
+    "kitchen" in "a kitchen with no microwave" is no longer denied). ``None`` when the
+    negative scope cannot be proven (the caller admits no extra then).
     """
 
-    try:
-        scope = reviewed_negative_scope(ledger, original=original, settings=planner_settings)
-    except ReviewedLedgerError:
+    denied = original_denied_texts(ledger, original=original, planner_settings=planner_settings)
+    if denied is None:
         return None
-    texts = tuple(
-        folded for item in ledger.requirements if item.id in scope if (folded := _fold(item.text))
-    )
+    texts = tuple(view for text in denied for view in _views(text))
     words = frozenset(word for text in texts for word in _words(text))
     return words, texts
 
@@ -442,13 +464,27 @@ def _fold(text: str) -> str:
     return " ".join(unicodedata.normalize("NFKC", text).casefold().split())
 
 
+def _views(text: str) -> tuple[str, ...]:
+    """The case-folded text, the gate's skeleton of it and that skeleton without spaces.
+
+    Both sides of the overlap test use every view, so "pinata" meets "piñata", "dög" meets
+    "dog" and "d-o-g" or "do g" meets "dog" in either direction, while CJK text keeps its
+    own view. The space-free view is a joined form read in addition to the split words.
+    """
+
+    skeleton = skeleton_text(text)
+    return tuple(view for view in (_fold(text), skeleton, skeleton.replace(" ", "")) if view)
+
+
 def _words(folded: str) -> frozenset[str]:
-    """Content words of a folded text; plural -s is stripped, articles are ignored."""
+    """Content words of a folded text; plural -s is stripped, function words are ignored."""
 
     return frozenset(
-        word[:-1] if len(word) > _MIN_PLURAL_WORD and word.endswith("s") else word
+        word[:-1]
+        if len(word) > active_keyword_gate_tables().min_plural_word and word.endswith("s")
+        else word
         for word in _WORD.findall(folded)
-        if word not in _ARTICLES
+        if word not in _IGNORED_WORDS
     )
 
 
@@ -456,8 +492,34 @@ def _overlaps_negated(query: str, negated: tuple[frozenset[str], tuple[str, ...]
     """Fail-closed overlap test (optional extras may be over-excluded, never admitted)."""
 
     words, texts = negated
-    folded = _fold(query)
-    return bool(_words(folded) & words) or any(text in folded or folded in text for text in texts)
+    return any(
+        any(_word_overlaps(word, words) for word in _words(view))
+        or any(text in view or view in text for text in texts)
+        for view in _views(query)
+    )
+
+
+def _word_overlaps(word: str, denied: frozenset[str]) -> bool:
+    """Equal words overlap, and so does a word that begins or ends the other.
+
+    A denial glued to its object ("dogless", "hatfree", "nodog") must deny "red dog" too;
+    an unrelated compound ("bored" for "red") is over-excluded, which only drops an
+    optional caller keyword. Short words match exactly only.
+    """
+
+    if word in denied:
+        return True
+    minimum = active_keyword_gate_tables().min_affix_word
+    return len(word) >= minimum and any(
+        len(other) >= minimum
+        and (
+            other.startswith(word)
+            or other.endswith(word)
+            or word.startswith(other)
+            or word.endswith(other)
+        )
+        for other in denied
+    )
 
 
 def _with_status(keyword: GenerationKeyword, status: KeywordStatus) -> GenerationKeyword:
@@ -693,6 +755,7 @@ __all__ = [
     "build_generation_keyword_set",
     "build_retrieval_request",
     "combined_ledger_sha256",
+    "keyword_gate",
     "original_prompt_envelope",
     "plan_caller_enhanced_keywords",
     "retrieve_generation_references",

@@ -12,7 +12,7 @@ from uuid import uuid4
 import pytest
 from PIL import Image
 
-from image_correction.config import RuntimeSettings, resolve_runtime_settings
+from image_correction.config import resolve_runtime_settings
 from image_correction.masking import encode_binary_mask
 from image_correction.sam3_adapter import Sam3AdapterConfig
 from image_correction.sam3_contracts import (
@@ -30,7 +30,11 @@ from image_correction.sam3_parity import (
     _require_project_venv,
     run_sam3_parity,
 )
-from tests.config_factories import managed_segmentation_settings, verification_settings
+from tests.config_factories import (
+    make_runtime_settings,
+    managed_segmentation_settings,
+    verification_settings,
+)
 
 WIDTH = 64
 HEIGHT = 64
@@ -40,7 +44,7 @@ def _resolved(project_tmp: Path) -> object:
     root = project_tmp / "sam3-parity-root"
     root.mkdir(exist_ok=True)
     return resolve_runtime_settings(
-        RuntimeSettings(
+        make_runtime_settings(
             verification=verification_settings("model"),
             profile="sam3-parity",
             segmentation=managed_segmentation_settings(),

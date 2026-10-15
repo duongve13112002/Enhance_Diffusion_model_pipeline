@@ -11,13 +11,14 @@ import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal, Protocol, cast
+from typing import Any, Literal, Protocol, TypeVar, cast
 
 from PIL import Image, ImageOps
 
 from .masking import encode_binary_mask, normalized_box_to_pixels, validate_mask_png
 from .resources import tf32_environment, torch_tf32_scope, validate_device_dtype
 from .sam3_contracts import (
+    SAM_THRESHOLDS_VERSION,
     PixelBox,
     SamCandidate,
     SamProvenance,
@@ -25,9 +26,12 @@ from .sam3_contracts import (
     SamQueryResult,
     SamRequest,
     SamResponse,
+    SamThresholds,
     SamWorkItem,
 )
 from .sam3_worker_protocol import MAX_GENERATION, result_payload_size
+
+T = TypeVar("T")
 
 SAM3_REPOSITORY = "facebook/sam3"
 SAM3_REVISION = "3c879f39826c281e95690f02c7821c4de09afae7"
@@ -37,9 +41,11 @@ TRANSFORMERS_VERSION = "5.17.0"
 class Sam3AdapterError(RuntimeError):
     """A bounded, redacted failure at the model boundary."""
 
-    def __init__(self, code: str, message: str) -> None:
+    def __init__(self, code: str, message: str, *, diagnostic: str | None = None) -> None:
         super().__init__(message)
         self.code = code
+        # A worker child's ``failure_diagnostic`` (class and code names), for operator logs.
+        self.diagnostic = diagnostic
 
 
 class Sam3RuntimeLoader(Protocol):
@@ -192,6 +198,17 @@ class Sam3Adapter:
 
         self._ensure_loaded()
 
+    def with_runtime(self, action: Callable[[Any, Any, Any], T]) -> T:
+        """Run ``action(processor, model, torch)`` on the loaded runtime under the inference lock.
+
+        For tools that read the raw model outputs (the count dump); the model is loaded on
+        first use through the same runtime loader as ``process_batch``.
+        """
+
+        with self._inference_lock:
+            processor, model, torch_module = self._ensure_loaded()
+            return action(processor, model, torch_module)
+
     def process_batch(self, work_items: Sequence[SamWorkItem]) -> tuple[SamResponse, ...]:
         """Run one true backend batch while computing each source vision encoding once."""
 
@@ -340,8 +357,17 @@ class Sam3Adapter:
                 "tf32": tf32,
             }
         )
+        # Contract 0.2 (opted into by the request) reports the thresholds applied above.
+        thresholds = SamThresholds(
+            instance_threshold=float(self.config.instance_threshold),
+            mask_threshold=float(self.config.mask_threshold),
+        )
         responses = [
             SamResponse(
+                schema_version=item.request.schema_version,
+                thresholds=(
+                    thresholds if item.request.schema_version == SAM_THRESHOLDS_VERSION else None
+                ),
                 request_id=item.request.request_id,
                 image_id=item.request.image_id,
                 tf32_environment=cast(dict[str, Literal["0", "1"] | None], precision_environment),
@@ -764,3 +790,10 @@ def _binary_mask_png(value: Any, width: int, height: int) -> bytes:
             else:
                 raise Sam3AdapterError("malformed_postprocess_output", "SAM 3 mask is not binary.")
     return encode_binary_mask(Image.frombytes("L", (width, height), bytes(pixels)))
+
+
+# Public names for tools that read the raw model outputs (the SAM count dump).
+move_tensor = _move_tensor
+select_tensor_rows = _select_tensor_rows
+select_vision_rows = _select_vision_rows
+sizes_to_tuples = _sizes_to_tuples

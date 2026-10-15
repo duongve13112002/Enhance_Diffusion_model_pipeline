@@ -7,7 +7,9 @@ import json
 import math
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import Annotated, Literal, Protocol, Self
@@ -74,6 +76,12 @@ from image_correction.editor_contracts import (
     editor_support_issues,
     reference_input_manifest,
 )
+from image_correction.editor_placed_exterior import (
+    EditorPlacedExteriorRecord,
+    EditorPlacedVerification,
+    is_editor_placed_request,
+    judge_exterior,
+)
 from image_correction.evaluation_replay import ReviewedPlanReplay
 from image_correction.masking import combine_masks
 from image_correction.reference_downscale import (
@@ -92,14 +100,23 @@ from image_correction.reference_multipass import (
 )
 from image_correction.reference_prompt_compiler import ROUTE_PROMPT_IDS, ReferencePromptError
 from image_correction.result_gate import (
+    BLOCK_OPTIONAL_CHECKS,
+    EDITOR_PLACED_EXTERIOR_MISSING_REASON,
+    EDITOR_PLACED_UNVERIFIED_REASON,
     CandidateExecutionStatus,
+    EditorPlacedGateInput,
     FinalResultDecision,
     FinalResultStatus,
+    OptionalCheckPolicy,
     ResultGateInput,
     apply_result_gate,
 )
 from image_correction.support_preview import EnvelopeSupportEvidence, RelationEnvelopeEvidence
-from image_correction.technical_verifier import TechnicalOutcome, TechnicalVerificationReport
+from image_correction.technical_verifier import (
+    TechnicalOutcome,
+    TechnicalVerificationReport,
+    is_editor_placed_shape,
+)
 from image_correction.verification_contracts import (
     FrozenPreservationGoal,
     FrozenRequirement,
@@ -160,6 +177,38 @@ class ReplayDisposition(StrEnum):
     NOT_PROVIDED = "not_provided"
     HIT = "hit"
     INVALIDATED = "invalidated"
+
+
+# Wire names of the timed stage calls (decision 305.1).
+TimedStage = Literal[
+    "editor",
+    "technical_verify",
+    "composite_verify",
+    "visual_verify",
+    "whole_technical_verify",
+    "whole_visual_verify",
+    # The automatic reference identity judge calls of one finalization, summed.
+    "identity_verify",
+]
+
+
+class StageTiming(PipelineModel):
+    """Decision 305.1: monotonic seconds of one stage call of this attempt.
+
+    An observation for the method comparison report, bound by the result digest; it is
+    never a gate input. ``outcome`` describes the call (it returned, raised, or raised a
+    timeout), not the verdict.
+    """
+
+    stage: TimedStage
+    seconds: StrictFloat = Field(ge=0, allow_inf_nan=False)
+    outcome: Literal["completed", "failed", "timed_out"]
+
+
+# The running attempt's timings; set by ``run`` and ``verify_multipass_whole`` only.
+_STAGE_TIMINGS: ContextVar[list[StageTiming] | None] = ContextVar(
+    "correction_stage_timings", default=None
+)
 
 
 class CorrectionPipelineInput(PipelineModel):
@@ -372,6 +421,73 @@ class CorrectionPipelineResult(PipelineModel):
     multipass_verification_reference_inputs: tuple[ReferenceInputProvenance, ...] = Field(
         default=(), max_length=64, exclude_if=lambda value: not value
     )
+    # Decision 282c: every same-editor round of this candidate, the full first round first;
+    # bounded by the request schema's own round limit.
+    edit_rounds: tuple[CorrectionPipelineResult, ...] = Field(
+        default=(), max_length=100, exclude_if=lambda value: not value
+    )
+    # Decision 301d: a batched chain pass ("pass") is composited and verified against the
+    # previous candidate through its own support; the chain's whole check ("whole")
+    # verifies the final against the original source over the union of every support.
+    chained_support: Literal["pass", "whole"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # Decision 305.1: this attempt's own stage calls (a pass, a round and the whole check
+    # keep theirs in their own results); observations only, never read by a gate.
+    stage_timings: tuple[StageTiming, ...] = Field(
+        default=(), max_length=32, exclude_if=lambda value: not value
+    )
+
+    @model_validator(mode="after")
+    def edit_rounds_are_chained(self) -> Self:
+        if not self.edit_rounds:
+            return self
+        source = self.replay_key.source_sha256
+        if self.multipass or len(self.edit_rounds) < 2:
+            raise ValueError("edit rounds need two or more rounds and exclude multipass")
+        previous = source
+        last_index = len(self.edit_rounds) - 1
+        for index, item in enumerate(self.edit_rounds):
+            if item.edit_rounds or item.multipass or item.job_id != self.job_id:
+                raise ValueError("edit-round evidence must be flat and job-bound")
+            if item.replay_key.source_sha256 != source:
+                raise ValueError("edit-round preservation source differs")
+            scope = item.reference_pass
+            if (scope is None) != (index == 0) or (
+                scope is not None and scope.object_id != f"edit-round-{index + 1}"
+            ):
+                raise ValueError("edit-round scope differs from its ordinal")
+            compiled = item.compiled_instruction
+            if compiled is None:
+                if index == 0 or item.editor_result is not None:
+                    raise ValueError("edit-round compiled source is missing")
+            elif compiled.images[0].descriptor.sha256 != previous:
+                raise ValueError("edit-round source chain differs")
+            if item.technical_report is not None and item.technical_report.source_sha256 != source:
+                raise ValueError("edit-round technical preservation source differs")
+            candidate = item.final_candidate
+            if index < last_index:
+                if candidate is None or item.status is not PipelineStatus.NOT_COMPLETED:
+                    raise ValueError("an edit round continued after a terminal outcome")
+                previous = candidate.descriptor.sha256
+        last = self.edit_rounds[-1].final_candidate
+        final = self.final_candidate
+        if (final is None) != (last is None) or (
+            final is not None
+            and last is not None
+            and final.descriptor.sha256 != last.descriptor.sha256
+        ):
+            raise ValueError("edit-round terminal candidate differs")
+        if self.status is PipelineStatus.PASSED_AUTOMATED_CHECKS and (
+            self.edit_rounds[-1].status is not PipelineStatus.PASSED_AUTOMATED_CHECKS
+            or final is None
+            or self.final_decision is None
+            or self.visual_report is None
+            or self.visual_report.provenance.source_sha256 != source
+            or self.visual_report.provenance.candidate_sha256 != final.descriptor.sha256
+        ):
+            raise ValueError("edit rounds cannot pass without whole-request verification")
+        return self
 
     @model_validator(mode="after")
     def preservation_provenance_is_paired(self) -> Self:
@@ -390,10 +506,23 @@ class CorrectionPipelineResult(PipelineModel):
 
     @model_validator(mode="after")
     def terminal_evidence_is_consistent(self) -> Self:
+        if self.chained_support == "whole" and (
+            self.technical_report is None
+            or self.technical_report.source_sha256 != self.replay_key.source_sha256
+        ):
+            raise ValueError("whole chain verification must compare with the original source")
         if self.multipass:
             previous = self.replay_key.source_sha256
+            # All passes of one chain share one support mode; the chain result names it.
+            chained = {result.chained_support for result in self.multipass}
+            if chained == {None}:
+                if self.chained_support is not None:
+                    raise ValueError("multipass chained support differs between passes")
+            elif chained != {"pass"} or self.chained_support is None:
+                raise ValueError("multipass chained support differs between passes")
             original_reference_hashes: list[tuple[str, str]] = []
             for result in self.multipass:
+                pass_source = previous
                 if result.multipass or result.job_id != self.job_id:
                     raise ValueError("multipass evidence must be flat and job-bound")
                 if result.replay_key.source_sha256 != self.replay_key.source_sha256:
@@ -460,7 +589,12 @@ class CorrectionPipelineResult(PipelineModel):
                 if candidate is not None:
                     previous = candidate.descriptor.sha256
                 if result.technical_report is not None and (
-                    result.technical_report.source_sha256 != self.replay_key.source_sha256
+                    result.technical_report.source_sha256
+                    != (
+                        pass_source
+                        if result.chained_support == "pass"
+                        else self.replay_key.source_sha256
+                    )
                 ):
                     raise ValueError("multipass technical preservation source differs")
             if (
@@ -471,9 +605,20 @@ class CorrectionPipelineResult(PipelineModel):
             if self.status is PipelineStatus.PASSED_AUTOMATED_CHECKS and (
                 not self.multipass_whole_verified
                 or len(self.multipass_final_verifications) != len(self.multipass)
+                or (
+                    self.chained_support is not None
+                    and (
+                        self.chained_support != "whole"
+                        or any(
+                            item.chained_support != "whole"
+                            for item in self.multipass_final_verifications
+                        )
+                    )
+                )
                 or any(
                     item.status is not PipelineStatus.PASSED_AUTOMATED_CHECKS
-                    for item in self.multipass
+                    and not _re_edited(item, later)
+                    for item, later in zip(self.multipass, (*self.multipass[1:], None), strict=True)
                 )
                 or any(
                     item.status is not PipelineStatus.PASSED_AUTOMATED_CHECKS
@@ -501,10 +646,18 @@ class CorrectionPipelineResult(PipelineModel):
         if self.composite is not None:
             if self.preservation_strategy is not PreservationStrategyName.DETERMINISTIC_COMPOSITE:
                 raise ValueError("a composite final requires the deterministic_composite strategy")
+            # A chained pass composites onto the previous candidate, its compiled source.
+            composite_source = (
+                self.replay_key.source_sha256
+                if self.chained_support is None
+                else None
+                if self.compiled_instruction is None
+                else self.compiled_instruction.images[0].descriptor.sha256
+            )
             if (
                 raw_candidate is None
                 or raw_candidate.descriptor.sha256 != self.composite.provenance.raw_candidate_sha256
-                or self.composite.provenance.source_sha256 != self.replay_key.source_sha256
+                or self.composite.provenance.source_sha256 != composite_source
             ):
                 raise ValueError("composite provenance belongs to another candidate")
             if (
@@ -577,6 +730,23 @@ class CorrectionPipelineResult(PipelineModel):
         return candidate
 
 
+def _re_edited(item: CorrectionPipelineResult, later: CorrectionPipelineResult | None) -> bool:
+    """Whether a failed pass (either multipass mode) was re-edited by the next entry (282c).
+
+    The chain validator already binds the next entry's source to this candidate; the last
+    entry of each object scope must still pass on its own.
+    """
+
+    return (
+        later is not None
+        and item.status is PipelineStatus.NOT_COMPLETED
+        and item.final_candidate is not None
+        and item.reference_pass is not None
+        and later.reference_pass is not None
+        and later.reference_pass.object_id == item.reference_pass.object_id
+    )
+
+
 def _with_sent_references(
     result: CorrectionPipelineResult, records: tuple[SentReferenceRecord, ...]
 ) -> CorrectionPipelineResult:
@@ -599,6 +769,43 @@ def _with_sent_resize(
     fields = {name: getattr(result, name) for name in CorrectionPipelineResult.model_fields}
     # Construction re-runs every validator, including the composite binding above.
     return CorrectionPipelineResult(**{**fields, "sent_resize": sent.resize})
+
+
+_WHOLE_STAGES = frozenset({"whole_technical_verify", "whole_visual_verify"})
+
+
+def attempt_stage_timings(
+    result: CorrectionPipelineResult,
+) -> tuple[tuple[str, StageTiming], ...]:
+    """Every stage call of one candidate attempt exactly once, with its scope.
+
+    Scopes: ``attempt`` (single run), ``pass-N`` / ``round-N`` (a batched pass or an edit
+    round, nested with ``/``), ``whole`` (the chain's whole check) and ``final-N`` (the
+    identity judgement of pass N against the chain's final). A chain's own result copies
+    its terminal pass, round, whole check or final verification, so it contributes only the
+    whole-check stages, which no pass or round run makes; each final verification copies
+    the whole check, so only its own ``identity_verify`` stage is read.
+    """
+
+    if result.multipass:
+        name, children = "pass", result.multipass
+    elif result.edit_rounds:
+        name, children = "round", result.edit_rounds
+    else:
+        return tuple(("attempt", item) for item in result.stage_timings)
+    nested = (
+        (f"{name}-{index}" if scope == "attempt" else f"{name}-{index}/{scope}", item)
+        for index, child in enumerate(children, start=1)
+        for scope, item in attempt_stage_timings(child)
+    )
+    whole = (("whole", item) for item in result.stage_timings if item.stage in _WHOLE_STAGES)
+    finals = (
+        (f"final-{index}", item)
+        for index, checked in enumerate(result.multipass_final_verifications, start=1)
+        for item in checked.stage_timings
+        if item.stage == "identity_verify"
+    )
+    return (*nested, *whole, *finals)
 
 
 class PipelineReplayRecord(PipelineModel):
@@ -769,9 +976,16 @@ class CorrectionPipeline:
         size_multiple: int = 1,
         reference_cap: ReferenceCap | None = None,
         auto_reference_store: CorrectionJobStore | None = None,
+        editor_placed: EditorPlacedVerification | None = None,
+        optional_policy: OptionalCheckPolicy = BLOCK_OPTIONAL_CHECKS,
+        timing_clock: Callable[[], float] = time.monotonic,
     ) -> None:
         if not isinstance(preservation, PreservationStrategy):
             raise TypeError("preservation must be an explicit PreservationStrategy")
+        if editor_placed is not None and not isinstance(editor_placed, EditorPlacedVerification):
+            raise TypeError("editor-placed verification must be an EditorPlacedVerification")
+        if type(optional_policy) is not OptionalCheckPolicy:
+            raise TypeError("optional check policy must be an OptionalCheckPolicy")
         if type(size_multiple) is not int or size_multiple < 1:
             raise ValueError("route size multiple must be a positive integer")
         if reference_cap is not None and not isinstance(reference_cap, ReferenceCap):
@@ -795,6 +1009,33 @@ class CorrectionPipeline:
         self._cancel_requested = cancel_requested
         # Trusted route dependency, independent of replaceable request/token fields.
         self._auto_reference_store = auto_reference_store
+        # Decision 291a: the route's editor-placed pass policy; None refuses such plans.
+        self._editor_placed = editor_placed
+        # Decision 319(3): how an optional check that did not come out clean weighs.
+        self._optional_policy = optional_policy
+        # Decision 305.1: stage durations only; separate from the deadline clock above.
+        self._timing_clock = timing_clock
+
+    @contextmanager
+    def _timed(self, stage: TimedStage) -> Iterator[None]:
+        """Record one stage call's duration and outcome; never changes the call's result.
+
+        A clock reading that gives no finite non-negative duration records nothing.
+        """
+
+        timings = _STAGE_TIMINGS.get()
+        started = self._timing_clock()
+        outcome: Literal["completed", "failed", "timed_out"] = "failed"
+        try:
+            yield
+            outcome = "completed"
+        except TimeoutError:
+            outcome = "timed_out"
+            raise
+        finally:
+            seconds = _stage_seconds(started, self._timing_clock())
+            if timings is not None and seconds is not None:
+                timings.append(StageTiming(stage=stage, seconds=seconds, outcome=outcome))
 
     def _use[**P, T](
         self,
@@ -838,6 +1079,18 @@ class CorrectionPipeline:
     ) -> CorrectionPipelineResult:
         """Run a reviewed request synchronously with checks between every stage."""
 
+        token = _STAGE_TIMINGS.set([])
+        try:
+            return self._run(work, replay=replay)
+        finally:
+            _STAGE_TIMINGS.reset(token)
+
+    def _run(
+        self,
+        work: CorrectionPipelineInput,
+        *,
+        replay: PipelineReplayRecord | None,
+    ) -> CorrectionPipelineResult:
         if not isinstance(work, CorrectionPipelineInput):
             raise TypeError("work must be a CorrectionPipelineInput")
         if replay is not None and not isinstance(replay, PipelineReplayRecord):
@@ -909,6 +1162,10 @@ class CorrectionPipeline:
                 base_key,
                 disposition,
             )
+        editor_placed_refusal = self._editor_placed_refusal(work, request)
+        if editor_placed_refusal is not None:
+            status, reason = editor_placed_refusal
+            return _result(work, status, PipelineStage.PREFLIGHT, (reason,), base_key, disposition)
         # A global edit changes the whole canvas, so it keeps the raw candidate and its
         # semantic preservation even on a composite route (user decision, WP11).
         composite_route = self._preservation.is_composite and not _is_global_edit(request)
@@ -999,15 +1256,25 @@ class CorrectionPipeline:
                 )
             actual_request = retarget_pass_source(request, execution.previous_source, execution)
             capped = self._cap_references(work, actual_request, base_key, disposition)
+            if execution.own_support:
+                # Decision 301d: the pass is composited and verified against the previous
+                # candidate through its own support only, never a cumulative mask; every
+                # requirement stays for the gate, where pending ones are not applicable.
+                request = retarget_pass_source(request, execution.previous_source)
+                reviewed_request = retarget_pass_source(reviewed_request, execution.previous_source)
             masks = (
-                *execution.prior_support_masks,
-                *(
-                    (composite_mask,)
-                    if composite_mask is not None
-                    else (work.diagnostic_support_mask_png,)
-                    if work.diagnostic_support_mask_png
-                    else ()
-                ),
+                ()
+                if execution.own_support
+                else (
+                    *execution.prior_support_masks,
+                    *(
+                        (composite_mask,)
+                        if composite_mask is not None
+                        else (work.diagnostic_support_mask_png,)
+                        if work.diagnostic_support_mask_png
+                        else ()
+                    ),
+                )
             )
             if masks:
                 size = reviewed_request.source.descriptor.size
@@ -1135,7 +1402,8 @@ class CorrectionPipeline:
             return stop
 
         try:
-            editor_result = self._use(work, self._editor, edit_request, compiled)
+            with self._timed("editor"):
+                editor_result = self._use(work, self._editor, edit_request, compiled)
         except AutoReferenceRevokedError as error:
             return _revoked(
                 work, PipelineStage.EDIT, key, disposition, compiled=compiled, error=error
@@ -1206,29 +1474,30 @@ class CorrectionPipeline:
         if stop is not None:
             return stop
         try:
-            if sent is not None and sent.transformed:
-                technical = self._use(
-                    work,
-                    self._technical_verifier,
-                    request,
-                    editor_result,
-                    raw_support_mask_png=sent.sent_support_mask_png,
-                )
-            elif work._reference_pass is not None and composite_mask is not None:
-                technical = self._use(
-                    work,
-                    self._technical_verifier,
-                    request,
-                    editor_result,
-                    raw_support_mask_png=composite_mask
-                    if self._preservation.is_composite
-                    else None,
-                    diagnostic_support_mask_png=None
-                    if self._preservation.is_composite
-                    else composite_mask,
-                )
-            else:
-                technical = self._use(work, self._technical_verifier, request, editor_result)
+            with self._timed("technical_verify"):
+                if sent is not None and sent.transformed:
+                    technical = self._use(
+                        work,
+                        self._technical_verifier,
+                        request,
+                        editor_result,
+                        raw_support_mask_png=sent.sent_support_mask_png,
+                    )
+                elif work._reference_pass is not None and composite_mask is not None:
+                    technical = self._use(
+                        work,
+                        self._technical_verifier,
+                        request,
+                        editor_result,
+                        raw_support_mask_png=composite_mask
+                        if self._preservation.is_composite
+                        else None,
+                        diagnostic_support_mask_png=None
+                        if self._preservation.is_composite
+                        else composite_mask,
+                    )
+                else:
+                    technical = self._use(work, self._technical_verifier, request, editor_result)
         except AutoReferenceRevokedError as error:
             return _revoked(
                 work,
@@ -1253,6 +1522,8 @@ class CorrectionPipeline:
             technical.source_sha256 != request.source.descriptor.sha256
             or editor_result.candidate is None
             or technical.candidate_sha256 != editor_result.candidate.descriptor.sha256
+            # Decision 289a: an editor-placed request needs the unverifiable-exterior report.
+            or technical.editor_placed != is_editor_placed_request(request)
         ):
             return _result(
                 work,
@@ -1331,7 +1602,9 @@ class CorrectionPipeline:
                 )
 
         visual: VerificationReport | None = None
-        if technical.outcome is TechnicalOutcome.PASSED:
+        # An editor-placed report is NEEDS_REVIEW only for its unverifiable exterior; the
+        # visual requirement check still runs and the result gate settles it (decision 291a).
+        if technical.outcome is TechnicalOutcome.PASSED or is_editor_placed_shape(technical):
             stop = self._stop_result(
                 work,
                 key,
@@ -1348,30 +1621,33 @@ class CorrectionPipeline:
                 if work._reference_pass is not None:
                     if work._reference_pass.claim_vlm_call is not None:
                         work._reference_pass.claim_vlm_call("visual-pass")
-                    visual = self._use(
-                        work,
-                        self._visual_verifier,
-                        request,
-                        editor_result,
-                        technical,
-                        final_candidate=None if composite is None else composite.final,
-                        pending_requirement_ids=work._reference_pass.pending_requirement_ids,
-                        verification_suffix=f"pass-{work._reference_pass.ordinal}",
-                        deadline_monotonic=work.deadline_monotonic,
-                    )
+                    with self._timed("visual_verify"):
+                        visual = self._use(
+                            work,
+                            self._visual_verifier,
+                            request,
+                            editor_result,
+                            technical,
+                            final_candidate=None if composite is None else composite.final,
+                            pending_requirement_ids=work._reference_pass.pending_requirement_ids,
+                            verification_suffix=f"pass-{work._reference_pass.ordinal}",
+                            deadline_monotonic=work.deadline_monotonic,
+                        )
                 elif composite is None:
-                    visual = self._use(
-                        work, self._visual_verifier, request, editor_result, technical
-                    )
+                    with self._timed("visual_verify"):
+                        visual = self._use(
+                            work, self._visual_verifier, request, editor_result, technical
+                        )
                 else:
-                    visual = self._use(
-                        work,
-                        self._visual_verifier,
-                        request,
-                        editor_result,
-                        technical,
-                        final_candidate=composite.final,
-                    )
+                    with self._timed("visual_verify"):
+                        visual = self._use(
+                            work,
+                            self._visual_verifier,
+                            request,
+                            editor_result,
+                            technical,
+                            final_candidate=composite.final,
+                        )
             except AutoReferenceRevokedError as error:
                 return _revoked(
                     work,
@@ -1428,7 +1704,8 @@ class CorrectionPipeline:
             else request.capabilities.supports_pixel_exact
         )
         try:
-            decision = self._result_gate(
+            decision = self._gate(
+                work,
                 ResultGateInput(
                     execution_status=CandidateExecutionStatus.READY,
                     requirements=tuple(
@@ -1440,11 +1717,24 @@ class CorrectionPipeline:
                     ),
                     preservation_goals=work.preservation_goals,
                     preservation_mode=work.requested_preservation_mode,
+                    optional_policy=self._optional_policy,
                     exact_pixel_evidence=exact_evidence,
                     require_global_structure=_is_global_edit(request),
                     technical_report=technical,
                     visual_report=visual,
-                )
+                    editor_placed=self._editor_placed_gate(technical),
+                ),
+                request,
+                editor_result,
+            )
+        except AutoReferenceRevokedError as error:
+            return _revoked(
+                work,
+                PipelineStage.RESULT_GATE,
+                key,
+                disposition,
+                compiled=compiled,
+                error=error,
             )
         except Exception:
             return _result(
@@ -1495,7 +1785,26 @@ class CorrectionPipeline:
         result: CorrectionPipelineResult,
         references: tuple[EditorReferenceBinding, ...],
     ) -> CorrectionPipelineResult:
-        """Re-evaluate the delivered final against every original obligation and reference."""
+        """Re-evaluate the delivered final against every original obligation and reference.
+
+        The returned result carries only the whole check's own stage timings; the pass or
+        round that made ``result`` keeps its own (``attempt_stage_timings``).
+        """
+
+        timings: list[StageTiming] = []
+        token = _STAGE_TIMINGS.set(timings)
+        try:
+            whole = self._verify_multipass_whole(work, result, references)
+        finally:
+            _STAGE_TIMINGS.reset(token)
+        return whole.model_copy(update={"stage_timings": tuple(timings)})
+
+    def _verify_multipass_whole(
+        self,
+        work: CorrectionPipelineInput,
+        result: CorrectionPipelineResult,
+        references: tuple[EditorReferenceBinding, ...],
+    ) -> CorrectionPipelineResult:
         request, editor, technical = (
             work.edit_request,
             result.editor_result,
@@ -1525,25 +1834,52 @@ class CorrectionPipeline:
         )
         if stop is not None:
             return stop
-        try:
-            if work._reference_pass is not None and work._reference_pass.claim_vlm_call is not None:
-                work._reference_pass.claim_vlm_call("visual-whole")
-            visual = self._use(
-                work,
-                self._visual_verifier,
-                request,
-                editor,
-                technical,
-                final_candidate=None if result.composite is None else result.composite.final,
-                verification_suffix=(
-                    f"whole-{work._reference_pass.ordinal if work._reference_pass else 0}"
-                ),
-                verification_reference_inputs=references,
-                verification_region_inputs=work._reference_pass.whole_regions
-                if work._reference_pass
-                else None,
-                deadline_monotonic=work.deadline_monotonic,
+        own_support = work._reference_pass is not None and work._reference_pass.own_support
+        if own_support:
+            assert work._reference_pass is not None
+            whole_technical = self._verify_chain_whole_technical(
+                work, request, result, work._reference_pass.whole_support_masks
             )
+            if whole_technical is None:
+                return result.model_copy(
+                    update={
+                        "status": PipelineStatus.FAILED,
+                        "reason_codes": ("multipass_whole_technical_failed",),
+                        "final_decision": None,
+                        "visual_report": None,
+                        "multipass_verification_reference_inputs": reference_manifest,
+                    }
+                )
+            technical = whole_technical
+        try:
+            visual: VerificationReport | None = None
+            # A chained final that fails its whole technical check gets no visual call; the
+            # gate settles it, as in a single pass.
+            if not own_support or technical.outcome is TechnicalOutcome.PASSED:
+                if (
+                    work._reference_pass is not None
+                    and work._reference_pass.claim_vlm_call is not None
+                ):
+                    work._reference_pass.claim_vlm_call("visual-whole")
+                with self._timed("whole_visual_verify"):
+                    visual = self._use(
+                        work,
+                        self._visual_verifier,
+                        request,
+                        editor,
+                        technical,
+                        final_candidate=None
+                        if result.composite is None
+                        else result.composite.final,
+                        verification_suffix=(
+                            f"whole-{work._reference_pass.ordinal if work._reference_pass else 0}"
+                        ),
+                        verification_reference_inputs=references,
+                        verification_region_inputs=work._reference_pass.whole_regions
+                        if work._reference_pass
+                        else None,
+                        deadline_monotonic=work.deadline_monotonic,
+                    )
             stop = self._stop_result(
                 work,
                 result.replay_key,
@@ -1557,17 +1893,29 @@ class CorrectionPipeline:
             )
             if stop is not None:
                 return stop
-            decision = self._result_gate(
+            decision = self._gate(
+                work,
                 ResultGateInput(
                     execution_status=CandidateExecutionStatus.READY,
                     requirements=work.requirements,
                     preservation_goals=work.preservation_goals,
                     preservation_mode=work.requested_preservation_mode,
+                    optional_policy=self._optional_policy,
                     exact_pixel_evidence=work.requested_preservation_mode == "pixel_exact"
                     and (result.composite is not None or request.capabilities.supports_pixel_exact),
+                    # The gate demands structure exactly when the verifier was asked for it.
+                    require_global_structure=_requires_global_structure(
+                        request,
+                        None
+                        if work._reference_pass is None
+                        else work._reference_pass.whole_regions,
+                    ),
                     technical_report=technical,
                     visual_report=visual,
-                )
+                    editor_placed=self._editor_placed_gate(technical),
+                ),
+                request,
+                editor,
             )
         except AutoReferenceRevokedError:
             raise
@@ -1581,6 +1929,9 @@ class CorrectionPipeline:
                     "multipass_verification_reference_inputs": reference_manifest,
                 }
             )
+        whole: dict[str, object] = (
+            {"technical_report": technical, "chained_support": "whole"} if own_support else {}
+        )
         return result.model_copy(
             update={
                 "status": _map_final_status(decision.status),
@@ -1588,7 +1939,141 @@ class CorrectionPipeline:
                 "visual_report": visual,
                 "final_decision": decision,
                 "multipass_verification_reference_inputs": reference_manifest,
+                **whole,
             }
+        )
+
+    def _verify_chain_whole_technical(
+        self,
+        work: CorrectionPipelineInput,
+        request: EditRequest,
+        result: CorrectionPipelineResult,
+        masks: tuple[bytes, ...],
+    ) -> TechnicalVerificationReport | None:
+        """Check a chained final against the original source over every pass support.
+
+        Each pass changed only its own support of the previous candidate, so the final may
+        differ from the original only inside their union: a composite final with zero
+        outside tolerance, a raw final through the route's own leakage rule. None (fail
+        closed) for a missing support, a verifier error or evidence of another image.
+        ``AutoReferenceRevokedError`` propagates.
+        """
+
+        editor = result.editor_result
+        if not masks or editor is None or editor.candidate is None:
+            return None
+        size = request.source.descriptor.size
+        try:
+            union = combine_masks(masks, width=size.width, height=size.height).png
+            with self._timed("whole_technical_verify"):
+                if result.composite is not None:
+                    report = self._use(
+                        work,
+                        self._technical_verifier,
+                        request,
+                        editor,
+                        final_candidate=result.composite.final,
+                        composite_support_mask_png=union,
+                    )
+                else:
+                    report = self._use(
+                        work,
+                        self._technical_verifier,
+                        request,
+                        editor,
+                        diagnostic_support_mask_png=union,
+                    )
+        except AutoReferenceRevokedError:
+            raise
+        except Exception:
+            return None
+        final = result.final_candidate
+        if (
+            not isinstance(report, TechnicalVerificationReport)
+            or final is None
+            or report.source_sha256 != request.source.descriptor.sha256
+            or report.candidate_sha256 != final.descriptor.sha256
+        ):
+            return None
+        if result.composite is not None and (
+            report.pixel_metrics is None or report.pixel_metrics.outside_support_changed_pixels != 0
+        ):
+            return None
+        return report
+
+    def _editor_placed_refusal(
+        self, work: CorrectionPipelineInput, request: EditRequest
+    ) -> tuple[PipelineStatus, RegistryId] | None:
+        """Refuse an editor-placed request this route cannot verify (decision 289a).
+
+        It has no support mask, so it runs only on a route with a configured pass policy,
+        never through a composite (no mask to composite through). A same-route round
+        (decision 282c) re-edits against every requirement; a partial reference pass,
+        which defers requirements to later passes, is refused, since its unresolved
+        result could otherwise end the job unverified with objects still missing.
+        """
+
+        if not is_editor_placed_request(request):
+            return None
+        if self._editor_placed is None:
+            return PipelineStatus.FAILED, "editor_placed_policy_unavailable"
+        if self._preservation.is_composite:
+            return PipelineStatus.UNSUPPORTED, "editor_placed_composite_unsupported"
+        if work._reference_pass is not None and (
+            work._reference_pass.pending_requirement_ids
+            or work._reference_pass.prior_support_masks
+            # Decision 301d: an editor-placed ADD stays isolated, never one pass of a chain.
+            or work._reference_pass.own_support
+        ):
+            return PipelineStatus.UNSUPPORTED, "editor_placed_multipass_unsupported"
+        return None
+
+    def _editor_placed_gate(
+        self,
+        technical: TechnicalVerificationReport,
+        exterior: EditorPlacedExteriorRecord | None = None,
+    ) -> EditorPlacedGateInput | None:
+        if not technical.editor_placed:
+            return None
+        assert self._editor_placed is not None
+        return EditorPlacedGateInput(policy=self._editor_placed.policy, exterior=exterior)
+
+    def _gate(
+        self,
+        work: CorrectionPipelineInput,
+        gate_input: ResultGateInput,
+        request: EditRequest,
+        editor_result: EditorResult,
+    ) -> FinalResultDecision:
+        """Gate the candidate, running the single exterior judgement the gate asks for.
+
+        The gate alone decides that the reading is needed (``visual`` policy, every
+        mandatory requirement SATISFIED); a second request for it is not honoured.
+        """
+
+        decision = self._result_gate(gate_input)
+        if (
+            not isinstance(decision, FinalResultDecision)
+            or gate_input.editor_placed is None
+            or EDITOR_PLACED_EXTERIOR_MISSING_REASON not in decision.reason_codes
+        ):
+            return decision
+        assert self._editor_placed is not None and editor_result.candidate is not None
+        exterior = self._use(
+            work,
+            judge_exterior,
+            self._editor_placed,
+            request,
+            editor_result.candidate,
+            deadline_monotonic=work.deadline_monotonic,
+            monotonic=self._monotonic,
+        )
+        technical = gate_input.technical_report
+        assert technical is not None
+        return self._result_gate(
+            gate_input.model_copy(
+                update={"editor_placed": self._editor_placed_gate(technical, exterior)}
+            )
         )
 
     def _preservation_binding_problem(
@@ -1820,14 +2305,15 @@ class CorrectionPipeline:
         """
 
         try:
-            report = self._use(
-                work,
-                self._technical_verifier,
-                request,
-                editor_result,
-                final_candidate=composite.final,
-                composite_support_mask_png=mask,
-            )
+            with self._timed("composite_verify"):
+                report = self._use(
+                    work,
+                    self._technical_verifier,
+                    request,
+                    editor_result,
+                    final_candidate=composite.final,
+                    composite_support_mask_png=mask,
+                )
         except AutoReferenceRevokedError:
             raise
         except Exception:
@@ -1914,6 +2400,15 @@ class CorrectionPipeline:
 
 def _is_global_edit(request: EditRequest) -> bool:
     return any(region.support_kind is RegionSupportKind.GLOBAL for region in request.regions)
+
+
+def _requires_global_structure(
+    request: EditRequest, whole_regions: tuple[RegionBinding, ...] | None
+) -> bool:
+    """Mirror the region scope the verification request carries (whole regions override)."""
+
+    regions = request.regions if whole_regions is None else whole_regions
+    return any(region.support_kind is RegionSupportKind.GLOBAL for region in regions)
 
 
 def _exceeds_resolution(request: EditRequest, max_resolution: int | None) -> bool:
@@ -2179,6 +2674,26 @@ def _support_identity_sha256(work: CorrectionPipelineInput) -> str:
     return hashlib.sha256(_SUPPORT_IDENTITY_DOMAIN + encoded.encode("utf-8")).hexdigest()
 
 
+def editor_placed_settled(result: CorrectionPipelineResult) -> bool:
+    """An editor-placed result whose only open item is its unverifiable exterior.
+
+    Every other check passed: the gate's exact single reason, its policy stamp and the
+    technical editor-placed flag must all agree (decision 291a).
+    """
+
+    decision = result.final_decision
+    technical = result.technical_report
+    return (
+        result.status is PipelineStatus.NEEDS_REVIEW
+        and result.reason_codes == (EDITOR_PLACED_UNVERIFIED_REASON,)
+        and decision is not None
+        and decision.editor_placed_policy is not None
+        and decision.reason_codes == result.reason_codes
+        and technical is not None
+        and technical.editor_placed
+    )
+
+
 def _replay_hit(
     record: PipelineReplayRecord | None,
     key: PipelineReplayKey,
@@ -2225,7 +2740,21 @@ def _result(
         composite=composite,
         reference_aspect_refusal=reference_aspect_refusal,
         reference_pass=None if work._reference_pass is None else work._reference_pass.scope,
+        chained_support="pass"
+        if work._reference_pass is not None and work._reference_pass.own_support
+        else None,
+        stage_timings=tuple(_STAGE_TIMINGS.get() or ()),
     )
+
+
+def _stage_seconds(started: float, ended: float) -> float | None:
+    """Elapsed seconds between two clock readings, or None when they give none."""
+
+    try:
+        seconds = float(ended) - float(started)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return seconds if math.isfinite(seconds) and seconds >= 0 else None
 
 
 def _revoked(

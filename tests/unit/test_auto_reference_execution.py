@@ -371,7 +371,8 @@ def _resolved(mode: str = "auto", *, cloud: bool = False, **updates: Any) -> Any
     )
     return SimpleNamespace(
         settings=SimpleNamespace(
-            correction=SimpleNamespace(references=references),
+            # Test-only: no ``edit_batching`` block keeps the legacy multipass path.
+            correction=SimpleNamespace(references=references, edit_batching=None),
             editor=SimpleNamespace(route_uses_cloud_boundary=lambda _service: cloud),
         )
     )
@@ -703,3 +704,72 @@ def test_finalize_applies_the_configured_identity_bound(tmp_path: Path) -> None:
             owner_run_id="job-1.auto-reference-identity",
             deadline_monotonic=float("inf"),
         )
+
+
+def _raise_timeout() -> None:
+    raise TimeoutError("labelled injected judge timeout")
+
+
+@pytest.mark.parametrize(
+    ("judge", "readings", "expected"),
+    [
+        (ScriptedJudge(default="match"), (10.0, 12.5), [("identity_verify", 2.5, "completed")]),
+        (ScriptedJudge(fail=True), (1.0, 1.25), [("identity_verify", 0.25, "failed")]),
+        (
+            ScriptedJudge(default="match", hook=_raise_timeout),
+            (3.0, 7.0),
+            [("identity_verify", 4.0, "timed_out")],
+        ),
+        # A clock reading without a finite duration records nothing.
+        (ScriptedJudge(default="match"), (10.0, float("nan")), []),
+    ],
+    ids=["completed", "failed", "timed_out", "no_duration"],
+)
+def test_finalize_times_the_identity_judge_calls_as_one_stage(
+    tmp_path: Path,
+    judge: ScriptedJudge,
+    readings: tuple[float, float],
+    expected: list[tuple[str, float, str]],
+) -> None:
+    # Review finding 3 (decision 305.1): the identity calls after a pipeline run are timed
+    # with the timing clock (never the deadline clock) and kept beside the run's own stages.
+    from image_correction.correction_pipeline import StageTiming
+    from tests.unit.test_auto_references import _passed
+
+    support = _support()
+    stored = Stored(tmp_path, support)
+    _, prepared = _prepare(stored, support, _resolved())
+    editor = StageTiming(stage="editor", seconds=1.0, outcome="completed")
+    passed = _passed().model_copy(update={"stage_timings": (editor,)})
+    clock = iter(readings)
+    result = finalize_auto_reference_result(
+        passed,
+        prepared,
+        registry=stored.registry,
+        authorization=stored.authorization,
+        resolved=_resolved(max_identity_reference_images=1),
+        support=support,
+        judge=judge,
+        owner_run_id="job-1.auto-reference-identity",
+        deadline_monotonic=float("inf"),
+        timing_clock=lambda: next(clock),
+    )
+    assert len(judge.calls) == 1
+    assert result.stage_timings[0] == editor
+    assert [(item.stage, item.seconds, item.outcome) for item in result.stage_timings[1:]] == (
+        expected
+    )
+    # Without a judgement call there is no identity stage.
+    untouched = finalize_auto_reference_result(
+        passed,
+        None,
+        registry=stored.registry,
+        authorization=stored.authorization,
+        resolved=_resolved(),
+        support=support,
+        judge=judge,
+        owner_run_id="job-1.auto-reference-identity",
+        deadline_monotonic=float("inf"),
+        timing_clock=lambda: next(clock),
+    )
+    assert untouched.stage_timings == (editor,)

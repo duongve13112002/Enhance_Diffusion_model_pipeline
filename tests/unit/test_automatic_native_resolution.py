@@ -317,8 +317,8 @@ async def test_the_coordinator_reads_the_scope_facts_the_mint_stored(
         payload = json.loads(store.read_artifact(stored.payload_artifact_id))
         plan_regions = payload["support_request"]["reviewed_plan"]["plan"]["regions"]
         assert [item["kind"] for item in plan_regions] == [item["kind"] for item in bundle_regions]
-        facts = h.runtime._candidates._stored_scope_facts(h.parent_id)
-        assert facts == (mint_global, "pixel_exact")
+        facts = h.runtime._candidates._stored_plan_facts(h.parent_id)
+        assert facts == (mint_global, "pixel_exact", False)
         # The mint's first eligible route, computed from that same fact, is what it granted.
         assert result.service_ids == (
             operator_module._first_eligible_service_id(
@@ -360,7 +360,7 @@ def test_the_coordinator_reads_the_global_fact_of_any_stored_plan(
         ),
         settings=automatic_settings("qwen", "sdxl"),
     )
-    assert coordinator._stored_scope_facts(job.job_id) == (region_kind == "global", None)
+    assert coordinator._stored_plan_facts(job.job_id) == (region_kind == "global", None, False)
     expected = 0 if mode == "semantic" else (1 if region_kind == "existing" else None)
     assert coordinator.first_eligible_route_index(job.job_id, start=0) == expected
 
@@ -387,7 +387,7 @@ async def test_without_a_stored_authorization_the_facts_are_unknown_and_the_job_
         routes=(_unused_route("qwen", calls, strategy=NATIVE_ONLY, certified=True),),
         settings=automatic_settings("qwen"),
     )
-    assert coordinator._stored_scope_facts(job.job_id) == (None, None)
+    assert coordinator._stored_plan_facts(job.job_id) == (None, None, None)
     final = await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
     assert final.state is CorrectionJobState.FAILED
     assert final.reason_code == "candidate_route_authorization_required"

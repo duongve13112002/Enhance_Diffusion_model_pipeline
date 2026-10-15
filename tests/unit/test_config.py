@@ -3,11 +3,12 @@ from __future__ import annotations
 import copy
 import subprocess
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 import pytest
 import yaml
-from hypothesis import given, settings
+from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
 import image_correction.config as config_module
@@ -21,7 +22,8 @@ from image_correction.config import (
     SDXL_INPAINT_REPOSITORY,
     SDXL_INPAINT_REVISION,
     ConfigurationError,
-    ExecutionSettings,
+    GeminiEditorSettings,
+    LocalEditorSettings,
     ModelSetupSettings,
     PathSettings,
     RetrievalSettings,
@@ -33,16 +35,23 @@ from image_correction.config import (
     minimum_worker_response_bytes,
     resolve_runtime_settings,
 )
+from image_correction.gemini_call_ledger import GEMINI_CALL_LIMIT_STORAGE_BOUND
 from image_correction.local_editor import SDXL_MODEL_ID
 from image_correction.model_artifacts import load_artifact_manifest
 from image_correction.paths import ProjectPaths
 from image_correction.vlm_selection import VlmSelectionSettings
 from tests.config_factories import (
+    make_execution_settings,
+    make_runtime_settings,
     managed_segmentation_settings,
     managed_vision_payload,
     verification_settings,
 )
-from tests.support.tracked_profiles import NONCOMPOSABLE_TRACKED_PROFILES, is_noncomposable
+from tests.support.tracked_profiles import (
+    NONCOMPOSABLE_TRACKED_PROFILES,
+    is_non_runtime,
+    is_noncomposable,
+)
 
 
 def test_qwen_raw_capture_setting_is_forbidden_in_all_planner_profiles() -> None:
@@ -82,9 +91,12 @@ def test_managed_segmentation_requires_explicit_service_runner_settings() -> Non
     payload = _profile_payload("configs/dev.yaml")
     segmentation = payload["segmentation"]
     assert isinstance(segmentation, dict)
-    segmentation.pop("service")
+    segmentation["service"] = None
 
     with pytest.raises(ValueError, match="requires service runner settings"):
+        RuntimeSettings.model_validate(payload)
+    del segmentation["service"]
+    with pytest.raises(ValueError, match="declare every setting explicitly"):
         RuntimeSettings.model_validate(payload)
 
 
@@ -139,7 +151,7 @@ def test_sdxl_route_identity_matches_live_artifact_and_rejects_legacy_alias() ->
 
 
 def test_qwen_multi_gpu_replica_and_sharded_topologies_validate_strictly() -> None:
-    payload = RuntimeSettings(
+    payload = make_runtime_settings(
         verification=verification_settings("model"),
         profile="qwen-topology",
         segmentation=managed_segmentation_settings(),
@@ -191,7 +203,9 @@ def test_qwen_topology_rejects_main_gpu_device_mismatch_and_port_collisions() ->
                     "server_tensor_split": (1.0, 1.0),
                     "server_main_gpu": 1,
                 },
-                "execution": {"gpu_ids": (0, 1), "gpu_count": 2, "max_gpu_workers": 2},
+                "execution": make_execution_settings(
+                    gpu_ids=(0, 1), gpu_count=2, max_gpu_workers=2
+                ).model_dump(mode="python"),
             }
         )
     for devices in (("CUDA0,CUDA1", "CUDA2"), ("cuda0",), ("CUDA01",)):
@@ -199,6 +213,7 @@ def test_qwen_topology_rejects_main_gpu_device_mismatch_and_port_collisions() ->
             RuntimeSettings.model_validate(
                 {
                     "verification": verification_settings("model"),
+                    "execution": make_execution_settings(),
                     "profile": "invalid-device-selector",
                     "segmentation": managed_segmentation_settings().model_dump(mode="python"),
                     "vlm": _profile_payload("configs/dev.yaml")["vlm"],
@@ -210,6 +225,7 @@ def test_qwen_topology_rejects_main_gpu_device_mismatch_and_port_collisions() ->
         RuntimeSettings.model_validate(
             {
                 "verification": verification_settings("model"),
+                "execution": make_execution_settings(),
                 "profile": "device-mismatch",
                 "segmentation": managed_segmentation_settings().model_dump(mode="python"),
                 "vlm": _profile_payload("configs/dev.yaml")["vlm"],
@@ -225,11 +241,9 @@ def test_qwen_topology_rejects_main_gpu_device_mismatch_and_port_collisions() ->
                 "vlm": _profile_payload("configs/dev.yaml")["vlm"],
                 "vision": managed_vision_payload()
                 | {"server_gpu_devices": tuple(f"CUDA{index}" for index in range(11))},
-                "execution": {
-                    "gpu_ids": tuple(range(11)),
-                    "gpu_count": 11,
-                    "max_gpu_workers": 11,
-                },
+                "execution": make_execution_settings(
+                    gpu_ids=tuple(range(11)), gpu_count=11, max_gpu_workers=11
+                ).model_dump(mode="python"),
             }
         )
 
@@ -403,7 +417,7 @@ def test_qwen_image_profiles_bind_only_the_approved_weellm_commit(
 
 
 def test_flux_dtype_defaults_to_bfloat16_and_rejects_float16() -> None:
-    defaults = RuntimeSettings(
+    defaults = make_runtime_settings(
         verification=verification_settings("model"),
         profile="no-editor-selected",
         segmentation=managed_segmentation_settings(),
@@ -571,7 +585,7 @@ def test_sdxl_manifest_pin_describes_only_the_fp16_diffusers_snapshot(
 
 
 def test_config_rejects_path_outside_project(project_root: Path) -> None:
-    settings = RuntimeSettings(
+    settings = make_runtime_settings(
         verification=verification_settings("model"),
         profile="bad",
         paths=PathSettings(model_root="C:/outside"),
@@ -586,6 +600,7 @@ def test_config_rejects_component_model_path_outside_project(project_root: Path)
     settings = RuntimeSettings.model_validate(
         {
             "verification": verification_settings("model"),
+            "execution": make_execution_settings(),
             "profile": "bad-component",
             "segmentation": {
                 **managed_segmentation_settings().model_dump(mode="python"),
@@ -604,15 +619,15 @@ def test_config_rejects_download_without_network_permission() -> None:
 
 def test_config_rejects_gpu_count_mismatch() -> None:
     with pytest.raises(ValueError):
-        ExecutionSettings(gpu_ids=(0,), gpu_count=2, max_gpu_workers=1)
+        make_execution_settings(gpu_ids=(0,), gpu_count=2, max_gpu_workers=1)
 
     with pytest.raises(ValueError, match="every selected GPU"):
-        ExecutionSettings(gpu_ids=(0, 1), gpu_count=2, max_gpu_workers=1)
+        make_execution_settings(gpu_ids=(0, 1), gpu_count=2, max_gpu_workers=1)
 
 
 def test_config_rejects_warm_pool() -> None:
     with pytest.raises(ValueError):
-        ExecutionSettings(allow_warm_pool=True)  # type: ignore[arg-type]
+        make_execution_settings(allow_warm_pool=True)  # type: ignore[arg-type]
 
 
 def test_model_rejects_unknown_fields() -> None:
@@ -620,6 +635,7 @@ def test_model_rejects_unknown_fields() -> None:
         RuntimeSettings.model_validate(
             {
                 "verification": verification_settings("model"),
+                "execution": make_execution_settings(),
                 "schema_version": "0.5",
                 "profile": "test",
                 "unknown": True,
@@ -658,11 +674,13 @@ def test_resolved_path_maps_are_immutable(project_root: Path) -> None:
     [
         {
             "verification": verification_settings("model"),
+            "execution": make_execution_settings(),
             "profile": "strict",
             "policy": {"allow_cloud": "yes"},
         },
         {
             "verification": verification_settings("model"),
+            "execution": make_execution_settings(),
             "profile": "strict",
             "policy": {"allow_global_edit": 1},
         },
@@ -678,12 +696,14 @@ def test_resolved_path_maps_are_immutable(project_root: Path) -> None:
         },
         {
             "verification": verification_settings("model"),
+            "execution": make_execution_settings(),
             "profile": "strict",
             "vlm": _profile_payload("configs/dev.yaml")["vlm"],
             "vision": {"thinking": 0},
         },
         {
             "verification": verification_settings("model"),
+            "execution": make_execution_settings(),
             "profile": "strict",
             "segmentation": {"local_files_only": 1},
         },
@@ -747,7 +767,7 @@ def test_qwen_inference_profiles_explicitly_select_effective_settings(
             "audit": None,
             "verification": None,
         }
-        assert vision["max_output_tokens"] == 4_096
+        assert vision["max_output_tokens"] == 8_192
         assert vision["sampling_temperature"] == 0.0
         assert vision["sampling_top_p"] == 0.95
         assert vision["sampling_top_k"] == 40
@@ -823,14 +843,14 @@ def test_qwen_inference_profile_overrides_and_fail_closed_boundaries() -> None:
 
     for invalid in (
         {"server_reasoning": True, "server_reasoning_budget_tokens": 0},
-        {"server_reasoning": True, "server_reasoning_budget_tokens": 4_096},
+        {"server_reasoning": True, "server_reasoning_budget_tokens": 8_192},
         {"server_reasoning": False, "server_reasoning_budget_tokens": 1},
         {"server_reasoning": None},
         {"server_reasoning_budget_tokens": True},
         {"thinking": None},
         {"thinking": "false"},
         {"thinking": True, "thinking_budget_tokens": None},
-        {"thinking": True, "thinking_budget_tokens": 4_096},
+        {"thinking": True, "thinking_budget_tokens": 8_192},
         {"thinking": False, "thinking_budget_tokens": 1},
         {"thinking_budget_tokens": 0},
         {"sampling_temperature": True},
@@ -850,7 +870,7 @@ def test_qwen_inference_profile_overrides_and_fail_closed_boundaries() -> None:
         {"sampling_stop": [""]},
         {"sampling_stop": ["a", "b", "c", "d", "e"]},
         {"sampling_stop": ["x" * 65]},
-        {"max_output_tokens": 7_168},
+        {"max_output_tokens": 14_336},
         {"structured_output": "capability_checked"},
         {"structured_output": "raw_text"},
         {"structured_output": None},
@@ -916,7 +936,7 @@ def test_direct_settings_cannot_materialize_hidden_qwen_inference_defaults() -> 
         del incomplete[missing_field]
         with pytest.raises(ValueError, match="declare every setting explicitly"):
             VisionSettings.model_validate(incomplete)
-    no_qwen = RuntimeSettings(
+    no_qwen = make_runtime_settings(
         verification=verification_settings("model"),
         profile="no-qwen",
         segmentation=managed_segmentation_settings(),
@@ -1134,6 +1154,7 @@ def test_segmentation_rejects_frame_smaller_than_one_maximum_micro_batch() -> No
     settings = RuntimeSettings.model_validate(
         {
             "verification": verification_settings("model"),
+            "execution": make_execution_settings(),
             "profile": "sam3-frame-boundary",
             "segmentation": {
                 **managed_segmentation_settings().model_dump(mode="python"),
@@ -1147,6 +1168,7 @@ def test_segmentation_rejects_frame_smaller_than_one_maximum_micro_batch() -> No
         RuntimeSettings.model_validate(
             {
                 "verification": verification_settings("model"),
+                "execution": make_execution_settings(),
                 "profile": "sam3-frame-unsafe",
                 "segmentation": {
                     **managed_segmentation_settings().model_dump(mode="python"),
@@ -1161,6 +1183,7 @@ def test_segmentation_rejects_unsafe_batch_growth_without_lowering_concurrency()
         RuntimeSettings.model_validate(
             {
                 "verification": verification_settings("model"),
+                "execution": make_execution_settings(),
                 "profile": "sam3-unsafe-batch",
                 "segmentation": {
                     **managed_segmentation_settings().model_dump(mode="python"),
@@ -1176,6 +1199,7 @@ def test_segmentation_rejects_response_budget_larger_than_its_frame() -> None:
         RuntimeSettings.model_validate(
             {
                 "verification": verification_settings("model"),
+                "execution": make_execution_settings(),
                 "profile": "sam3-response-frame-conflict",
                 "segmentation": {
                     **managed_segmentation_settings().model_dump(mode="python"),
@@ -1211,6 +1235,7 @@ def test_external_qwen_profile_rejects_insecure_or_unpinned_local_claims() -> No
         RuntimeSettings.model_validate(
             {
                 "verification": verification_settings("model"),
+                "execution": make_execution_settings(),
                 "profile": "bad-external",
                 "vlm": _profile_payload("configs/dev.yaml")["vlm"],
                 "vision": vision
@@ -1269,6 +1294,7 @@ def test_external_editor_profile_requires_https_and_never_claims_local_artifacts
     assert flux_local is not None
     payload["editor"]["local"]["flux_prompt_contract"] = flux_local.flux_prompt_contract
     payload["editor"]["local"]["flux_prompt_projections"] = flux_local.flux_prompt_projections
+    payload["editor"]["local"]["flux_reference_ceiling"] = flux_local.flux_reference_ceiling
     with pytest.raises(ValueError, match="identity comes from capabilities"):
         RuntimeSettings.model_validate(payload)
 
@@ -1279,17 +1305,40 @@ def test_editor_profiles_reject_implicit_operational_defaults(section: str) -> N
         RuntimeSettings.model_validate(
             {
                 "verification": verification_settings("model"),
+                "execution": make_execution_settings(),
                 "profile": "implicit-editor",
                 "editor": {section: {}},
             }
         )
 
 
+def test_gemini_image_edit_ceiling_is_a_required_profile_value() -> None:
+    # Decision 314(1): the per-run image-edit ceiling is the profile's number, not a clamp.
+    gemini = _profile_payload("configs/dev.yaml")["editor"]["gemini"]
+    assert gemini["max_calls_per_run"] == 5
+    assert (
+        GeminiEditorSettings.model_validate({**gemini, "max_calls_per_run": 9}).max_calls_per_run
+        == 9
+    )
+    for wide in (5_000, GEMINI_CALL_LIMIT_STORAGE_BOUND):
+        assert (
+            GeminiEditorSettings.model_validate(
+                {**gemini, "max_calls_per_run": wide}
+            ).max_calls_per_run
+            == wide
+        )
+    for invalid in (0, -1, GEMINI_CALL_LIMIT_STORAGE_BOUND + 1, True, 5.0, "5"):
+        with pytest.raises(ValueError):
+            GeminiEditorSettings.model_validate({**gemini, "max_calls_per_run": invalid})
+    missing = {key: value for key, value in gemini.items() if key != "max_calls_per_run"}
+    with pytest.raises(ValueError):
+        GeminiEditorSettings.model_validate(missing)
+
+
 @pytest.mark.parametrize(
     "editor",
     [
         {"gemini": {"model": "gemini-3.1-flash-image"}},
-        {"gemini": {"max_calls_per_run": 6}},
         {"gemini": {"transport_retries": 1}},
         {"local": {"max_concurrent_requests": 1}},
         {"local": {"max_batch_size": 1}},
@@ -1317,6 +1366,7 @@ def test_editor_profiles_reject_unapproved_or_sequential_settings(
         RuntimeSettings.model_validate(
             {
                 "verification": verification_settings("model"),
+                "execution": make_execution_settings(),
                 "profile": "invalid-editor",
                 "editor": editor,
             }
@@ -1328,6 +1378,7 @@ def test_external_editor_rejects_local_execution_claims() -> None:
         RuntimeSettings.model_validate(
             {
                 "verification": verification_settings("model"),
+                "execution": make_execution_settings(),
                 "profile": "invalid-external-editor",
                 "editor": {
                     "local": {
@@ -1359,10 +1410,31 @@ def test_requirement_planner_rejects_sequential_or_unbounded_settings(
         RuntimeSettings.model_validate(
             {
                 "verification": verification_settings("model"),
+                "execution": make_execution_settings(),
                 "profile": "invalid-planner",
                 "requirement_planner": planner,
             }
         )
+
+
+def test_cloud_logical_call_counts_are_required_editable_profile_values() -> None:
+    # Decision 322: both counts are required, positive and uncapped at the config layer; the
+    # routes refuse a count above the supported one by name (see the route tests).
+    for key in ("max_planner_logical_calls", "max_editor_logical_calls"):
+        payload = _profile_payload("configs/dev.yaml")
+        assert payload["correction"]["cloud_budget"][key] == 1
+        del payload["correction"]["cloud_budget"][key]
+        with pytest.raises(ValueError, match=key):
+            RuntimeSettings.model_validate(payload)
+        for invalid in (0, -1, True, 2.0, "2"):
+            payload = _profile_payload("configs/dev.yaml")
+            payload["correction"]["cloud_budget"][key] = invalid
+            with pytest.raises(ValueError):
+                RuntimeSettings.model_validate(payload)
+        payload = _profile_payload("configs/dev.yaml")
+        payload["correction"]["cloud_budget"][key] = 5_000
+        wide = RuntimeSettings.model_validate(payload)
+        assert getattr(wide.correction.cloud_budget, key) == 5_000
 
 
 def test_requirement_planner_profiles_reject_implicit_operational_defaults() -> None:
@@ -1377,7 +1449,7 @@ def test_requirement_planner_profiles_reject_implicit_operational_defaults() -> 
     with pytest.raises(ValueError, match="planner profile must declare every setting explicitly"):
         RuntimeSettings.model_validate(payload)
 
-    for invalid in (0, 13, True, 4.0):
+    for invalid in (0, GEMINI_CALL_LIMIT_STORAGE_BOUND + 1, True, 4.0):
         payload = _profile_payload("configs/dev.yaml")
         payload["requirement_planner"]["gemini_planner_logical_call_limit"] = invalid
         with pytest.raises(ValueError):
@@ -1388,6 +1460,30 @@ def test_requirement_planner_profiles_reject_implicit_operational_defaults() -> 
     configured = RuntimeSettings.model_validate(payload)
     assert configured.requirement_planner is not None
     assert configured.requirement_planner.gemini_planner_logical_call_limit == 4
+
+    # Decisions 314(1), 315: the planner limit has no source clamp below the storage bound.
+    payload = _profile_payload("configs/dev.yaml")
+    payload["requirement_planner"]["gemini_planner_logical_call_limit"] = 5_000
+    wide = RuntimeSettings.model_validate(payload)
+    assert wide.requirement_planner is not None
+    assert wide.requirement_planner.gemini_planner_logical_call_limit == 5_000
+
+    # The reference-evidence ceiling is its own required, validated profile value.
+    payload = _profile_payload("configs/dev.yaml")
+    assert payload["requirement_planner"]["gemini_reference_evidence_logical_call_limit"] == 6
+    del payload["requirement_planner"]["gemini_reference_evidence_logical_call_limit"]
+    with pytest.raises(ValueError, match="planner profile must declare every setting explicitly"):
+        RuntimeSettings.model_validate(payload)
+    for invalid in (0, GEMINI_CALL_LIMIT_STORAGE_BOUND + 1, True, 6.0):
+        payload = _profile_payload("configs/dev.yaml")
+        payload["requirement_planner"]["gemini_reference_evidence_logical_call_limit"] = invalid
+        with pytest.raises(ValueError):
+            RuntimeSettings.model_validate(payload)
+    payload = _profile_payload("configs/dev.yaml")
+    payload["requirement_planner"]["gemini_reference_evidence_logical_call_limit"] = 5_000
+    overridden = RuntimeSettings.model_validate(payload)
+    assert overridden.requirement_planner is not None
+    assert overridden.requirement_planner.gemini_reference_evidence_logical_call_limit == 5_000
 
     payload = _profile_payload("configs/r1-gemini-planner-e2e.example.yaml")
     configured = RuntimeSettings.model_validate(payload)
@@ -1465,6 +1561,10 @@ def test_requirement_planner_profiles_reject_implicit_operational_defaults() -> 
 def test_requirement_planner_cloud_fallback_requires_policy_and_shared_gemini_boundary() -> None:
     payload = _profile_payload("configs/dev.yaml")
     payload["requirement_planner"]["gemini_fallback"]["enabled"] = True
+    payload["requirement_planner"]["chain"] = [
+        {"member": "local_vlm", "attempts": 2},
+        {"member": "gemini"},
+    ]
     with pytest.raises(ValueError, match="allow_cloud"):
         RuntimeSettings.model_validate(payload)
 
@@ -1526,6 +1626,7 @@ def test_segmentation_rejects_insecure_or_sequential_profiles(
         RuntimeSettings.model_validate(
             {
                 "verification": verification_settings("model"),
+                "execution": make_execution_settings(),
                 "profile": "invalid-sam3",
                 "segmentation": segmentation,
             }
@@ -1555,6 +1656,7 @@ def test_segmentation_rejects_invalid_local_worker_limits(
         RuntimeSettings.model_validate(
             {
                 "verification": verification_settings("model"),
+                "execution": make_execution_settings(),
                 "profile": "invalid-sam3-worker",
                 "segmentation": segmentation,
             }
@@ -1576,6 +1678,7 @@ def test_vision_profile_rejects_invalid_runtime_invariants(
         RuntimeSettings.model_validate(
             {
                 "verification": verification_settings("model"),
+                "execution": make_execution_settings(),
                 "profile": "invalid-vision",
                 "vlm": _profile_payload("configs/dev.yaml")["vlm"],
                 "vision": managed_vision_payload() | vision,
@@ -1587,6 +1690,7 @@ def test_cpu_vision_placement_is_authoritative() -> None:
     settings = RuntimeSettings.model_validate(
         {
             "verification": verification_settings("model"),
+            "execution": make_execution_settings(),
             "profile": "cpu-qwen",
             "segmentation": managed_segmentation_settings().model_dump(mode="python"),
             "vlm": _profile_payload("configs/dev.yaml")["vlm"],
@@ -1609,6 +1713,7 @@ def test_cpu_vision_placement_is_authoritative() -> None:
         RuntimeSettings.model_validate(
             {
                 "verification": verification_settings("model"),
+                "execution": make_execution_settings(),
                 "profile": "bad-cpu-qwen",
                 "vlm": _profile_payload("configs/dev.yaml")["vlm"],
                 "vision": managed_vision_payload() | {"placement": "cpu"},
@@ -1639,6 +1744,12 @@ def test_correction_profile_consumes_non_default_service_and_store_overrides(
     # The automatic_* keys are forbidden outside automatic mode (R3-AUTO-MODE).
     review.pop("automatic_protected_evidence", None)
     review.pop("automatic_global_pass", None)
+    review.pop("automatic_add", None)
+    review.pop("automatic_count_removal", None)
+    placement = payload["placement_planning"]
+    assert isinstance(placement, dict)
+    # Without automatic count reading one object kind is placed (I1, decision 282b).
+    placement["max_placements_per_audit"] = 1
     execution["max_concurrent_requests"] = 3
 
     resolved = resolve_runtime_settings(RuntimeSettings.model_validate(payload), project_tmp)
@@ -1707,19 +1818,30 @@ def test_correction_request_timeout_is_explicit_and_bounded() -> None:
         RuntimeSettings.model_validate(payload)
 
 
-def test_dev_route_order_is_flux_first_and_a_qwen_first_override_loads() -> None:
-    """R-164 (decision 202e): FLUX.2 Klein first on dev; the order stays configurable."""
+def test_dev_route_order_is_flux_only_and_a_qwen_first_override_loads() -> None:
+    """Decision 280: FLUX.2 Klein only on dev; the order stays configurable."""
     payload = _profile_payload("configs/dev.yaml")
     assert tuple(payload["correction"]["candidate_policy"]["ordered_service_ids"]) == (
         "flux2-klein-images-edit",
-        "qwen-image-images-edit",
-        "sdxl-images-edit",
     )
+    # One round keeps Qwen's 1080 s editor deadline inside the dev candidate stage.
+    payload["execution"]["max_edit_rounds"] = 1
+    # Three ordered candidate stages leave the 4500 s dev job no room for the 720 s
+    # multi-kind planning stage (decision 282b), so this override places one kind.
+    payload["placement_planning"]["max_placements_per_audit"] = 1
+    payload["correction"]["service"]["planning_timeout_seconds"] = 240.0
     payload["correction"]["candidate_policy"]["ordered_service_ids"] = (
         "qwen-image-images-edit",
         "flux2-klein-images-edit",
         "sdxl-images-edit",
     )
+    # Decision 299c: a Qwen-first order resolves to editor_placed and refuses the composite
+    # routes behind it, so the box-mode order is only legal with the per-route map cleared.
+    with pytest.raises(ValueError, match="cannot use a deterministic_composite route"):
+        RuntimeSettings.model_validate(payload)
+    automatic = payload["correction"]["review"]["automatic_add"]
+    automatic["placement_mode_by_route"] = {}
+    automatic["editor_placed"] = None
     settings = RuntimeSettings.model_validate(payload)
     assert settings.correction is not None
     assert settings.correction.candidate_policy.ordered_service_ids[0] == "qwen-image-images-edit"
@@ -1834,6 +1956,10 @@ def test_language_neutral_planner_settings_are_explicit_and_validated(field: str
     if field == "audit_protocol":
         # Placement planning needs the observation-first audit, so it is disabled.
         payload["placement_planning"] = None
+        # Automatic ADD placement needs placement planning, so it is switched off too.
+        payload["correction"]["review"]["automatic_add"]["enabled"] = False
+        # Automatic REMOVE-k needs the observation-first audit too (decision 295 F2).
+        payload["correction"]["review"]["automatic_count_removal"]["enabled"] = False
     configured = RuntimeSettings.model_validate(payload)
     assert configured.requirement_planner is not None
     assert getattr(configured.requirement_planner, field) == overrides[field]
@@ -1843,6 +1969,8 @@ def test_every_tracked_planner_profile_declares_the_language_neutral_settings() 
     for path in sorted(Path("configs").glob("*.yaml")):
         if is_noncomposable(path.as_posix()):
             continue  # cannot load; test_noncomposable_profiles.py proves its refusal
+        if is_non_runtime(path.as_posix()):
+            continue  # not a runtime profile; see tests/support/tracked_profiles.py
         payload = _profile_payload(path.as_posix())
         assert payload["verification"]["protocol"] == "observation_first_v1", path
         assert "verification_protocol" not in (payload.get("vision") or {}), path
@@ -1957,6 +2085,8 @@ def test_correction_candidate_stage_must_cover_a_cold_editor_start() -> None:
     payload = _profile_payload("configs/dev.yaml")
     service = payload["correction"]["service"]
     service["candidate_timeout_seconds"] = service["support_timeout_seconds"] + 400.0
+    # Isolates the editor floor from the batched chain's own floor (test_edit_batching_config).
+    payload["correction"].pop("edit_batching")
     with pytest.raises(ValueError, match="candidate stage must cover support"):
         RuntimeSettings.model_validate(payload)
 
@@ -2014,3 +2144,99 @@ def test_b3_acl_all_tracked_runtime_profiles_still_load(project_root: Path) -> N
         services
     )
     print(f"Runtime profile sweep: {len(checked)} checked, including registered refusal")
+
+
+def _flux_listener_projection(project_root: Path) -> dict[str, Any]:
+    resolved = load_runtime_settings("configs/flux2-klein-native-mask.example.yaml", project_root)
+    return resolved.settings.editor.local.edit_evidence_projection()
+
+
+def test_recorded_flux_listener_projection_parses_only_in_projection_context(
+    project_root: Path,
+) -> None:
+    """The recorded projection omits the operation policies and re-parses without inventing them."""
+
+    projection = _flux_listener_projection(project_root)
+    assert config_module.EDIT_EVIDENCE_EXCLUDED_POLICIES.isdisjoint(projection)
+    # Fail-closed outside the evidence context: a FLUX listener must declare its policies.
+    with pytest.raises(ValueError, match="images_generations explicitly"):
+        LocalEditorSettings.model_validate(projection)
+    parsed = LocalEditorSettings.model_validate(
+        projection, context=config_module.EDIT_EVIDENCE_PROJECTION_CONTEXT
+    )
+    assert parsed.edit_evidence_projection() == projection
+    assert parsed.images_generations is None and parsed.flux_global_edit is None
+
+
+def test_recorded_flux_listener_projection_still_requires_every_other_setting(
+    project_root: Path,
+) -> None:
+    projection = _flux_listener_projection(project_root)
+    del projection["dtype"]
+    with pytest.raises(ValueError, match="declare every setting explicitly"):
+        LocalEditorSettings.model_validate(
+            projection, context=config_module.EDIT_EVIDENCE_PROJECTION_CONTEXT
+        )
+
+
+_PROJECTION_POLICIES = ("images_generations", "flux_global_edit", "reference_generation")
+_FLUX_POLICY_COUPLING = "managed FLUX requires explicit FLUX generation and global edit objects"
+
+
+def _flux_listener_dumps(project_root: Path) -> tuple[dict[str, Any], dict[str, Any]]:
+    local = load_runtime_settings(
+        "configs/flux2-klein-native-mask.example.yaml", project_root
+    ).settings.editor.local
+    return local.edit_evidence_projection(), local.model_dump(mode="json")
+
+
+def _validate_in_projection_context(payload: dict[str, Any]) -> LocalEditorSettings:
+    return LocalEditorSettings.model_validate(
+        payload, context=config_module.EDIT_EVIDENCE_PROJECTION_CONTEXT
+    )
+
+
+@pytest.mark.parametrize("present", ["images_generations", "flux_global_edit"])
+def test_projection_context_refuses_one_present_flux_policy(
+    project_root: Path, present: str
+) -> None:
+    projection, full = _flux_listener_dumps(project_root)
+    with pytest.raises(ValueError, match=_FLUX_POLICY_COUPLING):
+        _validate_in_projection_context({**projection, present: full[present]})
+
+
+def test_projection_context_refuses_an_enabled_reference_generation_alone(
+    project_root: Path,
+) -> None:
+    projection, full = _flux_listener_dumps(project_root)
+    enabled = {**full["reference_generation"], "enabled": True}
+    with pytest.raises(ValueError, match="reference generation requires an enabled generation"):
+        _validate_in_projection_context({**projection, "reference_generation": enabled})
+
+
+@settings(
+    database=None,
+    derandomize=True,
+    deadline=None,
+    max_examples=40,
+    suppress_health_check=[HealthCheck.function_scoped_fixture],
+)
+@given(present=st.sets(st.sampled_from(_PROJECTION_POLICIES)))
+def test_projection_context_outcome_follows_the_policy_coupling(
+    project_root: Path, present: set[str]
+) -> None:
+    """Accepted exactly when generation and global edit are both absent or both present."""
+
+    projection, full = _flux_listener_dumps(project_root)
+    payload = {**projection, **{name: full[name] for name in present}}
+    coupled = ("images_generations" in present) == ("flux_global_edit" in present)
+    if not coupled:
+        with pytest.raises(ValueError, match=_FLUX_POLICY_COUPLING):
+            _validate_in_projection_context(payload)
+        return
+    parsed = _validate_in_projection_context(payload)
+    for name in _PROJECTION_POLICIES:
+        assert (getattr(parsed, name) is not None) == (name in present)
+    if present == set(_PROJECTION_POLICIES):
+        # With every policy recorded the context changes nothing: full validation agrees.
+        assert parsed == LocalEditorSettings.model_validate(payload)

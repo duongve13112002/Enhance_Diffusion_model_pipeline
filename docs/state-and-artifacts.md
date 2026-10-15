@@ -37,3 +37,7 @@ Qwen planner schema failures are classified in memory. Ordinary planning evidenc
 ## Project-level tracking
 
 Research evidence is indexed under [docs/note](note/README.md). Cross-cutting decisions and deviations go into [implementation-notes.md](../implementation-notes.md). Implementation progress belongs in [tasks/STATUS.md](../tasks/STATUS.md); actual test evidence uses [the report template](../tests/TEST_REPORT_TEMPLATE.md). Do not confuse these project documents with an individual inference run's manifest.
+
+## Generation job store (R3)
+
+SQLite store with immutable terminal rows, per-job durable documents (`request`, `plan`, `prompt`, `progress`, `cloud_generation`, verdict and disagreement records) and candidate bytes under `generation_pipeline.store.artifact_root`; the correction stage nests below `<job id>/correction`. Restart behaviour and the resume cause strings: [generation-pipeline.md](generation-pipeline.md).

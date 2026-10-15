@@ -58,13 +58,13 @@ class CorrectionApiModel(BaseModel):
 class CorrectionApiLimits:
     """Finite in-memory multipart and execution limits."""
 
-    max_metadata_bytes: int = 2 * 1024 * 1024
-    max_image_bytes: int = 32 * 1024 * 1024
-    max_total_body_bytes: int = 256 * 1024 * 1024
-    max_image_pixels: int = 67_108_864
-    max_parts: int = 68
-    max_deadline_seconds: float = 3_600.0
-    cleanup_timeout_seconds: float = 5.0
+    max_metadata_bytes: int
+    max_image_bytes: int
+    max_total_body_bytes: int
+    max_image_pixels: int
+    max_parts: int
+    max_deadline_seconds: float
+    cleanup_timeout_seconds: float
 
     def __post_init__(self) -> None:
         integers = (
@@ -314,11 +314,11 @@ def create_correction_app(
     *,
     resolver: ReviewedExecutionResolver | None = None,
     capability_provider: CapabilityProvider | None = None,
-    limits: CorrectionApiLimits | None = None,
+    limits: CorrectionApiLimits,
 ) -> FastAPI:
     """Create an unconfigured-by-default app without loading any model or secret."""
 
-    active_limits = limits or CorrectionApiLimits()
+    active_limits = limits
     # QA P3-2: no generated documentation routes on a service listener.
     app = FastAPI(
         title="Reviewed Image Correction API",
@@ -875,6 +875,3 @@ def _error(status_code: int, code: str) -> JSONResponse:
             }
         },
     )
-
-
-app = create_correction_app()

@@ -84,7 +84,7 @@ def _wire(vision: VisionSettings, stage: VlmStageRole) -> dict[str, Any]:
 def test_dev_profile_sends_thinking_off_with_llama_cpp_field_names_for_every_stage() -> None:
     vision = _vision("dev.yaml")
     expected = {
-        "max_tokens": 4_096,
+        "max_tokens": 8_192,
         **BASE_COMMON,
         "chat_template_kwargs": {"enable_thinking": False},
         "repeat_penalty": 1.0,
@@ -96,7 +96,7 @@ def test_dev_profile_sends_thinking_off_with_llama_cpp_field_names_for_every_sta
 def test_llama_cpp_example_pins_exact_payload_per_stage() -> None:
     vision = _vision("vlm-llamacpp.example.yaml")
     base = {
-        "max_tokens": 4_096,
+        "max_tokens": 8_192,
         **BASE_COMMON,
         "seed": 1234,
         "chat_template_kwargs": {"enable_thinking": False},
@@ -106,7 +106,7 @@ def test_llama_cpp_example_pins_exact_payload_per_stage() -> None:
     assert _wire(vision, "audit") == base
     assert _wire(vision, "verification") == base | {"seed": 7}
     assert _wire(vision, "planner") == base | {
-        "max_tokens": 6_144,
+        "max_tokens": 8_192,
         "chat_template_kwargs": {"enable_thinking": True},
         "reasoning_budget_tokens": 1_024,
     }
@@ -115,7 +115,7 @@ def test_llama_cpp_example_pins_exact_payload_per_stage() -> None:
 def test_vllm_example_pins_exact_payload_per_stage() -> None:
     vision = _vision("vlm-vllm.example.yaml")
     base = {
-        "max_completion_tokens": 4_096,
+        "max_completion_tokens": 8_192,
         **BASE_COMMON,
         "seed": 1234,
         "chat_template_kwargs": {"enable_thinking": False},
@@ -125,7 +125,7 @@ def test_vllm_example_pins_exact_payload_per_stage() -> None:
     assert _wire(vision, "audit") == base
     assert _wire(vision, "verification") == base | {"seed": 7}
     assert _wire(vision, "planner") == base | {
-        "max_completion_tokens": 6_144,
+        "max_completion_tokens": 8_192,
         "chat_template_kwargs": {"enable_thinking": True},
         "thinking_token_budget": 1_024,
     }
@@ -134,7 +134,7 @@ def test_vllm_example_pins_exact_payload_per_stage() -> None:
 def test_sglang_example_pins_exact_payload_per_stage() -> None:
     vision = _vision("vlm-sglang.example.yaml")
     base = {
-        "max_completion_tokens": 4_096,
+        "max_completion_tokens": 8_192,
         **BASE_COMMON,
         "seed": 1234,
         "chat_template_kwargs": {"enable_thinking": False},
@@ -144,7 +144,7 @@ def test_sglang_example_pins_exact_payload_per_stage() -> None:
     assert _wire(vision, "audit") == base
     assert _wire(vision, "verification") == base | {"seed": 7}
     assert _wire(vision, "planner") == base | {
-        "max_completion_tokens": 6_144,
+        "max_completion_tokens": 8_192,
         "chat_template_kwargs": {"enable_thinking": True},
     }
 
@@ -211,7 +211,7 @@ def test_thinking_without_a_bounded_budget_fails_where_a_budget_exists(profile: 
     with pytest.raises(ValueError, match=r"planner request settings.*bounded budget"):
         RuntimeSettings.model_validate(payload)
     payload = _payload(profile)
-    payload["vision"]["stage_overrides"]["planner"]["thinking_budget_tokens"] = 6_144
+    payload["vision"]["stage_overrides"]["planner"]["thinking_budget_tokens"] = 8_192
     with pytest.raises(ValueError, match="below max_output_tokens"):
         RuntimeSettings.model_validate(payload)
 
@@ -389,7 +389,7 @@ def test_stage_override_slots_are_required_explicitly() -> None:
 
 def test_stage_output_budget_counts_toward_the_managed_slot_context() -> None:
     payload = _payload("dev.yaml")
-    payload["vision"]["stage_overrides"]["planner"] = {"max_output_tokens": 7_168}
+    payload["vision"]["stage_overrides"]["planner"] = {"max_output_tokens": 13_312}
     with pytest.raises(ValueError, match="per-slot context"):
         RuntimeSettings.model_validate(payload)
 
@@ -519,7 +519,7 @@ def test_evidence_sink_writes_counts_always_and_text_only_when_enabled(project_t
     assert record["request"] == {
         "thinking": True,
         "thinking_budget_tokens": 64,
-        "max_output_tokens": 4_096,
+        "max_output_tokens": 8_192,
     }
     assert list(path.parent.glob("*.reasoning.txt")) == []
     assert "secret chain of thought" not in path.read_text(encoding="utf-8")

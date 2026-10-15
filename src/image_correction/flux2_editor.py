@@ -26,6 +26,7 @@ from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded, va
 from .config import (
     EDITOR_SOURCE_MAX_PIXELS_LIMIT,
     EDITOR_SOURCE_MAX_SIDE_LIMIT,
+    FLUX2_KLEIN_MAX_REFERENCE_IMAGES,
     FLUX2_KLEIN_REVISION,
     WEELLM_REVISION,
 )
@@ -151,12 +152,12 @@ class Flux2BackendConfig:
     ram_budget_gb: float
     prompt_max_tokens: int
     allow_tf32: bool
-    max_prompt_characters: int = 16_384
-    reference_evaluation_enabled: bool = False
-    reference_hard_limit: int = 0
-    reference_soft_limit: int = 0
-    reference_overflow_mode: str = "strict"
-    max_total_reference_pixels: int = 1
+    max_prompt_characters: int
+    reference_evaluation_enabled: bool
+    reference_hard_limit: int
+    reference_soft_limit: int
+    reference_overflow_mode: str
+    max_total_reference_pixels: int
 
     safetensors_package_json: str | None = None
     generation_settings_json: str | None = None
@@ -285,7 +286,8 @@ class Flux2BackendConfig:
             raise ValueError("FLUX runtime booleans or cache policy are invalid")
         if (
             type(self.reference_hard_limit) is not int
-            or not 0 <= self.reference_hard_limit <= 3
+            # The operator's lower ceiling is enforced at profile load (``config``).
+            or not 0 <= self.reference_hard_limit <= FLUX2_KLEIN_MAX_REFERENCE_IMAGES
             or type(self.reference_soft_limit) is not int
             or not 0 <= self.reference_soft_limit <= self.reference_hard_limit
             or type(self.max_total_reference_pixels) is not int

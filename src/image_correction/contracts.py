@@ -26,6 +26,32 @@ from image_correction.immutables import deep_freeze, deep_thaw
 
 WIRE_SCHEMA_VERSION: Literal["0.5"] = "0.5"
 WIRE_SCHEMA_VERSION_V06: Literal["0.6"] = "0.6"
+# Protocol-bound: the longest planner attempt sequence the ledger evidence can carry (local
+# normal and retry, one Claude escalation and its one repair). A service with escalation
+# allows no other fallback, so no sequence is longer. ``requirement_planner.max_attempts``
+# may lower it, never raise it.
+PLANNER_ATTEMPT_PROTOCOL_LIMIT = 4
+# Capability-bound (decision 322): the cloud planner fallback and each cloud editor route
+# execute one ledger-reserved logical call per job or candidate and have no multi-call loop,
+# so a configured count above this is refused by name instead of being accepted without
+# being consumed. Raise it only together with a route that really reserves and sends N calls.
+CLOUD_LOGICAL_CALLS_SUPPORTED = 1
+
+
+class CloudLogicalCallCapabilityError(ValueError):
+    """A configured cloud logical-call count exceeds what the route can really consume."""
+
+
+def require_supported_cloud_logical_calls(role: str, count: object) -> None:
+    if type(count) is not int or count < 1:
+        raise ValueError(f"{role} logical-call count must be a positive integer")
+    if count > CLOUD_LOGICAL_CALLS_SUPPORTED:
+        raise CloudLogicalCallCapabilityError(
+            f"{role} logical-call count {count} is not supported: the route executes at most "
+            f"{CLOUD_LOGICAL_CALLS_SUPPORTED} reserved logical call per job or candidate"
+        )
+
+
 _SAFE_RUN_SEGMENT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _WINDOWS_RESERVED_NAMES = {
     "CON",
@@ -84,9 +110,15 @@ class CorrectionPolicy(ContractModel):
     require_same_size: StrictBool = True
     reference_asset_paste: Literal[False] = False
     generated_region_reinsert: Literal[False] = False
-    max_edit_rounds: StrictInt = Field(default=1, ge=0, le=100)
+    # Same-editor edit rounds this request allows (decision 282c); None means the
+    # deployment maximum ``execution.max_edit_rounds``, a larger value is refused.
+    max_edit_rounds: StrictInt | None = Field(default=None, ge=1, le=100)
+    # R3-POLICY-CHOICES (decision 321(3)): asks for the verified part of a job that cannot
+    # meet every requirement, labelled partial. It never turns a result into a pass and is
+    # refused unless the deployment permits it (``policy.allow_partial_result``).
     allow_partial_result: StrictBool = False
-    max_reference_images: StrictInt = Field(default=8, ge=0, le=1_000)
+    # None follows the selected route's declared reference capability (audit D7).
+    max_reference_images: StrictInt | None = Field(default=None, ge=0, le=1_000)
     max_extra_vlm_calls: StrictInt = Field(default=1, ge=0, le=100)
 
     @field_validator("reference_asset_paste", "generated_region_reinsert", mode="before")
@@ -95,6 +127,13 @@ class CorrectionPolicy(ContractModel):
         if value is not False:
             raise ValueError("safety invariant must be the boolean false")
         return value
+
+    def reference_budget(self, route_max_reference_images: int) -> int:
+        """References an edit may send: the route capability, narrowed by the request."""
+
+        if self.max_reference_images is None:
+            return route_max_reference_images
+        return min(route_max_reference_images, self.max_reference_images)
 
 
 class GeneratedImageRegistryMetadata(ContractModel):
@@ -210,7 +249,9 @@ class _CorrectionRequestBase(ContractModel):
 
     @model_validator(mode="after")
     def enforce_reference_budget(self) -> Self:
-        if len(self.explicit_reference_ids) > self.policy.max_reference_images:
+        budget = self.policy.max_reference_images
+        # An unset budget is enforced against the route capability before any edit.
+        if budget is not None and len(self.explicit_reference_ids) > budget:
             raise ValueError("explicit references exceed policy.max_reference_images")
         return self
 

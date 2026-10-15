@@ -83,7 +83,7 @@ The PM (Claude Opus 5.5) viewed `sheet-seam-crops.png` for FLUX tags-mug, FLUX C
   - WP8 reports the raw and the final side by side, so this is visible.
   - A mask-dilation option would widen the edit permission, and it is not adopted without a user decision.
 - **Qwen-Image-2.1 geometry gap:** its evidence qualifies only up to 1,048,576 px. The 1536x1024 fixtures (tags-mug, C07 and most Sprint 4 cases) would therefore be refused before transport in WP8.
-  - PM decision pending user review: attempt a 1536x1024 Qwen qualification during the WP12 editor re-qualification, within the 8 GB budget.
+  - PM decision approved, decision 159: attempt a 1536x1024 Qwen qualification during the WP12 editor re-qualification, within the 8 GB budget.
   - If it does not fit, WP8 reports Qwen as `unsupported` on those cases rather than resizing.
 
 ## CPU and RAM cost (after independent QA, 2026-09-25)

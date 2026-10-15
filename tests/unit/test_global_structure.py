@@ -86,6 +86,54 @@ def test_structure_counts_gate_and_bound_record(
     assert result.model_dump(mode="json")["structural_verification"]["comparison"]
 
 
+@pytest.mark.parametrize(
+    "source,candidate,status,reason",
+    [
+        (1, 1, FinalResultStatus.PASSED_AUTOMATED_CHECKS, None),
+        (2, 1, FinalResultStatus.NOT_COMPLETED, "global_structure_object_lost"),
+        (1, 2, FinalResultStatus.NOT_COMPLETED, "global_structure_object_added"),
+    ],
+)
+def test_reported_change_is_never_ignored_when_structure_is_not_required(
+    source: int, candidate: int, status: FinalResultStatus, reason: str | None
+) -> None:
+    from test_result_gate import gate, visual_report
+
+    evidence = comparison(
+        objects=[
+            {
+                "object_id": "person-1",
+                "description": "Protected person",
+                "source_count": source,
+                "candidate_count": candidate,
+            }
+        ]
+    )
+    report = visual_report()
+    report = report.model_copy(
+        update={"payload": report.payload.model_copy(update={"structural_comparison": evidence})}
+    )
+    result = apply_result_gate(gate(report, require_global_structure=False))
+    assert result.status is status
+    assert (reason in result.reason_codes) if reason else result.structural_verification is None
+
+
+def test_unrequired_unverified_structure_does_not_block_a_pass() -> None:
+    from test_result_gate import gate, visual_report
+
+    report = visual_report()
+    report = report.model_copy(
+        update={
+            "payload": report.payload.model_copy(
+                update={"structural_comparison": comparison(source_inventory_complete=False)}
+            )
+        }
+    )
+    result = apply_result_gate(gate(report, require_global_structure=False))
+    assert result.status is FinalResultStatus.PASSED_AUTOMATED_CHECKS
+    assert result.structural_verification is None
+
+
 def test_missing_evidence_needs_review_at_mode_free_gate() -> None:
     result = structural_gate(None)
     assert result.status is FinalResultStatus.NEEDS_REVIEW

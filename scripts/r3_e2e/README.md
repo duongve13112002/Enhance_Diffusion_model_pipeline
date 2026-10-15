@@ -115,7 +115,6 @@ not an exact binomial confidence statement. Zero denominators yield null rates,
 bounds and pass flags, displayed as `n/a (n=0)` / `not_evaluable`. Every targeted
 metric must be evaluable and meet its observed target for acceptance.
 
-
 ## Collector, content review and generation (decisions 182, 200)
 
 Copy `configs/evaluation/r3-e2e-collector.example.yaml` to an ignored `.local.yaml`.
@@ -175,7 +174,6 @@ Yield features (R-203, R-204, R-207, R-208, R-209; [task](../../tasks/R3_COLLECT
 Review/promotion and generation commands are documented below. External API shapes
 remain unverified in this offline implementation; see the [research note](../../docs/note/r3-e2e-acquisition-and-generation.md)
 and [task audit/evidence](../../tasks/R3_E2E_COLLECTOR_TASK.md).
-
 
 ### Review and manual inspection
 
@@ -260,7 +258,6 @@ only its interrupted staging/lock. The tools never steal locks or delete histori
 images. Directory publication keeps pixels and provenance together. DNS uses the OS
 resolver; configured timeout bounds connect/TLS/body operations after resolution.
 
-
 ### Export of the approved references to a knowledge import package
 
 `review_references.py export-knowledge --project-root <root> --config <profile>` turns
@@ -317,7 +314,6 @@ fails. Qualification flags are transport evidence; `quality_acceptance` stays
 `not_evaluated`. No GPU, live review, image quality or performance is qualified here.
 
 API and stored JSON also refuse duplicate binding/rights keys, nonfinite numbers and excessive nesting; conflicting repeated licence tags cannot be hidden by a last-value override.
-
 
 ## Configured prompt registry and class coverage
 
@@ -396,3 +392,122 @@ with unblinding to attach the configured ADD audit to the combined report.
 Evidence classes: focused synthetic CPU and a labelled Node DOM double for the
 real export script. Actual browser rendering, APIs, provider review, GPU generation
 and user quality judgement are not_run in this attempt.
+
+## Generation driver (`run_generation_e2e.py`)
+
+Live harness for the final 8 GB batch: starts the real generation service in this
+process from a validated profile (`--config`), submits each case of a plan file
+(`--plan`, example `configs/evaluation/r3-e2e-generation-plan.example.json`) once and
+in order, and writes one evidence folder per case under `runs/<output_root>/<run-id>/`.
+Run it only through [the batch runbook](../../tasks/R3_GPU_BATCH_RUNBOOK.md); it needs
+`--confirm-live` and the project `.venv`.
+
+- Plan: closed JSON keys, no source defaults (`output_root` under `runs/`, per-job and
+  run deadlines, cancel grace, poll interval, inter-job cooldown, `gemini_success_budget`,
+  and the cases with `case_id`, verbatim `prompt`, `n`, `generator_id`, `seed`,
+  `allow_cloud`; `null` = the profile's `admission.default_allow_cloud`). A cloud-capable case must name `n`.
+- Evidence per case: `job.json`, `terminal.json` (state, caps, result, candidate files),
+  `timing.json` (VLM load, GPU wait, rewrite call; decision 250b), `calls.json` (Gemini
+  and Claude counts), `candidates/`, `deliverable.<ext>`. Per run: `environment.json`,
+  `plan.json`, `run-summary.json`. `environment.json` `methods` names the profile's
+  speed-versus-certainty method labels (`method_comparison.METHOD_SETTINGS`, decision 305), read
+  from the validated `--config`.
+- `run-summary.json` `claude.before.usd` and `claude.after.usd` report the Claude month-to-date USD, today's allowance and the remaining credit (decision 297c); `unreadable` (error type only) when the ledger read fails.
+- The script never repeats a submission (HTTP mode: the client may re-send a call with the same
+  idempotency key after a transport error or 429/5xx; the service deduplicates). Gemini successes (provider response ids) count against the
+  budget; failures do not. A case that could overspend is skipped; an overspend stops the
+  run. A job that ignores the deadline cancel stops the run.
+- Planner attribution (R3-HAIKU-ESCALATION): each row and `terminal.json` carry the job's `planner_attribution`; `run-summary.json` has a `planner_attribution` block (`jobs_total`, `unattributed`, `by_provider`, `untrusted_total`, `untrusted_by_cause`, `untrusted_by_reason`) that reconciles with the rows. Cause classes `model` / `prompt_or_system` / `unclassified` come from the single table described in [generation-pipeline.md](../../docs/generation-pipeline.md).
+- No file says a result is quality-accepted: `run-summary.json` records
+  `quality.judged: false`; the user judges the registered R3-E2E criteria.
+- Exit codes: 0 every case `completed`; 1 finished with other states or skips; 2 refused
+  or failed setup (JSON line with the reason); 3 unexpected runtime error (one JSON line
+  with `error_class`; an existing run folder keeps a `run-summary.json` with
+  `abort_code: unexpected_error` and `incomplete`). Exit 1 is a finished run, never an
+  error. Plan examples: `r3-e2e-generation-plan.example.json` (text-only prompts) and
+  `r3-e2e-generation-reference-plan.example.json` (reference-concept prompts; needs the
+  reference switches and a retrieval index, see the runbook).
+- Modes. Without `--service-client` the service starts in this process and
+  `environment.json` says `generation_service.mode: in_process`; a profile with
+  `correction.mode: after_generation` is then refused (`correction_requires_http_mode`),
+  never run with correction silently off. With `--service-client <client config under
+  configs/>` (example `configs/evaluation/r3-gen-8gb-correction-client.example.yaml`) the driver
+  loads no model and talks to a running `correction-serve` over the generation-jobs API
+  (`generation_http_client.py`; every client setting is required, a non-loopback endpoint needs
+  HTTPS, a key and `allow_remote_endpoint`, decision 265). It first reads
+  `GET /v1/generation/service-info` and refuses a server whose contract or `service_id` is not the
+  configured one, whose runtime digest is not `--config`'s (`server_profile_mismatch`) or whose
+  correction mode or provider profile differs (`server_correction_mismatch`).
+  `environment.json` then binds mode, endpoint, server-reported identity, both digests, the
+  client-config hash and the correction route. Per case the driver downloads the raw candidates
+  and the deliverable (the corrected image when the record names one, else the selected
+  candidate), verifies each byte digest against the job record and writes `deliverable.<ext>`
+  with `deliverable_kind`, `deliverable_sha256` and `raw_candidate_sha256` in `terminal.json`.
+  A digest or a deliverable/selected-candidate binding it cannot verify ends the case
+  `evidence_incomplete`. Any step whose outcome cannot be proven ends the run `service_error`
+  (or `cloud_call_record_unreadable` for an omitted or unreadable record): a submit that times
+  out, fails in transport or answers 5xx (the row keeps the `idempotency_key`; the job may exist
+  on the server), a poll or cancel the service cannot answer. Only a 4xx refusal carrying the
+  service's own error code (`submit_refused`) lets the next case start. The Claude
+  ledger is the server's, so HTTP mode reads no counter (`claude_job_escalation` is
+  `not_configured`); the PM reads the server ledger.
+- Edit flow (decision 305, R-253): a plan with `schema: r3-e2e-edit-plan/1` (example
+  `configs/evaluation/r3-e2e-edit-plan.example.json`) runs one edit prompt per case on a source
+  image under `data/` or `runs/`, in process only (`--service-client` is refused,
+  `edit_plan_needs_in_process`), through this host's durable correction
+  service (`edit_e2e_service.py`: the `correction-serve` dispatcher, store and automatic pass,
+  started through the app lifespan). The plan names `provider_profile_id` and the full
+  `policy` (no source defaults) and, per case, `case_id`, verbatim `prompt`, `source_image` and
+  its `source_sha256`; replace the example's zero digests with the real ones (the plan is
+  refused otherwise, `plan_source_digest_mismatch`). The profile must enable the correction
+  service with automatic candidate review and disable the generation pipeline (example
+  `configs/evaluation/r3-gen-8gb-correction.example.yaml`); other profiles are refused
+  (`edit_plan_needs_correction_profile`, `edit_review_mode_not_automatic`,
+  `correction_service_disabled`). The in-process store must not be shared with a running
+  `correction-serve` on the same database. Evidence uses the same folders; `timing.json` holds
+  each final report's `stage_timings` (editor, `visual_verify`, `identity_verify`, ...). A
+  `completed` job is a pass only with its stored automatic disposition and the delivered image
+  written as `deliverable.<ext>`; otherwise the case is `evidence_incomplete`. A job paused for a
+  person (plan or candidate review) is recorded, never waited on.
+
+## Count-set generation (`generate_count_sets.py`)
+
+Generates, reviews and registers the 60-image count-verifier set and the edit sources (R3-COUNT-SET-GEN; commands and options in [scripts/README.md](../README.md)). The plan `configs/evaluation/count-verifier-generation-plan.example.json` (`count-verifier-generation-plan/1`) holds the per-image prompts and seeds, the per-language claim forms and the `defaults` (size, chunk size, timeouts, retries, cool-down, GPU index, listener timing, re-seed stride) that the command line can override. The review page skeleton `count_review_page.template.html` is static and offline; the driver fills in the images (relative paths) and the embedded data.
+
+English cases may carry a `singular` noun used for the numeral 1 ("1 cup", "add 1 more cup"); the production grammar reads those forms, and other languages keep the plan noun. Plan limits: totals read only for ASCII nouns (production `attested_total`), so Japanese and non-ASCII nouns (cốc, Äpfel) are relative-only cases, and a case whose source count is 0 is total-only. If the user's count leaves a case with no claim (for example a relative-only case whose source is really empty), `--build-set` names the case and asks for a regeneration.
+
+## Method comparison report (`method_comparison_report.py`)
+
+Compares finished driver runs per method (decision 305, R-253); it loads no model and calls
+nothing. `--spec` (under `configs/` or `runs/`, example
+`configs/evaluation/method-comparison-spec.example.json`) carries the latency target and its
+percentile (50 or 95), the small-n threshold and each run folder with its declared `warm` or
+`cold` state and optional user labels (`method-comparison-labels/1`, bound to the run id and plan
+digest). `--output` is a new folder under `runs/`; it receives `report.json` and `report.md`.
+
+- Groups: method labels, runtime digest, GPU inventory and warm/cold state; generation and
+  edit runs never share a prompt set (`prompt_set.flow`). Per group: job counts by class, pass
+  and unverified rates, nearest-rank p50/p95 of the passed jobs and of every job that ran
+  (a timed-out wall time is a lower bound), the target verdict and the R-218 false-pass rate,
+  which is measured only when every automatic pass has a user label.
+- Target verdict: `met` only when both populations meet it, `normal_path` (the R-249 path:
+  passed jobs, each timed-out job taken as infinitely slow, so a fast failure never lowers it)
+  and `all_jobs`; `not_met` when either misses it for every possible timed-out latency;
+  `undetermined` otherwise (no passed job, or a timed-out job decides it); `not_comparable` when a
+  job never ran (skipped, refused).
+- Warnings: `small_n`, `censored_latency`, `gpu_unknown`, `mixed_gpu`, `mixed_state`,
+  `job_deadline_differs`, `same_methods_different_config`.
+- Refusals (exit 2, one JSON line with `reason`): unequal prompt sets, an unknown driver status, a
+  `completed` row without `pipeline_passed: true`, an unfinished or relocated run, conflicting
+  method labels for one runtime digest, invalid spec or labels, an existing or out-of-`runs/`
+  output. Exit 0 writes the report.
+- Per-stage editor, verifier and `identity_verify` (identity-judge) timings are in each
+  correction job's hash-bound `FINAL_REPORT` (`stage_timings`), not in this report.
+
+## Evidence rebind helper (`rebind_evidence.py`)
+
+Rewrites one `*_evidence_path` / `*_evidence_sha256` pair in every named profile after a
+requalification (`--target PROFILE=COUNT` per profile, all-or-nothing, new report under
+`runs/`; `--output-dir OLD NEW COUNT` also redirects HTTP qualification output directories).
+Exit 0 rebound, 2 refused with nothing written. Used by
+[the batch runbook](../../tasks/R3_GPU_BATCH_RUNBOOK.md); it loads no model.

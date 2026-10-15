@@ -1,0 +1,1214 @@
+"""Production stages of the generation pipeline (GEN-PIPELINE).
+
+:class:`ProductionGenerationStages` implements the orchestrator's stage contract over the
+configured services: the requirement planner, the prompt enhancer, the generator clients,
+the knowledge retrieval client, the visual verifier, the identity judge and the DINO
+metric client. Every collaborator is injected, so the logic is testable with doubles;
+:func:`build_production_stages` composes the real ones from the resolved profile and starts
+nothing (clients connect per call, managed servers start on demand).
+
+Rules kept here:
+
+* one job id is the escalation job id of every role (planner, caller-enhanced keywords,
+  enhancer, verification), so a job shares one Claude cap and failure window;
+* the plain generator client has no embedded enhancer: the pipeline enhances once, here;
+* the roster text is code-owned and the composed prompt is measured against the generator
+  budget before any reference is sent; an unmeasurable or over-budget roster drops the
+  references and caps the job (never a silent send);
+* the budget counts with the selected generator's own tokenizer (R-245): the final prompt is
+  measured in ``prepare_prompt`` and again before every generator call, an over-limit prompt
+  fails the job (``prompt_too_long``) and a missing or changed tokenizer fails it
+  (``prompt_tokenizer_setup_required``); nothing is truncated or estimated;
+* a hosted Gemini generator (decision 253) is cloud work: its calls take no local GPU slot (the
+  generator bounds its own concurrency); it receives no matched reference unless
+  ``cloud_references: rights_checked`` and the frozen rights of every sent reference allow it
+  (otherwise the job is text-only and capped ``cloud_references_forbidden``); its prompt is
+  gated by a character ceiling; a failed call keeps its precise cause and never falls back;
+* a DINO client that cannot be built is a recorded ``unavailable`` metric, never ``None``
+  (which would read as ``not_configured``).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import threading
+import time
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any
+
+from pydantic import ValidationError
+
+from image_correction.auto_reference_audit import JudgeCallable
+from image_correction.auto_reference_client import AutoReferenceClientError, parse_stored_bundle
+from image_correction.claude_call_ledger import ClaudeCallLedger
+from image_correction.config import (
+    GenerationPipelineSettings,
+    RequirementPlannerSettings,
+    ResolvedRuntimeSettings,
+)
+from image_correction.dino_identity_client import DinoIdentityClient, DinoIdentityClientError
+from image_correction.gemini_generator import (
+    GeminiGenerator,
+    GeminiGeneratorError,
+    GeminiProgress,
+    GeminiReference,
+    gemini_generator_identity,
+)
+from image_correction.generation_acceptance import (
+    GenerationAcceptanceResult,
+    GenerationCandidate,
+    GenerationCountGate,
+    GenerationEscalation,
+    GenerationReferenceItem,
+    accept_generation_candidates,
+)
+from image_correction.generation_jobs import GenerationJobStore, GenerationStoreLimits
+from image_correction.generation_pipeline import (
+    CAP_ENHANCEMENT_TIMEOUT,
+    GeneratedChunk,
+    GenerationCorrector,
+    GenerationPipelineService,
+    GeneratorCallError,
+    GeneratorLimits,
+    PlanOutcome,
+    PromptOutcome,
+    StageContext,
+    StageFailureError,
+)
+from image_correction.generation_planning import (
+    GenerationPlanningError,
+    is_trusted_generation_ledger,
+    plan_generation_prompt,
+    planner_evidence,
+)
+from image_correction.generation_prompt_budget import (
+    GeminiCharacterBudget,
+    GeneratorTokenizerBudget,
+    PromptBudgetError,
+    build_generator_budget,
+    gemini_prompt_limit,
+)
+from image_correction.generation_reference_verification import (
+    ReferenceVerificationResult,
+    ReferenceVerifierError,
+    ReferenceVerifyCallable,
+    VerifierReply,
+    qwen_reference_verifier,
+    verify_generation_references,
+)
+from image_correction.generation_references import (
+    GenerationReferenceBundle,
+    GenerationReferenceRecord,
+    RosterStyle,
+    compile_generation_roster,
+    prompt_conflicts_with_roster,
+)
+from image_correction.generation_registry import (
+    GeminiGeneratorSettings,
+    GenerationCall,
+    GeneratorSettings,
+    plan_generation_calls,
+)
+from image_correction.generation_retrieval import (
+    EnhancedKeywordPlan,
+    GenerationRetrievalOutcome,
+    build_generation_keyword_set,
+    original_prompt_envelope,
+    plan_caller_enhanced_keywords,
+    retrieve_generation_references,
+)
+from image_correction.image_generation import (
+    FluxGenerationSettings,
+    GenerationError,
+    GenerationSettings,
+)
+from image_correction.image_generation_client import AsyncImageGenerationClient
+from image_correction.image_headers import read_encoded_image_header
+from image_correction.knowledge_auto_bundles import AutoBundleRights
+from image_correction.prompt_enhancement import (
+    ENHANCEMENT_OVERRUN_REASONS,
+    ENHANCEMENT_TIMING_SINK,
+    PromptEnhancer,
+    prompt_budget_refusal,
+)
+from image_correction.qwen_client import InlineImageAttachment
+from image_correction.reference_generation import ReferenceGenerationClient
+from image_correction.requirement_ledger import PlannerAttemptOutcome
+from image_correction.requirement_planner import (
+    PlannerBusyError,
+    PlannerProviderError,
+    PlannerSourceImageMissingError,
+    RequirementPlannerService,
+)
+from image_correction.visual_verifier import VisualVerifier
+
+# Protocol-bound: the generator families of the enhancer templates and roster styles.
+FAMILY_FLUX2 = "flux2"
+FAMILY_QWEN_IMAGE = "qwen_image"
+FAMILY_GEMINI = "gemini"
+# Protocol-bound: the cap reason of a job whose matched references were not sent to the cloud.
+CAP_CLOUD_REFERENCES_FORBIDDEN = "cloud_references_forbidden"
+
+PromptBudget = GeneratorTokenizerBudget | GeminiCharacterBudget
+
+
+class FailedDinoClient(DinoIdentityClient):
+    """Records a DINO setup failure as every candidate's ``unavailable`` cause.
+
+    Passing ``None`` instead would record ``not_configured`` and hide the failure, so a
+    client that cannot be built (missing key, bad CA bundle) is replaced by this one.
+    """
+
+    def __init__(self, code: str) -> None:
+        self._code = code
+
+    def __repr__(self) -> str:
+        return f"FailedDinoClient(code={self._code})"
+
+    async def embed(self, images: Sequence[Any], *, deadline_monotonic: float | None = None) -> Any:
+        raise DinoIdentityClientError(self._code)
+
+
+@dataclass(slots=True)
+class GeneratorClients:
+    """The two clients of one generator; ``reference`` is ``None`` without the capability."""
+
+    text: AsyncImageGenerationClient
+    reference: ReferenceGenerationClient | None
+
+    async def aclose(self) -> None:
+        await self.text.close()
+        if self.reference is not None:
+            await self.reference.close()
+
+
+@dataclass(frozen=True, slots=True)
+class _Binding:
+    generator_id: str
+    family: str
+    identity: dict[str, str]
+    # ``None`` for a hosted generator (it has no self-hosted request settings).
+    request: GenerationSettings | None
+    prompt_limit: int
+    candidate_max_pixels: int
+    reference_limit: int
+    reference_max_pixels: int
+    roster_style: RosterStyle
+    gemini: GeminiGeneratorSettings | None = None
+
+
+# The only attempt outcomes that return a ledger (``requirement_planner._attempt``).
+_LEDGER_BEARING_OUTCOMES = frozenset(
+    {PlannerAttemptOutcome.SUCCEEDED, PlannerAttemptOutcome.INCOMPLETE_COVERAGE}
+)
+
+
+def _planner_identity(plan_ledger: Any) -> tuple[str, str]:
+    """The provider and model of the planner attempt that produced the ledger.
+
+    The planner stamps every provider-authored requirement with the ``provider_id`` of the
+    attempt whose reply built it, so that id names the producer. It is not the last attempt:
+    an escalated Claude attempt that fails keeps the local ledger, and a window-routed Claude
+    attempt may precede the local ones. A reply that parsed but was not trusted
+    (``INCOMPLETE_COVERAGE``) still yields a ledger, which the orchestrator caps
+    ``ledger_untrusted`` (docs/note/N078-generation-pipeline-design.md, stage 1 and failure
+    table). A ledger with no provider-authored requirement accepts only a single candidate
+    identity. No ledger-bearing attempt, several producers or several candidate identities
+    fail closed with the redacted planner evidence.
+    """
+
+    producers = {
+        item.source.provider_id
+        for item in plan_ledger.requirements
+        if item.source.provider_id is not None
+    }
+    identities = {
+        (str(attempt.provider_id), str(attempt.model_id))
+        for attempt in plan_ledger.planner_attempts
+        if attempt.outcome in _LEDGER_BEARING_OUTCOMES
+        and (not producers or attempt.provider_id in producers)
+    }
+    if len(producers) > 1 or len(identities) != 1:
+        raise StageFailureError("planner_identity_missing", planner_evidence(plan_ledger))
+    return next(iter(identities))
+
+
+def _unconfigured_reference_verifier(**_: Any) -> VerifierReply:
+    raise ReferenceVerifierError("verifier_not_configured")
+
+
+class ProductionGenerationStages:
+    """The configured services behind the orchestrator's stage contract."""
+
+    def __init__(
+        self,
+        *,
+        settings: GenerationPipelineSettings,
+        planner_settings: RequirementPlannerSettings,
+        planner: RequirementPlannerService,
+        enhancer: PromptEnhancer | None,
+        clients: Callable[[str], GeneratorClients],
+        retrieval_client_factory: Callable[[], Any],
+        verifier: VisualVerifier,
+        judge: JudgeCallable | None,
+        dino_factory: Callable[[], DinoIdentityClient | None],
+        prompt_budgets: Callable[[str], PromptBudget],
+        gemini: Callable[[str], GeminiGenerator] | None = None,
+        escalation: Callable[[], GenerationEscalation | None] | None = None,
+        resume_job: Callable[[str], Awaitable[None]] | None = None,
+        reference_verifier: ReferenceVerifyCallable | None = None,
+        count_gate: GenerationCountGate | None = None,
+    ) -> None:
+        self._settings = settings
+        # R-256: the configured count route; absent fails closed (no COUNT row attests).
+        self._count_gate = count_gate
+        self._resume_job = resume_job
+        # R3-REF-VERIFY: without a configured verifier every check fails closed (the job is
+        # text-only and capped), never skipped.
+        self._reference_verifier = reference_verifier or _unconfigured_reference_verifier
+        self._planner_settings = planner_settings
+        self._planner = planner
+        self._enhancer = enhancer
+        self._clients_factory = clients
+        self._retrieval_client_factory = retrieval_client_factory
+        self._verifier = verifier
+        # Decision 248: the profile's Claude verification escalation, composed per job.
+        self._escalation_factory = escalation
+        self._judge = judge
+        self._dino_factory = dino_factory
+        self._prompt_budget_factory = prompt_budgets
+        self._prompt_budgets: dict[str, PromptBudget] = {}
+        self._prompt_budget_lock = threading.Lock()
+        self._clients: dict[str, GeneratorClients] = {}
+        # Hosted generators: one instance per generator id, so its concurrency limit and its
+        # ledger are shared by every job.
+        self._gemini_factory = gemini
+        self._gemini_generators: dict[str, GeminiGenerator] = {}
+        self._gemini_lock = asyncio.Lock()
+        # Per-job cloud material (memory only, dropped in ``release``): the frozen rights of the
+        # retrieved records and the references staged for the one generator call.
+        self._job_lock = threading.Lock()
+        self._rights: dict[str, Mapping[str, AutoBundleRights]] = {}
+        self._cloud_references: dict[str, tuple[GeminiReference, ...]] = {}
+        # The local enhancement attempt's timing, kept when the stage deadline cancels it.
+        self._enhancement_timing: dict[str, dict[str, Any]] = {}
+
+    # --- facts -----------------------------------------------------------------------
+
+    def _prompt_budget(self, binding: _Binding) -> PromptBudget:
+        """The generator's verified tokenizer budget, built once per process on first use.
+
+        A setup failure is not cached (an installed tokenizer is picked up by the next job)
+        and is never replaced by an estimate.
+        """
+
+        with self._prompt_budget_lock:
+            budget = self._prompt_budgets.get(binding.generator_id)
+            if budget is None:
+                try:
+                    budget = self._prompt_budget_factory(binding.generator_id)
+                except PromptBudgetError as error:
+                    raise StageFailureError(error.code) from None
+                self._prompt_budgets[binding.generator_id] = budget
+        if budget.identity != binding.identity or budget.limit != binding.prompt_limit:
+            raise StageFailureError("generator_token_budget_identity_mismatch")
+        return budget
+
+    @staticmethod
+    def _require_fit(budget: PromptBudget, prompt: str) -> int:
+        try:
+            return budget.check(prompt)
+        except PromptBudgetError as error:
+            raise StageFailureError(error.code) from None
+
+    def _binding(self, generator_id: str) -> _Binding:
+        generator = self._settings.generators[generator_id]
+        if isinstance(generator, GeminiGeneratorSettings):
+            # References are offered only in the rights-checked mode; ``forbidden`` is a limit
+            # of zero, so the orchestrator never stages one.
+            sendable = generator.cloud_references == "rights_checked"
+            return _Binding(
+                generator_id=generator_id,
+                family=FAMILY_GEMINI,
+                identity=gemini_generator_identity(generator),
+                request=None,
+                prompt_limit=gemini_prompt_limit(generator),
+                candidate_max_pixels=generator.max_output_pixels,
+                reference_limit=generator.max_reference_images if sendable else 0,
+                reference_max_pixels=generator.max_output_pixels,
+                roster_style=self._settings.roster_style.gemini,
+                gemini=generator,
+            )
+        client = generator.client if isinstance(generator, GeneratorSettings) else None
+        if client is None:
+            raise StageFailureError("generator_unavailable")
+        request = client.request
+        family = FAMILY_FLUX2 if isinstance(request, FluxGenerationSettings) else FAMILY_QWEN_IMAGE
+        block = client.reference_generation
+        enabled = block is not None and block.enabled
+        style: RosterStyle = (
+            self._settings.roster_style.flux2
+            if family == FAMILY_FLUX2
+            else self._settings.roster_style.qwen_image
+        )
+        return _Binding(
+            generator_id=generator_id,
+            family=family,
+            identity=dict(client.identity),
+            request=request,
+            prompt_limit=request.max_prompt_tokens,
+            candidate_max_pixels=request.max_pixels,
+            reference_limit=block.max_reference_images if enabled and block is not None else 0,
+            reference_max_pixels=(
+                block.max_reference_pixels if enabled and block is not None else request.max_pixels
+            ),
+            roster_style=style,
+        )
+
+    def limits(self, generator_id: str) -> GeneratorLimits:
+        binding = self._binding(generator_id)
+        return GeneratorLimits(
+            identity=binding.identity,
+            reference_limit=binding.reference_limit,
+            candidate_max_pixels=binding.candidate_max_pixels,
+            reference_max_pixels=binding.reference_max_pixels,
+            cloud=binding.gemini is not None,
+            seed_range=(
+                None
+                if binding.request is None
+                else (binding.request.seed_minimum(), binding.request.max_seed)
+            ),
+        )
+
+    def plan_calls(self, generator_id: str, n: int, seed: int | None) -> tuple[GenerationCall, ...]:
+        binding = self._binding(generator_id)
+        gemini = binding.gemini
+        if gemini is None:
+            assert binding.request is not None
+            return plan_generation_calls(binding.request, n, seed)
+        # One request of n independent provider calls whose slots are reserved together, so a
+        # job is never split across calls: the budget is judged for the whole job (decision 247).
+        if seed is not None:
+            raise GenerationError("seed_unsupported", 400)
+        if type(n) is not int or n < 1:
+            raise GenerationError("inference_setting_out_of_bounds", 400)
+        if n > gemini.max_calls_per_job:
+            raise GenerationError("cloud_budget_exhausted", 400)
+        return (GenerationCall(0, n),)
+
+    # --- stages ----------------------------------------------------------------------
+
+    async def plan(self, context: StageContext) -> PlanOutcome:
+        submission = context.submission
+        try:
+            ledger = await plan_generation_prompt(
+                self._planner,
+                request_id=context.job_id,
+                original_prompt=submission.prompt,
+                allow_cloud=submission.allow_cloud,
+                escalation_job_id=context.job_id,
+            )
+        except GenerationPlanningError:
+            raise StageFailureError("ledger_binding_mismatch") from None
+        except PlannerSourceImageMissingError:
+            raise StageFailureError("planner_source_image_misconfigured") from None
+        except PlannerBusyError:
+            raise StageFailureError("planner_busy") from None
+        except PlannerProviderError:
+            raise StageFailureError("planner_unavailable") from None
+        except ValueError:
+            raise StageFailureError("planner_request_invalid") from None
+        provider_id, model_id = _planner_identity(ledger)
+        retrieval = self._settings.retrieval
+        keyword_set = None
+        if retrieval.mode == "auto" and is_trusted_generation_ledger(ledger):
+            enhanced: EnhancedKeywordPlan | None = None
+            if (
+                retrieval.keyword_source == "original_plus_caller_enhanced"
+                and submission.enhanced_prompt is not None
+            ):
+                enhanced = await plan_caller_enhanced_keywords(
+                    self._planner,
+                    request_id=context.job_id,
+                    caller_enhanced_prompt=submission.enhanced_prompt,
+                    allow_cloud=submission.allow_cloud,
+                    budget_calls=retrieval.enhanced_keyword_budget_calls,
+                    escalation_job_id=context.job_id,
+                )
+            keyword_set = build_generation_keyword_set(
+                ledger,
+                original=original_prompt_envelope(context.job_id, submission.prompt),
+                planner_settings=self._planner_settings,
+                settings=retrieval,
+                enhanced=enhanced,
+            )
+        return PlanOutcome(ledger, keyword_set, provider_id, model_id, planner_evidence(ledger))
+
+    def retrieve(
+        self,
+        context: StageContext,
+        plan: PlanOutcome,
+        *,
+        now: datetime,
+        horizon: datetime,
+        generator_max_reference_images: int,
+    ) -> GenerationRetrievalOutcome:
+        if plan.keyword_set is None:
+            raise StageFailureError("keyword_set_missing")
+        gemini = self._binding(context.submission.generator_id).gemini
+        # Safety-bound: a hosted generator without the rights-checked mode never receives a
+        # reference, so every matched one is dropped and the job is capped; a self-hosted
+        # generator and the rights-checked mode keep the local route.
+        cloud_route = gemini is not None and gemini.cloud_references == "forbidden"
+        outcome = retrieve_generation_references(
+            plan.keyword_set,
+            settings=self._settings.retrieval,
+            client_factory=self._retrieval_client_factory,
+            job_id=context.job_id,
+            now=now,
+            horizon=horizon,
+            generator_max_reference_images=generator_max_reference_images,
+            cloud_route=cloud_route,
+            cancelled=context.cancelled,
+        )
+        if gemini is not None and not cloud_route:
+            self._remember_rights(context.job_id, outcome)
+        return outcome
+
+    def verify_references(
+        self,
+        context: StageContext,
+        plan: PlanOutcome,
+        bundle: GenerationReferenceBundle,
+        images: Mapping[str, bytes],
+    ) -> ReferenceVerificationResult:
+        settings = self._settings.retrieval.reference_verification
+        # Each call's timeout is bounded by both the stage budget and the job deadline.
+        stage_end = time.monotonic() + settings.timeout_seconds
+
+        def remaining() -> float:
+            return min(stage_end, context.deadline_monotonic) - time.monotonic()
+
+        return verify_generation_references(
+            self._reference_verifier,
+            bundle=bundle,
+            images=images,
+            request_text=context.submission.prompt,
+            ledger=plan.ledger,
+            bound_ledger_sha256=None
+            if plan.keyword_set is None
+            else plan.keyword_set.ledger_sha256,
+            settings=settings,
+            owner_run_id=context.job_id,
+            remaining_seconds=remaining,
+            cancelled=context.cancelled,
+        )
+
+    def _remember_rights(self, job_id: str, outcome: GenerationRetrievalOutcome) -> None:
+        """Recover the frozen rights of every retrieved record from the verified service bundle.
+
+        The generation bundle records only the rights ids and digest; the grants live in the
+        service bundle whose hash the generation bundle binds. A record whose rights are
+        missing or conflicting has none here, so it is never sent.
+        """
+
+        rights: dict[str, AutoBundleRights] = {}
+        if outcome.service_bundle_bytes is not None and outcome.bundle.references:
+            try:
+                # The same depth-bounded, duplicate-key-rejecting parser the stored bundle gets.
+                service = parse_stored_bundle(outcome.service_bundle_bytes)
+            except AutoReferenceClientError:
+                service = None
+            if (
+                service is not None
+                and service.bundle_sha256 == outcome.bundle.service_bundle_sha256
+            ):
+                conflicted: set[str] = set()
+                for keyword in service.keywords:
+                    for entry in keyword.entries:
+                        if rights.setdefault(entry.record_id, entry.rights) != entry.rights:
+                            conflicted.add(entry.record_id)
+                for record_id in conflicted:
+                    del rights[record_id]
+        with self._job_lock:
+            self._rights[job_id] = rights
+
+    async def _gemini_generator(self, generator_id: str) -> GeminiGenerator:
+        """The one generator of this id, built on first use (never per job)."""
+
+        async with self._gemini_lock:
+            generator = self._gemini_generators.get(generator_id)
+            if generator is None:
+                if self._gemini_factory is None:
+                    raise GeminiGeneratorError("generator_unavailable")
+                generator = await asyncio.to_thread(self._gemini_factory, generator_id)
+                if generator.identity != self._binding(generator_id).identity:
+                    raise GeminiGeneratorError("generator_identity_mismatch")
+                self._gemini_generators[generator_id] = generator
+            return generator
+
+    async def _stage_cloud_references(
+        self,
+        context: StageContext,
+        binding: _Binding,
+        references: tuple[GenerationReferenceRecord, ...],
+        images: Mapping[str, bytes],
+    ) -> bool:
+        """Freeze the references of the one call, or report that they cannot all be sent.
+
+        All or nothing: the roster names every sent image by position, so a partly sendable
+        set would leave the prompt naming an image the provider never received.
+        """
+
+        with self._job_lock:
+            rights = self._rights.get(context.job_id, {})
+        staged: list[GeminiReference] = []
+        try:
+            for record in references:
+                grant = rights.get(record.record_id)
+                if grant is None or (grant.policy_id, grant.version_id, grant.payload_sha256) != (
+                    record.rights_policy_id,
+                    record.rights_version_id,
+                    record.rights_payload_sha256,
+                ):
+                    return False
+                # Before any upload or charge: the acceptance stage could not verify against a
+                # reference above the generator's pixel bound, so a call must not be paid for.
+                try:
+                    read_encoded_image_header(
+                        images[record.blob_id], max_image_pixels=binding.reference_max_pixels
+                    )
+                except ValueError:
+                    raise StageFailureError("gemini_reference_pixels_exceeded") from None
+                staged.append(
+                    GeminiReference(
+                        reference_id=record.record_id,
+                        data=images[record.blob_id],
+                        media_type=record.media_type,
+                        sha256=record.blob_id,
+                        rights=grant,
+                    )
+                )
+            generator = await self._gemini_generator(binding.generator_id)
+            sendable, withheld = generator.partition_references(tuple(staged))
+        except (GeminiGeneratorError, KeyError, ValidationError, ValueError):
+            return False
+        if withheld or len(sendable) != len(staged):
+            return False
+        with self._job_lock:
+            self._cloud_references[context.job_id] = tuple(staged)
+        return True
+
+    async def prepare_prompt(
+        self,
+        context: StageContext,
+        plan: PlanOutcome,
+        references: tuple[GenerationReferenceRecord, ...],
+        images: Mapping[str, bytes],
+    ) -> PromptOutcome:
+        """Resolve the candidate prompt (optional enhancement) and the code-owned roster."""
+
+        return await self._prepare_prompt(context, plan, references, images, enhance=True)
+
+    async def fallback_prompt(
+        self,
+        context: StageContext,
+        plan: PlanOutcome,
+        references: tuple[GenerationReferenceRecord, ...],
+        images: Mapping[str, bytes],
+    ) -> PromptOutcome:
+        """The enhancement-off path, used when the enhancement stage overran its deadline.
+
+        The original prompt, the code-owned roster, the same prompt-budget check and the same
+        reference sending as a profile with enhancement off; a refusal or cap of that path
+        stands unchanged. The overrun cap and the local attempt's timing are added.
+        """
+
+        outcome = await self._prepare_prompt(context, plan, references, images, enhance=False)
+        lineage = dict(outcome.lineage)
+        if self._enhancer is not None:
+            # The real configured mode, not the ``off`` of the path taken; ``path`` says the
+            # enhancement was skipped because it overran.
+            lineage["mode"] = self._enhancer.mode
+            lineage["path"] = "enhancement_off_fallback"
+        with self._job_lock:
+            timing = self._enhancement_timing.pop(context.job_id, None)
+        if timing is not None and "timing" in timing:
+            lineage["timing"] = timing["timing"]
+        return PromptOutcome(
+            generator_prompt=outcome.generator_prompt,
+            enhanced_prompt=None,
+            send_references=outcome.send_references,
+            cap_reasons=(*outcome.cap_reasons, CAP_ENHANCEMENT_TIMEOUT),
+            # The cancelled enhancer may have looked at any roster image: over-recording is the
+            # safe legal error (Q-2).
+            enhancer_saw=tuple(record.roster_index for record in references),
+            lineage=lineage,
+        )
+
+    async def _prepare_prompt(
+        self,
+        context: StageContext,
+        plan: PlanOutcome,
+        references: tuple[GenerationReferenceRecord, ...],
+        images: Mapping[str, bytes],
+        *,
+        enhance: bool,
+    ) -> PromptOutcome:
+        submission = context.submission
+        binding = self._binding(submission.generator_id)
+        limit = binding.prompt_limit
+        # The first build reads and hashes the tokenizer files: keep it off the event loop.
+        budget = await asyncio.to_thread(self._prompt_budget, binding)
+        caps: list[str] = []
+        send = bool(references)
+        if send and (
+            prompt_conflicts_with_roster(submission.prompt)
+            or (
+                submission.enhanced_prompt is not None
+                and prompt_conflicts_with_roster(submission.enhanced_prompt)
+            )
+        ):
+            send = False
+            caps.append("prompt_image_index_conflict")
+        # Hosted generator: references travel only when every frozen right allows it.
+        if (
+            send
+            and binding.gemini is not None
+            and not await self._stage_cloud_references(context, binding, references, images)
+        ):
+            send = False
+            caps.append(CAP_CLOUD_REFERENCES_FORBIDDEN)
+        roster_text = (
+            compile_generation_roster(references, style=binding.roster_style).text if send else ""
+        )
+
+        def compose(candidate: str) -> str:
+            return f"{candidate}\n{roster_text}" if roster_text else candidate
+
+        enhanced: str | None = None
+        lineage: dict[str, Any] = {"mode": "off"}
+        saw: tuple[int, ...] = ()
+        enhancer = self._enhancer
+        if enhance and enhancer is not None and enhancer.mode != "off":
+            attachments = tuple(
+                InlineImageAttachment(
+                    label=item.subject,
+                    image_id=f"reference-{item.roster_index}",
+                    sha256=item.blob_id,
+                    media_type=item.media_type,
+                    width=item.width,
+                    height=item.height,
+                    data=images[item.blob_id],
+                )
+                for item in (references if send else ())
+            )
+            sink: dict[str, Any] = {}
+            with self._job_lock:
+                self._enhancement_timing[context.job_id] = sink
+            token = ENHANCEMENT_TIMING_SINK.set(sink)
+            try:
+                result = await enhancer.enhance(
+                    submission.prompt,
+                    supplied=submission.enhanced_prompt,
+                    ledger=plan.ledger,
+                    budget=budget,
+                    generator_identity=binding.identity,
+                    generator_limit=limit,
+                    request_id=f"{context.job_id}-enh",
+                    references=attachments,
+                    generator_family=binding.family,
+                    compose=compose if send else None,
+                    escalation_job_id=context.job_id,
+                )
+            finally:
+                ENHANCEMENT_TIMING_SINK.reset(token)
+            # Finished: the lineage carries the timing; only a cancelled call leaves the sink
+            # for ``fallback_prompt``.
+            with self._job_lock:
+                self._enhancement_timing.pop(context.job_id, None)
+            enhanced = result.enhanced_prompt
+            lineage = dict(result.lineage)
+            if enhanced is None and lineage.get("reason") in ENHANCEMENT_OVERRUN_REASONS:
+                # The enhancer ran out of time: the plain prompt is used, and the job is
+                # capped so it can never end as a plain completion.
+                caps.append(CAP_ENHANCEMENT_TIMEOUT)
+            shown = lineage.get("reference_images")
+            if isinstance(shown, list):
+                saw = tuple(range(1, len(shown) + 1))
+            if send and enhanced is not None and lineage.get("composed_prompt_fits") is not True:
+                send = False
+                caps.append("roster_over_budget")
+        candidate = enhanced if enhanced is not None else submission.prompt
+        if send:
+            refusal = prompt_budget_refusal(budget, compose(candidate), binding.identity, limit)
+            if refusal is not None:
+                send = False
+                caps.append("roster_over_budget")
+                lineage["roster_refusal"] = refusal
+        final = compose(candidate) if send else candidate
+        # The plain or enhanced candidate is the last text no check covered: measure what the
+        # generator receives, and fail the job when it would be truncated or rejected.
+        lineage["prompt_budget"] = {
+            **budget.evidence(),
+            "generator_prompt_tokens": self._require_fit(budget, final),
+        }
+        return PromptOutcome(
+            generator_prompt=final,
+            enhanced_prompt=enhanced,
+            send_references=send,
+            cap_reasons=tuple(caps),
+            enhancer_saw=saw,
+            lineage=lineage,
+        )
+
+    async def generate_call(
+        self,
+        context: StageContext,
+        call: GenerationCall,
+        prompt: str,
+        references: Sequence[bytes],
+    ) -> GeneratedChunk:
+        generator_id = context.submission.generator_id
+        binding = self._binding(generator_id)
+        # The orchestrator's enhancement-timeout fallback sends a prompt no stage measured.
+        self._require_fit(await asyncio.to_thread(self._prompt_budget, binding), prompt)
+        if binding.gemini is not None:
+            return await self._generate_hosted(context, binding, call, prompt, references)
+        assert binding.request is not None
+        clients = self._clients.get(generator_id)
+        if clients is None:
+            clients = self._clients_factory(generator_id)
+            self._clients[generator_id] = clients
+        fields: dict[str, Any] = {"size": binding.request.size, "n": call.n, "seed": call.seed}
+        if references:
+            if clients.reference is None:
+                raise StageFailureError("reference_generation_unavailable")
+            delivery = await clients.reference.generate(prompt, references, **fields)
+        else:
+            delivery = await clients.text.generate(prompt, **fields)
+        images = tuple(delivery["images"])
+        first_seed = int(delivery["request"]["seed"])
+        return GeneratedChunk(
+            images=images,
+            seeds=tuple(first_seed + index for index in range(len(images))),
+            sha256s=tuple(delivery["image_sha256s"]),
+            identity=dict(delivery["identity"]),
+        )
+
+    async def _generate_hosted(
+        self,
+        context: StageContext,
+        binding: _Binding,
+        call: GenerationCall,
+        prompt: str,
+        references: Sequence[bytes],
+    ) -> GeneratedChunk:
+        """One hosted request of ``call.n`` candidates; a failure keeps its precise cause."""
+
+        if not context.submission.allow_cloud:
+            raise GeneratorCallError("cloud_not_allowed")
+        with self._job_lock:
+            staged = self._cloud_references.get(context.job_id, ())
+        # Only what was frozen with its rights may leave: the orchestrator's bytes must be
+        # exactly the staged ones (an empty list sends nothing, whatever was staged).
+        if references and tuple(item.data for item in staged) != tuple(references):
+            raise GeneratorCallError("gemini_references_unbound")
+        sent = staged if references else ()
+        identity = binding.identity
+        # The record exists before the request starts and is updated in place on every exit
+        # (also a cancellation, which carries no payload), so a charged call is never lost.
+        entry: dict[str, Any] = {
+            "generator_kind": "gemini",
+            "provider_id": identity["provider_id"],
+            "model": identity["model"],
+            "outcome": "dispatching",
+            "failure": None,
+            "request_status": None,
+            "requested_calls": call.n,
+            "reserved_calls": 0,
+            "dispatched_calls": 0,
+            "images_completed": 0,
+            "provider_response_ids": [],
+            "cloud_references": None,
+            "seed_kind": "slot_index",
+        }
+        if context.cloud_record is not None:
+            context.cloud_record(entry)
+        progress = GeminiProgress()
+        outcome = "interrupted"
+        try:
+            generator = await self._gemini_generator(binding.generator_id)
+            delivery = await generator.generate(
+                prompt,
+                job_id=context.job_id,
+                n=call.n,
+                references=sent,
+                progress=progress,
+                allow_partial=True,
+            )
+            outcome = "completed"
+        except GeminiGeneratorError as error:
+            outcome = "failed"
+            entry["failure"] = error.reason
+            entry["request_status"] = error.status
+            raise GeneratorCallError(error.reason) from None
+        finally:
+            self._sync_cloud_entry(entry, progress, outcome)
+            if outcome == "interrupted" and progress.completed and context.salvage is not None:
+                context.salvage(
+                    self._hosted_chunk(binding, call, progress, "generator_interrupted")
+                )
+        cloud = delivery["cloud"]
+        failure = cloud["failure"]
+        if failure is not None:
+            entry["outcome"] = "partial"
+            entry["failure"] = failure
+            return self._hosted_chunk(binding, call, progress, failure)
+        return GeneratedChunk(
+            images=tuple(delivery["images"]),
+            seeds=tuple(call.seed + slot for slot in cloud["slots"]),
+            sha256s=tuple(delivery["image_sha256s"]),
+            identity=dict(delivery["identity"]),
+        )
+
+    @staticmethod
+    def _sync_cloud_entry(entry: dict[str, Any], progress: GeminiProgress, outcome: str) -> None:
+        """Copy the payload-free facts of the request so far into its job record entry."""
+
+        entry["outcome"] = outcome
+        entry["reserved_calls"] = progress.reserved_calls
+        entry["dispatched_calls"] = progress.dispatched_calls
+        entry["images_completed"] = len(progress.completed)
+        entry["provider_response_ids"] = [
+            progress.completed[slot][1] for slot in sorted(progress.completed)
+        ]
+        entry["cloud_references"] = progress.lineage
+
+    @staticmethod
+    def _hosted_chunk(
+        binding: _Binding, call: GenerationCall, progress: GeminiProgress, failure: str
+    ) -> GeneratedChunk:
+        """The finished slots of a request that did not finish, as a partial chunk."""
+
+        slots = sorted(progress.completed)
+        images = tuple(progress.completed[slot][0] for slot in slots)
+        return GeneratedChunk(
+            images=images,
+            seeds=tuple(call.seed + slot for slot in slots),
+            sha256s=tuple(hashlib.sha256(image).hexdigest() for image in images),
+            identity=dict(binding.identity),
+            failure=failure,
+        )
+
+    async def remaining_cloud_calls(self, generator_id: str) -> int | None:
+        """Advisory admission read of the durable generation call budget (see the pipeline)."""
+
+        try:
+            generator = await self._gemini_generator(generator_id)
+        except GeminiGeneratorError:
+            return None
+        return await generator.remaining_calls()
+
+    async def accept(
+        self,
+        context: StageContext,
+        plan: PlanOutcome,
+        *,
+        candidates: tuple[GenerationCandidate, ...],
+        references: tuple[GenerationReferenceItem, ...],
+        cap_reasons: tuple[str, ...],
+    ) -> GenerationAcceptanceResult:
+        acceptance = self._settings.acceptance
+        try:
+            dino = self._dino_factory()
+        except DinoIdentityClientError as error:
+            dino = FailedDinoClient(error.code)
+        except Exception:
+            dino = FailedDinoClient("client_setup_failed")
+        return await accept_generation_candidates(
+            job_id=context.job_id,
+            ledger=plan.ledger,
+            original_prompt=context.submission.prompt,
+            candidates=candidates,
+            references=references,
+            cap_reasons=cap_reasons,
+            settings=acceptance,
+            verifier=self._verifier,
+            judge=self._judge,
+            dino_client=dino,
+            planner_provider_id=plan.planner_provider_id,
+            planner_model_id=plan.planner_model_id,
+            max_identity_references_per_call=acceptance.max_identity_references_per_call,
+            max_identity_extra_calls=acceptance.max_identity_extra_calls,
+            allow_cloud=context.submission.allow_cloud,
+            deadline_monotonic=context.deadline_monotonic,
+            count_gate=self._count_gate,
+            escalation=(
+                self._escalation_factory()
+                if self._escalation_factory is not None and context.may_escalate
+                else None
+            ),
+        )
+
+    async def resume_job(self, job_id: str) -> None:
+        """A restart resumes ``job_id`` (decision 246 b): the Claude calls the crash left in
+        flight stop counting against its per-job cap (the day count is unchanged). Hosted
+        generation needs nothing here: its calls are never re-sent."""
+
+        if self._resume_job is not None:
+            await self._resume_job(job_id)
+
+    async def release(self, job_id: str) -> None:
+        """Drop the job's cloud material and drain the enhancer's cancellation cleanup (a
+        managed VLM lease) after a job."""
+
+        with self._job_lock:
+            self._rights.pop(job_id, None)
+            self._cloud_references.pop(job_id, None)
+            self._enhancement_timing.pop(job_id, None)
+        if self._enhancer is not None:
+            await self._enhancer.close()
+
+    async def aclose(self) -> None:
+        for clients in self._clients.values():
+            await clients.aclose()
+        self._clients.clear()
+        if self._enhancer is not None:
+            await self._enhancer.close()
+
+
+def build_production_stages(
+    resolved: ResolvedRuntimeSettings, *, requirement_runtime: Any
+) -> ProductionGenerationStages:
+    """Compose the configured services for the orchestrator without starting anything.
+
+    ``requirement_runtime`` is the correction host's ``RequirementAuditRuntime``: its planner
+    and its managed Qwen pool are shared, so one managed VLM serves every stage. Clients
+    connect per call; the generator clients are built on first use of their generator.
+    """
+
+    from image_correction.auto_reference_audit import qwen_inline_judge
+    from image_correction.auto_reference_client import (
+        AutoReferenceKnowledgeClient,
+        knowledge_bearer_authorization,
+    )
+    from image_correction.config import (
+        outbound_ca_forbidden_secret_root,
+        project_service_secret_loader,
+    )
+    from image_correction.dino_identity_client import dino_identity_client_from_settings
+    from image_correction.generation_verification_escalation import (
+        generation_escalation_from_settings,
+    )
+    from image_correction.knowledge_auto_bundles import GENERATION_PRINCIPAL_ID
+    from image_correction.outbound_tls import resolve_ca_bundle
+    from image_correction.qwen_client import qwen_client_from_settings
+    from image_correction.visual_composition import (
+        QwenVisualVerifierTransport,
+        visual_verifier_settings_from_runtime,
+    )
+
+    settings = resolved.settings
+    pipeline = settings.generation_pipeline
+    planner_settings = settings.requirement_planner
+    if pipeline is None or planner_settings is None:
+        raise StageFailureError("generation_not_configured")
+    managed = requirement_runtime.managed_clients
+    enhancer = (
+        None
+        if settings.vlm is None
+        else PromptEnhancer.from_resolved(
+            resolved, managed_clients=managed, generation=pipeline.enhancement
+        )
+    )
+    vision = settings.require_vision()
+    qwen_settings = visual_verifier_settings_from_runtime(settings)
+    if vision.deployment_mode == "managed_local":
+        if managed is None:
+            raise StageFailureError("managed_pool_missing")
+        verification_context = managed.lease_factory("verification")
+        audit_context = managed.lease_factory("audit")
+    else:
+
+        def verification_context() -> Any:
+            return qwen_client_from_settings(resolved, stage="verification")
+
+        def audit_context() -> Any:
+            return qwen_client_from_settings(resolved, stage="audit")
+
+    transport = QwenVisualVerifierTransport(
+        client_context=verification_context, expected_model_id=qwen_settings.verifier_model_id
+    )
+    verifier = VisualVerifier(resolved.project_paths.root, qwen_settings, transport)
+    retrieval = pipeline.retrieval
+
+    def retrieval_client() -> Any:
+        knowledge = retrieval.knowledge
+        if knowledge is None:
+            raise StageFailureError("retrieval_not_configured")
+        secret = project_service_secret_loader(resolved).load(knowledge.api_key_file)
+        return AutoReferenceKnowledgeClient(
+            knowledge,
+            authorization=knowledge_bearer_authorization(secret),
+            ca_bundle=resolve_ca_bundle(
+                resolved.project_paths,
+                knowledge.tls_ca_bundle_file,
+                forbidden_secret_root=outbound_ca_forbidden_secret_root(resolved),
+            ),
+            principal_id=GENERATION_PRINCIPAL_ID,
+        )
+
+    def clients(generator_id: str) -> GeneratorClients:
+        text = AsyncImageGenerationClient.from_resolved(
+            resolved, generator_id=generator_id, with_enhancer=False
+        )
+        generator = pipeline.generators[generator_id]
+        if not isinstance(generator, GeneratorSettings):
+            raise StageFailureError("generator_unavailable")
+        client = generator.client
+        block = None if client is None else client.reference_generation
+        reference = (
+            ReferenceGenerationClient.from_resolved(resolved, generator_id=generator_id)
+            if block is not None and block.enabled
+            else None
+        )
+        return GeneratorClients(text, reference)
+
+    def prompt_budgets(generator_id: str) -> PromptBudget:
+        generator = pipeline.generators[generator_id]
+        if isinstance(generator, GeminiGeneratorSettings):
+            return GeminiCharacterBudget(generator, gemini_generator_identity(generator))
+        if not isinstance(generator, GeneratorSettings):
+            raise StageFailureError("generator_unavailable")
+        return build_generator_budget(resolved.project_paths, generator)
+
+    return ProductionGenerationStages(
+        settings=pipeline,
+        planner_settings=planner_settings,
+        planner=requirement_runtime.planner,
+        enhancer=enhancer,
+        clients=clients,
+        retrieval_client_factory=retrieval_client,
+        verifier=verifier,
+        judge=qwen_inline_judge(audit_context, stage="audit"),
+        dino_factory=lambda: dino_identity_client_from_settings(resolved),
+        prompt_budgets=prompt_budgets,
+        gemini=lambda generator_id: GeminiGenerator.from_resolved(
+            resolved, generator_id=generator_id
+        ),
+        escalation=lambda: generation_escalation_from_settings(resolved, transport.evidence_store),
+        resume_job=_claude_resume_hook(resolved),
+        reference_verifier=qwen_reference_verifier(
+            verification_context
+            if retrieval.reference_verification.vlm_stage == "verification"
+            else audit_context
+        ),
+        count_gate=generation_count_gate(resolved),
+    )
+
+
+def generation_count_gate(resolved: ResolvedRuntimeSettings) -> GenerationCountGate:
+    """The configured count route of generation acceptance (R-256, decision 317(1)).
+
+    ``use: attest`` re-verifies the bound report at composition (it may have changed since
+    load, R-073); a refused report fails the composition instead of dropping the gate.
+    """
+
+    block = resolved.settings.count_verification
+    if block is None:
+        raise StageFailureError("count_verification_not_configured")
+    qualification = None
+    if block.use == "attest":
+        from image_correction.count_qualification import CountQualificationError, verified_route
+
+        try:
+            qualification = verified_route(resolved.settings, resolved.project_paths)
+        except CountQualificationError as error:
+            raise StageFailureError("count_qualification_refused") from error
+    return GenerationCountGate(
+        enforcement=block.enforcement.generation,
+        route=block.route,
+        qualification=qualification,
+    )
+
+
+def _claude_resume_hook(
+    resolved: ResolvedRuntimeSettings,
+) -> Callable[[str], Awaitable[None]] | None:
+    """The per-job Claude cap exemption of a resume, or ``None`` when no Claude call can
+    exist (the profile has no enabled cloud Claude escalation, or resuming is off)."""
+
+    settings = resolved.settings
+    claude = settings.claude
+    pipeline = settings.generation_pipeline
+    if (
+        pipeline is None
+        or pipeline.store.interruption_policy != "resume"
+        or claude is None
+        or not claude.enabled
+        or settings.policy.allow_cloud is not True
+    ):
+        return None
+
+    async def hook(job_id: str) -> None:
+        ledger = ClaudeCallLedger(resolved.project_paths, claude.ledger)
+        await ledger.aexempt_interrupted_escalation_calls(job_id)
+
+    return hook
+
+
+def generation_service_from_runtime(
+    resolved: ResolvedRuntimeSettings,
+    *,
+    requirement_runtime: Any,
+    config_sha256: str,
+    corrector: GenerationCorrector | None = None,
+) -> GenerationPipelineService | None:
+    """The configured service, or ``None`` while ``generation_pipeline.enabled`` is false.
+
+    The durable store opens at the validated, project-contained paths; no model, client or
+    server starts here (the stages connect per call). The host calls ``start`` and ``aclose``.
+    """
+
+    pipeline = resolved.settings.generation_pipeline
+    if pipeline is None or not pipeline.enabled:
+        return None
+    configured = pipeline.store
+    store = GenerationJobStore(
+        resolved.project_paths.root,
+        resolved.component_paths["generation_database"],
+        resolved.component_paths["generation_artifact_root"],
+        GenerationStoreLimits(
+            busy_timeout_ms=configured.busy_timeout_ms,
+            idempotency_ttl_seconds=configured.idempotency_ttl_seconds,
+            retention_seconds=configured.retention_seconds,
+            max_recovery_jobs=configured.max_recovery_jobs,
+            interruption_policy=configured.interruption_policy,
+            max_resumes_per_job=configured.max_resumes_per_job,
+        ),
+        configured.sqlite_policy,
+    )
+    return GenerationPipelineService(
+        settings=pipeline,
+        store=store,
+        stages=build_production_stages(resolved, requirement_runtime=requirement_runtime),
+        config_sha256=config_sha256,
+        corrector=corrector,
+    )
+
+
+__all__ = [
+    "CAP_CLOUD_REFERENCES_FORBIDDEN",
+    "FAMILY_FLUX2",
+    "FAMILY_GEMINI",
+    "FAMILY_QWEN_IMAGE",
+    "FailedDinoClient",
+    "GeneratorClients",
+    "ProductionGenerationStages",
+    "build_production_stages",
+    "generation_service_from_runtime",
+]

@@ -4,7 +4,7 @@ Date: 2026-09-27. Status: **SUPERSEDED AND RETIRED** by [Attempt 4 (Astra 2)](..
 
 ## Retirement decision
 
-**PM decision pending user review:** retire the definitions-only exemption mechanism rather than patch it again. The active exclusion table was already empty. Evidence manifests must equal the full transitive project-import closure of their entry roots, with no exemption path. A narrower scope requires restructuring imports so the module leaves that closure; no syntactic safety assessment authorizes omission.
+**PM decision approved, decision 159:** retire the definitions-only exemption mechanism rather than patch it again. The active exclusion table was already empty. Evidence manifests must equal the full transitive project-import closure of their entry roots, with no exemption path. A narrower scope requires restructuring imports so the module leaves that closure; no syntactic safety assessment authorizes omission.
 
 Three successive review rounds found distinct bypass families:
 
@@ -20,7 +20,7 @@ Verified Attempt 4 result: all four ordered lists/digests identical; **8/8** cop
 
 ## Historical Attempt 3 policy (not valid for future exemptions)
 
-**PM decision pending user review:** replace the blacklist with the user's explicit statement/expression allowlist. Unknown AST forms are offenses. Import origins must resolve without rebinding; class decorators use the same imported-decorator allowlist as functions, because a module-defined decorator can execute arbitrary code when applied. Module-defined accepted classes may be bases. Reviewed builtins resolve to explicit `builtins.*` entries only while unshadowed. Calls have recursively checked arguments; neither `__all__` nor annotations receive a call exemption. Default arguments and annotations must be constants or names, including postponed annotations. Class bodies recurse through the same rules. Only a never-rebound `__name__` equality guard has an exempt body; a never-rebound imported `typing.TYPE_CHECKING` guard permits imports only. Else branches, star imports, generic parameter lists, metaclass keywords and unknown statements fail closed.
+**PM decision approved, decision 159:** replace the blacklist with the user's explicit statement/expression allowlist. Unknown AST forms are offenses. Import origins must resolve without rebinding; class decorators use the same imported-decorator allowlist as functions, because a module-defined decorator can execute arbitrary code when applied. Module-defined accepted classes may be bases. Reviewed builtins resolve to explicit `builtins.*` entries only while unshadowed. Calls have recursively checked arguments; neither `__all__` nor annotations receive a call exemption. Default arguments and annotations must be constants or names, including postponed annotations. Class bodies recurse through the same rules. Only a never-rebound `__name__` equality guard has an exempt body; a never-rebound imported `typing.TYPE_CHECKING` guard permits imports only. Else branches, star imports, generic parameter lists, metaclass keywords and unknown statements fail closed.
 
 This is a conservative syntactic policy, not a Python sandbox or a proof that imported classes and attribute accesses have no behavior. Imported origins remain an explicitly reviewed trust boundary. There is no general `typing.*` or project-constructor wildcard. The implementation uses Python 3.12's existing `ast` API in the selected project interpreter (3.12.10), with no new library dependency or runtime invocation.
 

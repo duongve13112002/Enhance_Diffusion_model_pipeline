@@ -11,13 +11,13 @@ import yaml
 from pydantic import ValidationError
 
 from image_correction.config import (
-    VLM_DIAGNOSTIC_PAID_CALL_CEILING,
     ConfigurationError,
     RuntimeSettings,
     VlmDiagnosticSettings,
     load_runtime_settings,
 )
-from tests.config_factories import verification_settings
+from image_correction.gemini_call_ledger import GEMINI_CALL_LIMIT_STORAGE_BOUND
+from tests.config_factories import make_execution_settings, verification_settings
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -61,7 +61,7 @@ def test_dev_profile_declares_a_disabled_block_and_production_declares_null() ->
     diagnostic = dev.settings.vlm_diagnostic
     assert diagnostic is not None and diagnostic.enabled is False
     assert diagnostic.stage_routes.gemini_stages() == ()
-    assert diagnostic.max_paid_calls == VLM_DIAGNOSTIC_PAID_CALL_CEILING == 25
+    assert diagnostic.max_paid_calls == 25
     assert diagnostic.transport_retries == 0 and diagnostic.max_attempts_per_call == 1
     assert dev.credential_paths["vlm_diagnostic_gemini"].parent.name == ".secrets"
     assert (
@@ -74,25 +74,40 @@ def test_dev_profile_declares_a_disabled_block_and_production_declares_null() ->
 
 
 def test_every_tracked_runtime_profile_declares_the_key() -> None:
-    # Evaluation case lists and the WP8 harness settings and rubric are not runtime profiles.
+    # Evaluation case lists, the WP8 harness settings and rubric, and the curator import profile
+    # (a CLI-only file, never a service profile) are not runtime profiles.
     skipped = {
+        "knowledge-curator-import.example.yaml",
         "sprint4-cases.yaml",
         "wp9-diagnostic-cases.yaml",
         "wp8-rubric.yaml",
         "wp8.example.yaml",
         "gpu-host.example.yaml",
+        # Generation-jobs HTTP client settings for the driver (R3-CORRECT-HTTP), not a profile.
+        "r3-gen-8gb-correction-client.example.yaml",
     }
+    # Tool documents name their own schema (a runtime profile declares none): the SAM 3
+    # dump/recount settings (R3-SAM-COUNT-SWEEP) and the live-run preflight profiles
+    # (R3-GPU-PREFLIGHT). Any other declared schema is still swept.
+    tool_schemas = {"sam-count-sweep-profile/1", "gpu-preflight-profile/1"}
     profiles = [
         path
         for path in sorted((ROOT / "configs").rglob("*.yaml"))
-        if path.name not in skipped and not path.name.endswith(".local.yaml")
+        # configs/overlays/ holds key fragments to apply to a profile, not profiles.
+        if path.name not in skipped
+        and path.parent.name != "overlays"
+        and not path.name.endswith(".local.yaml")
     ]
-    assert len(profiles) >= 25
+    swept = 0
     for path in profiles:
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+        if raw.get("schema") in tool_schemas:
+            continue
+        swept += 1
         assert "vlm_diagnostic" in raw, path.name
         if path.name != "dev.yaml":
             assert raw["vlm_diagnostic"] is None, path.name
+    assert swept >= 25
 
 
 def test_omitting_the_key_fails_at_load(tmp_path: Path) -> None:
@@ -177,9 +192,16 @@ def test_enabled_block_requires_allow_cloud_and_no_correction() -> None:
 def test_enabled_block_requires_the_vision_profile() -> None:
     payload = {
         "verification": verification_settings("model"),
+        "execution": make_execution_settings(),
         "profile": "diagnostic-without-vision",
-        "policy": {"allow_cloud": True},
+        "policy": {
+            "allow_cloud": True,
+            "allow_global_edit": False,
+            "allow_partial_result": False,
+            "preservation_mode": "semantic",
+        },
         "vlm_diagnostic": enabled_payload()["vlm_diagnostic"],
+        "gemini": {"approved_models": ["gemini-3.1-flash-lite"]},
     }
     assert "requires the Qwen vision profile" in validation_message(payload)
 
@@ -190,22 +212,57 @@ def test_a_standalone_service_profile_cannot_carry_the_block() -> None:
     assert "unrelated sections" in validation_message(payload)
 
 
-@pytest.mark.parametrize("value", [1, True, 0.0, "0", None])
-def test_retries_must_be_exactly_zero(value: object) -> None:
-    with pytest.raises(ValidationError, match="does not permit automatic retries"):
+@pytest.mark.parametrize("value", [-1, True, 0.0, "0", None])
+def test_retries_must_be_a_non_negative_integer(value: object) -> None:
+    with pytest.raises(ValidationError, match="transport_retries"):
         VlmDiagnosticSettings.model_validate(diagnostic_block(transport_retries=value))
 
 
-@pytest.mark.parametrize("value", [0, 2, True, 1.0])
-def test_attempts_per_call_must_be_exactly_one(value: object) -> None:
-    with pytest.raises(ValidationError, match="exactly one attempt"):
+@pytest.mark.parametrize("value", [0, -1, True, 1.0])
+def test_attempts_per_call_must_be_a_positive_integer(value: object) -> None:
+    with pytest.raises(ValidationError, match=r"max_attempts_per_call|must equal"):
         VlmDiagnosticSettings.model_validate(diagnostic_block(max_attempts_per_call=value))
 
 
-@pytest.mark.parametrize("value", [0, 26, True, 3.0])
-def test_paid_call_cap_is_bounded_by_the_user_decision(value: object) -> None:
+@pytest.mark.parametrize("retries", [1, 2])
+def test_counted_retries_set_the_attempts_per_call(retries: int) -> None:
+    # Decision 319(7): retries are a profile value; the attempts per call state the same budget.
+    loaded = VlmDiagnosticSettings.model_validate(
+        diagnostic_block(transport_retries=retries, max_attempts_per_call=retries + 1)
+    )
+    assert (loaded.transport_retries, loaded.max_attempts_per_call) == (retries, retries + 1)
+    with pytest.raises(ValidationError, match=r"must equal 1 \+ transport_retries"):
+        VlmDiagnosticSettings.model_validate(
+            diagnostic_block(transport_retries=retries, max_attempts_per_call=1)
+        )
+
+
+def test_the_paid_call_cap_must_cover_one_call_with_its_retries() -> None:
+    with pytest.raises(ValidationError, match="cannot cover one call with its retries"):
+        VlmDiagnosticSettings.model_validate(
+            diagnostic_block(max_paid_calls=2, transport_retries=2, max_attempts_per_call=3)
+        )
+
+
+@pytest.mark.parametrize("value", [0, -1, GEMINI_CALL_LIMIT_STORAGE_BOUND + 1, True, 3.0, "25"])
+def test_paid_call_cap_refuses_invalid_values(value: object) -> None:
     with pytest.raises(ValidationError, match="max_paid_calls"):
         VlmDiagnosticSettings.model_validate(diagnostic_block(max_paid_calls=value))
+
+
+def test_paid_call_cap_is_required_and_has_no_source_ceiling() -> None:
+    # Decision 314(1): the user's cap (25 in the dev profile) is configuration; 26 and more load.
+    block = diagnostic_block()
+    del block["max_paid_calls"]
+    with pytest.raises(ValidationError, match="every"):
+        VlmDiagnosticSettings.model_validate(block)
+    for wide in (40, 5_000, GEMINI_CALL_LIMIT_STORAGE_BOUND):
+        assert (
+            VlmDiagnosticSettings.model_validate(
+                diagnostic_block(max_paid_calls=wide)
+            ).max_paid_calls
+            == wide
+        )
 
 
 @pytest.mark.parametrize(

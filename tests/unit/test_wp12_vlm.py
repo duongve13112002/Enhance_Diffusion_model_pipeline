@@ -65,6 +65,7 @@ from image_correction.vlm_gateway import (
 )
 from image_correction.vlm_runtime import MAX_SEED, MAX_TOP_K, runtime_adapter
 from tests.config_factories import (
+    make_execution_settings,
     managed_segmentation_settings,
     managed_vision_payload,
     plaintext_loopback_tls,
@@ -78,9 +79,9 @@ ALIAS = "qwen35-2b"
 def vlm_selection_payload() -> dict[str, Any]:
     return cast(
         dict[str, Any],
-        yaml.safe_load((Path(__file__).resolve().parents[2] / "configs/dev.yaml").read_text())[
-            "vlm"
-        ],
+        yaml.safe_load(
+            (Path(__file__).resolve().parents[2] / "configs/dev.yaml").read_text(encoding="utf-8")
+        )["vlm"],
     )
 
 
@@ -172,7 +173,9 @@ def test_managed_pool_binds_each_replica_to_its_device_group(
             "segmentation": managed_segmentation_settings().model_dump(mode="python"),
             "vlm": vlm_selection_payload(),
             "vision": managed_vision_payload() | {"server_gpu_devices": ("CUDA0", "CUDA1")},
-            "execution": {"gpu_ids": (0, 1), "gpu_count": 2, "max_gpu_workers": 2},
+            "execution": make_execution_settings(
+                gpu_ids=(0, 1), gpu_count=2, max_gpu_workers=2
+            ).model_dump(mode="python"),
         }
     )
     resolved = resolve_runtime_settings(settings, root)
@@ -467,6 +470,7 @@ def test_serve_gateway_passes_every_listener_value_and_stops_the_pool(
     settings = RuntimeSettings.model_validate(
         {
             "verification": verification_settings("model"),
+            "execution": make_execution_settings(),
             "profile": "vlm-gateway-serve",
             "segmentation": managed_segmentation_settings().model_dump(mode="python"),
             "vlm": vlm_selection_payload(),
@@ -520,6 +524,7 @@ def test_serve_gateway_requires_a_managed_gateway_profile(project_root: Path) ->
     settings = RuntimeSettings.model_validate(
         {
             "verification": verification_settings("model"),
+            "execution": make_execution_settings(),
             "profile": "vlm-without-gateway",
             "segmentation": managed_segmentation_settings().model_dump(mode="python"),
             "vlm": vlm_selection_payload(),
@@ -895,6 +900,7 @@ def test_gateway_policy_comes_from_the_vision_profile(project_root: Path) -> Non
     settings = RuntimeSettings.model_validate(
         {
             "verification": verification_settings("model"),
+            "execution": make_execution_settings(),
             "profile": "vlm-gateway-policy",
             "segmentation": managed_segmentation_settings().model_dump(mode="python"),
             "vlm": vlm_selection_payload(),

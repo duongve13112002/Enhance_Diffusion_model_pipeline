@@ -39,7 +39,7 @@ from image_correction.edit_compiler import compile_edit_instruction
 from image_correction.editor_contracts import MaskTransport
 from image_correction.flux_prompt_preflight import compile_flux_plan_prompt
 from image_correction.paths import ProjectPaths
-from image_correction.qwen_prompt_contract import QwenPromptContract
+from image_correction.qwen_prompt_contract import QWEN_PROMPT_ALGORITHM_REVISION, QwenPromptContract
 from image_correction.qwen_prompt_tokens import (
     QWEN21_PROMPT_RESERVED_TOKEN,
     QWEN21_PROMPT_TOO_LONG,
@@ -48,6 +48,7 @@ from image_correction.qwen_prompt_tokens import (
     load_qwen_prompt_counter,
     prompt_position_budget,
 )
+from image_correction.support_assembly import ReferenceImageEvidence
 from tests.support.artifact_presence import artifact_absent
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -357,11 +358,18 @@ def test_processor_requires_exact_project_local_files(
 
 def test_descriptor_omission_and_managed_override_validation(counter: QwenPromptCounter) -> None:
     _assert_source_origin()
-    for key in QwenPromptContract.model_fields:
+    for key, field in QwenPromptContract.model_fields.items():
+        # condition_size_policy is optional: its runtime_default value is omitted from the
+        # dump so pre-R3-GEN-WIRE contract digests stay stable.
+        if not field.is_required():
+            continue
         data = counter.contract.model_dump()
         data.pop(key)
         with pytest.raises(ValidationError):
             QwenPromptContract.model_validate(data)
+    omitted = counter.contract.model_dump()
+    assert "condition_size_policy" not in omitted
+    assert QwenPromptContract.model_validate(omitted).condition_size_policy == "runtime_default"
     raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
     route = raw["editor"]["openai_images_routes"]["qwen-image-images-edit"]
     route["qwen_prompt_contract"]["max_prompt_tokens"] = 1536
@@ -388,11 +396,8 @@ def test_descriptor_omission_and_managed_override_validation(counter: QwenPrompt
     route["source_size_multiple"] = 16
     with pytest.raises(ValidationError, match="source geometry requires multiple 32"):
         RuntimeSettings.model_validate(raw)
-    external = yaml.safe_load(
-        (ROOT / "configs/external-sglang-qwen-image-2-1.example.yaml").read_text(encoding="utf-8")
-    )
-    with pytest.raises(ValidationError, match="Qwen Images Edit route requires"):
-        RuntimeSettings.model_validate(external)
+    # The SGLang example carries its own prompt contract since R3-VAST-READY a2 and now
+    # loads; test_auto_reference_off_golden covers it.
 
 
 def test_qwen_route_uses_sent_geometry_and_refuses_unknown_references(
@@ -432,6 +437,12 @@ def _png(size: tuple[int, int], color: tuple[int, int, int]) -> bytes:
     return buffer.getvalue()
 
 
+def _evidence(asset_id: str, data: bytes) -> ReferenceImageEvidence:
+    """The real evidence type: production only trusts an instance of it."""
+
+    return ReferenceImageEvidence(asset_id, f"image-{asset_id}", data)
+
+
 def test_qwen_route_budget_counts_every_ordered_reference() -> None:
     """R2 P4a: the pinned Qwen RoPE counts the source plus each ordered reference."""
 
@@ -449,8 +460,8 @@ def test_qwen_route_budget_counts_every_ordered_reference() -> None:
         ),
     )
     images = {
-        "reference-1": SimpleNamespace(data=first),
-        "reference-2": SimpleNamespace(data=second),
+        "reference-1": _evidence("reference-1", first),
+        "reference-2": _evidence("reference-2", second),
     }
     support = SimpleNamespace(
         evidence=SimpleNamespace(reference_images=images), max_image_pixels=4_000_000
@@ -461,7 +472,9 @@ def test_qwen_route_budget_counts_every_ordered_reference() -> None:
     class RecordingCounter:
         """Test double: records the counted conditions and can refuse the budget."""
 
-        contract = SimpleNamespace(condition_resolution=1024)
+        contract = SimpleNamespace(
+            condition_resolution=1024, algorithm_revision=QWEN_PROMPT_ALGORITHM_REVISION
+        )
 
         def check(self, _prompt: str, *, condition_sizes: object, **_kwargs: object) -> None:
             recorded.append(tuple(condition_sizes))  # type: ignore[arg-type]
@@ -492,7 +505,7 @@ def test_qwen_route_budget_counts_every_ordered_reference() -> None:
     # Bytes that differ from the destination digest, or absent evidence, never fit.
     swapped = SimpleNamespace(
         evidence=SimpleNamespace(
-            reference_images={**images, "reference-2": SimpleNamespace(data=first)}
+            reference_images={**images, "reference-2": _evidence("reference-2", first)}
         ),
         max_image_pixels=4_000_000,
     )
@@ -608,8 +621,8 @@ def test_registration_and_import_count_the_exact_reference_sizes(
         reviewed_plan=SimpleNamespace(plan=plan),
         evidence=SimpleNamespace(
             reference_images={
-                "reference-1": SimpleNamespace(data=first),
-                "reference-2": SimpleNamespace(data=second),
+                "reference-1": _evidence("reference-1", first),
+                "reference-2": _evidence("reference-2", second),
             }
         ),
         max_image_pixels=4_000_000,
@@ -633,7 +646,9 @@ def test_registration_and_import_count_the_exact_reference_sizes(
     class SquareOnlyCounter:
         """Test double: records the conditions; optionally fits square references only."""
 
-        contract = SimpleNamespace(condition_resolution=1024)
+        contract = SimpleNamespace(
+            condition_resolution=1024, algorithm_revision=QWEN_PROMPT_ALGORITHM_REVISION
+        )
         squares_only = False
 
         def check(self, _prompt: str, *, condition_sizes: object, **_kwargs: object) -> None:
@@ -721,10 +736,13 @@ def test_production_composition_wires_qwen_review_guard(
     )
     correction = SimpleNamespace(
         service=service,
-        candidate_policy=SimpleNamespace(ordered_service_ids=("qwen",)),
+        candidate_policy=SimpleNamespace(ordered_service_ids=("qwen",), route_chain=("qwen",)),
         preservation={"qwen": SimpleNamespace(max_resolution=None)},
+        review=SimpleNamespace(automatic_add=None),
     )
-    resolved = SimpleNamespace(settings=SimpleNamespace(correction=correction, editor=editor))
+    resolved = SimpleNamespace(
+        settings=SimpleNamespace(correction=correction, editor=editor, generation_pipeline=None)
+    )
     route_config = SimpleNamespace(
         model_variant="qwen-image-2.1",
         prompt_projection="qwen_image_indexed_v1",
@@ -770,7 +788,7 @@ def test_production_composition_wires_qwen_review_guard(
     monkeypatch.setattr(
         production,
         "_load_route_capabilities",
-        lambda _r, _id: SimpleNamespace(capability_id="capability-1"),
+        lambda _r, _id: SimpleNamespace(capability_id="capability-1", supports_pixel_exact=False),
     )
     monkeypatch.setattr(production, "_openai_images_route_config", lambda _r, _id: route_config)
     monkeypatch.setattr(production, "_openai_images_token_counter", lambda _r, _id: counter)
@@ -797,7 +815,9 @@ def test_production_composition_wires_qwen_review_guard(
     invocation = SimpleNamespace(request=SimpleNamespace(request_id="job-1"))
     assert check(plan, invocation) == "qwen_prompt_budget_unsupported"  # type: ignore[operator]
     # A fitting alternative can justify review; selected Qwen registration still refuses.
+    # The check walks route_chain (primary then fallback, R3-FIX-282-A).
     correction.candidate_policy.ordered_service_ids = ("qwen", "other")
+    correction.candidate_policy.route_chain = ("qwen", "other")
     assert check(plan, invocation) is True  # type: ignore[operator]
 
 

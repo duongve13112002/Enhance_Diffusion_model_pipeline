@@ -75,7 +75,6 @@ from image_correction.evaluation_replay import canonical_plan_sha256
 from image_correction.knowledge_auto_bundles import AutoReferenceBundle
 from image_correction.observation_audit import (
     _DEFAULT_PRESERVE,
-    MAX_PRESERVE_ITEMS,
     EditProposal,
     ObservationVerdict,
     PlacementCode,
@@ -444,7 +443,7 @@ def _preserve_list(payload: Mapping[str, Any]) -> list[str]:
         if item["status"] == RequirementStatus.SATISFIED.value
         and item["kind"] != RequirementKind.NEGATIVE.value
     ]
-    unique = list(dict.fromkeys(texts))[:MAX_PRESERVE_ITEMS]
+    unique = list(dict.fromkeys(texts))
     return unique or [_DEFAULT_PRESERVE]
 
 
@@ -864,7 +863,9 @@ def _synthesize_absent(
     if cancelled():
         item.refuse("placement_rejected", PlacementCode.NOT_ATTEMPTED.value)
         return received, None, None
-    decision = validate_placement(ledger, group, placed.value, limits)
+    decision = validate_placement(
+        ledger, group, placed.value, limits, original_prompt=placement.original_prompt
+    )
     outcome = finalize_placements(grouped, (decision,), limits)
     accepted = outcome.accepted()
     if len(accepted) != 1 or not received:

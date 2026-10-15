@@ -134,7 +134,7 @@ def generated(request: Any, identity: dict[str, str]) -> GenerationResult:
         ({"size": "032x32"}, "size_geometry_unsupported"),
         ({"size": None}, "size_geometry_unsupported"),
         ({"n": True}, "inference_setting_out_of_bounds"),
-        ({"n": 3}, "inference_setting_out_of_bounds"),
+        # n above max_n is split on the routes (test_generation_route_split, decision 278).
         ({"seed": None}, "inference_setting_out_of_bounds"),
         ({"seed": -1}, "inference_setting_out_of_bounds"),
         ({"seed": 99, "n": 2}, "inference_setting_out_of_bounds"),
@@ -680,19 +680,13 @@ def test_profile_generation_is_explicit_disabled_and_no_edit_field_changes(name:
     from image_correction.config import RuntimeSettings
 
     root = Path(__file__).resolve().parents[2]
-    values = yaml.safe_load((root / "configs" / name).read_text())
-    if name.startswith("external-sglang"):
-        # Existing Edit example deliberately refuses an unverified runtime prompt contract.
-        with pytest.raises(ValueError, match="explicit prompt contract"):
-            RuntimeSettings.model_validate(values)
-        config = GenerationClientSettings.model_validate(generator_client(values, "qwen-image-2.1"))
-        assert config.request.mode == "disabled" and config.extension_map == {}
-    else:
-        config = RuntimeSettings.model_validate(values)
-        pipeline = config.generation_pipeline
-        assert pipeline is not None and pipeline.enabled is False
-        # Every committed generator is off until a live qualification.
-        assert not any(generator.enabled for generator in pipeline.generators.values())
+    values = yaml.safe_load((root / "configs" / name).read_text(encoding="utf-8"))
+    # The SGLang example now carries its explicit prompt contract, so every profile validates.
+    config = RuntimeSettings.model_validate(values)
+    pipeline = config.generation_pipeline
+    assert pipeline is not None and pipeline.enabled is False
+    # Every committed generator is off until a live qualification.
+    assert not any(generator.enabled for generator in pipeline.generators.values())
 
 
 @pytest.mark.asyncio
@@ -828,7 +822,8 @@ def test_worker_text_branch_success_failure_and_unload(project_tmp: Path, monkey
 async def test_sdk_json_wire_and_bounded_response(tmp_path: Path) -> None:
     import openai
 
-    config = client_settings(runtime="vllm_omni")
+    # A loaded CI runner can spend over 1 s on the first real SDK request.
+    config = client_settings(runtime="vllm_omni", request_timeout_seconds=5.0)
     sent = []
 
     async def handler(request: httpx.Request) -> httpx.Response:
@@ -1060,7 +1055,7 @@ def test_managed_profile_listener_binding_and_policy_refusals() -> None:
     from image_correction.config import RuntimeSettings
 
     root = Path(__file__).resolve().parents[2]
-    raw = yaml.safe_load((root / "configs/qwen-image-2-1.example.yaml").read_text())
+    raw = yaml.safe_load((root / "configs/qwen-image-2-1.example.yaml").read_text(encoding="utf-8"))
     client = generator_client(raw)
     client["request"]["mode"] = "qualification"
     parsed = RuntimeSettings.model_validate(raw)
@@ -1085,14 +1080,29 @@ def test_active_generation_in_loopback_destination_inventory() -> None:
     from image_correction.config import RuntimeSettings, _loopback_outbound_destinations
 
     root = Path(__file__).resolve().parents[2]
-    raw = yaml.safe_load((root / "configs/linux-h200.yaml").read_text())
+    raw = yaml.safe_load((root / "configs/linux-h200.yaml").read_text(encoding="utf-8"))
     parsed = RuntimeSettings.model_validate(raw)
     assert parsed.enabled_generation_clients() == []
     assert not any(
         isinstance(item, GenerationClientSettings)
         for item in _loopback_outbound_destinations(parsed)
     )
+    # The vLLM-Omni Qwen runtime has no traced prompt budget (R-245): it cannot be enabled.
     generator_client(raw)["request"]["mode"] = "qualification"
+    generator_client(raw)["runtime"] = "vllm_omni"
+    with pytest.raises(ValueError, match="generator_prompt_budget_unsupported"):
+        RuntimeSettings.model_validate(raw)
+    # The profile's external SGLang Qwen service is traced: it enables and is then inventoried
+    # as an outbound destination (user decision 271).
+    generator_client(raw)["runtime"] = "sglang_diffusion"
+    remote = RuntimeSettings.model_validate(raw)
+    assert len(remote.enabled_generation_clients()) == 1
+    assert any(
+        isinstance(item, GenerationClientSettings)
+        for item in _loopback_outbound_destinations(remote)
+    )
+    generator_client(raw)["request"]["mode"] = "disabled"
+    generator_client(raw, "flux2-klein")["request"]["mode"] = "qualification"
     parsed = RuntimeSettings.model_validate(raw)
     (enabled,) = parsed.enabled_generation_clients()
     assert enabled in _loopback_outbound_destinations(parsed)
@@ -1251,7 +1261,9 @@ async def test_smoke_artifacts_metadata_and_failure_with_labelled_client_double(
     assert result == int(fail) and closed == [True]
     # The named generator reaches both the selection and the client factory (no default swap).
     assert selected == ["named-generator"] and built == ["double-generator"]
-    report = json.loads((tmp_path / "owned/environment-and-results.json").read_text())
+    report = json.loads(
+        (tmp_path / "owned/environment-and-results.json").read_text(encoding="utf-8")
+    )
     assert report["client_versions"]["openai"] == "3.13.0"
     assert len(list((tmp_path / "owned").glob("*.png"))) == (0 if fail else 3)
     if fail:
@@ -1417,7 +1429,8 @@ async def test_keyed_sdk_refuses_pool_debug_without_logging_credential(
         calls.append(True)
         raise AssertionError("trace refusal must precede transport")
 
-    config = client_settings(runtime="vllm_omni")
+    # A loaded CI runner can spend over 1 s on the first real SDK request.
+    config = client_settings(runtime="vllm_omni", request_timeout_seconds=5.0)
     client = AsyncImageGenerationClient(config, tmp_path, lambda: key, transport=object())
     client._transport = None
     client._client = openai.AsyncOpenAI(
@@ -1528,11 +1541,13 @@ def test_active_managed_generation_refuses_safetensors_without_changing_disabled
     from image_correction.config import RuntimeSettings
 
     root = Path(__file__).resolve().parents[2]
-    raw = yaml.safe_load((root / "configs/qwen-image-2-1.example.yaml").read_text())
+    raw = yaml.safe_load((root / "configs/qwen-image-2-1.example.yaml").read_text(encoding="utf-8"))
     local = RuntimeSettings.model_validate(raw).editor.local
     # Labelled configuration double exercises the actual cross-envelope validator.
     other = local.model_copy(update={"safetensors_package": object()})
-    assert other.validate_generation_listener() is other
+    # Labelled ValidationInfo double: no evidence-projection context, so the full check runs.
+    info = SimpleNamespace(context=None)
+    assert other.validate_generation_listener(info) is other
     other = other.model_copy(
         update={
             "images_generations": local.images_generations.model_copy(
@@ -1541,7 +1556,7 @@ def test_active_managed_generation_refuses_safetensors_without_changing_disabled
         }
     )
     with pytest.raises(ValueError, match="package format is unsupported"):
-        other.validate_generation_listener()
+        other.validate_generation_listener(info)
 
 
 @pytest.mark.asyncio

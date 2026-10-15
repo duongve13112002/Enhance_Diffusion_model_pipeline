@@ -121,7 +121,7 @@ def settings(root: Path) -> driver.LauncherSettings:
     and 37489438993). A test that checks a bound expiring must lower exactly that bound
     with `expiring` and keep every other bound at its guard value.
     """
-    raw = json.loads((root / "scripts/b3-launcher.example.json").read_text())
+    raw = json.loads((root / "scripts/b3-launcher.example.json").read_text(encoding="utf-8"))
     raw.update(
         readiness_seconds=HANG_GUARD_SECONDS,
         health_poll_seconds=0.005,
@@ -471,7 +471,7 @@ def job_inputs(root: Path, settings: driver.LauncherSettings) -> driver.Launcher
             "upstream_metadata": {"fixture": "cpu-synthetic"},
         },
     }
-    (root / ".tmp/envelope.json").write_text(json.dumps(envelope))
+    (root / ".tmp/envelope.json").write_text(json.dumps(envelope), encoding="utf-8")
     return driver.LauncherSettings.model_validate(
         settings.model_dump()
         | {
@@ -615,7 +615,7 @@ def _share_gpu_zero(
 ) -> None:
     for service in services:
         path = root / selected.profile_paths[service]
-        raw = yaml.safe_load(path.read_text())
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
         if service == "vlm":
             raw["vision"].update(server_device="CUDA0", server_gpu_devices=["CUDA0"])
         elif service == "embedding":
@@ -1002,9 +1002,9 @@ def test_ports_counts_and_tolerance_overrides(settings: Any) -> None:
 
 def test_full_profile_refused_and_scratch_removed(root: Any, settings: Any) -> None:
     profile = root / settings.profile_paths["vlm"]
-    raw = yaml.safe_load(profile.read_text())
+    raw = yaml.safe_load(profile.read_text(encoding="utf-8"))
     raw["service_profile"] = None
-    profile.write_text(yaml.safe_dump(raw))
+    profile.write_text(yaml.safe_dump(raw), encoding="utf-8")
     result = driver.run_cluster(
         settings, root, dry_run=True, confirm_live=False, qualify_editor=False
     )
@@ -1107,7 +1107,7 @@ def test_junction_run_and_nested_junction_refusal(root: Any) -> None:
     outside = root / "outside"
     outside.mkdir()
     marker = outside / "keep.txt"
-    marker.write_text("must survive")
+    marker.write_text("must survive", encoding="utf-8")
     link = owned.run / "linked"
     subprocess.run(
         ["cmd", "/c", "mklink", "/J", str(link), str(outside)], capture_output=True, check=True
@@ -1115,7 +1115,7 @@ def test_junction_run_and_nested_junction_refusal(root: Any) -> None:
     try:
         with pytest.raises(driver.LauncherError):
             owned.remove()
-        assert marker.read_text() == "must survive"
+        assert marker.read_text(encoding="utf-8") == "must survive"
     finally:
         os.rmdir(link)
         owned.remove()
@@ -1329,7 +1329,7 @@ def test_credential_write_outside_owned_run_is_refused(root: Any) -> None:
 
 def test_cli_dry_run_validates_and_cleans_fake_root(root: Any, settings: Any, capsys: Any) -> None:
     path = root / "scripts/dry-run.json"
-    path.write_text(settings.model_dump_json())
+    path.write_text(settings.model_dump_json(), encoding="utf-8")
     assert driver.main(["--project-root", str(root), "--settings", str(path), "--dry-run"]) == 0
     assert json.loads(capsys.readouterr().out)["outcome"] == "dry_run_validated"
     assert not list((root / ".tmp").glob("b3-*"))
@@ -1355,7 +1355,7 @@ def test_cleanup_failure_preserves_run_for_still_running_child(
 def test_job_input_failures_precede_startup(root: Any, settings: Any, mutate: Any) -> None:
     current = job_inputs(root, settings)
     path = root / ".tmp/envelope.json"
-    raw = json.loads(path.read_text())
+    raw = json.loads(path.read_text(encoding="utf-8"))
     if mutate == "cloud":
         raw["request"]["policy"]["allow_cloud"] = True
     elif mutate == "hash":
@@ -1372,7 +1372,7 @@ def test_job_input_failures_precede_startup(root: Any, settings: Any, mutate: An
         )
     else:
         raw["unexpected"] = "refused"
-    path.write_text(json.dumps(raw))
+    path.write_text(json.dumps(raw), encoding="utf-8")
     report, runtime = run_double(root, current)
     assert report.outcome == "failed" and not runtime.children and not runtime.qualifications
     assert report.scratch_removed
@@ -1525,7 +1525,7 @@ def test_serve_child_uses_existing_cli_and_graceful_mailbox(
 
     def serve(arguments: Any) -> Any:
         calls.append(arguments)
-        stop.write_text("stop")
+        stop.write_text("stop", encoding="utf-8")
         assert observed.wait(HANG_GUARD_SECONDS)
         return 0
 
@@ -1618,7 +1618,7 @@ def test_native_owned_process_reaped_without_foreign_signals(
         reported = ""
         while not reported and time.monotonic() < deadline:
             assert process.poll() is None
-            reported = origin_file.read_text() if origin_file.exists() else ""
+            reported = origin_file.read_text(encoding="utf-8") if origin_file.exists() else ""
             if not reported:
                 time.sleep(0.01)
         assert reported == str(expected_origin)
@@ -1650,7 +1650,7 @@ def test_explicit_qualification_calls_service_then_keyed_qualifier(
             root / overlays["editor"].raw["editor"]["local"]["service"]["capability_evidence_path"]
         )
         base.parent.mkdir(parents=True)
-        base.write_text("{}")
+        base.write_text("{}", encoding="utf-8")
         qualification = driver.QualificationSettings(
             source_path="runs/cpu/source.png",
             source_sha256="1" * 64,
@@ -1674,7 +1674,7 @@ def test_explicit_qualification_calls_service_then_keyed_qualifier(
             calls.append("service")
             assert base_report == base
             service_report.parent.mkdir(parents=True)
-            service_report.write_text("{}")
+            service_report.write_text("{}", encoding="utf-8")
             return SimpleNamespace(passed=True, service_stopped=True)
 
         def plan(resolved: Any, **kwargs: Any) -> Any:
@@ -1691,7 +1691,7 @@ def test_explicit_qualification_calls_service_then_keyed_qualifier(
                 raise driver.ImagesEditQualificationError("owned_child_credentials_refused")
             plan.output_directory.mkdir(parents=True)
             evidence = plan.output_directory / "evidence.json"
-            evidence.write_text("{}")
+            evidence.write_text("{}", encoding="utf-8")
             return {"evidence": evidence.relative_to(root).as_posix()}
 
         monkeypatch.setattr(driver, "run_sdxl_editor_service_concurrency_smoke", service_qualifier)
@@ -1989,9 +1989,9 @@ def test_failed_linux_spawn_owner_is_retained_for_teardown(
 
 def test_configured_gpu_override_comes_from_overlay_profile(root: Any, settings: Any) -> None:
     profile = root / settings.profile_paths["embedding"]
-    raw = yaml.safe_load(profile.read_text())
+    raw = yaml.safe_load(profile.read_text(encoding="utf-8"))
     raw["knowledge"]["embedding"]["device_ids"] = ["CUDA7"]
-    profile.write_text(yaml.safe_dump(raw))
+    profile.write_text(yaml.safe_dump(raw), encoding="utf-8")
     owned = driver.OwnedScratch.create(root)
     try:
         driver.generate_material(owned, settings.bind_host)
@@ -3222,22 +3222,28 @@ def test_unchanged_shipped_example_dry_run_with_labelled_doubles(root: Path) -> 
 
 
 @pytest.mark.parametrize("field", ["request_deadline_seconds", "worker_startup_timeout_seconds"])
-def test_b3_omitted_optional_correction_sam_budget_uses_schema_default(
-    root: Path, settings: Any, field: str
-) -> None:
+def test_b3_omitted_correction_sam_budget_is_refused(root: Path, settings: Any, field: str) -> None:
+    """Decision 315 (R-255): an omitted SAM budget is refused, never a schema default."""
+
+    from image_correction.config import ConfigurationError
+
     path = root / settings.profile_paths["correction"]
-    raw = yaml.safe_load(path.read_text())
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
     del raw["segmentation"][field]
     path.write_text(yaml.safe_dump(raw), encoding="utf-8")
-    if field == "request_deadline_seconds":
-        from image_correction.config import ConfigurationError
+    with pytest.raises(ConfigurationError) as refused:
+        driver.load_launcher_profiles(settings, root)
+    assert field in f"{refused.value} {refused.value.__cause__}"
 
-        with pytest.raises(
-            ConfigurationError,
-            match="declare request_deadline_seconds explicitly",
-        ):
-            driver.load_launcher_profiles(settings, root)
-        return
+
+def test_b3_declared_null_correction_sam_startup_budget_composes(root: Path, settings: Any) -> None:
+    """A declared null startup budget (the former omitted default) still composes."""
+
+    field = "worker_startup_timeout_seconds"
+    path = root / settings.profile_paths["correction"]
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    raw["segmentation"][field] = None
+    path.write_text(yaml.safe_dump(raw), encoding="utf-8")
     profiles = driver.load_launcher_profiles(settings, root)
     sam = profiles["correction"].settings.require_segmentation()
     assert getattr(sam, field) is None
@@ -3260,7 +3266,7 @@ def test_b3_omitted_optional_paths_use_validated_common_defaults(
     root: Path, settings: Any, service: str
 ) -> None:
     path = root / settings.profile_paths[service]
-    raw = yaml.safe_load(path.read_text())
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
     del raw["paths"]
     path.write_text(yaml.safe_dump(raw), encoding="utf-8")
     owned = driver.OwnedScratch.create(root)
@@ -3347,7 +3353,7 @@ def test_b3_server_cleanup_nondefault_override(root: Path, holder: str, expected
         (root / "scripts/b3-launcher.example.json").read_bytes()
     )
     path = root / selected.profile_paths[holder]
-    raw = yaml.safe_load(path.read_text())
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
     if holder == "vlm":
         raw["vision"]["shutdown_timeout_seconds"] = 20.0
         raw["vision"]["service"]["graceful_shutdown_seconds"] = 40
@@ -3384,7 +3390,7 @@ def test_b3_effective_server_budget_field_overrides(
         (root / "scripts/b3-launcher.example.json").read_bytes()
     )
     path = root / selected.profile_paths[service]
-    raw = yaml.safe_load(path.read_text())
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
     section = raw
     parts = field.split(".")
     for part in parts[:-1]:
@@ -3410,7 +3416,7 @@ def test_b3_single_gpu_is_unsatisfiable_and_dry_run_names_conflict(
     _share_gpu_zero(root, selected, driver.GPU_SERVICES)
     if shorter_vlm:
         path = root / selected.profile_paths["vlm"]
-        raw = yaml.safe_load(path.read_text())
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
         raw["vision"].update(startup_timeout_seconds=30.0, request_timeout_seconds=10.0)
         # The verifier deadline may not exceed the shortened vision deadline.
         raw["verification"]["timeout_seconds"] = 10.0

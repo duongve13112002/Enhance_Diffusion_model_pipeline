@@ -28,7 +28,6 @@ from image_correction.knowledge_auto_bundles import (
     MULTIPLICITY_POLICY,
     QUERY_NORMALIZATION,
     QUERY_UNICODE_VERSION,
-    RECORD_TEXT_FORM,
     AutoBundleBlob,
     AutoBundleError,
     AutoBundleRequest,
@@ -174,6 +173,7 @@ def _record(
     return RetrievalRecord(
         record_id=record_id,
         searchable_text=json.dumps(document),
+        evidence_document=json.dumps(document),
         vector=(1.0, 0.0, 0.0),
         candidate=candidate,
         rights_policy=policy,
@@ -296,7 +296,7 @@ def _threshold_set(policy: AutoSelectionPolicy, *, max_blob_bytes: int = 1_000) 
                 dimensions=3,
             ).as_dict()
         ),
-        record_text_form=RECORD_TEXT_FORM,
+        record_text_form="canonical_json_v1",
         query_normalization=QUERY_NORMALIZATION,
         unicode_version=QUERY_UNICODE_VERSION,
         facet_policy=FACET_POLICY,
@@ -451,10 +451,64 @@ def test_zero_width_space_joins_words_residual_uni_05() -> None:
 def test_caseless_folding_is_locale_independent_uni_06() -> None:
     assert normalize_ingress_text("MAJOR", field="facet") == "major"
     assert normalize_ingress_text("Straße", field="facet") == "strasse"
-    assert normalize_ingress_text("ΣΑΣ", field="facet") == "\u03c3\u03b1\u03c3"
+    assert normalize_ingress_text("ΣΑΣ", field="facet") == "\u03c3\u03b1\u03c2"
     # Turkish dotted capital I folds to i plus U+0307 in every locale.
     assert normalize_ingress_text("İSTANBUL", field="facet") == "i\u0307stanbul"
     assert normalize_ingress_text("ISTANBUL", field="facet") == "istanbul"
+
+
+ACUTE = chr(0x0301)
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        # Review P3-c: the folded query is the embedded text, so it keeps the standard
+        # final sigma instead of the casefold spelling "χωρίσ".
+        ("γάτα χωρίς καπέλο", "γάτα χωρίς καπέλο"),
+        ("ΓΆΤΑ ΧΩΡΊΣ ΚΑΠΈΛΟ", "γάτα χωρίς καπέλο"),
+        ("γάτα χωρίσ καπέλο", "γάτα χωρίς καπέλο"),
+        ("ΟΔΟΣ.", "οδος."),
+        ("ΟΔΟΣ-ΣΤΑΘΜΟΣ", "οδος-σταθμος"),
+        (f"ΑΣ{ACUTE}Β", f"ασ{ACUTE}β"),  # noqa: RUF001
+        ("Σ", "σ"),  # noqa: RUF001
+        ("ς", "σ"),  # noqa: RUF001
+        ("σςσ", "σσς"),
+    ],
+)
+def test_casefolding_keeps_the_greek_final_sigma(raw: str, expected: str) -> None:
+    assert normalize_ingress_text(raw, field="keyword") == expected
+    assert normalize_ingress_text(expected, field="keyword") == expected
+
+
+@given(st.text(st.sampled_from(f"ΣσςΑαΆάΒβ {ACUTE}.-'"), max_size=12))
+def test_sigma_forms_fold_caselessly_to_one_spelling_property(text: str) -> None:
+    try:
+        folded = normalize_ingress_text(text, field="keyword")
+    except AutoBundleError as error:
+        assert error.code == "keyword_empty_after_normalization"
+        return
+    final_sigma, sigma = "ς", "σ"  # noqa: RUF001
+    for variant in (
+        text.upper(),
+        text.lower(),
+        text.replace(final_sigma, sigma),
+        text.replace(sigma, final_sigma),
+    ):
+        assert normalize_ingress_text(variant, field="keyword") == folded
+    assert folded.replace(final_sigma, sigma) == unicodedata.normalize("NFC", folded.casefold())
+
+
+def test_no_nfd_code_point_lowercases_to_more_than_one_character() -> None:
+    # ``_caseless`` aligns its Final_Sigma probe with the NFD text by position.
+    expanding = [
+        code
+        for code in range(0x110000)
+        if not 0xD800 <= code <= 0xDFFF
+        and unicodedata.normalize("NFD", chr(code)) == chr(code)
+        and len(chr(code).lower()) != 1
+    ]
+    assert expanding == []
 
 
 @pytest.mark.parametrize(
@@ -1239,6 +1293,18 @@ def test_bundle_round_trips_and_binds_its_threshold_set_id_03() -> None:
         threshold_set_digest(other_identity)
 
 
+def test_threshold_digest_binds_the_text_projection_n076() -> None:
+    policy = _selection()
+    legacy = _threshold_set(policy)
+    semantic = legacy.model_copy(update={"record_text_form": "semantic_text_v2"})
+    assert legacy.version == "auto-threshold-set-v3"
+    assert threshold_set_digest(legacy) != threshold_set_digest(semantic)
+    with pytest.raises(ValidationError):
+        threshold_set_digest(legacy.model_copy(update={"record_text_form": "markdown_v1"}))
+    with pytest.raises(ValidationError):
+        threshold_set_digest(legacy.model_copy(update={"version": "auto-threshold-set-v2"}))
+
+
 def test_bundle_rejects_entries_that_break_the_selection_invariants() -> None:
     policy = _selection()
     record = _record("strict")
@@ -1348,9 +1414,9 @@ def test_snapshot_authorization_binds_rights_and_transfer_payloads_t1(
 @pytest.mark.parametrize("missing", ["rights", "transfer"])
 def test_snapshot_without_joined_policies_fails_closed_t1(missing: str) -> None:
     record = _record("partial")
-    document = json.loads(record.searchable_text)
+    document = json.loads(record.evidence_document)
     del document[missing]
-    partial = record.model_copy(update={"searchable_text": json.dumps(document)})
+    partial = record.model_copy(update={"evidence_document": json.dumps(document)})
     with pytest.raises(AutoBundleError) as caught:
         snapshot_authorization(partial)
     assert caught.value.code == "evidence_not_current"

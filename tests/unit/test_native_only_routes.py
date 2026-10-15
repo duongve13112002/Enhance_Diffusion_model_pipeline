@@ -133,6 +133,8 @@ COMPOSITE = "deterministic_composite"
 QWEN = "qwen-image-images-edit"
 FLUX = "flux2-klein-images-edit"
 SDXL = "sdxl-images-edit"
+# Decision 299c: dev binds the mask-free FLUX.2 global route as its own native_only entry.
+FLUX_GLOBAL = "flux2-klein-global-images-edit"
 ROUTES = (QWEN, FLUX, SDXL)
 
 NATIVE_ENTRY: dict[str, object] = {
@@ -141,6 +143,7 @@ NATIVE_ENTRY: dict[str, object] = {
     "png_compress_level": None,
     "max_feather_pixel_passes": None,
     "candidate_color_metadata": None,
+    "restore_resample": None,
     "mask_dilation_px": 0,
     "max_resolution": None,
 }
@@ -150,6 +153,7 @@ COMPOSITE_ENTRY: dict[str, object] = {
     "png_compress_level": 6,
     "max_feather_pixel_passes": 1_073_741_824,
     "candidate_color_metadata": "untagged",
+    "restore_resample": "bicubic",
     "mask_dilation_px": 0,
     "max_resolution": None,
 }
@@ -160,6 +164,7 @@ PROFILE_TABLE: dict[str, dict[str, tuple[str, str]]] = {
     "configs/dev.yaml": {
         QWEN: (NATIVE, "report"),
         FLUX: (NATIVE, "report"),
+        FLUX_GLOBAL: (NATIVE, "report"),
         SDXL: (COMPOSITE, "off"),
     },
     "configs/external-vllm-omni-flux2-klein.example.yaml": {
@@ -192,7 +197,20 @@ def _base_dump() -> dict[str, Any]:
 
 
 def _payload() -> dict[str, Any]:
-    return copy.deepcopy(_base_dump())
+    payload = copy.deepcopy(_base_dump())
+    # These tests vary the route chain, not edit rounds; one round keeps Qwen's 1080 s
+    # editor deadline inside the dev candidate stage (decision 282c budget).
+    payload["execution"]["max_edit_rounds"] = 1
+    # Three routes need one placement kind: dev's 720 s three-kind planning stage plus
+    # three 1400 s candidate stages exceeds the 4500 s job budget (decision 282b).
+    payload["placement_planning"]["max_placements_per_audit"] = 1
+    payload["correction"]["service"]["planning_timeout_seconds"] = 240.0
+    # These tests exercise the box-mode chain; dev's per-route editor_placed default
+    # (decision 299c) would refuse a Qwen-first chain that still holds composite routes.
+    automatic = payload["correction"]["review"]["automatic_add"]
+    automatic["placement_mode_by_route"] = {}
+    automatic["editor_placed"] = None
+    return payload
 
 
 def _validated(payload: dict[str, Any]) -> RuntimeSettings:
@@ -285,14 +303,21 @@ def test_sglang_example_route_blocks_validate_and_refuse_defects() -> None:
         )
 
 
-def test_dev_chain_mixes_strategies_in_the_configured_order() -> None:
+def test_dev_chain_is_flux_only_and_a_mixed_override_keeps_its_order() -> None:
     resolved = _base_resolved()
     correction = resolved.settings.correction
     assert correction is not None
-    order = correction.candidate_policy.ordered_service_ids
-    # R-164 (decision 202e): dev tries FLUX.2 Klein first.
-    assert order == (FLUX, QWEN, SDXL)
-    routes = candidate_routes_from_runtime(resolved, _callbacks(order))
+    # Decision 280: the dev GPU chain is FLUX.2 Klein only, with no fallback.
+    assert correction.candidate_policy.route_chain == (FLUX,)
+    routes = candidate_routes_from_runtime(resolved, _callbacks((FLUX,)))
+    assert [(item.service_id, item.preservation_strategy) for item in routes] == [
+        (FLUX, PreservationStrategyName.NATIVE_ONLY),
+    ]
+    # A configured mixed chain (order plus fallback) binds each route's own strategy.
+    payload = _payload()
+    payload["correction"]["candidate_policy"]["fallback_service_ids"] = (QWEN, SDXL)
+    mixed = _resolved(_validated(payload))
+    routes = candidate_routes_from_runtime(mixed, _callbacks((FLUX, QWEN, SDXL)))
     assert [(item.service_id, item.preservation_strategy) for item in routes] == [
         (FLUX, PreservationStrategyName.NATIVE_ONLY),
         (QWEN, PreservationStrategyName.NATIVE_ONLY),
@@ -422,7 +447,12 @@ def test_non_default_route_overrides_reach_only_that_route() -> None:
         outside_support_mode="off", max_outside_support_change_ratio=0.5
     )
     resolved = _resolved(_validated(payload))
-    assert _route_strategies(resolved) == {QWEN: NATIVE, FLUX: COMPOSITE, SDXL: COMPOSITE}
+    assert _route_strategies(resolved) == {
+        QWEN: NATIVE,
+        FLUX: COMPOSITE,
+        FLUX_GLOBAL: NATIVE,
+        SDXL: COMPOSITE,
+    }
     profiles = technical_profiles_from_runtime(resolved)
     flux = profiles[FLUX].preservation
     assert (flux.inner_feather_px, flux.png_compress_level) == (8, 9)
@@ -830,6 +860,9 @@ def test_route_ineligibility_matches_the_allowlist(
         supports_pixel_exact=certified,
         preservation_mode=mode,
         global_edit=global_edit,
+        editor_placed=False,
+        mask_free=False,
+        editor_placed_only=False,
     )
     assert (refusal is None) is _oracle_eligible(strategy.value, certified, mode, global_edit)
     if refusal is not None:
@@ -845,6 +878,9 @@ def test_route_ineligibility_leaves_an_unknown_mode_to_the_backstop_and_rejects_
             supports_pixel_exact=False,
             preservation_mode=None,
             global_edit=True,
+            editor_placed=False,
+            mask_free=False,
+            editor_placed_only=False,
         )
         is None
     )
@@ -854,6 +890,9 @@ def test_route_ineligibility_leaves_an_unknown_mode_to_the_backstop_and_rejects_
             supports_pixel_exact=True,
             preservation_mode="exact",
             global_edit=False,
+            editor_placed=False,
+            mask_free=False,
+            editor_placed_only=False,
         )
 
 
@@ -880,6 +919,9 @@ def test_support_stage_refusal_follows_the_shared_eligibility_rule(
         supports_pixel_exact=False,
         preservation_mode="pixel_exact",
         global_edit=kind == "global",
+        editor_placed=False,
+        mask_free=False,
+        editor_placed_only=False,
     )
     if expected_refused is None:
         assert work.support_status is SupportStatus.READY and work.edit_request is not None
@@ -928,7 +970,10 @@ def _unused_route(
     )
 
 
-def _skip_summaries(store, job_id: str) -> list[tuple[int, str, dict[str, Any]]]:  # type: ignore[no-untyped-def]
+def _skip_summaries(  # type: ignore[no-untyped-def]
+    store,
+    job_id: str,
+) -> list[tuple[int, str, dict[str, Any]]]:
     return [
         (item.ordinal, item.service_id, _stored_summary(store, item))
         for item in sorted(store.candidates_for_job(job_id), key=lambda value: value.ordinal)
@@ -1536,7 +1581,9 @@ def _recording_execute(calls: list[str], context):  # type: ignore[no-untyped-de
 
 
 def _report_request(**changes: object):  # type: ignore[no-untyped-def]
-    return request(**changes).model_copy(update={"outside_support_mode": "report"})  # type: ignore[arg-type]
+    return request(**changes).model_copy(
+        update={"outside_support_mode": "report"},  # type: ignore[arg-type]
+    )
 
 
 def test_report_mode_rejects_a_nan_threshold_before_any_measurement() -> None:

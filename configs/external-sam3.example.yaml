@@ -46,8 +46,8 @@ vision:
   thinking: false
   thinking_budget_tokens: null
   structured_output: json_schema
-  context_size: 16384
-  max_output_tokens: 4096
+  context_size: 28672
+  max_output_tokens: 8192
   sampling_temperature: 0.0
   sampling_top_p: 0.95
   sampling_top_k: 40
@@ -113,12 +113,19 @@ requirement_planner:
   gemini_call_ledger_path: ./.tmp/gemini-call-ledger.sqlite3
   gemini_ledger_busy_timeout_ms: 5000
   gemini_planner_logical_call_limit: 6
+  gemini_reference_evidence_logical_call_limit: 6
+  max_attempts: 4
+  chain:
+    - member: local_vlm
+      attempts: 2
   gemini_fallback:
     enabled: false
     model: gemini-3.1-flash-lite
+    repair_attempts: 0
     transport_retries: 0
     sampling_temperature: null
     response_format_mode: provider_json_schema
+    max_output_tokens: 8192
 segmentation:
   backend: transformers_sam3
   deployment_mode: external
@@ -162,6 +169,7 @@ segmentation:
   resource_residency: unload_when_idle
   idle_grace_seconds: 0
   allow_warm_pool: false
+  warm_pool: null
   gpu_sharing: null
   service: null
 # R2 WP9: evaluation-only Gemini diagnostic arm; null keeps it absent.
@@ -223,8 +231,27 @@ vlm:
     verification_calls_per_request: 1
     call_timeout_seconds: 30.0
     timeout_seconds: 60.0
-    max_output_tokens: 2048
+    max_output_tokens: 8192
 # Explicit correction policy: semantic does not grant global permission.
 policy:
   preservation_mode: semantic
   allow_global_edit: false
+  allow_partial_result: false
+# R-255: execution topology declared explicitly (formerly a source default).
+execution:
+  strategy: dynamic_queue
+  gpu_ids: [0]
+  gpu_count: 1
+  max_gpu_workers: 1
+  max_concurrent_requests: 1
+  max_edit_rounds: 1
+  max_extra_vlm_calls: 1
+  resource_residency: unload_when_idle
+  idle_grace_seconds: 0
+  allow_warm_pool: false
+  warm_pool: null
+  gpu_sharing: null
+  save_artifacts: true
+gemini:
+  approved_models:
+    - gemini-3.1-flash-lite

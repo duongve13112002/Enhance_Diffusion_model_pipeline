@@ -109,8 +109,12 @@ if entrypoint in ("embedding_server", "knowledge_server", "cli"):
             from image_correction import embedding_server as server
 
             runtime = server.assemble_knowledge_runtime_settings(resolved)
+            # declaration=None: the double holds no gpu-lease/2 declaration to retract.
             server.compose_managed_embedding_service = lambda *args: SimpleNamespace(
-                app=None, api_settings=runtime.managed_embedding_api, security=security
+                app=None,
+                api_settings=runtime.managed_embedding_api,
+                security=security,
+                declaration=None,
             )
             server.run_listener = listener
 
@@ -121,7 +125,7 @@ if entrypoint in ("embedding_server", "knowledge_server", "cli"):
 
             runtime = server.assemble_knowledge_runtime_settings(resolved)
             server.compose_curator_service = lambda *args, **kwargs: SimpleNamespace(
-                app=None, api_settings=runtime.api, security=security
+                app=None, api_settings=runtime.api, security=security, declaration=None
             )
             server.run_listener = listener
 
@@ -395,7 +399,7 @@ elif entrypoint in {"editor_smoke", "flux2_smoke"}:
     from PIL import Image
 
     from image_correction import editor_smoke, flux2_smoke
-    from image_correction.flux2_editor import Flux2BackendConfig
+    from tests.config_factories import make_flux2_backend_config
     from tests.unit.test_local_editor import backend_config
 
     output = ROOT / "runs" / ("precision-startup-" + uuid4().hex)
@@ -442,7 +446,7 @@ elif entrypoint in {"editor_smoke", "flux2_smoke"}:
             text_encoder = model_root / "text.gguf"
             transformer.write_bytes(b"labelled fixture, never loaded")
             text_encoder.write_bytes(b"labelled fixture, never loaded")
-            backend = Flux2BackendConfig(
+            backend = make_flux2_backend_config(
                 project_root=ROOT,
                 component_snapshot_path=components,
                 transformer_gguf_path=transformer,

@@ -286,8 +286,10 @@ def test_unparseable_and_oversized_error_bodies_become_the_sentinel() -> None:
     assert fixed == {"error": {"code": UNRECOGNIZED, "message": driver._REFUSED_ERROR_MESSAGE}}
     huge = json.dumps({"error": {"code": "overloaded"}}).encode() + b" " * 70_000
     assert json.loads(driver._refused_error_body(huge))["error"]["code"] == UNRECOGNIZED
+    # Excess nesting is a typed refusal (R3-D depth bound), never a parsed or sentinel body.
     deep = b"[" * 20_000 + b"]" * 20_000
-    assert json.loads(driver._refused_error_body(deep))["error"]["code"] == UNRECOGNIZED
+    with pytest.raises(driver.ServiceInfoRefusedError, match="nesting"):
+        driver._refused_error_body(deep)
     for hostile in (b'{"error": "overloaded"}', b'{"error": {"code": 7}}', b"[]", b"null"):
         assert json.loads(driver._refused_error_body(hostile))["error"]["code"] == UNRECOGNIZED
     kept = json.loads(driver._refused_error_body(b'{"error": {"code": "mask_invalid"}}'))

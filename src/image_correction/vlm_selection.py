@@ -23,10 +23,7 @@ from image_correction.json_depth import MAX_STORED_JSON_DEPTH, validate_json_bou
 from .model_artifacts import (
     APPROVED_LLAMA_CPP_REVISION,
     APPROVED_QWEN_MODEL_ID,
-    APPROVED_QWEN_MODEL_SHA256,
-    APPROVED_QWEN_PROJECTOR_SHA256,
-    APPROVED_QWEN_REPOSITORY,
-    APPROVED_QWEN_REVISION,
+    APPROVED_VLM_GGUF_IDENTITIES,
 )
 
 VlmRole = Literal["planner", "prompt_enhancer"]
@@ -40,6 +37,8 @@ STAGE_TO_ROLE: Mapping[str, VlmRole] = {
     "prompt_enhancer": "prompt_enhancer",
 }
 VERIFICATION_STAGE = "verification"
+# Validation-context key: the settings were derived from a validated profile for one role call.
+DERIVED_ROLE_CONNECTION_CONTEXT = "derived_role_connection"
 LEGACY_VERIFIER_ROLE_MESSAGE = (
     "legacy vlm.roles.verifier is refused; remove it. The verifier keeps its own "
     "wiring on the primary vision connection until R3-VERIFIER-SELECT adds a "
@@ -55,9 +54,42 @@ class SelectionModel(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def explicit(cls, value: Any) -> Any:
-        if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
+        # Only a setting without a default must be declared; an optional one (None while
+        # absent, omitted from profile dumps) keeps the other profiles' digests unchanged.
+        required = {name for name, field in cls.model_fields.items() if field.is_required()}
+        if isinstance(value, Mapping) and required.difference(value):
             raise ValueError("VLM selection must declare every setting explicitly")
         return value
+
+
+def require_vision_registry_identity(vision: Any, model_id: str) -> None:
+    """Bind a vision connection to the registry entry for ``model_id`` (artifact-bound).
+
+    The id string alone never proves which model serves: every artifact field the connection
+    declares (repository, revision, filenames, SHA-256 values) must equal the registered
+    artifact. An external connection may leave a field undeclared (its identity is then a
+    configured expectation, like ``descriptor.require_supported``); a managed connection
+    always declares all of them. A safetensors connection is pinned by its own validator to
+    the Qwen3.5-2B repository revision, so only the 2B id can be bound to it.
+    """
+
+    approved = APPROVED_VLM_GGUF_IDENTITIES.get(model_id)
+    if approved is None:
+        raise UnsupportedVlmSetupError("unqualified_model_identity")
+    if vision.required_weight_format != "gguf":
+        if model_id != APPROVED_QWEN_MODEL_ID:
+            raise UnsupportedVlmSetupError("vision_artifact_identity_differs_from_registry")
+        return
+    declared = (
+        (vision.artifact_repository, approved.repository),
+        (vision.artifact_revision, approved.revision),
+        (vision.gguf_filename, approved.model_filename),
+        (vision.gguf_sha256, approved.model_sha256),
+        (vision.mmproj_filename, approved.projector_filename),
+        (vision.mmproj_sha256, approved.projector_sha256),
+    )
+    if any(value is not None and value != expected for value, expected in declared):
+        raise UnsupportedVlmSetupError("vision_artifact_identity_differs_from_registry")
 
 
 class VlmProviderDescriptor(SelectionModel):
@@ -93,25 +125,35 @@ class VlmProviderDescriptor(SelectionModel):
         return identity_digest(self.model_dump(mode="json"))
 
     def require_supported(self, vision: Any) -> None:
-        # Artifact-bound: only this existing locally qualified model tuple.
-        if (self.family, self.variant, self.task, self.format, self.quantization, self.runtime) != (
-            "qwen3.5",
-            "2b",
-            "vision_chat",
-            "gguf",
-            "UD-Q2_K_XL",
-            "llama_cpp",
-        ):
-            raise UnsupportedVlmSetupError("unqualified_model_runtime_format_quantization")
-        if self.model_id != APPROVED_QWEN_MODEL_ID:
-            raise UnsupportedVlmSetupError("unqualified_model_identity")
-        expected = {
-            "checkpoint": APPROVED_QWEN_MODEL_SHA256,
-            "projector": APPROVED_QWEN_PROJECTOR_SHA256,
+        # Artifact-bound: only a registered model identity (model_artifacts registry) whose
+        # family, variant, quantization, repository, revision and hashes all match.
+        qualified = {
+            (item.family, item.variant, "vision_chat", "gguf", item.quantization, "llama_cpp")
+            for item in APPROVED_VLM_GGUF_IDENTITIES.values()
         }
         if (
-            self.artifact_repository != APPROVED_QWEN_REPOSITORY
-            or self.artifact_revision != APPROVED_QWEN_REVISION
+            self.family,
+            self.variant,
+            self.task,
+            self.format,
+            self.quantization,
+            self.runtime,
+        ) not in qualified:
+            raise UnsupportedVlmSetupError("unqualified_model_runtime_format_quantization")
+        approved = APPROVED_VLM_GGUF_IDENTITIES.get(self.model_id)
+        if approved is None or (self.family, self.variant, self.quantization) != (
+            approved.family,
+            approved.variant,
+            approved.quantization,
+        ):
+            raise UnsupportedVlmSetupError("unqualified_model_identity")
+        expected = {
+            "checkpoint": approved.model_sha256,
+            "projector": approved.projector_sha256,
+        }
+        if (
+            self.artifact_repository != approved.repository
+            or self.artifact_revision != approved.revision
             or self.artifact_hashes != expected
             or self.runtime_revision != APPROVED_LLAMA_CPP_REVISION
         ):
@@ -178,6 +220,12 @@ class PromptEnhancementSettings(SelectionModel):
     # One call; the whole enhancement (all calls) must fit timeout_seconds.
     call_timeout_seconds: StrictFloat = Field(gt=0, le=600)
     timeout_seconds: StrictFloat = Field(gt=0, le=1800)
+    # Slack inside timeout_seconds beyond startup and the calls (cold-start jitter, scheduling).
+    # Required when a generation profile enhances with the VLM (RuntimeSettings validates the
+    # budget); absent in profiles that never use it, so their digests do not change.
+    deadline_margin_seconds: StrictFloat | None = Field(
+        default=None, gt=0, le=600, exclude_if=lambda value: value is None
+    )
     # Completion budget of every call of the enhancer role, ledger extraction included.
     max_output_tokens: StrictInt = Field(ge=1, le=65536)
 
@@ -257,10 +305,15 @@ def role_settings(resolved: Any, stage: str) -> Any:
     from .config import (
         RuntimeSettings,
         VisionSettings,
+        project_service_secret_loader,
         resolve_runtime_settings,
         runtime_settings_profile_payload,
     )
 
+    # Test-mode composition: only the typed, revalidated context may be read below, so a
+    # duck-typed or settings-replaced one is refused before any of its fields are used.
+    if getattr(getattr(resolved, "settings", None), "loopback_test_security", None) is not None:
+        project_service_secret_loader(resolved)
     source_json = resolved.vlm_source_config_json or json.dumps(
         runtime_settings_profile_payload(resolved.settings)
     )
@@ -288,7 +341,9 @@ def role_settings(resolved: Any, stage: str) -> Any:
     descriptor: VlmProviderDescriptor | None
     if stage == VERIFICATION_STAGE:
         # No role selection: the verifier keeps the primary connection and its own
-        # wiring, so it carries no descriptor and no call identity (VERIFIER-SELECT).
+        # wiring, so it carries no descriptor and no call identity (VERIFIER-SELECT). The
+        # source settings above were revalidated in full, which includes the registry check
+        # of the connection against ``verification.model_id``; no stage skips it.
         descriptor, connection_name = None, "vision"
         vision = source_settings.require_vision()
     else:
@@ -334,7 +389,8 @@ def role_settings(resolved: Any, stage: str) -> Any:
         return replace(resolved, vlm_source_config_json=source_json)
     settings = RuntimeSettings.model_validate(
         runtime_settings_profile_payload(source_settings, mode="python")
-        | {"vision": connection_payload(vision)}
+        | {"vision": connection_payload(vision)},
+        context={DERIVED_ROLE_CONNECTION_CONTEXT: True},
     )
     selected = resolve_runtime_settings(settings, resolved.project_paths.root)
     return replace(

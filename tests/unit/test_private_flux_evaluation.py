@@ -24,7 +24,7 @@ from image_correction.config import (
     resolve_runtime_settings,
 )
 from image_correction.editor_client import _request_metadata
-from image_correction.editor_service import EditorServiceConfig, create_editor_app
+from image_correction.editor_service import create_editor_app
 from image_correction.flux2_editor import FLUX2_RUNTIME_REVISION
 from image_correction.flux2_service_concurrency_smoke import Flux2ServiceReport
 from image_correction.flux2_smoke import Flux2QualificationReport
@@ -34,7 +34,11 @@ from image_correction.private_flux_evaluation import (
     flux_service_from_settings,
     load_flux_route_binding,
 )
-from tests.config_factories import gguf_package_identity, safetensors_package_identity
+from tests.config_factories import (
+    gguf_package_identity,
+    make_editor_service_config,
+    safetensors_package_identity,
+)
 
 FLUX_IDENTITY = gguf_package_identity("flux2_klein_native_mask")
 
@@ -57,6 +61,7 @@ def _native_ordered_routes(payload: dict[str, Any]) -> None:
             "png_compress_level": None,
             "max_feather_pixel_passes": None,
             "candidate_color_metadata": None,
+            "restore_resample": None,
         }
 
 
@@ -221,11 +226,8 @@ def test_external_route_cannot_claim_the_managed_flux_provider(provider: str) ->
     ("profile", "order"),
     [
         # R2 WP12-A2: dev reaches both managed editors through their Images Edit routes.
-        # R-164 (decision 202e): dev prefers FLUX, then Qwen, then SDXL.
-        (
-            "configs/dev.yaml",
-            ("flux2-klein-images-edit", "qwen-image-images-edit", "sdxl-images-edit"),
-        ),
+        # Decision 280: the 8 GB dev chain is FLUX.2 Klein only.
+        ("configs/dev.yaml", ("flux2-klein-images-edit",)),
         ("configs/r1-c06-three-route-evaluation.example.yaml", ("flux2-klein", "sdxl")),
         # R2 WP12-B2c: the served Images Edit route of the three-reference listener only.
         ("configs/r1-private-flux-evaluation.example.yaml", ("flux2-klein-images-edit",)),
@@ -470,7 +472,7 @@ def test_flux_service_has_two_caller_raw_candidates_and_unloads(
     assert route_resolved.settings.editor.local is route_resolved.settings.editor.local_for_route(
         "flux2-klein"
     )
-    configured = EditorServiceConfig(
+    configured = make_editor_service_config(
         max_image_bytes=1_000_000,
         max_image_pixels=1_000_000,
         max_request_body_bytes=2_000_000,
@@ -690,20 +692,9 @@ def test_production_composition_selects_flux_first_only_with_current_evidence(
         execute=lambda _context: None,  # type: ignore[arg-type]
         cancel_and_cleanup=lambda _job_id: None,
     )
-    # R-164 (decision 202e): FLUX leads the dev production order; Qwen follows it.
-    routes = candidate_routes_from_runtime(
-        combined,
-        {
-            "qwen-image-images-edit": callback,
-            "sdxl-images-edit": callback,
-            "flux2-klein-images-edit": callback,
-        },
-    )
-    assert [route.service_id for route in routes] == [
-        "flux2-klein-images-edit",
-        "qwen-image-images-edit",
-        "sdxl-images-edit",
-    ]
+    # Decision 280: FLUX.2 Klein is the whole dev production chain.
+    routes = candidate_routes_from_runtime(combined, {"flux2-klein-images-edit": callback})
+    assert [route.service_id for route in routes] == ["flux2-klein-images-edit"]
     assert routes[0].production_eligible is True
     assert routes[0].evaluation_only is False
 

@@ -217,6 +217,54 @@ def masks_overlap(left: bytes, right: bytes, *, width: int, height: int) -> bool
     return intersect_masks((left, right), width=width, height=height) is not None
 
 
+def shares_instance(
+    left: tuple[bytes, ...],
+    right: tuple[bytes, ...],
+    *,
+    width: int,
+    height: int,
+    min_overlap: float,
+) -> bool:
+    """Whether a ``left`` and a ``right`` mask are one instance.
+
+    Two masks are one instance when their intersection covers at least ``min_overlap`` of
+    the smaller mask's area. Measuring against the smaller mask also catches one mask that
+    holds another, such as a merged mask of two objects that contains one of them.
+    """
+
+    if (
+        isinstance(min_overlap, bool)
+        or not isinstance(min_overlap, (int, float))
+        or not math.isfinite(min_overlap)
+        or not 0 < min_overlap <= 1
+    ):
+        raise MaskValidationError("instance overlap fraction is invalid")
+    sides: list[list[tuple[ValidatedMask, Image.Image]]] = []
+    for group in (left, right):
+        decoded: list[tuple[ValidatedMask, Image.Image]] = []
+        for png in group:
+            validated = validate_mask_png(png, width=width, height=height)
+            with Image.open(io.BytesIO(png)) as image:
+                decoded.append((validated, image.convert("L")))
+        sides.append(decoded)
+    for first, first_image in sides[0]:
+        for second, second_image in sides[1]:
+            box = (
+                max(first.box.x0, second.box.x0),
+                max(first.box.y0, second.box.y0),
+                min(first.box.x1, second.box.x1),
+                min(first.box.y1, second.box.y1),
+            )
+            if box[0] >= box[2] or box[1] >= box[3]:
+                continue
+            shared = ImageChops.darker(first_image.crop(box), second_image.crop(box)).histogram()[
+                255
+            ]
+            if shared >= min_overlap * min(first.area_pixels, second.area_pixels):
+                return True
+    return False
+
+
 def select_candidate_masks(
     candidates: tuple[MaskCandidate, ...],
     *,

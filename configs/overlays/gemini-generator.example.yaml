@@ -1,0 +1,65 @@
+# R3 GEN-GEMINI local overlay example: optional hosted Gemini text-to-image generator (R-223).
+#
+# Not a runtime profile (no schema_version or profile key) and never loaded by itself.
+# Copy configs/dev.yaml (8 GB) or configs/linux-h200.yaml (Vast/H200) to an untracked
+# local profile and apply these keys to it. Committed profiles register no Gemini generator.
+#
+# The generator is paid cloud work. It needs policy.allow_cloud: true, its own call ledger
+# (not the planner, diagnostic or Claude ledger), a project-local key under .secrets/ and
+# the approved call budget below. An exhausted budget fails the job; there is no fallback to
+# another generator. The generator is chosen per request or as default_generator, never
+# rerouted to.
+#
+# cloud_references (Q2, decision 227b): `forbidden` sends the prompt only and records every
+# offered reference as withheld. `rights_checked` sends only references whose frozen rights
+# grant cloud transfer (send_to_cloud) and model-input use (use_as_editor_input, the same
+# right local generation requires), plus a retention grant when require_cloud_retention is
+# true. The rights are judged again before every provider attempt (each queued call and each
+# retry) and must outlast request_timeout_seconds; a reference whose rights ended stops the
+# request. Each sent or withheld reference is hashed in the delivery lineage, also when the
+# request fails. Retrieval runs on the local route (a reference is only a candidate there);
+# the grant tuple (policy, version, payload hash) is checked again when the references are
+# staged for the call, and one missing or mismatching grant withholds all of them.
+#
+# Budget: max_calls_per_job caps one request and max_calls_total is a durable ceiling for the
+# life of the ledger file. There is no per-day window (the ledger stores no timestamps). All
+# slots of a request are reserved atomically before anything is sent; after the first failed
+# call no further call starts, and reserved but unsent slots stay counted (fail closed).
+policy:
+  allow_cloud: true
+generation_pipeline:
+  # Unchanged from the committed profiles (the pipeline stays off, R-233). To drive this entry
+  # from the job pipeline set enabled: true and default_generator: gemini; the pipeline then
+  # needs the rest of its block (planner, retrieval, enhancement prompt ids, store).
+  enabled: false
+  generators:
+    gemini:
+      kind: gemini
+      enabled: true
+      model: gemini-3.1-flash-lite-image
+      api_key_file: ./.secrets/gemini.api-key
+      image_size: 1K  # 512, 1K, 2K or 4K (SDK values); the editor adapter exercises only 1K.
+      aspect_ratio: null  # null lets the provider choose; or e.g. "1:1", "16:9".
+      thinking_level: minimal
+      max_calls_per_job: 4  # One call per image, so this bounds n for one request.
+      max_calls_total: 20  # Durable ceiling over the life of the ledger file (no daily window).
+      call_ledger_path: ./.tmp/gemini-generation-call-ledger.sqlite3
+      max_transport_attempts: 1  # 1 = no retry; 2-3 retry only an explicit HTTP 429.
+      max_concurrent_requests: 2
+      request_timeout_seconds: 180.0
+      max_candidate_bytes: 16777216
+      max_output_pixels: 4194304
+      cloud_references: forbidden
+      require_cloud_retention: true
+      max_reference_images: 4
+      max_reference_image_bytes: 16777216
+      max_total_reference_bytes: 67108864
+      # R-245: Google documents 65,536 input tokens for this model
+      # (https://ai.google.dev/gemini-api/docs/models/gemini-3.1-flash-lite-image, 2026-10-10). No local
+      # tokenizer exists, so the prompt is gated by characters: a documented-limit gate, not a token count.
+      # max_tokens_per_character is an ASSUMPTION about Gemini's unpublished tokenizer (worst case 4 tokens
+      # per code point; Qwen BPE measures 4.00 for U+17000). The load refuses
+      # max_prompt_characters * max_tokens_per_character > max_input_tokens.
+      max_input_tokens: 65536
+      max_tokens_per_character: 4
+      max_prompt_characters: 8192

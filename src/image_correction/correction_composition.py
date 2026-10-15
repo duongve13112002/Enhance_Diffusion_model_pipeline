@@ -37,8 +37,11 @@ from image_correction.editor_contracts import (
     ImagePayload,
     RegionSupportKind,
 )
+from image_correction.editor_placed_exterior import EditorPlacedVerification
+from image_correction.preservation_metric import PreservationMetricBinding
 from image_correction.reference_downscale import ReferenceCap
 from image_correction.reference_multipass import ReferencePassExecution, retarget_pass_source
+from image_correction.result_gate import BLOCK_OPTIONAL_CHECKS, OptionalCheckPolicy
 from image_correction.sam3_contracts import SamResponse, SamWorkItem
 from image_correction.support_assembly import (
     SamSupportExecutor,
@@ -68,10 +71,19 @@ class TechnicalVerificationProfile:
     fixed_canvas_width: int | None = None
     fixed_canvas_height: int | None = None
     protected_mask_png: bytes | None = None
+    preservation_metric: PreservationMetricBinding | None = None
 
     def __post_init__(self) -> None:
         if self.outside_support_mode not in {"off", "report", "gate"}:
             raise ValueError("outside-support verification mode is invalid")
+        if self.preservation_metric is not None:
+            if not isinstance(self.preservation_metric, PreservationMetricBinding):
+                raise TypeError("preservation metric binding is invalid")
+            manifest = self.preservation_metric.calibration_manifest_sha256
+            if self.outside_support_mode == "off" or (
+                (self.outside_support_mode == "gate") != (manifest is not None)
+            ):
+                raise ValueError("preservation metric binding disagrees with the verification mode")
         if type(self.max_candidate_bytes) is not int or not 0 < self.max_candidate_bytes <= (
             512 * 1024 * 1024
         ):
@@ -169,6 +181,11 @@ class PipelineTechnicalVerifier:
         global_edit = any(
             region.support_kind is RegionSupportKind.GLOBAL for region in request.regions
         )
+        # Decision 289a: any mask here would contradict the editor-placed request and is
+        # refused by the verifier request (fail closed), never silently dropped.
+        editor_placed = any(
+            region.support_kind is RegionSupportKind.EDITOR_PLACED for region in request.regions
+        )
         return verify_raw_candidate(
             TechnicalVerificationRequest(
                 source_bytes=request.source.data,
@@ -187,6 +204,8 @@ class PipelineTechnicalVerifier:
                 pixel_change_threshold=self._profile.pixel_change_threshold,
                 max_outside_support_change_ratio=(self._profile.max_outside_support_change_ratio),
                 max_protected_change_ratio=self._profile.max_protected_change_ratio,
+                preservation_metric=self._profile.preservation_metric,
+                editor_placed=editor_placed,
             )
         )
 
@@ -253,8 +272,22 @@ def preservation_strategy_from_settings(
         max_final_bytes=max_final_bytes,
         max_image_pixels=max_image_pixels,
         candidate_color_metadata=CandidateColorMetadata(settings.candidate_color_metadata),
+        restore_resample=settings.restore_resample,
         mask_dilation_px=settings.mask_dilation_px,
         max_resolution=settings.max_resolution,
+    )
+
+
+def optional_check_policy_from(settings: object) -> OptionalCheckPolicy:
+    """Map ``correction.review`` optional-check settings exactly (decision 319(3))."""
+
+    from image_correction.config import RuntimeSettings
+
+    if not isinstance(settings, RuntimeSettings) or settings.correction is None:
+        raise TypeError("optional check policy needs correction runtime settings")
+    review = settings.correction.review
+    return OptionalCheckPolicy(
+        unverifiable=review.optional_check_policy, violated=review.optional_violation_policy
     )
 
 
@@ -285,6 +318,18 @@ def technical_profiles_from_runtime(
             pixel_change_threshold=profile.pixel_change_threshold,
             fixed_canvas_width=profile.fixed_canvas_width,
             fixed_canvas_height=profile.fixed_canvas_height,
+            preservation_metric=(
+                None
+                if profile.preservation_metric is None
+                else PreservationMetricBinding(
+                    parameters=profile.preservation_metric.parameters,
+                    calibration_manifest_sha256=(
+                        None
+                        if profile.preservation_metric.calibration is None
+                        else profile.preservation_metric.calibration.manifest_sha256
+                    ),
+                )
+            ),
         )
         for service_id, profile in correction.technical_verification.items()
     }
@@ -306,10 +351,16 @@ class CorrectionEditorRoute:
     # R2 WP12-B2b decision 55: the route's per-reference pixel cap, or None.
     reference_cap: ReferenceCap | None = None
     compiler: InstructionCompiler = compile_edit_instruction
+    # Decisions 289a/291a: the editor-placed pass policy of a mask-free route, or None.
+    editor_placed: EditorPlacedVerification | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.capabilities, EditorCapabilities):
             raise TypeError("route capabilities are invalid")
+        if self.editor_placed is not None and not isinstance(
+            self.editor_placed, EditorPlacedVerification
+        ):
+            raise TypeError("route editor-placed verification is invalid")
         if self.reference_cap is not None and not isinstance(self.reference_cap, ReferenceCap):
             raise TypeError("route reference cap is invalid")
         if type(self.verify_with_diagnostic_support) is not bool:
@@ -394,9 +445,11 @@ class ReviewedCorrectionComposer:
         route_resolver: EditorRouteResolver,
         sam_executor: SamSupportExecutor | None = None,
         min_host_contact_fraction: float | None = None,
+        optional_policy: OptionalCheckPolicy = BLOCK_OPTIONAL_CHECKS,
     ) -> None:
         """``min_host_contact_fraction`` is the configured placement host contact
         (``placement_host_contact_fraction``); None routes hosted placements to review.
+        ``optional_policy`` is ``optional_check_policy_from(settings)`` in production.
         """
 
         if not callable(route_resolver):
@@ -404,6 +457,7 @@ class ReviewedCorrectionComposer:
         self._resolve_route = route_resolver
         self._sam_executor = sam_executor
         self._min_host_contact_fraction = min_host_contact_fraction
+        self._optional_policy = optional_policy
 
     def compose(
         self,
@@ -530,6 +584,8 @@ class ReviewedCorrectionComposer:
             cancel_requested=cancel_requested,
             size_multiple=route_size_multiple(route.source_geometry),
             reference_cap=route.reference_cap,
+            editor_placed=route.editor_placed,
+            optional_policy=self._optional_policy,
         )
         return ReviewedCorrectionBinding(
             execution_id,

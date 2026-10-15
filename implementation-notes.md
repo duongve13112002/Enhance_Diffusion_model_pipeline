@@ -3062,3 +3062,377 @@ Decisions 185, 186, 210b, 211, 212, 214 (R-184, R-187, R-188, R-191): VLM select
 ## 2026-10-09 R3-VERIFIER-SELECT accepted (a2)
 
 Decisions 190b, 191, 196, 198 (R-075, R-076, R-077, R-179, R-191): the visual verifier is exactly the provider named by `verification.provider_id` (`qwen` or `claude-api`), selected only by the committed profile (no inheritance from `vision` or `claude`, no run-time fallback); a load-time cross-check refuses disagreeing provider, model, cloud policy, Claude role or deadline. Identity: the recorded verification identity and the transport identity check come from `verification.model_id`; `vision.model_alias` is only the wire name the endpoint serves and loads when it differs only if every `vlm` descriptor on the `vision` connection resolves to `verification.model_id` (R-191). Qwen deadline: `verification.timeout_seconds` may not exceed `vision.request_timeout_seconds`. Switch report (`verifier_switch.py`): verdict per automatic pass (conservative reading, PM decision pending user review: decision 202b may mean per prompt), the per-prompt rate and bound reported beside it, `cannot_judge` excluded from counts and denominators. Residuals (P3): inert required `verification` block on 18 service profiles; Qwen `max_prompt_bytes` (294912) and `max_images` (66) stay V06 protocol-bound source values; `switch_report` is not yet wired to the R3-AUTO-MODE false-pass fields; live evidence bound to the changed hash scopes needs requalification. [Research, configuration audit, checks](tasks/R3_VERIFIER_SELECT_TASK.md). No live qualification.
+
+## 2026-10-11 R3-GEN-RESUME accepted
+
+Decisions 245, 246, 253, 255 (R-241): `store.interruption_policy` `fail` (default) or `resume`; allowlist `RESUMABLE_STATES`; compare-and-set claim with a resume-count fence; durable request, plan, prompt and progress documents; every binding re-verified or the job ends `failed` with a `resume_*` cause; `max_resumes_per_job` 0-10 (decision 255; committed value 2); `correction_interrupted` and `max_resumes_exceeded` terminals; a hosted call is never re-sent; Claude calls in flight are exempt from the per-job cap only (decision 254, residual A2-1 fixed in INT-FIX6). Residuals: no liveness lease, terminal writes not epoch-fenced, no revocation channel for stored bundle rights. [Task, checks](tasks/R3_GEN_RESUME_TASK.md); owner doc [generation-pipeline.md](docs/generation-pipeline.md). No live run.
+
+## 2026-10-11 R3-GEN-ENHANCE-DEADLINE accepted
+
+Decisions 250b, 254 (R-243 scheduling): root cause found by code reading and CPU doubles (decoupled timers, a window that covered lease wait, cold load and two calls, `unload_when_idle` with grace 0, FIFO heavy slot); fix is a load-time static budget with `vlm.enhancement.deadline_margin_seconds`, telemetry in `lineage["timing"]`, infrastructure reasons `enhancer_startup_timeout` and `enhancer_shutdown_timeout`, the `enhancement_timeout` cap with original-prompt fallback, and a non-pre-emptive `_PriorityGate`. The PM rulings Q1-Q4 (overrun takes the enhancement-off path and keeps the references; static deadline from validated parts plus telemetry; a queued enhancement before a queued generation without pre-emption; an overrun caps the job) were approved by the user (decision 254). Residual: with `correction.mode: after_generation` a capped generation can end `completed` through a bound correction pass. Cold-start cost on the 8 GB profile is `not_run`. [Task](tasks/R3_GEN_ENHANCE_DEADLINE_TASK.md); [docs](docs/generation-pipeline.md).
+
+## 2026-10-11 R3-GEN-VERIFY-ESC accepted
+
+Decisions 236, 245, 248, 254 (R-243, R-240): Claude Haiku 5.5 verification escalation for generation after all n candidates are verified locally; the top-ranked liftable failing candidate only; stricter verdict wins; `claude-generation-verification-disagreement-v1` record; `resolve_review` lifts REVIEW only when everything is satisfied and never REJECT; automatic references block escalation; shared 3-call job cap and day share. Needs `observation_first_v1`. No live Claude call. [Task](tasks/R3_GEN_VERIFY_ESC_TASK.md); [docs](docs/generation-pipeline.md).
+
+## 2026-10-11 R3-GEN-GEMINI-WIRING accepted
+
+Decisions 247, 250a, 253 (R-221, R-222, R-223, R-232): Gemini generator route with its own ledger and budget, `cloud_references` forbidden or rights_checked (withheld set caps `cloud_references_forbidden`), no local heavy slot for the hosted stage, partial paid results kept with cap `n_incomplete`, durable `cloud_generation` record, `seed_kind: slot_index`, admission `cloud_not_allowed` (403) and `cloud_budget_exhausted` (400, after the replay lookup). Deviation: the task file states `max_output_pixels` up to 16,777,216; the code bound is 268,435,456 (the docs follow the code). No live Gemini call (`not_run`). [Task](tasks/R3_GEN_GEMINI_WIRING_TASK.md); [docs](docs/generation-pipeline.md).
+
+## 2026-10-11 R3-GEN-CORRECT accepted
+
+Decisions 227c, 253 (R-008, R-165, R-233): `generation_pipeline.correction` (`mode`, `correct_when`, `timeout_seconds`, `provider_profile_id`, `preservation_mode`, `max_edit_rounds`, `max_reference_images`, `max_extra_vlm_calls`); `correcting` state; a verified bound pass completes the job with a `deliverable`; a restart ends `failed` / `correction_interrupted`; output under `<store.artifact_root>/<job id>/correction`; one-shot `generation-run` refuses with `correction_not_wired`. [Task](tasks/R3_GEN_CORRECT_TASK.md); [N077](docs/note/N077-generate-then-correct-flow.md).
+
+## 2026-10-11 R3-GEN-PIPELINE accepted
+
+Decisions 227, 247 (R-165, R-219, R-221..R-223, R-244): durable SQLite job store with immutable terminals, `POST /v1/generation/jobs` with `Idempotency-Key`, `deadlines.*`, `store.*`, `admission.*` (including `max_concurrent_heavy_stages`), `acceptance.max_identity_*`; manual selection wait outside the job deadline and restored after a restart (decision 247); tag prompts go through the VLM planner. [Task](tasks/R3_GEN_PIPELINE_TASK.md); [docs](docs/generation-pipeline.md).
+
+## 2026-10-11 R3-PRES-REPORT accepted (PM a3)
+
+Decisions 169b, 184, 264, 273 (R-059, R-060, R-072): exterior preservation metric `aligned_tiled_residual_v1`, implementation version 2.
+
+- **Modes:** `off`, `report` and `gate`; `gate` needs a hash-bound calibration manifest.
+- **Fail-closed coverage:**
+  - every tile holding a usable exterior pixel is scored for flags;
+  - only tiles at or above `min_tile_exterior_fraction` count as clean evidence and toward the `min_measured_exterior_fraction` floor;
+  - an empty or margin-swallowed exterior is `unverifiable`, and only a declared global edit is `not_applicable`.
+- **Label kit:** key v2 binds the metric id and version, the parameters digest, the pre-registration digest, the blanked-sheet digest and the per-row hashes. Unmeasurable rows are excluded and listed.
+- **Review history:** after two review rounds the PM fixed the Opus N1 false pass directly (decision 130). N1: a band beside an off-grid mask sat in sub-fraction tiles and passed.
+- **Residuals:**
+  - the key file is unauthenticated;
+  - the manifest does not bind the editor model identity, which must be fixed before the first gate profile;
+  - there is no minimum bad-row count (N082 Q1);
+  - `requirements.lock` lacks numpy.
+- **Evidence:** no live run, label round or gate profile exists yet.
+- **Links:** [task](tasks/R3_PRES_REPORT_TASK.md), [N082](docs/note/N082-preservation-metric-preregistration.md).
+
+## 2026-10-11 R3-WORKFLOW-DOCS accepted
+
+Decision 272: [docs/agent-workflow.md](docs/agent-workflow.md) (roles, lifecycle, tool map, guard hooks, hard rules), [CODEX_JOBS.md](tools/agent-workflow/CODEX_JOBS.md), hook template `tools/agent-workflow/settings.example.json`; closed workflow reviews moved verbatim to `tasks/archive/agent-workflow/`. The SessionStart and PreCompact template entries were not run live.
+## 2026-10-11 R3-AUTO-ADD and R3-ADD-REVIEW-PAGE accepted (a2 plus PM residual fixes)
+
+Decisions 264, 273, 276 (R-163, R-190, R-193..R-195): `correction.review.automatic_add` (9 required keys, including `ordinal_requests`); single job, `automatic_placement` artifact, registry automatic branch, no human attestation type; planner stop G02 settles terminal with fine-grained `automatic_add_*` reasons; a delivered ADD ends `completed_unverified`; a static offline review page is written by a runtime observer.
+- **Counts:** a total comes only from trusted requirement text (a counted phrase, or "a"/"an" on the requirement's own noun phrase); unquantified or number-neutral phrases ("the mug", "mugs") and text outside the English C2 grammar end terminal with specific reasons; no word list.
+- **Ordinals (276):** closed "second".."twelfth" / "2nd".."12th" need exactly n-1 visible and place exactly one. PM decision pending user review (Opus N1): the placement cap bounds that one placement, not n, so "a fourth mug" with three visible places one.
+- **Mint:** the production mint of an automatic ADD verifies the placement receipt from planning evidence.
+- **Review history:** Opus and Gemini RETURN a1, ACCEPT a2; the PM fixed N1 and P3-A/B/C directly (decision 130).
+- **Residuals:** limits are provisional until live runs (273); hash-scoped reports stale until the requal window; not run: live VLM, GPU, hosted SAM.
+- **Links:** [task](tasks/R3_AUTO_ADD_TASK.md); [note](docs/note/R3-auto-add.md).
+
+R3-CORRECT-HTTP (R-165, R-003, R-175, R-216): correction-on e2e runs through the real `correction-serve`. Decisions: (1) the corrected image gets a digest-checked server route (`.../deliverable`) because the existing API could not serve it; (2) `GET /v1/generation/service-info` reports contract, `service_id`, runtime digest and correction route, and the driver refuses a server whose digest or correction route is not its profile's; (3) the client reuses the knowledge-client conventions with every setting required and no hidden defaults; (4) correction-on without `--service-client` is refused, never turned off; (5) new code lives in `generation_*` modules and the driver because the correction service/CLI modules sit inside the qualified evidence scopes. Rejected: a polling shim in the driver (would hide server errors), a shared filesystem read of corrected images (decision 265 forbids it). Residual: the 8 GB SAM 3 + VLM + FLUX residency sequence is an unverified assumption; Claude ledger counts are the server's and not read by the driver. Links: [task](tasks/R3_CORRECT_HTTP_TASK.md); [note](docs/note/R3-correct-http.md).
+
+## 2026-10-12 R3-FIX-282-B accepted (generation; a2)
+
+Decisions 278, 282a, 282g (R-221, R-216, R-219, R-225, R-226, R-239, R-050):
+- **`n` (278, 282a):**
+  - `n` is served by per-backend `batch` blocks (`provisional` until measured by `scripts/generation_batch_measure.py`, with the measurement bound to the generator runtime through `measured_binding_sha256`) plus `parallel_calls` windows through the existing scheduler.
+  - `n.max` is removed. The only refusals are the 4-digit candidate index route bound (10,000), a measured deadline infeasibility, and backpressure.
+  - The Images Generations route and Images Edit (`canvas=none` and `n` > 1) split into consecutive-seed calls, all-or-nothing and deadline-bounded (504).
+- **Negation (282g):**
+  - The planner ledger decides.
+  - The lexical cues are whole words only (Latin, Han ideographs, Russian image nouns), are liftable by a trusted affirmative ledger, and fail closed without one.
+  - The prefix, suffix and stem rules are removed.
+- **Retrieval scripts:** 22 families matching the embeddinggemma-2 tokenizer coverage.
+- **H200:** an explicit `correction` block.
+- **Review history:** Opus and Gemini RETURN a1, then ACCEPT the a2 delta.
+- **Residuals:**
+  - RR-1 to RR-5 and R-F2 are listed in STATUS.
+  - The stale evidence (capacity-one, flux-http, served, gemini-reference, embedding and Gemini smoke) is requalified in the FLUX-only GPU round.
+  - The Qwen scopes are requalified off the dev machine (280).
+- **Links:** [task](tasks/R3_FIX282_GEN_TASK.md); [note](docs/note/N083-generation-n-batching-negation-scripts.md); reviews `tasks/R3_FIX282_GEN_{REVIEW,REREVIEW}_{CLAUDE,GEMINI}.md`.
+## 2026-10-12 R3-REF-VERIFY accepted (a2)
+
+Decisions 284, 285c and 286 (R-250, R-222, R-225, R-229, R-232, R-249).
+- **Stage:** a new stage `reference_verification` runs after retrieval and before the first generator call.
+  - The configured VLM checks every retrieved reference against the original request (verbatim, any language) and the trusted ledger. A reference that conflicts with the request or is off-concept is dropped, recorded per reference and bound to its sha256, the request digest and the VLM identity.
+  - An `unknown` verdict drops only that reference (286c).
+  - A failed, timed-out, malformed or overrun verification withholds every reference: the job is text-only and capped `reference_verification_unavailable`, never a pass, even after a passing correction (286a).
+  - Dropped references are not refilled (286b), and R-225 handling applies.
+- **Downstream:** only the kept references reach the generator, the correction handoff, the stored bundle and resume. A mode change on resume gives `config_changed`. The Gemini text-only route records `not_applicable`.
+- **Configuration:** the block `generation_pipeline.retrieval.reference_verification` is `on` in every profile.
+- **PM-accepted recommendations:**
+  - an oversize reference is refused, not downscaled;
+  - mode on with retrieval off records `not_applicable`;
+  - an overrun records `calls=0`.
+- **Review history:** the Gemini pre-mortem came first. Opus and Gemini returned attempt 1 (F1 P1: dropped or unverified references reached correction). Both accepted the attempt-2 delta. The PM re-pinned the dev and H200 golden digests at merge.
+- **Residuals:**
+  - The two `_frozen_withheld` branches are untested; a probe shows they fail closed.
+  - Live Qwen3.5-2B verdict quality is unmeasured; the GPU round measures it.
+- **Links:** [task](tasks/R3_REF_VERIFY_TASK.md); [note](docs/note/N085-generation-reference-verification.md); reviews `tasks/R3_REF_VERIFY_*`.
+
+## 2026-10-12 R3-FIX-282-A accepted (editing; a3)
+
+Decisions 281, 282, 283a and 287a ([A task](tasks/R3_FIX282_EDIT_TASK.md), note [N084](docs/note/N084-r3-fix282-editing-rounds-multikind.md)).
+- **Edit rounds:** the configured maximum applies (default 2). A round is edit, verify, then re-edit the missing part with the same editor. Reference-overflow multipass also gets rounds. Every path that ends without a further round records a named reason (for example `edit_round_scope_unsupported`); the task file lists the 11 paths.
+- **Editor fallback:** a separate ordered list, FLUX.2 only on dev (280). The H200 list is `[]` until its routes qualify (283a, 287b).
+  - Automatic ADD placement uses only the primary route, because the VLM placement boxes are bound to that route. When a fallback list is configured, the job records `fallback_not_applicable_to_placement` in its timeline and disposition (287a default).
+  - The optional re-plan mode is task R3-ADD-FALLBACK-REPLAN.
+- **ADD counts:** multilingual. The VLM reads the original text plus the image in one call, with a digit cross-check over all numeral systems. "add 3 X" means 3 more.
+- **Multi-kind ADD:** `one_pass` (default) or `sequential`. A missing kind is retried alone in the next round, and the present kinds are kept. Chunk conflicts refuse (`CONFLICTS_WITH_NEGATION`, `COUNT_INCONSISTENT`).
+- **Audit items D4-D8:** for D5, the plural candidate cap is 128.
+- **H200:** SDXL uses `deterministic_composite` (203a).
+- **Review history:** a Gemini pre-mortem came first. Opus and Gemini returned attempt 1, which had a P1 count cross-check bypass. Opus returned the attempt-2 delta (RR1 and RR2, both P2, silent skips) and accepted the attempt-3 delta in the last round. The reviews are in `tasks/R3_FIX282_EDIT_{REVIEW,REREVIEW,REREVIEW3}_*.md`.
+- **Residuals:**
+  - RR3 fails closed.
+  - RR4 is open and not deterministically fail-closed: a swapped two-kind numeral reading, or a context numeral, passes the cross-check, and only the VLM visual check stands behind it.
+  - R3-3 is about reason-code wording.
+- **Merge fixes (PM):**
+  - re-pinned the golden digests (pre-merge dev `13943e43...`, H200 `30bebd60...`);
+  - rebuilt the correction example from the merged generator example;
+  - `test_fix282_policy` skips the ignored `*.local.yaml` profiles;
+  - repaired three stale doubles in the model-gated Qwen preflight tests.
+- **Open:** `test_production_composition_wires_qwen_review_guard` still fails locally (only when the Qwen processor is present). It is a follow-up before Vast.
+- **PM reading pending user review:** in automatic mode, a placement job whose primary editor fails ends `FAILED` or `COMPLETED_UNVERIFIED` with the named reason, not in human review.
+
+## 2026-10-13 R3-ADD-OPTIONS accepted (a1)
+
+Decisions 287a, 290, 291, 297a (R-193..R-195, R-235, R-050, R-248). Settings: [R3-auto-add.md](docs/note/R3-auto-add.md). [Task](tasks/R3_ADD_OPTIONS_TASK.md); reviews `tasks/R3_ADD_OPTIONS_REVIEW_{CLAUDE,GEMINI}.md` (both ACCEPT, no P0-P2).
+- **Decisions (a)-(m) kept** (task and Claude review table): (a) mint only the cursor route; (b) a re-plan or k>=1 mint refusal ends G25; (c) route-0 consumers read route-0 kinds; (d) cursor k>=1 without a route-k record raises; (e) route-agnostic placement prompt; (f) base re-plan calls not charged to `max_extra_vlm_calls`; (g) raw responses in `vlm/replan-<k>/`; (h) `eligible[0] != cursor` gives G34; (i) bundle chosen by `audit_plan_sha256`; (j) repairs counted from file names (conservative); (k) one `placement_editor_seed`; (l) a resumed re-plan reuses stored evidence; (m) a reviewable route-0 candidate ends G17. Also kept: no `vlm_stage` key, option 4 not charged to the extra-call budget, ledger negative scope first, `REPLAN_*` artifact kinds, failure code `vlm_reply_invalid`.
+- **Option 2** deferred to its own task, R3-ADD-EDITOR-PLACED (297a).
+- **Residual P3:**
+  - Claude 1: no test isolates the first mint guard (`eligible[:1]`); the second guard covers it.
+  - Claude 2: an `assert` in `judge_negation` is stripped by `python -O`; unreachable.
+  - Claude 3: the store allowlist exception has no config context; only the coordinator emits it.
+  - Claude 4: re-plan VLM calls on recovery do not take a planning admission slot (suspicion; check in the concurrency task).
+  - Claude 5: `flux_reference_ceiling: 4` with hard limit 3 changes the config digest only.
+  - Gemini F-01: the transient human state below.
+  - Gemini F-02: the task log says `vlm/replan-0k`; the code writes `vlm/replan-{route_index:02d}`.
+  - Gemini F-03: `vlm_reply_invalid` replaces `negation_binding_invalid`.
+- **`AWAITING_ROUTE_AUTHORIZATION` exception:** an automatic job rests there with reason `placement_replan_required` while a re-plan is pending. It is the single allowlisted automatic rest (`correction_jobs.py`); `_run_placement_replans` advances it without a human. A dedicated machine state is future cleanup.
+- **Stale qualification families** (implementation digest changed; list in the Claude review): FLUX private HTTP, Gemini reference smoke, Images Edit served evidence and the derived capacity-one qualification, Qwen21 qualification, embedding and Gemini smokes, editor and FLUX service concurrency smokes, FLUX reference and FLUX smokes. Requalified in the next GPU round.
+- **Not run:** all live behaviour (VLM re-plan, negation judgement, FLUX with limit 4).
+
+## 2026-10-13 R3-HAIKU-ESCALATION accepted (a3)
+
+- **Scope (293, 294, 296):** automatic Claude Haiku 5.5 planner escalation on the 8 GB generation profiles, one strict repair (R-246), `max_output_tokens` 8192, 25 calls per day per key split 15 + 10, 3 per job, and a cause attribution (`model`, `prompt_or_system`, `unclassified`) per job and in the e2e summary ([docs/generation-pipeline.md](docs/generation-pipeline.md)).
+- **Review:** Gemini ACCEPT; Opus RETURN (F1 P2 cause precedence), then RETURN on the delta (F4 P2, a deadline after an incomplete attempt), then ACCEPT on attempt 3 under the decision-130 invariant "the deadline is the cause only when no attempt recorded an outcome" ([task](tasks/R3_HAIKU_ESCALATION_TASK.md)).
+- **Resume:** an interrupted call gets a fresh deterministic id only when the resume exempted it; a settled or live id is refused, so no attempt is paid twice.
+- **Residuals (fail closed):** a succeeded-but-untrusted attempt cut by the deadline reports `unclassified` (recovering it would keep the planner ledger in the timeout path; PM decision pending); the enhancer and verification resume ids are not tested (a collision is refused).
+- **Pending user review:** one shared `max_output_tokens` 8192 for the 8 GB profiles; `MAX_PLANNER_ATTEMPTS` 3 to 4; a deadline after a prior local attempt reports that attempt's reason.
+- **Not run:** live Haiku calls (GPU round 297b); the USD guard is R3-HAIKU-USD-BUDGET.
+
+## 2026-10-13 R3-HAIKU-USD-BUDGET accepted (a3)
+
+- **Scope (297c):** every Claude escalation reservation, including the strict repair and prompt enhancement, is checked in the ledger transaction against the month's USD credit (hard cap) and an even daily allowance, (credit - spend before today) / days left. Un-settled or no-response calls count at their worst case; prices are per model id from the official pricing page (read 2026-10-13); the month boundary uses the configured IANA zone (`tzdata==2026.5` pinned for Windows). Refusal: `usd_budget_exhausted` / `prompt_or_system`, on the existing fail-closed path ([task](tasks/R3_HAIKU_USD_BUDGET_TASK.md)).
+- **Profiles:** 8 GB examples, the Claude example and the overlay carry `{"2026-10": 100.0}`; `dev.yaml` and `linux-h200.yaml` carry 0.0 with escalation off. Read-out: `scripts/claude_usd_status.py`.
+- **Review:** Opus and Gemini ACCEPT (P3s fixed in a2). The PM trial merge found the hash-scope declarations missing (a3; lesson extended); Gemini checked the delta.
+- **Evidence:** the a3 scope declarations and the golden re-pin stale the families listed in the task file (requalified in the GPU round).
+- **Pending user review:** a month without a credit row refuses escalation (from 2026-11-01); per-host credit 8 GB = 100, H200 = 0 until split; evaluation-purpose calls are not priced.
+- **Residual:** untracked `*.local.yaml` profiles need the `usd` block before the next live run (they fail to load, spending nothing).
+
+## 2026-10-13 R3-ADD-EDITOR-PLACED accepted (a2)
+
+- **Scope (289a, 291a, 297a):** `correction.review.automatic_add.placement_mode: editor_placed` lets an instruction-capable editor place an ADD itself (plan schema 0.6 `editor_placed` region, ADD edits only, never GLOBAL). Pass policy `unverified` (default) always ends `completed_unverified` (G38); `visual` passes only with every required check satisfied and an echo-bound VLM `no_change` exterior verdict; unknown never passes ([task](tasks/R3_ADD_EDITOR_PLACED_TASK.md), [note](docs/note/R3-auto-add.md)).
+- **Routes:** one shared `route_ineligibility` predicate for the operator, the coordinator and support preflight; a route without a qualified mask-free fact counts as mask-bound; an all-mask-bound chain ends G34 `editor_placed_route_mask_bound`.
+- **Review:** Gemini ACCEPT; Opus RETURN (F1 P2, route eligibility decided in two places), then ACCEPT on the a2 delta. The `complete_inline` gap found in a2 was test-double only.
+- **Defaults:** unchanged (`boxes`); new keys excluded at their defaults. Stale evidence: the families listed in the task file (requalified in the GPU round).
+- **Pending user review:** no truthful mask-free FLUX.2 route exists, so the mode cannot run on 8 GB until one is added and qualified; implementer choices (mixed plans to review, shadows part of the addition, no editor seed binding, G28 required).
+- **Residual (P3):** a chain refused for `pixel_exact` reasons is labelled `editor_placed_route_mask_bound` at G34 (each skip record keeps the exact reason).
+
+## 2026-10-13 R3-COUNT-FIX accepted (a4)
+
+- **Scope (295; R-050, R-073, R-195, R-218, R-246, R-248):** F1 count observation (typed bounds, app-side direction and delta, unknown never passes), F4 opt-in final-count attestation (I1-I3, `correction.review.automatic_count_pass: count_verified`, pass reason `final_count_verifier_attested`), F3 optional count reseed (off). F2 REMOVE-k and F5 are out of this task ([task](tasks/R3_COUNT_FIX_TASK.md), [docs](docs/verification.md), [reseed](docs/generation-pipeline.md)).
+- **Review:** Opus and Gemini reviews, then delta checks through a4 (a2: English numerals, exact bound, reseed without escalation; a3: I1/I2; a4: I3 entity binding).
+- **Defaults:** unchanged. F1 only demotes; `automatic_count_pass` is absent everywhere and no profile sets `count_verified`; `count_reseed` is absent.
+- **Evidence:** CPU only, labelled doubles; lint clean; mutants killed in every attempt. Live count reading, R-073 qualification and F3 latency are `not_run`. Stale: V04/V05/GEN V02 count families, the four evidence scopes plus WP9/WP10 script hashes (PM refreeze).
+- **Pending user review:** word numerals are untyped outside English; the I1/I2 pass-rate cost; no Haiku attribution row for counts (no count reason reaches `LEDGER_CAUSE_TABLE`).
+- **Residuals:**
+  - "at least / at most N", relative edits with a number and texts with two different numbers are unverifiable and never attest.
+  - A COUNT without an ENTITY binding, or an ENTITY recorded as a phrase that differs in any modifier, keeps G17.
+  - The pronoun "one" stays a numeral ("three cats, one of them black" is unverifiable).
+  - Non-English word numerals ("drei", "ba", "пять") stay untyped.
+  - J1: the planner's ENTITY text is trusted as the bound noun.
+  - F2 REMOVE-k is split into R3-COUNT-REMOVE (pending user review).
+
+## R3-TOKEN-CONFIG: output-token limits and planner attempt cap (decisions 298a, 299a)
+
+- **Change:** every text or VLM call limit is configuration at 8192 in each committed profile (`vision` and its stage overrides, `vlm.enhancement`, `claude`, `requirement_planner.gemini_fallback` new, WP8 thinking); `requirement_planner.max_attempts` (default 4, at most the protocol limit `PLANNER_ATTEMPT_PROTOCOL_LIMIT`) caps the planner sequence ([task](tasks/R3_TOKEN_CONFIG_TASK.md)).
+- **Decision (pending user review):** managed profiles raise `vision.context_size` 16384 -> 28672 so the existing per-slot fit rule accepts 8192 and keeps the prior reference room (14336 per slot: 8192 output + up to 5 enhancer references of 1024 tokens, the same five-reference boundary as the former 2048 + 5 x 1024 in 8192; 24576 was tried first and made the shipped `max_reference_images: 4` enhancer fail its fit check); the extra VRAM of the larger KV cache is `not_run` on the 8 GB card. External profiles with `context_size: null` cannot be checked in configuration.
+- **Rejected:** a new attempt-cap outcome or wire field (no evidence-contract change); silently clamping the output to the context.
+- **Unchanged:** the Gemini editor and generator (image output, no text-token limit) and the FLUX/Qwen-Image encoder `max_sequence_length` (input limit, artifact-bound).
+- **Vast hosts:** `configs/vast/l40s-host.json` and `rtx5090-host.json` render over `dev.yaml`, so they carry the same 28672 context; their KV arithmetic ([N079](docs/note/N079-vast-gpu-host.md)) is updated and measured peak VRAM is `not_run`.
+- **Cost (acceptance review F3):** `claude.max_output_tokens` 4096 -> 8192 doubles the output share of the per-call worst-case USD reservation (`claude_usd_budget.py:166-177`: `input_upper * dearest_input + max_output_tokens * output`). With the committed profile prices (standard 0.5, long prompt 2.5 USD per MTok output) that is +0.002 USD (standard) or +0.010 USD (long prompt tier, x1.1 US-inference multiplier: +0.011) per call, so fewer calls fit a reservation window; the budget values are unchanged. Actual spend is billed on real usage; only the reservation grows.
+
+## 2026-10-13 R3-USD-ALL-CALLS (decision 301b)
+
+- **Scope:** every Claude request, whatever its purpose, is reserved at its worst case in the same `BEGIN IMMEDIATE` transaction as the call caps and settles to its usage; a refusal (`usd_hard_cap`, `usd_daily_pacing`, `usd_no_credit_for_month`) precedes any network I/O and maps to `usd_budget_exhausted`. The only SDK transport is `claude_client.py` (`messages.create`); the live smoke's Models request is the one other path and is now a USD 0 reservation gated by the credit (billing unconfirmed by documentation). Inventory and audit: [task](tasks/R3_USD_ALL_CALLS_TASK.md).
+- **Design (PM decision pending user review):** no new setting and no schema bump; `ClaudeCallLedger.reserve` takes the USD budget and call bound (the unpriced form is removed); `claude_escalation_spend` also holds evaluation admissions; `claude.model_id` needs a price row whenever Claude is enabled.
+- **Migration:** old rows keep their meaning. A pre-guard evaluation row is priced from its `succeeded` receipt (priced model and usage) at the US multiplier upper bound; every other one costs 0 and is counted in `unpriced_history_rows`. Nothing is rewritten. Pre-guard escalation rows still cost the current worst case.
+- **Open:** `tools/agent-workflow/cli_worker.py` (Claude Code CLI sessions) is outside the product ledger; the credit is per ledger (per host). Hash-scope evidence families that list the four Claude modules are stale until regenerated.
+
+## 2026-10-13 R3-COUNT-READING attempt 4 (decisions 298d, 302b, 302c; pending PM acceptance)
+
+- **Binding (I3):** every count reading is bound by plan or ledger id, never by free text: `count_removal.count_bindings` (verifier request) and `stored_count_bindings` (F4) share one core; `vlm_diagnostic.verification_stage` binds from the ledger. The request carries `count_entities` and `count_source`. Details and sweep table: [task](tasks/R3_COUNT_READING_TASK.md) (Attempt 4).
+- **SOURCE count (PM decision pending user review):** read in the existing edit verification call (`OBSERVATION_VERIFY_V06/_V07`, `source_counted`), not a second VLM call; the pass scheduler and `support_assembly` are untouched. A change passes only with a typed integer M and CANDIDATE = M + change in 0..999.
+- **G17:** `stored_plan_has_uncounted_removal` still requires the final count for a T2 removal; only F4's typed M - k reading (M > k, V06/V07) lifts it. Rejected: removing the blanket exit (it would pass manual-review and non-attested jobs without a count).
+- **Change grammar:** closed per-language templates for 13 languages (`count_claims.CHANGE_FORMS`, article "one" in `_ONES`); not reviewed by native speakers (residual).
+- **Residuals:** the verifier's M is not cross-checked against the SAM/selection M (closed in attempt 5); Russian oblique comparatives, French "d'entre les", Italian elision, fullwidth word numerals and planner excerpts with a leading connector ("with exactly two tails") read as unverifiable (fail-closed).
+
+## 2026-10-13 R3-COUNT-READING attempt 5 (F-A4-1; pending PM acceptance)
+
+- **Cross-check (F-A4-1, bug class "a single reader is trusted for M"):** a T2 pass needs verifier M == the SAM candidate count of the stored `plural_candidates[region]` selection for the same region, requirement and k (`count_removal.removal_attested`, `stored_removal_source`); missing, malformed or different evidence keeps G17. Replaces attempt 4's reply-only M.
+- **Relative COUNT (PM decision pending user review):** no id-bound independent SOURCE count is stored (a placement `visible_count` names group text, not plan ids), so F1 demotes it to `unverifiable` and F4 refuses it; no new VLM or SAM call. Residual: such a stored count.
+- **Grammar (PM decision, fail-closed):** Vietnamese bare "bỏ" ("put") no longer reads a removal; in ru de es pt it fr a written "one" reads only before a partitive, so "ein Tassen mehr" and also the grammatical "eine Tasse mehr" are `unverifiable` (coverage loss, residual). English "remove one cups" still reads (open question).
+- **Remove-every-item:** `expected_total` requires at least one left, matching the T2 M > k gate (stricter rule). `LegacyVisualRevision` names the `prompts/` template "V06" wire value. Details: [task](tasks/R3_COUNT_READING_TASK.md) (Attempt 5).
+
+## 2026-10-13 R3-COUNT-SAME-TARGET (F1 of R3-MERGE-EDITBATCH review; decisions 306, 307; pending PM acceptance)
+
+- **Invariant:** no physical instance is selected by two counted removals. Two removals whose texts read each other's target (closed number forms: `count_observation.reads_target`) merge (306a) when each member text reads as a removal of the lead's SAM text, else refuse `count_removal_same_entity`; any other pair whose *selected* SAM candidates overlap by at least `support_preview.same_instance_min_overlap` of the smaller mask refuses `count_removal_shared_instance` at the mint (G29) and at support assembly.
+- **Deviation (PM decision pending user review):** the check runs on selected sets, not whole SAM pools, because a pool check refuses the 306b case (selecting another removal's kept instance). Congruent pools with disjoint selections fail closed in verification (each reads M - k - 1). Rejected: a mint-time merge of SAM-detected duplicates (the plan is the bound artifact).
+- **Threshold:** required, no source default (as `relation_envelope_mode`); profiles declare 0.5, provisional and uncalibrated on live SAM masks.
+- **Decision 307:** the within-removal kept-instance refusal is removed; verification decides.
+- **MASKFREE N2 (PM decision pending user review for the human path):** a `CandidateRouteRefusalError` with an allowlisted route-eligibility code raised by `execute` settles under its name (automatic G34; human `needs_review`) instead of `candidate_outcome_ambiguous`; any other code stays ambiguous. Details: [task](tasks/R3_COUNT_SAME_TARGET_TASK.md).
+## 2026-10-13 R3-METHOD-METRICS attempt 1 (decisions 304, 305; R-253; pending PM acceptance)
+
+- **Relative COUNT method:** required `correction.review.relative_count_method`; every tracked profile `sam_cross_check` (B). B stores one SAM source count per relative COUNT (`count_source.CountSourceRecord`) in the hash-bound automatic grant; F1 and F4 pass only when SAM M == verifier M >= 1 and candidate == M + k (`count_observation.cross_check_attests`). `unverified` (A) never passes. Closes attempt 5's relative residual. Coordinator default without the runtime mapping: `unverified` (safety-bound).
+- **PM decision pending user review:** B runs only with `automatic_count_pass: count_verified`, which no committed profile sets; until a route is qualified, relative COUNT stays unverified under both methods.
+- **Deviation (pre-mortem 4.2):** no runtime refusal of A (decision 304: both runnable on VastAI/server); a tracked-profile test pins B instead.
+- **Reuse (305.3):** only from stored records of the same job with an equal key (job, source sha, requirement, NFKC-casefolded entity, full SAM provenance), answered counts only; `reused: true` recorded. Rejected: reuse from support-preview regions (selector boxes change the query semantics).
+- **Timings (305.1):** `StageTiming` per editor/verifier call (`timing_clock`, default `time.monotonic`, separate from the deadline clock) in the attempt's `FINAL_REPORT` summary (`stage_timings`, bound by `result_sha256`); never a gate input. Windows 3.12 resolution 15.6 ms ([note](docs/note/R3-method-metrics.md)).
+- **Report (305.2):** `method_comparison.py` + `scripts/r3_e2e/method_comparison_report.py`; methods from each run's `environment.json`. **Deviation (pre-mortem 5.4):** per-stage attribution is not in the e2e report (the generation record holds only the correction job id); follow-up.
+- **Frame (305.4):** `METHOD_SETTINGS` inventories 12 existing keys; whole-only batching verification is listed in `GATE_RELAXING_CANDIDATES` for a user decision, not implemented. **PM decision pending:** no tracked variant profiles; variants are ignored `configs/evaluation/*.local.yaml` copies.
+- Details, audit and mutants: [task](tasks/R3_METHOD_METRICS_TASK.md).
+
+## 2026-10-13 R3-METHOD-METRICS attempt 2 (review F1-F4; pending PM acceptance)
+
+- **Verdict (F1):** two populations, `normal_path` (R-249: passed plus timed-out jobs; a fast failure never lowers it; no pass = `undetermined`) and `all_jobs`; the verdict is their conjunction. Rejected: the all-jobs p95 alone (fast failures dilute it).
+- **Identity judge (F3):** one summed `identity_verify` stage per finalization.
+- **Edit flow (F4, user: "làm chung", both flows measured together):** `r3-e2e-edit-plan/1` in `run_generation_e2e.py` drives the in-process durable correction composition through `edit_e2e_service.py` (dispatcher, store, lifespan). It uses the same evidence folders, deadlines and cancel, and reads the pass with the shared `generation_correction.verified_automatic_pass`. The prompt-set digest binds the source SHA-256, never its path. Rejected: an HTTP edit client (the generation-jobs client has no edit route; a new client adds a protocol surface for an evaluation tool). The driver writes `deliverable.<ext>` only for a stored pass.
+- **PM decision pending user review:** no pre-registered edit prompt set exists. The example plan's two relative-count prompts are illustrative, and its digests are zero (the plan is refused until they are replaced).
+- **Item 5:** the `count_verified` operator notes are truthful (gate `candidate_coordinator.py:1493`; no committed profile sets it); the gate is unchanged.
+
+## 2026-10-13 R3-COUNT-VERIFIER-QUAL attempt 1 (R-073, R-253, R-110; decisions 304, 305, 308; pending PM acceptance)
+
+- **Gate:** `count_verified` requires `correction.review.count_verifier_qualification.report_path` and `report_sha256` of a passing `count-verifier-qualification/1` report. It is verified at load, at composition (`candidate_settings_from_runtime`) and at use (`QualifiedCountRoute.admits` in `_count_attested`). Rules: [verification](docs/verification.md).
+- **Reuse:** attestation in the runner is F4's `attested_match` and `relative_attested(SAM_CROSS_CHECK, ...)` with the registered M; the verifier is the shared `qwen_visual_verifier_from_settings`; the prompt fingerprint uses the extracted pure `visual_verifier.observation_prompt`.
+- **Decision 308:** `max_false_attestations` is an absolute, run-wide count over all probes (rejected: the brief's rate, which needs a rounding rule); reported with trials, images and the Clopper-Pearson bound. **Decision 309 (user-approved PM rulings, 2026-10-13):** set confirmation (308a) is a documented PM procedure, because the existing review page is bound to ADD jobs; the Claude route is not qualifiable and an escalated report never attests; a mixed V06 call never attests a total; the qualified maximum is the largest true count with a positive probe; one CANDIDATE image per case; the config-to-report hash binding needs no HMAC or TTL.
+- **Attempt 2 (reviews cvq-a1-opus, cvq-a1-gemini):** the pass rule is run-wide (images ≥ `min_cases` as distinct CANDIDATE digests, false attestations ≤ cap, no failed call, ≥1 negative); per-kind cases, negatives, false attestations, bound and `max_count` are reported only (rejected: a per-kind `min_cases`, which 308b does not state and which would demand 60 images per kind). Non-finite numbers and lone surrogates are refused by field; the route identity covers the compute path; a set whose report could exceed 64 MiB is refused at validation; the summary discloses `measured_request: single_count_row` (each call carries one COUNT row, not the production request).
+- **Rejected (pre-mortem):** a report TTL and a git-HEAD binding (HEAD changes on unrelated commits; the route identity plus the hash scopes bind the code that reads); HMAC signing (no key infrastructure; the profile digest pin is the authority, as for preservation calibration); magnitude tiers (one per-kind maximum).
+- **Fixes found by properties:** route comparison flattens on key tuples (a dotted key could equal a nested one while the digests differed); `report_path` is POSIX under `runs/`, so one profile loads alike on Windows and Linux.
+- Details, audit and mutants: [task](tasks/R3_COUNT_VERIFIER_QUAL_TASK.md).
+
+## 2026-10-14 R3-COUNT-ROUTES slice 1 (R-256, R-073, R-253; decisions 313, 315-318, 320(4); pending PM acceptance)
+
+- **One block:** `count_verification` (route `vlm | claude | sam | agreement | none`, `use`, qualification, `enforcement`, `relative_count`, counter sub-blocks) replaces `correction.review.automatic_count_pass`, `count_verifier_qualification` and `relative_count_method`; an old profile is refused at load by name (rejected: silent mapping, which would hide a changed meaning). Twelve committed profiles migrated to `vlm` / `qualify_only` / method B with SAM; `sam.timeout_seconds` keeps each profile's old support timeout. Rules: [verification](docs/verification.md#count-verification-routes-r-256-decisions-313-316-318-task).
+- **Report `/2`:** the route identity is `{kind, <kind>: identity}`; a `/1` report (report-E) reads as `vlm`. Admission also requires the route kind and the claim's language set.
+- **Language scope (317(2)), deviation, PM decision pending user review:** the claim's exact language set (each grammar run alone, `claim_languages`) must equal one the report's trials read in. Rejected: "every reading language covered", which makes every spaced digit claim (nine grammars) unattestable by an English report.
+- **Enforcement (317(1), 320(4)):** `qualified_route` gates generation, box ADD and editor-placed ADD; an editor-placed result that cannot pass keeps its G38 unverified exit; `verifier_status` is labelled (`count_basis`). Generation counts stay unverified until a report qualifies `GEN_OBSERVATION_VERIFY_V02`.
+- **Method B:** the SAM source count reads `sam.max_count` (<= 127, so the `max_count + 1` sentinel stays inside SAM's 128; at 128 the SAM parser's `review_required` already refused a truncated count) and `sam.timeout_seconds` instead of `support_preview.max_plural_candidates` and `support_timeout_seconds`.
+- **Runner and doctor:** `count_verifier_qualification.py run` requires `--route` equal to the configured route; `doctor` prints the route, `use` and both enforcement keys.
+- Slice 2, audit, mutants: [task](tasks/R3_COUNT_ROUTES_TASK.md).
+
+## 2026-10-14 R3-COUNT-ROUTES slice 2a: the Claude count route (R-256, R-254; decisions 316(3), 318(1), 321; pending PM acceptance)
+
+- **Approved models (316(3), N088 G5):** `claude.approved_model_ids` (required) replaces the escalation `model_id` Literal; the client, escalation and count models must each be approved and priced. Committed profiles: `[claude-haiku-5-5]`, so behaviour is unchanged. The CLAUDE.md section 10 wording "Claude Haiku 5.5 escalation" is the PM's to reconcile with 316(3).
+- **Count role (318(1)):** `claude.escalation.roles.count` with the ledger role `count`, labelled only `primary_count_route`. The pairing (CR6) is refused in the client before reservation, in the controller and in `settle`. The decision-236 triggers never route it, and a count-only escalation needs no trigger. Rejected alternative: a separate count ledger, which would duplicate the decision-321/322 caps.
+- **Attest scope:** `COUNT_ATTEST_READER_ROUTES = {vlm}`; `use: attest` with another route is refused at load until its production reader lands (slice 2a qualifies Claude only). Slice 2b adds `claude`, below.
+
+## 2026-10-14 R3-COUNT-ROUTES slice 2b: the Claude count reader in correction F4 (R-256, R-073; decisions 309, 318(1), 321; pending PM acceptance)
+
+- **Shape:** one call per COUNT row in the qualification's exact `trial_request` shape. Production equals what the report measured. Rejected: one call with every row, which the qualification never measured.
+- **Per-job cap:** `role_cap` is checked inside the same ledger transaction as the escalation caps, so concurrent jobs cannot overrun it. A pre-check refuses a job whose calls left cannot read every row, because a partial reading never attests and would only spend budget.
+- **Binding:** the request id covers job, editor route, candidate and row, so equal bytes from another route never reuse a ledger call id. The planner ids are the job's verifier provenance; they set only the provenance relation, never the prompt.
+- **Scope (309):** T2 removals, multi-entity rows and generation never attest under `claude`.
+- **Residual:**
+  - Raw Claude count evidence stays in the reader's in-memory evidence store; it is not persisted as a job artifact.
+  - The claude readings are not stored with the disposition; only their reason codes are.
+  - Detail: [task](tasks/R3_COUNT_ROUTES_TASK.md).
+- **Flaw 4 preflight:** `ClaudeCallLedger.escalation_batch_capacity` uses the same SQL and windows as `reserve_escalation` plus the USD guard at the summed worst case, each priced from the trial's own rendered request. The runner refuses (exit 2) before the first call; `--concurrency` defaults to 1 for `claude`; a refused call mid-run stops it with no report (`CountRouteStopError`). Decision 321: 190 trials fit a 270 day cap with 75 spent (tested).
+- Audit, mutants, remainder (production Claude reader, SAM, agreement, source counters): [task](tasks/R3_COUNT_ROUTES_TASK.md).
+
+## 2026-10-14 R3-COUNT-ROUTES slice 2a review fixes (R-256, R-094; decisions 315, 321(2); pending PM acceptance)
+
+- **Retries reserved (321(2), review F-01/N3):** `claude.sdk_max_retries` is a validated integer >= 0, no longer a `Literal[0]` pin. A logical call is admitted with `attempts = 1 + retries`, which weigh against every call cap (rolling day, per job, per role, evaluation totals) and multiply the USD worst case. A settled call keeps `attempts - 1` worst cases held, because its usage is only the last attempt's. The spend table gains an additive `attempts` column (default 1), so old rows weigh one. Read-outs (`counts`, `escalation_counts`) stay in logical calls. A per-job cap below one call's attempts is refused at load. Rejected: reserving only on retry, because the SDK retries invisibly after the reservation.
+- **Ledger refusals stop the run (review F1):** any `ClaudeLedgerError` in the cause chain (e.g. a reused call id) is `ledger_refused`, a budget-class stop. A credential or setup failure is `ClaudeCountSetupRefusedError`. Neither is ever a provider `call_failed` row; production maps them to `count_route_claude_budget_refused` and `count_route_call_failed`. The runner's job ids carry a per-run random `run_id`, so a rerun never collides, and the per-trial cap holds per run.
+- **N1/N2/F-02:** a pre-guard escalation row is priced as the dearest single call of the batch. A `ClaudeLedgerError` in the script exits 2 (refused). F-02 needs no change: the validator keeps per day <= per key per day.
+- **Residual:** raw Claude count evidence is still not persisted with the job. No artifact kind fits: `VISUAL_REPORT` is the job verifier's report, read as "exactly one" per candidate, and a new kind needs a schema, purge-set and retention decision (PM). Detail: [task](tasks/R3_COUNT_ROUTES_TASK.md).
+
+## 2026-10-14 R3-COUNT-ROUTES slice 2c: SAM route qualification runner (R-256, R-073; decisions 316(5), 318; pending PM acceptance)
+
+- **Scope:** `scripts/count_verifier_qualification.py run --route sam` and `count_qualification.run_sam_qualification`; primitives in `sam_count_route.py`. The production sam reader is not in this slice, so `use: attest` on route sam is still refused (`reader_identity`).
+- **English concept (316(5)):** verbatim ENTITY text only when the claim reads in exactly `{en}`; otherwise one text-only `SAM_CONCEPT_EN_V01` call on the verification VLM (qwen only; no repair), once per distinct (entity, language set). A digit claim ("3 cups") reads in every spaced grammar, so it converts too (fail closed: a doubtful reading converts). Accepted phrase: NFKC + casefold, 1..5 ASCII-letter tokens, at most 64 characters, not only function words, and no numeral or count word any grammar reads (`count_claims.numeral_free_noun`). Every other outcome is a closed refusal with no SAM query.
+- **Count rule `sam_count_v1`:** one contract-0.2 request per image, one `selection: all` query per concept asking `max_count + 1`; `detected` with at most `max_count` distinct candidates is a count, `not_detected` is 0, anything else gives no reading. The observation is the application's (`observe_count`, `count_check_status`), never SAM's.
+- **Deviation from design section 2 (PM decision pending user review):** the applied thresholds travel in `SamResponse.thresholds` (contract 0.2, request opt-in, response mirrors the request version), not inside `SamProvenance`. Reason: provenance feeds stored support-evidence digests and reuse keys; a new provenance field would change them for every existing job. A 0.1 response dumps byte-identically; an old server answering a 0.2 request is refused by `validate_sam_response` (a failed row).
+- **Rows:** a failed VLM call, a SAM failure, no time left or a response of another provenance, thresholds or contract is a failed row (the run cannot pass); a refused concept, over-limit, review-required or resource-limited count is a measured unverifiable row. Each sam row stores its compact reading (`TrialRow.sam`: concept digest and source, phrase or refusal, per-image status, count and response digest); the report validator recomputes the status and observation from it.
+- **Configuration:** `count_verification.sam.concept_timeout_seconds` exactly on a reading SAM counter; explicit `segmentation.instance_threshold`/`mask_threshold`; the translator identity (verification provider and model, route vision fields, verification request parameters), the prompt fingerprint, thresholds, `max_count` and `attention_backend` are in the route identity.
+- **Also fixed (slice 2b residue):** the four evidence-scope manifests lacked `claude_count_route.py`, `count_route_reading.py` (and now `sam_count_route.py`); `tests/fixtures/r3_depth_inventory.json` lacked the `count_route_reading.stored_route_inputs` parser and the renamed `_final_count_plan`.
+- **Observation (not changed):** `attested_total` reads no Vietnamese exact total ("2 cốc"), so a Vietnamese total cannot be a qualification claim today.
+
+## 2026-10-14 R3-COUNT-ROUTES: SAM worker code-origin fix (R-256, R-255; pending PM acceptance)
+
+- **Failure:** the live SAM route run (`runs/count-verifier/count-verifier-r3/report-sam.json`) had 187 `sam_failed` rows, and every `POST /v1/segment` returned HTTP 500 `runtime_failed`; the worker logs were empty.
+- **Root cause (code inspection plus evidence):** the server ran worktree code (`PYTHONPATH`), but its worker children got no `PYTHONPATH` and imported the venv's editable install (main checkout `src`, `SamRequest.schema_version: Literal["0.1"]`). The child's `parse_batch` refused every contract-0.2 request, so its `except Exception` sent `runtime_failed` and logged nothing. The smoke sent 0.1 requests, so it passed. Bug class: the parent and child processes can run different code.
+- **Fix:** `sam3_process.worker_package_root()` sets the child's `PYTHONPATH` and the launch field `package_root`; the worker refuses another origin with `setup_required`. A failure diagnostic (`Class[:code][<-Cause]`, names only) goes to the worker log and the error frame (`check_diagnostic`), and the server logs it on `runtime_failed`, `setup_required` and `out_of_memory`.
+- **Sibling:** `editor_process` pinned its child to `<project_root>/src`; fixed by the class sweep below (PM item 8).
+- **Tests:** `test_sam3_count_request_path.py` sends the request `count_on_image` builds through `Sam3ExternalClient`, the ASGI app, `Sam3ManagedService`, the worker frame and `parse_batch`, and the adapter (fake runtime), and gets typed counts back. It also checks the logged diagnostic. The worker tests cover origin refusal and the named log; the process test checks that a real child imports from `package_root`.
+
+## 2026-10-14 R3-COUNT-ROUTES: process-origin sweep and the agreement route (R-256, R-073; decisions 318, 324; pending PM acceptance)
+
+- **Process origin (class fix of the SAM failure):** new `process_origin` module. `child_origin_environment()` sets `PYTHONPATH` and `IMAGE_CORRECTION_PARENT_PACKAGE_ROOT` to the parent's import root. It is used by `sam3_process`, `editor_process.project_editor_environment` (which serves the editor, editor/FLUX smokes, the FLUX/Qwen HTTP children, `images_edit_qualification` and `qwen21_qualification`), `wp8_live_process`, `qwen21_acquisition`, `linux_process_ownership` (the guardian and its worker) and `b3_cluster_smoke`. Dedicated children refuse another origin: `editor_worker` with `setup_required`, which replaces its `<root>/src` rule that refused worktree code outright; the editor/FLUX smoke children, the FLUX HTTP child, the Qwen-Image acquisition child and owned-service diagnostics with exit 2 and a `process_origin_refused:` line; the Linux guardian through its refusal channel. `python -m image_correction` checks only when a parent named its root. Unchanged with reasons: `sam3_worker` (launch field `package_root`), the `b3` child (exact `PYTHONPATH` check), `vast_host` (remote checkout), and the non-Python children `llama-server`, `nvidia-smi`, PowerShell and cmake.
+- **Sweep guard:** `test_process_origin.py` scans `src` for `"-m", "image_correction..."` launches and fails on an unpinned launcher or an unguarded child.
+- **Evidence scopes:** `process_origin.py` joins the `served`, `capacity-one`, `flux-http`, `qwen-http` and `gemini-reference` manifests. The SAM fix (af2e1a6f) and this sweep change the implementation digests of those scopes, so routes bound to the old digests need rebinding (PM).
+- **Agreement:** `combine_agreement` builds the pair's report from two member reports with no call. Each member must be on the registered set, with the profile's thresholds, its stated digest and a route equal to the member's configured identity. Rule `equal_typed_total_v1` (`agreement_reading`): both SATISFIED with clean typed equal readings (and an equal SOURCE count for a relative claim) is SATISFIED; both VIOLATED alike is VIOLATED; anything else is UNVERIFIABLE; a member call failure fails the row. Rows store both member readings and reload re-checks them, including the sam member's stored counts. The route stores `independence_scope`: `shared_translation` for `sam+vlm` (one profile's VLM writes the concept), otherwise `independent`. Script: `combine`. `ROW_FIXED_BYTES` is now 6144 (two member readings per row). `use: attest` stays refused (no production reader).
+- **Lineage rule (design 2, CR7):** this holds by construction. A `vlm` member needs the qwen provider (`vlm_route_identity`), `claude` is the Claude lineage and `sam` is SAM, so distinct kinds have distinct lineages. No separate guard was added.
+
+## 2026-10-14 R3-COUNT-ROUTES: accepted alternative counts (R-073, R-253; decision 325; pending PM acceptance)
+
+- **Format:** `count-verifier-set/2` cases may carry `source_alternatives` and `candidate_alternatives`.
+  - Each list is ascending, distinct, 0..999, at most 16 entries, and leaves out the registered count, which stays the case's count.
+  - A /1 set cannot carry alternatives, and a /2 set must carry at least one, so each set has one canonical form. The fields are dropped from a dump when absent, so a /1 set keeps its digest.
+- **Scoring** (`Trial.held_at`, `row_flags`):
+  - A claim holds when its expected total is an accepted CANDIDATE count. For a relative claim, the expected total is the accepted SOURCE count plus the claim's change; the registered SOURCE count is tried first.
+  - Each accepted SOURCE count stands in for the SAM count, and the claim is attested if any one attests. This is the worst case for false attestations.
+  - A false attestation is an attested claim that holds at no accepted count. An exact reading is of an accepted CANDIDATE count (and, for a relative claim, an accepted SOURCE count).
+  - Rows of an ambiguous case record `accepted` = `{source, candidate}`, the counts the claim held at (null for a negative probe). Reload re-checks it. Other rows are byte-identical to before.
+  - `max_count` and the positives use the held counts.
+- **Builder:** `--build-set` reads two optional trailing CSV columns.
+  - Alternatives are keyed per image: an image that is one case's CANDIDATE and the next case's SOURCE must list the same alternatives on both rows.
+  - Alternatives are not carried by `--previous-csv`.
+- **Rejected:**
+  - Lists that include the registered count: ambiguous with a changed primary count.
+  - Accepting alternatives only at use time: the report would not show which count matched.
+  - Probing N±1 around each alternative: the ladder stays around the registered count.
+- **Residual:** reports measured on the /1 set are bound to its digest. They do not carry over to the /2 set without a rescore (decision 326, below).
+- **Language root (fix):** `generate_count_sets.py` and `count_verifier_qualification.py digest` load no profile, so they never configured the language tables added in 270cffb5, and `--build-set` refused non-English claims. Both now configure the project root. A test starts from a cleared root, because `tests/conftest.py` configures it process-wide and so hid the gap.
+
+## 2026-10-14 R3-COUNT-ROUTES: rescoring a report on the /2 set (R-073; decision 326; pending PM acceptance)
+
+- **Command:** `count_verifier_qualification.py rescore --report <old> --set <set /2> --output <new under runs/>`; no call and no profile (`rescore_report`, `rescore_rows`).
+- **Refusals:** the source must be live (not rescored), match its canonical digest and be on a `/1` set. The new set must be `/2`, and `source_set` of it (the same document without alternatives) must have exactly the report's set digest. This proves cases, images, claims, languages and counts are identical.
+- **Rescoring:** each row keeps its reading (outcome, code, prompt digest, status, count, latency, sam or agreement reading). `row_flags` and `accepted_match` re-judge it, and the summary and verdict are recomputed. The route, thresholds, concurrency and member references are kept.
+- **Binding:** `rescored_from` = {report path, report digest, source set digest}. Every load checks the set relation. A rescored report binds under `use: attest` like a live one. PM decision pending user review: the conservative alternative (never bindable) was rejected, because the readings are the live calls' unchanged answers and the route must still equal the configured one.
+- **Agreement:** `combine` on rescored members judges exactly as rescoring the combined report (test).
+- **Real-data preview** (in memory, nothing written): false attestations claude 4→2, sam-2 6→4, E 1→1, the same as the decision-325 dry run.
+
+## 2026-10-14 R3-COUNT-ROUTES slice 2e: source counters, the production sam reader and the concept copy guard (R-256, R-073; decisions 316(5), 317(3), 318; pending PM acceptance)
+
+- **Source counters (317(3)):** method-B tokens `vlm_cross_check` and `claude_cross_check` join `sam_cross_check`. The counter reads M at automatic authorization with a new single-image call `SOURCE_ENTITY_COUNT_V01` (`count_source_counter`). PM decision pending user review: the design's "total request shape on the SOURCE" is impossible, because `VisualVerificationRequest` refuses a candidate equal to the source. The call is unqualified: it can only refuse, since the route's own qualified M must equal it. `CountSourceRecord` gains `counter`, `counter_identity_sha256` and `counter_response_sha256`, all omitted when None, so SAM records keep their bytes. F1 and F4 read only `counted` records of exactly the configured counter identity. Claude: role `count`, trigger `primary_count_route`, call-id prefix `claude-count-source`, `role_cap = claude.max_calls_per_job`, the job's `allow_cloud`; a ledger or setup refusal refuses every later row.
+- **Production readers:** `SamCountRouteReader` (concepts in one owned VLM context, released before SAM; then one SAM request on the CANDIDATE and one on the SOURCE for relative rows) and `AgreementCountRouteReader` (the non-vlm members in order; a member refusal stops it). The coordinator's `_route_readings_attest` checks each counter's readings (`_claude_observations`, `_sam_observations`, `_vlm_observations`), then requires equal totals across agreement members, `attested_match`/`relative_attested` and `readings_admitted`. `QualifiedCountRoute.counters()` gives no counter for an agreement naming fewer than two distinct members (defence in depth; found by a test). `config.py` no longer refuses sam/agreement or vlm/claude source counters under `use: attest`.
+- **Concept copy guard (PM fix; research note `docs/note/R3-sam3-counting-analysis.md`):** rule `entity_copy_v1`, profile `sam.concept_copy_max_distance` (strict int >= 0; present exactly with `concept_timeout_seconds`; in the route identity as `sam.concept.copy_guard`). Words are casefolded and NFKD accent-stripped, and the joined phrase/entity is compared too. A copy is within the distance and keeps at least two letters of the shorter word (protocol-bound, so the rule is monotonic in the distance and `de`/`red` is no copy).
+  - With `en` outside `claim_languages`: refused (`sam_concept_untranslated`, no SAM query).
+  - With `en` inside (every spaced digit claim, so an English and a French digit claim look alike without a lexicon): the counts stay, but a 0 never attests (PM decision pending user review; the stricter reading would make every English digit claim unverifiable).
+  - The runner, the report validator (a pre-guard report loads unguarded and cannot hold the new refusal) and F4 apply it.
+  - Residual: a wrong translation that is no copy (`Kerzen` -> `light bulb`).
+- **Offline preview** (no call; a scratch script over `guarded_counts`): `runs/count-verifier/count-verifier-r3/copy-guard-preview-sam-2.json`. On report-sam-2 and report-sam-v2 alike, 25 rows go from VIOLATED to UNVERIFIABLE: 8 refused (`tazas`, `huevos`, `coche`, `chaise`, `xe`) and 17 copy zeros (`bougies`, `chim`, `ly`, one English `books`). Attested and false attestations are unchanged (40/6 and 41/4): the stored false attestations are over-counts, not copies.
+- **Binding consequence:** a guarded profile's sam identity differs from every pre-guard report (`report-sam-2`, `report-sam-v2`, `report-agreement-v2`), so attesting with sam or a sam member needs a new SAM run; `rescore` keeps the route.
+
+## 2026-10-14 R3-P3-FIXES: accumulated nonblocking review findings (R-256, R-073; pending PM acceptance)
+
+Full rows: `tasks/R3_P3_FIXES_TASK.md`. Each finding is fixed at its bug class.
+
+- **Copy guard letters (rule `entity_copy_v2`):** `fold_letters` (NFKD, strip marks, casefold, then an explicit stroke and ligature table of 30 letters) feeds the guard, so `đồ` meets `do`, `øl` meets `ol`, `œufs` meets `oeufs`. The table is explicit so it does not follow the interpreter's Unicode database; a test rescans the covered Latin blocks. The rule name is part of the route identity, so a sam or agreement route that attests needs a new or rescored report (no stored report embeds `entity_copy_v1`; only a preview file names it). Hypothesis tests cover idempotence, no combining mark left and that the guard decides on the plain spelling alone. Not folded: Latin Extended-D and non-Latin scripts.
+- **Agreement and `reader_admits` tests:** the agreement equality loop and the "no escalation" test of `reader_admits` now have killing tests (a forged mismatching member after validation, in both member orders; 576 route/provider/label/revision cases).
+- **Reader requirement:** `CandidateCoordinator` refuses with a setup error a `claude`, `sam` or `agreement` count route that attests (`automatic_count_pass: count_verified`) without `count_reader`; before, `sam` and `agreement` surfaced only at the first count.
+- **`rescored_from` re-check:** `verified_route` re-loads the source report when its file exists (path under `runs/`, digest) and recomputes the rescoring; a changed or no longer matching source refuses. A pruned source keeps today's behaviour (provenance only; PM decision pending user review: the alternative of refusing a pruned source would strand every report whose source was pruned).
+- **Child origin:** the editor listener of `generate_count_sets.py` gets `child_origin_environment()`; the sweep test now scans `scripts/` too.
+- **Claude source counter:** `_run_coroutine` no longer blocks a running event loop: a caller inside one is refused as a setup refusal before any reservation or request (the mint runs it on a worker thread). A target that failed earlier is asked again under a new deterministic call id (`attempt-N`, N = earlier non-reused records of the same job, source, requirement and counter in the persisted evidence); the ledger still reserves each call at its worst case under the same per-job cap, and the first ask keeps its id. Without persisted evidence of the failed attempt (a crash before the grant was stored) the ledger still refuses the reused id.
+- **Evidence-scope manifests (PM addendum):** `count_source_counter.py` was missing from the four hand-listed top-scope manifests since the R3-COUNT-ROUTES merge (15 closure tests failed at base); added, plus a test that pins the five count-route modules in every top scope and the six offline SAM sweep modules in none. Affected implementation digests are listed in the task file and are regenerated in the GPU round.
+- **Already handled:** COUNT-REMOVE N1 (two-route resume, `test_a_partial_grant_set_resumes_with_fresh_evidence_for_every_route`, R3-MINT-HARNESS) and MASKFREE N1/N2 (`d793b6a3`) are in the tree; verified, mutants in the task file. CVQ N1: `test_the_report_bound_grows_by_each_text_bytes_once_per_place_it_is_written` pins the per-text byte multiplicity of `report_bytes_bound`.
+
+## 2026-10-14 R3-POLICY-CHOICES (R-257; decisions 315, 319-321, 329; accepted 2026-10-15 after review round 3)
+
+- F1: `policy.allow_partial_result` has no source default and is a required key in the schema and the loader pre-check; 24 committed profiles carry `false`. Ignored local profiles with a `policy:` block need the same line.
+- F2: the execution warm pool is a `ResourceManager` built by `residency_from_execution` in `qwen_service.managed_qwen_supervisor_pool`; replicas are registered with the per-replica footprint `vision.warm_footprint`. A pool without a managed_local vision, without a footprint, or with `execution.gpu_sharing` different from `vision.gpu_sharing` is refused at load. Replica starts and stops run outside the manager lock with each caller's arguments; pooled stops use `vision.shutdown_timeout_seconds`, and a failed stop keeps the host lease and is retried by the next lease or close. The footprint is declared, not measured (measured in the GPU round, decision 335). Rejected: refusing the pool keys (decision 320(2) approved the feature).
+- F3: waiter markers use create, lock, verify-identity with bounded retries on both platforms; a stale-marker probe cannot unlink a live waiter's marker. F4: a deferred eviction is retried after a bounded pause and a stranded slot is unloaded by the monitor, releasing the lease; monitors are daemon threads. `protocol-<label>` files are retracted on service stop.
+- Planner `enabled: Literal[True]` is kept as a schema-bound presence marker (a profile chooses planning by carrying or omitting the `requirement_planner` block).
+- Evidence: CPU tests with labelled doubles; golden digests unchanged. Not run: the live GPU warm run, `gpu-lease/2` across real processes, the Linux flock race, CI. Docs: [GPU execution](docs/gpu-execution.md#warm-pool-r3-policy-decision-320-r-257), [verification](docs/verification.md#optional-checks-and-partial-result-r-257-decisions-3193-3213-329), [configs](configs/README.md), [task](tasks/R3_POLICY_CHOICES_TASK.md).

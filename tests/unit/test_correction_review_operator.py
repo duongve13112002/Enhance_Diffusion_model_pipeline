@@ -136,6 +136,9 @@ def _resolved(project_root: Path):
         mode="python"
     )
     payload["correction"]["service"]["support_timeout_seconds"] = 320.0
+    # Decision 301d: the 20 s longer support stage comes out of the batched chain's passes
+    # (2 passes x 2 windows x 5 s), so the dev candidate deadline still fits.
+    payload["correction"]["edit_batching"]["pass_timeout_seconds"] = 265.0
     payload["correction"]["service"]["max_image_pixels"] = 1_024
     payload["correction"]["service"]["development_actor_id"] = "actor-1"
     # Operator review is exercised on the SDXL route; dev.yaml orders FLUX first (R2 WP3).
@@ -147,6 +150,10 @@ def _resolved(project_root: Path):
     review["mode"] = "always_review"
     review.pop("automatic_protected_evidence", None)
     review.pop("automatic_global_pass", None)
+    review.pop("automatic_add", None)
+    review.pop("automatic_count_removal", None)
+    # Without automatic count reading one object kind is placed (I1, decision 282b).
+    payload["placement_planning"]["max_placements_per_audit"] = 1
     return resolve_runtime_settings(RuntimeSettings.model_validate(payload), project_root)
 
 

@@ -31,6 +31,7 @@ from .editor_worker_protocol import (
     encode_frame,
     minimum_result_frame_bytes,
     parse_progress,
+    parse_report,
     parse_results,
     read_frame,
     validate_limit,
@@ -62,6 +63,7 @@ from .local_editor import (
     SdxlDiffusersBackend,
 )
 from .paths import resolve_project_path, resolve_project_root
+from .process_origin import child_origin_environment
 from .qwen21_editor import (
     QWEN21_BACKEND_ID,
     QWEN21_FINITE_FAILURE_CODES,
@@ -83,6 +85,7 @@ from .sam3_process_ownership import (
     WindowsJob,
     WindowsOwnedProcess,
 )
+from .sam3_worker_protocol import WorkerResidencyReport
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,8 +109,16 @@ class EditorProcessConfig:
     # R3 GEN-WIRE: limits of the ``canvas=none`` capability; ``None`` leaves it disabled in
     # the admission backend and the child. Outside the backend configuration on purpose.
     reference_generation: ReferenceGenerationLimits | None = None
+    # Warm pool (decision 320): the child serves further SDXL edit batches until it is
+    # unloaded and reports its own memory after every result. Off: one child per batch.
+    persistent: bool = False
 
     def __post_init__(self) -> None:
+        if type(self.persistent) is not bool:
+            raise ValueError("editor persistent flag must be a strict boolean")
+        if self.persistent and not isinstance(self.backend, SdxlBackendConfig):
+            # FLUX.2 and Qwen-Image compute cores are single-use (``_inference_consumed``).
+            raise ValueError("only an SDXL editor child can stay resident")
         root = resolve_project_root(self.project_root)
         object.__setattr__(self, "project_root", root)
         if self.backend.project_root != root:
@@ -298,21 +309,23 @@ def read_generation_frames(
     limit: int,
     on_ready: Callable[[], None],
     on_progress: Callable[[int, int, int | None], None],
+    resident: bool = False,
 ) -> dict[str, Any]:
     """Read ``ready``, any bounded ``progress`` frames, then return the terminal frame.
 
     A first frame other than ``ready`` (an early error, or a result without readiness)
     is returned unread so the caller applies its own checks. Progress before readiness
     is never accepted and raises a protocol error at once, before any trailing frame
-    can mask the cause.
+    can mask the cause. A ``resident`` child is already ready and never repeats it.
     """
 
-    first = read_frame(stream, limit)
-    if first.get("kind") == "progress":
-        raise EditorWorkerProtocolError("editor worker sent progress before readiness")
-    if first.get("kind") != "ready":
-        return first
-    check_envelope(first, generation, "ready", set())
+    if not resident:
+        first = read_frame(stream, limit)
+        if first.get("kind") == "progress":
+            raise EditorWorkerProtocolError("editor worker sent progress before readiness")
+        if first.get("kind") != "ready":
+            return first
+        check_envelope(first, generation, "ready", set())
     on_ready()
     steps = 0
     while True:
@@ -399,7 +412,7 @@ def project_editor_environment(config: EditorProcessConfig) -> dict[str, str]:
         PATH=os.pathsep.join(search_path),
         PYTHONNOUSERSITE="1",
         PYTHONDONTWRITEBYTECODE="1",
-        PYTHONPATH=str(root / "src"),
+        **child_origin_environment(),
         PYTHONUNBUFFERED="1",
         PYTHONUTF8="1",
         HF_HUB_OFFLINE="1",
@@ -485,6 +498,25 @@ class EditorProcessAdapter:
         self._telemetry_lock = threading.Lock()
         self._step_clock = _StepClock()
         self._telemetry_generation = 0
+        self._resident = False
+        self._last_report: WorkerResidencyReport | None = None
+
+    # Warm-pool capability: the only accepted proof that this worker released its memory
+    # is the exit of its child process.
+    releases_memory_by_process_exit = True
+
+    def residency_report(self) -> WorkerResidencyReport | None:
+        """Return the memory the resident child reported after its last clean batch."""
+
+        with self._state_lock:
+            return self._last_report if self._resident else None
+
+    @property
+    def resident(self) -> bool:
+        """Return whether a live persistent child waits for its next batch."""
+
+        with self._state_lock:
+            return self._resident and self._process is not None and _owner_alive(self._process)
 
     def step_telemetry(self) -> EditorStepTelemetry:
         """Return the current or last generation's live step timing (never blocks on IPC)."""
@@ -746,7 +778,15 @@ class EditorProcessAdapter:
         if deadline <= now or deadline > now + budget + 0.01:
             raise ServiceDeadlineError("editor batch deadline is invalid or expired")
         with self._batch_lock:
-            if sys.platform == "linux":
+            persistent = self.config.persistent
+            reuse = self._reusable_child()
+            if reuse:
+                assert self._process is not None
+                process = self._process
+                spawned_at = time.monotonic()
+                with self._telemetry_lock:
+                    self._step_clock = _StepClock(spawned_at)
+            elif sys.platform == "linux":
                 spawned_at = time.monotonic()
                 process = self._start(
                     deadline=min(deadline, spawned_at + self.config.startup_timeout_seconds)
@@ -759,6 +799,7 @@ class EditorProcessAdapter:
             progressed = threading.Event()
             ready_at: list[float] = []
             received: list[dict[str, Any]] = []
+            reports: list[WorkerResidencyReport | None] = []
             failures: list[BaseException] = []
             graceful = False
             reason = "completed"
@@ -776,7 +817,8 @@ class EditorProcessAdapter:
                         if not written:
                             raise EditorWorkerProtocolError("editor worker input pipe closed")
                         remaining = remaining[written:]
-                    process.stdin.close()
+                    if not persistent:
+                        process.stdin.close()
                     stdout = cast(BinaryIO, process.stdout)
 
                     def on_ready() -> None:
@@ -791,12 +833,21 @@ class EditorProcessAdapter:
                         limit=self.config.max_frame_bytes,
                         on_ready=on_ready,
                         on_progress=self._telemetry_step,
+                        resident=reuse,
                     )
                     self._telemetry_result(first.get("kind") == "result")
                     received.append(first)
+                    if persistent and first.get("kind") == "result":
+                        # The post-result report completes the batch; it is read first so a
+                        # caller never sees a result whose residency is still unknown.
+                        reports.append(
+                            parse_report(
+                                read_frame(stdout, self.config.max_frame_bytes), self._generation
+                            )
+                        )
                     completed.set()
                     progressed.set()
-                    if process.stdout.read(1):
+                    if not persistent and process.stdout.read(1):
                         raise EditorWorkerProtocolError("editor worker emitted trailing data")
                 except BaseException as error:
                     failures.append(error)
@@ -840,8 +891,9 @@ class EditorProcessAdapter:
                         "editor compute child exceeded its batch deadline during startup"
                     )
                 if ready.is_set():
-                    with self._state_lock:
-                        self._last_startup_seconds = ready_at[0] - spawned_at
+                    if not reuse:
+                        with self._state_lock:
+                            self._last_startup_seconds = ready_at[0] - spawned_at
                     # Ready to result: bounded by the inference budget and the caller deadline.
                     inference_limit = ready_at[0] + self.config.request_timeout_seconds
                     if not wait_for(completed, min(inference_limit, deadline)):
@@ -903,7 +955,33 @@ class EditorProcessAdapter:
                     reason = "runtime_failed"
                 raise
             finally:
-                self._stop(reason, graceful=graceful)
+                if persistent and graceful and not failures and reports:
+                    self._keep_resident(reports[-1])
+                else:
+                    self._stop(reason, graceful=graceful)
+
+    def _reusable_child(self) -> bool:
+        """Return whether a resident child can serve this batch; stop a dead or unproven one."""
+
+        with self._state_lock:
+            if not self.config.persistent or self._process is None:
+                return False
+            if self._resident and _owner_alive(self._process):
+                return True
+        self._stop("stale_resident", graceful=False)
+        return False
+
+    def _keep_resident(self, report: WorkerResidencyReport | None) -> None:
+        with self._state_lock:
+            if self._io_thread is not None:
+                self._io_thread.join(timeout=self.config.kill_seconds)
+                if self._io_thread.is_alive():
+                    raise LocalEditorError("cleanup_failed", "Editor IPC worker did not exit.")
+                self._io_thread = None
+            self._resident = True
+            self._last_report = report
+            self._exit_reason = None
+            self._telemetry_stopped()
 
     def unload(self) -> None:
         self._stop("closed", graceful=False)
@@ -934,6 +1012,7 @@ class EditorProcessAdapter:
             "kill_seconds": self.config.kill_seconds,
             "cpu_threads": self.config.cpu_threads,
             "max_process_rss_bytes": self.config.max_process_rss_bytes,
+            "persistent": self.config.persistent,
         }
         if self.config.reference_generation is not None:
             # Absent from every launch of a listener without the capability.
@@ -972,6 +1051,8 @@ class EditorProcessAdapter:
                 self._telemetry_generation = self._generation
             self._last_startup_seconds = None
             self._last_inference_seconds = None
+            self._resident = False
+            self._last_report = None
             self._reaped = False
             self._cleanup_verified = False
             self._exit_code = None
@@ -1118,6 +1199,8 @@ class EditorProcessAdapter:
     def _stop(self, reason: str, *, graceful: bool) -> None:
         with self._state_lock:
             process = self._process
+            self._resident = False
+            self._last_report = None
             if process is None and self._cleanup_verified:
                 return
             if process is None and self._launch_unverified:
@@ -1128,6 +1211,10 @@ class EditorProcessAdapter:
             try:
                 if process is not None:
                     if graceful:
+                        # A resident child exits when its input closes.
+                        if process.stdin is not None:
+                            with suppress(OSError, ValueError):
+                                process.stdin.close()
                         with suppress(subprocess.TimeoutExpired):
                             process.wait(timeout=self.config.shutdown_seconds)
                     if isinstance(process, LinuxOwnedProcess):

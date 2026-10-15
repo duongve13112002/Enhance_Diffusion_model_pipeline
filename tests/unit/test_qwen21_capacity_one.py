@@ -284,8 +284,10 @@ def _cli_args(project_root: Path, route_id: str) -> argparse.Namespace:
 
 
 def test_cli_selects_a_capacity_one_listener_by_its_local_services_key(
-    project_root: Path,
+    project_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # The interpreter-prefix gate depends on the checkout layout, not on route selection.
+    monkeypatch.setattr(cli, "_require_project_environment", lambda _resolved: None)
     resolved = cli._flux_route_settings(_cli_args(project_root, LISTENER), "qwen_image_2_1")
     local = resolved.settings.editor.local
     assert local == resolved.settings.editor.local_services[LISTENER]

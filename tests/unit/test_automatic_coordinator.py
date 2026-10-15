@@ -40,6 +40,7 @@ from image_correction.candidate_coordinator import (
     CandidateExecutionContext,
     CandidateReviewDecision,
     CandidateReviewMode,
+    CandidateRouteRefusalError,
 )
 from image_correction.correction_jobs import (
     CorrectionArtifactKind,
@@ -47,6 +48,8 @@ from image_correction.correction_jobs import (
     CorrectionJobState,
 )
 from image_correction.correction_pipeline import CorrectionPipelineResult, PipelineStatus
+from image_correction.deterministic_composite import CAPACITY_ONE_ROUTE_EDITOR_PLACED_ONLY
+from image_correction.openai_images_correction_route import CapacityOneRouteRefusalError
 from image_correction.result_gate import FinalResultStatus
 
 HUMAN_STATES = frozenset(
@@ -67,6 +70,13 @@ AUTOMATIC_ENDS = frozenset(
 
 
 def automatic_settings(*service_ids: str, **changes: Any):
+    if changes.get("automatic_count_pass") == "count_verified":
+        # R-073: count_verified requires a verified qualification; a labelled double of the
+        # suite's verifier route unless the test passes its own.
+        from count_qualification_doubles import suite_route
+
+        changes.setdefault("count_qualification", suite_route())
+        changes.setdefault("count_route", "vlm")
     return replace(settings(*service_ids, review_mode=CandidateReviewMode.AUTOMATIC), **changes)
 
 
@@ -225,6 +235,67 @@ async def test_ambiguous_run_without_a_candidate_fails_with_the_precise_reason(
     assert final.state is CorrectionJobState.FAILED
     assert final.reason_code == "candidate_outcome_ambiguous"
     assert calls == ["route0"]
+
+
+class _ForgedRouteRefusalError(CandidateRouteRefusalError):
+    """A route refusal whose code is not an allowlisted route-eligibility refusal."""
+
+    code = "candidate_accepted_automatically"
+
+
+def _refusing(error: Exception, calls: list[str]) -> Callable[[CandidateExecutionContext], Any]:
+    def execute(context: CandidateExecutionContext) -> Any:
+        calls.append(context.service_id)
+        raise error
+
+    return execute
+
+
+@pytest.mark.asyncio
+async def test_a_route_refusal_raised_by_execute_is_named_not_ambiguous(project_tmp) -> None:
+    """MASKFREE N2: a capacity-one plan refusal settles under its name at G34, not G14."""
+
+    store = job_store(project_tmp)
+    calls: list[str] = []
+    job = queue_candidate(store, "auto-route-refusal", "route0", candidate_review_mode="automatic")
+    refusal = CapacityOneRouteRefusalError("route0", "labelled test plan")
+    coordinator = CandidateCoordinator(
+        store=store,
+        routes=(route("route0", _refusing(refusal, calls), lambda: None),),
+        settings=automatic_settings("route0"),
+    )
+    final = await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
+    assert final.state is CorrectionJobState.FAILED
+    assert final.reason_code == CAPACITY_ONE_ROUTE_EDITOR_PLACED_ONLY
+    assert disposition(store, job.job_id)["gate_id"] == "G34"
+    assert calls == ["route0"]
+
+    human = queue_candidate(store, "human-route-refusal", "route0")
+    coordinator = CandidateCoordinator(
+        store=store,
+        routes=(route("route0", _refusing(refusal, []), lambda: None),),
+        settings=settings("route0"),
+    )
+    settled = await coordinator.run_until_pause(human.job_id, expected_etag=human.etag)
+    assert settled.state is CorrectionJobState.NEEDS_REVIEW
+    assert settled.reason_code == CAPACITY_ONE_ROUTE_EDITOR_PLACED_ONLY
+
+
+@pytest.mark.asyncio
+async def test_a_route_refusal_with_an_unlisted_code_stays_ambiguous(project_tmp) -> None:
+    """Fail closed: only an allowlisted route-eligibility code is recorded as a refusal."""
+
+    store = job_store(project_tmp)
+    job = queue_candidate(store, "auto-forged-refusal", "route0", candidate_review_mode="automatic")
+    coordinator = CandidateCoordinator(
+        store=store,
+        routes=(route("route0", _refusing(_ForgedRouteRefusalError(), []), lambda: None),),
+        settings=automatic_settings("route0"),
+    )
+    final = await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
+    assert final.state is CorrectionJobState.FAILED
+    assert final.reason_code == "candidate_outcome_ambiguous"
+    assert disposition(store, job.job_id)["gate_id"] == "G14"
 
 
 @pytest.mark.asyncio

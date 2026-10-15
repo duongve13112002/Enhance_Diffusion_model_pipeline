@@ -18,6 +18,7 @@ from image_correction.config import (
     load_runtime_settings,
     resolve_runtime_settings,
 )
+from image_correction.contracts import CloudLogicalCallCapabilityError
 from image_correction.gemini_call_ledger import (
     GeminiBudgetExhaustedError,
     GeminiCallLedgerError,
@@ -29,7 +30,11 @@ from image_correction.requirement_runtime import (
     requirement_audit_runtime_from_settings,
 )
 from image_correction.secrets import SecretLoader
-from tests.config_factories import managed_segmentation_settings, verification_settings
+from tests.config_factories import (
+    make_runtime_settings,
+    managed_segmentation_settings,
+    verification_settings,
+)
 
 
 @contextmanager
@@ -101,6 +106,11 @@ def _resolved(
         mode="python"
     )
     payload["requirement_planner"]["gemini_fallback"]["enabled"] = fallback
+    if fallback:
+        payload["requirement_planner"]["chain"] = [
+            {"member": "local_vlm", "attempts": 2},
+            {"member": "gemini"},
+        ]
     if planner_response_bytes is not None:
         payload["requirement_planner"]["max_response_bytes"] = planner_response_bytes
     if gemini_image_calls is not None:
@@ -143,6 +153,50 @@ def test_non_default_planner_cleanup_timeout_reaches_runtime(project_tmp: Path) 
     )
 
     assert runtime.planner.cleanup_timeout_seconds == 30.0
+    runtime.close()
+
+
+def test_non_default_planner_attempt_cap_reaches_runtime(project_tmp: Path) -> None:
+    resolved = _resolved(project_tmp)
+    planner = resolved.settings.requirement_planner
+    assert planner is not None and planner.max_attempts == 4
+    changed = planner.model_copy(update={"max_attempts": 2})
+    resolved = replace(
+        resolved,
+        settings=resolved.settings.model_copy(update={"requirement_planner": changed}),
+    )
+
+    runtime = requirement_audit_runtime_from_settings(
+        resolved,
+        qwen_client_context=_unused_qwen_context,
+        qwen_planner_client_context=_unused_async_qwen_context,
+    )
+
+    assert runtime.planner.max_attempts == 2
+    runtime.close()
+
+
+def test_non_default_gemini_fallback_output_limit_reaches_the_provider(project_tmp: Path) -> None:
+    resolved = _resolved(project_tmp, fallback=True)
+    planner = resolved.settings.requirement_planner
+    assert planner is not None and planner.gemini_fallback.max_output_tokens == 8_192
+    fallback = planner.gemini_fallback.model_copy(update={"max_output_tokens": 3_072})
+    resolved = replace(
+        resolved,
+        settings=resolved.settings.model_copy(
+            update={"requirement_planner": planner.model_copy(update={"gemini_fallback": fallback})}
+        ),
+    )
+
+    runtime = requirement_audit_runtime_from_settings(
+        resolved,
+        qwen_client_context=_unused_qwen_context,
+        qwen_planner_client_context=_unused_async_qwen_context,
+    )
+
+    ledgered = runtime.planner._fallback
+    assert ledgered is not None
+    assert ledgered._provider._settings.max_output_tokens == 3_072  # type: ignore[attr-defined]
     runtime.close()
 
 
@@ -397,7 +451,7 @@ def test_runtime_factories_reject_invalid_resolved_settings() -> None:
 
 def test_runtime_factories_reject_an_unconfigured_planner(project_tmp: Path) -> None:
     resolved = resolve_runtime_settings(
-        RuntimeSettings(
+        make_runtime_settings(
             verification=verification_settings("model"),
             profile="no-planner",
             segmentation=managed_segmentation_settings(),
@@ -541,11 +595,26 @@ def test_non_default_language_neutral_planner_settings_reach_runtime(project_tmp
             "audit_protocol": "full_audit_plan_v06",
         }
     )
+    correction = resolved.settings.correction
+    assert correction is not None
+    # Automatic ADD needs enabled placement planning, so it goes off with the planning;
+    # automatic REMOVE-k needs the observation-first audit (decision 295 F2).
+    manual = correction.model_copy(
+        update={
+            "review": correction.review.model_copy(
+                update={"automatic_add": None, "automatic_count_removal": None}
+            )
+        }
+    )
     resolved = replace(
         resolved,
         settings=resolved.settings.model_copy(
             # Placement planning needs the observation-first audit, so it is disabled.
-            update={"requirement_planner": changed, "placement_planning": None}
+            update={
+                "requirement_planner": changed,
+                "placement_planning": None,
+                "correction": manual,
+            }
         ),
     )
 
@@ -572,3 +641,28 @@ def test_default_profile_runtime_uses_observation_first_audit(project_tmp: Path)
     assert runtime.planner._include_source_image is False
     assert runtime.planner._max_atomic_excerpt_units == 4
     runtime.close()
+
+
+@pytest.mark.parametrize("fallback", [False, True])
+def test_unsupported_planner_logical_calls_are_refused_before_any_effect(
+    project_tmp: Path, fallback: bool
+) -> None:
+    # Decision 322: the one-shot generation-run and script entry points build the planner
+    # fallback here, without the correction service settings builders.
+    resolved = _resolved(project_tmp, fallback=fallback)
+    correction = resolved.settings.correction
+    assert correction is not None
+    budget = correction.cloud_budget.model_copy(update={"max_planner_logical_calls": 2})
+    resolved = replace(
+        resolved,
+        settings=resolved.settings.model_copy(
+            update={"correction": correction.model_copy(update={"cloud_budget": budget})}
+        ),
+    )
+    with pytest.raises(CloudLogicalCallCapabilityError, match="fallback planner"):
+        requirement_audit_runtime_from_settings(
+            resolved,
+            qwen_client_context=_unused_qwen_context,
+            qwen_planner_client_context=_unused_async_qwen_context,
+        )
+    assert not (project_tmp / "gemini-call-ledger.sqlite3").exists()

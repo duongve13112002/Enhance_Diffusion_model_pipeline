@@ -11,6 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from pydantic import ValidationError
 from test_gemini_editor import (
     DUMMY_KEY,
     FakeClientFactory,
@@ -31,6 +32,7 @@ from image_correction.editor_contracts import (
 from image_correction.gemini_call_ledger import GeminiCallLedger, GeminiCallRole
 from image_correction.gemini_editor import gemini_editor_capabilities_from_settings
 from image_correction.gemini_smoke import (
+    GeminiLiveDiagnosticReport,
     GeminiLiveSmokeError,
     GeminiQualificationCase,
     run_gemini_live_diagnostic,
@@ -118,7 +120,11 @@ def _output(project_tmp: Path, name: str) -> Path:
 
 def _ledger(project_root: Path, project_tmp: Path) -> GeminiCallLedger:
     return GeminiCallLedger(
-        project_root, project_tmp / "gemini-call-ledger.sqlite3", sqlite_policy=TEST_SQLITE_POLICY
+        project_root,
+        project_tmp / "gemini-call-ledger.sqlite3",
+        sqlite_policy=TEST_SQLITE_POLICY,
+        image_edit_limit=5,
+        planner_limit=6,
     )
 
 
@@ -181,6 +187,36 @@ async def test_single_diagnostic_precedes_concurrency_and_cannot_mint_overlap_ev
     assert report["concurrency_evidence_created"] is False
     assert report["call"]["result_status"] == "completed"
     assert len(interactions.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_diagnostic_report_refuses_usage_above_its_own_budget(
+    project_root: Path,
+    project_tmp: Path,
+) -> None:
+    resolved = _profile(project_root)
+    output = _output(project_tmp, "budget-consistency")
+    await run_gemini_live_diagnostic(
+        resolved,
+        _cases(resolved)[2],
+        output,
+        client_factory=FakeClientFactory(FakeInteractions(interaction())),
+        secret_loader=FakeSecretLoader(),  # type: ignore[arg-type]
+        call_ledger=_ledger(project_root, project_tmp),
+    )
+    report = json.loads(
+        (project_root / output / "gemini-flash-lite-live-diagnostic.json").read_bytes()
+    )
+    assert GeminiLiveDiagnosticReport.model_validate(report).image_edit_budget_used_after == 1
+    # One call after four used is a consistent step, but it exceeds the report's own budget.
+    over = {
+        **report,
+        "image_edit_budget_max": 4,
+        "image_edit_budget_used_before": 4,
+        "image_edit_budget_used_after": 5,
+    }
+    with pytest.raises(ValidationError, match="call budget is inconsistent"):
+        GeminiLiveDiagnosticReport.model_validate(over)
 
 
 @pytest.mark.asyncio
@@ -326,7 +362,7 @@ async def test_subset_bounds_and_existing_output_fail_before_secret_or_provider(
     interactions = FakeInteractions(interaction())
     factory = FakeClientFactory(interactions)
 
-    with pytest.raises(GeminiLiveSmokeError, match="two to five"):
+    with pytest.raises(GeminiLiveSmokeError, match="at least two reviewed cases"):
         await run_gemini_live_qualification(
             resolved,
             _cases(resolved)[:1],
@@ -348,7 +384,7 @@ async def test_subset_bounds_and_existing_output_fail_before_secret_or_provider(
         )
     assert loader.calls == 0 and not interactions.calls
 
-    with pytest.raises(GeminiLiveSmokeError, match="two to five"):
+    with pytest.raises(GeminiLiveSmokeError, match="case IDs must be unique"):
         await run_gemini_live_qualification(
             resolved,
             (*_cases(resolved), _cases(resolved)[-1]),
@@ -593,3 +629,29 @@ async def test_smoke_ledger_reads_all_run_off_loop(
         call_ledger=ledger,
     )
     assert reads
+
+
+async def test_model_change_invalidates_stale_capability_evidence(
+    project_root, project_tmp, logical_clock, monkeypatch
+):
+    # Invariant M2: evidence exercised on one model is never reused for another.
+    resolved = _profile(project_root)
+    output = _output(project_tmp, "model-change")
+    await run_gemini_live_qualification(
+        resolved,
+        _cases(resolved)[:2],
+        output,
+        client_factory=FakeClientFactory(BarrierInteractions(interaction())),
+        secret_loader=FakeSecretLoader(),
+        call_ledger=_ledger(project_root, project_tmp),
+    )
+    path = project_root / output / "gemini-flash-lite-live-qualification.json"
+    assert smoke_module.load_gemini_concurrency_evidence(resolved, path) is not None
+    original = smoke_module.gemini_adapter_settings_from_runtime
+
+    def other_model(resolved_settings):
+        return original(resolved_settings).model_copy(update={"model_id": "gemini-other-image"})
+
+    monkeypatch.setattr(smoke_module, "gemini_adapter_settings_from_runtime", other_model)
+    with pytest.raises(GeminiLiveSmokeError, match="stale or unsuccessful"):
+        smoke_module.load_gemini_concurrency_evidence(resolved, path)

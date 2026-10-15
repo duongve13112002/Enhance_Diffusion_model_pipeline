@@ -9,11 +9,11 @@ the listener mode checks (Opus QA P3-1, P3-2).
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import re
 import shutil
-from dataclasses import asdict
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -35,16 +35,21 @@ from image_correction.editor_contracts import (
     EditorCapabilities,
     ReferenceSupport,
 )
-from image_correction.editor_service import editor_service_config_from_settings
+from image_correction.editor_service import (
+    editor_capacity_wire,
+    editor_service_config_from_settings,
+)
 from image_correction.external_openai_services import (
     ExternalServiceConfigurationError,
     managed_listener_for,
     openai_images_config_from_settings,
 )
+from image_correction.flux2_operations import global_edit_capability
 from image_correction.gpu_lease import slot_gpu_leases_from_settings
 from image_correction.images_edit_endpoint import ImagesEditEndpointConfig
 from image_correction.images_edit_served_evidence import (
     CAPACITY_ONE_REPORT_KIND,
+    GLOBAL_EDIT_REPORT_KIND,
     MAX_REPORT_BYTES,
     MICRO_BATCH_REPORT_KIND,
     REPORT_NAME,
@@ -65,6 +70,7 @@ from image_correction.paths import ProjectPaths
 from image_correction.qwen_client import validate_base_url
 
 FLUX_ROUTE = "flux2-klein-images-edit"
+GLOBAL_ROUTE = "flux2-klein-global-images-edit"
 CAPACITY_ONE_ROUTE = "qwen-image-2048-images-edit"
 SERVED_FIELDS = ("capability_id", "backend_id", "model_revision")
 pytestmark = pytest.mark.usefixtures("stub_served_runtime_metadata")
@@ -150,7 +156,7 @@ def _served(project_root: Path, listener: LocalEditorSettings) -> dict[str, Any]
     )
     return {
         "capabilities": capabilities.model_dump(mode="json"),
-        "capacity": asdict(capacity),
+        "capacity": editor_capacity_wire(capacity),
         "images_edit": None
         if listener.images_edit is None
         else ImagesEditEndpointConfig.from_settings(listener.images_edit).advertisement(
@@ -183,7 +189,7 @@ def _report(
         "implementation_sha256": implementation_sha256(kind.implementation_files),
         "route_id": route_id,
         "binding": binding.model_dump(mode="json"),
-        "listener": listener.model_dump(mode="json"),
+        "listener": listener.edit_evidence_projection(),
         "service_id": listener.service.service_id,
         "service_base_url": validate_base_url(listener.base_url, allow_remote_endpoint=True),
         # A copy: a test that changes the report must not change the evidence with it.
@@ -273,6 +279,68 @@ def test_a_capacity_one_report_is_accepted_with_its_own_scope(
     path, bound = _bind(project_tmp, report, evidence)
     with pytest.raises(ServedReportError, match="not the listener's concurrency mode"):
         _validate(project_root, editor, path, bound, route_id=CAPACITY_ONE_ROUTE)
+
+
+def _global_evidence(binding: OpenAIImagesEditorSettings, listener: Any) -> dict[str, Any]:
+    """Evidence of the mask-free route: it names the projection of the served capability."""
+
+    projected = global_edit_capability(flux_capabilities(), reference_cap=0)
+    return {**_evidence_payload(binding, listener), "capability_id": projected.capability_id}
+
+
+def test_a_global_edit_report_is_accepted_only_through_the_same_checks(
+    project_root: Path, project_tmp: Path, editor: EditorSettings
+) -> None:
+    """Decision 300: the new kind is no bypass of identity, configuration or file hashes."""
+
+    binding, listener = _route(editor, GLOBAL_ROUTE)
+    evidence = _global_evidence(binding, listener)
+    report = _report(
+        editor,
+        evidence,
+        route_id=GLOBAL_ROUTE,
+        kind=GLOBAL_EDIT_REPORT_KIND,
+        project_root=project_root,
+    )
+    path, bound = _bind(project_tmp, report, evidence)
+    accepted = _validate(project_root, editor, path, bound, route_id=GLOBAL_ROUTE)
+    assert accepted["test"] == GLOBAL_EDIT_REPORT_KIND.test
+    # A stale driver file: the kind's own scope names it.
+    stale = copy.deepcopy(report)
+    stale["implementation_files"]["flux2_global_edit_qualification.py"] = "0" * 64
+    path, bound = _bind(project_tmp, stale, evidence)
+    with pytest.raises(ServedReportError, match=re.escape("flux2_global_edit_qualification.py")):
+        _validate(project_root, editor, path, bound, route_id=GLOBAL_ROUTE)
+    # Identity: evidence naming the native (unprojected) capability is refused.
+    wrong = {**evidence, "capability_id": flux_capabilities().capability_id}
+    path, bound = _bind(project_tmp, report, wrong)
+    with pytest.raises(ServedReportError, match="served capability differs"):
+        _validate(project_root, editor, path, bound, route_id=GLOBAL_ROUTE)
+    # Configuration: a recorded capacity other than the listener's is refused.
+    other = copy.deepcopy(report)
+    other["served"]["capacity"]["worker_count"] += 1
+    path, bound = _bind(project_tmp, other, evidence)
+    with pytest.raises(ServedReportError, match="served capacity differs"):
+        _validate(project_root, editor, path, bound, route_id=GLOBAL_ROUTE)
+
+
+def test_the_global_edit_kind_and_the_native_kinds_do_not_stand_in_for_each_other(
+    project_root: Path, project_tmp: Path, editor: EditorSettings
+) -> None:
+    native_binding, native_listener = _route(editor, FLUX_ROUTE)
+    native_evidence = _evidence_payload(native_binding, native_listener)
+    wrong_kind = _report(
+        editor, native_evidence, kind=GLOBAL_EDIT_REPORT_KIND, project_root=project_root
+    )
+    path, bound = _bind(project_tmp, wrong_kind, native_evidence)
+    with pytest.raises(ServedReportError, match="does not match the route"):
+        _validate(project_root, editor, path, bound)
+    binding, listener = _route(editor, GLOBAL_ROUTE)
+    evidence = _global_evidence(binding, listener)
+    native_kind = _report(editor, evidence, route_id=GLOBAL_ROUTE, project_root=project_root)
+    path, bound = _bind(project_tmp, native_kind, evidence)
+    with pytest.raises(ServedReportError, match="does not match the route"):
+        _validate(project_root, editor, path, bound, route_id=GLOBAL_ROUTE)
 
 
 def test_a_report_kind_other_than_the_listener_s_mode_is_refused(
@@ -813,3 +881,34 @@ def test_composition_derives_no_exemption_for_a_relabelled_unserved_flux_binding
     )
     assert config.served_by_managed_flux_listener is False
     assert config.requires_prompt_token_guard is True
+
+
+def test_served_report_refuses_changed_bound_field_and_accepts_changed_excluded_policy(
+    project_root: Path, project_tmp: Path, editor: EditorSettings
+) -> None:
+    binding, listener = _route(editor, FLUX_ROUTE)
+    evidence = _evidence_payload(binding, listener)
+
+    # 1. Base passing report matches.
+    report = _report(editor, evidence, project_root=project_root)
+    path, bound = _bind(project_tmp, report, evidence)
+    assert _validate(project_root, editor, path, bound)
+
+    # 2. Changed bound field in the recorded listener must be refused.
+    report_bound_changed = copy.deepcopy(report)
+    assert "source_max_side" in report_bound_changed["listener"]
+    report_bound_changed["listener"]["source_max_side"] = 1024
+    (project_tmp / "bound").mkdir()
+    path_bound, bound_ref = _bind(project_tmp / "bound", report_bound_changed, evidence)
+    with pytest.raises(ServedReportError, match="it was recorded with other listener settings"):
+        _validate(project_root, editor, path_bound, bound_ref)
+
+    # 3. Excluded policy changes (flux_global_edit, images_generations, reference_generation)
+    # in recorded report must be accepted without affecting Edit evidence comparison.
+    report_excluded_changed = copy.deepcopy(report)
+    report_excluded_changed["listener"]["flux_global_edit"] = {"mode": "disabled"}
+    report_excluded_changed["listener"]["images_generations"] = {"mode": "disabled"}
+    report_excluded_changed["listener"]["reference_generation"] = {"enabled": False}
+    (project_tmp / "excluded").mkdir()
+    path_excluded, bound_ex = _bind(project_tmp / "excluded", report_excluded_changed, evidence)
+    assert _validate(project_root, editor, path_excluded, bound_ex)

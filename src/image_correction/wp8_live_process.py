@@ -45,6 +45,7 @@ from image_correction.correction_runtime import correction_store_from_runtime
 from image_correction.editor_process import project_editor_python
 from image_correction.linux_process_ownership import LinuxLaunchError, LinuxOwnedProcess
 from image_correction.paths import resolve_project_path
+from image_correction.process_origin import child_origin_environment
 from image_correction.requirement_ledger import QWEN_PLANNER_PROVIDER_ID
 from image_correction.resource_envelope import discover_resource_inventory
 from image_correction.reviewed_authorizations import runtime_config_sha256
@@ -321,7 +322,8 @@ def service_environment(
 
     Temporary files and caches go below the profile's validated managed temp and cache
     roots, in a ``wp8-<label>`` directory per child; the checkout's ``src`` comes first
-    on ``PYTHONPATH`` so a worktree run imports its own package.
+    on ``PYTHONPATH`` (this process's package root, ``process_origin``) so a worktree run
+    imports its own package.
     """
 
     environment: dict[str, str] = {}
@@ -352,7 +354,7 @@ def service_environment(
             search.append(driver)
     environment.update(_FIXED_ENVIRONMENT)
     environment["PATH"] = os.pathsep.join(search)
-    environment["PYTHONPATH"] = str(resolve_project_path(root, "src", require_exists=True))
+    environment.update(child_origin_environment())
     return environment
 
 

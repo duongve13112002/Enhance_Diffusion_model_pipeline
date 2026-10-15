@@ -28,12 +28,21 @@ tasks/R3_AUTO_MODE_TASK.md, integration merge).
 The merge of R3-NATIVE-ONLY (R1 FLUX routes outside_support_mode: report) into the
 integration branch recomputes all nine pins from the merged settings with this procedure
 (attribution: tasks/R3_NATIVE_ONLY_TASK.md, integration merge).
+R3-PLANNER-CONTRACT (ledger contract version 3 and claude.roles.planner_primary.repair_attempts)
+changes the dev and h200 profile pins and the edit-bundle, edit-outcome and no-op-outcome
+gate pins, which embed the ledger contract version; the other seven profile pins are
+unchanged (attribution: tasks/R3_PLANNER_CONTRACT_TASK.md). Recomputed with this test's own
+procedure; no recorded run or qualification report is rewritten.
 R3-GEN-WIRE (decision 227c) adds a disabled ``reference_generation`` listener block to every
 FLUX/Qwen managed listener and a disabled client block to the profiles that carry a managed
 or external ``generation`` client; only dev, linux-h200, r1-c06 and r1-private carry them, so
 only those four pins change (attribution: tasks/R3_GEN_WIRE_TASK.md).
 GEN-WIRE a2 (decision 229) adds the required ``max_total_pixels`` key to those same blocks;
 the four pins change again and nothing else does (attribution: tasks/R3_GEN_WIRE_TASK.md, a2).
+R3-KNOWLEDGE-EMBED-TEXT adds the required ``knowledge.index.text_projection`` key
+(value ``canonical_json_v1``) to the 16 profiles with a knowledge index; the eight pinned
+profiles that carry a knowledge block change their pins, recomputed with this test's own
+procedure (attribution: tasks/R3_KNOWLEDGE_EMBED_TEXT_TASK.md); correction.example is unchanged.
 R3-GEN-RETRIEVAL (merged after GEN-WIRE) replaces knowledge.auto_bundle.service_principal
 with the explicit principals map in the eight pinned profiles that carry a knowledge block
 (every one declares correction_retrieval; only dev.yaml and linux-h200.yaml also add a disabled
@@ -50,6 +59,46 @@ The integration merge of GEN-CONFIG after GEN-RETRIEVAL and ENHANCE-WIRING unifi
 ``generation_pipeline`` block (registry plus retrieval and enhancement sections); the block
 is in the digest whenever declared, so dev and linux-h200 are recomputed from the merged
 settings (attribution: integration merge).
+R3-GEN-SELECT-ACCEPT adds the explicit ``generation_pipeline.acceptance`` section (identity
+metric report, automatic selection, 3600 s manual wait, no DINO client); the block is always
+in the digest, so only the two profiles that declare it, dev and linux-h200, change and the
+other seven are unchanged (attribution: tasks/R3_GEN_SELECT_ACCEPT_TASK.md, merge).
+R3-GEN-PIPELINE adds the explicit ``generation_pipeline.admission.max_concurrent_heavy_stages``
+and ``acceptance.max_identity_references_per_call`` / ``max_identity_extra_calls`` keys, and PM-1
+adds the licence and attribution duty fields to the frozen reference bundle records (hash scope
+of the generation bundle, not of any profile); only dev and linux-h200 declare the block, so only
+those two pins change (attribution: tasks/R3_GEN_PIPELINE_TASK.md).
+R3-GEN-PIPELINE attempt 2 adds ``generation_pipeline.store.interruption_policy`` (decision
+245) and ``admission.max_prompt_characters`` (F2); only dev and linux-h200 declare the block, so
+only those two pins change again (old/new: tasks/R3_GEN_PIPELINE_TASK.md, attempt 2).
+The integration merge of KNOWLEDGE-EMBED-TEXT after SELECT-ACCEPT recomputes dev and
+linux-h200 from the merged settings: both carry the INT keys and the new
+``knowledge.index.text_projection`` block, which is in the digest; the other seven pins are
+unchanged (attribution: integration merge).
+R3-GEN-CORRECT adds the explicit ``generation_pipeline.correction`` block (mode off) to the dev
+profile only; the field is omitted from dumps while absent, so linux-h200 and the other seven pins
+are unchanged (old 421dfb64..., new 885595b8...: tasks/R3_GEN_CORRECT_TASK.md).
+R3-CLAUDE-ESCALATION (decision 236) adds the required, disabled ``claude.escalation`` block;
+only dev and linux-h200 carry a ``claude`` block, so only those two pins change (old/new:
+tasks/R3_CLAUDE_ESCALATION_TASK.md). Its attempt 2 (decisions 241, 242) sets the daily share
+to 10 and adds ``claude.escalation.disagreement_directory`` in the same two profiles; those
+two pins change again (old/new: the same task file, a2).
+The integration merge of CLAUDE-ESCALATION into INT recomputes dev and linux-h200 from the
+merged settings (both sides' keys); the other seven pins are unchanged (attribution:
+integration merge).
+R3-GEN-ENHANCE-DEADLINE (decision 250b) replaces vlm.enhancement.timeout_seconds 60 with the
+static budget 300, declares vlm.enhancement.deadline_margin_seconds 30 and raises the
+linux-h200 generation enhancement stage deadline to 360; only dev and linux-h200 are pinned
+and carry these keys, so only those two pins change (old/new:
+tasks/R3_GEN_ENHANCE_DEADLINE_TASK.md).
+R3-GEN-RESUME (decision 246) adds the explicit ``generation_pipeline.store.max_resumes_per_job``
+key (2); only dev and linux-h200 declare the generation block, so only those two pins change
+(old/new: tasks/R3_GEN_RESUME_TASK.md).
+R3-FIX-282-A re-pins all nine profiles and the edit-bundle and edit-outcome gate pins; the
+one-line reason of each is beside its pin (old/new: tasks/R3_FIX282_EDIT_TASK.md, attempt 2).
+R3-COUNT-SAME-TARGET adds the required ``correction.support_preview.same_instance_min_overlap``
+(0.5) to every correction profile, so the nine pins are recomputed with this test's own
+function (tasks/R3_COUNT_SAME_TARGET_TASK.md).
 """
 
 from __future__ import annotations
@@ -60,40 +109,152 @@ from pathlib import Path
 import pytest
 from test_correction_gate import ScriptedAuditor, _coordinator, _gate_invocation
 
-from image_correction.config import ConfigurationError, load_runtime_settings
+from image_correction.config import load_runtime_settings
 from image_correction.reviewed_authorizations import runtime_config_sha256
 
 ROOT = Path(__file__).resolve().parents[2]
 
 EXPECTED_PROFILE_DIGESTS = {
-    "configs/dev.yaml": "9e99585cb8badd85b1ec3f3dd532c316e2768990132834f0958b06dc36591152",
-    "configs/linux-h200.yaml": "fb65c2453a0b8fb110add16e3d344fa0242967dd4087725549e8949c26b27b68",
+    # Re-pinned for 9eef356c (R3 GPU batch run 2: SDXL evidence paths and hashes rebound in
+    # dev.yaml, no other change); the previous digest 15de59d2... is the pre-rebind file.
+    # Re-pinned again at the R3-PLANNER-CONTRACT merge (planner repair setting added to the
+    # Claude roles; 7374f49e... and db715567... are the pre-merge dev and H200 digests) and at
+    # the R3-QUANTITY-CAPS merge (AUTO-ADD and placement count caps removed, decision 278;
+    # 257c762c..., 8156246c... and a424cf45... are the pre-merge digests of these three), and
+    # for R3-FIX-282-B (generator batch blocks, n.max removed, keyword script allowlist;
+    # 67722571... and 225bf115... are the pre-change dev and H200 digests), and again for its
+    # attempt 2 (batch.measured_binding_sha256 added; d58e3ce8... and 22c25fdd... are the
+    # attempt-1 dev and H200 digests), and for R3-REF-VERIFY (reference_verification block,
+    # decision 285c; 73074db1... and 52516a0a... are the pre-merge dev and H200 digests), and
+    # at the R3-FIX-282-A merge (count_reading/multi_kind/context keys, FLUX-only order (280),
+    # planning 720 s, rounds 2, plural cap 128 (D5); 13943e43... and 30bebd60... are the
+    # pre-merge dev and H200 digests), and for R3-GPU-ROUND-3 (FLUX images-edit, service and
+    # HTTP evidence rebound to runs/r3-gpu/20261012-132720; 256cb31c... is the pre-rebind file).
+    # R3-HAIKU-ESCALATION (decisions 293-296): per_request.repair_attempts,
+    # generation_pipeline.admission.default_allow_cloud and the 8 GB day share 15 (41adbd8d... is
+    # the pre-change digest).
+    # R3-HAIKU-USD-BUDGET: the usd_budget block (3b69b255... is the pre-change digest).
+    # R3-TOKEN-CONFIG (decisions 298a, 299a): every output-token limit 8192, planner
+    # max_attempts and Gemini fallback max_output_tokens declared, context_size 28672
+    # (d4ab34dc... is the pre-change digest); the other eight pins change for the same keys.
+    # R3-COUNT-REMOVE: review.automatic_count_removal (251ca295... is the pre-change digest).
+    # R3-MASKFREE-ROUTES (decision 299c): placement_mode_by_route and the editor_placed block
+    # (ae10b15e... is the pre-change digest).
+    # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (38726864... is the
+    # pre-change digest).
+    # R3-EDIT-BATCHING a2 (R-248): edit_batching.max_passes removed (64b4e138... is the
+    # pre-change digest).
+    # R3-METHOD-METRICS (decision 304): review.relative_count_method (0a66a66f... is the
+    # pre-change digest).
+    # R3-COUNT-ROUTES slice 2a (decision 316(3), R-256): claude.approved_model_ids and
+    # claude.escalation.roles.count (30fe0182... is the pre-change digest).
+    # R3-POLICY-CHOICES (decisions 319-321): optional check/violation policy, planner chain,
+    # counted transport retries, approved Gemini models, generation permissions and the
+    # residency/warm-pool keys (execution, segmentation, editor); merged with R3-COUNT-ROUTES
+    # (count_verification block, relative_count_method moved), so all nine pins are recomputed
+    # from the merged settings with this test's own procedure (cc3ff20e... is the batch-branch
+    # digest, c491946... the policy-branch digest).
+    "configs/dev.yaml": "d1e478184302e50a8d5bce8e8ab84f0c8f90551255d0123fcce03f76f830ed26",
+    # Re-pinned for R3-H200-PROFILE a2 and its decision-271 follow-up: unqualified Klein and
+    # Qwen Images Edit routes, Qwen generation and edit on one SGLang service, reference cap 2
+    # (676c0444... is the pre-profile file); R3-FIX-282-A adds count_reading keys, rounds 2,
+    # plural cap 128 and SDXL deterministic_composite (203a).
+    # R3-HAIKU-ESCALATION: the same two new keys (repair_attempts 0, default_allow_cloud false);
+    # the H200 escalation stays off with a day share of 10 (acde656d... is the pre-change digest).
+    # R3-HAIKU-USD-BUDGET: the usd_budget block (a86d59a9... is the pre-change digest).
+    # R3-COUNT-REMOVE: review.automatic_count_removal (1ac4a6dd... is the pre-change digest).
+    # R3-MASKFREE-ROUTES (decision 299c): placement_mode_by_route and the editor_placed block
+    # (831aa7f5... is the pre-change digest).
+    # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (3acac2ab... is the
+    # pre-change digest).
+    # R3-EDIT-BATCHING a2 (R-248): edit_batching.max_passes removed (a4c4ffde... is the
+    # pre-change digest).
+    # R3-METHOD-METRICS (decision 304): review.relative_count_method (b941b85e... is the
+    # pre-change digest).
+    # R3-COUNT-ROUTES slice 2a: approved_model_ids and roles.count (7894673d... is the
+    # pre-change digest).
+    "configs/linux-h200.yaml": "2e62d2ad0eba134a6510256835fa7d9ac86d1b9753bdf3c17a7a39e64c579780",
+    # R3-FIX-282-A: count_reading keys, candidate window 1400 s for two rounds, plural cap 128.
+    # R3-COUNT-REMOVE: review.automatic_count_removal (69dab9a9... is the pre-change digest).
+    # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (b289d6c6... is the
+    # pre-change digest).
+    # R3-EDIT-BATCHING a2 (R-248): edit_batching.max_passes removed (481a756a... is the
+    # pre-change digest).
+    # R3-METHOD-METRICS (decision 304): review.relative_count_method (f6aa1c97... is the
+    # pre-change digest).
     "configs/services/correction.example.yaml": (
-        "1741d4d7ec2895f7aec8ab2147c4bd3efdb1e2ea9361e50c0e41c6bb14616cd3"
+        "02942b667ec113708848f522c7b89665ffa31a73af29b7cdcf735ae140c2738d"
     ),
+    # R3-FIX-282-A (D5): plural cap 128.
+    # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (d303feca... is the
+    # pre-change digest).
+    # R3-EDIT-BATCHING a2 (R-248): edit_batching.max_passes removed (026bc4ac... is the
+    # pre-change digest).
+    # R3-METHOD-METRICS (decision 304): review.relative_count_method (41621404... is the
+    # pre-change digest).
     "configs/external-vllm-omni-flux2-klein-9b.example.yaml": (
-        "27cb417d8e317254ea303da2d0777fd70071c5b1c7b964c7ab6306c5ad463f63"
+        "a13800d295833b8f98dc662be601caa116a911acd3497d290587cac5b80ef6b5"
     ),
+    # R3-FIX-282-A (D5): plural cap 128.
+    # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (6e976745... is the
+    # pre-change digest).
+    # R3-EDIT-BATCHING a2 (R-248): edit_batching.max_passes removed (3626dd9a... is the
+    # pre-change digest).
+    # R3-METHOD-METRICS (decision 304): review.relative_count_method (05c5d616... is the
+    # pre-change digest).
     "configs/external-vllm-omni-flux2-klein.example.yaml": (
-        "967abb5a0e96c8df39c1c2fbbd9f0ed5f268234192eb8379782b036735ad3549"
+        "a39f7b4f4ca4b43efdb8be6f7c5d93880ca0800258389187f3f292eea133b03d"
     ),
+    # R3-FIX-282-A: rounds 3 -> 1 (one edit per recorded route), plural cap 128.
+    # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (e3bcf5c6... is the
+    # pre-change digest).
+    # R3-EDIT-BATCHING a2 (R-248): edit_batching.max_passes removed (11e2448c... is the
+    # pre-change digest).
+    # R3-METHOD-METRICS (decision 304): review.relative_count_method (67d06f2b... is the
+    # pre-change digest).
     "configs/r1-c06-three-route-evaluation.example.yaml": (
-        "a4865341efe5e548dc85c756539f34614bb855a49b86d481d434dfbc1e62f0ca"
+        "21de4e45cdbcee176784015e7d2a10f11f2621219b47721c32a83156975d07a1"
     ),
+    # R3-FIX-282-A (D5): plural cap 128.
+    # R3-COUNT-REMOVE: review.automatic_count_removal (e2318599... is the pre-change digest).
+    # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (d85092a0... is the
+    # pre-change digest).
+    # R3-EDIT-BATCHING a2 (R-248): edit_batching.max_passes removed (fe5bfda7... is the
+    # pre-change digest).
+    # R3-METHOD-METRICS (decision 304): review.relative_count_method (6f35ee97... is the
+    # pre-change digest).
     "configs/r1-gemini-planner-e2e.example.yaml": (
-        "c64782f5c0f7d2b97927ca0be4f0bece911593825ce90ea8a02bd8620f825147"
+        "a8290e09ebe5b1b9849e221ace3eb9754a22d92eb8913d088246aad9e43a8e59"
     ),
+    # R3-FIX-282-A: candidate window 1400 s for two rounds, plural cap 128.
+    # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (209e4582... is the
+    # pre-change digest).
+    # R3-EDIT-BATCHING a2 (R-248): edit_batching.max_passes removed (4fd3e294... is the
+    # pre-change digest).
+    # R3-METHOD-METRICS (decision 304): review.relative_count_method (6f071bf9... is the
+    # pre-change digest).
     "configs/r1-private-flux-evaluation.example.yaml": (
-        "6d4942029e814a601295ceb15353c34eeb49a4cc31900848af13385c3feee59d"
+        "75302ee5b900e2451000f146c869fa611e00ad3559829046ef9b45d06ea85172"
     ),
+    # R3-FIX-282-A (D5): plural cap 128.
+    # R3-COUNT-REMOVE: review.automatic_count_removal (9c16a388... is the pre-change digest).
+    # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (5713f41d... is the
+    # pre-change digest).
+    # R3-EDIT-BATCHING a2 (R-248): edit_batching.max_passes removed (0f432579... is the
+    # pre-change digest).
+    # R3-METHOD-METRICS (decision 304): review.relative_count_method (fd6c85f7... is the
+    # pre-change digest).
     "configs/r1-white-mug-e2e.example.yaml": (
-        "5363c4466dcbd99e5bf51aed4eefd7be6a243743660205245447891f14da270c"
+        "8aa715119c346865679cb6993a99d2ee62fdbb043de7a4696185422e259d32bb"
     ),
 }
 # Base bytes of the existing gate fixtures (no automatic reference stage composed).
-BASE_EDIT_BUNDLE = "e4bdfdcb036e5655ee13e00ba231bda5d59714cd6ac529e91013e94910535820"
-BASE_EDIT_OUTCOME = "d7eaaf40ea66f8c2d3a6b70fd20dc0228fed9c4e2044440c2d52a61ed5e07812"
-BASE_NO_OP_OUTCOME = "b4984302cfcf74433c79f069776544a56ae7b457b4a2201ba3e45838a36e8dd0"
+# R3-FIX-282-A: only policy_sha256 changes: CorrectionPolicy max_edit_rounds and
+# max_reference_images default to None (deployment maximum, route capability; 282c, D7).
+# The no-op outcome carries no policy digest and keeps its original pin.
+BASE_EDIT_BUNDLE = "b2397d5e9f051158178010ca1b3ceecd01dc047322792d66bb0d9b2f6d91c594"
+BASE_EDIT_OUTCOME = "60c2f47c38092e342b82d980ae0724e8715b36e41c1f550f0f93f3f1648e0dbd"
+BASE_NO_OP_OUTCOME = "c620daec0630132d445257fec824bd2001ac559d68182a9488ce11c1b17f5fe0"
 
 
 def _sha256(text: str) -> str:
@@ -112,9 +273,14 @@ def test_off_mode_profile_digests_include_explicit_verifier_trust(profile: str) 
     assert runtime_config_sha256(resolved) == EXPECTED_PROFILE_DIGESTS[profile]
 
 
-def test_the_pre_existing_sglang_profile_failure_is_unchanged() -> None:
-    with pytest.raises(ConfigurationError):
-        load_runtime_settings("configs/external-sglang-qwen-image-2-1.example.yaml", ROOT)
+def test_the_sglang_profile_loads_with_its_runtime_specific_prompt_contract() -> None:
+    # The SGLang example was a noncomposable placeholder until the VAST-READY a2 prompt
+    # contract; it is deliberately outside the pinned digest set above.
+    name = "configs/external-sglang-qwen-image-2-1.example.yaml"
+    assert name not in EXPECTED_PROFILE_DIGESTS
+    images = load_runtime_settings(name, ROOT).settings.editor.openai_images
+    assert images is not None and images.qwen_prompt_contract is not None
+    assert images.qwen_prompt_contract.algorithm_revision.endswith("sglang-v1")
 
 
 @pytest.mark.asyncio

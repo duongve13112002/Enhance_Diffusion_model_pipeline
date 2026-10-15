@@ -57,7 +57,7 @@ def test_project_tmp_pass_and_readonly_tree(project_root, request):
         child = directory / "child"
         child.mkdir()
         payload = child / "payload"
-        payload.write_text("test-only")
+        payload.write_text("test-only", encoding="utf-8")
         payload.chmod(stat.S_IRUSR)
         child.chmod(stat.S_IRUSR)
         try:
@@ -74,7 +74,7 @@ def test_project_tmp_pass_and_readonly_tree(project_root, request):
 def test_project_tmp_failure(project_root, request):
     with contextlib.closing(fixtures.project_tmp.__wrapped__(project_root, request)) as gen:
         directory = next(gen)
-        (directory / "payload").write_text("test-only")
+        (directory / "payload").write_text("test-only", encoding="utf-8")
         with pytest.raises(RuntimeError, match="test failure"):
             gen.throw(RuntimeError("test failure"))
         assert not directory.exists()
@@ -175,14 +175,14 @@ def test_f1_f2_descendant_links_never_delete_or_chmod_the_target(project_tmp, ki
     outside = project_tmp / "outside"
     outside.mkdir()
     payload = outside / "payload"
-    payload.write_text("survivor")
+    payload.write_text("survivor", encoding="utf-8")
     payload.chmod(stat.S_IRUSR)
     mode = payload.stat().st_mode
     try:
         _link(owned.directory / "link", payload if kind == "file_symlink" else outside, kind)
         owned.cleanup()
         assert not owned.directory.exists()
-        assert payload.read_text() == "survivor"
+        assert payload.read_text(encoding="utf-8") == "survivor"
         assert payload.stat().st_mode == mode
     finally:
         payload.chmod(stat.S_IRUSR | stat.S_IWUSR)
@@ -220,7 +220,7 @@ def test_f1_replaced_owned_root_is_refused(project_tmp, kind):
     owned.directory.rename(original)
     outside = project_tmp / "outside"
     outside.mkdir()
-    (outside / "sentinel").write_text("survivor")
+    (outside / "sentinel").write_text("survivor", encoding="utf-8")
     try:
         if kind == "directory":
             owned.directory.mkdir()
@@ -228,7 +228,7 @@ def test_f1_replaced_owned_root_is_refused(project_tmp, kind):
             _link(owned.directory, outside, kind)
         with pytest.warns(UserWarning, match="Refusing (replaced|redirected)"):
             owned.cleanup()
-        assert (outside / "sentinel").read_text() == "survivor"
+        assert (outside / "sentinel").read_text(encoding="utf-8") == "survivor"
         assert original.exists()
     finally:
         if owned.directory.is_symlink() or owned.directory.is_junction():
@@ -280,7 +280,7 @@ def test_f1_replacement_between_inspection_and_traversal(project_tmp, monkeypatc
     outside = project_tmp / "outside"
     outside.mkdir()
     sentinel = outside / "sentinel"
-    sentinel.write_text("survivor")
+    sentinel.write_text("survivor", encoding="utf-8")
     saved = owned.directory / "saved"
     # Check privilege before injecting a side effect into cleanup.
     if kind != "directory":
@@ -300,7 +300,7 @@ def test_f1_replacement_between_inspection_and_traversal(project_tmp, monkeypatc
             child.rename(saved)
             if kind == "directory":
                 child.mkdir()
-                (child / "sentinel").write_text("survivor")
+                (child / "sentinel").write_text("survivor", encoding="utf-8")
             else:
                 _link(child, outside, kind)
             replaced = True
@@ -315,12 +315,12 @@ def test_f1_replacement_between_inspection_and_traversal(project_tmp, monkeypatc
         assert attempted
         if replaced:
             survivor = child / "sentinel" if kind == "directory" else sentinel
-            assert survivor.read_text() == "survivor"
+            assert survivor.read_text(encoding="utf-8") == "survivor"
         else:
             # Windows may refuse rename at the pinned parent before the swap.
             assert os.name == "nt" and child.exists() and not saved.exists()
             assert any("WinError 32" in str(warning.message) for warning in seen)
-        assert sentinel.read_text() == "survivor"
+        assert sentinel.read_text(encoding="utf-8") == "survivor"
     finally:
         owned.cleanup()
 
@@ -333,12 +333,12 @@ def test_f1_pin_rechecks_identity_after_plain_replacement(project_tmp):
     expected = child.lstat()
     child.rename(owned.directory / "saved")
     child.mkdir()
-    (child / "sentinel").write_text("survivor")
+    (child / "sentinel").write_text("survivor", encoding="utf-8")
     try:
         pin = cleanup._windows_pin if os.name == "nt" else cleanup._posix_open_directory
         with pytest.raises(ValueError, match="replaced"), pin(child, expected):
             pytest.fail("Replacement acquired old ownership")
-        assert (child / "sentinel").read_text() == "survivor"
+        assert (child / "sentinel").read_text(encoding="utf-8") == "survivor"
     finally:
         owned.cleanup()
 
@@ -347,7 +347,7 @@ def test_f2_readonly_hardlink_never_changes_outside_mode(project_tmp):
     """F2 probe: unlink is allowed; repairing a shared inode's mode is forbidden."""
     owned = _owned(project_tmp)
     outside = project_tmp / "outside-file"
-    outside.write_text("survivor")
+    outside.write_text("survivor", encoding="utf-8")
     os.link(outside, owned.directory / "alias")
     outside.chmod(stat.S_IRUSR)
     mode = outside.stat().st_mode
@@ -360,7 +360,7 @@ def test_f2_readonly_hardlink_never_changes_outside_mode(project_tmp):
             owned.cleanup()
             assert not owned.directory.exists()
         assert outside.stat().st_mode == mode
-        assert outside.read_text() == "survivor"
+        assert outside.read_text(encoding="utf-8") == "survivor"
     finally:
         outside.chmod(stat.S_IRUSR | stat.S_IWUSR)
         owned.cleanup()

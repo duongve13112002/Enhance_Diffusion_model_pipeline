@@ -464,8 +464,11 @@ INVALID_PROFILES: list[tuple[str, Callable[[dict[str, Any]], None]]] = [
     ("extra-key", _set("resources.unknown_knob", 1)),
     ("bool-for-float", _set("resources.cooldown_seconds", True)),
     ("string-for-int", _set("resources.minimum_free_host_ram_bytes", "17500000000")),
-    ("generation-timeout-901", _set("generation.generation_timeout_seconds", 901.0)),
-    ("slowdown-3.5", _set("generation.step_slowdown_factor", 3.5)),
+    ("generation-timeout-over-week", _set("generation.generation_timeout_seconds", 604_801.0)),
+    ("generation-timeout-zero", _set("generation.generation_timeout_seconds", 0.0)),
+    ("generation-timeout-missing", _drop("generation.generation_timeout_seconds")),
+    ("slowdown-inf", _set("generation.step_slowdown_factor", float("inf"))),
+    ("slowdown-missing", _drop("generation.step_slowdown_factor")),
     ("slowdown-1.0", _set("generation.step_slowdown_factor", 1.0)),
     ("baseline-policy-unknown", _set("generation.step_baseline_policy", "infer_from_report")),
     ("baseline-policy-missing", _drop("generation.step_baseline_policy")),
@@ -486,7 +489,7 @@ INVALID_PROFILES: list[tuple[str, Callable[[dict[str, Any]], None]]] = [
     ("missing-supplement-seed", _drop("generation.supplement_seeds.tags-mug")),
     ("defect-order-other", _set("dilation.defect_order", "case_variant_asc")),
     ("thinking-ratio-2.5", _set("thinking.max_time_ratio", 2.5)),
-    ("thinking-budget-not-below-output", _set("thinking.thinking_budget_tokens", 4096)),
+    ("thinking-budget-not-below-output", _set("thinking.thinking_budget_tokens", 8192)),
     ("thinking-regressions-1", _set("thinking.max_regressions", 1)),
     ("qwen-profile-in-defer", _set("routes.2.runtime_profile", "configs/evaluation/q.local.yaml")),
     ("route-id-mismatch", _set("routes.0.route_id", "flux2-klein-images-edit")),
@@ -551,6 +554,20 @@ INVALID_PROFILES: list[tuple[str, Callable[[dict[str, Any]], None]]] = [
     ("native-probe-not-included", _set("cancel_probe.native_case_id", "C99")),
     ("reference-probe-not-w", _set("cancel_probe.reference_case_id", "C03")),
 ]
+
+
+def test_deadline_and_slowdown_take_values_beyond_the_decision_53_numbers() -> None:
+    # The 900 s / 3x of decision 53 are profile numbers, not source ceilings.
+
+    def widen(raw: dict[str, Any]) -> None:
+        _set("generation.generation_timeout_seconds", 1_800.0)(raw)
+        _set("generation.step_slowdown_factor", 5.0)(raw)
+
+    parsed = settings_with(widen)
+    assert parsed.generation.generation_timeout_seconds == 1_800.0
+    assert parsed.generation.step_slowdown_factor == 5.0
+    evidence = WatchdogEvidence.model_validate(watchdog(step_slowdown_factor=5.0))
+    assert evidence.step_slowdown_factor == 5.0
 
 
 @pytest.mark.parametrize(
@@ -1022,8 +1039,8 @@ def test_watchdog_evidence_accepts_frozen_triggered_and_calibrating_forms() -> N
         ),
         ({"baseline_sha256": None}, "frozen baseline"),
         ({"baseline_status": "calibrating"}, "frozen baseline"),
-        ({"step_slowdown_factor": 3.01}, "decision-53"),
-        ({"step_slowdown_factor": 1.0}, "decision-53"),
+        ({"step_slowdown_factor": float("inf")}, "finite and above 1"),
+        ({"step_slowdown_factor": 1.0}, "finite and above 1"),
         ({"steps_completed": 31}, "exceed"),
         ({"elapsed_seconds": float("nan")}, "finite"),
         ({"max_step_seconds": -1.0}, "finite"),
@@ -1037,7 +1054,7 @@ def test_watchdog_evidence_accepts_frozen_triggered_and_calibrating_forms() -> N
         "escalated-after-ack",
         "frozen-without-digest",
         "calibrating-with-digest",
-        "factor-above-3",
+        "factor-infinite",
         "factor-1",
         "steps-over-total",
         "nan-elapsed",

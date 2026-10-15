@@ -37,6 +37,12 @@ from image_correction.knowledge_contracts import (
     validate_knowledge_links,
 )
 from image_correction.knowledge_store import KnowledgeSnapshot, KnowledgeStore
+from image_correction.knowledge_text_projection import (
+    AssertionTextFacts,
+    TextProjection,
+    TextProjectionError,
+    semantic_text_v2,
+)
 from image_correction.reference_retrieval import (
     HybridReferenceRetriever,
     HybridRetrievalError,
@@ -157,6 +163,7 @@ class ActivatedKnowledgeIndex:
 class _ProjectedDocument:
     record_id: str
     searchable_text: str
+    evidence_document: str
     candidate: ReferenceBindingCandidate
     rights_policy: RightsPolicy
     evidence: KnowledgeCandidateEvidence
@@ -168,6 +175,8 @@ class PreparedKnowledgeIndex:
 
     embedding_request: IndexEmbeddingRequest
     documents: tuple[_ProjectedDocument, ...]
+    # The form ``documents`` were projected under; finalizing under another is refused.
+    text_projection: TextProjection
 
 
 _ROLE_STRENGTH: Mapping[ReferenceRole, BindingStrength] = MappingProxyType(
@@ -280,7 +289,12 @@ def prepare_knowledge_index_build(
         raise KnowledgeIndexError("knowledge index evaluation time must include a timezone")
     with store.read_snapshot() as snapshot:
         current = snapshot.list_current(max_records)
-        projected = _project_snapshot(snapshot, current, evaluated_at=evaluated_at)
+        projected = _project_snapshot(
+            snapshot,
+            current,
+            evaluated_at=evaluated_at,
+            projection=settings.text_projection,
+        )
     if not projected:
         raise KnowledgeIndexError("knowledge snapshot has no indexable authoritative assets")
     if len(projected) > min(max_records, _MAX_INDEX_DOCUMENTS):
@@ -293,7 +307,11 @@ def prepare_knowledge_index_build(
         input_kind="document",
         texts=tuple(item.searchable_text for item in projected),
     )
-    return PreparedKnowledgeIndex(embedding_request=request, documents=projected)
+    return PreparedKnowledgeIndex(
+        embedding_request=request,
+        documents=projected,
+        text_projection=settings.text_projection,
+    )
 
 
 def finalize_knowledge_index_build(
@@ -306,6 +324,8 @@ def finalize_knowledge_index_build(
     """Validate ordered vectors and stage the complete immutable retrieval snapshot."""
 
     projected = prepared.documents
+    if prepared.text_projection != settings.text_projection:
+        raise KnowledgeIndexError("prepared knowledge index text projection does not match")
     if len(vectors) != len(projected):
         raise KnowledgeIndexError("embedding callback returned the wrong vector count")
 
@@ -320,6 +340,7 @@ def finalize_knowledge_index_build(
                 RetrievalRecord(
                     record_id=document.record_id,
                     searchable_text=document.searchable_text,
+                    evidence_document=document.evidence_document,
                     vector=vector,
                     candidate=document.candidate,
                     rights_policy=document.rights_policy,
@@ -352,6 +373,7 @@ def _project_snapshot(
     current: tuple[KnowledgeRecord, ...],
     *,
     evaluated_at: datetime,
+    projection: TextProjection,
 ) -> tuple[_ProjectedDocument, ...]:
     active = tuple(
         record
@@ -409,13 +431,17 @@ def _project_snapshot(
         assertion_facts = frozenset(_assertion_fact(item.assertion) for item in assertion_payloads)
         subject_ids = frozenset(item.assertion.subject_id for item in assertion_payloads)
         facets = tuple(sorted(applicability_payload.facets.items()))
-        searchable_text = _searchable_text(
+        evidence_document = _evidence_document(
             record,
             applicability_record,
             transfer_record,
             rights_record,
             joined,
         )
+        if projection == "semantic_text_v2":
+            searchable_text = _semantic_text(applicability_payload, assertion_payloads, by_id)
+        else:
+            searchable_text = evidence_document
         evidence = KnowledgeCandidateEvidence(
             domain=record.domain,
             asset_id=asset.asset_id,
@@ -457,6 +483,7 @@ def _project_snapshot(
                 _ProjectedDocument(
                     record_id=record_id,
                     searchable_text=searchable_text,
+                    evidence_document=evidence_document,
                     candidate=candidate,
                     rights_policy=rights,
                     evidence=evidence,
@@ -587,7 +614,39 @@ def _validate_assertion_conflicts(records: tuple[KnowledgeRecord, ...]) -> None:
             raise KnowledgeIndexError("asset assertions contain conflicting authoritative claims")
 
 
-def _searchable_text(
+def _semantic_text(
+    applicability: ApplicabilityPayload,
+    assertions: tuple[AssertionPayload, ...],
+    by_id: Mapping[str, KnowledgeRecord],
+) -> str:
+    """Allowlist projection (N076): concept labels, depiction values, gate-vocabulary facets."""
+
+    facts: list[AssertionTextFacts] = []
+    for item in assertions:
+        assertion = item.assertion
+        subject = by_id[assertion.subject_id].payload
+        concept = subject.concept if isinstance(subject, ConceptPayload) else None
+        facts.append(
+            AssertionTextFacts(
+                preferred_label=None if concept is None else concept.preferred_label,
+                label_values=() if concept is None else tuple(concept.labels.values()),
+                predicate=assertion.predicate,
+                object_or_value=assertion.object_or_value,
+            )
+        )
+    # The store accepts any facet name; the projection keeps only the gate vocabulary.
+    known = tuple(
+        (name, facet.value)
+        for name, facet in applicability.facets.items()
+        if facet.state is FacetState.KNOWN and facet.value is not None
+    )
+    try:
+        return semantic_text_v2(tuple(facts), known)
+    except TextProjectionError as error:
+        raise KnowledgeIndexError(str(error)) from None
+
+
+def _evidence_document(
     asset: KnowledgeRecord,
     applicability: KnowledgeRecord,
     transfer: KnowledgeRecord,

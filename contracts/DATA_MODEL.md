@@ -23,9 +23,9 @@ Normalize EXIF orientation into the canonical image space, retain the original u
 | `require_same_size` | true in the baseline profile. |
 | `reference_asset_paste` | false. |
 | `generated_region_reinsert` | false in the baseline. |
-| `max_edit_rounds` | 1; additional rounds need explicit budget/configuration. |
-| `allow_partial_result` | false; failed candidates may be saved but not labeled fully accepted. |
-| `max_reference_images` | Configurable application budget, not a vendor limit. |
+| `max_edit_rounds` | `null` (1-100 when set): same-editor re-edit rounds for this request; `null` uses the deployment maximum `execution.max_edit_rounds`, and a larger value is refused (decision 282c). |
+| `allow_partial_result` | Must be `false` (any other value is refused); kept only for the wire shape. A partial result is never delivered as success; failed candidates may be saved as evidence. |
+| `max_reference_images` | `null` follows the selected route's declared reference capability; a set value only narrows it. An application budget, not a vendor limit. |
 | `max_extra_vlm_calls` | 1 initially for optional query/resolve/placement/schema repair combined; excludes ordinary audit and verify calls. |
 
 The application derives required permissions from the operation and support, and checks them against trusted policy. Model-proposed permissions are requests, not approvals. Environment, download and GPU-execution policy are application configuration, not VLM output.

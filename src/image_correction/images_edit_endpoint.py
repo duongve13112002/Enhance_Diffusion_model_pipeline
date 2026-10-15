@@ -12,6 +12,10 @@ The Images Edit protocol carries one prompt, ordered images and an optional mask
 structured requirement, preservation, region and edit bindings that ``EditRequest``
 requires are therefore protocol-bound placeholders; the backend uses the received prompt
 verbatim through ``EditRequest.transport_prompt``.
+
+``n`` has no product maximum (decision 278). No editor backend takes a multi-candidate
+edit, so ``n > 1`` is a bounded loop of single edits with consecutive seeds from one
+request (R3-FIX-282-B D3); the edit deadline bounds the work and the body is never partial.
 """
 
 from __future__ import annotations
@@ -19,10 +23,13 @@ from __future__ import annotations
 import base64
 import hashlib
 import io
+import json
 import math
 import re
+import secrets
 import time
 import uuid
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -53,6 +60,7 @@ from .editor_contracts import (
     RequirementBinding,
     RequirementDisposition,
 )
+from .image_generation import limit_detail
 from .image_headers import (
     read_encoded_image_header,
     read_png_structure,
@@ -88,6 +96,8 @@ _MAX_PROMPT_BYTES = 4 * MAX_TRANSPORT_PROMPT
 _MAX_SHORT_FIELD_BYTES = 64
 _MAX_HEADER_BYTES = 1_024
 _SEED_TEXT = re.compile(r"[0-9]{1,19}")
+# Parser bound of the ``n`` field (protocol-bound, not a product cap: decision 278).
+_N_TEXT = re.compile(r"[1-9][0-9]{0,5}")
 # Decimal or exponent text, as Python's ``str(float)`` writes it (``0.75``, ``1e-05``).
 _STRENGTH_TEXT = re.compile(r"[0-9]{0,20}\.?[0-9]{1,20}(?:[eE][-+]?[0-9]{1,3})?")
 _SIZE_TEXT = re.compile(r"([1-9][0-9]{0,4})x([1-9][0-9]{0,4})")
@@ -108,10 +118,12 @@ _DO_NOT_TRANSFER = ("Anything the Images Edit prompt does not request.",)
 class ImagesEditInputError(ValueError):
     """One client-side Images Edit rejection with a fixed, non-sensitive code."""
 
-    def __init__(self, code: str, status: int = 400) -> None:
+    def __init__(self, code: str, status: int = 400, *, detail: str = "") -> None:
         super().__init__(code)
         self.code = code
         self.status = status
+        # Numbers behind a capability refusal; fixed names and integers, never input text.
+        self.detail = detail
 
 
 @dataclass(frozen=True, slots=True)
@@ -260,7 +272,11 @@ async def read_images_edit_upload(request: Request, limits: ImagesEditLimits) ->
                     # ``image`` and ``image[]`` together would make the order ambiguous.
                     raise ImagesEditInputError("invalid_image_part")
                 if len(images) >= limits.max_images:
-                    raise ImagesEditInputError("reference_limit_exceeded")
+                    raise ImagesEditInputError(
+                        "reference_limit_exceeded",
+                        detail=f"images: more than {limits.max_images} uploaded, upload limit "
+                        f"{limits.max_images}",
+                    )
                 images.append((media, buffer))
             target, target_limit = buffer, limits.max_image_bytes
             return
@@ -354,11 +370,16 @@ def build_images_edit_request(
     if prompt is None or not prompt.strip() or "\x00" in prompt:
         raise ImagesEditInputError("prompt_required")
     if len(prompt) > MAX_TRANSPORT_PROMPT:
-        raise ImagesEditInputError("prompt_too_large")
+        raise ImagesEditInputError(
+            "prompt_too_large",
+            detail=limit_detail(
+                "prompt", len(prompt), MAX_TRANSPORT_PROMPT, what="character limit"
+            ),
+        )
     if fields.get("model") != capabilities.model_id:
         raise ImagesEditInputError("model_mismatch")
+    images_edit_count(fields)
     for name, allowed in (
-        ("n", "1"),
         ("response_format", "b64_json"),
         ("output_format", "png"),
         ("stream", "false"),
@@ -374,7 +395,15 @@ def build_images_edit_request(
     source_media, source_bytes = upload.images[0]
     references = upload.images[1:]
     if len(references) > capabilities.max_reference_images:
-        raise ImagesEditInputError("reference_limit_exceeded")
+        raise ImagesEditInputError(
+            "reference_limit_exceeded",
+            detail=limit_detail(
+                "reference images",
+                len(references),
+                capabilities.max_reference_images,
+                what="route limit",
+            ),
+        )
     source = _image_payload(
         source_bytes,
         media=source_media,
@@ -527,12 +556,99 @@ def result_failure_status(result: EditorResult) -> tuple[int, str]:
     return 500, code
 
 
-def openai_error_body(code: str, *, status: int) -> dict[str, Any]:
-    """Return the OpenAI error shape; the message never echoes request content."""
+def images_edit_count(fields: Mapping[str, str]) -> int:
+    """Return the requested candidate count: absent is 1, else a positive decimal integer
+    within the field grammar (``n_invalid``). There is no product maximum (decision 278)."""
+
+    value = fields.get("n")
+    if value is None:
+        return 1
+    if not _N_TEXT.fullmatch(value):
+        raise ImagesEditInputError("n_invalid")
+    return int(value)
+
+
+def images_edit_items(request: EditRequest, n: int) -> Iterator[EditRequest]:
+    """Return the ``n`` single edits of one request, in seed order.
+
+    ``n == 1`` yields the request unchanged (the single-image wire stays byte-identical).
+    Otherwise item ``i`` is the same request (one source, mask, plan and references) with
+    request id ``<id>-<i>`` and seed ``base + i``; ``base`` is the request seed, or a fresh
+    random seed whose whole range fits. A range past the seed bound is ``seed_invalid``,
+    refused before any compute. Items are produced lazily; ``n`` is unbounded by product.
+    """
+
+    if type(n) is not int or n < 1:
+        raise ImagesEditInputError("n_invalid")
+    if n == 1:
+        return iter((request,))
+    if request.seed is None:
+        base = secrets.randbelow(_MAX_SEED - n + 2)
+    elif request.seed + n - 1 > _MAX_SEED:
+        raise ImagesEditInputError("seed_invalid")
+    else:
+        base = request.seed
+    return (
+        request.model_copy(
+            update={"request_id": f"{request.request_id}-{index}", "seed": base + index}
+        )
+        for index in range(n)
+    )
+
+
+def images_edit_items_response(
+    finished: Sequence[tuple[EditRequest, EditorResult]], *, max_output_bytes: int
+) -> dict[str, Any]:
+    """Return the OpenAI body for ``n > 1`` completed edits, ``data`` in seed order.
+
+    Each item is checked by ``images_edit_response`` and carries its ``x_seed`` (the seed
+    sent to the backend) and, when the contract requires one, its own geometry record.
+    One execution precision must hold for every item; byte-identical candidates mean the
+    seeds were not honoured. Either violation raises ``ValueError`` (``invalid_output``).
+    """
+
+    if len(finished) < 2:
+        raise ValueError("Images Edit multi-item response needs at least two items")
+    data: list[dict[str, Any]] = []
+    # Canonical text -> the item's own precision object (compared by text, never re-parsed).
+    precisions: dict[str, Any] = {}
+    digests: set[str] = set()
+    for request, result in finished:
+        single = images_edit_response(result, request, max_output_bytes=max_output_bytes)
+        item: dict[str, Any] = {**single["data"][0], "x_seed": request.seed}
+        if "x_qwen_geometry_record" in single:
+            item["x_qwen_geometry_record"] = single["x_qwen_geometry_record"]
+        data.append(item)
+        precision = single.get("x_torch_execution_precision")
+        precisions[json.dumps(precision, sort_keys=True)] = precision
+        if result.candidate is not None:  # always, after images_edit_response
+            digests.add(result.candidate.descriptor.sha256)
+    if len(precisions) != 1:
+        raise ValueError("Images Edit items disagree on the execution precision")
+    if len(digests) != len(finished):
+        raise ValueError("Images Edit items returned identical candidates")
+    first = finished[0][0].seed
+    seeds = [request.seed for request, _ in finished]
+    if first is None or seeds != list(range(first, first + len(finished))):
+        raise ValueError("Images Edit items are not in consecutive seed order")
+    body: dict[str, Any] = {"created": int(time.time()), "data": data, "output_format": "png"}
+    precision = next(iter(precisions.values()))
+    if precision is not None:
+        body["x_torch_execution_precision"] = precision
+    return body
+
+
+def openai_error_body(code: str, *, status: int, detail: str = "") -> dict[str, Any]:
+    """Return the OpenAI error shape; the message never echoes request content.
+
+    ``detail`` is the numbers-only capability text of the refusal (limit and requested).
+    """
 
     return {
         "error": {
-            "message": "Images Edit request failed.",
+            "message": f"Images Edit request failed: {detail}"
+            if detail
+            else "Images Edit request failed.",
             "type": "invalid_request_error" if 400 <= status < 500 else "server_error",
             "param": None,
             "code": code,

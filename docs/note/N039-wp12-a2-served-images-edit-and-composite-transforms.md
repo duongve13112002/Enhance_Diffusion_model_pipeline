@@ -56,7 +56,7 @@ Evidence types: installed-source inspection, and CPU tests (`tests/unit/test_ima
 
 ## Decision impact and tradeoffs
 
-- Decision 34 is implemented as a precise load-time refusal: `enable_model_cpu_offload: true` on a `flux2_klein_native_mask` or `qwen_image_2_1` route fails with a message that points to `weellm_vram_budget_gb` and `weellm_ram_budget_gb`. The alternative, a best-effort call to the Diffusers API, was rejected because it could corrupt the streamed components without an error. This is a PM decision pending user review.
+- Decision 34 is implemented as a precise load-time refusal: `enable_model_cpu_offload: true` on a `flux2_klein_native_mask` or `qwen_image_2_1` route fails with a message that points to `weellm_vram_budget_gb` and `weellm_ram_budget_gb`. The alternative, a best-effort call to the Diffusers API, was rejected because it could corrupt the streamed components without an error. This is a PM decision approved, decision 159.
 - Decision 35 restores the editor output with BICUBIC (never Lanczos, as requested), after the RGB conversion above, and composites inside the mask only; outside pixels are the exact source.
 - Decision 30 dilation applies `mask_dilation_px` passes of a 3x3 `ImageFilter.MaxFilter` (chessboard distance, never past the border) and is counted twice in the composite cost bound.
 - See `implementation-notes.md`, "R2 WP12-A2".
@@ -86,7 +86,7 @@ Installed-source inspection plus CPU tests on Windows; no GPU, network or downlo
 ### tokenizers 0.23.2 added tokens
 
 - `tokenizers/__init__.pyi` line 1116 (`Tokenizer.get_added_tokens_decoder`): returns `{id: AddedToken}`. The pinned Qwen-Image-2.1 tokenizer has 26 added tokens, ids 151643-151668. Most are special; `<think>`, `</think>`, `<tool_call>` and similar markers are not.
-- Consequence (QA P3-1): the Qwen reserved-token refusal reads this table from the loaded tokenizer instead of a hand list, and refuses all 26 (PM decision pending user review for the non-special ones).
+- Consequence (QA P3-1): the Qwen reserved-token refusal reads this table from the loaded tokenizer instead of a hand list, and refuses all 26 (PM decision approved, decision 159 for the non-special ones).
 
 ## Index update
 

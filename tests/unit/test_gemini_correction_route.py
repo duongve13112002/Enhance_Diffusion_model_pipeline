@@ -67,6 +67,14 @@ from image_correction.support_assembly import assemble_correction_pipeline_input
 from image_correction.technical_verifier import TechnicalCheckId, TechnicalCheckStatus
 
 
+class _NoExteriorJudge:
+    """Labelled visual double base: the mask-free Gemini route binds the exterior judge
+    eagerly (decision 289a); these box-plan tests never call it."""
+
+    def complete_inline(self, *_args: object, **_kwargs: object) -> str:
+        raise AssertionError("labelled double: no exterior judgement expected")
+
+
 def _profile():  # type: ignore[no-untyped-def]
     root = Path(__file__).resolve().parents[2]
     return load_runtime_settings(root / "configs/r1-c06-three-route-evaluation.example.yaml", root)
@@ -90,7 +98,7 @@ def test_three_route_profile_is_explicit_and_does_not_load_evidence_or_secret() 
     selected = resolved.settings.editor.services["gemini-c06"]
     assert selected.evaluation_only and not selected.production_eligible
     assert selected.gemini_mask_transport == "none"
-    assert correction.cloud_budget.max_safe_transport_attempts == 1
+    assert resolved.settings.editor.gemini.transport_retries == 0
     assert correction.technical_verification["gemini-c06"].fixed_canvas_width == 1536
     assert correction.technical_verification["gemini-c06"].fixed_canvas_height == 1024
     capability = _load_route_capabilities(resolved, "gemini-c06")
@@ -430,10 +438,11 @@ def test_durable_route_changes_edit_id_and_owns_async_call(monkeypatch) -> None:
 
     class Composer:
         def __init__(  # type: ignore[no-untyped-def]
-            self, *, route_resolver, sam_executor, min_host_contact_fraction
+            self, *, route_resolver, sam_executor, min_host_contact_fraction, optional_policy
         ):
             self.route_resolver = route_resolver
             contacts.append(min_host_contact_fraction)
+            policies.append(optional_policy)
 
         def compose(self, *_args, **_kwargs):  # type: ignore[no-untyped-def]
             route = self.route_resolver(capabilities)
@@ -450,7 +459,7 @@ def test_durable_route_changes_edit_id_and_owns_async_call(monkeypatch) -> None:
 
             return SimpleNamespace(work=Work(), runner=run)
 
-    class Visual:
+    class Visual(_NoExteriorJudge):
         def __call__(self, *_args):  # type: ignore[no-untyped-def]
             return None
 
@@ -461,6 +470,7 @@ def test_durable_route_changes_edit_id_and_owns_async_call(monkeypatch) -> None:
     monkeypatch.setattr(route_module, "ReviewedCorrectionComposer", Composer)
     # The route hands support assembly its configured placement host contact.
     contacts: list[object] = []
+    policies: list[object] = []
     monkeypatch.setattr(
         route_module,
         "placement_host_contact_fraction",
@@ -474,6 +484,10 @@ def test_durable_route_changes_edit_id_and_owns_async_call(monkeypatch) -> None:
     monkeypatch.setattr(route_module, "SecretLoader", lambda _paths: object())
     assert executor.execute(context).job_id == "job-1"
     assert contacts == [0.37]
+    # Decision 319(3): the route hands the composer the profile's optional-check policy.
+    from image_correction.correction_composition import optional_check_policy_from
+
+    assert policies == [optional_check_policy_from(executor._resolved.settings)]
     assert seen == [gemini_logical_edit_id("job-1", "gemini-c06", 2)]
     assert registry.validations == 4
     assert closed == ["visual"]
@@ -536,6 +550,7 @@ def test_max_resolution_revalidates_the_reviewed_source(  # type: ignore[no-unty
             max_final_bytes=1_000_000,
             max_image_pixels=4_194_304,
             candidate_color_metadata=CandidateColorMetadata.UNDECLARED,
+            restore_resample="bicubic",
             max_resolution=max_resolution,
         ),
     )
@@ -594,7 +609,7 @@ def test_max_resolution_revalidates_the_reviewed_source(  # type: ignore[no-unty
 
     class Composer:
         def __init__(  # type: ignore[no-untyped-def]
-            self, *, route_resolver, sam_executor, min_host_contact_fraction
+            self, *, route_resolver, sam_executor, min_host_contact_fraction, optional_policy
         ):
             self.route_resolver = route_resolver
 
@@ -615,7 +630,7 @@ def test_max_resolution_revalidates_the_reviewed_source(  # type: ignore[no-unty
 
             return SimpleNamespace(work=Work(), runner=run)
 
-    class Visual:
+    class Visual(_NoExteriorJudge):
         def __call__(self, *_args):  # type: ignore[no-untyped-def]
             return None
 
@@ -674,7 +689,7 @@ def test_route_cancellation_drains_async_adapter_before_releasing_ownership(monk
             value.edit_request = update.get("edit_request", self.edit_request)
             return value
 
-    class Visual:
+    class Visual(_NoExteriorJudge):
         def __call__(self, *_args):  # type: ignore[no-untyped-def]
             return None
 
@@ -683,7 +698,7 @@ def test_route_cancellation_drains_async_adapter_before_releasing_ownership(monk
 
     class Composer:
         def __init__(  # type: ignore[no-untyped-def]
-            self, *, route_resolver, sam_executor, min_host_contact_fraction
+            self, *, route_resolver, sam_executor, min_host_contact_fraction, optional_policy
         ):
             self.route_resolver = route_resolver
 
@@ -732,6 +747,12 @@ def test_cloud_route_id_and_source_hash_cannot_change(monkeypatch) -> None:
         executor.execute(replace(context, service_id="other"))
     with pytest.raises(GeminiCorrectionRouteError, match="controls"):
         executor.execute(replace(context, max_safe_transport_attempts=2))
+    # Decision 322: a configurable logical-call count above the supported one is named.
+    for count in (2, 5_000):
+        with pytest.raises(
+            GeminiCorrectionRouteError, match=r"logical-call count .* not supported"
+        ):
+            executor.execute(replace(context, max_logical_calls=count))
     with pytest.raises(GeminiCorrectionRouteError, match="controls"):
         executor.execute(replace(context, capability_id="other"))
     assert hashlib.sha256(SOURCE).hexdigest() == (
@@ -822,6 +843,8 @@ def _assert_resume_gap_refusal(project_tmp, monkeypatch, mode, turns):
         project_tmp,
         ".tmp/route.sqlite3",
         sqlite_policy=SqlitePolicy("stdlib", "3.51.3", "CPU legacy-driver probe"),
+        image_edit_limit=5,
+        planner_limit=6,
     )
     executor._ledger = ledger
     request = _source_bound_request(capabilities)
@@ -957,7 +980,7 @@ def _assert_resume_gap_refusal(project_tmp, monkeypatch, mode, turns):
     monkeypatch.setattr(gm, "GeminiEditorAdapter", Adapter)
     monkeypatch.setattr(gm, "ReviewedCorrectionComposer", Composer)
 
-    class Visual:
+    class Visual(_NoExteriorJudge):
         def __call__(self, *args):
             pass
 
@@ -1025,6 +1048,8 @@ def _assert_post_admission_boundary(project_tmp, monkeypatch, mode):
         project_tmp,
         ".tmp/post-admission.sqlite3",
         sqlite_policy=SqlitePolicy("stdlib", "3.51.3", "CPU boundary test"),
+        image_edit_limit=5,
+        planner_limit=6,
     )
     durable_request = CorrectionRequest.model_validate_json(store.payloads["request"])
     assets = SimpleNamespace(
@@ -1168,7 +1193,7 @@ def _assert_post_admission_boundary(project_tmp, monkeypatch, mode):
     monkeypatch.setattr(route_module, "GeminiEditorAdapter", Adapter)
     monkeypatch.setattr(route_module, "ReviewedCorrectionComposer", Composer)
 
-    class Visual:
+    class Visual(_NoExteriorJudge):
         def __call__(self, *args):
             return None
 

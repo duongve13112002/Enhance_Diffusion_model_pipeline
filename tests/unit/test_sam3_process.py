@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+import image_correction
 import image_correction.sam3_process as process_module
 import image_correction.sam3_smoke as smoke_module
 from image_correction.concurrency import ServiceDeadlineError, WorkerStartupTimeoutError
@@ -25,6 +26,7 @@ from image_correction.sam3_process import (
     Sam3ProcessConfig,
     project_python,
     project_worker_environment,
+    worker_package_root,
 )
 from image_correction.sam3_process_ownership import WindowsOwnedProcess
 from image_correction.sam3_service import Sam3ManagedService, Sam3ServiceConfig
@@ -38,6 +40,7 @@ from image_correction.sam3_worker_protocol import (
     read_frame,
     write_frame,
 )
+from tests.support.project_venv import build_project_venv_root
 
 CI_CHILD_DEADLINE_SECONDS = 8.0
 
@@ -47,6 +50,15 @@ _OWNED_DESCENDANT_PROGRAM = (
     "stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); "
     "print(os.getpid(), child.pid, flush=True); child.wait()"
 )
+
+
+@pytest.fixture
+def venv_root(project_tmp: Path) -> Path:
+    """A test-owned root: the supervisor only launches ``<root>/.venv``, which a worktree lacks."""
+
+    return build_project_venv_root(
+        project_tmp, fixture_scripts=("tests/fixtures/sam3_worker_fixture.py",)
+    )
 
 
 def item(index: int = 1, timeout: float = 2.0) -> SamWorkItem:
@@ -66,7 +78,7 @@ def item(index: int = 1, timeout: float = 2.0) -> SamWorkItem:
 
 
 class FixtureAdapter(Sam3ProcessAdapter):
-    def __init__(self, root: Path, mode: str = "normal") -> None:
+    def __init__(self, root: Path, mode: str = "normal", persistent: bool = False) -> None:
         super().__init__(
             Sam3ProcessConfig(
                 project_root=root,
@@ -84,6 +96,7 @@ class FixtureAdapter(Sam3ProcessAdapter):
                 request_timeout_seconds=2.0,
                 shutdown_seconds=0.1,
                 kill_seconds=0.5,
+                persistent=persistent,
             )
         )
         self.mode = mode
@@ -125,10 +138,10 @@ def assert_reaped(adapter: FixtureAdapter) -> None:
 
 @pytest.mark.skipif(sys.platform != "win32", reason="requires native Windows Job Objects")
 def test_windows_sam_callsite_owns_venv_interpreter_and_descendant(
-    project_root: Path, monkeypatch: pytest.MonkeyPatch
+    venv_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    adapter = FixtureAdapter(project_root)
-    executable = project_python(project_root)
+    adapter = FixtureAdapter(venv_root)
+    executable = project_python(venv_root)
     monkeypatch.setattr(
         adapter, "_command", lambda _generation: [str(executable), "-c", _OWNED_DESCENDANT_PROGRAM]
     )
@@ -147,7 +160,7 @@ def test_windows_sam_callsite_owns_venv_interpreter_and_descendant(
 
 
 def test_sam_windows_spawn_failure_never_falls_back_to_popen(
-    project_root: Path, monkeypatch: pytest.MonkeyPatch
+    venv_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     closed: list[bool] = []
 
@@ -169,7 +182,7 @@ def test_sam_windows_spawn_failure_never_falls_back_to_popen(
         "Popen",
         lambda *args, **kwargs: pytest.fail("unowned Popen fallback"),
     )
-    adapter = FixtureAdapter(project_root)
+    adapter = FixtureAdapter(venv_root)
     adapter.config = replace(adapter.config, kill_seconds=0.73)
     with pytest.raises(OSError, match="atomic launch failure"):
         adapter._start()
@@ -178,9 +191,9 @@ def test_sam_windows_spawn_failure_never_falls_back_to_popen(
 
 
 def test_transient_child_releases_allocation_and_next_batch_starts_clean_generation(
-    project_root: Path,
+    venv_root: Path,
 ) -> None:
-    adapter = FixtureAdapter(project_root)
+    adapter = FixtureAdapter(venv_root)
     adapter.config = replace(adapter.config, request_timeout_seconds=CI_CHILD_DEADLINE_SECONDS)
     try:
         assert (
@@ -209,19 +222,21 @@ def test_transient_child_releases_allocation_and_next_batch_starts_clean_generat
     ],
 )
 def test_fatal_generation_is_reaped_and_next_generation_recovers(
-    project_root: Path, mode: str, exception: type[Exception]
+    venv_root: Path, mode: str, exception: type[Exception]
 ) -> None:
-    adapter = FixtureAdapter(project_root, mode)
+    adapter = FixtureAdapter(venv_root, mode)
     adapter.config = replace(adapter.config, request_timeout_seconds=CI_CHILD_DEADLINE_SECONDS)
     started = time.monotonic()
     try:
         request_timeout = 0.8 if mode == "hang" else CI_CHILD_DEADLINE_SECONDS
-        with pytest.raises(exception):
+        with pytest.raises(exception) as raised:
             adapter.process_batch((item(timeout=request_timeout),))
         assert time.monotonic() - started < request_timeout + 2
         assert_reaped(adapter)
         if mode == "oom":
             assert adapter.snapshot().exit_reason == "out_of_memory"
+            # The child's failure diagnostic reaches the parent for the operator log.
+            assert getattr(raised.value, "diagnostic", None) == "Sam3AdapterError:out_of_memory"
         if mode == "hang":
             assert adapter.snapshot().termination_escalated
         adapter.mode = "normal"
@@ -232,9 +247,9 @@ def test_fatal_generation_is_reaped_and_next_generation_recovers(
 
 
 def test_startup_budget_expiry_is_startup_timed_out_and_child_is_reaped(
-    project_root: Path,
+    venv_root: Path,
 ) -> None:
-    adapter = FixtureAdapter(project_root, "hang_startup")
+    adapter = FixtureAdapter(venv_root, "hang_startup")
     adapter.config = replace(
         adapter.config,
         startup_timeout_seconds=0.6,
@@ -258,9 +273,9 @@ def test_startup_budget_expiry_is_startup_timed_out_and_child_is_reaped(
 
 
 def test_inference_budget_after_ready_is_deadline_exceeded_not_startup(
-    project_root: Path,
+    venv_root: Path,
 ) -> None:
-    adapter = FixtureAdapter(project_root, "hang")
+    adapter = FixtureAdapter(venv_root, "hang")
     adapter.config = replace(
         adapter.config,
         startup_timeout_seconds=CI_CHILD_DEADLINE_SECONDS,
@@ -279,8 +294,8 @@ def test_inference_budget_after_ready_is_deadline_exceeded_not_startup(
         adapter.unload()
 
 
-def test_caller_deadline_during_startup_is_deadline_exceeded(project_root: Path) -> None:
-    adapter = FixtureAdapter(project_root, "hang_startup")
+def test_caller_deadline_during_startup_is_deadline_exceeded(venv_root: Path) -> None:
+    adapter = FixtureAdapter(venv_root, "hang_startup")
     adapter.config = replace(adapter.config, startup_timeout_seconds=CI_CHILD_DEADLINE_SECONDS)
     try:
         with pytest.raises(ServiceDeadlineError) as raised:
@@ -292,8 +307,8 @@ def test_caller_deadline_during_startup_is_deadline_exceeded(project_root: Path)
         adapter.unload()
 
 
-def test_result_without_ready_frame_is_a_protocol_error(project_root: Path) -> None:
-    adapter = FixtureAdapter(project_root, "result_without_ready")
+def test_result_without_ready_frame_is_a_protocol_error(venv_root: Path) -> None:
+    adapter = FixtureAdapter(venv_root, "result_without_ready")
     adapter.config = replace(adapter.config, startup_timeout_seconds=CI_CHILD_DEADLINE_SECONDS)
     try:
         with pytest.raises(WorkerProtocolError, match="readiness"):
@@ -304,9 +319,9 @@ def test_result_without_ready_frame_is_a_protocol_error(project_root: Path) -> N
 
 
 def test_completed_batch_records_separate_startup_and_inference_durations(
-    project_root: Path,
+    venv_root: Path,
 ) -> None:
-    adapter = FixtureAdapter(project_root)
+    adapter = FixtureAdapter(venv_root)
     adapter.config = replace(
         adapter.config,
         startup_timeout_seconds=CI_CHILD_DEADLINE_SECONDS,
@@ -324,8 +339,8 @@ def test_completed_batch_records_separate_startup_and_inference_durations(
         adapter.unload()
 
 
-def test_hung_unload_after_result_is_escalated_and_reaped(project_root: Path) -> None:
-    adapter = FixtureAdapter(project_root, "hang_after_response")
+def test_hung_unload_after_result_is_escalated_and_reaped(venv_root: Path) -> None:
+    adapter = FixtureAdapter(venv_root, "hang_after_response")
     try:
         adapter.process_batch((item(),))
         assert_reaped(adapter)
@@ -335,9 +350,9 @@ def test_hung_unload_after_result_is_escalated_and_reaped(project_root: Path) ->
 
 
 def test_cleanup_failure_preserves_ownership_and_unhealthy_until_retry(
-    project_root: Path, monkeypatch: pytest.MonkeyPatch
+    venv_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    adapter = FixtureAdapter(project_root, "hang_after_response")
+    adapter = FixtureAdapter(venv_root, "hang_after_response")
     original_start = adapter._start
     original_wait = None
 
@@ -370,26 +385,27 @@ def test_cleanup_failure_preserves_ownership_and_unhealthy_until_retry(
 
 
 def test_environment_is_offline_local_and_does_not_inherit_dummy_credentials(
-    project_root: Path, monkeypatch: pytest.MonkeyPatch
+    venv_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("HF_TOKEN", "dummy-test-owned")
     monkeypatch.setenv("OPENAI_API_KEY", "dummy-test-owned")
-    cache_root = project_root / ".cache" / "r1-sam3-process"
-    temp_root = project_root / ".tmp" / "r1-sam3-process"
+    cache_root = venv_root / ".cache" / "r1-sam3-process"
+    temp_root = venv_root / ".tmp" / "r1-sam3-process"
     monkeypatch.setenv("IMAGE_CORRECTION_MANAGED_CACHE_ROOT", str(cache_root))
     monkeypatch.setenv("IMAGE_CORRECTION_MANAGED_TEMP_ROOT", str(temp_root))
-    adapter = FixtureAdapter(project_root)
+    adapter = FixtureAdapter(venv_root)
     environment = project_worker_environment(adapter.config)
     assert "HF_TOKEN" not in environment and "OPENAI_API_KEY" not in environment
     assert environment["HF_HUB_OFFLINE"] == "1"
+    assert environment["PYTHONPATH"] == str(worker_package_root())
     assert Path(environment["HF_HOME"]).is_relative_to(cache_root)
     assert Path(environment["TEMP"]).is_relative_to(temp_root)
 
 
 def test_service_short_deadline_cannot_kill_valid_sibling_and_drain_is_reaped(
-    project_root: Path,
+    venv_root: Path,
 ) -> None:
-    adapter = FixtureAdapter(project_root, "slow")
+    adapter = FixtureAdapter(venv_root, "slow")
     service = Sam3ManagedService(
         Sam3ServiceConfig(
             max_image_bytes=1024,
@@ -473,9 +489,9 @@ def test_protocol_rejects_duplicate_ids_unknown_paths_and_image_mismatch() -> No
 
 
 def test_internal_deadline_is_finite_bounded_and_expired_batch_never_starts(
-    project_root: Path,
+    venv_root: Path,
 ) -> None:
-    adapter = FixtureAdapter(project_root)
+    adapter = FixtureAdapter(venv_root)
     for value in (float("inf"), float("nan"), time.monotonic() + 50):
         with pytest.raises(ValueError):
             adapter.process_batch((replace(item(), deadline_monotonic=value),))
@@ -484,8 +500,8 @@ def test_internal_deadline_is_finite_bounded_and_expired_batch_never_starts(
     assert adapter.snapshot().generation == 0
 
 
-def test_close_prevents_launch_after_slot_admission_race(project_root: Path) -> None:
-    adapter = FixtureAdapter(project_root)
+def test_close_prevents_launch_after_slot_admission_race(venv_root: Path) -> None:
+    adapter = FixtureAdapter(venv_root)
     entered = threading.Event()
     release = threading.Event()
     original_process = adapter.process_batch
@@ -532,8 +548,8 @@ def test_close_prevents_launch_after_slot_admission_race(project_root: Path) -> 
     assert service.snapshot().worker_count == 0
 
 
-def test_close_kills_active_hung_child_and_joins_scheduler(project_root: Path) -> None:
-    adapter = FixtureAdapter(project_root, "hang")
+def test_close_kills_active_hung_child_and_joins_scheduler(venv_root: Path) -> None:
+    adapter = FixtureAdapter(venv_root, "hang")
     service = Sam3ManagedService(
         Sam3ServiceConfig(
             max_image_bytes=1024,
@@ -572,9 +588,9 @@ def test_close_kills_active_hung_child_and_joins_scheduler(project_root: Path) -
 
 
 def test_startup_failure_closes_owned_handles_and_clean_retry_works(
-    project_root: Path, monkeypatch: pytest.MonkeyPatch
+    venv_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    adapter = FixtureAdapter(project_root)
+    adapter = FixtureAdapter(venv_root)
     windows = sys.platform == "win32"
     owner = process_module.WindowsJob if windows else process_module.subprocess
     method_name = "spawn_project_python" if windows else "Popen"
@@ -606,24 +622,29 @@ def test_windows_invalid_hidden_window_capability_fails_closed(
         process_module._worker_creation_flags()
 
 
-def test_fixed_production_command_binds_root_venv_and_no_user_metadata(project_root: Path) -> None:
-    adapter = FixtureAdapter(project_root)
+def test_fixed_production_command_binds_root_venv_and_no_user_metadata(venv_root: Path) -> None:
+    adapter = FixtureAdapter(venv_root)
     command = Sam3ProcessAdapter._command(adapter, 1)
-    assert command[0] == str(project_python(project_root))
+    assert command[0] == str(project_python(venv_root))
     assert command[1:3] == ["-m", "image_correction.sam3_worker"]
     assert "request_id" not in " ".join(command)
     launch = json.loads(command[command.index("--launch") + 1])
     assert launch["startup_timeout_seconds"] == adapter.config.startup_timeout_seconds
     assert launch["request_timeout_seconds"] == adapter.config.request_timeout_seconds == 2.0
+    # The child imports the parent's code, whatever the venv's editable install points at.
+    assert launch["package_root"] == str(worker_package_root())
+    assert worker_package_root() == Path(image_correction.__file__).resolve().parents[1]
     checked = subprocess.run(
         [
             command[0],
             "-c",
-            "import sys; import image_correction.sam3_service; "
-            "assert 'torch' not in sys.modules; assert 'transformers' not in sys.modules",
+            "import sys; from pathlib import Path; import image_correction.sam3_service; "
+            "assert 'torch' not in sys.modules; assert 'transformers' not in sys.modules; "
+            "assert str(Path(image_correction.__file__).resolve().parents[1]) == sys.argv[1]",
+            launch["package_root"],
         ],
         env=project_worker_environment(adapter.config),
-        cwd=project_root,
+        cwd=venv_root,
         capture_output=True,
         timeout=30,
         check=False,
@@ -645,18 +666,18 @@ def test_fixed_production_command_binds_root_venv_and_no_user_metadata(project_r
         {"request_timeout_seconds": float("inf")},
     ],
 )
-def test_process_configuration_rejects_unbounded_limits(project_root: Path, change: dict) -> None:
-    config = FixtureAdapter(project_root).config
+def test_process_configuration_rejects_unbounded_limits(venv_root: Path, change: dict) -> None:
+    config = FixtureAdapter(venv_root).config
     with pytest.raises(ValueError):
         replace(config, **change)
 
 
-def test_external_snapshot_escape_is_rejected_before_spawn(project_root: Path) -> None:
-    config = FixtureAdapter(project_root).config
+def test_external_snapshot_escape_is_rejected_before_spawn(venv_root: Path) -> None:
+    config = FixtureAdapter(venv_root).config
     with pytest.raises(ValueError, match="inside the project"):
         replace(
             config,
-            adapter=replace(config.adapter, snapshot_path=project_root.parent / "outside-model"),
+            adapter=replace(config.adapter, snapshot_path=venv_root.parent / "outside-model"),
         )
 
 
@@ -704,9 +725,9 @@ def test_worker_rejects_malformed_batch_data(payload: dict) -> None:
 
 
 def test_parent_rejects_frame_budget_and_duplicate_identity_before_spawn(
-    project_root: Path,
+    venv_root: Path,
 ) -> None:
-    adapter = FixtureAdapter(project_root)
+    adapter = FixtureAdapter(venv_root)
     with pytest.raises(WorkerProtocolError):
         adapter.process_batch(())
     with pytest.raises(WorkerProtocolError):
@@ -720,10 +741,10 @@ def test_parent_rejects_frame_budget_and_duplicate_identity_before_spawn(
 
 
 def test_owned_job_or_group_sampler_observes_real_fixture_allocation_and_reaps(
-    project_root: Path,
+    venv_root: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    adapter = FixtureAdapter(project_root, "hang_after_response")
+    adapter = FixtureAdapter(venv_root, "hang_after_response")
     adapter.config = replace(adapter.config, request_timeout_seconds=5.0)
     errors: list[BaseException] = []
     responded = threading.Event()
@@ -773,3 +794,81 @@ def test_owned_job_or_group_sampler_observes_real_fixture_allocation_and_reaps(
     assert not errors
     assert adapter._owned_process_ids() == ()
     assert_reaped(adapter)
+
+
+def test_persistent_child_serves_further_batches_without_a_restart_and_reports_memory(
+    venv_root: Path,
+) -> None:
+    adapter = FixtureAdapter(venv_root, "persistent", persistent=True)
+    try:
+        assert adapter.residency_report() is None
+        assert adapter.process_batch((item(1, timeout=CI_CHILD_DEADLINE_SECONDS),))
+        report = adapter.residency_report()
+        assert report is not None and report.rss_bytes == 48 * 1024 * 1024
+        assert adapter.releases_memory_by_process_exit
+        first = adapter.children[0]
+        assert first.poll() is None and adapter.snapshot().generation == 1
+        assert adapter.process_batch((item(2, timeout=CI_CHILD_DEADLINE_SECONDS),))
+        assert len(adapter.children) == 1 and first.poll() is None
+        assert adapter.snapshot().generation == 1
+    finally:
+        adapter.unload()
+    assert adapter.children[0].poll() is not None
+    assert adapter.residency_report() is None
+
+
+def test_persistent_unload_reaps_the_resident_child(venv_root: Path) -> None:
+    adapter = FixtureAdapter(venv_root, "persistent", persistent=True)
+    adapter.process_batch((item(timeout=CI_CHILD_DEADLINE_SECONDS),))
+    adapter.unload()
+    assert_reaped(adapter)
+    assert adapter.residency_report() is None
+
+
+def test_persistent_child_that_reports_nothing_is_resident_without_a_report(
+    venv_root: Path,
+) -> None:
+    adapter = FixtureAdapter(venv_root, "persistent_unmeasured", persistent=True)
+    try:
+        adapter.process_batch((item(timeout=CI_CHILD_DEADLINE_SECONDS),))
+        assert adapter.residency_report() is None
+        assert adapter.children[0].poll() is None
+    finally:
+        adapter.unload()
+
+
+def test_persistent_crash_on_a_resident_batch_is_reaped_and_next_batch_restarts(
+    venv_root: Path,
+) -> None:
+    adapter = FixtureAdapter(venv_root, "persistent_crash_second", persistent=True)
+    try:
+        adapter.process_batch((item(1, timeout=CI_CHILD_DEADLINE_SECONDS),))
+        with pytest.raises(WorkerProtocolError):
+            adapter.process_batch((item(2, timeout=CI_CHILD_DEADLINE_SECONDS),))
+        assert_reaped(adapter)
+        assert adapter.residency_report() is None
+        adapter.mode = "persistent"
+        adapter.process_batch((item(3, timeout=CI_CHILD_DEADLINE_SECONDS),))
+        assert len(adapter.children) == 2 and adapter.snapshot().generation == 2
+    finally:
+        adapter.unload()
+
+
+def test_persistent_hang_on_a_resident_batch_hits_the_deadline_and_kills_the_child(
+    venv_root: Path,
+) -> None:
+    adapter = FixtureAdapter(venv_root, "persistent_hang_second", persistent=True)
+    try:
+        adapter.process_batch((item(1, timeout=CI_CHILD_DEADLINE_SECONDS),))
+        with pytest.raises(ServiceDeadlineError):
+            adapter.process_batch((item(2, timeout=0.8),))
+        assert_reaped(adapter)
+        assert adapter.residency_report() is None
+    finally:
+        adapter.unload()
+
+
+def test_persistent_flag_must_be_a_strict_boolean(venv_root: Path) -> None:
+    adapter = FixtureAdapter(venv_root)
+    with pytest.raises(ValueError, match="persistent"):
+        replace(adapter.config, persistent=1)

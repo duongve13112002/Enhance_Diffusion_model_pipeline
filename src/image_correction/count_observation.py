@@ -1,0 +1,607 @@
+"""Count observation for visual verification (decision 295 F1).
+
+The verifier VLM reads, for each COUNT requirement, how the requirement bounds the number
+(``CountBound``), the number it asks for and how many instances the image shows; the
+application compares them.
+
+Fail-closed allowlist invariant (decision 130, R3-COUNT-READING attempt 3): a COUNT
+requirement is compared with an observed count, and so can stay ``satisfied``, be typed (F2
+surplus or deficit) or attest (F4), ONLY when the application reads the WHOLE requirement
+text as one total-count statement of the closed per-language grammar of
+``count_claims.read_claim``. Every other text (a verb, participle, relative or object
+marker, unknown word, unread range or second number, or no bound ledger entity) is
+``unverifiable`` on every path: strict, lenient, attestation, generation and edit. The
+count reading can only demote a ``satisfied`` answer; it never raises a status.
+
+- I1: the application reads the form and the number. The reply's form and number must be
+  that claim (``claim_agrees``), and the application compares the observed count with the
+  claim itself; the reply can only demote. A final-count attestation (F4,
+  ``attested_match``) also needs the closed decision-278 exact count grammar
+  (``observation_audit.exact_count_total``).
+- I2: the per-language readers read every numeral of the text on their own
+  (``read_numerals``): digit and Han numerals through the 282d reader
+  (``add_counts.numeral_values``), English 1..999 through the decision-278 grammar and the
+  word numerals of ``count_numerals.SUPPORTED_LANGUAGES``. Any value they read that is not
+  a number of the claim demotes (``contradicts_claim``). A requested number is *typed* only
+  when every numeral is read and equals it, so a range is never typed.
+- I3: the counted noun is the subject that the ledger entities the COUNT item is bound to
+  (``depends_on``) name; without a bound entity nothing is compared.
+
+A relative edit requirement (decision 302c, R-REL: "add two more mugs", "remove one of the
+cups") is never a total. The application reads its signed change itself
+(``application_change``: the closed ``count_claims.read_change`` forms plus I2), the reply
+reads the SOURCE count M and the candidate count, and the candidate must show exactly M +
+change (``expected_total``). An unread change, a disagreeing reply, an unknown SOURCE count
+or a target outside ``0..COUNT_VALUE_MAX`` is ``unverifiable``.
+
+Decision 306a: removals of one target that the plan merged into one counted removal ("remove
+one cup" and "remove two of the cups") are one edit of the summed change. Each member keeps
+its own text's change (the reply's number must be that one), and the candidate must show M
+plus the merged change (``merged_change``), which the application derives from the plan's
+member texts, never from a reply.
+"""
+
+from __future__ import annotations
+
+from enum import StrEnum
+from typing import Final, NamedTuple, Self
+
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_validator
+
+from image_correction.add_counts import (
+    COUNT_VALUE_MAX,
+    CountUnreadableError,
+    numeral_tokens,
+    numeral_values,
+)
+from image_correction.audit_plan import RequirementStatus
+from image_correction.count_claims import ClaimKind, CountClaim, read_change, read_claim
+from image_correction.count_numerals import mask_foreign_numeral_runs, read_word_numerals
+from image_correction.observation_audit import (
+    english_numeral_reading,
+    exact_count_total,
+    mask_english_numeral_runs,
+)
+
+# Protocol-bound wire tokens for "the requirement states no number" and "I cannot count".
+NO_NUMBER: Final = "none"
+UNKNOWN_COUNT: Final = "unknown"
+
+
+class CountBound(StrEnum):
+    """How a COUNT requirement bounds the number of instances."""
+
+    EXACT = "exact"
+    AT_LEAST = "at_least"
+    AT_MOST = "at_most"
+    # Edit only: a change against SOURCE ("two more", "one fewer"); the candidate is compared
+    # with the SOURCE count plus the application's change (decision 302c).
+    RELATIVE = "relative"
+    UNQUANTIFIED = "unquantified"
+
+
+class CountDirection(StrEnum):
+    SURPLUS = "surplus"
+    DEFICIT = "deficit"
+    MATCH = "match"
+    UNKNOWN = "unknown"
+
+
+# Protocol-bound plain-language wire forms (a small model reads words more reliably than
+# codes). Generation has no SOURCE, so the relative form is offered to edits only.
+GENERATION_FORMS: Final[dict[str, CountBound]] = {
+    "exactly": CountBound.EXACT,
+    "at least": CountBound.AT_LEAST,
+    "at most": CountBound.AT_MOST,
+    "no number": CountBound.UNQUANTIFIED,
+}
+EDIT_FORMS: Final[dict[str, CountBound]] = {
+    **GENERATION_FORMS,
+    "more or fewer than in SOURCE": CountBound.RELATIVE,
+}
+COMPARABLE_BOUNDS: Final = frozenset({CountBound.EXACT, CountBound.AT_LEAST, CountBound.AT_MOST})
+
+
+def compare_count(
+    bound: CountBound, requested: int | None, observed: int | None
+) -> tuple[CountDirection, int | None]:
+    """The application comparison: ``(direction, delta)``.
+
+    ``delta`` is ``observed - requested`` for a violated bound and 0 for a match; an
+    uncomparable form, a missing number or a value outside ``0..COUNT_VALUE_MAX`` is
+    ``unknown`` with no delta.
+    """
+
+    if (
+        bound not in COMPARABLE_BOUNDS
+        or not _bounded(requested)
+        or not _bounded(observed)
+        or requested is None
+        or observed is None
+    ):
+        return CountDirection.UNKNOWN, None
+    delta = observed - requested
+    if bound is CountBound.AT_LEAST and delta >= 0:
+        return CountDirection.MATCH, 0
+    if bound is CountBound.AT_MOST and delta <= 0:
+        return CountDirection.MATCH, 0
+    if delta > 0:
+        return CountDirection.SURPLUS, delta
+    if delta < 0:
+        return CountDirection.DEFICIT, delta
+    return CountDirection.MATCH, 0
+
+
+def _bounded(value: object) -> bool:
+    return value is None or (type(value) is int and 0 <= value <= COUNT_VALUE_MAX)
+
+
+def expected_total(source: int | None, change: int | None) -> int | None:
+    """M + change, the total a relative edit asks for, when both are known and in range.
+
+    A removal leaves at least one instance (total >= 1), the rule the T2 selection applies
+    (M > k); removing every instance is an absence, not a count, so it reads no total.
+    """
+
+    if type(source) is not int or type(change) is not int or change == 0:
+        return None
+    total = source + change
+    return total if 0 <= source <= COUNT_VALUE_MAX and 1 <= total <= COUNT_VALUE_MAX else None
+
+
+def cross_check_attests(
+    reference: int | None, source: int | None, observed: int | None, change: int | None
+) -> bool:
+    """Decision 304 method B: the independent SAM count M equals the verifier's SOURCE
+    count, M is at least one, the change is a nonzero number and the candidate count is
+    exactly M + change (in range). A missing or untyped value never attests."""
+
+    total = expected_total(source, change)
+    return (
+        type(reference) is int
+        and type(source) is int
+        and type(observed) is int
+        and reference >= 1
+        and reference == source
+        and total is not None
+        and observed == total
+    )
+
+
+def effective_change(change: int | None, merged_change: int | None) -> int | None:
+    """The change the candidate must show: ``change``, or a merged removal's summed change.
+
+    Decision 306a: a merged change is admitted only for a removal member (``change`` < 0)
+    whose merged change removes strictly more; any other pairing reads no change.
+    """
+
+    if merged_change is None:
+        return change
+    if type(change) is not int or type(merged_change) is not int or not merged_change < change < 0:
+        return None
+    return merged_change
+
+
+def compare_observation(
+    bound: CountBound,
+    requested: int | None,
+    observed: int | None,
+    source: int | None = None,
+    change: int | None = None,
+) -> tuple[CountDirection, int | None]:
+    """``compare_count``, or for a relative form the observed count against M + change."""
+
+    if bound is CountBound.RELATIVE:
+        return compare_count(CountBound.EXACT, expected_total(source, change), observed)
+    return compare_count(bound, requested, observed)
+
+
+class NumeralReading(NamedTuple):
+    """The numerals the application read in a text (I2)."""
+
+    # Every numeral some reader read: digit and Han values, English words, other languages.
+    values: tuple[int, ...]
+    # Every numeral of the text was read; only a complete reading can type a number.
+    complete: bool
+
+
+def read_numerals(text: str) -> NumeralReading:
+    """Read every numeral of ``text``, each reader and each numeral independently (I2).
+
+    Digit and Han tokens go one by one through the 282d reader, English word spans through
+    the decision-278 grammar (``english_numeral_reading``), and every other supported
+    language through its own reader (``count_numerals.read_word_numerals``). A token or span
+    a reader cannot read is skipped and marks the reading incomplete; it never drops the
+    values of the other numerals.
+    """
+
+    values: list[int] = []
+    complete = True
+    for start, end in numeral_tokens(text):
+        try:
+            values.extend(numeral_values(text[start:end]))
+        except CountUnreadableError:
+            complete = False
+    words, words_complete = english_numeral_reading(mask_foreign_numeral_runs(text))
+    foreign = read_word_numerals(mask_english_numeral_runs(text))
+    return NumeralReading(
+        (*values, *words, *foreign.values), complete and words_complete and foreign.complete
+    )
+
+
+def text_numerals(text: str) -> tuple[int, ...] | None:
+    """The numerals ``text`` cites, or ``None`` when one of them cannot be read (typing)."""
+
+    reading = read_numerals(text)
+    return reading.values if reading.complete else None
+
+
+def application_count(text: str) -> int | None:
+    """The one number every numeral of ``text`` agrees on, read by the application only."""
+
+    values = text_numerals(text)
+    if not values or any(value != values[0] for value in values) or not _bounded(values[0]):
+        return None
+    return values[0]
+
+
+def application_change(text: str, bound_entities: tuple[str, ...]) -> int | None:
+    """The signed change of the bound entity the application reads from ``text``, else ``None``.
+
+    The closed change grammar (``count_claims.read_change``) reads the form, the number and
+    the bound subject from the whole text (I1, I3). Every numeral the readers read must be
+    that number and all of them must be read (I2; none only for an article "one" such as
+    "eine"), and a text that also reads as a total refuses.
+    """
+
+    change = read_change(text, bound_entities)
+    if change is None or read_claim(text, bound_entities) is not None:
+        return None
+    reading = read_numerals(text)
+    if not reading.complete or any(value != abs(change) for value in reading.values):
+        return None
+    return change
+
+
+def reads_target(text: str, target: str) -> bool:
+    """Whether the closed grammar reads ``text`` as a change or a total of ``target``.
+
+    R3-COUNT-SAME-TARGET: the readers match an English noun in either number ("cup" and
+    "cups", "person" and "people"), so two counted removals whose texts read against each
+    other's SAM target count one set of instances. The numerals are not checked here: any
+    reading names the target.
+    """
+
+    return read_change(text, (target,)) is not None or read_claim(text, (target,)) is not None
+
+
+def claim_agrees(claim: CountClaim, form: CountBound, requested: int | None) -> bool:
+    """Whether the reply's form and number are the claim the application read (I1).
+
+    A range is reported by one of its ends: "at least" with the low end or "at most" with the
+    high end. No other reply form (relative, no number) agrees with any claim.
+    """
+
+    if requested is None:
+        return False
+    if claim.kind is ClaimKind.EXACT:
+        return form is CountBound.EXACT and requested == claim.low
+    if claim.kind is ClaimKind.AT_LEAST:
+        return form is CountBound.AT_LEAST and requested == claim.low
+    if claim.kind is ClaimKind.AT_MOST:
+        return form is CountBound.AT_MOST and requested == claim.high
+    return (form is CountBound.AT_LEAST and requested == claim.low) or (
+        form is CountBound.AT_MOST and requested == claim.high
+    )
+
+
+def contradicts_claim(text: str, claim: CountClaim) -> bool:
+    """Whether a reader reads a numeral of ``text`` that is not a number of ``claim`` (I2).
+
+    The readers run on their own, complete or not (``read_numerals``), so a numeral the
+    grammar took for a neutral token or a homograph of another language demotes.
+    """
+
+    return any(value not in claim.numbers() for value in read_numerals(text).values)
+
+
+def _agreeing_claim(
+    text: str, bound: CountBound, requested: int | None, bound_entities: tuple[str, ...]
+) -> CountClaim | None:
+    """The claim the application reads from the whole ``text``, when the reply agrees (I1-I3)."""
+
+    claim = read_claim(text, bound_entities)
+    if claim is None or not claim_agrees(claim, bound, requested) or contradicts_claim(text, claim):
+        return None
+    return claim
+
+
+def is_typed(
+    text: str,
+    bound: CountBound,
+    requested: int | None,
+    bound_entities: tuple[str, ...] = (),
+) -> bool:
+    """Whether the reading's number is the application's own reading of the whole text.
+
+    The text must read as a claim the reply's form and number agree with (the form is never
+    the reply's alone), and every numeral of it must be read and equal the number; a range
+    therefore never types.
+    """
+
+    if bound not in COMPARABLE_BOUNDS or requested is None or not _bounded(requested):
+        return False
+    return (
+        _agreeing_claim(text, bound, requested, bound_entities) is not None
+        and application_count(text) == requested
+    )
+
+
+class CountObservation(BaseModel):
+    """The recorded count reading of one COUNT check (verdict and audit evidence)."""
+
+    # Not model-strict: the enums are read back from their JSON values; the numbers and the
+    # flag are strict per field.
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+    form: CountBound
+    requested: StrictInt | None = Field(ge=0, le=COUNT_VALUE_MAX)
+    observed: StrictInt | None = Field(ge=0, le=COUNT_VALUE_MAX)
+    typed: StrictBool
+    direction: CountDirection
+    delta: StrictInt | None
+    # Relative edits only (decision 302c): the reply's SOURCE count M and the application's
+    # signed change. Left off when absent, so a total's record and its hash are unchanged.
+    source: StrictInt | None = Field(
+        default=None, ge=0, le=COUNT_VALUE_MAX, exclude_if=lambda value: value is None
+    )
+    change: StrictInt | None = Field(
+        default=None,
+        ge=-COUNT_VALUE_MAX,
+        le=COUNT_VALUE_MAX,
+        exclude_if=lambda value: value is None,
+    )
+    # Decision 306a, a merged removal's member only: the summed change of every member, which
+    # the candidate shows instead of ``change``. Left off when absent, so other hashes stay.
+    merged_change: StrictInt | None = Field(
+        default=None,
+        ge=-COUNT_VALUE_MAX,
+        le=COUNT_VALUE_MAX,
+        exclude_if=lambda value: value is None,
+    )
+
+    @model_validator(mode="after")
+    def require_application_comparison(self) -> Self:
+        # The direction and delta are the application's, never a reply's own claim.
+        relative = self.form is CountBound.RELATIVE
+        if self.merged_change is not None and (
+            not relative or effective_change(self.change, self.merged_change) is None
+        ):
+            raise ValueError("a merged change belongs to a relative removal member only")
+        comparison = compare_observation(
+            self.form,
+            self.requested,
+            self.observed,
+            self.source,
+            effective_change(self.change, self.merged_change),
+        )
+        if (self.direction, self.delta) != comparison:
+            raise ValueError("count direction must be the application comparison")
+        if not relative and (self.source is not None or self.change is not None):
+            raise ValueError("a SOURCE count and a change belong to a relative form only")
+        if self.typed and not (
+            _typed_relative(self.requested, self.source, self.change, self.merged_change)
+            if relative
+            else self.form in COMPARABLE_BOUNDS and self.requested is not None
+        ):
+            raise ValueError("a typed count needs a comparable form and a number")
+        return self
+
+
+def _typed_relative(
+    requested: int | None,
+    source: int | None,
+    change: int | None,
+    merged_change: int | None = None,
+) -> bool:
+    """A relative reading types only with the application's change, the reply's matching
+    number and a SOURCE count whose target M + change (merged, decision 306a) is in range."""
+
+    return (
+        change is not None
+        and requested == abs(change)
+        and expected_total(source, effective_change(change, merged_change)) is not None
+    )
+
+
+def observe_count(
+    text: str,
+    bound: CountBound,
+    requested: int | None,
+    observed: int | None,
+    bound_entities: tuple[str, ...] = (),
+    source: int | None = None,
+    merged_change: int | None = None,
+) -> CountObservation:
+    """Build the record of one reading; the caller has validated the wire values.
+
+    ``source`` is the reply's SOURCE count, kept for a relative form only; the change is
+    then the application's own reading of ``text`` (``application_change``), never the
+    reply's. ``merged_change`` is the plan-derived summed change of a merged removal the
+    text is a member of (decision 306a); a member that reads no fitting change is untyped.
+    """
+
+    if bound is not CountBound.RELATIVE:
+        direction, delta = compare_count(bound, requested, observed)
+        return CountObservation(
+            form=bound,
+            requested=requested,
+            observed=observed,
+            typed=is_typed(text, bound, requested, bound_entities),
+            direction=direction,
+            delta=delta,
+        )
+    change = application_change(text, bound_entities)
+    if merged_change is not None and effective_change(change, merged_change) is None:
+        # Not a removal member of this merged change: no change is read at all.
+        change, merged_change = None, None
+    direction, delta = compare_observation(
+        bound, requested, observed, source, effective_change(change, merged_change)
+    )
+    return CountObservation(
+        form=bound,
+        requested=requested,
+        observed=observed,
+        typed=_typed_relative(requested, source, change, merged_change),
+        direction=direction,
+        delta=delta,
+        source=source,
+        change=change,
+        merged_change=merged_change,
+    )
+
+
+def count_check_status(
+    answer: RequirementStatus,
+    text: str,
+    observation: CountObservation,
+    bound_entities: tuple[str, ...] = (),
+    merged_change: int | None = None,
+) -> RequirementStatus:
+    """Combine the answer with the count reading; only ever demotes ``satisfied``.
+
+    ``bound_entities`` are the recorded texts of the ledger entities the COUNT item is bound
+    to (I3); ``merged_change`` is the plan's summed change of a merged removal (306a). A
+    satisfied answer stands only when the application reads the whole text as a claim the
+    reply agrees with and no reader contradicts, the reply's own comparison matches, and the
+    application's comparison of the observed count with the claim admits it. Everything
+    else, including every text without a bound entity, is unverifiable.
+    """
+
+    if answer is not RequirementStatus.SATISFIED:
+        return answer
+    observed = observation.observed
+    if observation.form is CountBound.RELATIVE:
+        # Decision 302c: the typed M + change, re-read here so a forged record cannot lift.
+        change = application_change(text, bound_entities)
+        effective = effective_change(change, merged_change)
+        if (
+            effective is None
+            or change != observation.change
+            or merged_change != observation.merged_change
+            or not observation.typed
+            or observation.direction is not CountDirection.MATCH
+            or type(observed) is not int
+            or observed != expected_total(observation.source, effective)
+        ):
+            return RequirementStatus.UNVERIFIABLE
+        return answer
+    claim = _agreeing_claim(text, observation.form, observation.requested, bound_entities)
+    if (
+        observed is None
+        or claim is None
+        or observation.direction is not CountDirection.MATCH
+        or not claim.admits(observed)
+    ):
+        return RequirementStatus.UNVERIFIABLE
+    return answer
+
+
+def attested_total(
+    text: str, bound_entities: tuple[str, ...], entity_names: tuple[str, ...] = ()
+) -> int | None:
+    """The exact total the application reads from a requirement text (I1, I3), else ``None``.
+
+    ``bound_entities`` are the recorded texts of the ledger entities the COUNT item is bound
+    to; the counted noun phrase must be one of them (I3).
+    """
+
+    return exact_count_total(text, bound_entities, entity_names)
+
+
+def attested_match(
+    text: str,
+    observation: CountObservation | None,
+    bound_entities: tuple[str, ...],
+    entity_names: tuple[str, ...] = (),
+) -> bool:
+    """The F4 input: the image shows the exact total the application read from ``text`` (I1).
+
+    The bound and the number come from the closed decision-278 grammar
+    (``attested_total``), never from the reply: "fewer than 2 apples", "not two apples" or
+    "höchstens 2 Äpfel" have no total and never attest, whatever the reply says; nor does
+    a count of any noun other than a bound entity ("2 apples removed", I3). The reply can
+    only refuse: it must also be a typed exact reading of that number with a match.
+    """
+
+    total = attested_total(text, bound_entities, entity_names)
+    return (
+        total is not None
+        and observation is not None
+        and observation.typed
+        and observation.form is CountBound.EXACT
+        and observation.direction is CountDirection.MATCH
+        and observation.requested == observation.observed == total
+    )
+
+
+def attested_change(
+    text: str,
+    observation: CountObservation | None,
+    bound_entities: tuple[str, ...],
+    merged_change: int | None = None,
+) -> int | None:
+    """The F4 input of a relative edit (decision 302c): the change the image attests, else ``None``.
+
+    The change is the application's reading of ``text`` (``application_change``), or for a
+    merged removal's member the plan's summed ``merged_change`` (decision 306a); the record
+    must be a typed relative reading of it whose candidate count is the SOURCE count plus
+    it. The reply can only refuse.
+    """
+
+    change = application_change(text, bound_entities)
+    effective = effective_change(change, merged_change)
+    if (
+        effective is None
+        or observation is None
+        or not observation.typed
+        or observation.form is not CountBound.RELATIVE
+        or observation.change != change
+        or observation.merged_change != merged_change
+        or observation.direction is not CountDirection.MATCH
+        or type(observation.observed) is not int
+        or observation.observed != expected_total(observation.source, effective)
+    ):
+        return None
+    return effective
+
+
+__all__ = [
+    "COMPARABLE_BOUNDS",
+    "EDIT_FORMS",
+    "GENERATION_FORMS",
+    "NO_NUMBER",
+    "UNKNOWN_COUNT",
+    "CountBound",
+    "CountDirection",
+    "CountObservation",
+    "NumeralReading",
+    "application_change",
+    "application_count",
+    "attested_change",
+    "attested_match",
+    "attested_total",
+    "claim_agrees",
+    "compare_count",
+    "compare_observation",
+    "contradicts_claim",
+    "count_check_status",
+    "cross_check_attests",
+    "effective_change",
+    "expected_total",
+    "is_typed",
+    "observe_count",
+    "read_numerals",
+    "reads_target",
+    "text_numerals",
+]

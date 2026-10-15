@@ -5,7 +5,6 @@
 # profile.
 -r requirements-build.txt
 
-numpy==2.5.3
 # Test-only X.509/TLS material for the WP12 service TLS tests (already installed
 # transitively through google-auth; declared so the tests never depend on that).
 cryptography==50.0.1

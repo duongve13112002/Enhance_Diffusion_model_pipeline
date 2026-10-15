@@ -5,6 +5,7 @@ import runpy
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -14,9 +15,21 @@ from image_correction.cli import main
 
 def test_doctor_reports_project_environment_without_checking_secret_values(
     project_root: Path,
+    project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    result = main(["doctor", "--project-root", str(project_root), "--config", "configs/dev.yaml"])
+    synthetic_root = project_tmp / "synthetic_doctor_root"
+    configs_dir = synthetic_root / "configs"
+    configs_dir.mkdir(parents=True, exist_ok=True)
+    (configs_dir / "dev.yaml").write_text(
+        (project_root / "configs" / "dev.yaml").read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    venv_dir = synthetic_root / ".venv"
+    venv_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(sys, "prefix", str(venv_dir))
+
+    result = main(["doctor", "--project-root", str(synthetic_root), "--config", "configs/dev.yaml"])
     captured = capsys.readouterr()
     payload = json.loads(captured.out)
 
@@ -24,6 +37,57 @@ def test_doctor_reports_project_environment_without_checking_secret_values(
     assert payload["status"] == "ok"
     assert payload["credential_values_checked"] is False
     assert payload["models_loaded"] is False
+    # R-256: the dev profile qualifies the vlm route without attesting it.
+    assert payload["count_verification"] == {
+        "route": "vlm",
+        "use": "qualify_only",
+        "enforcement": {"generation": "qualified_route", "editor_placed_add": "qualified_route"},
+    }
+
+
+def test_doctor_reports_missing_venv_clearly(
+    project_root: Path,
+    project_tmp: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    synthetic_root = project_tmp / "synthetic_no_venv_root"
+    configs_dir = synthetic_root / "configs"
+    configs_dir.mkdir(parents=True, exist_ok=True)
+    (configs_dir / "dev.yaml").write_text(
+        (project_root / "configs" / "dev.yaml").read_text(encoding="utf-8"), encoding="utf-8"
+    )
+
+    result = main(["doctor", "--project-root", str(synthetic_root), "--config", "configs/dev.yaml"])
+    captured = capsys.readouterr()
+    payload = json.loads(captured.out)
+
+    assert result == 2
+    assert payload["status"] == "failed"
+    assert payload["reason"] == "configuration_or_environment"
+
+
+def test_doctor_refuses_an_interpreter_outside_the_project_venv(
+    project_root: Path,
+    project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    synthetic_root = project_tmp / "synthetic_mismatch_root"
+    configs_dir = synthetic_root / "configs"
+    configs_dir.mkdir(parents=True, exist_ok=True)
+    (configs_dir / "dev.yaml").write_text(
+        (project_root / "configs" / "dev.yaml").read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    (synthetic_root / ".venv").mkdir(parents=True, exist_ok=True)
+    other_environment = project_tmp / "other_environment"
+    other_environment.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(sys, "prefix", str(other_environment))
+
+    result = main(["doctor", "--project-root", str(synthetic_root), "--config", "configs/dev.yaml"])
+    payload = json.loads(capsys.readouterr().out)
+
+    assert result == 2
+    assert payload == {"status": "failed", "reason": "configuration_or_environment"}
 
 
 def test_service_info_is_truthfully_unconfigured(
@@ -501,9 +565,11 @@ def test_qwen_bootstrap_dispatches_linux_source_build(
         manifest=SimpleNamespace(sha256="a" * 64),
     )
 
+    configs: list[Any] = []
+
     class FakeBuilder:
-        def __init__(self, *_args: object, **_kwargs: object) -> None:
-            return None
+        def __init__(self, _paths: object, config: Any) -> None:
+            configs.append(config)
 
         def build(self) -> object:
             return built
@@ -522,6 +588,8 @@ def test_qwen_bootstrap_dispatches_linux_source_build(
             "--download",
             "--build-jobs",
             "4",
+            "--build-timeout-seconds",
+            "900",
             "--cuda-architecture",
             "90",
         ]
@@ -531,6 +599,46 @@ def test_qwen_bootstrap_dispatches_linux_source_build(
     assert result == 0
     assert payload["runtime"]["mode"] == "source_build"
     assert payload["runtime"]["acquired"] is True
+    assert (configs[0].parallel_jobs, configs[0].timeout_seconds) == (4, 900.0)
+
+
+@pytest.mark.parametrize(
+    "given",
+    [[], ["--build-jobs", "4"], ["--build-timeout-seconds", "900"]],
+)
+def test_qwen_bootstrap_source_build_requires_explicit_jobs_and_deadline(
+    project_root: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    given: list[str],
+) -> None:
+    started: list[object] = []
+
+    class RefusedBuilder:
+        def __init__(self, *args: object, **_kwargs: object) -> None:
+            started.append(args)
+            raise RuntimeError("stop")
+
+    monkeypatch.setattr(cli_module, "ArtifactBootstrapper", FakeBootstrapper)
+    monkeypatch.setattr(cli_module, "LlamaSourceBuilder", RefusedBuilder)
+    monkeypatch.setattr(cli_module, "_require_project_environment", lambda _resolved: None)
+
+    result = main(
+        [
+            "qwen-bootstrap",
+            "--project-root",
+            str(project_root),
+            "--config",
+            "configs/linux-h200.yaml",
+            "--download",
+            *given,
+        ]
+    )
+
+    assert result == 2
+    assert json.loads(capsys.readouterr().out)["reason"] == "artifact_setup"
+    # The refusal comes before the builder exists, not from a failed build.
+    assert started == []
 
 
 def test_live_smoke_commands_report_machine_readable_results(

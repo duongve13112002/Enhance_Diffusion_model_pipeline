@@ -242,6 +242,124 @@ class RegistryResolvedPlacement:
         raise TypeError("placement authority is not serializable")
 
 
+class RegistryResolvedEditorPlacement:
+    """Process-local authority of an editor-placed ADD plan (decisions 148, 289a).
+
+    The registry resolves it only for an automatic job of a deployment whose configured
+    ADD placement mode is ``editor_placed``; it binds the job's one durable plan bundle.
+    It authorizes no box, footprint, proposal or editor seed: the editor places content.
+    """
+
+    __slots__ = (
+        "_expires_monotonic",
+        "_key",
+        "actor_id",
+        "config_sha256",
+        "deadline_at",
+        "edit_ids",
+        "job_id",
+        "plan_sha256",
+        "policy_sha256",
+        "region_ids",
+    )
+
+    job_id: str
+    actor_id: str
+    config_sha256: str
+    policy_sha256: str
+    plan_sha256: str
+    edit_ids: frozenset[str]
+    region_ids: frozenset[str]
+    deadline_at: datetime
+    _expires_monotonic: float
+    _key: object
+
+    def __init__(
+        self,
+        *,
+        job_id: str,
+        actor_id: str,
+        config_sha256: str,
+        policy_sha256: str,
+        plan_sha256: str,
+        edit_ids: frozenset[str],
+        region_ids: frozenset[str],
+        deadline_at: datetime,
+        evaluated_at: datetime,
+        _key: object = None,
+    ) -> None:
+        if _key is not _PLACEMENT_RESOLUTION_KEY:
+            raise TypeError("placement authority requires registry resolution")
+        if deadline_at <= evaluated_at:
+            raise ValueError("placement authority has expired")
+        values = locals()
+        for name in self.__slots__:
+            if name != "_expires_monotonic":
+                object.__setattr__(self, name, values[name])
+        object.__setattr__(
+            self,
+            "_expires_monotonic",
+            time.monotonic() + (deadline_at - evaluated_at).total_seconds(),
+        )
+
+    def __setattr__(self, name: str, value: object) -> None:
+        raise AttributeError("registry-resolved placement is immutable")
+
+    def __reduce__(self) -> Any:
+        raise TypeError("placement authority is not serializable")
+
+
+def plan_sha256_of(plan: _PlanData) -> str:
+    """Digest of a validated plan in the canonical encoding the authorities bind."""
+
+    encoded = json.dumps(
+        plan.model_dump(mode="json"),
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def editor_placement_authorizes_plan(
+    authority: object,
+    plan: _PlanData,
+    policy: CorrectionPolicy,
+) -> bool:
+    """Require the exact editor-placed authority, an all-ADD editor-placed plan and policy."""
+    from image_correction.audit_plan import EditOperationKind, RegionKind
+    from image_correction.support_assembly import policy_sha256
+
+    if type(authority) is not RegistryResolvedEditorPlacement:
+        return False
+    if (
+        getattr(authority, "_key", None) is not _PLACEMENT_RESOLUTION_KEY
+        or time.monotonic() >= authority._expires_monotonic
+        or policy_sha256(policy) != authority.policy_sha256
+        or not plan.edits
+        or not plan.regions
+        or any(edit.operation is not EditOperationKind.ADD for edit in plan.edits)
+        or any(region.kind is not RegionKind.EDITOR_PLACED for region in plan.regions)
+        or frozenset(edit.id for edit in plan.edits) != authority.edit_ids
+        or frozenset(region.id for region in plan.regions) != authority.region_ids
+    ):
+        return False
+    return plan_sha256_of(plan) == authority.plan_sha256
+
+
+def authority_authorizes_plan(
+    authority: object,
+    plan: _PlanData,
+    policy: CorrectionPolicy,
+) -> bool:
+    """I1: either registry-resolved authority admits the exact plan."""
+
+    return placement_authorizes_plan(authority, plan, policy) or (
+        editor_placement_authorizes_plan(authority, plan, policy)
+    )
+
+
 def placement_authorizes_plan(
     authority: object,
     plan: _PlanData,
@@ -258,18 +376,11 @@ def placement_authorizes_plan(
         or time.monotonic() >= authority._expires_monotonic
         or policy.placement_approval != "review_required"
         or policy_sha256(policy) != authority.policy_sha256
-        or len(plan.edits) != 1
-        or plan.edits[0].operation is not EditOperationKind.ADD
+        or not plan.edits
+        or any(edit.operation is not EditOperationKind.ADD for edit in plan.edits)
         or frozenset(edit.id for edit in plan.edits) != authority.edit_ids
         or frozenset(region.id for region in plan.regions if region.kind is RegionKind.PLACEMENT)
         != authority.region_ids
     ):
         return False
-    encoded = json.dumps(
-        plan.model_dump(mode="json"),
-        ensure_ascii=False,
-        sort_keys=True,
-        separators=(",", ":"),
-        allow_nan=False,
-    ).encode("utf-8")
-    return hashlib.sha256(encoded).hexdigest() == authority.plan_sha256
+    return plan_sha256_of(plan) == authority.plan_sha256

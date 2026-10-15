@@ -1,0 +1,265 @@
+"""Decision 236: explicit, budgeted, labelled escalation from the local VLM to Claude.
+
+One controller serves every role. It admits a call only when ``policy.allow_cloud``,
+``claude.escalation.enabled`` and the role switch are all on; audit is never admitted
+(R-093, decision 202j). Budgets live in the shared Claude call ledger (per job, rolling
+24 h, API-error stop) and the failure-rate window is persisted there too, so every
+process and restart sees one state. Escalated output is validated by the same code as
+local output; this module only transports and labels it.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import logging
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, TypeVar
+
+from image_correction.claude_call_ledger import ClaudeCallLedger, ClaudeLedgerError
+from image_correction.claude_capabilities import ClaudeSetupError
+from image_correction.claude_client import (
+    ClaudeClientFactory,
+    ClaudeEscalationTicket,
+    ClaudeStageClient,
+    ClaudeStageCompletion,
+    ClaudeStageRequest,
+)
+from image_correction.claude_settings import (
+    CLAUDE_COUNT_ROLE,
+    CLAUDE_ESCALATION_CALL_ROLES,
+    CLAUDE_PROVIDER_ID,
+    CLAUDE_RUNTIME_REVISION,
+    ClaudeCallRole,
+    ClaudeEscalationTrigger,
+    ClaudeFallbackTrigger,
+    escalation_label_admitted,
+)
+
+if TYPE_CHECKING:
+    from image_correction.config import ResolvedRuntimeSettings
+    from image_correction.secrets import SecretLoader
+
+T = TypeVar("T")
+_LOG = logging.getLogger(__name__)
+
+
+class ClaudeEscalationController:
+    """Single choke point for escalation admission, window routing and outcomes."""
+
+    def __init__(
+        self, client: ClaudeStageClient, ledger: ClaudeCallLedger, *, allow_cloud: bool
+    ) -> None:
+        if not isinstance(client, ClaudeStageClient) or not isinstance(ledger, ClaudeCallLedger):
+            raise TypeError("Claude escalation needs a stage client and its call ledger")
+        if allow_cloud is not True or not client.settings.escalation.enabled:
+            raise ClaudeSetupError("Claude escalation requires allow_cloud and an enabled profile")
+        self._client = client
+        self._ledger = ledger
+        self._settings = client.settings.escalation
+
+    def __repr__(self) -> str:
+        return f"ClaudeEscalationController(model={self.model_id!r}, credentials=<redacted>)"
+
+    @property
+    def provider_id(self) -> str:
+        return CLAUDE_PROVIDER_ID
+
+    @property
+    def model_id(self) -> str:
+        return self._client.settings.model_id
+
+    @property
+    def runtime_revision(self) -> str:
+        return CLAUDE_RUNTIME_REVISION
+
+    @property
+    def client(self) -> ClaudeStageClient:
+        return self._client
+
+    @property
+    def ledger(self) -> ClaudeCallLedger:
+        return self._ledger
+
+    def allows(self, role: str) -> bool:
+        """The role switch is on (audit is never admitted)."""
+
+        return self._settings.allows(role)
+
+    def per_request(self, role: str) -> bool:
+        """Trigger (a) applies to this role (never to the count role, which is primary)."""
+
+        return (
+            role != CLAUDE_COUNT_ROLE
+            and self.allows(role)
+            and self._settings.triggers.per_request.enabled
+        )
+
+    def repair_attempts(self, role: str) -> int:
+        """Strict Claude repairs the per-request trigger allows for this role (0 or 1)."""
+
+        return self._settings.triggers.per_request.repair_attempts if self.per_request(role) else 0
+
+    async def window_route(self, job_id: str, role: ClaudeCallRole) -> ClaudeFallbackTrigger | None:
+        """Trigger (b): ``failure_rate_window`` when the persisted window routes this job.
+
+        A ledger refusal keeps the job local (no cloud call) and is logged without content.
+        """
+
+        window = self._settings.triggers.failure_rate_window
+        if role == CLAUDE_COUNT_ROLE or not self.allows(role) or not window.enabled:
+            return None
+        try:
+            routed = await self._ledger.aroute_escalation_job(job_id, window)
+        except ClaudeLedgerError:
+            _LOG.warning("Claude escalation window routing refused; the job stays local")
+            return None
+        return "failure_rate_window" if routed else None
+
+    async def resumed_call_id(self, call_id: str) -> str:
+        """``call_id``, or its deterministic replacement when a resume exempted the original.
+
+        A ledger refusal returns ``call_id`` unchanged, so reserving it fails closed.
+        """
+
+        try:
+            return await self._ledger.aresumed_escalation_call_id(call_id)
+        except ClaudeLedgerError:
+            return call_id
+
+    async def record_local(self, job_id: str, role: ClaudeCallRole, *, failed: bool) -> None:
+        """Record one bounded local outcome; a refusal only weakens trigger (b)."""
+
+        if not self.allows(role):
+            return
+        try:
+            await self._ledger.arecord_local_outcome(job_id, role, failed)
+        except ClaudeLedgerError:
+            _LOG.warning("Claude escalation could not record a local outcome")
+
+    async def complete(
+        self,
+        request: ClaudeStageRequest,
+        validator: Callable[[Mapping[str, Any]], T],
+        *,
+        job_id: str,
+        trigger: ClaudeEscalationTrigger,
+        deadline: float | None = None,
+        role_cap: int | None = None,
+    ) -> ClaudeStageCompletion[T]:
+        if request.role not in CLAUDE_ESCALATION_CALL_ROLES or not self.allows(request.role):
+            raise ClaudeSetupError("Claude escalation role is not admitted by the profile")
+        if not escalation_label_admitted(request.role, trigger):
+            raise ClaudeSetupError("Claude escalation label does not admit the call role")
+        ticket = ClaudeEscalationTicket(job_id, trigger, role_cap)
+        return await self._client.complete(request, validator, deadline=deadline, escalation=ticket)
+
+
+def escalation_controller_from_settings(
+    resolved: ResolvedRuntimeSettings,
+    role: ClaudeCallRole,
+    *,
+    client_factory: ClaudeClientFactory | None = None,
+    secret_loader: SecretLoader | None = None,
+    ledger: ClaudeCallLedger | None = None,
+) -> ClaudeEscalationController | None:
+    """Compose the controller for ``role``, or ``None`` when the profile does not admit it.
+
+    Inert: no credential is read and no request is sent until an escalated call.
+    """
+
+    settings = resolved.settings
+    claude = settings.claude
+    if (
+        claude is None
+        or not claude.enabled
+        or settings.policy.allow_cloud is not True
+        or not claude.escalation.allows(role)
+    ):
+        return None
+    from image_correction.claude_runtime import claude_stage_client_from_settings
+
+    owned = ledger or ClaudeCallLedger(resolved.project_paths, claude.ledger)
+    client = claude_stage_client_from_settings(
+        resolved, client_factory=client_factory, secret_loader=secret_loader, ledger=owned
+    )
+    return ClaudeEscalationController(client, owned, allow_cloud=settings.policy.allow_cloud)
+
+
+def escalation_call_id(prefix: str, *parts: str) -> str:
+    """Unique, content-free ledger call id: a fixed prefix plus a digest of the parts."""
+
+    digest = hashlib.sha256("\x00".join(parts).encode("utf-8")).hexdigest()
+    return f"{prefix}:{digest}"
+
+
+@dataclass(frozen=True, slots=True)
+class EscalatedRawResponse:
+    """The ``request_inline_completion`` result shape the enhancer reads."""
+
+    content: str
+    sha256: str
+
+
+class ClaudeEnhancementClient:
+    """Inline-completion adapter so the enhancer runs its own checks on Claude output.
+
+    Text-only: reference images are refused (their free-form labels have no qualified
+    Claude mapping), so a generation request with references stays on the plain prompt.
+    """
+
+    def __init__(
+        self,
+        controller: ClaudeEscalationController,
+        *,
+        job_id: str,
+        trigger: ClaudeFallbackTrigger,
+        deadline: float | None = None,
+    ) -> None:
+        self._controller = controller
+        self._job_id = job_id
+        self._trigger = trigger
+        self._deadline = deadline
+
+    @property
+    def planner_identity(self) -> tuple[str, str, str]:
+        """Provider, model and runtime revision that author a candidate ledger."""
+
+        return (
+            self._controller.provider_id,
+            self._controller.model_id,
+            self._controller.runtime_revision,
+        )
+
+    async def request_inline_completion(
+        self,
+        *,
+        system_text: str,
+        user_text: str,
+        images: Sequence[Any],
+        owner_run_id: str,
+        stage: str,
+        response_schema: Mapping[str, Any],
+        timeout_seconds: float | None = None,
+    ) -> EscalatedRawResponse:
+        if images:
+            raise ClaudeSetupError("Claude enhancement escalation refuses reference images")
+        request = ClaudeStageRequest(
+            role="prompt_enhancement",
+            call_id=escalation_call_id(
+                "claude-escalation-enhance", self._job_id, owner_run_id, stage
+            ),
+            prompt_revision=stage,
+            system_text=system_text,
+            user_text=user_text,
+            schema=response_schema,
+        )
+        deadline = self._deadline
+        if timeout_seconds is not None:
+            local_deadline = asyncio.get_running_loop().time() + timeout_seconds
+            deadline = local_deadline if deadline is None else min(deadline, local_deadline)
+        completed = await self._controller.complete(
+            request, dict, job_id=self._job_id, trigger=self._trigger, deadline=deadline
+        )
+        return EscalatedRawResponse(completed.content, completed.sha256)

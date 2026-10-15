@@ -59,6 +59,12 @@ class ReferencePassExecution:
     prior_support_masks: tuple[bytes, ...]
     claim_vlm_call: Callable[[str], None] | None = None
     whole_regions: tuple[RegionBinding, ...] = ()
+    # Decision 301d (batched chains only): the pass edits ``previous_source`` inside its
+    # own support and is verified against it; ``prior_support_masks`` stays empty. The
+    # whole check compares the final with the original source over ``whole_support_masks``
+    # (every pass and round support of the chain).
+    own_support: bool = False
+    whole_support_masks: tuple[bytes, ...] = ()
 
 
 def retarget_pass_source(

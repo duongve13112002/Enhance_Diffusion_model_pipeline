@@ -159,7 +159,14 @@ def test_atk10_each_descriptor_key_is_required(field: str) -> None:
         VlmProviderDescriptor.model_validate(raw)
 
 
-@pytest.mark.parametrize("field", tuple(PromptEnhancementSettings.model_fields))
+# deadline_margin_seconds is optional while enhancement is off and required by the runtime
+# validator when it is on (GEN-ENHANCE-DEADLINE, tests/unit/test_r3_gen_enhance_deadline.py).
+@pytest.mark.parametrize(
+    "field",
+    tuple(
+        name for name in PromptEnhancementSettings.model_fields if name != "deadline_margin_seconds"
+    ),
+)
 def test_atk10_each_enhancement_key_is_required(field: str) -> None:
     raw = settings().model_dump()
     raw.pop(field)
@@ -377,7 +384,9 @@ async def test_timeout_invalid_output_disabled_and_separate_budget() -> None:
 
 def test_role_specific_external_connection_and_source_config_are_independent() -> None:
     raw = payload()
-    remote = yaml.safe_load((ROOT / "configs/external-qwen.example.yaml").read_text())["vision"]
+    remote = yaml.safe_load(
+        (ROOT / "configs/external-qwen.example.yaml").read_text(encoding="utf-8")
+    )["vision"]
     raw["vlm"]["connections"]["remote"] = remote
     changed = descriptor(
         provider_id="remote-enhancer", endpoint_mode="external", connection="remote"
@@ -634,7 +643,9 @@ def test_selected_snapshot_refuses_later_configuration_mutation() -> None:
 
 
 def test_remote_artifact_expectation_cannot_reuse_another_model_pin() -> None:
-    remote = yaml.safe_load((ROOT / "configs/external-qwen.example.yaml").read_text())["vision"]
+    remote = yaml.safe_load(
+        (ROOT / "configs/external-qwen.example.yaml").read_text(encoding="utf-8")
+    )["vision"]
     remote_vision = VisionSettings.model_validate(remote)
     changed = descriptor(
         endpoint_mode="external", artifact_hashes={"checkpoint": "a" * 64, "projector": "b" * 64}
@@ -645,7 +656,7 @@ def test_remote_artifact_expectation_cannot_reuse_another_model_pin() -> None:
 
 def test_enhancer_context_output_budget_is_refused_before_pool_start() -> None:
     raw = payload()
-    raw["vlm"]["enhancement"]["max_output_tokens"] = 8192
+    raw["vlm"]["enhancement"]["max_output_tokens"] = 14_336
     resolved = resolve_runtime_settings(RuntimeSettings.model_validate(raw), ROOT)
     with pytest.raises(UnsupportedVlmSetupError, match="output_context_overflow"):
         role_settings(resolved, "prompt_enhancer")
@@ -675,7 +686,9 @@ def test_generation_factory_forwards_the_owned_planner_pool(
 
 def test_external_role_refuses_plaintext_loopback_without_provider_call() -> None:
     raw = payload()
-    remote = yaml.safe_load((ROOT / "configs/external-qwen.example.yaml").read_text())["vision"]
+    remote = yaml.safe_load(
+        (ROOT / "configs/external-qwen.example.yaml").read_text(encoding="utf-8")
+    )["vision"]
     remote["base_url"] = "http://127.0.0.1:8080/v1"
     remote["allow_remote_endpoint"] = True
     raw["vision"] = remote

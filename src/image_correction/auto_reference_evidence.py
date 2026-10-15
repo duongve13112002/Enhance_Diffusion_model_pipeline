@@ -115,6 +115,13 @@ _DETAILED_REASONS = frozenset(
 # ENTITY whose clause is not proven negation-free (T4).
 CAP_REASON_NEGATION_SCOPE = "auto_reference_negation_scope_unproven"
 CAP_REASON_IDENTITY = "auto_reference_identity_unconfirmed"
+# GEN-CORRECT: a frozen bundle whose rights expired before correction ran (nothing is
+# re-retrieved). The failure code differs from a retrieval's own ``bundle_expired`` so the
+# standalone evidence is unchanged; the cap reason is ``bundle_expired``.
+FROZEN_BUNDLE_EXPIRED = "frozen_bundle_expired"
+# The generation job froze no bundle: nothing to use and nothing is retrieved.
+FROZEN_BUNDLE_ABSENT = "frozen_bundle_absent"
+CAP_REASON_BUNDLE_EXPIRED = "bundle_expired"
 RetrievalFailure = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")]
 DetailCode = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")]
 # Protocol-bound bounds of recorded stated text: the A2 facet schema's value bound and a
@@ -309,6 +316,51 @@ class AutoPlanSynthesis(AutoEvidenceModel):
         return self
 
 
+class AutoNegationVerdict(AutoEvidenceModel):
+    """The VLM verdict of one pending keyword's requirement (option 4)."""
+
+    requirement_id: RegistryId
+    verdict: Literal["affirmed", "negated", "unknown"]
+
+
+class AutoNegationJudgement(AutoEvidenceModel):
+    """The VLM negation judgement of one job (R3-ADD-OPTIONS option 4, N086 proposal 4).
+
+    Present exactly when ``negation_judgement.mode`` is ``vlm``. At most one call; a
+    failure records no verdict and refuses every keyword (``negation_scope_unproven``).
+    Every received reply digest names a stored ``negation_judgement`` reply artifact.
+    """
+
+    mode: Literal["vlm"]
+    template_id: str = Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")
+    template_sha256: Sha256Digest
+    request_sha256: Sha256Digest
+    calls: StrictInt = Field(ge=0, le=1)
+    reply_sha256s: tuple[Sha256Digest, ...] = Field(default=(), max_length=1)
+    model: str | None = Field(default=None, min_length=1, max_length=256)
+    failure: DetailCode | None = None
+    verdicts: tuple[AutoNegationVerdict, ...] = Field(default=(), max_length=4 * MAX_AUTO_KEYWORDS)
+
+    @model_validator(mode="after")
+    def validate_judgement(self) -> AutoNegationJudgement:
+        names = [item.requirement_id for item in self.verdicts]
+        if len(names) != len(set(names)):
+            raise ValueError("each judged requirement has one verdict")
+        if len(self.reply_sha256s) > self.calls:
+            raise ValueError("a negation judgement binds at most one reply per call")
+        if self.failure is not None and self.verdicts:
+            raise ValueError("a failed negation judgement records no verdict")
+        if self.failure is None and (self.calls == 1) != bool(self.verdicts):
+            raise ValueError("a completed negation call records its verdicts")
+        if (
+            self.failure is None
+            and self.calls == 1
+            and (len(self.reply_sha256s) != 1 or self.model is None)
+        ):
+            raise ValueError("verdicts need their bound reply and model")
+        return self
+
+
 class AutoReferenceEvidence(AutoEvidenceModel):
     """Planning-time evidence carried in the review bundle (no route decision yet)."""
 
@@ -339,9 +391,14 @@ class AutoReferenceEvidence(AutoEvidenceModel):
     )
     plan_synthesis: AutoPlanSynthesis | None = None
     cap_reasons: tuple[RegistryId, ...] = Field(max_length=32)
+    # Option 4: omitted in the default word-list mode, so its evidence bytes are unchanged.
+    negation_judgement: AutoNegationJudgement | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def validate_complete(self) -> AutoReferenceEvidence:
+        self._validate_negation_judgement()
         expected_ids = tuple(f"K{index}" for index in range(1, len(self.keywords) + 1))
         if tuple(item.keyword_id for item in self.keywords) != expected_ids:
             raise ValueError("keyword identifiers must be K1..Kn in request order")
@@ -396,6 +453,24 @@ class AutoReferenceEvidence(AutoEvidenceModel):
         ):
             raise ValueError("cap reasons must be exactly those the keyword outcomes record")
         return self
+
+    def _validate_negation_judgement(self) -> None:
+        """Bind every VLM verdict to the outcome it produced (allowlist, option 4)."""
+
+        judgement = self.negation_judgement
+        if judgement is None:
+            return
+        if judgement.failure is not None and self.retrieval_failure != "negation_scope_unproven":
+            raise ValueError("a failed negation judgement refuses every keyword")
+        excluded = {item.requirement_id: item.reason for item in self.excluded}
+        requested = {item.requirement_id for item in self.keywords}
+        expected = {"negated": "negated", "unknown": "negation_scope_unproven"}
+        for item in judgement.verdicts:
+            if item.verdict == "affirmed":
+                if item.requirement_id not in requested:
+                    raise ValueError("an affirmed requirement becomes a keyword")
+            elif excluded.get(item.requirement_id) != expected[item.verdict]:
+                raise ValueError("a negated or unknown verdict excludes its requirement")
 
     @property
     def sha256(self) -> str:
@@ -557,6 +632,8 @@ def cap_reasons_for(
         item.reason == "negation_scope_unproven" for item in excluded
     ):
         caps.add(CAP_REASON_NEGATION_SCOPE)
+    if retrieval_failure == FROZEN_BUNDLE_EXPIRED:
+        caps.add(CAP_REASON_BUNDLE_EXPIRED)
     return tuple(sorted(caps))
 
 
@@ -564,9 +641,12 @@ __all__ = [
     "AUTO_REFERENCE_EVIDENCE_VERSION",
     "AUTO_REFERENCE_OVERLAY_VERSION",
     "AUTO_REFERENCE_RECORD_VERSION",
+    "CAP_REASON_BUNDLE_EXPIRED",
     "CAP_REASON_BY_DECISION",
     "CAP_REASON_IDENTITY",
     "CAP_REASON_NEGATION_SCOPE",
+    "FROZEN_BUNDLE_ABSENT",
+    "FROZEN_BUNDLE_EXPIRED",
     "MAX_PLACEMENT_REPLIES",
     "MAX_STATED_ITEMS",
     "MAX_STATED_TEXT_CHARACTERS",
@@ -576,6 +656,8 @@ __all__ = [
     "AutoIdentityJudgement",
     "AutoIdentityTarget",
     "AutoKeywordOutcome",
+    "AutoNegationJudgement",
+    "AutoNegationVerdict",
     "AutoPlanSynthesis",
     "AutoReferenceAllocation",
     "AutoReferenceEvidence",

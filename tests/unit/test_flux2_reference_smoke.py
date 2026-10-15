@@ -27,6 +27,8 @@ from image_correction.flux2_reference_smoke import (
     _validate_prompt_seed,
     run_probe,
 )
+from tests.config_factories import make_flux2_backend_config
+from tests.support.module_view import ModuleView
 
 
 def _png(size: tuple[int, int] = (64, 64), mode: str = "RGB") -> bytes:
@@ -147,7 +149,7 @@ def _child_launch(project_tmp: Path) -> tuple[Path, Path]:
     components.mkdir(parents=True)
     transformer.write_bytes(b"test-owned transformer")
     encoder.write_bytes(b"test-owned encoder")
-    backend = Flux2BackendConfig(
+    backend = make_flux2_backend_config(
         allow_tf32=False,
         prompt_max_tokens=512,
         project_root=root,
@@ -336,7 +338,7 @@ def test_probe_parent_case_measures_and_reaps_fake_owned_child(
     monkeypatch.setattr(probe, "project_editor_environment", lambda _process: {})
     monkeypatch.setattr(probe, "_process_tree_rss_bytes", lambda _pids: 100)
     monkeypatch.setattr(probe, "_gpu_sample", lambda _backend: SimpleNamespace(memory_used_mib=2))
-    monkeypatch.setattr(probe.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(probe, "time", ModuleView(probe.time, sleep=lambda _seconds: None))
 
     result = _run_case(
         project_tmp,

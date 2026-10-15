@@ -157,7 +157,7 @@ async def test_text_selected_by_type(tmp_path: Path, blocks: list[Any], accepted
             await transport.complete(request(), dict)
     assert ledger.counts()["successful"] == 1
     for file in (tmp_path / "runs").rglob("*.json"):
-        assert "private" not in file.read_text()
+        assert "private" not in file.read_text(encoding="utf-8")
 
 
 @pytest.mark.asyncio
@@ -210,7 +210,7 @@ async def test_typed_api_errors_are_free_but_stop_limited(
     assert len(fake.calls) == 1 and factory.calls[0]["max_retries"] == 0 and fake.closed
     assert DUMMY_KEY not in str(raised.value) + caplog.text + repr(transport) + repr(ledger)
     for file in (tmp_path / "runs").rglob("*.json"):
-        assert DUMMY_KEY not in file.read_text()
+        assert DUMMY_KEY not in file.read_text(encoding="utf-8")
 
 
 @pytest.mark.asyncio
@@ -346,7 +346,10 @@ async def test_reflected_secret_never_enters_evidence(tmp_path: Path, encoded: b
     with pytest.raises(PlannerProviderError):
         await transport.complete(request(), dict)
     assert ledger.counts()["successful"] == 1
-    assert all(DUMMY_KEY not in file.read_text() for file in (tmp_path / "runs").rglob("*.json"))
+    assert all(
+        DUMMY_KEY not in file.read_text(encoding="utf-8")
+        for file in (tmp_path / "runs").rglob("*.json")
+    )
 
 
 @pytest.mark.asyncio
@@ -420,16 +423,20 @@ async def test_real_sdk_http_200_decode_failures_are_successful_calls(
 
 
 @pytest.mark.asyncio
-async def test_official_client_disables_redirects_proxies_and_retries() -> None:
+@pytest.mark.parametrize("retries", [0, 1, 2])
+async def test_official_client_disables_redirects_proxies_and_takes_the_profile_retries(
+    retries: int,
+) -> None:
+    # Decision 321(2): the SDK retry count is the profile value; the ledger reserves for it.
     owned = await official_claude_client(
         api_key=DUMMY_KEY,
         base_url="https://test.invalid",
         timeout=12.0,
-        max_retries=0,
+        max_retries=retries,
         max_response_bytes=4096,
     )
     try:
-        assert owned._sdk.max_retries == 0
+        assert owned._sdk.max_retries == retries
         assert not owned._sdk._client.follow_redirects and not owned._sdk._client.trust_env
     finally:
         await owned.close()
@@ -712,7 +719,7 @@ async def test_response_identity_verification_is_explicit_in_call_evidence(tmp_p
     with pytest.raises(PlannerProviderError):
         await refused.complete(request(), dict)
     evidence = next((tmp_path / "mismatch/runs/claude-provider/evidence").glob("*.json"))
-    record = json.loads(evidence.read_text())
+    record = json.loads(evidence.read_text(encoding="utf-8"))
     assert record["state"] == "succeeded"  # HTTP 200 accounting, not semantic acceptance.
     assert record["receipt"]["response_identity_verified"] is False
 
@@ -751,11 +758,13 @@ def test_planner_context_accepts_displayed_exif_geometry_and_binds_both_conventi
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("retries", [1, 2, True])
-async def test_official_factory_refuses_retry_override_before_creating_client(retries: int) -> None:
+@pytest.mark.parametrize("retries", [-1, True, 1.0, "1"])
+async def test_official_factory_refuses_an_invalid_retry_count_before_creating_client(
+    retries: Any,
+) -> None:
     from image_correction.claude_client import official_claude_client
 
-    with pytest.raises(ClaudeSetupError, match="retries must be zero"):
+    with pytest.raises(ClaudeSetupError, match="retries must be a non-negative integer"):
         await official_claude_client(
             api_key=DUMMY_KEY,
             base_url="https://test.invalid",
@@ -772,7 +781,7 @@ def test_image_labels_are_included_in_the_context_bound_before_reservation(tmp_p
     supplied = replace(image(), label="REFERENCE:" + "a" * 2000)
     transport, budget, factory = client(tmp_path, configured=settings(max_output_tokens=8))
     path = tmp_path / "configs/providers/claude-capabilities-20261008.json"
-    raw = json.loads(path.read_text())
+    raw = json.loads(path.read_text(encoding="utf-8"))
     raw["models"][0]["max_input_tokens"] = 1000
     path.write_bytes(json.dumps(raw).encode())
     transport.settings = settings(

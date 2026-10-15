@@ -15,22 +15,35 @@ from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 from image_correction.auto_reference_artifacts import store_replies
+from image_correction.automatic_placement import (
+    PLACEMENT_REPLAN_UNAVAILABLE,
+    active_placement_route,
+    automatic_reason_for_codes,
+)
 from image_correction.automatic_review import (
     AUTOMATIC_ADD_PARENT_UNAVAILABLE,
     AUTOMATIC_AUTHORIZATION_REFUSED,
     AUTOMATIC_AUTHORIZER_UNAVAILABLE,
+    AUTOMATIC_GATES,
     AUTOMATIC_NOT_ATTEMPTED,
     AUTOMATIC_REVIEWED_FORK_UNAVAILABLE,
+    JOB_DEADLINE_EXCEEDED,
     AutomaticAuthorizationResult,
     AutomaticRefusal,
+    GateOutcome,
     settle_automatic_exit,
 )
 from image_correction.candidate_coordinator import (
+    PLACEMENT_REPLAN_REQUIRED,
     CandidateCoordinator,
     CandidateReviewDecision,
     RelationCandidateAttestation,
 )
-from image_correction.contracts import CorrectionRequest, CorrectionRequestV06
+from image_correction.contracts import (
+    CorrectionRequest,
+    CorrectionRequestV06,
+    require_supported_cloud_logical_calls,
+)
 from image_correction.correction_gate import (
     CorrectionGateInvocation,
     CorrectionReviewBundle,
@@ -79,6 +92,17 @@ from image_correction.support_assembly import policy_sha256
 _LOGGER = logging.getLogger(__name__)
 
 
+def _is_replan_rest(job: DurableCorrectionJob) -> bool:
+    """Decision 287a: an automatic ADD job resting for the re-plan of fallback route k >= 1."""
+
+    return (
+        job.state is CorrectionJobState.AWAITING_ROUTE_AUTHORIZATION
+        and job.candidate_review_mode == "automatic"
+        and job.reason_code == PLACEMENT_REPLAN_REQUIRED
+        and job.candidate_index >= 1
+    )
+
+
 class CorrectionRuntimeError(RuntimeError):
     """The durable composition root rejected an unsafe or inconsistent action."""
 
@@ -125,6 +149,7 @@ class CorrectionRuntimeSettings:
     allow_pose_change: bool
     allow_layout_change: bool
     allow_global_edit: bool
+    allow_partial_result: bool
     preservation_mode: Literal["semantic", "pixel_exact"]
     allow_approved_placement: bool
     require_same_size: bool
@@ -167,8 +192,7 @@ class CorrectionRuntimeSettings:
             1 <= self.max_source_image_pixels <= 268_435_456
         ):
             raise ValueError("correction source-image pixel bound is invalid")
-        if type(self.max_planner_logical_calls) is not int or self.max_planner_logical_calls != 1:
-            raise ValueError("each correction job permits one fallback planner logical call")
+        require_supported_cloud_logical_calls("fallback planner", self.max_planner_logical_calls)
         if type(self.max_edit_rounds) is not int or self.max_edit_rounds < 1:
             raise ValueError("correction edit-round limit is invalid")
         if type(self.max_extra_vlm_calls) is not int or self.max_extra_vlm_calls < 0:
@@ -179,6 +203,7 @@ class CorrectionRuntimeSettings:
             ("allow_pose_change", self.allow_pose_change),
             ("allow_layout_change", self.allow_layout_change),
             ("allow_global_edit", self.allow_global_edit),
+            ("allow_partial_result", self.allow_partial_result),
             ("allow_approved_placement", self.allow_approved_placement),
             ("require_same_size", self.require_same_size),
         ):
@@ -230,6 +255,10 @@ class DurableCorrectionRuntime:
         | None = None,
         automatic_authorizer: Callable[[DurableCorrectionJob], AutomaticAuthorizationResult]
         | None = None,
+        automatic_placement_acceptor: Callable[[DurableCorrectionJob, PreEditorOutcome], object]
+        | None = None,
+        terminal_observer: Callable[[DurableCorrectionJob], object] | None = None,
+        automatic_placement_replanner: Callable[[DurableCorrectionJob], object] | None = None,
     ) -> None:
         if not isinstance(store, CorrectionJobStore):
             raise TypeError("correction runtime store is invalid")
@@ -245,6 +274,11 @@ class DurableCorrectionRuntime:
         self._settings = settings
         self._placement_publisher = placement_publisher
         self._automatic_authorizer = automatic_authorizer
+        self._automatic_placement_acceptor = automatic_placement_acceptor
+        self._terminal_observer = terminal_observer
+        # Decision 287a ``replan``: stores route k's fresh, route-bound selection or raises
+        # ``AutomaticRefusal``; ``None`` refuses every re-plan by name.
+        self._automatic_placement_replanner = automatic_placement_replanner
         self._planning_slots = asyncio.Semaphore(settings.max_concurrent_jobs)
         self._admission_lock = threading.Lock()
         self._admitted = 0
@@ -1220,6 +1254,22 @@ class DurableCorrectionRuntime:
                 # The ADD parent needs a human F4 placement attestation that automatic
                 # mode never mints (decision 148), and its publisher needs a resting
                 # NEEDS_REVIEW parent; both would be a human exit, so it ends failed.
+                acceptor = self._automatic_placement_acceptor
+                if outcome.placement_proposal is not None and acceptor is not None:
+                    # R-193: the system selects the placement itself; a refusal is a
+                    # precise terminal reason (R-190), never a human exit.
+                    try:
+                        bundle = acceptor(current, outcome)
+                    except AutomaticRefusal as refusal:
+                        return settle_automatic_exit(
+                            self._store,
+                            job_id,
+                            gate_id=refusal.gate_id,
+                            reason_code=refusal.reason_code,
+                        )
+                    if not isinstance(bundle, CorrectionReviewBundle):
+                        raise CorrectionRuntimeError("automatic placement acceptor is invalid")
+                    return self._await_plan_review(job_id, bundle)
                 if outcome.placement_proposal is not None:
                     return settle_automatic_exit(
                         self._store,
@@ -1231,7 +1281,14 @@ class DurableCorrectionRuntime:
                     self._store,
                     job_id,
                     gate_id="G01",
-                    reason_code="planning_requires_review",
+                    reason_code=(
+                        (
+                            automatic_reason_for_codes(outcome.reason_codes, outcome.ledger)
+                            if acceptor
+                            else None
+                        )
+                        or "planning_requires_review"
+                    ),
                 )
             return self._store.transition(
                 job_id,
@@ -1246,11 +1303,16 @@ class DurableCorrectionRuntime:
                 expected_etag=current.etag,
                 reason_code="planning_review_bundle_missing",
             )
+        return self._await_plan_review(job_id, outcome.review_bundle)
+
+    def _await_plan_review(
+        self, job_id: str, bundle: CorrectionReviewBundle
+    ) -> DurableCorrectionJob:
         self._store.add_artifact(
             job_id,
             CorrectionArtifactKind.PLAN_REVIEW_BUNDLE,
             "application/json",
-            outcome.review_bundle.model_dump_json().encode("utf-8"),
+            bundle.model_dump_json().encode("utf-8"),
         )
         current = self._store.get_job(job_id)
         if current is None:
@@ -1288,10 +1350,25 @@ class DurableCorrectionRuntime:
             CorrectionJobState.AWAITING_ROUTE_AUTHORIZATION,
         }:
             raise CorrectionRuntimeError("correction job is not awaiting plan review")
+        artifacts = self._store.artifacts_for_job(job_id)
+        # Decision 287a: a re-planned fallback route k >= 1 is authorized on its own bundle.
+        bundle_kind = (
+            CorrectionArtifactKind.REPLAN_PLAN_REVIEW_BUNDLE
+            if active_placement_route(
+                job,
+                frozenset(item.kind for item in artifacts),
+                replan=self._automatic_placement_replanner is not None,
+            )
+            else CorrectionArtifactKind.PLAN_REVIEW_BUNDLE
+        )
         stored = [
             item
-            for item in self._store.artifacts_for_job(job_id)
-            if item.kind is CorrectionArtifactKind.PLAN_REVIEW_BUNDLE
+            for item in artifacts
+            if item.kind is bundle_kind
+            and (
+                bundle_kind is CorrectionArtifactKind.PLAN_REVIEW_BUNDLE
+                or item.sha256 == record.review_bundle_sha256
+            )
         ]
         if (
             record.job_id != job_id
@@ -1371,27 +1448,35 @@ class DurableCorrectionRuntime:
             CorrectionJobState.AWAITING_ROUTE_AUTHORIZATION,
         }:
             return job
+        replanning = _is_replan_rest(job)
         if job.cancel_requested or job.deadline_expired:
             # A stop that arrived before the mint wins: nothing is minted for a stopped job.
-            return settle_automatic_exit(
-                self._store,
-                job_id,
-                gate_id="G36",
-                reason_code=AUTOMATIC_NOT_ATTEMPTED,
-                expected_etag=job.etag,
-            )
+            return self._settle_stopped_mint(job, replanning=replanning)
         if self._automatic_authorizer is None:
-            return settle_automatic_exit(
-                self._store,
+            return self._settle_mint_exit(
                 job_id,
+                replanning=replanning,
                 gate_id="G35",
                 reason_code=AUTOMATIC_AUTHORIZER_UNAVAILABLE,
             )
+        if replanning:
+            refused = self._replan_placement(job)
+            if refused is not None:
+                return refused
+            replanned = self._store.get_job(job_id)
+            if replanned is None or replanned.state.is_terminal:
+                return job if replanned is None else replanned
+            if replanned.cancel_requested or replanned.deadline_expired:
+                return self._settle_stopped_mint(replanned, replanning=True)
+            job = replanned
         try:
             scope = self._automatic_authorizer(job)
         except AutomaticRefusal as refusal:
-            return settle_automatic_exit(
-                self._store, job_id, gate_id=refusal.gate_id, reason_code=refusal.reason_code
+            return self._settle_mint_exit(
+                job_id,
+                replanning=replanning,
+                gate_id=refusal.gate_id,
+                reason_code=refusal.reason_code,
             )
         except Exception as error:
             # Only the class is safe to log; exception text can contain paths or payloads.
@@ -1399,9 +1484,9 @@ class DurableCorrectionRuntime:
                 "automatic_authorization_failed",
                 extra={"exception_class": type(error).__name__},
             )
-            return settle_automatic_exit(
-                self._store,
+            return self._settle_mint_exit(
                 job_id,
+                replanning=replanning,
                 gate_id="G36",
                 reason_code=AUTOMATIC_AUTHORIZATION_REFUSED,
             )
@@ -1411,13 +1496,7 @@ class DurableCorrectionRuntime:
         if current.cancel_requested or current.deadline_expired:
             # A stop that arrived during the mint: the unused grant is bounded by the job
             # deadline and no candidate is queued.
-            return settle_automatic_exit(
-                self._store,
-                job_id,
-                gate_id="G36",
-                reason_code=AUTOMATIC_NOT_ATTEMPTED,
-                expected_etag=current.etag,
-            )
+            return self._settle_stopped_mint(current, replanning=replanning)
         try:
             return self.authorize_registered_candidates(
                 job_id,
@@ -1429,12 +1508,77 @@ class DurableCorrectionRuntime:
             latest = self._store.get_job(job_id)
             if latest is None or latest.state.is_terminal:
                 return current if latest is None else latest
-            return settle_automatic_exit(
-                self._store,
+            return self._settle_mint_exit(
                 job_id,
+                replanning=replanning,
                 gate_id="G36",
                 reason_code=AUTOMATIC_AUTHORIZATION_REFUSED,
             )
+
+    def _replan_placement(self, job: DurableCorrectionJob) -> DurableCorrectionJob | None:
+        """Store route k's fresh selection (decision 287a); a refusal settles the job."""
+
+        if self._automatic_placement_replanner is None:
+            return self._settle_mint_exit(
+                job.job_id,
+                replanning=True,
+                gate_id="G25",
+                reason_code=PLACEMENT_REPLAN_UNAVAILABLE,
+            )
+        try:
+            self._automatic_placement_replanner(job)
+        except AutomaticRefusal as refusal:
+            return self._settle_mint_exit(
+                job.job_id,
+                replanning=True,
+                gate_id=refusal.gate_id,
+                reason_code=refusal.reason_code,
+            )
+        except Exception as error:
+            # Only the class is safe to log; exception text can contain paths or payloads.
+            _LOGGER.error(
+                "automatic_placement_replan_failed",
+                extra={"exception_class": type(error).__name__},
+            )
+            return self._settle_mint_exit(
+                job.job_id,
+                replanning=True,
+                gate_id="G25",
+                reason_code=PLACEMENT_REPLAN_UNAVAILABLE,
+            )
+        return None
+
+    def _settle_stopped_mint(
+        self, job: DurableCorrectionJob, *, replanning: bool
+    ) -> DurableCorrectionJob:
+        if replanning:
+            # A stop during a re-plan keeps the earlier routes' candidates (cancellation
+            # still wins inside the settlement).
+            return settle_automatic_exit(
+                self._store,
+                job.job_id,
+                gate_id="G37",
+                reason_code=JOB_DEADLINE_EXCEEDED,
+                expected_etag=job.etag,
+            )
+        return settle_automatic_exit(
+            self._store,
+            job.job_id,
+            gate_id="G36",
+            reason_code=AUTOMATIC_NOT_ATTEMPTED,
+            expected_etag=job.etag,
+        )
+
+    def _settle_mint_exit(
+        self, job_id: str, *, replanning: bool, gate_id: str, reason_code: str
+    ) -> DurableCorrectionJob:
+        """Settle a refused mint. A refused fallback re-plan ends like an exhausted chain
+        (G25: the earlier routes' best candidate, unverified) under its own named reason;
+        hard refusals and deadline or route gates keep their gate."""
+
+        if replanning and AUTOMATIC_GATES[gate_id].outcome is GateOutcome.TERMINAL:
+            gate_id = "G25"
+        return settle_automatic_exit(self._store, job_id, gate_id=gate_id, reason_code=reason_code)
 
     def settle_resting_automatic(
         self, job: DurableCorrectionJob, *, allow_work: bool = True
@@ -1460,13 +1604,7 @@ class DurableCorrectionRuntime:
         if allow_work:
             return self.authorize_automatically(job.job_id)
         if job.cancel_requested or job.deadline_expired:
-            return settle_automatic_exit(
-                self._store,
-                job.job_id,
-                gate_id="G36",
-                reason_code=AUTOMATIC_NOT_ATTEMPTED,
-                expected_etag=job.etag,
-            )
+            return self._settle_stopped_mint(job, replanning=_is_replan_rest(job))
         _LOGGER.warning(
             "automatic_rest_deferred_startup_refused",
             extra={"job_id": job.job_id, "state": job.state.value},
@@ -1491,6 +1629,50 @@ class DurableCorrectionRuntime:
     ) -> DurableCorrectionJob:
         """Delegate to configured candidates while preserving atomic pipelines."""
 
+        settled = await self._run_candidates(job_id, expected_etag=expected_etag)
+        settled = await self._run_placement_replans(settled)
+        if (
+            self._terminal_observer is not None
+            and settled.state is CorrectionJobState.COMPLETED_UNVERIFIED
+        ):
+            try:
+                self._terminal_observer(settled)
+            except Exception as error:
+                # An observer (the review page) never changes a settled job.
+                _LOGGER.error(
+                    "terminal_observer_failed",
+                    extra={"job_id": job_id, "exception_class": type(error).__name__},
+                )
+        return settled
+
+    async def _run_placement_replans(self, job: DurableCorrectionJob) -> DurableCorrectionJob:
+        """Decision 287a: re-plan, mint and run each fallback route an ADD job rests on.
+
+        The route cursor must advance on every pass, so the loop is bounded by the chain.
+        """
+
+        while _is_replan_rest(job):
+            cursor = job.candidate_index
+            queued = await run_non_abandonable_thread(self.authorize_automatically, job.job_id)
+            if queued.state is not CorrectionJobState.CANDIDATE_QUEUED:
+                return queued
+            job = await self._run_candidates(job.job_id, expected_etag=queued.etag)
+            if _is_replan_rest(job) and job.candidate_index <= cursor:
+                return settle_automatic_exit(
+                    self._store,
+                    job.job_id,
+                    gate_id="G09",
+                    reason_code="candidate_route_authorization_required",
+                    expected_etag=job.etag,
+                )
+        return job
+
+    async def _run_candidates(
+        self,
+        job_id: str,
+        *,
+        expected_etag: str,
+    ) -> DurableCorrectionJob:
         self._require_open()
         try:
             return await self._candidates.run_until_pause(job_id, expected_etag=expected_etag)
@@ -1788,15 +1970,25 @@ class DurableCorrectionRuntime:
         request: CorrectionRequest | CorrectionRequestV06,
     ) -> None:
         policy = request.policy
-        if policy.max_edit_rounds > self._settings.max_edit_rounds:
-            raise CorrectionRuntimeError("request edit rounds exceed deployment policy")
+        if (
+            policy.max_edit_rounds is not None
+            and policy.max_edit_rounds > self._settings.max_edit_rounds
+        ):
+            raise CorrectionRuntimeError(
+                f"request edit rounds exceed deployment policy: {policy.max_edit_rounds} "
+                f"requested, deployment allows {self._settings.max_edit_rounds}"
+            )
         if policy.max_extra_vlm_calls > self._settings.max_extra_vlm_calls:
-            raise CorrectionRuntimeError("request VLM calls exceed deployment policy")
+            raise CorrectionRuntimeError(
+                f"request VLM calls exceed deployment policy: {policy.max_extra_vlm_calls} "
+                f"requested, deployment allows {self._settings.max_extra_vlm_calls}"
+            )
         permission_pairs = (
             (policy.allow_cloud, self._settings.allow_cloud, "cloud"),
             (policy.allow_pose_change, self._settings.allow_pose_change, "pose"),
             (policy.allow_layout_change, self._settings.allow_layout_change, "layout"),
             (policy.allow_global_edit, self._settings.allow_global_edit, "global edit"),
+            (policy.allow_partial_result, self._settings.allow_partial_result, "partial result"),
         )
         for requested, allowed, label in permission_pairs:
             if requested and not allowed:
@@ -1932,6 +2124,7 @@ def correction_settings_from_runtime(resolved: object) -> CorrectionRuntimeSetti
         allow_pose_change=resolved.settings.policy.allow_pose_change,
         allow_layout_change=resolved.settings.policy.allow_layout_change,
         allow_global_edit=resolved.settings.policy.allow_global_edit,
+        allow_partial_result=resolved.settings.policy.allow_partial_result,
         preservation_mode=resolved.settings.policy.preservation_mode,
         allow_approved_placement=(resolved.settings.policy.placement_approval == "approved_scope"),
         require_same_size=resolved.settings.policy.require_same_size,

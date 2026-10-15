@@ -1,7 +1,8 @@
-# Setup placeholder that is refused at load: load_runtime_settings rejects this profile until
-# the SGLang Qwen prompt contract (editor.openai_images.qwen_prompt_contract) and its prompt
-# tokenizer (editor.openai_images.prompt_tokenizer_path) are qualified and set. The refusal is
-# asserted in tests/unit/test_noncomposable_profiles.py.
+# SGLang Diffusion Qwen-Image-2.1 Images Edit example. The prompt contract uses the SGLang
+# algorithm revision derived from SGLang v0.5.21 source (docs/note/N079-vast-gpu-host.md): the
+# same raw template and RoPE accounting as WeeLLM, but condition images are sized from the
+# requested output area, so condition_resolution is null. The capability evidence below is a
+# placeholder: composition fails closed until a live qualification writes real evidence.
 schema_version: "0.5"
 profile: external_sglang_qwen_image_2_1_example
 verification:
@@ -66,8 +67,8 @@ vision:
   thinking: false
   thinking_budget_tokens: null
   structured_output: json_schema
-  context_size: 16384
-  max_output_tokens: 4096
+  context_size: 28672
+  max_output_tokens: 8192
   sampling_temperature: 0.0
   sampling_top_p: 0.95
   sampling_top_k: 40
@@ -157,6 +158,7 @@ segmentation:
   resource_residency: unload_when_idle
   idle_grace_seconds: 0
   allow_warm_pool: false
+  warm_pool: null
   gpu_sharing:
     mode: host_lease
     lease_directory: ./.tmp/gpu-leases
@@ -187,9 +189,10 @@ segmentation:
 editor:
   gemini: null
   local: null
-  # External OpenAI-compatible Images Edit endpoint (R2 WP7): SGLang Diffusion on a
-  # pinned `main` commit at or after f9c2791460b3 (pre-release; v0.5.20 lacks
-  # Qwen-Image-2.1) serving Qwen-Image-2.1. See docs/note/N030. Its `mask` field is a
+  # External OpenAI-compatible Images Edit endpoint (R2 WP7): SGLang Diffusion 0.5.21 (the
+  # release the Vast kit installs; `main` commit f9c2791460b3 has the identical Qwen-Image-2.1
+  # prompt, sizing and position code, v0.5.20 lacks Qwen-Image-2.1) serving Qwen-Image-2.1.
+  # See docs/note/N030 and N079. Its `mask` field is a
   # no-op, so mask_encoding is none. Qwen-Image-2.1 also requires height and width
   # divisible by 32, which source_size_multiple preflights below.
   openai_images:
@@ -212,9 +215,9 @@ editor:
     model_license_acknowledgement: null
     provider_id: self-hosted-sglang-diffusion
     runtime_id: sglang-diffusion
-    # Example placeholder. When evidence is bound, use the full 40-character commit the
-    # server was built from (main:<40-hex commit>); a short prefix is not an identity.
-    runtime_revision: main:f9c2791460b3
+    # The released SGLang version whose source defines the prompt contract below; any other
+    # runtime label is refused for this algorithm revision.
+    runtime_revision: sglang:0.5.21
     mask_encoding: none
     # Per-request extension fields sent only when evidence proves them (N030 B.1).
     extension_fields: [seed]
@@ -223,10 +226,16 @@ editor:
     # "Picture N" wording; it is provisional until the A5 live A/B decides it.
     prompt_projection: qwen_image_indexed_v1
     reference_tag_style: picture_n
-    # Setup placeholder: SGLang's exact prompt/position algorithm has not been
-    # qualified against the pinned WeeLLM algorithm. This profile is intentionally
-    # noncomposable until an approved runtime-specific contract is implemented.
-    qwen_prompt_contract: null
+    # The processor identity is the same approved Qwen-Image-2.1 snapshot the server loads;
+    # condition_resolution is null because SGLang sizes conditions from the output area.
+    qwen_prompt_contract:
+      processor_repository: Qwen/Qwen-Image-2.1
+      processor_revision: b3179ad355be050328e483a9dfdd9e60cd62adfa
+      processor_manifest_sha256: c6abd8954c582b2ac3bbb893c71dc37fbd8d9686dc5eed675d14ffe6b763e949
+      processor_files_sha256: 9f2ca3b54d21b3f0dc117be2d26bddd37661e98bb2c355d916b014f0537780ea
+      algorithm_revision: qwen21-raw-template-rope-sglang-v1
+      max_prompt_tokens: 2048
+      condition_resolution: null
     # N030: the SGLang Qwen-Image-2.1 input validation stage requires height and width
     # divisible by 32. Violating sources are refused before transport, never resized.
     source_size_multiple: 32
@@ -240,7 +249,9 @@ editor:
     max_reference_images: 0
     reference_max_pixels: null
     max_raw_reference_pixels: null
-    prompt_tokenizer_path: null
+    # The processor/ folder of the Diffusers snapshot the Vast kit downloads for SGLang; it is
+    # verified file by file against the approved processor manifest before any count.
+    prompt_tokenizer_path: ./models/external/qwen-image-2.1-diffusers/processor
     max_concurrent_requests: 2
     request_timeout_seconds: 480.0
     max_input_image_bytes: 16777216
@@ -289,12 +300,19 @@ requirement_planner:
   gemini_call_ledger_path: ./.tmp/gemini-call-ledger.sqlite3
   gemini_ledger_busy_timeout_ms: 5000
   gemini_planner_logical_call_limit: 6
+  gemini_reference_evidence_logical_call_limit: 6
+  max_attempts: 4
+  chain:
+    - member: local_vlm
+      attempts: 2
   gemini_fallback:
     enabled: false
     model: gemini-3.1-flash-lite
+    repair_attempts: 0
     transport_retries: 0
     sampling_temperature: null
     response_format_mode: provider_json_schema
+    max_output_tokens: 8192
 knowledge:
   enabled: true
   store:
@@ -414,6 +432,9 @@ knowledge:
     snapshot_path: ./data/knowledge/index/current.sqlite3
     build_timeout_seconds: 1800.0
     lexical_backend: sqlite_fts5
+    # Indexed text form (N076): canonical_json_v1 is the current whole-payload JSON; semantic_text_v2
+    # is the allowlist projection. Changing it needs an index rebuild; a mismatched index is refused.
+    text_projection: canonical_json_v1
     dense_backend: exact_cosine
     fusion_algorithm: weighted_sum_v1
     lexical_weight: 0.45
@@ -500,9 +521,10 @@ knowledge:
         - image/webp
 policy:
   allow_cloud: false
-  allow_pose_change: false
-  allow_layout_change: false
-  allow_global_edit: false
+  allow_pose_change: true
+  allow_layout_change: true
+  allow_global_edit: true
+  allow_partial_result: false
   placement_approval: review_required
   preservation_mode: semantic
   require_same_size: true
@@ -519,16 +541,44 @@ execution:
   resource_residency: unload_when_idle
   idle_grace_seconds: 0
   allow_warm_pool: false
+  warm_pool: null
+  gpu_sharing: null
   save_artifacts: true
+# R-256 (R3-COUNT-ROUTES, decisions 313, 316, 317): the count verifier route of generation
+# and correction; see configs/services/correction.example.yaml. qualify_only: no route
+# attests until the user binds a passing report (decision 316(4)), so every COUNT
+# requirement ends completed_unverified meanwhile.
+count_verification:
+  route: vlm
+  use: qualify_only
+  qualification:
+    set_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+    min_cases: 60
+    max_false_attestations: 1
+    confidence: 0.95
+  enforcement:
+    generation: qualified_route
+    editor_placed_add: qualified_route
+  relative_count:
+    method: cross_check
+    source_counter: sam
+  sam:
+    max_count: 127
+    timeout_seconds: 300.0
 correction:
   support_preview:
     envelope_dilation_px: 8
     max_envelope_fraction: 0.4
-    max_plural_candidates: 8
+    # Decision 278 / audit D5: the SAM response ceiling, not a product cap.
+    max_plural_candidates: 128
     preview_max_side: 256
     # N055 / decision 148: reviewed relation support stays off until a profile
     # explicitly selects reviewed_hull; enabling grants nothing without v4 approval.
     relation_envelope_mode: disabled
+    # R3-COUNT-SAME-TARGET: two counted removals sharing a SAM instance (this fraction
+    # of the smaller mask) refuse; provisional, not yet calibrated on live masks.
+    same_instance_min_overlap: 0.5
+    relation_envelope_fraction_ceiling: 0.4
     expected_external_sam_provenance: null
   service:
     enabled: true
@@ -583,9 +633,12 @@ correction:
     recovery_policy: pause_incomplete
   review:
     mode: policy_selectable
+    optional_check_policy: block
+    optional_violation_policy: block
   candidate_policy:
     mode: ordered
     ordered_service_ids: [sglang-qwen-image-2-1]
+    fallback_service_ids: []
   technical_verification:
     sglang-qwen-image-2-1:
       max_candidate_bytes: 33554432
@@ -610,6 +663,7 @@ correction:
       png_compress_level: null
       max_feather_pixel_passes: null
       candidate_color_metadata: null
+      restore_resample: null
       # R2 WP12-A2 decisions 30 and 35: no mask dilation and no
       # downscale; non-default values need deterministic_composite.
       mask_dilation_px: 0
@@ -617,8 +671,15 @@ correction:
   cloud_budget:
     max_planner_logical_calls: 1
     max_editor_logical_calls: 1
-    max_safe_transport_attempts: 3
     retry_ambiguous_outcomes: false
+  # Decision 301d (R-252): at most the route's maximum of plan edits per editor request;
+  # more run as the fewest balanced chained passes (see configs/dev.yaml), sized to this
+  # 900 s candidate deadline.
+  edit_batching:
+    mode: batched
+    max_edits_per_request_by_route:
+      sglang-qwen-image-2-1: 5
+    pass_timeout_seconds: 145.0
   # R3-A3 automatic reference retrieval (quote off: YAML 1.1 reads it as false).
   # off makes no knowledge call and keeps
   # every byte unchanged (PM decision pending user review: enable per deployment
@@ -659,9 +720,9 @@ placement_planning: null
 
 # R3 GEN-CONFIG: the generator registry replaces the root generation block (N078 3.4).
 # A request names one generator id or takes default_generator; an unknown or disabled id is
-# refused and never rerouted. n.default is the images per request; n.max is this machine's
-# limit (provisional until the R-216 measurement); per-call max_n inside each client stays
-# the worker batch limit that only splits a larger n into calls. Committed profiles keep the
+# refused and never rerouted. n.default is the images per request; there is no product
+# maximum (decision 278). Per-call max_n inside each client is the worker batch limit that
+# splits a larger n into calls, queued per generators.<id>.batch (decisions 281a, 282a). Committed profiles keep the
 # pipeline and every generator off until a live qualification.
 generation_pipeline:
   enabled: false
@@ -669,7 +730,41 @@ generation_pipeline:
   default_generator: qwen-image-2.1
   n:
     default: 2
-    max: 4
+  # GEN-PIPELINE (R-165, R-219): job and stage deadlines in seconds (the stage times must fit in
+  # job_seconds; a manual selection wait is outside the job, see acceptance), the durable job store
+  # (project-contained; idempotency and byte retention TTLs), concurrent admission, and how each
+  # generator family names its reference images.
+  deadlines:
+    job_seconds: 3600
+    planning_seconds: 120
+    retrieval_seconds: 120
+    enhancement_seconds: 360
+    generation_seconds: 1800
+    verification_seconds: 900
+  store:
+    sqlite_driver: pysqlite3
+    sqlite_minimum_version: 3.51.3
+    sqlite_accepted_risk: null
+    database_path: ./data/generation/jobs.sqlite3
+    artifact_root: ./runs/generation
+    busy_timeout_ms: 5000
+    idempotency_ttl_seconds: 86400
+    retention_seconds: 604800
+    max_recovery_jobs: 1000
+    interruption_policy: fail
+    max_resumes_per_job: 2
+  admission:
+    max_concurrent_jobs: 4
+    max_queue_jobs: 16
+    max_concurrent_heavy_stages: 4
+    generator_busy_retries: 2
+    generator_busy_backoff_seconds: 5.0
+    max_prompt_characters: 8192
+    default_allow_cloud: false
+  roster_style:
+    flux2: image_n
+    qwen_image: qwen_angle
+    gemini: image_n
   generators:
     qwen-image-2.1:
       kind: openai_images
@@ -728,6 +823,23 @@ generation_pipeline:
           max_reference_bytes: 16777216
           max_reference_pixels: 16777216
           max_total_pixels: 167772160
+      # Decisions 281a, 282a: client.request.max_n is the per-call batch and the rest of n is
+      # queued, parallel_calls calls in flight (at most client.max_concurrent_requests).
+      # Provisional until scripts/generation_batch_measure.py records a measurement: then
+      # status measured, its measurement_sha256, the record's measured_binding_sha256 and
+      # seconds_per_call (only a measured time may refuse a request as
+      # generation_deadline_infeasible).
+      batch:
+        status: provisional
+        measurement_sha256: null
+        measured_binding_sha256: null
+        parallel_calls: 1
+        seconds_per_call: null
+      # R-245: the generator's own tokenizer measures the prompt budget (no byte estimate).
+      prompt_budget:
+        rule: qwen_image21_raw
+        tokenizer_path: ./models/editors/qwen-image-2.1/official/processor
+        tokenizer_manifest_sha256: c6abd8954c582b2ac3bbb893c71dc37fbd8d9686dc5eed675d14ffe6b763e949
   retrieval:
     mode: "off"
     max_keywords: 4
@@ -736,7 +848,22 @@ generation_pipeline:
     keyword_source: original
     enhanced_keyword_budget_calls: 0
     pre_check: "off"
+    max_keyword_characters: 128
+    keyword_scripts:
+      [latin, han, cyrillic, greek, arabic, hebrew, devanagari, bengali, tamil, thai,
+      malayalam, telugu, gujarati, kannada, georgian, ethiopic, khmer, sinhala, lao, myanmar,
+      armenian, gurmukhi]
     knowledge: null
+    # R3-REF-VERIFY (R-250): the configured VLM checks each retrieved reference against the
+    # original request and drops a conflicting or off-concept one (not a cap); a check that
+    # cannot complete sends no reference and caps the job. Applies while retrieval is auto.
+    reference_verification:
+      mode: "on"  # on | off (quote both)
+      vlm_stage: verification  # verification | audit: the VLM stage connection used
+      timeout_seconds: 120  # counted with the stage deadlines against job_seconds
+      max_references_per_call: 2  # n * image_max_tokens + stage output must fit one slot
+      max_image_pixels: 16777216  # per reference; above it the check is unavailable
+      max_image_bytes: 16777216  # per reference; at most vision.max_image_bytes
   enhancement:
     mode: "off"  # off | caller_supplied | vlm | caller_or_vlm (R-188, R-231); quote off
     verify_caller_supplied: false  # one ledger call on a caller prompt; needs caller_supplied or caller_or_vlm
@@ -746,6 +873,15 @@ generation_pipeline:
       qwen_image: PROMPT_ENHANCER_GEN_QWEN_IMAGE_V01
       gemini: PROMPT_ENHANCER_GEN_GEMINI_V01
     max_reference_images: 4  # references the enhancer role sees; must fit the role's per-slot context
+  # GEN-SELECT-ACCEPT (R-221, R-222): candidate selection and acceptance. The DINO identity
+  # metric is report-only and never changes a verdict; dino: null records not_configured.
+  acceptance:
+    identity_metric: report  # off | report (gate is refused until a calibrated threshold exists)
+    selection: automatic  # automatic | manual (manual: deadline_default after the wait)
+    selection_deadline_seconds: 3600  # manual waits this long, then the top-ranked candidate is taken
+    dino: null  # null, or the DINO client block (see configs/dev.yaml for its fields)
+    max_identity_references_per_call: 4
+    max_identity_extra_calls: 1
 
 retrieval:
   backend: local_semantic_index
@@ -799,5 +935,13 @@ vlm:
     calls_per_request: 1
     verification_calls_per_request: 1
     call_timeout_seconds: 30.0
-    timeout_seconds: 60.0
-    max_output_tokens: 2048
+    # Static budget: managed startup (vision.startup_timeout_seconds, GPU wait included) +
+    # (calls + verification calls) * call_timeout_seconds + deadline_margin_seconds, and it plus
+    # requirement_planner.cleanup_timeout_seconds must fit generation_pipeline.deadlines.
+    # enhancement_seconds. 180 + 2 * 30 + 30 = 270 <= 300; 300 + 25 <= the stage deadline.
+    timeout_seconds: 300.0
+    deadline_margin_seconds: 30.0
+    max_output_tokens: 8192
+gemini:
+  approved_models:
+    - gemini-3.1-flash-lite

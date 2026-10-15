@@ -219,10 +219,14 @@ class AsyncImageGenerationClient:
         *,
         generator_id: str | None = None,
         managed_clients: Any = None,
+        with_enhancer: bool = True,
     ) -> AsyncImageGenerationClient:
         """Build the client of one registered generator (the profile default when unnamed).
 
         An unknown or disabled id is refused and never rerouted to another generator.
+        ``with_enhancer`` False builds the plain transport the generation pipeline uses: it
+        enhances the prompt itself, once per job, so a second embedded enhancer would
+        enhance twice (and the embedded one refuses a generation-pipeline enhancer).
         """
 
         from .config import (
@@ -230,6 +234,7 @@ class AsyncImageGenerationClient:
             outbound_ca_forbidden_secret_root,
             project_service_secret_loader,
         )
+        from .generation_registry import GeneratorSettings
         from .qwen_client import ProjectSecretCredentialProvider
 
         if (
@@ -238,6 +243,9 @@ class AsyncImageGenerationClient:
         ):
             raise GenerationError("generation_not_configured", 503)
         _, generator = resolved.settings.generation_pipeline.select_generator(generator_id)
+        if not isinstance(generator, GeneratorSettings):
+            # A cloud Gemini generator has its own client (``gemini_generator``).
+            raise GenerationError("generator_kind_mismatch", 400)
         settings = generator.client
         assert settings is not None  # An enabled generator always defines its client.
         loader = project_service_secret_loader(resolved)
@@ -252,7 +260,7 @@ class AsyncImageGenerationClient:
             forbidden_secret_root=outbound_ca_forbidden_secret_root(resolved),
         )
         client = cls(settings, resolved.project_paths.root, credential, ca_bundle=ca)
-        if resolved.settings.vlm is not None:
+        if with_enhancer and resolved.settings.vlm is not None:
             from .prompt_enhancement import PromptEnhancer
 
             client._enhancer = PromptEnhancer.from_resolved(
@@ -298,8 +306,13 @@ class AsyncImageGenerationClient:
         original_ledger: Any = None,
         generator_prompt_budget: Any = None,
         original_prompt_format: PromptFormat = PromptFormat.NATURAL_LANGUAGE,
+        escalation_job_id: str | None = None,
         **fields: Any,
     ) -> dict[str, Any]:
+        """``escalation_job_id`` is the generation job's id, shared by every escalating role.
+
+        An enhancer with Claude escalation (decision 236) refuses a call without it.
+        """
         self._validate_before_admission(prompt, enhanced_prompt, fields)
         deadline = asyncio.get_running_loop().time() + self._settings.request_timeout_seconds
         async with self._condition:
@@ -317,6 +330,7 @@ class AsyncImageGenerationClient:
                     original_ledger=original_ledger,
                     generator_prompt_budget=generator_prompt_budget,
                     original_prompt_format=original_prompt_format,
+                    escalation_job_id=escalation_job_id,
                     deadline=deadline,
                     **fields,
                 )
@@ -335,6 +349,7 @@ class AsyncImageGenerationClient:
         original_ledger: Any = None,
         generator_prompt_budget: Any = None,
         original_prompt_format: PromptFormat = PromptFormat.NATURAL_LANGUAGE,
+        escalation_job_id: str | None = None,
         deadline: float,
         **fields: Any,
     ) -> dict[str, Any]:
@@ -351,6 +366,7 @@ class AsyncImageGenerationClient:
                 generator_limit=self._settings.request.max_prompt_tokens,
                 request_id=uuid4().hex,
                 original_format=original_prompt_format,
+                escalation_job_id=escalation_job_id,
             )
             enhanced_prompt = enhancement.enhanced_prompt
             enhancement_lineage = enhancement.lineage

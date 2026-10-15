@@ -56,6 +56,7 @@ from image_correction.evaluation_replay import (
     canonical_plan_sha256,
     import_reviewed_plan_replay,
 )
+from image_correction.result_gate import apply_result_gate
 from image_correction.technical_verifier import (
     TechnicalCheck,
     TechnicalCheckId,
@@ -817,3 +818,100 @@ def test_route_geometry_bounds_reject_invalid_or_contradictory_values(
         )
     with pytest.raises(TypeError):
         route_capability_preflight(values)  # type: ignore[arg-type]
+
+
+def _structure_report(source_count: int, candidate_count: int) -> VerificationReport:
+    from test_global_structure import comparison
+
+    report = visual_report()
+    evidence = comparison(
+        objects=[
+            {
+                "object_id": "person-1",
+                "description": "Protected person",
+                "source_count": source_count,
+                "candidate_count": candidate_count,
+            }
+        ]
+    )
+    return report.model_copy(
+        update={"payload": report.payload.model_copy(update={"structural_comparison": evidence})}
+    )
+
+
+def _whole_verification(
+    report: VerificationReport, *, global_region: bool, gate_inputs: list | None = None
+):
+    first = CorrectionPipeline(
+        editor=lambda _request, _instruction: editor_result(),
+        technical_verifier=lambda _request, _result: technical_report(),
+        visual_verifier=lambda _request, _result, _technical: visual_report(),
+        capability_preflight=lambda _request: (),
+        preservation=NATIVE_ONLY_PRESERVATION,
+    ).run(pipeline_input())
+    assert first.status is PipelineStatus.PASSED_AUTOMATED_CHECKS
+    request = edit_request()
+    if global_region:
+        request = request.model_copy(
+            update={
+                "regions": (
+                    request.regions[0].model_copy(
+                        update={"support_kind": RegionSupportKind.GLOBAL}
+                    ),
+                )
+            }
+        )
+    work = pipeline_input(request=request)
+
+    def gate(gate_input):
+        if gate_inputs is not None:
+            gate_inputs.append(gate_input)
+        return apply_result_gate(gate_input)
+
+    pipeline = CorrectionPipeline(
+        editor=lambda _request, _instruction: editor_result(),
+        technical_verifier=lambda _request, _result: technical_report(),
+        visual_verifier=lambda _request, _result, _technical, **_kwargs: report,
+        capability_preflight=lambda _request: (),
+        preservation=NATIVE_ONLY_PRESERVATION,
+        result_gate=gate,
+    )
+    return pipeline.verify_multipass_whole(work, first, ())
+
+
+@pytest.mark.parametrize("global_region", [False, True])
+def test_multipass_whole_never_ignores_a_reported_structure_change(global_region: bool) -> None:
+    """A structural comparison that reports a change blocks the whole-request pass."""
+
+    changed = _whole_verification(_structure_report(2, 1), global_region=global_region)
+    assert changed.status is not PipelineStatus.PASSED_AUTOMATED_CHECKS
+    assert changed.final_decision is not None
+    assert "global_structure_object_lost" in changed.final_decision.reason_codes
+    unchanged = _whole_verification(_structure_report(1, 1), global_region=global_region)
+    assert unchanged.status is PipelineStatus.PASSED_AUTOMATED_CHECKS
+
+
+@pytest.mark.parametrize("global_region", [False, True])
+def test_multipass_whole_gate_requires_structure_when_the_verifier_was_asked(
+    global_region: bool,
+) -> None:
+    gate_inputs: list = []
+    result = _whole_verification(
+        visual_report(), global_region=global_region, gate_inputs=gate_inputs
+    )
+    assert [item.require_global_structure for item in gate_inputs] == [global_region]
+    # No comparison for a global region is unverified, never an automatic pass.
+    assert (result.status is PipelineStatus.PASSED_AUTOMATED_CHECKS) is not global_region
+
+
+def test_whole_request_structure_requirement_follows_the_verification_scope() -> None:
+    from image_correction.correction_pipeline import _requires_global_structure
+
+    visible = edit_request()
+    glob = visible.regions[0].model_copy(update={"support_kind": RegionSupportKind.GLOBAL})
+    # No whole-request regions: the request regions are the scope.
+    assert not _requires_global_structure(visible, None)
+    assert _requires_global_structure(visible.model_copy(update={"regions": (glob,)}), None)
+    # Whole-request regions replace the request regions, exactly as the verifier receives them.
+    assert _requires_global_structure(visible, (glob,))
+    assert not _requires_global_structure(visible.model_copy(update={"regions": (glob,)}), ())

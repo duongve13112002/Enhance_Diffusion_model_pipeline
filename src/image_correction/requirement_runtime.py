@@ -26,12 +26,17 @@ from image_correction.auto_reference_client import (
     AutoReferenceKnowledgeClient,
     knowledge_bearer_authorization,
 )
+from image_correction.auto_reference_negation_judge import qwen_negation_judge
 from image_correction.auto_reference_stage import AutoReferenceStage
 from image_correction.auto_reference_synthesis import qwen_placement_transport
 from image_correction.claude_audit import ClaudeAuditService
 from image_correction.claude_call_ledger import ClaudeCallLedger
 from image_correction.claude_client import ClaudeClientFactory
-from image_correction.claude_requirement_provider import ClaudeRequirementPlannerProvider
+from image_correction.claude_escalation import ClaudeEscalationController
+from image_correction.claude_requirement_provider import (
+    ClaudePlannerEscalation,
+    ClaudeRequirementPlannerProvider,
+)
 from image_correction.claude_runtime import claude_stage_client_from_settings
 from image_correction.config import (
     PlacementPlanningSettings,
@@ -40,15 +45,15 @@ from image_correction.config import (
     ResolvedRuntimeSettings,
     project_service_secret_loader,
 )
+from image_correction.contracts import require_supported_cloud_logical_calls
 from image_correction.correction_gate import CorrectionGateInvocation, RequirementAuditCoordinator
-from image_correction.gemini_call_ledger import (
-    GEMINI_IMAGE_EDIT_CALL_LIMIT,
-    GeminiCallLedger,
-)
+from image_correction.count_removal import CountRemovalLimits
+from image_correction.gemini_call_ledger import GeminiCallLedger
 from image_correction.gemini_flash_lite_planner import (
     GeminiClientFactory,
     GeminiFlashLitePlannerProvider,
     GeminiFlashLitePlannerSettings,
+    GeminiPlannerPosition,
 )
 from image_correction.gemini_requirement_provider import GeminiLedgerPlannerProvider
 from image_correction.observation_audit import (
@@ -164,9 +169,8 @@ def gemini_call_ledger_from_runtime(resolved: ResolvedRuntimeSettings) -> Gemini
     if planner is None:
         raise ValueError("requirement planning is not configured")
     gemini = resolved.settings.editor.gemini
-    image_edit_limit = (
-        gemini.max_calls_per_run if gemini is not None else GEMINI_IMAGE_EDIT_CALL_LIMIT
-    )
+    # Without a configured Gemini editor the image-edit role has no limit and is refused.
+    image_edit_limit = gemini.max_calls_per_run if gemini is not None else None
     return GeminiCallLedger(
         resolved.project_paths.root,
         planner.gemini_call_ledger_path,
@@ -209,6 +213,12 @@ def requirement_audit_runtime_from_settings(
         raise ValueError("requirement planning is not configured")
     if not planner_settings.enabled:
         raise ValueError("requirement planning is disabled")
+    # Decision 322: the planner fallback executes one reserved logical call, so a larger
+    # configured count is refused before any effect (one-shot runs skip the correction service).
+    if settings.correction is not None:
+        require_supported_cloud_logical_calls(
+            "fallback planner", settings.correction.cloud_budget.max_planner_logical_calls
+        )
     resolved = role_settings(resolved, "planner")
     settings = resolved.settings
     vision = settings.require_vision()
@@ -264,11 +274,15 @@ def requirement_audit_runtime_from_settings(
     )
     ledger = gemini_call_ledger_from_runtime(resolved)
     fallback: PlannerProvider | None = None
-    if planner_settings.gemini_fallback.enabled:
+    chain = planner_settings.chain_kinds
+    gemini_position: GeminiPlannerPosition = "primary" if chain[0] == "gemini" else "fallback"
+    gemini_provider: PlannerProvider | None = None
+    if "gemini" in chain:
         gemini_settings = settings.editor.gemini
         if gemini_settings is None:
             raise ValueError("Gemini fallback requires configured editor credentials")
-        fallback = GeminiLedgerPlannerProvider(
+        gemini_provider = GeminiLedgerPlannerProvider(
+            position=gemini_position,
             provider=GeminiFlashLitePlannerProvider(
                 GeminiFlashLitePlannerSettings(
                     model_id=planner_settings.gemini_fallback.model,
@@ -277,23 +291,32 @@ def requirement_audit_runtime_from_settings(
                     max_response_bytes=planner_settings.max_response_bytes,
                     sampling_temperature=planner_settings.gemini_fallback.sampling_temperature,
                     response_format_mode=planner_settings.gemini_fallback.response_format_mode,
+                    max_output_tokens=planner_settings.gemini_fallback.max_output_tokens,
                 ),
                 secret_loader or SecretLoader(resolved.project_paths),
                 _gemini_descriptor(planner_settings.gemini_fallback.model),
+                position=gemini_position,
                 client_factory=gemini_client_factory,
             ),
             call_ledger=ledger,
-            max_safe_transport_attempts=(
-                settings.correction.cloud_budget.max_safe_transport_attempts
-                if settings.correction is not None
-                else 1
-            ),
+            max_safe_transport_attempts=1 + planner_settings.gemini_fallback.transport_retries,
         )
     claude_settings = getattr(settings, "claude", None)
     claude_ledger = None
     claude_client = None
     primary: PlannerProvider = qwen
-    fallback_enabled = planner_settings.gemini_fallback.enabled
+    planner_escalation: ClaudePlannerEscalation | None = None
+    # The chain is the only order source; the profile validator keeps it equal to the
+    # Claude switches, so the branches below only build what the chain names.
+    if chain[0] == "gemini":
+        assert gemini_provider is not None
+        primary = gemini_provider
+        primary_repair_attempts = planner_settings.gemini_fallback.repair_attempts
+        fallback = qwen if "local_vlm" in chain else None
+    else:
+        primary_repair_attempts = 0
+        fallback = gemini_provider
+    fallback_enabled = fallback is not None
     if claude_settings is not None and claude_settings.enabled:
         claude_ledger = ClaudeCallLedger(resolved.project_paths, claude_settings.ledger)
         claude_client = claude_stage_client_from_settings(
@@ -304,11 +327,19 @@ def requirement_audit_runtime_from_settings(
         )
         if claude_settings.roles.planner_primary.enabled:
             primary = ClaudeRequirementPlannerProvider(claude_client)
+            primary_repair_attempts = claude_settings.roles.planner_primary.repair_attempts
         elif claude_settings.roles.planner_fallback.enabled:
             fallback = ClaudeRequirementPlannerProvider(claude_client)
             fallback_enabled = True
+        if claude_settings.escalation.allows("planner"):
+            # Decision 236; the profile validator already refused any other fallback.
+            planner_escalation = ClaudePlannerEscalation(
+                ClaudeEscalationController(
+                    claude_client, claude_ledger, allow_cloud=settings.policy.allow_cloud
+                )
+            )
     planner = RequirementPlannerService(
-        qwen=primary,
+        primary=primary,
         fallback=fallback,
         fallback_enabled=fallback_enabled,
         max_concurrency=planner_settings.max_concurrent_requests,
@@ -320,7 +351,13 @@ def requirement_audit_runtime_from_settings(
         max_atomic_excerpt_units=planner_settings.max_atomic_excerpt_units,
         min_blocking_uncovered_run_units=planner_settings.min_blocking_uncovered_run_units,
         max_uncovered_unit_fraction=planner_settings.max_uncovered_unit_fraction,
+        escalation=planner_escalation,
+        primary_repair_attempts=primary_repair_attempts,
+        # Protocol-bound floor: without a local member the value is never read.
+        local_attempts=max(1, planner_settings.local_attempts),
+        max_attempts=planner_settings.max_attempts,
     )
+    editor_placed = _editor_placed_enabled(resolved)
     auditor: QwenAuditService | ClaudeAuditService = QwenAuditService(
         paths=resolved.project_paths,
         renderer=VlmPromptRenderer(resolved.project_paths.root),
@@ -328,13 +365,21 @@ def requirement_audit_runtime_from_settings(
         protocol=planner_settings.audit_protocol,
         # R3 S8: without a semantic guard no proposal can ever be attested, so the
         # placement call is not spent; the stop keeps ``placement_not_configured``.
+        # Editor-placed ADD (289a) sends no boxes, so no placement call is made.
         placement=(
             None
-            if settings.placement_semantic_guard is None
+            if settings.placement_semantic_guard is None or editor_placed
             else placement_limits_from_settings(
-                settings.placement_planning, settings.placement_semantic_guard
+                settings.placement_planning,
+                settings.placement_semantic_guard,
+                ordinal_requests=_ordinal_requests_enabled(resolved),
+                count_reading=_count_reading_enabled(resolved),
+                max_context_bytes=_placement_context_bytes(resolved),
+                planning_budget_seconds=_placement_budget_seconds(resolved),
             )
         ),
+        editor_placed=editor_placed,
+        count_removal=_count_removal_limits(resolved),
     )
     if (
         claude_client is not None
@@ -394,7 +439,8 @@ def auto_reference_stage_from_settings(
     one retrieval, and the audit judge leases the same Qwen client factory as the
     auditor (Qwen first; there is no other judge). Absent-object ADD synthesis
     (decision 162b) reuses the configured placement planning limits, prompt
-    renderer and Qwen client; with it off, no placement path is composed.
+    renderer and Qwen client; with it off, no placement path is composed. Negation
+    judgement mode ``vlm`` composes the option-4 judge on the same audit-stage client.
     """
 
     correction = resolved.settings.correction
@@ -436,6 +482,12 @@ def auto_reference_stage_from_settings(
         planner_settings=planner_settings,
         client_factory=client_factory or configured_client,
         judge=qwen_inline_judge(client_context, stage="audit"),
+        # Option 4: the negation judge leases the same audit-stage client.
+        negation_judge=(
+            qwen_negation_judge(client_context)
+            if references.negation_judgement.mode == "vlm"
+            else None
+        ),
         project_root=resolved.project_paths.root,
         max_source_bytes=resolved.settings.require_vision().max_image_bytes,
         placement_limits=placement_limits,
@@ -449,26 +501,95 @@ def auto_reference_stage_from_settings(
     )
 
 
+def _ordinal_requests_enabled(resolved: ResolvedRuntimeSettings) -> bool:
+    """Whether the enabled automatic ADD profile reads ordinal requests ("a second mug")."""
+
+    correction = resolved.settings.correction
+    automatic = None if correction is None else correction.review.automatic_add
+    return automatic is not None and automatic.enabled and automatic.ordinal_requests
+
+
+def _count_removal_limits(resolved: ResolvedRuntimeSettings) -> CountRemovalLimits | None:
+    """The F2 selection limits of an enabled automatic count removal (decision 295)."""
+
+    correction = resolved.settings.correction
+    count = None if correction is None else correction.review.automatic_count_removal
+    if count is None or not count.enabled:
+        return None
+    return CountRemovalLimits(
+        request_timeout_seconds=count.request_timeout_seconds,
+        max_schema_repairs=count.max_schema_repairs,
+    )
+
+
+def _editor_placed_enabled(resolved: ResolvedRuntimeSettings) -> bool:
+    """Whether the enabled automatic ADD profile lets the editor place objects (289a)."""
+
+    correction = resolved.settings.correction
+    return correction is not None and correction.editor_placed_mode
+
+
+def _count_reading_enabled(resolved: ResolvedRuntimeSettings) -> bool:
+    """Whether the enabled automatic ADD profile reads counts in any language (282d)."""
+
+    correction = resolved.settings.correction
+    automatic = None if correction is None else correction.review.automatic_add
+    return automatic is not None and automatic.enabled and automatic.count_reading == "vlm_reading"
+
+
+def _placement_context_bytes(resolved: ResolvedRuntimeSettings) -> int | None:
+    """The D6 context byte bound of the enabled count-reading automatic ADD profile."""
+
+    if not _count_reading_enabled(resolved):
+        return None
+    correction = resolved.settings.correction
+    assert correction is not None and correction.review.automatic_add is not None
+    return correction.review.automatic_add.max_placement_context_bytes
+
+
+def _placement_budget_seconds(resolved: ResolvedRuntimeSettings) -> float | None:
+    """Q4: the planning stage timeout that bounds the placement calls of a count reading."""
+
+    if not _count_reading_enabled(resolved):
+        return None
+    correction = resolved.settings.correction
+    assert correction is not None
+    return correction.service.planning_timeout_seconds
+
+
 def placement_limits_from_settings(
     settings: PlacementPlanningSettings | None,
     semantic_guard: PlacementSemanticGuardSettings | None = None,
+    *,
+    ordinal_requests: bool = False,
+    count_reading: bool = False,
+    max_context_bytes: int | None = None,
+    planning_budget_seconds: float | None = None,
 ) -> PlacementLimits | None:
     """Map validated placement settings; absent or disabled keeps added objects in review.
 
     The runtime composition always passes the configured ``placement_semantic_guard``;
-    omitting it equals a profile without that section (no extra veto).
+    omitting it equals a profile without that section (no extra veto). ``ordinal_requests``
+    is the automatic ADD planner's switch (``automatic_add.ordinal_requests``) only, and so
+    is ``count_reading`` (``automatic_add.count_reading: vlm_reading``) with its D6
+    ``max_context_bytes`` (``automatic_add.max_placement_context_bytes``) and its Q4
+    ``planning_budget_seconds`` (``correction.service.planning_timeout_seconds``).
     """
 
     if settings is None or not settings.enabled:
         return None
     return PlacementLimits(
         semantic_vetoes=semantic_vetoes_from_settings(semantic_guard),
+        ordinal_requests=ordinal_requests,
+        count_reading=count_reading,
+        max_context_bytes=max_context_bytes,
+        planning_budget_seconds=planning_budget_seconds,
         max_placements_per_audit=settings.max_placements_per_audit,
-        max_added_instances=settings.max_added_instances,
         min_box_area_fraction=settings.min_box_area_fraction,
         max_box_area_fraction=settings.max_box_area_fraction,
         max_occlusion_fraction=settings.max_occlusion_fraction,
         min_host_contact_fraction=settings.min_host_contact_fraction,
+        host_match_min_iou=settings.host_match_min_iou,
         max_adjacency_gap_fraction=settings.max_adjacency_gap_fraction,
         max_instance_scale_ratio=settings.max_instance_scale_ratio,
         max_schema_repairs=settings.max_schema_repairs,

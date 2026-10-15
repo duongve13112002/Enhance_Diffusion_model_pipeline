@@ -13,6 +13,7 @@ can be accepted only with a separate human count of the displayed final image. A
 from __future__ import annotations
 
 import base64
+import functools
 import hashlib
 import html
 import json
@@ -50,10 +51,12 @@ from image_correction.contracts import (
 )
 from image_correction.immutables import deep_thaw
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded, validate_json_bounded
+from image_correction.language_tables import language_data_bindings
 from image_correction.observation_audit import (
     EMPTY_SEMANTIC_VETOES,
     MAX_ADDED_INSTANCES,
     MAX_EXISTING_INSTANCES,
+    MAX_PLACEMENT_CALLS,
     PLACEMENT_COORDINATE_SCALE,
     PLACEMENT_REVISION,
     EditProposal,
@@ -166,11 +169,24 @@ class PendingPlacementEvidence(_PlacementData):
     edits: Annotated[tuple[PlacementEdit, ...], Field(min_length=1, max_length=64)]
     reply_payload: dict[str, JsonValue]
     candidate_plan_payload: dict[str, JsonValue]
+    # Decisions 282b and D4: replies of the second and later placement calls of a
+    # count-reading plan (kinds batched per call, chunks), in call order. Omitted while
+    # empty, so single-call evidence keeps its exact bytes; only automatic placement reads
+    # them, the human F4 path refuses them.
+    additional_reply_payloads: Annotated[
+        tuple[dict[str, JsonValue], ...], Field(max_length=MAX_PLACEMENT_CALLS - 1)
+    ] = Field(default=(), exclude_if=lambda value: not value)
+
+    @property
+    def reply_payloads(self) -> tuple[dict[str, JsonValue], ...]:
+        """Every original placement reply, in group order."""
+        return (self.reply_payload, *self.additional_reply_payloads)
 
     @classmethod
     def from_execution(cls, evidence: PlacementProposalEvidence) -> PendingPlacementEvidence:
-        if len(evidence.placement_reply_payloads) != 1:
-            raise ValueError("a placement proposal requires exactly one original reply")
+        replies = evidence.placement_reply_payloads
+        if not 1 <= len(replies) <= MAX_PLACEMENT_CALLS:
+            raise ValueError("a placement proposal requires one original reply per call")
         return cls(
             observations=tuple(
                 PlacementObservation(
@@ -190,8 +206,9 @@ class PendingPlacementEvidence(_PlacementData):
                 )
                 for index, item in sorted(evidence.proposals.items())
             ),
-            reply_payload=deep_thaw(evidence.placement_reply_payloads[0]),
+            reply_payload=deep_thaw(replies[0]),
             candidate_plan_payload=deep_thaw(evidence.candidate_plan_payload),
+            additional_reply_payloads=tuple(deep_thaw(item) for item in replies[1:]),
         )
 
 
@@ -337,6 +354,10 @@ def revalidate_proposal(proposal: PlacementProposal) -> PlacementPlanData:
     """Reconstruct groups and run original C2 parsing, geometry and finalization."""
     evidence = proposal.evidence
     ledger = proposal.ledger
+    if evidence.additional_reply_payloads:
+        # Human F4 reviews one call of one object kind; multi-call evidence is automatic
+        # only (282b, D4).
+        raise ValueError("placement proposal carries more than one call")
     if len(evidence.observations) != len(ledger.requirements):
         raise ValueError("placement observation coverage changed")
     indices = tuple(item.index for item in evidence.edits)
@@ -452,18 +473,32 @@ def proposal_sha256(proposal: PlacementProposal) -> str:
     return hashlib.sha256(_PROPOSAL_DOMAIN + encode_proposal(proposal)).hexdigest()
 
 
-def placement_implementation_sha256() -> str:
-    """Bind the whole installed project package; changed code requires a new proposal.
+@functools.cache
+def _placement_package_entries() -> dict[str, str]:
+    """Hash every source file of the installed package once per process.
 
-    The source package is the artifact-bound scope, independent of deployment paths.
-    No historical proposal or qualification is rebound when this digest changes.
+    The loaded code is fixed at import, and every dispatch re-reads it otherwise (a full
+    package hash per call made one pipeline run take minutes).
     """
     package = Path(__file__).resolve().parent
-    entries = {
+    return {
         path.relative_to(package).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
         for path in sorted(package.rglob("*.py"))
     }
-    return hashlib.sha256(canonical_data(entries)).hexdigest()
+
+
+def placement_implementation_sha256() -> str:
+    """Bind the whole installed project package; changed code requires a new proposal.
+
+    The source package is the artifact-bound scope, independent of deployment paths. The
+    verified language table digests are bound too, because the readers behind the planner
+    guards change behaviour with them; this needs the language data root and is read per
+    call (the table digests are cached by ``language_tables``, so a new root takes effect).
+    No historical proposal or qualification is rebound when this digest changes.
+    """
+    entries = _placement_package_entries()
+    bindings = language_data_bindings(Path(name).name for name in entries)
+    return hashlib.sha256(canonical_data({**entries, **bindings})).hexdigest()
 
 
 def validate_placement_child_lineage(
@@ -1729,14 +1764,37 @@ def published_placement_proposal(
     return proposal, digest
 
 
+def stored_plan_has_uncounted_removal(plan: Any) -> bool:
+    """Whether a stored plan removes a counted subset its own COUNT item does not verify.
+
+    Decision 295 F2: a T2 removal ("remove one of the cups") names how many go, never the
+    total that must remain, so it needs the final count unless F4 attests its typed M - k
+    reading (decision 302c); a T1 removal names a COUNT requirement F1 verifies. Raises on
+    structural doubt.
+    """
+
+    counted = {item["id"] for item in plan["regions"] if item.get("selection") == "count"}
+    if not counted:
+        return False
+    requirements = {item["id"]: item["kind"] for item in plan["requirements"]}
+    return any(
+        counted.intersection(edit["region_ids"])
+        and not any(requirements[item] == "count" for item in edit["requirement_ids"])
+        for edit in plan["edits"]
+    )
+
+
 def authorization_requires_final_count(payload: bytes) -> bool:
     """Whether a candidate of stored authorization bytes needs the final count.
 
     R3 invariant I1 (decision 148): the same shared predicate the support and registry
     gates use. Any plan that introduces content (a declared ADD, or an edit touching an
     entity SOURCE does not show) or that the gates would forbid needs the human final
-    count before ACCEPT. Read-only and fail-closed: unreadable bytes, duplicate keys,
-    an empty edit list or any structural doubt answer ``True``.
+    count before ACCEPT. Decision 295 F2: so does a T2 counted removal
+    (``stored_plan_has_uncounted_removal``); only F4's typed M - k reading (decision 302c)
+    attests it automatically. Read-only
+    and fail-closed: unreadable bytes, duplicate keys, an empty edit list or any
+    structural doubt answer ``True``.
     """
 
     def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -1751,10 +1809,10 @@ def authorization_requires_final_count(payload: bytes) -> bool:
         raw = loads_bounded(payload, object_pairs_hook=unique, max_depth=MAX_STORED_JSON_DEPTH)
         plan = raw["support_request"]["reviewed_plan"]["plan"]
         facts = payload_edit_facts(plan)
-        if not facts:
+        if not facts or stored_plan_has_uncounted_removal(plan):
             return True
         return plan_content(facts) != "ordinary"
-    except (KeyError, TypeError, ValueError, RecursionError):
+    except (KeyError, TypeError, ValueError, RecursionError, AttributeError):
         return True
 
 

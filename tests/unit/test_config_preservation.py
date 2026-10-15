@@ -24,26 +24,34 @@ from image_correction.deterministic_composite import (
 
 ROOT = Path(__file__).resolve().parents[2]
 # R-024/R-172 (decision 203a): Qwen and FLUX.2 Klein routes are native_only and SDXL keeps
-# the composite, so dev mixes both. tests/unit/test_native_only_routes.py owns the full
+# the composite, so dev mixes both; H200 composites SDXL (decision 203a, FIX-282).
+# tests/unit/test_native_only_routes.py owns the full
 # strategy and drift-mode table. The SGLang Qwen example refuses validation since P3
 # (tests/support/tracked_profiles.py).
 COMPOSITE_PROFILES = {
     "configs/dev.yaml": (
-        {"flux2-klein-images-edit", "sdxl-images-edit", "qwen-image-images-edit"},
+        {
+            "flux2-klein-images-edit",
+            # Decision 299c: the mask-free global route has its own native_only entry.
+            "flux2-klein-global-images-edit",
+            "sdxl-images-edit",
+            "qwen-image-images-edit",
+        },
         {"sdxl-images-edit"},
     ),
+    "configs/linux-h200.yaml": ({"sdxl-images-edit"}, {"sdxl-images-edit"}),
 }
 NATIVE_PROFILES = (
     "configs/external-vllm-omni-flux2-klein-9b.example.yaml",
     "configs/external-vllm-omni-flux2-klein.example.yaml",
-    "configs/linux-h200.yaml",
     "configs/r1-c06-three-route-evaluation.example.yaml",
     "configs/r1-gemini-planner-e2e.example.yaml",
     "configs/r1-private-flux-evaluation.example.yaml",
     "configs/r1-white-mug-e2e.example.yaml",
 )
 # The managed SDXL route writes untagged PNGs (P3-A).
-COMPOSITE_COLOR = {"configs/dev.yaml": "untagged"}
+# H200 SDXL colour output is not measured yet, so only the post-call comparison applies.
+COMPOSITE_COLOR = {"configs/dev.yaml": "untagged", "configs/linux-h200.yaml": "undeclared"}
 
 
 def _payload(path: str = "configs/dev.yaml") -> dict[str, object]:
@@ -120,6 +128,7 @@ NATIVE_ENTRY: dict[str, object] = {
     "png_compress_level": None,
     "max_feather_pixel_passes": None,
     "candidate_color_metadata": None,
+    "restore_resample": None,
 }
 
 
@@ -143,12 +152,26 @@ def test_candidate_color_metadata_reaches_the_route_strategy() -> None:
     assert profiles["flux2-klein-images-edit"].preservation.candidate_color_metadata is None
 
 
+def test_restore_resample_override_reaches_only_its_route_and_native_refuses_it() -> None:
+    payload = _payload()
+    _preservation(payload)["sdxl-images-edit"]["restore_resample"] = "lanczos"
+    settings = RuntimeSettings.model_validate(payload)
+    profiles = technical_profiles_from_runtime(_resolved(settings))
+    assert profiles["sdxl-images-edit"].preservation.restore_resample == "lanczos"
+    assert profiles["flux2-klein-images-edit"].preservation.restore_resample is None
+    payload = _payload()
+    _preservation(payload)["flux2-klein-images-edit"]["restore_resample"] = "bicubic"
+    with pytest.raises(ValueError, match="native_only preservation must set composite"):
+        RuntimeSettings.model_validate(payload)
+
+
 COMPOSITE_ENTRY: dict[str, object] = {
     "strategy": "deterministic_composite",
     "inner_feather_px": 0,
     "png_compress_level": 6,
     "max_feather_pixel_passes": 1_073_741_824,
     "candidate_color_metadata": "untagged",
+    "restore_resample": "bicubic",
 }
 
 
@@ -239,6 +262,9 @@ def test_feather_work_is_bounded_by_max_feather_pixel_passes() -> None:
         ({"candidate_color_metadata": None}, "candidate_color_metadata"),
         ({"candidate_color_metadata": "srgb"}, "candidate_color_metadata"),
         ({"candidate_color_metadata": True}, "candidate_color_metadata"),
+        ({"restore_resample": None}, "restore_resample"),
+        ({"restore_resample": "nearest"}, "restore_resample"),
+        ({"restore_resample": "BICUBIC"}, "restore_resample"),
         ({"strategy": "native_only"}, "must set composite settings to null"),
         ({"unknown": 1}, "unknown"),
     ],
@@ -302,8 +328,8 @@ def test_invalid_transform_settings_fail(updates: dict[str, object], message: st
 
 @pytest.mark.parametrize("updates", [{"mask_dilation_px": 1}, {"max_resolution": 1024}])
 def test_native_only_refuses_a_transform(updates: dict[str, object]) -> None:
-    payload = _payload("configs/linux-h200.yaml")
-    _preservation(payload)["sdxl-images-edit"].update(updates)
+    payload = _payload()
+    _preservation(payload)["flux2-klein-images-edit"].update(updates)
     with pytest.raises(ValueError, match="require deterministic_composite"):
         RuntimeSettings.model_validate(payload)
 
@@ -333,6 +359,7 @@ def test_dilation_work_counts_twice_against_the_pass_budget() -> None:
         "png_compress_level",
         "max_feather_pixel_passes",
         "candidate_color_metadata",
+        "restore_resample",
     ],
 )
 def test_every_strategy_key_is_required(key: str) -> None:
@@ -391,7 +418,8 @@ def test_automatic_review_still_refuses_non_production(strategy) -> None:
     payload = _payload()
     correction = payload["correction"]
     correction["review"]["mode"] = "automatic"
-    payload["editor"]["services"]["sdxl-images-edit"].update(
+    # The FLUX.2 Klein route is the dev chain (decision 280).
+    payload["editor"]["services"]["flux2-klein-images-edit"].update(
         production_eligible=False,
         evaluation_only=True,
     )

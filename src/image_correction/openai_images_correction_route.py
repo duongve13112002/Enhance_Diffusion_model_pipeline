@@ -16,33 +16,46 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 
+from image_correction.audit_plan import AuditPlan, EditOperationKind, RegionKind
 from image_correction.auto_reference_execution import (
     finalize_auto_reference_result,
     prepare_auto_reference_support,
 )
-from image_correction.candidate_coordinator import CandidateExecutionContext
+from image_correction.candidate_coordinator import (
+    CandidateExecutionContext,
+    CandidateRouteRefusalError,
+)
 from image_correction.composite_transport import is_planned_sent_source
 from image_correction.config import (
     EVALUATION_ONLY_IMAGES_DATA_BOUNDARIES,
     ResolvedRuntimeSettings,
     placement_host_contact_fraction,
 )
+from image_correction.contracts import (
+    require_supported_cloud_logical_calls,
+)
 from image_correction.correction_composition import (
     CorrectionEditorRoute,
     ReviewedCorrectionComposer,
     TechnicalVerificationProfile,
     adapt_external_sam_executor,
+    optional_check_policy_from,
 )
 from image_correction.correction_pipeline import CorrectionPipelineResult, SourceGeometryBounds
 from image_correction.correction_runtime import DurableCorrectionRuntime
+from image_correction.count_source_counter import editor_count_source_references
+from image_correction.deterministic_composite import CAPACITY_ONE_ROUTE_EDITOR_PLACED_ONLY
 from image_correction.edit_compiler import CompiledEditorInstruction
+from image_correction.edit_rounds import run_edit_rounds
 from image_correction.editor_contracts import (
     EditorCapabilities,
     EditorResult,
     EditorResultStatus,
     EditRequest,
     MaskTransport,
+    RegionSupportKind,
 )
+from image_correction.editor_placed_exterior import editor_placed_verification
 from image_correction.flux_prompt_tokens import FluxPromptTokenCounter, FluxPromptTokenizerError
 from image_correction.openai_images_editor import (
     AsyncOpenAIImagesEditorAdapter,
@@ -71,7 +84,13 @@ AdapterFactory = Callable[..., AsyncOpenAIImagesEditorAdapter]
 # Safety-bound (decision 56, WP12-B2b QA P3-4): a capacity-one endpoint answers a second
 # concurrent request with 429, so waiting for its single slot here would silently
 # serialize concurrent correction jobs. Configuration never orders such a route; the
-# executor and its transport gate refuse one as well.
+# executor and its transport gate refuse one as well. The one exception (decision 299c)
+# is the editor-placed primary of a primary-only placement job on the managed global
+# projection (``RuntimeSettings.capacity_one_ordering_allowed``): the wait is then a
+# bounded, typed client-side admission, never a silent queue. Decision 300 scopes it per
+# job: such a route serves only an editor-placed ADD plan, and the executor refuses any
+# other plan or request (``CAPACITY_ONE_ROUTE_EDITOR_PLACED_ONLY``) besides the dispatch
+# skip in ``route_ineligibility``.
 _MIN_TRANSPORT_CAPACITY = 2
 
 
@@ -79,13 +98,44 @@ class OpenAIImagesCorrectionRouteError(RuntimeError):
     """A reviewed Images Edit route lost an exact safety or lifecycle binding."""
 
 
+class CapacityOneRouteRefusalError(OpenAIImagesCorrectionRouteError, CandidateRouteRefusalError):
+    """A capacity-one route refused a job other than an editor-placed ADD (decision 300).
+
+    ``code`` names the refusal in a pipeline result that swallows the error, and in the
+    coordinator's settlement when ``execute`` raises it (MASKFREE N2).
+    """
+
+    code = CAPACITY_ONE_ROUTE_EDITOR_PLACED_ONLY
+
+    def __init__(self, route_id: str, subject: str) -> None:
+        self.route_id = route_id
+        super().__init__(
+            f"{CAPACITY_ONE_ROUTE_EDITOR_PLACED_ONLY}: route {route_id!r} serves only an "
+            f"editor-placed ADD ({subject})"
+        )
+
+
+class ImagesEditAdmissionTimeoutError(TimeoutError):
+    """The route's bounded client-side admission expired before a slot opened."""
+
+    reason = "images_edit_route_admission_timeout"
+
+    def __init__(self, *, route_id: str, capacity: int) -> None:
+        self.route_id = route_id
+        self.capacity = capacity
+        super().__init__(
+            f"Images Edit transport capacity deadline expired "
+            f"(route {route_id!r}, capacity {capacity})"
+        )
+
+
 class _TransportGate:
     """Share the route's bounded request capacity across request-owned event loops."""
 
-    def __init__(self, capacity: int) -> None:
+    def __init__(self, capacity: int, *, allow_capacity_one: bool = False) -> None:
         if type(capacity) is not int or capacity < 1:
             raise ValueError("Images Edit transport capacity is invalid")
-        if capacity < _MIN_TRANSPORT_CAPACITY:
+        if capacity < _MIN_TRANSPORT_CAPACITY and not allow_capacity_one:
             raise OpenAIImagesCorrectionRouteError(
                 "a capacity-one Images Edit route never gets a waiting transport gate"
             )
@@ -173,6 +223,17 @@ class _OwnedImagesCall:
             self.loop, self.task = None, None
 
 
+def _editor_placed_add_plan(plan: AuditPlan) -> bool:
+    """Whether a plan is the one job kind a capacity-one route serves (decision 300)."""
+
+    return (
+        bool(plan.regions)
+        and bool(plan.edits)
+        and all(region.kind is RegionKind.EDITOR_PLACED for region in plan.regions)
+        and all(edit.operation is EditOperationKind.ADD for edit in plan.edits)
+    )
+
+
 class OpenAIImagesCorrectionRouteExecutor:
     """Execute one evidence-bound Images Edit route and own its async call to completion."""
 
@@ -191,9 +252,11 @@ class OpenAIImagesCorrectionRouteExecutor:
         adapter_factory: AdapterFactory = AsyncOpenAIImagesEditorAdapter,
         prompt_token_counter: FluxPromptTokenCounter | QwenPromptCounter | None = None,
     ) -> None:
+        capacity_one_allowed = resolved.settings.capacity_one_ordering_allowed(service_id)
         if (
             isinstance(config, OpenAIImagesEditConfig)
             and config.max_concurrent_requests < _MIN_TRANSPORT_CAPACITY
+            and not capacity_one_allowed
         ):
             raise OpenAIImagesCorrectionRouteError(
                 "a capacity-one Images Edit route has no correction executor"
@@ -320,7 +383,10 @@ class OpenAIImagesCorrectionRouteExecutor:
         self._sam_client_factory = sam_client_factory
         self._credential_provider = credential_provider
         self._adapter_factory = adapter_factory
-        self._transport_slots = _TransportGate(config.max_concurrent_requests)
+        self._transport_slots = _TransportGate(
+            config.max_concurrent_requests, allow_capacity_one=capacity_one_allowed
+        )
+        self._editor_placed_only = resolved.settings.route_serves_editor_placed_only(service_id)
         self._lock = threading.Lock()
         self._calls: dict[str, _OwnedImagesCall] = {}
 
@@ -392,6 +458,12 @@ class OpenAIImagesCorrectionRouteExecutor:
             raise OpenAIImagesCorrectionRouteError("Images Edit source changed")
 
     def execute(self, context: CandidateExecutionContext) -> CorrectionPipelineResult:
+        try:
+            require_supported_cloud_logical_calls(
+                "Images Edit cloud editor", context.max_logical_calls
+            )
+        except ValueError as exc:
+            raise OpenAIImagesCorrectionRouteError(str(exc)) from exc
         authorization = self._registry.for_job_route(context.job_id, self._service_id)
         execution = self._resolved.settings.execution
         if (
@@ -400,13 +472,16 @@ class OpenAIImagesCorrectionRouteExecutor:
             or authorization.authorization_id != context.authorization_id
             or authorization.capability_id != context.capability_id
             or context.capability_id != self._capabilities.capability_id
-            or context.max_logical_calls != 1
             or context.max_safe_transport_attempts < 1
             or context.retry_ambiguous_outcomes
             or context.gpu_ids != execution.gpu_ids
             or context.max_gpu_workers != execution.max_gpu_workers
         ):
             raise OpenAIImagesCorrectionRouteError("Images Edit candidate controls changed")
+        if self._editor_placed_only and not _editor_placed_add_plan(
+            authorization.support_request.reviewed_plan.plan
+        ):
+            raise CapacityOneRouteRefusalError(self._service_id, "plan")
         if (
             context.cancel_requested()
             or time.monotonic() >= context.deadline_monotonic
@@ -423,12 +498,17 @@ class OpenAIImagesCorrectionRouteExecutor:
         try:
             sam = self._sam_client_factory()
             owned.own_cleanup(sam.close)
+            runtime_settings = self._resolved.settings
             visual = visual_pipeline_verifier_from_settings(
                 self._resolved,
                 context=authorization.visual_context,
                 reviewed_plan=authorization.support_request.reviewed_plan,
                 authority=self._registry.resolve_authority(authorization),
                 allow_cloud=authorization.support_request.policy.allow_cloud,
+                escalation_job_id=context.job_id,
+                count_source_references=editor_count_source_references(
+                    runtime_settings, authorization.support_request
+                ),
             )
             owned.own_cleanup(visual.close)
             pass_source: bytes | None = None
@@ -453,12 +533,19 @@ class OpenAIImagesCorrectionRouteExecutor:
                     and request.native_mask is not None
                 ):
                     raise OpenAIImagesCorrectionRouteError("Images Edit request gained a mask")
+                if self._editor_placed_only and any(
+                    region.support_kind is not RegionSupportKind.EDITOR_PLACED
+                    for region in request.regions
+                ):
+                    raise CapacityOneRouteRefusalError(self._service_id, "request region")
                 if not self._transport_slots.acquire(
                     deadline=context.deadline_monotonic, cancelled=cancelled
                 ):
                     if cancelled():
                         return _cancelled_result(request)
-                    raise TimeoutError("Images Edit transport capacity deadline expired")
+                    raise ImagesEditAdmissionTimeoutError(
+                        route_id=self._service_id, capacity=self._config.max_concurrent_requests
+                    )
                 try:
                     if cancelled():
                         return _cancelled_result(request)
@@ -558,12 +645,19 @@ class OpenAIImagesCorrectionRouteExecutor:
                         source_geometry=self._source_geometry,
                         reference_cap=self._reference_cap,
                         compiler=self._compile_instruction,
+                        # Decision 289a: only a mask-free route may run editor-placed ADDs.
+                        editor_placed=editor_placed_verification(
+                            self._resolved.settings, visual.complete_inline
+                        )
+                        if self._capabilities.mask_transport is MaskTransport.NONE
+                        else None,
                     )
                     if capabilities == self._capabilities
                     else None
                 ),
                 sam_executor=adapt_external_sam_executor(sam.segment),
                 min_host_contact_fraction=placement_host_contact_fraction(self._resolved.settings),
+                optional_policy=optional_check_policy_from(self._resolved.settings),
             )
             support = replace(
                 authorization.support_request,
@@ -615,7 +709,7 @@ class OpenAIImagesCorrectionRouteExecutor:
             work = binding.work.model_copy(
                 update={"deadline_monotonic": context.deadline_monotonic}
             )
-            return finalize_auto_reference_result(
+            first = finalize_auto_reference_result(
                 binding.runner(work),
                 auto_references,
                 registry=self._registry,
@@ -625,6 +719,20 @@ class OpenAIImagesCorrectionRouteExecutor:
                 judge=None if auto_references is None else visual.complete_inline,
                 owner_run_id=f"{context.job_id}.auto-reference-identity",
                 deadline_monotonic=context.deadline_monotonic,
+            )
+            # Decision 282c: same-editor rounds re-edit only the failed edits.
+            return run_edit_rounds(
+                first=first,
+                first_binding=binding,
+                auto_references=auto_references,
+                composer=composer,
+                registry=self._registry,
+                authorization=authorization,
+                resolved=self._resolved,
+                support=support,
+                deadline_monotonic=context.deadline_monotonic,
+                cancelled=cancelled,
+                select_transport_source=select_pass_source,
             )
         finally:
             try:

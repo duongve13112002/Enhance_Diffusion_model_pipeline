@@ -187,7 +187,9 @@ def disposition(store: CorrectionJobStore, job_id: str) -> dict[str, Any]:
 
 
 def test_allowlist_is_total_and_only_the_three_continuations_proceed() -> None:
-    assert sorted(AUTOMATIC_GATES) == [f"G{number:02d}" for number in range(1, 38)]
+    assert sorted(AUTOMATIC_GATES) == [f"G{number:02d}" for number in range(1, 39)]
+    # Decision 291a: an editor-placed exterior no mask can prove is delivered unverified.
+    assert AUTOMATIC_GATES["G38"].outcome is GateOutcome.UNVERIFIED_ELSE_TERMINAL
     proceed = {key for key, gate in AUTOMATIC_GATES.items() if gate.outcome is GateOutcome.PROCEED}
     assert proceed == {"G03", "G27", "G33"}
     # R-205: only the deadline gate times a job out when no candidate can be delivered.
@@ -652,7 +654,10 @@ def test_authorization_scope_result_is_consistent_and_names_the_automatic_actor(
     assert scope["authorized_by"] == "automatic-mode"
     assert scope["protected_evidence"] == "deployment_attests_no_masks"
     assert scope["config_sha256"] == "a" * 64
-    assert [item["service_id"] for item in scope["routes"]] == ["sdxl", "flux"]  # type: ignore[index]
+    assert [item["service_id"] for item in scope["routes"]] == [  # type: ignore[index]
+        "sdxl",
+        "flux",
+    ]
     with pytest.raises(ValueError, match="inconsistent"):
         AutomaticAuthorizationResult(
             authorization_ids=("auto-1",),

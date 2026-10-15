@@ -7,15 +7,16 @@ import hashlib
 import json
 import re
 import time
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Annotated, Any, Literal, Self
+from typing import Annotated, Any, Literal, NamedTuple, Self, cast
 
 from pydantic import (
     Field,
     InstanceOf,
     JsonValue,
+    SkipValidation,
     StrictBool,
     StrictFloat,
     StrictInt,
@@ -23,6 +24,7 @@ from pydantic import (
     model_validator,
 )
 
+from image_correction.add_counts import COUNT_VALUE_MAX
 from image_correction.audit_plan import RequirementKind
 from image_correction.auto_reference_access import (
     AutomaticReferenceImage,
@@ -40,11 +42,21 @@ from image_correction.editor_contracts import ImagePayload, ImageRole
 from image_correction.image_headers import read_encoded_image_header
 from image_correction.immutables import deep_freeze, deep_thaw
 from image_correction.observation_verify import (
-    OBSERVATION_VERIFY_REVISION,
-    STRUCTURAL_VERIFY_REVISION,
+    COUNT_SYSTEM_TEXT,
+    GEN_COUNT_SYSTEM_TEXT,
+    GEN_VERIFY_SYSTEM_TEXT,
+    SOURCE_COUNT_SYSTEM_TEXT,
     VERIFY_SYSTEM_TEXT,
+    EditRevision,
+    GenerationRevision,
     ObservationVerifyError,
+    asks_count,
+    asks_source,
+    assemble_generation_verification_payload,
     assemble_verification_payload,
+    edit_revision,
+    generation_revision,
+    render_generation_verification_user_text,
     render_verification_user_text,
     verification_schema,
 )
@@ -52,8 +64,11 @@ from image_correction.paths import resolve_project_root
 from image_correction.qwen_client import parse_single_json_object
 from image_correction.structural_verification import STRUCTURAL_SYSTEM_TEXT
 from image_correction.verification_contracts import (
+    LEGACY_VISUAL_REVISION,
     FrozenPreservationGoal,
     FrozenRequirement,
+    LegacyVisualRevision,
+    VerificationCheckRef,
     VerificationEvidenceSource,
     VerificationIndependenceScope,
     VerificationModel,
@@ -61,10 +76,11 @@ from image_correction.verification_contracts import (
     VerificationProvenance,
     VerificationReport,
     VerificationValidationContext,
+    provider_lineage_identity,
     verification_relation,
+    verification_trust,
 )
 
-_PROMPT_REVISION: Literal["V06"] = "V06"
 _FENCE_PATTERN = re.compile(r"```text\r?\n(.*?)\r?\n```", re.DOTALL)
 _VARIABLE_PATTERN = re.compile(r"{{([A-Z][A-Z0-9_]*)}}")
 
@@ -85,6 +101,28 @@ class VerificationRequirementInput(VerificationModel):
     text: str = Field(min_length=1, max_length=4_096)
     mandatory: StrictBool
     applicable: StrictBool = True
+    # Decision 295 F1, a count row: the text whose numerals type the requested number when
+    # ``text`` adds context (generation names the subject); absent means ``text``.
+    count_text: str | None = Field(
+        default=None, min_length=1, max_length=4_096, exclude_if=lambda value: value is None
+    )
+    # A count row (generation and edit): the texts the item's count is bound to by id (I3),
+    # the ledger ENTITY items of a COUNT or the SAM target of a counted removal; a count form
+    # is read only when its counted noun phrase is one of them. Empty makes every count
+    # unverifiable and is left off the wire, so existing request hashes stay.
+    count_entities: tuple[Annotated[str, Field(min_length=1, max_length=4_096)], ...] = Field(
+        default=(), max_length=512, exclude_if=lambda value: not value
+    )
+    # Edit only (decision 302c): the application reads a change from ``count_text``, so the
+    # item also reads the SOURCE count and must show SOURCE plus that change. A non-COUNT row
+    # (a counted removal) becomes a count row only through this flag. Off the wire when False.
+    count_source: StrictBool = Field(default=False, exclude_if=lambda value: not value)
+    # Decision 306a, a merged removal's member only: the plan's summed change of every
+    # member, which the candidate must show instead of this text's own change. Off the wire
+    # when absent.
+    count_merged_change: StrictInt | None = Field(
+        default=None, ge=-COUNT_VALUE_MAX, le=-2, exclude_if=lambda value: value is None
+    )
 
     @field_validator("text")
     @classmethod
@@ -92,6 +130,25 @@ class VerificationRequirementInput(VerificationModel):
         if not value.strip():
             raise ValueError("requirement text must not be blank")
         return value
+
+    @model_validator(mode="after")
+    def require_count_text_on_count(self) -> Self:
+        counts = self.kind is RequirementKind.COUNT or self.count_source
+        if self.count_text is not None and (not counts or not self.count_text.strip()):
+            raise ValueError("count_text belongs to a non-blank count requirement only")
+        if self.count_entities and (not counts or self.count_text is None):
+            raise ValueError("count_entities belong to a count requirement with a count_text")
+        if self.count_source and (
+            self.kind is RequirementKind.NEGATIVE
+            or self.count_text is None
+            or not self.count_entities
+        ):
+            raise ValueError("count_source needs a non-negative row with a bound count_text")
+        if self.count_merged_change is not None and (
+            not self.count_source or self.kind is RequirementKind.COUNT
+        ):
+            raise ValueError("count_merged_change belongs to a counted removal's SOURCE row")
+        return self
 
 
 class VerificationPreservationInput(VerificationModel):
@@ -141,6 +198,13 @@ class VerificationReference(VerificationModel):
         return self
 
 
+class VerificationCountSource(VerificationModel):
+    """Decision 304 method B: the independent SAM count M of one relative COUNT's entity."""
+
+    requirement_id: RegistryId
+    count: StrictInt = Field(ge=1, le=COUNT_VALUE_MAX)
+
+
 class VisualVerificationRequest(VerificationModel):
     """Trusted frozen inputs for one candidate visual verification call."""
 
@@ -160,6 +224,12 @@ class VisualVerificationRequest(VerificationModel):
     references: Annotated[tuple[VerificationReference, ...], Field(max_length=64)] = ()
     planner_provider_id: RegistryId
     planner_model_id: RegistryId
+    # Decision 304 method B: per relative COUNT row (COUNT with ``count_source``), the SAM
+    # count M held by the hash-bound authorization evidence. Out of band: never in the
+    # prompt; empty (method A, or no counted record) is left off the wire.
+    count_source_references: tuple[VerificationCountSource, ...] = Field(
+        default=(), max_length=512, exclude_if=lambda value: not value
+    )
 
     @field_validator("planner_provider_id")
     @classmethod
@@ -178,6 +248,16 @@ class VisualVerificationRequest(VerificationModel):
 
     @model_validator(mode="after")
     def validate_frozen_bindings(self) -> Self:
+        relative = {
+            item.requirement_id
+            for item in self.requirements
+            if item.kind is RequirementKind.COUNT
+            and item.count_source
+            and item.count_merged_change is None
+        }
+        referenced = [item.requirement_id for item in self.count_source_references]
+        if len(referenced) != len(set(referenced)) or not set(referenced) <= relative:
+            raise ValueError("a SAM source count must name one relative COUNT requirement")
         if self.source.descriptor.role is not ImageRole.SOURCE:
             raise ValueError("visual verification requires source-role image bytes")
         if self.candidate.descriptor.role is not ImageRole.CANDIDATE:
@@ -233,6 +313,283 @@ class VisualVerificationRequest(VerificationModel):
                 for item in self.preservation_goals
             ),
         )
+
+
+class GenerationVerificationRequest(VerificationModel):
+    """Trusted frozen inputs for verifying one generated candidate (no SOURCE).
+
+    Every requirement comes from the ORIGINAL trusted ledger and is mandatory and
+    applicable; an optional or inapplicable row (for example a detail an enhancer added)
+    is refused, so nothing enhanced can be promoted to a mandatory check. ``ledger_sha256``
+    binds the request, and later the report, to that exact ledger.
+    """
+
+    request_id: RegistryId
+    allow_cloud: StrictBool = False
+    original_prompt: str = Field(min_length=1, max_length=65_536, repr=False)
+    ledger_sha256: Sha256Digest
+    requirements: Annotated[
+        tuple[VerificationRequirementInput, ...], Field(min_length=1, max_length=512)
+    ]
+    candidate: ImagePayload
+    references: Annotated[tuple[VerificationReference, ...], Field(max_length=64)] = ()
+    planner_provider_id: RegistryId
+    planner_model_id: RegistryId
+
+    @field_validator("planner_provider_id")
+    @classmethod
+    def require_known_planner_provider(cls, value: str) -> str:
+        from image_correction.verification_contracts import provider_lineage_identity
+
+        provider_lineage_identity(value)
+        return value
+
+    @field_validator("original_prompt")
+    @classmethod
+    def require_nonblank_prompt(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("original prompt must not be blank")
+        return value
+
+    @model_validator(mode="after")
+    def validate_frozen_bindings(self) -> Self:
+        if self.candidate.descriptor.role is not ImageRole.CANDIDATE:
+            raise ValueError("generation verification requires candidate-role image bytes")
+        if any(not item.mandatory or not item.applicable for item in self.requirements):
+            raise ValueError("generation verification checks only mandatory applicable items")
+        if any(item.count_source for item in self.requirements):
+            raise ValueError("generation verification has no SOURCE count")
+        requirement_ids = [item.requirement_id for item in self.requirements]
+        reference_ids = [item.reference_id for item in self.references]
+        if len(requirement_ids) != len(set(requirement_ids)):
+            raise ValueError("visual requirement IDs must be unique")
+        if len(reference_ids) != len(set(reference_ids)):
+            raise ValueError("visual reference IDs must be unique")
+        image_ids = [self.candidate.descriptor.image_id]
+        image_ids.extend(item.image.descriptor.image_id for item in self.references)
+        if len(image_ids) != len(set(image_ids)):
+            raise ValueError("visual verification image IDs must be unique")
+        known = set(requirement_ids)
+        for reference in self.references:
+            if not set(reference.requirement_ids).issubset(known):
+                raise ValueError("reference names an unknown verification requirement")
+            if reference.preservation_ids:
+                raise ValueError("generation has no preservation goals to assign a reference to")
+        return self
+
+    @property
+    def preservation_goals(self) -> tuple[VerificationPreservationInput, ...]:
+        return ()
+
+    @property
+    def requires_global_structure(self) -> bool:
+        return False
+
+    def validation_context(self) -> VerificationValidationContext:
+        """Return exact application-owned ID coverage for output validation."""
+
+        return VerificationValidationContext(
+            requirements=tuple(
+                FrozenRequirement(
+                    requirement_id=item.requirement_id,
+                    mandatory=item.mandatory,
+                    applicable=item.applicable,
+                )
+                for item in self.requirements
+            ),
+        )
+
+
+def generation_requirements_sha256(rows: Iterable[tuple[str, str, str]]) -> str:
+    """Digest of the ordered ``(requirement id, kind, judged text)`` rows of a generation check.
+
+    The producer (the verifier, from the request it dispatched) and the consumer (the
+    acceptance code, from the ledger it holds) compute this with the same function, so a
+    report is bound to the exact rows it judged and never to a digest it only declares.
+    """
+
+    encoded = json.dumps(
+        [list(row) for row in rows],
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    )
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def generation_references_sha256(rows: Iterable[tuple[str, str, str, tuple[str, ...]]]) -> str:
+    """Digest of the ordered ``(reference id, image sha256, role text, requirement ids)`` rows."""
+
+    encoded = json.dumps(
+        [[reference_id, sha256, role, list(ids)] for reference_id, sha256, role, ids in rows],
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    )
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def generation_prompt_sha256(original_prompt: str) -> str:
+    """Digest of the original prompt text a generation verifier was shown."""
+
+    return hashlib.sha256(original_prompt.encode("utf-8")).hexdigest()
+
+
+class GenerationVerificationEscalation(VerificationModel):
+    """Decision 236 label on a Claude generation verification, with the decision 242 merge record.
+
+    Generation verifies every candidate locally first (decision 248), so the local verifier
+    always ran: ``error`` (no usable report, so Claude's report stands alone) or
+    ``unverifiable`` (the report is the per-check merge: the stricter verdict wins and a
+    pass-versus-fail conflict merges as failed). ``local_evidence_request_id`` is the
+    candidate's request id; Claude's evidence keeps its own id. ``local_provenance`` keeps
+    the local verifier's identity so trust needs both verifiers.
+    """
+
+    trigger: Literal["per_request", "failure_rate_window"]
+    local_outcome: Literal["error", "unverifiable"]
+    local_error_code: RegistryId | None = None
+    local_evidence_request_id: RegistryId
+    claude_evidence_request_id: RegistryId
+    local_provenance: GenerationVerificationProvenance | None = None
+    claude_filled: Annotated[tuple[VerificationCheckRef, ...], Field(max_length=512)] = ()
+    disagreements: Annotated[tuple[VerificationCheckRef, ...], Field(max_length=512)] = ()
+
+    @model_validator(mode="after")
+    def validate_local_record(self) -> Self:
+        if (self.local_error_code is not None) != (self.local_outcome == "error"):
+            raise ValueError("a local error code belongs exactly to a local error")
+        if self.claude_evidence_request_id == self.local_evidence_request_id:
+            raise ValueError("local and Claude evidence keep separate request ids")
+        merged = self.local_outcome == "unverifiable"
+        if (self.local_provenance is not None) != merged:
+            raise ValueError("exactly a merged report keeps the local verifier provenance")
+        if not merged and (self.claude_filled or self.disagreements):
+            raise ValueError("only a merged report records filled or disagreeing checks")
+        refs = [*self.claude_filled, *self.disagreements]
+        if len(refs) != len(set(refs)) or any(item.kind != "requirement" for item in refs):
+            raise ValueError("a merged check is a requirement, filled or disagreeing, once")
+        local = self.local_provenance
+        if local is not None and (
+            local.escalation is not None
+            or provider_lineage_identity(local.verifier_provider_id) == "claude"
+            or local.request_id != self.local_evidence_request_id
+        ):
+            raise ValueError("the merged local provenance must be the local verifier's own")
+        return self
+
+
+class GenerationVerificationProvenance(VerificationModel):
+    """Trusted application metadata of one generation verification (no source digest).
+
+    ``requirements_sha256``, ``original_prompt_sha256`` and ``references_sha256`` are
+    computed from the request the verifier actually dispatched; the consumer recomputes
+    each from the ledger and references it holds. A Claude report exists only as a labelled
+    escalation: ``escalation`` is set exactly for ``claude-api`` reports that were labelled,
+    and binds the local verifier's report (when it produced one) to the same inputs.
+    """
+
+    independence_scope: VerificationIndependenceScope
+    relation: Literal["same_model", "same_provider_different_model", "different_provider"]
+    request_id: RegistryId
+    verifier_provider_id: Literal["qwen", "claude-api"]
+    verifier_model_id: RegistryId
+    # Artifact-bound: set exactly for claude-api, to the SDK-verified pinned revision.
+    verifier_runtime_revision: RegistryId | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    planner_provider_id: RegistryId
+    planner_model_id: RegistryId
+    evidence_source: Literal[VerificationEvidenceSource.LIVE_SERVICE]
+    # V02 (decision 295 F1) is the same call with count fields on COUNT items.
+    prompt_revision: Literal["GEN_OBSERVATION_VERIFY_V01", "GEN_OBSERVATION_VERIFY_V02"]
+    prompt_sha256: Sha256Digest
+    ledger_sha256: Sha256Digest
+    requirements_sha256: Sha256Digest
+    original_prompt_sha256: Sha256Digest
+    references_sha256: Sha256Digest
+    candidate_sha256: Sha256Digest
+    # Omitted unless escalated, so a local report serializes unchanged.
+    escalation: GenerationVerificationEscalation | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @model_validator(mode="after")
+    def validate_provider_binding(self) -> Self:
+        # Allowlist: the pinned SDK revision binds claude-api evidence and only that, and a
+        # label belongs to Claude evidence and only that.
+        claude = self.verifier_provider_id == "claude-api"
+        if self.verifier_runtime_revision != (CLAUDE_RUNTIME_REVISION if claude else None):
+            raise ValueError("verifier runtime revision does not match the verifier provider")
+        if self.escalation is not None and not claude:
+            raise ValueError("only live Claude verification can carry an escalation label")
+        if (
+            self.escalation is not None
+            and self.escalation.local_evidence_request_id != self.request_id
+        ):
+            raise ValueError("an escalation label names the candidate's own request id")
+        local = None if self.escalation is None else self.escalation.local_provenance
+        if local is not None and (
+            local.candidate_sha256 != self.candidate_sha256
+            or local.ledger_sha256 != self.ledger_sha256
+            or local.requirements_sha256 != self.requirements_sha256
+            or local.original_prompt_sha256 != self.original_prompt_sha256
+            or local.references_sha256 != self.references_sha256
+            or local.request_id != self.request_id
+            or local.planner_provider_id != self.planner_provider_id
+            or local.planner_model_id != self.planner_model_id
+            or local.independence_scope != self.independence_scope
+        ):
+            raise ValueError("a merged verification binds both verifiers to the same inputs")
+        return self
+
+    @model_validator(mode="before")
+    @classmethod
+    def derive_relation(cls, value: object) -> object:
+        if isinstance(value, Mapping):
+            fields = (
+                "planner_provider_id",
+                "planner_model_id",
+                "verifier_provider_id",
+                "verifier_model_id",
+            )
+            identities = [value.get(field) for field in fields]
+            if all(isinstance(identity, str) for identity in identities):
+                result = dict(value)
+                expected = verification_relation(*(str(identity) for identity in identities))
+                if "relation" in result and result["relation"] != expected:
+                    raise ValueError("verification relation must match explicit identities")
+                result["relation"] = expected
+                return result
+        return value
+
+    @property
+    def is_trusted_verifier(self) -> bool:
+        """The configured independence policy applied to the derived relation."""
+
+        local = None if self.escalation is None else self.escalation.local_provenance
+        # A merged report holds local verdicts too, so both verifiers must qualify.
+        if local is not None and not local.is_trusted_verifier:
+            return False
+        return verification_trust(self.relation, self.independence_scope)
+
+
+GenerationVerificationEscalation.model_rebuild()
+
+
+class GenerationVerificationReport(VerificationModel):
+    """Validated model evidence paired with separately trusted provenance."""
+
+    payload: SkipValidation[VerificationPayload]
+    provenance: GenerationVerificationProvenance
+
+    @model_validator(mode="after")
+    def require_validated_payload(self) -> Self:
+        if not isinstance(self.payload, VerificationPayload):
+            raise ValueError("payload must already be validated against frozen registries")
+        return self
 
 
 class VisualVerifierSettings(VerificationModel):
@@ -351,7 +708,9 @@ class VisualVerifierCall:
     image_manifest_sha256: str
     images: tuple[VisualImageAttachment, ...]
     response_schema: Mapping[str, JsonValue]
-    prompt_revision: Literal["V06", "OBSERVATION_VERIFY_V02", "OBSERVATION_VERIFY_V03"] = "V06"
+    prompt_revision: LegacyVisualRevision | EditRevision | GenerationRevision = (
+        LEGACY_VISUAL_REVISION
+    )
     allow_cloud: bool = False
     deadline_monotonic: float | None = None
 
@@ -421,60 +780,15 @@ class VisualVerifier:
         """Run one bounded configured-provider call with no automatic retry."""
 
         if self._settings.verifier_provider_id == "claude-api":
-            if request.allow_cloud is not True:
-                raise VisualVerifierError(
-                    "claude_cloud_not_allowed", "Request policy forbids cloud verification."
-                )
-            # Claude must reject before the common header reader computes oriented
-            # geometry; no spatial evidence is rotated or read through an A3 bypass.
-            try:
-                spatial_images = [request.source, request.candidate]
-                for reference in request.references:
-                    if isinstance(reference.image, AutomaticReferenceImage):
-                        raise VisualVerifierError(
-                            "claude_automatic_reference_not_qualified",
-                            "Claude automatic-reference verification is not qualified.",
-                        )
-                    spatial_images.append(reference.image)
-                for spatial in spatial_images:
-                    if len(spatial.data) > self._settings.max_image_bytes:
-                        raise ClaudeSetupError("Claude spatial image bytes exceed their bound")
-                    refuse_noncanonical_spatial_exif(spatial.data)
-            except ClaudeSpatialEvidenceError as error:
-                raise VisualVerifierError("claude_spatial_exif_not_canonical", str(error)) from None
-            except ClaudeSetupError:
-                raise VisualVerifierError(
-                    "claude_spatial_image_invalid", "Claude spatial image metadata is invalid."
-                ) from None
+            self._claude_preflight(
+                request.allow_cloud,
+                [request.source, request.candidate, *(item.image for item in request.references)],
+            )
         observation_first = self._settings.protocol == "observation_first_v1"
         call = (
             self.build_observation_call(request) if observation_first else self.build_call(request)
         )
-        timeout = self._settings.timeout_seconds
-        if deadline_monotonic is not None:
-            timeout = min(timeout, deadline_monotonic - time.monotonic())
-            if timeout <= 0:
-                raise VisualVerifierError("visual_verifier_timeout", "Visual deadline expired.")
-            call = replace(call, deadline_monotonic=deadline_monotonic)
-        try:
-            raw = await asyncio.wait_for(
-                self._transport(call),
-                timeout=timeout,
-            )
-        except asyncio.CancelledError:
-            raise
-        except ClaudeSpatialEvidenceError as error:
-            raise VisualVerifierError("claude_spatial_exif_not_canonical", str(error)) from None
-        except TimeoutError as error:
-            raise VisualVerifierError(
-                "visual_verifier_timeout",
-                "Visual verification exceeded its deadline.",
-            ) from error
-        except Exception as error:
-            raise VisualVerifierError(
-                "visual_verifier_unavailable",
-                "Visual verification service is unavailable.",
-            ) from error
+        call, raw = await self._dispatch(call, deadline_monotonic)
         if observation_first:
             payload = _validate_observation_output(
                 raw, request=request, max_response_bytes=self._settings.max_response_bytes
@@ -501,7 +815,7 @@ class VisualVerifier:
                 planner_provider_id=request.planner_provider_id,
                 planner_model_id=request.planner_model_id,
                 evidence_source=VerificationEvidenceSource.LIVE_SERVICE,
-                prompt_revision=call.prompt_revision,
+                prompt_revision=_edit_prompt_revision(call),
                 prompt_sha256=call.prompt_sha256,
                 source_sha256=request.source.descriptor.sha256,
                 candidate_sha256=request.candidate.descriptor.sha256,
@@ -509,10 +823,128 @@ class VisualVerifier:
             ),
         )
 
+    async def verify_generation_live(
+        self, request: GenerationVerificationRequest, *, deadline_monotonic: float | None = None
+    ) -> GenerationVerificationReport:
+        """Run one bounded call on one generated candidate; no retry, no fallback."""
+
+        call = self.build_generation_call(request)
+        call, raw = await self._dispatch(call, deadline_monotonic)
+        payload = _validate_generation_output(
+            raw, request=request, max_response_bytes=self._settings.max_response_bytes
+        )
+        return GenerationVerificationReport(
+            payload=payload,
+            provenance=GenerationVerificationProvenance(
+                independence_scope=self._settings.independence_scope,
+                relation=verification_relation(
+                    request.planner_provider_id,
+                    request.planner_model_id,
+                    self._settings.verifier_provider_id,
+                    self._settings.verifier_model_id,
+                ),
+                request_id=request.request_id,
+                verifier_provider_id=self._settings.verifier_provider_id,
+                verifier_model_id=self._settings.verifier_model_id,
+                verifier_runtime_revision=self._settings.verifier_runtime_revision,
+                planner_provider_id=request.planner_provider_id,
+                planner_model_id=request.planner_model_id,
+                evidence_source=VerificationEvidenceSource.LIVE_SERVICE,
+                prompt_revision=_generation_prompt_revision(call),
+                prompt_sha256=call.prompt_sha256,
+                ledger_sha256=request.ledger_sha256,
+                requirements_sha256=generation_requirements_sha256(
+                    (item.requirement_id, item.kind.value, item.text)
+                    for item in request.requirements
+                ),
+                original_prompt_sha256=generation_prompt_sha256(request.original_prompt),
+                references_sha256=generation_references_sha256(
+                    (
+                        item.reference_id,
+                        item.image.descriptor.sha256,
+                        item.role_description,
+                        item.requirement_ids,
+                    )
+                    for item in request.references
+                ),
+                candidate_sha256=request.candidate.descriptor.sha256,
+            ),
+        )
+
+    def _claude_preflight(
+        self, allow_cloud: bool, images: Sequence[ImagePayload | AutomaticReferenceImage]
+    ) -> None:
+        """Refuse a Claude call before any image is read for geometry or sent.
+
+        Claude must reject before the common header reader computes oriented geometry; no
+        spatial evidence is rotated or read through an A3 bypass, and a guarded automatic
+        reference is never handed to the cloud.
+        """
+
+        if allow_cloud is not True:
+            raise VisualVerifierError(
+                "claude_cloud_not_allowed", "Request policy forbids cloud verification."
+            )
+        try:
+            spatial_images: list[ImagePayload] = []
+            for image in images:
+                if isinstance(image, AutomaticReferenceImage):
+                    raise VisualVerifierError(
+                        "claude_automatic_reference_not_qualified",
+                        "Claude automatic-reference verification is not qualified.",
+                    )
+                spatial_images.append(image)
+            for spatial in spatial_images:
+                if len(spatial.data) > self._settings.max_image_bytes:
+                    raise ClaudeSetupError("Claude spatial image bytes exceed their bound")
+                refuse_noncanonical_spatial_exif(spatial.data)
+        except ClaudeSpatialEvidenceError as error:
+            raise VisualVerifierError("claude_spatial_exif_not_canonical", str(error)) from None
+        except ClaudeSetupError:
+            raise VisualVerifierError(
+                "claude_spatial_image_invalid", "Claude spatial image metadata is invalid."
+            ) from None
+
+    async def _dispatch(
+        self, call: VisualVerifierCall, deadline_monotonic: float | None
+    ) -> tuple[VisualVerifierCall, object]:
+        """Send one call through the transport under the settings and caller deadlines."""
+
+        timeout = self._settings.timeout_seconds
+        if deadline_monotonic is not None:
+            timeout = min(timeout, deadline_monotonic - time.monotonic())
+            if timeout <= 0:
+                raise VisualVerifierError("visual_verifier_timeout", "Visual deadline expired.")
+            call = replace(call, deadline_monotonic=deadline_monotonic)
+        try:
+            raw = await asyncio.wait_for(
+                self._transport(call),
+                timeout=timeout,
+            )
+        except asyncio.CancelledError:
+            raise
+        except ClaudeSpatialEvidenceError as error:
+            raise VisualVerifierError("claude_spatial_exif_not_canonical", str(error)) from None
+        except TimeoutError as error:
+            raise VisualVerifierError(
+                "visual_verifier_timeout",
+                "Visual verification exceeded its deadline.",
+            ) from error
+        except Exception as error:
+            raise VisualVerifierError(
+                "visual_verifier_unavailable",
+                "Visual verification service is unavailable.",
+            ) from error
+        return call, raw
+
     def _checked_attachments(
         self, request: VisualVerificationRequest
     ) -> tuple[VisualImageAttachment, ...]:
-        images = _attachments(request)
+        return self._check_budgets(_attachments(request))
+
+    def _check_budgets(
+        self, images: tuple[VisualImageAttachment, ...]
+    ) -> tuple[VisualImageAttachment, ...]:
         if len(images) > self._settings.max_images:
             raise VisualVerifierError(
                 "visual_image_count_exceeded",
@@ -539,35 +971,86 @@ class VisualVerifier:
         if not isinstance(request, VisualVerificationRequest):
             raise TypeError("request must be a VisualVerificationRequest")
         images = self._checked_attachments(request)
+        try:
+            prompt = observation_prompt(request, images)
+        except (ObservationVerifyError, TypeError, ValueError) as error:
+            raise VisualVerifierError(
+                "visual_json_invalid",
+                "Visual verification data is not finite canonical JSON.",
+            ) from error
+        prompt_bytes = len(prompt.system_text.encode("utf-8")) + len(
+            prompt.user_text.encode("utf-8")
+        )
+        if prompt_bytes > self._settings.max_prompt_bytes:
+            raise VisualVerifierError(
+                "visual_prompt_too_large",
+                "Visual verification prompt exceeds its byte budget.",
+            )
+        return VisualVerifierCall(
+            allow_cloud=request.allow_cloud,
+            request_id=request.request_id,
+            prompt_revision=prompt.prompt_revision,
+            evidence_source="claude_live"
+            if self._settings.verifier_provider_id == "claude-api"
+            else "qwen_live",
+            model_id=self._settings.verifier_model_id,
+            system_text=prompt.system_text,
+            user_text=prompt.user_text,
+            prompt_sha256=prompt.prompt_sha256,
+            image_manifest_sha256=prompt.image_manifest_sha256,
+            images=images,
+            response_schema=deep_freeze(prompt.response_schema),
+        )
+
+    def build_generation_call(self, request: GenerationVerificationRequest) -> VisualVerifierCall:
+        """Build the generation observation call: CANDIDATE and references, no SOURCE.
+
+        Allowlist: only the observation-first protocol, on the local Qwen provider or on the
+        labelled Claude escalation (preflighted like an edit verification: cloud policy, no
+        guarded automatic reference, canonical spatial EXIF). The full-payload V06 prompt
+        speaks of an edit, so it refuses instead of judging a generated image by an edit
+        prompt.
+        """
+
+        if not isinstance(request, GenerationVerificationRequest):
+            raise TypeError("request must be a GenerationVerificationRequest")
+        if self._settings.protocol != "observation_first_v1":
+            raise VisualVerifierError(
+                "generation_verification_protocol_unsupported",
+                "Generation verification requires the observation-first protocol.",
+            )
+        if self._settings.verifier_provider_id == "claude-api":
+            self._claude_preflight(
+                request.allow_cloud,
+                [request.candidate, *(item.image for item in request.references)],
+            )
+        elif self._settings.verifier_provider_id != "qwen":
+            raise VisualVerifierError(
+                "generation_verification_provider_unsupported",
+                "Generation verification is qualified only for Qwen and the Claude escalation.",
+            )
+        images = self._check_budgets(_generation_attachments(request))
         manifest = [_manifest_value(item) for item in images]
         manifest_json = _canonical_json(manifest)
         requirements = tuple(
             (item.text, item.applicable, item.kind) for item in request.requirements
         )
-        preservation = tuple(item.text for item in request.preservation_goals)
         try:
-            response_schema = verification_schema(
-                requirements,
-                preservation,
-                require_global_structure=request.requires_global_structure,
-            )
-            user_text = render_verification_user_text(
+            response_schema = verification_schema(requirements, (), generation=True)
+            user_text = render_generation_verification_user_text(
                 original_prompt=request.original_prompt,
                 requirements=requirements,
-                preservation_goals=preservation,
-                change_scope=deep_thaw(request.region_scope_summary),
                 image_manifest=manifest,
                 schema=response_schema,
-                require_global_structure=request.requires_global_structure,
             )
         except (ObservationVerifyError, TypeError, ValueError) as error:
             raise VisualVerifierError(
                 "visual_json_invalid",
                 "Visual verification data is not finite canonical JSON.",
             ) from error
-        system_text = VERIFY_SYSTEM_TEXT
-        if request.requires_global_structure:
-            system_text += "\n\n" + STRUCTURAL_SYSTEM_TEXT
+        system_text = GEN_VERIFY_SYSTEM_TEXT
+        if asks_count(requirements):
+            system_text += "\n\n" + GEN_COUNT_SYSTEM_TEXT
         prompt_bytes = len(system_text.encode("utf-8")) + len(user_text.encode("utf-8"))
         if prompt_bytes > self._settings.max_prompt_bytes:
             raise VisualVerifierError(
@@ -580,11 +1063,7 @@ class VisualVerifier:
         return VisualVerifierCall(
             allow_cloud=request.allow_cloud,
             request_id=request.request_id,
-            prompt_revision=(
-                STRUCTURAL_VERIFY_REVISION
-                if request.requires_global_structure
-                else OBSERVATION_VERIFY_REVISION
-            ),
+            prompt_revision=generation_revision(requirements),
             evidence_source="claude_live"
             if self._settings.verifier_provider_id == "claude-api"
             else "qwen_live",
@@ -706,7 +1185,7 @@ def import_reviewed_luna_replay(
             planner_provider_id=request.planner_provider_id,
             planner_model_id=request.planner_model_id,
             evidence_source=VerificationEvidenceSource.LUNA_AGENT_SIMULATION,
-            prompt_revision=_PROMPT_REVISION,
+            prompt_revision=LEGACY_VISUAL_REVISION,
             prompt_sha256=call.prompt_sha256,
             source_sha256=request.source.descriptor.sha256,
             candidate_sha256=request.candidate.descriptor.sha256,
@@ -760,6 +1239,19 @@ def _validate_observation_output(
                 for item in request.preservation_goals
             ),
             require_global_structure=request.requires_global_structure,
+            count_texts=_count_texts(request.requirements),
+            count_entities=_count_entities(request.requirements),
+            count_sources=frozenset(
+                item.requirement_id for item in request.requirements if item.count_source
+            ),
+            count_merged_changes={
+                item.requirement_id: item.count_merged_change
+                for item in request.requirements
+                if item.count_merged_change is not None
+            },
+            count_source_references={
+                item.requirement_id: item.count for item in request.count_source_references
+            },
         )
         return VerificationPayload.validate_payload(assembled, context=request.validation_context())
     except Exception as error:
@@ -767,6 +1259,160 @@ def _validate_observation_output(
             "visual_verifier_output_invalid",
             "Visual verification output failed strict validation.",
         ) from error
+
+
+def _edit_prompt_revision(call: VisualVerifierCall) -> LegacyVisualRevision | EditRevision:
+    """The edit-path revision of a call; a generation revision never reaches edit provenance."""
+
+    revision = call.prompt_revision
+    if revision in {"GEN_OBSERVATION_VERIFY_V01", "GEN_OBSERVATION_VERIFY_V02"}:
+        raise VisualVerifierError(
+            "visual_prompt_revision_invalid", "An edit verification used a generation prompt."
+        )
+    return cast("LegacyVisualRevision | EditRevision", revision)
+
+
+def _generation_prompt_revision(call: VisualVerifierCall) -> GenerationRevision:
+    """The generation revision of a call; an edit revision never reaches generation provenance."""
+
+    revision = call.prompt_revision
+    if revision not in {"GEN_OBSERVATION_VERIFY_V01", "GEN_OBSERVATION_VERIFY_V02"}:
+        raise VisualVerifierError(
+            "visual_prompt_revision_invalid", "A generation verification used an edit prompt."
+        )
+    return revision
+
+
+def _count_texts(
+    requirements: Sequence[VerificationRequirementInput],
+) -> dict[str, str]:
+    """Per count requirement id, the text whose numerals type the requested number."""
+
+    return {
+        item.requirement_id: item.count_text for item in requirements if item.count_text is not None
+    }
+
+
+def _count_entities(
+    requirements: Sequence[VerificationRequirementInput],
+) -> dict[str, tuple[str, ...]]:
+    """Per count requirement id, the texts its count is bound to by id (I3)."""
+
+    return {
+        item.requirement_id: item.count_entities for item in requirements if item.count_entities
+    }
+
+
+def _validate_generation_output(
+    raw: object,
+    *,
+    request: GenerationVerificationRequest,
+    max_response_bytes: int,
+) -> VerificationPayload:
+    try:
+        if not isinstance(raw, str):
+            raise TypeError("observation response must be raw JSON text")
+        value = parse_single_json_object(raw, max_response_bytes)
+        assembled = assemble_generation_verification_payload(
+            value,
+            requirements=tuple(
+                (item.requirement_id, item.text, item.mandatory, item.applicable, item.kind)
+                for item in request.requirements
+            ),
+            count_texts=_count_texts(request.requirements),
+            count_entities=_count_entities(request.requirements),
+        )
+        return VerificationPayload.validate_payload(assembled, context=request.validation_context())
+    except Exception as error:
+        raise VisualVerifierError(
+            "visual_verifier_output_invalid",
+            "Visual verification output failed strict validation.",
+        ) from error
+
+
+def _generation_attachments(
+    request: GenerationVerificationRequest,
+) -> tuple[VisualImageAttachment, ...]:
+    values = [_attachment(0, "CANDIDATE", request.candidate)]
+    for reference in request.references:
+        values.append(
+            _attachment(
+                len(values),
+                f"REFERENCE:{reference.reference_id}",
+                reference.image,
+                role_description=reference.role_description,
+                requirement_ids=reference.requirement_ids,
+                preservation_ids=reference.preservation_ids,
+            )
+        )
+    return tuple(values)
+
+
+class ObservationPrompt(NamedTuple):
+    """The texts, grammar and digests of one observation-first edit verification call."""
+
+    system_text: str
+    user_text: str
+    response_schema: dict[str, Any]
+    prompt_sha256: str
+    image_manifest_sha256: str
+    prompt_revision: EditRevision
+
+
+def observation_prompt(
+    request: VisualVerificationRequest,
+    images: tuple[VisualImageAttachment, ...] | None = None,
+) -> ObservationPrompt:
+    """Render the observation-first prompt of ``request`` (no budget check, no call).
+
+    ``images`` are the request's checked attachments; ``None`` reads them from the request.
+    The live call and the count-verifier qualification fingerprint (R-073) share this one
+    rendering, so any prompt change stales the qualified route.
+    """
+
+    if images is None:
+        images = _attachments(request)
+    manifest = [_manifest_value(item) for item in images]
+    requirements = tuple((item.text, item.applicable, item.kind) for item in request.requirements)
+    sources = frozenset(
+        index for index, item in enumerate(request.requirements) if item.count_source
+    )
+    preservation = tuple(item.text for item in request.preservation_goals)
+    response_schema = verification_schema(
+        requirements,
+        preservation,
+        require_global_structure=request.requires_global_structure,
+        sources=sources,
+    )
+    user_text = render_verification_user_text(
+        original_prompt=request.original_prompt,
+        requirements=requirements,
+        preservation_goals=preservation,
+        change_scope=deep_thaw(request.region_scope_summary),
+        image_manifest=manifest,
+        schema=response_schema,
+        require_global_structure=request.requires_global_structure,
+        sources=sources,
+    )
+    system_text = VERIFY_SYSTEM_TEXT
+    if request.requires_global_structure:
+        system_text += "\n\n" + STRUCTURAL_SYSTEM_TEXT
+    if asks_count(requirements, sources):
+        system_text += "\n\n" + COUNT_SYSTEM_TEXT
+    if asks_source(requirements, sources):
+        system_text += "\n\n" + SOURCE_COUNT_SYSTEM_TEXT
+    return ObservationPrompt(
+        system_text=system_text,
+        user_text=user_text,
+        response_schema=response_schema,
+        prompt_sha256=hashlib.sha256(
+            system_text.encode("utf-8") + b"\x00" + user_text.encode("utf-8")
+        ).hexdigest(),
+        image_manifest_sha256=hashlib.sha256(_canonical_json(manifest).encode("utf-8")).hexdigest(),
+        prompt_revision=edit_revision(
+            requirements, structural=request.requires_global_structure, sources=sources
+        ),
+    )
 
 
 def _attachments(request: VisualVerificationRequest) -> tuple[VisualImageAttachment, ...]:

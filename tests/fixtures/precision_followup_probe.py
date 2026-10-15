@@ -42,17 +42,20 @@ def check_startup():
 if case == "sam3_parity":
     from image_correction import sam3_parity as parity
     from image_correction.config import (
-        RuntimeSettings,
         VerificationSettings,
         resolve_runtime_settings,
     )
-    from tests.config_factories import managed_segmentation_settings, verification_settings
+    from tests.config_factories import (
+        make_runtime_settings,
+        managed_segmentation_settings,
+        verification_settings,
+    )
 
     segmentation = managed_segmentation_settings()
     segmentation = type(segmentation).model_validate(
         {**segmentation.model_dump(mode="python"), "allow_tf32": policy}
     )
-    settings = RuntimeSettings(
+    settings = make_runtime_settings(
         profile="precision-followup",
         segmentation=segmentation,
         verification=VerificationSettings.model_validate(verification_settings("trust_all")),
@@ -130,7 +133,7 @@ elif case == "flux2_reference_smoke":
         sys.prefix = str(root / ".venv")
         reference.Flux2KleinNativeMaskBackend = lambda config: check_startup()
         assert reference._child(launch, os.getppid()) == 1
-        failure = json.loads((output / "child-a-failure.json").read_text())
+        failure = json.loads((output / "child-a-failure.json").read_text(encoding="utf-8"))
         assert failure["error_type"] == "StopBeforeModelsError", failure
     finally:
         # shutil.rmtree does not follow links or junctions on Python 3.12.

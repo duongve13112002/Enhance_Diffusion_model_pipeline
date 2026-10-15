@@ -10,12 +10,21 @@ from pydantic import Field, StrictBool, model_validator
 
 from image_correction.audit_plan import RequirementStatus
 from image_correction.contracts import RegistryId, Sha256Digest
+from image_correction.editor_placed_exterior import (
+    EDITOR_PLACED_EXTERIOR_TEMPLATE_SHA256,
+    EditorPlacedExteriorRecord,
+    ExteriorVerdict,
+)
 from image_correction.structural_verification import (
     StructuralVerdict,
     StructuralVerificationRecord,
     evaluate_global_structure,
 )
-from image_correction.technical_verifier import TechnicalOutcome, TechnicalVerificationReport
+from image_correction.technical_verifier import (
+    TechnicalOutcome,
+    TechnicalVerificationReport,
+    is_editor_placed_shape,
+)
 from image_correction.verification_contracts import (
     FrozenPreservationGoal,
     FrozenRequirement,
@@ -27,6 +36,16 @@ from image_correction.verification_contracts import (
 )
 
 MAX_GATE_REASONS = 512
+EDITOR_PLACED_UNVERIFIED_REASON = "editor_placed_preservation_unverifiable"
+# The gate would pass but holds no exterior reading yet: the pipeline runs one judgement.
+EDITOR_PLACED_EXTERIOR_MISSING_REASON = "editor_placed_exterior_missing"
+# R3-POLICY-CHOICES (decision 319(3)): an advisory pass is a distinct record. It never
+# carries ``all_automated_checks_passed`` (invariant O2), so every consumer of the full pass
+# code refuses it; the unresolved optional check ids travel in ``advisory_check_ids``.
+FULL_PASS_REASONS = ("all_automated_checks_passed",)
+ADVISORY_PASS_REASONS = ("mandatory_checks_passed", "optional_checks_advisory")
+OPTIONAL_VIOLATED_REASON = "optional_requirement_violated"
+OptionalCheckMode = Literal["block", "advisory"]
 
 
 class FinalResultStatus(StrEnum):
@@ -44,6 +63,48 @@ class CandidateExecutionStatus(StrEnum):
     FAILED = "failed"
 
 
+class OptionalCheckPolicy(VerificationModel):
+    """How an optional check that did not come out clean weighs on the final status.
+
+    ``unverifiable`` covers an optional check the verifier could not read; ``violated``
+    covers an optional requirement VIOLATED or an optional preservation FAILED. Both only
+    ever touch checks the trusted frozen registry marked optional (O1): a mandatory
+    failure, an untrusted or disagreeing verifier and every other review reason are
+    unaffected. ``advisory`` for a failed check while an unreadable one still blocks is
+    refused: a check that failed cannot weigh less than one that could not be read.
+    """
+
+    unverifiable: OptionalCheckMode
+    violated: OptionalCheckMode
+
+    @model_validator(mode="after")
+    def failed_never_weighs_less_than_unread(self) -> Self:
+        if self.violated == "advisory" and self.unverifiable == "block":
+            raise ValueError(
+                "optional_policy_inconsistent: optional_violation_policy advisory requires "
+                "optional_check_policy advisory"
+            )
+        return self
+
+
+# Safety-bound: the fail-closed policy for a caller that was not handed a configured one
+# (tests, tooling); production routes pass ``correction.review`` values explicitly.
+BLOCK_OPTIONAL_CHECKS = OptionalCheckPolicy(unverifiable="block", violated="block")
+
+
+class EditorPlacedGateInput(VerificationModel):
+    """Decision 291a: the configured pass policy and, under ``visual``, the exterior reading."""
+
+    policy: Literal["unverified", "visual"]
+    exterior: EditorPlacedExteriorRecord | None = None
+
+    @model_validator(mode="after")
+    def reading_only_under_visual(self) -> Self:
+        if self.policy == "unverified" and self.exterior is not None:
+            raise ValueError("the unverified policy never consults an exterior reading")
+        return self
+
+
 class ResultGateInput(VerificationModel):
     """All trusted evidence required to make one final application decision."""
 
@@ -55,13 +116,21 @@ class ResultGateInput(VerificationModel):
         tuple[FrozenPreservationGoal, ...], Field(max_length=MAX_GATE_REASONS)
     ] = ()
     preservation_mode: Literal["semantic", "pixel_exact"]
+    optional_policy: OptionalCheckPolicy
     require_global_structure: StrictBool = False
     exact_pixel_evidence: StrictBool = False
     technical_report: TechnicalVerificationReport | None = None
     visual_report: VerificationReport | None = None
+    editor_placed: EditorPlacedGateInput | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def validate_input_shape(self) -> Self:
+        if self.technical_report is not None and self.technical_report.editor_placed != (
+            self.editor_placed is not None
+        ):
+            raise ValueError("an editor-placed technical report and gate policy go together")
         requirement_ids = [item.requirement_id for item in self.requirements]
         preservation_ids = [item.preservation_id for item in self.preservation_goals]
         if len(requirement_ids) != len(set(requirement_ids)):
@@ -95,11 +164,35 @@ class FinalResultDecision(VerificationModel):
     structural_verification: StructuralVerificationRecord | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # Pre-mortem 1.5: the policy an editor-placed decision was made under.
+    editor_placed_policy: Literal["unverified", "visual"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # Optional checks an advisory pass left unresolved; empty (and omitted) otherwise.
+    advisory_check_ids: tuple[RegistryId, ...] = Field(
+        default=(), max_length=MAX_GATE_REASONS, exclude_if=lambda value: not value
+    )
 
     @model_validator(mode="after")
     def require_unique_reasons(self) -> Self:
         if len(self.reason_codes) != len(set(self.reason_codes)):
             raise ValueError("final result reason codes must be unique")
+        if (
+            self.status is FinalResultStatus.PASSED_AUTOMATED_CHECKS
+            and self.editor_placed_policy == "unverified"
+        ):
+            raise ValueError("an unverified editor-placed result never passes")
+        if self.status is FinalResultStatus.PASSED_AUTOMATED_CHECKS:
+            if self.reason_codes == FULL_PASS_REASONS:
+                advisory = False
+            elif self.reason_codes == ADVISORY_PASS_REASONS:
+                advisory = True
+            else:
+                raise ValueError("a pass carries exactly the full or the advisory pass reasons")
+            if advisory != bool(self.advisory_check_ids):
+                raise ValueError("an advisory pass names its unresolved optional checks")
+        elif self.advisory_check_ids:
+            raise ValueError("only an advisory pass names unresolved optional checks")
         if self.status is FinalResultStatus.PASSED_AUTOMATED_CHECKS and (
             self.candidate_retained_sha256 is None or not self.trusted_visual_evidence
         ):
@@ -108,13 +201,22 @@ class FinalResultDecision(VerificationModel):
 
 
 def apply_result_gate(gate_input: ResultGateInput) -> FinalResultDecision:
-    """Retain existing mandatory checks and require affirmative global structure."""
+    """Retain existing mandatory checks and require affirmative global structure.
+
+    A structural comparison that reports a change is never ignored, even when the caller
+    did not require global structure; absent or unverified evidence blocks a pass only when
+    structure is required.
+    """
     decision = _apply_result_gate(gate_input)
-    if not gate_input.require_global_structure or gate_input.technical_report is None:
+    if gate_input.editor_placed is not None:
+        decision = _editor_placed_decision(gate_input, gate_input.editor_placed, decision)
+    if gate_input.technical_report is None:
         return decision
     technical = gate_input.technical_report
     visual = gate_input.visual_report
     evidence = None if visual is None else visual.payload.structural_comparison
+    if not gate_input.require_global_structure and evidence is None:
+        return decision
     verdict = evaluate_global_structure(evidence)
     comparison = None
     if type(evidence) is StructuralComparison:
@@ -132,6 +234,8 @@ def apply_result_gate(gate_input: ResultGateInput) -> FinalResultDecision:
             verdict=StructuralVerdict.UNVERIFIED,
             reason_code="global_structure_evidence_untrusted_or_misbound",
         )
+    if not gate_input.require_global_structure and verdict.verdict is not StructuralVerdict.CHANGED:
+        return decision
     record = StructuralVerificationRecord(
         **verdict.model_dump(),
         source_sha256=technical.source_sha256,
@@ -139,6 +243,7 @@ def apply_result_gate(gate_input: ResultGateInput) -> FinalResultDecision:
         comparison=comparison,
     )
     values = decision.model_dump()
+    values["advisory_check_ids"] = decision.advisory_check_ids
     values["structural_verification"] = record
     if (
         decision.status
@@ -157,6 +262,7 @@ def apply_result_gate(gate_input: ResultGateInput) -> FinalResultDecision:
                 else FinalResultStatus.NEEDS_REVIEW
             ),
             reason_codes=tuple(dict.fromkeys((*decision.reason_codes, verdict.reason_code))),
+            advisory_check_ids=(),
         )
     return FinalResultDecision.model_validate(values)
 
@@ -191,7 +297,10 @@ def _apply_result_gate(gate_input: ResultGateInput) -> FinalResultDecision:
             ("technical_candidate_rejected",),
             technical,
         )
-    if technical.outcome is TechnicalOutcome.NEEDS_REVIEW:
+    if technical.outcome is TechnicalOutcome.NEEDS_REVIEW and not (
+        # Decision 289a: the editor-placed leakage gap alone is settled by its policy.
+        gate_input.editor_placed is not None and is_editor_placed_shape(technical)
+    ):
         return _decision(
             FinalResultStatus.NEEDS_REVIEW,
             ("technical_evidence_unresolved",),
@@ -257,16 +366,35 @@ def _apply_result_gate(gate_input: ResultGateInput) -> FinalResultDecision:
         and check.status is PreservationStatus.UNVERIFIABLE
         for check in visual.payload.preservation_checks
     )
-    optional_unresolved = any(
-        requirement_by_id[check.requirement_id].applicable
-        and not requirement_by_id[check.requirement_id].mandatory
-        and check.status in {RequirementStatus.VIOLATED, RequirementStatus.UNVERIFIABLE}
+    # Only checks the trusted frozen registry marked optional; a verifier reply never
+    # changes the flag (the coverage check above already bound ids and applicability).
+    optional_unverifiable = tuple(
+        check.requirement_id
         for check in visual.payload.checks
-    ) or any(
-        not preservation_by_id[check.preservation_id].mandatory
-        and check.status in {PreservationStatus.FAILED, PreservationStatus.UNVERIFIABLE}
+        if requirement_by_id[check.requirement_id].applicable
+        and not requirement_by_id[check.requirement_id].mandatory
+        and check.status is RequirementStatus.UNVERIFIABLE
+    ) + tuple(
+        check.preservation_id
         for check in visual.payload.preservation_checks
+        if not preservation_by_id[check.preservation_id].mandatory
+        and check.status is PreservationStatus.UNVERIFIABLE
     )
+    optional_violated = tuple(
+        check.requirement_id
+        for check in visual.payload.checks
+        if requirement_by_id[check.requirement_id].applicable
+        and not requirement_by_id[check.requirement_id].mandatory
+        and check.status is RequirementStatus.VIOLATED
+    ) + tuple(
+        check.preservation_id
+        for check in visual.payload.preservation_checks
+        if not preservation_by_id[check.preservation_id].mandatory
+        and check.status is PreservationStatus.FAILED
+    )
+    policy = gate_input.optional_policy
+    unverifiable_blocks = bool(optional_unverifiable) and policy.unverifiable == "block"
+    violated_blocks = bool(optional_violated) and policy.violated == "block"
     has_uncertain_issue = any(
         issue.severity is NewIssueSeverity.UNCERTAIN for issue in visual.payload.new_issues
     )
@@ -276,10 +404,16 @@ def _apply_result_gate(gate_input: ResultGateInput) -> FinalResultDecision:
         review_reasons.append("mandatory_requirement_unverifiable")
     if mandatory_preservation_unknown:
         review_reasons.append("mandatory_preservation_unverifiable")
-    if optional_unresolved:
+    if unverifiable_blocks or (violated_blocks and policy.unverifiable == "block"):
         review_reasons.append("optional_check_unresolved")
+    elif violated_blocks:
+        review_reasons.append(OPTIONAL_VIOLATED_REASON)
     if visual.payload.uncertainties:
         review_reasons.append("verifier_uncertainty")
+    if visual.provenance.escalation is not None and visual.provenance.escalation.disagreements:
+        # Decision 242: a verifier disagreement never passes, whatever checks the caller
+        # evaluates; the disagreement record is for PM review.
+        review_reasons.append("verifier_disagreement")
     if has_uncertain_issue:
         review_reasons.append("uncertain_new_issue")
     if not visual.provenance.is_trusted_verifier:
@@ -293,13 +427,77 @@ def _apply_result_gate(gate_input: ResultGateInput) -> FinalResultDecision:
             trusted=visual.provenance.is_trusted_verifier,
         )
 
+    advisory_ids = tuple(dict.fromkeys((*optional_unverifiable, *optional_violated)))
     return _decision(
         FinalResultStatus.PASSED_AUTOMATED_CHECKS,
-        ("all_automated_checks_passed",),
+        ADVISORY_PASS_REASONS if advisory_ids else FULL_PASS_REASONS,
         technical,
         independent=is_independent,
         trusted=True,
+        advisory_check_ids=advisory_ids,
     )
+
+
+def _editor_placed_decision(
+    gate_input: ResultGateInput,
+    editor_placed: EditorPlacedGateInput,
+    decision: FinalResultDecision,
+) -> FinalResultDecision:
+    """Settle an editor-placed decision under its policy (decisions 289a, 291a).
+
+    Fail-closed allowlist: a pass survives only under ``visual``, with every applicable
+    mandatory requirement SATISFIED and an exterior ``no_change`` bound to this source
+    and candidate. NOT_COMPLETED keeps its exact reasons (rounds, decision 282c); any
+    other unresolved result names the unverifiable preservation.
+    """
+
+    status, reasons = decision.status, decision.reason_codes
+    unverified = EDITOR_PLACED_UNVERIFIED_REASON
+    if status is FinalResultStatus.PASSED_AUTOMATED_CHECKS:
+        technical, visual = gate_input.technical_report, gate_input.visual_report
+        assert technical is not None and visual is not None
+        exterior = editor_placed.exterior
+        mandatory = tuple(
+            check.status
+            for check in visual.payload.checks
+            if any(
+                item.requirement_id == check.requirement_id and item.mandatory and item.applicable
+                for item in gate_input.requirements
+            )
+        )
+        if editor_placed.policy == "unverified":
+            status, reasons = FinalResultStatus.NEEDS_REVIEW, (unverified,)
+        elif not mandatory or any(item is not RequirementStatus.SATISFIED for item in mandatory):
+            status = FinalResultStatus.NEEDS_REVIEW
+            reasons = ("editor_placed_requirements_unproven", unverified)
+        elif exterior is None:
+            status = FinalResultStatus.NEEDS_REVIEW
+            reasons = (EDITOR_PLACED_EXTERIOR_MISSING_REASON, unverified)
+        elif (
+            type(exterior) is not EditorPlacedExteriorRecord
+            or exterior.template_sha256 != EDITOR_PLACED_EXTERIOR_TEMPLATE_SHA256
+            or exterior.source_sha256 != technical.source_sha256
+            or exterior.candidate_sha256 != technical.candidate_sha256
+        ):
+            status = FinalResultStatus.NEEDS_REVIEW
+            reasons = ("editor_placed_exterior_misbound", unverified)
+        elif exterior.verdict is ExteriorVerdict.CHANGED:
+            status, reasons = FinalResultStatus.NOT_COMPLETED, ("editor_placed_exterior_changed",)
+        elif exterior.verdict is not ExteriorVerdict.NO_CHANGE:
+            status = FinalResultStatus.NEEDS_REVIEW
+            reasons = ("editor_placed_exterior_unverifiable", unverified)
+    elif status is FinalResultStatus.NEEDS_REVIEW:
+        reasons = tuple(dict.fromkeys((*reasons, unverified)))
+    values = decision.model_dump()
+    values.update(
+        status=status,
+        reason_codes=reasons,
+        editor_placed_policy=editor_placed.policy,
+        advisory_check_ids=(
+            decision.advisory_check_ids if reasons == decision.reason_codes else ()
+        ),
+    )
+    return FinalResultDecision.model_validate(values)
 
 
 def _coverage_problem(
@@ -330,8 +528,10 @@ def _decision(
     *,
     independent: bool = False,
     trusted: bool = False,
+    advisory_check_ids: tuple[RegistryId, ...] = (),
 ) -> FinalResultDecision:
     return FinalResultDecision(
+        advisory_check_ids=advisory_check_ids,
         status=status,
         reason_codes=reasons,
         candidate_retained_sha256=None if technical is None else technical.candidate_sha256,

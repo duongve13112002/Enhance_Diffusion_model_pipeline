@@ -15,9 +15,10 @@ import json
 import math
 import re
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal, Self
+from typing import Any, Final, Literal, Self
 
 from PIL import Image
 from pydantic import (
@@ -37,6 +38,7 @@ from image_correction.json_depth import (
 )
 
 from .image_headers import require_single_frame_image
+from .language_tables import language_data_bindings
 from .paths import resolve_project_path
 
 GENERATIONS_PATH = "/v1/images/generations"
@@ -64,6 +66,17 @@ WIRE_FIELDS = frozenset(
 EXTENSION_FIELDS = frozenset(
     {"num_inference_steps", "true_cfg_scale", "negative_prompt", "seed", "precision"}
 )
+# Protocol-bound: the request parser bound of ``n`` on the service routes (six decimal
+# digits, the Images Edit form grammar); not a product maximum (decision 278). A route
+# splits a larger-than-``max_n`` request into per-call requests (``normalize_generation_calls``).
+ROUTE_N_PARSER_BOUND = 999_999
+# Protocol-bound: digits of a candidate index in the generation job candidate route
+# (``.../candidates/{index}``), so indexes 0..9999 are addressable. Owned here, beside the
+# route bound, so the generator registry reads it without importing the job store.
+CANDIDATE_INDEX_DIGITS: Final = 4
+# Protocol-bound: the most candidates one job can hold, every index the candidate route can
+# name. It is the request parser bound of a job's ``n``, not a product maximum (decision 278).
+MAX_CANDIDATES_PER_JOB: Final = 10**CANDIDATE_INDEX_DIGITS
 # Protocol-bound vocabulary shared by the server emitter and both client error mappers.
 # Status is carried by the HTTP response: a code can legitimately have multiple statuses.
 SERVER_ERROR_CODES = frozenset(
@@ -74,6 +87,7 @@ SERVER_ERROR_CODES = frozenset(
         "deadline_exceeded",
         "generation_batch_capacity",
         "generation_binding_mismatch",
+        "generation_deadline_infeasible",
         "generation_disabled",
         "generation_encoder_not_configured",
         "generation_evidence_invalid",
@@ -128,13 +142,25 @@ SERVER_ERROR_CODES = frozenset(
 OUTPUT_TYPES = {"png": "PNG", "jpeg": "JPEG", "webp": "WEBP"}
 
 
-class GenerationError(ValueError):
-    """Fixed, payload-free error safe to return through the Images API."""
+def limit_detail(field: str, requested: int, limit: int, *, what: str = "limit") -> str:
+    """Numbers of a limit refusal: ``field`` is a fixed name, never request text."""
 
-    def __init__(self, code: str, status: int = 400, *, param: str | None = None) -> None:
+    return f"{field}: {requested} requested, {what} {limit}"
+
+
+class GenerationError(ValueError):
+    """Fixed, payload-free error safe to return through the Images API.
+
+    ``detail`` carries the numbers behind a limit refusal (``limit_detail``); it never
+    holds request text.
+    """
+
+    def __init__(
+        self, code: str, status: int = 400, *, param: str | None = None, detail: str = ""
+    ) -> None:
         self.param = param if param in WIRE_FIELDS else None
         super().__init__(code if self.param is None else f"{code}: {self.param}")
-        self.code, self.status = code, status
+        self.code, self.status, self.detail = code, status, detail
 
 
 class GenerationModel(BaseModel):
@@ -205,9 +231,9 @@ class GenerationSettings(GenerationModel):
     max_seed: StrictInt = Field(ge=0, le=SEED_LIMIT)
     # Protocol-bound per-call image count: it mirrors the worker batch limit
     # (``editor_worker_protocol.MAX_BATCH_ITEMS``, enforced again against the listener's
-    # ``max_batch_size``), so ``le=8`` is not a product maximum. The product ``n`` and its
-    # profile limit are ``generation_pipeline.n``; ``generation_registry.plan_generation_calls``
-    # splits a larger product ``n`` into calls of at most this size.
+    # ``max_batch_size``), so ``le=8`` is not a product maximum. The product ``n`` has no
+    # profile maximum (decision 278); ``generation_registry.plan_generation_calls`` splits it
+    # into calls of at most this size and the rest are queued (decision 282a).
     max_n: StrictInt = Field(ge=1, le=8)
     max_prompt_characters: StrictInt = Field(ge=1, le=65_536)
     max_prompt_tokens: StrictInt = Field(ge=1, le=8192)
@@ -400,42 +426,69 @@ def normalize_generation(
         raise GenerationError("unsupported_response_format")
     plain = raw.get("prompt")
     enhanced = raw.get("enhanced_prompt")
-    for text in (plain, enhanced, raw.get("negative_prompt", settings.negative_prompt)):
+    for field, text in (
+        ("prompt", plain),
+        ("enhanced_prompt", enhanced),
+        ("negative_prompt", raw.get("negative_prompt", settings.negative_prompt)),
+    ):
         if text is not None and (
             not isinstance(text, str)
             or not text.strip()
             or len(text) > settings.max_prompt_characters
             or "\x00" in text
         ):
-            raise GenerationError("invalid_prompt")
+            too_long = isinstance(text, str) and len(text) > settings.max_prompt_characters
+            raise GenerationError(
+                "invalid_prompt",
+                detail=limit_detail(
+                    field, len(text), settings.max_prompt_characters, what="character limit"
+                )
+                if too_long
+                else "",
+            )
     if plain is None:
         raise GenerationError("invalid_prompt")
     selected = enhanced if enhanced is not None else plain
     size = raw.get("size", settings.size)
     width, height = parse_size(size)
-    if (
-        any(
-            side % settings.geometry_divisor() or not settings.min_side <= side <= settings.max_side
-            for side in (width, height)
+    if width * height > settings.max_pixels:
+        raise GenerationError(
+            "size_geometry_unsupported",
+            detail=limit_detail("size", width * height, settings.max_pixels, what="pixel limit"),
         )
-        or width * height > settings.max_pixels
-    ):
-        raise GenerationError("size_geometry_unsupported")
+    for side in (width, height):
+        if side % settings.geometry_divisor() or not settings.min_side <= side <= settings.max_side:
+            raise GenerationError(
+                "size_geometry_unsupported",
+                detail=f"size: side {side} requested; each side is a multiple of "
+                f"{settings.geometry_divisor()} from {settings.min_side} to {settings.max_side}",
+            )
     steps, seed, n = (
         raw.get(key, getattr(settings, key)) for key in ("num_inference_steps", "seed", "n")
     )
-    for value, low, high in (
-        (steps, settings.min_steps, settings.max_steps),
-        (seed, settings.seed_minimum(), settings.max_seed),
-        (n, 1, settings.max_n),
+    for field, value, low, high in (
+        ("num_inference_steps", steps, settings.min_steps, settings.max_steps),
+        ("seed", seed, settings.seed_minimum(), settings.max_seed),
+        ("n", n, 1, settings.max_n),
     ):
         if type(value) is not int or not low <= value <= high:
-            raise GenerationError("inference_setting_out_of_bounds")
+            raise GenerationError(
+                "inference_setting_out_of_bounds",
+                detail=""
+                if type(value) is not int
+                else limit_detail(field, value, low if value < low else high, what="bound"),
+            )
     if seed + n - 1 > settings.max_seed:
-        raise GenerationError("inference_setting_out_of_bounds")
+        raise GenerationError(
+            "inference_setting_out_of_bounds",
+            detail=f"n: {n} requested from seed {seed}; the seeds end at {settings.max_seed}",
+        )
     cfg = raw.get("true_cfg_scale", settings.true_cfg_scale)
     if type(cfg) not in (int, float) or not settings.min_cfg <= cfg <= settings.max_cfg:
-        raise GenerationError("inference_setting_out_of_bounds")
+        raise GenerationError(
+            "inference_setting_out_of_bounds",
+            detail=f"true_cfg_scale: bound {settings.min_cfg} to {settings.max_cfg}",
+        )
     negative = raw.get("negative_prompt", settings.negative_prompt)
     if settings.guidance_policy() == "distilled" and (negative is not None or cfg != 1.0):
         raise GenerationError("runtime_field_unsupported")
@@ -487,6 +540,118 @@ def validate_normalized(request: GenerationRequest, settings: GenerationSettings
         and request.plain_prompt_sha256 != hashlib.sha256(request.prompt.encode()).hexdigest()
     ):
         raise GenerationError("generation_binding_mismatch")
+
+
+@dataclass(frozen=True, slots=True)
+class GenerationCall:
+    """One generator call of a split product request."""
+
+    seed: int
+    n: int
+
+
+def plan_generation_calls(
+    settings: GenerationSettings, n: int, seed: int | None = None
+) -> tuple[GenerationCall, ...]:
+    """Split a product ``n`` into calls of at most the generator's per-call ``max_n``.
+
+    Seeds are consecutive across the calls in order (call i starts where call i-1 ended),
+    so no seed repeats and the result matches ``effective_seeds = seed + i`` of a single
+    larger call. The whole range must stay inside the generator's seed bounds.
+    """
+
+    first = settings.seed if seed is None else seed
+    if (
+        type(n) is not int
+        or type(first) is not int
+        or n < 1
+        or first < settings.seed_minimum()
+        or first + n - 1 > settings.max_seed
+    ):
+        raise GenerationError("inference_setting_out_of_bounds", 400)
+    calls: list[GenerationCall] = []
+    offset = 0
+    while offset < n:
+        size = min(settings.max_n, n - offset)
+        calls.append(GenerationCall(first + offset, size))
+        offset += size
+    return tuple(calls)
+
+
+def normalize_generation_calls(
+    raw: dict[str, Any], settings: GenerationSettings, *, request_id: str
+) -> tuple[GenerationRequest, ...]:
+    """Normalize one service-route request whose ``n`` may exceed the per-call ``max_n``.
+
+    ``n`` (absent: the policy default) is refused only above the route parser bound
+    (decision 278). Up to ``max_n`` it is one unchanged request. Above, it is split by
+    ``plan_generation_calls`` into consecutive-seed calls, each normalized exactly like a
+    single request with request id ``<request_id>-<i>``, so every call is one the worker
+    accepts; the whole seed range is checked before any call runs.
+    """
+
+    if not isinstance(raw, dict):
+        raise GenerationError("invalid_request")
+    n = raw.get("n", settings.n)
+    if type(n) is not int or not 1 <= n <= ROUTE_N_PARSER_BOUND:
+        raise GenerationError(
+            "inference_setting_out_of_bounds",
+            detail=limit_detail("n", n, ROUTE_N_PARSER_BOUND, what="request parser bound")
+            if type(n) is int and n > ROUTE_N_PARSER_BOUND
+            else "",
+        )
+    if n <= settings.max_n:
+        return (normalize_generation(raw, settings, request_id=request_id),)
+    calls = plan_generation_calls(settings, n, raw.get("seed", settings.seed))
+    return tuple(
+        normalize_generation(
+            {**raw, "n": call.n, "seed": call.seed}, settings, request_id=f"{request_id}-{index}"
+        )
+        for index, call in enumerate(calls)
+    )
+
+
+def generation_calls_response(
+    finished: Sequence[tuple[GenerationRequest, GenerationResult]],
+    *,
+    identity: dict[str, str],
+    max_bytes: int,
+) -> dict[str, Any]:
+    """Return one Images body for the calls of one split request, ``data`` in seed order.
+
+    One call returns its own response unchanged. Several calls are each checked by
+    ``GenerationResult.validate_for`` (binding, count, seeds, image hashes); ``generation``
+    keeps every call's record under ``calls`` and lists all image hashes and, when every
+    call reports them, all seeds. A gap or overlap in the seeds is ``invalid_output``.
+    """
+
+    if not finished:
+        raise GenerationError("invalid_output", 502)
+    if len(finished) == 1:
+        request, result = finished[0]
+        return result.response(request, identity=identity, max_bytes=max_bytes)
+    first = finished[0][0]
+    expected = first.seed
+    for request, result in finished:
+        result.validate_for(request, identity=identity, max_bytes=max_bytes)
+        if request.seed != expected:
+            raise GenerationError("invalid_output", 502)
+        expected += request.n
+    results = [result for _, result in finished]
+    generation: dict[str, Any] = {
+        "identity": identity,
+        "image_sha256s": [value for result in results for value in result.image_sha256s],
+        "output_format": first.output_format,
+        "size": first.size,
+        "calls": [result.model_dump(mode="json", exclude={"images"}) for result in results],
+    }
+    if all(result.effective_seeds is not None for result in results):
+        generation["effective_seeds"] = list(range(first.seed, expected))
+    return {
+        "created": int(time.time()),
+        "data": [{"b64_json": value} for result in results for value in result.images],
+        "generation": generation,
+    }
 
 
 def decode_image(value: object, request: GenerationRequest, *, max_bytes: int) -> bytes:
@@ -626,10 +791,17 @@ def implementation_files() -> tuple[Path, ...]:
 
 
 def implementation_digest() -> str:
+    """Hash the closure's code plus the language tables its readers use.
+
+    A table edit changes behaviour as a source edit does, so the verified table digests of the
+    closure's consumer modules are part of the identity (the root must be configured).
+    """
+
+    files = implementation_files()
     return json_digest(
         {
-            path.stem: hashlib.sha256(path.read_bytes()).hexdigest()
-            for path in implementation_files()
+            **{path.stem: hashlib.sha256(path.read_bytes()).hexdigest() for path in files},
+            **language_data_bindings(path.name for path in files),
         }
     )
 

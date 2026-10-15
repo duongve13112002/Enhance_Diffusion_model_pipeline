@@ -563,6 +563,7 @@ def _validate_visual_plan_binding(
         RegionKind.HOST_SUBREGION: "host_subregion",
         RegionKind.PLACEMENT: "placement",
         RegionKind.GLOBAL: "global",
+        RegionKind.EDITOR_PLACED: "editor_placed",
     }
     expected_regions = {
         region.id: {

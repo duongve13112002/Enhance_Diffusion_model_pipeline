@@ -27,6 +27,7 @@ from image_correction.correction_jobs import (
     CorrectionJobStoreError,
 )
 from image_correction.reviewed_authorizations import runtime_config_sha256
+from tests.support.module_view import ModuleView
 from tests.unit.test_auto_reference_a8 import peer_for
 from tests.unit.test_auto_reference_a8_fix1 import revoke_http
 from tests.unit.test_auto_reference_authority import prepared_at
@@ -220,7 +221,7 @@ def test_monotonic_cap_expires_during_validation_before_h(tmp_path, monkeypatch,
             stored.registry._now = lambda: now - timedelta(seconds=1)
 
     monkeypatch.setattr(type(prepared.use), "require_current", validate)
-    monkeypatch.setattr(access.time, "monotonic", lambda: monotonic[0])
+    monkeypatch.setattr(access, "time", ModuleView(access.time, monotonic=lambda: monotonic[0]))
 
     async def invoke(value):
         sent.append(value)
@@ -299,7 +300,7 @@ def test_final_monotonic_callback_precedes_local_recheck(tmp_path, monkeypatch, 
                 return Sample(100.0)
         return 100.0
 
-    monkeypatch.setattr(access.time, "monotonic", clock)
+    monkeypatch.setattr(access, "time", ModuleView(access.time, monotonic=clock))
     with pytest.raises(AutoReferenceRevokedError):
         prepared.use.dispatch(
             lambda: access.release_to_transport(

@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+import sys
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from types import SimpleNamespace
 from typing import Any
+
+import pytest
 
 
 def labelled_owner_marker(policy: bool, entrypoint: str, generation: int = 1) -> dict[str, object]:
@@ -46,10 +49,9 @@ def configured_cudnn(torch: Any, enabled: bool) -> Iterator[None]:
     """Simulate an owned test process; never prove DEFAULT restoration with this harness."""
     import image_correction.resources as resources
 
-    original = (
-        torch.backends.cudnn.conv.fp32_precision,
-        torch.backends.cudnn.rnn.fp32_precision,
-    ) == ("tf32", "tf32")
+    conv_before = torch.backends.cudnn.conv.fp32_precision
+    rnn_before = torch.backends.cudnn.rnn.fp32_precision
+    original = (conv_before, rnn_before) == ("tf32", "tf32")
     names = (
         "_TF32_OWNER",
         "_TF32_STARTED",
@@ -74,5 +76,60 @@ def configured_cudnn(torch: Any, enabled: bool) -> Iterator[None]:
         yield
     finally:
         torch.backends.cudnn.allow_tf32 = original
+        # The boolean cannot express an owned "ieee" selector (real Torch maps False to
+        # "none"), so put the exact entry strings back; otherwise the restored owner of an
+        # earlier in-process startup sees a drifted baseline in every later test.
+        torch.backends.cudnn.conv.fp32_precision = conv_before
+        torch.backends.cudnn.rnn.fp32_precision = rnn_before
         for name, value in saved.items():
             setattr(resources, name, value)
+
+
+@contextmanager
+def preserved_real_torch_precision() -> Iterator[None]:
+    """Restore the process-wide selectors of the REAL Torch after code that writes them.
+
+    A DINO backend load writes ``backends.cudnn.fp32_precision`` and the CUDA matmul
+    selector; left behind, they make every later owned-precision baseline check in the same
+    xdist worker refuse "non-neutral CUDA parents". Parents are restored before children
+    because writing a parent resets its children.
+    """
+    import torch
+
+    backends: Any = torch.backends  # the stubs omit the nested precision selectors
+    targets = (
+        (backends, "fp32_precision"),
+        (backends.cudnn, "fp32_precision"),
+        (backends.mkldnn, "fp32_precision"),
+        (backends.cuda.matmul, "fp32_precision"),
+        (backends.cudnn.conv, "fp32_precision"),
+        (backends.cudnn.rnn, "fp32_precision"),
+        (backends.mkldnn.matmul, "fp32_precision"),
+        (backends.mkldnn.conv, "fp32_precision"),
+        (backends.mkldnn.rnn, "fp32_precision"),
+    )
+    saved = [(owner, name, getattr(owner, name)) for owner, name in targets]
+    try:
+        yield
+    finally:
+        for owner, name, value in saved:
+            setattr(owner, name, value)
+
+
+def rebind_loaded_module_attributes(
+    monkeypatch: pytest.MonkeyPatch, bindings: Mapping[str, tuple[Any, Any]]
+) -> None:
+    """Replace ``original`` by ``replacement`` for each name bound in a loaded module.
+
+    Reads each module's namespace and never calls ``getattr``: Transformers installs
+    ``*_fast`` alias modules whose ``__getattr__`` imports the real image-processor
+    module, which needs torchvision (absent from the CPU CI profile) and is slow.
+    """
+
+    for module in list(sys.modules.values()):
+        namespace = getattr(module, "__dict__", None)
+        if not isinstance(namespace, dict):
+            continue
+        for name, (original, replacement) in bindings.items():
+            if namespace.get(name) is original:
+                monkeypatch.setattr(module, name, replacement)

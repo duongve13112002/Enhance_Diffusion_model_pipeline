@@ -33,6 +33,7 @@ from image_correction.embedding_live_smoke import _config_sha256 as embedding_co
 from image_correction.r1_cli_manifests import runtime_settings_sha256
 from image_correction.reviewed_authorizations import runtime_config_sha256
 from image_correction.wp8_evaluation import planning_identity
+from tests.support.module_view import ModuleView
 from tests.unit.test_auto_reference_authority import prepared_at
 from tests.unit.test_auto_reference_config import _references
 from tests.unit.test_auto_reference_one_door import first_image
@@ -64,7 +65,9 @@ def test_complete_dumps_and_identity_only_retry_projection(tmp_path, mode):
         assert dump["correction"]["store"]["handoff_retry_backoff_seconds"] == 0.123
     profile = tmp_path / "configs" / "profile.yaml"
     profile.parent.mkdir()
-    profile.write_text(yaml.safe_dump(runtime_settings_profile_payload(other.settings)))
+    profile.write_text(
+        yaml.safe_dump(runtime_settings_profile_payload(other.settings)), encoding="utf-8"
+    )
     reloaded = load_runtime_settings("configs/profile.yaml", tmp_path)
     assert reloaded.settings.correction.store == other.settings.correction.store
     for digest in (
@@ -203,7 +206,7 @@ def test_forward_aware_deadline_at_h(tmp_path, monkeypatch, asynchronous, bound,
             stored.registry._now = lambda: deadline + timedelta(seconds=boundary)
 
     monkeypatch.setattr(type(prepared.use), "require_current", validate)
-    monkeypatch.setattr(access.time, "monotonic", lambda: 100.0)
+    monkeypatch.setattr(access, "time", ModuleView(access.time, monotonic=lambda: 100.0))
 
     async def invoke(value):
         sent.append(bool(value))
@@ -254,7 +257,7 @@ def test_exact_monotonic_cap_at_h(tmp_path, monkeypatch, asynchronous, bound, eq
             checked.append(True)
 
     monkeypatch.setattr(type(prepared.use), "require_current", validate)
-    monkeypatch.setattr(access.time, "monotonic", lambda: tick[0])
+    monkeypatch.setattr(access, "time", ModuleView(access.time, monotonic=lambda: tick[0]))
 
     async def invoke(value):
         sent.append(bool(value))
@@ -303,7 +306,7 @@ def test_request_comparison_callback_precedes_last_local_check(tmp_path, monkeyp
         return now
 
     monkeypatch.setattr(stored.registry, "auto_reference_now", clock)
-    monkeypatch.setattr(access.time, "monotonic", lambda: 100.0)
+    monkeypatch.setattr(access, "time", ModuleView(access.time, monotonic=lambda: 100.0))
 
     async def invoke(value):
         sent.append(bool(value))

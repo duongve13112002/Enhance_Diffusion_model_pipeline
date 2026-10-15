@@ -28,6 +28,8 @@ from image_correction.correction_jobs import (
     CorrectionJobStoreError,
     CorrectionStoreLimits,
 )
+from tests.config_factories import make_gemini_editor_settings
+from tests.support.module_view import ModuleView
 from tests.unit.test_auto_reference_a8 import WAIT, peer_for
 from tests.unit.test_auto_reference_authority import prepared_at
 from tests.unit.test_auto_reference_one_door import first_image, gate_read
@@ -536,8 +538,8 @@ def test_configured_handoff_retry_precedes_transport(
             sleep(delay)
             return not admission.live()
 
-        monkeypatch.setattr(access.time, "sleep", sleep)
-        monkeypatch.setattr(access.asyncio, "sleep", asleep)
+        monkeypatch.setattr(access, "time", ModuleView(access.time, sleep=sleep))
+        monkeypatch.setattr(access, "asyncio", ModuleView(access.asyncio, sleep=asleep))
         monkeypatch.setattr(admitted.OperationAdmission, "wait_revoked", wait_revoked)
         plan = access.ReferenceWireValue(first_image(prepared), "bytes")
 
@@ -584,8 +586,11 @@ def test_retry_backoff_is_capped_by_request_deadline(tmp_path, monkeypatch):
         monotonic[0] += delay
         stored.registry._now = lambda: now + timedelta(seconds=1)
 
-    monkeypatch.setattr(access.time, "sleep", sleep)
-    monkeypatch.setattr(access.time, "monotonic", lambda: monotonic[0])
+    monkeypatch.setattr(
+        access,
+        "time",
+        ModuleView(access.time, sleep=sleep, monotonic=lambda: monotonic[0]),
+    )
     with peer_for(store) as peer:
         assert peer.call("hold-b") == "B"
         try:
@@ -655,7 +660,7 @@ def test_gemini_pre_h_refusal_spends_no_reference_evidence_or_attempt(
     tmp_path, monkeypatch, failure
 ):
     from image_correction.gemini_call_ledger import GeminiCallLedger, GeminiCallRole
-    from image_correction.gemini_editor import GeminiEditorAdapter, GeminiEditorSettings
+    from image_correction.gemini_editor import GeminiEditorAdapter
     from image_correction.reference_prompt_compiler import compile_gemini_instruction
     from tests.sqlite_support import TEST_SQLITE_POLICY
     from tests.unit import test_gemini_editor as gemini
@@ -671,10 +676,12 @@ def test_gemini_pre_h_refusal_spends_no_reference_evidence_or_attempt(
         tmp_path / ".tmp/ledger.sqlite3",
         sqlite_policy=TEST_SQLITE_POLICY,
         reference_evidence_limit=1,
+        image_edit_limit=5,
+        planner_limit=6,
     )
     role = GeminiCallRole.REFERENCE_EVIDENCE
     adapter = GeminiEditorAdapter(
-        GeminiEditorSettings(),
+        make_gemini_editor_settings(),
         gemini.FakeSecretLoader(),
         ledger,
         client_factory=factory,

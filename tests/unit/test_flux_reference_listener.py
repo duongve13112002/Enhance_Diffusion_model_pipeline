@@ -39,6 +39,7 @@ from image_correction.reference_downscale import (
     REFERENCE_GEOMETRY_MISMATCH,
     REFERENCE_SIZE_NOT_MULTIPLE,
 )
+from tests.config_factories import make_editor_service_config
 
 # The shared reference request carries 16x16 references (256 pixels each).
 REFERENCE_PIXELS = 16 * 16
@@ -55,7 +56,7 @@ class _ImagesEdit:
 
 
 def _config(*, references: bool = True) -> EditorServiceConfig:
-    return EditorServiceConfig(
+    return make_editor_service_config(
         max_image_bytes=1_000_000,
         max_image_pixels=1_000_000,
         max_request_body_bytes=2_000_000,

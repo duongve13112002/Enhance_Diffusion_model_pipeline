@@ -1,0 +1,1540 @@
+"""Curator import path: reference images become pending-review drafts, never approved records.
+
+Two inputs are supported. A curated folder plus catalogue CSV (the user-approved format) is
+turned into the linked record set of the knowledge-v1 contract. A pre-approved JSONL and ZIP
+set is re-imported with every approval stripped. Both end in the same fail-closed pipeline:
+the real ``KnowledgeImportValidator`` (bytes-detected raster images, hashes, limits, link
+closure) and ``KnowledgeStore.import_validated`` (audit CREATE and IMPORT events). The API
+``POST /imports`` route refuses asset records by design, so the store is the supported
+asset entry point. Nothing here approves, activates or indexes a record.
+"""
+
+from __future__ import annotations
+
+import csv
+import dataclasses
+import hashlib
+import io
+import re
+import shutil
+import string
+import tempfile
+import unicodedata
+import zipfile
+from collections import defaultdict
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path, PurePosixPath, PureWindowsPath
+from typing import Any, Literal
+from urllib.parse import urlsplit
+
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictInt,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
+
+from image_correction.config import MAX_CONFIG_BYTES
+from image_correction.contracts import RegistryId
+from image_correction.knowledge_contracts import (
+    ApplicabilityPayload,
+    AssertionPayload,
+    AssetPayload,
+    ConceptPayload,
+    EdgePayload,
+    FacetState,
+    FacetValue,
+    KnowledgeContractError,
+    KnowledgeDomain,
+    KnowledgeLifecycleState,
+    KnowledgePayload,
+    KnowledgeRecord,
+    KnowledgeRecordKind,
+    ProvenanceActivityPayload,
+    PublisherPayload,
+    ReviewDecision,
+    ReviewState,
+    RightsPolicyPayload,
+    SourceDocumentPayload,
+    TransferPolicyPayload,
+    knowledge_payload_sha256,
+    payload_identity,
+)
+from image_correction.knowledge_curator_pin import PIN_FILE_PATTERN
+from image_correction.knowledge_import import (
+    KnowledgeImportError,
+    KnowledgeImportLimits,
+    KnowledgeImportValidator,
+    ValidatedKnowledgeImport,
+    validate_raster_image,
+)
+from image_correction.knowledge_store import (
+    KnowledgeConflictError,
+    KnowledgeStore,
+    KnowledgeStoreError,
+    KnowledgeStoreLimitError,
+)
+from image_correction.paths import ProjectPathError, resolve_project_path, resolve_project_root
+from image_correction.references import (
+    STANDARD_PROHIBITED_TRANSFERS,
+    AssertionStatus,
+    ConceptKind,
+    ReferenceAssertion,
+    ReferenceAsset,
+    ReferenceConcept,
+    ReferenceRole,
+    RightsAction,
+    RightsDecision,
+    RightsPolicy,
+    TransferPolicy,
+)
+from image_correction.wp8_contracts import WP8ContractError, load_strict_yaml
+
+PROFILE_SCHEMA_VERSION = "knowledge-curator-import-v1"
+REPORT_SCHEMA_VERSION = "knowledge-curator-import-report-v1"
+PROFILE_SECTION = "knowledge_curator_import"
+# Protocol-bound: the user-approved catalogue schema (2026-10-11); any other column fails.
+CATALOGUE_COLUMNS = ("file", "concept", "aliases", "source_url", "author", "license")
+# Protocol-bound: the only predicate the text projection and retrieval frames understand.
+DEPICTS_PREDICATE = "depicts"
+# Safety-bound: a share-alike licence duty is stated, never inferred away.
+_ID_DIGEST_CHARS = 16
+_CONCEPT_ID_SUFFIX_CHARS = 12
+# Protocol-bound: ZIP local header (30), central header (46) and end record (22) sizes.
+_ZIP_MEMBER_OVERHEAD_BYTES = 30 + 46
+_ZIP_ARCHIVE_OVERHEAD_BYTES = 22
+_ZIP_EPOCH = (1980, 1, 1, 0, 0, 0)
+_ZIP_REGULAR_FILE_MODE = 0o100600 << 16
+# Protocol-bound: file suffix per structurally validated raster media type.
+_MEDIA_SUFFIX = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp"}
+# Safety-bound: grants a licence row may never carry (cloud transfer needs its own decision).
+_REFUSED_LICENSE_GRANTS = frozenset({RightsAction.SEND_TO_CLOUD})
+# Safety-bound (R-230): the only licence families a profile may allowlist. CC0-1.0, and CC BY or
+# CC BY-SA 2.0, 2.5, 3.0 and 4.0; jurisdiction ports (two-letter country suffix) exist only for
+# the 2.x and 3.0 versions. Public-domain marks, NC and ND ids match nothing here.
+_LICENSE_ID = re.compile(
+    r"(?P<family>CC0)-1\.0|CC-BY(?P<sa>-SA)?-(?:4\.0|(?:2\.0|2\.5|3\.0)(?:-(?P<port>[A-Z]{2}))?)"
+)
+_REFUSED_LICENSE_MARKS = ("NC", "ND", "PDM", "PD", "PUBLICDOMAIN")
+# Safety-bound: two-letter licence elements that are never a jurisdiction port (`CC-BY-3.0-NC` is
+# an NC licence, not a port). Unknown country codes remain a profile-author residual (review P3).
+_NON_PORT_SUFFIXES = frozenset({"NC", "ND", "PD", "SA", "BY"})
+# Protocol-bound parser bounds for the curator PIN settings.
+PIN_MIN_LENGTH_FLOOR = 6
+PIN_MIN_LENGTH_CEILING = 64
+PIN_ATTEMPTS_CEILING = 10
+_HOSTNAME = re.compile(r"^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$")
+_NETWORK_LOCATOR = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
+_SHARED_KINDS = frozenset({KnowledgeRecordKind.PUBLISHER, KnowledgeRecordKind.CONCEPT})
+_MESSAGE_VALUE_CHARS = 64
+
+
+class CuratorImportError(ValueError):
+    """Setup or usage failure that prevents an import from starting."""
+
+
+class _ProfileModel(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+
+class LicenseRule(_ProfileModel):
+    """What one allowlisted licence lets the knowledge store do with its images."""
+
+    url: str = Field(min_length=1, max_length=512)
+    commercial_use_allowed: StrictBool | None
+    attribution_required: StrictBool
+    share_alike: StrictBool
+    granted_actions: tuple[RightsAction, ...]
+
+    @field_validator("url")
+    @classmethod
+    def validate_url(cls, value: str) -> str:
+        if urlsplit(value).scheme != "https":
+            raise ValueError("licence URLs must use https")
+        return value
+
+    @field_validator("granted_actions")
+    @classmethod
+    def validate_grants(cls, value: tuple[RightsAction, ...]) -> tuple[RightsAction, ...]:
+        if len(value) != len(set(value)):
+            raise ValueError("licence grants must be unique")
+        if _REFUSED_LICENSE_GRANTS.intersection(value):
+            raise ValueError("a licence row may never grant send_to_cloud")
+        return value
+
+
+def _check_license_family(name: str, rule: LicenseRule) -> None:
+    """Only the R-230 families, with flags that agree with the family (fail closed)."""
+
+    match = _LICENSE_ID.fullmatch(name)
+    if match is None:
+        marks = [
+            mark for mark in _REFUSED_LICENSE_MARKS if mark in re.split(r"[^A-Z]+", name.upper())
+        ]
+        reason = f" ({marks[0]} licences are never allowed)" if marks else ""
+        raise ValueError(
+            f"licence {_short(name)!r} is outside the allowed CC0/CC BY/CC BY-SA set{reason}"
+        )
+    if match.group("port") in _NON_PORT_SUFFIXES:
+        raise ValueError(
+            f"licence {_short(name)!r} is outside the allowed CC0/CC BY/CC BY-SA set "
+            f"({match.group('port')} is a licence element, not a jurisdiction port)"
+        )
+    cc0 = match.group("family") is not None
+    share_alike = match.group("sa") is not None
+    if rule.attribution_required == cc0 or rule.share_alike != share_alike:
+        raise ValueError(
+            f"licence {_short(name)!r} has attribution or share-alike flags that contradict its id"
+        )
+
+
+class PublisherRule(_ProfileModel):
+    publisher_id: RegistryId
+    name: str = Field(min_length=1, max_length=1_024)
+    authority_tier: str = Field(min_length=1, max_length=128)
+    jurisdiction: str | None = Field(default=None, min_length=1, max_length=256)
+
+
+class CuratorImportProfile(_ProfileModel):
+    """Validated deployment choices for the curator import (no source-level defaults)."""
+
+    schema_version: Literal["knowledge-curator-import-v1"]
+    importer_id: RegistryId
+    curator_ids: tuple[RegistryId, ...] = Field(min_length=1)
+    refused_identity_patterns: tuple[str, ...] = Field(max_length=64)
+    domain: KnowledgeDomain
+    concept_kind: ConceptKind
+    asset_roles: tuple[ReferenceRole, ...] = Field(min_length=1)
+    selector: str = Field(min_length=1, max_length=4_096)
+    source_title_template: str = Field(min_length=1, max_length=512)
+    applicability_facet: str = Field(min_length=1, max_length=128)
+    transfer_allowed_properties: tuple[str, ...]
+    aliases_separator: str = Field(min_length=1, max_length=1)
+    catalogue_filename: str = Field(min_length=1, max_length=255)
+    max_catalogue_bytes: StrictInt = Field(gt=0)
+    max_rows: StrictInt = Field(gt=0)
+    staging_dir: str = Field(min_length=1, max_length=1_024)
+    # Human-only factor for terminal decisions (see knowledge_curator_pin).
+    pin_file: str
+    pin_max_attempts: StrictInt = Field(ge=1, le=PIN_ATTEMPTS_CEILING)
+    pin_min_length: StrictInt = Field(ge=PIN_MIN_LENGTH_FLOOR, le=PIN_MIN_LENGTH_CEILING)
+    licenses: dict[str, LicenseRule] = Field(min_length=1)
+    publishers: dict[str, PublisherRule]
+    default_publisher: PublisherRule | None = None
+
+    @field_validator("refused_identity_patterns")
+    @classmethod
+    def validate_patterns(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        for pattern in value:
+            if not pattern or len(pattern) > 256:
+                raise ValueError("identity patterns must be bounded and non-empty")
+            try:
+                re.compile(pattern)
+            except re.error as error:
+                raise ValueError("identity pattern is not a valid regular expression") from error
+        return value
+
+    @field_validator("source_title_template")
+    @classmethod
+    def validate_template(cls, value: str) -> str:
+        fields = {name for _, name, _, _ in string.Formatter().parse(value) if name is not None}
+        if fields != {"concept"}:
+            raise ValueError("the source title template must use exactly the {concept} field")
+        return value
+
+    @field_validator("catalogue_filename")
+    @classmethod
+    def validate_catalogue_name(cls, value: str) -> str:
+        if "/" in value or "\\" in value or value in {".", ".."}:
+            raise ValueError("the catalogue filename may not contain a path")
+        return value
+
+    @field_validator("staging_dir")
+    @classmethod
+    def validate_staging(cls, value: str) -> str:
+        if _NETWORK_LOCATOR.match(value) or value.startswith(("//", "\\\\")):
+            raise ValueError("the staging directory may not be a network locator")
+        return value
+
+    @field_validator("pin_file")
+    @classmethod
+    def validate_pin_file(cls, value: str) -> str:
+        if PIN_FILE_PATTERN.fullmatch(value) is None:
+            raise ValueError("the PIN file must be a direct child of .secrets/")
+        return value
+
+    @field_validator("licenses")
+    @classmethod
+    def validate_licenses(cls, value: dict[str, LicenseRule]) -> dict[str, LicenseRule]:
+        folded = [name.casefold() for name in value]
+        if len(folded) != len(set(folded)) or any(not name.strip() for name in value):
+            raise ValueError("licence identifiers must be non-empty and unique ignoring case")
+        for name, rule in value.items():
+            _check_license_family(name, rule)
+        return value
+
+    @field_validator("publishers")
+    @classmethod
+    def validate_publishers(cls, value: dict[str, PublisherRule]) -> dict[str, PublisherRule]:
+        if any(_HOSTNAME.fullmatch(host) is None for host in value):
+            raise ValueError("publisher keys must be lowercase host names")
+        return value
+
+    @model_validator(mode="after")
+    def validate_consistency(self) -> CuratorImportProfile:
+        TransferPolicy(
+            allowed_properties=frozenset(self.transfer_allowed_properties),
+            prohibited_properties=STANDARD_PROHIBITED_TRANSFERS,
+        )
+        if self.importer_id in self.curator_ids:
+            raise ValueError("the importer identity may not also be a curator identity")
+        return self
+
+
+def load_import_profile(path: str | Path, project_root: str | Path) -> CuratorImportProfile:
+    """Load the project-local YAML profile; duplicate keys and unknown fields fail."""
+
+    try:
+        root = resolve_project_root(project_root)
+        resolved = resolve_project_path(
+            root, path, approved_directories={"configs"}, require_exists=True
+        )
+        with resolved.open("rb") as handle:
+            encoded = handle.read(MAX_CONFIG_BYTES + 1)
+        if len(encoded) > MAX_CONFIG_BYTES:
+            raise CuratorImportError("the import profile exceeds the size limit")
+        raw = load_strict_yaml(encoded, max_bytes=MAX_CONFIG_BYTES)
+    except (OSError, ProjectPathError, WP8ContractError) as error:
+        raise CuratorImportError("the import profile could not be loaded") from error
+    if not isinstance(raw, dict) or set(raw) != {PROFILE_SECTION}:
+        raise CuratorImportError(f"the import profile needs exactly one {PROFILE_SECTION} section")
+    try:
+        return CuratorImportProfile.model_validate(raw[PROFILE_SECTION])
+    except ValidationError as error:
+        raise CuratorImportError(f"the import profile is invalid: {_describe(error)}") from None
+
+
+@dataclass(frozen=True, slots=True)
+class ImportIssue:
+    """One reason an input cannot be imported; any issue refuses the whole import."""
+
+    code: str
+    message: str
+    row: int | None = None
+    file: str | None = None
+
+    def as_json(self) -> dict[str, Any]:
+        return {"code": self.code, "message": self.message, "row": self.row, "file": self.file}
+
+
+@dataclass(frozen=True, slots=True)
+class ImportNote:
+    """A non-blocking fact the curator should know, such as an ignored input approval."""
+
+    code: str
+    record_id: str
+    detail: str
+
+    def as_json(self) -> dict[str, str]:
+        return {"code": self.code, "record_id": self.record_id, "detail": self.detail}
+
+
+@dataclass(frozen=True, slots=True)
+class CatalogueRow:
+    number: int
+    file: str
+    concept: str
+    aliases: tuple[str, ...]
+    source_url: str
+    author: str
+    license_id: str
+
+
+@dataclass(frozen=True, slots=True)
+class AssetSource:
+    """Lazily readable asset bytes with the identity the record set promises."""
+
+    bundle_path: str
+    sha256: str
+    content_type: str
+    size: int
+    read: Callable[[], bytes]
+
+
+@dataclass(frozen=True, slots=True)
+class PlannedImport:
+    records: tuple[KnowledgeRecord, ...]
+    sources: Mapping[str, AssetSource]
+    issues: tuple[ImportIssue, ...]
+    notes: tuple[ImportNote, ...]
+    origin: Mapping[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
+class ImportChunk:
+    records: tuple[KnowledgeRecord, ...]
+    sources: tuple[AssetSource, ...]
+
+
+def _describe(error: ValidationError) -> str:
+    return "; ".join(
+        f"{'.'.join(str(part) for part in item['loc'])}: {item['msg']}"
+        for item in error.errors(include_input=False, include_url=False)
+    )
+
+
+def _short(value: str) -> str:
+    return value if len(value) <= _MESSAGE_VALUE_CHARS else value[:_MESSAGE_VALUE_CHARS] + "..."
+
+
+def _sha256_hex(*parts: str) -> str:
+    return hashlib.sha256("\x00".join(parts).encode("utf-8")).hexdigest()
+
+
+def _normalize(value: str) -> str:
+    return unicodedata.normalize("NFC", value).strip()
+
+
+def _has_control(value: str) -> bool:
+    return any(unicodedata.category(char) == "Cc" for char in value)
+
+
+def _revalidated[ModelT: BaseModel](model: ModelT, **updates: Any) -> ModelT:
+    return type(model).model_validate({**model.model_dump(mode="python"), **updates})
+
+
+# --------------------------------------------------------------------------- catalogue
+
+
+def parse_catalogue(
+    data: bytes, profile: CuratorImportProfile
+) -> tuple[tuple[CatalogueRow, ...], tuple[ImportIssue, ...]]:
+    """Parse the catalogue CSV; every defect becomes an issue and the file is never trusted."""
+
+    if len(data) > profile.max_catalogue_bytes:
+        return (), (ImportIssue("catalogue_too_large", "the catalogue exceeds the byte bound"),)
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return (), (ImportIssue("catalogue_encoding", "the catalogue must be UTF-8"),)
+    reader = csv.reader(io.StringIO(text, newline=""), strict=True)
+    try:
+        header = [_normalize(cell) for cell in next(reader)]
+    except StopIteration:
+        return (), (ImportIssue("catalogue_empty", "the catalogue has no header row"),)
+    except csv.Error:
+        return (), (ImportIssue("catalogue_malformed", "the catalogue header is not valid CSV"),)
+    header_issues: list[ImportIssue] = []
+    if len(header) != len(set(header)):
+        header_issues.append(ImportIssue("duplicate_column", "a catalogue column is repeated"))
+    for name in CATALOGUE_COLUMNS:
+        if name not in header:
+            header_issues.append(ImportIssue("missing_column", f"missing column: {name}"))
+    for name in header:
+        if name not in CATALOGUE_COLUMNS:
+            header_issues.append(
+                ImportIssue("unknown_column", f"unknown column: {_short(name)} (not imported)")
+            )
+    if header_issues:
+        return (), tuple(header_issues)
+
+    licenses = {name.casefold(): name for name in profile.licenses}
+    rows: list[CatalogueRow] = []
+    issues: list[ImportIssue] = []
+    seen_files: set[str] = set()
+    number = 1
+    try:
+        for cells in reader:
+            number += 1
+            if not cells:
+                continue
+            if len(rows) + len(issues) >= profile.max_rows:
+                issues.append(ImportIssue("too_many_rows", "the catalogue exceeds the row bound"))
+                break
+            if len(cells) != len(header):
+                issues.append(ImportIssue("malformed_row", "wrong cell count", row=number))
+                continue
+            values = {name: _normalize(cell) for name, cell in zip(header, cells, strict=True)}
+            row = _build_row(number, values, profile, licenses, seen_files, issues)
+            if row is not None:
+                rows.append(row)
+    except csv.Error:
+        issues.append(ImportIssue("catalogue_malformed", "the catalogue is not valid CSV"))
+    return tuple(rows), tuple(issues)
+
+
+def _build_row(
+    number: int,
+    values: Mapping[str, str],
+    profile: CuratorImportProfile,
+    licenses: Mapping[str, str],
+    seen_files: set[str],
+    issues: list[ImportIssue],
+) -> CatalogueRow | None:
+    before = len(issues)
+    file_value = values["file"]
+    for name in ("file", "concept", "source_url", "author", "license"):
+        if not values[name]:
+            issues.append(ImportIssue("empty_field", f"{name} is empty", row=number))
+    if any(_has_control(value) for value in values.values()):
+        issues.append(
+            ImportIssue("control_character", "a cell has a control character", row=number)
+        )
+    if file_value and not _safe_relative_file(file_value):
+        issues.append(
+            ImportIssue("unsafe_file_path", "file must be a safe relative path", row=number)
+        )
+    elif file_value:
+        key = PurePosixPath(file_value).as_posix().casefold()
+        if key in seen_files:
+            issues.append(
+                ImportIssue("duplicate_file", "file is listed twice", row=number, file=file_value)
+            )
+        seen_files.add(key)
+    license_id = licenses.get(values["license"].casefold())
+    if values["license"] and license_id is None:
+        issues.append(
+            ImportIssue(
+                "unknown_license",
+                f"licence is not in the allowlist: {_short(values['license'])}",
+                row=number,
+                file=file_value or None,
+            )
+        )
+    if len(issues) != before or license_id is None:
+        return None
+    aliases: list[str] = []
+    for alias in values["aliases"].split(profile.aliases_separator):
+        clean = alias.strip()
+        folded = {item.casefold() for item in (*aliases, values["concept"])}
+        if clean and clean.casefold() not in folded:
+            aliases.append(clean)
+    return CatalogueRow(
+        number=number,
+        file=file_value,
+        concept=values["concept"],
+        aliases=tuple(aliases),
+        source_url=values["source_url"],
+        author=values["author"],
+        license_id=license_id,
+    )
+
+
+def _safe_relative_file(value: str) -> bool:
+    if len(value) > 4_096 or "\\" in value or _NETWORK_LOCATOR.match(value):
+        return False
+    if value.startswith(("//", "/")) or PureWindowsPath(value).drive:
+        return False
+    parts = value.split("/")
+    return all(part not in {"", ".", ".."} for part in parts)
+
+
+# ------------------------------------------------------------------------------ images
+
+
+@dataclass(frozen=True, slots=True)
+class _ImageInfo:
+    path: Path
+    sha256: str
+    content_type: str
+    size: int
+
+
+def _inspect_images(
+    rows: Sequence[CatalogueRow],
+    source_root: Path,
+    limits: KnowledgeImportLimits,
+) -> tuple[dict[str, _ImageInfo], list[ImportIssue]]:
+    infos: dict[str, _ImageInfo] = {}
+    issues: list[ImportIssue] = []
+    for row in rows:
+        info = _inspect_image(row, source_root, limits, issues)
+        if info is not None:
+            infos[row.file] = info
+    return infos, issues
+
+
+def _inspect_image(
+    row: CatalogueRow,
+    source_root: Path,
+    limits: KnowledgeImportLimits,
+    issues: list[ImportIssue],
+) -> _ImageInfo | None:
+    def refuse(code: str, message: str) -> None:
+        issues.append(ImportIssue(code, message, row=row.number, file=row.file))
+
+    try:
+        path = (source_root / PurePosixPath(row.file)).resolve(strict=True)
+    except (OSError, RuntimeError):
+        refuse("file_missing", "the image file does not exist")
+        return None
+    if not path.is_relative_to(source_root):
+        refuse("file_outside_source", "the image resolves outside the source folder")
+        return None
+    if not path.is_file():
+        refuse("file_not_regular", "the image path is not a regular file")
+        return None
+    try:
+        with path.open("rb") as handle:
+            data = handle.read(limits.max_asset_bytes + 1)
+    except OSError:
+        refuse("file_unreadable", "the image file could not be read")
+        return None
+    if len(data) > limits.max_asset_bytes:
+        refuse("asset_too_large", "the image exceeds the configured asset byte bound")
+        return None
+    try:
+        raster = validate_raster_image(data, max_image_pixels=limits.max_image_pixels)
+    except KnowledgeImportError as error:
+        refuse("invalid_image", str(error))
+        return None
+    if raster.media_type not in limits.allowed_media_types:
+        refuse("media_type_not_allowed", "the image media type is not allowed")
+        return None
+    return _ImageInfo(
+        path=path,
+        sha256=hashlib.sha256(data).hexdigest(),
+        content_type=raster.media_type,
+        size=len(data),
+    )
+
+
+def _file_reader(info: _ImageInfo) -> Callable[[], bytes]:
+    def read() -> bytes:
+        data = info.path.read_bytes()
+        if hashlib.sha256(data).hexdigest() != info.sha256:
+            raise CuratorImportError("an image changed on disk during the import")
+        return data
+
+    return read
+
+
+# ------------------------------------------------------------------------------ records
+
+
+def draft_record(
+    payload: KnowledgePayload,
+    *,
+    domain: KnowledgeDomain,
+    importer_id: str,
+    now: datetime,
+) -> KnowledgeRecord:
+    """The only record constructor of this module: a revision-one draft awaiting review."""
+
+    record_id = payload_identity(payload)
+    return KnowledgeRecord(
+        record_id=record_id,
+        version_id=f"{record_id}-v1",
+        domain=domain,
+        revision_number=1,
+        revision_of=None,
+        created_at=now,
+        created_by=importer_id,
+        lifecycle_state=KnowledgeLifecycleState.DRAFT,
+        review=ReviewDecision(state=ReviewState.PENDING_REVIEW),
+        payload_sha256=knowledge_payload_sha256(payload),
+        payload=payload,
+    )
+
+
+def rights_permissions(rule: LicenseRule) -> dict[RightsAction, RightsDecision]:
+    """Permissions for a licence row; send_to_cloud is always an explicit denial."""
+
+    permissions = dict.fromkeys(rule.granted_actions, RightsDecision.GRANTED)
+    permissions[RightsAction.SEND_TO_CLOUD] = RightsDecision.DENIED
+    return permissions
+
+
+def _concept_id(label: str) -> str:
+    return "concept-" + _sha256_hex("concept", label.casefold())[:_ID_DIGEST_CHARS]
+
+
+def plan_folder_import(
+    profile: CuratorImportProfile,
+    *,
+    project_root: str | Path,
+    source_dir: str | Path,
+    catalogue: str | Path | None,
+    limits: KnowledgeImportLimits,
+    now: datetime,
+) -> PlannedImport:
+    """Read the folder and catalogue, and build the full linked draft record set."""
+
+    root = resolve_project_root(project_root)
+    try:
+        source_root = resolve_project_path(
+            root, source_dir, approved_directories=None, require_exists=True
+        )
+        catalogue_path = resolve_project_path(
+            root,
+            catalogue if catalogue is not None else source_root / profile.catalogue_filename,
+            approved_directories=None,
+            require_exists=True,
+        )
+    except ProjectPathError as error:
+        raise CuratorImportError(
+            "the source folder and catalogue must be inside the project"
+        ) from error
+    if not source_root.is_dir() or not catalogue_path.is_file():
+        raise CuratorImportError("the source must be a folder and the catalogue a file")
+    with catalogue_path.open("rb") as handle:
+        data = handle.read(profile.max_catalogue_bytes + 1)
+    rows, issues = parse_catalogue(data, profile)
+    catalogue_sha = hashlib.sha256(data).hexdigest()
+    origin = {
+        "mode": "folder_and_csv",
+        "catalogue_sha256": catalogue_sha,
+        "catalogue_rows": len(rows),
+    }
+    if issues:
+        return PlannedImport((), {}, issues, (), origin)
+    infos, image_issues = _inspect_images(rows, source_root, limits)
+    if image_issues:
+        return PlannedImport((), {}, tuple(image_issues), (), origin)
+    records, sources, build_issues = _build_folder_records(
+        rows, infos, profile, catalogue_sha=catalogue_sha, now=now
+    )
+    return PlannedImport(
+        records=tuple(records),
+        sources=sources,
+        issues=tuple(build_issues),
+        notes=(),
+        origin=origin,
+    )
+
+
+def _build_folder_records(
+    rows: Sequence[CatalogueRow],
+    infos: Mapping[str, _ImageInfo],
+    profile: CuratorImportProfile,
+    *,
+    catalogue_sha: str,
+    now: datetime,
+) -> tuple[list[KnowledgeRecord], dict[str, AssetSource], list[ImportIssue]]:
+    by_sha: dict[str, list[CatalogueRow]] = defaultdict(list)
+    for row in rows:
+        by_sha[infos[row.file].sha256].append(row)
+
+    concept_labels: dict[str, tuple[str, dict[str, str]]] = {}
+    for row in rows:
+        concept_id = _concept_id(row.concept)
+        label, aliases = concept_labels.get(concept_id, (row.concept, {}))
+        aliases.update({alias.casefold(): alias for alias in row.aliases})
+        concept_labels[concept_id] = (label, aliases)
+
+    issues: list[ImportIssue] = []
+    shared: dict[str, KnowledgePayload] = {}
+    per_asset: list[KnowledgePayload] = []
+    sources: dict[str, AssetSource] = {}
+    try:
+        for concept_id, (label, aliases) in sorted(concept_labels.items()):
+            ordered = sorted(aliases.values(), key=lambda alias: (alias.casefold(), alias))
+            concept = ReferenceConcept(
+                concept_id=concept_id,
+                version_id=f"{concept_id}-ref-v1",
+                kind=profile.concept_kind,
+                preferred_label=label,
+                labels={f"alias-{index}": alias for index, alias in enumerate(ordered, start=1)},
+            )
+            shared[concept_id] = ConceptPayload(concept=concept)
+    except ValidationError as error:
+        issues.append(ImportIssue("invalid_concept", _describe(error)))
+        return [], {}, issues
+
+    for sha, group in sorted(by_sha.items()):
+        first = group[0]
+        info = infos[first.file]
+        if any(
+            (row.source_url, row.author, row.license_id)
+            != (first.source_url, first.author, first.license_id)
+            for row in group
+        ):
+            issues.append(
+                ImportIssue(
+                    "conflicting_duplicate_bytes",
+                    "identical image bytes carry different source, author or licence",
+                    row=group[1].number,
+                    file=group[1].file,
+                )
+            )
+            continue
+        concept_ids = [_concept_id(row.concept) for row in group]
+        if len(concept_ids) != len(set(concept_ids)):
+            issues.append(
+                ImportIssue(
+                    "duplicate_concept_binding",
+                    "identical image bytes are bound to the same concept twice",
+                    row=group[1].number,
+                    file=group[1].file,
+                )
+            )
+            continue
+        publisher_rule = _publisher_for(first.source_url, profile)
+        if publisher_rule is None:
+            issues.append(
+                ImportIssue(
+                    "unknown_publisher",
+                    "the source URL host has no publisher rule",
+                    row=first.number,
+                    file=first.file,
+                )
+            )
+            continue
+        try:
+            payloads = _asset_payloads(
+                sha, info, group, concept_labels, publisher_rule, profile, catalogue_sha
+            )
+        except ValidationError as error:
+            issues.append(
+                ImportIssue("invalid_record", _describe(error), row=first.number, file=first.file)
+            )
+            continue
+        shared[publisher_rule.publisher_id] = PublisherPayload(
+            publisher_id=publisher_rule.publisher_id,
+            name=publisher_rule.name,
+            authority_tier=publisher_rule.authority_tier,
+            jurisdiction=publisher_rule.jurisdiction,
+        )
+        per_asset.extend(payloads)
+        asset_payload = next(item for item in payloads if isinstance(item, AssetPayload))
+        sources[asset_payload.bundle_path] = AssetSource(
+            bundle_path=asset_payload.bundle_path,
+            sha256=sha,
+            content_type=info.content_type,
+            size=info.size,
+            read=_file_reader(info),
+        )
+    if issues:
+        return [], {}, issues
+    used = {link for payload in per_asset for link in _payload_links(payload) if link in shared}
+    records = [
+        draft_record(payload, domain=profile.domain, importer_id=profile.importer_id, now=now)
+        for payload in (*(shared[key] for key in sorted(used)), *per_asset)
+    ]
+    return records, sources, []
+
+
+def _publisher_for(source_url: str, profile: CuratorImportProfile) -> PublisherRule | None:
+    host = urlsplit(source_url).hostname
+    if host is not None and host.lower() in profile.publishers:
+        return profile.publishers[host.lower()]
+    return profile.default_publisher
+
+
+def _asset_payloads(
+    sha: str,
+    info: _ImageInfo,
+    group: Sequence[CatalogueRow],
+    concept_labels: Mapping[str, tuple[str, dict[str, str]]],
+    publisher: PublisherRule,
+    profile: CuratorImportProfile,
+    catalogue_sha: str,
+) -> list[KnowledgePayload]:
+    first = group[0]
+    rule = profile.licenses[first.license_id]
+    key = sha[:_ID_DIGEST_CHARS]
+    asset_id = f"asset-{key}"
+    rights_id = f"rights-{key}"
+    applicability_id = f"applicability-{key}"
+    transfer_id = f"transfer-{key}"
+    source_id = f"source-{key}"
+    activity_id = f"activity-{key}"
+    duties: list[str] = []
+    if rule.attribution_required:
+        duties.append(
+            f"{first.author}; licence {first.license_id} ({rule.url}); source {first.source_url}"
+        )
+    if rule.share_alike:
+        duties.append(
+            f"ShareAlike: adaptations must be shared under {first.license_id} "
+            "or a compatible licence"
+        )
+    suffix = _MEDIA_SUFFIX[info.content_type]
+    assertion_ids = [
+        f"assertion-{key}-{_concept_id(row.concept)[-_CONCEPT_ID_SUFFIX_CHARS:]}" for row in group
+    ]
+    payloads: list[KnowledgePayload] = [
+        RightsPolicyPayload(
+            rights_policy=RightsPolicy(
+                policy_id=rights_id,
+                version_id=f"{rights_id}-ref-v1",
+                permissions=rights_permissions(rule),
+                license_id=first.license_id,
+                rights_holder=first.author,
+                attribution_duties=tuple(duties),
+                commercial_use_allowed=rule.commercial_use_allowed,
+            )
+        ),
+        ApplicabilityPayload(
+            applicability_id=applicability_id,
+            subject_id=asset_id,
+            facets={profile.applicability_facet: FacetValue(state=FacetState.UNKNOWN)},
+        ),
+        TransferPolicyPayload(
+            transfer_policy_id=transfer_id,
+            subject_id=asset_id,
+            transfer_policy=TransferPolicy(
+                allowed_properties=frozenset(profile.transfer_allowed_properties),
+                prohibited_properties=STANDARD_PROHIBITED_TRANSFERS,
+            ),
+        ),
+        ProvenanceActivityPayload(
+            activity_id=activity_id,
+            activity_type="curator_import",
+            agent_id=profile.importer_id,
+            method=(
+                f"folder and CSV import; catalogue sha256 {catalogue_sha}; row {first.number}; "
+                "unreviewed, pending curator review"
+            ),
+        ),
+        SourceDocumentPayload(
+            source_document_id=source_id,
+            title=profile.source_title_template.format(concept=first.concept),
+            publisher_id=publisher.publisher_id,
+            asset_id=asset_id,
+            source_locator=first.source_url,
+            selector=profile.selector,
+        ),
+    ]
+    for row, assertion_id in zip(group, assertion_ids, strict=True):
+        payloads.append(
+            AssertionPayload(
+                assertion=ReferenceAssertion(
+                    assertion_id=assertion_id,
+                    subject_id=_concept_id(row.concept),
+                    predicate=DEPICTS_PREDICATE,
+                    object_or_value=concept_labels[_concept_id(row.concept)][0],
+                    source_document_id=source_id,
+                    selector=profile.selector,
+                    publisher_id=publisher.publisher_id,
+                    authority_tier=publisher.authority_tier,
+                    extraction_activity_id=activity_id,
+                    asserted_by=profile.importer_id,
+                    status=AssertionStatus.UNVERIFIED,
+                    version_id=f"{assertion_id}-ref-v1",
+                    sha256=sha,
+                )
+            )
+        )
+    payloads.append(
+        AssetPayload(
+            asset=ReferenceAsset(
+                asset_id=asset_id,
+                version_id=f"{asset_id}-ref-v1",
+                sha256=sha,
+                content_type=info.content_type,
+                roles=profile.asset_roles,
+                assertion_ids=tuple(assertion_ids),
+                rights_policy_id=rights_id,
+            ),
+            bundle_path=f"assets/{sha}.{suffix}",
+            applicability_id=applicability_id,
+            transfer_policy_id=transfer_id,
+        )
+    )
+    return payloads
+
+
+# ------------------------------------------------------------------- 285-set re-import
+
+
+def plan_reimport(
+    profile: CuratorImportProfile,
+    *,
+    project_root: str | Path,
+    jsonl: str | Path,
+    assets: str | Path | None,
+    limits: KnowledgeImportLimits,
+    now: datetime,
+) -> PlannedImport:
+    """Validate a pre-approved set with the real validator, then strip every approval."""
+
+    validator = KnowledgeImportValidator(project_root, limits)
+    try:
+        batch = validator.validate(jsonl, assets)
+    except KnowledgeImportError as error:
+        raise CuratorImportError(f"the source set failed validation: {error}") from error
+    records, notes, issues = neutralize_records(batch.records, profile, now=now)
+    sources = {
+        path: AssetSource(
+            bundle_path=path,
+            sha256=asset.sha256,
+            content_type=asset.content_type,
+            size=len(asset.data),
+            read=_bytes_reader(asset.data),
+        )
+        for path, asset in batch.assets.items()
+    }
+    origin = {
+        "mode": "reimport",
+        "source_jsonl_sha256": batch.jsonl_sha256,
+        "source_archive_sha256": batch.archive_sha256,
+        "source_records": len(batch.records),
+    }
+    return PlannedImport(
+        records=tuple(records) if not issues else (),
+        sources=sources if not issues else {},
+        issues=tuple(issues),
+        notes=tuple(notes),
+        origin=origin,
+    )
+
+
+def _bytes_reader(data: bytes) -> Callable[[], bytes]:
+    return lambda: data
+
+
+def neutralize_records(
+    records: Sequence[KnowledgeRecord],
+    profile: CuratorImportProfile,
+    *,
+    now: datetime,
+) -> tuple[list[KnowledgeRecord], list[ImportNote], list[ImportIssue]]:
+    """Return draft/pending copies; reviews, lifecycle and agent attestations are dropped."""
+
+    licenses = {name.casefold(): rule for name, rule in profile.licenses.items()}
+    out: list[KnowledgeRecord] = []
+    notes: list[ImportNote] = []
+    issues: list[ImportIssue] = []
+    for record in records:
+        if record.revision_number != 1:
+            issues.append(
+                ImportIssue("revision_chain_unsupported", f"{record.record_id}: revision > 1")
+            )
+            continue
+        if record.lifecycle_state not in {
+            KnowledgeLifecycleState.ACTIVE,
+            KnowledgeLifecycleState.DRAFT,
+        }:
+            issues.append(
+                ImportIssue(
+                    "non_importable_lifecycle",
+                    f"{record.record_id}: {record.lifecycle_state.value} records are not imported",
+                )
+            )
+            continue
+        if record.review.reviewed_by is not None or record.review.state is ReviewState.APPROVED:
+            notes.append(
+                ImportNote(
+                    "approval_ignored",
+                    record.record_id,
+                    f"{record.review.state.value} by {record.review.reviewed_by or 'unknown'}",
+                )
+            )
+        try:
+            payload = _neutral_payload(record, profile, licenses, notes, issues)
+        except (ValidationError, KnowledgeContractError) as error:
+            detail = _describe(error) if isinstance(error, ValidationError) else str(error)
+            issues.append(ImportIssue("invalid_record", f"{record.record_id}: {detail}"))
+            continue
+        if payload is None:
+            continue
+        out.append(
+            KnowledgeRecord(
+                record_id=record.record_id,
+                version_id=record.version_id,
+                domain=record.domain,
+                revision_number=1,
+                revision_of=None,
+                created_at=now,
+                created_by=profile.importer_id,
+                lifecycle_state=KnowledgeLifecycleState.DRAFT,
+                review=ReviewDecision(state=ReviewState.PENDING_REVIEW),
+                payload_sha256=knowledge_payload_sha256(payload),
+                payload=payload,
+            )
+        )
+    return out, notes, issues
+
+
+def _neutral_payload(
+    record: KnowledgeRecord,
+    profile: CuratorImportProfile,
+    licenses: Mapping[str, LicenseRule],
+    notes: list[ImportNote],
+    issues: list[ImportIssue],
+) -> KnowledgePayload | None:
+    payload = record.payload
+    if isinstance(payload, AssertionPayload):
+        assertion = _revalidated(
+            payload.assertion,
+            reviewed_by=None,
+            reviewed_at=None,
+            status=AssertionStatus.UNVERIFIED,
+        )
+        return AssertionPayload(assertion=assertion)
+    if isinstance(payload, ProvenanceActivityPayload):
+        return _revalidated(
+            payload,
+            activity_type="curator_reimport",
+            agent_id=profile.importer_id,
+            input_version_ids=(),
+            method=(
+                "re-import of a pre-approved set; "
+                f"original activity {payload.activity_id} by {payload.agent_id}, "
+                f"original payload sha256 {record.payload_sha256}; "
+                "agent review discarded, pending curator review"
+            ),
+        )
+    if isinstance(payload, RightsPolicyPayload):
+        policy = payload.rights_policy
+        rule = licenses.get((policy.license_id or "").casefold())
+        if rule is None:
+            issues.append(
+                ImportIssue(
+                    "unknown_license",
+                    f"{record.record_id}: licence is not in the allowlist: "
+                    f"{_short(policy.license_id or 'none')}",
+                )
+            )
+            return None
+        permissions = rights_permissions(rule)
+        if dict(policy.permissions) != permissions:
+            notes.append(
+                ImportNote(
+                    "rights_permissions_replaced",
+                    record.record_id,
+                    "permissions rebuilt from the licence allowlist",
+                )
+            )
+        return RightsPolicyPayload(
+            rights_policy=_revalidated(
+                policy,
+                permissions=permissions,
+                commercial_use_allowed=rule.commercial_use_allowed,
+                cloud_retention_allowed=None,
+            )
+        )
+    if isinstance(payload, TransferPolicyPayload):
+        allowed = frozenset(profile.transfer_allowed_properties)
+        prohibited = STANDARD_PROHIBITED_TRANSFERS | (
+            payload.transfer_policy.prohibited_properties - allowed
+        )
+        if payload.transfer_policy.allowed_properties != allowed:
+            notes.append(
+                ImportNote(
+                    "transfer_policy_replaced",
+                    record.record_id,
+                    "allowed properties rebuilt from the profile",
+                )
+            )
+        return _revalidated(
+            payload,
+            transfer_policy=TransferPolicy(
+                allowed_properties=allowed, prohibited_properties=prohibited
+            ),
+        )
+    if isinstance(
+        payload,
+        (
+            AssetPayload,
+            ConceptPayload,
+            PublisherPayload,
+            SourceDocumentPayload,
+            ApplicabilityPayload,
+            EdgePayload,
+        ),
+    ):
+        return payload
+    issues.append(
+        ImportIssue("unsupported_kind", f"{record.record_id}: {record.kind.value} is not imported")
+    )
+    return None
+
+
+# ------------------------------------------------------------------ grouping and chunks
+
+
+def payload_links(payload: KnowledgePayload) -> tuple[str, ...]:
+    """Record ids a payload links to; used for grouping, not for validation."""
+
+    return _payload_links(payload)
+
+
+def _payload_links(payload: KnowledgePayload) -> tuple[str, ...]:
+    if isinstance(payload, SourceDocumentPayload):
+        return (payload.publisher_id, payload.asset_id)
+    if isinstance(payload, ApplicabilityPayload):
+        return (payload.subject_id,)
+    if isinstance(payload, TransferPolicyPayload):
+        return (payload.subject_id,)
+    if isinstance(payload, EdgePayload):
+        return (payload.edge.source_id, payload.edge.target_id)
+    if isinstance(payload, AssertionPayload):
+        item = payload.assertion
+        return (
+            item.subject_id,
+            item.source_document_id,
+            item.publisher_id,
+            item.extraction_activity_id,
+        )
+    if isinstance(payload, AssetPayload):
+        return (
+            payload.applicability_id,
+            payload.transfer_policy_id,
+            payload.asset.rights_policy_id,
+            *payload.asset.assertion_ids,
+        )
+    return ()
+
+
+def record_components(
+    records: Sequence[KnowledgeRecord],
+) -> list[tuple[tuple[KnowledgeRecord, ...], tuple[KnowledgeRecord, ...]]]:
+    """Split records into indivisible groups plus the shared concepts and publishers they need.
+
+    Shared records (publishers, concepts) never join groups, so one concept used by many
+    images does not fuse the whole set into a single component.
+    """
+
+    by_id = {record.record_id: record for record in records}
+    parent = {
+        record_id: record_id for record_id, rec in by_id.items() if rec.kind not in _SHARED_KINDS
+    }
+
+    def find(key: str) -> str:
+        while parent[key] != key:
+            parent[key] = parent[parent[key]]
+            key = parent[key]
+        return key
+
+    for record in records:
+        if record.record_id not in parent:
+            continue
+        for link in _payload_links(record.payload):
+            if link in parent:
+                parent[find(link)] = find(record.record_id)
+    members: dict[str, list[KnowledgeRecord]] = defaultdict(list)
+    for record in records:
+        if record.record_id in parent:
+            members[find(record.record_id)].append(record)
+    result: list[tuple[tuple[KnowledgeRecord, ...], tuple[KnowledgeRecord, ...]]] = []
+    for root_id in sorted(members):
+        group = tuple(sorted(members[root_id], key=lambda item: item.record_id))
+        needed = {
+            link
+            for item in group
+            for link in _payload_links(item.payload)
+            if link in by_id and link not in parent
+        }
+        result.append((group, tuple(by_id[key] for key in sorted(needed))))
+    linked_shared = {item.record_id for _, needs in result for item in needs}
+    for record in sorted(records, key=lambda item: item.record_id):
+        if record.record_id not in parent and record.record_id not in linked_shared:
+            result.append(((record,), ()))
+    return result
+
+
+def plan_chunks(
+    records: Sequence[KnowledgeRecord],
+    sources: Mapping[str, AssetSource],
+    *,
+    limits: KnowledgeImportLimits,
+    max_records_per_transaction: int,
+) -> list[ImportChunk]:
+    """Pack indivisible groups into batches that respect the existing import and store limits."""
+
+    max_records = min(limits.max_records, max_records_per_transaction)
+    max_bytes = min(
+        limits.max_total_asset_bytes,
+        limits.max_archive_uncompressed_bytes,
+        limits.max_archive_bytes,
+    )
+    chunks: list[ImportChunk] = []
+    current: dict[str, KnowledgeRecord] = {}
+    current_sources: dict[str, AssetSource] = {}
+    current_bytes = _ZIP_ARCHIVE_OVERHEAD_BYTES
+
+    def flush() -> None:
+        nonlocal current, current_sources, current_bytes
+        if current:
+            chunks.append(
+                ImportChunk(
+                    records=tuple(sorted(current.values(), key=lambda item: item.record_id)),
+                    sources=tuple(sorted(current_sources.values(), key=lambda s: s.bundle_path)),
+                )
+            )
+        current, current_sources, current_bytes = {}, {}, _ZIP_ARCHIVE_OVERHEAD_BYTES
+
+    for group, needed in record_components(records):
+        group_sources: dict[str, AssetSource] = {}
+        for item in group:
+            if isinstance(item.payload, AssetPayload):
+                source = sources.get(item.payload.bundle_path)
+                if source is None:
+                    raise CuratorImportError("an asset record has no readable source bytes")
+                group_sources[source.bundle_path] = source
+        group_bytes = sum(
+            source.size + 2 * len(source.bundle_path) + _ZIP_MEMBER_OVERHEAD_BYTES
+            for source in group_sources.values()
+        )
+        wanted = {item.record_id: item for item in (*group, *needed)}
+        if len(wanted) > max_records or (
+            group_bytes + _ZIP_ARCHIVE_OVERHEAD_BYTES > max_bytes
+            or len(group_sources) > limits.max_archive_members
+        ):
+            raise CuratorImportError("one image group exceeds the configured record or byte limits")
+        merged = {**current, **wanted}
+        if (
+            len(merged) > max_records
+            or current_bytes + group_bytes > max_bytes
+            or len(current_sources) + len(group_sources) > limits.max_archive_members
+        ):
+            flush()
+            merged = dict(wanted)
+        current = merged
+        current_sources.update(group_sources)
+        current_bytes += group_bytes
+    flush()
+    return chunks
+
+
+# ------------------------------------------------------------------------------ commit
+
+
+def _stage_chunk(chunk: ImportChunk, directory: Path, index: int) -> tuple[Path, Path | None]:
+    jsonl = directory / f"chunk-{index:04d}.jsonl"
+    jsonl.write_text(
+        "".join(record.model_dump_json() + "\n" for record in chunk.records), encoding="utf-8"
+    )
+    if not chunk.sources:
+        return jsonl, None
+    archive = directory / f"chunk-{index:04d}.zip"
+    with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_STORED) as bundle:
+        for source in chunk.sources:
+            data = source.read()
+            if hashlib.sha256(data).hexdigest() != source.sha256:
+                raise CuratorImportError("asset bytes do not match the planned hash")
+            info = zipfile.ZipInfo(source.bundle_path, date_time=_ZIP_EPOCH)
+            info.external_attr = _ZIP_REGULAR_FILE_MODE
+            bundle.writestr(info, data)
+    return jsonl, archive
+
+
+def _idempotency_key(records: Iterable[KnowledgeRecord]) -> str:
+    digest = _sha256_hex("kimport", *sorted(record.version_id for record in records))
+    return f"kimport-{digest[:40]}"
+
+
+def _require_drafts_only(records: Sequence[KnowledgeRecord], importer_id: str) -> None:
+    """Structural guard: this module never stores anything but importer-owned pending drafts."""
+
+    for record in records:
+        if (
+            record.lifecycle_state is not KnowledgeLifecycleState.DRAFT
+            or record.review.state is not ReviewState.PENDING_REVIEW
+            or record.review.reviewed_by is not None
+            or record.created_by != importer_id
+        ):
+            raise CuratorImportError(
+                f"{record.record_id}: only importer-owned pending drafts may be stored"
+            )
+
+
+def execute_import(
+    store: KnowledgeStore,
+    planned: PlannedImport,
+    profile: CuratorImportProfile,
+    *,
+    project_root: str | Path,
+    limits: KnowledgeImportLimits,
+    max_records_per_transaction: int,
+    max_read_records: int,
+    commit: bool,
+    command: str,
+) -> dict[str, Any]:
+    """Validate and (unless dry-run) append the planned drafts; returns the JSON report."""
+
+    report = _base_report(planned, command=command, commit=commit)
+    if planned.issues:
+        report["status"] = "refused"
+        return report
+    _require_drafts_only(planned.records, profile.importer_id)
+    try:
+        root = resolve_project_root(project_root)
+        staging_root = resolve_project_path(
+            root, profile.staging_dir, approved_directories=None, allow_root=False
+        )
+    except ProjectPathError as error:
+        raise CuratorImportError("the staging directory must be inside the project") from error
+    heads = _preflight(store, planned, max_read_records, report)
+    if report["conflicts"] or report["issues"]:
+        report["status"] = "refused"
+        return report
+    chunks = plan_chunks(
+        planned.records,
+        planned.sources,
+        limits=limits,
+        max_records_per_transaction=max_records_per_transaction,
+    )
+    report["chunks"] = len(chunks)
+    staging_root.mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix="kimport-", dir=staging_root))
+    created = 0
+    try:
+        validator = KnowledgeImportValidator(root, limits)
+        for index, chunk in enumerate(chunks, start=1):
+            jsonl, archive = _stage_chunk(chunk, work, index)
+            batch = validator.validate(jsonl, archive)
+            fresh = _fresh_batch(batch, heads)
+            if fresh is None:
+                continue
+            if commit:
+                result = store.import_validated(
+                    fresh,
+                    actor_id=profile.importer_id,
+                    idempotency_key=_idempotency_key(fresh.records),
+                    expected_heads={record.record_id: None for record in fresh.records},
+                )
+                created += len(result.records)
+            else:
+                created += len(fresh.records)
+            for record in fresh.records:
+                heads[record.record_id] = record.payload_sha256
+            jsonl.unlink(missing_ok=True)
+            if archive is not None:
+                archive.unlink(missing_ok=True)
+    except (
+        KnowledgeImportError,
+        KnowledgeContractError,
+        KnowledgeStoreError,
+        KnowledgeConflictError,
+        KnowledgeStoreLimitError,
+        CuratorImportError,
+        OSError,
+    ) as error:
+        report["status"] = "failed"
+        report["error"] = f"{type(error).__name__}: {error}"
+    else:
+        report["status"] = "dry_run" if not commit else "imported"
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    report["records_created"] = created
+    report["records_unchanged"] = (
+        len(planned.records) - created if created <= len(planned.records) else 0
+    )
+    return report
+
+
+def _fresh_batch(
+    batch: ValidatedKnowledgeImport, heads: Mapping[str, str | None]
+) -> ValidatedKnowledgeImport | None:
+    fresh = tuple(record for record in batch.records if heads.get(record.record_id) is None)
+    if not fresh:
+        return None
+    wanted = {
+        record.payload.bundle_path for record in fresh if isinstance(record.payload, AssetPayload)
+    }
+    assets = {path: asset for path, asset in batch.assets.items() if path in wanted}
+    return dataclasses.replace(batch, records=fresh, assets=assets)
+
+
+def _preflight(
+    store: KnowledgeStore,
+    planned: PlannedImport,
+    max_read_records: int,
+    report: dict[str, Any],
+) -> dict[str, str | None]:
+    """Compare planned records with store heads: identical are skipped, differing refuse."""
+
+    existing = {
+        record.record_id: record
+        for record in store.list_current(max_read_records, require_complete=True)
+    }
+    known_asset_sha = {
+        record.payload.asset.sha256: record.record_id
+        for record in existing.values()
+        if isinstance(record.payload, AssetPayload)
+    }
+    heads: dict[str, str | None] = {}
+    conflicts: list[dict[str, str]] = []
+    issues: list[dict[str, Any]] = report["issues"]
+    for record in planned.records:
+        current = existing.get(record.record_id)
+        if current is None:
+            heads[record.record_id] = None
+            if isinstance(record.payload, AssetPayload):
+                other = known_asset_sha.get(record.payload.asset.sha256)
+                if other is not None:
+                    issues.append(
+                        ImportIssue(
+                            "duplicate_of_existing_asset",
+                            f"{record.record_id} has the bytes of existing asset {other}",
+                        ).as_json()
+                    )
+        elif current.payload_sha256 == record.payload_sha256 or _is_approval_of(current, record):
+            heads[record.record_id] = current.payload_sha256
+        else:
+            heads[record.record_id] = current.payload_sha256
+            conflicts.append(
+                {
+                    "record_id": record.record_id,
+                    "existing_state": (
+                        f"{current.lifecycle_state.value}/{current.review.state.value}"
+                    ),
+                }
+            )
+    report["conflicts"] = conflicts
+    report["already_present"] = sum(1 for value in heads.values() if value is not None) - len(
+        conflicts
+    )
+    return heads
+
+
+def _is_approval_of(current: KnowledgeRecord, planned: KnowledgeRecord) -> bool:
+    """Whether an approved assertion differs from the planned draft only by its approval stamp."""
+
+    if not (
+        isinstance(current.payload, AssertionPayload)
+        and isinstance(planned.payload, AssertionPayload)
+        and current.review.state is ReviewState.APPROVED
+        and current.payload.assertion.status is AssertionStatus.USER_APPROVED
+    ):
+        return False
+    stamp = {
+        "status": planned.payload.assertion.status,
+        "reviewed_by": None,
+        "reviewed_at": None,
+        "version_id": planned.payload.assertion.version_id,
+        "revision_of": planned.payload.assertion.revision_of,
+    }
+    return current.payload.assertion.model_copy(update=stamp) == planned.payload.assertion
+
+
+def _base_report(planned: PlannedImport, *, command: str, commit: bool) -> dict[str, Any]:
+    ignored = [note for note in planned.notes if note.code == "approval_ignored"]
+    reviewers: dict[str, int] = defaultdict(int)
+    for note in ignored:
+        reviewers[note.detail] += 1
+    return {
+        "schema_version": REPORT_SCHEMA_VERSION,
+        "command": command,
+        "status": "pending",
+        "dry_run": not commit,
+        "stored_state": {"lifecycle": "draft", "review": "pending_review"},
+        "origin": dict(planned.origin),
+        "records_planned": len(planned.records),
+        "records_created": 0,
+        "records_unchanged": 0,
+        "already_present": 0,
+        "assets_planned": len(planned.sources),
+        "chunks": 0,
+        "conflicts": [],
+        "issues": [issue.as_json() for issue in planned.issues],
+        "ignored_input_approvals": {
+            "count": len(ignored),
+            "by_reviewer": dict(sorted(reviewers.items())),
+            "record_ids": [note.record_id for note in ignored],
+        },
+        "notes": [note.as_json() for note in planned.notes if note.code != "approval_ignored"],
+    }
+
+
+def utc_now() -> datetime:
+    return datetime.now(UTC)

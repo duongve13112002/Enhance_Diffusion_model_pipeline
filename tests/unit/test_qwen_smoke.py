@@ -32,6 +32,8 @@ from image_correction.qwen_smoke import (
 )
 from tests.config_factories import (
     host_lease_sharing,
+    make_execution_settings,
+    make_runtime_settings,
     managed_segmentation_settings,
     managed_vision_payload,
     managed_vision_settings,
@@ -54,7 +56,7 @@ def _resolved(project_tmp: Path):
     root = project_tmp / f"qwen-smoke-{uuid4().hex}"
     root.mkdir()
     return resolve_runtime_settings(
-        RuntimeSettings(
+        make_runtime_settings(
             verification=verification_settings("model"),
             profile="smoke-test",
             segmentation=managed_segmentation_settings(),
@@ -296,7 +298,7 @@ def test_image_dependence_smoke_persists_evidence_and_stops(
     assert result.passed
     assert [item.subject for item in result.observations] == ["fox", "car"]
     assert result.service_stopped
-    assert json.loads(result.evidence_path.read_text())["service_stopped"] is True
+    assert json.loads(result.evidence_path.read_text(encoding="utf-8"))["service_stopped"] is True
     assert FakeSupervisor.instances[0].stop_count >= 1
 
 
@@ -315,7 +317,9 @@ def test_image_dependence_failure_retains_raw_response_and_stops(
         )
 
     evidence = json.loads(
-        (resolved.project_paths.root / "runs/output/qwen-image-dependence-failure.json").read_text()
+        (resolved.project_paths.root / "runs/output/qwen-image-dependence-failure.json").read_text(
+            encoding="utf-8"
+        )
     )
     assert evidence["responses"][0]["content"]
     assert evidence["service_stopped"] is True
@@ -369,12 +373,12 @@ def test_concurrency_smoke_proves_shared_leases_request_overlap_and_cleanup(
     supervisor = ConcurrentFakeSupervisor.instances[0]
     assert supervisor.launches == 1
     assert supervisor.stops == 1
-    evidence = json.loads(result.evidence_path.read_text())
+    evidence = json.loads(result.evidence_path.read_text(encoding="utf-8"))
     assert evidence["max_active_leases"] == 2
     assert evidence["request_time_overlap_observed"] is True
     assert evidence["gpu_kernel_concurrency_claimed"] is False
     assert all(call["result_bound"] for call in evidence["calls"])
-    assert "fixture image" not in result.evidence_path.read_text()
+    assert "fixture image" not in result.evidence_path.read_text(encoding="utf-8")
 
 
 def test_concurrency_smoke_failure_aborts_waiters_and_stops_shared_server(
@@ -416,7 +420,7 @@ def test_concurrency_smoke_failure_aborts_waiters_and_stops_shared_server(
         (
             resolved.project_paths.root
             / "runs/concurrency-failure/qwen-concurrency-smoke-failure.json"
-        ).read_text()
+        ).read_text(encoding="utf-8")
     )
     assert evidence["service_stopped"] is True
 
@@ -430,6 +434,7 @@ def test_concurrency_smoke_uses_startup_budget_beyond_old_short_barrier(
     settings = RuntimeSettings.model_validate(
         {
             "verification": verification_settings("model", timeout_seconds=2.0),
+            "execution": make_execution_settings(),
             "profile": "delayed-startup",
             "segmentation": managed_segmentation_settings().model_dump(mode="python"),
             "vlm": _dev_vlm().model_dump(mode="python"),
@@ -574,7 +579,7 @@ def test_audit_smoke_builds_request_persists_plan_and_stops(
     assert result.recommendation == "unchanged"
     assert result.requirement_count == 1
     assert result.service_stopped
-    evidence = json.loads(result.evidence_path.read_text())
+    evidence = json.loads(result.evidence_path.read_text(encoding="utf-8"))
     assert evidence["plan"]["requirements"][0]["source"]["ref"] == "original_prompt"
 
 
@@ -603,9 +608,9 @@ def test_audit_smoke_failure_stops_and_reports_retained_artifacts(
         )
 
     evidence = json.loads(
-        (
-            resolved.project_paths.root / "runs/audit-output/qwen-audit-smoke-failure.json"
-        ).read_text()
+        (resolved.project_paths.root / "runs/audit-output/qwen-audit-smoke-failure.json").read_text(
+            encoding="utf-8"
+        )
     )
     assert evidence["raw_response_artifact_count"] == 0
     assert evidence["service_stopped"] is True

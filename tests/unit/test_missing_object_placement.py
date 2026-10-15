@@ -12,6 +12,7 @@ import hashlib
 import json
 import math
 import re
+from dataclasses import fields as dataclass_fields
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -63,7 +64,6 @@ from image_correction.evaluation_replay import (
 )
 from image_correction.masking import validate_mask_png
 from image_correction.observation_audit import (
-    HOST_MATCH_MIN_IOU,
     MAX_ADDED_INSTANCES,
     MAX_PLACEMENT_GROUPS,
     MAX_SCENE_OBJECTS,
@@ -120,6 +120,7 @@ from image_correction.support_preview import (
 )
 from tests.config_factories import TestQwenClientConfig as QwenClientConfig
 from tests.integration.test_qwen_audit_service import request_and_source
+from tests.support.tracked_profiles import is_non_runtime
 from tests.unit import test_correction_gate as gate_tests
 from tests.unit.test_observation_audit import ScriptedTransport
 from tests.unit.test_support_assembly import (
@@ -139,11 +140,11 @@ COUNT_PROMPT = "a intact table, two cups on the table"
 
 LIMITS = PlacementLimits(
     max_placements_per_audit=2,
-    max_added_instances=2,
     min_box_area_fraction=0.002,
     max_box_area_fraction=0.25,
     max_occlusion_fraction=0.3,
     min_host_contact_fraction=0.2,
+    host_match_min_iou=0.9,
     max_adjacency_gap_fraction=0.05,
     max_instance_scale_ratio=3.0,
     max_schema_repairs=1,
@@ -157,6 +158,9 @@ WRONG = (RequirementStatus.VIOLATED, ObservationType.VISIBLE)
 HIDDEN = (RequirementStatus.UNVERIFIABLE, ObservationType.OCCLUDED)
 
 
+# test-only: every max_excerpt_units value passed below (4, 8, 16, 24, 64) is a fixture choice that
+# lets one synthetic excerpt count as atomic; the production limit is the configured
+# requirement_planner.max_atomic_excerpt_units, which the contract caps at 64.
 def make_ledger(
     prompt: str, items: list[tuple[str, str]], *, max_excerpt_units: int = 4
 ) -> RequirementLedger:
@@ -391,7 +395,7 @@ def test_schema_and_prompt_bind_the_object_keep_items_scene_and_negations() -> N
     )
     assert schema["properties"]["scene_objects"]["maxItems"] == MAX_SCENE_OBJECTS
     assert schema["properties"]["forbidden_conflict"]["enum"] == ["none", "n0"]
-    assert schema["properties"]["new_boxes"]["maxItems"] == LIMITS.max_added_instances
+    assert schema["properties"]["new_boxes"]["maxItems"] == MAX_ADDED_INSTANCES
     prompt, rendered_schema = render_placement_prompt(
         ledger=ledger,
         verdicts=verdict_tuple,
@@ -448,9 +452,10 @@ def _manifest() -> Any:
         ("two pairs of cups", "cup", None),
         ("two sets of cups", "cup", None),
         ("a dozen cups", "cup", None),
-        ("twenty two cups", "cup", None),
-        ("twenty-two cups", "cup", None),
-        ("forty two cups", "cup", None),
+        # R-195: one contiguous numeral is one number, never its first word.
+        ("twenty two cups", "cup", 22),
+        ("twenty-two cups", "cup", 22),
+        ("forty two cups", "cup", 42),
         ("a stack of two cups", "cup", None),
         ("more than two cats", "cat", None),
         ("at least two cats", "cat", None),
@@ -920,22 +925,17 @@ def test_the_total_count_is_checked_against_the_trusted_number() -> None:
     )
     five = count_ledger("a intact table, five cups on the table", "five cups")
     over = count_reply(required_total=5, new_boxes=[[500, 480, 600, 580], [700, 480, 800, 580]])
-    assert codes_for(*count_case(five), over) == (PlacementCode.COUNT_EXCEEDS_LIMIT.value,)
+    assert codes_for(*count_case(five), over) == (PlacementCode.COUNT_INCONSISTENT.value,)
 
 
-def test_added_instance_limit_follows_configuration() -> None:
+def test_a_count_has_no_configured_added_instance_limit() -> None:
+    # R-195: three cups are planned under the same limits as two; only the transport bound
+    # of the reply (MAX_ADDED_INSTANCES) can stop a request, under its own named code.
     three = count_ledger("a intact table, three cups on the table", "three cups")
     ledger, verdict_tuple, proposals = count_case(three)
     reply = count_reply(required_total=3, new_boxes=[[500, 480, 600, 580], [700, 480, 800, 580]])
     assert codes_for(ledger, verdict_tuple, proposals, reply) == ()
-    single = replace(LIMITS, max_added_instances=1)
-    with pytest.raises(ValidationError):
-        # The grammar bound shrinks with the setting, so two boxes no longer parse.
-        decide(ledger, verdict_tuple, proposals, reply, single)
-    one_box = count_reply(required_total=3, new_boxes=[[500, 480, 600, 580]])
-    assert codes_for(ledger, verdict_tuple, proposals, one_box, single) == (
-        PlacementCode.COUNT_EXCEEDS_LIMIT.value,
-    )
+    assert "max_added_instances" not in {field.name for field in dataclass_fields(PlacementLimits)}
 
 
 @pytest.mark.parametrize(
@@ -1011,7 +1011,7 @@ def _two_keep_reply(**changes: Any) -> dict[str, Any]:
 
 def test_only_the_verified_host_is_exempt_from_the_protected_check() -> None:
     case = _two_keep_case()
-    assert HOST_MATCH_MIN_IOU == 0.9
+    assert LIMITS.host_match_min_iou == 0.9
     assert codes_for(*case, _two_keep_reply(new_boxes=[[400, 480, 500, 580]])) == ()
     # The lamp is a second kept item: it stays protected although the table is exempt.
     assert codes_for(*case, _two_keep_reply(new_boxes=[[620, 480, 720, 580]])) == (
@@ -1285,9 +1285,10 @@ def test_untrusted_counts_and_relations_route_to_review_before_any_call(
     assert not plan.groups and dict(plan.failures) == {1: code}
 
 
-@pytest.mark.parametrize("count", ["two pairs of cups", "twenty two cups"])
+@pytest.mark.parametrize("count", ["two pairs of cups", "twenty two cups and one plate"])
 def test_a_compound_quantity_never_becomes_the_trusted_total(count: str) -> None:
-    # Sol S1: both phrases once bound a total of 2 and authorized one added cup.
+    # Sol S1: "twenty two cups" once bound a total of 2 (it now reads 22 as one numeral); a
+    # second number anywhere still leaves the total unestablished.
     ledger = make_ledger(count, [("count", count)])
     plan = placement_groups(
         ledger=ledger,
@@ -1530,7 +1531,7 @@ def test_review_conflict_and_c02_c05_binding_probes_are_tracked(
         verdicts=verdicts(*(MISSING if i in indices else SAT for i in range(len(items)))),
         proposals={i: add(target) for i in indices},
         policy=approved(),
-        limits=replace(LIMITS, max_added_instances=3),
+        limits=LIMITS,
     )
     if expected is None:
         assert not plan.groups
@@ -1568,10 +1569,10 @@ def test_review_c02_c05_synthetic_edits_and_irregular_plural(case: str, target: 
         new_boxes = [[100, 100, 200, 200], [400, 100, 500, 200], [700, 100, 800, 200]]
         anchor = None
     prompt = ", ".join(text for _, text in items)
-    ledger = make_ledger(prompt, items)
+    ledger = make_ledger(prompt, items, max_excerpt_units=16)
     answers = verdicts(SAT, MISSING, MISSING)
     proposals = {1: add(target), 2: add(target)}
-    limits = replace(LIMITS, max_added_instances=3)
+    limits = LIMITS
     plan = placement_groups(
         ledger=ledger, verdicts=answers, proposals=proposals, policy=approved(), limits=limits
     )
@@ -1694,7 +1695,9 @@ def test_closed_count_real_fixture_requirements_authorize_synthetic_placement(
     case_id: str, target: str
 ) -> None:
     """Use real requirement texts; verdicts, images and placement remain CPU doubles."""
-    fixture = yaml.safe_load((ROOT / "configs/evaluation/sprint4-cases.yaml").read_text())
+    fixture = yaml.safe_load(
+        (ROOT / "configs/evaluation/sprint4-cases.yaml").read_text(encoding="utf-8")
+    )
     case = next(item for item in fixture["cases"] if item["case_id"] == case_id)
     items = [(item["kind"], item["text"]) for item in case["requirements"]]
     prompt = " ".join(text for _, text in items)
@@ -1715,7 +1718,7 @@ def test_closed_count_real_fixture_requirements_authorize_synthetic_placement(
     }
     if case_id == "C02":
         raw["keep"] = {"k0": {"item": items[1][1], "boxes": [[0, 800, 1000, 1000]]}}
-    outcome = decide(ledger, answers, proposals, raw, replace(LIMITS, max_added_instances=3))
+    outcome = decide(ledger, answers, proposals, raw, LIMITS)
     assert not outcome.review_reason_codes()
     audit = validate_plan(
         assemble_audit_plan(
@@ -2098,11 +2101,13 @@ def test_placement_limits_reject_values_outside_their_bounds() -> None:
     for changes in (
         {"max_placements_per_audit": 0},
         {"max_placements_per_audit": MAX_PLACEMENT_GROUPS + 1},
-        {"max_added_instances": True},
         {"max_schema_repairs": 2},
         {"min_box_area_fraction": 0.3},
         {"max_occlusion_fraction": math.nan},
         {"min_host_contact_fraction": 0.0},
+        {"host_match_min_iou": 0.0},
+        {"host_match_min_iou": 1.5},
+        {"host_match_min_iou": math.nan},
         {"max_adjacency_gap_fraction": 1.5},
         {"max_instance_scale_ratio": 0.5},
         {"request_timeout_seconds": math.inf},
@@ -2447,7 +2452,9 @@ def _hosted_plan(
     # C2R Attempt 5: a bare "a cup" beside "a cup on the table" is two
     # frames and refuses, so the hosted plan rests on the relation requirement alone.
     ledger = make_ledger(
-        CUP_PROMPT, [("entity", "a intact table"), ("relation", "a cup on the table")]
+        CUP_PROMPT,
+        [("entity", "a intact table"), ("relation", "a cup on the table")],
+        max_excerpt_units=8,
     )
     assert [item.text for item in ledger.requirements] == ["a intact table", "a cup on the table"]
     verdict_tuple = verdicts(SAT, MISSING)
@@ -2535,6 +2542,8 @@ def _frozen_support_request(
             preview_max_side=6,
             expected_external_sam_provenance=None,
             relation_envelope_mode="disabled",
+            same_instance_min_overlap=0.5,
+            relation_envelope_fraction_ceiling=0.4,
         ),
     )
     assert request.evidence is not None
@@ -2797,11 +2806,11 @@ def test_profiles_declare_placement_and_dev_enables_it_conservatively() -> None:
     assert dev.placement_planning.model_dump() == {
         "enabled": True,
         "max_placements_per_audit": 1,
-        "max_added_instances": 2,
         "min_box_area_fraction": 0.002,
         "max_box_area_fraction": 0.25,
         "max_occlusion_fraction": 0.2,
         "min_host_contact_fraction": 0.2,
+        "host_match_min_iou": 0.9,
         "max_adjacency_gap_fraction": 0.05,
         "max_instance_scale_ratio": 3.0,
         "max_schema_repairs": 1,
@@ -2812,7 +2821,6 @@ def test_profiles_declare_placement_and_dev_enables_it_conservatively() -> None:
     production = loaded["configs/linux-h200.yaml"]
     assert production.placement_planning == loaded[CORRECTION_PROFILE].placement_planning
     assert production.placement_planning is not None
-    assert production.placement_planning.max_added_instances == 2
     assert production.placement_planning.request_timeout_seconds == 60.0
     assert production.correction is not None and production.vision is not None
     assert 2 * production.placement_planning.request_timeout_seconds <= (
@@ -2827,7 +2835,6 @@ def test_profiles_declare_placement_and_dev_enables_it_conservatively() -> None:
         RuntimeSettings.model_validate(too_slow)
     for field, value in (
         ("enabled", False),
-        ("max_added_instances", 3),
         ("min_box_area_fraction", 0.01),
         ("max_box_area_fraction", 0.4),
         ("max_occlusion_fraction", 0.1),
@@ -2839,6 +2846,9 @@ def test_profiles_declare_placement_and_dev_enables_it_conservatively() -> None:
     ):
         override = _raw("configs/linux-h200.yaml")
         assert override["placement_planning"][field] != value
+        # These overrides are independent of automatic ADD, whose cross-checks have
+        # their own tests (test_automatic_add_config).
+        override["correction"]["review"].pop("automatic_add")
         override["placement_planning"][field] = value
         settings = RuntimeSettings.model_validate(override)
         assert settings.placement_planning is not None
@@ -2849,8 +2859,10 @@ def test_profiles_declare_placement_and_dev_enables_it_conservatively() -> None:
         else:
             assert limits is not None and getattr(limits, field) == value
     multiple_groups = _raw("configs/linux-h200.yaml")
+    # Decision 282b: even with automatic count reading the setting stays one kind; the
+    # reading planner has no kind count (test_fix282_multi_kind).
     multiple_groups["placement_planning"]["max_placements_per_audit"] = 2
-    with pytest.raises(ValueError, match="less than or equal to 1"):
+    with pytest.raises(ValueError, match="is not implemented"):
         RuntimeSettings.model_validate(multiple_groups)
 
 
@@ -2858,7 +2870,10 @@ def test_every_correction_profile_declares_the_placement_key() -> None:
     profiles = [
         path
         for path in sorted((ROOT / "configs").rglob("*.yaml"))
-        if path.parent.name not in {"evaluation", "hosts"} and not path.name.endswith(".local.yaml")
+        # configs/overlays/ holds key fragments to apply to a profile, not profiles.
+        if path.parent.name not in {"evaluation", "hosts", "overlays"}
+        and not path.name.endswith(".local.yaml")
+        and not is_non_runtime(path.as_posix())
     ]
     checked = 0
     for path in profiles:
@@ -2918,13 +2933,15 @@ def test_placement_worst_case_must_fit_the_planning_stage_deadline() -> None:
 def test_c2r4_h2_placement_capacity_is_pinned_to_one_object(profile: str, value: int) -> None:
     """H2: autonomous placement is single-object, so a larger value fails at load, loudly.
 
-    The field used to accept 1-8 while planning behaved as 1 for every value; the schema
-    now says what planning does, and the message names the field.
+    The field accepts the wire range 1-8 while planning behaves as 1 for every value; a value
+    above the implemented capacity is refused by name as "not implemented" (decision 315: the
+    capability gap is stated, not hidden behind a schema clamp). Decision 282b keeps it: the
+    automatic ``vlm_reading`` planner places every kind without this setting.
     """
     payload = _example_payload(profile)
     assert payload["placement_planning"]["max_placements_per_audit"] == 1
     payload["placement_planning"]["max_placements_per_audit"] = value
-    with pytest.raises(ValueError, match=r"max_placements_per_audit[\s\S]*less than or equal to 1"):
+    with pytest.raises(ValueError, match=r"max_placements_per_audit \d is not implemented"):
         RuntimeSettings.model_validate(payload)
     payload["placement_planning"]["max_placements_per_audit"] = 0
     with pytest.raises(ValueError, match="greater than or equal to 1"):
@@ -2952,7 +2969,6 @@ def test_c2r4_h2_every_tracked_profile_declares_one_placement_object() -> None:
     "field,value",
     [
         ("enabled", False),
-        ("max_added_instances", 5),
         ("min_box_area_fraction", 0.01),
         ("max_box_area_fraction", 0.4),
         ("max_occlusion_fraction", 0.1),
@@ -2984,10 +3000,12 @@ def test_each_placement_setting_is_overridable_and_reaches_the_limits(
     [
         ({"min_box_area_fraction": 0.3}, "minimum box area"),
         ({"max_schema_repairs": 2}, "less than or equal"),
-        ({"max_placements_per_audit": 2}, "less than or equal to 1"),
+        ({"max_placements_per_audit": 2}, "is not implemented"),
         ({"max_placements_per_audit": 9}, "less than or equal"),
         ({"request_timeout_seconds": 121.0}, "vision request timeout"),
         ({"max_occlusion_fraction": "0.3"}, "valid number"),
+        ({"host_match_min_iou": 0.0}, "greater than 0"),
+        ({"host_match_min_iou": 1.5}, "less than or equal to 1"),
     ],
 )
 def test_invalid_placement_settings_fail_validation(
@@ -3005,6 +3023,10 @@ def test_placement_profile_must_be_explicit_and_needs_the_observation_audit() ->
     del missing["placement_planning"]["max_occlusion_fraction"]
     with pytest.raises(ValueError, match="declare every setting explicitly"):
         RuntimeSettings.model_validate(missing)
+    no_iou = copy.deepcopy(payload)
+    del no_iou["placement_planning"]["host_match_min_iou"]
+    with pytest.raises(ValueError, match="declare every setting explicitly"):
+        RuntimeSettings.model_validate(no_iou)
     legacy = copy.deepcopy(payload)
     legacy["requirement_planner"]["audit_protocol"] = "full_audit_plan_v06"
     with pytest.raises(ValueError, match="observation-first"):
@@ -3025,7 +3047,12 @@ def test_null_placement_block_keeps_older_profile_dumps_unchanged() -> None:
 def _round_trip_profiles() -> list[str]:
     profiles = []
     for path in sorted((ROOT / "configs").rglob("*.yaml")):
-        if path.parent.name in {"evaluation", "hosts"} or path.name.endswith(".local.yaml"):
+        # configs/overlays/ holds key fragments to apply to a profile, not profiles.
+        if (
+            path.parent.name in {"evaluation", "hosts", "overlays"}
+            or path.name.endswith(".local.yaml")
+            or is_non_runtime(path.as_posix())
+        ):
             continue
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
         # The registered non-composable SGLang example does not load at all.
@@ -3108,13 +3135,13 @@ def test_configuration_bounds_match_the_protocol_limits() -> None:
     def upper(name: str) -> int:
         return cast(int, next(item.le for item in fields[name].metadata if hasattr(item, "le")))
 
-    # H2: the one-object capacity is the safety invariant, not the wire ceiling.
-    # The constant is read from the module so the base-commit differential probe, which
-    # imports this file against the old module, still loads it.
+    # H2: the one-object capacity is the safety invariant (a named "not implemented" refusal),
+    # the schema ceiling is the wire bound.
     autonomous = observation_module.MAX_AUTONOMOUS_PLACEMENT_GROUPS
-    assert upper("max_placements_per_audit") == autonomous == 1
+    assert autonomous == 1
+    assert upper("max_placements_per_audit") == MAX_PLACEMENT_GROUPS
     assert autonomous <= MAX_PLACEMENT_GROUPS
-    assert upper("max_added_instances") == MAX_ADDED_INSTANCES
+    assert "max_added_instances" not in fields
 
 
 def test_standalone_correction_profile_may_declare_placement_but_others_may_not() -> None:
@@ -3152,8 +3179,28 @@ def test_runtime_passes_the_configured_limits_to_the_auditor(project_tmp: Path) 
     try:
         guard = resolved.settings.placement_semantic_guard
         assert guard is not None
-        assert runtime.auditor._placement == placement_limits_from_settings(changed, guard)
+        # The dev profile enables automatic ADD with ordinal requests and the any-language
+        # count reading (decision 282d), which only the planner reads.
+        correction = resolved.settings.correction
+        assert correction is not None
+        automatic = correction.review.automatic_add
+        assert automatic is not None
+        assert runtime.auditor._placement == placement_limits_from_settings(
+            changed,
+            guard,
+            ordinal_requests=True,
+            count_reading=True,
+            max_context_bytes=automatic.max_placement_context_bytes,
+            planning_budget_seconds=correction.service.planning_timeout_seconds,
+        )
+        # D6: the configured context bound reaches the auditor (decision 282b); Q4: the
+        # planning stage deadline bounds the placement calls.
+        placed = runtime.auditor._placement
+        assert placed is not None and placed.max_context_bytes == 4096
+        assert placed.planning_budget_seconds == 720.0
         assert runtime.auditor._placement is not None
+        assert runtime.auditor._placement.ordinal_requests is True
+        assert runtime.auditor._placement.count_reading is True
         assert runtime.auditor._placement.max_occlusion_fraction == 0.05
         # R3: the configured veto table reaches the auditor, not the empty default.
         assert runtime.auditor._placement != placement_limits_from_settings(changed)
@@ -3527,7 +3574,7 @@ def test_a9_identity_bearing_determiners_are_refused_not_merged(
     two identities are collapsed into one addition.
     """
     proposals = {index: add(target) for index, target in enumerate(targets)}
-    limits = replace(LIMITS, max_placements_per_audit=8, max_added_instances=8)
+    limits = replace(LIMITS, max_placements_per_audit=8)
     prompt, ledger, answers, plan = _plan(items, proposals, limits)
     assert dict(plan.failures) == dict.fromkeys(proposals, PlacementCode.TARGET_AMBIGUOUS)
     _refused_end_to_end(ledger, answers, proposals, plan, prompt, limits)
@@ -3616,7 +3663,9 @@ def test_a9_c05_singular_attribute_cannot_add_a_fourth_child(extra: str | None) 
     singular group shares the count and the head noun, so the plan is refused instead of
     adding a fourth child.
     """
-    fixture = yaml.safe_load((ROOT / "configs/evaluation/sprint4-cases.yaml").read_text())
+    fixture = yaml.safe_load(
+        (ROOT / "configs/evaluation/sprint4-cases.yaml").read_text(encoding="utf-8")
+    )
     case = next(item for item in fixture["cases"] if item["case_id"] == "C05")
     items = [(item["kind"], item["text"]) for item in case["requirements"]]
     proposals = {0: add("children"), 1: add("children")}
@@ -3626,7 +3675,7 @@ def test_a9_c05_singular_attribute_cannot_add_a_fourth_child(extra: str | None) 
     prompt = " ".join(text for _, text in items)
     ledger = make_ledger(prompt, items, max_excerpt_units=16)
     answers = verdicts(*(MISSING if index in proposals else SAT for index in range(len(items))))
-    limits = replace(LIMITS, max_added_instances=3)
+    limits = LIMITS
     plan = placement_groups(
         ledger=ledger, verdicts=answers, proposals=proposals, policy=approved(), limits=limits
     )
@@ -3866,7 +3915,7 @@ def _c2r_run(
     authorized.
     """
     prompt = ", ".join(text for _, text in items)
-    ledger = make_ledger(prompt, items, max_excerpt_units=100)
+    ledger = make_ledger(prompt, items, max_excerpt_units=64)
     answers = verdicts(
         *(
             MISSING if i in targets else ABSENT if kind == "negative" else SAT
@@ -4309,7 +4358,7 @@ def test_c2r3_c05_children_spellings_merge_into_one_group() -> None:
         ("attribute", "Children are coherent."),
     ]
     proposals = {0: add("children"), 1: add("the children"), 2: add("Children")}
-    limits = replace(LIMITS, max_added_instances=3)
+    limits = LIMITS
     prompt, ledger, answers, plan = _plan(items, proposals, limits)
     (group,) = plan.groups
     assert group.indices == (0, 1, 2) and group.required_total == 3
@@ -4863,7 +4912,7 @@ _H_BASES: list[
         ],
         {0: "children", 1: "the children", 2: "Children"},
         3,
-        replace(LIMITS, max_added_instances=3),
+        LIMITS,
         (0, 1, 2),
     ),
 ]
@@ -5368,7 +5417,7 @@ def test_c2r5_a_caller_built_merged_group_is_refused_by_validation(
     """The rebinding in ``validate_placement`` applies the same whole-parse comparison."""
     targets = _f1_targets(items, targets)
     prompt = ", ".join(text for _, text in items)
-    ledger = make_ledger(prompt, items, max_excerpt_units=100)
+    ledger = make_ledger(prompt, items, max_excerpt_units=64)
     indices = tuple(targets)
     forged = PlacementGroup(
         slot=0,
@@ -5466,7 +5515,7 @@ def test_c2r5_one_parse_in_two_spellings_keeps_one_group(
     items: list[tuple[str, str]], targets: dict[int, str], total: int, relation: str | None
 ) -> None:
     prompt = ", ".join(text for _, text in items)
-    ledger = make_ledger(prompt, items, max_excerpt_units=100)
+    ledger = make_ledger(prompt, items, max_excerpt_units=64)
     answers = verdicts(*(MISSING if i in targets else SAT for i in range(len(items))))
     plan = placement_groups(
         ledger=ledger,
@@ -5669,7 +5718,7 @@ def test_c2r5_two_requirements_merge_only_when_they_describe_one_object(
     same = _f1_same_object(first, second)
     prompt = ", ".join(text for _, text in [*items, *context])
     try:
-        ledger = make_ledger(prompt, [*items, *context], max_excerpt_units=100)
+        ledger = make_ledger(prompt, [*items, *context], max_excerpt_units=64)
     except ValueError:
         return  # the ledger itself refused the text; nothing can authorize
     answers = verdicts(MISSING, MISSING, SAT, SAT)
@@ -5678,7 +5727,7 @@ def test_c2r5_two_requirements_merge_only_when_they_describe_one_object(
         verdicts=answers,
         proposals={0: add(target), 1: add(target)},
         policy=approved(),
-        limits=replace(LIMITS, max_added_instances=3),
+        limits=LIMITS,
     )
     near = (first["frame"], first["owner"], first["modifier"]) == (
         second["frame"],
@@ -5750,7 +5799,7 @@ def _a6_refuses_merged_reply(
 ) -> None:
     """Run all six stages and reject a caller-built merged reply even after planning refusal."""
     prompt = ", ".join(text for _, text in items)
-    ledger = make_ledger(prompt, items, max_excerpt_units=100)
+    ledger = make_ledger(prompt, items, max_excerpt_units=64)
     answers = verdicts(*(MISSING if i in targets else SAT for i in range(len(items))))
     proposals = {i: add(target) for i, target in targets.items()}
     plan = placement_groups(
@@ -5898,7 +5947,7 @@ def _n1_run(
     A refusal still receives a caller-built group and a parsed reply, never a bypass.
     """
     prompt = ", ".join(text for _, text in items)
-    ledger = make_ledger(prompt, items, max_excerpt_units=100)
+    ledger = make_ledger(prompt, items, max_excerpt_units=64)
     answers = verdicts(
         *(
             MISSING if i in targets else ABSENT if kind == "negative" else SAT
@@ -5947,7 +5996,7 @@ def _n1_run(
                 )
             )
     proposals = {i: add(target) for i, target in targets.items()}
-    limits = replace(LIMITS, max_added_instances=3)
+    limits = LIMITS
     plan = placement_groups(
         ledger=ledger, verdicts=answers, proposals=proposals, policy=policy, limits=limits
     )
@@ -6204,7 +6253,9 @@ def test_c2n1_closed_alphabet_is_not_relaxed(text: str) -> None:
 @pytest.mark.parametrize("case_id,total", [("C02", 1), ("C05", 3)])
 @pytest.mark.parametrize("literal", [False, True])
 def test_c2n1_full_fixture_ledger_and_policy(case_id: str, total: int, literal: bool) -> None:
-    suite = yaml.safe_load((ROOT / "configs/evaluation/sprint4-cases.yaml").read_text())
+    suite = yaml.safe_load(
+        (ROOT / "configs/evaluation/sprint4-cases.yaml").read_text(encoding="utf-8")
+    )
     case = next(item for item in suite["cases"] if item["case_id"] == case_id)
     items = [(item["kind"], item["text"]) for item in case["requirements"]]
     targets = {0: "balcony"} if case_id == "C02" else {0: "children", 1: "children"}
@@ -6307,3 +6358,14 @@ def test_c2n1_property_head_independence(word: str, slot: str, upper: bool, arti
             assert result["authorized"] and result["planned"], (kind, head, result)
             totals.append(result["total"])
     assert totals == [2 if slot in {"count", "count_place"} else 1] * 9
+
+
+def test_configured_host_match_iou_decides_which_kept_object_is_the_host() -> None:
+    case = _two_keep_case()
+    # The anchor box overlaps the kept table box with IoU 0.909: a host at 0.9 only.
+    reply = _two_keep_reply(
+        anchor=table_anchor(box=[0, 450, 1000, 950]), new_boxes=[[400, 480, 500, 580]]
+    )
+    assert codes_for(*case, reply) == ()
+    strict = replace(LIMITS, host_match_min_iou=0.95)
+    assert codes_for(*case, reply, limits=strict) == (PlacementCode.TOUCHES_PROTECTED.value,)

@@ -1,0 +1,37 @@
+{
+  "label_protocol_id": "n082-draft-1",
+  "pre_registration_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "pre_registration_path": "docs/note/N082-preservation-metric-preregistration.md",
+  "selection_seed": 20261011,
+  "confidence": 0.95,
+  "output_directory": "runs/preservation/label-round",
+  "routes": {
+    "example-route": {
+      "evidence_index": "runs/preservation/example-route.evidence.json",
+      "rows": 59,
+      "evaluation_fraction": 0.5,
+      "max_image_pixels": 67108864,
+      "max_image_bytes": 33554432,
+      "metric": {
+        "metric_id": "aligned_tiled_residual_v1",
+        "tile_px": 32,
+        "exterior_margin_px": 4,
+        "max_registration_shift_px": 8.0,
+        "registration_min_overlap_fraction": 0.5,
+        "registration_trim_fraction": 0.1,
+        "local_shift_radius_px": 2,
+        "colour_fit_trim_fraction": 0.1,
+        "colour_fit_max_samples": 262144,
+        "max_colour_gain_deviation": 0.2,
+        "max_colour_offset": 20.0,
+        "min_exterior_tiles": 16,
+        "min_tile_exterior_fraction": 0.5,
+        "min_measured_exterior_fraction": 0.8,
+        "tile_delta_e_threshold": 2.3,
+        "tile_structure_threshold": 6.0,
+        "pass_max_flagged_tile_ratio": 0.02,
+        "reject_above_flagged_tile_ratio": 0.1
+      }
+    }
+  }
+}

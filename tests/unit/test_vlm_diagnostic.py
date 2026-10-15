@@ -31,14 +31,18 @@ from image_correction.config import (
     VlmDiagnosticSettings,
 )
 from image_correction.gemini_call_ledger import (
-    GEMINI_DIAGNOSTIC_CALL_SAFETY_MAXIMUM,
+    GEMINI_CALL_LIMIT_STORAGE_BOUND,
     GeminiBudgetExhaustedError,
     GeminiCallLedger,
     GeminiCallLedgerError,
     GeminiCallRole,
 )
 from image_correction.observation_audit import observation_schema
-from image_correction.observation_verify import verification_schema
+from image_correction.observation_verify import (
+    COUNT_SYSTEM_TEXT,
+    SOURCE_COUNT_SYSTEM_TEXT,
+    verification_schema,
+)
 from image_correction.qwen_client import InlineImageAttachment, QwenClient
 from image_correction.requirement_ledger import LedgerStatus
 from image_correction.secrets import LoadedSecret
@@ -72,6 +76,7 @@ from image_correction.vlm_diagnostic import (
 )
 from tests.config_factories import TestQwenClientConfig as QwenConfig
 from tests.sqlite_support import TEST_SQLITE_POLICY
+from tests.support.module_view import ModuleView
 from tests.unit.test_requirement_planner import invocation
 from tests.unit.test_requirement_planner import valid_payload as incomplete_coverage_payload
 
@@ -213,6 +218,8 @@ def make_client(
         tmp_path / ".tmp" / "diagnostic.sqlite3",
         diagnostic_limit=diagnostic.max_paid_calls,
         sqlite_policy=TEST_SQLITE_POLICY,
+        image_edit_limit=5,
+        planner_limit=6,
     )
     writer = DiagnosticEvidenceWriter(tmp_path, "runs/diagnostic", run_id=run_id)
     client = GeminiDiagnosticStageClient(
@@ -233,25 +240,38 @@ def read_record(path: Path | None) -> dict[str, Any]:
 
 async def test_diagnostic_role_is_refused_without_a_configured_limit(tmp_path: Path) -> None:
     ledger = GeminiCallLedger(
-        tmp_path, tmp_path / ".tmp" / "plain.sqlite3", sqlite_policy=TEST_SQLITE_POLICY
+        tmp_path,
+        tmp_path / ".tmp" / "plain.sqlite3",
+        sqlite_policy=TEST_SQLITE_POLICY,
+        image_edit_limit=5,
+        planner_limit=6,
     )
     with pytest.raises(GeminiCallLedgerError, match="no configured limit"):
         await ledger.reserve(GeminiCallRole.DIAGNOSTIC, "call")
     with pytest.raises(GeminiCallLedgerError, match="no configured limit"):
         ledger.limit_for(GeminiCallRole.DIAGNOSTIC)
-    for value in (0, GEMINI_DIAGNOSTIC_CALL_SAFETY_MAXIMUM + 1, True):
+    for value in (0, GEMINI_CALL_LIMIT_STORAGE_BOUND + 1, True):
         with pytest.raises(ValueError, match="diagnostic limit"):
             GeminiCallLedger(
                 tmp_path,
                 tmp_path / ".tmp" / "bad.sqlite3",
                 diagnostic_limit=value,
                 sqlite_policy=TEST_SQLITE_POLICY,
+                image_edit_limit=5,
+                planner_limit=6,
             )
 
 
 async def test_diagnostic_cap_holds_under_concurrency_and_across_stages(tmp_path: Path) -> None:
     path = tmp_path / ".tmp" / "cap.sqlite3"
-    ledger = GeminiCallLedger(tmp_path, path, diagnostic_limit=5, sqlite_policy=TEST_SQLITE_POLICY)
+    ledger = GeminiCallLedger(
+        tmp_path,
+        path,
+        diagnostic_limit=5,
+        sqlite_policy=TEST_SQLITE_POLICY,
+        image_edit_limit=5,
+        planner_limit=6,
+    )
     call_ids = [
         diagnostic_logical_call_id("run1", f"case{index // 3}", stage)
         for index, stage in enumerate(["planner", "audit", "verification"] * 3)
@@ -272,9 +292,21 @@ async def test_diagnostic_cap_holds_under_concurrency_and_across_stages(tmp_path
     assert await ledger.used(GeminiCallRole.PLANNER) == 0
     # A process reopening the file with a lower cap fails closed instead of resetting.
     with pytest.raises(GeminiCallLedgerError, match="exceeds configured limit"):
-        GeminiCallLedger(tmp_path, path, diagnostic_limit=4, sqlite_policy=TEST_SQLITE_POLICY)
+        GeminiCallLedger(
+            tmp_path,
+            path,
+            diagnostic_limit=4,
+            sqlite_policy=TEST_SQLITE_POLICY,
+            image_edit_limit=5,
+            planner_limit=6,
+        )
     reopened = GeminiCallLedger(
-        tmp_path, path, diagnostic_limit=5, sqlite_policy=TEST_SQLITE_POLICY
+        tmp_path,
+        path,
+        diagnostic_limit=5,
+        sqlite_policy=TEST_SQLITE_POLICY,
+        image_edit_limit=5,
+        planner_limit=6,
     )
     with pytest.raises(GeminiBudgetExhaustedError):
         await reopened.reserve(GeminiCallRole.DIAGNOSTIC, "another-call")
@@ -858,6 +890,8 @@ def test_client_requires_an_enabled_profile_and_a_matching_ledger(tmp_path: Path
         tmp_path / ".tmp" / "l.sqlite3",
         diagnostic_limit=2,
         sqlite_policy=TEST_SQLITE_POLICY,
+        image_edit_limit=5,
+        planner_limit=6,
     )
     writer = DiagnosticEvidenceWriter(tmp_path, "runs/diagnostic", run_id="run1")
     disabled = settings(
@@ -880,7 +914,11 @@ def test_client_requires_an_enabled_profile_and_a_matching_ledger(tmp_path: Path
             evidence=writer,
         )
     plain = GeminiCallLedger(
-        tmp_path, tmp_path / ".tmp" / "p.sqlite3", sqlite_policy=TEST_SQLITE_POLICY
+        tmp_path,
+        tmp_path / ".tmp" / "p.sqlite3",
+        sqlite_policy=TEST_SQLITE_POLICY,
+        image_edit_limit=5,
+        planner_limit=6,
     )
     with pytest.raises(VlmDiagnosticError, match="no diagnostic role"):
         GeminiDiagnosticStageClient(
@@ -987,6 +1025,8 @@ async def test_cancellation_settles_the_reservation(tmp_path: Path) -> None:
         tmp_path / ".tmp" / "c.sqlite3",
         diagnostic_limit=3,
         sqlite_policy=TEST_SQLITE_POLICY,
+        image_edit_limit=5,
+        planner_limit=6,
     )
     client = GeminiDiagnosticStageClient(
         diagnostic,
@@ -1073,6 +1113,22 @@ def test_qwen_arm_records_failures_and_validation(tmp_path: Path) -> None:
     assert timed_out.outcome is DiagnosticOutcome.TIMEOUT and timed_out.raw_text is None
 
 
+def accepting_verify_reply(schema: dict[str, Any]) -> dict[str, Any]:
+    """A reply passing every item; "with exactly two tails" is read as exactly 2, counted 2."""
+
+    reply_payload: dict[str, Any] = {}
+    for key, item in schema["properties"].items():
+        answer = item["properties"]["answer"]["enum"][0]
+        entry = {"evidence": "Looks right.", "answer": answer}
+        if "requirement" in item["properties"]:
+            entry["requirement"] = item["properties"]["requirement"]["const"]
+        if "counted" in item["properties"]:
+            entry.update(requested_form="exactly", requested_number=2, counted=2)
+        reply_payload[key] = entry
+    reply_payload["other"]["answer"] = "no other damage"
+    return reply_payload
+
+
 def test_planner_audit_and_verification_validators_share_one_contract() -> None:
     _request, validator_for = planner_request()
     parsed = json.loads(valid_payload())
@@ -1127,16 +1183,28 @@ def test_planner_audit_and_verification_validators_share_one_contract() -> None:
     )
     assert verify.images == (source, candidate)
     schema = verify.response_schema()
-    reply_payload: dict[str, Any] = {}
-    for key, item in schema["properties"].items():
-        answer = item["properties"]["answer"]["enum"][0]
-        entry = {"evidence": "Looks right.", "answer": answer}
-        if "requirement" in item["properties"]:
-            entry["requirement"] = item["properties"]["requirement"]["const"]
-        reply_payload[key] = entry
-    reply_payload["other"]["answer"] = "no other damage"
-    report = verify_validator(reply_payload)
-    assert report.recommendation.value == "accept"
+    # "with exactly two tails" names no ENTITY item by id, so its count is never typed (I3).
+    report = verify_validator(accepting_verify_reply(schema))
+    assert report.recommendation.value == "review"
+    assert [check.count.typed for check in report.checks if check.count is not None] == [False]
+    # Bound by id to an ENTITY item "tails", the same reply passes; the claim must be the
+    # whole text, so "with" moves to non_visual.
+    bound = json.loads(valid_payload())
+    bound["requirements"].append({"segment": 0, "kind": "entity", "excerpt": "tails"})
+    bound["requirements"][2].update(excerpt="exactly two tails", depends_on=[4])
+    bound_verify, bound_validator = verification_stage(
+        validator_for("qwen_thinking_off")(bound).ledger,
+        original_prompt="A red fox",
+        source=source,
+        candidate=candidate,
+        preservation_goals=("background",),
+        change_scope={"scope": "fox"},
+    )
+    bound_report = bound_validator(accepting_verify_reply(bound_verify.response_schema()))
+    assert bound_report.recommendation.value == "accept"
+    # The ledger has a COUNT item, so the diagnostic call reads counts (decision 295 F1).
+    assert verify.prompt_revision == "OBSERVATION_VERIFY_V04"
+    assert verify.system_text.endswith(COUNT_SYSTEM_TEXT)
     assert any(text.startswith("must NOT appear") for text in json.dumps(schema).split('"'))
     with pytest.raises(ValueError, match="SOURCE and CANDIDATE"):
         verification_stage(
@@ -1147,6 +1215,47 @@ def test_planner_audit_and_verification_validators_share_one_contract() -> None:
             preservation_goals=(),
             change_scope={},
         )
+
+
+@pytest.mark.parametrize("counted", [5, 4])
+def test_a_relative_diagnostic_count_reads_the_source_but_never_accepts(counted: int) -> None:
+    _request, validator_for = planner_stage(
+        invocation("diag-apples", raw="Add two more apples."),
+        include_source_image=True,
+        max_atomic_excerpt_units=4,
+        min_blocking_uncovered_run_units=1,
+        max_uncovered_unit_fraction=0.34,
+    )
+    plan = {
+        "contract_version": "3",
+        "stage": "requirement_planning",
+        "requirements": [
+            {"segment": 0, "kind": "entity", "excerpt": "apples"},
+            {"segment": 0, "kind": "count", "excerpt": "Add two more apples", "depends_on": [0]},
+        ],
+        "non_visual": [],
+    }
+    verify, validator = verification_stage(
+        validator_for("qwen_thinking_off")(plan).ledger,
+        original_prompt="Add two more apples.",
+        source=attachment("SOURCE", "apples-source", (200, 10, 10)),
+        candidate=attachment("CANDIDATE", "apples-candidate", (10, 200, 10)),
+        preservation_goals=(),
+        change_scope={},
+    )
+    # The change binds to "apples" by id, so the call also reads the SOURCE count (302c).
+    assert verify.prompt_revision == "OBSERVATION_VERIFY_V06"
+    assert verify.system_text.endswith(SOURCE_COUNT_SYSTEM_TEXT)
+    reply = accepting_verify_reply(verify.response_schema())
+    (count_key,) = [key for key, entry in reply.items() if "counted" in entry]
+    reply[count_key].update(
+        requested_form="more or fewer than in SOURCE",
+        requested_number=2,
+        source_counted=3,
+        counted=counted,
+    )
+    # F-A4-1: no stored SOURCE count backs the reply's own M, so even 3 + 2 is reviewed.
+    assert validator(reply).recommendation.value == "review"
 
 
 def test_stage_request_is_immutable_and_validated() -> None:
@@ -1452,13 +1561,17 @@ async def test_non_default_deadline_and_output_cap_reach_the_wire(
         seen["deadline_seconds"] = timeout
         return await real_wait_for(awaitable, timeout)
 
-    monkeypatch.setattr(diagnostic_module.asyncio, "wait_for", wait_for)
+    monkeypatch.setattr(
+        diagnostic_module, "asyncio", ModuleView(diagnostic_module.asyncio, wait_for=wait_for)
+    )
     diagnostic = settings(request_timeout_seconds=45.0, max_output_tokens=2048)
     ledger = GeminiCallLedger(
         tmp_path,
         tmp_path / ".tmp" / "w.sqlite3",
         diagnostic_limit=3,
         sqlite_policy=TEST_SQLITE_POLICY,
+        image_edit_limit=5,
+        planner_limit=6,
     )
     client = GeminiDiagnosticStageClient(
         diagnostic,
@@ -1529,6 +1642,8 @@ async def test_dispatch_flag_is_false_when_nothing_reached_the_network(tmp_path:
         tmp_path / ".tmp" / "d.sqlite3",
         diagnostic_limit=3,
         sqlite_policy=TEST_SQLITE_POLICY,
+        image_edit_limit=5,
+        planner_limit=6,
     )
     client = GeminiDiagnosticStageClient(
         settings(),
@@ -1600,6 +1715,8 @@ async def test_sqlite_provenance_contention_leaves_loop_available(
         sqlite_policy=policy(driver_name),
         diagnostic_limit=diagnostic.max_paid_calls,
         busy_timeout_ms=1000,
+        image_edit_limit=5,
+        planner_limit=6,
     )
     with closing(ledger._sqlite.connect(str(ledger.path), isolation_level=None)) as conn:
         conn.execute("pragma journal_mode=delete")
@@ -1759,3 +1876,110 @@ async def test_provenance_failure_translates_without_resettlement(
         await client.complete(request, case_id="fox", validator=validator_for("gemini_diagnostic"))
     assert settlements == (["completed"] if after_paid else [])
     assert len(mock.requests) == int(after_paid)
+
+
+def rate_limited_then(
+    ok: Callable[[httpx.Request], httpx.Response], *, limited: int = 1
+) -> Callable[[httpx.Request], httpx.Response]:
+    """Answer the first ``limited`` requests with 429, then delegate to ``ok``."""
+
+    seen = {"count": 0}
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        seen["count"] += 1
+        if seen["count"] <= limited:
+            return httpx.Response(
+                429, json={"error": {"code": 429, "message": "slow down"}}, request=request
+            )
+        return ok(request)
+
+    return respond
+
+
+async def test_a_recorded_429_is_retried_as_a_counted_paid_attempt(tmp_path: Path) -> None:
+    request, validator_for = planner_request()
+    mock = MockGemini(
+        rate_limited_then(reply(gemini_body(valid_payload()))),
+    )
+    client, ledger, _ = make_client(
+        tmp_path, mock, diagnostic=settings(transport_retries=1, max_attempts_per_call=2)
+    )
+    result = await client.complete(
+        request, case_id="fox", validator=validator_for("gemini_diagnostic")
+    )
+    assert result.valid and len(mock.requests) == 2
+    assert await ledger.used(GeminiCallRole.DIAGNOSTIC) == 2
+
+
+async def test_rate_limit_retries_stop_at_the_configured_bound(tmp_path: Path) -> None:
+    request, validator_for = planner_request()
+    mock = MockGemini(
+        rate_limited_then(reply(gemini_body(valid_payload())), limited=5),
+    )
+    client, ledger, _ = make_client(
+        tmp_path,
+        mock,
+        diagnostic=settings(transport_retries=2, max_attempts_per_call=3, max_paid_calls=5),
+    )
+    result = await client.complete(
+        request, case_id="fox", validator=validator_for("gemini_diagnostic")
+    )
+    assert result.outcome is DiagnosticOutcome.RATE_LIMITED and len(mock.requests) == 3
+    assert await ledger.used(GeminiCallRole.DIAGNOSTIC) == 3
+
+
+async def test_zero_retries_never_repeat_a_rate_limited_call(tmp_path: Path) -> None:
+    request, validator_for = planner_request()
+    mock = MockGemini(rate_limited_then(reply(gemini_body(valid_payload()))))
+    client, ledger, _ = make_client(tmp_path, mock)
+    result = await client.complete(
+        request, case_id="fox", validator=validator_for("gemini_diagnostic")
+    )
+    assert result.outcome is DiagnosticOutcome.RATE_LIMITED and len(mock.requests) == 1
+    assert await ledger.used(GeminiCallRole.DIAGNOSTIC) == 1
+
+
+@pytest.mark.parametrize("status", [500, 504])
+async def test_other_failures_are_never_retried(tmp_path: Path, status: int) -> None:
+    request, validator_for = planner_request()
+    mock = MockGemini(reply({"error": {"code": status, "message": "x"}}, status))
+    client, ledger, _ = make_client(
+        tmp_path, mock, diagnostic=settings(transport_retries=2, max_attempts_per_call=3)
+    )
+    await client.complete(request, case_id="fox", validator=validator_for("gemini_diagnostic"))
+    assert len(mock.requests) == 1
+    assert await ledger.used(GeminiCallRole.DIAGNOSTIC) == 1
+
+
+async def test_a_timeout_is_never_retried_even_with_retries_configured(tmp_path: Path) -> None:
+    request, validator_for = planner_request()
+
+    def timeout(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("slow", request=request)
+
+    mock = MockGemini(timeout)
+    client, ledger, _ = make_client(
+        tmp_path, mock, diagnostic=settings(transport_retries=2, max_attempts_per_call=3)
+    )
+    result = await client.complete(
+        request, case_id="fox", validator=validator_for("gemini_diagnostic")
+    )
+    assert result.outcome is DiagnosticOutcome.TIMEOUT and len(mock.requests) == 1
+    assert await ledger.used(GeminiCallRole.DIAGNOSTIC) == 1
+
+
+async def test_the_paid_cap_blocks_a_retry(tmp_path: Path) -> None:
+    request, validator_for = planner_request()
+    mock = MockGemini(rate_limited_then(reply(gemini_body(valid_payload()))))
+    client, ledger, _ = make_client(
+        tmp_path,
+        mock,
+        diagnostic=settings(transport_retries=1, max_attempts_per_call=2, max_paid_calls=2),
+    )
+    # One earlier logical call leaves exactly one unit: the reservation, with no room to retry.
+    await ledger.reserve(GeminiCallRole.DIAGNOSTIC, "earlier")
+    result = await client.complete(
+        request, case_id="fox", validator=validator_for("gemini_diagnostic")
+    )
+    assert result.outcome is DiagnosticOutcome.RATE_LIMITED and len(mock.requests) == 1
+    assert await ledger.used(GeminiCallRole.DIAGNOSTIC) == 2

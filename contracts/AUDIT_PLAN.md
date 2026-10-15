@@ -1,12 +1,12 @@
 # AuditPlan Wire Contract
 
-Schema version: `0.5`. Runtime prompt revision: `V06`. All explanatory text and ordinary generated evidence should be English; `source.span` and exact user/image text retain their original language when necessary.
+Schema version: `0.5` (model-facing); `0.6` only for an application-assembled editor-placed plan and `0.7` only for an application-assembled count-removal plan (below). Runtime prompt revision: `V06`. All explanatory text and ordinary generated evidence should be English; `source.span` and exact user/image text retain their original language when necessary.
 
 ## Root object
 
 | Field | Type | Meaning |
 |---|---|---|
-| `schema_version` | literal `"0.5"` | Wire version. |
+| `schema_version` | literal `"0.5"`, `"0.6"` for an editor-placed plan, or `"0.7"` for a count-removal plan | Wire version. |
 | `stage` | literal `"audit_plan"` | Stage discriminator. |
 | `requirements` | list of Requirement | Grounded coverage of relevant user requirements. |
 | `entities` | list of Entity | Observed entities and intended absent entities. |
@@ -52,12 +52,16 @@ Required fields: `id`, `kind`, `target_entity_ids`, `sam_text`, `selection`, `se
 
 | Kind | Field requirements |
 |---|---|
-| `existing` | Nonempty sam_text; selection is `one|all|roi`; parent and box are null. Selector box may guide instance selection. |
+| `existing` | Nonempty sam_text; selection is `one|all|roi`, or `count` with `selection_count` in schema 0.7; parent and box are null. Selector box may guide instance selection. |
 | `host_subregion` | Parent is a grounded existing region; box proposes a subregion in canonical source coordinates. sam_text, selection and selector box are null. |
 | `placement` | A future box is required. sam_text and selection are null. Parent may identify host/context; do not clip to it automatically. |
 | `global` | sam_text, selection, parent and both boxes are null; the application creates full-frame support only with permission. |
 
-Region kind is `existing|host_subregion|placement|global`. Coordinates lie in `[0,1]` with ordered, nonzero bounds. If location cannot be supported, omit that proposal and request review instead of fabricating plausible coordinates. All target and parent IDs must exist and be acyclic.
+| `editor_placed` | Schema 0.6 only. sam_text, selection, parent and both boxes are null; the editor chooses the location (decision 289a). |
+
+Selection `count` (schema 0.7 only, decision 295 F2) removes exactly `selection_count` (strict integer `1..999`) of the region's SAM instances. `selection_count` is required exactly for `count` and is left out of the wire otherwise, so pre-0.7 plans keep their bytes and digests. A `count` region is `existing`, targets one entity, has no selector box, is the only region of its own `remove` edit (same targets, no references) addressing one non-negative requirement or, as a merged removal of one target (decision 306a), several distinct non-COUNT, non-negative requirements whose summed k is `selection_count`, and is valid only in an executable plan. Two `count` regions of one plan refuse `count_removal_same_entity` when their removals' names meet or a requirement text of one reads as a change or total of the other's `sam_text` (number forms such as "cup"/"cups"; R3-COUNT-SAME-TARGET). That edit is one plan edit (decision 302b): it may share the plan and an editor request with other edits, overlapping regions included; the pass and whole verifications re-check the count and every kept requirement. The model never emits it (the rendered schema omits `count`, `selection_count` and `0.7`); the application assembles it from a `remove_count` edit proposal, and only the automatic authorization selects and binds the instances (see [the support preview contract](../docs/note/N087-count-surplus-deficit-support.md)); every reviewed path refuses it.
+
+Region kind is `existing|host_subregion|placement|global|editor_placed`. The model never emits `editor_placed` (the rendered model schema stays 0.5 and omits it); the application assembles it only when `correction.review.automatic_add.placement_mode` is `editor_placed`, and the validator accepts it only with that trusted permission, only on `add` edits whose regions are all `editor_placed`, and never in a plan with a `global` region or edit. Coordinates lie in `[0,1]` with ordered, nonzero bounds. If location cannot be supported, omit that proposal and request review instead of fabricating plausible coordinates. All target and parent IDs must exist and be acyclic.
 
 ## EditOperation
 

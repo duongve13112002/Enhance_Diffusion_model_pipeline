@@ -523,6 +523,7 @@ def test_editor_serve_wires_the_inbound_key_as_its_authorization_value(
         deployment_mode="managed_local",
         backend="sdxl_inpainting",
         service=api_namespace(key_file),
+        allow_tf32=False,
     )
     resolved = SimpleNamespace(
         managed_paths={"cache_root": root / ".cache", "temp_root": root / ".tmp"},
@@ -692,7 +693,7 @@ def test_correction_gateway_actor_replaces_the_injected_authorizer_requirement(
                     enabled=True, trusted_gateway_required=True, gateway_actor_id="gw"
                 ),
                 # R2 WP12-A2: the managed-route refusal reads the order before the store.
-                candidate_policy=SimpleNamespace(ordered_service_ids=()),
+                candidate_policy=SimpleNamespace(ordered_service_ids=(), route_chain=()),
             )
         )
     )

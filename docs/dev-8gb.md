@@ -12,7 +12,7 @@ Use the project virtualenv for every test. Default test commands use tiny fixtur
 
 ## Tested Qwen development profile
 
-The Windows profile uses two llama.cpp parallel slots, all 25 Qwen3.5-2B layers and the F16 projector on `CUDA0`, exactly 1,024 image tokens, 16,384 context tokens and server-level reasoning disabled. The Sprint 2 two-image smoke sampled about 2,328 MiB total board VRAM and 1.81 GB process working set. The Sprint 3 concurrency gate kept two request leases active with 4.659 seconds overlap and about 2,190 MiB sampled board use. The server stopped after the final lease and observed board use returned to 0 MiB.
+The Windows profile uses two llama.cpp parallel slots, all 25 Qwen3.5-2B layers and the F16 projector on `CUDA0`, exactly 1,024 image tokens, 28,672 context tokens (14,336 per slot, raised from 16,384 so an 8,192-token output limit plus the stage images fits; R3-TOKEN-CONFIG) and server-level reasoning disabled. The VRAM figures in this paragraph were measured at the former 16,384 context and are stale for 28,672; they are re-measured in the GPU round (`not_run`). The Sprint 2 two-image smoke sampled about 2,328 MiB total board VRAM and 1.81 GB process working set. The Sprint 3 concurrency gate kept two request leases active with 4.659 seconds overlap and about 2,190 MiB sampled board use. The server stopped after the final lease and observed board use returned to 0 MiB.
 
 An earlier run with automatic reasoning/template behavior failed inside CUDA during image processing. Partial/full GPU offload tests showed that 2B capacity itself was not the cause; full GPU operation passed after `--reasoning off --reasoning-budget 0`. Keep this regression gate when changing the model, projector, llama.cpp, CUDA or prompt ordering. CPU projector remains a slower fallback.
 
@@ -45,3 +45,7 @@ The general scheduler supports a configurable one-worker profile on the 8GB mach
 ## Migration to H200
 
 First rerun the pinned development preset and fixed test set, then change placement, precision, runtime or checkpoint one at a time with regression tests. Measure actual quality, memory, cold/warm latency and concurrency. The provisional 40-second total/20-second correction budget is not a measured SLA.
+
+## Generation on the 8 GB profile (R3)
+
+`dev.yaml` keeps `generation_pipeline.enabled: false`, `max_concurrent_heavy_stages: 1`, `interruption_policy: fail`, enhancement `mode: "off"` and an enhancement window of 300 s inside a 600 s stage deadline. Enhancement with `unload_when_idle` and `idle_grace_seconds: 0` cold-starts the VLM each time; an overrun falls back to the original prompt and caps the job `enhancement_timeout`. No 8 GB generation run has been measured (`not_run`). Details: [generation-pipeline.md](generation-pipeline.md).

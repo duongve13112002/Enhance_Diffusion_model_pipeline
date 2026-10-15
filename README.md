@@ -1,8 +1,12 @@
 # Generative Image Correction: Agent Handoff Repository
 
-R3 adds a standalone [DINO image embedding service](docs/note/N065-dino-service.md), with configurable DINOv2/v3 artifacts, precision, topology and micro-batching. Attempt 1 has CPU contract evidence and is pending independent review and GPU qualification; it does not select a quality winner or migrate N4 evidence.
+R3 adds a standalone [DINO image embedding service](docs/note/N065-dino-service.md), with configurable DINOv2/v3 artifacts, precision, topology and micro-batching. Attempt 1 is merged into the R3 batch branch with CPU/source evidence only; GPU qualification and evaluation are `not_run`; it does not select a quality winner or migrate N4 evidence.
 
 [Semantic preservation profiles and global approval](docs/note/R3-semantic-default.md) now require explicit policy and route-diagnostic settings. Dev/H200 enable global edits behind the untargeted GL allowlist and request/deployment gates. Evidence is Windows CPU/source only; automatic plan admission remains a separate task.
+
+[Count-verifier qualification](docs/verification.md#count-verifier-qualification-r-073-decisions-304-308-task) (R-073, decision 308): `count_verification.use: attest` (R-256: route `vlm | claude | sam | agreement | none`, one block for generation and correction) needs a bound, passing report of the configured route on a user-confirmed labelled count set ([runner](scripts/README.md#count-verifier-qualification-r-073-decision-308)); every tracked profile is `qualify_only` and no live report is bound (CPU evidence with labelled doubles only).
+
+[Automatic ADD placement](docs/note/R3-auto-add.md): in `review.mode: automatic` an ADD case is placed by a bounded VLM proposal (configured count cap, area/aspect ranges, zero protected overlap) and ends `completed_unverified` with a static offline review page; CPU/source evidence only.
 
 FLUX.2 shared Generations and unmasked semantic/reference Edit are implemented as a CPU-tested candidate. Committed profiles explicitly disable both new operations pending GPU qualification. See [setup, protocol and ownership](docs/note/flux2-image-operations.md).
 
@@ -36,7 +40,7 @@ All repository-authored content is English. The agent's conversational replies f
 
 ## Project goal
 
-Add a correction phase after an existing prompt-enhancement and diffusion-generation service. Given the mandatory original prompt and generated image, plus an optional non-authoritative enhanced prompt, applicable references and user policy, detect unmet visual requirements, plan only the necessary changes, perform generative editing, and verify both requirement completion and preservation. Prompt content may arrive as natural language, tags, JSON, XML or another caption representation and must retain its raw evidence.
+Add a correction phase after an existing prompt-enhancement and diffusion-generation service. Since R3 the repository also provides its own generation (Images Generations per model, decisions 185, 188a; see [Generation pipeline](docs/generation-pipeline.md)); correction still never replaces an upstream generator. Given the mandatory original prompt and generated image, plus an optional non-authoritative enhanced prompt, applicable references and user policy, detect unmet visual requirements, plan only the necessary changes, perform generative editing, and verify both requirement completion and preservation. Prompt content may arrive as natural language, tags, JSON, XML or another caption representation and must retain its raw evidence.
 
 Required components:
 
@@ -273,5 +277,7 @@ D3 CPU/source candidate (2026-10-01): managed Klein 4B distilled and Qwen-Image-
 Failed launches retain ownership and cannot restore adapter health without done/reaped proof and guardian exit zero. Initial TERM/KILL escalation uses the configured absolute cleanup window. After unverified reporting the guardian stays alive and continues SIGKILL/adoption/reaping until ECHILD. Linux live execution remains not_run locally. Other Linux paths still use process groups: base FLUX qualification (`flux2_smoke`), `editor_smoke`, `sam3_process` and Qwen acquisition (`qwen21_acquisition`). D5 does not claim containment proof for those paths.
 
 Claude is available as an explicitly enabled cloud VLM for planner primary/fallback and verification. Claude audit activation refuses until a provider-neutral approval receipt exists. It uses a hash-bound capability snapshot and a separate durable call budget. All runtime profiles now declare configurable verifier trust; self-verification remains explicitly labelled. Setup and qualification limits: [Claude configuration](configs/README.md#claude-vlm-roles-and-verifier-trust), [N070](docs/note/N070-claude-provider-implementation.md).
+
+Text-to-image jobs (stage machine, terminals, resume policy, enhancement deadline, Gemini route, Claude verification escalation) are described in [docs/generation-pipeline.md](docs/generation-pipeline.md); committed profiles keep the pipeline disabled.
 
 Qwen-Image-2.1 also exposes an independently qualified Images Generations route and client; see [N072](docs/note/N072-qwen21-images-generations.md) for configuration and the operator GPU smoke. The shipped generation profiles remain disabled.

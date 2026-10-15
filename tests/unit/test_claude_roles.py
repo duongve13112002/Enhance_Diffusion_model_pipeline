@@ -14,11 +14,11 @@ from image_correction.requirement_ledger import PlannerAttemptKind
 from image_correction.requirement_planner import (
     PlannerProviderError,
     PlannerProviderKind,
-    RequirementPlannerService,
     render_requirement_planner_prompt,
 )
 from image_correction.verification_contracts import VerificationProvenance
 from image_correction.visual_verifier import VisualVerifier, VisualVerifierSettings
+from tests.config_factories import make_requirement_planner_service
 from tests.unit.claude_fixtures import ROOT, FakeClient, client, image, message, profile, settings
 from tests.unit.test_requirement_planner import ScriptedProvider, invocation, valid_payload
 from tests.unit.test_visual_verifier import valid_output
@@ -30,7 +30,7 @@ def verification_request():
 
 
 def service(primary, fallback=None, *, fallback_enabled=False):
-    return RequirementPlannerService(
+    return make_requirement_planner_service(
         qwen=primary,
         fallback=fallback,
         fallback_enabled=fallback_enabled,
@@ -40,6 +40,8 @@ def service(primary, fallback=None, *, fallback_enabled=False):
         max_atomic_excerpt_units=4,
         min_blocking_uncovered_run_units=2,
         max_uncovered_unit_fraction=0.1,
+        primary_repair_attempts=0,
+        max_attempts=4,
     )
 
 
@@ -483,7 +485,7 @@ def test_runtime_composes_claude_selected_roles_without_reading_key_or_starting_
 
     paths(tmp_path)
     shutil.copytree(ROOT / "prompts", tmp_path / "prompts")
-    raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text())
+    raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
     raw["policy"]["allow_cloud"] = True
     raw["correction"] = None
     raw["claude"] = profile()
@@ -492,6 +494,12 @@ def test_runtime_composes_claude_selected_roles_without_reading_key_or_starting_
     raw["claude"]["roles"]["verification"]["enabled"] = False
     raw["claude"]["roles"]["planner_primary"]["enabled"] = position == "primary"
     raw["claude"]["roles"]["planner_fallback"]["enabled"] = position == "fallback"
+    # The chain is the only order source; it names the Claude member where the switches do.
+    raw["requirement_planner"]["chain"] = (
+        [{"member": "claude"}]
+        if position == "primary"
+        else [{"member": "local_vlm", "attempts": 2}, {"member": "claude"}]
+    )
     loader = DummySecretLoader()
     factory = FakeFactory(FakeClient())
     resolved = resolve_runtime_settings(RuntimeSettings.model_validate(raw), tmp_path)
@@ -504,7 +512,7 @@ def test_runtime_composes_claude_selected_roles_without_reading_key_or_starting_
     )
     try:
         assert not isinstance(runtime.auditor, ClaudeAuditService)
-        provider = runtime.planner._qwen if position == "primary" else runtime.planner._fallback
+        provider = runtime.planner._primary if position == "primary" else runtime.planner._fallback
         assert isinstance(provider, ClaudeRequirementPlannerProvider)
         assert provider._client._ledger is runtime.claude_call_ledger
         assert loader.calls == 0 and not factory.calls

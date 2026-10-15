@@ -21,6 +21,7 @@ from google.genai._gaos.lib import compat_errors as nextgen_errors
 from PIL import Image, UnidentifiedImageError
 
 from image_correction.config import ResolvedRuntimeSettings, load_runtime_settings
+from image_correction.contracts import require_supported_cloud_logical_calls
 from image_correction.gemini_call_ledger import GeminiCallLedger, GeminiCallRole
 from image_correction.gemini_flash_lite_planner import (
     GEMINI_FLASH_LITE_PLANNER_MODEL,
@@ -158,9 +159,15 @@ def _validate_profile(
         or editor is None
         or not editor.enabled
         or correction is None
-        or correction.cloud_budget.max_safe_transport_attempts != 1
+        or editor.transport_retries != 0
     ):
         raise ValueError("multimodal Gemini probe requires the approved eleven-call R1 profile")
+    require_supported_cloud_logical_calls(
+        "fallback planner", correction.cloud_budget.max_planner_logical_calls
+    )
+    require_supported_cloud_logical_calls(
+        "Gemini cloud editor", correction.cloud_budget.max_editor_logical_calls
+    )
     return editor.api_key_file, planner.request_timeout_seconds
 
 

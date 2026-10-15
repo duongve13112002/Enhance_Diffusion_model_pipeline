@@ -751,6 +751,10 @@ def test_cross_artifact_inventory_covers_every_support_evidence_and_reference_fi
         # N055: bound by the v3 authorization codec and recomputed from the stored
         # preview, ledger and plan on every resolution (tests/unit/test_relation_envelope.py).
         "relation_envelopes",
+        # Decision 304: method B SAM source counts, bound by the v2/v3 codec (omitted when
+        # empty) and read by F4 only for the automatic reviewer of the same job and source
+        # (tests/unit/test_relative_count_method.py).
+        "count_sources",
     }
     assert set(ReferenceBinding.model_fields) == set(_REFERENCE_FIELDS)
     assert set(ReviewedVisualContext.model_fields) == {
@@ -764,6 +768,9 @@ def test_cross_artifact_inventory_covers_every_support_evidence_and_reference_fi
         "reference_ids",
         "reference_requirement_allowlist",
         "user_selection_sources",
+        # Decision 289a: a validation permission derived from the deployment's configured
+        # placement mode at each validation; never read from stored authorization bytes.
+        "editor_placed_permitted",
         "approved_standard_sources",
         "system_default_sources",
         "knowledge_candidate_ids",

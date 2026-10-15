@@ -790,4 +790,5 @@ def test_every_cap_reason_is_an_allowlisted_protocol_name() -> None:
         "retrieval_unavailable",
         "negation_scope_unproven",
         "query_unsupported",
+        "reference_verification_unavailable",
     } == CAP_REASONS

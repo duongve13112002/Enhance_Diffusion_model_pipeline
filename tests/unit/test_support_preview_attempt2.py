@@ -267,7 +267,7 @@ def test_wp8_sized_noisy_two_region_preview_fits_explicit_profile_budget(
     from image_correction.evaluation_replay import canonical_plan_sha256
     from image_correction.sam3_contracts import SamCandidate, SamQueryResult
 
-    profile = yaml.safe_load((project_root / "configs/dev.yaml").read_text())
+    profile = yaml.safe_load((project_root / "configs/dev.yaml").read_text(encoding="utf-8"))
     preview_settings = settings(**profile["correction"]["support_preview"])
     image = Image.frombytes("RGB", size, random.Random(20261005).randbytes(math.prod(size) * 3))
     output = io.BytesIO()
@@ -363,6 +363,10 @@ def test_real_route_timeout_rewrite_reaches_real_composer_without_sam(
         def __call__(self, *_a, **_kw):
             pytest.fail("visual inference is outside the regression")
 
+        def complete_inline(self, *_a, **_kw):
+            # Bound eagerly by a mask-free route (decision 289a); never called here.
+            pytest.fail("exterior judgement is outside the regression")
+
         def close(self):
             pass
 
@@ -392,6 +396,7 @@ def test_real_route_timeout_rewrite_reaches_real_composer_without_sam(
             preservation={
                 "strategy": "native_only",
                 "candidate_color_metadata": None,
+                "restore_resample": None,
                 "inner_feather_px": None,
                 "png_compress_level": None,
                 "max_feather_pixel_passes": None,
@@ -462,6 +467,9 @@ def test_real_route_timeout_rewrite_reaches_real_composer_without_sam(
             return replace(binding, runner=lambda work: work)
 
     monkeypatch.setattr(route_module, "ReviewedCorrectionComposer", ObservingComposer)
+    # The identity runner returns no pipeline result, so edit rounds (decision 282c,
+    # covered in test_fix282_edit_rounds.py) pass the first round through unchanged.
+    monkeypatch.setattr(route_module, "run_edit_rounds", lambda *, first, **_kw: first)
     # This executes the real route and composer/assembly. Only the pipeline runner is
     # replaced to keep every editor/provider call outside this CPU-only regression.
     result = executor.execute(context)
@@ -491,7 +499,7 @@ def test_empty_region_preview_has_no_provenance_or_inference_dependency(recommen
 
 
 def test_all_query_and_response_identity_fields_remain_bound():
-    from image_correction.sam3_contracts import NormalizedBox
+    from image_correction.sam3_contracts import NormalizedBox, SamThresholds
     from image_correction.support_assembly import _sam_response_sha256
 
     request, _, preview = frozen_request()
@@ -520,6 +528,9 @@ def test_all_query_and_response_identity_fields_remain_bound():
         "results": (),
         "provenance": response.provenance.model_copy(update={"device": "cuda"}),
         "tf32_environment": {"TORCH_ALLOW_TF32_CUBLAS_OVERRIDE": "0", "NVIDIA_TF32_OVERRIDE": None},
+        "precision_owner": {"policy": False, "owner": "other-owner"},
+        # Contract 0.2 (the sam count route): the applied thresholds are bound when present.
+        "thresholds": SamThresholds(instance_threshold=0.25, mask_threshold=0.75),
     }
     assert set(changes) == set(type(response).model_fields)
     for field, value in changes.items():

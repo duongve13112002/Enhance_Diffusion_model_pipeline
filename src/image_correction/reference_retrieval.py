@@ -30,6 +30,7 @@ from pydantic import (
     model_validator,
 )
 
+from image_correction.knowledge_text_projection import TextProjection
 from image_correction.openai_transport_safety import validate_openai_model_identifier
 from image_correction.references import (
     ApplicabilityGate,
@@ -73,6 +74,7 @@ class HybridRetrievalSettings(BaseModel):
     embedding_revision: str
     dimensions: StrictInt = Field(ge=1, le=65_536)
     lexical_backend: Literal["sqlite_fts5"]
+    text_projection: TextProjection
     dense_backend: Literal["exact_cosine"]
     fusion_algorithm: Literal["weighted_sum_v1"]
     lexical_weight: StrictFloat = Field(ge=0.0, le=1.0)
@@ -116,7 +118,12 @@ class RetrievalRecord(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
     record_id: str = Field(min_length=1, max_length=256)
+    # Dense and lexical text; its form is the snapshot's ``text_projection``.
     searchable_text: str = Field(min_length=1, max_length=1_048_576)
+    # Canonical JSON of the joined authoritative records this document was indexed with
+    # (asset, rights, transfer, assertions). It is never embedded or searched; bundle
+    # freezing reads it, and ``records_sha256`` binds it to the snapshot.
+    evidence_document: str = Field(min_length=1, max_length=1_048_576)
     vector: tuple[float, ...] = Field(min_length=1, max_length=65_536)
     candidate: ReferenceBindingCandidate
     rights_policy: RightsPolicy
@@ -143,6 +150,7 @@ class RetrievalSnapshotDescriptor(BaseModel):
     embedding_revision: str
     dimensions: StrictInt
     record_count: StrictInt
+    text_projection: TextProjection
 
     @field_validator("embedding_model")
     @classmethod
@@ -266,6 +274,7 @@ def build_retrieval_snapshot(
             "dimensions": str(settings.dimensions),
             "record_count": str(len(records)),
             "records_sha256": records_sha256,
+            "text_projection": settings.text_projection,
         }
         connection.executemany(
             "INSERT INTO metadata(key, value) VALUES (?, ?)",
@@ -303,6 +312,7 @@ def build_retrieval_snapshot(
         embedding_revision=settings.embedding_revision,
         dimensions=settings.dimensions,
         record_count=len(records),
+        text_projection=settings.text_projection,
     )
     return RetrievalSnapshot(
         descriptor=descriptor,
@@ -337,6 +347,9 @@ class HybridReferenceRetriever:
             raise HybridRetrievalError("snapshot embedding revision does not match settings")
         if descriptor.dimensions != self._settings.dimensions:
             raise HybridRetrievalError("snapshot dimensions do not match settings")
+        # An index embeds one text form; scoring it under another would mix the two.
+        if descriptor.text_projection != self._settings.text_projection:
+            raise HybridRetrievalError("snapshot text projection does not match settings")
         if descriptor.record_count != len(snapshot.records):
             raise HybridRetrievalError("snapshot record count is inconsistent")
         manifests = tuple((record.record_id, _record_sha256(record)) for record in snapshot.records)

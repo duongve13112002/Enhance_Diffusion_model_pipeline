@@ -24,7 +24,7 @@ from image_correction.editor_contracts import (
     ImageRole,
     RawCandidateProvenance,
 )
-from image_correction.editor_service import EditorManagedService, EditorServiceConfig
+from image_correction.editor_service import EditorManagedService
 from image_correction.flux2_artifacts import Flux2ArtifactBundle
 from image_correction.flux2_editor import (
     FLUX2_BACKEND_ID,
@@ -41,7 +41,11 @@ from image_correction.flux2_service_concurrency_smoke import (
 from image_correction.local_editor import EditorBackendRegistry, EditorWorkItem
 from image_correction.paths import ProjectPaths
 from image_correction.resource_envelope import DeviceMemory, HostMemory, ResourceInventory
-from tests.config_factories import gguf_package_identity, safetensors_package_identity
+from tests.config_factories import (
+    gguf_package_identity,
+    make_editor_service_config,
+    safetensors_package_identity,
+)
 
 FLUX_IDENTITY = gguf_package_identity("flux2_klein_native_mask")
 
@@ -154,7 +158,7 @@ def test_two_independent_callers_enter_actual_managed_service_batch() -> None:
     capabilities = _qualification_capabilities(base, "a" * 64)  # type: ignore[arg-type]
     backend = _Backend()
     observations: list[object] = []
-    config = EditorServiceConfig(
+    config = make_editor_service_config(
         max_image_bytes=10_000,
         max_image_pixels=4_096,
         max_request_body_bytes=20_000,
@@ -210,7 +214,7 @@ def test_reference_enabled_profile_qualifies_only_no_reference_base_authority() 
     capabilities = _qualification_capabilities(_base(), "a" * 64)  # type: ignore[arg-type]
     backend = _Backend()
     observations: list[object] = []
-    config = EditorServiceConfig(
+    config = make_editor_service_config(
         max_image_bytes=10_000,
         max_image_pixels=4_096,
         max_request_body_bytes=20_000,
@@ -239,7 +243,8 @@ def test_reference_enabled_profile_qualifies_only_no_reference_base_authority() 
         EditorManagedService(config, capabilities, registry_factory)
     with pytest.raises(ValueError, match="exact evidence-bound capability"):
         EditorManagedService.for_concurrency_qualification(
-            replace(config, reference_hard_limit=4),
+            # Above the documented Klein limit 4 (R3-ADD-OPTIONS artifact bound).
+            replace(config, reference_hard_limit=5),
             capabilities,
             registry_factory,
             batch_observer=observations.append,

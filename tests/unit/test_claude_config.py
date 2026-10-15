@@ -19,7 +19,16 @@ from image_correction.claude_capabilities import (
 from image_correction.claude_settings import ClaudeSettings
 from image_correction.config import RuntimeSettings, load_runtime_settings
 from tests.config_factories import verification_settings
-from tests.unit.claude_fixtures import ROOT, client, paths, profile, settings
+from tests.unit.claude_fixtures import (
+    ROOT,
+    client,
+    paths,
+    priced_settings,
+    profile,
+    settings,
+    with_price_row,
+)
+from tests.unit.test_claude_escalation import ESCALATION_LEAVES
 
 # Every leaf setting is inventoried. Protocol fixed values have refusal-only
 # overrides: accepting a non-default retry/attempt value would be a defect.
@@ -49,9 +58,11 @@ OVERRIDES: dict[str, tuple[Any, Any]] = {
     "ledger.sqlite_minimum_version": ("3.50.7", "3.51"),
     "ledger.sqlite_accepted_risk": ("CPU test accepts old SQLite", " "),
     "ledger.busy_timeout_ms": (1200, 0),
-    "ledger.max_successful_calls": (40, 61),
-    "ledger.max_api_errors": (12, 21),
-    "ledger.role_limits.planner": (10, 61),
+    # Decision 314(1): no source ceiling, so the overrides sit above the former 60/20 clamps.
+    "ledger.max_successful_calls": (90, 0),
+    "ledger.max_api_errors": (35, 0),
+    "ledger.escalation_window_seconds": (3600, 0),
+    "ledger.role_limits.planner": (10, 0),
     "ledger.role_limits.audit": (11, 0),
     "ledger.role_limits.verification": (12, -1),
 }
@@ -75,7 +86,10 @@ def test_every_config_leaf_has_override_and_refusal(key: str) -> None:
     if key == "thinking_mode":
         raw["thinking_display"] = None
     if key == "ledger.max_successful_calls":
-        raw["ledger"]["role_limits"] = {"planner": 40, "audit": 40, "verification": 40}
+        raw["ledger"]["role_limits"] = {"planner": 90, "audit": 90, "verification": 90}
+    if key == "model_id":
+        # A priced model, so the refusal below is the id pattern, not the price row.
+        with_price_row(raw, override)
     set_leaf(raw, key, override)
     configured = ClaudeSettings.model_validate(raw)
     target = configured.model_dump()
@@ -90,15 +104,28 @@ def test_every_config_leaf_has_override_and_refusal(key: str) -> None:
 @pytest.mark.parametrize(
     "key,value",
     [
-        ("sdk_max_retries", 1),
+        ("sdk_max_retries", -1),
         ("sdk_max_retries", False),
+        ("sdk_max_retries", "1"),
         ("max_attempts_per_call", 2),
         ("max_attempts_per_call", True),
     ],
 )
-def test_one_attempt_no_retry_are_protocol_refusals(key: str, value: Any) -> None:
+def test_one_attempt_and_an_invalid_retry_count_are_refused(key: str, value: Any) -> None:
     raw = profile()
     raw[key] = value
+    with pytest.raises(ValidationError):
+        ClaudeSettings.model_validate(raw)
+
+
+@pytest.mark.parametrize("retries", [1, 3])
+def test_sdk_retries_are_a_profile_value_reserved_per_call(retries: int) -> None:
+    # Decision 321(2): a non-default retry count loads and every call reserves its worst case.
+    raw = profile()
+    raw["sdk_max_retries"] = retries
+    settings = ClaudeSettings.model_validate(raw)
+    assert (settings.sdk_max_retries, settings.attempts_per_call) == (retries, 1 + retries)
+    raw.pop("sdk_max_retries")
     with pytest.raises(ValidationError):
         ClaudeSettings.model_validate(raw)
 
@@ -130,11 +157,34 @@ def test_boolean_switch_override_and_refusal(key: str) -> None:
         ClaudeSettings.model_validate(raw)
 
 
+def test_planner_primary_repair_attempts_override_and_refusals() -> None:
+    raw = profile()
+    assert raw["roles"]["planner_primary"]["repair_attempts"] == 0
+    assert ClaudeSettings.model_validate(raw).roles.planner_primary.repair_attempts == 0
+    raw["roles"]["planner_primary"]["repair_attempts"] = 1
+    assert ClaudeSettings.model_validate(raw).roles.planner_primary.repair_attempts == 1
+    for bad in (2, -1, "1", True, 1.0, None):
+        raw["roles"]["planner_primary"]["repair_attempts"] = bad
+        with pytest.raises(ValidationError):
+            ClaudeSettings.model_validate(raw)
+    del raw["roles"]["planner_primary"]["repair_attempts"]
+    with pytest.raises(ValidationError, match="declare every setting"):
+        ClaudeSettings.model_validate(raw)
+
+
+def test_planner_repair_requires_the_primary_role_to_be_enabled() -> None:
+    raw = profile()
+    raw["roles"]["planner_primary"].update(enabled=False, repair_attempts=1)
+    with pytest.raises(ValidationError, match="repair needs the primary planner role"):
+        ClaudeSettings.model_validate(raw)
+
+
 def test_enabled_thinking_budget_is_validated_and_not_ignored() -> None:
     raw = profile()
     raw.update(thinking_mode="enabled", thinking_budget_tokens=2048)
     assert ClaudeSettings.model_validate(raw).thinking_budget_tokens == 2048
-    for budget in (0, 4096, None):
+    # The budget must stay below max_output_tokens, which thinking counts toward.
+    for budget in (0, raw["max_output_tokens"], None):
         changed = dict(raw, thinking_budget_tokens=budget)
         with pytest.raises(ValidationError):
             ClaudeSettings.model_validate(changed)
@@ -151,12 +201,41 @@ def test_every_declared_leaf_has_a_tracked_override_row() -> None:
     covered = (
         set(OVERRIDES)
         | {"enabled", "sdk_max_retries", "max_attempts_per_call", "thinking_budget_tokens"}
+        | {"approved_model_ids"}
+        | {"roles.planner_primary.repair_attempts"}
         | {
             f"roles.{role}.enabled"
             for role in ("planner_primary", "planner_fallback", "audit", "verification")
         }
+        # Decision 236 leaves have their rows in test_claude_escalation.
+        | {f"escalation.{leaf}" for leaf in ESCALATION_LEAVES}
     )
-    assert leaves(profile()) == covered
+    # The USD guard leaves (decision 297c) are tracked in test_claude_usd_budget.py.
+    assert {item for item in leaves(profile()) if ".budget.usd." not in f".{item}"} == covered
+
+
+def test_approved_model_ids_override_and_refusals() -> None:
+    # Decision 316(3): the approved list replaces the former Haiku-only Literal; a non-default
+    # list admits another approved, priced model and every malformed list is refused.
+    raw = with_price_row(profile(), "claude-sonnet-5-5")
+    raw["model_id"] = "claude-sonnet-5-5"
+    configured = ClaudeSettings.model_validate(raw)
+    assert configured.approved_model_ids == ("claude-haiku-5-5", "claude-sonnet-5-5")
+    assert configured.model_id == "claude-sonnet-5-5"
+    for bad, message in (
+        ([], "at least 1"),
+        (["claude-haiku-5-5"], "claude.model_id is not in claude.approved_model_ids"),
+        (["claude-sonnet-5-5", "claude-sonnet-5-5"], "must not repeat a model"),
+        (["claude-sonnet-5-5", "gpt-5"], "must be Claude model ids"),
+        (["claude-sonnet-5-5", "Claude-Haiku-5-5"], "must be Claude model ids"),
+        ("claude-sonnet-5-5", "tuple"),
+    ):
+        raw["approved_model_ids"] = bad
+        with pytest.raises(ValidationError, match=message):
+            ClaudeSettings.model_validate(raw)
+    del raw["approved_model_ids"]
+    with pytest.raises(ValidationError, match="declare every setting explicitly"):
+        ClaudeSettings.model_validate(raw)
 
 
 @pytest.mark.parametrize("key", ["sqlite_driver", "sqlite_minimum_version", "sqlite_accepted_risk"])
@@ -169,7 +248,7 @@ def test_claude_ledger_missing_driver_policy_refuses(key: str) -> None:
 
 @pytest.mark.parametrize("model", ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"])
 def test_committed_snapshot_model_coverage(tmp_path: Path, model: str) -> None:
-    model_info = load_capabilities(paths(tmp_path), settings(model_id=model))
+    model_info = load_capabilities(paths(tmp_path), priced_settings(model_id=model))
     assert model_info.max_input_tokens == 1_000_000 and model_info.max_output_tokens == 128_000
     assert (
         model_info.checked_on == "2026-10-08" and model_info.qualification == "not_live_qualified"
@@ -194,7 +273,7 @@ def test_capability_mismatch_refuses_before_client_creation(
     tmp_path: Path, change: dict[str, Any]
 ) -> None:
     with pytest.raises(ClaudeSetupError):
-        client(tmp_path, configured=settings(**change))
+        client(tmp_path, configured=priced_settings(**change))
 
 
 @pytest.mark.parametrize(
@@ -210,9 +289,9 @@ def test_capability_mismatch_refuses_before_client_creation(
 def test_snapshot_capabilities_are_enforced(tmp_path: Path, change: dict[str, Any]) -> None:
     project_paths = paths(tmp_path)
     snapshot = tmp_path / "configs/providers/claude-capabilities-20261008.json"
-    data = json.loads(snapshot.read_text())
+    data = json.loads(snapshot.read_text(encoding="utf-8"))
     data["models"][0].update(change)
-    snapshot.write_text(json.dumps(data))
+    snapshot.write_text(json.dumps(data), encoding="utf-8")
     configured = settings(
         capability_snapshot_sha256=hashlib.sha256(snapshot.read_bytes()).hexdigest(), effort="low"
     )
@@ -266,9 +345,11 @@ def test_all_settings_must_be_explicit() -> None:
 
 
 def test_cloud_role_security_and_exclusive_fallbacks() -> None:
-    raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text())
+    raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
     raw["claude"] = profile()
     raw["claude"]["roles"]["audit"]["enabled"] = False
+    # The enabled Claude planner primary role makes the chain a Claude chain.
+    raw["requirement_planner"]["chain"] = [{"member": "claude"}]
     # The enabled verification role is only valid with the matching claude-api selection.
     raw["verification"] = verification_settings(
         "trust_all",
@@ -284,12 +365,17 @@ def test_cloud_role_security_and_exclusive_fallbacks() -> None:
     raw["claude"]["roles"]["planner_primary"]["enabled"] = False
     raw["claude"]["roles"]["planner_fallback"]["enabled"] = True
     raw["requirement_planner"]["gemini_fallback"]["enabled"] = True
+    # Three planner members are not a chain, so only the exclusivity rule can refuse this.
+    raw["requirement_planner"]["chain"] = [
+        {"member": "local_vlm", "attempts": 1},
+        {"member": "gemini"},
+    ]
     with pytest.raises(ValidationError, match="only one"):
         RuntimeSettings.model_validate(raw)
 
 
 def test_credential_role_reuse_refuses_without_reading_files() -> None:
-    raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text())
+    raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
     raw["claude"]["api_key_file"] = raw["editor"]["gemini"]["api_key_file"]
     with pytest.raises(ValidationError, match="credential roles"):
         RuntimeSettings.model_validate(raw)
@@ -300,28 +386,28 @@ def test_tracked_profiles_default_off_and_old_hash_shapes_preserved() -> None:
         resolved = load_runtime_settings(f"configs/{name}.yaml", ROOT)
         assert resolved.settings.claude is not None and not resolved.settings.claude.enabled
         assert resolved.settings.claude.model_id == "claude-haiku-5-5"
-    raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text())
+    raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
     del raw["claude"]
     assert "claude" not in RuntimeSettings.model_validate(raw).model_dump(mode="json")
 
 
 @pytest.mark.parametrize("scope", ["trust_all", "model", "provider"])
 def test_verification_scope_override_is_explicit(scope: str) -> None:
-    raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text())
+    raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
     raw["verification"]["independence_scope"] = scope
     assert RuntimeSettings.model_validate(raw).verification.independence_scope == scope
 
 
 @pytest.mark.parametrize("value", [None, "unknown", "Model", 1, True, "", "model\u200b"])
 def test_verification_scope_refuses_invalid_value(value: object) -> None:
-    raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text())
+    raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
     raw["verification"]["independence_scope"] = value
     with pytest.raises(ValidationError):
         RuntimeSettings.model_validate(raw)
 
 
 def test_verification_scope_has_no_source_default() -> None:
-    raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text())
+    raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
     del raw["verification"]
     with pytest.raises(ValidationError, match="verification"):
         RuntimeSettings.model_validate(raw)
@@ -332,18 +418,24 @@ def test_verification_scope_has_no_source_default() -> None:
 
 def test_every_committed_runtime_profile_declares_verifier_trust() -> None:
     for path in (ROOT / "configs").rglob("*.yaml"):
-        raw = yaml.safe_load(path.read_text())
+        # Local copies (``*.local.yaml``) are untracked, per-machine files that are ignored only
+        # through ``.git/info/exclude``; the test covers the tracked profiles.
+        if path.name.endswith(".local.yaml"):
+            continue
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
         if isinstance(raw, dict) and raw.get("schema_version") == "0.5" and "profile" in raw:
             assert raw["verification"] == verification_settings("trust_all"), path
 
 
 def test_fable_documented_fact_is_bound_but_incomplete_model_refuses(tmp_path: Path) -> None:
-    raw = json.loads((ROOT / "configs/providers/claude-capabilities-20261008.json").read_text())
+    raw = json.loads(
+        (ROOT / "configs/providers/claude-capabilities-20261008.json").read_text(encoding="utf-8")
+    )
     fact = raw["documented_exclusions"][0]
     assert fact["model_id"] == "claude-fable-5-1" and fact["thinking_always_on"] is True
     assert fact["checked_on"] == "2026-10-08"
     with pytest.raises(ClaudeSetupError, match="not covered"):
-        load_capabilities(paths(tmp_path), settings(model_id="claude-fable-5-1"))
+        load_capabilities(paths(tmp_path), priced_settings(model_id="claude-fable-5-1"))
 
 
 @pytest.mark.parametrize("mode,ttl", [("off", "5m"), ("system", None)])

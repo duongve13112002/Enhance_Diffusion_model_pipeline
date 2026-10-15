@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 import sys
 from contextlib import contextmanager, nullcontext
@@ -45,7 +44,12 @@ from image_correction.sam3_adapter import (
     TransformersSam3RuntimeLoader,
 )
 from image_correction.sam3_contracts import SamProvenance
-from tests.support.precision import configured_cudnn, precision_backends
+from tests.support.precision import (
+    configured_cudnn,
+    precision_backends,
+    preserved_real_torch_precision,
+)
+from tests.support.source_root import source_environment, source_root
 from tests.unit.test_local_editor import backend_config, make_request
 from tests.unit.test_r3_precision import ROOT, fixture_snapshot
 
@@ -99,9 +103,13 @@ def test_precision_identity_omission_refuses_at_construction() -> None:
         qwen3_prompt_identity(
             instruction="test", dtype="float32", max_length_tokens=512, dimensions=3
         )  # type: ignore[call-arg]
-    payload = yaml.safe_load((ROOT / "configs/services/sam3.example.yaml").read_text())[
-        "segmentation"
-    ]
+    payload = yaml.safe_load(
+        (ROOT / "configs/services/sam3.example.yaml").read_text(encoding="utf-8")
+    )["segmentation"]
+    # A safety-bound invariant may be omitted (it has one accepted value); a setting may not.
+    invariant = dict(payload)
+    invariant.pop("local_files_only")
+    assert SegmentationSettings.model_validate(invariant).local_files_only is True
     payload.pop("allow_tf32")
     with pytest.raises(ValidationError, match="allow_tf32"):
         SegmentationSettings.model_validate(payload)
@@ -396,7 +404,7 @@ def test_fresh_process_tf32_overrides_are_refused_or_recorded(
     # Fresh CPU Torch flags only; inherited override is checked before Torch import.
     code = f"""
 import pathlib, json, logging, image_correction
-expected = pathlib.Path({os.environ["PYTHONPATH"]!r}) / 'image_correction'
+expected = pathlib.Path({str(source_root())!r}) / 'image_correction'
 assert pathlib.Path(image_correction.__file__).resolve().parent == expected
 from image_correction.resources import tf32_environment, torch_tf32_scope
 try:
@@ -417,7 +425,7 @@ else:
     logger.addHandler(Capture())
     with torch_tf32_scope(torch, {enabled!r}): pass
 """
-    environment = os.environ.copy()
+    environment = source_environment()
     for name, value in (
         ("TORCH_ALLOW_TF32_CUBLAS_OVERRIDE", torch_override),
         ("NVIDIA_TF32_OVERRIDE", nvidia_override),
@@ -444,6 +452,16 @@ else:
         assert observed["tf32"] == configured_tf32(enabled)
 
 
+@pytest.fixture
+def restored_real_selectors():
+    # The boolean allow_tf32 and legacy matmul setters cannot put back an "ieee" or "none"
+    # selector exactly; the process-wide selectors outlive the test in the same worker and
+    # every later owned-precision baseline check would see them.
+    with preserved_real_torch_precision():
+        yield
+
+
+@pytest.mark.usefixtures("restored_real_selectors")
 @pytest.mark.parametrize("baseline", ["highest", "high", "medium"])
 @pytest.mark.parametrize("enabled", [False, True])
 @pytest.mark.parametrize("failure", [False, True])
@@ -537,8 +555,12 @@ def test_sdxl_cast_evidence_uses_header_not_variant_suffix(
         data = target.read_bytes()
         files.append(replace(item, sha256=hashlib.sha256(data).hexdigest(), size_bytes=len(data)))
     manifest = replace(manifest, files=tuple(files))
-    (tmp_path / "configs/manifest.json").write_text(json.dumps(manifest.as_dict()))
-    (directory / ".artifact-manifest.json").write_text(json.dumps(manifest.as_dict()))
+    (tmp_path / "configs/manifest.json").write_text(
+        json.dumps(manifest.as_dict()), encoding="utf-8"
+    )
+    (directory / ".artifact-manifest.json").write_text(
+        json.dumps(manifest.as_dict()), encoding="utf-8"
+    )
     assert (
         load_artifact_manifest(ProjectPaths(tmp_path), "configs/manifest.json").sha256
         == manifest.sha256
@@ -600,9 +622,9 @@ def test_yaml_duplicates_are_rejected_before_validation_property(
 def test_yaml_duplicate_replay_at_actual_loader(tmp_path: Path) -> None:
     path = tmp_path / "configs/duplicate.yaml"
     path.parent.mkdir()
-    text = (ROOT / "configs/dev.yaml").read_text()
+    text = (ROOT / "configs/dev.yaml").read_text(encoding="utf-8")
     text = text.replace("    allow_tf32: false", "    allow_tf32: true\n    allow_tf32: false", 1)
-    path.write_text(text)
+    path.write_text(text, encoding="utf-8")
     with pytest.raises(ConfigurationError) as error:
         load_runtime_settings(path, tmp_path)
     assert isinstance(error.value.__cause__, yaml.YAMLError)
@@ -618,7 +640,7 @@ def test_all_changed_profiles_have_one_precision_source() -> None:
         "r1-private-flux-evaluation.example.yaml",
     ]
     for profile in profiles:
-        text = (ROOT / "configs" / profile).read_text()
+        text = (ROOT / "configs" / profile).read_text(encoding="utf-8")
         payload = yaml.load(text, Loader=UniqueKeySafeLoader)
         assert payload["editor"]["local"]["allow_tf32"] is False
         changed = yaml.load(
@@ -629,7 +651,7 @@ def test_all_changed_profiles_have_one_precision_source() -> None:
     # Sweep all tracked profiles and examples, including the attempt-1 additions.
     for path in (ROOT / "configs").rglob("*.yaml"):
         if not path.name.endswith(".local.yaml"):
-            yaml.load(path.read_text(), Loader=UniqueKeySafeLoader)
+            yaml.load(path.read_text(encoding="utf-8"), Loader=UniqueKeySafeLoader)
 
 
 @pytest.mark.parametrize("snapshot", [SDXL_INPAINT_MODEL_SNAPSHOT_PATH, "./models/editors/custom"])
@@ -686,9 +708,9 @@ def test_sam_service_advertised_identity_agrees_with_preview_factory(
 ) -> None:
     from image_correction import sam3_service
 
-    payload = yaml.safe_load((ROOT / "configs/services/sam3.example.yaml").read_text())[
-        "segmentation"
-    ]
+    payload = yaml.safe_load(
+        (ROOT / "configs/services/sam3.example.yaml").read_text(encoding="utf-8")
+    )["segmentation"]
     payload["allow_tf32"] = enabled
     segmentation = SegmentationSettings.model_validate(payload)
     resolved = SimpleNamespace(settings=SimpleNamespace(segmentation=segmentation))

@@ -183,7 +183,6 @@ def test_runtime_composes_the_stage_only_in_auto_mode_and_inertly() -> None:
     assert stage._synthesis.synthesize_absent_add is True
     placement = overridden.settings.placement_planning
     assert placement is not None and stage._placement_limits is not None
-    assert stage._placement_limits.max_added_instances == placement.max_added_instances
     assert stage._placement_limits.max_schema_repairs == placement.max_schema_repairs
     assert callable(stage._placement_transport)
 
@@ -338,6 +337,7 @@ def test_add_synthesis_needs_enabled_observation_first_placement() -> None:
     # Mismatch synthesis has its own switch and never needs placement.
     mismatch_only = copy.deepcopy(disabled)
     mismatch_only["correction"]["references"]["synthesize_absent_add"] = False
+    mismatch_only["correction"]["review"]["automatic_add"]["enabled"] = False
     RuntimeSettings.model_validate(mismatch_only)
 
 
@@ -421,12 +421,12 @@ def test_auto_mode_needs_the_planner_and_vision_profile() -> None:
 
 
 def test_auto_audit_images_must_fit_one_managed_qwen_slot() -> None:
-    # dev: a 16384-token context over 2 slots, 1024 tokens per image.
+    # dev: a 28672-token context over 2 slots, 8192 output tokens, 1024 tokens per image.
     with pytest.raises(ValueError, match="per-slot context"):
-        RuntimeSettings.model_validate(_with_references(_references(max_audit_reference_images=3)))
+        RuntimeSettings.model_validate(_with_references(_references(max_audit_reference_images=5)))
     with pytest.raises(ValueError, match="per-slot context"):
         RuntimeSettings.model_validate(
-            _with_references(_references(max_identity_reference_images=3))
+            _with_references(_references(max_identity_reference_images=5))
         )
 
 

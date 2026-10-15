@@ -24,9 +24,10 @@ from image_correction.contracts import CorrectionRequest
 from image_correction.evaluation_replay import canonical_plan_sha256
 from image_correction.paths import ProjectPaths
 from image_correction.qwen_client import LocalImageAttachment, QwenClient
-from image_correction.qwen_service import QwenServerConfig, QwenServerSupervisor
+from image_correction.qwen_service import QwenServerSupervisor
 from image_correction.vlm_prompts import ImageManifestEntry, VlmPromptRenderer
 from tests.config_factories import TestQwenClientConfig as QwenClientConfig
+from tests.config_factories import make_qwen_server_config
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"integration-image"
 
@@ -353,7 +354,7 @@ def test_concurrent_audits_overlap_share_lease_and_isolate_raw_artifacts(
 
     supervisor = QwenServerSupervisor(
         ProjectPaths(root),
-        QwenServerConfig(
+        make_qwen_server_config(
             executable_path=executable,
             model_path=model,
             mmproj_path=mmproj,
@@ -439,6 +440,6 @@ def test_concurrent_audits_overlap_share_lease_and_isolate_raw_artifacts(
     assert second_artifact.owner_job_id == "audit-two"
     assert first_artifact.relative_path.startswith("runs/audit-one/")
     assert second_artifact.relative_path.startswith("runs/audit-two/")
-    assert (root / first_artifact.relative_path).read_text() != (
+    assert (root / first_artifact.relative_path).read_text(encoding="utf-8") != (
         root / second_artifact.relative_path
-    ).read_text()
+    ).read_text(encoding="utf-8")

@@ -23,6 +23,7 @@ from image_correction.claude_call_ledger import (
     ClaudeCallLedger,
     ClaudeCallState,
     ClaudeReservation,
+    ClaudeUsdBudgetExhaustedError,
 )
 from image_correction.claude_capabilities import (
     ClaudeModelCapabilities,
@@ -33,21 +34,27 @@ from image_correction.claude_capabilities import (
 )
 from image_correction.claude_schema import project_claude_response_schema
 from image_correction.claude_settings import (
+    CLAUDE_ESCALATION_TRIGGERS,
     CLAUDE_PROVIDER_ID,
+    CLAUDE_ROLES,
     CLAUDE_RUNTIME_REVISION,
     CLAUDE_SDK_VERSION,
-    ClaudeRole,
+    ClaudeCallRole,
+    ClaudeEscalationTrigger,
     ClaudeSettings,
+    escalation_label_admitted,
 )
+from image_correction.claude_usd_budget import ClaudeUsdCall
 from image_correction.immutables import deep_freeze
 from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded
 from image_correction.paths import ProjectPaths
 from image_correction.qwen_client import QwenClientError, parse_single_json_object
-from image_correction.requirement_ledger import PlannerAttemptOutcome
+from image_correction.requirement_ledger import PlannerAttemptOutcome, PlannerEscalationFailureCode
 from image_correction.requirement_planner import PlannerProviderError
 from image_correction.resources import run_non_abandonable_thread, wait_non_abandonable_task
 from image_correction.secrets import SecretLoader
 
+_LOG = logging.getLogger(__name__)
 # Protocol-bound SDK origin when the profile explicitly selects null.
 CLAUDE_API_ORIGIN = "https://api.anthropic.com"
 _MEDIA_FORMATS = {"image/png": "PNG", "image/jpeg": "JPEG", "image/webp": "WEBP"}
@@ -106,6 +113,7 @@ class _OfficialClaudeClient:
         self._max_response_bytes = max_response_bytes
         self._http_transport = http_transport
         self._http_200_received = False
+        self._response_received = False
         self.messages = self
 
     @property
@@ -115,12 +123,22 @@ class _OfficialClaudeClient:
             or getattr(self._http_transport, "http_200_received", False) is True
         )
 
+    @property
+    def response_received(self) -> bool:
+        """A status line arrived (any code); separates an API error from no response."""
+
+        return (
+            self._response_received
+            or getattr(self._http_transport, "response_received", False) is True
+        )
+
     async def create(self, **kwargs: Any) -> Any:
         import anthropic
 
         observed_200 = False
         try:
             async with self._sdk.messages.with_streaming_response.create(**kwargs) as response:
+                self._response_received = True
                 observed_200 = response.status_code == 200
                 self._http_200_received = observed_200
                 if not observed_200:
@@ -183,12 +201,14 @@ def safe_claude_http_transport(secret: str, max_response_bytes: int, inner: Any 
 
     class SafeTransport(httpx2.AsyncBaseTransport):
         http_200_received = False
+        response_received = False
 
         async def handle_async_request(self, request: Any) -> Any:
             response = None
             try:
                 refuse_core_debug()
                 response = await delegate.handle_async_request(request)
+                self.response_received = True
                 self.http_200_received = response.status_code == 200
                 safe_response = httpx2.Response(response.status_code, request=request)
                 encoding = response.headers.get("content-encoding", "identity")
@@ -271,8 +291,8 @@ async def official_claude_client(
     *, api_key: str, base_url: str, timeout: float, max_retries: int, max_response_bytes: int
 ) -> _OfficialClaudeClient:
     refuse_sdk_environment()
-    if type(max_retries) is not int or max_retries != 0:
-        raise ClaudeSetupError("Claude SDK retries must be zero")
+    if type(max_retries) is not int or max_retries < 0:
+        raise ClaudeSetupError("Claude SDK retries must be a non-negative integer")
     import anthropic
 
     safe_transport = safe_claude_http_transport(api_key, max_response_bytes)
@@ -327,9 +347,28 @@ class ClaudeImage:
             raise ClaudeSetupError("Claude image integrity failed")
 
 
+@dataclass(frozen=True, slots=True)
+class ClaudeEscalationTicket:
+    """Admission context of one escalation call: the owning job, the trigger label and, for
+    the count route, the job's cap on calls of the call's role (decision 318(1))."""
+
+    job_id: str
+    trigger: ClaudeEscalationTrigger
+    role_cap: int | None = None
+
+    def __post_init__(self) -> None:
+        if (
+            not isinstance(self.job_id, str)
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,255}", self.job_id)
+            or self.trigger not in CLAUDE_ESCALATION_TRIGGERS
+            or not (self.role_cap is None or (type(self.role_cap) is int and self.role_cap >= 1))
+        ):
+            raise ClaudeSetupError("Claude escalation ticket is invalid")
+
+
 @dataclass(frozen=True, slots=True, repr=False)
 class ClaudeStageRequest:
-    role: ClaudeRole
+    role: ClaudeCallRole
     call_id: str
     prompt_revision: str
     system_text: str
@@ -506,11 +545,31 @@ class ClaudeStageClient:
             f"model={self.settings.model_id!r}, credentials=<redacted>)"
         )
 
-    def prepare(self, request: ClaudeStageRequest) -> tuple[dict[str, Any], dict[str, object]]:
+    def usd_call(self, input_tokens_upper: int) -> ClaudeUsdCall:
+        """The reservation bound of one logical call: this profile's model, output cap and
+        inference geography, and 1 + ``sdk_max_retries`` attempts (decision 321(2))."""
+
+        return ClaudeUsdCall(
+            self.settings.model_id,
+            input_tokens_upper,
+            self.settings.max_output_tokens,
+            self.settings.inference_geo == "us",
+            self.settings.attempts_per_call,
+        )
+
+    def prepare(
+        self, request: ClaudeStageRequest, *, escalation: bool = False
+    ) -> tuple[dict[str, Any], dict[str, object]]:
         refuse_sdk_environment()
         model = load_capabilities(self._paths, self.settings)
+        # Escalation admits only its own switches (never audit); evaluation only its roles.
+        admitted = (
+            self.settings.escalation.allows(request.role)
+            if escalation
+            else request.role in CLAUDE_ROLES and self.settings.roles.allows(request.role)
+        )
         if (
-            not self.settings.roles.allows(request.role)
+            not admitted
             or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,255}", request.call_id)
             or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", request.prompt_revision)
         ):
@@ -537,7 +596,7 @@ class ClaudeStageClient:
                 image,
                 model,
                 len(request.images),
-                spatial_evidence=request.role in {"audit", "verification"},
+                spatial_evidence=request.role in {"audit", "verification", "count"},
             )
             blocks.extend(({"type": "text", "text": f"IMAGE_LABEL: {image.label}"}, block))
             manifests.append(manifest)
@@ -614,6 +673,8 @@ class ClaudeStageClient:
             "snapshot_sha256": self.settings.capability_snapshot_sha256,
             "response_identity_verified": False,
         }
+        # Worst-case input bound the USD guard prices an un-settled call from (every purpose).
+        receipt["input_tokens_upper_bound"] = text_upper + image_upper
         return kwargs, receipt
 
     async def complete[T](
@@ -622,12 +683,31 @@ class ClaudeStageClient:
         validator: Callable[[Mapping[str, Any]], T],
         *,
         deadline: float | None = None,
+        escalation: ClaudeEscalationTicket | None = None,
     ) -> ClaudeStageCompletion[T]:
+        """One bounded call; ``escalation`` selects the decision-236 budget and counting.
+
+        Escalation counting: any HTTP 200 succeeds (per-job and per-day caps), a non-200
+        status is an API error (error stop only), and a call with no status line at all
+        (timeout or connection failure) is ``no_response`` and counts toward nothing.
+        """
+
         if request.role == "audit":
             raise ClaudeSetupError(
                 "Claude audit is unsupported until a provider-neutral audit receipt exists"
             )
-        kwargs, receipt = await run_non_abandonable_thread(self.prepare, request)
+        if escalation is not None and not isinstance(escalation, ClaudeEscalationTicket):
+            raise ClaudeSetupError("Claude escalation ticket is invalid")
+        # CR6: the count role only under its primary-route label, that label only for it.
+        if escalation is not None and not escalation_label_admitted(
+            request.role, escalation.trigger
+        ):
+            raise ClaudeSetupError("Claude escalation label does not admit the call role")
+        kwargs, receipt = await run_non_abandonable_thread(
+            lambda: self.prepare(request, escalation=escalation is not None)
+        )
+        if escalation is not None:
+            receipt["escalation_trigger"] = escalation.trigger
         remaining = (
             self.settings.request_timeout_seconds
             if deadline is None
@@ -655,12 +735,28 @@ class ClaudeStageClient:
         client = await created if inspect.isawaitable(created) else created
         reservation: ClaudeReservation | None = None
         state: ClaudeCallState = "cancelled"
+        request_sha256 = hashlib.sha256(_canonical(kwargs)).hexdigest()
+        # Every call, whatever its purpose, is priced at its worst case before any network I/O.
+        usd_call = self.usd_call(cast(int, receipt["input_tokens_upper_bound"]))
         reserve_task = asyncio.create_task(
             asyncio.to_thread(
+                self._ledger.reserve_escalation,
+                request.call_id,
+                request_sha256,
+                request.role,
+                escalation.job_id,
+                self.settings.escalation.budget,
+                usd_call,
+                escalation.role_cap,
+            )
+            if escalation is not None
+            else asyncio.to_thread(
                 self._ledger.reserve,
                 request.call_id,
-                hashlib.sha256(_canonical(kwargs)).hexdigest(),
+                request_sha256,
                 request.role,
+                self.settings.escalation.budget.usd,
+                usd_call,
             )
         )
         try:
@@ -694,8 +790,18 @@ class ClaudeStageClient:
                 if isinstance(error, anthropic.APIResponseValidationError):
                     state = "succeeded"
                     raise PlannerProviderError(PlannerAttemptOutcome.RESPONSE_FAILURE) from None
+                # SDK 1.12.1 raises APITimeoutError/APIConnectionError only when send()
+                # failed before a response (_base_client.py:2053-2062). The flags below
+                # still promote a call whose status line did arrive.
+                no_response = escalation is not None and isinstance(
+                    error, (TimeoutError, anthropic.APIConnectionError)
+                )
                 if isinstance(error, (TimeoutError, anthropic.APITimeoutError)):
+                    if no_response:
+                        state = "no_response"
                     raise PlannerProviderError(PlannerAttemptOutcome.DEADLINE_EXCEEDED) from None
+                if no_response:
+                    state = "no_response"
                 raise PlannerProviderError(PlannerAttemptOutcome.PROVIDER_FAILURE) from None
             state = "succeeded"  # Every returned HTTP 200 counts before parsing/validation.
             receipt.update(_safe_receipt(message, loaded.value))
@@ -719,13 +825,28 @@ class ClaudeStageClient:
                     PlannerAttemptOutcome.RESPONSE_FAILURE, response_sha256=digest
                 ) from None
             return ClaudeStageCompletion(value, content, digest, receipt)
+        except ClaudeUsdBudgetExhaustedError as exhausted:
+            # Closed label only: no amount, prompt or credential reaches the log.
+            _LOG.info("claude call refused by the USD guard: %s", exhausted.reason)
+            raise PlannerProviderError(
+                PlannerAttemptOutcome.RATE_LIMITED,
+                escalation_failure_code=PlannerEscalationFailureCode.USD_BUDGET_EXHAUSTED,
+            ) from None
         except ClaudeBudgetExhaustedError:
-            raise PlannerProviderError(PlannerAttemptOutcome.RATE_LIMITED) from None
+            raise PlannerProviderError(
+                PlannerAttemptOutcome.RATE_LIMITED,
+                escalation_failure_code=PlannerEscalationFailureCode.BUDGET_EXHAUSTED,
+            ) from None
         finally:
             # Settlement and close are owned tasks: repeated cancellation cannot
             # abandon either. Ledger failure keeps in-flight charged and propagates.
-            if state == "ambiguous" and getattr(client, "http_200_received", False) is True:
+            if (
+                state in {"ambiguous", "no_response"}
+                and getattr(client, "http_200_received", False) is True
+            ):
                 state = "succeeded"
+            elif state == "no_response" and getattr(client, "response_received", False) is True:
+                state = "api_error"
 
             async def cleanup() -> None:
                 nonlocal reservation
@@ -741,7 +862,7 @@ class ClaudeStageClient:
                     if reservation is not None:
                         await self._ledger.asettle(reservation, state, receipt)
                         await run_non_abandonable_thread(
-                            self._write_evidence, reservation, state, receipt
+                            self._write_evidence, reservation, state, receipt, escalation
                         )
                 finally:
                     try:
@@ -752,7 +873,11 @@ class ClaudeStageClient:
             await wait_non_abandonable_task(asyncio.create_task(cleanup()))
 
     def _write_evidence(
-        self, reservation: ClaudeReservation, state: ClaudeCallState, receipt: Mapping[str, object]
+        self,
+        reservation: ClaudeReservation,
+        state: ClaudeCallState,
+        receipt: Mapping[str, object],
+        escalation: ClaudeEscalationTicket | None = None,
     ) -> None:
         directory = self._paths.resolve(
             self.settings.evidence_directory, approved_directories={"runs"}
@@ -762,7 +887,7 @@ class ClaudeStageClient:
         target = self._paths.resolve(
             directory / f"claude-{reservation.commit_token}.json", approved_directories={"runs"}
         )
-        record = {
+        record: dict[str, object] = {
             "schema_version": "claude-call-evidence-v1",
             "call_id": reservation.call_id,
             "request_sha256": reservation.request_sha256,
@@ -770,6 +895,13 @@ class ClaudeStageClient:
             "state": state,
             "receipt": dict(receipt),
         }
+        if escalation is not None:
+            # Protocol-bound revision: escalation records also name purpose and job.
+            record |= {
+                "schema_version": "claude-call-evidence-v2",
+                "purpose": "escalation",
+                "job_id": escalation.job_id,
+            }
         # Unique reservation-bound metadata, no request/response content.
         with target.open("xb") as stream:
             stream.write(_canonical(record))
@@ -810,6 +942,12 @@ def _response_text(message: Any, settings: ClaudeSettings) -> str:
     stop = getattr(message, "stop_reason", None)
     if stop == "refusal":
         raise PlannerProviderError(PlannerAttemptOutcome.SAFETY_BLOCKED)
+    if stop == "max_tokens":
+        # Thinking counts toward max_output_tokens; a cut reply is never read or repaired.
+        raise PlannerProviderError(
+            PlannerAttemptOutcome.RESPONSE_FAILURE,
+            escalation_failure_code=PlannerEscalationFailureCode.OUTPUT_TRUNCATED,
+        )
     if stop != "end_turn":
         raise PlannerProviderError(PlannerAttemptOutcome.RESPONSE_FAILURE)
     blocks = getattr(message, "content", None)

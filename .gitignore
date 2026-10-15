@@ -28,10 +28,8 @@ models/*
 runs/
 outputs/
 logs/
-data/private/
-data/knowledge/
-data/correction/
-data/b3-*/
+# User experiment sets, reference images and private data (decision 340); never tracked.
+data/
 configs/b3-*/
 *.gguf
 *.safetensors
@@ -44,3 +42,6 @@ configs/b3-*/
 *.key
 .DS_Store
 Thumbs.db
+
+# Machine-local Claude Code settings (PM hooks with absolute interpreter paths)
+.claude/settings.local.json

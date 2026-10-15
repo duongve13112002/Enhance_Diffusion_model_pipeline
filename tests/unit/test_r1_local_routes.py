@@ -65,6 +65,21 @@ def _two_local_routes() -> dict[str, object]:
         "sdxl": copy.deepcopy(preservation_entry),
         "sdxl-second": copy.deepcopy(preservation_entry),
     }
+    # Decisions 299c, 300: dev's per-route ADD placement names the dropped mask-free routes;
+    # keep the entries of the remaining routes, and the editor_placed block only while a mode
+    # still names it.
+    automatic_add = correction["review"]["automatic_add"]
+    by_route = {
+        route_id: mode
+        for route_id, mode in automatic_add["placement_mode_by_route"].items()
+        if route_id in services
+    }
+    automatic_add["placement_mode_by_route"] = by_route
+    # R-255: an unused editor_placed block is declared ``null``, not omitted.
+    if "editor_placed" not in {automatic_add.get("placement_mode"), *by_route.values()}:
+        automatic_add["editor_placed"] = None
+    # Decision 301d: every verified route has its own edit-batching maximum.
+    correction["edit_batching"]["max_edits_per_request_by_route"] = {"sdxl": 5, "sdxl-second": 5}
     execution["max_edit_rounds"] = 2
     return payload
 

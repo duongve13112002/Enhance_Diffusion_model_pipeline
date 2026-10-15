@@ -102,7 +102,13 @@ def by_record(allocation: GenerationAllocation) -> dict[str, str]:
     return {item.record_id: item.outcome for item in allocation.allocations}
 
 
-def reference_record(index: int, subject: str = "hat") -> GenerationReferenceRecord:
+def reference_record(
+    index: int,
+    subject: str = "hat",
+    *,
+    license_id: str | None = None,
+    attribution_duties: tuple[str, ...] = (),
+) -> GenerationReferenceRecord:
     """A synthetic sent reference for roster tests (labelled double, not retrieved)."""
 
     return GenerationReferenceRecord(
@@ -123,4 +129,10 @@ def reference_record(index: int, subject: str = "hat") -> GenerationReferenceRec
         allowed_transfers=("geometry",),
         fusion=0.5,
         raw_cosine=0.5,
+        rights_policy_id="rights-test",
+        rights_version_id="rights-test-v1",
+        rights_payload_sha256="c" * 64,
+        license_id=license_id,
+        rights_holder=None,
+        attribution_duties=attribution_duties,
     )

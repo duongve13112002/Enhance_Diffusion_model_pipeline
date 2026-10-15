@@ -332,7 +332,12 @@ class OpenAIImagesEditCapabilityEvidence(BaseModel):
                 or self.flux_prompt_contract is not None
             ):
                 raise ValueError("v7 evidence requires the exact Qwen indexed prompt contract")
-            require_supported_qwen_prompt_mapping(self.model, self.runtime_revision)
+            require_supported_qwen_prompt_mapping(
+                self.model,
+                self.runtime_revision,
+                algorithm_revision=self.qwen_prompt_contract.algorithm_revision,
+                runtime_id=self.runtime_id,
+            )
         elif self.evidence_revision == "openai_images_edit_probe_v5":
             if self.prompt_projection is None:
                 raise ValueError("v5 Images Edit evidence must name the exercised projection")
@@ -360,9 +365,9 @@ class OpenAIImagesEditCapabilityEvidence(BaseModel):
             require_supported_qwen_prompt_mapping(
                 self.model,
                 self.runtime_revision,
-                self.qwen_prompt_contract.condition_size_policy
-                if self.qwen_prompt_contract
-                else "runtime_default",
+                self.qwen_prompt_contract.condition_size_policy,
+                algorithm_revision=self.qwen_prompt_contract.algorithm_revision,
+                runtime_id=self.runtime_id,
             )
         elif (
             self.prompt_projection is not None
@@ -582,12 +587,13 @@ class OpenAIImagesEditConfig(BaseModel):
                 if self.qwen_prompt_contract
                 else "runtime_default",
             )
+            assert self.qwen_prompt_contract is not None
             require_supported_qwen_prompt_mapping(
                 self.model,
                 self.runtime_revision,
-                self.qwen_prompt_contract.condition_size_policy
-                if self.qwen_prompt_contract
-                else "runtime_default",
+                self.qwen_prompt_contract.condition_size_policy,
+                algorithm_revision=self.qwen_prompt_contract.algorithm_revision,
+                runtime_id=self.runtime_id,
             )
             if self.source_size_multiple != 32:
                 raise ValueError("Qwen Images Edit source geometry requires multiple 32")

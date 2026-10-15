@@ -262,6 +262,8 @@ def test_none_mode_adds_no_mask_claim_or_capability_appendix() -> None:
     payload = request_payload()
     payload["selected_mask_transport"] = MaskTransport.NONE
     payload["region_guide"] = None
+    # A mask-bound capability never runs mask-free (decision 289a), so the route is mask-free.
+    payload["capabilities"] = capabilities(mask_transport=MaskTransport.NONE)
     no_mask_request = EditorRequest.model_validate(payload)
 
     compiled = compile_edit_instruction(no_mask_request)

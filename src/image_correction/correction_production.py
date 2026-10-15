@@ -7,7 +7,8 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal, cast
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Any, Literal, cast
 from urllib.parse import urlsplit
 
 import uvicorn
@@ -16,6 +17,7 @@ from pydantic import BaseModel, ConfigDict
 
 from image_correction.audit_plan import AuditPlan
 from image_correction.audit_service import AuditInvocation
+from image_correction.automatic_add_review_page import observe_terminal_job
 from image_correction.automatic_review import AutomaticAuthorizationResult
 from image_correction.candidate_coordinator import (
     CandidateCoordinator,
@@ -100,11 +102,15 @@ from image_correction.qwen_prompt_tokens import (
     QwenPromptCounter,
     QwenPromptError,
     prompt_sizing_plan,
+    reference_floor_size,
 )
 from image_correction.reference_pipeline import BoundReferenceContext, InputRefusalCode
 from image_correction.reference_prompt_compiler import ReferencePromptError
 from image_correction.requirement_planner import PlannerImage, RequirementPlanningInvocation
-from image_correction.requirement_runtime import requirement_audit_runtime_from_settings
+from image_correction.requirement_runtime import (
+    RequirementAuditRuntime,
+    requirement_audit_runtime_from_settings,
+)
 from image_correction.reviewed_authorizations import (
     ReviewedExecutionAuthorization,
     ReviewedExecutionRegistry,
@@ -126,6 +132,11 @@ from image_correction.support_assembly import (
 from image_correction.vlm_prompts import ImageManifestEntry
 
 from .owned_service_events import run_listener
+
+if TYPE_CHECKING:
+    from image_correction.correction_review_operator import CountSelector
+    from image_correction.count_route_reading import CountRouteReader
+    from image_correction.count_source_counter import SourceCounter
 
 # Protocol-bound: the correction API's liveness route stays reachable without the key.
 CORRECTION_PUBLIC_PATHS = frozenset({"/health/live"})
@@ -212,7 +223,10 @@ class CorrectionProductionComposition:
                 authorization.support_request,
             ):
                 raise CorrectionProductionError(
-                    "Qwen prompt budget is unsupported before authorization"
+                    _qwen_budget_refusal(
+                        authorization.support_request.reviewed_plan.plan,
+                        self.qwen_budget_routes[authorization.service_id],
+                    )
                 )
         except ReferencePromptError as error:
             raise CorrectionProductionError(error.code) from None
@@ -276,7 +290,7 @@ def correction_production_from_settings(
         raise CorrectionTrustedGatewayIntegrationRequiredError(
             "trusted-gateway correction mode requires an injected authorizer"
         )
-    for service_id in correction.candidate_policy.ordered_service_ids:
+    for service_id in correction.candidate_policy.route_chain:
         selected = settings.editor.services[service_id]
         if selected.protocol not in _CORRECTION_ROUTE_PROTOCOLS:
             # R2 WP12-A2 (QA P2-3, user decision 9): correction reaches every editor,
@@ -297,7 +311,7 @@ def correction_production_from_settings(
     capability_ids: dict[str, str] = {}
     flux_budget_routes: dict[str, tuple[FluxPromptTokenCounter, str, MaskTransport, int]] = {}
     qwen_budget_routes: dict[str, _QwenRouteBudget] = {}
-    for service_id in correction.candidate_policy.ordered_service_ids:
+    for service_id in correction.candidate_policy.route_chain:
         selected = settings.editor.services[service_id]
         capabilities = _load_route_capabilities(resolved, service_id)
         capability_id = capabilities.capability_id
@@ -365,18 +379,21 @@ def correction_production_from_settings(
             execute=executor.execute,
             cancel_and_cleanup=executor.cancel_and_cleanup,
             supports_pixel_exact=capabilities.supports_pixel_exact,
+            # The same qualified capability the operator reads (``_load_route_capabilities``).
+            mask_free=capabilities.mask_transport is MaskTransport.NONE,
         )
         capability_ids[service_id] = capability_id
     candidates = CandidateCoordinator(
         store=store,
         routes=candidate_routes_from_runtime(resolved, callbacks),
         settings=candidate_settings_from_runtime(resolved),
+        count_reader=_count_route_reader(resolved),
     )
 
     def pre_review_check(plan: AuditPlan, invocation: CorrectionGateInvocation) -> bool | str:
         input_refusal: InputRefusalCode | None = None
         compiler_refusal: str | None = None
-        for route_id in correction.candidate_policy.ordered_service_ids:
+        for route_id in correction.candidate_policy.route_chain:
             if route_id not in flux_budget_routes and route_id not in qwen_budget_routes:
                 return True
             try:
@@ -425,18 +442,62 @@ def correction_production_from_settings(
             return input_refusal.value
         return "qwen_prompt_budget_unsupported" if qwen_budget_routes else False
 
+    requirement_runtime = requirement_audit_runtime_from_settings(
+        resolved,
+        pre_review_check=pre_review_check if flux_budget_routes or qwen_budget_routes else None,
+    )
+    source_counter = _source_counter(resolved)
     runtime = DurableCorrectionRuntime(
         store=store,
-        requirement_runtime=requirement_audit_runtime_from_settings(
-            resolved,
-            pre_review_check=pre_review_check if flux_budget_routes or qwen_budget_routes else None,
-        ),
+        requirement_runtime=requirement_runtime,
         candidates=candidates,
         settings=runtime_settings,
         placement_publisher=lambda job, outcome: _publish_pending_placement(
             resolved, runtime, job, outcome, capability_ids
         ),
-        automatic_authorizer=lambda job: _automatic_authorization(composition, job.job_id),
+        automatic_authorizer=lambda job: _automatic_authorization(
+            composition, job.job_id, requirement_runtime, source_counter
+        ),
+        automatic_placement_acceptor=(
+            lambda job, outcome: _accept_automatic_placement(
+                resolved,
+                runtime,
+                registry,
+                runtime_settings.config_sha256,
+                capability_ids,
+                job,
+                outcome,
+            )
+        )
+        if _automatic_add_enabled(resolved)
+        else None,
+        automatic_placement_replanner=(
+            lambda job: _replan_automatic_placement(
+                resolved,
+                runtime,
+                registry,
+                requirement_runtime,
+                runtime_settings.config_sha256,
+                capability_ids,
+                job,
+            )
+        )
+        if _replans_automatic_placement(resolved)
+        else None,
+        terminal_observer=(
+            lambda job: observe_terminal_job(
+                store=store,
+                resolved=resolved,
+                job=job,
+                load_request=lambda job_id: (
+                    runtime.load_request_assets(
+                        job_id, cloud_editor=False, evaluated_at=job.updated_at
+                    ).request
+                ),
+            )
+        )
+        if _automatic_add_enabled(resolved)
+        else None,
     )
 
     def resolve_review(authorization_id: str, actor_id: str) -> PlanReviewAuthorization | None:
@@ -484,6 +545,15 @@ def correction_production_from_settings(
         trusted_gateway_authorizer=trusted_gateway_authorizer,
         support_preview=preview_support,
     )
+    apply_production_app_extensions(
+        ProductionAppContext(
+            app=app,
+            resolved=resolved,
+            requirement_runtime=requirement_runtime,
+            config_sha256=runtime_settings.config_sha256,
+            trusted_gateway_authorizer=trusted_gateway_authorizer,
+        )
+    )
     composition = CorrectionProductionComposition(
         app=app,
         runtime=runtime,
@@ -494,6 +564,135 @@ def correction_production_from_settings(
         qwen_budget_routes=qwen_budget_routes,
     )
     return composition
+
+
+@dataclass(frozen=True, slots=True)
+class ProductionAppContext:
+    """What an app extension may add routes to: the durable app and its shared collaborators."""
+
+    app: FastAPI
+    resolved: ResolvedRuntimeSettings
+    requirement_runtime: RequirementAuditRuntime
+    config_sha256: str
+    trusted_gateway_authorizer: RequestAuthorizer | None
+
+
+type ProductionAppExtension = Callable[[ProductionAppContext], None]
+
+# Protocol-bound extension names. The generation pipeline is mounted by an extension that its
+# own entry module registers, so the qualified evidence scopes (which contain this module) do
+# not import the pipeline (an import would change the implementation hashes of qualified routes).
+GENERATION_PIPELINE_EXTENSION = "generation_pipeline"
+_APP_EXTENSIONS: dict[str, ProductionAppExtension] = {}
+
+
+def register_production_app_extension(name: str, extension: ProductionAppExtension) -> None:
+    """Register (or replace) the extension called with every composed production app."""
+
+    _APP_EXTENSIONS[name] = extension
+
+
+def apply_production_app_extensions(context: ProductionAppContext) -> None:
+    """Run the registered extensions; an enabled generation pipeline without its extension
+    is a setup error, never a silently missing route set."""
+
+    pipeline = context.resolved.settings.generation_pipeline
+    if (
+        pipeline is not None
+        and pipeline.enabled
+        and GENERATION_PIPELINE_EXTENSION not in _APP_EXTENSIONS
+    ):
+        raise CorrectionProductionError("generation_entry_not_loaded")
+    for name in sorted(_APP_EXTENSIONS):
+        _APP_EXTENSIONS[name](context)
+
+
+def _count_route_reader(resolved: ResolvedRuntimeSettings) -> CountRouteReader | None:
+    """R-256: the reader of an attesting ``claude``, ``sam`` or ``agreement`` route, else
+    ``None`` (route ``vlm`` reads in the job's own verification).
+
+    Inert until a job reads (no credential, no model start, no request). An agreement
+    reads with its non-vlm members' readers, in member order.
+    """
+
+    block = resolved.settings.count_verification
+    if block is None or block.use != "attest" or block.route in ("vlm", "none"):
+        return None
+    from image_correction.count_route_reading import AgreementCountRouteReader
+
+    try:
+        if block.route == "agreement":
+            members = [_member_reader(resolved, kind) for kind in block.counters() if kind != "vlm"]
+            return AgreementCountRouteReader(members)
+        return _member_reader(resolved, block.route)
+    except ValueError as error:
+        raise CorrectionProductionError(
+            f"{block.route} count route is not composable: {error}"
+        ) from None
+
+
+def _member_reader(resolved: ResolvedRuntimeSettings, kind: str) -> CountRouteReader:
+    """One counter's production reader (``claude`` or ``sam``); ``ValueError`` otherwise."""
+
+    if kind == "claude":
+        from image_correction.claude_count_route import claude_count_reader_from_settings
+        from image_correction.count_route_reading import ClaudeCountRouteReader
+
+        def unbound_job(_request: object) -> str:
+            raise CorrectionProductionError("count route readings name their job explicitly")
+
+        # Production readings name their job directly (``verify_for_job``).
+        return ClaudeCountRouteReader(
+            claude_count_reader_from_settings(resolved, job_id_of=unbound_job)
+        )
+    if kind == "sam":
+        from image_correction.count_qualification import (
+            CountQualificationError,
+            copy_guard_distance,
+            sam_count_identity,
+            sam_route_identity,
+        )
+        from image_correction.count_route_reading import SamCountRouteReader
+        from image_correction.count_source_counter import verification_client_context
+        from image_correction.vlm_selection import identity_digest
+
+        sam = (
+            None
+            if resolved.settings.count_verification is None
+            else (resolved.settings.count_verification.sam)
+        )
+        if sam is None or sam.concept_timeout_seconds is None:
+            raise ValueError("count_verification.sam with concept_timeout_seconds is required")
+        try:
+            identity = sam_count_identity(resolved.settings)
+            route = sam_route_identity(resolved.settings)
+            translator = identity_digest(route["concept"]["translator"])
+            copy_max_distance = copy_guard_distance(route)
+        except CountQualificationError as error:
+            raise ValueError(str(error)) from None
+        return SamCountRouteReader(
+            identity=identity,
+            translator_sha256=translator,
+            # The configured segmentation service, one client per request (SAM on demand).
+            executor=_support_preview_executor(resolved),
+            concept_client=verification_client_context(resolved),
+            timeout_seconds=float(sam.timeout_seconds),
+            concept_timeout_seconds=float(sam.concept_timeout_seconds),
+            copy_max_distance=copy_max_distance,
+        )
+    raise ValueError(f"count counter {kind} has no production reader")
+
+
+def _source_counter(resolved: ResolvedRuntimeSettings) -> SourceCounter | None:
+    """Decision 317(3): method B's vlm or claude SOURCE counter under ``use: attest``."""
+
+    from image_correction.count_qualification import CountQualificationError
+    from image_correction.count_source_counter import source_counter_from_settings
+
+    try:
+        return source_counter_from_settings(resolved)
+    except (CountQualificationError, ValueError) as error:
+        raise CorrectionProductionError(f"source counter is not composable: {error}") from None
 
 
 def _preview_support_from_packet(
@@ -518,9 +717,16 @@ def _preview_support_from_packet(
 
 
 def _automatic_authorization(
-    composition: CorrectionProductionComposition, job_id: str
+    composition: CorrectionProductionComposition,
+    job_id: str,
+    requirement_runtime: RequirementAuditRuntime | None = None,
+    source_counter: SourceCounter | None = None,
 ) -> AutomaticAuthorizationResult:
-    """Production automatic-mode mint, shared with CPU contract tests (PM rule 2)."""
+    """Production automatic-mode mint, shared with CPU contract tests (PM rule 2).
+
+    ``source_counter`` is method B's vlm or claude SOURCE counter (``_source_counter``,
+    composed once with the runtime); without it such a counter records nothing.
+    """
     from .correction_review_operator import register_automatic_plan
 
     resolved = composition.resolved
@@ -531,6 +737,304 @@ def _automatic_authorization(
         job_id,
         evaluated_at=datetime.now(UTC),
         sam_executor=_support_preview_executor(resolved),
+        count_selector=(
+            None
+            if requirement_runtime is None or not _count_removal_enabled(resolved)
+            else _count_selector(composition.runtime, requirement_runtime, job_id)
+        ),
+        source_counter=source_counter,
+    )
+
+
+def _count_removal_enabled(resolved: ResolvedRuntimeSettings) -> bool:
+    correction = resolved.settings.correction
+    settings = None if correction is None else correction.review.automatic_count_removal
+    return settings is not None and settings.enabled
+
+
+def _count_selector(
+    runtime: DurableCorrectionRuntime, requirement_runtime: RequirementAuditRuntime, job_id: str
+) -> CountSelector:
+    """F2 (decision 295): the configured Qwen auditor picks k instances on the job SOURCE."""
+    from image_correction.audit_service import AuditExecutionError, QwenAuditService
+    from image_correction.correction_jobs import CorrectionJobStoreError
+    from image_correction.count_removal import (
+        CountRemovalTask,
+        CountSelectionOutcome,
+    )
+    from image_correction.requirement_ledger import RequirementLedger
+
+    def select(
+        task: CountRemovalTask, ledger: RequirementLedger, deadline_seconds: float
+    ) -> tuple[CountSelectionOutcome, str | None]:
+        # Review F6: an unreadable job store or SOURCE is a named selection failure (G29),
+        # never an unmapped exception out of the mint.
+        try:
+            return _select(task, ledger, deadline_seconds)
+        except (AuditExecutionError, CorrectionJobStoreError, CorrectionRuntimeError, OSError):
+            return CountSelectionOutcome(None, "count_removal_selection_failed"), None
+
+    def _select(
+        task: CountRemovalTask, ledger: RequirementLedger, deadline_seconds: float
+    ) -> tuple[CountSelectionOutcome, str | None]:
+        auditor = requirement_runtime.auditor
+        store = runtime.store
+        sources = [
+            item
+            for item in store.artifacts_for_job(job_id)
+            if item.kind is CorrectionArtifactKind.SOURCE_IMAGE
+        ]
+        if type(auditor) is not QwenAuditService or len(sources) != 1:
+            return CountSelectionOutcome(None, "count_removal_selection_failed"), None
+        assets = runtime.load_request_assets(
+            job_id, cloud_editor=False, evaluated_at=datetime.now(UTC)
+        )
+        request = _planning_request(assets.request)
+        invocation = AuditInvocation(
+            request=request,
+            source_image=LocalImageAttachment(
+                ImageManifestEntry(
+                    label="SOURCE",
+                    image_id=request.source_image_id,
+                    sha256=request.source_sha256,
+                    width=request.source_size.width,
+                    height=request.source_size.height,
+                ),
+                store.artifact_path(sources[0].artifact_id),
+            ),
+            trusted_requirement_ledger=ledger,
+        )
+        return auditor.select_count_removal(invocation, task, deadline_seconds=deadline_seconds)
+
+    return select
+
+
+def _automatic_add_enabled(resolved: ResolvedRuntimeSettings) -> bool:
+    correction = resolved.settings.correction
+    settings = None if correction is None else correction.review.automatic_add
+    return settings is not None and settings.enabled
+
+
+def _accept_automatic_placement(
+    resolved: ResolvedRuntimeSettings,
+    runtime: DurableCorrectionRuntime,
+    registry: ReviewedExecutionRegistry,
+    config_sha256: str,
+    capability_ids: Mapping[str, str],
+    job: Any,
+    outcome: Any,
+) -> object:
+    """R-193: select the placement from the stored proposal, or refuse before any candidate."""
+    from image_correction.automatic_placement import accept_automatic_placement
+
+    settings = resolved.settings
+    correction = settings.correction
+    if (
+        correction is None
+        or correction.review.automatic_add is None
+        or settings.placement_planning is None
+    ):
+        raise CorrectionProductionError("automatic placement settings are unavailable")
+    service_id = correction.candidate_policy.ordered_service_ids[0]
+    assets = runtime.load_request_assets(
+        job.job_id, cloud_editor=False, evaluated_at=job.updated_at
+    )
+    return accept_automatic_placement(
+        store=runtime.store,
+        registry=registry,
+        request=assets.request,
+        job=job,
+        outcome=outcome,
+        planning=settings.placement_planning,
+        guard=settings.placement_semantic_guard,
+        limits=correction.review.automatic_add,
+        config_sha256=config_sha256,
+        service_id=service_id,
+        capability_id=capability_ids[service_id],
+        editor_seed=correction.review.placement_editor_seed,
+    )
+
+
+def _replans_automatic_placement(resolved: ResolvedRuntimeSettings) -> bool:
+    correction = resolved.settings.correction
+    settings = None if correction is None else correction.review.automatic_add
+    return settings is not None and settings.enabled and settings.placement_fallback == "replan"
+
+
+# Protocol-bound: the file-name stage prefix ``audit_service`` gives a schema-repair reply.
+_SCHEMA_REPAIR_PREFIX = "schema_repair-"
+
+
+def _repairs_spent(planning_payloads: list[bytes]) -> int:
+    """Schema repairs already named by stored planning evidence (route 0 and re-plans).
+
+    Observation-call repairs count too, so the re-plan budget can only be smaller.
+    """
+
+    spent = 0
+    for data in planning_payloads:
+        raw = loads_bounded(data, max_depth=MAX_STORED_JSON_DEPTH)
+        paths = raw.get("placement_response_paths") if isinstance(raw, dict) else None
+        if not isinstance(paths, list) or not all(isinstance(item, str) for item in paths):
+            raise ValueError("planning evidence response paths are invalid")
+        spent += sum(1 for item in paths if Path(item).name.startswith(_SCHEMA_REPAIR_PREFIX))
+    return spent
+
+
+def _replan_automatic_placement(
+    resolved: ResolvedRuntimeSettings,
+    runtime: DurableCorrectionRuntime,
+    registry: ReviewedExecutionRegistry,
+    requirement_runtime: RequirementAuditRuntime,
+    config_sha256: str,
+    capability_ids: Mapping[str, str],
+    job: Any,
+) -> object:
+    """Decision 287a: fresh VLM boxes for fallback route k, bound to route k only.
+
+    Route 0's stored observation and edit readings are reused (request and SOURCE are
+    unchanged); only placement calls are spent, within ``min(planning timeout, remaining
+    job deadline)`` and the repairs left by earlier plans. A resumed re-plan reuses its
+    stored evidence. Every refusal is a named ``AutomaticRefusal``.
+    """
+    from image_correction.audit_service import AuditExecutionError, QwenAuditService
+    from image_correction.automatic_placement import (
+        PLACEMENT_REPLAN_UNAVAILABLE,
+        PLACEMENT_ROUTE_BINDING_MISMATCH,
+        REASON_DEADLINE_EXCEEDED,
+        REASON_PROPOSAL_INVALID,
+        AutomaticPlacementError,
+        PlacementRoute,
+        accept_replanned_placement,
+        automatic_reason_for_codes,
+        planning_inputs,
+        planning_readings,
+        replan_evidence_bytes,
+        stored_replan_evidence,
+    )
+    from image_correction.automatic_review import AutomaticRefusal
+    from image_correction.correction_gate import PreEditorOutcome, PreEditorStatus
+    from image_correction.reviewed_placement import PendingPlacementEvidence
+
+    settings = resolved.settings
+    correction = settings.correction
+    if (
+        correction is None
+        or correction.review.automatic_add is None
+        or settings.placement_planning is None
+    ):
+        raise CorrectionProductionError("automatic placement settings are unavailable")
+    chain = correction.candidate_policy.route_chain
+    index = job.candidate_index
+    if type(index) is not int or not 1 <= index < len(chain):
+        raise AutomaticRefusal("G25", PLACEMENT_ROUTE_BINDING_MISMATCH)
+    route = PlacementRoute(
+        index=index, service_id=chain[index], capability_id=capability_ids[chain[index]]
+    )
+    store = runtime.store
+    assets = runtime.load_request_assets(
+        job.job_id, cloud_editor=False, evaluated_at=job.updated_at
+    )
+    try:
+        planning_bytes = stored_replan_evidence(store, job.job_id, route)
+    except AutomaticPlacementError as error:
+        raise AutomaticRefusal("G25", error.reason_code) from None
+    if planning_bytes is None:
+        auditor = requirement_runtime.auditor
+        artifacts = store.artifacts_for_job(job.job_id)
+        route0 = [i for i in artifacts if i.kind is CorrectionArtifactKind.PLANNING_EVIDENCE]
+        sources = [i for i in artifacts if i.kind is CorrectionArtifactKind.SOURCE_IMAGE]
+        if type(auditor) is not QwenAuditService or len(route0) != 1 or len(sources) != 1:
+            raise AutomaticRefusal("G25", PLACEMENT_REPLAN_UNAVAILABLE)
+        earlier = [store.read_artifact(route0[0].artifact_id)] + [
+            store.read_artifact(i.artifact_id)
+            for i in artifacts
+            if i.kind is CorrectionArtifactKind.REPLAN_PLANNING_EVIDENCE
+        ]
+        try:
+            ledger, evidence, _ = planning_inputs(earlier[0])
+            verdicts, proposals = planning_readings(ledger, evidence)
+            spent = _repairs_spent(earlier)
+        except (ValueError, UnicodeDecodeError, RecursionError):
+            raise AutomaticRefusal("G25", PLACEMENT_REPLAN_UNAVAILABLE) from None
+        remaining = (job.deadline_at - datetime.now(UTC)).total_seconds()
+        budget = min(float(correction.service.planning_timeout_seconds), remaining)
+        if budget <= 0:
+            # No placement call is admitted past the job deadline.
+            raise AutomaticRefusal("G37", REASON_DEADLINE_EXCEEDED)
+        request = _planning_request(assets.request)
+        invocation = AuditInvocation(
+            request=request,
+            source_image=LocalImageAttachment(
+                ImageManifestEntry(
+                    label="SOURCE",
+                    image_id=request.source_image_id,
+                    sha256=request.source_sha256,
+                    width=request.source_size.width,
+                    height=request.source_size.height,
+                ),
+                store.artifact_path(sources[0].artifact_id),
+            ),
+            trusted_requirement_ledger=ledger,
+        )
+        try:
+            execution = auditor.replan_placement(
+                invocation,
+                verdicts=verdicts,
+                proposals=proposals,
+                route_index=index,
+                budget_seconds=budget,
+                extra_call_budget=max(0, request.policy.max_extra_vlm_calls - spent),
+            )
+        except AuditExecutionError as error:
+            raise AutomaticRefusal(
+                "G37" if error.code == "placement-replan-deadline-exceeded" else "G25",
+                REASON_DEADLINE_EXCEEDED
+                if error.code == "placement-replan-deadline-exceeded"
+                else PLACEMENT_REPLAN_UNAVAILABLE,
+            ) from None
+        if execution.placement_proposal is None or execution.qwen_live_receipt is None:
+            raise AutomaticRefusal(
+                "G02",
+                automatic_reason_for_codes(execution.review_reason_codes, ledger)
+                or REASON_PROPOSAL_INVALID,
+            )
+        outcome = PreEditorOutcome(
+            status=PreEditorStatus.NEEDS_REVIEW,
+            reason_codes=("placement_not_permitted",),
+            request_id=request.request_id,
+            ledger_sha256=ledger.sha256,
+            ledger=ledger,
+            audit_plan_sha256=execution.qwen_live_receipt.plan_sha256,
+            placement_proposal=PendingPlacementEvidence.from_execution(
+                execution.placement_proposal
+            ),
+            placement_receipt=execution.qwen_live_receipt,
+            placement_prompt_sha256=hashlib.sha256(
+                (execution.prompt.system_text + "\0" + execution.prompt.user_text).encode()
+            ).hexdigest(),
+            placement_response_sha256s=tuple(
+                item.sha256 for item in execution.raw_response_artifacts
+            ),
+            placement_response_paths=tuple(
+                item.relative_path for item in execution.raw_response_artifacts
+            ),
+        )
+        planning_bytes = replan_evidence_bytes(outcome, route)
+        if len(planning_bytes) > correction.service.max_metadata_bytes:
+            raise AutomaticRefusal("G02", REASON_PROPOSAL_INVALID)
+    return accept_replanned_placement(
+        store=store,
+        registry=registry,
+        request=assets.request,
+        job=job,
+        route=route,
+        planning_bytes=planning_bytes,
+        planning=settings.placement_planning,
+        guard=settings.placement_semantic_guard,
+        limits=correction.review.automatic_add,
+        config_sha256=config_sha256,
+        editor_seed=correction.review.placement_editor_seed,
     )
 
 
@@ -627,7 +1131,10 @@ def _import_reviewed_authorization(
             )
         ):
             raise CorrectionProductionError(
-                "Qwen prompt budget is unsupported before authorization"
+                _qwen_budget_refusal(
+                    authorization.support_request.reviewed_plan.plan,
+                    qwen_budget_routes[authorization.service_id],
+                )
             )
     except ReferencePromptError as error:
         raise CorrectionProductionError(error.code) from None
@@ -662,6 +1169,20 @@ def _flux_route_budget_fits(
         return False
 
 
+def _qwen_budget_refusal(plan: AuditPlan, route: _QwenRouteBudget) -> str:
+    """Name the Qwen budget limit that failed: the reference count when it is the cause."""
+
+    requested = len(
+        dict.fromkeys(reference_id for edit in plan.edits for reference_id in edit.reference_ids)
+    )
+    if requested > route.max_reference_images:
+        return (
+            "Qwen prompt budget is unsupported before authorization: "
+            f"{requested} reference images requested, the route allows {route.max_reference_images}"
+        )
+    return "Qwen prompt budget is unsupported before authorization"
+
+
 def _qwen_route_budget_fits(
     plan: AuditPlan,
     source_size: ImageSize,
@@ -690,8 +1211,9 @@ def _qwen_route_budget_fits(
         if sent[0] % route.size_multiple or sent[1] % route.size_multiple:
             return False
         if support_request is None:
-            side = route.counter.contract.condition_resolution
-            reference_sizes: tuple[tuple[int, int], ...] = ((side, side),) * len(ordered)
+            reference_sizes: tuple[tuple[int, int], ...] = (
+                reference_floor_size(route.counter.contract, sent),
+            ) * len(ordered)
         else:
             reference_sizes = _qwen_reference_sizes(ordered, references, support_request)
         prompt = compile_flux_plan_prompt(
@@ -887,6 +1409,8 @@ def _planning_invocation(
     )
     planning = RequirementPlanningInvocation(
         request_id=request.request_id,
+        # The correction job id; the routes' verification escalation uses the same one.
+        escalation_job_id=request.request_id,
         allow_cloud=request.policy.allow_cloud,
         original_prompt=original,
         enhanced_prompt=enhanced,
@@ -986,89 +1510,154 @@ def _load_route_capabilities(
     )
     if local is None:
         raise CorrectionProductionError("editor route has no exact local settings binding")
-    backend = getattr(selected, "backend", "sdxl_inpainting")
+    # Decision 319 / R3-POLICY-CHOICES (g): a backend runs only through its registered
+    # adapter; an unknown or absent backend is a named refusal, never an SDXL catch-all.
+    backend = getattr(selected, "backend", None)
+    adapter = EDITOR_BACKEND_ADAPTERS.get(backend) if isinstance(backend, str) else None
+    if adapter is None:
+        raise CorrectionProductionError(EDITOR_BACKEND_ADAPTER_MISSING)
     route_resolved = resolved
     if isinstance(resolved, ResolvedRuntimeSettings) and settings.editor.local is not local:
         route_settings = settings.model_copy(
             update={"editor": settings.editor.model_copy(update={"local": local})}
         )
         route_resolved = resolve_runtime_settings(route_settings, resolved.project_paths.root)
-    if backend == "flux2_klein_native_mask":
-        if not isinstance(route_resolved, ResolvedRuntimeSettings):
-            raise CorrectionProductionError("FLUX requires exact resolved route settings")
-        if selected.reference_evaluation_enabled:
-            # Correction sends references only through a served Images Edit route, whose
-            # per-reference rights checks live in support_assembly; never through /v1/edit.
-            raise CorrectionProductionError(
-                "FLUX references reach correction only through a served Images Edit route"
-            )
-        try:
-            from .flux2_private_http import (
-                FluxHttpError,
-                validate_flux_http_report,
-            )
-
-            binding = load_flux_route_binding(route_resolved, service_id)
-            validate_flux_http_report(route_resolved, binding)
-            capabilities = binding.capabilities
-        except (FluxRouteError, FluxHttpError) as error:
-            raise CorrectionProductionError(
-                "FLUX route evidence is unavailable or stale"
-            ) from error
-        expected_model_id = _package_model_id(route_resolved, local)
-    elif backend == "qwen_image_2_1":
-        if not isinstance(route_resolved, ResolvedRuntimeSettings):
-            raise CorrectionProductionError("Qwen-Image requires exact resolved route settings")
-        if selected.reference_evaluation_enabled:
-            # Correction sends references only through a served Images Edit route, whose
-            # per-reference rights checks live in support_assembly; never through /v1/edit.
-            raise CorrectionProductionError(
-                "Qwen-Image references reach correction only through a served Images Edit route"
-            )
-        from .qwen21_qualification import (
-            Qwen21QualificationError,
-            load_qwen21_route_binding,
-            validate_qwen21_http_report,
+    loaded, expected_model_id = adapter.load(
+        _RouteBackendContext(
+            resolved=resolved,
+            route_resolved=route_resolved,
+            service_id=service_id,
+            selected=selected,
+            local=local,
         )
-
-        try:
-            qwen_binding = load_qwen21_route_binding(route_resolved, service_id)
-            validate_qwen21_http_report(route_resolved, qwen_binding)
-            capabilities = qwen_binding.capabilities
-        except Qwen21QualificationError as error:
-            raise CorrectionProductionError(
-                "Qwen-Image route evidence is unavailable or stale"
-            ) from error
-        expected_model_id = _package_model_id(route_resolved, local)
-    if backend == "external":
-        capabilities = _load_external_route_capabilities(resolved, service_id)
-        expected_model_id = selected.model_id
-    elif backend not in {"flux2_klein_native_mask", "qwen_image_2_1"}:
-        if local.service is None or selected.model_id != SDXL_INPAINT_MODEL_ID:
-            raise CorrectionProductionError("SDXL route capability evidence is unavailable")
-        try:
-            capabilities = _load_editor_capabilities(route_resolved, local, local.service)
-        except ManagedServiceServerError as error:
-            raise CorrectionProductionError("editor qualification evidence is invalid") from error
-        expected_model_id = selected.model_id
-    if not isinstance(capabilities, EditorCapabilities):
+    )
+    if not isinstance(loaded, EditorCapabilities):
         raise CorrectionProductionError("editor qualification capability is invalid")
-    expected_backend = {
-        "sdxl_inpainting": "sdxl_inpaint",
-        "flux2_klein_native_mask": FLUX2_BACKEND_ID,
-        "qwen_image_2_1": QWEN21_BACKEND_ID,
-    }.get(backend)
+    capabilities = loaded
     if isinstance(resolved, ResolvedRuntimeSettings) and (
         capabilities.model_id != expected_model_id
-        or (expected_backend is not None and capabilities.backend_id != expected_backend)
+        or (
+            adapter.expected_backend_id is not None
+            and capabilities.backend_id != adapter.expected_backend_id
+        )
         or (
             capabilities.max_concurrent_requests != 1
             and capabilities.max_concurrent_requests < local.max_concurrent_requests
         )
-        or (backend == "external" and capabilities.max_concurrent_requests == 1)
+        or (adapter.external and capabilities.max_concurrent_requests == 1)
     ):
         raise CorrectionProductionError("editor route capability identity or capacity differs")
     return capabilities
+
+
+@dataclass(frozen=True, slots=True)
+class _RouteBackendContext:
+    """Everything one backend adapter may read to load a route's qualified capabilities."""
+
+    resolved: ResolvedRuntimeSettings
+    route_resolved: ResolvedRuntimeSettings
+    service_id: str
+    selected: Any
+    local: LocalEditorSettings
+
+
+@dataclass(frozen=True, slots=True)
+class EditorBackendAdapter:
+    """One reviewed local editor backend (protocol-bound registry entry).
+
+    ``load`` returns the qualified capabilities and the model id they must carry;
+    ``expected_backend_id`` pins ``EditorCapabilities.backend_id`` (None: not pinned);
+    ``external`` marks an operator-run endpoint whose capacity must be declared.
+    """
+
+    load: Callable[[_RouteBackendContext], tuple[object, str]]
+    expected_backend_id: str | None
+    external: bool = False
+
+
+EDITOR_BACKEND_ADAPTER_MISSING = "editor_backend_adapter_missing"
+
+
+def _require_resolved(context: _RouteBackendContext, label: str) -> ResolvedRuntimeSettings:
+    if not isinstance(context.route_resolved, ResolvedRuntimeSettings):
+        raise CorrectionProductionError(f"{label} requires exact resolved route settings")
+    return context.route_resolved
+
+
+def _load_flux_backend(context: _RouteBackendContext) -> tuple[object, str]:
+    route_resolved = _require_resolved(context, "FLUX")
+    if context.selected.reference_evaluation_enabled:
+        # Correction sends references only through a served Images Edit route, whose
+        # per-reference rights checks live in support_assembly; never through /v1/edit.
+        raise CorrectionProductionError(
+            "FLUX references reach correction only through a served Images Edit route"
+        )
+    try:
+        from .flux2_private_http import (
+            FluxHttpError,
+            validate_flux_http_report,
+        )
+
+        binding = load_flux_route_binding(route_resolved, context.service_id)
+        validate_flux_http_report(route_resolved, binding)
+        capabilities = binding.capabilities
+    except (FluxRouteError, FluxHttpError) as error:
+        raise CorrectionProductionError("FLUX route evidence is unavailable or stale") from error
+    return capabilities, _package_model_id(route_resolved, context.local)
+
+
+def _load_qwen21_backend(context: _RouteBackendContext) -> tuple[object, str]:
+    route_resolved = _require_resolved(context, "Qwen-Image")
+    if context.selected.reference_evaluation_enabled:
+        # Correction sends references only through a served Images Edit route, whose
+        # per-reference rights checks live in support_assembly; never through /v1/edit.
+        raise CorrectionProductionError(
+            "Qwen-Image references reach correction only through a served Images Edit route"
+        )
+    from .qwen21_qualification import (
+        Qwen21QualificationError,
+        load_qwen21_route_binding,
+        validate_qwen21_http_report,
+    )
+
+    try:
+        qwen_binding = load_qwen21_route_binding(route_resolved, context.service_id)
+        validate_qwen21_http_report(route_resolved, qwen_binding)
+        capabilities = qwen_binding.capabilities
+    except Qwen21QualificationError as error:
+        raise CorrectionProductionError(
+            "Qwen-Image route evidence is unavailable or stale"
+        ) from error
+    return capabilities, _package_model_id(route_resolved, context.local)
+
+
+def _load_sdxl_backend(context: _RouteBackendContext) -> tuple[object, str]:
+    local, selected = context.local, context.selected
+    if local.service is None or selected.model_id != SDXL_INPAINT_MODEL_ID:
+        raise CorrectionProductionError("SDXL route capability evidence is unavailable")
+    try:
+        capabilities = _load_editor_capabilities(context.route_resolved, local, local.service)
+    except ManagedServiceServerError as error:
+        raise CorrectionProductionError("editor qualification evidence is invalid") from error
+    return capabilities, selected.model_id
+
+
+def _load_external_backend(context: _RouteBackendContext) -> tuple[object, str]:
+    capabilities = _load_external_route_capabilities(context.resolved, context.service_id)
+    return capabilities, context.selected.model_id
+
+
+# Protocol-bound: the reviewed local editor backends. Which of them a deployment runs is
+# ``correction.candidate_policy`` (a profile value); a backend named in a profile without
+# an entry here is refused by name.
+EDITOR_BACKEND_ADAPTERS: Mapping[str, EditorBackendAdapter] = MappingProxyType(
+    {
+        "sdxl_inpainting": EditorBackendAdapter(_load_sdxl_backend, "sdxl_inpaint"),
+        "flux2_klein_native_mask": EditorBackendAdapter(_load_flux_backend, FLUX2_BACKEND_ID),
+        "qwen_image_2_1": EditorBackendAdapter(_load_qwen21_backend, QWEN21_BACKEND_ID),
+        "external": EditorBackendAdapter(_load_external_backend, None, external=True),
+    }
+)
 
 
 def _package_model_id(resolved: ResolvedRuntimeSettings, local: LocalEditorSettings) -> str:
@@ -1095,7 +1684,7 @@ def _openai_images_route_config(
         return openai_images_config_from_settings(resolved, service_id)
     except (ExternalServiceConfigurationError, ValueError) as error:
         raise CorrectionProductionError(
-            "OpenAI Images route evidence is unavailable or invalid"
+            f"OpenAI Images route {service_id!r} evidence is unavailable or invalid"
         ) from error
 
 

@@ -7,9 +7,11 @@ through the real loader; all keys named here are paths only, never key contents.
 
 from __future__ import annotations
 
+import copy
+import os
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 
 import pytest
 from pydantic import ValidationError
@@ -23,8 +25,13 @@ from image_correction.config import (
     RuntimeSettings,
     load_runtime_settings,
 )
+from image_correction.generation_keyword_gate import KEYWORD_SCRIPTS
 from tests.unit.test_auto_reference_config import _client, _references
-from tests.unit.test_generation_retrieval import KNOWLEDGE, retrieval_settings
+from tests.unit.test_generation_retrieval import (
+    KNOWLEDGE,
+    REFERENCE_VERIFICATION,
+    retrieval_settings,
+)
 
 ALL_SCOPES = ["auto_bundles:create", "auto_bundles:read", "auto_bundles:blobs:read"]
 ROOT = Path(__file__).resolve().parents[2]
@@ -195,12 +202,22 @@ def test_an_enabled_route_needs_every_declared_principal_key_and_a_disabled_one_
     assert KnowledgeAutoBundleSettings.model_validate(_enabled(".secrets/c.key", ".secrets/g.key"))
 
 
+# A backslash separates path parts only on Windows; on POSIX ``.secrets\c.key`` is a single
+# part, so the direct-child rule refuses it before the duplicate check can run.
+_BACKSLASH_REFUSAL = "cannot share one key file" if os.name == "nt" else "direct child of .secrets"
+
+
 @pytest.mark.parametrize(
-    "second",
-    [".secrets/c.key", "./.secrets/c.key", ".secrets/C.KEY", ".secrets\\c.key"],
+    ("second", "message"),
+    [
+        (".secrets/c.key", "cannot share one key file"),
+        ("./.secrets/c.key", "cannot share one key file"),
+        (".secrets/C.KEY", "cannot share one key file"),
+        (".secrets\\c.key", _BACKSLASH_REFUSAL),
+    ],
 )
-def test_two_principals_cannot_share_one_key_file(second: str) -> None:
-    with pytest.raises(ValidationError, match="cannot share one key file"):
+def test_two_principals_cannot_share_one_key_file(second: str, message: str) -> None:
+    with pytest.raises(ValidationError, match=message):
         KnowledgeAutoBundleSettings.model_validate(_enabled(".secrets/c.key", second))
 
 
@@ -247,7 +264,10 @@ def _off(**updates: Any) -> Callable[[], Any]:
             "keyword_source": "original",
             "enhanced_keyword_budget_calls": 0,
             "pre_check": "off",
+            "max_keyword_characters": 128,
+            "keyword_scripts": ("latin",),
             "knowledge": None,
+            "reference_verification": dict(REFERENCE_VERIFICATION),
         }
         values.update(updates)
         return GenerationRetrievalSettings.model_validate(values)
@@ -279,6 +299,15 @@ def _off(**updates: Any) -> Callable[[], Any]:
             "less than or equal to 2",
         ),
         ({"pre_check": "full"}, "Input should be"),
+        ({"max_keyword_characters": 0}, "greater than or equal to 1"),
+        ({"max_keyword_characters": 4097}, "less than or equal to 4096"),
+        ({"max_keyword_characters": True}, "valid integer"),
+        ({"max_keyword_characters": "128"}, "valid integer"),
+        ({"keyword_scripts": ()}, "at least 1 item"),
+        ({"keyword_scripts": ("latin", "latin")}, "keyword scripts must be unique"),
+        ({"keyword_scripts": ("cherokee",)}, "Input should be"),
+        ({"keyword_scripts": ("LATIN",)}, "Input should be"),
+        ({"keyword_scripts": "latin"}, "valid tuple"),
         ({"knowledge": KNOWLEDGE}, "mode off cannot claim a knowledge client"),
         ({"unexpected": 1}, "Extra inputs"),
     ],
@@ -299,6 +328,21 @@ def test_auto_mode_needs_the_knowledge_client_and_every_field_is_explicit() -> N
         {"retrieval": retrieval_settings().model_dump(mode="python")} | _off_enhancement()
     )
     assert pipeline.retrieval.mode == "auto"
+    for field in ("max_keyword_characters", "keyword_scripts"):
+        values = retrieval_settings().model_dump(mode="python")
+        del values[field]
+        with pytest.raises(ValidationError, match="declare every setting explicitly"):
+            GenerationRetrievalSettings.model_validate(values)
+
+
+def test_the_keyword_gate_limits_flow_through_with_non_default_values() -> None:
+    settings = _off(max_keyword_characters=7, keyword_scripts=("han", "cyrillic", "lao"))()
+    assert settings.max_keyword_characters == 7
+    assert settings.keyword_scripts == ("han", "cyrillic", "lao")
+    assert settings.model_dump(mode="json")["keyword_scripts"] == ["han", "cyrillic", "lao"]
+    # The configurable scripts are exactly the gate's allowlist.
+    annotation = GenerationRetrievalSettings.model_fields["keyword_scripts"].annotation
+    assert frozenset(get_args(get_args(annotation)[0])) == KEYWORD_SCRIPTS
 
 
 def test_the_generation_client_names_itself_in_every_refusal() -> None:
@@ -382,6 +426,8 @@ def test_the_tracked_profiles_keep_generation_retrieval_off_and_out_of_the_dump(
     retrieval = settings.generation_pipeline.retrieval
     assert retrieval.mode == "off" and retrieval.knowledge is None
     assert retrieval.keyword_source == "original" and retrieval.enhanced_keyword_budget_calls == 0
+    assert retrieval.max_keyword_characters == 128
+    assert frozenset(retrieval.keyword_scripts) == KEYWORD_SCRIPTS
     # The declared block (with the generator registry) is part of the digest; retrieval off.
     assert settings.model_dump(mode="json")["generation_pipeline"]["retrieval"]["mode"] == "off"
     assert (
@@ -538,3 +584,139 @@ def test_the_generation_client_cannot_send_the_correction_principal_key() -> Non
         ".secrets/generation-retrieval.key"
     )
     assert RuntimeSettings.model_validate(payload).generation_pipeline is not None
+
+
+# R3-REF-VERIFY (R-250): reference verification settings.
+
+PROFILES_WITH_GENERATION = (
+    "configs/dev.yaml",
+    "configs/linux-h200.yaml",
+    "configs/qwen-image-2-1.example.yaml",
+    "configs/external-sglang-qwen-image-2-1.example.yaml",
+    "configs/evaluation/r3-gen-8gb.example.yaml",
+    "configs/evaluation/r3-gen-8gb-correction.example.yaml",
+)
+
+
+def _verification(**updates: Any) -> GenerationRetrievalSettings:
+    return _off(reference_verification={**REFERENCE_VERIFICATION, **updates})()
+
+
+def test_every_reference_verification_field_flows_through_with_non_default_values() -> None:
+    settings = _verification(
+        mode="off",
+        vlm_stage="audit",
+        timeout_seconds=17,
+        max_references_per_call=5,
+        max_image_pixels=640 * 480,
+        max_image_bytes=1234,
+    ).reference_verification
+    assert settings.model_dump(mode="json") == {
+        "mode": "off",
+        "vlm_stage": "audit",
+        "timeout_seconds": 17,
+        "max_references_per_call": 5,
+        "max_image_pixels": 640 * 480,
+        "max_image_bytes": 1234,
+    }
+
+
+@pytest.mark.parametrize(
+    ("updates", "message"),
+    [
+        ({"mode": "maybe"}, "Input should be"),
+        ({"mode": True}, "Input should be"),
+        ({"vlm_stage": "planner"}, "Input should be"),
+        ({"timeout_seconds": 0}, "greater than or equal to 1"),
+        ({"timeout_seconds": 86_401}, "less than or equal to 86400"),
+        ({"timeout_seconds": 30.0}, "valid integer"),
+        ({"max_references_per_call": 0}, "greater than or equal to 1"),
+        ({"max_references_per_call": 65}, "less than or equal to 64"),
+        ({"max_image_pixels": 0}, "greater than or equal to 1"),
+        ({"max_image_pixels": 32_768 * 32_768 + 1}, "less than or equal to"),
+        ({"max_image_bytes": 0}, "greater than or equal to 1"),
+        ({"max_image_bytes": 134_217_729}, "less than or equal to 134217728"),
+        ({"unexpected": 1}, "Extra inputs"),
+    ],
+)
+def test_reference_verification_refuses_invalid_values(
+    updates: dict[str, Any], message: str
+) -> None:
+    with pytest.raises(ValidationError, match=message):
+        _verification(**updates)
+
+
+@pytest.mark.parametrize("field", sorted(REFERENCE_VERIFICATION))
+def test_reference_verification_declares_every_setting(field: str) -> None:
+    values = {key: value for key, value in REFERENCE_VERIFICATION.items() if key != field}
+    with pytest.raises(ValidationError, match="must declare every setting"):
+        _off(reference_verification=values)()
+    retrieval = retrieval_settings().model_dump(mode="python")
+    del retrieval["reference_verification"]
+    with pytest.raises(ValidationError, match="declare every setting explicitly"):
+        GenerationRetrievalSettings.model_validate(retrieval)
+
+
+def _dev_with_verification(**updates: Any) -> dict[str, Any]:
+    payload = _payload("configs/dev.yaml")
+    verification = payload["generation_pipeline"]["retrieval"]["reference_verification"]
+    verification.update(updates)
+    return payload
+
+
+@pytest.mark.parametrize(
+    ("updates", "message"),
+    [
+        # dev vision: 16 MiB per image, 64 MiB total, 1024 image tokens, 16384 / 2 per slot.
+        ({"max_image_bytes": 16_777_217}, "image bytes exceed"),
+        ({"max_references_per_call": 5}, "image bytes exceed"),
+        ({"max_references_per_call": 8, "max_image_bytes": 1024}, "per-slot context"),
+    ],
+)
+def test_reference_verification_must_fit_its_vlm_connection(
+    updates: dict[str, Any], message: str
+) -> None:
+    with pytest.raises(ValidationError, match=message):
+        RuntimeSettings.model_validate(_dev_with_verification(**updates))
+    # The same values are not checked while the stage is off.
+    off = _dev_with_verification(**updates, mode="off")
+    assert RuntimeSettings.model_validate(off).generation_pipeline is not None
+
+
+def test_the_verification_stage_checks_the_primary_connection_and_audit_its_role() -> None:
+    """``verification`` has no role and always calls the primary connection
+    (``vlm_selection.role_settings``); ``audit`` follows the planner role's connection."""
+
+    payload = _dev_with_verification(vlm_stage="verification")
+    limit = payload["generation_pipeline"]["retrieval"]["reference_verification"]["max_image_bytes"]
+    side = copy.deepcopy(payload["vision"])
+    side["max_image_bytes"] = limit - 1
+    payload["vlm"]["connections"] = {"side": side}
+    payload["vlm"]["providers"]["qwen-requirement-planner"]["connection"] = "side"
+    RuntimeSettings.model_validate(copy.deepcopy(payload))
+    payload["generation_pipeline"]["retrieval"]["reference_verification"]["vlm_stage"] = "audit"
+    with pytest.raises(ValidationError, match="image bytes exceed"):
+        RuntimeSettings.model_validate(payload)
+
+
+def test_reference_verification_counts_against_the_job_deadline() -> None:
+    payload = _payload("configs/dev.yaml")
+    pipeline = payload["generation_pipeline"]
+    job_seconds = pipeline["deadlines"]["job_seconds"]
+    pipeline["retrieval"]["reference_verification"]["timeout_seconds"] = job_seconds
+    with pytest.raises(ValidationError, match=r"reference_verification\.timeout_seconds"):
+        GenerationPipelineSettings.model_validate(pipeline)
+    pipeline["retrieval"]["reference_verification"]["mode"] = "off"
+    assert GenerationPipelineSettings.model_validate(pipeline).retrieval is not None
+
+
+@pytest.mark.parametrize("profile", PROFILES_WITH_GENERATION)
+def test_every_tracked_generation_profile_turns_reference_verification_on(profile: str) -> None:
+    """The user's default (R-250): on in every profile, off only by override."""
+
+    settings = load_runtime_settings(profile, ROOT).settings
+    assert settings.generation_pipeline is not None
+    verification = settings.generation_pipeline.retrieval.reference_verification
+    assert verification.mode == "on"
+    dump = settings.model_dump(mode="json")["generation_pipeline"]["retrieval"]
+    assert dump["reference_verification"]["mode"] == "on"

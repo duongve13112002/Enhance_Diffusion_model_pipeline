@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from enum import StrEnum
-from typing import Annotated, Literal, Self
+from typing import Annotated, Final, Literal, Self
 
 from pydantic import (
     BaseModel,
@@ -20,6 +20,12 @@ from pydantic import (
 
 from image_correction.audit_plan import RequirementStatus
 from image_correction.contracts import RegistryId, Sha256Digest
+from image_correction.count_observation import (
+    COMPARABLE_BOUNDS,
+    CountBound,
+    CountDirection,
+    CountObservation,
+)
 
 MAX_VERIFICATION_ITEMS = 512
 MAX_EVIDENCE_TEXT = 4_096
@@ -35,6 +41,11 @@ class VerificationModel(BaseModel):
 
 BoundedEvidence = Annotated[str, Field(min_length=1, max_length=MAX_EVIDENCE_TEXT)]
 BoundedUncertainty = Annotated[str, Field(min_length=1, max_length=MAX_UNCERTAINTY_TEXT)]
+# Protocol-bound: the wire value of the `prompts/` template set revision (vlm_prompts
+# PROMPT_REVISION) that stored provenance carries; older than, and unrelated to, the
+# OBSERVATION_VERIFY_V06 call protocol.
+LegacyVisualRevision = Literal["V06"]
+LEGACY_VISUAL_REVISION: Final[LegacyVisualRevision] = "V06"
 
 
 def _require_nonblank(value: str) -> str:
@@ -64,11 +75,35 @@ class RequirementCheck(VerificationModel):
     requirement_id: RegistryId
     status: RequirementStatus
     evidence: BoundedEvidence
+    # Decision 295 F1: the count reading of a COUNT check; absent everywhere else, so a
+    # check without one serializes exactly as before.
+    count: CountObservation | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @field_validator("evidence")
     @classmethod
     def require_evidence(cls, value: str) -> str:
         return _require_nonblank(value)
+
+    @model_validator(mode="after")
+    def require_consistent_count(self) -> Self:
+        # A satisfied count needs an observed integer and, for a comparable bound, a match
+        # (a comparable bound with no number compares as unknown and is never satisfied); a
+        # relative one needs a typed match against SOURCE plus the change (decision 302c).
+        count = self.count
+        if (
+            count is not None
+            and self.status is RequirementStatus.SATISFIED
+            and (
+                count.observed is None
+                or (count.form in COMPARABLE_BOUNDS and count.direction is not CountDirection.MATCH)
+                or (
+                    count.form is CountBound.RELATIVE
+                    and (not count.typed or count.direction is not CountDirection.MATCH)
+                )
+            )
+        ):
+            raise ValueError("a satisfied count check must have a matching observed count")
+        return self
 
 
 class PreservationStatus(StrEnum):
@@ -333,6 +368,85 @@ def verification_trust(
     raise ValueError("verification independence scope is invalid")
 
 
+VerificationCheckKind = Literal["requirement", "preservation", "global_structure"]
+# Protocol-bound id of the single structural-comparison check in a merge record.
+GLOBAL_STRUCTURE_CHECK_ID = "global_structure"
+
+
+def unverified_check_uncertainty(
+    kind: Literal["requirement", "preservation"], check_id: str
+) -> str:
+    """The application's own uncertainty sentence for one check left unverifiable."""
+
+    label = "Requirement" if kind == "requirement" else "Preservation"
+    return f"{label} {check_id} could not be verified."
+
+
+class VerificationCheckRef(VerificationModel):
+    """One merged check named by kind and frozen registry id."""
+
+    kind: VerificationCheckKind
+    check_id: RegistryId
+
+    @model_validator(mode="after")
+    def structural_id(self) -> Self:
+        if (self.kind == "global_structure") != (self.check_id == GLOBAL_STRUCTURE_CHECK_ID):
+            raise ValueError("the structural comparison is the one global_structure check")
+        return self
+
+
+class VerificationEscalation(VerificationModel):
+    """Decision 236 label on a Claude verification, with the decision 242 merge record.
+
+    The local raw evidence stays in the evidence store under ``local_evidence_request_id``
+    (absent when the window routed the job before any local call) and Claude's under
+    ``claude_evidence_request_id``. Without a usable local report (``not_run``, ``error``)
+    the report is Claude's alone. With one (``unverifiable``) the report is the per-check
+    merge: ``claude_filled`` lists checks only Claude judged, ``disagreements`` the checks
+    where one verifier passed and the other failed (merged as failed), and
+    ``local_provenance`` keeps the local verifier's identity so trust needs both.
+    """
+
+    trigger: Literal["per_request", "failure_rate_window"]
+    local_outcome: Literal["error", "unverifiable", "not_run"]
+    local_error_code: RegistryId | None = None
+    local_evidence_request_id: RegistryId | None = None
+    claude_evidence_request_id: RegistryId
+    local_provenance: VerificationProvenance | None = None
+    claude_filled: Annotated[
+        tuple[VerificationCheckRef, ...], Field(max_length=2 * MAX_VERIFICATION_ITEMS + 1)
+    ] = ()
+    disagreements: Annotated[
+        tuple[VerificationCheckRef, ...], Field(max_length=2 * MAX_VERIFICATION_ITEMS + 1)
+    ] = ()
+
+    @model_validator(mode="after")
+    def validate_local_record(self) -> Self:
+        if (self.local_outcome == "not_run") != (self.trigger == "failure_rate_window"):
+            raise ValueError("only a window-routed escalation skips the local verifier")
+        if (self.local_error_code is not None) != (self.local_outcome == "error"):
+            raise ValueError("a local error code belongs exactly to a local error")
+        if (self.local_evidence_request_id is None) != (self.local_outcome == "not_run"):
+            raise ValueError("a local attempt names its evidence request")
+        if self.claude_evidence_request_id == self.local_evidence_request_id:
+            raise ValueError("local and Claude evidence keep separate request ids")
+        merged = self.local_outcome == "unverifiable"
+        if (self.local_provenance is not None) != merged:
+            raise ValueError("exactly a merged report keeps the local verifier provenance")
+        if not merged and (self.claude_filled or self.disagreements):
+            raise ValueError("only a merged report records filled or disagreeing checks")
+        refs = [*self.claude_filled, *self.disagreements]
+        if len(refs) != len(set(refs)):
+            raise ValueError("a merged check is either filled by Claude or disagreeing, once")
+        local = self.local_provenance
+        if local is not None and (
+            local.escalation is not None
+            or provider_lineage_identity(local.verifier_provider_id) == "claude"
+        ):
+            raise ValueError("the merged local provenance must be the local verifier's own")
+        return self
+
+
 class VerificationProvenance(VerificationModel):
     """Trusted application metadata kept outside model-produced verifier JSON."""
 
@@ -346,13 +460,26 @@ class VerificationProvenance(VerificationModel):
     verifier_runtime_revision: RegistryId | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # V04/V05 (decision 295 F1): V02/V03 with count fields on COUNT items; V06/V07 (decision
+    # 302c): V04/V05 with the SOURCE count on the rows whose change the application reads.
     prompt_revision: Literal[
-        "V06", "OBSERVATION_VERIFY_V01", "OBSERVATION_VERIFY_V02", "OBSERVATION_VERIFY_V03"
+        LegacyVisualRevision,
+        "OBSERVATION_VERIFY_V01",
+        "OBSERVATION_VERIFY_V02",
+        "OBSERVATION_VERIFY_V03",
+        "OBSERVATION_VERIFY_V04",
+        "OBSERVATION_VERIFY_V05",
+        "OBSERVATION_VERIFY_V06",
+        "OBSERVATION_VERIFY_V07",
     ]
     prompt_sha256: Sha256Digest
     source_sha256: Sha256Digest
     candidate_sha256: Sha256Digest
     replay_reviewed: StrictBool = False
+    # Omitted unless escalated, so existing provenance serializes unchanged.
+    escalation: VerificationEscalation | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="before")
     @classmethod
@@ -387,6 +514,20 @@ class VerificationProvenance(VerificationModel):
         }
         if is_replay != self.replay_reviewed:
             raise ValueError("replay evidence must have an explicit reviewed state")
+        if self.escalation is not None and (
+            provider_lineage_identity(self.verifier_provider_id) != "claude"
+            or self.evidence_source is not VerificationEvidenceSource.LIVE_SERVICE
+        ):
+            raise ValueError("only live Claude verification can carry an escalation label")
+        local = None if self.escalation is None else self.escalation.local_provenance
+        if local is not None and (
+            local.source_sha256 != self.source_sha256
+            or local.candidate_sha256 != self.candidate_sha256
+            or local.planner_provider_id != self.planner_provider_id
+            or local.planner_model_id != self.planner_model_id
+            or local.independence_scope != self.independence_scope
+        ):
+            raise ValueError("a merged verification binds both verifiers to the same inputs")
         return self
 
     @property
@@ -394,6 +535,10 @@ class VerificationProvenance(VerificationModel):
         """Derive independence from identities; never accept a self-claimed flag."""
 
         if self.evidence_source is VerificationEvidenceSource.LUNA_AGENT_SIMULATION:
+            return False
+        local = None if self.escalation is None else self.escalation.local_provenance
+        # A merged report holds local verdicts too, so both verifiers must qualify.
+        if local is not None and not local.is_independent_from_planner:
             return False
         return self.relation != "same_model" and verification_trust(
             self.relation, self.independence_scope
@@ -404,7 +549,13 @@ class VerificationProvenance(VerificationModel):
         """Apply configured trust without mislabelling same-model evidence as independent."""
         if self.evidence_source is VerificationEvidenceSource.LUNA_AGENT_SIMULATION:
             return False
+        local = None if self.escalation is None else self.escalation.local_provenance
+        if local is not None and not local.is_trusted_verifier:
+            return False
         return verification_trust(self.relation, self.independence_scope)
+
+
+VerificationEscalation.model_rebuild()
 
 
 class VerificationReport(VerificationModel):

@@ -31,6 +31,7 @@ from image_correction.dino_environment import dino_environment
 from image_correction.dino_identity import approved_dino_identity
 from image_correction.dino_service import DinoService
 from image_correction.dino_settings import DinoSettings
+from tests.support.precision import preserved_real_torch_precision
 from tests.unit.test_dino_service import LabelledBackend, image, profile
 
 
@@ -180,7 +181,7 @@ def test_catalog_pins_and_licences() -> None:
     catalog = json.loads(
         (
             Path(__file__).resolve().parents[2] / "configs/artifacts/dino-service-catalog.json"
-        ).read_text()
+        ).read_text(encoding="utf-8")
     )
     assert len(catalog["models"]) == 8
     for selection, record in catalog["models"].items():
@@ -420,8 +421,8 @@ async def test_real_backend_with_tiny_random_loader_and_real_processor(
     folder = tmp_path / ".tmp/staged"
     folder.mkdir(parents=True)
     (folder / "model.safetensors").write_bytes(b"test-only not a weight file")
-    (folder / "config.json").write_text(json.dumps(config))
-    (folder / "preprocessor_config.json").write_text(json.dumps(processor))
+    (folder / "config.json").write_text(json.dumps(config), encoding="utf-8")
+    (folder / "preprocessor_config.json").write_text(json.dumps(processor), encoding="utf-8")
     model = cast(
         Any,
         Dinov2Model(
@@ -701,8 +702,10 @@ async def test_backend_preserves_lease_error_code(
         lambda *_: SimpleNamespace(host=SimpleNamespace(available_bytes=1 << 40), devices=()),
     )
     backend = TransformersDinoBackend(profile(), tmp_path, "cpu", stage=stage)
-    try:
-        with pytest.raises(DinoError, match=code):
-            await backend.load()
-    finally:
-        await backend.aclose()
+    # load() writes the real Torch precision selectors before it stages; restore them.
+    with preserved_real_torch_precision():
+        try:
+            with pytest.raises(DinoError, match=code):
+                await backend.load()
+        finally:
+            await backend.aclose()

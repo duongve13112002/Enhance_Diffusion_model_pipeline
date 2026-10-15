@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, NoReturn, SupportsIndex, cast
+from typing import TYPE_CHECKING, Final, Literal, NoReturn, SupportsIndex, cast
 from uuid import uuid4
 from weakref import ref
 
@@ -235,6 +235,15 @@ class CorrectionArtifactKind(StrEnum):
     # R3-AUTO-MODE: the false-pass record of an automatic job (terminal state, pass flag,
     # reason codes, verifier relation, candidate hash). Evidence only; it grants nothing.
     AUTOMATIC_DISPOSITION = "automatic_disposition"
+    # R-193..R-195: the automatic ADD selection (actor automatic-mode). Evidence only; it
+    # is never a human placement attestation and is resolved only by the registry.
+    AUTOMATIC_PLACEMENT = "automatic_placement"
+    # Decision 287a ``replan``: the planning evidence, selection and bundle of one fallback
+    # route k >= 1, bound to that route in their content. Separate kinds keep every route-0
+    # "exactly one" reader unchanged.
+    REPLAN_PLANNING_EVIDENCE = "replan_planning_evidence"
+    REPLAN_AUTOMATIC_PLACEMENT = "replan_automatic_placement"
+    REPLAN_PLAN_REVIEW_BUNDLE = "replan_plan_review_bundle"
 
 
 # Safety-bound: outputs derived from revoked reference bytes cannot remain available.
@@ -509,6 +518,29 @@ _AUTOMATIC_FORBIDDEN_TARGETS = frozenset(
         CorrectionJobState.AWAITING_CANDIDATE_REVIEW,
     }
 )
+# Protocol-bound reason of the one machine-owned rest an automatic job may take (decision
+# 287a): a re-planning ADD job waits there, at fallback route k >= 1, only until the runtime
+# mints route k's own re-planned selection; no human action is ever requested.
+PLACEMENT_REPLAN_REQUIRED: Final = "placement_replan_required"
+
+
+def _is_placement_replan_rest(
+    from_state: CorrectionJobState,
+    to_state: CorrectionJobState,
+    reason_code: str | None,
+    candidate_index: int | None,
+) -> bool:
+    """The exact allowlisted exception to the automatic forbidden targets (287a)."""
+
+    return (
+        from_state is CorrectionJobState.CANDIDATE_QUEUED
+        and to_state is CorrectionJobState.AWAITING_ROUTE_AUTHORIZATION
+        and reason_code == PLACEMENT_REPLAN_REQUIRED
+        and type(candidate_index) is int
+        and candidate_index >= 1
+    )
+
+
 _AUTOMATIC_EXTRA_TRANSITIONS: dict[CorrectionJobState, frozenset[CorrectionJobState]] = {
     CorrectionJobState.CANDIDATE_QUEUED: frozenset({CorrectionJobState.COMPLETED_UNVERIFIED}),
     CorrectionJobState.AWAITING_ROUTE_AUTHORIZATION: frozenset(
@@ -1356,7 +1388,13 @@ class CorrectionJobStore:
                 to_state = CorrectionJobState.FAILED
                 reason_code = "auto_reference_authority_revoked"
             automatic = current.candidate_review_mode == "automatic"
-            if automatic and to_state in _AUTOMATIC_FORBIDDEN_TARGETS:
+            if (
+                automatic
+                and to_state in _AUTOMATIC_FORBIDDEN_TARGETS
+                and not (
+                    _is_placement_replan_rest(current.state, to_state, reason_code, candidate_index)
+                )
+            ):
                 raise CorrectionJobConflictError(
                     f"an automatic job cannot enter {to_state.value}; it settles directly"
                 )

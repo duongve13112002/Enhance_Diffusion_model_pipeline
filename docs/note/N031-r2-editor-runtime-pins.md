@@ -188,7 +188,7 @@ Diffusers, Torch and every other pin are unchanged. The profile validators and t
 
 An Images Edit route's `runtime_revision` label is operator-declared, and the route's capability evidence must carry the same label. Evidence alone cannot catch a profile and its evidence that both name a superseded build.
 
-Following the PM ruling on this finding (a PM decision pending user review, fail-closed), profile loading now also refuses any route label with the `weellm:` prefix other than exactly `weellm:<config.WEELLM_REVISION>`:
+Following the PM ruling on this finding (a PM decision approved, decision 159, fail-closed), profile loading now also refuses any route label with the `weellm:` prefix other than exactly `weellm:<config.WEELLM_REVISION>`:
 - The rule lives in `config.validate_weellm_runtime_label`. It covers `OpenAIImagesEditorSettings.runtime_revision` and an external project-editor route's `expected_runtime_revision`.
 - The prefix is compared without case, so `WeeLLM:<commit>` is refused as well.
 - Other prefixes, such as `diffusers:`, `v0.30.0rc1:` and `main:`, and labels without a prefix keep their own checks.

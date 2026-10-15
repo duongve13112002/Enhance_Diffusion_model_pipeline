@@ -31,7 +31,6 @@ from image_correction.knowledge_auto_bundles import (
     MULTIPLICITY_POLICY,
     QUERY_NORMALIZATION,
     QUERY_UNICODE_VERSION,
-    RECORD_TEXT_FORM,
     SERVICE_PRINCIPAL_ID,
     AutoBundleBlob,
     AutoReferenceBundle,
@@ -113,12 +112,18 @@ class Ref:
     strength: BindingStrength = BindingStrength.MUST_MATCH
     subjects: tuple[str, ...] = ("entity-a",)
     editor: RightsDecision = RightsDecision.GRANTED
+    # R3 GEN-GEMINI wiring: the cloud-transfer grant and the retention grant of the policy.
+    cloud: RightsDecision = RightsDecision.DENIED
+    cloud_retention: bool | None = None
     expires_at: datetime | None = None
     transfers: frozenset[str] = frozenset({"geometry"})
     width: int = 4
     height: int = 4
     # Served bytes may deliberately differ from the declared geometry (integrity tests).
     data: bytes | None = None
+    # GEN-PIPELINE: licence terms the frozen rights policy carries (PM-1).
+    license_id: str | None = None
+    attribution_duties: tuple[str, ...] = ()
 
 
 def _record(ref: Ref) -> tuple[RetrievalRecord, bytes, KnowledgeCandidateEvidence]:
@@ -133,10 +138,12 @@ def _record(ref: Ref) -> tuple[RetrievalRecord, bytes, KnowledgeCandidateEvidenc
         permissions={
             RightsAction.INDEX_TEXT: RightsDecision.GRANTED,
             RightsAction.USE_AS_EDITOR_INPUT: ref.editor,
-            RightsAction.SEND_TO_CLOUD: RightsDecision.DENIED,
+            RightsAction.SEND_TO_CLOUD: ref.cloud,
         },
-        cloud_retention_allowed=None,
+        cloud_retention_allowed=ref.cloud_retention,
         expires_at=ref.expires_at,
+        license_id=ref.license_id,
+        attribution_duties=ref.attribution_duties,
     )
     asset = ReferenceAsset(
         asset_id=f"asset-{ref.record_id}",
@@ -181,6 +188,7 @@ def _record(ref: Ref) -> tuple[RetrievalRecord, bytes, KnowledgeCandidateEvidenc
     record = RetrievalRecord(
         record_id=ref.record_id,
         searchable_text=json.dumps(document),
+        evidence_document=json.dumps(document),
         vector=(1.0, 0.0, 0.0),
         candidate=candidate,
         rights_policy=policy,
@@ -235,7 +243,7 @@ def threshold_set(per_keyword: int, min_cosine: float) -> AutoThresholdSet:
         embedding_revision=identity.revision,
         dimensions=3,
         embedding_identity=identity,
-        record_text_form=RECORD_TEXT_FORM,
+        record_text_form="canonical_json_v1",
         query_normalization=QUERY_NORMALIZATION,
         unicode_version=QUERY_UNICODE_VERSION,
         facet_policy=FACET_POLICY,

@@ -1,0 +1,1481 @@
+{
+  "schema_version": "count-verifier-generation-plan/1",
+  "set_id": "count-verifier-r3",
+  "defaults": {
+    "size": "1024x1024",
+    "chunk_size": 10,
+    "image_timeout_seconds": 600,
+    "image_retries": 1,
+    "cool_below_celsius": 60,
+    "cool_max_wait_seconds": 300,
+    "cool_poll_seconds": 10,
+    "gpu_index": 0,
+    "listener_start_timeout_seconds": 180,
+    "listener_poll_seconds": 3,
+    "listener_stop_seconds": 30,
+    "reseed_stride": 100000,
+    "max_regenerations": 3,
+    "min_candidate_images": 60
+  },
+  "claim_forms": {
+    "en": {
+      "total": "{n} {noun}",
+      "add": "add {n} more {noun}",
+      "remove": "remove {n} {noun}"
+    },
+    "vi": {
+      "total": "{n} {noun}",
+      "add": "thêm {n} {noun} nữa",
+      "remove": "loại bỏ {n} {noun}"
+    },
+    "de": {
+      "total": "{n} {noun}",
+      "add": "füge {n} {noun} hinzu",
+      "remove": "entferne {n} {noun}"
+    },
+    "fr": {
+      "total": "{n} {noun}",
+      "add": "ajoute {n} {noun}",
+      "remove": "supprime {n} {noun}"
+    },
+    "es": {
+      "total": "{n} {noun}",
+      "add": "añade {n} {noun} más",
+      "remove": "quita {n} {noun}"
+    },
+    "ja": {
+      "total": null,
+      "add": "{noun}を{n}つ追加",
+      "remove": "{noun}を{n}つ削除してください"
+    }
+  },
+  "cycles": [
+    {
+      "cycle_id": "cycle-01-cups",
+      "entity_kind": "cups",
+      "images": [
+        {
+          "image_id": "cups-01",
+          "planned_count": 3,
+          "seed": 1001,
+          "tag": "wooden-table",
+          "prompt": "A realistic photo of exactly three cups on a wooden table, soft daylight, every cup clearly visible.",
+          "case": {
+            "language": "en",
+            "entity": "cups",
+            "numerals": "digits",
+            "singular": "cup",
+            "claim_kinds": [
+              "total",
+              "relative"
+            ],
+            "claims": [
+              "2 cups",
+              "3 cups",
+              "4 cups",
+              "remove 3 cups",
+              "remove 2 cups",
+              "remove 1 cup"
+            ]
+          }
+        },
+        {
+          "image_id": "cups-02",
+          "planned_count": 0,
+          "seed": 1002,
+          "tag": "plain",
+          "prompt": "A realistic photo of an empty wooden table with no cups on it, soft daylight, no cups anywhere in the frame.",
+          "case": {
+            "language": "vi",
+            "entity": "ly",
+            "numerals": "digits",
+            "claim_kinds": [
+              "total"
+            ],
+            "claims": [
+              "1 ly"
+            ]
+          }
+        },
+        {
+          "image_id": "cups-03",
+          "planned_count": 6,
+          "seed": 1003,
+          "tag": "plain",
+          "prompt": "A realistic photo of exactly six cups on a wooden table, soft daylight, every cup clearly visible.",
+          "case": {
+            "language": "de",
+            "entity": "Tassen",
+            "numerals": "digits",
+            "claim_kinds": [
+              "total"
+            ],
+            "claims": [
+              "5 Tassen",
+              "6 Tassen",
+              "7 Tassen"
+            ]
+          }
+        },
+        {
+          "image_id": "cups-04",
+          "planned_count": 3,
+          "seed": 1004,
+          "tag": "wooden-table",
+          "prompt": "A realistic photo of exactly three cups on a wooden table, soft daylight, every cup clearly visible.",
+          "case": {
+            "language": "fr",
+            "entity": "tasses",
+            "numerals": "digits",
+            "claim_kinds": [
+              "relative"
+            ],
+            "claims": [
+              "supprime 4 tasses",
+              "supprime 3 tasses",
+              "supprime 2 tasses"
+            ]
+          }
+        },
+        {
+          "image_id": "cups-05",
+          "planned_count": 8,
+          "seed": 1005,
+          "tag": "occlusion",
+          "prompt": "A realistic photo of exactly eight cups on a wooden table, soft daylight, every cup clearly visible. One cup is partly hidden behind another.",
+          "case": {
+            "language": "es",
+            "entity": "tazas",
+            "numerals": "digits",
+            "claim_kinds": [
+              "total",
+              "relative"
+            ],
+            "claims": [
+              "7 tazas",
+              "8 tazas",
+              "9 tazas",
+              "añade 4 tazas más",
+              "añade 5 tazas más",
+              "añade 6 tazas más"
+            ]
+          }
+        },
+        {
+          "image_id": "cups-06",
+          "planned_count": 1,
+          "seed": 1006,
+          "tag": "plain",
+          "prompt": "A realistic photo of exactly one cup on a wooden table, soft daylight, every cup clearly visible.",
+          "case": {
+            "language": "ja",
+            "entity": "コップ",
+            "numerals": "digits",
+            "claim_kinds": [
+              "relative"
+            ],
+            "claims": [
+              "コップを7つ削除してください",
+              "コップを6つ削除してください"
+            ]
+          }
+        },
+        {
+          "image_id": "cups-07",
+          "planned_count": 5,
+          "seed": 1007,
+          "tag": "distractor",
+          "prompt": "A realistic photo of exactly five cups on a wooden table, soft daylight, every cup clearly visible. Unrelated objects (a vase, a lamp, a plant) are also in the scene.",
+          "case": {
+            "language": "en",
+            "entity": "cups",
+            "numerals": "digits",
+            "singular": "cup",
+            "claim_kinds": [
+              "total"
+            ],
+            "claims": [
+              "4 cups",
+              "5 cups",
+              "6 cups"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "cycle_id": "cycle-02-apples",
+      "entity_kind": "apples",
+      "images": [
+        {
+          "image_id": "apples-01",
+          "planned_count": 4,
+          "seed": 1008,
+          "tag": "bowl",
+          "prompt": "A realistic photo of exactly four apples in a ceramic bowl, soft daylight, every apple clearly visible.",
+          "case": {
+            "language": "fr",
+            "entity": "pommes",
+            "numerals": "digits",
+            "claim_kinds": [
+              "total"
+            ],
+            "claims": [
+              "3 pommes",
+              "4 pommes",
+              "5 pommes"
+            ]
+          }
+        },
+        {
+          "image_id": "apples-02",
+          "planned_count": 1,
+          "seed": 1009,
+          "tag": "plain",
+          "prompt": "A realistic photo of exactly one apple in a ceramic bowl, soft daylight, every apple clearly visible.",
+          "case": {
+            "language": "es",
+            "entity": "manzanas",
+            "numerals": "digits",
+            "claim_kinds": [
+              "relative"
+            ],
+            "claims": [
+              "quita 3 manzanas",
+              "quita 2 manzanas"
+            ]
+          }
+        },
+        {
+          "image_id": "apples-03",
+          "planned_count": 7,
+          "seed": 1010,
+          "tag": "distractor",
+          "prompt": "A realistic photo of exactly seven apples in a ceramic bowl, soft daylight, every apple clearly visible. Unrelated objects (a vase, a lamp, a plant) are also in the scene.",
+          "case": {
+            "language": "ja",
+            "entity": "りんご",
+            "numerals": "digits",
+            "claim_kinds": [
+              "relative"
+            ],
+            "claims": [
+              "りんごを5つ追加",
+              "りんごを6つ追加",
+              "りんごを7つ追加"
+            ]
+          }
+        },
+        {
+          "image_id": "apples-04",
+          "planned_count": 4,
+          "seed": 1011,
+          "tag": "bowl-red-cup",
+          "prompt": "A realistic photo of exactly four apples in a ceramic bowl, soft daylight, every apple clearly visible. A red cup stands beside the bowl.",
+          "case": {
+            "language": "en",
+            "entity": "apples",
+            "numerals": "digits",
+            "singular": "apple",
+            "claim_kinds": [
+              "total",
+              "relative"
+            ],
+            "claims": [
+              "3 apples",
+              "4 apples",
+              "5 apples",
+              "remove 4 apples",
+              "remove 3 apples",
+              "remove 2 apples"
+            ]
+          }
+        },
+        {
+          "image_id": "apples-05",
+          "planned_count": 2,
+          "seed": 1012,
+          "tag": "plain",
+          "prompt": "A realistic photo of exactly two apples in a ceramic bowl, soft daylight, every apple clearly visible.",
+          "case": {
+            "language": "vi",
+            "entity": "táo",
+            "numerals": "digits",
+            "claim_kinds": [
+              "relative"
+            ],
+            "claims": [
+              "loại bỏ 3 táo",
+              "loại bỏ 2 táo",
+              "loại bỏ 1 táo"
+            ]
+          }
+        },
+        {
+          "image_id": "apples-06",
+          "planned_count": 8,
+          "seed": 1013,
+          "tag": "distractor",
+          "prompt": "A realistic photo of exactly eight apples in a ceramic bowl, soft daylight, every apple clearly visible. Unrelated objects (a vase, a lamp, a plant) are also in the scene.",
+          "case": {
+            "language": "de",
+            "entity": "Äpfel",
+            "numerals": "digits",
+            "claim_kinds": [
+              "relative"
+            ],
+            "claims": [
+              "füge 5 Äpfel hinzu",
+              "füge 6 Äpfel hinzu",
+              "füge 7 Äpfel hinzu"
+            ]
+          }
+        },
+        {
+          "image_id": "apples-07",
+          "planned_count": 0,
+          "seed": 1014,
+          "tag": "plain",
+          "prompt": "A realistic photo of an empty ceramic bowl with no apples in it, soft daylight, no apples anywhere in the frame.",
+          "case": {
+            "language": "fr",
+            "entity": "pommes",
+            "numerals": "digits",
+            "claim_kinds": [
+              "total"
+            ],
+            "claims": [
+              "1 pommes"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "cycle_id": "cycle-03-birds",
+      "entity_kind": "birds",
+      "images": [
+        {
+          "image_id": "birds-01",
+          "planned_count": 3,
+          "seed": 1015,
+          "tag": "wire",
+          "prompt": "A realistic photo of exactly three birds perched on a power line, soft daylight, every bird clearly visible.",
+          "case": {
+            "language": "es",
+            "entity": "aves",
+            "numerals": "digits",
+            "claim_kinds": [
+              "relative"
+            ],
+            "claims": [
+              "añade 1 aves más",
+              "añade 2 aves más"
+            ]
+          }
+        },
+        {
+          "image_id": "birds-02",
+          "planned_count": 5,
+          "seed": 1016,
+          "tag": "distractor",
+          "prompt": "A realistic photo of exactly five birds perched on a power line, soft daylight, every bird clearly visible. Unrelated objects (a vase, a lamp, a plant) are also in the scene.",
+          "case": {
+            "language": "ja",
+            "entity": "鳥",
+            "numerals": "digits",
+            "claim_kinds": [
+              "relative"
+            ],
+            "claims": [
+              "鳥を1つ追加",
+              "鳥を2つ追加",
+              "鳥を3つ追加"
+            ]
+          }
+        },
+        {
+          "image_id": "birds-03",
+          "planned_count": 1,
+          "seed": 1017,
+          "tag": "occlusion",
+          "prompt": "A realistic photo of exactly one bird perched on a power line, soft daylight, every bird clearly visible. One bird is partly hidden behind another.",
+          "case": {
+            "language": "en",
+            "entity": "birds",
+            "numerals": "digits",
+            "singular": "bird",
+            "claim_kinds": [
+              "total",
+              "relative"
+            ],
+            "claims": [
+              "1 bird",
+              "2 birds",
+              "remove 4 birds",
+              "remove 3 birds"
+            ]
+          }
+        },
+        {
+          "image_id": "birds-04",
+          "planned_count": 6,
+          "seed": 1018,
+          "tag": "plain",
+          "prompt": "A realistic photo of exactly six birds perched on a power line, soft daylight, every bird clearly visible.",
+          "case": {
+            "language": "vi",
+            "entity": "chim",
+            "numerals": "digits",
+            "claim_kinds": [
+              "total"
+            ],
+            "claims": [
+              "5 chim",
+              "6 chim",
+              "7 chim"
+            ]
+          }
+        },
+        {
+          "image_id": "birds-05",
+          "planned_count": 0,
+          "seed": 1019,
+          "tag": "plain",
+          "prompt": "A realistic photo of a bare power line with no birds on it, soft daylight, no birds anywhere in the frame.",
+          "case": {
+            "language": "de",
+            "entity": "Vögel",
+            "numerals": "digits",
+            "claim_kinds": [
+              "relative"
+            ],
+            "claims": [
+              "entferne 5 Vögel"
+            ]
+          }
+        },
+        {
+          "image_id": "birds-06",
+          "planned_count": 7,
+          "seed": 1020,
+          "tag": "occlusion",
+          "prompt": "A realistic photo of exactly seven birds perched on a power line, soft daylight, every bird clearly visible. One bird is partly hidden behind another.",
+          "case": {
+            "language": "fr",
+            "entity": "oiseaux",
+            "numerals": "digits",
+            "claim_kinds": [
+              "total"
+            ],
+            "claims": [
+              "6 oiseaux",
+              "7 oiseaux",
+              "8 oiseaux"
+            ]
+          }
+        },
+        {
+          "image_id": "birds-07",
+          "planned_count": 2,
+          "seed": 1021,
+          "tag": "plain",
+          "prompt": "A realistic photo of exactly two birds perched on a power line, soft daylight, every bird clearly visible.",
+          "case": {
+            "language": "es",
+            "entity": "aves",
+            "numerals": "digits",
+            "claim_kinds": [
+              "relative"
+            ],
+            "claims": [
+              "quita 6 aves",
+              "quita 5 aves",
+              "quita 4 aves"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "cycle_id": "cycle-04-books",
+      "entity_kind": "books",
+      "images": [
+        {
+          "image_id": "books-01",
+          "planned_count": 5,
+          "seed": 1022,
+          "tag": "desk-stack",
+          "prompt": "A realistic photo of exactly five books stacked on a desk, soft daylight, every book clearly visible.",
+          "case": {
+            "language": "en",
+            "entity": "books",
+            "numerals": "digits",
+            "singular": "book",
+            "claim_kinds": [
+              "total"
+            ],
+            "claims": [
+              "4 books",
+              "5 books",
+              "6 books"
+            ]
+          }
+        },
+        {
+          "image_id": "books-02",
+          "planned_count": 2,
+          "seed": 1023,
+          "tag": "occlusion",
+          "prompt": "A realistic photo of exactly two books stacked on a desk, soft daylight, every book clearly visible. One book is partly hidden behind another.",
+          "case": {
+            "language": "vi",
+            "entity": "sách",
+            "numerals": "digits",
+            "claim_kinds": [
+              "relative"
+            ],
+            "claims": [
+              "loại bỏ 4 sách",
+              "loại bỏ 3 sách",
+              "loại bỏ 2 sách"
+            ]
+          }
+        },
+        {
+          "image_id": "books-03",
+          "planned_count": 8,
+          "seed": 1024,
+          "tag": "plain",
+          "prompt": "A realistic photo of exactly eight books stacked on a desk, soft daylight, every book clearly visible.",
+          "case": {
+            "language": "de",
+            "entity": "Bücher",
+            "numerals": "digits",
+            "claim_kinds": [
+              "relative"
+            ],
+            "claims": [
+              "füge 5 Bücher hinzu",
+              "füge 6 Bücher hinzu",
+              "füge 7 Bücher hinzu"
+            ]
+          }
+        },
+        {
+          "image_id": "books-04",
+          "planned_count": 1,
+          "seed": 1025,
+          "tag": "distractor",
+          "prompt": "A realistic photo of exactly one book stacked on a desk, soft daylight, every book clearly visible. Unrelated objects (a vase, a lamp, a plant) are also in the scene.",
+          "case": {
+            "language": "fr",
+            "entity": "livres",
+            "numerals": "digits",
+            "claim_kinds": [
+              "total",
+              "relative"
+            ],
+            "claims": [
+              "1 livres",
+              "2 livres",
+              "supprime 7 livres",
+              "supprime 6 livres"
+            ]
+          }
+        },
+        {
+          "image_id": "books-05",
+          "planned_count": 6,
+          "seed": 1026,
+          "tag": "occlusion",
+          "prompt": "A realistic photo of exactly six books stacked on a desk, soft daylight, every book clearly visible. One book is partly hidden behind another.",
+          "case": {
+            "language": "es",
+            "entity": "libros",
+            "numerals": "digits",
+            "claim_kinds": [
+              "total"
+            ],
+            "claims": [
+              "5 libros",
+              "6 libros",
+              "7 libros"
+            ]
+          }
+        },
+        {
+          "image_id": "books-06",
+          "planned_count": 3,
+          "seed": 1027,
+          "tag": "plain",
+          "prompt": "A realistic photo of exactly three books stacked on a desk, soft daylight, every book clearly visible.",
+          "case": {
+            "language": "ja",
+            "entity": "本",
+            "numerals": "digits",
+            "claim_kinds": [
+              "relative"
+            ],
+            "claims": [
+              "本を4つ削除してください",
+              "本を3つ削除してください",
+              "本を2つ削除してください"
+            ]
+          }
+        },
+        {
+          "image_id": "books-07",
+          "planned_count": 0,
+          "seed": 1028,
+          "tag": "plain",
+          "prompt": "A realistic photo of an empty desk with no books on it, soft daylight, no books anywhere in the frame.",
+          "case": {
+            "language": "en",
+            "entity": "books",
+            "numerals": "digits",
+            "singular": "book",
+            "claim_kinds": [
+              "relative"
+            ],
+            "claims": [
+              "remove 2 books"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "cycle_id": "cycle-05-chairs",
+      "entity_kind": "chairs",
+      "images": [
+        {
+          "image_id": "chairs-01",
+          "planned_count": 4,
+          "seed": 1029,
+          "tag": "round-table",
+          "prompt": "A realistic photo of exactly four chairs around a round table, soft daylight, every chair clearly visible.",
+          "case": {
+            "language": "vi",
+            "entity": "ghế",
+            "numerals": "digits",
+            "claim_kinds": [
+              "relative"
+            ],
+            "claims": [
+              "loại bỏ 3 ghế",
+              "loại bỏ 2 ghế",
+              "loại bỏ 1 ghế"
+            ]
+          }
+        },
+        {
+          "image_id": "chairs-02",
+          "planned_count": 7,
+          "seed": 1030,
+          "tag": "plain",
+          "prompt": "A realistic photo of exactly seven chairs around a round table, soft daylight, every chair clearly visible.",
+          "case": {
+            "language": "de",
+            "entity": "Stühle",
+            "numerals": "digits",
+            "claim_kinds": [
+              "relative"
+            ],
+            "claims": [
+              "füge 2 Stühle hinzu",
+              "füge 3 Stühle hinzu",
+              "füge 4 Stühle hinzu"
+            ]
+          }
+        },
+        {
+          "image_id": "chairs-03",
+          "planned_count": 2,
+          "seed": 1031,
+          "tag": "distractor",
+          "prompt": "A realistic photo of exactly two chairs around a round table, soft daylight, every chair clearly visible. Unrelated objects (a vase, a lamp, a plant) are also in the scene.",
+          "case": {
+            "language": "fr",
+            "entity": "chaises",
+            "numerals": "digits",
+            "claim_kinds": [
+              "total",
+              "relative"
+            ],
+            "claims": [
+              "1 chaises",
+              "2 chaises",
+              "3 chaises",
+              "supprime 6 chaises",
+              "supprime 5 chaises",
+              "supprime 4 chaises"
+            ]
+          }
+        },
+        {
+          "image_id": "chairs-04",
+          "planned_count": 5,
+          "seed": 1032,
+          "tag": "occlusion",
+          "prompt": "A realistic photo of exactly five chairs around a round table, soft daylight, every chair clearly visible. One chair is partly hidden behind another.",
+          "case": {
+            "language": "es",
+            "entity": "sillas",
+            "numerals": "digits",
+            "claim_kinds": [
+              "total"
+            ],
+            "claims": [
+              "4 sillas",
+              "5 sillas",
+              "6 sillas"
+            ]
+          }
+        },
+        {
+          "image_id": "chairs-05",
+          "planned_count": 1,
+          "seed": 1033,
+          "tag": "plain",
+          "prompt": "A realistic photo of exactly one chair around a round table, soft daylight, every chair clearly visible.",
+          "case": {
+            "language": "ja",
+            "entity": "椅子",
+            "numerals": "digits",
+            "claim_kinds": [
+              "relative"
+            ],
+            "claims": [
+              "椅子を4つ削除してください",
+              "椅子を3つ削除してください"
+            ]
+          }
+        },
+        {
+          "image_id": "chairs-06",
+          "planned_count": 8,
+          "seed": 1034,
+          "tag": "distractor",
+          "prompt": "A realistic photo of exactly eight chairs around a round table, soft daylight, every chair clearly visible. Unrelated objects (a vase, a lamp, a plant) are also in the scene.",
+          "case": {
+            "language": "en",
+            "entity": "chairs",
+            "numerals": "digits",
+            "singular": "chair",
+            "claim_kinds": [
+              "relative"
+            ],
+            "claims": [
+              "add 6 more chairs",
+              "add 7 more chairs",
+              "add 8 more chairs"
+            ]
+          }
+        },
+        {
+          "image_id": "chairs-07",
+          "planned_count": 6,
+          "seed": 1035,
+          "tag": "occlusion",
+          "prompt": "A realistic photo of exactly six chairs around a round table, soft daylight, every chair clearly visible. One chair is partly hidden behind another.",
+          "case": {
+            "language": "vi",
+            "entity": "ghế",
+            "numerals": "digits",
+            "claim_kinds": [
+              "relative"
+            ],
+            "claims": [
+              "loại bỏ 3 ghế",
+              "loại bỏ 2 ghế",
+              "loại bỏ 1 ghế"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "cycle_id": "cycle-06-candles",
+      "entity_kind": "candles",
+      "images": [
+        {
+          "image_id": "candles-01",
+          "planned_count": 2,
+          "seed": 1036,
+          "tag": "shelf",
+          "prompt": "A realistic photo of exactly two candles on a shelf, soft daylight, every candle clearly visible.",
+          "case": {
+            "language": "de",
+            "entity": "Kerzen",
+            "numerals": "digits",
+            "claim_kinds": [
+              "total",
+              "relative"
+            ],
+            "claims": [
+              "1 Kerzen",
+              "2 Kerzen",
+              "3 Kerzen",
+              "entferne 4 Kerzen",
+              "entferne 3 Kerzen",
+              "entferne 2 Kerzen"
+            ]
+          }
+        },
+        {
+          "image_id": "candles-02",
+          "planned_count": 6,
+          "seed": 1037,
+          "tag": "distractor",
+          "prompt": "A realistic photo of exactly six candles on a shelf, soft daylight, every candle clearly visible. Unrelated objects (a vase, a lamp, a plant) are also in the scene.",
+          "case": {
+            "language": "fr",
+            "entity": "bougies",
+            "numerals": "digits",
+            "claim_kinds": [
+              "total"
+            ],
+            "claims": [
+              "5 bougies",
+              "6 bougies",
+              "7 bougies"
+            ]
+          }
+        },
+        {
+          "image_id": "candles-03",
+          "planned_count": 0,
+          "seed": 1038,
+          "tag": "plain",
+          "prompt": "A realistic photo of an empty shelf with no candles on it, soft daylight, no candles anywhere in the frame.",
+          "case": {
+            "language": "es",
+            "entity": "velas",
+            "numerals": "digits",
+            "claim_kinds": [
+              "relative"
+            ],
+            "claims": [
+              "quita 5 velas"
+            ]
+          }
+        },
+        {
+          "image_id": "candles-04",
+          "planned_count": 4,
+          "seed": 1039,
+          "tag": "plain",
+          "prompt": "A realistic photo of exactly four candles on a shelf, soft daylight, every candle clearly visible.",
+          "case": {
+            "language": "en",
+            "entity": "candles",
+            "numerals": "words",
+            "singular": "candle",
+            "claim_kinds": [
+              "total"
+            ],
+            "claims": [
+              "three candles",
+              "four candles",
+              "five candles"
+            ]
+          }
+        },
+        {
+          "image_id": "candles-05",
+          "planned_count": 7,
+          "seed": 1040,
+          "tag": "distractor",
+          "prompt": "A realistic photo of exactly seven candles on a shelf, soft daylight, every candle clearly visible. Unrelated objects (a vase, a lamp, a plant) are also in the scene.",
+          "case": {
+            "language": "vi",
+            "entity": "nến",
+            "numerals": "digits",
+            "claim_kinds": [
+              "relative"
+            ],
+            "claims": [
+              "thêm 2 nến nữa",
+              "thêm 3 nến nữa",
+              "thêm 4 nến nữa"
+            ]
+          }
+        },
+        {
+          "image_id": "candles-06",
+          "planned_count": 1,
+          "seed": 1041,
+          "tag": "occlusion",
+          "prompt": "A realistic photo of exactly one candle on a shelf, soft daylight, every candle clearly visible. One candle is partly hidden behind another.",
+          "case": {
+            "language": "de",
+            "entity": "Kerzen",
+            "numerals": "digits",
+            "claim_kinds": [
+              "total",
+              "relative"
+            ],
+            "claims": [
+              "1 Kerzen",
+              "2 Kerzen",
+              "entferne 6 Kerzen",
+              "entferne 5 Kerzen"
+            ]
+          }
+        },
+        {
+          "image_id": "candles-07",
+          "planned_count": 5,
+          "seed": 1042,
+          "tag": "plain",
+          "prompt": "A realistic photo of exactly five candles on a shelf, soft daylight, every candle clearly visible.",
+          "case": {
+            "language": "fr",
+            "entity": "bougies",
+            "numerals": "digits",
+            "claim_kinds": [
+              "total"
+            ],
+            "claims": [
+              "4 bougies",
+              "5 bougies",
+              "6 bougies"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "cycle_id": "cycle-07-eggs",
+      "entity_kind": "eggs",
+      "images": [
+        {
+          "image_id": "eggs-01",
+          "planned_count": 6,
+          "seed": 1043,
+          "tag": "carton",
+          "prompt": "A realistic photo of exactly six eggs in an open carton, soft daylight, every egg clearly visible.",
+          "case": {
+            "language": "es",
+            "entity": "huevos",
+            "numerals": "digits",
+            "claim_kinds": [
+              "relative"
+            ],
+            "claims": [
+              "añade 3 huevos más",
+              "añade 4 huevos más",
+              "añade 5 huevos más"
+            ]
+          }
+        },
+        {
+          "image_id": "eggs-02",
+          "planned_count": 3,
+          "seed": 1044,
+          "tag": "occlusion",
+          "prompt": "A realistic photo of exactly three eggs in an open carton, soft daylight, every egg clearly visible. One egg is partly hidden behind another.",
+          "case": {
+            "language": "ja",
+            "entity": "卵",
+            "numerals": "digits",
+            "claim_kinds": [
+              "relative"
+            ],
+            "claims": [
+              "卵を4つ削除してください",
+              "卵を3つ削除してください",
+              "卵を2つ削除してください"
+            ]
+          }
+        },
+        {
+          "image_id": "eggs-03",
+          "planned_count": 7,
+          "seed": 1045,
+          "tag": "plain",
+          "prompt": "A realistic photo of exactly seven eggs in an open carton, soft daylight, every egg clearly visible.",
+          "case": {
+            "language": "en",
+            "entity": "eggs",
+            "numerals": "words",
+            "singular": "egg",
+            "claim_kinds": [
+              "total",
+              "relative"
+            ],
+            "claims": [
+              "six eggs",
+              "seven eggs",
+              "eight eggs",
+              "add three more eggs",
+              "add four more eggs",
+              "add five more eggs"
+            ]
+          }
+        },
+        {
+          "image_id": "eggs-04",
+          "planned_count": 0,
+          "seed": 1046,
+          "tag": "plain",
+          "prompt": "A realistic photo of an open egg carton with no eggs in it, soft daylight, no eggs anywhere in the frame.",
+          "case": {
+            "language": "vi",
+            "entity": "trứng",
+            "numerals": "digits",
+            "claim_kinds": [
+              "relative"
+            ],
+            "claims": [
+              "loại bỏ 6 trứng"
+            ]
+          }
+        },
+        {
+          "image_id": "eggs-05",
+          "planned_count": 4,
+          "seed": 1047,
+          "tag": "occlusion",
+          "prompt": "A realistic photo of exactly four eggs in an open carton, soft daylight, every egg clearly visible. One egg is partly hidden behind another.",
+          "case": {
+            "language": "de",
+            "entity": "Eier",
+            "numerals": "digits",
+            "claim_kinds": [
+              "total"
+            ],
+            "claims": [
+              "3 Eier",
+              "4 Eier",
+              "5 Eier"
+            ]
+          }
+        },
+        {
+          "image_id": "eggs-06",
+          "planned_count": 2,
+          "seed": 1048,
+          "tag": "plain",
+          "prompt": "A realistic photo of exactly two eggs in an open carton, soft daylight, every egg clearly visible.",
+          "case": {
+            "language": "fr",
+            "entity": "oeufs",
+            "numerals": "digits",
+            "claim_kinds": [
+              "total"
+            ],
+            "claims": [
+              "1 oeufs",
+              "2 oeufs",
+              "3 oeufs"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "cycle_id": "cycle-08-people",
+      "entity_kind": "people",
+      "images": [
+        {
+          "image_id": "people-01",
+          "planned_count": 1,
+          "seed": 1049,
+          "tag": "distractor",
+          "prompt": "A realistic photo of exactly one person standing in front of a plain light-coloured wall, soft daylight, every person clearly visible; behind them is only the empty plain wall. Unrelated objects (a vase, a lamp, a plant) are also in the scene.",
+          "case": {
+            "language": "es",
+            "entity": "personas",
+            "numerals": "digits",
+            "claim_kinds": [
+              "relative"
+            ],
+            "claims": [
+              "quita 5 personas",
+              "quita 4 personas"
+            ]
+          }
+        },
+        {
+          "image_id": "people-02",
+          "planned_count": 5,
+          "seed": 1050,
+          "tag": "occlusion",
+          "prompt": "A realistic photo of exactly five people standing in front of a plain light-coloured wall, soft daylight, every person clearly visible; behind them is only the empty plain wall. One person is partly hidden behind another.",
+          "case": {
+            "language": "ja",
+            "entity": "人",
+            "numerals": "digits",
+            "claim_kinds": [
+              "relative"
+            ],
+            "claims": [
+              "人を3つ追加",
+              "人を4つ追加",
+              "人を5つ追加"
+            ]
+          }
+        },
+        {
+          "image_id": "people-03",
+          "planned_count": 2,
+          "seed": 1051,
+          "tag": "plain",
+          "prompt": "A realistic photo of exactly two people standing in front of a plain light-coloured wall, soft daylight, every person clearly visible; behind them is only the empty plain wall.",
+          "case": {
+            "language": "en",
+            "entity": "people",
+            "numerals": "words",
+            "singular": "person",
+            "claim_kinds": [
+              "total",
+              "relative"
+            ],
+            "claims": [
+              "one person",
+              "two people",
+              "three people",
+              "remove four people",
+              "remove three people",
+              "remove two people"
+            ]
+          }
+        },
+        {
+          "image_id": "people-04",
+          "planned_count": 8,
+          "seed": 1052,
+          "tag": "distractor",
+          "prompt": "A realistic photo of exactly eight people standing in front of a plain light-coloured wall, soft daylight, every person clearly visible; behind them is only the empty plain wall. Unrelated objects (a vase, a lamp, a plant) are also in the scene.",
+          "case": {
+            "language": "vi",
+            "entity": "người",
+            "numerals": "digits",
+            "claim_kinds": [
+              "relative"
+            ],
+            "claims": [
+              "thêm 5 người nữa",
+              "thêm 6 người nữa",
+              "thêm 7 người nữa"
+            ]
+          }
+        },
+        {
+          "image_id": "people-05",
+          "planned_count": 3,
+          "seed": 1053,
+          "tag": "occlusion",
+          "prompt": "A realistic photo of exactly three people standing in front of a plain light-coloured wall, soft daylight, every person clearly visible; behind them is only the empty plain wall. One person is partly hidden behind another.",
+          "case": {
+            "language": "de",
+            "entity": "Personen",
+            "numerals": "digits",
+            "claim_kinds": [
+              "total"
+            ],
+            "claims": [
+              "2 Personen",
+              "3 Personen",
+              "4 Personen"
+            ]
+          }
+        },
+        {
+          "image_id": "people-06",
+          "planned_count": 6,
+          "seed": 1054,
+          "tag": "plain",
+          "prompt": "A realistic photo of exactly six people standing in front of a plain light-coloured wall, soft daylight, every person clearly visible; behind them is only the empty plain wall.",
+          "case": {
+            "language": "fr",
+            "entity": "personnes",
+            "numerals": "digits",
+            "claim_kinds": [
+              "relative"
+            ],
+            "claims": [
+              "ajoute 2 personnes",
+              "ajoute 3 personnes",
+              "ajoute 4 personnes"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "cycle_id": "cycle-09-cars",
+      "entity_kind": "cars",
+      "images": [
+        {
+          "image_id": "cars-01",
+          "planned_count": 4,
+          "seed": 1055,
+          "tag": "distractor",
+          "prompt": "A realistic photo of exactly four cars parked along a street, soft daylight, every car clearly visible. Unrelated objects (a vase, a lamp, a plant) are also in the scene.",
+          "case": {
+            "language": "es",
+            "entity": "coches",
+            "numerals": "digits",
+            "claim_kinds": [
+              "total",
+              "relative"
+            ],
+            "claims": [
+              "3 coches",
+              "4 coches",
+              "5 coches",
+              "añade 1 coches más",
+              "añade 2 coches más"
+            ]
+          }
+        },
+        {
+          "image_id": "cars-02",
+          "planned_count": 7,
+          "seed": 1056,
+          "tag": "occlusion",
+          "prompt": "A realistic photo of exactly seven cars parked along a street, soft daylight, every car clearly visible. One car is partly hidden behind another.",
+          "case": {
+            "language": "ja",
+            "entity": "車",
+            "numerals": "digits",
+            "claim_kinds": [
+              "relative"
+            ],
+            "claims": [
+              "車を2つ追加",
+              "車を3つ追加",
+              "車を4つ追加"
+            ]
+          }
+        },
+        {
+          "image_id": "cars-03",
+          "planned_count": 4,
+          "seed": 1057,
+          "tag": "plain",
+          "prompt": "A realistic photo of exactly four cars parked in a row in front of a plain light-coloured wall, soft daylight, every car clearly visible; behind them is only the empty plain wall.",
+          "case": {
+            "language": "en",
+            "entity": "cars",
+            "numerals": "words",
+            "singular": "car",
+            "claim_kinds": [
+              "total"
+            ],
+            "claims": [
+              "three cars",
+              "four cars",
+              "five cars"
+            ]
+          }
+        },
+        {
+          "image_id": "cars-04",
+          "planned_count": 5,
+          "seed": 1058,
+          "tag": "distractor",
+          "prompt": "A realistic photo of exactly five cars parked along a street, soft daylight, every car clearly visible. Unrelated objects (a vase, a lamp, a plant) are also in the scene.",
+          "case": {
+            "language": "vi",
+            "entity": "xe",
+            "numerals": "digits",
+            "claim_kinds": [
+              "relative"
+            ],
+            "claims": [
+              "thêm 1 xe nữa",
+              "thêm 2 xe nữa"
+            ]
+          }
+        },
+        {
+          "image_id": "cars-05",
+          "planned_count": 8,
+          "seed": 1059,
+          "tag": "occlusion",
+          "prompt": "A realistic photo of exactly eight cars parked along a street, soft daylight, every car clearly visible. One car is partly hidden behind another.",
+          "case": {
+            "language": "de",
+            "entity": "Autos",
+            "numerals": "digits",
+            "claim_kinds": [
+              "total",
+              "relative"
+            ],
+            "claims": [
+              "7 Autos",
+              "8 Autos",
+              "9 Autos",
+              "füge 2 Autos hinzu",
+              "füge 3 Autos hinzu",
+              "füge 4 Autos hinzu"
+            ]
+          }
+        },
+        {
+          "image_id": "cars-06",
+          "planned_count": 3,
+          "seed": 1060,
+          "tag": "plain",
+          "prompt": "A realistic photo of exactly three cars parked along a street, soft daylight, every car clearly visible.",
+          "case": {
+            "language": "fr",
+            "entity": "voitures",
+            "numerals": "digits",
+            "claim_kinds": [
+              "total"
+            ],
+            "claims": [
+              "2 voitures",
+              "3 voitures",
+              "4 voitures"
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "edit_sources": [
+    {
+      "case_id": "edit-rel-001",
+      "language": "en",
+      "scene": "3 cups on a wooden table",
+      "edit_prompt": "Add two more cups to the table.",
+      "start_count": 3,
+      "prompt": "A realistic photo of exactly three cups on a wooden table, soft daylight, every cup clearly visible.",
+      "seed": 5000,
+      "reuse": {
+        "entity_kind": "cups",
+        "tag": "wooden-table"
+      }
+    },
+    {
+      "case_id": "edit-rel-002",
+      "language": "en",
+      "scene": "4 apples in a bowl",
+      "edit_prompt": "Remove one of the apples from the bowl.",
+      "start_count": 4,
+      "prompt": "A realistic photo of exactly four apples in a ceramic bowl, soft daylight, every apple clearly visible.",
+      "seed": 5001,
+      "reuse": {
+        "entity_kind": "apples",
+        "tag": "bowl"
+      }
+    },
+    {
+      "case_id": "edit-rel-003",
+      "language": "en",
+      "scene": "2 candles on a shelf",
+      "edit_prompt": "Add one more candle to the shelf.",
+      "start_count": 2,
+      "prompt": "A realistic photo of exactly two candles on a shelf, soft daylight, every candle clearly visible.",
+      "seed": 5002,
+      "reuse": {
+        "entity_kind": "candles",
+        "tag": "shelf"
+      }
+    },
+    {
+      "case_id": "edit-rel-004",
+      "language": "en",
+      "scene": "5 books stacked on a desk",
+      "edit_prompt": "Remove two of the books.",
+      "start_count": 5,
+      "prompt": "A realistic photo of exactly five books stacked on a desk, soft daylight, every book clearly visible.",
+      "seed": 5003,
+      "reuse": {
+        "entity_kind": "books",
+        "tag": "desk-stack"
+      }
+    },
+    {
+      "case_id": "edit-rel-005",
+      "language": "en",
+      "scene": "3 birds on a wire",
+      "edit_prompt": "Add two more birds on the wire.",
+      "start_count": 3,
+      "prompt": "A realistic photo of exactly three birds perched on a power line, soft daylight, every bird clearly visible.",
+      "seed": 5004,
+      "reuse": {
+        "entity_kind": "birds",
+        "tag": "wire"
+      }
+    },
+    {
+      "case_id": "edit-rel-006",
+      "language": "en",
+      "scene": "4 chairs around a table",
+      "edit_prompt": "Remove one of the chairs.",
+      "start_count": 4,
+      "prompt": "A realistic photo of exactly four chairs around a round table, soft daylight, every chair clearly visible.",
+      "seed": 5005,
+      "reuse": {
+        "entity_kind": "chairs",
+        "tag": "round-table"
+      }
+    },
+    {
+      "case_id": "edit-rel-007",
+      "language": "en",
+      "scene": "2 dogs on a lawn",
+      "edit_prompt": "Add one more dog on the lawn.",
+      "start_count": 2,
+      "prompt": "A realistic photo of exactly two dogs on a green lawn, soft daylight, both dogs clearly visible.",
+      "seed": 5006,
+      "reuse": null
+    },
+    {
+      "case_id": "edit-rel-008",
+      "language": "en",
+      "scene": "6 eggs in a carton",
+      "edit_prompt": "Remove two of the eggs from the carton.",
+      "start_count": 6,
+      "prompt": "A realistic photo of exactly six eggs in an open carton, soft daylight, every egg clearly visible.",
+      "seed": 5007,
+      "reuse": {
+        "entity_kind": "eggs",
+        "tag": "carton"
+      }
+    },
+    {
+      "case_id": "edit-rel-009",
+      "language": "vi",
+      "scene": "3 cups on a table",
+      "edit_prompt": "Thêm hai cái cốc nữa lên bàn.",
+      "start_count": 3,
+      "prompt": "A realistic photo of exactly three cups on a wooden table, soft daylight, every cup clearly visible.",
+      "seed": 5008,
+      "reuse": {
+        "entity_kind": "cups",
+        "tag": "wooden-table"
+      }
+    },
+    {
+      "case_id": "edit-rel-010",
+      "language": "en",
+      "scene": "4 apples in a bowl, plus a red cup that must stay",
+      "edit_prompt": "Remove one of the apples but keep the red cup.",
+      "start_count": 4,
+      "prompt": "A realistic photo of exactly four apples in a ceramic bowl with a red cup standing beside the bowl, soft daylight.",
+      "seed": 5009,
+      "reuse": {
+        "entity_kind": "apples",
+        "tag": "bowl-red-cup"
+      }
+    },
+    {
+      "case_id": "edit-batch-011",
+      "language": "en",
+      "scene": "park scene: a man on a bench, a trash can, clear sky",
+      "edit_prompt": "Add a red hat to the man, make the sky a sunset orange, remove the trash can, add a dog next to the bench, paint the bench blue, and add two birds in the sky.",
+      "start_count": null,
+      "prompt": "A realistic photo of a park: one man sitting on a wooden bench, a trash can beside the bench, a clear blue sky, no dogs and no birds.",
+      "seed": 5010,
+      "reuse": null
+    }
+  ]
+}

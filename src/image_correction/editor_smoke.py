@@ -63,6 +63,7 @@ from .local_editor import (
     SdxlRawInferenceItem,
 )
 from .paths import ProjectPathError, ProjectPaths, resolve_project_path
+from .process_origin import child_origin_refusal
 from .qwen_smoke import _gpu_memory_snapshot, _process_rss_bytes
 from .resource_envelope import ResourceInventoryProbe
 from .runtime_pins import RuntimePinError, verify_pinned_diffusers
@@ -1499,6 +1500,8 @@ def main() -> int:
         or arguments.launch is None
     ):
         return 2
+    if (refused := child_origin_refusal()) is not None:
+        return refused
     return _run_child(arguments.launch, arguments.parent_pid)
 
 

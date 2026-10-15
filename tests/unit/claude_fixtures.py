@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import io
 import shutil
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -14,12 +16,62 @@ from PIL import Image
 
 from image_correction.claude_call_ledger import ClaudeCallLedger
 from image_correction.claude_client import ClaudeImage, ClaudeStageClient, ClaudeStageRequest
-from image_correction.claude_settings import ClaudeSettings
+from image_correction.claude_settings import ClaudeEscalationBudget, ClaudeSettings, ClaudeUsdBudget
+from image_correction.claude_usd_budget import ClaudeUsdCall
 from image_correction.paths import ProjectPaths
 from image_correction.secrets import LoadedSecret
 
 ROOT = Path(__file__).resolve().parents[2]
 DUMMY_KEY = "test-owned-dummy-credential-claude"
+
+
+# Test-only: a call whose bound is far below any test credit, so the USD guard stays out of the way.
+USD_CALL = ClaudeUsdCall("claude-haiku-5-5", 1_000, 4_096, False)
+# The tests' injected clock (Clock in test_claude_escalation) lives in this month.
+FIXED_CLOCK_MONTH = "2033-05"
+TEST_CREDIT_USD = 1_000_000.0
+
+
+def unrestricted_usd(raw: dict[str, Any]) -> dict[str, Any]:
+    """The profile's USD block with a UTC calendar, pacing off and a huge credit for the months
+    the tests run in (the fixed clock, this month and the next), so only the call caps bind."""
+
+    now = datetime.now(UTC)
+    following = datetime(now.year + now.month // 12, now.month % 12 + 1, 1, tzinfo=UTC)
+    months = {FIXED_CLOCK_MONTH, f"{now.year:04d}-{now.month:02d}", following.strftime("%Y-%m")}
+    block = dict(raw)
+    block.update(
+        time_zone="UTC",
+        pacing="off",
+        monthly_credit_usd=dict.fromkeys(sorted(months), TEST_CREDIT_USD),
+    )
+    return block
+
+
+def escalation_budget(**caps: Any) -> ClaudeEscalationBudget:
+    """The profile's escalation budget with the given call caps and an unrestricted USD guard."""
+
+    raw = dict(profile()["escalation"]["budget"])
+    raw.update(caps)
+    return ClaudeEscalationBudget.model_validate(raw)
+
+
+def evaluation_usd_budget() -> ClaudeUsdBudget:
+    """The profile's unrestricted USD guard, for tests that only need an evaluation reserve."""
+
+    return settings().escalation.budget.usd
+
+
+def reserve_evaluation(store: ClaudeCallLedger, call_id: str, role: str = "planner") -> Any:
+    """One priced evaluation reservation (there is no unpriced one) under the profile's guard."""
+
+    return store.reserve(
+        call_id,
+        hashlib.sha256(call_id.encode()).hexdigest(),
+        role,  # type: ignore[arg-type]
+        evaluation_usd_budget(),
+        USD_CALL,
+    )
 
 
 def profile() -> dict[str, Any]:
@@ -29,6 +81,8 @@ def profile() -> dict[str, Any]:
     value["enabled"] = True
     for role in ("planner_primary", "audit", "verification"):
         value["roles"][role]["enabled"] = True
+    budget = value["escalation"]["budget"]
+    budget["usd"] = unrestricted_usd(budget["usd"])
     return value
 
 
@@ -36,6 +90,28 @@ def settings(**updates: Any) -> ClaudeSettings:
     value = profile()
     value.update(updates)
     return ClaudeSettings.model_validate(value)
+
+
+def with_price_row(raw: dict[str, Any], model_id: str) -> dict[str, Any]:
+    """``raw`` with ``model_id`` approved and a test-only price row for it: a copy of the
+    profile's Haiku row, not a published price. Every Claude call stays priced (decision 301b)
+    and every model approved (decision 316(3)); this only lets another model reach the
+    refusal its test is about."""
+
+    prices = raw["escalation"]["budget"]["usd"]["prices_usd_per_mtok"]
+    prices.setdefault(model_id, copy.deepcopy(prices["claude-haiku-5-5"]))
+    approved = list(raw["approved_model_ids"])
+    if model_id not in approved:
+        raw["approved_model_ids"] = [*approved, model_id]
+    return raw
+
+
+def priced_settings(**updates: Any) -> ClaudeSettings:
+    """``settings`` whose configured model is approved and has a (test-only) price row."""
+
+    value = profile()
+    value.update(updates)
+    return ClaudeSettings.model_validate(with_price_row(value, value["model_id"]))
 
 
 def paths(root: Path) -> ProjectPaths:

@@ -1,0 +1,1961 @@
+"""R3-E2E generation driver: run a configured prompt list through the real generation service.
+
+The driver has two modes. In-process mode (the default) starts the generation pipeline service
+in this process from a validated runtime profile (``--config``). HTTP mode (``--service-client``
+names a validated client configuration under ``configs/``) drives a running ``correction-serve``
+through its generation-jobs routes and loads no model stack; a profile that asks for
+``correction.mode: after_generation`` is refused in-process (``correction_requires_http_mode``),
+because only the service process hosts the correction application, and HTTP mode never falls back
+to in-process. For each case of a plan file (``--plan``) the driver submits once and in order,
+waits for the job to reach a terminal state under bounded deadlines, and writes one evidence
+folder per case under ``runs/``. It is the evaluation harness for the final 8 GB batch.
+
+An edit plan (``r3-e2e-edit-plan/1``, decision 305) runs the same loop over the correction
+flow: each case is an edit prompt on a source image (a project path checked against its
+digest), submitted once to this host's correction service, started in this process through its
+own app lifespan (``image_correction.edit_e2e_service``). It needs a correction profile with
+automatic review, never permits a cloud edit, and writes the same evidence files, so
+``method_comparison`` compares edit runs exactly as generation runs.
+
+Rules the driver keeps:
+
+* This script never repeats a submission: each case gets one idempotency key and one submit
+  call. In HTTP mode the client may re-send that same call, with the same key, after a transport
+  error or a 429/502/503/504 (the service deduplicates by key, so no paid call repeats).
+* A step whose outcome cannot be proven stops the run: an unknown submit outcome (timeout,
+  transport error, 5xx, an unparseable reply), a job that will not answer or cancel, a record
+  the service omitted or that cannot be read (the paid-call count is then unknowable). Only a
+  refusal the service proved (a 4xx with its own error code) lets the next case start.
+* The hosted-image budget counts successful Gemini image calls across the whole run (failed
+  calls are not counted). A case that may call the cloud is skipped when the remaining budget
+  cannot cover its worst case (``n`` images), and the run stops if a job overspends.
+* The pipeline's verdict (``completed``, ``completed_unverified``, ...) is recorded as it is.
+  Whether an image is good enough is judged by the user on the registered R3-E2E criteria; no
+  file written here says that a result is quality-accepted.
+* The service, its managed model servers and the requirement runtime are closed on every
+  exit path (success, refusal, deadline, interrupt).
+
+Exit codes: 0 every case ended ``completed``; 1 the run finished but some case did not end
+``completed`` or was skipped; 2 a refused or failed setup (a JSON line names the reason);
+3 an unexpected runtime error (one JSON line ``{"status": "error", "error_class": ...}``; a
+run folder that already exists keeps a ``run-summary.json`` marked ``incomplete``). Exit 1 is
+never an error: it is a finished run whose cases the user reads.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import hashlib
+import json
+import math
+import os
+import platform
+import re
+import subprocess
+import sys
+import time
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, ClassVar, Final, Protocol, TypedDict, runtime_checkable
+
+from pydantic import TypeAdapter, ValidationError
+
+from image_correction.config import (
+    ConfigurationError,
+    ResolvedRuntimeSettings,
+    load_runtime_settings,
+)
+from image_correction.contracts import CorrectionPolicy, RegistryId
+from image_correction.edit_e2e_service import (
+    EditJob,
+    EditOutputs,
+    EditRefusedError,
+    EditRequestSettings,
+    EditServiceError,
+    EditSubmission,
+)
+from image_correction.generation_http_client import (
+    GenerationHttpClientError,
+    GenerationHttpClientSettings,
+    GenerationRefusedError,
+    HttpGenerationService,
+    RemoteGenerationJob,
+    load_generation_http_client_settings,
+    loopback_endpoint,
+)
+from image_correction.generation_jobs import GenerationJob
+from image_correction.generation_pipeline import (
+    GenerationPipelineError,
+    GenerationSubmission,
+    StageFailureError,
+)
+from image_correction.gpu_preflight import RunBinding, add_preflight_argument, enforce_preflight
+from image_correction.method_comparison import method_labels
+from image_correction.outbound_tls import OutboundTlsError
+from image_correction.paths import ProjectPathError, ProjectPaths
+from image_correction.planner_attribution import summarize_attributions
+
+PLAN_SCHEMA: Final = "r3-e2e-generation-plan/1"
+# Decision 305 F4: the edit flow (an edit prompt on a source image per case), same evidence.
+EDIT_PLAN_SCHEMA: Final = "r3-e2e-edit-plan/1"
+# Single local operator, as in ``generation-run``: the job store scopes by actor.
+ACTOR_ID: Final = "r3-e2e-driver"
+# Protocol-bound parser limits: a plan, a prompt or a case count outside these is not a plan.
+MAX_PLAN_BYTES: Final = 1_048_576
+MAX_CASES: Final = 100
+MAX_PROMPT_CHARACTERS: Final = 65_536
+MAX_IMAGES_PER_CASE: Final = 16
+MAX_SEED: Final = 2_147_483_647
+MAX_DEADLINE_SECONDS: Final = 7 * 86_400
+MAX_BUDGET: Final = 1_000
+# Protocol-bound: the job store's identifier limit (``generation_jobs._IDENTIFIER``).
+MAX_IDEMPOTENCY_KEY_CHARACTERS: Final = 128
+_CASE_ID: Final = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+_RUN_ID: Final = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+_PLAN_KEYS: Final = frozenset(
+    {
+        "schema",
+        "registered_set",
+        "output_root",
+        "job_deadline_seconds",
+        "run_deadline_seconds",
+        "cancel_grace_seconds",
+        "poll_interval_seconds",
+        "inter_job_cooldown_seconds",
+        "gemini_success_budget",
+        "cases",
+    }
+)
+_CASE_KEYS: Final = frozenset({"case_id", "prompt", "n", "generator_id", "seed", "allow_cloud"})
+# An edit plan has no hosted-image budget (it never permits a cloud edit) and states the
+# request fields every case sends.
+_EDIT_PLAN_KEYS: Final = (_PLAN_KEYS - {"gemini_success_budget"}) | {
+    "provider_profile_id",
+    "policy",
+}
+_EDIT_CASE_KEYS: Final = frozenset({"case_id", "prompt", "source_image", "source_sha256"})
+# Every request permission of ``CorrectionPolicy``, stated in full (so none falls back to a
+# deployment default); its three safety invariants are always false and never plan input.
+_EDIT_POLICY_KEYS: Final = frozenset(
+    {
+        "allow_cloud",
+        "allow_pose_change",
+        "allow_layout_change",
+        "allow_global_edit",
+        "placement_approval",
+        "preservation_mode",
+        "require_same_size",
+        "max_edit_rounds",
+        "max_reference_images",
+        "max_extra_vlm_calls",
+    }
+)
+# Protocol-bound: ``CorrectionJobSubmissionEnvelope.source_byte_count`` and the contract's
+# ``output_dir`` length bound a source image and its path.
+MAX_SOURCE_BYTES: Final = 134_217_728
+MAX_SOURCE_PATH_CHARACTERS: Final = 4_096
+_SHA256: Final = re.compile(r"^[0-9a-f]{64}$")
+_REGISTRY_ID: Final = TypeAdapter(RegistryId)
+_MEDIA_EXTENSIONS: Final = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp"}
+_TIMING_FIELDS: Final = (
+    "vlm_load_seconds",
+    "gpu_lease_wait_seconds",
+    "rewrite_call_seconds",
+    "local_total_seconds",
+)
+_GPU_PROBE_TIMEOUT_SECONDS: Final = 15.0
+
+
+class E2EError(RuntimeError):
+    """A setup or input refusal of the driver, with a fixed ``code``."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+@dataclass(frozen=True, slots=True)
+class CaseSpec:
+    case_id: str
+    prompt: str
+    n: int | None
+    generator_id: str | None
+    seed: int | None
+    allow_cloud: bool | None
+
+
+@dataclass(frozen=True, slots=True)
+class EditCaseSpec:
+    """One edit case: the prompt edits the source image (a project path and its digest)."""
+
+    case_id: str
+    prompt: str
+    source_image: str
+    source_sha256: str
+    # The generation fields the run loop reads: an edit case never calls a hosted generator.
+    n: ClassVar[None] = None
+    allow_cloud: ClassVar[bool] = False
+
+
+@dataclass(frozen=True, slots=True)
+class RunPlan:
+    registered_set: str
+    output_root: str
+    job_deadline_seconds: float
+    run_deadline_seconds: float
+    cancel_grace_seconds: float
+    poll_interval_seconds: float
+    inter_job_cooldown_seconds: float
+    gemini_success_budget: int
+    cases: tuple[CaseSpec | EditCaseSpec, ...]
+    # Set exactly for an edit plan (whose cases are all ``EditCaseSpec``).
+    edit: EditRequestSettings | None = None
+
+
+# The in-process store row, or the job as the HTTP service reports it (no actor id).
+type AnyJob = GenerationJob | RemoteGenerationJob
+
+
+class _JobLike(Protocol):
+    @property
+    def job_id(self) -> str: ...
+
+    @property
+    def terminal(self) -> bool: ...
+
+
+class _Poller[J: _JobLike](Protocol):
+    """The polling slice both service kinds share."""
+
+    async def get(self, actor_id: str, job_id: str) -> J: ...
+
+    async def cancel(self, actor_id: str, job_id: str) -> J: ...
+
+
+class GenerationServiceLike(Protocol):
+    """The slice of ``GenerationPipelineService`` the driver calls (doubles implement it)."""
+
+    async def submit(
+        self, *, actor_id: str, idempotency_key: str, submission: GenerationSubmission
+    ) -> tuple[AnyJob, bool]: ...
+
+    async def get(self, actor_id: str, job_id: str) -> AnyJob: ...
+
+    async def cancel(self, actor_id: str, job_id: str) -> AnyJob: ...
+
+    async def candidate_bytes(
+        self, actor_id: str, job_id: str, index: int
+    ) -> tuple[bytes, str]: ...
+
+
+@runtime_checkable
+class DeliverableService(GenerationServiceLike, Protocol):
+    """A service that also serves the job's deliverable (the corrected image when the
+    correction is the pass): the HTTP adapter. HTTP mode downloads and digest-checks it."""
+
+    async def deliverable_bytes(self, actor_id: str, job_id: str) -> tuple[bytes, str]: ...
+
+
+@runtime_checkable
+class EditServiceLike(Protocol):
+    """The slice of ``CorrectionEditService`` an edit plan calls (doubles implement it)."""
+
+    async def submit_edit(self, *, actor_id: str, submission: EditSubmission) -> EditJob: ...
+
+    async def get(self, actor_id: str, job_id: str) -> EditJob: ...
+
+    async def cancel(self, actor_id: str, job_id: str) -> EditJob: ...
+
+    async def outputs(self, actor_id: str, job_id: str) -> EditOutputs: ...
+
+
+class CallCounter(Protocol):
+    """Read-only Claude call counts: the whole ledger and one job's escalation calls."""
+
+    def snapshot(self) -> Mapping[str, int]: ...
+
+    def job(self, job_id: str) -> Mapping[str, int]: ...
+
+
+Clock = Callable[[], float]
+Sleep = Callable[[float], Awaitable[None]]
+Now = Callable[[], datetime]
+
+
+# --- plan ------------------------------------------------------------------------------
+
+
+def _reject_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise E2EError("plan_duplicate_key")
+        result[key] = value
+    return result
+
+
+def _reject_constant(_name: str) -> Any:
+    raise E2EError("plan_not_json")
+
+
+def _number(value: object, code: str, *, low: float, high: float, allow_low: bool) -> float:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise E2EError(code)
+    number = float(value)
+    if (
+        not math.isfinite(number)
+        or number > high
+        or number < low
+        or (number == low and not allow_low)
+    ):
+        raise E2EError(code)
+    return number
+
+
+def _integer(value: object, code: str, *, low: int, high: int) -> int:
+    if type(value) is not int or not low <= value <= high:
+        raise E2EError(code)
+    return value
+
+
+def _optional_text(value: object, code: str) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip() or len(value) > 128:
+        raise E2EError(code)
+    return value
+
+
+def _case_text(raw: Mapping[str, Any]) -> tuple[str, str]:
+    case_id = raw["case_id"]
+    if not isinstance(case_id, str) or _CASE_ID.fullmatch(case_id) is None:
+        raise E2EError("plan_case_id_invalid")
+    prompt = raw["prompt"]
+    if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > MAX_PROMPT_CHARACTERS:
+        raise E2EError("plan_prompt_invalid")
+    return case_id, prompt
+
+
+def _parse_case(raw: object) -> CaseSpec:
+    if not isinstance(raw, dict) or set(raw) != _CASE_KEYS:
+        raise E2EError("plan_case_keys_invalid")
+    case_id, prompt = _case_text(raw)
+    n = raw["n"]
+    count = None if n is None else _integer(n, "plan_n_invalid", low=1, high=MAX_IMAGES_PER_CASE)
+    seed = raw["seed"]
+    seed_value = None if seed is None else _integer(seed, "plan_seed_invalid", low=0, high=MAX_SEED)
+    allow_cloud = raw["allow_cloud"]
+    # null takes the profile's default cloud permission (decision 296d); the Gemini budget
+    # guard below treats only an explicit true as a cloud-generator case.
+    if allow_cloud is not None and type(allow_cloud) is not bool:
+        raise E2EError("plan_allow_cloud_invalid")
+    if allow_cloud and count is None:
+        # The budget guard needs the worst case, so a cloud-capable case names its n.
+        raise E2EError("plan_cloud_case_needs_n")
+    return CaseSpec(
+        case_id=case_id,
+        prompt=prompt,
+        n=count,
+        generator_id=_optional_text(raw["generator_id"], "plan_generator_id_invalid"),
+        seed=seed_value,
+        allow_cloud=allow_cloud,
+    )
+
+
+def _parse_edit_case(raw: object) -> EditCaseSpec:
+    if not isinstance(raw, dict) or set(raw) != _EDIT_CASE_KEYS:
+        raise E2EError("plan_case_keys_invalid")
+    case_id, prompt = _case_text(raw)
+    source = raw["source_image"]
+    if (
+        not isinstance(source, str)
+        or not source.strip()
+        or len(source) > MAX_SOURCE_PATH_CHARACTERS
+    ):
+        raise E2EError("plan_source_image_invalid")
+    digest = raw["source_sha256"]
+    if not isinstance(digest, str) or _SHA256.fullmatch(digest) is None:
+        raise E2EError("plan_source_sha256_invalid")
+    return EditCaseSpec(case_id=case_id, prompt=prompt, source_image=source, source_sha256=digest)
+
+
+def _parse_edit_settings(raw: Mapping[str, Any]) -> EditRequestSettings:
+    profile = raw["provider_profile_id"]
+    try:
+        if not isinstance(profile, str):
+            raise ValueError("provider profile id is not text")
+        _REGISTRY_ID.validate_python(profile)
+    except ValueError:
+        raise E2EError("plan_provider_profile_invalid") from None
+    policy_raw = raw["policy"]
+    if not isinstance(policy_raw, dict) or set(policy_raw) != _EDIT_POLICY_KEYS:
+        raise E2EError("plan_policy_keys_invalid")
+    try:
+        policy = CorrectionPolicy.model_validate(policy_raw)
+    except ValidationError:
+        raise E2EError("plan_policy_invalid") from None
+    if policy.allow_cloud:
+        # Safety-bound: the edit flow has no hosted-edit budget guard, so a plan never permits
+        # a paid cloud edit (the Claude escalation stays counted by its own ledger).
+        raise E2EError("plan_cloud_edit_unsupported")
+    return EditRequestSettings(provider_profile_id=profile, policy=policy)
+
+
+def _plan_names(raw: Mapping[str, Any]) -> tuple[str, str]:
+    registered_set = raw["registered_set"]
+    output_root = raw["output_root"]
+    if not isinstance(registered_set, str) or not registered_set.strip():
+        raise E2EError("plan_registered_set_invalid")
+    if not isinstance(output_root, str) or not output_root.strip():
+        raise E2EError("plan_output_root_invalid")
+    return registered_set, output_root
+
+
+def _plan_cases(
+    raw: Mapping[str, Any], parse: Callable[[object], CaseSpec | EditCaseSpec]
+) -> tuple[CaseSpec | EditCaseSpec, ...]:
+    cases_raw = raw["cases"]
+    if not isinstance(cases_raw, list) or not 1 <= len(cases_raw) <= MAX_CASES:
+        raise E2EError("plan_cases_invalid")
+    cases = tuple(parse(item) for item in cases_raw)
+    if len({case.case_id for case in cases}) != len(cases):
+        raise E2EError("plan_case_id_duplicate")
+    return cases
+
+
+def parse_plan(raw: object) -> RunPlan:
+    """Validate a decoded plan strictly: closed keys, exact types, no defaults.
+
+    A generation plan (``PLAN_SCHEMA``) runs prompts through the generation pipeline; an edit
+    plan (``EDIT_PLAN_SCHEMA``) runs edit prompts on source images through the correction
+    service, with the same deadlines and evidence."""
+
+    if isinstance(raw, dict) and raw.get("schema") == EDIT_PLAN_SCHEMA:
+        if set(raw) != _EDIT_PLAN_KEYS:
+            raise E2EError("plan_keys_invalid")
+        registered_set, output_root = _plan_names(raw)
+        cases = _plan_cases(raw, _parse_edit_case)
+        return RunPlan(
+            registered_set=registered_set,
+            output_root=output_root,
+            **_plan_numbers(raw),
+            # No edit case may call a hosted image model (``plan_cloud_edit_unsupported``).
+            gemini_success_budget=0,
+            cases=cases,
+            edit=_parse_edit_settings(raw),
+        )
+    if not isinstance(raw, dict) or set(raw) != _PLAN_KEYS:
+        raise E2EError("plan_keys_invalid")
+    if raw["schema"] != PLAN_SCHEMA:
+        raise E2EError("plan_schema_unsupported")
+    registered_set, output_root = _plan_names(raw)
+    cases = _plan_cases(raw, _parse_case)
+    return RunPlan(
+        registered_set=registered_set,
+        output_root=output_root,
+        **_plan_numbers(raw),
+        gemini_success_budget=_integer(
+            raw["gemini_success_budget"], "plan_gemini_budget_invalid", low=0, high=MAX_BUDGET
+        ),
+        cases=cases,
+    )
+
+
+class _PlanNumbers(TypedDict):
+    job_deadline_seconds: float
+    run_deadline_seconds: float
+    cancel_grace_seconds: float
+    poll_interval_seconds: float
+    inter_job_cooldown_seconds: float
+
+
+def _plan_numbers(raw: Mapping[str, Any]) -> _PlanNumbers:
+    return {
+        "job_deadline_seconds": _number(
+            raw["job_deadline_seconds"],
+            "plan_job_deadline_invalid",
+            low=0.0,
+            high=MAX_DEADLINE_SECONDS,
+            allow_low=False,
+        ),
+        "run_deadline_seconds": _number(
+            raw["run_deadline_seconds"],
+            "plan_run_deadline_invalid",
+            low=0.0,
+            high=MAX_DEADLINE_SECONDS,
+            allow_low=False,
+        ),
+        "cancel_grace_seconds": _number(
+            raw["cancel_grace_seconds"],
+            "plan_cancel_grace_invalid",
+            low=0.0,
+            high=3_600.0,
+            allow_low=False,
+        ),
+        "poll_interval_seconds": _number(
+            raw["poll_interval_seconds"],
+            "plan_poll_interval_invalid",
+            low=0.0,
+            high=60.0,
+            allow_low=False,
+        ),
+        "inter_job_cooldown_seconds": _number(
+            raw["inter_job_cooldown_seconds"],
+            "plan_cooldown_invalid",
+            low=0.0,
+            high=3_600.0,
+            allow_low=True,
+        ),
+    }
+
+
+def read_plan(paths: ProjectPaths, plan_path: Path) -> tuple[RunPlan, str]:
+    """Read and validate a plan file under the project; return it with its SHA-256."""
+
+    try:
+        target = paths.resolve(
+            plan_path,
+            approved_directories={"configs", "data", "runs", ".tmp"},
+            require_exists=True,
+        )
+    except ProjectPathError:
+        raise E2EError("plan_path_refused") from None
+    with target.open("rb") as handle:
+        data = handle.read(MAX_PLAN_BYTES + 1)
+    if len(data) > MAX_PLAN_BYTES:
+        raise E2EError("plan_too_large")
+    if data.startswith(b"\xef\xbb\xbf"):
+        raise E2EError("plan_has_bom")
+    try:
+        decoded = json.loads(
+            data.decode("utf-8"),
+            object_pairs_hook=_reject_duplicates,
+            parse_constant=_reject_constant,
+        )
+    except UnicodeDecodeError:
+        raise E2EError("plan_not_utf8") from None
+    except json.JSONDecodeError:
+        raise E2EError("plan_not_json") from None
+    plan = parse_plan(decoded)
+    for case in plan.cases:
+        if isinstance(case, EditCaseSpec):
+            # Every source is checked before the first model starts.
+            try:
+                source = read_source(paths, case.source_image)
+            except E2EError as error:
+                raise E2EError(f"plan_{error.code}") from None
+            if hashlib.sha256(source).hexdigest() != case.source_sha256:
+                raise E2EError("plan_source_digest_mismatch")
+    return plan, hashlib.sha256(data).hexdigest()
+
+
+def read_source(paths: ProjectPaths, source_image: str) -> bytes:
+    """The bytes of an edit case's source image (under ``data/`` or ``runs/``)."""
+
+    try:
+        target = paths.resolve(
+            source_image, approved_directories={"data", "runs"}, require_exists=True
+        )
+        with target.open("rb") as handle:
+            data = handle.read(MAX_SOURCE_BYTES + 1)
+    except ProjectPathError:
+        raise E2EError("source_path_refused") from None
+    except OSError:
+        raise E2EError("source_unreadable") from None
+    if len(data) > MAX_SOURCE_BYTES:
+        raise E2EError("source_too_large")
+    return data
+
+
+# --- evidence files --------------------------------------------------------------------
+
+
+def _json_bytes(document: object) -> bytes:
+    text = json.dumps(document, ensure_ascii=False, indent=2, sort_keys=True, allow_nan=False)
+    return (text + "\n").encode("utf-8")
+
+
+def _write_new(path: Path, data: bytes) -> None:
+    # Exclusive create: evidence is never overwritten.
+    with path.open("xb") as handle:
+        handle.write(data)
+
+
+def _write_json(path: Path, document: object) -> None:
+    _write_new(path, _json_bytes(document))
+
+
+def _iso(moment: datetime) -> str:
+    return moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+# --- per-job facts ---------------------------------------------------------------------
+
+
+def gemini_successes(record: Mapping[str, Any]) -> tuple[int, int]:
+    """``(successful image calls, unfinished or failed dispatches)`` the job record shows.
+
+    A call counts as successful when the provider returned a response id for it. A record
+    that cannot be read is a fail-closed error: a paid budget never rests on a guess. A record
+    the service replaced by a ``record_omitted`` marker (response limit) shows no calls at all.
+    """
+
+    if "record_omitted" in record:
+        raise E2EError("cloud_call_record_unreadable")
+    entries = record.get("cloud_generation")
+    if entries is None:
+        return 0, 0
+    if not isinstance(entries, list):
+        raise E2EError("cloud_call_record_unreadable")
+    successes = 0
+    dispatched = 0
+    for entry in entries:
+        if not isinstance(entry, Mapping):
+            raise E2EError("cloud_call_record_unreadable")
+        ids = entry.get("provider_response_ids")
+        sent = entry.get("dispatched_calls")
+        if not isinstance(ids, list) or type(sent) is not int or sent < len(ids):
+            raise E2EError("cloud_call_record_unreadable")
+        successes += len(ids)
+        dispatched += sent
+    return successes, dispatched - successes
+
+
+def timing_document(record: Mapping[str, Any], wall_seconds: float) -> dict[str, Any]:
+    """The enhancement-stage timing of a job (decision 250b) beside the driver's own clock."""
+
+    prompt = record.get("prompt")
+    lineage = prompt.get("lineage") if isinstance(prompt, Mapping) else None
+    timing = lineage.get("timing") if isinstance(lineage, Mapping) else None
+    path = lineage.get("path") if isinstance(lineage, Mapping) else None
+    fields: dict[str, Any] = dict.fromkeys(_TIMING_FIELDS)
+    if isinstance(timing, Mapping):
+        fields = {name: timing.get(name) for name in _TIMING_FIELDS}
+    return {
+        "enhancement_lineage_path": path,
+        "enhancement_timing_present": isinstance(timing, Mapping),
+        **fields,
+        "enhancement_timing": dict(timing) if isinstance(timing, Mapping) else None,
+        "driver_wall_seconds": round(wall_seconds, 3),
+    }
+
+
+def job_document(job: AnyJob) -> dict[str, Any]:
+    return {
+        "job_id": job.job_id,
+        # The HTTP service never echoes the actor: its credential, not the driver, names it.
+        "actor_id": job.actor_id if isinstance(job, GenerationJob) else None,
+        "state": job.state.value,
+        "reason_code": job.reason_code,
+        "version": job.version,
+        "created_at": _iso(job.created_at),
+        "updated_at": _iso(job.updated_at),
+        "deadline_at": _iso(job.deadline_at),
+        "terminal_at": None if job.terminal_at is None else _iso(job.terminal_at),
+        "cancel_requested": job.cancel_requested,
+        "request_sha256": job.request_sha256,
+        "config_sha256": job.config_sha256,
+        "record": dict(job.record),
+    }
+
+
+# --- waiting ---------------------------------------------------------------------------
+
+
+def _consume_outcome(task: asyncio.Future[Any]) -> None:
+    """Retrieve the result of an abandoned task so the loop logs no unretrieved exception."""
+
+    if not task.cancelled():
+        task.exception()
+
+
+async def _wait_for_terminal[J: _JobLike](
+    service: _Poller[J],
+    job: J,
+    *,
+    limit_seconds: float,
+    poll_seconds: float,
+    clock: Clock,
+    sleep: Sleep,
+) -> J:
+    started = clock()
+    current = job
+    while not current.terminal:
+        left = limit_seconds - (clock() - started)
+        if left <= 0:
+            return current
+        await sleep(min(poll_seconds, left))
+        current = await service.get(ACTOR_ID, job.job_id)
+    return current
+
+
+async def _await_job[J: _JobLike](
+    service: _Poller[J],
+    job: J,
+    *,
+    limit_seconds: float,
+    plan: RunPlan,
+    clock: Clock,
+    sleep: Sleep,
+) -> tuple[J, str]:
+    """Wait for ``job``; on the deadline cancel it once and grant a bounded grace period.
+
+    An edit job is settled when terminal or paused for a person (``EditJob.terminal``)."""
+
+    settled = await _wait_for_terminal(
+        service,
+        job,
+        limit_seconds=limit_seconds,
+        poll_seconds=plan.poll_interval_seconds,
+        clock=clock,
+        sleep=sleep,
+    )
+    if settled.terminal:
+        return settled, "terminal"
+    # ``cancel`` awaits the runner, which may sit in a blocking model call: the grace period
+    # bounds the call itself, not only the polling after it. The shield keeps the cancel task
+    # alive on a timeout; the service close at the end of the run settles it.
+    cancel_task = asyncio.ensure_future(service.cancel(ACTOR_ID, job.job_id))
+    try:
+        await asyncio.wait_for(asyncio.shield(cancel_task), plan.cancel_grace_seconds)
+    except TimeoutError:
+        cancel_task.add_done_callback(_consume_outcome)
+        return await service.get(ACTOR_ID, job.job_id), "deadline_not_terminal"
+    except GenerationPipelineError as error:
+        if error.code != "job_already_terminal":
+            raise
+    settled = await _wait_for_terminal(
+        service,
+        settled,
+        limit_seconds=plan.cancel_grace_seconds,
+        poll_seconds=plan.poll_interval_seconds,
+        clock=clock,
+        sleep=sleep,
+    )
+    settled = await service.get(ACTOR_ID, job.job_id)
+    return settled, ("deadline_cancelled" if settled.terminal else "deadline_not_terminal")
+
+
+# --- the run ---------------------------------------------------------------------------
+
+
+@dataclass(slots=True)
+class _Totals:
+    gemini_successes: int = 0
+    gemini_unfinished: int = 0
+    abort_code: str | None = None
+
+
+async def _claude_snapshot(counter: CallCounter | None) -> dict[str, Any]:
+    if counter is None:
+        return {"status": "not_configured"}
+    try:
+        result: dict[str, Any] = {
+            "status": "ok",
+            "counts": dict(await asyncio.to_thread(counter.snapshot)),
+        }
+    except Exception as error:
+        return {"status": "unreadable", "error_type": type(error).__name__}
+    # Decision 297c: month-to-date USD, today's allowance and the remaining credit.
+    reader = getattr(counter, "usd", None)
+    if callable(reader):
+        try:
+            result["usd"] = dict(await asyncio.to_thread(reader))
+        except Exception as error:
+            result["usd"] = {"status": "unreadable", "error_type": type(error).__name__}
+    return result
+
+
+async def _claude_job(counter: CallCounter | None, job_id: str) -> dict[str, Any]:
+    if counter is None:
+        return {"status": "not_configured"}
+    try:
+        return {"status": "ok", "counts": dict(await asyncio.to_thread(counter.job, job_id))}
+    except Exception as error:
+        return {"status": "unreadable", "error_type": type(error).__name__}
+
+
+def _skipped(case: CaseSpec | EditCaseSpec, status: str) -> dict[str, Any]:
+    return {
+        "case_id": case.case_id,
+        "status": status,
+        "state": None,
+        "job_id": None,
+        "reason_code": None,
+        "pipeline_passed": None,
+        "planner_attribution": None,
+    }
+
+
+def _record_digests(job: AnyJob) -> dict[int, str]:
+    """The raw candidate digests the job record states, by candidate index."""
+
+    generation = job.record.get("generation")
+    items = generation.get("candidates") if isinstance(generation, Mapping) else None
+    digests: dict[int, str] = {}
+    for item in items if isinstance(items, list) else []:
+        if isinstance(item, Mapping) and type(item.get("index")) is int:
+            digest = item.get("sha256")
+            if isinstance(digest, str):
+                digests[item["index"]] = digest
+    return digests
+
+
+async def _write_candidates(
+    service: GenerationServiceLike, job: AnyJob, case_dir: Path
+) -> dict[str, Any]:
+    http = isinstance(service, DeliverableService)
+    if http and "record_omitted" in job.record:
+        # The reply replaced an oversized record by a marker: no digest can be checked.
+        return {"candidate_files": [], "deliverable_file": None, "error": "record_omitted"}
+    produced = job.record.get("generation", {}).get("produced", 0)
+    count = produced if type(produced) is int else 0
+    result = job.record.get("result")
+    selected = result.get("selected_candidate") if isinstance(result, Mapping) else None
+    written: list[str] = []
+    deliverable: str | None = None
+    error_code: str | None = None
+    directory = case_dir / "candidates"
+    stated = _record_digests(job)
+    hashes: dict[int, str] = {}
+    chosen: tuple[bytes, str] | None = None
+    for index in range(count):
+        try:
+            data, media_type = await service.candidate_bytes(ACTOR_ID, job.job_id, index)
+        except GenerationPipelineError as error:
+            error_code = error.code
+            break
+        extension = _MEDIA_EXTENSIONS.get(media_type)
+        if extension is None:
+            error_code = "candidate_media_unsupported"
+            break
+        digest = hashlib.sha256(data).hexdigest()
+        if http and stated.get(index) != digest:
+            # The record is the only authority for what a candidate must be.
+            error_code = "candidate_digest_mismatch"
+            break
+        directory.mkdir(exist_ok=True)
+        _write_new(directory / f"candidate-{index}.{extension}", data)
+        written.append(f"candidates/candidate-{index}.{extension}")
+        hashes[index] = digest
+        if selected == index:
+            chosen = (data, extension)
+            if not http:
+                name = f"deliverable.{extension}"
+                _write_new(case_dir / name, data)
+                deliverable = name
+    files: dict[str, Any] = {
+        "candidate_files": written,
+        "deliverable_file": deliverable,
+        "error": error_code,
+    }
+    if isinstance(service, DeliverableService) and error_code is None:
+        files.update(await _write_deliverable(service, job, case_dir, selected, hashes, chosen))
+    return files
+
+
+async def _write_deliverable(
+    service: DeliverableService,
+    job: AnyJob,
+    case_dir: Path,
+    selected: object,
+    raw_hashes: Mapping[int, str],
+    chosen: tuple[bytes, str] | None,
+) -> dict[str, Any]:
+    """Download the job's deliverable (HTTP mode) and bind it to the record's own digest.
+
+    The deliverable is the corrected image when the record names a correction as the pass,
+    otherwise the selected generation candidate; either way the digest the record states must
+    equal the bytes received, and the raw selected candidate is reported beside it. A record
+    without a ``deliverable`` (correction off) delivers the already verified selected candidate."""
+
+    declared = job.record.get("deliverable")
+    digest = declared.get("sha256") if isinstance(declared, Mapping) else None
+    kind = declared.get("kind") if isinstance(declared, Mapping) else None
+    raw = raw_hashes.get(selected) if type(selected) is int else None
+    document: dict[str, Any] = {
+        "deliverable_kind": kind,
+        "deliverable_sha256": None,
+        "raw_candidate_sha256": raw,
+        "deliverable_error": None,
+    }
+    if not isinstance(declared, Mapping):
+        if chosen is not None:
+            name = f"deliverable.{chosen[1]}"
+            _write_new(case_dir / name, chosen[0])
+            document["deliverable_kind"] = "generation"
+            document["deliverable_file"] = name
+            document["deliverable_sha256"] = raw
+        elif type(selected) is int:
+            # The record selects a candidate that was not downloaded and verified.
+            document["deliverable_error"] = "selected_candidate_unverified"
+        return document
+    if not isinstance(digest, str):
+        document["deliverable_error"] = "deliverable_digest_missing"
+        return document
+    mismatch = _deliverable_binding_error(declared, kind, digest, selected, raw)
+    if mismatch is not None:
+        document["deliverable_error"] = mismatch
+        return document
+    try:
+        data, media_type = await service.deliverable_bytes(ACTOR_ID, job.job_id)
+    except GenerationPipelineError as error:
+        document["deliverable_error"] = error.code
+        return document
+    extension = _MEDIA_EXTENSIONS.get(media_type)
+    actual = hashlib.sha256(data).hexdigest()
+    if extension is None:
+        document["deliverable_error"] = "deliverable_media_unsupported"
+    elif actual != digest:
+        document["deliverable_error"] = "deliverable_digest_mismatch"
+    else:
+        name = f"deliverable.{extension}"
+        _write_new(case_dir / name, data)
+        document["deliverable_file"] = name
+        document["deliverable_sha256"] = actual
+    return document
+
+
+def _deliverable_binding_error(
+    declared: Mapping[str, Any], kind: object, digest: str, selected: object, raw: str | None
+) -> str | None:
+    """Why the record's deliverable does not belong to its selected candidate, else ``None``.
+
+    The server builds both documents, so a mismatch means a buggy or lying server: the pair
+    written beside each other must be one candidate and its correction."""
+
+    if type(selected) is not int or declared.get("candidate_index") != selected or raw is None:
+        return "deliverable_selection_mismatch"
+    if kind == "generation":
+        return None if digest == raw else "deliverable_source_mismatch"
+    if kind == "correction":
+        if declared.get("source_sha256") != raw:
+            return "deliverable_source_mismatch"
+        return "deliverable_not_corrected" if digest == raw else None
+    return "deliverable_kind_unknown"
+
+
+async def _run_case(
+    case: CaseSpec,
+    *,
+    service: GenerationServiceLike,
+    plan: RunPlan,
+    claude: CallCounter | None,
+    run_id: str,
+    run_dir: Path,
+    limit_seconds: float,
+    deadline_kind: str,
+    clock: Clock,
+    sleep: Sleep,
+    totals: _Totals,
+) -> dict[str, Any]:
+    case_dir = run_dir / case.case_id
+    case_dir.mkdir()
+    started = clock()
+    idempotency_key = f"{run_id}-{case.case_id}"
+    try:
+        job, _created = await service.submit(
+            actor_id=ACTOR_ID,
+            idempotency_key=idempotency_key,
+            submission=GenerationSubmission(
+                prompt=case.prompt,
+                n=case.n,
+                generator_id=case.generator_id,
+                seed=case.seed,
+                allow_cloud=case.allow_cloud,
+            ),
+        )
+    except GenerationPipelineError as error:
+        if isinstance(service, DeliverableService) and not isinstance(
+            error, GenerationRefusedError
+        ):
+            # HTTP mode: the call ended without a refusal the service proved, so a job may
+            # exist (and hold the GPU or spend a paid call). The key lets the PM look it up.
+            row = _skipped(case, "service_error")
+            row["reason_code"] = error.code
+            row["idempotency_key"] = idempotency_key
+            _write_json(case_dir / "terminal.json", row)
+            totals.abort_code = "service_error"
+            return row
+        row = _skipped(case, "submit_refused")
+        row["reason_code"] = error.code
+        _write_json(case_dir / "terminal.json", row)
+        return row
+    try:
+        job, how = await _await_job(
+            service, job, limit_seconds=limit_seconds, plan=plan, clock=clock, sleep=sleep
+        )
+    except GenerationPipelineError as error:
+        if not isinstance(service, DeliverableService):
+            raise  # in-process: an unexpected error keeps its partial-summary handling
+        # HTTP mode: a poll or cancel the service could not answer (transport, auth, 5xx after
+        # the bounded retries). The job may still run, so no further case starts.
+        row = _skipped(case, "service_error")
+        row["job_id"] = job.job_id
+        row["reason_code"] = error.code
+        _write_json(case_dir / "terminal.json", row)
+        totals.abort_code = "service_error"
+        return row
+    wall = clock() - started
+    try:
+        successes, unfinished = gemini_successes(job.record)
+        call_record = "readable"
+    except E2EError as error:
+        # The evidence is still written; the paid budget is unknowable, so the run stops.
+        successes, unfinished = 0, 0
+        call_record = error.code
+        totals.abort_code = error.code
+    totals.gemini_successes += successes
+    totals.gemini_unfinished += unfinished
+    files = await _write_candidates(service, job, case_dir)
+    claude_job = await _claude_job(claude, job.job_id)
+    result = job.record.get("result")
+    status = job.state.value if how == "terminal" else f"{how}_{deadline_kind}"
+    if isinstance(service, DeliverableService) and (
+        files["error"] is not None
+        or files.get("deliverable_error") is not None
+        or (job.record.get("deliverable") is not None and files.get("deliverable_file") is None)
+    ):
+        # A result whose bytes could not be bound to the record's digests is never a pass.
+        status = "evidence_incomplete"
+    row = {
+        "case_id": case.case_id,
+        "status": status,
+        "state": job.state.value,
+        "job_id": job.job_id,
+        "reason_code": job.reason_code,
+        # The pipeline's own pass decision, not a quality judgement.
+        "pipeline_passed": result.get("passed") if isinstance(result, Mapping) else None,
+        "caps": job.record.get("caps", []),
+        # Decision 296e: the planner that authored the final ledger and why it is untrusted.
+        "planner_attribution": job.record.get("planner_attribution"),
+        "generator_route": job.record.get("generator_route"),
+        "generation": job.record.get("generation"),
+        "result": result,
+        "driver_wall_seconds": round(wall, 3),
+        "gemini_successful_calls": successes,
+        "gemini_unfinished_or_failed_calls": unfinished,
+        "claude_job_escalation": claude_job,
+        **files,
+    }
+    if isinstance(service, DeliverableService):
+        # The pipeline's own correction and deliverable documents, as the service stored them.
+        row["correction"] = job.record.get("correction")
+        row["deliverable"] = job.record.get("deliverable")
+    _write_json(case_dir / "job.json", job_document(job))
+    _write_json(case_dir / "terminal.json", row)
+    _write_json(case_dir / "timing.json", timing_document(job.record, wall))
+    _write_json(
+        case_dir / "calls.json",
+        {
+            "gemini": {
+                "call_record": call_record,
+                "successful_calls": successes,
+                "unfinished_or_failed_calls": unfinished,
+                "cloud_generation": job.record.get("cloud_generation", []),
+            },
+            "claude": claude_job,
+        },
+    )
+    if totals.abort_code is None:
+        if how == "deadline_not_terminal":
+            # The job still runs, so a heavy slot may be held: do not start another model.
+            totals.abort_code = "job_not_terminal_after_cancel"
+        elif totals.gemini_successes > plan.gemini_success_budget:
+            totals.abort_code = "gemini_budget_exceeded"
+    return row
+
+
+def edit_job_document(job: EditJob) -> dict[str, Any]:
+    return {
+        "job_id": job.job_id,
+        "actor_id": job.actor_id,
+        "state": job.state.value,
+        "reason_code": job.reason_code,
+        "version": job.version,
+        "created_at": _iso(job.created_at),
+        "updated_at": _iso(job.updated_at),
+        "deadline_at": _iso(job.deadline_at),
+        "cancel_requested": job.cancel_requested,
+        "request_sha256": job.request_sha256,
+        "candidate_review_mode": job.candidate_review_mode,
+    }
+
+
+def _write_edit_images(outputs: EditOutputs, case_dir: Path) -> dict[str, Any]:
+    """Write a settled edit job's stored final images and its verified deliverable."""
+
+    written: list[str] = []
+    deliverable: str | None = None
+    error = outputs.error
+    for index, image in enumerate(outputs.images):
+        extension = _MEDIA_EXTENSIONS.get(image.media_type)
+        if extension is None:
+            error = "candidate_media_unsupported"
+            continue
+        if hashlib.sha256(image.data).hexdigest() != image.sha256:
+            error = "candidate_digest_mismatch"
+            continue
+        name = f"candidates/candidate-{index}-{image.kind}.{extension}"
+        (case_dir / "candidates").mkdir(exist_ok=True)
+        _write_new(case_dir / name, image.data)
+        written.append(name)
+        # Only a stored automatic pass names a deliverable; a digest alone never does.
+        if deliverable is None and outputs.passed and image.sha256 == outputs.delivered_sha256:
+            deliverable = f"deliverable.{extension}"
+            _write_new(case_dir / deliverable, image.data)
+    return {
+        "candidate_files": written,
+        "deliverable_file": deliverable,
+        "deliverable_sha256": outputs.delivered_sha256 if deliverable is not None else None,
+        "error": error,
+    }
+
+
+def _service_error(
+    case: EditCaseSpec, case_dir: Path, totals: _Totals, code: str, **known: str
+) -> dict[str, Any]:
+    # A job of this case may still run (and hold the GPU): no further case starts.
+    row = {**_skipped(case, "service_error"), **known, "reason_code": code}
+    _write_json(case_dir / "terminal.json", row)
+    totals.abort_code = "service_error"
+    return row
+
+
+async def _run_edit_case(
+    case: EditCaseSpec,
+    *,
+    service: EditServiceLike,
+    settings: EditRequestSettings,
+    paths: ProjectPaths,
+    plan: RunPlan,
+    claude: CallCounter | None,
+    run_id: str,
+    run_dir: Path,
+    limit_seconds: float,
+    deadline_kind: str,
+    clock: Clock,
+    sleep: Sleep,
+    totals: _Totals,
+) -> dict[str, Any]:
+    """One edit case: submit once, wait under the same deadlines, record the stored outcome."""
+
+    case_dir = run_dir / case.case_id
+    case_dir.mkdir()
+    started = clock()
+    request_id = f"{run_id}-{case.case_id}"
+    # The correction job writes its own files (e.g. VLM records) below this case's folder.
+    output_dir = f"{run_dir.relative_to(paths.root).as_posix()}/{case.case_id}/correction"
+    try:
+        source = read_source(paths, case.source_image)
+        if hashlib.sha256(source).hexdigest() != case.source_sha256:
+            # The file changed after the plan was read: only the planned bytes are edited.
+            raise E2EError("source_digest_mismatch")
+        job = await service.submit_edit(
+            actor_id=ACTOR_ID,
+            submission=EditSubmission(
+                request_id=request_id,
+                prompt=case.prompt,
+                source_image_id=request_id,
+                source_bytes=source,
+                source_sha256=case.source_sha256,
+                output_dir=output_dir,
+                upstream_metadata={
+                    "registered_set": plan.registered_set,
+                    "case_id": case.case_id,
+                    "source_image": case.source_image,
+                },
+                settings=settings,
+            ),
+        )
+    except (E2EError, EditRefusedError) as error:
+        row = _skipped(case, "submit_refused")
+        row["reason_code"] = error.code
+        _write_json(case_dir / "terminal.json", row)
+        return row
+    except EditServiceError as error:
+        return _service_error(case, case_dir, totals, error.code, idempotency_key=request_id)
+    try:
+        job, how = await _await_job(
+            service, job, limit_seconds=limit_seconds, plan=plan, clock=clock, sleep=sleep
+        )
+        wall = clock() - started
+        outputs = await service.outputs(ACTOR_ID, job.job_id)
+    except EditServiceError as error:
+        return _service_error(case, case_dir, totals, error.code, job_id=job.job_id)
+    files = _write_edit_images(outputs, case_dir)
+    claude_job = await _claude_job(claude, job.job_id)
+    status = job.state.value if how == "terminal" else f"{how}_{deadline_kind}"
+    if status == "completed" and (not outputs.passed or files["deliverable_file"] is None):
+        # ``completed`` is a pass only with the stored automatic disposition and its delivered
+        # image written here; a completion without them is never counted as a pass.
+        status = "evidence_incomplete"
+    row = {
+        "case_id": case.case_id,
+        "status": status,
+        "state": job.state.value,
+        "job_id": job.job_id,
+        "reason_code": job.reason_code,
+        # The pipeline's own pass decision (its automatic disposition), not a quality judgement.
+        "pipeline_passed": outputs.passed,
+        "unverified_reason": outputs.unverified_reason,
+        "caps": list(outputs.cap_reasons),
+        "planner_attribution": None,
+        "driver_wall_seconds": round(wall, 3),
+        "gemini_successful_calls": 0,
+        "gemini_unfinished_or_failed_calls": 0,
+        "claude_job_escalation": claude_job,
+        **files,
+    }
+    _write_json(case_dir / "job.json", edit_job_document(job))
+    _write_json(case_dir / "terminal.json", row)
+    _write_json(
+        case_dir / "timing.json",
+        {
+            # Decision 305.1: each final report's stage timings (``final-N`` attempts).
+            "final_reports": [dict(item) for item in outputs.final_reports],
+            "driver_wall_seconds": round(wall, 3),
+        },
+    )
+    _write_json(
+        case_dir / "calls.json",
+        {
+            "gemini": {
+                "call_record": "cloud_not_allowed",
+                "successful_calls": 0,
+                "unfinished_or_failed_calls": 0,
+                "cloud_generation": [],
+            },
+            "claude": claude_job,
+        },
+    )
+    if totals.abort_code is None and how == "deadline_not_terminal":
+        totals.abort_code = "job_not_terminal_after_cancel"
+    return row
+
+
+async def run_plan(
+    plan: RunPlan,
+    *,
+    paths: ProjectPaths,
+    service: GenerationServiceLike | EditServiceLike,
+    claude: CallCounter | None,
+    run_id: str,
+    environment: Mapping[str, Any],
+    plan_sha256: str,
+    clock: Clock = time.monotonic,
+    sleep: Sleep = asyncio.sleep,
+    now: Now = lambda: datetime.now(UTC),
+) -> tuple[int, dict[str, Any]]:
+    """Run every case in order and write the evidence; return ``(exit_code, summary)``."""
+
+    if _RUN_ID.fullmatch(run_id) is None:
+        raise E2EError("run_id_invalid")
+    if (plan.edit is not None) != isinstance(service, EditServiceLike):
+        # An edit plan runs only on the correction service, a generation plan never does.
+        raise E2EError("plan_service_mismatch")
+    longest_case = max(len(case.case_id) for case in plan.cases)
+    if len(run_id) + 1 + longest_case > MAX_IDEMPOTENCY_KEY_CHARACTERS:
+        # The key is ``<run_id>-<case_id>``; the job store refuses a longer one, which would
+        # otherwise surface as a refused submission after the first model start.
+        raise E2EError("idempotency_key_too_long")
+    try:
+        root = paths.resolve(plan.output_root, approved_directories={"runs"})
+    except ProjectPathError:
+        raise E2EError("output_root_refused") from None
+    run_dir = root / run_id
+    try:
+        run_dir.mkdir(parents=True, exist_ok=False)
+    except FileExistsError:
+        raise E2EError("run_directory_exists") from None
+    run_dir = paths.resolve(run_dir, approved_directories={"runs"}, require_exists=True)
+    started_at = now()
+    run_started = clock()
+    _write_json(run_dir / "environment.json", {**environment, "started_at": _iso(started_at)})
+    _write_json(
+        run_dir / "plan.json",
+        {"plan_sha256": plan_sha256, "plan": _plan_document(plan)},
+    )
+    claude_before = await _claude_snapshot(claude)
+    totals = _Totals()
+    rows: list[dict[str, Any]] = []
+    started_text = _iso(started_at)
+    try:
+        await _run_cases(
+            plan,
+            service=service,
+            claude=claude,
+            paths=paths,
+            run_id=run_id,
+            run_dir=run_dir,
+            run_started=run_started,
+            clock=clock,
+            sleep=sleep,
+            totals=totals,
+            rows=rows,
+        )
+    except BaseException as error:
+        # An unexpected error must not leave a folder that looks like a run that never
+        # happened: the rows so far and the paid-call totals are kept, marked incomplete.
+        partial = _summary(
+            plan,
+            run_id=run_id,
+            started=started_text,
+            finished=_iso(now()),
+            wall=clock() - run_started,
+            totals=totals,
+            rows=rows,
+            claude_before=claude_before,
+            claude_after={"status": "not_read_after_error"},
+        )
+        partial["abort_code"] = "unexpected_error"
+        partial["incomplete"] = {"error_class": type(error).__name__}
+        _write_json(run_dir / "run-summary.json", partial)
+        raise
+    summary = _summary(
+        plan,
+        run_id=run_id,
+        started=started_text,
+        finished=_iso(now()),
+        wall=clock() - run_started,
+        totals=totals,
+        rows=rows,
+        claude_before=claude_before,
+        claude_after=await _claude_snapshot(claude),
+    )
+    _write_json(run_dir / "run-summary.json", summary)
+    summary["run_directory"] = run_dir.relative_to(paths.root).as_posix()
+    exit_code = 0 if summary["cases_completed"] == len(rows) and totals.abort_code is None else 1
+    return exit_code, summary
+
+
+async def _run_cases(
+    plan: RunPlan,
+    *,
+    service: GenerationServiceLike | EditServiceLike,
+    claude: CallCounter | None,
+    paths: ProjectPaths,
+    run_id: str,
+    run_dir: Path,
+    run_started: float,
+    clock: Clock,
+    sleep: Sleep,
+    totals: _Totals,
+    rows: list[dict[str, Any]],
+) -> None:
+    ran_any = False
+    for case in plan.cases:
+        skip: str | None = None
+        if totals.abort_code is not None:
+            skip = "skipped_after_abort"
+        elif case.allow_cloud and (
+            case.n is None or plan.gemini_success_budget - totals.gemini_successes < case.n
+        ):
+            skip = "skipped_gemini_budget"
+        elif plan.run_deadline_seconds - (clock() - run_started) <= 0:
+            skip = "skipped_run_deadline"
+        if skip is None and ran_any and plan.inter_job_cooldown_seconds > 0:
+            await sleep(plan.inter_job_cooldown_seconds)
+            if plan.run_deadline_seconds - (clock() - run_started) <= 0:
+                skip = "skipped_run_deadline"
+        if skip is not None:
+            row = _skipped(case, skip)
+            (run_dir / case.case_id).mkdir()
+            _write_json(run_dir / case.case_id / "terminal.json", row)
+            rows.append(row)
+            continue
+        remaining_run = plan.run_deadline_seconds - (clock() - run_started)
+        ran_any = True
+        limit_seconds = min(plan.job_deadline_seconds, remaining_run)
+        deadline_kind = "job" if remaining_run >= plan.job_deadline_seconds else "run"
+        if isinstance(case, EditCaseSpec):
+            if not isinstance(service, EditServiceLike) or plan.edit is None:
+                raise E2EError("plan_service_mismatch")
+            row = await _run_edit_case(
+                case,
+                service=service,
+                settings=plan.edit,
+                paths=paths,
+                plan=plan,
+                claude=claude,
+                run_id=run_id,
+                run_dir=run_dir,
+                limit_seconds=limit_seconds,
+                deadline_kind=deadline_kind,
+                clock=clock,
+                sleep=sleep,
+                totals=totals,
+            )
+        else:
+            if isinstance(service, EditServiceLike):
+                raise E2EError("plan_service_mismatch")
+            row = await _run_case(
+                case,
+                service=service,
+                plan=plan,
+                claude=claude,
+                run_id=run_id,
+                run_dir=run_dir,
+                limit_seconds=limit_seconds,
+                deadline_kind=deadline_kind,
+                clock=clock,
+                sleep=sleep,
+                totals=totals,
+            )
+        rows.append(row)
+
+
+def _summary(
+    plan: RunPlan,
+    *,
+    run_id: str,
+    started: str,
+    finished: str,
+    wall: float,
+    totals: _Totals,
+    rows: list[dict[str, Any]],
+    claude_before: dict[str, Any],
+    claude_after: dict[str, Any],
+) -> dict[str, Any]:
+    return {
+        "run_id": run_id,
+        "registered_set": plan.registered_set,
+        "started_at": started,
+        "finished_at": finished,
+        "driver_wall_seconds": round(wall, 3),
+        "abort_code": totals.abort_code,
+        "cases": rows,
+        "cases_total": len(rows),
+        "cases_completed": sum(1 for row in rows if row["status"] == "completed"),
+        "gemini": {
+            "success_budget": plan.gemini_success_budget,
+            "successful_calls": totals.gemini_successes,
+            "remaining": max(0, plan.gemini_success_budget - totals.gemini_successes),
+            "unfinished_or_failed_calls_not_counted": totals.gemini_unfinished,
+        },
+        "claude": {"before": claude_before, "after": claude_after},
+        # Counts reconcile with `cases`: by_provider plus unattributed equals cases_total.
+        "planner_attribution": summarize_attributions(
+            row.get("planner_attribution") for row in rows
+        ),
+        # The user judges the registered R3-E2E criteria; the driver never accepts quality.
+        "quality": {"judged": False, "judge": "user", "criteria": plan.registered_set},
+    }
+
+
+def _case_document(case: CaseSpec | EditCaseSpec) -> dict[str, Any]:
+    if isinstance(case, EditCaseSpec):
+        return {
+            "case_id": case.case_id,
+            "prompt": case.prompt,
+            "source_image": case.source_image,
+            "source_sha256": case.source_sha256,
+        }
+    return {
+        "case_id": case.case_id,
+        "prompt": case.prompt,
+        "n": case.n,
+        "generator_id": case.generator_id,
+        "seed": case.seed,
+        "allow_cloud": case.allow_cloud,
+    }
+
+
+def _plan_document(plan: RunPlan) -> dict[str, Any]:
+    """The validated plan as ``parse_plan`` reads it back (same schema, same fields)."""
+
+    document: dict[str, Any] = {
+        "schema": PLAN_SCHEMA if plan.edit is None else EDIT_PLAN_SCHEMA,
+        "registered_set": plan.registered_set,
+        "output_root": plan.output_root,
+        "job_deadline_seconds": plan.job_deadline_seconds,
+        "run_deadline_seconds": plan.run_deadline_seconds,
+        "cancel_grace_seconds": plan.cancel_grace_seconds,
+        "poll_interval_seconds": plan.poll_interval_seconds,
+        "inter_job_cooldown_seconds": plan.inter_job_cooldown_seconds,
+        "cases": [_case_document(case) for case in plan.cases],
+    }
+    if plan.edit is None:
+        document["gemini_success_budget"] = plan.gemini_success_budget
+    else:
+        document["provider_profile_id"] = plan.edit.provider_profile_id
+        document["policy"] = plan.edit.policy.model_dump(include=set(_EDIT_POLICY_KEYS))
+    return document
+
+
+# --- production wiring -----------------------------------------------------------------
+
+
+def probe_gpu() -> list[str] | None:
+    """Best-effort ``nvidia-smi`` inventory (name, memory, driver); ``None`` when absent."""
+
+    try:
+        completed = subprocess.run(
+            [
+                "nvidia-smi",
+                "--query-gpu=name,memory.total,driver_version",
+                "--format=csv,noheader",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=_GPU_PROBE_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if completed.returncode != 0:
+        return None
+    return [line.strip() for line in completed.stdout.splitlines() if line.strip()]
+
+
+def environment_document(
+    resolved: ResolvedRuntimeSettings,
+    *,
+    config_path: Path,
+    config_sha256: str,
+    runtime_config_sha256: str,
+    gpu: Sequence[str] | None,
+    methods: Mapping[str, str],
+    generation_service: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    import image_correction
+
+    return {
+        "python": sys.version,
+        "platform": platform.platform(),
+        "sys_prefix": Path(sys.prefix).as_posix(),
+        "image_correction_origin": Path(image_correction.__file__).resolve().as_posix(),
+        "project_root": resolved.project_paths.root.as_posix(),
+        "pythonnousersite": os.environ.get("PYTHONNOUSERSITE"),
+        "pythondontwritebytecode": os.environ.get("PYTHONDONTWRITEBYTECODE"),
+        "config": config_path.as_posix(),
+        "config_file_sha256": config_sha256,
+        "runtime_config_sha256": runtime_config_sha256,
+        "gpu": None if gpu is None else list(gpu),
+        "driver_pid": os.getpid(),
+        # How the service was reached; HTTP mode binds the endpoint and the server's identity.
+        "generation_service": dict(generation_service or {"mode": "in_process"}),
+        # Decision 305: the speed-versus-certainty methods of this profile, read from the same
+        # validated settings that ``runtime_config_sha256`` binds (method_comparison.py).
+        "methods": dict(methods),
+    }
+
+
+class ClaudeLedgerCounter:
+    """``CallCounter`` over the project's Claude call ledger (read-only queries)."""
+
+    def __init__(self, ledger: Any, budget: Any = None) -> None:
+        self._ledger = ledger
+        self._budget = budget
+
+    def usd(self) -> Mapping[str, Any]:
+        if self._budget is None:
+            return {"status": "not_configured"}
+        return dict(self._ledger.usd_status(self._budget).as_record())
+
+    def snapshot(self) -> Mapping[str, int]:
+        merged: dict[str, int] = dict(self._ledger.counts())
+        merged.update(
+            {f"escalation_{key}": value for key, value in self._ledger.escalation_counts().items()}
+        )
+        return merged
+
+    def job(self, job_id: str) -> Mapping[str, int]:
+        return dict(self._ledger.escalation_counts(job_id))
+
+
+def _require_project_environment(paths: ProjectPaths) -> None:
+    try:
+        expected = paths.resolve(".venv", approved_directories={".venv"}, require_exists=True)
+    except ProjectPathError:
+        raise E2EError("project_venv_missing") from None
+    if Path(sys.prefix).resolve() != expected:
+        raise E2EError("not_running_in_project_venv")
+
+
+def _mode_document(
+    settings: GenerationHttpClientSettings,
+    identity: Mapping[str, Any],
+    *,
+    client_config: str,
+    client_config_sha256: str,
+    local_runtime_sha256: str,
+) -> dict[str, Any]:
+    return {
+        "mode": "http",
+        "contract": identity["contract"],
+        "base_url": settings.base_url,
+        "authenticated": settings.api_key_file is not None,
+        "client_config": client_config,
+        "client_config_sha256": client_config_sha256,
+        "service_id": identity["service_id"],
+        "server_runtime_config_sha256": identity["config_sha256"],
+        "local_runtime_config_sha256": local_runtime_sha256,
+        "profile_digest_match": identity["config_sha256"] == local_runtime_sha256,
+        "correction_mode": identity["correction_mode"],
+        "correction_provider_profile_id": identity["correction_provider_profile_id"],
+    }
+
+
+async def _start_http_service(
+    resolved: ResolvedRuntimeSettings,
+    paths: ProjectPaths,
+    client_path: Path,
+    *,
+    runtime_sha256: str,
+    correction: Any,
+) -> tuple[HttpGenerationService, GenerationHttpClientSettings, dict[str, Any]]:
+    """Open the HTTP service and bind it to this run's profile; no fallback on any failure."""
+
+    try:
+        resolved_client = paths.resolve(
+            client_path, approved_directories={"configs"}, require_exists=True
+        )
+        settings = load_generation_http_client_settings(paths, client_path)
+    except (ConfigurationError, ProjectPathError):
+        raise E2EError("service_client_config_invalid") from None
+    try:
+        service = HttpGenerationService.from_resolved(settings, resolved)
+    except GenerationHttpClientError as error:
+        raise E2EError(error.code) from None
+    except OutboundTlsError:
+        raise E2EError("service_client_tls_invalid") from None
+    try:
+        reported = await service.start()
+    except GenerationHttpClientError as error:
+        raise E2EError(error.code) from None
+    except GenerationPipelineError as error:
+        raise E2EError(error.code) from None
+    try:
+        identity = reported.document()
+        if identity["config_sha256"] != runtime_sha256:
+            # The server runs another profile than the one this run's evidence would name.
+            raise E2EError("server_profile_mismatch")
+        if identity["correction_mode"] != getattr(correction, "mode", None) or identity[
+            "correction_provider_profile_id"
+        ] != getattr(correction, "provider_profile_id", None):
+            raise E2EError("server_correction_mismatch")
+        document = _mode_document(
+            settings,
+            identity,
+            client_config=resolved_client.relative_to(paths.root).as_posix(),
+            client_config_sha256=hashlib.sha256(resolved_client.read_bytes()).hexdigest(),
+            local_runtime_sha256=runtime_sha256,
+        )
+    except BaseException:
+        await service.aclose()
+        raise
+    return service, settings, document
+
+
+async def _run_http(
+    resolved: ResolvedRuntimeSettings,
+    paths: ProjectPaths,
+    plan: RunPlan,
+    plan_sha256: str,
+    run_id: str,
+    client_path: Path,
+    *,
+    correction: Any,
+    config_path: Path,
+    config_sha256: str,
+    runtime_sha256: str,
+    methods: Mapping[str, str],
+) -> tuple[int, dict[str, Any]]:
+    """HTTP mode: the service is a running ``correction-serve``; this process loads no model.
+
+    The Claude ledger is the server's, so no counter is read here (the evidence says
+    ``not_configured``); each job record still carries its own paid-call counts."""
+
+    service, settings, mode = await _start_http_service(
+        resolved, paths, client_path, runtime_sha256=runtime_sha256, correction=correction
+    )
+    try:
+        # Only a loopback server shares this host's GPU.
+        gpu = await asyncio.to_thread(probe_gpu) if loopback_endpoint(settings.base_url) else None
+        environment = environment_document(
+            resolved,
+            config_path=config_path,
+            config_sha256=config_sha256,
+            runtime_config_sha256=runtime_sha256,
+            gpu=gpu,
+            methods=methods,
+            generation_service=mode,
+        )
+        return await run_plan(
+            plan,
+            paths=paths,
+            service=service,
+            claude=None,
+            run_id=run_id,
+            environment=environment,
+            plan_sha256=plan_sha256,
+        )
+    finally:
+        await service.aclose()
+
+
+def _claude_counter(resolved: ResolvedRuntimeSettings) -> CallCounter | None:
+    from image_correction.claude_call_ledger import ClaudeCallLedger
+
+    claude_settings = resolved.settings.claude
+    if claude_settings is None or not claude_settings.enabled:
+        return None
+    return ClaudeLedgerCounter(
+        ClaudeCallLedger(resolved.project_paths, claude_settings.ledger),
+        claude_settings.escalation.budget,
+    )
+
+
+def _require_edit_profile(resolved: ResolvedRuntimeSettings, service_client: Path | None) -> None:
+    """An edit plan runs the profile's correction service in this process, automatically."""
+
+    if service_client is not None:
+        # The generation-jobs client has no edit route; never a silent switch of service.
+        raise E2EError("edit_plan_needs_in_process")
+    correction = resolved.settings.correction
+    if correction is None or not correction.service.enabled:
+        raise E2EError("correction_service_disabled")
+    pipeline = resolved.settings.generation_pipeline
+    if pipeline is not None and pipeline.enabled:
+        # Such a profile composes the generation service too; edit runs use a correction one.
+        raise E2EError("edit_plan_needs_correction_profile")
+    if correction.review.mode != "automatic":
+        # A review pause would end every case unverified; only an automatic pass is measured.
+        raise E2EError("edit_review_mode_not_automatic")
+
+
+async def _run_edit_live(
+    resolved: ResolvedRuntimeSettings,
+    paths: ProjectPaths,
+    plan: RunPlan,
+    plan_sha256: str,
+    run_id: str,
+    *,
+    environment: Mapping[str, Any],
+) -> tuple[int, dict[str, Any]]:
+    """Edit plan: this host's correction composition, started through its own lifespan.
+
+    The driver owns the correction store for the run (recovery resumes its open jobs), so no
+    ``correction-serve`` may use the same store meanwhile."""
+
+    from image_correction.correction_production import CorrectionProductionError
+    from image_correction.edit_e2e_service import CorrectionEditService
+
+    try:
+        service = CorrectionEditService.from_resolved(resolved)
+    except CorrectionProductionError:
+        # The class name only: a message may carry a path or a provider detail.
+        raise E2EError("correction_composition_refused") from None
+    except EditServiceError as error:
+        raise E2EError(error.code) from None
+    await service.start()
+    try:
+        return await run_plan(
+            plan,
+            paths=paths,
+            service=service,
+            claude=_claude_counter(resolved),
+            run_id=run_id,
+            environment=environment,
+            plan_sha256=plan_sha256,
+        )
+    finally:
+        await service.aclose()
+
+
+async def run_live(
+    *,
+    project_root: Path,
+    config_path: Path,
+    plan_path: Path,
+    run_id: str,
+    require_venv: bool = True,
+    service_client: Path | None = None,
+) -> tuple[int, dict[str, Any]]:
+    """Run the plan against the real generation service and always close everything.
+
+    Without ``service_client`` the service starts in this process; with it, the driver talks to
+    a running ``correction-serve`` over HTTP and never starts a model."""
+
+    resolved = load_runtime_settings(config_path, project_root)
+    paths = resolved.project_paths
+    if require_venv:
+        _require_project_environment(paths)
+    plan, plan_sha256 = read_plan(paths, plan_path)
+    pipeline = resolved.settings.generation_pipeline
+    correction: Any = None
+    if plan.edit is not None:
+        _require_edit_profile(resolved, service_client)
+    else:
+        if pipeline is None or not pipeline.enabled:
+            raise E2EError("generation_pipeline_disabled")
+        if pipeline.acceptance.selection != "automatic":
+            # A manual wait needs a live service; this process would end it as a restart does.
+            raise E2EError("manual_selection_needs_the_service")
+        correction = getattr(pipeline, "correction", None)
+        if service_client is None and getattr(correction, "mode", None) == "after_generation":
+            # Only the service process hosts the correction application; never a silent "off".
+            raise E2EError("correction_requires_http_mode")
+    # Imported late: these modules pull the model stacks, which a plan check never needs.
+    from image_correction.reviewed_authorizations import runtime_config_sha256
+
+    resolved_config = paths.resolve(
+        config_path, approved_directories={"configs"}, require_exists=True
+    )
+    config_sha256 = hashlib.sha256(resolved_config.read_bytes()).hexdigest()
+    runtime_sha256 = runtime_config_sha256(resolved)
+    methods = method_labels(resolved.settings)
+    if plan.edit is not None:
+        return await _run_edit_live(
+            resolved,
+            paths,
+            plan,
+            plan_sha256,
+            run_id,
+            environment=environment_document(
+                resolved,
+                config_path=resolved_config.relative_to(paths.root),
+                config_sha256=config_sha256,
+                runtime_config_sha256=runtime_sha256,
+                gpu=await asyncio.to_thread(probe_gpu),
+                methods=methods,
+            ),
+        )
+    if service_client is not None:
+        return await _run_http(
+            resolved,
+            paths,
+            plan,
+            plan_sha256,
+            run_id,
+            service_client,
+            correction=correction,
+            config_path=resolved_config.relative_to(paths.root),
+            config_sha256=config_sha256,
+            runtime_sha256=runtime_sha256,
+            methods=methods,
+        )
+    from image_correction.generation_pipeline_runtime import generation_service_from_runtime
+    from image_correction.requirement_runtime import requirement_audit_runtime_from_settings
+
+    counter = _claude_counter(resolved)
+    environment = environment_document(
+        resolved,
+        config_path=resolved_config.relative_to(paths.root),
+        config_sha256=config_sha256,
+        runtime_config_sha256=runtime_sha256,
+        gpu=await asyncio.to_thread(probe_gpu),
+        methods=methods,
+    )
+    runtime = requirement_audit_runtime_from_settings(resolved)
+    try:
+        try:
+            service = generation_service_from_runtime(
+                resolved, requirement_runtime=runtime, config_sha256=runtime_sha256
+            )
+        except StageFailureError as error:
+            # e.g. correction_not_wired: generate-then-correct needs the service process.
+            raise E2EError(error.code) from None
+        if service is None:
+            raise E2EError("generation_pipeline_disabled")
+        await service.start()
+        try:
+            return await run_plan(
+                plan,
+                paths=paths,
+                service=service,
+                claude=counter,
+                run_id=run_id,
+                environment=environment,
+                plan_sha256=plan_sha256,
+            )
+        finally:
+            await service.aclose()
+    finally:
+        runtime.close()
+
+
+def _preflight_refusal(args: argparse.Namespace, run_id: str) -> None:
+    """Step 1 of every GPU run (decision 337(2)): the CPU preflight, before any service start."""
+
+    paths = ProjectPaths(args.project_root)
+    plan, _ = read_plan(paths, args.plan)
+    try:
+        profile = paths.resolve(args.config, approved_directories={"configs"}, require_exists=True)
+        run_dir = paths.resolve(plan.output_root, approved_directories={"runs"}) / run_id
+    except ProjectPathError:
+        raise E2EError("preflight_binding_refused") from None
+    refused = enforce_preflight(
+        paths.root,
+        args.preflight_profile,
+        RunBinding(
+            "r3_e2e_generation",
+            (profile.relative_to(paths.root).as_posix(),),
+            (run_dir.relative_to(paths.root).as_posix(),),
+        ),
+    )
+    if refused is not None:
+        raise E2EError("gpu_preflight_failed")
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Run an R3-E2E generation or edit plan (live).")
+    parser.add_argument("--project-root", type=Path, required=True)
+    parser.add_argument("--config", type=Path, required=True, help="runtime profile under configs/")
+    parser.add_argument("--plan", type=Path, required=True, help="generation or edit plan JSON")
+    parser.add_argument("--run-id", default=None, help="evidence folder name (default: UTC stamp)")
+    parser.add_argument(
+        "--service-client",
+        type=Path,
+        default=None,
+        help=(
+            "HTTP mode: client configuration under configs/ for a running correction-serve "
+            "(required for a profile with correction.mode: after_generation)"
+        ),
+    )
+    parser.add_argument(
+        "--confirm-live",
+        action="store_true",
+        help="required: the run starts real model stages and may call paid services",
+    )
+    add_preflight_argument(parser)
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        if not args.confirm_live:
+            raise E2EError("confirm_live_required")
+        run_id = args.run_id or datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
+        _preflight_refusal(args, run_id)
+        code, summary = asyncio.run(
+            run_live(
+                project_root=args.project_root,
+                config_path=args.config,
+                plan_path=args.plan,
+                run_id=run_id,
+                service_client=args.service_client,
+            )
+        )
+    except E2EError as error:
+        print(json.dumps({"status": "failed", "reason": error.code}))
+        return 2
+    except (ConfigurationError, OSError, ValueError):
+        print(json.dumps({"status": "failed", "reason": "generation_e2e_setup"}))
+        return 2
+    except RuntimeError as error:
+        # e.g. GenerationJobStoreError or GenerationPipelineError from the service: the class
+        # name only, as a message may carry a path or provider text.
+        print(json.dumps({"status": "error", "error_class": type(error).__name__}))
+        return 3
+    print(json.dumps(summary, ensure_ascii=False, sort_keys=True))
+    return code
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

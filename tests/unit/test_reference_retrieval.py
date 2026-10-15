@@ -47,6 +47,7 @@ def retrieval_settings(root: Path, **overrides: object) -> HybridRetrievalSettin
         "embedding_revision": QWEN3_EMBEDDING_REVISION,
         "dimensions": 3,
         "lexical_backend": "sqlite_fts5",
+        "text_projection": "canonical_json_v1",
         "dense_backend": "exact_cosine",
         "fusion_algorithm": "weighted_sum_v1",
         "lexical_weight": 0.4,
@@ -107,6 +108,7 @@ def record(
     return RetrievalRecord(
         record_id=record_id,
         searchable_text=text,
+        evidence_document=text,
         vector=vector,
         candidate=ReferenceBindingCandidate(
             binding_id=f"binding-{record_id}",
@@ -311,6 +313,30 @@ def test_snapshot_publication_and_activation_are_atomic_and_immutable(
     after_activation = retriever.retrieve(requirement, (0.0, 1.0, 0.0))
     assert after_activation.snapshot_id == second.descriptor.snapshot_id
     assert after_activation.candidates[0].record_id == "second"
+
+
+def test_snapshot_binds_text_projection_and_activation_refuses_a_mismatch(
+    project_tmp: Path,
+) -> None:
+    legacy = retrieval_settings(project_tmp, text_projection="canonical_json_v1")
+    semantic = retrieval_settings(project_tmp, text_projection="semantic_text_v2")
+    records = (record("valid", "blue insignia", (1.0, 0.0, 0.0)),)
+    snapshot = build_retrieval_snapshot(semantic, records)
+    assert snapshot.descriptor.text_projection == "semantic_text_v2"
+    with pytest.raises(HybridRetrievalError, match="text projection"):
+        HybridReferenceRetriever(legacy).activate(snapshot)
+    HybridReferenceRetriever(semantic).activate(snapshot)
+    # The projection id is part of the stored metadata, so identical records differ.
+    other = build_retrieval_snapshot(legacy, records)
+    assert other.descriptor.snapshot_id != snapshot.descriptor.snapshot_id
+
+
+@pytest.mark.parametrize("value", ["", "markdown_v1", None, "SEMANTIC_TEXT_V2"])
+def test_retrieval_settings_refuse_unknown_or_missing_text_projection(
+    project_tmp: Path, value: object
+) -> None:
+    with pytest.raises(ValueError):
+        retrieval_settings(project_tmp, text_projection=value)
 
 
 def test_snapshot_rejects_dimension_mismatch_and_zero_query(project_tmp: Path) -> None:

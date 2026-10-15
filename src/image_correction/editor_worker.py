@@ -1,4 +1,8 @@
-"""Private fixed-entrypoint editor child: one batch, one result, then exit."""
+"""Private fixed-entrypoint editor child: one batch, one result, then exit.
+
+A launch with ``persistent`` (SDXL edit only, decision 320) instead serves further
+batches until its parent closes the pipe and reports its own memory after each result.
+"""
 
 from __future__ import annotations
 
@@ -14,6 +18,7 @@ from typing import Any, BinaryIO, TextIO
 
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 
+from .process_origin import require_parent_origin
 from .sam3_process_ownership import establish_linux_parent_death
 
 # Bounds for the stderr failure diagnostic. The log is project-local and never returned to
@@ -87,6 +92,43 @@ def failure_diagnostic(error: BaseException, code: str, secrets: tuple[str, ...]
     )
 
 
+def _edit_request_text(requests: Any) -> tuple[str, ...]:
+    """Collect the request text that failure diagnostics must redact, longest first."""
+
+    return tuple(
+        sorted(
+            {
+                text
+                for request in requests
+                for text in (
+                    *(item.text for item in request.requirements),
+                    *(item.text for item in request.preservation),
+                    *(item.change_instruction for item in request.edits),
+                    *(item.role_description for item in request.references),
+                    *(() if request.transport_prompt is None else (request.transport_prompt,)),
+                )
+                if text
+            },
+            key=len,
+            reverse=True,
+        )
+    )
+
+
+def _measure_residency(torch: Any, device: str) -> Any:
+    """Measure this child's memory; a child that cannot reports nothing (fail closed)."""
+
+    from .process_memory import ProcessMemoryError, cuda_memory_facts, process_resident_bytes
+    from .sam3_worker_protocol import WorkerResidencyReport
+
+    try:
+        cuda = cuda_memory_facts(torch, device)
+        rss = process_resident_bytes()
+    except ProcessMemoryError:
+        return None
+    return WorkerResidencyReport(rss, *(cuda if cuda is not None else (None,) * 3))
+
+
 def _progress_writer(
     wire: BinaryIO, generation: int, frame_limit: int
 ) -> Callable[[int, int | None], None]:
@@ -130,6 +172,8 @@ def _run_generation(
         envelope,
         parse_requests,
         read_frame,
+        read_frame_or_eof,
+        report_frame,
         result_payload,
         write_frame,
     )
@@ -176,11 +220,18 @@ def _run_generation(
             "kill_seconds",
             "cpu_threads",
             "max_process_rss_bytes",
+            "persistent",
         }:
             raise ValueError("invalid trusted editor worker launch")
         diagnostic = launch.get("qwen_diagnostic", False)
         if type(diagnostic) is not bool:
             raise ValueError("invalid diagnostic launch")
+        persistent = launch["persistent"]
+        if type(persistent) is not bool or (
+            persistent and (diagnostic or launch["backend_id"] != "sdxl_inpaint")
+        ):
+            # FLUX.2 and Qwen-Image compute cores are single-use; only SDXL may stay warm.
+            raise ValueError("invalid persistent editor launch")
         root = Path(launch["project_root"]).resolve(strict=True)
         if (
             Path(sys.prefix).resolve() != (root / ".venv").resolve()
@@ -188,8 +239,8 @@ def _run_generation(
         ):
             raise ValueError("editor worker interpreter is not the project virtual environment")
         project_editor_python(root)
-        if not Path(__file__).resolve().is_relative_to(root / "src"):
-            raise ValueError("editor worker import origin differs from its project source")
+        # The parent's code, not the venv's editable install of another tree.
+        require_parent_origin()
         raw_backend = launch["backend"]
         raw_backend["project_root"] = root
         backend_id = launch["backend_id"]
@@ -264,6 +315,8 @@ def _run_generation(
             )
             if diagnostic:
                 raise ValueError("Edit diagnostics cannot launch text generation")
+            if persistent:
+                raise ValueError("Persistent editor workers cannot launch text generation")
             if reference_generation_request:
                 return _run_reference_generation(config, payload, generation, wire, frame_limit)
             return _run_text_generation(config, payload, generation, wire, frame_limit)
@@ -273,24 +326,7 @@ def _run_generation(
             max_image_bytes=config.max_image_bytes,
             max_request_body_bytes=config.max_request_body_bytes,
         )
-        request_text = tuple(
-            sorted(
-                {
-                    text
-                    for request in requests
-                    for text in (
-                        *(item.text for item in request.requirements),
-                        *(item.text for item in request.preservation),
-                        *(item.change_instruction for item in request.edits),
-                        *(item.role_description for item in request.references),
-                        *(() if request.transport_prompt is None else (request.transport_prompt,)),
-                    )
-                    if text
-                },
-                key=len,
-                reverse=True,
-            )
-        )
+        request_text = _edit_request_text(requests)
         if len(requests) > config.max_batch_size:
             raise ValueError("editor worker batch exceeds its trusted capacity")
         from .resources import initialize_owned_torch_precision
@@ -328,23 +364,46 @@ def _run_generation(
         # here and its inference deadline begins.
         backend_instance.load()
         write_frame(wire, envelope(generation, "ready"), frame_limit)
-        with step_reporting(_progress_writer(wire, generation, frame_limit)):
-            if diagnostic:
-                assert isinstance(backend_instance, Qwen21ReferenceEditBackend)
-                result = diagnostic_inference(backend_instance, requests[0])
-                write_frame(
-                    wire,
-                    envelope(
-                        generation, "result", diagnostic_result=result.model_dump(mode="json")
-                    ),
-                    frame_limit,
-                )
-            else:
-                results = registry.edit_batch(
-                    tuple(EditorWorkItem(request) for request in requests)
-                )
-                write_frame(wire, result_payload(results, generation), frame_limit)
-        return 0
+        while True:
+            with step_reporting(_progress_writer(wire, generation, frame_limit)):
+                if diagnostic:
+                    assert isinstance(backend_instance, Qwen21ReferenceEditBackend)
+                    result = diagnostic_inference(backend_instance, requests[0])
+                    write_frame(
+                        wire,
+                        envelope(
+                            generation, "result", diagnostic_result=result.model_dump(mode="json")
+                        ),
+                        frame_limit,
+                    )
+                else:
+                    results = registry.edit_batch(
+                        tuple(EditorWorkItem(request) for request in requests)
+                    )
+                    write_frame(wire, result_payload(results, generation), frame_limit)
+            if not persistent:
+                return 0
+            sdxl = config.backend
+            assert isinstance(sdxl, SdxlBackendConfig)
+            device = "cpu" if sdxl.device == "cpu" else f"cuda:{sdxl.gpu_id}"
+            write_frame(
+                wire,
+                report_frame(generation, _measure_residency(torch, device)),
+                frame_limit,
+            )
+            # A persistent child serves batches until its parent closes the pipe.
+            follow_up = read_frame_or_eof(source, frame_limit)
+            if follow_up is None:
+                return 0
+            requests = parse_requests(
+                follow_up,
+                generation,
+                max_image_bytes=config.max_image_bytes,
+                max_request_body_bytes=config.max_request_body_bytes,
+            )
+            request_text = _edit_request_text(requests)
+            if len(requests) > config.max_batch_size:
+                raise ValueError("editor worker batch exceeds its trusted capacity")
     except Exception as error:
         code = getattr(error, "code", "runtime_failed")
         if isinstance(error, MemoryError):

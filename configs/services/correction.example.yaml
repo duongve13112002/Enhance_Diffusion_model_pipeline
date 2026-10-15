@@ -73,7 +73,7 @@ vision:
   thinking_budget_tokens: null
   structured_output: json_schema
   context_size: null
-  max_output_tokens: 4096
+  max_output_tokens: 8192
   sampling_temperature: 0.0
   sampling_top_p: 0.95
   sampling_top_k: null
@@ -135,26 +135,33 @@ requirement_planner:
   gemini_call_ledger_path: ./.tmp/gemini-call-ledger.sqlite3
   gemini_ledger_busy_timeout_ms: 5000
   gemini_planner_logical_call_limit: 6
+  gemini_reference_evidence_logical_call_limit: 6
+  max_attempts: 4
+  chain:
+    - member: local_vlm
+      attempts: 2
   gemini_fallback:
     enabled: false
     model: gemini-3.1-flash-lite
+    repair_attempts: 0
     transport_retries: 0
     sampling_temperature: null
     response_format_mode: provider_json_schema
+    max_output_tokens: 8192
 # C2 (user decision 123): Qwen proposes a footprint for an object a requirement
 # adds; the application validates it before any edit. Placement edits still need
 # exact human acceptance through the F4/W2 reviewed fork. review_required allows
 # bounded proposal-only work and never grants execution permission itself.
-# Autonomous placement is single-object in this release (safety invariant I1), so
-# max_placements_per_audit accepts only 1; two or more objects go to review.
+# Closed-grammar and F4 placement is single-object (safety invariant I1), so
+# max_placements_per_audit accepts only 1; automatic vlm_reading has no kind count.
 placement_planning:
   enabled: true
   max_placements_per_audit: 1
-  max_added_instances: 2
   min_box_area_fraction: 0.002
   max_box_area_fraction: 0.25
   max_occlusion_fraction: 0.3
   min_host_contact_fraction: 0.2
+  host_match_min_iou: 0.9
   max_adjacency_gap_fraction: 0.05
   max_instance_scale_ratio: 3.0
   max_schema_repairs: 1
@@ -236,6 +243,7 @@ segmentation:
   resource_residency: unload_when_idle
   idle_grace_seconds: 0
   allow_warm_pool: false
+  warm_pool: null
   gpu_sharing: null
   service: null
 editor:
@@ -322,9 +330,10 @@ editor:
       resource_domain: remote-editor
 policy:
   allow_cloud: false
-  allow_pose_change: false
-  allow_layout_change: false
-  allow_global_edit: false
+  allow_pose_change: true
+  allow_layout_change: true
+  allow_global_edit: true
+  allow_partial_result: false
   placement_approval: review_required
   preservation_mode: semantic
   require_same_size: true
@@ -342,16 +351,68 @@ execution:
   resource_residency: unload_when_idle
   idle_grace_seconds: 0
   allow_warm_pool: false
+  warm_pool: null
+  gpu_sharing: null
   save_artifacts: true
+# R-256 (R3-COUNT-ROUTES, decisions 313, 316, 317, 318): the one count verifier block of
+# generation and correction; required whenever generation_pipeline or correction is set.
+# route: vlm | claude | sam | agreement | none. none (316(2)) runs no count check: no use,
+# no qualification, relative_count.method unverified; every COUNT requirement ends
+# completed_unverified. Any other route needs use and qualification:
+#   qualify_only: the route exists for scripts/count_verifier_qualification.py only; jobs
+#     never attest a count (G17 count_route_unqualified).
+#   attest: binds qualification.report_path (under runs/) and report_sha256 of a passing
+#     report of exactly this route (R-073: hash, schema, recomputed pass, route identity
+#     and per-language scope, 317(2)); verified at load and again at composition.
+# This build attests through route vlm only; claude, sam and agreement readers arrive
+# with R3-COUNT-ROUTES slice 2 (until then they load as qualify_only or are refused).
+# qualification: set_sha256 pins the user-confirmed labelled count set (all zeros = not
+# registered: the runner refuses). Pass rule, run-wide: at least min_cases distinct
+# CANDIDATE images, at most max_false_attestations false attestations over all N, N-1
+# and N+1 probes, no failed call and a negative probe; confidence only sets the reported
+# Clopper-Pearson bound.
+# enforcement (317(1)): qualified_route passes a generation or editor-placed ADD COUNT row
+# only through the route's attestation; verifier_status keeps the verifier's own status
+# (experiments only) and records count_basis verifier_status_unqualified. Correction F4
+# final counts always need the qualified route.
+# relative_count (304, 317(3)): cross_check (method B, production) passes a relative
+# COUNT ("add two more mugs") or removal only when source_counter, a counter other than
+# the route and its agreement members, reads the same SOURCE count M >= 1; unverified
+# (method A, evaluation baseline) names no counter and always ends unverified.
+# sam: present exactly when sam is the route, a member or the source counter. A count
+# query asks for max_count + 1 candidates (at most 127: SAM accepts 128); more than
+# max_count detections give no reading. timeout_seconds is at most 600.
+count_verification:
+  route: vlm
+  use: qualify_only
+  qualification:
+    set_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+    min_cases: 60
+    max_false_attestations: 1
+    confidence: 0.95
+  enforcement:
+    generation: qualified_route
+    editor_placed_add: qualified_route
+  relative_count:
+    method: cross_check
+    source_counter: sam
+  sam:
+    max_count: 127
+    timeout_seconds: 300.0
 correction:
   support_preview:
     envelope_dilation_px: 8
     max_envelope_fraction: 0.4
-    max_plural_candidates: 8
+    # Decision 278 / audit D5: the SAM response ceiling, not a product cap.
+    max_plural_candidates: 128
     preview_max_side: 256
     # N055 / decision 148: reviewed relation support stays off until a profile
     # explicitly selects reviewed_hull; enabling grants nothing without v4 approval.
     relation_envelope_mode: disabled
+    # R3-COUNT-SAME-TARGET: two counted removals sharing a SAM instance (this fraction
+    # of the smaller mask) refuse; provisional, not yet calibrated on live masks.
+    same_instance_min_overlap: 0.5
+    relation_envelope_fraction_ceiling: 0.4
     expected_external_sam_provenance: null
   service:
     enabled: true
@@ -393,7 +454,8 @@ correction:
     planning_timeout_seconds: 240.0
     reference_timeout_seconds: 120.0
     support_timeout_seconds: 300.0
-    candidate_timeout_seconds: 900.0
+    # Decision 282c: covers support + max_edit_rounds x editor deadline + cleanup.
+    candidate_timeout_seconds: 1400.0
     cleanup_timeout_seconds: 20.0
   store:
     sqlite_driver: pysqlite3
@@ -425,10 +487,84 @@ correction:
     # completed_unverified_only: global edits never auto-pass.
     # structure_verified: needs a qualified, calibrated structural metric set.
     automatic_global_pass: completed_unverified_only
+    # Required (decisions 315, 319(3)): how an OPTIONAL check weighs on the final status.
+    # optional_check_policy covers a check the verifier could not read; block sends the
+    # result to review, advisory lets it pass as a labelled advisory pass
+    # (mandatory_checks_passed + optional_checks_advisory, never all_automated_checks_passed).
+    # optional_violation_policy covers an optional check that FAILED; advisory needs
+    # optional_check_policy advisory. Mandatory failures and untrusted or disagreeing
+    # verifiers are never affected. Production items are all mandatory today.
+    optional_check_policy: block
+    optional_violation_policy: block
+    # R-193..R-195 (decision 264): automatic ADD placement; selections are recorded as
+    # automatic, never as a human attestation; candidates end completed_unverified.
+    automatic_add:
+      enabled: true
+      # Decision 273 / audit D8: the area and aspect ranges are provisional and
+      # uncalibrated; replace them from measured R3-E2E placements.
+      min_area_fraction: 0.002
+      max_area_fraction: 0.25
+      min_aspect: 0.25
+      max_aspect: 4.0
+      # R-195: "a second mug" adds one object when exactly one mug is visible.
+      ordinal_requests: true
+      # Decision 282d: the placement call reads the count from the original prompt in
+      # any language, cross-checked over every numeral system; closed_grammar keeps
+      # the English count grammar.
+      count_reading: vlm_reading
+      # Decision 282b: several object kinds are added in one editor call; sequential
+      # runs one pass per kind and needs correction.references.multipass enabled.
+      multi_kind_mode: one_pass
+      # D6, provisional (decision 273 style, uncalibrated): about 16 short keep and
+      # must-not-appear items; it must stay inside the VLM context of one slot.
+      max_placement_context_bytes: 4096
+      review_page_enabled: true
+      review_page_name: add-review.html
+      # R-255: declared explicitly (formerly an omitted optional key, left out of digests).
+      placement_fallback: primary_only
+      placement_mode: boxes
+      placement_mode_by_route: {}
+      editor_placed: null
+      # Decisions 289a/291a: optional editor-placed ADD (no boxes, no mask) for routes
+      # whose qualified capability sends no mask (mask_encoding: none); a mask-bound
+      # route ends G34 editor_placed_route_mask_bound. Refused with placement_fallback:
+      # replan, multi_kind_mode: sequential, a deterministic_composite route or a
+      # non-observation-first audit. pass_policy unverified (default) always ends
+      # completed_unverified; visual passes only on satisfied requirements plus a strict
+      # VLM no_change reading outside the addition. timeout_seconds bounds that reading
+      # (<= correction.service.candidate_timeout_seconds). Box keys above stay required
+      # and are unused in this mode.
+      # placement_mode: editor_placed
+      # Decision 299c: or choose the mode per editor, by the first ordered route. FLUX.2 and
+      # Qwen-Image-2.1 send the whole image plus the instruction (ADD-only permission);
+      # SDXL and Gemini keep the profile mode. An entry is a preference, not a capability:
+      # the route must still qualify as mask-free. Route IDs must exist under editor.
+      # placement_mode_by_route:
+      #   flux2-klein-4b-images-edit: editor_placed
+      #   qwen-image-2.1-images-edit: editor_placed
+      # editor_placed:
+      #   pass_policy: unverified
+      #   timeout_seconds: 60.0
+    # Decision 295 F2 (R-073, R-195): automatic REMOVE-k of a typed exact counted
+    # surplus ("make it 5 apples" with 7 visible, "remove one of the cups"). The audit
+    # VLM picks exactly k of the frozen SAM instances (at most
+    # support_preview.max_plural_candidates), keeping identity, relation and
+    # attribute-bound ones; any unknown or ambiguous reading ends G29. Needs the
+    # observation_first_v1 Qwen audit and a native-mask route without mask dilation
+    # (else G34). Absent or enabled: false keeps every count region at G29.
+    # request_timeout_seconds (provisional, uncalibrated) bounds one selection call and
+    # is also capped by the job deadline; max_schema_repairs is 0 or 1.
+    automatic_count_removal:
+      enabled: true
+      request_timeout_seconds: 120.0
+      max_schema_repairs: 1
   candidate_policy:
     mode: ordered
     ordered_service_ids:
     - editor-images-edit
+    # Decision 282c: editor fallback list (route IDs tried after the order), separate
+    # from execution.max_edit_rounds.
+    fallback_service_ids: []
   technical_verification:
     editor-images-edit:
       max_candidate_bytes: 33554432
@@ -446,6 +582,7 @@ correction:
       png_compress_level: 6
       max_feather_pixel_passes: 1073741824
       candidate_color_metadata: untagged
+      restore_resample: bicubic
       # R2 WP12-A2 decisions 30 and 35: no mask dilation and no
       # downscale; non-default values need deterministic_composite.
       mask_dilation_px: 0
@@ -453,8 +590,19 @@ correction:
   cloud_budget:
     max_planner_logical_calls: 1
     max_editor_logical_calls: 1
-    max_safe_transport_attempts: 3
     retry_ambiguous_outcomes: false
+  # Decision 301d (R-252): at most the route's maximum of plan edits per editor request
+  # (an ADD of N objects is one edit); more run as the fewest balanced chained passes
+  # (6 -> 3 + 3), coupled edits together, each pass verified, then one whole check
+  # against the original. one_pass refuses a larger plan; sequential runs one pass per
+  # coupled group. The pass count has no cap: support + 2 * 2 * pass_timeout + cleanup
+  # (the shortest chain) must fit the candidate deadline, and a longer chain its real
+  # deadline cannot hold is refused as edit_batch_deadline_exceeded.
+  edit_batching:
+    mode: batched
+    max_edits_per_request_by_route:
+      editor-images-edit: 5
+    pass_timeout_seconds: 270.0
   # R3-A3 automatic reference retrieval (quote off: YAML 1.1 reads it as false).
   # off makes no knowledge call and keeps
   # every byte unchanged (PM decision pending user review: enable per deployment
@@ -540,4 +688,8 @@ vlm:
     verification_calls_per_request: 1
     call_timeout_seconds: 30.0
     timeout_seconds: 60.0
-    max_output_tokens: 2048
+    max_output_tokens: 8192
+gemini:
+  approved_models:
+    - gemini-3.1-flash-lite-image
+    - gemini-3.1-flash-lite

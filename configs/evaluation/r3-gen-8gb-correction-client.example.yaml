@@ -1,0 +1,19 @@
+# R3-CORRECT-HTTP: client of the running correction-serve for scripts/r3_e2e/run_generation_e2e.py
+# --service-client (HTTP mode). Every setting is required; this file holds no credential.
+# The endpoint must be the listener of r3-gen-8gb-correction.example.yaml: correction.service
+# bind_host 127.0.0.1, port 8070, service_id correction. That listener runs in development-actor
+# mode (inbound_api_key_file null), so api_key_file is null here too; a non-loopback endpoint needs
+# https, a key file (a direct child of .secrets) and allow_remote_endpoint true (decision 265).
+contract: generation-jobs/1
+expected_service_id: correction
+base_url: http://127.0.0.1:8070
+allow_remote_endpoint: false
+api_key_file: null
+tls_ca_bundle_file: null
+connect_timeout_seconds: 5.0
+read_timeout_seconds: 60.0
+request_deadline_seconds: 120.0
+max_attempts: 3
+retry_backoff_seconds: 2.0
+max_receipt_bytes: 8388608
+max_image_bytes: 33554432

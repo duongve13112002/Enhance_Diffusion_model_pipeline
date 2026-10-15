@@ -24,7 +24,13 @@ from test_flux2_editor import (
     flux_capabilities,
 )
 from test_flux2_editor import backend_config as flux_backend_config
-from test_local_editor import backend_config, capabilities, make_request, png
+from test_local_editor import (  # noqa: F401  (fixture re-export)
+    backend_config,
+    capabilities,
+    injected_snapshot_verifier,
+    make_request,
+    png,
+)
 from test_qwen21_editor import FakeTensor as QwenFakeTensor
 from test_qwen21_editor import fake_torch as qwen_fake_torch
 
@@ -43,7 +49,6 @@ from image_correction.editor_progress import (
 from image_correction.editor_service import (
     STEP_TELEMETRY_SCHEMA,
     EditorManagedService,
-    EditorServiceConfig,
     create_editor_app,
 )
 from image_correction.editor_worker import _progress_writer
@@ -64,6 +69,8 @@ from image_correction.local_editor import (
     SdxlDiffusersBackend,
 )
 from image_correction.qwen21_editor import _finite_denoise_callback as qwen_denoise_callback
+from tests.config_factories import make_editor_service_config
+from tests.support.precision import precision_backends
 
 LIMIT = 1_048_576
 
@@ -324,7 +331,7 @@ async def test_step_telemetry_route_is_authenticated_and_lists_process_workers(
         return registry
 
     managed = EditorManagedService(
-        EditorServiceConfig(
+        make_editor_service_config(
             max_image_bytes=1_000_000,
             max_image_pixels=1_000_000,
             max_request_body_bytes=2_000_000,
@@ -396,6 +403,8 @@ def test_sdxl_step_callback_reports_each_step_with_the_pipeline_total(project_tm
             return SimpleNamespace(images=[Image.new("RGB", (8, 6), (4, 5, 6))])
 
     torch = SimpleNamespace(
+        backends=precision_backends(),
+        get_float32_matmul_precision=lambda: "highest",
         float16="fp16",
         Generator=lambda **_kwargs: SimpleNamespace(manual_seed=lambda _seed: object()),
         cuda=SimpleNamespace(OutOfMemoryError=MemoryError, empty_cache=lambda: None),
@@ -422,6 +431,8 @@ def test_flux_finite_callback_reports_after_the_finite_check(
     if total is not None:
         pipeline.num_timesteps = total  # type: ignore[attr-defined]
     torch = SimpleNamespace(
+        backends=precision_backends(),
+        get_float32_matmul_precision=lambda: "highest",
         Generator=FakeGenerator,
         Tensor=FakeTensor,
         isfinite=lambda tensor: FakeFiniteResult(tensor.finite),
@@ -447,6 +458,8 @@ def test_flux_non_finite_latents_are_never_reported_as_a_step(project_tmp: Path)
     pipeline = NativePipeline()
     pipeline.mask_blend_finite = False
     torch = SimpleNamespace(
+        backends=precision_backends(),
+        get_float32_matmul_precision=lambda: "highest",
         Generator=FakeGenerator,
         Tensor=FakeTensor,
         isfinite=lambda tensor: FakeFiniteResult(tensor.finite),

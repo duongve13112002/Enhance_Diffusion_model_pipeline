@@ -19,7 +19,7 @@ from image_correction.claude_call_ledger import (
     ClaudeLedgerError,
 )
 from image_correction.sqlite_driver import SqliteSetupError
-from tests.unit.claude_fixtures import paths, settings
+from tests.unit.claude_fixtures import evaluation_usd_budget, paths, reserve_evaluation, settings
 
 
 def ledger(root: Path, *, limit: int = 3, errors: int = 20) -> ClaudeCallLedger:
@@ -33,7 +33,7 @@ def ledger(root: Path, *, limit: int = 3, errors: int = 20) -> ClaudeCallLedger:
 
 
 def reserve(store: ClaudeCallLedger, identifier: str, role: str = "planner"):
-    return store.reserve(identifier, hashlib.sha256(identifier.encode()).hexdigest(), role)
+    return reserve_evaluation(store, identifier, role)
 
 
 def test_single_dispatch_identity_binding_idempotent_settlement(tmp_path: Path) -> None:
@@ -215,6 +215,7 @@ def test_driver_switch_preserves_pre_selection_budget_hash_and_history(tmp_path:
         if key
         not in {
             "path",
+            "escalation_window_seconds",
             "busy_timeout_ms",
             "sqlite_driver",
             "sqlite_minimum_version",
@@ -276,7 +277,8 @@ import faulthandler, hashlib, json, os, sys
 from pathlib import Path
 import image_correction
 from image_correction.claude_call_ledger import ClaudeCallLedger
-from image_correction.claude_settings import ClaudeLedgerSettings
+from image_correction.claude_settings import ClaudeLedgerSettings, ClaudeUsdBudget
+from image_correction.claude_usd_budget import ClaudeUsdCall
 from image_correction.paths import ProjectPaths
 faulthandler.enable()
 assert (Path(image_correction.__file__).resolve().parent.parent
@@ -284,7 +286,9 @@ assert (Path(image_correction.__file__).resolve().parent.parent
 store = ClaudeCallLedger(
     ProjectPaths(Path(sys.argv[1])),
     ClaudeLedgerSettings.model_validate(json.loads(sys.argv[2])))
-slot = store.reserve('child-crash', hashlib.sha256(b'child-crash').hexdigest(), 'planner')
+slot = store.reserve('child-crash', hashlib.sha256(b'child-crash').hexdigest(), 'planner',
+    ClaudeUsdBudget.model_validate(json.loads(sys.argv[3])),
+    ClaudeUsdCall('claude-haiku-5-5', 1000, 4096, False))
 store.dispatch(slot)
 os._exit(7)
 """
@@ -307,6 +311,7 @@ os._exit(7)
             script,
             str(tmp_path),
             json.dumps(configured),
+            evaluation_usd_budget().model_dump_json(),
         ],
         env=environment,
         capture_output=True,

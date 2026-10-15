@@ -7,9 +7,10 @@ import functools
 import json
 import logging
 import math
+import re
 from collections.abc import AsyncIterator, Callable, Coroutine
 from contextlib import asynccontextmanager, suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, Literal, Protocol
 from urllib.parse import urlsplit
@@ -23,13 +24,14 @@ from image_correction.auto_reference_artifacts import (
     purge_and_report,
     sweep_auto_reference_retention,
 )
+from image_correction.automatic_review import read_partial_result
 from image_correction.candidate_coordinator import (
     CandidateReviewDecision,
     RelationCandidateAttestation,
 )
 from image_correction.contracts import CorrectionRequest, CorrectionRequestV06, RegistryId
 from image_correction.correction_api import CorrectionApiLimits, _read_multipart
-from image_correction.correction_gate import CorrectionGateInvocation
+from image_correction.correction_gate import CorrectionGateInvocation, PriorGenerationMaterial
 from image_correction.correction_jobs import (
     AutoReferencePurgeError,
     AutoReferencePurgeNotCommittedError,
@@ -55,6 +57,12 @@ from image_correction.resources import run_non_abandonable_thread, wait_non_aban
 from image_correction.support_preview import SupportPreviewError
 
 _LOGGER = logging.getLogger(__name__)
+
+# Protocol-bound: the reserved job-id namespace of in-process generate-then-correct jobs
+# (``<generation job id>-correction``). The HTTP submit refuses it; a job in it is planned
+# only from the prior ledger and frozen bundle held in memory, so after a restart it fails
+# closed instead of planning or retrieving again.
+IN_PROCESS_JOB_ID = re.compile(r"^gen-[0-9a-f]{24}-correction$")
 
 
 class CorrectionJobsApiModel(BaseModel):
@@ -86,6 +94,23 @@ class CorrectionCancelRequest(CorrectionJobsApiModel):
     expected_etag: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
+class CorrectionPartialResult(CorrectionJobsApiModel):
+    """The labelled verified part of a job that could not meet every requirement.
+
+    Decision 321(3): present only when the profile permits it and the request asked. The
+    job is delivered unverified and ``passed`` is the constant false; ``unmet_*`` list
+    every applicable requirement and preservation goal the candidate did not satisfy.
+    """
+
+    label: Literal["partial", "nothing_verified"]
+    passed: Literal[False]
+    candidate_sha256: str | None
+    verified_requirement_ids: tuple[RegistryId, ...]
+    unmet_requirement_ids: tuple[RegistryId, ...]
+    unmet_preservation_ids: tuple[RegistryId, ...]
+    reason_codes: tuple[str, ...]
+
+
 class CorrectionJobReceipt(CorrectionJobsApiModel):
     job_id: RegistryId
     state: str
@@ -103,6 +128,9 @@ class CorrectionJobReceipt(CorrectionJobsApiModel):
 
     candidate_review_mode: Literal["automatic", "always_review", "policy_selectable"] | None = (
         Field(default=None, exclude_if=lambda value: value is None)
+    )
+    partial_result: CorrectionPartialResult | None = Field(
+        default=None, exclude_if=lambda value: value is None
     )
 
 
@@ -287,6 +315,7 @@ class DurableCorrectionDispatcher:
             tuple[Callable[[], Coroutine[Any, Any, object]], CorrectionJobState],
         ] = {}
         self._interrupts: dict[str, asyncio.Task[None]] = {}
+        self._priors: dict[str, PriorGenerationMaterial] = {}
         self._closing = False
         self._close_task: asyncio.Task[None] | None = None
 
@@ -295,6 +324,43 @@ class DurableCorrectionDispatcher:
         envelope: CorrectionJobSubmissionEnvelope,
         source: bytes,
         actor_id: str,
+    ) -> CorrectionSubmission:
+        if IN_PROCESS_JOB_ID.fullmatch(envelope.request.request_id) is not None:
+            raise ValueError("correction job id is reserved for in-process submissions")
+        return await self._submit(envelope, source, actor_id, None)
+
+    async def submit_in_process(
+        self,
+        envelope: CorrectionJobSubmissionEnvelope,
+        source: bytes,
+        actor_id: str,
+        *,
+        prior: PriorGenerationMaterial,
+    ) -> CorrectionSubmission:
+        """Submit a generate-then-correct job (GEN-CORRECT): the generation job's trusted
+        ledger and frozen bundle replace the planner call and the retrieval.
+
+        Only a job in the reserved id namespace is admitted, and never together with a curator
+        bundle or explicit references (those keep the standalone path).
+        """
+
+        if not isinstance(prior, PriorGenerationMaterial):
+            raise TypeError("prior generation material is invalid")
+        request = envelope.request
+        if (
+            IN_PROCESS_JOB_ID.fullmatch(request.request_id) is None
+            or envelope.reference_bundle is not None
+            or request.explicit_reference_ids
+        ):
+            raise ValueError("in-process correction submission is not admissible")
+        return await self._submit(envelope, source, actor_id, prior)
+
+    async def _submit(
+        self,
+        envelope: CorrectionJobSubmissionEnvelope,
+        source: bytes,
+        actor_id: str,
+        prior: PriorGenerationMaterial | None,
     ) -> CorrectionSubmission:
         async with self._lock:
             if self._closing:
@@ -328,7 +394,14 @@ class DurableCorrectionDispatcher:
                 )
                 raise
             if submission.job.state is CorrectionJobState.QUEUED:
-                await self._start_planning_locked(submission, source)
+                if prior is not None:
+                    self._priors[submission.job.job_id] = prior
+                try:
+                    await self._start_planning_locked(submission, source)
+                except BaseException:
+                    # The ledger and bundle of a job whose start failed are never kept.
+                    self._priors.pop(submission.job.job_id, None)
+                    raise
             return submission
 
     async def authorize_candidates(
@@ -392,6 +465,20 @@ class DurableCorrectionDispatcher:
             if not job.state.is_terminal and job_id not in self._interrupts:
                 self._start_interrupt_locked(job_id)
             return job
+
+    async def wait_job_idle(self, job_id: str) -> bool:
+        """Wait (bounded by the shutdown deadline) until neither an owner task nor an
+        interrupt task of this job runs; True when it is idle."""
+
+        tasks = [
+            task
+            for task in (self._tasks.get(job_id), self._interrupts.get(job_id))
+            if task is not None
+        ]
+        if not tasks:
+            return True
+        _done, pending = await asyncio.wait(tasks, timeout=self._shutdown_timeout_seconds)
+        return not pending
 
     async def recover(self) -> None:
         """Pause ambiguous work and resume only integrity-checked queued jobs."""
@@ -530,6 +617,7 @@ class DurableCorrectionDispatcher:
         async with self._lock:
             self._closing = True
             self._pending_starts.clear()
+            self._priors.clear()
             tasks = tuple(self._tasks.values()) + tuple(self._interrupts.values())
             for task in tasks:
                 task.cancel()
@@ -555,12 +643,19 @@ class DurableCorrectionDispatcher:
     ) -> None:
         if submission.job.job_id in self._tasks:
             return
+        prior = self._priors.get(submission.job.job_id)
+        if prior is None and IN_PROCESS_JOB_ID.fullmatch(submission.job.job_id) is not None:
+            # Fail closed: this job was admitted with a prior ledger and bundle that a
+            # restart lost; planning or retrieving again would break the binding.
+            raise CorrectionRuntimeError("in-process prior generation material is unavailable")
         try:
             invocation = await run_non_abandonable_thread(
                 self._planning_factory,
                 submission,
                 source,
             )
+            if prior is not None:
+                invocation = replace(invocation, prior=prior)
         except Exception:
             await run_non_abandonable_thread(
                 self._runtime.record_background_failure,
@@ -584,7 +679,12 @@ class DurableCorrectionDispatcher:
         job in a terminal state before any candidate, so nothing here can double-dispatch.
         """
 
-        job, _ = await self._runtime.execute_planning(submission, invocation)
+        try:
+            job, _ = await self._runtime.execute_planning(submission, invocation)
+        finally:
+            # The prior material is needed only by planning (the ledger and bundle are
+            # persisted with the planning evidence); never keep it longer than that.
+            self._priors.pop(submission.job.job_id, None)
         if (
             job.state is CorrectionJobState.AWAITING_PLAN_REVIEW
             and job.candidate_review_mode == "automatic"
@@ -782,6 +882,10 @@ def create_correction_jobs_app(
         redoc_url=None,
         openapi_url=None,
     )
+    # GEN-CORRECT: the in-process generate-then-correct adapter (generation_entry) submits
+    # through the same dispatcher and reads the same store; nothing else uses these handles.
+    app.state.correction_dispatcher = dispatcher
+    app.state.correction_runtime = runtime
 
     app.add_middleware(
         CORSMiddleware,
@@ -845,7 +949,11 @@ def create_correction_jobs_app(
             )
             if job is None:
                 return _error(404, "correction_job_not_found", limits)
-            return _job_response(job, 200, limits)
+            partial = await operations.run(
+                run_non_abandonable_thread(_partial_result, runtime.store, job),
+                deadline_monotonic=deadline,
+            )
+            return _job_response(job, 200, limits, partial)
         except CorrectionAuthenticationError as error:
             return _error(error.status_code, error.code, limits)
         except TimeoutError:
@@ -1198,6 +1306,29 @@ def correction_api_limits_from_runtime(resolved: object) -> CorrectionJobsApiLim
     )
 
 
+def correction_request_authorizer(
+    limits: CorrectionJobsApiLimits, trusted_gateway_authorizer: RequestAuthorizer | None
+) -> RequestAuthorizer:
+    """The request authorizer of the configured mode; fails closed when gateway auth is absent.
+
+    Shared by every route family of the correction listener (generation uses it too), so one
+    listener never has two authentication rules.
+    """
+
+    if limits.trusted_gateway_required:
+        if trusted_gateway_authorizer is None:
+            raise ValueError("trusted gateway correction auth requires an authorizer")
+        return trusted_gateway_authorizer
+    if limits.development_actor_id is None:
+        raise ValueError("loopback correction API requires a development actor")
+    development_actor_id = limits.development_actor_id
+
+    def authorizer(_request: Request) -> str:
+        return development_actor_id
+
+    return authorizer
+
+
 def correction_jobs_app_from_runtime(
     *,
     resolved: object,
@@ -1216,18 +1347,7 @@ def correction_jobs_app_from_runtime(
     assert isinstance(resolved, ResolvedRuntimeSettings)
     correction = resolved.settings.correction
     references = None if correction is None else correction.references
-    if limits.trusted_gateway_required:
-        if trusted_gateway_authorizer is None:
-            raise ValueError("trusted gateway correction auth requires an authorizer")
-        authorizer = trusted_gateway_authorizer
-    else:
-        if limits.development_actor_id is None:
-            raise ValueError("loopback correction API requires a development actor")
-        development_actor_id = limits.development_actor_id
-
-        def authorizer(_request: Request) -> str:
-            return development_actor_id
-
+    authorizer = correction_request_authorizer(limits, trusted_gateway_authorizer)
     return create_correction_jobs_app(
         runtime=runtime,
         limits=limits,
@@ -1380,10 +1500,27 @@ def _parse_json[T: BaseModel](data: bytes, model: type[T]) -> T:
     return model.model_validate(payload)
 
 
+def _partial_result(
+    store: CorrectionJobStore, job: DurableCorrectionJob
+) -> CorrectionPartialResult | None:
+    """The stored partial-result label of a terminal job; absent or unreadable is None."""
+
+    record = read_partial_result(store, job)
+    if record is None:
+        return None
+    try:
+        return CorrectionPartialResult.model_validate(
+            {key: value for key, value in record.items() if key != "schema"}
+        )
+    except ValueError:
+        return None
+
+
 def _job_response(
     job: DurableCorrectionJob,
     status_code: int,
     limits: CorrectionJobsApiLimits,
+    partial: CorrectionPartialResult | None = None,
 ) -> Response:
     content = CorrectionJobReceipt(
         job_id=job.job_id,
@@ -1396,6 +1533,7 @@ def _job_response(
         effective_preservation_mode=job.effective_preservation_mode,
         preservation_mode_source=job.preservation_mode_source,
         candidate_review_mode=job.candidate_review_mode,
+        partial_result=partial,
     ).model_dump(mode="json")
     encoded = json.dumps(content, separators=(",", ":")).encode()
     if len(encoded) > limits.max_response_bytes:
@@ -1445,5 +1583,6 @@ __all__ = [
     "PlanReviewAuthorization",
     "correction_api_limits_from_runtime",
     "correction_jobs_app_from_runtime",
+    "correction_request_authorizer",
     "create_correction_jobs_app",
 ]
