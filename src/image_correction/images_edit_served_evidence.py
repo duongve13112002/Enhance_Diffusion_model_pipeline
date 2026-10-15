@@ -283,6 +283,9 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "ocr_settings.py",
     "ocr_worker_wire.py",
     "resource_settings.py",
+    # R3-NAME-IDENTITY: the keyword gate and auto-bundle client key numeral names.
+    "knowledge_name_match.py",
+    "number_words.py",
     "method_comparison.py",
     "verifier_switch.py",
     "automatic_placement.py",
