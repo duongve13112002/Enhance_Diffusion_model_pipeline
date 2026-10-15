@@ -82,7 +82,6 @@ def test_fresh_owned_state_and_refusals(policy, case):
     "entrypoint",
     [
         "embedding_server",
-        "knowledge_server",
         "cli",
         "sam3_worker",
         "editor_worker",
@@ -205,7 +204,7 @@ def test_mixed_policies_preflight_before_import(registry, monkeypatch):
         r.initialize_owned_torch_precision((False, True), "cli")
 
 
-@pytest.mark.parametrize("entrypoint", ["embedding_server", "knowledge_server", "cli"])
+@pytest.mark.parametrize("entrypoint", ["embedding_server", "cli"])
 @pytest.mark.parametrize("policy", [False, True])
 def test_real_host_refuses_second_policy_before_model_callback(entrypoint, policy):
     assert fresh("precision_entrypoint_probe.py", entrypoint, str(policy).lower(), "second")["ok"]

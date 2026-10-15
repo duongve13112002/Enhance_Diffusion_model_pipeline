@@ -409,15 +409,15 @@ def test_embedding_run_digest_binds_tf32_and_gemma_refusal_stays() -> None:
         payload = yaml.safe_load(
             (ROOT / "configs/services/embedding.example.yaml").read_text(encoding="utf-8")
         )
-        value = payload["knowledge"]["embedding"]
+        value = payload["embedding"]["engine"]
         value.update(dtype=dtype, allow_tf32=True)
         assert KnowledgeEmbeddingSettings.model_validate(value).dtype == dtype
     gemma = yaml.safe_load(
         (ROOT / "configs/services/embedding-gemma2.example.yaml").read_text(encoding="utf-8")
     )
-    gemma["knowledge"]["embedding"]["dtype"] = "float16"
+    gemma["embedding"]["engine"]["dtype"] = "float16"
     with pytest.raises(ValidationError, match="float16"):
-        KnowledgeEmbeddingSettings.model_validate(gemma["knowledge"]["embedding"])
+        KnowledgeEmbeddingSettings.model_validate(gemma["embedding"]["engine"])
 
 
 def test_execution_precision_refuses_unverified_flags_and_records_cast() -> None:
@@ -642,13 +642,13 @@ def test_worker_launch_serializes_explicit_precision(tmp_path: Path) -> None:
 def test_sam_and_embedding_tf32_strict_refusal(setting: str, bad: object) -> None:
     for file, section, model in (
         ("sam3.example.yaml", "segmentation", SegmentationSettings),
-        ("embedding.example.yaml", "knowledge", KnowledgeEmbeddingSettings),
+        ("embedding.example.yaml", "embedding", KnowledgeEmbeddingSettings),
     ):
         payload = yaml.safe_load((ROOT / "configs/services" / file).read_text(encoding="utf-8"))[
             section
         ]
-        if section == "knowledge":
-            payload = payload["embedding"]
+        if section == "embedding":
+            payload = payload["engine"]
         payload[setting] = bad
         with pytest.raises(ValidationError):
             model.model_validate(payload)
