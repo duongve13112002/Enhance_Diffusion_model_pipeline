@@ -274,6 +274,11 @@ IMPLEMENTATION_FILES = (
     "sam_count_route.py",
     "count_source_counter.py",
     "process_origin.py",
+    # R3-OCR-READERS: config.py validates the OCR reader and resource settings it imports.
+    "ocr_identity.py",
+    "ocr_settings.py",
+    "ocr_worker_wire.py",
+    "resource_settings.py",
     "method_comparison.py",
     "verifier_switch.py",
     "automatic_placement.py",
