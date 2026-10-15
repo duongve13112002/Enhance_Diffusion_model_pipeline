@@ -23,7 +23,12 @@ import re
 import stat
 import sys
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING or __package__:
+    from .tool_config import reserved_component
+else:
+    from tool_config import reserved_component
 
 
 class ValidationError(Exception):
@@ -33,7 +38,7 @@ class ValidationError(Exception):
 
 
 class IncompleteEvaluationError(ValidationError):
-    """Raised when an evaluation dataset is incomplete (< 50 cases or missing requirements)."""
+    """Raised for missing registered cases or requirements."""
 
     pass
 
@@ -78,6 +83,8 @@ def validate_path_containment(path: Path | str, root_dir: Path | str) -> Path:
         raise PathContainmentError("Paths must not be blank.")
     for candidate in (Path(root_dir).absolute(), Path(path).absolute()):
         for component in (*reversed(candidate.parents), candidate):
+            if reserved_component(component.name):
+                raise PathContainmentError("Reserved device path.")
             try:
                 info = component.lstat()
             except FileNotFoundError:
@@ -185,7 +192,7 @@ def clopper_pearson_lower_bound(k: float, n: int, alpha: float = 0.05) -> float:
     if k == 0.0:
         return 0.0
     if k == n:
-        return alpha ** (1.0 / n)
+        return math.pow(alpha, 1.0 / n)
 
     a = float(k)
     b = float(n - k + 1)
@@ -218,7 +225,10 @@ def parse_ratings_file(ratings_path: Path) -> dict[str, Any]:
 
     if text.startswith("{"):
         try:
-            return json.loads(text)
+            parsed = json.loads(text)
+            if not isinstance(parsed, dict):
+                raise ValidationError("Export must be an object.")
+            return parsed
         except json.JSONDecodeError as err:
             raise ValidationError(f"Invalid JSON export format: {err}") from err
 
@@ -648,7 +658,7 @@ def generate_markdown_report(
 ) -> str:
     """Format evaluation metrics into an audit-ready Markdown report.
 
-    Per Decision 186: R3 is judged on observed rates over the 50 prompts,
+    Per Decision 186: R3 is judged on observed rates over the configured prompt set,
     with exact 1-sided 95% Clopper-Pearson lower bounds reported beside them.
 
     Args:
@@ -746,6 +756,8 @@ def unblind_and_evaluate(
     output_json_path: Path | str | None = None,
     output_report_path: Path | str | None = None,
     root_dir: Path | str | None = None,
+    evaluation_config: Any = None,
+    include_add_review: bool = False,
 ) -> tuple[dict[str, Any], str]:
     """Execute complete un-blinding join and protocol evaluation pipeline.
 
@@ -787,8 +799,33 @@ def unblind_and_evaluate(
     rater_data = parse_ratings_file(res_ratings)
     with open(res_key, encoding="utf-8") as f:
         blinding_key = json.load(f)
-    with open(res_prompts, encoding="utf-8") as f:
-        prompts_data = json.load(f)
+    # Public case IDs carry no provenance. Resolve only through the private key.
+    blind_ids = blinding_key.get("blind_ids", {})
+    if isinstance(blind_ids, dict):
+        reverse = {v: k for k, v in blind_ids.items()}
+        if len(reverse) != len(blind_ids):
+            raise ValidationError("Duplicate display identity.")
+        responses = rater_data.get("responses", [])
+        if any(row.get("case_id") in reverse for row in responses):
+            if any(row.get("case_id") not in reverse for row in responses):
+                raise ValidationError("Mixed or unknown display identities.")
+            rater_data = {
+                **rater_data,
+                "responses": [{**row, "case_id": reverse[row["case_id"]]} for row in responses],
+            }
+    if evaluation_config is not None:
+        if TYPE_CHECKING or __package__:
+            from .tool_config import configured_prompts
+        else:
+            from tool_config import configured_prompts
+        prompts_data = configured_prompts(
+            effective_root, evaluation_config.prompt_set, str(res_prompts)
+        )
+        if blinding_key.get("prompt_set") != evaluation_config.prompt_set.model_dump():
+            raise ValidationError("Key prompt registry binding mismatch.")
+    else:
+        with open(res_prompts, encoding="utf-8") as f:
+            prompts_data = json.load(f)
 
     # Stages 1, 2, 3 Verifications
     verify_evaluation_integrity(
@@ -825,6 +862,29 @@ def unblind_and_evaluate(
         "cases": unblinded_cases,
     }
 
+    if include_add_review:
+        if evaluation_config is None:
+            raise ValidationError("ADD review requires evaluation configuration.")
+        if TYPE_CHECKING or __package__:
+            from .add_review import verify_add_reviews
+        else:
+            from add_review import verify_add_reviews
+        audit = verify_add_reviews(
+            effective_root,
+            evaluation_config.add_review.manifest_file,
+            evaluation_config.add_review.export_file,
+            binding_dir=effective_root / evaluation_config.add_review.binding_directory,
+        )
+        unblinded_payload["add_audit"] = audit
+        report_markdown += (
+            "\n## ADD human audit\n\n"
+            f"Judged: {audit['human_judged']}; cannot_judge: {audit['cannot_judge']}; "
+            f"completed_unverified: {audit['completed_unverified']}. "
+            f"False passes k/n: {audit['false_pass']['k']}/{audit['false_pass']['n']}; "
+            f"95% CP upper bound: {audit['false_pass']['cp_upper_bound_95']}. "
+            "Human verdicts never change pipeline status.\n"
+        )
+
     if output_json_path is not None:
         res_out_json = validate_path_containment(output_json_path, effective_root)
         res_out_json.parent.mkdir(parents=True, exist_ok=True)
@@ -860,8 +920,8 @@ def main() -> None:
     parser.add_argument(
         "--prompts",
         type=str,
-        required=True,
-        help="Path to E2E_PROMPTS.json file.",
+        required=False,
+        help="Optional exact configured prompt path assertion.",
     )
     parser.add_argument(
         "--output-json",
@@ -882,16 +942,26 @@ def main() -> None:
         help="Configured root boundary directory for path containment check.",
     )
 
+    parser.add_argument("--config", required=True, help="Hash-bound evaluation YAML.")
+    parser.add_argument("--include-add-review", action="store_true")
     args = parser.parse_args()
 
     try:
+        if TYPE_CHECKING or __package__:
+            from .tool_config import load_config
+        else:
+            from tool_config import load_config
+        root = Path(args.root_dir).absolute()
+        evaluation = load_config(root, args.config)
         _, report_md = unblind_and_evaluate(
             ratings_path=args.ratings,
             blinding_key_path=args.blinding_key,
-            prompts_path=args.prompts,
+            prompts_path=root / (args.prompts or evaluation.prompt_set.file),
             output_json_path=args.output_json,
             output_report_path=args.output_report,
             root_dir=args.root_dir,
+            evaluation_config=evaluation,
+            include_add_review=args.include_add_review,
         )
         print("Un-blinding evaluation completed successfully.")
         if args.output_report:

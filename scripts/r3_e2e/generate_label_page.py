@@ -15,12 +15,20 @@ import argparse
 import hashlib
 import json
 import random
+import re
 import stat
 import sys
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from PIL import Image, ImageOps
+
+if TYPE_CHECKING or __package__:
+    from .display_binding import binding_destination, new_binding_id, persist_binding
+    from .tool_config import reserved_component
+else:
+    from display_binding import binding_destination, new_binding_id, persist_binding
+    from tool_config import reserved_component
 
 # Protocol bound: exported JSON numbers must retain exact integer identity in JavaScript.
 MAX_SAFE_SEED = (1 << 53) - 1
@@ -49,6 +57,8 @@ def validate_path_containment(path: Path | str, root_dir: Path | str) -> Path:
         raise PathContainmentError("Paths must not be blank.")
     for candidate in (Path(root_dir).absolute(), Path(path).absolute()):
         for component in (*reversed(candidate.parents), candidate):
+            if reserved_component(component.name):
+                raise PathContainmentError("Reserved device path.")
             try:
                 info = component.lstat()
             except FileNotFoundError:
@@ -116,6 +126,7 @@ def build_html_page(
     page_version: str,
     seed: int,
     cases_data: list[dict[str, Any]],
+    add_cases: list[dict[str, Any]] | None = None,
 ) -> str:
     """Build the single-page static HTML markup for blind evaluation.
 
@@ -498,8 +509,9 @@ def build_html_page(
   <header>
     <div class="header-left">
       <h1>R3-E2E Blind Label Tool</h1>
-      <span class="badge" id="case-counter">Case 1 of 50</span>
-      <span class="badge badge-progress" id="completion-counter">0 / 50 Completed</span>
+      <span class="badge" id="case-counter">Case 1 of {len(cases_data)}</span>
+      <span class="badge badge-progress" id="completion-counter">
+        0 / {len(cases_data)} Completed</span>
     </div>
     <div class="header-right">
       <label for="rater-id-input" style="font-size: 0.85rem; color: var(--text-muted);">
@@ -527,7 +539,7 @@ def build_html_page(
       </div>
       <div class="prompt-box" id="display-prompt"></div>
 
-      <!-- Collapsible Reference Drawer (Cases 41-50) -->
+      <!-- Collapsible Reference Drawer -->
       <details class="ref-drawer" id="ref-drawer" open>
         <summary id="ref-drawer-title">
           Reference Concept Images (Wikimedia Commons CC0 / CC-BY)
@@ -1241,7 +1253,197 @@ def build_html_page(
 </body>
 </html>
 """
-    return html_template
+    return html_template.replace("</main>", build_add_section(add_cases or []) + "</main>")
+
+
+def build_add_section(cases: list[dict[str, Any]]) -> str:
+    """Integrated unblinded human audit, separate export and pipeline status."""
+    if not cases:
+        return ""
+    data = script_json(cases)
+    return """<section id="add-review" aria-label="ADD human review">
+<h2>Added-object review</h2>
+<p>Human judgements are separate from automatic pipeline status.</p>
+<label>Reviewer <input id="add-rater" value="user"></label>
+<div id="add-cases"></div><button id="add-export" type="button">Export ADD reviews</button>
+<script>
+(() => {
+  const cases = __ADD_DATA__;
+  const verdicts = ["added_correctly", "wrong_count", "wrong_placement_or_identity",
+                    "damaged_elsewhere", "cannot_judge"];
+  const selections = {};
+  const storageKey = "r3_add_" + JSON.stringify(cases.map(c => c.evidence_hash));
+  try {
+    Object.assign(selections, JSON.parse(localStorage.getItem(storageKey) || "{}"));
+  } catch (_) {}
+  const host = document.getElementById("add-cases");
+  for (const [index, c] of cases.entries()) {
+    const field = document.createElement("fieldset");
+    const title = document.createElement("legend"); title.textContent = c.case_id;
+    field.append(title);
+    const req = document.createElement("p");
+    req.textContent = c.added_object_text + "; count: " + c.target_count +
+                      "; placement: " + JSON.stringify(c.target_placement);
+    field.append(req);
+    const diag = document.createElement("p");
+    diag.textContent = "Status: " + c.job_status + "; " + c.unverifiable_reasons.join("; ");
+    field.append(diag);
+    const pair = document.createElement("div"); pair.style.display = "flex";
+    for (const [caption, path] of [["Source", c.source_asset], ["Candidate", c.candidate_asset]]) {
+      const figure = document.createElement("figure");
+      const text = document.createElement("figcaption"); text.textContent = caption;
+      const image = document.createElement("img"); image.src = path; image.alt = caption;
+      image.style.maxWidth = "100%"; figure.style.width = "45%";
+      figure.append(text, image); pair.append(figure);
+    }
+    field.append(pair);
+    for (const verdict of verdicts) {
+      const label = document.createElement("label");
+      const radio = document.createElement("input"); radio.type = "radio";
+      radio.name = "add_" + index; radio.value = verdict;
+      radio.checked = selections[c.case_id] === verdict;
+      radio.addEventListener("change", () => {
+        selections[c.case_id] = verdict;
+        try { localStorage.setItem(storageKey, JSON.stringify(selections)); } catch (_) {}
+      });
+      label.append(radio, document.createTextNode(verdict.replaceAll("_", " ")));
+      field.append(label);
+    }
+    host.append(field);
+  }
+  document.getElementById("add-export").addEventListener("click", () => {
+    const rater = document.getElementById("add-rater").value.trim();
+    if (!rater || cases.some(c => !verdicts.includes(selections[c.case_id]))) {
+      alert("Choose a verdict for each ADD case and enter a reviewer."); return;
+    }
+    const timestamp = new Date().toISOString();
+    const rows = cases.map(c => ({
+      case_id: c.case_id, verdict: selections[c.case_id], rater_id: rater, timestamp,
+      source_pixel_hash: c.source_pixel_hash, candidate_pixel_hash: c.candidate_pixel_hash,
+      evidence_hash: c.evidence_hash, binding_id: c.binding_id
+    }));
+    const blob = new Blob([JSON.stringify(rows, null, 2)], {type: "application/json"});
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a"); link.href = url;
+    link.download = "r3_add_reviews_" + timestamp.replace(/[:.]/g, "-") + ".json";
+    link.click(); URL.revokeObjectURL(url);
+  });
+})();
+</script></section>""".replace("__ADD_DATA__", data)
+
+
+def prepare_add_display(
+    root: Path, manifest: Path, output: Path
+) -> tuple[list[dict[str, Any]], list[tuple[Path, Path]]]:
+    if TYPE_CHECKING or __package__:
+        from .add_review import add_image_path, load_add_cases
+    else:
+        from add_review import add_image_path, load_add_cases
+    cases = load_add_cases(root, manifest)
+    display, copies = [], []
+    identity = new_binding_id()
+    for index, case in enumerate(cases):
+        row = {
+            "case_id": f"add_{index + 1:03d}",
+            "binding_id": identity,
+            "added_object_text": case.added_object_text,
+            "target_count": case.target_count,
+            "target_placement": public_placement(case.target_placement),
+            "job_status": case.job_status,
+            # Fixed model-neutral categories, never arbitrary diagnostic prose.
+            "unverifiable_reasons": sorted(
+                {
+                    reason if reason in PUBLIC_DIAGNOSTICS else "verification_unavailable"
+                    for reason in case.unverifiable_reasons
+                }
+            ),
+            "source_pixel_hash": case.source_pixel_hash,
+            "candidate_pixel_hash": case.candidate_pixel_hash,
+            "evidence_hash": case.evidence_hash,
+        }
+        for name in ("source", "candidate"):
+            relative = f"assets/add_{index:03d}_{name}.png"
+            source = add_image_path(root, manifest, getattr(case, name + "_image_path"))
+            copies.append((source, validate_path_containment(output / relative, root)))
+            row[name + "_asset"] = relative
+        display.append(row)
+    return display, copies
+
+
+# Protocol-bound display categories and spatial grammar; unknown forms refuse.
+PUBLIC_DIAGNOSTICS = frozenset(
+    {
+        "count_unverified",
+        "placement_unverified",
+        "identity_unverified",
+        "preservation_unverified",
+        "verification_unavailable",
+    }
+)
+PUBLIC_REGIONS = frozenset(
+    {
+        "left",
+        "right",
+        "top",
+        "bottom",
+        "center",
+        "top_left",
+        "top_right",
+        "bottom_left",
+        "bottom_right",
+        "whole_image",
+    }
+)
+
+
+def public_placement(value: Any) -> Any:
+    if isinstance(value, str) and value in PUBLIC_REGIONS:
+        return value
+    if isinstance(value, dict) and value and not value.keys() - {"region", "box"}:
+        if "region" in value and (
+            not isinstance(value["region"], str) or value["region"] not in PUBLIC_REGIONS
+        ):
+            raise ValueError("Unprojectable placement.")
+        if "box" in value:
+            box = value["box"]
+            if (
+                not isinstance(box, list)
+                or len(box) != 4
+                or any(type(v) not in (int, float) or not 0 <= v <= 1 for v in box)
+                or not box[0] < box[2]
+                or not box[1] < box[3]
+            ):
+                raise ValueError("Unprojectable placement.")
+        return value
+    raise ValueError("Unprojectable placement: use a neutral region or normalized box.")
+
+
+def generate_add_page(root: Path, manifest: Path, output: Path, *, binding_dir: Path) -> Path:
+    """Simple offline ADD-only view sharing the integrated section and safe image path."""
+    display, copies = prepare_add_display(root, manifest, output)
+    target = validate_path_containment(output / "index.html", root)
+    binding_destination(root, binding_dir, output, display[0]["binding_id"])
+    if any(p.exists() for p in [target, *(p for _, p in copies)]):
+        raise ValueError("Refusing to overwrite ADD page assets.")
+    for source, destination in copies:
+        sanitize_and_copy_png(source, destination)
+    for item in display:
+        for name in ("source", "candidate"):
+            with decode_pixels(output / item[name + "_asset"]) as pixels:
+                if pixel_hash(pixels) != item[name + "_pixel_hash"]:
+                    raise ValueError("Copied ADD pixel evidence mismatch.")
+    content = (
+        """<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data:;
+script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'">
+<title>Added-object review</title></head><body><main>"""
+        + build_add_section(display)
+        + "</main></body></html>"
+    )
+    with target.open("x", encoding="utf-8") as stream:
+        stream.write(content)
+    persist_binding(root, binding_dir, manifest, target, display)
+    return target
 
 
 def generate_label_page(
@@ -1252,6 +1454,8 @@ def generate_label_page(
     root_dir: Path | str | None = None,
     *,
     key_dir: Path | str,
+    evaluation_config: Any = None,
+    add_manifest_path: Path | str | None = None,
 ) -> tuple[Path, Path]:
     """Generate public HTML/assets and a create-only key in a disjoint directory.
 
@@ -1260,8 +1464,8 @@ def generate_label_page(
     """
     if type(seed) is not int or abs(seed) > MAX_SAFE_SEED:
         raise ValueError("Seed must be a JavaScript-safe integer (absolute value <= 2**53-1).")
-    if not isinstance(page_version, str) or not page_version.strip():
-        raise ValueError("Page version must be nonblank text.")
+    if not isinstance(page_version, str) or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", page_version):
+        raise ValueError("Page version must contain only numeric version components.")
     effective_root = validate_path_containment(
         Path.cwd() if root_dir is None else root_dir, Path.cwd() if root_dir is None else root_dir
     )
@@ -1276,6 +1480,18 @@ def generate_label_page(
     manifest_data = json.loads(resolved_manifest.read_text(encoding="utf-8"))
     if not isinstance(manifest_data, list) or not manifest_data:
         raise ValueError("Manifest must contain a nonempty JSON list of case objects.")
+
+    registry = None
+    if evaluation_config is not None:
+        if TYPE_CHECKING or __package__:
+            from .tool_config import configured_prompts
+        else:
+            from tool_config import configured_prompts
+        registry = {
+            r["id"]: r for r in configured_prompts(effective_root, evaluation_config.prompt_set)
+        }
+        if {c.get("case_id") for c in manifest_data} != registry.keys():
+            raise ValueError("Manifest case set differs from configured prompt registry.")
 
     def image_path(value: Any) -> Path:
         if not isinstance(value, str) or not value.strip():
@@ -1302,6 +1518,12 @@ def generate_label_page(
             raise ValueError(f"Case {cid}: edit_scope must be local or global.")
         if not isinstance(case.get("original_prompt"), str) or not case["original_prompt"].strip():
             raise ValueError(f"Case {cid}: original_prompt must be nonblank text.")
+        if registry is not None and (
+            case["original_prompt"] != registry[cid]["prompt"]
+            or case.get("checkable_requirements") != registry[cid]["checkable_requirements"]
+            or case["edit_scope"] != registry[cid]["preferred_edit_scope"]
+        ):
+            raise ValueError("Manifest prompt requirements/scope differ from registry.")
         reqs = case.get("checkable_requirements")
         if (
             not isinstance(reqs, list)
@@ -1318,14 +1540,14 @@ def generate_label_page(
         if type(needs_ref) is not bool:
             raise ValueError(f"Case {cid}: needs_reference must be boolean.")
         # Registered reference-concept cases cannot be hidden by a missing/false flag.
-        if (needs_ref or cid in {f"e2e-{i:03d}" for i in range(41, 51)}) and not refs:
+        if (needs_ref or (registry is not None and registry[cid]["needs_reference"])) and not refs:
             raise ValueError(f"Case {cid}: reference images required.")
         for ref in refs:
             if not isinstance(ref, dict):
                 raise ValueError(f"Case {cid}: reference must be an object.")
             image_path(ref.get("path"))
             if (
-                ref.get("license") not in ("CC0 1.0", "CC-BY-4.0")
+                ref.get("license") not in ("CC0 1.0", "CC0-1.0", "CC-BY-4.0", "CC-BY-SA-4.0")
                 or not isinstance(ref.get("attribution"), str)
                 or not ref["attribution"].strip()
             ):
@@ -1344,6 +1566,9 @@ def generate_label_page(
         "ab_assignment": {},
         "hidden_arm_identity": {},
         "no_op": {},
+        "prompt_set": evaluation_config.prompt_set.model_dump()
+        if evaluation_config is not None
+        else None,
     }
     public = []
     copies: list[tuple[Path, Path]] = []
@@ -1362,7 +1587,7 @@ def generate_label_page(
             sources = sources[::-1]
         key["ab_assignment"][cid] = dict(zip(("A", "B"), roles, strict=True))
         item = {
-            "case_id": cid,
+            "case_id": blind_id,
             "prompt": case["original_prompt"],
             "checkable_requirements": case["checkable_requirements"],
             "edit_scope": case["edit_scope"],
@@ -1389,6 +1614,15 @@ def generate_label_page(
                 )
             )
         public.append(item)
+    add_display: list[dict[str, Any]] = []
+    if add_manifest_path is not None:
+        add_path = validate_path_containment(add_manifest_path, effective_root)
+        add_display, add_copies = prepare_add_display(effective_root, add_path, output)
+        if evaluation_config is None:
+            raise ValueError("ADD binding directory requires evaluation configuration.")
+        add_binding_dir = effective_root / evaluation_config.add_review.binding_directory
+        binding_destination(effective_root, add_binding_dir, output, add_display[0]["binding_id"])
+        copies.extend(add_copies)
     html_path = validate_path_containment(output / "index.html", effective_root)
     key_path = validate_path_containment(keys / "blinding_key.json", effective_root)
     for target in (html_path, key_path, *(target for _, target in copies)):
@@ -1397,9 +1631,14 @@ def generate_label_page(
     for source, target in copies:
         validate_path_containment(target, effective_root)
         sanitize_and_copy_png(source, target)
+    for item in add_display:
+        for name in ("source", "candidate"):
+            with decode_pixels(output / item[name + "_asset"]) as pixels:
+                if pixel_hash(pixels) != item[name + "_pixel_hash"]:
+                    raise ValueError("Copied ADD pixel evidence mismatch.")
     # Bind no-op evidence to the decoded source pixels actually shown in the page.
     for item in public:
-        cid = item["case_id"]
+        cid = next(cid for cid, blind in key["blind_ids"].items() if blind == item["case_id"])
         assignment = key["ab_assignment"][cid]
         gen_asset = item["image_a"] if assignment["A"] == "generation" else item["image_b"]
         corr_asset = item["image_b"] if assignment["A"] == "generation" else item["image_a"]
@@ -1419,7 +1658,9 @@ def generate_label_page(
     with key_path.open("x", encoding="utf-8") as stream:
         json.dump(key, stream, indent=2, sort_keys=True)
     with html_path.open("x", encoding="utf-8") as stream:
-        stream.write(build_html_page(page_version, seed, public))
+        stream.write(build_html_page(page_version, seed, public, add_display))
+    if add_display:
+        persist_binding(effective_root, add_binding_dir, add_path, html_path, add_display)
     return html_path, key_path
 
 
@@ -1460,9 +1701,24 @@ def main() -> None:
         help="Configured root boundary directory for path containment check.",
     )
 
+    parser.add_argument("--config", help="Evaluation YAML; required for registered E2E cases.")
+    parser.add_argument(
+        "--add-manifest", help="Optional hash-bound ADD cases for the integrated section."
+    )
     args = parser.parse_args()
-
+    evaluation = None
     try:
+        if args.config:
+            if TYPE_CHECKING or __package__:
+                from .tool_config import load_config
+            else:
+                from tool_config import load_config
+            evaluation = load_config(Path(args.root_dir).absolute(), args.config)
+
+        if evaluation is None:
+            supplied = json.loads(Path(args.manifest).read_text(encoding="utf-8"))
+            if any(str(c.get("case_id", "")).startswith("e2e-") for c in supplied):
+                raise ValueError("--config required for E2E prompts.")
         html_path, key_path = generate_label_page(
             manifest_path=args.manifest,
             seed=args.seed,
@@ -1470,6 +1726,8 @@ def main() -> None:
             page_version=args.page_version,
             root_dir=args.root_dir,
             key_dir=args.key_dir,
+            evaluation_config=evaluation,
+            add_manifest_path=args.add_manifest,
         )
         print("Successfully generated blind label page:")
         print(f"  HTML: {html_path}")

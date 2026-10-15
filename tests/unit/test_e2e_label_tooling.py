@@ -40,8 +40,8 @@ def _load_module_by_path(module_name: str, file_path: Path) -> Any:
     return mod
 
 
-_gen_mod = _load_module_by_path("generate_label_page", _GEN_SCRIPT_PATH)
-_unblind_mod = _load_module_by_path("unblind_e2e_results", _UNBLIND_SCRIPT_PATH)
+_gen_mod = _load_module_by_path("scripts.r3_e2e.generate_label_page", _GEN_SCRIPT_PATH)
+_unblind_mod = _load_module_by_path("scripts.r3_e2e.unblind_e2e_results", _UNBLIND_SCRIPT_PATH)
 
 PathContainmentError = _gen_mod.PathContainmentError
 generate_label_page = _gen_mod.generate_label_page
@@ -114,6 +114,7 @@ def _create_synthetic_environment(tmp_path: Path) -> dict[str, Any]:
                 "generation_image_path": str(gen_img_path.relative_to(root_dir)),
                 "corrected_image_path": str(corr_img_path.relative_to(root_dir)),
                 "reference_images": ref_list,
+                "needs_reference": is_ref,
                 "hidden_arm_identity": {
                     "route_id": f"route_inpaint_flux_{i:03d}",
                     "generator_model": "Qwen-Image-2.1-7B",
@@ -133,6 +134,7 @@ def _create_synthetic_environment(tmp_path: Path) -> dict[str, Any]:
                 "prompt": f"Test prompt description for {case_id}",
                 "checkable_requirements": reqs,
                 "needs_reference": is_ref,
+                "reference_queries": ["synthetic concept"] if is_ref else [],
                 "preferred_edit_scope": scope,
             }
         )
@@ -322,7 +324,10 @@ def test_generator_reference_cases(tmp_path: Path) -> None:
                 assert r["license"] == "CC0 1.0"
                 assert "Wikimedia Commons" in r["attribution"]
 
-    expected_refs = {f"e2e-{i:03d}" for i in range(41, 51)}
+    key = json.loads(
+        (output_dir.parent / (output_dir.name + "_keys") / "blinding_key.json").read_text()
+    )
+    expected_refs = {key["blind_ids"][f"e2e-{i:03d}"] for i in range(41, 51)}
     assert ref_cases_found == expected_refs, f"Expected {expected_refs}, got {ref_cases_found}"
 
 
@@ -1006,7 +1011,7 @@ def join_bundle(tmp_path: Path) -> tuple[dict, dict, dict]:
         key_dir=env["root_dir"] / "private",
     )
     key = json.loads(key_path.read_text(encoding="utf-8"))
-    export = {"page_version": "2.3", "seed": 17, "responses": []}
+    export: dict[str, Any] = {"page_version": "2.3", "seed": 17, "responses": []}
     for prompt in env["prompts_cases"]:
         export["responses"].append(
             {
@@ -1482,7 +1487,7 @@ def test_generator_cli_overrides_and_refusals(tmp_path: Path) -> None:
         "import pathlib,runpy,sys,image_correction; "
         f"assert pathlib.Path(image_correction.__file__).resolve().is_relative_to("
         f"pathlib.Path({str(source_root)!r})); "
-        "sys.argv=sys.argv[1:];runpy.run_path(sys.argv[0],run_name='__main__')"
+        "sys.argv=sys.argv[1:];sys.path.insert(0,str(pathlib.Path(sys.argv[0]).parent));runpy.run_path(sys.argv[0],run_name='__main__')"
     )
     args = [
         "--manifest",
@@ -1494,17 +1499,32 @@ def test_generator_cli_overrides_and_refusals(tmp_path: Path) -> None:
         "--key-dir",
         str(root / "cli-key"),
         "--page-version",
-        "custom-4.2",
+        "4.2",
         "--root-dir",
         str(root),
     ]
+    import hashlib
+
+    import yaml
+
+    raw = yaml.safe_load(
+        (_SCRIPTS_DIR.parents[1] / "configs/evaluation/r3-e2e-collector.example.yaml").read_text()
+    )
+    raw["prompt_set"] = {
+        "file": "E2E_PROMPTS.json",
+        "expected_count": 50,
+        "sha256": hashlib.sha256(env["prompts_file"].read_bytes()).hexdigest(),
+    }
+    (root / "configs").mkdir()
+    (root / "configs/evaluation.yaml").write_text(yaml.safe_dump(raw))
+    args += ["--config", "configs/evaluation.yaml"]
     command = [sys.executable, "-X", "faulthandler", "-c", runner, str(_GEN_SCRIPT_PATH)]
     result = subprocess.run(
         command + args, env=process_env, text=True, capture_output=True, timeout=30, check=False
     )
     assert result.returncode == 0, result.stderr
     key = json.loads((root / "cli-key" / "blinding_key.json").read_text(encoding="utf-8"))
-    assert (key["seed"], key["page_version"]) == (876, "custom-4.2")
+    assert (key["seed"], key["page_version"]) == (876, "4.2")
     for flag, bad in (
         ("--seed", "abc"),
         ("--page-version", ""),
@@ -1583,7 +1603,7 @@ def test_seed_and_root_overrides_are_effective(tmp_path: Path) -> None:
             root / f"public-{seed}",
             root_dir=root,
             key_dir=root / f"keys-{seed}",
-            page_version="nondefault-2.3",
+            page_version="2.3.1",
         )
         keys.append(json.loads(key.read_text(encoding="utf-8")))
     assert keys[0]["case_order"] != keys[1]["case_order"]
