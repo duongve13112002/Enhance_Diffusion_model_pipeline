@@ -1,6 +1,6 @@
 # Agent workflow overview
 
-For a new developer or agent. Each fact is owned elsewhere; this page maps and links (token economy, decision 165).
+For a new developer or agent; facts live in their owner files, this page maps and links (decision 165).
 Rules: [CLAUDE.md section 13](../CLAUDE.md#13-project-management-and-multi-agent-policy). Dispatch: [PM_POLICY](../tasks/PM_POLICY.md). Integration: [PM_WORKFLOW_RULES](../tasks/PM_WORKFLOW_RULES.md).
 
 ## Roles
@@ -8,11 +8,11 @@ Rules: [CLAUDE.md section 13](../CLAUDE.md#13-project-management-and-multi-agent
 | Role | Who | Owner file |
 |---|---|---|
 | PM | The primary agent: plans, briefs, dispatches, integrates, commits | [PM_POLICY](../tasks/PM_POLICY.md) |
-| Claude CLI workers | Haiku 5.5, Sonnet 5.5, Opus 5.5, Fable 5.1 as persistent `claude -p` sessions (agents in `.claude/agents/`) | [CLAUDE_CLI_SUBAGENTS](../tools/agent-workflow/CLAUDE_CLI_SUBAGENTS.md) |
+| Claude CLI workers | Haiku, Sonnet, Opus 5.5 and Fable 5.1 as persistent `claude -p` sessions | [CLAUDE_CLI_SUBAGENTS](../tools/agent-workflow/CLAUDE_CLI_SUBAGENTS.md) |
 | Codex workers | GPT-6 Luna, GPT-6.1 Sol, GPT-6 Astra | [CODEX_JOBS](../tools/agent-workflow/CODEX_JOBS.md) |
-| Gemini via agy | Gemini 3.8 Flash high: pre-mortems, reviews, easy/medium work, never high-risk implementation | PM_POLICY "Gemini through Antigravity" |
+| Gemini via agy | Gemini 3.8 Flash high: pre-mortems, reviews, easy/medium work that is not high-risk | PM_POLICY "Gemini through Antigravity" |
 
-**Find past decisions first:** devs, agents and the PM search decisions, lessons, notes, status and requirements with `<.venv python> -B -I tools/agent-workflow/recall.py build`, then `recall.py search "<words>"` ([usage](../tools/agent-workflow/README.md#recall-local-full-text-search-decision-272)); settled points are never re-asked (decision 299e).
+**Find past decisions first:** search decisions, lessons, notes, status and requirements with `<.venv python> -B -I tools/agent-workflow/recall.py build`, then `recall.py search "<words>"` ([usage](../tools/agent-workflow/README.md#recall-local-full-text-search-decision-272)); settled points are never re-asked (decision 299e).
 
 Tiers, attempt budgets and review routing: PM_POLICY. Every brief ends with [AGENT_BRIEF_FOOTER](../tasks/AGENT_BRIEF_FOOTER.md) and uses [AGENT_TASK_TEMPLATE](../tasks/AGENT_TASK_TEMPLATE.md).
 
@@ -42,13 +42,13 @@ flowchart LR
 | Tool | Location | Does |
 |---|---|---|
 | `cli_worker.py` | `tools/agent-workflow/` | Starts, continues, lists and retires Claude CLI workers |
-| `test_slot.py` | `tools/agent-workflow/` | Machine-wide limiter for test commands |
-| `pm-supervisor.ps1` | `tools/agent-workflow/` | One event line per Codex, Gemini or CLI-worker job |
+| `test_slot.py` | `tools/agent-workflow/` | Machine-wide test limiter |
+| `pm-supervisor.ps1` | `tools/agent-workflow/` | One event line per worker or Gemini job |
 | `gemini-ws.ps1`, `gemini-launch.ps1` | `tools/agent-workflow/` | Build a Gemini workspace; launch a validated one-line prompt |
-| `scripts/agy-runner/` | `scripts/` | Restricted-account runner for Gemini implementation jobs |
+| `scripts/agy-runner/` | `scripts/` | Restricted-account runner for Gemini jobs |
 | `purge_tmp.py` | `tools/agent-workflow/` | Safe cleanup under `.tmp/` |
 | `workflow_metrics.py`, `cache_check.py`, `usage_breakdown.py`, `context_audit.py` | `tools/agent-workflow/` | Token, cost and cache measurements |
-| Hooks | `tools/agent-workflow/hooks/` | Guards below; template [settings.example.json](../tools/agent-workflow/settings.example.json) |
+| Hooks | `tools/agent-workflow/hooks/` | Guards below; [settings template](../tools/agent-workflow/settings.example.json) |
 | Agent and skill definitions | `.claude/agents/`, `.claude/skills/` | Worker profiles; `config-audit`, `gpu-live-run`, `handoff-report` |
 | Doc budgets | `tools/agent-workflow/doc_budgets.json` | Character limits checked at session start |
 
@@ -56,7 +56,7 @@ Flags and rollback: [tools README](../tools/agent-workflow/README.md).
 
 ## Guard hooks
 
-Standard-library re-implementations of ideas from ECC and claude-mem (**neither installed**); details: [tools README](../tools/agent-workflow/README.md#guard-hooks).
+ECC and claude-mem ideas re-implemented with the standard library; **neither installed** ([details](../tools/agent-workflow/README.md#guard-hooks)).
 
 | Hook | Effect |
 |---|---|
@@ -65,11 +65,11 @@ Standard-library re-implementations of ideas from ECC and claude-mem (**neither 
 | `tool_monitor.py` (PostToolUse, Failure) | Harness-error streak: `[tool-broken]`; `[ps-error-hidden]`, `[eol-warning]` |
 | `tool_health.py` (SessionStart) | Bash probe; `reset <Tool>` |
 | `worker_progress.py` (worker PreCompact) | Task-file progress block |
-| `ctx_nudge.py` (PostToolUse) | Token nudge, loop warning (warn only) |
-| `precompact_snapshot.py` (PreCompact) | Snapshot in the PM continuation note |
-| `session_context.py` (SessionStart) | Re-injects agreements; documents over budget |
+| `ctx_nudge.py` (PostToolUse) | Token nudge, loop warning; worker turn-done events to the PM |
+| `precompact_snapshot.py` (PreCompact) | Snapshot (with `## IN-FLIGHT`) in the PM continuation note |
+| `session_context.py` (SessionStart) | Re-injects agreements, `## IN-FLIGHT`, unmerged branches, pending and settled decisions; documents over budget |
 
-`eol_check.py`: line-ending lint (also CI). A safety net, not a sandbox.
+`eol_check.py`: line-ending lint (also CI). A safety net, not a sandbox (decisions 352-354, [tool audit](note/R3-tool-audit.md)).
 
 ## Hard rules
 
@@ -77,4 +77,4 @@ Standard-library re-implementations of ideas from ECC and claude-mem (**neither 
 - Agents never open, list, copy or print `.secrets/` (footer rule 2).
 - Agents never bypass permissions: no `--dangerously-skip-permissions`, no `bypassPermissions` ([CLAUDE_CLI_SUBAGENTS section 6](../tools/agent-workflow/CLAUDE_CLI_SUBAGENTS.md#6-safety-rules)).
 - Agents do not commit or push; the PM does. Nothing leaves the project root.
-- Improvements to this workflow are pushed to GitHub so other developers and agents see them (decision 272).
+- Workflow improvements are pushed to GitHub for other developers and agents (decision 272).

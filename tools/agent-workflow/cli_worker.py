@@ -2,8 +2,9 @@
 
 Each worker is one persistent CLI conversation. The PM starts it with a brief and keeps
 talking to it with `send` (same session id), so the 1-hour prompt cache is reused.
-Workers get an explicit tool allowlist without Agent/Task/Workflow (no subagents), no MCP
-servers, and permission rules passed through --settings. Only the PM commits or pushes.
+Workers get an explicit tool allowlist without Agent/Task/Workflow (no subagents), MCP
+servers per --mcp (default: unchanged; minimal: none), and permission rules passed through
+--settings. Only the PM commits or pushes.
 
 Usage (run through the PowerShell tool with run_in_background):
   python -B cli_worker.py start --name w1 --model sonnet --effort high --cwd <worktree> --message-file <brief> --cache-ttl 1h

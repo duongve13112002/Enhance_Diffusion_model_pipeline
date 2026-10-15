@@ -3,6 +3,7 @@ name: sonnet-implementer-low
 description: Easy implementation or documentation task with low uncertainty, such as documentation, example profiles or a profile-loading test.
 model: claude-sonnet-5-5
 effort: low
+tools: Read, Grep, Glob, Edit, Write, PowerShell, Bash, Skill, ToolSearch
 skills:
   - config-audit
   - handoff-report

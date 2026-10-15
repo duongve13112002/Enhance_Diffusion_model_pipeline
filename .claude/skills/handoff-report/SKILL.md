@@ -18,7 +18,8 @@ The authoritative rule is section 13 of `CLAUDE.md`. Finish every delegated task
 7. **What was already done:** facts the next agent can rely on.
 8. **What the next agent must do:** concrete next steps.
 9. **What must not be repeated:** approaches that failed, evidence that is now stale, calls that must not be spent again.
-10. **Lessons learned:** any mistake that recurred or needed several attempts to fix, with symptom, root cause and prevention rule. The PM appends these to `tasks/LESSONS_LEARNED.md`.
+10. **Findings index (reviewers, auditors, researchers; decision 353 WP-04):** every finding as one line (ID, severity, claim) in the report and also in the final reply, even beyond the decision-244 reply cap; implementers keep the cap. Reviewers also list the `recall.py search` queries they ran (WP-06); `not_run` is not allowed for recall in a review.
+11. **Lessons learned:** any mistake that recurred or needed several attempts to fix, with symptom, root cause and prevention rule. The PM appends these to `tasks/LESSONS_LEARNED.md`.
 
 ## Honesty rules
 
