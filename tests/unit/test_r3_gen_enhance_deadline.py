@@ -262,8 +262,9 @@ async def test_the_old_window_ran_out_during_the_cold_start_and_the_static_budge
     assert accepted.enhanced_prompt == COLLAR_TEXT
     timing = accepted.lineage["timing"]
     assert timing["timer_fired"] == "none" and timing["reason"] not in ENHANCEMENT_OVERRUN_REASONS
-    assert timing["lease_acquire_seconds"] >= 0.39
-    assert timing["rewrite_call_seconds"] >= 0.14 and timing["ledger_call_seconds"] >= 0.14
+    # 0.4 s load and 0.15 s calls; each floor allows one Windows monotonic-clock tick (~15.6 ms).
+    assert timing["lease_acquire_seconds"] >= 0.38
+    assert timing["rewrite_call_seconds"] >= 0.13 and timing["ledger_call_seconds"] >= 0.13
 
 
 # --- supervisor telemetry and the shared startup budget -------------------------------------
