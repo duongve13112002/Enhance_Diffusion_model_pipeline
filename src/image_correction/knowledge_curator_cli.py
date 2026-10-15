@@ -1,9 +1,10 @@
 """Command line for the curator import and bulk review of reference images.
 
 Run as ``python -m image_correction.knowledge_curator_cli <command>``. Commands never approve
-what they import: ``import-folder`` and ``reimport`` store drafts awaiting review, ``pending``
-lists them, and ``decide`` records a human curator's approval or rejection through the
-knowledge-v1 API routes. Index build, wait and activate stay on the API or the curator SPA.
+what they import: ``import-folder``, ``import-infor`` and ``reimport`` store drafts awaiting
+review, ``pending`` lists them with any concept description, and ``decide`` records a human
+curator's approval or rejection through the knowledge-v1 API routes. Index build, wait and
+activate stay on the API or the curator SPA.
 
 ``decide`` is a development-profile convenience, not a second approval authority: it refuses under
 a trusted-gateway profile, accepts only the profile's ``development_actor_id``, needs a real
@@ -48,6 +49,7 @@ from image_correction.knowledge_curator_review import (
     decide_records,
     pending_groups,
 )
+from image_correction.knowledge_infor_import import plan_infor_import
 from image_correction.knowledge_runtime import (
     KnowledgeRuntimeConfigurationError,
     KnowledgeRuntimeSettings,
@@ -91,7 +93,16 @@ def _parser() -> argparse.ArgumentParser:
     reimport = commands.add_parser("reimport", help="re-import an approved set as drafts")
     reimport.add_argument("--jsonl", required=True, help="knowledge-import JSONL file")
     reimport.add_argument("--archive", help="knowledge-assets ZIP bundle")
-    for sub in (folder, reimport):
+    infor = commands.add_parser(
+        "import-infor", help="import keyword folders (infor.txt plus images) as drafts"
+    )
+    infor.add_argument("--source", required=True, help="folder holding one folder per keyword")
+    infor.add_argument(
+        "--rights-class",
+        required=True,
+        help="user-declared rights class of every image (must be in the profile rights_classes)",
+    )
+    for sub in (folder, reimport, infor):
         sub.add_argument(
             "--dry-run", action="store_true", help="validate everything, write nothing"
         )
@@ -165,6 +176,15 @@ def _run_import(args: argparse.Namespace, root: Path, profile: CuratorImportProf
             limits=runtime.import_limits,
             now=now,
         )
+    elif args.command == "import-infor":
+        planned = plan_infor_import(
+            profile,
+            project_root=root,
+            source_dir=args.source,
+            rights_class=args.rights_class,
+            limits=runtime.import_limits,
+            now=now,
+        )
     else:
         planned = plan_reimport(
             profile,
@@ -201,6 +221,10 @@ def _run_pending(args: argparse.Namespace, root: Path) -> int:
                 f"{', '.join(group.license_ids)}\t{', '.join(group.source_locators)}\t"
                 f"{len(group.records)} records"
             )
+            for label, description in group.descriptions:
+                print(f"  description of {label} ({len(description)} characters):")
+                for line in description.split("\n"):
+                    print(f"    {line}")
         print(f"{len(groups)} image group(s) pending review")
     return EXIT_OK
 
@@ -311,7 +335,7 @@ def _main(
     try:
         root = resolve_project_root(args.project_root)
         profile = load_import_profile(args.profile, root)
-        if args.command in {"import-folder", "reimport"}:
+        if args.command in {"import-folder", "reimport", "import-infor"}:
             return _run_import(args, root, profile)
         if args.command == "pending":
             return _run_pending(args, root)

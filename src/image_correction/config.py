@@ -81,7 +81,12 @@ from .knowledge_contracts import (
     MAX_REGION_LINKS,
     MAX_REGIONS_PER_ASSET,
 )
-from .knowledge_text_projection import TextProjection
+from .knowledge_text_projection import (
+    LexicalColumn,
+    LexicalForm,
+    TextProjection,
+    validate_lexical_column_weights,
+)
 from .language_tables import configure_language_data_root_if_present
 from .model_artifacts import APPROVED_QWEN_MODEL_ID, APPROVED_VLM_GGUF_IDENTITIES
 from .openai_transport_safety import validate_openai_model_identifier
@@ -104,6 +109,7 @@ from .qwen_prompt_contract import (
     require_supported_qwen_prompt_mapping,
 )
 from .reference_generation import REFERENCE_TOTAL_PIXELS_LIMIT, REFERENCE_WIRE_MAX_IMAGES
+from .rights_classes import RightsClassUse, parse_rights_class_uses
 from .sam3_contracts import SamProvenance
 from .secrets import LoadedSecret, SecretLoader
 from .sqlite_driver import SqlitePolicy, sqlite_version_tuple, wal_reset_fixed
@@ -4809,6 +4815,12 @@ class KnowledgeIndexSettings(FrozenConfigModel):
     # Required, no default: the indexed text form changes retrieval quality and is bound
     # into the snapshot, the persisted manifest and the threshold-set digest (N076).
     text_projection: TextProjection
+    # Required, no default (R3-KB-IMPORT): the FTS5 column layout and tokenizer, the per-column
+    # BM25 weights (keys must equal the form's columns) and the uses each user-declared rights
+    # class permits; all three are bound into the snapshot and the threshold-set digest.
+    lexical_form: LexicalForm
+    lexical_column_weights: dict[LexicalColumn, StrictFloat]
+    rights_class_uses: dict[str, frozenset[RightsClassUse]]
     dense_backend: Literal["exact_cosine"]
     fusion_algorithm: Literal["weighted_sum_v1"]
     lexical_weight: StrictFloat = Field(ge=0.0, le=1.0)
@@ -4818,8 +4830,14 @@ class KnowledgeIndexSettings(FrozenConfigModel):
     max_query_characters: StrictInt = Field(ge=1, le=1_048_576)
     sqlite_timeout_seconds: StrictFloat = Field(gt=0.0, le=60.0)
 
+    @field_validator("rights_class_uses", mode="before")
+    @classmethod
+    def parse_class_uses(cls, value: object) -> object:
+        return dict(parse_rights_class_uses(value))
+
     @model_validator(mode="after")
     def validate_limits(self) -> KnowledgeIndexSettings:
+        validate_lexical_column_weights(self.lexical_form, self.lexical_column_weights)
         if not math.isfinite(self.build_timeout_seconds):
             raise ValueError("knowledge index build timeout must be finite")
         if not math.isfinite(self.lexical_weight + self.dense_weight):

@@ -1,7 +1,8 @@
 """Text projections that turn authoritative knowledge records into index text (N076).
 
-``canonical_json_v1`` is the legacy whole-payload JSON string. ``semantic_text_v2`` is an
-allowlist of values, closed on three axes:
+``canonical_json_v1`` is the legacy whole-payload JSON string. ``semantic_text_v3`` is
+``semantic_text_v2`` plus each concept's curator description (R3-KB-IMPORT). ``semantic_text_v2``
+is an allowlist of values, closed on three axes:
 
 - fields: concept labels, the string value of an admitted predicate and known facet values;
 - predicates: only the names in ``SEMANTIC_PREDICATE_FRAMES`` (the knowledge contract leaves
@@ -25,13 +26,14 @@ builder can share the projection ids without import cycles.
 
 from __future__ import annotations
 
+import math
 import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Literal, get_args
 
-TextProjection = Literal["canonical_json_v1", "semantic_text_v2"]
+TextProjection = Literal["canonical_json_v1", "semantic_text_v2", "semantic_text_v3"]
 TEXT_PROJECTIONS: tuple[str, ...] = get_args(TextProjection)
 
 # Protocol-bound sanity cap on one projection; a longer text is a defect, never truncated.
@@ -42,6 +44,8 @@ MAX_PROJECTION_CHARACTERS = 8_192
 # Protocol-bound text frame; it is part of the projection id, so a wording change is a new
 # projection version.
 _ALIASES_FRAME = "Also known as: "
+# Protocol-bound frame of ``semantic_text_v3``: the curator's concept description.
+_DESCRIPTION_FRAME = "Description: "
 
 # Admitted assertion predicates and their text frames (protocol-bound, part of the projection
 # id). ``depicts`` is the only predicate the real import package uses (N076 2.4: 39 of 39
@@ -70,6 +74,44 @@ SEMANTIC_FACET_NAMES: frozenset[str] = frozenset(
 )
 
 
+# Lexical index forms (protocol-bound ids; each names its FTS5 columns and tokenizer, and a
+# change is a new id). ``unicode61_v1`` is the legacy single column with
+# ``tokenize='unicode61'``. ``exact_folded_vi_v1`` keeps the original text with diacritics
+# significant (``unicode61 remove_diacritics 0``) beside a shadow column folded by
+# ``fold_lexical_text``, so "banh bot loc" and "dong" find "Bánh bột lọc" and "đồng", while
+# an exact-accent match scores on both columns and ranks first. SQLite's own
+# ``remove_diacritics 2`` never folds ``đ`` (U+0111 has no decomposition), hence the shadow.
+LexicalForm = Literal["unicode61_v1", "exact_folded_vi_v1"]
+LexicalColumn = Literal["exact", "folded"]
+LEXICAL_FORMS: tuple[str, ...] = get_args(LexicalForm)
+LEXICAL_FORM_COLUMNS: Mapping[str, tuple[LexicalColumn, ...]] = MappingProxyType(
+    {"unicode61_v1": ("exact",), "exact_folded_vi_v1": ("exact", "folded")}
+)
+# Letters with no canonical decomposition that the Vietnamese fold maps explicitly.
+_FOLD_LETTERS = str.maketrans({"đ": "d", "Đ": "D"})
+
+
+def fold_lexical_text(value: str) -> str:
+    """The ``exact_folded_vi_v1`` fold: ``đ``→``d``, NFD, drop nonspacing marks, casefold, NFC."""
+
+    decomposed = unicodedata.normalize("NFD", value.translate(_FOLD_LETTERS))
+    stripped = "".join(char for char in decomposed if unicodedata.category(char) != "Mn")
+    return unicodedata.normalize("NFC", stripped.casefold())
+
+
+def validate_lexical_column_weights(
+    form: str, weights: Mapping[LexicalColumn, float]
+) -> Mapping[LexicalColumn, float]:
+    """Every column of the form has one finite positive weight, and no other key is given."""
+
+    columns = LEXICAL_FORM_COLUMNS.get(form)
+    if columns is None or set(weights) != set(columns):
+        raise ValueError("lexical_column_weights must name exactly the lexical form's columns")
+    if any(not math.isfinite(value) or value <= 0.0 for value in weights.values()):
+        raise ValueError("lexical column weights must be finite and positive")
+    return weights
+
+
 class TextProjectionError(ValueError):
     """The projection input has no indexable semantic text or exceeds its bound."""
 
@@ -86,6 +128,8 @@ class AssertionTextFacts:
     label_values: tuple[str, ...]
     predicate: str
     object_or_value: object
+    # The concept description; only ``semantic_text_v3`` reads it.
+    description: str | None = None
 
 
 def semantic_text_v2(
@@ -94,6 +138,24 @@ def semantic_text_v2(
 ) -> str:
     """Build the plain-text projection from ordered assertion facts and known facets."""
 
+    return _semantic_text(assertions, known_facets, with_description=False)
+
+
+def semantic_text_v3(
+    assertions: Sequence[AssertionTextFacts],
+    known_facets: Sequence[tuple[str, str]],
+) -> str:
+    """``semantic_text_v2`` plus a ``Description:`` line after each concept's labels."""
+
+    return _semantic_text(assertions, known_facets, with_description=True)
+
+
+def _semantic_text(
+    assertions: Sequence[AssertionTextFacts],
+    known_facets: Sequence[tuple[str, str]],
+    *,
+    with_description: bool,
+) -> str:
     lines: list[str] = []
     seen: set[str] = set()
     for item in assertions:
@@ -110,6 +172,9 @@ def semantic_text_v2(
             added = [alias for alias in aliases if _remember(seen, alias)]
             if added:
                 lines.append(_ALIASES_FRAME + "; ".join(added))
+            description = _clean(item.description or "")
+            if with_description and description and _remember(seen, description):
+                lines.append(_DESCRIPTION_FRAME + description)
         frame = SEMANTIC_PREDICATE_FRAMES.get(item.predicate)
         value = item.object_or_value
         if frame is None or not isinstance(value, str) or not _clean(value):

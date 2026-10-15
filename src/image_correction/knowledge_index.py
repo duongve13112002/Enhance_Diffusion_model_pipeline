@@ -42,6 +42,7 @@ from image_correction.knowledge_text_projection import (
     TextProjection,
     TextProjectionError,
     semantic_text_v2,
+    semantic_text_v3,
 )
 from image_correction.reference_retrieval import (
     HybridReferenceRetriever,
@@ -50,6 +51,7 @@ from image_correction.reference_retrieval import (
     RetrievalRecord,
     RetrievalSnapshot,
     build_retrieval_snapshot,
+    rights_class_uses_sha256,
 )
 from image_correction.references import (
     ApplicabilityGate,
@@ -67,6 +69,7 @@ from image_correction.references import (
     RightsPolicy,
 )
 from image_correction.requirement_ledger import LedgerRequirement
+from image_correction.rights_classes import RightsClassUse, RightsClassUses, class_permits
 
 
 class KnowledgeIndexError(RuntimeError):
@@ -157,6 +160,8 @@ class ActivatedKnowledgeIndex:
     evidence: Mapping[str, KnowledgeCandidateEvidence]
     # Legacy indexes remain usable by curator retrieval, never by digest-v2 auto bundles.
     embedding_identity: EmbeddingRunIdentity | None = None
+    # Assets left out because their rights class does not permit ``text_index``.
+    skipped_rights_class: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -177,6 +182,10 @@ class PreparedKnowledgeIndex:
     documents: tuple[_ProjectedDocument, ...]
     # The form ``documents`` were projected under; finalizing under another is refused.
     text_projection: TextProjection
+    # The rights-class use map the projection was filtered under (same refusal rule).
+    rights_class_uses_sha256: str
+    # Assets left out because their rights class does not permit ``text_index``.
+    skipped_rights_class: int
 
 
 _ROLE_STRENGTH: Mapping[ReferenceRole, BindingStrength] = MappingProxyType(
@@ -289,11 +298,12 @@ def prepare_knowledge_index_build(
         raise KnowledgeIndexError("knowledge index evaluation time must include a timezone")
     with store.read_snapshot() as snapshot:
         current = snapshot.list_current(max_records)
-        projected = _project_snapshot(
+        projected, skipped_rights_class = _project_snapshot_counted(
             snapshot,
             current,
             evaluated_at=evaluated_at,
             projection=settings.text_projection,
+            rights_class_uses=settings.rights_class_uses,
         )
     if not projected:
         raise KnowledgeIndexError("knowledge snapshot has no indexable authoritative assets")
@@ -311,6 +321,8 @@ def prepare_knowledge_index_build(
         embedding_request=request,
         documents=projected,
         text_projection=settings.text_projection,
+        rights_class_uses_sha256=rights_class_uses_sha256(settings.rights_class_uses),
+        skipped_rights_class=skipped_rights_class,
     )
 
 
@@ -326,6 +338,8 @@ def finalize_knowledge_index_build(
     projected = prepared.documents
     if prepared.text_projection != settings.text_projection:
         raise KnowledgeIndexError("prepared knowledge index text projection does not match")
+    if prepared.rights_class_uses_sha256 != rights_class_uses_sha256(settings.rights_class_uses):
+        raise KnowledgeIndexError("prepared knowledge index rights-class uses do not match")
     if len(vectors) != len(projected):
         raise KnowledgeIndexError("embedding callback returned the wrong vector count")
 
@@ -365,6 +379,7 @@ def finalize_knowledge_index_build(
         snapshot=retrieval_snapshot,
         retriever=retriever,
         evidence=evidence,
+        skipped_rights_class=prepared.skipped_rights_class,
     )
 
 
@@ -374,7 +389,27 @@ def _project_snapshot(
     *,
     evaluated_at: datetime,
     projection: TextProjection,
+    rights_class_uses: RightsClassUses,
 ) -> tuple[_ProjectedDocument, ...]:
+    return _project_snapshot_counted(
+        snapshot,
+        current,
+        evaluated_at=evaluated_at,
+        projection=projection,
+        rights_class_uses=rights_class_uses,
+    )[0]
+
+
+def _project_snapshot_counted(
+    snapshot: KnowledgeSnapshot,
+    current: tuple[KnowledgeRecord, ...],
+    *,
+    evaluated_at: datetime,
+    projection: TextProjection,
+    rights_class_uses: RightsClassUses,
+) -> tuple[tuple[_ProjectedDocument, ...], int]:
+    """Project every indexable asset; also count assets whose class denies ``text_index``."""
+
     active = tuple(
         record
         for record in current
@@ -392,6 +427,7 @@ def _project_snapshot(
     _validate_edges(active, by_id)
 
     documents: list[_ProjectedDocument] = []
+    skipped_rights_class = 0
     for record in sorted(active, key=lambda item: item.record_id):
         if not isinstance(record.payload, AssetPayload):
             continue
@@ -402,6 +438,9 @@ def _project_snapshot(
         rights_payload = cast(RightsPolicyPayload, rights_record.payload)
         rights = rights_payload.rights_policy
         if not _may_index_text(rights, evaluated_at):
+            continue
+        if not class_permits(rights, RightsClassUse.TEXT_INDEX, rights_class_uses):
+            skipped_rights_class += 1
             continue
         applicability_record = _required_record(
             by_id, record.payload.applicability_id, ApplicabilityPayload, record
@@ -422,6 +461,7 @@ def _project_snapshot(
                 record,
                 assertion_record,
                 evaluated_at=evaluated_at,
+                rights_class_uses=rights_class_uses,
             )
             for assertion_record in assertions
         )
@@ -438,8 +478,13 @@ def _project_snapshot(
             rights_record,
             joined,
         )
-        if projection == "semantic_text_v2":
-            searchable_text = _semantic_text(applicability_payload, assertion_payloads, by_id)
+        if projection in {"semantic_text_v2", "semantic_text_v3"}:
+            searchable_text = _semantic_text(
+                applicability_payload,
+                assertion_payloads,
+                by_id,
+                with_description=projection == "semantic_text_v3",
+            )
         else:
             searchable_text = evidence_document
         evidence = KnowledgeCandidateEvidence(
@@ -489,7 +534,7 @@ def _project_snapshot(
                     evidence=evidence,
                 )
             )
-    return tuple(documents)
+    return tuple(documents), skipped_rights_class
 
 
 def _join_assertion(
@@ -499,6 +544,7 @@ def _join_assertion(
     assertion_record: KnowledgeRecord,
     *,
     evaluated_at: datetime,
+    rights_class_uses: RightsClassUses,
 ) -> Mapping[str, object]:
     assertion = cast(AssertionPayload, assertion_record.payload).assertion
     if assertion_record.domain is not asset_record.domain:
@@ -541,7 +587,9 @@ def _join_assertion(
         source_asset,
     )
     source_rights = cast(RightsPolicyPayload, source_rights_record.payload).rights_policy
-    if not _may_index_text(source_rights, evaluated_at):
+    if not _may_index_text(source_rights, evaluated_at) or not class_permits(
+        source_rights, RightsClassUse.TEXT_INDEX, rights_class_uses
+    ):
         raise KnowledgeIndexError("source evidence is not permitted for text indexing")
     activity_record = _required_record(
         by_id, assertion.extraction_activity_id, ProvenanceActivityPayload, asset_record
@@ -618,8 +666,13 @@ def _semantic_text(
     applicability: ApplicabilityPayload,
     assertions: tuple[AssertionPayload, ...],
     by_id: Mapping[str, KnowledgeRecord],
+    *,
+    with_description: bool,
 ) -> str:
-    """Allowlist projection (N076): concept labels, depiction values, gate-vocabulary facets."""
+    """Allowlist projection (N076): concept labels, depiction values, gate-vocabulary facets.
+
+    ``with_description`` selects ``semantic_text_v3``, which adds the concept description.
+    """
 
     facts: list[AssertionTextFacts] = []
     for item in assertions:
@@ -632,6 +685,7 @@ def _semantic_text(
                 label_values=() if concept is None else tuple(concept.labels.values()),
                 predicate=assertion.predicate,
                 object_or_value=assertion.object_or_value,
+                description=None if concept is None else concept.description,
             )
         )
     # The store accepts any facet name; the projection keeps only the gate vocabulary.
@@ -641,7 +695,8 @@ def _semantic_text(
         if facet.state is FacetState.KNOWN and facet.value is not None
     )
     try:
-        return semantic_text_v2(tuple(facts), known)
+        project = semantic_text_v3 if with_description else semantic_text_v2
+        return project(tuple(facts), known)
     except TextProjectionError as error:
         raise KnowledgeIndexError(str(error)) from None
 

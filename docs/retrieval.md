@@ -23,6 +23,19 @@ The Sprint 6 implementation indexes approved active knowledge projections with S
 
 After candidate retrieval, apply deterministic provenance, rights and applicability gates for jurisdiction, organization, identity, version/time, role, rank, season/context and explicit negation. A false mandatory gate rejects the candidate; an unknown mandatory gate requires review. Similarity cannot compensate for a hard conflict. Select the correct identity/configuration before choosing references with a useful viewpoint or visible detail. Do not search for the most similar image to a possibly incorrect generated output and use that resemblance as proof of the standard.
 
+### Lexical forms and rights classes
+
+These are R3-KB-IMPORT settings (decisions 351, 356). Every `knowledge.index` profile states all three; a missing or invalid value is refused.
+
+- **`lexical_form`.** `unicode61_v1` is one column with SQLite's default `unicode61` tokenizer. It folds only letters with a single diacritic: "tin" finds "tín", but "nguong" never finds "ngưỡng", and `đ` never folds. `exact_folded_vi_v1` indexes `searchable_text` under `unicode61 remove_diacritics 0` beside a `searchable_folded` shadow folded in Python (`fold_lexical_text`: `đ`→`d`, NFD, drop combining marks, casefold, NFC). SQLite's own `remove_diacritics 2` never folds `đ` (U+0111 has no decomposition), hence the shadow. A query is NFC-normalized and split into letter and digit tokens; FTS5 operators in it are plain words, and a query without tokens matches nothing. Each token is matched against both columns, and lexical scores are reciprocal ranks.
+- **`lexical_column_weights`.** These are bm25 weights with exactly the form's columns (`exact`, plus `folded`), each finite and positive. FTS5 multiplies a weight into the term frequency inside bm25's saturation. A moderate ratio therefore ranks an exact-accent hit above a folded-only one (the 8 GB profiles use `exact` 2.0 and `folded` 1.0), while very large weights saturate and stop separating rows.
+- **`rights_class_uses`.** This maps each user-declared class (`license_id: rights-class:<name>`) to the uses it permits: `text_index`, `editor_reference`, `local_vlm`, `cloud_vlm`, `cloud_editor_reference`, `publish` and `training`. `{}` declares none. A class absent from the map permits nothing, and an ordinary licence is unaffected. Record-level rights grants still apply; a class only narrows them.
+  - **Index.** An asset whose class lacks `text_index` is skipped and counted (`skipped_rights_class`; not yet in `GET /index/status`).
+  - **Automatic bundles.** An entry needs `local_vlm` or `cloud_vlm` for its verifier destination. Reaching the editor needs `editor_reference`, plus `cloud_editor_reference` for a cloud editor. The threshold set binds the map.
+  - **Profiles.** The 8 GB experiment profiles grant `rnd_noncommercial` `[text_index, editor_reference, local_vlm, cloud_vlm]` (Claude Haiku route only; no `publish` or `training`). Dev keeps `unicode61_v1` and `{}`. `import-infor` writes `send_to_cloud: denied`, so `cloud_vlm` takes effect only after the P2b change in [R3_KB_IMPORT_TASK](../tasks/R3_KB_IMPORT_TASK.md).
+
+Changing the form or the map needs an index rebuild ([procedure](knowledge-platform.md#changing-the-index-text-projection)).
+
 A generic landscape or play activity may need no external reference. A claim that a specific insignia or exact design is correct requires the appropriate approved source; the VLM's remembered knowledge is not a substitute.
 
 ## Managed and external embedding boundaries

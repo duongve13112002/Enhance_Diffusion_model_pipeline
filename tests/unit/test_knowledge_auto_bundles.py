@@ -38,6 +38,7 @@ from image_correction.knowledge_auto_bundles import (
     BlobVerdict,
     NormalizedKeyword,
     build_auto_reference_bundle,
+    derive_auto_projections,
     letter_script_families,
     normalize_auto_bundle_request,
     normalize_ingress_text,
@@ -230,6 +231,7 @@ def _selection(**overrides: object) -> AutoSelectionPolicy:
         "destination": "local",
         "require_cloud_retention": False,
         "allowed_media_types": ALL_MEDIA,
+        "rights_class_uses": {},
     }
     values.update(overrides)
     return AutoSelectionPolicy(**values)  # type: ignore[arg-type]
@@ -297,6 +299,9 @@ def _threshold_set(policy: AutoSelectionPolicy, *, max_blob_bytes: int = 1_000) 
             ).as_dict()
         ),
         record_text_form="canonical_json_v1",
+        lexical_form="unicode61_v1",
+        lexical_column_weights={"exact": 1.0},
+        rights_class_uses=policy.rights_class_uses,
         query_normalization=QUERY_NORMALIZATION,
         unicode_version=QUERY_UNICODE_VERSION,
         facet_policy=FACET_POLICY,
@@ -1297,12 +1302,12 @@ def test_threshold_digest_binds_the_text_projection_n076() -> None:
     policy = _selection()
     legacy = _threshold_set(policy)
     semantic = legacy.model_copy(update={"record_text_form": "semantic_text_v2"})
-    assert legacy.version == "auto-threshold-set-v3"
+    assert legacy.version == "auto-threshold-set-v4"
     assert threshold_set_digest(legacy) != threshold_set_digest(semantic)
     with pytest.raises(ValidationError):
         threshold_set_digest(legacy.model_copy(update={"record_text_form": "markdown_v1"}))
     with pytest.raises(ValidationError):
-        threshold_set_digest(legacy.model_copy(update={"version": "auto-threshold-set-v2"}))
+        threshold_set_digest(legacy.model_copy(update={"version": "auto-threshold-set-v3"}))
 
 
 def test_bundle_rejects_entries_that_break_the_selection_invariants() -> None:
@@ -1647,3 +1652,162 @@ def test_every_keyword_resolves_exactly_once_property(cases: list[dict[str, obje
     assert all(item.status in {"matched", "no_match_above_threshold"} for item in bundle.keywords)
     assert bundle.status == "ready"
     assert AutoReferenceBundle.model_validate_json(bundle.model_dump_json()) == bundle
+
+
+# User-declared rights classes (R3-KB-IMPORT; decisions 346(2), 356).
+
+CLASS_LICENCE = "rights-class:rnd_noncommercial"
+
+
+def _classed(name: str, *, cloud: RightsDecision = DENIED) -> RetrievalRecord:
+    policy = RightsPolicy.model_validate(
+        {
+            **_rights(name, cloud=cloud, retention=True).model_dump(mode="python"),
+            "license_id": CLASS_LICENCE,
+        }
+    )
+    return _record(name, rights=policy)
+
+
+def _class_policy(destination: str, *uses: str) -> AutoSelectionPolicy:
+    return _selection(
+        destination=destination, rights_class_uses={"rnd_noncommercial": frozenset(uses)}
+    )
+
+
+@pytest.mark.parametrize(
+    ("destination", "uses", "kept"),
+    [
+        ("local", (), False),
+        ("local", ("text_index", "cloud_vlm"), False),
+        ("local", ("local_vlm",), True),
+        ("cloud", ("local_vlm",), False),
+        ("cloud", ("cloud_vlm",), True),
+    ],
+)
+def test_rights_class_must_permit_the_destination_verifier(
+    destination: str, uses: tuple[str, ...], kept: bool
+) -> None:
+    record = _classed("classed", cloud=GRANTED)
+    resolution = _resolve(
+        [_scored(record, raw=0.9)],
+        {"classed": _evidence(record)},
+        policy=_class_policy(destination, *uses),
+    )
+    assert bool(resolution.entries) is kept
+    if not kept:
+        vlm = "cloud_vlm" if destination == "cloud" else "local_vlm"
+        assert [drop.reason for drop in resolution.drops] == ["dropped_rights_class"]
+        assert f"rights_class_use_not_granted:{vlm}" in resolution.drops[0].reason_codes
+
+
+def test_a_class_absent_from_the_map_permits_nothing_and_unclassed_records_are_unaffected() -> None:
+    classed, plain = _classed("classed"), _record("plain")
+    resolution = _resolve(
+        [_scored(classed, raw=0.9), _scored(plain, raw=0.8)],
+        {r.record_id: _evidence(r) for r in (classed, plain)},
+        policy=_selection(rights_class_uses={"other_class": frozenset({"local_vlm"})}),
+    )
+    assert [entry.record_id for entry in resolution.entries] == ["plain"]
+    assert [drop.record_id for drop in resolution.drops] == ["classed"]
+
+
+@pytest.mark.parametrize(
+    ("destination", "uses", "editor"),
+    [
+        ("local", ("local_vlm",), False),
+        ("local", ("local_vlm", "editor_reference"), True),
+        # Permitting the cloud verifier never grants a cloud editor such as Gemini.
+        ("cloud", ("cloud_vlm", "editor_reference"), False),
+        ("cloud", ("cloud_vlm", "cloud_editor_reference"), False),
+        ("cloud", ("cloud_vlm", "editor_reference", "cloud_editor_reference"), True),
+    ],
+)
+def test_rights_class_decides_whether_an_entry_reaches_the_editor(
+    destination: str, uses: tuple[str, ...], editor: bool
+) -> None:
+    record = _classed("classed", cloud=GRANTED)
+    policy = _class_policy(destination, *uses)
+    resolution = _resolve([_scored(record, raw=0.9)], {"classed": _evidence(record)}, policy=policy)
+    assert len(resolution.entries) == 1
+    requested = resolution.entries[0].candidate.required_rights_actions
+    assert (RightsAction.USE_AS_EDITOR_INPUT in requested) is editor
+    editor_entries, verifier_entries = derive_auto_projections([resolution])
+    assert len(editor_entries) == int(editor)
+    assert len(verifier_entries) == 1
+    bundle = _bundle([resolution], policy, destination=destination)
+    assert bundle.threshold_set.class_uses() == policy.rights_class_uses
+
+
+def test_bundle_revalidation_refuses_entries_their_rights_class_does_not_permit() -> None:
+    policy = _class_policy("local", "local_vlm")
+    record = _classed("classed")
+    resolution = _resolve([_scored(record, raw=0.9)], {"classed": _evidence(record)}, policy=policy)
+    body = _sealed_body(_bundle([resolution], policy))
+    threshold = dict(body["threshold_set"])  # type: ignore[call-overload]
+    threshold["rights_class_uses"] = {}
+    body["threshold_set"] = threshold
+    body["threshold_set_digest"] = threshold_set_digest(AutoThresholdSet.model_validate(threshold))
+    with pytest.raises(ValidationError, match="does not permit its verifier"):
+        _rehashed(body)
+    body = _sealed_body(_bundle([resolution], policy))
+    entry = body["keywords"][0]["entries"][0]  # type: ignore[index]
+    candidate = entry["candidate"]
+    candidate["required_rights_actions"] = frozenset(
+        {*candidate["required_rights_actions"], RightsAction.USE_AS_EDITOR_INPUT}
+    )
+    with pytest.raises(ValidationError, match="does not permit its editor"):
+        _rehashed(body)
+
+
+@pytest.mark.parametrize(
+    "update",
+    [
+        {
+            "lexical_form": "exact_folded_vi_v1",
+            "lexical_column_weights": {"exact": 1.0, "folded": 1.0},
+        },
+        {"lexical_column_weights": {"exact": 2.0}},
+        {"rights_class_uses": {"rnd_noncommercial": ("local_vlm",)}},
+    ],
+)
+def test_threshold_digest_binds_lexical_form_weights_and_class_uses(
+    update: dict[str, object],
+) -> None:
+    base = _threshold_set(_selection())
+    changed = AutoThresholdSet.model_validate({**base.model_dump(mode="python"), **update})
+    assert threshold_set_digest(changed) != threshold_set_digest(base)
+
+
+@pytest.mark.parametrize(
+    "update",
+    [
+        {"lexical_form": "exact_folded_vi_v1"},
+        {"lexical_column_weights": {"exact": 0.0}},
+        {"lexical_column_weights": {"exact": float("nan")}},
+        {"lexical_column_weights": {"exact": 1.0, "folded": 1.0}},
+        {"rights_class_uses": None},
+        {"rights_class_uses": {"rnd_noncommercial": ["local_vlm", "local_vlm"]}},
+        {"rights_class_uses": {"rnd_noncommercial": ["gemini"]}},
+        {"rights_class_uses": {"Bad-Name": []}},
+    ],
+)
+def test_threshold_set_refuses_invalid_lexical_or_class_values(update: dict[str, object]) -> None:
+    base = _threshold_set(_selection()).model_dump(mode="python")
+    with pytest.raises(ValidationError):
+        AutoThresholdSet.model_validate({**base, **update})
+
+
+def test_threshold_class_uses_have_one_canonical_form() -> None:
+    base = _threshold_set(_selection()).model_dump(mode="python")
+    first = AutoThresholdSet.model_validate(
+        {**base, "rights_class_uses": {"b_set": ["local_vlm", "text_index"], "a_set": []}}
+    )
+    second = AutoThresholdSet.model_validate(
+        {
+            **base,
+            "rights_class_uses": {"a_set": (), "b_set": frozenset({"text_index", "local_vlm"})},
+        }
+    )
+    assert first.rights_class_uses == {"a_set": (), "b_set": ("local_vlm", "text_index")}
+    assert threshold_set_digest(first) == threshold_set_digest(second)

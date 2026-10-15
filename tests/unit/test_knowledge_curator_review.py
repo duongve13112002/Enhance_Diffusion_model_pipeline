@@ -256,6 +256,86 @@ def test_cli_dry_run_writes_nothing(curator_project: Path) -> None:
     assert _states(_store(curator_project)) == {}
 
 
+def _infor_source(project_root: Path, root: Path) -> Path:
+    """The tracked two-folder infor fixture plus generated images, inside the test project."""
+
+    source = root / "database"
+    for name in ("banh_bot_loc", "hau_dong"):
+        shutil.copytree(project_root / "tests/fixtures/infor_import" / name, source / name)
+    (source / "banh_bot_loc" / "a.png").write_bytes(png_bytes((250, 0, 0)))
+    (source / "hau_dong" / "c.png").write_bytes(png_bytes((0, 250, 0)))
+    return source
+
+
+def _import_infor(
+    root: Path, source: Path, *extra: str, rights_class: str = "rnd_noncommercial"
+) -> int:
+    return _cli(
+        root, "import-infor", "--source", str(source), "--rights-class", rights_class, *extra
+    )
+
+
+def test_cli_import_infor_dry_run_lists_drafts_and_writes_nothing(
+    project_root: Path, curator_project: Path
+) -> None:
+    source = _infor_source(project_root, curator_project)
+    assert _import_infor(curator_project, source, "--dry-run", "--report", "infor.json") == EXIT_OK
+    assert _states(_store(curator_project)) == {}
+    report = json.loads((curator_project / "infor.json").read_text(encoding="utf-8"))
+    assert report["status"] == "dry_run"
+    assert report["records_planned"] == 2 * 7 + 2 + 1
+    drafts = report["origin"]["drafts"]
+    assert [draft["keyword"] for draft in drafts] == ["Bánh bột lọc", "Hầu đồng"]
+    assert all(draft["rights_class"] == "rnd_noncommercial" for draft in drafts)
+    assert all(len(draft["image_sha256"]) == draft["image_count"] == 1 for draft in drafts)
+    assert all(draft["description_characters"] > 0 for draft in drafts)
+
+
+def test_cli_import_infor_stores_drafts_and_pending_shows_the_descriptions(
+    project_root: Path, curator_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    source = _infor_source(project_root, curator_project)
+    assert _import_infor(curator_project, source) == EXIT_OK
+    assert _states(_store(curator_project)) == {("draft", "pending_review"): 17}
+    capsys.readouterr()
+    assert _cli(curator_project, "pending", "--json") == EXIT_OK
+    groups = json.loads(capsys.readouterr().out)
+    by_label = {group["labels"][0]: group for group in groups}
+    assert by_label["Hầu đồng"]["license_ids"] == ["rights-class:rnd_noncommercial"]
+    assert by_label["Hầu đồng"]["descriptions"] == [
+        {
+            "label": "Hầu đồng",
+            "description": "Hầu đồng là nghi lễ trong tín ngưỡng thờ Mẫu của người Việt.",
+        }
+    ]
+    assert by_label["Bánh bột lọc"]["descriptions"][0]["description"].endswith("loại trần.")
+    assert _cli(curator_project, "pending") == EXIT_OK
+    text = capsys.readouterr().out
+    assert "  description of Bánh bột lọc (" in text
+    assert "    Có loại gói lá chuối và loại trần." in text
+
+
+def test_cli_import_infor_refuses_an_undeclared_class_and_a_concept_conflict(
+    project_root: Path, curator_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    source = _infor_source(project_root, curator_project)
+    assert _import_infor(curator_project, source, rights_class="cc_by") == EXIT_REFUSED
+    assert "not declared" in capsys.readouterr().err
+    assert _states(_store(curator_project)) == {}
+    # A CSV import already owns the concept id of "Bánh bột lọc" without a description.
+    folder = write_folder(
+        curator_project / "incoming",
+        {"z.png": png_bytes((5, 5, 250))},
+        [csv_row("z.png", "Bánh bột lọc", "", license_id="CC0-1.0")],
+    )
+    assert _cli(curator_project, "import-folder", "--source", str(folder)) == EXIT_OK
+    before = _states(_store(curator_project))
+    capsys.readouterr()
+    assert _import_infor(curator_project, source) == EXIT_REFUSED
+    assert '"conflicts"' in capsys.readouterr().out
+    assert _states(_store(curator_project)) == before
+
+
 def test_cli_rejects_a_profile_outside_configs_and_unknown_config(
     curator_project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

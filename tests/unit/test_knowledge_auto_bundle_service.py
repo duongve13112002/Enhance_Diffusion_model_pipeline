@@ -456,7 +456,7 @@ async def test_auto_freeze_resolves_every_keyword_against_one_snapshot(
     assert bundle.expires_at == NOW + timedelta(seconds=600)
 
 
-@pytest.mark.parametrize("form", ["canonical_json_v1", "semantic_text_v2"])
+@pytest.mark.parametrize("form", ["canonical_json_v1", "semantic_text_v2", "semantic_text_v3"])
 async def test_bundle_threshold_set_binds_the_configured_text_projection(
     project_root: Path, project_tmp: Path, form: str
 ) -> None:
@@ -468,7 +468,7 @@ async def test_bundle_threshold_set_binds_the_configured_text_projection(
         assert active.snapshot.descriptor.text_projection == form
     assert bundle.keywords[0].status == "matched"
     assert bundle.threshold_set.record_text_form == form
-    assert bundle.threshold_set.version == "auto-threshold-set-v3"
+    assert bundle.threshold_set.version == "auto-threshold-set-v4"
 
 
 async def test_auto_freeze_is_idempotent_per_principal_job_and_ledger_con_03(

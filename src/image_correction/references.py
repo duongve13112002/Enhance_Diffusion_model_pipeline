@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import unicodedata
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -162,6 +163,11 @@ class BindingDecision(StrEnum):
     NEEDS_REVIEW = "needs_review"
 
 
+# Protocol-bound sanity cap on a concept description (the semantic projection's own cap);
+# the curator import profile sets the deployment limit below it.
+MAX_CONCEPT_DESCRIPTION_CHARACTERS = 8_192
+
+
 class ReferenceConcept(ReferenceModel):
     concept_id: RegistryId
     version_id: RegistryId
@@ -169,6 +175,30 @@ class ReferenceConcept(ReferenceModel):
     preferred_label: str = Field(min_length=1, max_length=1_024)
     labels: FrozenStringMapping = Field(default_factory=dict)
     lifecycle_state: LifecycleState = LifecycleState.ACTIVE
+    # Curator prose kept verbatim (NFC). It is left out of the serialized form when absent,
+    # so every concept stored before this field existed keeps its payload digest.
+    description: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=MAX_CONCEPT_DESCRIPTION_CHARACTERS,
+        exclude_if=lambda value: value is None,
+    )
+
+    @field_validator("description")
+    @classmethod
+    def validate_description(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if unicodedata.normalize("NFC", value) != value:
+            raise ValueError("a concept description must be NFC text")
+        if not value.strip() or value != value.strip():
+            raise ValueError("a concept description may not be blank or padded")
+        if any(
+            unicodedata.category(character) in {"Cc", "Cf", "Cs", "Co", "Cn"} and character != "\n"
+            for character in value
+        ):
+            raise ValueError("a concept description may not contain control characters")
+        return value
 
 
 class ReferenceEdge(ReferenceModel):

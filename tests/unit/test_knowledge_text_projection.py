@@ -69,6 +69,7 @@ from image_correction.references import (
     ReferenceAssertion,
     ReferenceConcept,
 )
+from image_correction.rights_classes import RightsClassUse
 from tests.unit.test_knowledge_index import (
     NOW,
     ExplicitEmbedding,
@@ -99,8 +100,8 @@ def _facts(
     )
 
 
-def test_projection_ids_are_the_two_selectable_forms() -> None:
-    assert TEXT_PROJECTIONS == ("canonical_json_v1", "semantic_text_v2")
+def test_projection_ids_are_the_three_selectable_forms() -> None:
+    assert TEXT_PROJECTIONS == ("canonical_json_v1", "semantic_text_v2", "semantic_text_v3")
 
 
 def test_semantic_text_golden_order_dedupe_and_frames() -> None:
@@ -201,7 +202,12 @@ def test_typed_projection_drops_free_named_facets_and_unnamed_predicates() -> No
         **applicability.facets,
         **{name: FacetValue(state=FacetState.KNOWN, value=value) for name, value in leaked.items()},
     }
-    text = _semantic_text(applicability.model_copy(update={"facets": facets}), assertions, by_id)
+    text = _semantic_text(
+        applicability.model_copy(update={"facets": facets}),
+        assertions,
+        by_id,
+        with_description=False,
+    )
     for value in leaked.values():
         assert value not in text
     assert "source_url" not in text
@@ -349,11 +355,12 @@ def test_ids_hashes_urls_and_label_keys_never_reach_the_semantic_text(
         applicability, assertions, by_id = _typed_inputs(
             tag, label, spellings, sha, free_facets=free_facets, free_predicate=free_predicate
         )
-        text = _semantic_text(applicability, assertions, by_id)
+        # v3 without a concept description must equal v2 (R3-KB-IMPORT).
+        text = _semantic_text(applicability, assertions, by_id, with_description=True)
         for forbidden in (tag, sha, "https://", "selector", "official", "curator", "reviewer"):
             assert forbidden not in text
         plain = _typed_inputs(tag, label, spellings[::-1], sha)
-        assert text == _semantic_text(*plain)
+        assert text == _semantic_text(*plain, with_description=False)
         texts.append(text)
     assert texts[0] == texts[1]
     lines = texts[0].splitlines()
@@ -424,7 +431,7 @@ def test_semantic_form_with_no_indexable_text_refuses_with_an_index_error() -> N
         update={"facets": {"season": FacetValue(state=FacetState.UNKNOWN)}}
     )
     with pytest.raises(KnowledgeIndexError, match="no indexable text"):
-        _semantic_text(applicability, (structured,), records)
+        _semantic_text(applicability, (structured,), records, with_description=False)
 
 
 def _runtime_with(project_root: Path, project_tmp: Path, form: str):
@@ -556,18 +563,20 @@ async def test_a_v1_persisted_manifest_is_refused_not_migrated(
     )
     await service.close()
     document = json.loads(persisted.model_dump_json())
-    assert document["contract_version"] == "knowledge-production-snapshot-v2"
+    assert document["contract_version"] == "knowledge-production-snapshot-v3"
     assert document["descriptor"]["text_projection"] == "canonical_json_v1"
+    assert document["descriptor"]["lexical_form"] == "unicode61_v1"
     _PersistedSnapshot.model_validate(document)
-    legacy_version = {**document, "contract_version": "knowledge-production-snapshot-v1"}
-    with pytest.raises(ValueError):
-        _PersistedSnapshot.model_validate(legacy_version)
-    legacy_descriptor = {
-        **document,
-        "descriptor": {k: v for k, v in document["descriptor"].items() if k != "text_projection"},
-    }
-    with pytest.raises(ValueError):
-        _PersistedSnapshot.model_validate(legacy_descriptor)
+    for older in ("knowledge-production-snapshot-v1", "knowledge-production-snapshot-v2"):
+        with pytest.raises(ValueError):
+            _PersistedSnapshot.model_validate({**document, "contract_version": older})
+    for bound in ("text_projection", "lexical_form", "rights_class_uses_sha256"):
+        legacy_descriptor = {
+            **document,
+            "descriptor": {k: v for k, v in document["descriptor"].items() if k != bound},
+        }
+        with pytest.raises(ValueError):
+            _PersistedSnapshot.model_validate(legacy_descriptor)
 
 
 async def _persist_active_snapshot(
@@ -625,7 +634,7 @@ async def test_an_unrecognised_persisted_projection_is_reported_as_invalid_not_v
         )
     message = str(refusal.value)
     assert "unrecognised text_projection value" in message
-    assert "version-1" not in message
+    assert "older manifest version" not in message
     assert "POST /index/builds" in message
 
 
@@ -647,8 +656,66 @@ async def test_a_persisted_v1_manifest_stops_startup_with_the_rebuild_step(
             store=store, runtime=runtime, embeddings=_ProductionEmbedding(), now=lambda: NOW
         )
     message = str(refusal.value)
-    assert "a version-1 manifest" in message
+    assert "an older manifest version" in message
     assert "knowledge.index.snapshot_path" in message
+    assert "POST /index/builds" in message
+
+
+@pytest.mark.asyncio
+async def test_a_persisted_v2_manifest_stops_startup_with_the_rebuild_step(
+    project_root: Path, project_tmp: Path
+) -> None:
+    # R3-KB-IMPORT: a v2 manifest has no lexical form or rights-class digest.
+    store, runtime, pointer_path = await _persist_active_snapshot(
+        project_root, project_tmp, "canonical_json_v1"
+    )
+
+    def downgrade(manifest: dict[str, Any]) -> None:
+        manifest["contract_version"] = "knowledge-production-snapshot-v2"
+        del manifest["descriptor"]["lexical_form"]
+        del manifest["descriptor"]["rights_class_uses_sha256"]
+
+    _rewrite_manifest(pointer_path, downgrade)
+    with pytest.raises(KnowledgeRuntimeConfigurationError) as refusal:
+        ConcreteKnowledgeProductionService(
+            store=store, runtime=runtime, embeddings=_ProductionEmbedding(), now=lambda: NOW
+        )
+    message = str(refusal.value)
+    assert "an older manifest version" in message
+    assert "knowledge-production-snapshot-v3" in message
+    assert "POST /index/builds" in message
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("update", "expected"),
+    [
+        (
+            {
+                "lexical_form": "exact_folded_vi_v1",
+                "lexical_column_weights": {"exact": 2.0, "folded": 1.0},
+            },
+            "knowledge.index.lexical_form is exact_folded_vi_v1",
+        ),
+        (
+            {"rights_class_uses": {"rnd_noncommercial": frozenset()}},
+            "knowledge.index.rights_class_uses differs",
+        ),
+    ],
+)
+async def test_a_changed_lexical_form_or_class_map_refuses_the_persisted_index(
+    project_root: Path, project_tmp: Path, update: dict[str, object], expected: str
+) -> None:
+    store, runtime, _ = await _persist_active_snapshot(
+        project_root, project_tmp, "canonical_json_v1"
+    )
+    changed = replace(runtime, retrieval=runtime.retrieval.model_copy(update=update))
+    with pytest.raises(KnowledgeRuntimeConfigurationError) as refusal:
+        ConcreteKnowledgeProductionService(
+            store=store, runtime=changed, embeddings=_ProductionEmbedding(), now=lambda: NOW
+        )
+    message = str(refusal.value)
+    assert expected in message
     assert "POST /index/builds" in message
 
 
@@ -954,3 +1021,66 @@ def test_every_committed_profile_with_a_knowledge_index_names_the_projection() -
             assert index["text_projection"] == "canonical_json_v1", path.name
             checked += 1
     assert checked >= 16
+
+
+# R3-KB-IMPORT: lexical form, column weights and the rights-class use map are profile values.
+
+
+def _index_payload(payload: dict[str, object]) -> dict[str, object]:
+    return cast(dict[str, dict[str, dict[str, object]]], payload["knowledge"])["index"]
+
+
+def test_lexical_and_rights_class_overrides_reach_the_retrieval_settings(
+    project_root: Path, project_tmp: Path
+) -> None:
+    payload = _dev_payload(project_root)
+    _index_payload(payload).update(
+        lexical_form="exact_folded_vi_v1",
+        lexical_column_weights={"exact": 3.0, "folded": 0.5},
+        rights_class_uses={"lab_only": ["text_index", "local_vlm"], "rnd_noncommercial": []},
+    )
+    runtime = assemble_knowledge_runtime_settings(
+        resolve_runtime_settings(RuntimeSettings.model_validate(payload), project_tmp)
+    )
+    assert runtime.retrieval.lexical_form == "exact_folded_vi_v1"
+    assert runtime.retrieval.lexical_column_weights == {"exact": 3.0, "folded": 0.5}
+    assert runtime.retrieval.rights_class_uses == {
+        "lab_only": frozenset({RightsClassUse.TEXT_INDEX, RightsClassUse.LOCAL_VLM}),
+        "rnd_noncommercial": frozenset(),
+    }
+
+
+@pytest.mark.parametrize("field", ["lexical_form", "lexical_column_weights", "rights_class_uses"])
+def test_config_refuses_a_missing_lexical_or_rights_class_field(
+    project_root: Path, field: str
+) -> None:
+    payload = _dev_payload(project_root)
+    del _index_payload(payload)[field]
+    with pytest.raises(ValueError):
+        RuntimeSettings.model_validate(payload)
+
+
+@pytest.mark.parametrize(
+    "update",
+    [
+        {"lexical_form": "unicode61_v2"},
+        {"lexical_form": None},
+        {"lexical_column_weights": {"exact": 1.0, "folded": 1.0}},  # dev keeps unicode61_v1
+        {"lexical_column_weights": {"exact": 0.0}},
+        {"lexical_column_weights": {"exact": float("inf")}},
+        {"lexical_column_weights": {}},
+        {"lexical_form": "exact_folded_vi_v1", "lexical_column_weights": {"exact": 1.0}},
+        {"rights_class_uses": None},
+        {"rights_class_uses": {"rnd_noncommercial": ["gemini"]}},
+        {"rights_class_uses": {"rnd_noncommercial": ["publish", "publish"]}},
+        {"rights_class_uses": {"Rnd Noncommercial": []}},
+        {"rights_class_uses": {"rnd_noncommercial": "text_index"}},
+    ],
+)
+def test_config_refuses_invalid_lexical_or_rights_class_values(
+    project_root: Path, update: dict[str, object]
+) -> None:
+    payload = _dev_payload(project_root)
+    _index_payload(payload).update(update)
+    with pytest.raises(ValueError):
+        RuntimeSettings.model_validate(payload)

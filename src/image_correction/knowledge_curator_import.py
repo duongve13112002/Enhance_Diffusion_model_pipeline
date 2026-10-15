@@ -82,6 +82,7 @@ from image_correction.knowledge_store import (
 )
 from image_correction.paths import ProjectPathError, resolve_project_path, resolve_project_root
 from image_correction.references import (
+    MAX_CONCEPT_DESCRIPTION_CHARACTERS,
     STANDARD_PROHIBITED_TRANSFERS,
     AssertionStatus,
     ConceptKind,
@@ -94,6 +95,7 @@ from image_correction.references import (
     RightsPolicy,
     TransferPolicy,
 )
+from image_correction.rights_classes import MAX_RIGHTS_CLASSES, validate_rights_class_name
 from image_correction.wp8_contracts import WP8ContractError, load_strict_yaml
 
 PROFILE_SCHEMA_VERSION = "knowledge-curator-import-v1"
@@ -162,11 +164,21 @@ class LicenseRule(_ProfileModel):
     @field_validator("granted_actions")
     @classmethod
     def validate_grants(cls, value: tuple[RightsAction, ...]) -> tuple[RightsAction, ...]:
-        if len(value) != len(set(value)):
-            raise ValueError("licence grants must be unique")
-        if _REFUSED_LICENSE_GRANTS.intersection(value):
-            raise ValueError("a licence row may never grant send_to_cloud")
-        return value
+        return _check_grants(value)
+
+
+def _check_grants(value: tuple[RightsAction, ...]) -> tuple[RightsAction, ...]:
+    if len(value) != len(set(value)):
+        raise ValueError("licence grants must be unique")
+    if _REFUSED_LICENSE_GRANTS.intersection(value):
+        raise ValueError("a licence row may never grant send_to_cloud")
+    return value
+
+
+def _check_plain_filename(value: str) -> str:
+    if "/" in value or "\\" in value or value in {".", ".."}:
+        raise ValueError("the file name may not contain a path")
+    return value
 
 
 def _check_license_family(name: str, rule: LicenseRule) -> None:
@@ -201,6 +213,58 @@ class PublisherRule(_ProfileModel):
     jurisdiction: str | None = Field(default=None, min_length=1, max_length=256)
 
 
+class RightsClassRule(_ProfileModel):
+    """A user-declared rights class (decision 346(2)): what its drafts grant and who published them.
+
+    The class travels on the record as ``license_id`` ``rights-class:<name>``; which runtime uses
+    it permits is the knowledge profile's ``rights_class_uses`` map, not this rule.
+    """
+
+    commercial_use_allowed: StrictBool
+    granted_actions: tuple[RightsAction, ...]
+    # The user's declaration, stored verbatim as the rights policy's attribution duty.
+    duty: str = Field(min_length=1, max_length=1_024)
+    publisher: PublisherRule
+
+    @field_validator("granted_actions")
+    @classmethod
+    def validate_grants(cls, value: tuple[RightsAction, ...]) -> tuple[RightsAction, ...]:
+        return _check_grants(value)
+
+    @field_validator("duty")
+    @classmethod
+    def validate_duty(cls, value: str) -> str:
+        if value != value.strip() or _has_control(value):
+            raise ValueError("a rights-class duty may not be padded or contain control characters")
+        return value
+
+
+class InforImportRule(_ProfileModel):
+    """Bounds of the ``import-infor`` path: one folder per keyword, ``infor.txt`` plus images."""
+
+    infor_filename: str = Field(min_length=1, max_length=255)
+    max_infor_bytes: StrictInt = Field(gt=0)
+    max_description_characters: StrictInt = Field(gt=0)
+    max_folders: StrictInt = Field(gt=0)
+    max_images_per_folder: StrictInt = Field(gt=0)
+
+    @field_validator("infor_filename")
+    @classmethod
+    def validate_infor_name(cls, value: str) -> str:
+        return _check_plain_filename(value)
+
+    @field_validator("max_description_characters")
+    @classmethod
+    def validate_description_bound(cls, value: int) -> int:
+        # Protocol-bound: the concept contract's own sanity cap; the profile sets the real limit.
+        if value > MAX_CONCEPT_DESCRIPTION_CHARACTERS:
+            raise ValueError(
+                "max_description_characters exceeds the concept contract bound "
+                f"({MAX_CONCEPT_DESCRIPTION_CHARACTERS})"
+            )
+        return value
+
+
 class CuratorImportProfile(_ProfileModel):
     """Validated deployment choices for the curator import (no source-level defaults)."""
 
@@ -227,6 +291,21 @@ class CuratorImportProfile(_ProfileModel):
     licenses: dict[str, LicenseRule] = Field(min_length=1)
     publishers: dict[str, PublisherRule]
     default_publisher: PublisherRule | None = None
+    # User-declared rights classes the import-infor path may write ({} for none).
+    rights_classes: dict[str, RightsClassRule]
+    # Bounds of import-infor; null disables the command for this profile.
+    infor_import: InforImportRule | None
+
+    @field_validator("rights_classes")
+    @classmethod
+    def validate_rights_classes(
+        cls, value: dict[str, RightsClassRule]
+    ) -> dict[str, RightsClassRule]:
+        if len(value) > MAX_RIGHTS_CLASSES:
+            raise ValueError("the profile declares too many rights classes")
+        for name in value:
+            validate_rights_class_name(name)
+        return value
 
     @field_validator("refused_identity_patterns")
     @classmethod
@@ -251,9 +330,7 @@ class CuratorImportProfile(_ProfileModel):
     @field_validator("catalogue_filename")
     @classmethod
     def validate_catalogue_name(cls, value: str) -> str:
-        if "/" in value or "\\" in value or value in {".", ".."}:
-            raise ValueError("the catalogue filename may not contain a path")
-        return value
+        return _check_plain_filename(value)
 
     @field_validator("staging_dir")
     @classmethod
@@ -317,7 +394,9 @@ def load_import_profile(path: str | Path, project_root: str | Path) -> CuratorIm
     try:
         return CuratorImportProfile.model_validate(raw[PROFILE_SECTION])
     except ValidationError as error:
-        raise CuratorImportError(f"the import profile is invalid: {_describe(error)}") from None
+        raise CuratorImportError(
+            f"the import profile is invalid: {describe_validation_error(error)}"
+        ) from None
 
 
 @dataclass(frozen=True, slots=True)
@@ -382,7 +461,7 @@ class ImportChunk:
     sources: tuple[AssetSource, ...]
 
 
-def _describe(error: ValidationError) -> str:
+def describe_validation_error(error: ValidationError) -> str:
     return "; ".join(
         f"{'.'.join(str(part) for part in item['loc'])}: {item['msg']}"
         for item in error.errors(include_input=False, include_url=False)
@@ -539,7 +618,7 @@ def _safe_relative_file(value: str) -> bool:
 
 
 @dataclass(frozen=True, slots=True)
-class _ImageInfo:
+class ImageInfo:
     path: Path
     sha256: str
     content_type: str
@@ -550,8 +629,8 @@ def _inspect_images(
     rows: Sequence[CatalogueRow],
     source_root: Path,
     limits: KnowledgeImportLimits,
-) -> tuple[dict[str, _ImageInfo], list[ImportIssue]]:
-    infos: dict[str, _ImageInfo] = {}
+) -> tuple[dict[str, ImageInfo], list[ImportIssue]]:
+    infos: dict[str, ImageInfo] = {}
     issues: list[ImportIssue] = []
     for row in rows:
         info = _inspect_image(row, source_root, limits, issues)
@@ -565,7 +644,7 @@ def _inspect_image(
     source_root: Path,
     limits: KnowledgeImportLimits,
     issues: list[ImportIssue],
-) -> _ImageInfo | None:
+) -> ImageInfo | None:
     def refuse(code: str, message: str) -> None:
         issues.append(ImportIssue(code, message, row=row.number, file=row.file))
 
@@ -580,32 +659,45 @@ def _inspect_image(
     if not path.is_file():
         refuse("file_not_regular", "the image path is not a regular file")
         return None
+    info, refusal = inspect_image_file(path, limits)
+    if refusal is not None:
+        refuse(*refusal)
+    return info
+
+
+def inspect_image_file(
+    path: Path, limits: KnowledgeImportLimits
+) -> tuple[ImageInfo | None, tuple[str, str] | None]:
+    """Read one resolved regular file under the byte bound and validate it as a raster image.
+
+    Returns the image identity, or ``None`` plus an issue ``(code, message)``.
+    """
+
     try:
         with path.open("rb") as handle:
             data = handle.read(limits.max_asset_bytes + 1)
     except OSError:
-        refuse("file_unreadable", "the image file could not be read")
-        return None
+        return None, ("file_unreadable", "the image file could not be read")
     if len(data) > limits.max_asset_bytes:
-        refuse("asset_too_large", "the image exceeds the configured asset byte bound")
-        return None
+        return None, ("asset_too_large", "the image exceeds the configured asset byte bound")
     try:
         raster = validate_raster_image(data, max_image_pixels=limits.max_image_pixels)
     except KnowledgeImportError as error:
-        refuse("invalid_image", str(error))
-        return None
+        return None, ("invalid_image", str(error))
     if raster.media_type not in limits.allowed_media_types:
-        refuse("media_type_not_allowed", "the image media type is not allowed")
-        return None
-    return _ImageInfo(
-        path=path,
-        sha256=hashlib.sha256(data).hexdigest(),
-        content_type=raster.media_type,
-        size=len(data),
+        return None, ("media_type_not_allowed", "the image media type is not allowed")
+    return (
+        ImageInfo(
+            path=path,
+            sha256=hashlib.sha256(data).hexdigest(),
+            content_type=raster.media_type,
+            size=len(data),
+        ),
+        None,
     )
 
 
-def _file_reader(info: _ImageInfo) -> Callable[[], bytes]:
+def file_reader(info: ImageInfo) -> Callable[[], bytes]:
     def read() -> bytes:
         data = info.path.read_bytes()
         if hashlib.sha256(data).hexdigest() != info.sha256:
@@ -643,8 +735,8 @@ def draft_record(
     )
 
 
-def rights_permissions(rule: LicenseRule) -> dict[RightsAction, RightsDecision]:
-    """Permissions for a licence row; send_to_cloud is always an explicit denial."""
+def rights_permissions(rule: LicenseRule | RightsClassRule) -> dict[RightsAction, RightsDecision]:
+    """Permissions for a licence or rights-class row; send_to_cloud is always an explicit denial."""
 
     permissions = dict.fromkeys(rule.granted_actions, RightsDecision.GRANTED)
     permissions[RightsAction.SEND_TO_CLOUD] = RightsDecision.DENIED
@@ -653,6 +745,12 @@ def rights_permissions(rule: LicenseRule) -> dict[RightsAction, RightsDecision]:
 
 def _concept_id(label: str) -> str:
     return "concept-" + _sha256_hex("concept", label.casefold())[:_ID_DIGEST_CHARS]
+
+
+def concept_id_for(label: str) -> str:
+    """The concept record id of a preferred label (case-insensitive, shared by every import)."""
+
+    return _concept_id(label)
 
 
 def plan_folder_import(
@@ -711,7 +809,7 @@ def plan_folder_import(
 
 def _build_folder_records(
     rows: Sequence[CatalogueRow],
-    infos: Mapping[str, _ImageInfo],
+    infos: Mapping[str, ImageInfo],
     profile: CuratorImportProfile,
     *,
     catalogue_sha: str,
@@ -744,7 +842,7 @@ def _build_folder_records(
             )
             shared[concept_id] = ConceptPayload(concept=concept)
     except ValidationError as error:
-        issues.append(ImportIssue("invalid_concept", _describe(error)))
+        issues.append(ImportIssue("invalid_concept", describe_validation_error(error)))
         return [], {}, issues
 
     for sha, group in sorted(by_sha.items()):
@@ -792,7 +890,12 @@ def _build_folder_records(
             )
         except ValidationError as error:
             issues.append(
-                ImportIssue("invalid_record", _describe(error), row=first.number, file=first.file)
+                ImportIssue(
+                    "invalid_record",
+                    describe_validation_error(error),
+                    row=first.number,
+                    file=first.file,
+                )
             )
             continue
         shared[publisher_rule.publisher_id] = PublisherPayload(
@@ -808,7 +911,7 @@ def _build_folder_records(
             sha256=sha,
             content_type=info.content_type,
             size=info.size,
-            read=_file_reader(info),
+            read=file_reader(info),
         )
     if issues:
         return [], {}, issues
@@ -829,7 +932,7 @@ def _publisher_for(source_url: str, profile: CuratorImportProfile) -> PublisherR
 
 def _asset_payloads(
     sha: str,
-    info: _ImageInfo,
+    info: ImageInfo,
     group: Sequence[CatalogueRow],
     concept_labels: Mapping[str, tuple[str, dict[str, str]]],
     publisher: PublisherRule,
@@ -838,13 +941,6 @@ def _asset_payloads(
 ) -> list[KnowledgePayload]:
     first = group[0]
     rule = profile.licenses[first.license_id]
-    key = sha[:_ID_DIGEST_CHARS]
-    asset_id = f"asset-{key}"
-    rights_id = f"rights-{key}"
-    applicability_id = f"applicability-{key}"
-    transfer_id = f"transfer-{key}"
-    source_id = f"source-{key}"
-    activity_id = f"activity-{key}"
     duties: list[str] = []
     if rule.attribution_required:
         duties.append(
@@ -855,20 +951,77 @@ def _asset_payloads(
             f"ShareAlike: adaptations must be shared under {first.license_id} "
             "or a compatible licence"
         )
-    suffix = _MEDIA_SUFFIX[info.content_type]
+    return linked_asset_payloads(
+        sha,
+        info.content_type,
+        concepts=[
+            (_concept_id(row.concept), concept_labels[_concept_id(row.concept)][0]) for row in group
+        ],
+        rights=RightsGrant(
+            permissions=rights_permissions(rule),
+            license_id=first.license_id,
+            rights_holder=first.author,
+            attribution_duties=tuple(duties),
+            commercial_use_allowed=rule.commercial_use_allowed,
+        ),
+        publisher=publisher,
+        profile=profile,
+        source_title=profile.source_title_template.format(concept=first.concept),
+        source_locator=first.source_url,
+        method=(
+            f"folder and CSV import; catalogue sha256 {catalogue_sha}; row {first.number}; "
+            "unreviewed, pending curator review"
+        ),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class RightsGrant:
+    """The rights-policy content of one imported image (ids are derived from its hash)."""
+
+    permissions: Mapping[RightsAction, RightsDecision]
+    license_id: str
+    rights_holder: str | None
+    attribution_duties: tuple[str, ...]
+    commercial_use_allowed: bool | None
+
+
+def linked_asset_payloads(
+    sha: str,
+    content_type: str,
+    *,
+    concepts: Sequence[tuple[str, str]],
+    rights: RightsGrant,
+    publisher: PublisherRule,
+    profile: CuratorImportProfile,
+    source_title: str,
+    source_locator: str,
+    method: str,
+) -> list[KnowledgePayload]:
+    """The linked records of one image: rights, applicability, transfer, provenance, source,
+    one ``depicts`` assertion per ``(concept_id, label)`` and the asset itself."""
+
+    key = sha[:_ID_DIGEST_CHARS]
+    asset_id = f"asset-{key}"
+    rights_id = f"rights-{key}"
+    applicability_id = f"applicability-{key}"
+    transfer_id = f"transfer-{key}"
+    source_id = f"source-{key}"
+    activity_id = f"activity-{key}"
+    suffix = _MEDIA_SUFFIX[content_type]
     assertion_ids = [
-        f"assertion-{key}-{_concept_id(row.concept)[-_CONCEPT_ID_SUFFIX_CHARS:]}" for row in group
+        f"assertion-{key}-{concept_id[-_CONCEPT_ID_SUFFIX_CHARS:]}" for concept_id, _ in concepts
     ]
     payloads: list[KnowledgePayload] = [
         RightsPolicyPayload(
             rights_policy=RightsPolicy(
                 policy_id=rights_id,
                 version_id=f"{rights_id}-ref-v1",
-                permissions=rights_permissions(rule),
-                license_id=first.license_id,
-                rights_holder=first.author,
-                attribution_duties=tuple(duties),
-                commercial_use_allowed=rule.commercial_use_allowed,
+                permissions=rights.permissions,
+                license_id=rights.license_id,
+                rights_holder=rights.rights_holder,
+                attribution_duties=rights.attribution_duties,
+                commercial_use_allowed=rights.commercial_use_allowed,
             )
         ),
         ApplicabilityPayload(
@@ -888,28 +1041,25 @@ def _asset_payloads(
             activity_id=activity_id,
             activity_type="curator_import",
             agent_id=profile.importer_id,
-            method=(
-                f"folder and CSV import; catalogue sha256 {catalogue_sha}; row {first.number}; "
-                "unreviewed, pending curator review"
-            ),
+            method=method,
         ),
         SourceDocumentPayload(
             source_document_id=source_id,
-            title=profile.source_title_template.format(concept=first.concept),
+            title=source_title,
             publisher_id=publisher.publisher_id,
             asset_id=asset_id,
-            source_locator=first.source_url,
+            source_locator=source_locator,
             selector=profile.selector,
         ),
     ]
-    for row, assertion_id in zip(group, assertion_ids, strict=True):
+    for (concept_id, label), assertion_id in zip(concepts, assertion_ids, strict=True):
         payloads.append(
             AssertionPayload(
                 assertion=ReferenceAssertion(
                     assertion_id=assertion_id,
-                    subject_id=_concept_id(row.concept),
+                    subject_id=concept_id,
                     predicate=DEPICTS_PREDICATE,
-                    object_or_value=concept_labels[_concept_id(row.concept)][0],
+                    object_or_value=label,
                     source_document_id=source_id,
                     selector=profile.selector,
                     publisher_id=publisher.publisher_id,
@@ -928,7 +1078,7 @@ def _asset_payloads(
                 asset_id=asset_id,
                 version_id=f"{asset_id}-ref-v1",
                 sha256=sha,
-                content_type=info.content_type,
+                content_type=content_type,
                 roles=profile.asset_roles,
                 assertion_ids=tuple(assertion_ids),
                 rights_policy_id=rights_id,
@@ -1030,7 +1180,11 @@ def neutralize_records(
         try:
             payload = _neutral_payload(record, profile, licenses, notes, issues)
         except (ValidationError, KnowledgeContractError) as error:
-            detail = _describe(error) if isinstance(error, ValidationError) else str(error)
+            detail = (
+                describe_validation_error(error)
+                if isinstance(error, ValidationError)
+                else str(error)
+            )
             issues.append(ImportIssue("invalid_record", f"{record.record_id}: {detail}"))
             continue
         if payload is None:

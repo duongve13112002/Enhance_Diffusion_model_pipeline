@@ -172,4 +172,13 @@ def test_example_differs_from_dev_only_in_the_documented_fields() -> None:
     automatic_add["placement_mode_by_route"] = {"flux2-klein-global-images-edit": "editor_placed"}
     # R-256: dev and the 8 GB profiles carry the same count_verification block (R-073
     # thresholds of decisions 308b, 309; set not registered; qualify_only).
+    # Decisions 351, 356: the 8 GB experiment index folds Vietnamese diacritics and grants the
+    # requirement-experiment rights class its uses; dev keeps the legacy form and no classes.
+    expected["knowledge"]["index"].update(
+        lexical_form="exact_folded_vi_v1",
+        lexical_column_weights={"exact": 2.0, "folded": 1.0},
+        rights_class_uses={
+            "rnd_noncommercial": ["text_index", "editor_reference", "local_vlm", "cloud_vlm"]
+        },
+    )
     assert example == expected
