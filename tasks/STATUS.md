@@ -46,6 +46,7 @@ Closed quantity-cap (278), R3-FIX-282-B, R3-COUNT-FIX, editor-placed (300, 302a)
 - Scaling design (371) open user questions, defaults applied meanwhile: `/ready` stays keyed (ALB uses public `/health`); `NVIDIA_VISIBLE_DEVICES` only under `runtime: container`; latency-gated profiles keep `min_replicas >= 1`; vLLM/SGLang attach-only; drain by SIGTERM and keyed `POST /v1/drain` (uvicorn closes listeners before lifespan shutdown, so SIGTERM alone never shows `draining`).
 - R3-SERVICE-RESOURCES (Gemini F2 fix): `gpu_vram_budget_bytes` and `gpu_reserve_bytes` apply per worker process, so a service needs `workers_per_gpu x (budget + reserve)` per GPU (conservative: may refuse a set that fits when workers share one process, never admits one that cannot).
 - R3-OCR-READERS O4: the 8 GB OCR examples (Surya, PaddleOCR-VL) use a 5 GiB budget + 1 GiB reserve instead of 6 + 1 (6.85 GiB free under WDDM, measured peak 2.5 GiB).
+- Decision 373 (user, 2026-10-15 evening) approved the REQUEST-V2, scaling, OCR 5+1 GiB and per-worker-budget lines above; they stay listed until their tasks merge.
 - R3-NAME-IDENTITY (P3+P4, 355): quoted literal text (`"SOUP"`) without a record is capped like other IDENTITY items (`quoted_identity_exempt: false`) until the user decides; planner typing of places and landmarks as `identity` (B6) waits for the user.
 
 
