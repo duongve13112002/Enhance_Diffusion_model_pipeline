@@ -163,6 +163,7 @@ _RECORD_CLASSES = (
     "sam3_contracts.SamRequest",
     "sam3_contracts.SamResponse",
     "sam_count_route._ConceptWire",
+    "service_signals.CapacitySnapshot",
     "technical_verifier.PixelChangeMetrics",
     "technical_verifier.TechnicalVerificationReport",
     "verification_contracts.StructuralComparison",
@@ -268,6 +269,10 @@ _PREFLIGHT = (
     "enforce_preflight; no served path imports it"
 )
 _WP8 = "WP8 evaluation driver (offline suite scoring and live runs); no served path imports it"
+_SERVICE_RESOURCES = (
+    "R3-SERVICE-RESOURCES B0/S0 shared types and pure checks; services adopt them in later "
+    "batches (remove the row when a served path imports the module)"
+)
 REVIEWED_UNREACHABLE: tuple[tuple[str, str], ...] = (
     ("api", "Sprint 1 unconfigured discovery app; no serve command or entry point imports it"),
     ("edit_e2e_service", "R3 end-to-end driver service, imported only by scripts/r3_e2e"),
@@ -275,12 +280,16 @@ REVIEWED_UNREACHABLE: tuple[tuple[str, str], ...] = (
     ("gpu_preflight_profile", _PREFLIGHT),
     ("generation_http_client", "HTTP generation client, imported only by scripts/r3_e2e drivers"),
     ("preservation_label_kit", "driven by scripts/preservation_label_round.py (labelling kit)"),
+    ("resource_admission", _SERVICE_RESOURCES),
+    ("resource_settings", _SERVICE_RESOURCES),
     ("sam_count_dump", _SWEEP),
     ("sam_count_dump_records", _SWEEP),
     ("sam_count_sweep", _SWEEP),
     ("sam_count_sweep_profile", _SWEEP),
     ("sam_mask_rle", _SWEEP),
     ("sam_phrase_variants", _SWEEP),
+    ("service_dispatch", _SERVICE_RESOURCES),
+    ("service_signals", _SERVICE_RESOURCES),
     ("sprint4_evaluation", "evaluation scoring helper imported only by the WP8 live driver"),
     ("verifier_switch", "verifier comparison helper imported only by method_comparison"),
     ("vlm_diagnostic", "driven by scripts/wp9_gemini_diagnostic.py; constructed only in tests"),

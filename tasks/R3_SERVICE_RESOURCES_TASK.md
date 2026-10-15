@@ -1,0 +1,230 @@
+# R3-SERVICE-RESOURCES (decisions 364, 366, 371, 315; R-254, R-255, R-261)
+
+Reusable resources block (B0-B5, `docs/note/R3-service-resources-audit.md`) and scaling contract (S0-S6, `docs/note/R3-service-scaling-design.md`). Brief: `.tmp/pm-state/briefs/service-resources.full.md` (PM main checkout). Pre-mortem: `.tmp/pm-state/svcres-pm-g.md`.
+
+## Brief header
+
+- **Goal:** B0 + S0 in attempt 1 (types, pure admission and dispatch-choice functions, retry-class enum, Hypothesis properties; no behaviour change), then the merged batch order below, one batch per approval.
+- **Done check:** per-batch finish lines (Plan, table below).
+- **Scope (attempt 1):** new `src/image_correction/resource_settings.py`, `resource_admission.py`, `service_signals.py`, `service_dispatch.py`; new tests under `tests/unit/`; this task file. No existing module, profile or document changes.
+- **Run limit:** CPU only; no GPU, model loads, network, installs or paid calls (brief).
+- **Trivial:** no (high risk: GPU/process lifecycle, concurrency, architecture; two fresh reviewers).
+- **Role/model:** implementer, Opus (`claude-opus-5-5`); no git writes.
+
+## Step 0
+
+Recall run first (`recall.py build`, searches "resources", "366", "371", "lease"): decisions 364, 366 and 371 rows read; settled points are not re-asked.
+
+### 1. Unknowns and failure modes
+
+| # | Unknown / failure mode | Handling |
+|---|---|---|
+| U1 | `resource_settings.py` already exists on the unmerged OCR branch (`r3-ocr-readers` `4db16e03`, 148 lines, option B). A diverging copy here makes an add/add conflict and two truths. | Q1. Default: add it byte-identical here; every new rule goes into new modules. |
+| U2 | Reserve accounting for co-resident members: pre-mortem class 21 writes `sum(budget) + max(reserve)`; audit refusal 4 says "budgets plus reserve". Each process has its own CUDA context, so `max` under-counts. | Q3. Default: `sum(budget_k + reserve_k) <= total` per GPU. |
+| U3 | Pre-mortem class 23 sets the allocator fraction to `(budget - reserve) / total`; decision 366(3) defines the budget as allocator-level and the reserve as separate. | Settled by 366(3): fraction = `budget / total`; admission needs `free >= budget + reserve`. Pre-mortem formula rejected (recorded, not asked). |
+| U4 | Pre-mortem class 5 cleans stale holders by PID probe (`os.kill(pid, 0)` / `OpenProcess`): PID reuse can make a dead holder look alive or a new process look like the old holder. | B2 design: a ledger entry is valid only while its holder keeps an OS lock on a per-holder file (released by the OS at process death); liveness = "can I take that lock", never a PID probe. Research R2. |
+| U5 | uvicorn SIGTERM order. | Answered (R1): listeners close before lifespan shutdown, so SIGTERM-only drain can never show `/ready` 503 `draining`. Drain trigger stays an open user question (brief); S2 waits. |
+| U6 | Retry class could be a profile value (scaling note S3 "per-call `retry_class`"): a profile could relabel a paid call as pure compute and re-send it. | Q2. Default: class fixed in code per route (safety-bound); the profile may only mark a pure-compute call `idempotent`. |
+| U7 | `lifecycle.unload: warm` in the block versus the merged warm-pool approval (`WarmPoolSettings.approval_decision`, decisions 275, 320; config Batches 1-5): two approvals or none. | Q5. Default: `warm` is valid only together with the service's approved `warm_pool` block. |
+| U8 | Capacity wire shape: OCR emits 14 core keys plus OCR-only keys (`images_per_request_limit`, `batch_images_limit`, `batches_in_flight`); S0 adds `unit`, `replica_id`, `retry_after_seconds`, `cold_start_seconds_last`, `cold_starts_total`. | PM decision pending: core + S0 keys required in `service-signals/1`; service-specific extra keys allowed and ignored by the client parser; inconsistent readings (e.g. `requests_free != max(0, limit - active)`, `accepting` with `state != serving`) are refused and treated as `unknown`. OCR adopts the S0 keys in S1. |
+| U9 | Mixed `time_shared` and `budgeted` members on one GPU. | Q4. |
+| U10 | More source ceilings than finding 9: `lease_timeout_seconds le=3_600` (`config.py:635`, `gpu_lease.py:142`), `_MAX_GPU_INDEX = 99` (`gpu_lease.py:47`, bound by the marker regex `\d{1,2}`), `MAX_HOST_SERVICE_MEMBERS = 32`, `context_size` / `server_gpu_layers` source defaults (`config.py:1121,1149`); outside scope: `max_attempts le=5` (`config.py:6516,6926`, `generation_http_client.py:154`), `handoff_max_attempts le=100` (`config.py:5695`, `correction_jobs.py:292`). | PM decision pending: B0 classifies all in the audit; each `defect` is removed in the batch that migrates its owner (B1, B2, B3), since removal changes behaviour; out-of-scope ones are reported, not changed. |
+| U11 | Resource keys change `config_sha256`, so evidence bound to touched profiles goes stale (pre-mortem class 29). | From B1 on: list affected hash scopes and requalification needs per batch; never claim old evidence. |
+| U12 | Platform: Windows `msvcrt.locking` vs Linux `flock`, Windows console events (class 18), network filesystems (class 12). | B2/S2/S4 research rows R2, R7; tests patch every platform branch or carry a labelled skip paired with a host test. |
+| U13 | Hypothesis properties can be weak (tautological against the implementation). | Properties state the invariant from the spec, using an independent brute-force oracle (per-GPU recomputation), not the function under test. |
+
+### 2. Questions (ranked by impact; none of the brief's five open questions)
+
+1. **Shared module with the OCR branch.** Add `resource_settings.py` here byte-identical to `r3-ocr-readers` `4db16e03` (git merges identical add/add cleanly) and put all new rules (host profile, admission, signals, dispatch) in new modules? Which branch merges first? *Proposed:* yes, byte-identical; OCR may merge in either order; any later change to the shape goes through the branch merged first.
+2. **Retry class ownership.** Fixed in code per route (paid/irreversible are safety-bound; a profile cannot downgrade them), with the profile only able to mark a pure-compute call `idempotent`? *Proposed:* yes; the scaling note's "per-call `retry_class`" key becomes `idempotent: bool` on pure-compute calls only.
+3. **Co-resident reserve accounting.** Per GPU, `sum over members of (budget_k + reserve_k) <= vram_total` (one CUDA context per process), not `sum(budget) + max(reserve)`? *Proposed:* per-member sum.
+4. **Mixed sharing on one GPU.** May `time_shared` and `budgeted` members claim the same GPU? *Proposed:* yes: the GPU is used either by one `time_shared` holder alone or by the `budgeted` group; static check `max(max(time_shared budget+reserve), sum(budgeted budget+reserve)) <= total`; `exclusive` stays sole claimant; the B2 ledger enforces the alternation at runtime.
+5. **Warm lifecycle binding.** `lifecycle.unload: warm` valid only with the service's approved `warm_pool` block, and `idle_timeout_seconds` taken from the block (no second approval flag as the pre-mortem's `warm_pool_approved`)? *Proposed:* yes; refusal when either side is missing.
+
+### 3. Plan
+
+**What exists:** `gpu-lease/2` exclusive per-GPU OS lock (`gpu_lease.py`), `GpuSharingSettings` `dedicated|host_lease` (`config.py:624`), host set `0.1` with kinds `sam3|editor|vlm|embedding` (`host_service_set.py:35-219`), DINO allocator cap and release proof, warm-pool approval, OCR `ocr-v1` signal front and `resource_settings.py` (unmerged branch). **Missing:** host GPU totals, byte admission, `budgeted`, signal contract outside OCR, endpoint dispatch, retry classes, store interfaces.
+
+**Merged batch order** (B = resources audit section 5, S = scaling note section 10):
+
+| # | Batch | Content | Risk | Waits on | Finish line (checkable) |
+|---|---|---|---|---|---|
+| 1 | **B0 + S0** (attempt 1) | `resource_settings.py` (Q1); `resource_admission.py`: `HostResourceProfile` (`gpus [{id, vram_total_bytes}]`, `lease_directory`, `lease_timeout_seconds`, members with kinds incl. `dino`, `reranker`, `ocr`, `correction`), pure `admit_static(host, claims)` (refusals 2-4, 7), `admit_free(budget, reserve, free)`, `allocator_fraction(budget, total)`, `check_warm_binding`; ceiling classification of U10. `service_signals.py`: `SERVICE_SIGNALS_PROTOCOL = "service-signals/1"`, `ServiceState`, `CapacitySnapshot` (U8 invariants), `HealthBody`, `ReadyBody`, `Replication` (`replicable`, `store` name) + pure `check_replicas(replication, max_replicas)`; `SERVICE_STARTING` code. `service_dispatch.py`: `RetryClass` (`pure_compute`, `job_submission`, `paid`), `AttemptOutcome` (`not_sent`, `refused_before_start`, `ambiguous`, `completed`), pure `next_attempt(...)`, `choose_endpoint(...)`, `parse_retry_after(...)`. | Low-medium | approval | `ruff format --check`, `ruff check`, `flake8`, `mypy` clean on new files; new unit + Hypothesis tests pass under `ci` profile and one `explore` run; no existing module imports the new ones (`rg` proves zero behaviour change); targeted mutants (3-10) killed; AST scan: no `le=`/numeric ceiling on any resource/scaling field. |
+| 2 | **S4** | Store Protocols (`JobStore`, `IdempotencyStore`, `KnowledgeStore`, `BudgetLedger`, `GpuLedger`) over current code; `replicable` declared per service; `scaling.max_replicas` required in every committed profile; exclusive instance lock (local filesystem only, network types refused via `require_local_lease_directory`) before `recover_interrupted`. | Medium-high (classes 1, 3) | B0/S0 | `max_replicas: 2` refused naming the store for correction, generation, knowledge, Gemini/Claude ledgers; second process against the same SQLite refused (subprocess test, both platforms); existing store tests unchanged. |
+| 3 | **B1** | DINO and embedding onto `resources`; standalone `embedding` section; knowledge in-process embedding test-only (364(3)); `knowledge.embedding` keys and example profiles migrated together; B1 ceilings removed. | Medium | 2 | Override + refusal test per new key; old keys refused (no fallback); DINO release-proof tests green; broad delta set (lessons digest) green. |
+| 4 | **B2** | `gpu-lease/3` ledger: budget admission under the lock, `budgeted` enabled (lift the `resource_settings` refusal), host kinds `dino`, `reranker`, `ocr`; holder-lock liveness (U4); `lease_timeout_seconds` ceiling removed. | **High** | 3 | Multi-process tests: co-resident fit admitted, overflow refused, killed holder reclaimed without PID probe, Windows and Linux branches; network filesystem refusal for every listed type; two fresh reviewers. |
+| 5 | **S1** | `/health`, keyed `/ready`, capacity block, `replicable`, `Retry-After`, signal routes outside the cap in DINO, embedding, SAM 3, editor, VLM gateway, correction, knowledge. | Medium | 2; **user answer `ready_public`** | Per service: saturated -> `/ready` 200 with `saturated`; draining/failed/closed -> 503; signal path not counted under a saturated cap; 429/503 carry `Retry-After`; `contracts/README.md` updated. |
+| 6 | **B3** | SAM 3, VLM, editors onto the block; editor GB floats -> bytes (WeeLLM mapping bit-compatible, R5); `allocator_fraction` in SAM/SDXL children; VLM sizing check, `cap: none`/`watcher`; B3 ceilings removed. Read `tasks/EDITOR_VLM_RULES.md` first. | Medium-high | 4 | WeeLLM argument equality test old vs new profile; allocator fraction set before load (double); heavy models refuse non-`exclusive`. |
+| 7 | **S2** | Drain: `begin_drain` everywhere, deadline, release proof on deadline. | High (classes 6, 7, 18) | 5; **user answer drain trigger** | In-flight finishes after drain; new request 503 + `Retry-After`; deadline cancellation runs cleanup; Windows event path tested or `not_run` with reason. |
+| 8 | **S3** | Client `endpoints[]` + `dispatch` + retry classes in VLM, DINO, embedding, SAM, editor, generation clients; `base_url` alias refused when both set; endpoint identity agreement (class 16). | Medium-high (classes 2, 9, 13-17, 27) | 5 | Labelled-double endpoints: least-loaded choice, stale handling, paid never re-sent, job submission pinned, all-saturated waits within deadline. |
+| 9 | **B4** | Reranker and OCR on the block (OCR via its branch); separate Paddle venv. | Low-medium | 4; OCR merge | Profiles validate; GPU live `not_run` without hardware. |
+| 10 | **S5** | `BackendAdapter` `llama_cpp`/`vllm`/`sglang`, inline-only media, identity declared, unsupported parameters refused. | High (classes 4, 10, 28) | 6, 5; **user answer run mode** | Fixture tests (labelled doubles); remote/`file://` media refused with no forward; live qualification `not_run`. |
+| 11 | **B5** | Generalised `VramWatcher` (`cap: watcher`, refused on Windows, 366(4)); 8 GB and H200 admission/release smoke. | **High** (live) | 6 | GPU smoke per `gpu-live-run` skill or `not_run`; Windows refusal test. |
+| 12 | **S6** | Cold-start fields, harness, `service_demand_waiting`, `min_replicas`, idle period. | Medium | 5, 7; **user answer `min_replicas`** | Measured `cold_start_seconds_last` per service and hardware, or `not_run`. Container rule (`runtime: container`) also waits on its user answer. |
+
+**Pre-mortem Tier 1-2: fail-closed invariant and tracked tests** (attempt 1 of the named batch; `A1` = this attempt):
+
+| Class | Fail-closed invariant (allowlist form) | Batch | Tracked tests |
+|---|---|---|---|
+| 1 Unfenced recovery | A store is opened only by the process holding its instance lock; `max_replicas > 1` is refused unless the service's code declares `replicable` and no local store; refusal names the store. | A1 (`check_replicas`), S4 | `test_check_replicas_refuses_stateful_above_one` (+ property over all declarations), `test_job_store_recovery_requires_instance_lock` |
+| 2 Paid re-send | `next_attempt` returns `resend` for `paid` only on `not_sent` or `refused_before_start`; every other outcome is `stop_ambiguous`; no endpoint switch changes this. | A1, S3 | `test_paid_never_resends_after_ambiguous` (Hypothesis over outcome sequences and endpoint counts), `test_paid_dispatch_does_not_try_second_endpoint` (S3) |
+| 3 Cross-host lock | Instance lock directory must pass `require_local_lease_directory`; unknown or network filesystem refuses startup. Cross-host sharing of one local disk cannot be detected and is documented as unsupported. | S4 | `test_instance_lock_refuses_second_process`, `test_instance_lock_refuses_network_filesystem` (all listed types) |
+| 4 SSRF / file read | Only `data:image/<allowed>;base64,` URLs are forwarded; every other scheme is refused before any backend call. | S5 | `test_attach_refuses_remote_and_file_media`, `test_attach_forwards_only_valid_data_uri` |
+| 5 Lease leak | A ledger entry counts only while its holder lock is held; reclaim by lock probe, never PID; `/health` 503 on a stranded lease (existing). | B2 | `test_ledger_reclaims_entry_of_killed_holder`, `test_ledger_keeps_entry_of_live_holder` |
+| 6 SIGTERM socket inversion | Readiness flips to `draining` only through a path that runs while listeners are open (R1). | S2 | `test_drain_ready_503_while_listener_open`, `test_drain_refuses_new_with_retry_after` |
+| 7 Deadline cancel race | On deadline, cooperative cancel then unconditional close with release proof; a missing proof marks `failed`, never `closed`. | S2 | `test_drain_deadline_runs_cleanup_and_proof` |
+| 8 Thundering herd | `starting` state: `/health` 200, `/ready` 503 `service_starting` + `Retry-After`; the client classifies it `refused_before_start` and waits within its own deadline without consuming an endpoint attempt. | A1 (state, code, `next_attempt`), S1, S3 | `test_service_starting_is_wait_not_failure`, `test_ready_starting_returns_503` (S1) |
+| 9 Idempotency blindness | `job_submission` may re-send only to the same endpoint (store-bound); a different endpoint is never chosen for it. | A1, S3 | `test_job_submission_resend_pinned_to_endpoint` (property) |
+| 10 Phantom identity | Attach mode serves only after `/v1/models` lists the configured alias; service-info says `identity: declared`; backend version and artifact pin enter the identity digest. | S5 | `test_attach_refuses_missing_alias`, `test_attach_identity_declared` |
+| 11 Readiness leak | Public paths are exactly `{"/health"}` (body has no capacity); `/ready`, `/v1/service-info`, `/metrics` keyed; `ready_public` seam left closed until answered. | A1 (`HealthBody` has no capacity field), S1 | `test_health_body_carries_no_capacity`, `test_ready_requires_service_key` (S1) |
+| 12 Network-FS locks | Lease, ledger and instance-lock directories refuse every network/cluster filesystem and unreadable mount tables. | B2, S4 | `test_lease_directory_refuses_each_network_type` |
+
+Tier 3-4 also covered in A1 (cheap, pure): 13 local in-flight subtracts from `requests_free` and a 429/503 invalidates the reading; 14 all saturated -> wait for the smallest `Retry-After` within the deadline, then `deadline_exceeded`; 15 an endpoint leaving cooldown without a fresh reading is capped at one in-flight; 17 `Retry-After` delay-seconds only, malformed or negative -> `cooldown_seconds`, clamped to the remaining deadline (no new source ceiling); 21 aggregate admission; 22 AST scan; 24 strict integer bytes (float, bool, `"6GB"` refused); 26 every key required. Pre-mortem divergences recorded: class 23 formula (U3), class 21 `max(reserve)` (Q3), class 5 PID probe (U4), class 17 `max_retry_after_seconds` key (deadline clamp instead), class 25 approval flag (Q5).
+
+**Attempt-1 steps (after approval):** (1) environment and import-origin assertion; R3/R4 probes in a scratch script under `.tmp/r3-service-resources/`; (2) `resource_settings.py` copy + hash check; (3) `resource_admission.py` + tests; (4) `service_signals.py` + tests (OCR wire fixture, labelled); (5) `service_dispatch.py` + tests; (6) Hypothesis properties with brute-force oracles; (7) lint/type, mutants on a scratch copy, self-review, audit rows, cleanup.
+
+## Task brief
+
+- **Current status:** attempt 1 (B0 + S0) done; see Completion report.
+- **What was already done:** recall; audit and scaling notes, pre-mortem, OCR `resource_settings.py`/`ocr_service.py:85-127`/`ocr_server.py:46,224-266,339`, `host_service_set.py`, `gpu_lease.py:45-189`, `config.py:620-709` read; R1 answered.
+- **Expected output:** brief header above.
+- **Constraints:** footer rules; OCR worktree read-only; PM-owned files untouched.
+- **What must not be repeated:** the five open user questions; decisions 366 and 371 answers.
+- **Ignored evidence paths:** None (no ignored evidence used; `.tmp/pm-state/svcres-pm-g.md` is a PM input, read-only).
+
+### Research required before code
+
+| # | Question | Batch | Status |
+|---|---|---|---|
+| R1 | uvicorn 0.52.4 SIGTERM/lifespan order | S2 (design input now) | **Answered (source-verified):** `uvicorn/server.py:36-41` handles SIGINT, SIGTERM, Windows SIGBREAK; `handle_exit` (342-347) sets `should_exit`; `shutdown` (272-302) closes listeners and connections, waits for tasks (`timeout_graceful_shutdown`, default `None`, `config.py:231,279`), then `lifespan.shutdown()`. |
+| R2 | `msvcrt.locking` / `fcntl.flock`: release on process death, inheritance, NFS behaviour | B2, S4 | Open; existing use `gpu_lease.py:147-189` (byte-0 `LK_NBLCK`, `LOCK_EX|LOCK_NB`). Sources: CPython 3.12 `msvcrt` and `fcntl` docs, Microsoft `LockFileEx`/`_locking` docs, Linux `flock(2)`. |
+| R3 | pydantic 2.13.5 (core 2.46.5): `StrictInt` refuses `bool`; `StrictFloat` accepts `int`?; `Mapping[int, int]` key coercion; frozen model with mapping field | A1 | **Answered (experiment, scratch probe):** StrictInt refuses `bool`/`float`; StrictFloat accepts `int` (600 -> 600.0); lax `Mapping[int,int]` coerces `True`/`1.0` to 1 (OCR's `type(x) is int` before-validator required); frozen model with a mapping field is unhashable; JSON dump stringifies int keys, reload gives ints. |
+| R4 | `Retry-After` grammar (RFC 9110 section 10.2.3: HTTP-date or delay-seconds) | A1 | **Answered (code inspection; RFC not re-read, network barred):** repo precedent `scripts/r3_e2e/collect_references.py:2260` (delay-seconds or IMF-fixdate, 128-char bound). `parse_retry_after` takes ASCII delay-seconds only; HTTP-date -> `None` -> profile `cooldown_seconds` (documented narrowing; our services send delay-seconds). |
+| R5 | WeeLLM `vram_budget_gb` unit (10^9 vs 2^30) and its use | B3 | Open; WeeLLM 0.1.0 `weebasepipeline.py:289-371` (N039). |
+| R6 | Installed torch `set_per_process_memory_fraction` semantics and version | B3 | Open; audit marks version unchecked. |
+| R7 | Windows per-process VRAM via `nvidia-smi`; Windows console control events in Python | B5, S2 | Open. |
+| R8 | Pinned vLLM/SGLang versions, `/health` status codes | S5 | Open (scaling note section 12 gaps). |
+| R9 | OCR `ocr-v1` capacity keys | A1 | **Answered (CI):** `ocr_service.py:104-127`, `ocr_server.py:224-266` at `4db16e03`. |
+| R10 | Hypothesis 6.168.3 profiles in `tests/conftest.py` (`ci` derandomized, `explore`) | A1 | **Answered (code inspection):** `tests/conftest.py` `ci` derandomized, no database, `deadline=None`; `explore` 2000 examples. |
+
+### Configuration impact
+
+- **Attempt 1 (B0 + S0): no runtime configuration change.** Reason: new modules define types and pure functions only; no profile, loader, service or client imports them (checked by `rg` at handoff). Retained literals in new code: enum and wire names (`service-signals/1`, states, retry classes, outcomes, `service_starting`) = `protocol-bound`; no numeric ceilings; byte quantities strict integers.
+- **Future profile keys (required, no source default, override + refusal test each, introduced by the named batch):** `resources.{device, gpu_ids, workers_per_gpu, gpu_vram_budget_bytes, gpu_reserve_bytes, ram_budget_bytes, cpu_threads, share, cap, lifecycle.{unload, idle_timeout_seconds, release_proof}}` (B1, B3, B4); host profile `gpus[].{id, vram_total_bytes}`, `lease_directory`, `lease_timeout_seconds`, members (B2); `scaling.max_replicas` (S4); `signals.retry_after_seconds`, `signals.metrics_enabled`, `signals.ready_public` (S1, last waits); `scaling.drain_deadline_seconds` (S2); `endpoints[]`, `dispatch.{policy, capacity_poll_seconds, capacity_ttl_seconds, cooldown_seconds, max_endpoint_attempts}`, per-call `idempotent` (S3, Q2); `backend.*` (S5); `scaling.{min_replicas, idle_period_seconds}` (S6). Removed/replaced: `gpu_sharing.*`, `weellm_vram_*_gb`, `minimum_device_vram_gb`, legacy device-id strings (B1-B3), each refused when present.
+
+## Steps
+
+PM approval (attempt 1 = B0 + S0): Q1-Q5 accepted as proposed; U3, U4, U8, U10 accepted; R1 goes into the report.
+
+1. Env: project `.venv` 3.12, `image_correction` origin = worktree `src`. R3 probe (`.tmp/r3-service-resources/probe_pydantic.py`): StrictInt refuses bool/float; StrictFloat accepts int; lax `Mapping[int,int]` coerces `True`/`1.0` to 1 (so the OCR `type(...) is int` before-validator is required); frozen model with mapping is unhashable. R4: repo precedent `scripts/r3_e2e/collect_references.py:2260` (RFC 9110 delay-seconds, 128-char bound); network barred, RFC not re-read. R10: conftest `ci` derandomized, `explore` 2000.
+   Scanners checked: config-effect scan covers only profile-reachable models; JSON inventory flags JSON parsers only (new modules parse none).
+2. `resource_settings.py` written byte-identical: sha256 `c6de73c8...a9d148` equals `r3-ocr-readers` working file and `4db16e03`.
+3. `resource_admission.py`: `HostResourceProfile` (`host-resources/1`), `GpuBudgetClaim`, `admit_static`, `admit_free`, `allocator_fraction`, `check_warm_binding`. PM decision pending: reserve charged once per worker process (`workers_per_gpu x reserve`), budget = service total on that GPU (conservative; refuses more, never oversubscribes).
+4. `service_signals.py`: `service-signals/1`, `CapacitySnapshot` (U8 invariants, extra keys ignored), `HealthBody` (no capacity), `ready_body`/`parse_ready_reading` (untrusted -> `None`), `Replication` + `check_replicas`.
+   Deviation: the planned `ReadyBody` model is the pair `ready_body()` / `parse_ready_reading()` (the body is `ready` + the capacity block).
+5. `service_dispatch.py`: `next_attempt` (retry classes, Q2), `parse_retry_after`, `cooldown_end`, `EndpointState`, `choose_endpoint`.
+   Naming: the plan's `stop_ambiguous` is `stop_unknown_outcome`.
+6. Tests: `tests/unit/test_resource_admission.py`, `test_service_signals.py`, `test_service_dispatch.py`. Seven Hypothesis properties, each with an independent oracle (residency-scenario admission, arithmetic capacity, brute-force choice with cross-multiplied load, invariant table for `next_attempt`, round trips).
+   Hypothesis found two dispatch defects, both now fixed with regression tests:
+   - (a) a reading exactly `ttl` old counted as fresh, giving `retry_at == now` (a busy re-evaluation); freshness is now `[read_at, read_at + ttl)`;
+   - (b) a cooling endpoint's reading expiry counted as a wake-up before its cooldown ended; each endpoint now contributes only its next change.
+7. Scanner gate: `test_config_key_effect.py` needs every unreachable module reviewed and every validated model classified.
+   Added `REVIEWED_UNREACHABLE` rows for the four modules and `service_signals.CapacitySnapshot` to `_RECORD_CLASSES` (`tests/support/config_effect_allowlist.py`).
+   **Merge note:** once the OCR branch merges, `resource_settings` is reachable; drop its row (the gate fails until then, by design).
+
+## Completion report
+
+**Result.** B0 + S0 are written as four new pure modules that nothing imports (`resource_settings.py` byte-identical to OCR `4db16e03`, sha256 `c6de73c8...a9d148`, re-checked at handoff), plus three test files and one allowlist edit. Behaviour change: none. `rg "resource_admission|service_signals|service_dispatch|resource_settings" src scripts` finds only the four modules themselves and the unrelated string `wp8_live_io.py:36 RESOURCE_ADMISSION = "resource_admission"`.
+
+**Checks (worktree `.venv` python, `PYTHONNOUSERSITE=1`, `PYTHONDONTWRITEBYTECODE=1`, `PYTHONPATH`/`-o pythonpath` = worktree `src`, via `test_slot.py`):**
+
+| Check | Result |
+|---|---|
+| `ruff format --check` (8 changed files) | `8 files already formatted` |
+| `ruff check` (same files) | `All checks passed!` |
+| `flake8` (7 new files) | rc 0 |
+| `mypy --config-file pyproject.toml` (4 new modules) | `Success: no issues found in 4 source files` |
+| `test_b3_best_effort.py::test_source_origin` + 3 new files, `ci` | 183 passed (before dispatch fix b); `test_service_dispatch.py` after fix b: 55 passed |
+| `--hypothesis-profile=explore`, 7 properties | 7 passed; dispatch properties re-explored after fix b: 3 passed |
+| Scanner tests (`test_config_effect_scan`, `test_config_key_effect`, `test_json_depth`, `test_json_inventory_indirection`), `-n 2` | 404 passed, 2 failed (unreviewed new modules, unclassified `CapacitySnapshot`); after the allowlist rows, `test_config_key_effect.py` 24 passed |
+
+**Mutants** (scratch copy of `src` + `tests`, focused test file each, script `.tmp/r3-service-resources/mutants.py`, deleted at cleanup): 12 of 12 killed.
+- M1 reserve not per worker; M2 budgeted `>=`; M3 exclusive tolerates one co-tenant; M4 fraction `budget/(total-reserve)`;
+- M5 ready/status mismatch trusted; M6 saturated not cross-checked;
+- M7 paid resends after ambiguous; M8 local in-flight not subtracted; M9 probe with one in flight; M10 non-ASCII digits accepted;
+- M11 closed freshness window; M12 cooling expiry counted as a wake-up.
+
+M7-M10 were replayed after fix b. `resource_settings.py` was not mutated: it is a byte copy owned by the OCR branch, and its tests live there.
+
+**Tier 1-2 and A1 classes covered (planned test name -> actual):**
+- 1 -> `test_max_replicas_above_one_refused_for_local_store_service`, `test_replication_declaration_must_name_its_stores`
+- 2 -> `test_paid_route_never_resends_after_ambiguous_attempt`, property `test_next_attempt_invariants`
+- 8 -> `test_service_starting_is_a_wait_not_a_failure` and `test_service_starting_reading_is_known_and_not_ready`. A starting 503 sets a cooldown from `Retry-After` and records no attempt outcome. S3 must keep it that way.
+- 9 -> `test_job_submission_resends_only_to_the_same_endpoint`, property
+- 11 -> `test_signal_paths_split_public_liveness_from_keyed_capacity`, `test_health_body_refuses_capacity_keys_and_binds_reason_to_status`
+- 13/14/15/17 -> the dispatch tests
+- 21 -> `test_host_service_set_refuses_aggregate_budget_exceeding_gpu_total`, `test_reserve_counts_per_member_not_max`, admission oracle and monotonicity properties
+- 22 -> `test_no_numeric_ceiling_in_new_resource_and_signal_modules`
+- 24/26 -> strict-integer and missing-key parametrised tests
+- U8 -> OCR-shaped wire fixture (labelled) accepted with the S0 keys and refused without each one
+
+**Configuration audit (attempt 1).** No runtime configuration change: no profile, loader, service or client reads the new types.
+
+| Audit row | Status |
+|---|---|
+| Model family/variant/task/format; provider/path/endpoint | N/A: no model or endpoint touched; dispatch takes endpoints as arguments (S3 adds `endpoints[]`, `dispatch.*`). |
+| Device topology / dtype / RAM / VRAM | Shape only (`resources` block, host profile in bytes); profile binding B1-B4. Refusal and override tests exist for the shape (strict ints, missing keys, H200 120 GiB budget admitted). |
+| Workers / concurrency / batch | `workers_per_gpu` charged per worker in admission; no runtime. |
+| Retries / deadlines | `next_attempt`, `choose_endpoint(deadline)`, `cooldown_end`: arguments only, future keys S3. |
+| Cache / temp / output paths | `lease_directory` must be `.tmp/<x>` (containment); not used yet (B2). |
+| Lifecycle | `check_warm_binding` (Q5); no process started. |
+
+**Retained literals in new code:**
+- `host-resources/1`, `service-signals/1`, `service_starting`, every `Literal` vocabulary, the signal path sets and HTTP 200/503 -> `protocol-bound`.
+- `_REPLICA_ID` length 64 -> `protocol-bound` (wire identifier).
+- `_RETRY_AFTER_MAX_CHARS = 128` -> `protocol-bound` (parser bound, same as the reference collector).
+- `.tmp/` lease prefix and `configs/*.yaml` member path -> `safety-bound` (project-root containment, section 6).
+- `ge=0/1` lower bounds -> `protocol-bound` (counts, bytes).
+- Per-route retry class (Q2) -> `safety-bound`; bound to routes in S3.
+- `GIB`, `NOW`, `TTL` and the illustrative H200 total in tests -> `test-only`.
+- No numeric ceiling anywhere (AST test).
+
+**Ceiling classification (U10; removal in the owner's batch, nothing changed now):**
+- `GpuSharingSettings.lease_timeout_seconds le=3_600` (`config.py:635`, `gpu_lease.py:142`): `defect`, B2.
+- `_MAX_GPU_INDEX = 99` (`gpu_lease.py:47`): `protocol-bound` to the `gpu-lease/2` marker `\d{1,2}`; `gpu-lease/3` (B2) defines its own bound.
+- `MAX_HOST_SERVICE_MEMBERS = 32` (`host_service_set.py`): `protocol-bound` (host-set document parser bound). The new host profile has no member cap yet; its loader (B2) adds a parser bound.
+- `weellm_vram_budget_gb le=64` (`config.py:2241`, finding 9), `weellm_vram_reserve_gb le=16`, `minimum_device_vram_gb le=128`: `defect`, B3 (replaced by bytes and host totals).
+- `MAX_QWEN_GPU_DEVICES = 16` (`config.py:156`): `defect`, B3.
+- `context_size` default 16384 / `le=262144` and `server_gpu_layers` default 99 / `le=1000` (`config.py:1121,1149`): `defect` (material source defaults); B3 reviews whether the bounds are artifact-bound.
+- Out of scope, reported only: `max_attempts le=5` (`config.py:6516,6926`, `generation_http_client.py:154`) and `handoff_max_attempts le=100` (`config.py:5695`, `correction_jobs.py:292`): `defect` under decision 315.
+
+**Evidence for the user's drain question (R1, U5).** uvicorn 0.52.4 handles SIGINT, SIGTERM and Windows SIGBREAK (`server.py:36-41`); `handle_exit` (342-347) sets `should_exit`. `shutdown` (272-302) first closes listeners and connections, then waits for tasks (`timeout_graceful_shutdown`, default `None`, `config.py:231,279`), and only then runs `lifespan.shutdown()`. So a drain driven only by SIGTERM can never serve `/ready` 503 `draining`: the listener is already closed. Any visible drain needs a trigger that runs while listeners are open (endpoint, file or control event). That choice is the open user question; S2 waits for it.
+
+**Deviations and pending PM decisions:**
+- (1) Reserve charged once per worker process (`workers_per_gpu x reserve`). This is conservative.
+- (2) `HostServiceKind` omits the planned `correction` kind: correction holds no GPU (CPU block, no claim). Add it if a GPU member ever needs it.
+- (3) Class 17: `Retry-After` advice is never shortened; the choice reports `deadline_exceeded` instead of clamping.
+- (4) HTTP-date `Retry-After` falls back to the cooldown.
+
+**not_run:**
+- Full suite: worktree rule; Ubuntu CI is canonical.
+- GPU/live: none in scope.
+- Research R2, R5-R8: owned by later batches.
+- RFC 9110 primary read: network barred; repo precedent used.
+- Platform-specific tests: N/A (pure code).
+- `resource_settings` mutants: OCR-owned file.
+- The pydantic probe script: deleted after its results were recorded in step 1.
+
+## Handoff
+
+- **Current status:** attempt 1 (B0 + S0) complete, nothing integrated or committed; no process left running; scratch removed.
+- **What was already done:** steps 1-7, checks, 12 mutants, audit and ceiling classification above.
+- **What the next agent must do:** PM review of attempt 1 and of the pending decisions (1)-(4); then S4 per the plan (Q answers stand). At integration, if OCR merged first, drop the `resource_settings` `REVIEWED_UNREACHABLE` row; docs (contracts README, configuration docs) are updated once at acceptance per decision 113.
+- **What must not be repeated:** Step 0 reading; R1, R3, R4, R9, R10; the attempt-1 lint, test, explore and mutant runs on these bytes.
+
+## AUTO PROGRESS 2026-10-15T16:40:03+07:00 (PreCompact, trigger=auto)
+Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
+- git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees):
+  - `## r3-batch-20261011...origin/r3-batch-20261011 [ahead 2]`
+- last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-service-resources/tests/unit/test_resource_admission.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-service-resources/src/image_correction/service_dispatch.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-service-resources/src/image_correction/service_signals.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-service-resources/tasks/R3_SERVICE_RESOURCES_TASK.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-service-resources/src/image_correction/resource_admission.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-service-resources/src/image_correction/resource_settings.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-service-resources/.tmp/r3-service-resources/probe_pydantic.py`
+- last assistant text: Step 6: tests. First 'test_resource_admission.py'.

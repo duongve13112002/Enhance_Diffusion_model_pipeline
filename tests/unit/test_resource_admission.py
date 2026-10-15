@@ -1,0 +1,416 @@
+"""Resource block, host profile and static admission (B0; decisions 364, 366, 315)."""
+
+from __future__ import annotations
+
+import ast
+from pathlib import Path
+from typing import Any
+
+import pytest
+from hypothesis import given
+from hypothesis import strategies as st
+from pydantic import ValidationError
+
+from image_correction.resource_admission import (
+    AdmissionError,
+    GpuBudgetClaim,
+    HostResourceProfile,
+    admit_free,
+    admit_static,
+    allocator_fraction,
+    check_warm_binding,
+    claim_from_resources,
+)
+from image_correction.resource_settings import (
+    ResourceCapabilities,
+    ResourceSettings,
+    check_capabilities,
+)
+
+GIB = 1 << 30
+SRC = Path(__file__).resolve().parents[2] / "src" / "image_correction"
+NEW_MODULES = (
+    "resource_settings.py",
+    "resource_admission.py",
+    "service_signals.py",
+    "service_dispatch.py",
+)
+
+
+def _lifecycle(unload: str, idle: float | None, proof: str) -> dict[str, Any]:
+    return {"unload": unload, "idle_timeout_seconds": idle, "release_proof": proof}
+
+
+def _resources(**overrides: Any) -> dict[str, Any]:
+    value: dict[str, Any] = {
+        "device": "cuda",
+        "gpu_ids": [0],
+        "workers_per_gpu": 1,
+        "gpu_vram_budget_bytes": {0: 6 * GIB},
+        "gpu_reserve_bytes": GIB,
+        "ram_budget_bytes": 8 * GIB,
+        "cpu_threads": 4,
+        "share": "time_shared",
+        "cap": "allocator_fraction",
+        "lifecycle": _lifecycle("on_drain", None, "allocator_zero"),
+    }
+    value.update(overrides)
+    return value
+
+
+def _host(**overrides: Any) -> dict[str, Any]:
+    value: dict[str, Any] = {
+        "schema_version": "host-resources/1",
+        "lease_directory": ".tmp/gpu-leases",
+        "lease_timeout_seconds": 30.0,
+        "gpus": [{"id": 0, "vram_total_bytes": 8 * GIB}],
+        "members": [{"profile": "configs/sam3.yaml", "kind": "sam3", "service_id": None}],
+    }
+    value.update(overrides)
+    return value
+
+
+def _claim(member: str, share: str, budgets: dict[int, int], reserve: int = 0, workers: int = 1):
+    return GpuBudgetClaim(member, share, budgets, reserve, workers)
+
+
+# --- resource block shape (classes 22, 24, 26) -------------------------------------------
+
+
+@pytest.mark.parametrize("bad", [6.0, "6GB", "6442450944", True, 0, -1])
+def test_resource_settings_refuses_float_string_bool_and_nonpositive_budgets(bad: Any) -> None:
+    with pytest.raises(ValidationError):
+        ResourceSettings.model_validate(_resources(gpu_vram_budget_bytes={0: bad}))
+
+
+@pytest.mark.parametrize("field", ["gpu_reserve_bytes", "ram_budget_bytes", "cpu_threads"])
+def test_resource_settings_refuses_float_byte_and_count_values(field: str) -> None:
+    with pytest.raises(ValidationError):
+        ResourceSettings.model_validate(_resources(**{field: 1.0}))
+
+
+@pytest.mark.parametrize("missing", sorted(_resources()))
+def test_resource_settings_refuses_each_missing_key(missing: str) -> None:
+    payload = _resources()
+    del payload[missing]
+    with pytest.raises(ValidationError):
+        ResourceSettings.model_validate(payload)
+
+
+@pytest.mark.parametrize("missing", ["unload", "idle_timeout_seconds", "release_proof"])
+def test_resource_lifecycle_refuses_each_missing_key(missing: str) -> None:
+    payload = _resources()
+    del payload["lifecycle"][missing]
+    with pytest.raises(ValidationError):
+        ResourceSettings.model_validate(payload)
+
+
+def test_resource_settings_admits_h200_budget_above_64gb() -> None:
+    # Finding 9: weellm_vram_budget_gb le=64 refused this; the block has no ceiling.
+    total = 150_754_820_096  # H200-class board total (illustrative, not a measurement)
+    resources = ResourceSettings.model_validate(
+        _resources(gpu_vram_budget_bytes={0: 120 * GIB}, share="exclusive")
+    )
+    claim = claim_from_resources("flux2", resources)
+    assert claim is not None
+    report = admit_static({0: total}, [claim])
+    assert report[0].exclusive_member == "flux2"
+
+
+def test_no_numeric_ceiling_in_new_resource_and_signal_modules() -> None:
+    # Decision 315: no le=/lt= or length cap on any field of the new modules.
+    for name in NEW_MODULES:
+        tree = ast.parse((SRC / name).read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "Field":
+                capped = {kw.arg for kw in node.keywords} & {"le", "lt", "max_length"}
+                assert not capped, f"{name}:{node.lineno} caps a field with {capped}"
+
+
+def test_heavy_model_capabilities_refuse_non_exclusive_share() -> None:
+    heavy = ResourceCapabilities(
+        caps=frozenset({"library_budget"}),
+        shares=frozenset({"exclusive"}),
+        unloads=frozenset({"on_drain"}),
+        release_proofs=frozenset({"process_exit"}),
+    )
+    resources = ResourceSettings.model_validate(
+        _resources(cap="library_budget", lifecycle=_lifecycle("on_drain", None, "process_exit"))
+    )
+    with pytest.raises(ValueError, match="share=time_shared"):
+        check_capabilities(resources, heavy)
+    exclusive = resources.model_copy(update={"share": "exclusive"})
+    check_capabilities(exclusive, heavy)
+
+
+# --- host profile -------------------------------------------------------------------------
+
+
+def test_host_profile_accepts_override_values() -> None:
+    host = HostResourceProfile.model_validate(
+        _host(
+            lease_timeout_seconds=7_200.0,  # above the gpu-lease/2 3600 s ceiling (U10)
+            gpus=[{"id": 0, "vram_total_bytes": 8 * GIB}, {"id": 3, "vram_total_bytes": 48 * GIB}],
+            members=[
+                {"profile": "configs/editor.yaml", "kind": "editor", "service_id": "sdxl"},
+                {"profile": "configs/dino.yaml", "kind": "dino", "service_id": None},
+                {"profile": "configs/ocr.yaml", "kind": "ocr", "service_id": None},
+            ],
+        )
+    )
+    assert host.vram_totals() == {0: 8 * GIB, 3: 48 * GIB}
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"schema_version": "host-resources/0"},
+        {"lease_directory": "/abs/leases"},
+        {"lease_directory": "C:/leases"},
+        {"lease_directory": ".tmp"},
+        {"lease_directory": ".tmp/../x"},
+        {"lease_directory": "runs/leases"},
+        {"lease_timeout_seconds": 0.0},
+        {"lease_timeout_seconds": float("inf")},
+        {"lease_timeout_seconds": True},
+        {"gpus": [{"id": 1, "vram_total_bytes": GIB}, {"id": 0, "vram_total_bytes": GIB}]},
+        {"gpus": [{"id": 0, "vram_total_bytes": GIB}, {"id": 0, "vram_total_bytes": GIB}]},
+        {"gpus": [{"id": 0, "vram_total_bytes": 8.0 * GIB}]},
+        {"gpus": [{"id": -1, "vram_total_bytes": GIB}]},
+        {"members": [{"profile": "configs/e.yaml", "kind": "editor", "service_id": None}]},
+        {"members": [{"profile": "configs/s.yaml", "kind": "sam3", "service_id": "x"}]},
+        {"members": [{"profile": "../s.yaml", "kind": "sam3", "service_id": None}]},
+        {"members": [{"profile": "configs/s.yaml", "kind": "knowledge", "service_id": None}]},
+        {
+            "members": [
+                {"profile": "configs/s.yaml", "kind": "sam3", "service_id": None},
+                {"profile": "configs\\s.yaml", "kind": "sam3", "service_id": None},
+            ]
+        },
+        {"extra": 1},
+    ],
+)
+def test_host_profile_refusals(overrides: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError):
+        HostResourceProfile.model_validate(_host(**overrides))
+
+
+@pytest.mark.parametrize("missing", sorted(_host()))
+def test_host_profile_refuses_each_missing_key(missing: str) -> None:
+    payload = _host()
+    del payload[missing]
+    with pytest.raises(ValidationError):
+        HostResourceProfile.model_validate(payload)
+
+
+# --- static admission (class 21; Q3, Q4) -------------------------------------------------
+
+
+def test_host_service_set_refuses_aggregate_budget_exceeding_gpu_total() -> None:
+    claims = [
+        _claim("embedding", "budgeted", {0: 8 * GIB}),
+        _claim("dino", "budgeted", {0: 6 * GIB}),
+        _claim("sam3", "budgeted", {0: 4 * GIB}),
+    ]
+    with pytest.raises(AdmissionError, match="budgeted members exceed"):
+        admit_static({0: 16 * GIB}, claims)
+    assert admit_static({0: 18 * GIB}, claims)[0].budgeted_sum_bytes == 18 * GIB
+
+
+def test_reserve_counts_per_member_not_max() -> None:
+    # Q3: each process has its own CUDA context; sum(budget + reserve) per member.
+    claims = [
+        _claim("a", "budgeted", {0: 7 * GIB}, reserve=GIB),
+        _claim("b", "budgeted", {0: 7 * GIB}, reserve=GIB),
+    ]
+    with pytest.raises(AdmissionError):
+        admit_static({0: 15 * GIB}, claims)  # sum(budget) + max(reserve) = 15 would admit
+    assert admit_static({0: 16 * GIB}, claims)[0].budgeted_sum_bytes == 16 * GIB
+
+
+def test_reserve_counts_once_per_worker_process() -> None:
+    claim = _claim("sam3", "time_shared", {0: 6 * GIB}, reserve=GIB, workers=2)
+    with pytest.raises(AdmissionError, match="exceeds the total"):
+        admit_static({0: 7 * GIB}, [claim])
+    assert admit_static({0: 8 * GIB}, [claim])[0].time_shared_peak_bytes == 8 * GIB
+
+
+def test_exclusive_member_must_be_alone() -> None:
+    claims = [_claim("flux2", "exclusive", {0: 4 * GIB}), _claim("dino", "time_shared", {0: GIB})]
+    with pytest.raises(AdmissionError, match="exclusive member flux2"):
+        admit_static({0: 80 * GIB}, claims)
+    assert admit_static({0: 80 * GIB, 1: GIB}, [claims[0], _claim("d", "time_shared", {1: GIB})])
+
+
+def test_mixed_time_shared_and_budgeted_checks_each_residency() -> None:
+    claims = [
+        _claim("editor", "time_shared", {0: 7 * GIB}),
+        _claim("dino", "budgeted", {0: 3 * GIB}),
+        _claim("embedding", "budgeted", {0: 4 * GIB}),
+    ]
+    report = admit_static({0: 8 * GIB}, claims)[0]
+    assert (report.time_shared_peak_bytes, report.budgeted_sum_bytes) == (7 * GIB, 7 * GIB)
+
+
+@pytest.mark.parametrize(
+    "claims, totals, message",
+    [
+        ([_claim("a", "time_shared", {1: GIB})], {0: 8 * GIB}, "not declared"),
+        ([_claim("a", "time_shared", {0: 9 * GIB})], {0: 8 * GIB}, "exceeds the total"),
+        (
+            [_claim("a", "time_shared", {0: GIB}), _claim("a", "budgeted", {0: GIB})],
+            {0: 8 * GIB},
+            "twice",
+        ),
+    ],
+)
+def test_admit_static_refusals(
+    claims: list[GpuBudgetClaim], totals: dict[int, int], message: str
+) -> None:
+    with pytest.raises(AdmissionError, match=message):
+        admit_static(totals, claims)
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ("", "budgeted", {0: 1}, 0, 1),
+        ("a", "budgeted", {0: 1}, -1, 1),
+        ("a", "budgeted", {0: 1}, True, 1),
+        ("a", "budgeted", {0: 1}, 0, 0),
+        ("a", "budgeted", {0: 0}, 0, 1),
+        ("a", "budgeted", {0: 1.0}, 0, 1),
+        ("a", "budgeted", {-1: 1}, 0, 1),
+    ],
+)
+def test_gpu_budget_claim_refusals(args: tuple[Any, ...]) -> None:
+    with pytest.raises(AdmissionError):
+        GpuBudgetClaim(*args)
+
+
+def test_claim_from_resources_cpu_has_no_claim_and_cuda_copies_values() -> None:
+    cpu = ResourceSettings.model_validate(
+        _resources(
+            device="cpu",
+            gpu_ids=[],
+            gpu_vram_budget_bytes={},
+            gpu_reserve_bytes=0,
+            share="exclusive",
+            cap="none",
+        )
+    )
+    assert claim_from_resources("correction", cpu) is None
+    cuda = ResourceSettings.model_validate(
+        _resources(gpu_ids=[0, 2], gpu_vram_budget_bytes={0: GIB, 2: 2 * GIB}, workers_per_gpu=3)
+    )
+    claim = claim_from_resources("sam3", cuda)
+    assert claim is not None
+    assert (claim.share, dict(claim.budgets), claim.reserve_bytes, claim.workers_per_gpu) == (
+        "time_shared",
+        {0: GIB, 2: 2 * GIB},
+        GIB,
+        3,
+    )
+
+
+# --- free-memory admission and allocator fraction (U3) -----------------------------------
+
+
+def test_admit_free_needs_budget_plus_reserve() -> None:
+    assert admit_free(6 * GIB, GIB, 7 * GIB)
+    assert not admit_free(6 * GIB, GIB, 7 * GIB - 1)
+
+
+@pytest.mark.parametrize("args", [(0, 0, 1), (True, 0, 1), (1, -1, 1), (1, 0, 1.0)])
+def test_admit_free_refusals(args: tuple[Any, ...]) -> None:
+    with pytest.raises(AdmissionError):
+        admit_free(*args)
+
+
+def test_allocator_fraction_is_budget_over_total_not_minus_reserve() -> None:
+    # Decision 366(3): the budget is allocator-level; the reserve is outside it.
+    assert allocator_fraction(6 * GIB, GIB, 8 * GIB) == 0.75
+    with pytest.raises(AdmissionError):
+        allocator_fraction(7 * GIB, 2 * GIB, 8 * GIB)
+    with pytest.raises(AdmissionError):
+        allocator_fraction(0, 0, 8 * GIB)
+
+
+# --- warm binding (Q5) --------------------------------------------------------------------
+
+
+def test_warm_binding_requires_both_sides() -> None:
+    warm = ResourceSettings.model_validate(
+        _resources(lifecycle=_lifecycle("warm", 600, "allocator_zero"))
+    )
+    on_drain = ResourceSettings.model_validate(_resources())
+    approved = object()  # stands in for the service's approved WarmPoolSettings block
+    check_warm_binding(warm, approved)
+    check_warm_binding(on_drain, None)
+    with pytest.raises(ValueError, match="approved warm_pool"):
+        check_warm_binding(warm, None)
+    with pytest.raises(ValueError, match="needs lifecycle unload=warm"):
+        check_warm_binding(on_drain, approved)
+
+
+# --- property: static admission equals a residency-scenario oracle -----------------------
+
+
+def _oracle_admits(totals: dict[int, int], claims: list[GpuBudgetClaim]) -> bool:
+    """Independent formulation: every residency scenario the ledger can allow must fit."""
+    if len({claim.member for claim in claims}) != len(claims):
+        return False
+    for gpu in {gpu for claim in claims for gpu in claim.budgets}:
+        if gpu not in totals:
+            return False
+        on_gpu = [claim for claim in claims if gpu in claim.budgets]
+        if any(claim.share == "exclusive" for claim in on_gpu) and len(on_gpu) != 1:
+            return False
+        scenarios = [[claim] for claim in on_gpu if claim.share != "budgeted"]
+        scenarios.append([claim for claim in on_gpu if claim.share == "budgeted"])
+        for scenario in scenarios:
+            used = sum(c.budgets[gpu] + c.workers_per_gpu * c.reserve_bytes for c in scenario)
+            if used > totals[gpu]:
+                return False
+    return True
+
+
+_claims = st.lists(
+    st.builds(
+        _claim,
+        member=st.sampled_from(["a", "b", "c", "d", "e"]),
+        share=st.sampled_from(["exclusive", "time_shared", "budgeted"]),
+        budgets=st.dictionaries(st.integers(0, 3), st.integers(1, 20), min_size=1, max_size=3),
+        reserve=st.integers(0, 4),
+        workers=st.integers(1, 3),
+    ),
+    max_size=5,
+)
+_totals = st.dictionaries(st.integers(0, 3), st.integers(1, 40), max_size=4)
+
+
+@given(totals=_totals, claims=_claims)
+def test_admit_static_matches_residency_oracle(
+    totals: dict[int, int], claims: list[GpuBudgetClaim]
+) -> None:
+    expected = _oracle_admits(totals, claims)
+    try:
+        report = admit_static(totals, claims)
+    except AdmissionError:
+        assert not expected
+        return
+    assert expected
+    for gpu, admitted in report.items():
+        assert admitted.budgeted_sum_bytes <= totals[gpu]
+        assert admitted.time_shared_peak_bytes <= totals[gpu]
+
+
+@given(totals=_totals, claims=_claims, extra=_claims)
+def test_admit_static_refusal_is_monotonic(
+    totals: dict[int, int], claims: list[GpuBudgetClaim], extra: list[GpuBudgetClaim]
+) -> None:
+    # Adding members never turns a refused set into an admitted one.
+    if _oracle_admits(totals, claims):
+        return
+    with pytest.raises(AdmissionError):
+        admit_static(totals, claims + extra)
