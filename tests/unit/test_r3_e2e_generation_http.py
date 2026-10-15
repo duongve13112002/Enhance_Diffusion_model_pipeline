@@ -24,6 +24,7 @@ from image_correction.generation_jobs_api import mount_generation_routes
 from image_correction.generation_pipeline import GenerationPipelineError
 from tests.unit.generation_acceptance_doubles import PROMPT_TAGS
 from tests.unit.generation_pipeline_doubles import make_service, pipeline_settings
+from tests.unit.gpu_preflight_support import DOUBLE_PROFILE
 from tests.unit.test_generation_correction_stage import corrected
 from tests.unit.test_generation_http_client import (
     ACTOR,
@@ -447,7 +448,18 @@ def test_the_cli_flag_reaches_run_live(monkeypatch: pytest.MonkeyPatch, tmp_path
         return 0, {"status": "ok"}
 
     monkeypatch.setattr(drv, "run_live", fake)
-    base = ["--project-root", str(tmp_path), "--config", "c", "--plan", "p", "--confirm-live"]
+    monkeypatch.setattr(drv, "_preflight_refusal", lambda *_args: None)  # gate: its own tests
+    base = [
+        "--project-root",
+        str(tmp_path),
+        "--config",
+        "c",
+        "--plan",
+        "p",
+        "--confirm-live",
+        "--preflight-profile",
+        DOUBLE_PROFILE,
+    ]
     assert drv.main([*base, "--service-client", "configs/client.yaml"]) == 0
     assert seen["service_client"] == Path("configs/client.yaml")
     seen.clear()
