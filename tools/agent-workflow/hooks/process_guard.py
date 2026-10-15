@@ -76,6 +76,8 @@ WRAPPERS = {
     "foreach",
     "where-object",
 }
+# xargs options whose value is the next word (xargs(1), GNU findutils 4.9); the command follows the value.
+XARGS_VALUE_OPTS = {"-I", "-d", "-E", "-a", "-L", "-n", "-P", "-s"}
 SHELLS = {
     "powershell": "ps",
     "pwsh": "ps",
@@ -92,7 +94,16 @@ PS_COMMAND_NAMES = ("-command", "-commandwithargs")
 PS_COMMAND_ALIASES = {"-cwa", "-ec"}
 PS_ENCODED_NAMES = ("-encodedcommand",)
 PS_ENCODED_ALIASES = {"-ec"}
-CMD_COMMAND_OPT = re.compile(r"^/[ckr]", re.I)  # cmd takes the text glued to /c as the command
+# cmd takes the text glued to /c as the command; Git Bash passes `//c` to cmd as `/c`.
+CMD_COMMAND_OPT = re.compile(r"^//?[ckr]", re.I)
+PS_FILE_NAMES = ("-file",)
+# powershell.exe / pwsh options that take a value (about_PowerShell_exe, about_Pwsh); a positional argument after
+# the options is the command text.
+PS_EXE_VALUE_OPTS = (
+    *("-executionpolicy", "-inputformat", "-outputformat", "-windowstyle", "-configurationname"),
+    *("-psconsolefile", "-version", "-workingdirectory", "-settingsfile", "-custompipename"),
+    *("-encodedarguments", "-configurationfile"),
+)
 PS_SWITCHES = {"-force", "-passthru", "-confirm", "-whatif", "-verbose", "-debug"}
 PS_VALUE_OPTS = {
     "-erroraction": {"silentlycontinue", "stop", "continue", "ignore", "inquire", "suspend"}
@@ -531,6 +542,28 @@ def _parse(text: str, shell: str, executed: bool = False) -> Parsed:
             cur_plain = in_word = True
             i += 2
             continue
+        if shell == "bash" and c == "`":
+            # Unquoted command substitution: its text runs (like `$(...)`); the word keeps it, so a backtick in
+            # command position is a computed command name.
+            j = i + 1
+            while j < n and text[j] != "`":
+                j += 2 if text[j] == "\\" else 1
+            seg_subs.append(text[i + 1 : min(j, n)])
+            cur.append(text[i : j + 1])
+            cur_plain = in_word = True
+            i = j + 1
+            continue
+        if (
+            shell == "bash"
+            and c in "{}"
+            and (in_word or not (i + 1 == n or text[i + 1].isspace() or text[i + 1] in ";|&)"))
+        ):
+            # `{` and `}` are bash reserved words only on their own; `{}` (find/xargs placeholder), `{a,b}` and
+            # `${x}` are word text.
+            cur.append(c)
+            cur_plain = in_word = True
+            i += 1
+            continue
         if c.isspace() and c != "\n":
             end_word()
         elif c == "&" and ((i > 0 and text[i - 1] in "<>") or (i + 1 < n and text[i + 1] == ">")):
@@ -583,6 +616,8 @@ def _strip_redirects(words: list[Word]) -> tuple[list[Word], list[str], list[Red
     here_strings: list[str] = []
     redirects: list[Redirect] = []
     pending: str | None = None  # operator of a bare redirection whose target is the next word
+    # bash `>& word`: a stream copy when the word is a number or `-`, else a file
+    pending_dup = False
     take = False  # the next word is the operand of a bare `<<<`
     for w in words:
         if take:
@@ -590,8 +625,9 @@ def _strip_redirects(words: list[Word]) -> tuple[list[Word], list[str], list[Red
             take = False
             continue
         if pending is not None:
-            redirects.append(Redirect(pending, w))
-            pending = None
+            dup = pending_dup and (str(w).isdigit() or str(w) == "-")
+            redirects.append(Redirect(pending, None if dup else w))
+            pending, pending_dup = None, False
             continue
         if str(w).startswith("<<<") and (not w.quoted or len(w) > 3):
             if len(w) > 3:
@@ -602,8 +638,10 @@ def _strip_redirects(words: list[Word]) -> tuple[list[Word], list[str], list[Red
         match = None if w.literal else REDIRECT.match(w)
         if match:
             op, rest = match["op"], match["rest"]
-            if rest.startswith("&") and (rest[1:].isdigit() or rest[1:] in ("", "-")):
+            if rest.startswith("&") and (rest[1:].isdigit() or rest[1:] == "-"):
                 redirects.append(Redirect(op, None))  # stream copy or close: `2>&1`, `>&-`
+            elif rest == "&":
+                pending, pending_dup = op, True
             elif rest:
                 rest = rest[1:] if rest.startswith("&") else rest  # bash `>&file`: both streams
                 redirects.append(Redirect(op, Word(rest, w.quoted, False)))
@@ -620,15 +658,19 @@ def _command_head(words: list[Word]) -> tuple[int | None, bool]:
     """Index of the command word after assignments and wrappers, and whether a wrapper was seen."""
     i = 0
     seen_wrapper = False
+    wrapper = ""
     while i < len(words):
         w = str(words[i])
         if re.match(r"^\w+=", w) and not words[i].quoted:
             i += 1
         elif _head(w) in WRAPPERS and not (words[i].quoted and " " in w):
             seen_wrapper = True
+            wrapper = _head(w)
             i += 1
         elif seen_wrapper and (w.startswith("-") or w.isdigit()):
             i += 1  # option or count of the wrapper, e.g. `xargs -r kill`, `timeout 5 kill`
+            if wrapper == "xargs" and w in XARGS_VALUE_OPTS and i < len(words):
+                i += 1  # its value: `xargs -I {} rm {}`
         else:
             break
     return (i if i < len(words) else None), seen_wrapper
@@ -679,9 +721,12 @@ def _is_data_segment(words: list[Word]) -> bool:
     return name in DATA_HEADS or bool(DATA_HEAD_PATTERN.fullmatch(name))
 
 
+# Windows runs a program named without its PATHEXT suffix (`git.cmd`, `taskkill.com`): the head drops any of them.
+EXE_SUFFIX = re.compile(r"\.(?:exe|com|bat|cmd)$", re.I)
+
+
 def _head(word: str) -> str:
-    base = re.split(r"[\\/]", word)[-1].lower()
-    return base[:-4] if base.endswith(".exe") else base
+    return EXE_SUFFIX.sub("", re.split(r"[\\/]", word)[-1].lower())
 
 
 def _is_numeric_list(word: str) -> bool:
@@ -823,18 +868,36 @@ def _decode_encoded(args: list[str], ps: bool) -> str | None:
 
 
 def _inner_command(args: list[str], shell_kind: str) -> str | None:
-    """Return the command text a shell invocation executes via its -c, -Command or /c option, if any."""
-    for k, a in enumerate(args):
+    """Return the command text a shell invocation executes: cmd `/c` (Git Bash spells it `//c`), PowerShell
+    `-Command` or its first positional argument (powershell.exe reads that as the command), bash `-c` and short
+    clusters holding `c` (`-xc`, `-lic`)."""
+    k = 0
+    while k < len(args):
+        a = args[k]
         rest = args[k + 1 :]
         if shell_kind == "cmd":
-            if CMD_COMMAND_OPT.match(a):
-                return " ".join(([a[2:]] if a[2:] else []) + rest)
+            opt = CMD_COMMAND_OPT.match(a)
+            if opt:
+                glued = a[opt.end() :]
+                return " ".join(([glued] if glued else []) + rest)
         elif shell_kind == "ps":
             matched, glued = _ps_opt(a, PS_COMMAND_NAMES, PS_COMMAND_ALIASES)
             if matched and (glued or rest):
                 return " ".join(([glued] if glued else []) + rest)
-        elif a.lower() in SHELL_C_OPTS and rest:
+            name = a.lower().partition(":")[0]
+            if (
+                _ps_opt(a, PS_FILE_NAMES, set())[0]
+                or _ps_opt(a, PS_ENCODED_NAMES, PS_ENCODED_ALIASES)[0]
+            ):
+                return None  # a script file (launcher checks) or an encoded command (decoded separately)
+            if name.startswith("-") and len(name) > 1:
+                if any(v.startswith(name) for v in PS_EXE_VALUE_OPTS) and ":" not in a:
+                    k += 1  # its value
+            elif a:
+                return " ".join(args[k:])  # the first positional argument is the command text
+        elif (a.lower() in SHELL_C_OPTS or re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", a)) and rest:
             return " ".join(rest)
+        k += 1
     return None
 
 

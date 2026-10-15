@@ -252,6 +252,7 @@ class Context:
         self.trigger_text = st.trigger_text(self.command)
         self._walk: st.Walk | None = None
         self._writes: st.Writes | None = None
+        self._opaque: list[tuple[str, str]] | None = None
 
     def walk(self) -> st.Walk:
         if self._walk is None:
@@ -262,6 +263,11 @@ class Context:
         if self._writes is None:
             self._writes = st.write_targets(self.walk())
         return self._writes
+
+    def opaque(self) -> list[tuple[str, str]]:
+        if self._opaque is None:
+            self._opaque = st.opaque_constructs(self.walk())
+        return self._opaque
 
     def bases(self) -> list[Path] | None:
         return st.cwd_candidates(self.cwd, self.writes().cwd_changes, st.shell_of(self.tool))
@@ -285,8 +291,18 @@ def check_write(ctx: Context) -> list[str]:
     walked = ctx.walk()
     writes = ctx.writes()
     reasons = list(writes.problems)
+    triggered = bool(
+        st.WRITE_TRIGGER.search(ctx.trigger_text) or st.BUILT_STRING.search(ctx.command)
+    )
     if walked.too_deep and st.WRITE_TRIGGER.search(ctx.trigger_text):
         reasons.append("the command nests too deeply to inspect its writes")
+    if triggered:
+        # A computed command name or opaque code next to a write verb or a run-time built string
+        # (`$(printf '\x72m') f`, `& ('Set-'+'Content') f`) may be that writer.
+        reasons += [f"{what}; the guard cannot tell what it writes" for _kind, what in ctx.opaque()]
+    for cmd in walked.cmds:
+        if cmd.head is not None and cmd.name in ALIAS_HEADS and triggered:
+            reasons.append(f"`{cmd.name}` defines a command in a command that writes")
     if not writes.targets:
         return reasons
     bases = ctx.bases()
@@ -413,6 +429,8 @@ def _readonly_args(sub: str, args: list[str]) -> str | None:
         return "`git config` may only read (`--get`, `--list`, `get`, `list`, or one key)"
     if sub == "worktree" and positional[:1] != ["list"]:
         return "`git worktree` may only `list`"
+    if sub == "stash" and positional[:1] not in (["list"], ["show"]):
+        return "`git stash` may only `list` or `show`"
     if sub == "branch" and not _list_only(args, {"-l", "--list"}):
         return "`git branch` may only list branches"
     if sub == "tag" and not _list_only(args, {"-l", "--list", "-v", "--verify"}):
@@ -526,7 +544,12 @@ def _git_command(cmd: st.Cmd, ctx: Context) -> str | None:
             return f"`git -C {c_dir}` leaves the project root"
     if not worker:
         if sub == "push":
+            runtime = [a for a in rest if any(ch in a for ch in "$`%") or a.startswith("@")]
+            if runtime:
+                return f"`git push {runtime[0]}`: a run-time push argument may force the push"
             return _push_force(rest)
+        if sub == "config":
+            return _config_alias(rest)
         if sub not in gg["readonly_subcommands"] and sub not in gg["merge_subcommands"]:
             alias, error = _git_alias(ctx, sub)
             if error:
@@ -545,6 +568,19 @@ def _git_command(cmd: st.Cmd, ctx: Context) -> str | None:
             return f"`git {sub}` must run inside the merge worktree {worktree}"
         return _merge_args(sub, rest, dirs, worktree)
     return f"`git {sub}` is not on the worker read-only allowlist"
+
+
+def _config_alias(args: list[str]) -> str | None:
+    """PM `git config alias.<x> <value>`: an alias that runs a shell or a push could force-push later."""
+    positional = [a for a in args if not a.startswith("-")]
+    if positional[:1] == ["set"]:
+        positional = positional[1:]
+    for k, key in enumerate(positional):
+        if key.lower().startswith("alias.") and k + 1 < len(positional):
+            value = positional[k + 1]
+            if value.startswith("!") or re.search(r"(?i)\bpush\b", value):
+                return f"`git config {key}` defines an alias that runs `{value[:80]}`"
+    return None
 
 
 def _merge_args(sub: str, args: list[str], dirs: list[Path], worktree: Path) -> str | None:
@@ -605,26 +641,24 @@ def check_git(ctx: Context) -> list[str]:
                 reasons.append("workers may not set GIT_* environment variables")
                 break
     mentions_git = bool(GIT_TRIGGER.search(ctx.trigger_text))
+    dangerous = (
+        GIT_WRITE_WORDS.search(ctx.trigger_text)
+        if worker
+        else re.search(r"(?i)\bpush\b", ctx.trigger_text)
+    )
+    # A computed name or opaque code can run git (`& (gcm git) commit`, `& ('g'+'it') push -f`).
+    if ctx.opaque() and ((mentions_git and dangerous) or st.BUILT_STRING.search(ctx.command)):
+        what = ctx.opaque()[0][1]
+        reasons.append(
+            f"{what}, in a command that may run git (`git` with a write word or a built string)"
+        )
     for cmd in walked.cmds:
         name = cmd.name
-        if (
-            cmd.head is not None
-            and name in ALIAS_HEADS
-            and any(GIT_TRIGGER.search(str(w)) for w in cmd.args)
-        ):
-            reasons.append(f"`{name}` defines a command that runs git")
-        elif cmd.dynamic_head:
-            dangerous = (
-                GIT_WRITE_WORDS.search(ctx.trigger_text)
-                if worker
-                else re.search(r"(?i)\bpush\b", ctx.trigger_text)
-            )
-            if mentions_git and dangerous:
-                reasons.append(
-                    "a run-time command name (`& $x`, `iex`, `$cmd ...`) in a command that mentions git"
-                )
-        elif name == "git":
-            reason = _git_command(cmd, ctx)
+        names = st.head_names(cmd, walked) or []
+        if cmd.head is not None and name in ALIAS_HEADS and mentions_git:
+            reasons.append(f"`{name}` defines a command in a command that mentions git")
+        elif cmd.head is not None and (name == "git" or "git" in names):
+            reason = _git_command(cmd if name == "git" else st._renamed(cmd, "git"), ctx)
             if reason:
                 reasons.append(reason)
         elif worker:
@@ -718,12 +752,17 @@ def check_inline(ctx: Context) -> list[str]:
                 reasons.append(
                     f"`{cmd.name}` inline code has {len(code)} characters (limit {limit})"
                 )
-        elif not cmd.name.startswith("$") and _reads_program_from_stdin(cmd, ctx):
+        elif _reads_program_from_stdin(cmd, ctx):
             reasons.append(
                 f"`{cmd.name}` reads its program from stdin (pipe, heredoc, here-string or `-`)"
             )
-    if walked.too_deep and _interp_trigger(ctx).search(ctx.trigger_text):
+    triggered = _interp_trigger(ctx).search(ctx.trigger_text)
+    if walked.too_deep and triggered:
         reasons.append("the command nests too deeply to inspect its interpreter calls")
+    if triggered or st.BUILT_STRING.search(ctx.command):
+        reasons += [
+            f"{what}, next to an interpreter call" for kind, what in ctx.opaque() if kind == "name"
+        ]
     if reasons:
         reasons.append(
             "Put the code in a script under <worktree>/.tmp/<task>/ (Write tool) and run `python -B -I <file>`"
@@ -736,7 +775,7 @@ def _runs_pytest(cmd: st.Cmd, ctx: Context) -> bool:
         return False
     name = cmd.name
     args = [str(a) for a in cmd.args]
-    if name in PYTEST_HEADS:
+    if name in PYTEST_HEADS or set(st.head_names(cmd, ctx.walk()) or []) & PYTEST_HEADS:
         return True
     for k, a in enumerate(args):
         if a == "-m" and k + 1 < len(args) and args[k + 1] in PYTEST_HEADS:
@@ -764,8 +803,13 @@ def check_pytest(ctx: Context) -> list[str]:
         reasons.append(
             f"`{' '.join(str(w) for w in cmd.words[cmd.head or 0 :])[:120]}` runs pytest outside the test slot"
         )
-    if walked.too_deep and PYTEST_TRIGGER.search(ctx.trigger_text):
+    triggered = PYTEST_TRIGGER.search(ctx.trigger_text)
+    if walked.too_deep and triggered:
         reasons.append("the command nests too deeply to inspect its test runs")
+    if triggered or st.BUILT_STRING.search(ctx.command):
+        reasons += [
+            f"{what}, next to a pytest call" for kind, what in ctx.opaque() if kind == "name"
+        ]
     if reasons:
         launcher = ctx.cfg["pytest_slot"]["launchers"][0]
         reasons.append(

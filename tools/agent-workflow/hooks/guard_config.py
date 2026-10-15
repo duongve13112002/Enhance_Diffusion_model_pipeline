@@ -97,6 +97,31 @@ def _command(value: Any, where: str) -> list[str]:
     return out
 
 
+ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def _env_name(value: Any, where: str) -> str:
+    if not isinstance(value, str) or not ENV_NAME.match(value):
+        raise ConfigError(f"{where} must be an environment variable name, got {value!r}")
+    return value
+
+
+def _abs_path(pattern: str, form: str) -> Check:
+    def check(value: Any, where: str) -> str:
+        _text(value, where)
+        if not re.match(pattern, value) or "\\" in value or "/../" in f"{value}/":
+            raise ConfigError(
+                f"{where} must be {form} with forward slashes and no `..`, got {value!r}"
+            )
+        return str(value)
+
+    return check
+
+
+def _shell_spec(pattern: str, form: str) -> Check:
+    return _section({"env": _env_name, "paths": _list(_abs_path(pattern, form))})
+
+
 def _tool_map(value: Any, where: str) -> dict[str, str]:
     if not isinstance(value, dict):
         raise ConfigError(f"{where} must be an object, got {value!r}")
@@ -160,7 +185,13 @@ SCHEMA = _section(
                 "ordinary_exit_pattern": _regex,
                 "reset_dir": _relative_dir,
                 "dependent_tools": _tool_map,
-                "probe_command": _command,
+                "probe_shell": _section(
+                    {
+                        "windows": _shell_spec(r"^[A-Za-z]:/", "an absolute drive path"),
+                        "posix": _shell_spec(r"^/", "an absolute path"),
+                    }
+                ),
+                "probe_args": _command,
                 "probe_expect": _text,
                 "probe_timeout_seconds": _positive_int,
                 "max_path_chars": _positive_int,

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -98,15 +99,22 @@ def findings(tree: Path, entries: list[Entry]) -> list[Finding]:
 
 
 def fix(tree: Path, finding: Finding) -> bool:
-    """Rewrite one fixable working copy CRLF -> LF (atomic replace); True when the file changed."""
+    """Rewrite one fixable working copy CRLF -> LF (atomic replace, file mode kept); True when the file changed.
+    A symbolic link is never followed or replaced (Git stores the link, not the file it names)."""
     path = tree / finding.path
+    if path.is_symlink() or not path.is_file():
+        return False
     data = path.read_bytes()
     new = data.replace(b"\r\n", b"\n")
     if new == data:
         return False
     tmp = path.with_name(f".{path.name}.eolfix.{os.getpid()}")
-    tmp.write_bytes(new)
-    os.replace(tmp, path)
+    try:
+        tmp.write_bytes(new)
+        shutil.copymode(path, tmp)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
     return True
 
 

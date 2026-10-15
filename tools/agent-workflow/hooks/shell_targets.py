@@ -11,6 +11,7 @@ Interpreter code (`python -c "open(p, 'w')"`) and scripts run by path are not in
 
 from __future__ import annotations
 
+import glob
 import os
 import re
 import subprocess
@@ -28,15 +29,9 @@ WINDOWS = os.name == "nt"
 MAX_DEPTH = pg.MAX_DEPTH  # parser-bound: nesting deeper than this fails closed
 # Plus pg.DATA_HEAD_PATTERN (python, python3, python3.12, pypy, ...).
 PYTHON_NAMES = {"py", "pythonw"}
-CALL_OPERATORS = {"&", "."}  # PowerShell call/dot-source operators
-DYNAMIC_HEAD_WRAPPERS = CALL_OPERATORS | {
-    "iex",
-    "invoke-expression",
-    "eval",
-    "invoke-command",
-    "icm",
-}
 START_PROCESS = {"start-process", "saps", "start"}  # PowerShell Start-Process and its aliases
+# Wrappers that run a command or code given at run time; with no literal command after them the name is unknown.
+RUN_TIME_WRAPPERS = {"iex", "invoke-expression", "eval", "source", ".", "&", *START_PROCESS}
 # Strings that are not files (protocol-bound device names and PowerShell sinks).
 SINKS = {
     "/dev/null",
@@ -49,7 +44,8 @@ SINKS = {
     "con",
     "\\\\.\\nul",
 }
-PS_SINK_DRIVES = {"env", "variable", "function", "alias"}  # PowerShell drives that hold no files
+# PowerShell drives that hold no files. `alias:` and `function:` are not sinks: writing there defines a command.
+PS_SINK_DRIVES = {"env", "variable"}
 
 
 class Cmd(NamedTuple):
@@ -76,14 +72,6 @@ class Cmd(NamedTuple):
     @property
     def args(self) -> list[Word]:
         return self.words[self.head + 1 :] if self.head is not None else []
-
-    @property
-    def dynamic_head(self) -> bool:
-        """The command word is computed at run time (`& $x`, `& (Get-Command ...)`, `iex $s`)."""
-        if self.head is None:
-            return any(w in DYNAMIC_HEAD_WRAPPERS or w in START_PROCESS for w in self.wrappers)
-        word = str(self.words[self.head])
-        return word.startswith(("$", "@", "(")) or "$(" in word or not word
 
 
 class Walk(NamedTuple):
@@ -210,9 +198,12 @@ class _Walker:
         if head is None:
             return
         word = words[head]
-        if wrappers and word.quoted and re.search(r"\s", word):
+        # Bash `eval` joins all its words and parses them again: `eval echo x '>' f` writes f.
+        evaluated = shell == "bash" and "eval" in wrappers and len(words) > head + 1
+        if evaluated or (wrappers and word.quoted and re.search(r"\s", word)):
             # `iex "Set-Content ..."`, `eval "echo > f"`
-            self.text(str(word), shell, depth + 1, True)
+            text = " ".join(str(w) for w in words[head:]) if evaluated else str(word)
+            self.text(text, shell, depth + 1, True)
             return
         name = cmd.name
         args = [str(a) for a in cmd.args]
@@ -777,10 +768,11 @@ def _ps_value(args: list[Word], k: int) -> tuple[list[Word], int]:
 def _ps_targets(cmd: Cmd, writes: Writes) -> None:
     name = cmd.name
     raw = str(cmd.words[cmd.head]) if cmd.head is not None else ""
-    if raw.lower().endswith(".exe") or name not in PS_CMDLETS:
+    program = bool(pg.EXE_SUFFIX.search(raw))
+    if program or name not in PS_CMDLETS:
         if name in PS_TEMP_WRITERS:
             writes.problems.append(f"`{raw}` {PS_TEMP_WRITERS[name]}")
-        elif name in PS_OUTPUT_PARAMS and not raw.lower().endswith(".exe"):
+        elif name in PS_OUTPUT_PARAMS and not program:
             _param_values(cmd, PS_OUTPUT_PARAMS[name], name, writes)
             if name in ("curl", "wget"):
                 # An alias in Windows PowerShell, the real program in pwsh.
@@ -798,6 +790,7 @@ def _ps_targets(cmd: Cmd, writes: Writes) -> None:
         role = roles[k] if k < len(roles) else "path"  # extra positionals: fail closed as paths
         named.setdefault(role, []).append(value)
     path_values = [v for p in spec.paths for v in named.get(p, [])]
+    verb = canonical
     if canonical == "new-item":
         base = path_values or [Word(".", False, False)]
         names = named.get("name", [])
@@ -808,6 +801,8 @@ def _ps_targets(cmd: Cmd, writes: Writes) -> None:
         if item_type not in ("", "file", "directory"):
             # A link's target must be inside the allowlist too.
             path_values += named.get("value", [])
+        elif item_type == "directory" or (name in ("mkdir", "md") and not item_type):
+            verb = "mkdir"  # may create an allowlisted directory itself (PathPolicy)
     if canonical == "rename-item":
         for new in named.get("newname", []):
             for src in path_values or []:
@@ -817,6 +812,10 @@ def _ps_targets(cmd: Cmd, writes: Writes) -> None:
                 ]
     dests = [v for p in spec.dest for v in named.get(p, [])]
     sources = [v for p in (*spec.reads, *spec.paths) for v in named.get(p, [])]
+    if not path_values and spec.paths and cmd.piped_in and spec.pipeline_path:
+        # `Get-Item f | Move-Item -Destination d` also removes f, which the pipeline names.
+        writes.problems.append(f"{canonical} takes its path from the pipeline")
+        return
     if not path_values and not dests:
         if cmd.piped_in and spec.pipeline_path:
             writes.problems.append(f"{canonical} takes its path from the pipeline")
@@ -831,7 +830,7 @@ def _ps_targets(cmd: Cmd, writes: Writes) -> None:
             return
     for value in path_values:
         for part in _split_list(str(value), value.literal):
-            writes.targets.append(Target(part, canonical, cmd.shell))
+            writes.targets.append(Target(part, verb, cmd.shell))
     for value in dests:
         for part in _split_list(str(value), value.literal):
             if sources:
@@ -843,7 +842,7 @@ def _ps_targets(cmd: Cmd, writes: Writes) -> None:
 
 
 def _param_values(cmd: Cmd, params: tuple[str, ...], verb: str, writes: Writes) -> None:
-    """Values of the parameters (any unique-prefix spelling) that name an output file."""
+    """Values of the parameters (any prefix spelling, even an ambiguous one-letter `-o`) that name an output file."""
     args = cmd.args
     for k, a in enumerate(args):
         text = str(a)
@@ -851,7 +850,7 @@ def _param_values(cmd: Cmd, params: tuple[str, ...], verb: str, writes: Writes) 
             continue
         name, _, glued = text[1:].partition(":")
         name = COMMON_ALIASES.get(name.lower(), name.lower())
-        if len(name) >= 2 and any(p.startswith(name) for p in params):
+        if name and any(p.startswith(name) for p in params):
             value = glued or (str(args[k + 1]) if k + 1 < len(args) else "")
             if value:
                 writes.targets.append(Target(value, verb, cmd.shell))
@@ -1066,23 +1065,36 @@ def _external_targets(cmd: Cmd, writes: Writes) -> None:
 
 
 def _sed_targets(cmd: Cmd, writes: Writes) -> None:
+    """GNU sed: `-i` edits the file operands; a script with `w`/`W`/`e` (or the `w`/`e` flags of `s`) writes or runs
+    files, and a script read from a file (`-f`) cannot be inspected."""
     args = [str(a) for a in cmd.args]
     in_place = False
-    script_given = False
+    scripts: list[str] = []
+    from_file = False
     files: list[str] = []
     k = 0
     while k < len(args):
         a = args[k]
+        nxt = args[k + 1] if k + 1 < len(args) else ""
+        long_name = a.split("=", 1)[0]
         if a == "--":
-            files += args[k + 1 :]
+            rest = args[k + 1 :]
+            if rest and not scripts and not from_file:
+                scripts.append(rest.pop(0))
+            files += rest
             break
-        if a.startswith("--in-place"):
-            in_place = True
-        elif a in ("--expression", "--file") or a.startswith(("--expression=", "--file=")):
-            script_given = True
-            k += 0 if "=" in a else 1
-        elif a.startswith("--"):
-            pass
+        if a.startswith("--"):
+            # getopt_long accepts unique prefixes (`--expr=...`, `--in-pl`).
+            if len(long_name) >= 3 and "--in-place".startswith(long_name):
+                in_place = True
+            elif len(long_name) >= 4 and "--expression".startswith(long_name):
+                scripts.append(a.split("=", 1)[1] if "=" in a else nxt)
+                k += 0 if "=" in a else 1
+            elif len(long_name) >= 4 and "--file".startswith(long_name):
+                from_file = True
+                k += 0 if "=" in a else 1
+            elif "=" not in a and long_name in ("--line-length",):
+                k += 1
         elif a.startswith("-") and len(a) > 1:
             body = a[1:]
             for j, ch in enumerate(body):
@@ -1090,20 +1102,124 @@ def _sed_targets(cmd: Cmd, writes: Writes) -> None:
                     in_place = True
                     break  # the rest of the cluster is the backup suffix
                 if ch in ("e", "f", "l"):
-                    script_given = script_given or ch != "l"
-                    if j == len(body) - 1:
-                        k += 1
+                    value = body[j + 1 :] or nxt
+                    k += 0 if body[j + 1 :] else 1
+                    if ch == "e":
+                        scripts.append(value)
+                    from_file = from_file or ch == "f"
                     break
-        elif not script_given:
-            script_given = True  # the first operand is the script
+        elif not scripts and not from_file:
+            scripts.append(a)  # the first operand is the script
         else:
             files.append(a)
         k += 1
-    scripts = " ".join(args)
-    if any(p.search(scripts) for p in pg.SED_EXECUTES):
-        writes.problems.append("`sed` script uses the `w`/`e` command, which writes or runs files")
+    if from_file:
+        writes.problems.append(
+            "`sed -f` reads its script from a file the guard cannot inspect (it may hold `w`)"
+        )
+    if any(_sed_writes(s) for s in scripts):
+        writes.problems.append(
+            "`sed` script uses `w`/`W`/`e` (or the `w`/`e` flag of `s`), which writes or runs files"
+        )
     if in_place:
         writes.targets.extend(Target(f, "sed -i", cmd.shell) for f in files)
+
+
+# Commands with no file operand (an optional number for l/L/q/Q).
+SED_PLAIN = set("=dDgGhHnNpPxzFlLqQ")
+SED_TO_EOL = set("aicrR#")  # text or a file to read, up to the end of the line
+SED_LABEL = set(":btTv")  # a label (or version) up to `;` or the end of the line
+
+
+def _sed_writes(script: str) -> bool:
+    """True when a GNU sed script may write or run files; anything the scanner does not recognise counts as a write."""
+    i, n = 0, len(script)
+    while i < n:
+        if script[i] in " \t\r\n;{}!":
+            i += 1
+            continue
+        end = _sed_address(script, i)
+        if end is None:
+            return True
+        i = end
+        while i < n and script[i] in " \t!":
+            i += 1
+        if i >= n:
+            return False
+        c = script[i]
+        if c in "{}":
+            continue
+        if c in "wWe":
+            return True
+        if c in "sy":
+            if i + 1 >= n or script[i + 1] in "\\\n":
+                return True
+            delim, j, found = script[i + 1], i + 2, 0
+            while j < n and found < 2:
+                if script[j] == "\\":
+                    j += 2
+                    continue
+                found += script[j] == delim
+                j += 1
+            if found < 2:
+                return True
+            if c == "s":
+                flags = re.match(r"[0-9gpiImMew]*", script[j:])
+                if flags and set(flags.group(0)) & {"w", "e"}:
+                    return True
+                j += len(flags.group(0)) if flags else 0
+            i = j
+        elif c in SED_TO_EOL:
+            line_end = script.find("\n", i)
+            i = n if line_end < 0 else line_end
+        elif c in SED_LABEL:
+            stop = re.search(r"[;\n]", script[i:])
+            i = n if stop is None else i + stop.start()
+        elif c in SED_PLAIN:
+            i += 1
+            while i < n and script[i].isdigit():
+                i += 1
+        else:
+            return True
+    return False
+
+
+def _sed_address(s: str, i: int) -> int | None:
+    """Index after the (up to two) addresses at `i`: numbers, `first~step`, `$`, `/re/I`, `\\cREc`, `,+N`, `,~N`."""
+    n = len(s)
+    for second in (False, True):
+        start = i
+        if second and i < n and s[i] in "+~":
+            i += 1
+        if i < n and s[i].isdigit():
+            while i < n and (s[i].isdigit() or s[i] == "~"):
+                i += 1
+        elif i < n and s[i] == "$":
+            i += 1
+        elif i < n and s[i] in "/\\":
+            if s[i] == "\\":
+                if i + 1 >= n:
+                    return None
+                delim, i = s[i + 1], i + 2
+            else:
+                delim, i = "/", i + 1
+            while i < n and s[i] != delim:
+                i += 2 if s[i] == "\\" else 1
+            if i >= n:
+                return None
+            i += 1
+            while i < n and s[i] in "IM":
+                i += 1
+        elif second:
+            return None if i == start else i  # `addr,` must be followed by an address
+        while i < n and s[i] in " \t":
+            i += 1
+        if second or i >= n or s[i] != ",":
+            return i
+        i += 1
+        while i < n and s[i] in " \t":
+            i += 1
+    return i
 
 
 def _inplace_targets(cmd: Cmd, writes: Writes) -> None:
@@ -1203,39 +1319,239 @@ WRITE_TRIGGER = re.compile(
 
 def trigger_text(command: str) -> str:
     """The command with quotes, escapes and invisible characters removed, for the fail-closed trigger patterns
-    (`S`et-C`ontent`, `g"i"t` and `g<U+200B>it` all still match)."""
+    (`S`et-C`ontent`, `g"i"t`, `'Set-'+'Content'` and `g<U+200B>it` all still match)."""
+    command = re.sub(r"(['\"])\s*\+\s*(['\"])", "", command)
     text = "".join(
         ch for ch in command if unicodedata.category(ch) not in ("Cf",) and ch not in "`'\"^\\"
     )
     return text
 
 
-VERB_WORD = re.compile(r"[\w.-]+")
+# Text that builds a string at run time (concatenation, format, decoding, character arithmetic, text filters):
+# with an unresolved command name or method it may spell any command, so it counts as a trigger.
+BUILT_STRING = re.compile(
+    r"(?i)['\"]\s*\+|\+\s*['\"]|(?<![\w-])-(?:f|join|c?replace|ireplace|split|bxor)(?![\w-])|\[char\]"
+    r"|\[string\]\s*::|frombase64|tochararray|getstring\s*\(|\.\s*(?:replace|substring|insert|remove)\s*\("
+    r"|reverse|concat\s*\(|\.\s*join\s*\(|\$'|\\x[0-9a-f]{2}|\$\{\w+(?:/|:|\^|,)"
+    r"|(?<![\w.-])(?:rev|tr|base64|xxd|od|printf|awk|cut|sed|perl|python[\w.]*|iconv)(?![\w-])"
+)
+# PowerShell code that calls something the guard cannot name: a method or type held in a string or variable,
+# reflection, compiled or COM code, or a function/alias defined through its drive.
+PS_OPAQUE_CODE = re.compile(
+    r"(?i)::\s*[^\w\s]|\$[\w:]+\s*::|\.\s*(?:\$[\w:]+|[`\\]?['\"][^'\"]*[`\\]?['\"])\s*\(|\.\s*invoke\s*\(|invokemember"
+    r"|invokescript|getmethods?\s*\(|createdelegate|newscriptblock|\[scriptblock\]\s*::\s*create|add-type"
+    r"|\[activator\]|-comobject|process\]\s*::\s*start|\$\{?(?:alias|function|filter)\s*:"
+)
+# A variable used as a whole command name, per shell (cmd `%x%` is never resolved).
+PLAIN_VAR = {
+    "ps": re.compile(r"(?i)\$(?:\{(?:env:)?(\w+)\}|(?:env:)?(\w+))"),
+    "bash": re.compile(r"\$(?:\{(\w+)\}|(\w+))"),
+}
+# Variables the shell sets itself (loop items, arguments, match results): their value is never a literal here.
+SPECIAL_VARS = {
+    "ps": {
+        *("_", "psitem", "args", "input", "this", "matches", "foreach", "switch", "sender"),
+        *("eventargs", "event", "error", "myinvocation", "psboundparameters", "executioncontext"),
+    },
+    "bash": {"_", "REPLY", "BASH_COMMAND", "OPTARG", "BASH_REMATCH", "FUNCNAME", "BASH_ARGV"}
+    | {"MAPFILE", "COPROC"},
+}
+EVALUATORS = {"iex", "invoke-expression", "eval", "source", "."}
+RUN_TIME_CHARS = re.compile(r"[$`(){}@]")
+MAX_EXPANSIONS = 16  # parser-bound: words produced by substituting variable values into one target
 
 
-def _dynamic_writer(cmd: Cmd, walked: Walk) -> bool:
-    """A run-time command name that names a write command: in the head itself (`& (Get-Command Set-Content)`,
-    `$(echo rm)`) or in an assignment of its variable (`$c = 'Set-Content'; & $c ...`)."""
-    head = trigger_text(str(cmd.words[cmd.head])) if cmd.head is not None else ""
-    if any(w.lower() in WRITE_VERBS for w in VERB_WORD.findall(head)):
-        return True
-    var = re.fullmatch(r"\$\{?(?:env:)?(\w+)\}?", head, re.I)
-    if not var:
-        return False
-    assign = re.compile(rf"(?i)(?<![\w$])\$?(?:env:)?{re.escape(var.group(1))}\s*=\s*([^;|&\r\n]*)")
-    for raw, _masked, _shell in walked.texts:
-        for m in assign.finditer(trigger_text(raw)):
-            if any(w.lower() in WRITE_VERBS for w in VERB_WORD.findall(m.group(1)[:200])):
-                return True
-    return False
+def _ps_called(word: str, walked: Walk) -> bool:
+    """`& <word>` or `. <word>` in PowerShell text (the parser drops `&`, a separator, before the command)."""
+    call = re.compile(r"(?<![\w$)\]}.])[&.]\s*['\"]?" + re.escape(word) + r"(?![\w:])", re.I)
+    return any(shell == "ps" and call.search(raw) for raw, _masked, shell in walked.texts)
+
+
+def head_names(cmd: Cmd, walked: Walk) -> list[str] | None:
+    """The command names this command can run: its literal name, or the literal values its variable is bound to
+    in this command (`$PY = '...python.exe'; & $PY`). [] when it runs no command; None when the name is computed
+    at run time (substitution, string building, an unknown or special variable): fail closed."""
+    if cmd.head is None:
+        return None if set(cmd.wrappers) & RUN_TIME_WRAPPERS else []
+    word = cmd.words[cmd.head]
+    text = str(word)
+    called = cmd.shell != "ps" or bool(cmd.wrappers) or _ps_called(text, walked)
+    if not called and word.literal:
+        return []  # a PowerShell string statement (`$c = 'Set-Content'`) is a value, not a call
+    if not RUN_TIME_CHARS.search(text) and not (cmd.shell == "cmd" and "%" in text):
+        return [cmd.name]
+    if not called:
+        # Without `&`/`.` a PowerShell statement that starts with a value is an expression, not a call.
+        if text[:1] in "$@([" or text[:1].isdigit() or word.quoted:
+            return [cmd.name]
+        return None
+    if (cmd.shell == "ps" or word.literal) and not set(cmd.wrappers) & EVALUATORS:
+        # A computed directory with a literal program name (`& "$R/.venv/Scripts/python.exe"`); bash splits an
+        # unquoted expansion into words, so there only a fully quoted word keeps its basename.
+        base = cmd.name
+        if base and not RUN_TIME_CHARS.search(base) and "%" not in base:
+            return [base]
+    var = PLAIN_VAR.get(cmd.shell)
+    match = var.fullmatch(text) if var else None
+    if not match or set(cmd.wrappers) & EVALUATORS:
+        return None
+    name = match.group(1) or match.group(2)
+    if (name.lower() if cmd.shell == "ps" else name) in SPECIAL_VARS[cmd.shell] or name.isdigit():
+        return None
+    values = _bindings(name, walked, cmd.shell)
+    if values is None:
+        return None
+    if not values:
+        return [cmd.name]  # not set in this command: an environment value, read like before
+    names = []
+    for value in values:
+        if cmd.shell == "bash":
+            # An unquoted bash variable is split into words: a value holding another variable may hold any.
+            first = value.split()[:1] if "$" not in value else []
+        else:
+            # `& $x` runs the whole value as one name; only its basename matters.
+            first = [value.strip()]
+        base = pg._head(first[0]) if first else ""
+        if not base or RUN_TIME_CHARS.search(base):
+            return None
+        if base in RUN_TIME_WRAPPERS or base in pg.WRAPPERS or base in pg.SHELLS:
+            return None
+        names.append(base)
+    return names
+
+
+def _bindings(name: str, walked: Walk, shell: str) -> list[str] | None:
+    """Every literal value assigned to the variable in this command; None when any assignment or other use
+    can set it to something the guard cannot read (`Set-Variable`, `read`, `for x in`, `-OutVariable`, ...)."""
+    esc = re.escape(name)
+    flags = re.I if shell == "ps" else 0
+    pattern = re.compile(
+        rf"(?P<ref>\$\{{(?:env:)?{esc}\}}|\$(?:env:)?{esc}(?![\w:]))|(?<![\w.\\/$-]){esc}(?!\w)",
+        flags,
+    )
+    values: list[str] = []
+    for raw, _masked, text_shell in walked.texts:
+        for m in pattern.finditer(raw):
+            after = raw[m.end() :]
+            if m["ref"]:
+                before = raw[: m.start()].rstrip().lower()
+                if re.match(r"\s*(?:[-+*/%]=|\+\+|--|,)", after) or before.endswith(
+                    ("foreach (", "foreach(", "[ref]")
+                ):
+                    return None
+                op = re.match(r"\s*=(?!=)", after)
+                if op:
+                    value = _literal_value(after[op.end() :], text_shell)
+                    if value is None:
+                        return None
+                    values.append(value)
+                continue
+            # The bare name: bash `NAME=value` assigns; any other bare use may set it (`read NAME`, `sv NAME`).
+            if text_shell == "bash" and after.startswith("=") and not after.startswith("=="):
+                value = _literal_value(after[1:], "bash")
+                if value is None:
+                    return None
+                values.append(value)
+                continue
+            return None
+    return values
+
+
+def _literal_value(text: str, shell: str) -> str | None:
+    """The value at the start of an assignment's right-hand side: literal text that may still name plain variables
+    (`"$R/.venv/python.exe"`, expanded by the caller); None when it is computed (substitution, concatenation)."""
+    if shell == "bash":
+        m = re.match(r"(?:'([^']*)'|\"([^\"`\\]*)\"|([^\s;&|()<>'\"`\\]*))(?=[\s;&|)]|$)", text)
+        if not m:
+            return None
+        value = next(g for g in m.groups() if g is not None)
+    else:
+        m = re.match(
+            r"[ \t]*(?:'((?:[^']|'')*)'|\"([^\"`]*)\"|(\d+))(?=[ \t]*(?:[;\r\n})]|$))", text
+        )
+        if not m:
+            return None
+        value = (
+            m[1].replace("''", "'") if m[1] is not None else (m[2] if m[2] is not None else m[3])
+        )
+    return None if "$(" in value or "`" in value else value
+
+
+def _expand_target(target: Target, walked: Walk) -> list[Target]:
+    """The target with each variable replaced by its literal values in this command (and a leading unbound
+    `$PWD` by `.`); a variable the guard cannot resolve stays, so the path policy blocks it."""
+    var = PLAIN_VAR.get(target.shell)
+    if var is None:
+        return [target]
+    words = [target.word]
+    for _ in range(3):
+        out: list[str] = []
+        changed = False
+        for word in words:
+            m = var.search(word)
+            if not m:
+                out.append(word)
+                continue
+            name = m.group(1) or m.group(2)
+            values = _bindings(name, walked, target.shell)
+            pwd = name == "PWD" or (target.shell == "ps" and name.lower() == "pwd")
+            if values == [] and pwd and m.start() == 0:
+                values = ["."]
+            if not values or (target.shell == "bash" and any(re.search(r"\s", v) for v in values)):
+                return [target]
+            out += [word[: m.start()] + v + word[m.end() :] for v in values]
+            changed = True
+        words = out
+        if len(words) > MAX_EXPANSIONS:
+            return [target]
+        if not changed:
+            break
+    return [target._replace(word=w) for w in words]
+
+
+def opaque_constructs(walked: Walk) -> list[tuple[str, str]]:
+    """Constructs whose effect the guard cannot resolve: ("name", ...) for a command name computed at run time,
+    ("code", ...) for PowerShell code that calls a method, type or function the guard cannot name."""
+    found: list[tuple[str, str]] = []
+    for cmd in walked.cmds:
+        if head_names(cmd, walked) is None:
+            shown = str(cmd.words[cmd.head]) if cmd.head is not None else " ".join(cmd.wrappers)
+            found.append(("name", f"`{shown[:60]}` is a command name computed at run time"))
+    for raw, masked, shell in walked.texts:
+        computed = PS_COMPUTED_HEAD if shell == "ps" else BASH_COMPUTED_HEAD
+        m = computed.search(masked)
+        if m:
+            found.append(("name", f"`{m.group(1)}...` computes a command name at run time"))
+        if shell == "ps":
+            code = PS_OPAQUE_CODE.search(pg.EMBEDDED_SCRIPT.sub("", raw))
+            if code:
+                found.append(
+                    ("code", f"`{code.group(0).strip()}` calls code the guard cannot name")
+                )
+    return list(dict.fromkeys(found))
+
+
+def _renamed(cmd: Cmd, name: str) -> Cmd:
+    """The command with its head replaced by a resolved name."""
+    assert cmd.head is not None
+    words = [*cmd.words[: cmd.head], Word(name), *cmd.words[cmd.head + 1 :]]
+    return cmd._replace(words=words)
+
+
+def _cmd_targets(cmd: Cmd, writes: Writes) -> None:
+    if cmd.shell == "ps":
+        _ps_targets(cmd, writes)
+    elif not (cmd.shell == "bash" and cmd.name in PS_CMDLETS and "-" in cmd.name):
+        _external_targets(cmd, writes)  # a PowerShell cmdlet name is not a command in bash
 
 
 def write_targets(walked: Walk) -> Writes:
     writes = Writes([], [], [])
     for cmd in walked.cmds:
-        in_test = cmd.name == "[[" or (cmd.shell == "bash" and cmd.name == "test")
+        # `[[ a > b ]]` compares strings; in bash `[ a > b ]` and `test a > b` redirect like any command.
+        in_test = cmd.name == "[["
         for r in cmd.redirects:
-            if r.op.startswith(">") and not in_test:
+            if ">" in r.op and not in_test:  # `>`, `>>`, `>|`, `&>`, `>&`, `<>`
                 if r.target is None:
                     continue
                 writes.targets.append(Target(str(r.target), "redirection", cmd.shell))
@@ -1243,38 +1559,23 @@ def write_targets(walked: Walk) -> Writes:
             writes.targets.append(Target(str(word), "Start-Process redirection", cmd.shell))
         if cmd.head is None:
             continue
-        name = cmd.name
-        if name in CD_COMMANDS:
+        if cmd.name in CD_COMMANDS:
             pos = [a for a in cmd.args if not _is_option(str(a), cmd.shell)]
             writes.cwd_changes.append(str(pos[0]) if pos else "~")
             continue
         before = len(writes.targets) + len(writes.problems)
-        if cmd.shell == "ps":
-            _ps_targets(cmd, writes)
-        else:
-            if cmd.shell == "bash" and name in PS_CMDLETS and "-" in name:
-                pass  # a PowerShell cmdlet name is not a command in bash
-            else:
-                _external_targets(cmd, writes)
+        names = head_names(cmd, walked)
+        for name in dict.fromkeys([cmd.name] if names is None else names):
+            _cmd_targets(cmd if name == cmd.name else _renamed(cmd, name), writes)
         wrote = len(writes.targets) + len(writes.problems) > before
-        if "xargs" in cmd.wrappers and (wrote or name in WRITE_VERBS):
-            writes.problems.append(f"`xargs {name}` takes its targets from stdin")
-        if cmd.dynamic_head and _dynamic_writer(cmd, walked):
-            writes.problems.append(
-                f"`{cmd.words[cmd.head]}` is a run-time command name for a write command"
-            )
+        if "xargs" in cmd.wrappers and (
+            wrote or WRITE_TRIGGER.search(trigger_text(" ".join(cmd.words)))
+        ):
+            writes.problems.append(f"`xargs {cmd.name}` takes its targets from stdin")
     for raw, masked, shell in walked.texts:
         if shell == "ps":
             _dotnet_targets(raw, masked, writes)
-        for m in (PS_COMPUTED_HEAD if shell == "ps" else BASH_COMPUTED_HEAD).finditer(masked):
-            # The mask blanks quoted names (`'Set-Content'`).
-            source = raw if len(raw) == len(masked) else masked
-            close = "`" if m.group(1) == "`" else ")"
-            inner = trigger_text(source[m.end() : m.end() + 200].split(close, 1)[0])
-            if any(w.lower() in WRITE_VERBS for w in VERB_WORD.findall(inner)):
-                writes.problems.append(
-                    f"a command name computed by `{m.group(1)}...` names a write command"
-                )
+    writes.targets[:] = [t2 for t in writes.targets for t2 in _expand_target(t, walked)]
     return writes
 
 
@@ -1287,7 +1588,9 @@ PS_COMPUTED_HEAD = re.compile(r"(?:^|[;|{\n(])\s*[&.]\s*(\$?\()")
 
 # .NET file APIs called from PowerShell. Read-only methods are allowed; any other static method writes.
 DOTNET_STATIC = re.compile(
-    r"\[\s*(?:System\.)?IO\.(?:Compression\.)?(?P<cls>File|Directory|ZipFile|Path)\s*\]\s*::\s*(?P<meth>\w+)",
+    # A quoted method name (`::"WriteAllText"`, escaped `` ::`"WriteAllText`" `` inside a string) calls the same method.
+    r"\[\s*(?:System\.)?IO\.(?:Compression\.)?(?P<cls>File|Directory|ZipFile|Path)\s*\]\s*::\s*"
+    r"(?:[`\\]?['\"])?(?P<meth>\w+)(?:[`\\]?['\"])?",
     re.I,
 )
 DOTNET_READS = {
@@ -1393,7 +1696,8 @@ def _dotnet_targets(raw: str, masked: str, writes: Writes) -> None:
         writes.problems.append(
             "a .NET instance method writes a file whose path the guard cannot resolve (`.Delete()`, `.MoveTo()`, `.Save()`, ...)"
         )
-    if not (DOTNET_STATIC.search(masked) or DOTNET_CTOR.search(masked)):
+    # The raw text: the mask blanks a quoted method name.
+    if not (DOTNET_STATIC.search(raw) or DOTNET_CTOR.search(raw)):
         return
     for match in DOTNET_STATIC.finditer(raw):
         cls, meth = match["cls"].lower(), match["meth"].lower()
@@ -1441,6 +1745,11 @@ def _literal_args(args: list[str], positions: tuple[int, ...], verb: str, writes
 
 # ---------------------------------------------------------------------------------------------------------------
 # Path policy
+
+MKDIR_VERBS = {"mkdir", "md"}
+# Bounded work per hook call: a wildcard directly in an allowlisted directory is checked match by match (each
+# a `git ls-files` call); more matches fail closed.
+MAX_GLOB_MATCHES = 200
 
 
 class PathPolicy:
@@ -1513,6 +1822,8 @@ class PathPolicy:
             first = next(k for k, p in enumerate(parts) if re.search(r"[*?\[]", p))
             if any(p == ".." for p in parts[first:]):
                 return "a wildcard followed by `..`"
+            if first == len(parts) - 1 and self._is_allowed_dir(Path(os.sep.join(parts[:first]))):
+                return self._check_matches(path, target)
             path = Path(os.sep.join(parts[:first]) or os.sep)
             target = target._replace(into_dir=False)
         real = Path(os.path.realpath(path))
@@ -1525,6 +1836,12 @@ class PathPolicy:
         tree = self._tree(real)
         rel = os.path.relpath(real, tree)
         rel_parts = () if rel == "." else Path(rel).parts
+        if (
+            len(rel_parts) == 1
+            and target.verb in MKDIR_VERBS
+            and os.path.normcase(rel_parts[0]) in self.allowed
+        ):
+            return None  # creating an allowlisted directory itself writes nothing else
         if len(rel_parts) < 2 or os.path.normcase(rel_parts[0]) not in self.allowed:
             shown = Path(rel).as_posix() if rel_parts else "."
             return f"`{shown}` (in {tree}) is outside the shell-write allowlist {self.allowed_text}; use the Write or Edit tool"
@@ -1546,6 +1863,27 @@ class PathPolicy:
                 wt = os.path.normcase(str(worktree))
                 if wt == top or wt.startswith(top.rstrip("\\/") + os.sep):
                     return f"it contains the Git work tree {worktree}"
+        return None
+
+    def _is_allowed_dir(self, path: Path) -> bool:
+        """The path is an allowlisted directory itself (`.tmp`, not `.tmp/x`) of its work tree."""
+        real = Path(os.path.realpath(path))
+        rel = os.path.relpath(real, self._tree(real))
+        parts = () if rel == "." else Path(rel).parts
+        return len(parts) == 1 and os.path.normcase(parts[0]) in self.allowed
+
+    def _check_matches(self, pattern: Path, target: Target) -> str | None:
+        """A wildcard directly in an allowlisted directory (`.tmp/*.log`): every current match must be allowed;
+        with no match the literal name lands in that directory."""
+        matches = []
+        for match in glob.iglob(str(pattern), include_hidden=True):
+            matches.append(match)
+            if len(matches) > MAX_GLOB_MATCHES:
+                return f"the wildcard matches more than {MAX_GLOB_MATCHES} paths; name a narrower directory"
+        for match in matches:
+            reason = self._check_path(Path(match), False, target._replace(into_dir=False))
+            if reason:
+                return f"match `{match}`: {reason}"
         return None
 
     def _tree(self, path: Path) -> Path:

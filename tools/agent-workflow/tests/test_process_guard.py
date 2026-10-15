@@ -27,6 +27,8 @@ BLOCKED_BASH = [
     "taskkill /F /IM python.exe",
     "TASKKILL /f /im PYTHON.EXE",
     "taskkill.exe /F /IM python.exe /T",
+    "taskkill.com /IM python.exe",  # any PATHEXT suffix names the same program
+    "TASKKILL.CMD /IM python.exe",
     "taskkill //F //IM python.exe",
     "taskkill",
     "taskkill /F",
@@ -143,6 +145,7 @@ ALLOWED_BASH = [
     "taskkill //PID 123 //F",
     "TASKKILL /pid 123 /t /f",
     "taskkill.exe /PID 123 /F > nul 2>&1",
+    "taskkill.bat /PID 123",
     "taskkill /?",
     "cmd /c taskkill /PID 123 /F",
     'powershell -Command "Stop-Process -Id 123 -Force"',

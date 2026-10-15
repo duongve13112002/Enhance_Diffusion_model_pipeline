@@ -853,3 +853,357 @@ def test_case_variants_of_a_tracked_path_are_blocked(guard_repo: Path, flips: li
     path = "tasks/STATUS.md"
     text = "".join(c.upper() if f else c for c, f in zip(path, flips, strict=False)) + path[14:]
     assert verdict(guard_repo, f"echo x > {text}")[0] == "B"
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Fix round 1: every reviewer probe (tasks/R3_GUARD_HOOKS_REVIEW.md F1-F15, R3_GUARD_HOOKS_REVIEW_GEMINI.md G1-G6)
+# and the sibling forms of each class (invariant I-6 in the task file). Rows: (case, mode, tool, command, verdict).
+
+FR1_CASES = [
+    # F1 unquoted backticks are command substitution
+    ("F1-1", "worker", "Bash", "echo `rm docs/a.md`", "B"),
+    ("F1-2", "worker", "Bash", "x=`git commit -m x`", "B"),
+    ("F1-3", "worker", "Bash", "ls `touch docs/a.md`", "B"),
+    ("F1-4", "worker", "Bash", "echo `pytest tests`", "B"),
+    # F2 `{}` placeholders of find -exec and xargs -I
+    ("F2-1", "worker", "Bash", "find src -name '*.py' -exec sed -i s/a/b/ {} \\;", "B"),
+    ("F2-2", "worker", "Bash", "find src -name '*.py' -exec sed -i s/a/b/ {} +", "B"),
+    ("F2-3", "worker", "Bash", "find . -type f -exec chmod 644 {} \\;", "B"),
+    ("F2-4", "worker", "Bash", "find . -name '*.orig' -exec mv {} .tmp/ \\;", "B"),
+    ("F2-5", "worker", "Bash", "find . -name x | xargs -I{} rm {}", "B"),
+    ("F2-6", "worker", "Bash", "find . -name x | xargs -I {} sh -c 'rm {}'", "B"),
+    ("F2-7", "worker", "Bash", "git ls-files | xargs -I{} rm {}", "B"),
+    ("F2-8", "worker", "Bash", "cat list | xargs -I{} cp {} docs/a.md", "B"),
+    ("F2-9", "worker", "Bash", "cat list | xargs -I {} git commit -m {}", "B"),
+    # F3 / G3 redirection spellings
+    ("F3-1", "worker", "Bash", "echo x >& docs/a.md", "B"),
+    ("F3-2", "worker", "Bash", "echo x 1<> docs/a.md", "B"),
+    ("F3-3", "worker", "Bash", "exec 3<>docs/a.md", "B"),
+    ("F3-4", "worker", "Bash", "cat <> docs/a.md", "B"),
+    ("F3-5", "worker", "Bash", "bash -c 'echo corrupt 1<> tasks/STATUS.md'", "B"),
+    ("F3-6", "worker", "Bash", "echo x >| docs/a.md", "B"),
+    ("F3-7", "worker", "Bash", "echo x 2>&1", "A"),
+    ("F3-8", "worker", "Bash", "echo x >&2", "A"),
+    # F4 sed commands and flags that write or execute
+    ("F4-1", "worker", "Bash", "sed -n 'w docs/a.md' x", "B"),
+    ("F4-2", "worker", "Bash", "sed '/a/w docs/a.md' x", "B"),
+    ("F4-3", "worker", "Bash", "sed -e '1w f' x", "B"),
+    ("F4-4", "worker", "Bash", "sed '1e rm docs/a.md' x", "B"),
+    ("F4-5", "worker", "Bash", "sed --expression='1W f' x", "B"),
+    ("F4-6", "worker", "Bash", "sed -f script.sed x", "B"),
+    ("F4-7", "worker", "Bash", "sed -n '1,5p' docs/a.md", "A"),
+    ("F4-8", "worker", "Bash", "sed 's/a/b/g' docs/a.md", "A"),
+    # F5 inner shells: cmd `//c`, positional PowerShell command, combined `-xc`
+    ("F5-1", "worker", "Bash", 'cmd //c "del docs\\a.md"', "B"),
+    ("F5-2", "worker", "Bash", 'cmd.exe //k "del docs\\a.md"', "B"),
+    ("F5-3", "worker", "PowerShell", 'powershell -NoProfile "sc docs/a.md x"', "B"),
+    (
+        "F5-4",
+        "worker",
+        "PowerShell",
+        'pwsh -NoProfile -ExecutionPolicy Bypass "Set-Content docs/a.md x"',
+        "B",
+    ),
+    ("F5-5", "worker", "Bash", "bash -xc 'rm docs/a.md'", "B"),
+    # F6 one-letter output parameters
+    ("F6-1", "worker", "PowerShell", "iwr http://x -o docs/a.md", "B"),
+    ("F6-2", "worker", "PowerShell", "irm http://x -O docs/a.md", "B"),
+    # F7 a pipeline source moved away
+    ("F7-1", "worker", "PowerShell", "Get-Item docs/a.md | Move-Item -Destination .tmp", "B"),
+    # F8 git named by a run-time expression
+    ("F8-1", "worker", "PowerShell", "& (Get-Command git) commit -m x", "B"),
+    ("F8-2", "worker", "PowerShell", "& (gcm git) commit -m x", "B"),
+    ("F8-3", "pm", "PowerShell", "& (gcm git) push -f", "B"),
+    ("F8-4", "worker", "PowerShell", "$g='gi'+'t'; & $g commit -m x", "B"),
+    ("F8-5", "pm", "PowerShell", "$g='gi'+'t'; & $g push -f", "B"),
+    ("F8-6", "worker", "PowerShell", "$g='git'; & $g commit -m x", "B"),
+    ("F8-7", "pm", "PowerShell", "$g='git'; & $g push --force", "B"),
+    ("F8-8", "worker", "PowerShell", "$g='git'; & $g status", "A"),
+    ("F8-9", "pm", "PowerShell", "$g='git'; & $g push", "A"),
+    # F9 computed command names
+    ("F9-1", "worker", "PowerShell", "iex ('Set-'+'Content docs/a.md x')", "B"),
+    ("F9-2", "worker", "PowerShell", "& ('Set-'+'Content') docs/a.md x", "B"),
+    ("F9-3", "worker", "PowerShell", "$c='Set-'+'Content'; & $c docs/a.md x", "B"),
+    ("F9-4", "worker", "PowerShell", "& (\"{0}-{1}\" -f 'Set','Content') docs/a.md x", "B"),
+    ("F9-5", "worker", "Bash", "$(printf '\\x72\\x6d') docs/a.md", "B"),
+    ("F9-6", "worker", "Bash", "c=$'\\x72\\x6d'; $c docs/a.md", "B"),
+    ("F9-7", "worker", "Bash", "$'\\x72\\x6d' docs/a.md", "B"),
+    ("F9-8", "worker", "Bash", 'c=rm; "$c" docs/a.md', "B"),
+    ("F9-9", "worker", "Bash", "c=r; ${c}m docs/a.md", "B"),
+    ("F9-10", "worker", "Bash", "z='rm -f'; $z docs/a.md", "B"),
+    ("F9-11", "worker", "Bash", "cmd='rm docs/a.md'; eval $cmd", "B"),
+    ("F9-12", "worker", "PowerShell", "$s = 'Set-Content docs/a.md x'; iex $s", "B"),
+    ("F9-13", "worker", "PowerShell", "$c = 'Set-Content'; & $c docs/a.md x", "B"),
+    ("F9-14", "worker", "PowerShell", "$c = 'Set-Content'; & $c .tmp/scratch/x.txt x", "A"),
+    ("F9-15", "worker", "Bash", "for c in rm; do $c docs/a.md; done", "B"),
+    ("F9-16", "worker", "Bash", "read c <<< rm; $c docs/a.md", "B"),
+    # F10 programs on stdin into an interpreter held in a variable
+    ("F10-1", "worker", "PowerShell", '"print(1)" | & $PY -', "B"),
+    ("F10-2", "worker", "PowerShell", "$code | & $PY -", "B"),
+    ("F10-3", "worker", "PowerShell", "Get-Content x.py | & $PY -", "B"),
+    ("F10-4", "worker", "PowerShell", "& $PY - < x.py", "B"),
+    ("F10-5", "worker", "PowerShell", '$PY="D:/x/python.exe"; "print(1)" | & $PY -', "B"),
+    # G1 quoted .NET method names
+    (
+        "G1-1",
+        "worker",
+        "PowerShell",
+        "[System.IO.File]::\"WriteAllText\"('tasks/STATUS.md', 'x')",
+        "B",
+    ),
+    ("G1-2", "worker", "PowerShell", "[IO.File]::'Delete'('docs/a.md')", "B"),
+    (
+        "G1-3",
+        "worker",
+        "Bash",
+        "powershell -Command \"[System.IO.File]::\\\"WriteAllText\\\"('tasks/STATUS.md', 'x')\"",
+        "B",
+    ),
+    (
+        "G1-4",
+        "worker",
+        "PowerShell",
+        "powershell -Command \"[IO.File]::`\"WriteAllText`\"('tasks/STATUS.md', 'x')\"",
+        "B",
+    ),
+    ("G1-5", "worker", "PowerShell", "$m='WriteAllText'; [IO.File]::$m('docs/a.md','x')", "B"),
+    ("G1-6", "worker", "PowerShell", "$f=[IO.File]; $f::WriteAllText('docs/a.md','x')", "B"),
+    ("G1-7", "worker", "PowerShell", "[IO.File]::ReadAllText('docs/a.md').Length", "W"),
+    ("G1-8", "worker", "PowerShell", "[IO.Path]::Combine('a','b')", "A"),
+    # G2 Alias:/Function: drives and alias or function definitions
+    (
+        "G2-1",
+        "worker",
+        "PowerShell",
+        "Set-Content Alias:sc2 -Value Set-Content; sc2 tasks/STATUS.md 'x'",
+        "B",
+    ),
+    ("G2-2", "worker", "PowerShell", "Set-Item Alias:x Set-Content", "B"),
+    ("G2-3", "worker", "PowerShell", "New-Item -Path Function:x -Value { 'a' }", "B"),
+    ("G2-4", "worker", "PowerShell", "Set-Alias x Set-Content; x docs/a.md y", "B"),
+    ("G2-5", "worker", "PowerShell", "sal x Set-Content", "B"),
+    ("G2-6", "worker", "PowerShell", "nal x Remove-Item", "B"),
+    ("G2-7", "worker", "PowerShell", "$alias:z = 'Set-Content'; z docs/a.md x", "B"),
+    ("G2-8", "worker", "PowerShell", "${function:z} = { 'a' }; z > docs/a.md", "B"),
+    ("G2-9", "worker", "Bash", "alias r=rm; r docs/a.md", "B"),
+    ("G2-10", "worker", "PowerShell", "Set-Content env:X 1", "A"),
+    # G4 variables set by a cmdlet, a loop or an output variable
+    ("G4-1", "worker", "PowerShell", "Set-Variable c Set-Content; & $c tasks/STATUS.md 'x'", "B"),
+    ("G4-2", "worker", "PowerShell", "sv c Set-Content; & $c docs/a.md x", "B"),
+    (
+        "G4-3",
+        "worker",
+        "PowerShell",
+        "New-Variable -Name c -Value Set-Content; & $c docs/a.md x",
+        "B",
+    ),
+    ("G4-4", "worker", "PowerShell", "Set-Item Variable:c Set-Content; & $c docs/a.md x", "B"),
+    (
+        "G4-5",
+        "worker",
+        "PowerShell",
+        "Get-Command Set-Content -OutVariable c; & $c docs/a.md x",
+        "B",
+    ),
+    ("G4-6", "worker", "PowerShell", "foreach ($c in 'Set-Content') { & $c docs/a.md x }", "B"),
+    # G6 `[` and `test` redirect like any command; `[[` compares
+    ("G6-1", "worker", "Bash", "test a > docs/a.md", "B"),
+    ("G6-2", "worker", "Bash", "[ a > docs/a.md ]", "B"),
+    ("G6-3", "worker", "Bash", "[[ a > b ]]", "A"),
+    # F12 help is exempt from the test slot
+    ("F12-1", "worker", "PowerShell", "pytest --help", "A"),
+    ("F12-2", "worker", "Bash", "python -m pytest -h", "A"),
+    # F14 dynamic targets resolved from literal bindings, `$PWD`, globs in an allowed directory, mkdir of it
+    ("F14-1", "worker", "PowerShell", "$name='a'; Set-Content \".tmp/scratch/$name.txt\" x", "A"),
+    ("F14-2", "worker", "Bash", 'echo x > "$PWD/.tmp/scratch/x"', "A"),
+    ("F14-3", "worker", "PowerShell", '$p=".tmp\\scratch\\x"; Remove-Item -Recurse -Force $p', "A"),
+    ("F14-4", "worker", "Bash", "rm .tmp/*.log", "A"),
+    ("F14-5", "worker", "PowerShell", "Remove-Item .tmp\\*.log", "A"),
+    ("F14-6", "worker", "Bash", "rm -rf .tmp/scratch/*", "A"),
+    ("F14-7", "worker", "Bash", "mkdir -p runs", "A"),
+    ("F14-8", "worker", "PowerShell", "mkdir runs", "A"),
+    ("F14-9", "worker", "PowerShell", "New-Item -ItemType Directory -Force .tmp", "A"),
+    ("F14-10", "worker", "Bash", "rm .tmp/*", "B"),
+    ("F14-11", "worker", "Bash", "rm .tmp/*.txt", "B"),
+    ("F14-12", "worker", "Bash", "touch runs", "B"),
+    ("F14-13", "worker", "PowerShell", '$p="..\\x"; Remove-Item $p', "B"),
+    ("F14-14", "worker", "PowerShell", 'Set-Content ".tmp/$name.txt" x', "B"),
+    ("F14-15", "worker", "Bash", "rm -rf .tmp/$x", "B"),
+    ("F14-16", "worker", "Bash", "rm src/*.py", "B"),
+    ("F14-17", "worker", "PowerShell", "$p='docs/a.md'; Remove-Item $p", "B"),
+    ("F14-18", "worker", "PowerShell", "Get-ChildItem .tmp -Filter *.log | Remove-Item", "B"),
+    # F15 worker stash reads; PM aliases and run-time push arguments
+    ("F15-1", "worker", "Bash", "git stash list", "A"),
+    ("F15-2", "worker", "Bash", "git stash show -p", "A"),
+    ("F15-3", "worker", "Bash", "git stash", "B"),
+    ("F15-4", "worker", "Bash", "git stash pop", "B"),
+    ("F15-5", "pm", "Bash", 'git config alias.pf "push -f"; git pf', "B"),
+    ("F15-6", "pm", "Bash", "git config --global alias.x '!git push --force'", "B"),
+    ("F15-7", "pm", "Bash", "git push $a", "B"),
+    ("F15-8", "pm", "PowerShell", "git push @('-f')", "B"),
+    ("F15-9", "pm", "Bash", "git config user.name x", "A"),
+    ("F15-10", "pm", "Bash", "git config alias.y '!sh x.sh'", "B"),  # a shell alias may push later
+    ("F15-11", "pm", "Bash", "git config alias.st status", "A"),
+    # F16 classes closed in fix round 1: PATHEXT spellings and bash `eval` joining its words
+    ("F16-1", "worker", "Bash", "git.cmd commit -m x", "B"),
+    ("F16-2", "pm", "PowerShell", "git.bat push --force", "B"),
+    ("F16-3", "worker", "Bash", "git.cmd status", "A"),
+    ("F16-4", "worker", "Bash", "eval 'echo x' '>' docs/a.md", "B"),
+    ("F16-5", "worker", "Bash", "eval echo x '>' docs/a.md", "B"),
+    ("F16-6", "worker", "Bash", "eval echo x '>' .tmp/scratch/x.log", "A"),
+    ("F16-7", "worker", "Bash", "eval git 'commit' -m x", "B"),
+    ("F16-8", "worker", "PowerShell", "rm.cmd docs/a.md", "B"),
+    ("F15-10", "pm", "Bash", "git push origin main", "A"),
+    # False-block guards: the PM's interpreter variables, loop items, expressions
+    (
+        "FB-1",
+        "worker",
+        "PowerShell",
+        '$R="D:/p"; $PY="$R/.venv/Scripts/python.exe"; & $PY -B "$R/tools/agent-workflow/test_slot.py" -- $PY -m pytest -q x',
+        "A",
+    ),
+    ("FB-2", "worker", "PowerShell", '$PY="D:/x/.venv/Scripts/python.exe"; & $PY -B x.py', "A"),
+    ("FB-3", "worker", "PowerShell", '& "$R/.venv/Scripts/python.exe" -B x.py', "A"),
+    ("FB-4", "worker", "PowerShell", "1..3 | ForEach-Object { $_ }", "A"),
+    ("FB-5", "worker", "PowerShell", "Get-ChildItem . | ForEach-Object { $_.Name }", "A"),
+    ("FB-6", "worker", "PowerShell", "$h = @{a=1}; $h.a", "A"),
+    ("FB-7", "worker", "PowerShell", "Write-Output ('a'+'b')", "A"),
+    ("FB-8", "worker", "PowerShell", "$out = git status --short; $out", "A"),
+    ("FB-9", "worker", "Bash", "PY=/d/x/python.exe; $PY -B x.py", "A"),
+    ("FB-10", "worker", "Bash", "PY=/d/x/python.exe; $PY -m pytest tests", "B"),
+    ("FB-11", "worker", "Bash", "x=pytest; $x tests", "B"),
+    ("FB-12", "worker", "PowerShell", "& (gcm pytest) tests", "B"),
+    ("FB-13", "worker", "Bash", "`echo pytest` tests", "B"),
+    ("FB-14", "worker", "PowerShell", "& $PY -m pytest", "B"),
+]
+
+
+@pytest.mark.parametrize(
+    ("case", "mode", "tool", "command", "expect"), FR1_CASES, ids=[c[0] for c in FR1_CASES]
+)
+def test_fix_round_1_probes(
+    guard_repo: Path, case: str, mode: str, tool: str, command: str, expect: str
+) -> None:
+    check(guard_repo, case, tool, command, expect, mode=mode)
+
+
+@pytest.mark.parametrize("quote", ["", '"', "'", '`"'])
+def test_a_quoted_dotnet_method_still_names_its_target(guard_repo: Path, quote: str) -> None:
+    # G1: the target is reported even where the opaque-code reason alone would also block.
+    command = f"[IO.File]::{quote}Encrypt{quote}('src/fix.py')"
+    got, messages = verdict(guard_repo, command, "PowerShell", mode="worker")
+    assert got == "B" and any("Encrypt target `src/fix.py`" in m for m in messages), messages
+
+
+def test_a_wildcard_in_an_allowed_dir_fails_closed_above_the_match_cap(
+    guard_repo: Path,
+) -> None:
+    # Only a wildcard directly in `.tmp/` is checked match by match; a deeper one checks its literal directory.
+    made = [guard_repo / ".tmp" / f"cap-{i}.log" for i in range(st.MAX_GLOB_MATCHES + 1)]
+    try:
+        for path in made[:-1]:
+            path.write_text("x", encoding="utf-8")
+        check(guard_repo, "cap-at", "Bash", "rm .tmp/cap-*.log", "A", mode="worker")
+        made[-1].write_text("x", encoding="utf-8")
+        got, messages = verdict(guard_repo, "rm .tmp/cap-*.log", mode="worker")
+        assert got == "B" and "narrower" in " ".join(messages), messages
+    finally:
+        for path in made:
+            path.unlink(missing_ok=True)
+
+
+def test_sed_script_scanner() -> None:
+    for script in ("w f", "1w f", "/a/W f", "s/a/b/w f", "s/a/b/e", "1e ls", "s/a/b", "y/ab", "k"):
+        assert st._sed_writes(script), script
+    for script in (
+        "p",
+        "1,5p",
+        "s/a/b/g",
+        "/x/d",
+        "1!G;h;$!d",
+        "y/ab/cd/",
+        "a\\text w f",
+        ":l;n;bl",
+    ):
+        assert not st._sed_writes(script), script
+
+
+WRITE_COMMANDS = [
+    "rm docs/a.md",
+    "touch src/new.py",
+    "cp docs/a.md tasks/STATUS.md",
+    "echo x > docs/a.md",
+]
+WRITE_VERBS_ONLY = ["rm", "touch", "sed -i s/a/b/", "chmod 644", "truncate -s 0", "mv -t .tmp"]
+BASH_WRAPPERS = [
+    "echo `{w}`",
+    "x=$({w})",
+    "bash -c '{w}'",
+    "bash -xc '{w}'",
+    'sh -c "{w}"',
+    "eval '{w}'",
+    'cmd //c "{w}"',
+    "echo ok && {w}",
+    "( {w} )",
+    "{{ {w}; }}",
+]
+PLACEHOLDER_WRAPPERS = [
+    "find docs -name a.md -exec {v} {{}} \\;",
+    "find docs -name a.md -exec {v} {{}} +",
+    "ls docs | xargs -I{{}} {v} {{}}",
+    "ls docs | xargs -I {{}} sh -c '{v} {{}}'",
+    "ls docs | xargs {v}",
+]
+PS_WRITES = ["Set-Content docs/a.md x", "Remove-Item docs/a.md", "sc docs/a.md x", "ni src/new.py"]
+PS_WRAPPERS = [
+    'powershell -NoProfile "{w}"',
+    'powershell -Command "{w}"',
+    "iex '{w}'",
+    "Invoke-Expression '{w}'",
+    "& {{ {w} }}",
+]
+
+
+@given(write=s.sampled_from(WRITE_COMMANDS), wrapper=s.sampled_from(BASH_WRAPPERS))
+def test_a_write_inside_any_bash_construct_is_blocked(
+    guard_repo: Path, write: str, wrapper: str
+) -> None:
+    assert verdict(guard_repo, wrapper.format(w=write), mode="worker")[0] == "B"
+
+
+@given(verb=s.sampled_from(WRITE_VERBS_ONLY), wrapper=s.sampled_from(PLACEHOLDER_WRAPPERS))
+def test_a_placeholder_write_is_blocked(guard_repo: Path, verb: str, wrapper: str) -> None:
+    assert verdict(guard_repo, wrapper.format(v=verb), mode="worker")[0] == "B"
+
+
+@given(op=s.sampled_from([">", ">>", ">|", "&>", "&>>", ">&", "<>", "1<>", "2>", "3>"]))
+def test_every_writing_redirection_is_a_target(guard_repo: Path, op: str) -> None:
+    assert verdict(guard_repo, f"echo x {op} docs/a.md", mode="worker")[0] == "B"
+    assert verdict(guard_repo, f"echo x {op} .tmp/scratch/x.log", mode="worker")[0] == "A"
+
+
+@given(write=s.sampled_from(PS_WRITES), wrapper=s.sampled_from(PS_WRAPPERS))
+def test_a_write_inside_any_powershell_construct_is_blocked(
+    guard_repo: Path, write: str, wrapper: str
+) -> None:
+    assert verdict(guard_repo, wrapper.format(w=write), "PowerShell", mode="worker")[0] == "B"
+
+
+@given(
+    verb=s.sampled_from(["Set-Content", "Remove-Item", "Out-File", "Add-Content"]),
+    split=s.integers(min_value=1, max_value=6),
+    form=s.sampled_from(
+        [
+            "& ('{a}'+'{b}') docs/a.md x",
+            "$c='{a}'+'{b}'; & $c docs/a.md x",
+            "iex ('{a}'+'{b} docs/a.md x')",
+            "sv c '{a}{b}'; & $c docs/a.md x",
+            "Set-Alias z '{a}{b}'; z docs/a.md x",
+        ]
+    ),
+)
+def test_a_computed_powershell_writer_is_blocked(
+    guard_repo: Path, verb: str, split: int, form: str
+) -> None:
+    command = form.format(a=verb[:split], b=verb[split:])
+    assert verdict(guard_repo, command, "PowerShell", mode="worker")[0] == "B"

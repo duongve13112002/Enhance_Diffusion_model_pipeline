@@ -15,7 +15,11 @@
     "ordinary_exit_pattern": "^Exit code -?\\d+",
     "reset_dir": ".tmp/pm-state/tool-health",
     "dependent_tools": {"Monitor": "Bash"},
-    "probe_command": ["bash", "-c", "echo ok"],
+    "probe_shell": {
+      "windows": {"env": "CLAUDE_CODE_GIT_BASH_PATH", "paths": ["C:/Program Files/Git/bin/bash.exe"]},
+      "posix": {"env": "SHELL", "paths": ["/bin/bash", "/usr/bin/bash"]}
+    },
+    "probe_args": ["-c", "echo ok"],
     "probe_expect": "ok",
     "probe_timeout_seconds": 15,
     "max_path_chars": 6000
@@ -31,7 +35,7 @@
       "ls-files", "ls-tree", "cat-file", "grep", "merge-base", "merge-tree", "name-rev", "for-each-ref",
       "show-ref", "cherry", "range-diff", "diff-tree", "diff-files", "diff-index", "check-ignore",
       "check-attr", "whatchanged", "show-branch", "version", "help", "config", "worktree", "branch",
-      "tag", "remote", "reflog"
+      "tag", "remote", "reflog", "stash"
     ],
     "merge_subcommands": ["merge", "add"],
     "allowed_config_keys": ["color.ui", "core.quotepath", "core.autocrlf", "core.safecrlf", "diff.noprefix", "log.showsignature", "i18n.logoutputencoding", "core.longpaths"],
@@ -50,7 +54,7 @@
   "pytest_slot": {
     "mode": "block",
     "launchers": ["test_slot.py", "int_delta_tests.ps1"],
-    "exempt_flags": ["--collect-only", "--co", "--version"]
+    "exempt_flags": ["--collect-only", "--co", "--version", "--help", "-h"]
   },
   "read_router": {
     "mode": "warn"

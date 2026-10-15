@@ -328,6 +328,119 @@ Progress checkpoint (2026-10-15, before tests):
   - Comparing a coarse Windows file mtime with `time.time()` can tie. Use strict comparisons that fail closed, and fixed clocks in tests.
 - **Research add:** R-11. The hooks doc lists PostToolUseFailure among the events whose `additionalContext` goes "next to the tool result" (WebFetch 2026-10-15). PreCompact is not a context-injection event.
 
+## Fix round 1 (reviews: `R3_GUARD_HOOKS_REVIEW.md` F1-F19, `R3_GUARD_HOOKS_REVIEW_GEMINI.md` G1-G6)
+
+**Restated fail-closed invariant (I-6, PM):** a construct the parser cannot fully resolve blocks with a reason when the command carries the matching trigger anywhere (write verb or `IO.` call for the write guard; `git` plus a write word or `push` for the git guard; `pytest`; an interpreter). Resolution happens first, so resolvable forms keep their exact analysis.
+- **Unresolvable constructs:**
+  - A computed command name: `$(...)`, backticks, `& (...)`, `. (...)`, `{}`, a brace word, `%x%` in cmd.
+  - `iex`, `eval` or `Start-Process` without a literal command.
+  - A variable head bound in the command by anything other than a literal assignment (`Set-Variable`, `sv`, `New-Variable`, `variable:`, `-OutVariable`, `for`/`foreach`/`read`, string building), and special variables (`$_`, `$args`, `$0`-`$9`, `$@`).
+  - Alias or function-drive definitions; static calls through a variable or expression; quoted or computed member names; reflection `.Invoke`.
+  - Script-block factories with non-literal text.
+- **Resolved:**
+  - A variable head bound only by literal assignments (`$c = 'Set-Content'`, `x=rm`) is re-analysed as each literal.
+  - An unbound environment variable (`& $PY` with `$PY` from the environment) stays as before.
+- **Plan:**
+  - Parser:
+    - Bash backticks (F1), `{}` and brace words (F2), `$'...'`.
+    - `>& f`, `<>` (F3/G3).
+    - `cmd //c` and positional `powershell "cmd"` (F5).
+  - Write-target fixes:
+    - sed `w` (F4) and `iwr -o` (F6).
+    - Piped `Move-Item -Destination` (F7).
+    - Quoted .NET members (G1); Alias:/Function: drives and alias heads (G2).
+  - `st.opaque()` plus the binding resolver (F8/F9/G4); stdin into `& $PY` (F10).
+  - Probe: resolved like the harness, warn-only (F11).
+  - P3 items: F12, F14 (prefix rule), F15, F16-F19, G5, G6. F13 becomes a residual.
+- **Status:** done, not committed (the PM commits; `R3_GUARD_HOOKS_REVIEW_GEMINI.md` goes in with this fix).
+  - Done: F11 (tool_health probe_shell/probe_args, warn-only, UTF-16 decode; guard_config schema; tests in test_tool_monitor + INVALID rows) and F12 (`--help`/`-h` in exempt_flags).
+  - Done: F17 (eol_check copymode, never a symlink, 2 tests); G5 (CI paths).
+  - Done in process_guard: backticks to `seg_subs` (F1), bash braces (F2), `>& f` (F3), `_inner_command` `//c`, positional powershell text, bash `-xc` clusters (F5), xargs value options in `_command_head` (`xargs -I {} cmd`).
+  - Probe tool: `.tmp/r3-guard-hooks/dbg.py <cases file> [--walk] [--mode pm|worker]` (tab-separated `Tool<TAB>command`).
+  - Findings from probing: the PS parser drops `&` (a separator), so a PS call is detected on the raw text; `& (Get-Command git) commit` parses as `Get-Command git` + `commit -m x`.
+  - Done (session 2): shell_targets `head_names`/`_bindings`/`_literal_value`/`_expand_target`/`opaque_constructs`/`BUILT_STRING`/`PS_OPAQUE_CODE`, `write_targets` (`">" in op`, `[[` only, resolved heads), DOTNET_STATIC quoted/escaped names + raw pre-check, glob-in-allowed-dir match check (`MAX_GLOB_MATCHES` 200), `mkdir` of an allowed dir; tool_guard opaque gating in write/git/inline/pytest, alias heads, `_config_alias`, PM run-time push args, worker `stash list/show`; config `stash`. Scratch probes `.tmp/r3-guard-hooks/probe.py cases2.txt cases4.txt`: 0 mismatches. test_tool_guard 294 passed before the FR1 additions; FR1 table + 5 properties + sed unit test added, not yet run.
+  - Done (session 3): ruff format applied by Edit; F16 sweep closed two more classes (bash `eval` joins its words and reparses them; `pg._head` drops any PATHEXT suffix, `git.cmd`, `taskkill.com`); glob-cap test; README (I-6 rules, F16 residual list, F18, probe warn-only, stash/config alias, `--help`). Scratch (`.tmp/r3-guard-hooks/`: probe/dbg/mutant scripts, case files, basetemps) and the earlier `.tmp/hypothesis`, `.tmp/pytest` test trees were removed link-safely; their cases live on as FR1 rows. Nothing is left running.
+  - Decisions: computed command names follow I-6 as written (block next to a trigger or a built string), not unconditionally: the stricter form broke the tracked acceptance row X-W47 (`$(git rev-parse --show-toplevel)/scripts/run.sh`), and a name read from a file is the same residual as a script run by path. A PowerShell head with a computed directory and a literal basename (`& "$R/.venv/Scripts/python.exe"`) resolves to the basename; in bash only a fully quoted word does (unquoted expansions split). G6: `[`/`test` redirections ARE redirections in bash (only `[[` compares), so `test` leaves the exemption instead of `[` joining it.
+  - Design for the rest:
+    - New `st.opaque_constructs(walked)` returns unresolved constructs: computed-head regexes without the verb test; `iex`/`eval`/Start-Process with no literal; a called `$var` head whose binding is non-literal, special or names a write verb; alias/function heads; `%x%` cmd heads; quoted/computed .NET members; reflection.
+    - Gating: check_write blocks when opaque and (WRITE_TRIGGER on the joined trigger text, which removes `'+'`, or the BUILT_STRING markers `-f`, `-join`, `[char]` ...). check_git blocks on opaque and mentions_git and dangerous, or BUILT_STRING. check_pytest blocks on opaque and PYTEST_TRIGGER.
+    - A PowerShell `$x` head counts as a call only after `&` or `.` (regex on the raw text) or after a wrapper.
+    - Bash `{`/`}` are separators only as standalone reserved words, so `{}` and `{a,b}` stay words.
+    - Backticks: `seg_subs`. `>& f`: the target is the next word unless it is digits or `-`. `<>`: a write.
+    - sed: a script scanner; `w`/`W`/`e`, unknown commands and `-f` fail closed.
+    - Inner shells: `//c`; positional powershell text; bash `-xc` clusters.
+    - F14 deviation (safe direction): a dynamic target is resolved only by substituting literal assignments and `$PWD`; unbound or loop variables stay blocked (a value may hold `..`).
+    - F15: `stash` becomes read-only (list/show only); PM `git config alias.* push|!` blocked; PM push args with `$`/`@(` blocked.
+
+### Findings closed (fix round 1)
+
+Tests are in `tools/agent-workflow/tests/`; `FR1` = `test_tool_guard.py::test_fix_round_1_probes` rows, one per reviewer probe plus siblings.
+
+| ID | Fix | Tests | Status |
+|---|---|---|---|
+| F1 P2 | Unquoted bash backticks are substitutions (`process_guard` `seg_subs`) | FR1 F1-*; property `test_a_write_inside_any_bash_construct_is_blocked` | closed |
+| F2 P2 | `{}`/brace words stay words; `find -exec`, `xargs -I {}` read as commands; xargs value options | FR1 F2-*; `test_a_placeholder_write_is_blocked` | closed |
+| F3 P2, G3 P0 | Any redirection whose operator holds `>` writes (`>|`, `&>`, `>&` file, `<>`, `n<>`) | FR1 F3-*; `test_every_writing_redirection_is_a_target` | closed |
+| F4 P2 | sed script scanner: `w`/`W`/`e`, unknown commands and `-f` fail closed | FR1 F4-*; `test_sed_script_scanner` | closed |
+| F5 P2 | `cmd //c`, positional `powershell "..."`, bash `-xc` clusters parsed as code | FR1 F5-*; bash-construct property | closed |
+| F6 P2 | `iwr`/`irm` `-o`/`-O` and prefixes are output parameters | FR1 F6-* | closed |
+| F7 P2 | A path-taking cmdlet fed by the pipeline (`Get-Item f \| Move-Item -Destination d`) blocks: the pipeline names the removed source | FR1 F7-1 | closed |
+| F8 P2 | `& (...)` heads are computed names (I-6, git guard) | FR1 F8-* | closed |
+| F9 P2 | Computed names, `iex` of built strings, `$'..'`, `${c}m`: `head_names` + `BUILT_STRING` + `opaque_constructs` | FR1 F9-*; `test_a_computed_powershell_writer_is_blocked` | closed |
+| F10 P2 | Stdin into `& $PY -` / `< f` is inline code | FR1 F10-* | closed |
+| F11 P1 | Probe runs `tool_broken.probe_shell` (env var, validated absolute paths per OS, never PATH), UTF-16 decoded; probe failure warns only | `test_tool_monitor.py` probe tests incl. `test_session_start_hook_with_the_real_event_shape`, `test_committed_probe_shell_is_the_harness_shell`; `test_guard_config.py` INVALID rows | closed |
+| F12 P3 | `--help`, `-h` in `pytest_slot.exempt_flags` | FR1 F12-* | closed |
+| F13 P3 | Kept fail-closed (residual below) | existing Cf rows | residual (PM) |
+| F14 P3 | Literal bindings and `$PWD` resolved; wildcard directly in an allowed dir checked per match (cap 200); `mkdir` of an allowed dir | FR1 F14-*; `test_a_wildcard_in_an_allowed_dir_fails_closed_above_the_match_cap` | closed (unbound vars, pipeline `Remove-Item` stay blocked) |
+| F15 P3 | `stash list/show` read-only; PM `git config alias.*` with `!` or push, run-time push args blocked | FR1 F15-* | closed |
+| F16 P3 | README residual list; closed: Set-Alias, `$f::`, dynamic pytest heads, `Process]::Start`, WScript COM, `eval` joined words, `git.cmd` | FR1 F16-*, G2-*, FB-*; `test_process_guard.py` PATHEXT rows | closed / documented |
+| F17 P3 | `eol_check --fix` keeps the mode, skips symlinks | `test_fix_keeps_the_file_mode`, `test_fix_never_follows_or_replaces_a_symlink` | closed |
+| F18 P3 | README: `eol_check` runs in CI; hook F checks after Write/Edit/shell | docs | closed |
+| F19 P3 | Wrapper-table properties (bash, placeholders, redirections, PowerShell, computed writers); real probe test | listed above | closed |
+| G1 P0 | Quoted/escaped .NET method names: `DOTNET_STATIC` pre-check on raw text; `::'`/`::"` opaque | FR1 G1-*; `test_a_quoted_dotnet_method_still_names_its_target` | closed |
+| G2 P0 | `Alias:`/`Function:` not sinks; alias/function definitions block in `check_write` and `check_git` | FR1 G2-* | closed |
+| G4 P0 | Variables set by `Set-Variable`/`sv`/`New-Variable`/`Variable:`/`-OutVariable`/loops are unresolved heads | FR1 G4-* | closed |
+| G5 P3 | `.gitattributes` in the CI paths | workflow file | closed |
+| G6 P3 | `test`/`[` redirect (only `[[` compares) | FR1 G6-* | closed |
+
+### Sibling sweep (decision 130)
+
+Scratch case files (`cases2`, `cases4`-`cases7`; 0 mismatches after the fixes) became FR1 rows. Per class, forms probed:
+- **Computed names:** `$(...)`, backticks, `$'\x72\x6d'`, `"$c"`, `${c}`, `${c}m`, `z='rm -f'; $z`, `eval $cmd`, `builtin`/`env`/`command`/`nohup`, `alias r=rm`, functions; PS `& (gcm x)`, `& ('a'+'b')`, `-join`, `-f`, `[char]`, `-replace`, `iex (...)`, `$alias:z=`, `[scriptblock]::Create`, `.Invoke`, `-ComObject`, `Process]::Start`, `Start-Process -ArgumentList`, `%X%` in cmd.
+- **Variables:** literal `=` (resolved), `Set-Variable`, `sv`, `New-Variable`, `Set-Item Variable:`, `-OutVariable`, `foreach ($c in ...)`, `[ref]`, compound ops (`+=`), `read`, special vars.
+- **Redirections:** `>`, `>>`, `>|`, `&>`, `&>>`, `>&`, `<>`, `1<>`, `2>`, `3>`, PS `*>`, `3>`.
+- **Inner shells:** `bash -c`/`-xc`/`-lic`, `sh -c`, `cmd /c`/`//c`/`//k`, `powershell -c`/positional/`-EncodedCommand`, `pwsh` with value options, `eval` (quoted, split, unquoted words).
+- **.NET:** plain, `"..."`, `'...'`, `` `"...`" ``, `\"...\"`, `$m` method, `$f::`, `[IO.Path]` (allowed), `ReadAllText` (warn).
+- **Program spellings:** `.exe`, `.com`, `.bat`, `.cmd`, upper case.
+- **False-block guards:** `& $PY` with a literal or environment value, `ForEach-Object { $_ }`, `$h=@{a=1}`, `Write-Output ('a'+'b')`, `[Math]::Max`, git log `--format='%H'`, `.tmp` cleanup with a literal `$W`, `$(git rev-parse --show-toplevel)/scripts/run.sh` (X-W47).
+
+### Checks (fix round 1, final bytes)
+
+- Tests through `test_slot.py` (`test_tool_guard`, `test_process_guard`, `test_process_guard_consumers`, `test_guard_settings`, `test_tool_monitor`, `test_guard_config`, `test_eol_check`): 1287 passed, 2 skipped.
+- `ruff check tools/agent-workflow`: "All checks passed!"; `ruff format --check tools/agent-workflow`: "43 files already formatted" (format diff applied by Edit).
+- mypy `--strict` on `shell_targets`, `tool_guard`, `process_guard`, `tool_health`, `guard_config`, `eol_check`: one error, the pre-existing `process_guard.py` `read_event` no-any-return (now line 1096).
+
+| Mutant (scratch copy, `test_tool_guard.py`, `-n 2`) | Result |
+|---|---|
+| M1 redirect `">" in op` → `startswith(">")` | killed |
+| M2 `_ps_called` gate removed | killed |
+| M3 bare-name binding `return None` → `continue` | killed |
+| M4 `_literal_value` `$(`/backtick reject removed | survived: equivalent (every such value is also refused downstream by the `$`/run-time check: probes `$p="$(Get-Location)/src/fix.py"`, `p='$(pwd)/src'` still block) |
+| M5 `DOTNET_STATIC` quoted-name escape removed | survived, killed by `test_a_quoted_dotnet_method_still_names_its_target` |
+| M6 glob cap check removed | killed (by the new cap test) |
+| M7 `stash pop` allowed | killed |
+| M8 `_config_alias` `!` check removed | survived, killed by FR1 F15-10 |
+| M9 `EXE_SUFFIX` `.exe` only | killed |
+| M10 bash `eval` join disabled | killed |
+
+### Residuals (fix round 1; README "Residuals")
+
+- F13: a `Cf` character next to a guarded trigger blocks (it can hide a verb); workaround `git commit -F`.
+- F16 open write classes: `awk`, `ruff format`/`--fix`, `black`, downloaders/exporters, metadata tools, `busybox`, `Add-Type` without a write token; interpreter code (`uv run`, `poetry run`, `python -c "$code"`); a renamed copy of git.
+- F14 deviation: unbound or environment variables in a target and piped `Remove-Item` stay blocked; `mv x.log runs/` blocks (the source `x.log` is outside the allowlist: correct).
+- `"..." | iex` of a literal blocks; bash `$PY` built from another variable blocks; `WRITE_TRIGGER` matches `md`, so a `.md` path is a write token.
+- Allowed by I-6 (no trigger): `eval "$cmd"`, `. $script`, `$s | iex` with environment values; a name read from a file (= script run by path).
+
 ## not_run
 
 | Item | Reason |
@@ -343,3 +456,6 @@ Progress checkpoint (2026-10-15, before tests):
 | Residual: IG-01/02/03 (nested quotes, `exec(chr(10))`, base64) | ALLOW by the P-13 rule; documented. |
 | 8.3 short names on a volume with 8.3 names enabled | No `GetLongPathNameW` call was added (deviation from the Step 0 plan). Paths go through `os.path.realpath`, and the allowlist is a fail-closed check. A short name that does not resolve to an allowlisted directory blocks, as in WG-08/WG-PTH-06. Not run on an 8.3-enabled volume. |
 | Residual: `cd dir && cmd rel` scoping (X-W17) | Fails closed (blocks); use absolute targets. |
+| F17 tests `test_fix_keeps_the_file_mode`, `test_fix_never_follows_or_replaces_a_symlink` | Skipped on this Windows host (POSIX modes; symlink creation needs a privilege, WinError 1314). They run in the Ubuntu CI job. |
+| Fix round 1: full `tools/agent-workflow/tests` suite | Only the changed test files ran (PM instruction); Ubuntu CI is the canonical full run. |
+| Fix round 1: live SessionStart under Claude Code | The real event shape and the committed config ran in `test_session_start_hook_with_the_real_event_shape`; the live harness event did not. |

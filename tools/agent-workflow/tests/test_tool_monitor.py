@@ -214,50 +214,116 @@ def test_normalise_collapses_numbers_and_hex() -> None:
     assert th.normalise("a" * 1000) == "a" * 300
 
 
-def test_session_start_probe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    ok = with_cfg(tool_broken={"probe_command": [sys.executable, "-I", "-c", "print('ok')"]})
+TEST_SHELL_ENV = "R3_GUARD_TEST_SHELL"  # test-only: keeps the developer's or CI's real variable out of these cases
+
+
+def probe_cfg(shell: str | Path, args: list[str], **extra: Any) -> dict[str, Any]:
+    """The config with this platform's probe shell set to `shell` (a test double where it is the Python
+    interpreter); the other platform keeps the committed value."""
+    spec = {"env": TEST_SHELL_ENV, "paths": [Path(shell).as_posix()]}
+    shells = {**CFG["tool_broken"]["probe_shell"], th.platform_key(): spec}
+    return with_cfg(tool_broken={"probe_shell": shells, "probe_args": args, **extra})
+
+
+PY_OK = ["-I", "-c", "print('ok')"]
+
+
+@pytest.fixture
+def no_test_shell_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(TEST_SHELL_ENV, raising=False)
     monkeypatch.setenv("PATH", os.environ.get("PATH", "")[:100])
+
+
+@pytest.mark.usefixtures("no_test_shell_env")
+def test_session_start_probe_only_warns(tmp_path: Path) -> None:
+    ok = probe_cfg(sys.executable, PY_OK)
     assert th.session_start({"session_id": "s1"}, ok, tmp_path) is None
-    assert pre(tmp_path) == "A"
-    bad = with_cfg(
-        tool_broken={"probe_command": [sys.executable, "-I", "-c", "raise SystemExit(3)"]}
-    )
+    bad = probe_cfg(sys.executable, ["-I", "-c", "raise SystemExit(3)"])
     note = th.session_start({"session_id": "s1"}, bad, tmp_path)
-    assert note and "[tool-broken] Bash" in note and "exited 3" in note
-    assert pre(tmp_path) == "B"
-    other = with_cfg(
-        tool_broken={
-            "probe_command": [sys.executable, "-I", "-c", "print('ok')"],
-            "probe_expect": "ready",
-        }
-    )
-    assert "[tool-broken] Bash" in (th.session_start({"session_id": "s3"}, other, tmp_path) or "")
+    assert note and "[tool-health] Bash probe failed" in note and "exited 3" in note
+    assert "[tool-broken]" not in note
+    # F11: a failed probe never flags; only the harness-error streak does.
+    assert pre(tmp_path) == "A"
+    assert not (tmp_path / CFG["tool_broken"]["reset_dir"]).exists()
+    other = probe_cfg(sys.executable, PY_OK, probe_expect="ready")
+    assert "probe failed" in (th.session_start({"session_id": "s3"}, other, tmp_path) or "")
+    off = probe_cfg(sys.executable, ["-I", "-c", "raise SystemExit(3)"], mode="off")
+    assert th.session_start({"session_id": "s4"}, off, tmp_path) is None
 
 
+@pytest.mark.usefixtures("no_test_shell_env")
 def test_session_start_probe_failures_are_reported(tmp_path: Path) -> None:
-    missing = with_cfg(tool_broken={"probe_command": [str(tmp_path / "no-such-shell")]})
-    assert "could not start" in (th.session_start({"session_id": "a"}, missing, tmp_path) or "")
-    slow = with_cfg(
-        tool_broken={
-            "probe_command": [sys.executable, "-I", "-c", "import time; time.sleep(5)"],
-            "probe_timeout_seconds": 1,
-        }
+    missing = probe_cfg(tmp_path / "no-such-shell", PY_OK)
+    assert "no configured shell exists" in (
+        th.session_start({"session_id": "a"}, missing, tmp_path) or ""
+    )
+    slow = probe_cfg(
+        sys.executable, ["-I", "-c", "import time; time.sleep(5)"], probe_timeout_seconds=1
     )
     assert "timed out" in (th.session_start({"session_id": "b"}, slow, tmp_path) or "")
-    warn = with_cfg(
-        tool_broken={"probe_command": [str(tmp_path / "no-such-shell")], "mode": "warn"}
+    # The WSL launcher writes UTF-16: decoded, not compared as mojibake.
+    utf16 = probe_cfg(
+        sys.executable,
+        ["-I", "-c", "import sys; sys.stdout.buffer.write('ok'.encode('utf-16-le'))"],
     )
-    assert "[tool-broken]" in (th.session_start({"session_id": "c"}, warn, tmp_path) or "")
-    assert pre(tmp_path, session="c") == "A"  # warn mode reports without flagging
+    assert th.session_start({"session_id": "c"}, utf16, tmp_path) is None
+    assert pre(tmp_path, session="a") == pre(tmp_path, session="b") == "A"
 
 
+def test_probe_shell_environment_variable_wins(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = probe_cfg(tmp_path / "no-such-shell", PY_OK)
+    monkeypatch.setenv(TEST_SHELL_ENV, sys.executable)
+    assert th.probe_shell(cfg) == (sys.executable, f"${TEST_SHELL_ENV}")
+    assert th.probe(cfg) is None
+    monkeypatch.setenv(TEST_SHELL_ENV, "bash")  # relative: refused, never looked up on PATH
+    shell, why = th.probe_shell(cfg)
+    assert shell is None and "names no file" in why
+    monkeypatch.setenv(TEST_SHELL_ENV, str(tmp_path / "gone.exe"))
+    assert th.probe_shell(cfg)[0] is None
+
+
+def test_committed_probe_shell_is_the_harness_shell() -> None:
+    """F11/F19: the committed config, the real shell, nothing faked. On Windows it is Git Bash, never the WSL
+    launcher in System32 that a bare `bash` resolves to."""
+    shell, how = th.probe_shell(CFG)
+    if shell is None:
+        pytest.skip(f"no harness shell on this machine: {how}")
+    assert "system32" not in shell.lower().replace("\\", "/")
+    assert th.probe(CFG) is None
+
+
+def test_session_start_hook_with_the_real_event_shape(tmp_path: Path) -> None:
+    """F11: the SessionStart JSON Claude Code sends, the committed config, the real probe; the output is empty or a
+    `[tool-health]` warning, never a flag."""
+    event = {
+        "session_id": f"probe-{os.getpid()}",
+        "transcript_path": str(tmp_path / "t.jsonl"),
+        "cwd": str(gc.ROOT),
+        "hook_event_name": "SessionStart",
+        "source": "startup",
+    }
+    proc = subprocess.run(
+        [sys.executable, "-B", "-I", str(HOOKS / "tool_health.py"), "session-start"],
+        input=json.dumps(event).encode(),
+        capture_output=True,
+        timeout=60,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    out = proc.stdout.decode().strip()
+    if out:
+        ctx = json.loads(out)["hookSpecificOutput"]
+        assert ctx["hookEventName"] == "SessionStart"
+        assert ctx["additionalContext"].startswith("[tool-health]")
+    directory = th.state_dir(CFG)
+    assert th.flagged(directory, event["session_id"], "Bash") is None
+
+
+@pytest.mark.usefixtures("no_test_shell_env")
 def test_session_start_reports_a_long_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    ok = with_cfg(
-        tool_broken={
-            "probe_command": [sys.executable, "-I", "-c", "print('ok')"],
-            "max_path_chars": 10,
-        }
-    )
+    ok = probe_cfg(sys.executable, PY_OK, max_path_chars=10)
     monkeypatch.setenv("PATH", os.pathsep.join(["x" * 20, os.environ.get("PATH", "")]))
     assert "[tool-health] PATH holds" in (th.session_start({}, ok, tmp_path) or "")
 

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import importlib.util
+import os
+import stat
 from pathlib import Path
 
 import pytest
@@ -72,6 +74,30 @@ def test_fix_rewrites_only_fixable_files_and_prints_them(
     assert (repo / "tasks" / "lonecr.md").read_bytes() == b"a\rb\n"
     assert (repo / "old" / "legacy.md").read_bytes() == b"a\r\nb\r\n"
     assert not list(repo.rglob("*.eolfix.*"))
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+def test_fix_keeps_the_file_mode(repo: Path) -> None:
+    """F17: a tracked executable stays executable (no mode change in `git diff`)."""
+    script = repo / "tasks" / "STATUS.md"
+    script.write_bytes(b"#!/bin/sh\r\necho\r\n")
+    script.chmod(0o755)
+    assert ec.fix(repo, ec.Finding("tasks/STATUS.md", "crlf", True))
+    assert stat.S_IMODE(script.stat().st_mode) == 0o755
+    assert script.read_bytes() == b"#!/bin/sh\necho\n"
+
+
+def test_fix_never_follows_or_replaces_a_symlink(repo: Path) -> None:
+    """F17: the link and the file it names stay as they are."""
+    outside = repo.parent / "outside.md"
+    outside.write_bytes(b"a\r\n")
+    link = repo / "tasks" / "link.md"
+    try:
+        link.symlink_to(outside)
+    except OSError as exc:
+        pytest.skip(f"cannot create a symlink here: {exc}")
+    assert ec.fix(repo, ec.Finding("tasks/link.md", "crlf", True)) is False
+    assert link.is_symlink() and outside.read_bytes() == b"a\r\n"
 
 
 def test_without_fix_nothing_changes(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:

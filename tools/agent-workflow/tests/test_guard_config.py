@@ -77,8 +77,19 @@ INVALID = [
     (("tool_broken", "reset_dir"), ".tmp//state"),
     (("tool_broken", "dependent_tools"), {"Monitor": "../Bash"}),
     (("tool_broken", "dependent_tools"), []),
-    (("tool_broken", "probe_command"), "bash -c 'echo ok'"),
-    (("tool_broken", "probe_command"), []),
+    (("tool_broken", "probe_args"), "-c 'echo ok'"),
+    (("tool_broken", "probe_args"), []),
+    (("tool_broken", "probe_shell"), "bash"),
+    (("tool_broken", "probe_shell", "windows", "env"), "GIT BASH"),
+    (("tool_broken", "probe_shell", "windows", "env"), ""),
+    # A PATH lookup finds WSL's launcher (F11).
+    (("tool_broken", "probe_shell", "windows", "paths"), ["bash"]),
+    (("tool_broken", "probe_shell", "windows", "paths"), ["C:\\Program Files\\Git\\bin\\bash.exe"]),
+    (("tool_broken", "probe_shell", "windows", "paths"), ["/bin/bash"]),
+    (("tool_broken", "probe_shell", "windows", "paths"), []),
+    (("tool_broken", "probe_shell", "posix", "paths"), ["bin/bash"]),
+    (("tool_broken", "probe_shell", "posix", "paths"), ["/usr/../tmp/bash"]),
+    (("tool_broken", "probe_shell", "posix", "env"), 7),
     (("tool_broken", "probe_expect"), ""),
     (("tool_broken", "probe_timeout_seconds"), 1.5),
     (("tool_broken", "max_path_chars"), None),
@@ -129,7 +140,12 @@ def test_non_default_values_are_accepted() -> None:
     data["tool_broken"]["streak_length"] = 5
     data["eol"]["mode"] = "off"
     data["worker_progress"]["heading"] = "## Progress (auto)"
+    data["tool_broken"]["probe_shell"]["windows"] = {
+        "env": "MY_BASH",
+        "paths": ["D:/PortableGit/bin/bash.exe", "C:/Program Files/Git/bin/bash.exe"],
+    }
     cfg = gc.validate(data)
+    assert cfg["tool_broken"]["probe_shell"]["windows"]["paths"][0] == "D:/PortableGit/bin/bash.exe"
     assert cfg["write_guard"]["allowed_dirs"] == ["runs", ".tmp/agents"]
     assert cfg["tool_broken"]["streak_length"] == 5
 

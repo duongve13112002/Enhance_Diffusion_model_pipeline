@@ -157,31 +157,65 @@ def message(tool: str, entry: dict[str, Any], directory: Path, root: Path = gc.R
     )
 
 
+def platform_key() -> str:
+    return "windows" if os.name == "nt" else "posix"
+
+
+def probe_shell(cfg: dict[str, Any]) -> tuple[str | None, str]:
+    """The shell the harness's Bash tool runs: the platform's configured environment variable when set (on Windows
+    Claude Code reads `CLAUDE_CODE_GIT_BASH_PATH`), else the first configured path that exists. Never a PATH lookup:
+    on Windows `CreateProcess` finds the WSL launcher in System32 before Git Bash. Returns (path, how) or (None, why)."""
+    spec = cfg["tool_broken"]["probe_shell"][platform_key()]
+    named = os.environ.get(spec["env"], "")
+    if named:
+        if os.path.isabs(named) and os.path.isfile(named):
+            return named, f"${spec['env']}"
+        return None, f"${spec['env']} names no file: {named[:160]!r}"
+    for candidate in spec["paths"]:
+        if os.path.isfile(candidate):
+            return candidate, "configured path"
+    return None, f"no configured shell exists ({', '.join(spec['paths'])}); set ${spec['env']}"
+
+
+def _decode(data: bytes) -> str:
+    # The WSL launcher and some Windows tools write UTF-16; a NUL byte in short output is its marker.
+    if b"\x00" in data:
+        return data.decode("utf-16-le", "replace").replace("\x00", "")
+    return data.decode("utf-8", "replace")
+
+
 def probe(cfg: dict[str, Any]) -> str | None:
-    """Run the configured Bash probe; return a problem description, or None when it answered as expected."""
+    """Run the probe with the harness's shell; return a problem description, or None when it answered as expected."""
     tb = cfg["tool_broken"]
+    shell, how = probe_shell(cfg)
+    if shell is None:
+        return how
     try:
         proc = subprocess.run(
-            tb["probe_command"],
+            [shell, *tb["probe_args"]],
             capture_output=True,
             timeout=tb["probe_timeout_seconds"],
             check=False,
             stdin=subprocess.DEVNULL,
         )
     except subprocess.TimeoutExpired:
-        return f"probe timed out after {tb['probe_timeout_seconds']} s"
+        return f"probe of {shell} timed out after {tb['probe_timeout_seconds']} s"
     except OSError as exc:
-        return f"probe could not start: {exc.strerror or exc}"
-    out = proc.stdout.decode("utf-8", "replace").strip()
+        return f"probe could not start {shell}: {exc.strerror or exc}"
+    out = _decode(proc.stdout).strip()
     if proc.returncode != 0 or out != tb["probe_expect"]:
-        err = proc.stderr.decode("utf-8", "replace").strip().splitlines()
-        return f"probe exited {proc.returncode} with output {out[:80]!r} {err[0][:160] if err else ''}".strip()
+        err = _decode(proc.stderr).strip().splitlines()
+        detail = err[0][:160] if err else ""
+        return f"probe of {shell} ({how}) exited {proc.returncode} with output {out[:80]!r} {detail}".strip()
     return None
 
 
 def session_start(event: dict[str, Any], cfg: dict[str, Any], root: Path = gc.ROOT) -> str | None:
-    """SessionStart: probe Bash, check PATH length; flag Bash for the session on a failed probe."""
+    """SessionStart: probe the harness's shell and check PATH length. Both only warn: a probe cannot reproduce the
+    harness exactly, so only the real harness-error streak (tool_monitor) flags and blocks a tool."""
     tb = cfg["tool_broken"]
+    if tb["mode"] == "off":
+        return None
     notes: list[str] = []
     path_chars = len(os.environ.get("PATH", ""))
     if path_chars > tb["max_path_chars"]:
@@ -190,13 +224,11 @@ def session_start(event: dict[str, Any], cfg: dict[str, Any], root: Path = gc.RO
             "spawn with ENAMETOOLONG. Shorten PATH before relying on Bash."
         )
     problem = probe(cfg)
-    if problem and tb["mode"] != "off":
-        directory = state_dir(cfg, root)
-        signature = f"session-start probe: {problem}"
-        session = event.get("session_id") if isinstance(event.get("session_id"), str) else None
-        if tb["mode"] == "block":
-            flag(directory, session, "Bash", signature)
-        notes.append(message("Bash", {"sig": signature}, directory, root))
+    if problem:
+        notes.append(
+            f"[tool-health] Bash probe failed: {problem}. Bash may be broken; prefer PowerShell, Read, Grep or Glob "
+            "if a Bash call fails with a harness error (two in a row flag it)."
+        )
     return "\n".join(notes) or None
 
 

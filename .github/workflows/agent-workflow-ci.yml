@@ -8,11 +8,13 @@ on:
     paths:
       - "tools/agent-workflow/**"
       - ".claude/**"
+      - ".gitattributes"
       - ".github/workflows/agent-workflow-ci.yml"
   pull_request:
     paths:
       - "tools/agent-workflow/**"
       - ".claude/**"
+      - ".gitattributes"
       - ".github/workflows/agent-workflow-ci.yml"
 
 concurrency:
