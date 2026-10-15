@@ -27,9 +27,19 @@ from image_correction import correction_api, editor_service
 from image_correction.correction_api import CorrectionApiLimits
 from image_correction.correction_jobs import CorrectionJobState
 from image_correction.correction_jobs_api import (
+    CorrectionDeliverableDocument,
     CorrectionJobReceipt,
     CorrectionJobsApiLimits,
     CorrectionJobSubmissionEnvelope,
+)
+from image_correction.deliverable_label import (
+    DELIVERABLE_LABELS,
+    LABEL_AWAITING_REVIEW,
+    LABEL_NOT_EDITED,
+    LABEL_NOT_MET,
+    LABEL_PASSED,
+    LABEL_UNVERIFIED,
+    DeliverableLabel,
 )
 from image_correction.editor_process import EditorStepTelemetry, _StepClock
 from image_correction.evaluation_cases import load_evaluation_suite
@@ -85,6 +95,12 @@ def test_parity_constants_equal_the_server_code() -> None:
         literal = next(arg for arg in typing.get_args(annotation) if arg is not type(None))
         assert allowed == frozenset(typing.get_args(literal)), name
     assert {item.value for item in CorrectionJobState} == wp8_live_io._JOB_STATES
+    document = CorrectionDeliverableDocument.model_fields
+    assert set(document) == wp8_live_io._DELIVERABLE_KEYS
+    assert frozenset(typing.get_args(document["kind"].annotation)) == (
+        wp8_live_io._DELIVERABLE_KINDS
+    )
+    assert frozenset(typing.get_args(document["label"].annotation)) == DELIVERABLE_LABELS
 
 
 def _drive_clock() -> Iterator[EditorStepTelemetry]:
@@ -688,6 +704,130 @@ def test_job_receipt_parser_refuses_a_non_string_optional_mode(name: str, bad: o
 def test_job_receipt_parser_refuses_drift(payload: dict[str, object]) -> None:
     with pytest.raises(WP8LiveError):
         parse_job_receipt(json.dumps(payload).encode(), expected_job_id=JOB, max_bytes=4_096)
+
+
+_DELIVERABLE_LABELS_BY_NAME: dict[str, DeliverableLabel] = {
+    LABEL_PASSED: DeliverableLabel(LABEL_PASSED),
+    LABEL_UNVERIFIED: DeliverableLabel(LABEL_UNVERIFIED, ("composite_not_certified",)),
+    LABEL_NOT_MET: DeliverableLabel(LABEL_NOT_MET, ("pass_gate_not_met",), ("R-1", "req.2")),
+    LABEL_NOT_EDITED: DeliverableLabel(LABEL_NOT_EDITED, ("mask_free_best_effort",)),
+    LABEL_AWAITING_REVIEW: DeliverableLabel(LABEL_AWAITING_REVIEW, ("awaiting_selection",)),
+}
+
+
+def _deliverable_document(label: str, kind: str = "raw_candidate") -> dict[str, object]:
+    return CorrectionDeliverableDocument.model_validate(
+        {"kind": kind, "sha256": DIGEST, **_DELIVERABLE_LABELS_BY_NAME[label].record()}
+    ).model_dump(mode="json")
+
+
+def _receipt_bytes(**changes: object) -> bytes:
+    return json.dumps(_receipt(**changes)).encode()
+
+
+def test_deliverable_fixture_covers_every_label() -> None:
+    assert set(_DELIVERABLE_LABELS_BY_NAME) == DELIVERABLE_LABELS
+
+
+@pytest.mark.parametrize("label", sorted(DELIVERABLE_LABELS))
+@pytest.mark.parametrize("kind", ["source", "raw_candidate", "composite_candidate"])
+def test_job_receipt_parser_accepts_a_server_deliverable(label: str, kind: str) -> None:
+    value = CorrectionJobReceipt(
+        job_id=JOB,
+        state=CorrectionJobState.COMPLETED_UNVERIFIED.value,
+        reason_code=None,
+        candidate_index=0,
+        cancel_requested=False,
+        etag=ETAG,
+        version=3,
+        deliverable=CorrectionDeliverableDocument.model_validate(
+            _deliverable_document(label, kind)
+        ),
+    ).model_dump(mode="json")
+    assert value["deliverable"] == _deliverable_document(label, kind)
+    receipt = parse_job_receipt(json.dumps(value).encode(), expected_job_id=JOB, max_bytes=4_096)
+    assert receipt.state == "completed_unverified" and receipt.version == 3
+
+
+def test_job_receipt_parser_accepts_an_absent_deliverable() -> None:
+    assert "deliverable" not in _receipt()
+    parse_job_receipt(_receipt_bytes(), expected_job_id=JOB, max_bytes=4_096)
+
+
+def _without(document: dict[str, object], key: str) -> dict[str, object]:
+    return {name: item for name, item in document.items() if name != key}
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        None,
+        [],
+        "unverified",
+        7,
+        {**_deliverable_document(LABEL_UNVERIFIED), "extra": 1},
+        _without(_deliverable_document(LABEL_UNVERIFIED), "kind"),
+        _without(_deliverable_document(LABEL_UNVERIFIED), "sha256"),
+        _without(_deliverable_document(LABEL_UNVERIFIED), "label"),
+        _without(_deliverable_document(LABEL_UNVERIFIED), "reason_codes"),
+        _without(_deliverable_document(LABEL_NOT_MET), "unmet_requirement_ids"),
+        {**_deliverable_document(LABEL_UNVERIFIED), "kind": "generation"},
+        {**_deliverable_document(LABEL_UNVERIFIED), "kind": 1},
+        {**_deliverable_document(LABEL_UNVERIFIED), "sha256": "D" * 64},
+        {**_deliverable_document(LABEL_UNVERIFIED), "sha256": "d" * 63},
+        {**_deliverable_document(LABEL_UNVERIFIED), "sha256": None},
+        {**_deliverable_document(LABEL_UNVERIFIED), "label": "verified"},
+        {**_deliverable_document(LABEL_UNVERIFIED), "label": "Passed"},
+        {**_deliverable_document(LABEL_UNVERIFIED), "label": ["unverified"]},
+        {**_deliverable_document(LABEL_UNVERIFIED), "reason_codes": "composite_not_certified"},
+        {**_deliverable_document(LABEL_UNVERIFIED), "reason_codes": [1]},
+        {**_deliverable_document(LABEL_UNVERIFIED), "reason_codes": ["Bad Code"]},
+        {**_deliverable_document(LABEL_UNVERIFIED), "reason_codes": ["a", "a"]},
+        {**_deliverable_document(LABEL_UNVERIFIED), "reason_codes": []},
+        {**_deliverable_document(LABEL_UNVERIFIED), "unmet_requirement_ids": ["R-1"]},
+        {**_deliverable_document(LABEL_NOT_MET), "unmet_requirement_ids": "R-1"},
+        {**_deliverable_document(LABEL_NOT_MET), "unmet_requirement_ids": [None]},
+        {**_deliverable_document(LABEL_NOT_MET), "unmet_requirement_ids": ["bad id"]},
+        {**_deliverable_document(LABEL_NOT_MET), "unmet_requirement_ids": []},
+        {**_deliverable_document(LABEL_PASSED), "reason_codes": ["composite_not_certified"]},
+        {**_deliverable_document(LABEL_PASSED), "unmet_requirement_ids": ["R-1"]},
+    ],
+    ids=[
+        "null",
+        "list",
+        "string",
+        "int",
+        "extra-key",
+        "missing-kind",
+        "missing-sha256",
+        "missing-label",
+        "missing-reasons",
+        "missing-unmet",
+        "unknown-kind",
+        "kind-type",
+        "sha256-case",
+        "sha256-length",
+        "sha256-type",
+        "unknown-label",
+        "label-case",
+        "label-type",
+        "reasons-string",
+        "reasons-item-type",
+        "reasons-grammar",
+        "reasons-duplicate",
+        "unverified-without-reason",
+        "unverified-with-unmet",
+        "unmet-string",
+        "unmet-item-type",
+        "unmet-grammar",
+        "not-met-without-unmet",
+        "passed-with-reason",
+        "passed-with-unmet",
+    ],
+)
+def test_job_receipt_parser_refuses_a_malformed_deliverable(bad: object) -> None:
+    with pytest.raises(WP8LiveError, match="deliverable is invalid"):
+        parse_job_receipt(_receipt_bytes(deliverable=bad), expected_job_id=JOB, max_bytes=65_536)
 
 
 def test_job_receipt_size_is_bounded() -> None:
