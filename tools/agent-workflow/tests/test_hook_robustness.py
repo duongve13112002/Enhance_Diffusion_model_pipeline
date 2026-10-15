@@ -361,7 +361,7 @@ def test_ctx_nudge_skips_a_non_finite_usage_and_reads_past_a_line_separator(tmp_
 def test_session_context_does_not_start_a_section_at_a_raw_line_separator() -> None:
     module = load("session_context")
     text = "## USER AGREEMENTS\nkeep \u2028## NOT A HEADING\nstill agreements\n## OTHER\nskipped\n"
-    kept = module.note_sections(text)
+    kept = module.note_sections(text, ("## USER AGREEMENTS", "## NOW"), 8000)
     assert "NOT A HEADING" in kept and "still agreements" in kept and "skipped" not in kept
 
 
