@@ -1487,7 +1487,8 @@ def test_generator_cli_overrides_and_refusals(tmp_path: Path) -> None:
         "import pathlib,runpy,sys,image_correction; "
         f"assert pathlib.Path(image_correction.__file__).resolve().is_relative_to("
         f"pathlib.Path({str(source_root)!r})); "
-        "sys.argv=sys.argv[1:];sys.path.insert(0,str(pathlib.Path(sys.argv[0]).parent));runpy.run_path(sys.argv[0],run_name='__main__')"
+        "sys.argv=sys.argv[1:];sys.path.insert(0,str(pathlib.Path(sys.argv[0]).parent));"
+        "runpy.run_path(sys.argv[0],run_name='__main__')"
     )
     args = [
         "--manifest",

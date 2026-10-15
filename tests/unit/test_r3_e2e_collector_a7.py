@@ -147,7 +147,11 @@ def test_agent_approval_user_overlay_and_rejection_outcomes(base: Any) -> None:
     assert (
         user.verdict_sha256
         == hashlib.sha256(
-            (root / acfg.agent_review.directory / "verdicts-batch-1.json").read_bytes()  # type: ignore[union-attr]
+            (
+                root
+                / acfg.agent_review.directory  # type: ignore[union-attr]
+                / "verdicts-batch-1.json"
+            ).read_bytes()
         ).hexdigest()
     )
 
@@ -159,7 +163,8 @@ def test_pm_spot_check_is_recorded_per_image(base: Any) -> None:
     )
     write_inputs(root, acfg, [verdict(digests[0]), verdict(digests[1])])
     records, _ = plan(root, acfg)
-    assert [x.agent_provenance.pm_spot_checked for x in records] == [True, False]  # type: ignore[union-attr]
+    checked = [x.agent_provenance.pm_spot_checked for x in records]  # type: ignore[union-attr]
+    assert checked == [True, False]
 
 
 def test_flag_or_uncertainty_is_never_approved_without_the_user(base: Any) -> None:
@@ -219,7 +224,9 @@ def test_overlay_refusals(base: Any) -> None:
     root, acfg = fresh(base, lambda d: [verdict(d[0]), verdict(d[1])])
     wrong = acfg.model_copy(
         update={
-            "agent_review": acfg.agent_review.model_copy(update={"user_decision_id": "999"})  # type: ignore[union-attr]
+            "agent_review": acfg.agent_review.model_copy(  # type: ignore[union-attr]
+                update={"user_decision_id": "999"}
+            )
         }
     )
     with pytest.raises(ToolError, match="user_decision_id_mismatch"):
@@ -302,7 +309,8 @@ def test_full_promotion_moves_only_approved_and_writes_the_report(tmp_path: Path
     assert (approved / digests[0] / "approval.json").is_file()
     assert (tmp_path / cfg.review.quarantine_directory / digests[1] / "image.png").is_file()
     assert not (tmp_path / cfg.review.quarantine_directory / digests[0]).exists()
-    saved = json.loads((tmp_path / acfg.agent_review.report_file).read_text())  # type: ignore[union-attr]
+    report_file = acfg.agent_review.report_file  # type: ignore[union-attr]
+    saved = json.loads((tmp_path / report_file).read_text())
     assert saved["by_source"] == {"approved:agent": 1, "rejected:user_overlay": 1}
     # The promoted store reloads through the standard approved-store validation.
     assert set(r.validated_approved(tmp_path, acfg)) == {digests[0]}
