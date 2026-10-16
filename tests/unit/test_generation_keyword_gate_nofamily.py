@@ -3,13 +3,16 @@
 Invariants under test (``generation_keyword_gate``), both fail-closed:
 
 1. The never-lifted English reading of a token (skeleton ``no`` or ``not``) is dropped only
-   for a closed list of seven real Vietnamese words (``_NO_FAMILY_WORDS``), each an exact NFC
-   spelling matched on the token's own folded form. Every other spelling, homoglyph, mark
-   order, apostrophe form and ASCII case keeps the cue. This is a known, pinned residual:
-   ``nó hat``, ``nơ hat`` and ``nô hat`` have no gate detector afterwards.
-2. A run of single-letter words (any separators, zero-width characters included) that joins
-   to an English cue refuses, also inside a longer run (``a n o hat``). Benign single
-   letters (``a``, ``I``, ``x``) are no cue.
+   for a closed list of seven real Vietnamese words (``_NO_FAMILY_WORDS``), matched on the
+   raw token after NFC and case folding (never NFKC), and only when the token holds no
+   default-ignorable character inside it. Every other spelling (fullwidth, math, circled
+   ``n``; ``n<ZWSP>ốt``), homoglyph, mark order and apostrophe form keeps the cue; ``NÓ`` and
+   ``Nơ`` (case) are admitted. This is a known, pinned residual: ``nó hat``, ``nơ hat`` and
+   ``nô hat`` have no gate detector afterwards.
+2. A run of single-letter words (any separators, zero-width characters and tokens with an
+   empty skeleton, such as a lone combining mark, included) that joins to an English cue
+   refuses, also inside a longer run (``a n o hat``). Benign single letters (``a``, ``I``,
+   ``x``) are no cue.
 
 The oracle for the word list is written out below and not taken from the implementation.
 Vietnamese text is NFC in the source; NFD forms are derived at run time (Windows/Linux
@@ -18,6 +21,7 @@ parity). The corpus is synthetic.
 
 from __future__ import annotations
 
+import sys
 import time
 import unicodedata
 
@@ -92,8 +96,7 @@ def _requested(keyword_set: GenerationKeywordSet) -> list[str]:
         "NÔ LỆ",
         "NỐT NHẠC",
         "Cái Nơ",
-        FULL_N + "ô lệ",  # fullwidth consonant: NFKC makes it ``nô``
-        "nô" + ZWSP + " lệ",
+        "nô" + ZWSP + " lệ",  # an invisible character beside the word, not inside it
         "nô'",  # a trailing apostrophe is stripped
         "nơi",  # skeleton ``noi``: no cue at all
         "nói",
@@ -113,7 +116,8 @@ def test_every_listed_word_is_admitted_in_every_spelling_form(word: str) -> None
     for spelling in (word, _nfd(word), word.upper(), _nfd(word.upper()), word.title()):
         assert _admitted(spelling), spelling
         assert _admitted(f"cái {spelling} đỏ"), spelling
-    assert _admitted(FULL_N + word[1:])
+    # Old: a fullwidth ``n`` before the word was admitted (NFKC form); fix round 1 (F4) refuses it.
+    assert not _admitted(FULL_N + word[1:])
 
 
 def test_the_listed_words_are_exactly_the_decision_385_list() -> None:
@@ -248,6 +252,49 @@ def test_a_separator_between_the_letters_of_a_listed_word_refuses(text: str) -> 
     # which join to ``no``; a zero-width character inside a word is not told from the evasion.
     assert not _admitted(text), text
     assert denial_cue_spans(text), text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        FULL_N + "ô",
+        FULL_N + "ốt",
+        FULL_N + "ơ lệ",
+        "\N{MATHEMATICAL BOLD SMALL N}ô",
+        "\N{MATHEMATICAL SANS-SERIF SMALL N}ốt",
+        "\N{CIRCLED LATIN SMALL LETTER N}ô",
+        "\N{SUPERSCRIPT LATIN SMALL LETTER N}ô",
+        "\N{LATIN SUBSCRIPT SMALL LETTER N}ơ",
+        FULL_N + "\N{FULLWIDTH LATIN SMALL LETTER O}\N{COMBINING CIRCUMFLEX ACCENT}",
+        "\N{FULLWIDTH LATIN CAPITAL LETTER N}ô",
+        "n" + ZWSP + "ốt",
+        "n" + ZWNJ + "ốt",
+        "n" + ZWJ + "ốt",
+        "n" + SHY + "ốt",
+        "nố" + ZWSP + "t",
+        "n" + ZWSP + "ơ",
+        "n\N{WORD JOINER}ơ",
+        "\N{BYTE ORDER MARK}n" + ZWSP + "ô",
+        "n\N{VARIATION SELECTOR-16}ô",
+        "n\N{COMBINING GRAPHEME JOINER}ô",
+    ],
+)
+def test_a_compatibility_variant_or_an_invisible_character_inside_a_listed_word_refuses(
+    text: str,
+) -> None:
+    # Fix round 1 (F4), old: admitted at denial level. The exemption reads the raw token
+    # (NFC, case) and no token that holds a default-ignorable character inside it.
+    assert denial_refusal(text) == NEGATION_CUE, text
+    assert denial_refusal(_nfd(text)) == NEGATION_CUE, text
+    assert denial_cue_spans(text), text
+
+
+@pytest.mark.parametrize("text", ["NÓ", "Nơ", "NÔ", "NỐT", "Nợ", "nó" + ZWSP, ZWSP + "nó"])
+def test_a_case_variant_or_an_outer_invisible_character_keeps_a_listed_word_admitted(
+    text: str,
+) -> None:
+    assert _admitted(text), text
+    assert _admitted(_nfd(text)), text
 
 
 def test_a_trailing_apostrophe_is_stripped_before_the_list_is_read() -> None:
@@ -395,6 +442,131 @@ def test_a_letter_spaced_english_cue_refuses(text: str) -> None:
     assert denial_cue_spans(text), text
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "n o\N{COMBINING SHORT SOLIDUS OVERLAY}",  # a decorated letter: folded length 2
+        "n\N{COMBINING SHORT SOLIDUS OVERLAY} o\N{COMBINING SHORT SOLIDUS OVERLAY} t",
+        "n ọ\N{COMBINING DIAERESIS} hat",
+        "x n\N{COMBINING LONG STROKE OVERLAY} o hat",
+        "w\N{COMBINING DOT ABOVE} i t h o u t",
+        "N\N{COMBINING MACRON} O\N{COMBINING MACRON}",
+    ],
+)
+def test_a_decorated_letter_inside_a_run_is_still_a_letter_of_the_run(text: str) -> None:
+    # Fix round 1 (F2): the letter test reads the skeleton, not the folded length, so a
+    # letter carrying a mark that has no precomposed form stays a single letter.
+    assert denial_refusal(text) is not None, text
+    assert denial_cue_spans(text), text
+
+
+# Fix round 1 (F1): a token whose skeleton is empty (a lone combining mark, a letter of a
+# script with no Latin look-alike, a CJK run) renders almost invisibly or is foreign; it must
+# not end a run of single letters. Old: all of these were admitted.
+_EMPTY_SKELETON_BETWEEN = (
+    "n \N{COMBINING GRAVE ACCENT} o hat",
+    "w \N{COMBINING GRAVE ACCENT} i \N{COMBINING GRAVE ACCENT} t "
+    "\N{COMBINING GRAVE ACCENT} h \N{COMBINING GRAVE ACCENT} o "
+    "\N{COMBINING GRAVE ACCENT} u \N{COMBINING GRAVE ACCENT} t",
+    "b \N{COMBINING GRAVE ACCENT} a \N{COMBINING GRAVE ACCENT} n",
+    "n \N{COMBINING CYRILLIC MILLIONS SIGN} o",  # Me
+    "n \N{DEVANAGARI SIGN VISARGA} o",  # Mc
+    "n \N{COMBINING GRAVE ACCENT} \N{COMBINING ACUTE ACCENT} o",  # two marks in a row
+    "\N{COMBINING GRAVE ACCENT} n o",
+    "n o \N{COMBINING GRAVE ACCENT}",
+    "n" + ZWSP + "\N{COMBINING GRAVE ACCENT}" + ZWSP + "o",
+    "n-\N{COMBINING GRAVE ACCENT}-o",
+    "n \N{HEBREW LETTER ALEF} o",
+    "n \N{HEBREW LETTER ALEF}\N{HEBREW LETTER BET} o",
+    "n \N{ARMENIAN SMALL LETTER OH} o",
+    "n \N{CJK UNIFIED IDEOGRAPH-4E2D} o",
+    "n \N{COMBINING GRAVE ACCENT} o t",
+    "a n \N{COMBINING GRAVE ACCENT} o hat",
+    # U+0345 folds to the letter iota (skeleton ``i``) but is a mark, not a letter of the run.
+    "z \N{COMBINING GREEK YPOGEGRAMMENI} e r o",
+    "n \N{COMBINING GREEK YPOGEGRAMMENI} o",
+    "\N{COMBINING GREEK YPOGEGRAMMENI} n o",
+)
+
+
+@pytest.mark.parametrize("text", _EMPTY_SKELETON_BETWEEN)
+def test_a_token_with_an_empty_skeleton_does_not_end_a_letter_run(text: str) -> None:
+    assert denial_refusal(text) is not None, text
+    assert denial_cue_spans(text), text
+
+
+def test_the_cue_span_of_a_run_with_an_empty_skeleton_token_covers_the_letters() -> None:
+    assert denial_cue_spans("n \N{COMBINING GRAVE ACCENT} o hat") == ((0, 5),)
+    # The span neither starts nor ends on the mark.
+    assert denial_cue_spans("\N{COMBINING GRAVE ACCENT} n o \N{COMBINING GRAVE ACCENT}") == (
+        (2, 5),
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "hat \N{COMBINING GRAVE ACCENT} hat",
+        "\N{COMBINING GRAVE ACCENT}",
+        "a \N{COMBINING GRAVE ACCENT}",
+        "a \N{COMBINING GRAVE ACCENT} b",
+        "I \N{COMBINING GRAVE ACCENT} x",
+        "Plan A \N{COMBINING GRAVE ACCENT} and B",
+        "n \N{COMBINING GRAVE ACCENT} x",
+        "x \N{COMBINING GRAVE ACCENT} o",
+        "n \N{COMBINING GRAVE ACCENT} hat o",
+        "n \N{HEBREW LETTER ALEF} hat o",
+        "U.S.A.",
+        "A B C",
+    ],
+)
+def test_an_empty_skeleton_token_beside_no_cue_stays_admitted(text: str) -> None:
+    assert _admitted(text), text
+    assert denial_cue_spans(text) == (), text
+
+
+def _combining_marks() -> list[str]:
+    return [
+        chr(code)
+        for code in range(sys.maxunicode + 1)
+        if unicodedata.category(chr(code)) in {"Mn", "Mc", "Me"}
+    ]
+
+
+@pytest.mark.parametrize("cue", ["no", "not", "non", "ban", "none", "without", "zero"])
+def test_no_combining_mark_between_the_letters_of_an_english_cue_admits_it(cue: str) -> None:
+    # Fix round 1 (F1) sweep, enumerated at run time (the universe is the platform's Unicode
+    # data): every Mn, Mc and Me character as a lone token between every pair of letters.
+    version = unicodedata.unidata_version
+    marks = _combining_marks()
+    assert len(marks) > 1000, version
+    for mark in marks:
+        for gap in range(1, len(cue)):
+            text = " ".join(cue[:gap]) + f" {mark} " + " ".join(cue[gap:])
+            assert denial_refusal(text) is not None, (version, text.encode("unicode_escape"))
+
+
+def test_no_code_point_with_an_empty_skeleton_ends_a_letter_run() -> None:
+    # Sibling sweep of F1: every code point whose own token has an empty skeleton (marks,
+    # letters of scripts without a Latin look-alike, CJK) between ``n`` and ``o``.
+    version = unicodedata.unidata_version
+    checked = 0
+    for code in range(sys.maxunicode + 1):
+        if 0xD800 <= code <= 0xDFFF:
+            continue
+        character = chr(code)
+        text = f"n {character} o"
+        tokens = gate._tokens(text)
+        if len(tokens) < 3 or any(
+            item.skeleton and not all(unicodedata.category(c)[0] == "M" for c in item.raw)
+            for item in tokens[1:-1]
+        ):
+            continue
+        checked += 1
+        assert denial_refusal(text) is not None, (version, text.encode("unicode_escape"))
+    assert checked > 1000, version
+
+
 def test_the_letter_spaced_cue_span_covers_exactly_the_letter_run() -> None:
     assert denial_cue_spans("n o hat") == ((0, 3),)
     assert denial_cue_spans("hat n.o") == ((4, 7),)
@@ -500,7 +672,9 @@ def _letters_with_skeleton(letter: str) -> list[str]:
 
 
 def _oracle_word(token: str) -> bool:
-    folded = unicodedata.normalize("NFC", unicodedata.normalize("NFKC", token).casefold())
+    # Fix round 1 (F4), old: NFKC + casefold. The exemption reads the raw spelling: NFC and
+    # casefold only, so a compatibility variant of ``n`` is no listed word.
+    folded = unicodedata.normalize("NFC", unicodedata.normalize("NFC", token).casefold())
     return folded in {unicodedata.normalize("NFC", word) for word in _WORDS}
 
 
@@ -658,26 +832,39 @@ def _no_family_tokens(draw: st.DrawFn) -> str:
 def test_a_no_or_not_token_loses_its_cue_exactly_when_it_is_a_listed_word_property(
     token: str,
 ) -> None:
-    # N-P3 (exact set): the cue disappears iff the NFKC/NFC-folded form is on the list.
+    # N-P3 (exact set): the cue disappears iff the raw NFC + casefold form is on the list.
     # The Greek nu, Cyrillic o and fullwidth variants have a ``no``/``not`` skeleton, so
     # every other token still carries the cue.
     assert _admitted(token) == _oracle_word(token), token.encode("unicode_escape")
 
 
-@given(st.lists(st.sampled_from("abnotxI"), min_size=2, max_size=8))
+@given(
+    st.lists(
+        st.sampled_from(
+            [
+                *"abnotxI",
+                "\N{COMBINING GRAVE ACCENT}",
+                "\N{COMBINING CYRILLIC HUNDRED THOUSANDS SIGN}",
+            ]
+        ),
+        min_size=2,
+        max_size=8,
+    )
+)
 def test_a_letter_run_refuses_iff_a_window_joins_to_an_english_cue_property(
-    letters: list[str],
+    items: list[str],
 ) -> None:
     # Reference matcher written here: every contiguous window of two or more letters is
     # looked up in the English cue words that these seven letters can spell; separators do
-    # not matter.
+    # not matter, and a lone combining mark (empty skeleton, fix round 1 F1) is no letter and
+    # no break, so the reference simply leaves it out.
     cue_words = {"no", "not", "non", "ban", "aint"}
-    joined = "".join(letters).lower()
+    joined = "".join(item for item in items if item.isascii()).lower()
     expected = any(
         joined[i:j] in cue_words for i in range(len(joined)) for j in range(i + 2, len(joined) + 1)
     )
     for separator in (" ", "-", ".", ZWSP + " "):
-        text = separator.join(letters)
+        text = separator.join(items)
         assert bool(denial_cue_spans(text)) == expected, text
 
 

@@ -458,10 +458,12 @@ def test_a_cue_skeleton_token_is_admitted_only_through_the_allowlist_property(to
     assert not folded.isascii(), token
     assert _inventory_spelling(folded), token
     assert vietnamese_syllable(folded), token
+    # Fix round 1 (F3): no listed word is an accented cue, so the table check keeps its old
+    # strength for every exempt token, the closed list included.
+    assert folded not in gate._ACCENTED_CUES, token
     if folded in gate._NO_FAMILY_WORDS:  # decision 385: the closed list of real words
         return
     assert gate._skeleton(folded) in _ACCENT_EXEMPT_SKELETONS, token
-    assert folded not in gate._ACCENTED_CUES, token
 
 
 def test_a_trusted_planner_ledger_requests_the_hat_and_the_table() -> None:
