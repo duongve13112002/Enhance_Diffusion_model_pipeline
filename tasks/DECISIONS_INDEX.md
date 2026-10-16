@@ -92,4 +92,5 @@ Older story details (C2 nine attempts, agy safety trial, Claude-scarce mode, dri
 - The 10 merged-VLM examples are approved as written in `tasks/R3_MERGED_VLM_TASK.md` Step 0.
 - The merged call sends text only (concept names and `infor.txt`); reference-image verification stays a separate step.
 - Haiku escalation on 8 GB keeps 3 per job and 15 per day until the user raises it; the 351 counters (40/day, 200 per set) are not applied yet.
-- The large VLM for the GPU round is `unsloth/Qwen3.8-27B-GGUF`, 2-bit `UD-Q2_K_XL` (same as 194/293). Any download still needs a user go. | applied: pending (R3-MERGED-VLM M2-M5) | |
+- The large VLM for the GPU round is `unsloth/Qwen3.8-27B-GGUF`, 2-bit `UD-Q2_K_XL` (same as 194/293). Any download still needs a user go.
+- Deployment: "qwen thì vãn sẽ download work trên vast ai deploy dùng sglang hay vllm thành service vlm nha": downloaded on Vast and served as the VLM service by SGLang or vLLM. Open conflict: note N038 found neither runtime loads a GGUF vision projector at its pinned versions; R3-QWEN38-SERVE re-checks before the user picks the runtime and format. | applied: pending (R3-MERGED-VLM M2-M5, R3-QWEN38-SERVE) | |
