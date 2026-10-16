@@ -45,6 +45,7 @@ from .sam3_client import validate_sam_response
 from .sam3_contracts import SamProvenance, SamRequest, SamResponse, SamWorkItem
 from .sam3_process import Sam3ProcessAdapter, Sam3ProcessConfig
 from .sam3_worker_protocol import WorkerResidencyReport, failure_diagnostic
+from .service_signal_front import SignalContext, SignalCounters, with_signal_front
 
 logger = logging.getLogger(__name__)
 
@@ -968,13 +969,48 @@ def sam3_service_from_settings(resolved: object) -> Sam3ManagedService:
     )
 
 
+class _Sam3Signals:
+    """The SAM 3 service's counters for ``service-signals/1`` (every unit is one request)."""
+
+    def __init__(self, service: Sam3ManagedService, admission: _RequestAdmission) -> None:
+        self._service = service
+        self._admission = admission
+
+    def counters(self) -> SignalCounters:
+        service = self._service
+        config = service.config
+        state: Literal["serving", "closed", "failed"] = "serving"
+        if service.closed:
+            state = "closed"
+        elif not service.lifecycle_snapshot()["healthy"]:
+            # A scheduler or worker that could not start refuses work until a restart.
+            state = "failed"
+        snapshot = service.snapshot()
+        return SignalCounters(
+            state=state,
+            requests_limit=config.max_concurrent_requests,
+            requests_active=self._admission.active,
+            queue_limit=config.max_queue_size,
+            queue_depth=snapshot.queue_depth,
+            slots_total=config.worker_count,
+            slots_busy=snapshot.active_batches,
+            loaded=service.model_resident,
+            unit="requests",
+        )
+
+
 def create_sam3_app(
     service: Sam3ManagedService,
     *,
     provenance: SamProvenance | None = None,
     authorization_value: str | None = None,
+    signals: SignalContext | None = None,
 ) -> Any:
-    """Expose one managed service through the versioned provider-neutral ASGI contract."""
+    """Expose one managed service through the versioned provider-neutral ASGI contract.
+
+    ``signals`` is the ``service-signals/1`` seam: the managed listener always passes it from
+    the profile; only unit tests of the segmentation wire alone omit it.
+    """
 
     from fastapi import FastAPI, HTTPException
     from fastapi.exceptions import RequestValidationError
@@ -1017,6 +1053,13 @@ def create_sam3_app(
     # QA P3-2: no generated documentation routes on a service listener.
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     request_admission = _RequestAdmission(service.config.max_concurrent_requests)
+    front = (
+        None
+        if signals is None
+        else signals.front("sam3-segmentation", _Sam3Signals(service, request_admission))
+    )
+    if front is not None:
+        with_signal_front(app, front, authorize=authorize)
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(_: Any, __: Any) -> Any:
@@ -1033,15 +1076,28 @@ def create_sam3_app(
         _log_runtime_failure("runtime_failed", error)
         return _wire_error(JSONResponse, 500, "runtime_failed", "SAM 3 runtime failed.")
 
-    @app.get("/health")
-    async def health() -> dict[str, str]:
+    @app.get("/health", response_model=None)
+    async def health() -> dict[str, str] | JSONResponse:
+        reason = None if front is None else front.health_failure()
+        if reason is not None:
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "status": "unhealthy",
+                    "service": "sam3-segmentation",
+                    "protocol_version": "0.1",
+                    "reason": reason,
+                },
+            )
         return {"status": "alive", "service": "sam3-segmentation", "protocol_version": "0.1"}
 
     @app.get("/v1/service-info")
     async def service_info(request: Request) -> dict[str, Any]:
         authorize(request)
         snapshot = service.snapshot()
+        signals_block = {} if front is None else {"signals": front.info_block()}
         return {
+            **signals_block,
             "schema_version": "0.1",
             "service": "sam3-segmentation",
             "status": "closed" if service.closed else "configured",

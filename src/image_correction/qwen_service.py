@@ -318,6 +318,23 @@ class QwenServerSupervisor:
         return {**manager.snapshot(), "gpu_ids": list(gpu_ids), "replica_holds_lease": held}
 
     @property
+    def stranded(self) -> bool:
+        """A failed stop left the owned server (and its GPU lease) alive: only a restart helps.
+
+        A plain flag read, like :meth:`gpu_lease_snapshot`: safe on an event loop while another
+        thread starts or stops the replica (the readiness route must never wait for a start).
+        """
+
+        return self._stop_failed
+
+    @property
+    def loaded(self) -> bool:
+        """The owned server process is alive; a lock-free read for the readiness route."""
+
+        process = self._process
+        return process is not None and process.poll() is None
+
+    @property
     def running(self) -> bool:
         with self._lock:
             return self._process is not None and self._process.poll() is None
@@ -738,6 +755,13 @@ class QwenSupervisorPool:
     def closed(self) -> bool:
         with self._lock:
             return self._closed
+
+    @property
+    def busy_replicas(self) -> int:
+        """Replicas with at least one reserved caller (the pool lock is held only briefly)."""
+
+        with self._lock:
+            return sum(1 for reserved in self._reservations if reserved)
 
     @property
     def maximum_stop_seconds(self) -> float:

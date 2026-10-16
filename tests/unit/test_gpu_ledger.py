@@ -283,6 +283,65 @@ def test_orphan_holder_files_are_removed_only_when_their_lock_is_free(project_tm
     assert not live.exists()
 
 
+def test_ledger_view_reports_the_reservations_without_tokens_or_paths(
+    project_tmp: Path,
+) -> None:
+    first = budgeted(project_tmp, 3 * GIB).acquire((0,))
+    second = budgeted(project_tmp, 2 * GIB).acquire((0,))
+    try:
+        view = budgeted(project_tmp, GIB).ledger_view()
+        assert view["mode"] == "budgeted" and "error" not in view
+        gpu = view["gpus"]["0"]
+        assert gpu["vram_total_bytes"] == TOTAL and gpu["capacity_bytes"] == TOTAL
+        assert gpu["reserved_bytes"] == 5 * GIB and gpu["free_bytes"] == 3 * GIB
+        assert sorted(item["need_bytes"] for item in gpu["holders"]) == [2 * GIB, 3 * GIB]
+        assert {tuple(item) for item in gpu["holders"]} == {("label", "need_bytes")}
+        text = json.dumps(view)
+        assert str(project_tmp) not in text and '"holder"' not in text
+        assert not any(entry.holder in text for entry in read_ledger(project_tmp)[0].entries)
+    finally:
+        second.release()
+        first.release()
+    # A GPU with no live holder has no record: the view lists none, not an empty reservation.
+    assert budgeted(project_tmp, GIB).ledger_view() == {"mode": "budgeted", "gpus": {}}
+
+
+def test_ledger_view_of_a_mode_without_a_budget_is_a_fixed_code(project_tmp: Path) -> None:
+    policies = (
+        GpuLeasePolicy("host_lease", project_tmp, 0.2),
+        GpuLeasePolicy("dedicated", project_tmp, None),
+    )
+    for policy in policies:
+        view = GpuLeaseManager(policy).ledger_view()
+        assert view == {"mode": policy.mode, "error": "not_budgeted"}
+
+
+def test_ledger_view_never_creates_the_directory_or_the_ledger(project_tmp: Path) -> None:
+    directory = project_tmp / "never-created"
+    view = budgeted(directory, GIB).ledger_view()
+    assert view == {"mode": "budgeted", "error": "not_initialised"}
+    assert not directory.exists()
+
+
+def test_ledger_view_of_a_busy_mutex_does_not_wait(project_tmp: Path) -> None:
+    budgeted(project_tmp, GIB).acquire((0,)).release()  # the ledger now exists
+    descriptor = os.open(project_tmp / LEDGER_LOCK_NAME, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        assert os_file_locks.lock_file(descriptor)
+        assert budgeted(project_tmp, GIB).ledger_view() == {"mode": "budgeted", "error": "busy"}
+    finally:
+        os_file_locks.unlock_file(descriptor)
+        os.close(descriptor)
+    assert "error" not in budgeted(project_tmp, GIB).ledger_view()
+
+
+def test_ledger_view_of_an_unreadable_ledger_leaks_no_detail(project_tmp: Path) -> None:
+    project_tmp.mkdir(parents=True, exist_ok=True)
+    (project_tmp / LEDGER_NAME).write_bytes(b"not json")
+    view = budgeted(project_tmp, GIB).ledger_view()
+    assert view == {"mode": "budgeted", "error": "unavailable"}
+
+
 def _ledger(entries_: list[dict[str, Any]], **record: Any) -> dict[str, Any]:
     gpu = {"vram_total_bytes": TOTAL, "capacity_bytes": TOTAL, "entries": entries_}
     gpu.update(record)

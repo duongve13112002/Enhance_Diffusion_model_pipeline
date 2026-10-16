@@ -114,6 +114,13 @@ from image_correction.references import (
     RightsPolicy,
 )
 from image_correction.requirement_ledger import RequirementLedger
+from image_correction.service_signal_front import (
+    ActiveRequests,
+    SignalContext,
+    SignalCounters,
+    is_signal_request,
+    with_signal_front,
+)
 from image_correction.sqlite_driver import SqliteSetupError
 
 _API_PREFIX = "/knowledge-v1"
@@ -486,10 +493,17 @@ class JsonlContentValidator:
 class _KnowledgeBoundaryMiddleware:
     """Bound request, response, concurrency and elapsed work before public transport."""
 
-    def __init__(self, app: ASGIApp, *, settings: KnowledgeApiSettings) -> None:
+    def __init__(
+        self,
+        app: ASGIApp,
+        *,
+        settings: KnowledgeApiSettings,
+        load: ActiveRequests | None = None,
+    ) -> None:
         self._app = app
         self._settings = settings
-        self._active = 0
+        # The one count of admitted requests: this boundary writes it, the signal source reads it.
+        self._load = ActiveRequests() if load is None else load
         self._active_lock = asyncio.Lock()
         self._draining: set[asyncio.Task[None]] = set()
         self._requests: set[asyncio.Task[None]] = set()
@@ -508,8 +522,11 @@ class _KnowledgeBoundaryMiddleware:
                 send, 413, "request_too_large", "Request payload is too large.", request_id
             )
             return
+        # Signal routes report saturation and shutdown, so they never count against the cap
+        # and are answered while the service is shutting down.
+        counted = not is_signal_request(scope)
         async with self._active_lock:
-            if self._shutting_down:
+            if counted and self._shutting_down:
                 await _send_error(
                     send,
                     503,
@@ -518,7 +535,7 @@ class _KnowledgeBoundaryMiddleware:
                     request_id,
                 )
                 return
-            if self._active >= self._settings.max_concurrent_requests:
+            if counted and self._load.count >= self._settings.max_concurrent_requests:
                 await _send_error(
                     send,
                     503,
@@ -527,12 +544,13 @@ class _KnowledgeBoundaryMiddleware:
                     request_id,
                 )
                 return
-            self._active += 1
+            if counted:
+                self._load.count += 1
         discard_response = asyncio.Event()
         task = asyncio.create_task(self._serve(scope, receive, send, request_id, discard_response))
         self._requests.add(task)
         task.add_done_callback(self._requests.discard)
-        release_capacity = True
+        release_capacity = counted
         try:
             await asyncio.wait_for(
                 asyncio.shield(task),
@@ -609,6 +627,7 @@ class _KnowledgeBoundaryMiddleware:
     async def _shutdown_owned_requests(self) -> bool:
         async with self._active_lock:
             self._shutting_down = True
+            self._load.closing = True
         requests = tuple(self._requests)
         for task in requests:
             task.cancel()
@@ -622,7 +641,7 @@ class _KnowledgeBoundaryMiddleware:
 
     async def _release_capacity(self) -> None:
         async with self._active_lock:
-            self._active -= 1
+            self._load.count -= 1
 
     async def _serve(
         self,
@@ -667,6 +686,40 @@ class _KnowledgeBoundaryMiddleware:
             await send(message)
 
 
+class _KnowledgeSignals:
+    """The knowledge service's counters for ``service-signals/1`` (no queue, one SQLite store)."""
+
+    def __init__(
+        self,
+        active: ActiveRequests,
+        settings: KnowledgeApiSettings,
+        health_reason: Callable[[], str | None],
+    ) -> None:
+        self._active = active
+        self._settings = settings
+        self._health_reason = health_reason
+
+    def counters(self) -> SignalCounters:
+        reason = self._health_reason()
+        state: Literal["serving", "draining", "failed"] = "serving"
+        if reason is not None:
+            state = "failed"
+        elif self._active.closing:
+            state = "draining"
+        return SignalCounters(
+            state=state,
+            requests_limit=self._settings.max_concurrent_requests,
+            requests_active=self._active.count,
+            queue_limit=0,
+            queue_depth=0,
+            slots_total=self._settings.max_concurrent_requests,
+            slots_busy=self._active.count,
+            loaded=True,
+            unit="requests",
+            fault_code=reason,
+        )
+
+
 def create_knowledge_app(
     *,
     store: KnowledgeStore,
@@ -679,8 +732,12 @@ def create_knowledge_app(
     health_reason: Callable[[], str | None] = lambda: None,
     auto_bundle_service: KnowledgeAutoBundleService | None = None,
     concept_retrieval_service: ConceptRetrievalPort | None = None,
+    signals: SignalContext | None = None,
 ) -> FastAPI:
     """Compose the bounded API without loading models, networks or credentials.
+
+    ``signals`` (from the loaded profile) adds the ``service-signals/1`` routes; the
+    production composition always passes it.
 
     ``health_reason`` reports why an owned in-process resource makes the process
     unhealthy (``gpu_lease_stranded`` or ``backend_cleanup_failed``); ``None`` is live.
@@ -762,7 +819,17 @@ def create_knowledge_app(
         allow_headers=["Content-Type", "If-Match", "Idempotency-Key"],
         expose_headers=["ETag", "X-Request-ID"],
     )
-    app.add_middleware(_KnowledgeBoundaryMiddleware, settings=api_settings)
+    active = ActiveRequests()
+    app.add_middleware(_KnowledgeBoundaryMiddleware, settings=api_settings, load=active)
+    front = (
+        None
+        if signals is None
+        else signals.front(
+            "knowledge-curator", _KnowledgeSignals(active, api_settings, health_reason)
+        )
+    )
+    if front is not None:
+        with_signal_front(app, front)
 
     @app.exception_handler(KnowledgeApiError)
     async def knowledge_api_error(_: Request, error: KnowledgeApiError) -> JSONResponse:

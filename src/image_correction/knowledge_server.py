@@ -72,6 +72,7 @@ from image_correction.service_boundary import (
     load_inbound_security,
     wrap_inbound_app,
 )
+from image_correction.service_signal_front import SignalContext
 
 from .owned_service_events import run_listener
 
@@ -102,7 +103,6 @@ class KnowledgeServerRunner(Protocol):
         port: int,
         workers: int,
         backlog: int,
-        limit_concurrency: int,
         timeout_keep_alive: int,
         timeout_graceful_shutdown: int,
         access_log: bool,
@@ -287,6 +287,7 @@ def compose_curator_service(
         or public_runtime.features.conflicts != api.enable_conflicts
     ):
         raise ValueError("public curation features must match API capability configuration")
+    signals = SignalContext.from_runtime(resolved.settings)
     app = create_knowledge_app(
         store=store,
         import_limits=runtime.import_limits,
@@ -300,8 +301,15 @@ def compose_curator_service(
         health_reason=lambda: production_embedding_health_reason(owned_embeddings),
         auto_bundle_service=auto_bundle_service,
         concept_retrieval_service=concept_retrieval_service,
+        signals=signals,
     )
-    curator_app = wrap_inbound_app(app, security, bearer=True, actor_id=api.gateway_actor_id)
+    curator_app = wrap_inbound_app(
+        app,
+        security,
+        bearer=True,
+        actor_id=api.gateway_actor_id,
+        public_paths=signals.policy.public_paths,
+    )
     served_app = curator_app
     for principal_id, service_authorization in service_authorizations.items():
         # One identity layer per principal. Each layer checks its own key first, so a
@@ -500,10 +508,8 @@ def serve_curator_service(
             port=api.port,
             workers=api.server_workers,
             backlog=api.server_backlog,
-            # Uvicorn 0.52 rejects when protocol bookkeeping is already equal to
-            # the limit. Reserve its one bookkeeping slot while the application
-            # admission guard remains the authoritative configured capacity.
-            limit_concurrency=api.max_concurrent_requests + 1,
+            # No uvicorn ``limit_concurrency``: it counts every open connection, signal polls
+            # included, and answers a plain-text 503. The in-app admission guard is the cap.
             timeout_keep_alive=api.keep_alive_timeout_seconds,
             timeout_graceful_shutdown=api.server_graceful_shutdown_seconds,
             access_log=api.access_log_enabled,

@@ -15,6 +15,10 @@ verification:
 service_profile: correction
 scaling:
   max_replicas: 1
+signals:
+  retry_after_seconds: 5
+  metrics_enabled: false
+  ready_public: false
 loopback_test_security: null
 # B3 consumer override (docs/deployment.md section 10): select its own owned .tmp run.
 # Each Images Edit binding uses literal-loopback HTTPS, allow_remote_endpoint=false,

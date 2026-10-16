@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 import time
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -44,6 +45,7 @@ from image_correction.managed_embeddings import (
     ManagedEmbeddingService,
     ManagedEmbeddingSettings,
 )
+from image_correction.service_signal_front import SignalContext
 from tests.support.embedding_service_profile import (
     embedding_service_payload,
     embedding_service_resolved,
@@ -338,7 +340,6 @@ def test_server_runner_receives_all_configured_values(
             "port": 8093,
             "workers": 1,
             "backlog": 128,
-            "limit_concurrency": 5,
             "timeout_keep_alive": 5,
             "timeout_graceful_shutdown": 10,
             "access_log": True,
@@ -385,7 +386,6 @@ def test_non_default_server_values_reach_runner(
         "port": 18093,
         "workers": 1,
         "backlog": 192,
-        "limit_concurrency": 4,
         "timeout_keep_alive": 7,
         "timeout_graceful_shutdown": 12,
         "access_log": False,
@@ -418,7 +418,7 @@ def test_external_profile_cannot_compose_managed_service(
         ({"max_concurrent_requests": 5}, "scheduler concurrency"),
         ({"request_timeout_seconds": 59.0}, "inference deadline"),
         ({"cleanup_timeout_seconds": 65.0}, "cleanup deadline"),
-        ({"server_workers": 2}, "Input should be 1"),
+        ({"server_workers": 2}, "per-process readiness cannot describe N workers"),
         ({"proxy_headers_enabled": True}, "exactly in proxy TLS mode"),
         ({"server_graceful_shutdown_seconds": 4}, "cover"),
     ],
@@ -635,3 +635,165 @@ def test_backend_cleanup_failure_without_a_lease_is_unhealthy_and_503(
         refused = client.post("/v1/embeddings", json=payload)
         assert refused.status_code == 503
         assert refused.json()["error"]["code"] == "managed_embedding_cleanup_failed"
+
+
+class _HeldBackend(RecordingBackend):
+    """Holds every encode until the test releases it (a labelled test double)."""
+
+    def __init__(self, dimensions: int, gate: threading.Event) -> None:
+        super().__init__(dimensions, [], [], [])
+        self._gate = gate
+
+    async def encode(
+        self, input_texts: tuple[str, ...], *, instruction: str | None
+    ) -> ManagedEmbeddingBackendResult:
+        while not self._gate.is_set():
+            await asyncio.sleep(0.01)
+        return await super().encode(input_texts, instruction=instruction)
+
+
+def _held_factory(gate: threading.Event) -> Any:
+    async def factory(settings: ManagedEmbeddingSettings, *, device_id: str) -> _HeldBackend:
+        return _HeldBackend(settings.dimensions, gate)
+
+    return factory
+
+
+def test_signal_routes_answer_while_the_request_cap_refuses_with_retry_after(
+    project_root: Path, project_tmp: Path
+) -> None:
+    """S1 (class 8/20): the cap is the application's; signals stay outside it."""
+
+    gate = threading.Event()
+    composition = compose_managed_embedding_service(
+        _resolved(project_root, project_tmp, max_concurrent_requests=2),
+        backend_factory=_held_factory(gate),
+    )
+    payload = {"model": "Qwen/Qwen3-Embedding-0.6B", "input": "query"}
+    try:
+        with TestClient(composition.app) as client, ThreadPoolExecutor(max_workers=2) as pool:
+            held = [
+                pool.submit(lambda: client.post("/v1/embeddings", json=payload)) for _ in (1, 2)
+            ]
+            deadline = time.monotonic() + 10
+            while client.get("/ready").json()["requests_active"] < 2:
+                assert time.monotonic() < deadline, "the held requests were never admitted"
+                time.sleep(0.01)
+            refused = client.post("/v1/embeddings", json=payload)
+            ready = client.get("/ready")
+            health = client.get("/health")
+            info = client.get("/v1/service-info")
+            gate.set()
+            assert [item.result(timeout=10).status_code for item in held] == [200, 200]
+    finally:
+        gate.set()
+    assert refused.status_code == 503 and refused.json()["error"]["code"] == "service_busy"
+    assert refused.headers["retry-after"] == "5"
+    assert ready.status_code == 200
+    body = ready.json()
+    assert body["saturated"] is True and body["requests_free"] == 0 and body["unit"] == "requests"
+    assert health.status_code == 200
+    assert info.json()["signals"]["capacity"]["saturated"] is True
+    assert info.json()["signals"]["replicable"] is True
+    assert info.json()["signals"]["protocol"] == "service-signals/1"
+
+
+def test_the_embedding_info_block_carries_a_read_only_ledger_view_off_the_event_loop(
+    project_root: Path, project_tmp: Path
+) -> None:
+    seen: list[str] = []
+
+    def view() -> dict[str, Any]:
+        seen.append(threading.current_thread().name)
+        return {"mode": "budgeted", "error": "busy"}
+
+    resolved = _resolved(project_root, project_tmp)
+    settings = embedding_settings_for_tests(project_tmp)
+    app = create_managed_embedding_app(
+        service=ManagedEmbeddingService(settings, RecordingFactory()),
+        api_settings=resolved.settings.embedding.api,
+        model=settings.model,
+        dimensions=settings.dimensions,
+        gpu_ledger_view=view,
+        signals=SignalContext.from_runtime(resolved.settings),
+    )
+    with TestClient(app) as client:
+        info = client.get("/v1/service-info").json()
+        ready = client.get("/ready").json()
+        client.get("/health")
+    assert info["gpu_ledger"] == {"mode": "budgeted", "error": "busy"}
+    # /ready and /health never read the ledger: only the one info call did, in a worker thread.
+    assert len(seen) == 1 and seen[0] != threading.main_thread().name
+    assert "gpu_ledger" not in ready
+
+
+def embedding_settings_for_tests(project_tmp: Path) -> ManagedEmbeddingSettings:
+    from test_managed_embeddings import settings as embedding_settings
+
+    return embedding_settings(project_tmp)
+
+
+def test_a_non_default_retry_after_and_public_ready_reach_the_embedding_service(
+    project_root: Path, project_tmp: Path
+) -> None:
+    payload = embedding_service_payload(project_root)
+    payload["signals"] = {"retry_after_seconds": 23, "metrics_enabled": True, "ready_public": True}
+    resolved = resolve_runtime_settings(RuntimeSettings.model_validate(payload), project_tmp)
+    composition = compose_managed_embedding_service(resolved, backend_factory=RecordingFactory())
+    with TestClient(composition.app) as client:
+        ready = client.get("/ready")
+        metrics = client.get("/metrics")
+    # ready_public: a body-less answer; the capacity (and its Retry-After value) stays keyed.
+    assert (ready.status_code, ready.json()) == (200, {"ready": True})
+    assert metrics.status_code == 200 and "service_ready" in metrics.text
+
+
+def test_a_backend_cleanup_failure_makes_the_embedding_service_not_ready(
+    project_root: Path, project_tmp: Path
+) -> None:
+    async def inner(settings: ManagedEmbeddingSettings, *, device_id: str) -> _ClosingBackend:
+        return _ClosingBackend(settings.dimensions, fail_close=True)
+
+    resolved = _resolved(project_root, project_tmp)
+    settings = embedding_settings_for_tests(project_tmp)
+    service = ManagedEmbeddingService(settings, inner)
+    app = create_managed_embedding_app(
+        service=service,
+        api_settings=resolved.settings.embedding.api,
+        model=settings.model,
+        dimensions=settings.dimensions,
+        signals=SignalContext.from_runtime(resolved.settings),
+    )
+    payload = {"model": "Qwen/Qwen3-Embedding-0.6B", "input": "text"}
+    with _client_whose_shutdown_reports_cleanup_failure(app) as client:
+        assert client.get("/ready").status_code == 200
+        assert client.post("/v1/embeddings", json=payload).status_code == 200
+        deadline = time.monotonic() + 5
+        while service.snapshot().cleanup_error_code is None and time.monotonic() < deadline:
+            time.sleep(0.01)
+        ready = client.get("/ready")
+        assert ready.status_code == 503
+        assert ready.json()["reason"] == "service_failed" and ready.json()["state"] == "failed"
+        assert ready.headers["retry-after"] == "5"
+        assert client.get("/health").status_code == 503
+
+
+def test_a_stranded_lease_makes_the_embedding_service_not_ready(
+    project_root: Path, project_tmp: Path, stranded_lease_owner: None
+) -> None:
+    _app, factory, _policy, _loads = _cuda_app(project_root, project_tmp, fail_close=True)
+    resolved = _resolved(project_root, project_tmp)
+    settings = embedding_settings_for_tests(project_tmp)
+    app = create_managed_embedding_app(
+        service=ManagedEmbeddingService(settings, factory),
+        api_settings=resolved.settings.embedding.api,
+        model=settings.model,
+        dimensions=settings.dimensions,
+        healthy=lambda: False,
+        signals=SignalContext.from_runtime(resolved.settings),
+    )
+    with TestClient(app) as client:
+        ready = client.get("/ready")
+        health = client.get("/health")
+    assert ready.status_code == 503 and ready.json()["reason"] == "cleanup_failed"
+    assert health.status_code == 503 and health.json()["reason"] == "gpu_lease_stranded"

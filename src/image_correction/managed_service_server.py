@@ -13,7 +13,6 @@ from typing import Any, Protocol, cast
 
 import uvicorn
 
-from .editor_contracts import ConcurrencyMode
 from .editor_service import (
     EditorManagedService,
     create_editor_app,
@@ -41,6 +40,7 @@ from .service_boundary import (
     load_inbound_security,
     wrap_inbound_app,
 )
+from .service_signal_front import SignalContext
 
 
 class ManagedServiceServerError(RuntimeError):
@@ -48,15 +48,6 @@ class ManagedServiceServerError(RuntimeError):
 
 
 MAX_CAPABILITY_EVIDENCE_BYTES = 4 * 1024 * 1024
-# Protocol-bound uvicorn slots above the service's request capacity. Uvicorn answers 503
-# once its open-connection or task count reaches ``limit_concurrency``, and the arriving
-# connection is already counted, so a limit of ``n`` serves ``n - 1`` connections at once.
-# One slot keeps the configured request capacity reachable. A capacity-one editor (R2
-# WP12-B2b decision 56) reserves a second slot: beside its one admitted request, one more
-# connection is served, so a status read, or a concurrent second request, reaches the
-# application; the second request receives its 429 ``overloaded`` refusal, not a 503.
-LISTENER_RESERVED_SLOTS = 1
-CAPACITY_ONE_LISTENER_RESERVED_SLOTS = 2
 
 
 class ManagedServiceRunner(Protocol):
@@ -68,7 +59,6 @@ class ManagedServiceRunner(Protocol):
         port: int,
         workers: int,
         backlog: int,
-        limit_concurrency: int,
         timeout_keep_alive: int,
         timeout_graceful_shutdown: int,
         access_log: bool,
@@ -114,7 +104,11 @@ def serve_sam3_service(
             declared = _attach_gpu_leases(resolved, segmentation, service, label=SAM3_LEASE_LABEL)
             composition = ManagedServiceComposition(
                 app=wrap_inbound_app(
-                    create_sam3_app(service, authorization_value=security.raw_authorization()),
+                    create_sam3_app(
+                        service,
+                        authorization_value=security.raw_authorization(),
+                        signals=_signal_context(resolved),
+                    ),
                     security,
                     bearer=False,
                 ),
@@ -131,6 +125,12 @@ def serve_sam3_service(
             _run_composition(composition, run_server)
         finally:
             _retract_declaration(declared)
+
+
+def _signal_context(resolved: object) -> SignalContext:
+    """The profile's ``signals`` block and replication, for the service-signals front."""
+
+    return SignalContext.from_runtime(_required_attr(resolved, "settings"))
 
 
 def _retract_declaration(manager: GpuLeaseManager | None) -> None:
@@ -344,6 +344,7 @@ def serve_editor_service(
                         authorization_value=security.raw_authorization(),
                         # R2 WP12-A2: absent on pre-A2 profiles, which serve no endpoint.
                         images_edit=getattr(local, "images_edit", None),
+                        signals=_signal_context(resolved),
                         **generation_options,
                         **reference_options,
                     ),
@@ -476,10 +477,10 @@ def _run_composition(
             port=_required_attr(api, "port"),
             workers=LISTENER_SERVER_WORKERS,
             backlog=_required_attr(api, "server_backlog"),
-            # Uvicorn rejects when its current connection/task count is greater
-            # than or equal to this value (see LISTENER_RESERVED_SLOTS).
-            limit_concurrency=composition.service.config.max_concurrent_requests
-            + _reserved_slots(composition.service),
+            # No ``limit_concurrency`` (S1, N037): uvicorn counts every open connection, so a
+            # service at its cap would answer ``/ready`` with a plain-text 503. The endpoint
+            # admission of each service refuses the request beyond its cap (429 ``overloaded``)
+            # and the signal routes stay outside it; a capacity-one editor still admits one.
             timeout_keep_alive=_required_attr(api, "keep_alive_timeout_seconds"),
             timeout_graceful_shutdown=_required_attr(api, "graceful_shutdown_seconds"),
             access_log=_required_attr(api, "access_log_enabled"),
@@ -495,17 +496,6 @@ def _run_composition(
         composition.service.close(
             timeout_seconds=composition.service.config.shutdown_timeout_seconds
         )
-
-
-def _reserved_slots(service: Sam3ManagedService | EditorManagedService) -> int:
-    """Return the uvicorn slots reserved above the service's request capacity."""
-
-    if (
-        isinstance(service, EditorManagedService)
-        and service.capabilities.concurrency_mode is ConcurrencyMode.CAPACITY_ONE
-    ):
-        return CAPACITY_ONE_LISTENER_RESERVED_SLOTS
-    return LISTENER_RESERVED_SLOTS
 
 
 @contextmanager

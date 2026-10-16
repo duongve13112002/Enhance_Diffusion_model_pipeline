@@ -17,6 +17,7 @@ from image_correction.managed_service_server import (
     serve_sam3_service,
 )
 from image_correction.paths import ProjectPaths
+from tests.support.signal_doubles import signal_settings
 
 
 class _Service:
@@ -67,14 +68,16 @@ def test_sam3_runner_uses_configured_server_limits_and_releases_on_return(
     resolved = SimpleNamespace(
         managed_paths=_managed_paths(tmp_path),
         project_paths=ProjectPaths(tmp_path),
-        settings=SimpleNamespace(
+        settings=signal_settings(
             segmentation=SimpleNamespace(deployment_mode="managed_local", service=_api("sam3"))
         ),
     )
     calls: list[dict[str, object]] = []
     monkeypatch.setattr(server_module, "sam3_service_from_settings", lambda _resolved: service)
     monkeypatch.setattr(
-        server_module, "create_sam3_app", lambda _service, *, authorization_value: FastAPI()
+        server_module,
+        "create_sam3_app",
+        lambda _service, *, authorization_value, signals: FastAPI(),
     )
 
     def run(_app: FastAPI, **kwargs: object) -> None:
@@ -88,7 +91,6 @@ def test_sam3_runner_uses_configured_server_limits_and_releases_on_return(
             "port": 8123,
             "workers": 1,
             "backlog": 128,
-            "limit_concurrency": 3,
             "timeout_keep_alive": 4,
             "timeout_graceful_shutdown": 12,
             "access_log": False,
@@ -110,13 +112,15 @@ def test_sam3_runner_releases_service_when_server_fails(
     resolved = SimpleNamespace(
         managed_paths=_managed_paths(tmp_path),
         project_paths=ProjectPaths(tmp_path),
-        settings=SimpleNamespace(
+        settings=signal_settings(
             segmentation=SimpleNamespace(deployment_mode="managed_local", service=_api("sam3"))
         ),
     )
     monkeypatch.setattr(server_module, "sam3_service_from_settings", lambda _resolved: service)
     monkeypatch.setattr(
-        server_module, "create_sam3_app", lambda _service, *, authorization_value: FastAPI()
+        server_module,
+        "create_sam3_app",
+        lambda _service, *, authorization_value, signals: FastAPI(),
     )
 
     with pytest.raises(OSError, match="runner failed"):
@@ -168,7 +172,7 @@ def test_editor_runner_composes_only_verified_capabilities_and_releases(
     resolved = SimpleNamespace(
         managed_paths=_managed_paths(tmp_path),
         project_paths=ProjectPaths(tmp_path),
-        settings=SimpleNamespace(editor=SimpleNamespace(local=local)),
+        settings=signal_settings(editor=SimpleNamespace(local=local)),
     )
     expected_capabilities = object()
     calls: list[object] = []
@@ -185,7 +189,7 @@ def test_editor_runner_composes_only_verified_capabilities_and_releases(
         server_module,
         "create_editor_app",
         # R2 WP12-A2: the runner passes the route's served Images Edit settings.
-        lambda _service, *, authorization_value, images_edit: (
+        lambda _service, *, authorization_value, images_edit, signals: (
             served.append(images_edit) or FastAPI()
         ),
     )
@@ -202,7 +206,6 @@ def test_editor_runner_composes_only_verified_capabilities_and_releases(
         "port": 8123,
         "workers": 1,
         "backlog": 128,
-        "limit_concurrency": 4,
         "timeout_keep_alive": 4,
         "timeout_graceful_shutdown": 12,
         "access_log": False,
@@ -342,7 +345,7 @@ def _leased_sam_resolved(tmp_path: Path) -> SimpleNamespace:
     return SimpleNamespace(
         managed_paths=_managed_paths(tmp_path),
         project_paths=ProjectPaths(tmp_path),
-        settings=SimpleNamespace(
+        settings=signal_settings(
             segmentation=SimpleNamespace(deployment_mode="managed_local", service=_api("sam3"))
         ),
     )
@@ -368,7 +371,9 @@ def test_a_stopped_sam3_service_withdraws_its_lease_protocol_declaration(
     directory = tmp_path / "leases"
     monkeypatch.setattr(server_module, "sam3_service_from_settings", lambda _r: _Service())
     monkeypatch.setattr(
-        server_module, "create_sam3_app", lambda _service, *, authorization_value: FastAPI()
+        server_module,
+        "create_sam3_app",
+        lambda _service, *, authorization_value, signals: FastAPI(),
     )
     monkeypatch.setattr(server_module, "_attach_gpu_leases", _publishing_attach(directory))
 

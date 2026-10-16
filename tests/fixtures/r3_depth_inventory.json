@@ -2774,6 +2774,16 @@
     "reason": "Operator-owned offline sweep profile; UniqueKeySafeLoader rejects duplicates, caps container depth at 64 and refuses cycles; the reader takes at most MAX_PROFILE_BYTES + 1 and refuses above MAX_PROFILE_BYTES."
   },
   {
+    "file": "service_signal_front.py",
+    "function": "_document",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(body, max_depth=MAX_REQUEST_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Bounded by loads_bounded(max_depth=MAX_REQUEST_JSON_DEPTH); the service's own 503 body, at most RETRY_AFTER_PEEK_BYTES; any refusal leaves the response without Retry-After advice."
+  },
+  {
     "file": "sprint4_evaluation.py",
     "function": "_read_record",
     "parser": "validate_json_bounded",

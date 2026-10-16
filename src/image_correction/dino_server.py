@@ -46,7 +46,15 @@ from .host_service_set import HostServiceSetError, budgeted_lease_claim
 from .json_depth import JsonDepthError, validate_json_bounded
 from .owned_service_events import LISTENER_SERVER_WORKERS, run_listener
 from .paths import ProjectPaths
-from .service_boundary import load_inbound_security, wrap_inbound_app
+from .service_boundary import PUBLIC_HEALTH_PATHS, load_inbound_security, wrap_inbound_app
+from .service_signal_front import (
+    ActiveRequests,
+    SignalContext,
+    SignalCounters,
+    is_signal_request,
+    merged_active,
+    with_signal_front,
+)
 
 MAX_DINO_REQUEST_JSON_DEPTH = 16  # Versioned DINO wire parser bound.
 
@@ -171,11 +179,14 @@ class DinoBoundary(_EmbeddingBoundaryMiddleware):
         if _content_length(scope) > self._settings.max_request_bytes:
             await _send_error(send, 413, "request_too_large", request_id)
             return
-        async with self._lock:
-            if self._active >= self._settings.max_concurrent_requests:
-                await _send_error(send, 503, "service_busy", request_id)
-                return
-            self._active += 1
+        # Signal routes report saturation, so they never count against the cap.
+        counted = not is_signal_request(scope)
+        if counted:
+            async with self._lock:
+                if self._load.count >= self._settings.max_concurrent_requests:
+                    await _send_error(send, 503, "service_busy", request_id)
+                    return
+                self._load.count += 1
         task = asyncio.create_task(
             self._serve(
                 scope,
@@ -199,11 +210,41 @@ class DinoBoundary(_EmbeddingBoundaryMiddleware):
             await self._stop_owned(task)
             raise
         finally:
-            async with self._lock:
-                self._active -= 1
+            if counted:
+                async with self._lock:
+                    self._load.count -= 1
 
 
-def create_dino_app(service: DinoService) -> FastAPI:
+class _DinoSignals:
+    """The DINO service's counters for ``service-signals/1`` (queue and slots count images)."""
+
+    def __init__(self, service: DinoService, active: ActiveRequests) -> None:
+        self._service = service
+        self._active = active
+
+    def counters(self) -> SignalCounters:
+        snapshot = self._service.snapshot()
+        settings = self._service.settings
+        state: Literal["serving", "closed", "failed"] = "serving"
+        if snapshot["cleanup_error_code"] is not None:
+            state = "failed"
+        elif snapshot["closed"]:
+            state = "closed"
+        return SignalCounters(
+            state=state,
+            requests_limit=settings.api.max_concurrent_requests,
+            requests_active=merged_active(snapshot["active_requests"], self._active),
+            queue_limit=settings.max_queue_depth,
+            queue_depth=snapshot["outstanding_images"],
+            slots_total=settings.worker_count,
+            slots_busy=snapshot["active_workers"],
+            loaded=snapshot["resident_workers"] > 0,
+            unit="images",
+            fault_code=snapshot["cleanup_error_code"],
+        )
+
+
+def create_dino_app(service: DinoService, *, signals: SignalContext | None = None) -> FastAPI:
     settings, api = service.settings, service.settings.api
     limits = EmbeddingImageLimits(
         settings.max_images_per_request,
@@ -227,7 +268,11 @@ def create_dino_app(service: DinoService) -> FastAPI:
         redoc_url=None,
         openapi_url=None,
     )
-    app.add_middleware(DinoBoundary, settings=boundary_settings(settings))
+    active = ActiveRequests()
+    app.add_middleware(DinoBoundary, settings=boundary_settings(settings), active=active)
+    front = None if signals is None else signals.front("dino", _DinoSignals(service, active))
+    if front is not None:
+        with_signal_front(app, front)
 
     @app.get("/health")
     async def health() -> JSONResponse:
@@ -240,7 +285,9 @@ def create_dino_app(service: DinoService) -> FastAPI:
     @app.get("/v1/service-info")
     async def info() -> dict[str, Any]:
         identity = approved_dino_identity(settings.family, settings.model_variant)
+        signals_block = {} if front is None else {"signals": front.info_block()}
         return {
+            **signals_block,
             "schema": "dino-v1",
             "identity_sha256": service.identity_sha256,
             "model": settings.model,
@@ -381,7 +428,13 @@ def compose_dino(
     factory: DinoFactory | None = None,
     *,
     credential_context: ResolvedRuntimeSettings | None = None,
+    signals: SignalContext | None = None,
 ) -> tuple[Any, DinoService, Any]:
+    """Compose the DINO app; ``signals`` comes from the loaded profile (``None`` only in the
+    unit tests that exercise the embedding wire alone)."""
+
+    if signals is None and credential_context is not None:
+        signals = SignalContext.from_runtime(credential_context.settings)
     security = load_inbound_security(
         ProjectPaths(root),
         inbound_api_key_file=settings.api.inbound_api_key_file,
@@ -396,7 +449,13 @@ def compose_dino(
     if factory is None:
         factory = partial(load_dino_backend, lease_budget=claim)
     service = DinoService(settings, root, factory)
-    return wrap_inbound_app(create_dino_app(service), security, bearer=True), service, security
+    public_paths = PUBLIC_HEALTH_PATHS if signals is None else signals.policy.public_paths
+    app = create_dino_app(service, signals=signals)
+    return (
+        wrap_inbound_app(app, security, bearer=True, public_paths=public_paths),
+        service,
+        security,
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -423,7 +482,8 @@ def serve(
         port=api.port,
         workers=LISTENER_SERVER_WORKERS,
         backlog=api.server_backlog,
-        limit_concurrency=api.max_concurrent_requests + 1,
+        # No ``limit_concurrency`` (N037): it would answer plain-text 503 on the signal routes
+        # of a saturated service; ``DinoBoundary`` bounds requests.
         timeout_keep_alive=api.keep_alive_timeout_seconds,
         timeout_graceful_shutdown=api.server_graceful_shutdown_seconds,
         access_log=api.access_log_enabled,

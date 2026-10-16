@@ -4952,6 +4952,17 @@ class KnowledgeBundleSettings(FrozenConfigModel):
     max_age_seconds: StrictInt = Field(ge=1, le=31_536_000)
 
 
+def _refuse_multiple_listener_workers(value: object) -> object:
+    """Name the reason a listener cannot run N worker processes (service-signals/1, S1)."""
+
+    if type(value) is int and value != 1:
+        raise ValueError(
+            f"server_workers {value}: per-process readiness cannot describe N workers; "
+            "the listener runs one server process"
+        )
+    return value
+
+
 class ManagedEmbeddingApiSettings(FrozenConfigModel):
     """Explicit HTTP boundary for the in-process managed embedding scheduler."""
 
@@ -4974,6 +4985,11 @@ class ManagedEmbeddingApiSettings(FrozenConfigModel):
     access_log_enabled: StrictBool | None
     proxy_headers_enabled: StrictBool | None
     server_header_enabled: StrictBool | None
+
+    @field_validator("server_workers", mode="before")
+    @classmethod
+    def single_listener_process(cls, value: object) -> object:
+        return _refuse_multiple_listener_workers(value)
 
     @model_validator(mode="before")
     @classmethod
@@ -5490,6 +5506,11 @@ class KnowledgeApiSettings(FrozenConfigModel):
     enable_retrieval: StrictBool
     enable_bundles: StrictBool
     enable_audit_history: StrictBool
+
+    @field_validator("server_workers", mode="before")
+    @classmethod
+    def single_listener_process(cls, value: object) -> object:
+        return _refuse_multiple_listener_workers(value)
 
     @model_validator(mode="after")
     def validate_boundary(self) -> KnowledgeApiSettings:
@@ -7803,6 +7824,7 @@ STANDALONE_COMMON_SECTIONS = frozenset(
         "profile",
         "service_profile",
         "scaling",
+        "signals",
         "paths",
         "model_setup",
         "loopback_test_security",
@@ -8629,6 +8651,21 @@ class ScalingSettings(FrozenConfigModel):
     max_replicas: StrictInt = Field(ge=1)
 
 
+class SignalsSettings(FrozenConfigModel):
+    """What this process tells an orchestrator or load balancer (``service-signals/1``, S1).
+
+    ``retry_after_seconds`` is the ``Retry-After`` advice on a busy or not-ready refusal and
+    the matching field of the capacity block; it has no source ceiling (decision 315).
+    ``metrics_enabled`` serves the keyed ``GET /metrics``. ``ready_public`` makes ``GET /ready``
+    a public, body-less ``{"ready"}`` for a load balancer that cannot send the service key
+    (decision 373); only a standalone service profile may set it.
+    """
+
+    retry_after_seconds: StrictInt = Field(ge=0)
+    metrics_enabled: StrictBool
+    ready_public: StrictBool
+
+
 class MergedConceptClientSettings(FrozenConfigModel):
     """R3-CONCEPT-WIRING: the client of the knowledge service's ``concept-retrieval-v1`` route.
 
@@ -8837,6 +8874,21 @@ class RuntimeSettings(FrozenConfigModel):
     # S4 (decision 371): ``load_runtime_settings`` requires every YAML profile to declare
     # it; the in-memory default is the single process every service supports.
     scaling: ScalingSettings = ScalingSettings(max_replicas=1)
+    # S1 (decision 371/373): ``load_runtime_settings`` requires every YAML profile to declare
+    # it; the in-memory default is the quiet, keyed posture (no metrics, no public readiness).
+    signals: SignalsSettings = SignalsSettings(
+        retry_after_seconds=5, metrics_enabled=False, ready_public=False
+    )
+
+    @model_validator(mode="after")
+    def validate_public_readiness_scope(self) -> RuntimeSettings:
+        # A full single-host profile hosts several roles behind one key; only a standalone
+        # service profile (one listener, written for its balancer) may open `/ready`.
+        if self.signals.ready_public and self.service_profile is None:
+            raise ValueError(
+                "signals.ready_public is accepted only in a standalone service profile"
+            )
+        return self
 
     @model_validator(mode="before")
     @classmethod
@@ -11649,6 +11701,18 @@ def load_runtime_settings(
     scaling_profile = raw.get("scaling")
     if not isinstance(scaling_profile, dict) or "max_replicas" not in scaling_profile:
         raise ConfigurationError("configuration must declare scaling.max_replicas explicitly")
+    # S1 (decisions 371, 373): the signal behaviour is a deployment choice, never selected by
+    # omission.
+    signals_profile = raw.get("signals")
+    if not isinstance(signals_profile, dict) or not {
+        "retry_after_seconds",
+        "metrics_enabled",
+        "ready_public",
+    } <= set(signals_profile):
+        raise ConfigurationError(
+            "configuration must declare signals.retry_after_seconds, signals.metrics_enabled "
+            "and signals.ready_public explicitly"
+        )
     # C2: every correction profile states whether added-object placement is configured;
     # an explicit null disables it and such additions route to review.
     if raw.get("service_profile") in {None, "correction"} and "placement_planning" not in raw:

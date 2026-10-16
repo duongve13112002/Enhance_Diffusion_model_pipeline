@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import io
 import threading
@@ -30,6 +31,8 @@ from image_correction.sam3_service import (
     Sam3ServiceConfig,
     sam3_service_from_settings,
 )
+from image_correction.service_signal_front import SignalContext, SignalPolicy
+from image_correction.service_signals import Replication
 from tests.config_factories import (
     make_runtime_settings,
     managed_segmentation_settings,
@@ -394,3 +397,115 @@ def test_service_factory_rejects_missing_verified_snapshot_before_process_creati
     with pytest.raises(Sam3ArtifactError):
         sam3_service_from_settings(resolved)
     assert process_constructions == 0
+
+
+SIGNAL_KEY = "TEST_ONLY_sam3_key"
+
+
+def _segment_files(item: SamWorkItem) -> dict[str, tuple[str, bytes, str]]:
+    # A long per-request deadline: the held requests must outlive the checks made meanwhile.
+    request = item.request.model_copy(update={"timeout_seconds": 20.0})
+    return {
+        "metadata": ("metadata.json", request.model_dump_json().encode(), "application/json"),
+        "image": ("source.png", item.image_bytes, "image/png"),
+    }
+
+
+@pytest.mark.asyncio
+async def test_sam3_signals_are_keyed_outside_the_cap_and_refusals_advise_retry() -> None:
+    """S1 (class 8/11/20): in-handler key check, 429 + Retry-After, signals never counted."""
+
+    gate = threading.Event()
+
+    class HeldAdapter(FakeAdapter):
+        def process_batch(self, items: Sequence[SamWorkItem]) -> tuple[SamResponse, ...]:
+            assert gate.wait(timeout=10)
+            return super().process_batch(items)
+
+    capped = replace(config(), max_concurrent_requests=2, request_deadline_seconds=20.0)
+    service = Sam3ManagedService(capped, lambda _: HeldAdapter())
+    signals = SignalContext(SignalPolicy(13, True, False), Replication(True, ()))
+    app = service_module.create_sam3_app(
+        service,
+        provenance=response(work_item(1)).provenance,
+        authorization_value=SIGNAL_KEY,
+        signals=signals,
+    )
+    auth = {"Authorization": SIGNAL_KEY}
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            assert (await client.get("/ready")).status_code == 401
+            assert (await client.get("/metrics")).status_code == 401
+            assert (await client.get("/v1/service-info")).status_code == 401
+            assert (await client.get("/health")).status_code == 200  # public liveness
+            held = [
+                asyncio.create_task(
+                    client.post("/v1/segment", files=_segment_files(work_item(i)), headers=auth)
+                )
+                for i in (1, 2)
+            ]
+            deadline = time.monotonic() + 10
+            while (await client.get("/ready", headers=auth)).json()["requests_active"] < 2:
+                assert time.monotonic() < deadline, "held requests were never admitted"
+                await asyncio.sleep(0.01)
+            refused = await client.post(
+                "/v1/segment", files=_segment_files(work_item(3)), headers=auth
+            )
+            ready = await client.get("/ready", headers=auth)
+            metrics = await client.get("/metrics", headers=auth)
+            info = await client.get("/v1/service-info", headers=auth)
+            gate.set()
+            results = await asyncio.gather(*held)
+    finally:
+        gate.set()
+        service.close()
+    assert refused.status_code == 429 and refused.headers["retry-after"] == "13"
+    assert [item.status_code for item in results] == [200, 200]
+    assert ready.status_code == 200 and ready.json()["saturated"] is True
+    assert ready.json()["requests_limit"] == 2 and ready.json()["retry_after_seconds"] == 13
+    assert 'service_saturated{service="sam3-segmentation"} 1' in metrics.text
+    assert info.json()["signals"]["capacity"]["requests_limit"] == 2
+    # The existing capacity key keeps its shape next to the new signals block.
+    assert info.json()["capacity"]["max_concurrent_requests"] == 2
+
+
+@pytest.mark.asyncio
+async def test_a_closed_sam3_service_is_not_ready_and_not_live() -> None:
+    service = Sam3ManagedService(config(), lambda _: FakeAdapter())
+    signals = SignalContext(SignalPolicy(13, False, False), Replication(True, ()))
+    app = service_module.create_sam3_app(
+        service, provenance=response(work_item(1)).provenance, signals=signals
+    )
+    service.close()
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        ready = await client.get("/ready")
+        health = await client.get("/health")
+    assert ready.status_code == 503 and ready.json()["reason"] == "service_closed"
+    assert ready.headers["retry-after"] == "13"
+    assert health.status_code == 503 and health.json()["status"] == "unhealthy"
+
+
+@pytest.mark.asyncio
+async def test_sam3_ready_public_needs_no_key_and_exposes_no_capacity() -> None:
+    service = Sam3ManagedService(config(), lambda _: FakeAdapter())
+    signals = SignalContext(SignalPolicy(13, False, True), Replication(True, ()))
+    app = service_module.create_sam3_app(
+        service,
+        provenance=response(work_item(1)).provenance,
+        authorization_value=SIGNAL_KEY,
+        signals=signals,
+    )
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            ready = await client.get("/ready")
+            info = await client.get("/v1/service-info")
+    finally:
+        service.close()
+    assert (ready.status_code, ready.json()) == (200, {"ready": True})
+    assert info.status_code == 401  # the capacity stays keyed

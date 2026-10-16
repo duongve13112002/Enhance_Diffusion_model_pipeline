@@ -9,6 +9,10 @@ verification:
 service_profile: null
 scaling:
   max_replicas: 1
+signals:
+  retry_after_seconds: 5
+  metrics_enabled: false
+  ready_public: false
 model_setup:
   download_missing: true
   allow_network: true

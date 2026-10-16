@@ -22,7 +22,7 @@ import time
 from collections.abc import Callable, Iterable
 from contextlib import ExitStack, asynccontextmanager
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 import httpx
 import uvicorn
@@ -52,6 +52,7 @@ from .service_boundary import (
     load_inbound_security,
     wrap_inbound_app,
 )
+from .service_signal_front import SignalContext, SignalCounters, with_signal_front
 from .vlm_runtime import (
     MAX_SEED,
     MAX_TOP_K,
@@ -204,6 +205,38 @@ def _error(status: int, code: str) -> JSONResponse:
     return JSONResponse(status_code=status, content={"error": {"code": code}})
 
 
+class _GatewaySignals:
+    """The gateway's counters for ``service-signals/1`` (no queue; a slot is one replica)."""
+
+    def __init__(self, pool: QwenSupervisorPool, settings: Any, active: Callable[[], int]) -> None:
+        self._pool = pool
+        self._settings = settings
+        self._active = active
+
+    def counters(self) -> SignalCounters:
+        pool = self._pool
+        replicas = pool.supervisors
+        stranded = any(replica.stranded for replica in replicas)
+        state: Literal["serving", "closed", "failed"] = "serving"
+        if pool.closed:
+            state = "closed"
+        elif stranded:
+            # A replica whose stop failed still holds its GPU lease: only a restart helps.
+            state = "failed"
+        return SignalCounters(
+            state=state,
+            requests_limit=self._settings.max_concurrent_requests,
+            requests_active=self._active(),
+            queue_limit=0,
+            queue_depth=0,
+            slots_total=len(replicas),
+            slots_busy=pool.busy_replicas,
+            loaded=any(replica.loaded for replica in replicas),
+            unit="requests",
+            fault_code="gpu_lease_stranded" if stranded else None,
+        )
+
+
 def create_vlm_gateway_app(
     pool: QwenSupervisorPool,
     settings: Any,
@@ -211,8 +244,13 @@ def create_vlm_gateway_app(
     policy: GatewayRequestPolicy,
     upstream_post: UpstreamPost = post_to_replica,
     clock: Callable[[], float] = time.monotonic,
+    signals: SignalContext | None = None,
 ) -> FastAPI:
-    """Create the bounded gateway; replicas start only for an admitted request."""
+    """Create the bounded gateway; replicas start only for an admitted request.
+
+    ``signals`` is the ``service-signals/1`` seam: ``serve_vlm_gateway`` always passes it from
+    the profile; only unit tests of the chat wire alone omit it.
+    """
 
     active = 0
     model_alias = policy.model_alias
@@ -235,8 +273,27 @@ def create_vlm_gateway_app(
         openapi_url=None,
     )
 
-    @app.get("/health")
-    async def health() -> dict[str, str]:
+    front = (
+        None
+        if signals is None
+        else signals.front("qwen-vlm-gateway", _GatewaySignals(pool, settings, lambda: active))
+    )
+    if front is not None:
+        with_signal_front(app, front)
+
+    @app.get("/health", response_model=None)
+    async def health() -> dict[str, str] | JSONResponse:
+        reason = None if front is None else front.health_failure()
+        if reason is not None:
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "status": "unhealthy",
+                    "service": "qwen-vlm-gateway",
+                    "protocol_version": "v1",
+                    "reason": reason,
+                },
+            )
         return {"status": "alive", "service": "qwen-vlm-gateway", "protocol_version": "v1"}
 
     @app.get("/v1/models")
@@ -249,6 +306,7 @@ def create_vlm_gateway_app(
     @app.get("/v1/service-info")
     async def service_info() -> dict[str, Any]:
         return {
+            **({} if front is None else {"signals": front.info_block()}),
             "schema_version": "0.1",
             "service": "qwen-vlm-gateway",
             "model": model_alias,
@@ -611,10 +669,15 @@ def serve_vlm_gateway(
             raise VlmGatewayError(str(error)) from error
         pool = pool_factory(resolved)
         try:
-            app = create_vlm_gateway_app(pool, service, policy=gateway_request_policy(vision))
+            signals = SignalContext.from_runtime(resolved.settings)
+            app = create_vlm_gateway_app(
+                pool, service, policy=gateway_request_policy(vision), signals=signals
+            )
             run_listener(
                 run_server,
-                wrap_inbound_app(app, security, bearer=True),
+                wrap_inbound_app(
+                    app, security, bearer=True, public_paths=signals.policy.public_paths
+                ),
                 host=service.bind_host,
                 port=service.port,
                 workers=LISTENER_SERVER_WORKERS,
@@ -622,7 +685,8 @@ def serve_vlm_gateway(
                 # QA P3-10: uvicorn's connection guard (503 text/plain) sits above the
                 # application admission bound (429 ``overloaded``), so an admitted-but-full
                 # gateway answers 429. It counts every open connection before
-                # authentication, including idle keep-alive connections.
+                # authentication, including idle keep-alive connections and the pollers of
+                # ``/ready``: an operator sizes ``max_open_connections`` for them (S1, Q2).
                 limit_concurrency=service.max_open_connections,
                 timeout_keep_alive=service.keep_alive_timeout_seconds,
                 timeout_graceful_shutdown=service.graceful_shutdown_seconds,

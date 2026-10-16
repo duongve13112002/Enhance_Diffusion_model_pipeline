@@ -460,6 +460,43 @@ class GpuLeaseManager:
         except (OSError, UnicodeError):
             return
 
+    def ledger_view(self) -> dict[str, Any]:
+        """A read-only view of the budgeted ledger for the keyed service-info (blocking).
+
+        It never creates the lease directory or the ledger and never waits for the mutex: a busy
+        ledger, an unreadable one and one nobody has written answer with a fixed ``error`` code.
+        The reader may prune holders whose process died (the ledger's own rule). Holder tokens,
+        paths and OS error text never leave this method. Call it off the event loop, never from
+        ``/ready`` or ``/health``.
+        """
+
+        if self.policy.mode != "budgeted":
+            return {"mode": self.policy.mode, "error": "not_budgeted"}
+        directory = self.policy.directory
+        if not (directory / gpu_ledger.LEDGER_NAME).is_file():
+            return {"mode": "budgeted", "error": "not_initialised"}
+        try:
+            records = gpu_ledger.snapshot_ledger(directory)
+        except (LedgerError, OSError):
+            return {"mode": "budgeted", "error": "unavailable"}
+        if records is None:
+            return {"mode": "budgeted", "error": "busy"}
+        gpus: dict[str, Any] = {}
+        for gpu in sorted(records):
+            record = records[gpu]
+            reserved = sum(entry.need_bytes for entry in record.entries)
+            gpus[str(gpu)] = {
+                "vram_total_bytes": record.vram_total_bytes,
+                "capacity_bytes": record.capacity_bytes,
+                "reserved_bytes": reserved,
+                "free_bytes": max(0, record.capacity_bytes - reserved),
+                "holders": [
+                    {"label": entry.label, "need_bytes": entry.need_bytes}
+                    for entry in record.entries
+                ],
+            }
+        return {"mode": "budgeted", "gpus": gpus}
+
     def missing_protocol(self, labels: Iterable[str]) -> tuple[str, ...]:
         """Return the labels that have not published ``gpu-lease/2`` in this directory."""
 
