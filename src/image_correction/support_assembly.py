@@ -59,6 +59,7 @@ from .editor_contracts import (
     RegionSupportKind,
     RequirementBinding,
     RequirementDisposition,
+    RewrittenIntent,
 )
 from .evaluation_replay import ReviewedPlanReplay
 from .image_headers import read_encoded_image_header
@@ -353,10 +354,18 @@ class SupportAssemblyRequest:
     # declaration that assembly checks against the geometry (a difference is refused, never
     # trusted). Set only on a route attempt, in plan order, and never stored in an authorization.
     dropped_edit_ids: tuple[str, ...] | None = None
+    # R3-MERGED-VLM M3b: the bound edit rewrite of the first full-plan pass, read by the route
+    # from the hash-bound durable bundle. Set only on a route attempt, never stored in an
+    # authorization; it is added to the editor request and changes no support or mask.
+    rewritten_intent: RewrittenIntent | None = None
 
     def __post_init__(self) -> None:
         if not self.job_id or not self.source_image_id:
             raise ValueError("support assembly identities must not be empty")
+        if self.rewritten_intent is not None and not isinstance(
+            self.rewritten_intent, RewrittenIntent
+        ):
+            raise ValueError("support assembly rewritten intent is invalid")
         if self.dropped_edit_ids is not None:
             if (
                 type(self.dropped_edit_ids) is not tuple
@@ -2001,6 +2010,7 @@ def _edit_request(
         canvas=_canvas_request(request.capabilities, source.descriptor.size),
         capabilities=request.capabilities,
         seed=request.editor_seed,
+        rewritten_intent=request.rewritten_intent,
     )
 
 

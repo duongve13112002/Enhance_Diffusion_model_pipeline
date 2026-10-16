@@ -11,6 +11,7 @@ from image_correction.editor_contracts import (
     ImageDescriptor,
     MaskTransport,
     RequirementDisposition,
+    rewritten_intent_lines,
 )
 from image_correction.flux_correction_prompt import (
     compile_flux_correction_instruction,
@@ -53,6 +54,9 @@ Return the edited image through the backend's image-output mechanism.
 Do not produce a contact sheet, before/after panel or mask instead of the
 result. Honor the requested size/aspect settings that the backend supports;
 do not change composition unnecessarily."""
+
+# Protocol-bound template variable of the optional rewrite section (present only with a rewrite).
+_REWRITE_VARIABLE = "REWRITTEN_INTENT_TEXT"
 
 GEMINI_GUIDE_APPENDIX_V06 = (
     "REGION_GUIDE is a spatial guide, not target image content. It uses the same\n"
@@ -118,7 +122,16 @@ def compile_edit_instruction(request: EditRequest) -> CompiledEditorInstruction:
         "REGION_GUIDE_ROLES_TEXT": _render_region_guide_role(request),
         "ALLOWED_CHANGE_SUPPORT_TEXT": _render_regions(request),
     }
-    text = EDIT_INSTRUCTION_V06
+    # The bound rewrite is one additive section before OUTPUT. Without one the template is exactly
+    # EDIT_INSTRUCTION_V06, so every earlier text and digest is unchanged.
+    template_text = EDIT_INSTRUCTION_V06
+    section = "\n".join(rewritten_intent_lines(request.rewritten_intent))
+    if section:
+        template_text = EDIT_INSTRUCTION_V06.replace(
+            "\n\nOUTPUT\n", f"\n\n{{{{{_REWRITE_VARIABLE}}}}}\n\nOUTPUT\n", 1
+        )
+        values[_REWRITE_VARIABLE] = section
+    text = template_text
     for variable, value in values.items():
         marker = "{{" + variable + "}}"
         if text.count(marker) != 1:
@@ -131,9 +144,7 @@ def compile_edit_instruction(request: EditRequest) -> CompiledEditorInstruction:
     if appendix_text:
         text = f"{text}\n\n{appendix_text}"
     encoded = text.encode("utf-8")
-    template_source = (
-        f"{EDIT_INSTRUCTION_V06}\n\n{appendix_text}" if appendix_text else EDIT_INSTRUCTION_V06
-    )
+    template_source = f"{template_text}\n\n{appendix_text}" if appendix_text else template_text
     template_bytes = template_source.encode("utf-8")
     if len(encoded) > 262_144:
         raise ValueError("compiled editor instruction exceeds its UTF-8 bound")
@@ -160,7 +171,9 @@ def compile_flux_correction_edit_instruction(request: EditRequest) -> CompiledEd
         appendix_id=EditorAppendixId.NONE,
         text=text,
         template_sha256=hashlib.sha256(
-            flux_correction_template(request.selected_mask_transport).encode("utf-8")
+            flux_correction_template(
+                request.selected_mask_transport, rewritten=request.rewritten_intent is not None
+            ).encode("utf-8")
         ).hexdigest(),
         sha256=hashlib.sha256(encoded).hexdigest(),
         utf8_bytes=len(encoded),

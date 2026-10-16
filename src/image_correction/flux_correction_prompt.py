@@ -11,7 +11,13 @@ import re
 from typing import Final, Literal
 
 from image_correction.audit_plan import AuditPlan
-from image_correction.editor_contracts import EditRequest, MaskTransport, RequirementDisposition
+from image_correction.editor_contracts import (
+    EditRequest,
+    MaskTransport,
+    RequirementDisposition,
+    RewrittenIntent,
+    rewritten_intent_lines,
+)
 
 FLUX_CORRECTION_PROJECTION: Final[Literal["flux_correction_compact_v1"]] = (
     "flux_correction_compact_v1"
@@ -33,14 +39,22 @@ FLUX_CORRECTION_UNMASKED_TEMPLATE_V1: Final = FLUX_CORRECTION_TEMPLATE_V1.replac
 )
 
 
-def flux_correction_template(mask_transport: MaskTransport) -> str:
-    """Select only the two FLUX transport modes this projection can express."""
+def flux_correction_template(mask_transport: MaskTransport, *, rewritten: bool = False) -> str:
+    """Select only the two FLUX transport modes this projection can express.
+
+    ``rewritten`` adds the bound-rewrite marker after the preservation list; without it the
+    template is exactly the committed one, so every earlier template digest is unchanged.
+    """
 
     if mask_transport is MaskTransport.NATIVE_MASK:
-        return FLUX_CORRECTION_TEMPLATE_V1
-    if mask_transport is MaskTransport.NONE:
-        return FLUX_CORRECTION_UNMASKED_TEMPLATE_V1
-    raise ValueError("the FLUX correction projection cannot describe a visual guide")
+        template = FLUX_CORRECTION_TEMPLATE_V1
+    elif mask_transport is MaskTransport.NONE:
+        template = FLUX_CORRECTION_UNMASKED_TEMPLATE_V1
+    else:
+        raise ValueError("the FLUX correction projection cannot describe a visual guide")
+    if rewritten:
+        template = template.replace("{{PRESERVATION}}\n", "{{PRESERVATION}}\n{{REWRITE}}\n", 1)
+    return template
 
 
 def _render(
@@ -50,6 +64,7 @@ def _render(
     changes: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...],
     preservation: tuple[str, ...],
     mask_transport: MaskTransport,
+    rewritten_intent: RewrittenIntent | None = None,
 ) -> str:
     change_lines = []
     for change, requirements, areas in changes:
@@ -64,11 +79,13 @@ def _render(
             f"- {text}" for text in dict.fromkeys((*protected, *preservation))
         ),
     }
-    template = flux_correction_template(mask_transport)
+    if rewritten_intent is not None:
+        values["{{REWRITE}}"] = "\n".join(rewritten_intent_lines(rewritten_intent))
+    template = flux_correction_template(mask_transport, rewritten=rewritten_intent is not None)
     if any(template.count(marker) != 1 for marker in values):
         raise ValueError("compact FLUX instruction lost a reviewed requirement")
     result = re.sub(
-        r"\{\{(?:REPAIRS|CHANGES|PRESERVATION)\}\}",
+        r"\{\{(?:REPAIRS|CHANGES|PRESERVATION|REWRITE)\}\}",
         lambda match: values[match.group()],
         template,
     )
@@ -78,6 +95,7 @@ def _render(
         *preservation,
         *(change for change, _, _ in changes),
         *(area for _, _, areas in changes for area in areas),
+        *(() if rewritten_intent is None else (rewritten_intent.text,)),
     )
     if any(text not in result for text in required_texts):
         raise ValueError("compact FLUX instruction lost a reviewed requirement")
@@ -131,4 +149,5 @@ def compile_flux_correction_instruction(request: EditRequest) -> str:
         ),
         preservation=tuple(item.text for item in request.preservation),
         mask_transport=request.selected_mask_transport,
+        rewritten_intent=request.rewritten_intent,
     )

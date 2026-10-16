@@ -44,6 +44,7 @@ from image_correction.editor_contracts import (
     MaskTransport,
     RegionSupportKind,
     RequirementDisposition,
+    rewritten_intent_lines,
 )
 from image_correction.references import ReferenceRole
 
@@ -330,7 +331,7 @@ def compile_qwen_indexed_instruction(
         prompt_id=QWEN_INDEXED_PROMPT_ID,
         text=text,
         template_source=_template_source(
-            QWEN_INDEXED_PROMPT_ID, reference_tag_style, _INDEXED_TEMPLATE
+            QWEN_INDEXED_PROMPT_ID, reference_tag_style, _INDEXED_TEMPLATE, request
         ),
         reference_tag_style=reference_tag_style,
     )
@@ -349,7 +350,9 @@ def compile_flux_reference_edit_instruction(request: EditRequest) -> CompiledEdi
         request,
         prompt_id=FLUX_REFERENCE_PROMPT_ID,
         text=compile_flux_reference_text(request),
-        template_source=_template_source(FLUX_REFERENCE_PROMPT_ID, "image_n", _INDEXED_TEMPLATE),
+        template_source=_template_source(
+            FLUX_REFERENCE_PROMPT_ID, "image_n", _INDEXED_TEMPLATE, request
+        ),
     )
 
 
@@ -395,9 +398,11 @@ def compile_gemini_instruction(request: EditRequest) -> CompiledEditorInstructio
     lines.extend(_change_lines(request, named, "image_n"))
     if total == 1:
         lines.extend(_keep_lines(request, _GEMINI_KEEP_ONE, _GEMINI_KEEP_CLOSING_ONE))
+        lines.extend(rewritten_intent_lines(request.rewritten_intent))
         lines.append(_PLAIN_RETURN)
     else:
         lines.extend(_keep_lines(request, _GEMINI_KEEP_MANY, _GEMINI_KEEP_CLOSING_MANY))
+        lines.extend(rewritten_intent_lines(request.rewritten_intent))
         lines.append(_GEMINI_RETURN_MANY)
     text = "\n".join(lines)
     _require_reviewed_texts(request, text)
@@ -419,7 +424,9 @@ def compile_gemini_instruction(request: EditRequest) -> CompiledEditorInstructio
         request,
         prompt_id=GEMINI_INDEXED_PROMPT_ID,
         text=text,
-        template_source=_template_source(GEMINI_INDEXED_PROMPT_ID, "image_n", _GEMINI_TEMPLATE),
+        template_source=_template_source(
+            GEMINI_INDEXED_PROMPT_ID, "image_n", _GEMINI_TEMPLATE, request
+        ),
         captions=tuple(captions),
     )
 
@@ -503,11 +510,13 @@ def _render_indexed(request: EditRequest, *, style: str, plain_without_reference
     lines.extend(_change_lines(request, named, style))
     if plain:
         lines.extend(_keep_lines(request, _PLAIN_KEEP, _INDEXED_KEEP_CLOSING))
+        lines.extend(rewritten_intent_lines(request.rewritten_intent))
         lines.append(_PLAIN_RETURN)
     else:
         lines.extend(
             _keep_lines(request, _INDEXED_KEEP.format(CANVAS=canvas), _INDEXED_KEEP_CLOSING)
         )
+        lines.extend(rewritten_intent_lines(request.rewritten_intent))
         lines.append(_INDEXED_RETURN.format(CANVAS=canvas))
     text = "\n".join(lines)
     _require_reviewed_texts(request, text)
@@ -673,6 +682,8 @@ def _require_plan_texts_unindexed(request: EditRequest) -> None:
     texts.extend(item.text for item in request.preservation)
     texts.extend(item.change_instruction for item in request.edits)
     texts.extend(item.description for item in request.regions)
+    if request.rewritten_intent is not None:
+        texts.append(request.rewritten_intent.text)
     for reference in request.references:
         texts.extend(reference.allowed_transfers)
         subject = getattr(reference, "subject", None)
@@ -690,6 +701,8 @@ def _require_reviewed_texts(request: EditRequest, text: str) -> None:
     required.extend(item.text for item in request.preservation)
     required.extend(item.change_instruction for item in request.edits)
     required.extend(item.description for item in request.regions)
+    if request.rewritten_intent is not None:
+        required.append(request.rewritten_intent.text)
     if any(item not in text for item in required):
         raise ReferencePromptError(
             "prompt_reviewed_text_lost", "compiled prompt lost a reviewed requirement"
@@ -723,8 +736,23 @@ def _manifest(
     )
 
 
-def _template_source(prompt_id: str, style: str, template: Sequence[str]) -> str:
-    return "\n".join((prompt_id, style, *template))
+def _template_source(
+    prompt_id: str, style: str, template: Sequence[str], request: EditRequest | None = None
+) -> str:
+    """The hashed template; a bound rewrite adds its fixed section text, otherwise unchanged."""
+
+    section: tuple[str, ...] = ()
+    if request is not None and request.rewritten_intent is not None:
+        # The fixed lines of the section (heading, closing, keep lines), never the model text.
+        section = tuple(
+            line
+            for line in rewritten_intent_lines(
+                request.rewritten_intent.model_copy(
+                    update={"text": "{{rewritten_intent}}", "keep_pose": True, "keep_layout": True}
+                )
+            )
+        )
+    return "\n".join((prompt_id, style, *template, *section))
 
 
 def _is_entity(item: PlanRequirementView) -> bool:

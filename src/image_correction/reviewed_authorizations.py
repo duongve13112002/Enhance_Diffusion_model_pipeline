@@ -90,6 +90,7 @@ from image_correction.evaluation_replay import (
 from image_correction.global_edits import AutomaticGlobalRegionApproval
 from image_correction.image_headers import read_encoded_image_header, validate_encoded_image_header
 from image_correction.immutables import deep_thaw
+from image_correction.merged_vlm_edit import EditRewriteBinding
 from image_correction.placement_authority import (
     _PLACEMENT_RESOLUTION_KEY,
     RegistryResolvedEditorPlacement,
@@ -286,6 +287,9 @@ _SupportWire = _dataclass_wire(
     user_mask=None,
     # B4a: the drop scope is derived per route attempt from the mask, never stored.
     dropped_edit_ids=None,
+    # R3-MERGED-VLM M3b: the edit rewrite is read from the hash-bound bundle per route attempt,
+    # never stored in an authorization.
+    rewritten_intent=None,
 )
 
 
@@ -1114,6 +1118,26 @@ class ReviewedExecutionRegistry:
         ):
             raise AutoReferenceRevokedError("parent automatic reference placement binding changed")
         return proposal.parent_job_id
+
+    def edit_rewrite(
+        self, authorization: ReviewedExecutionAuthorization
+    ) -> EditRewriteBinding | None:
+        """The job's admitted edit rewrite, re-read from its durable, hash-bound review bundle.
+
+        R3-MERGED-VLM M3b. The stored bundle is the only source: it is re-resolved on every call
+        (no cache beyond one evaluation scope), and its digest must equal the digest the
+        authorization was minted against, so a rewrite swapped after minting changes the bytes
+        and is refused here (``ReviewedAuthorizationError``), never replaced by the compiled
+        text. ``None`` means the bundle carries no rewrite (merged step off, or refused).
+        """
+
+        binding = self._stored_review_binding(authorization.job_id, authorization.audit_context)
+        if binding["sha256"] != authorization.review_bundle_sha256:
+            raise ReviewedAuthorizationError("authorization review bundle hash changed")
+        rewrite = binding["edit_rewrite"]
+        if rewrite is not None and not isinstance(rewrite, EditRewriteBinding):
+            raise ReviewedAuthorizationError("stored edit rewrite is invalid")
+        return rewrite
 
     def auto_reference_material(
         self, authorization: ReviewedExecutionAuthorization
@@ -2338,6 +2362,9 @@ class ReviewedExecutionRegistry:
             # already rebound any automatic evidence to this ledger's ENTITY ids and
             # the reviewed edits (correction_gate._validate_auto_reference_binding).
             result["auto_references"] = bundle.auto_references
+            # R3-MERGED-VLM M3b: the bundle validator already rebound the rewrite to this
+            # ledger and prompt; the route reads it only through ``edit_rewrite``.
+            result["edit_rewrite"] = bundle.edit_rewrite
             return result
         except (KeyError, TypeError, ValueError, RecursionError) as error:
             raise ReviewedAuthorizationError("planning review evidence is invalid") from error
@@ -2678,6 +2705,7 @@ def _encode_authorization(
         or authorization.support_request.auto_reference_use is not None
         or authorization.support_request.user_mask is not None
         or authorization.support_request.dropped_edit_ids is not None
+        or authorization.support_request.rewritten_intent is not None
     ):
         raise ReviewedAuthorizationError("an authorization cannot carry a route overlay")
     support = _SUPPORT_ADAPTER.dump_python(
@@ -2699,6 +2727,7 @@ def _encode_authorization(
     support.pop("auto_reference_use", None)
     support.pop("user_mask", None)
     support.pop("dropped_edit_ids", None)
+    support.pop("rewritten_intent", None)
     payload = {
         "schema_version": (
             "reviewed-execution-authorization-v3"

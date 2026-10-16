@@ -48,6 +48,7 @@ from image_correction.correction_runtime import CorrectionRequestAssets, Durable
 from image_correction.count_source_counter import editor_count_source_references
 from image_correction.deterministic_composite import CAPACITY_ONE_ROUTE_EDITOR_PLACED_ONLY
 from image_correction.edit_compiler import CompiledEditorInstruction
+from image_correction.edit_rewrite_execution import prepare_edit_rewrite_support
 from image_correction.edit_rounds import run_edit_rounds
 from image_correction.editor_contracts import (
     EditorCapabilities,
@@ -714,9 +715,19 @@ class OpenAIImagesCorrectionRouteExecutor:
                 capabilities=self._capabilities,
                 deadline_monotonic=context.deadline_monotonic,
             )
+            # R3-MERGED-VLM M3b: the first full-plan pass alone carries the bound edit rewrite
+            # (the identity when the merged step is off); rounds below get ``support`` without it.
+            first_support, _ = prepare_edit_rewrite_support(
+                registry=self._registry,
+                authorization=authorization,
+                support=support,
+                resolved=self._resolved,
+                # The SDXL CLIP string omits preservation text and has no room for a section.
+                route_has_rewrite_form=self._config.prompt_projection != "sdxl_clip_v1",
+            )
             binding = composer.compose(
                 context.authorization_id,
-                support,
+                first_support,
                 auto_reference_store=(
                     self._registry.store if auto_references is not None else None
                 ),

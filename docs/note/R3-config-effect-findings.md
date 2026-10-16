@@ -404,7 +404,7 @@ Batch M1 added the `merged_vlm` block and its contract (`merged_vlm_contract.py`
 | `config.MergedVlmSettings.local_timeout_seconds` | `MergedVlmService.run` (per-call work deadline) and the `QwenMergedTransport` request timeout |
 | `config.MergedVlmSettings.escalation_timeout_seconds` | `MergedVlmService` (derived stage budget; the share is reserved for batch M4) |
 | `config.MergedVlmSettings.candidate_check` | `generation_pipeline_runtime.merged_generation_step` (second VLM call allowed or not) |
-| `config.MergedVlmSettings.reference_leak_min_span_bytes` | `generation_pipeline_runtime.merged_generation_step` into `merged_reference_leak.carries_reference_text` (UTF-8 bytes of the folded letters of a copied span) |
+| `config.MergedVlmSettings.reference_leak_min_span_bytes` | `generation_pipeline_runtime.merged_generation_step` and (M3b) `requirement_runtime.requirement_audit_runtime_from_settings` into `merged_vlm_edit.MergedEditPlanner.rewrite`, both into `merged_reference_leak.carries_reference_text` (UTF-8 bytes of the folded letters of a copied span; the edit binding records the value) |
 | `config.MergedVlmSettings.max_concepts_per_call`, `description_max_characters`, `max_reason_characters` | `MergedVlmLimits.from_settings` in the contract; also stored in each evidence record |
 | `config.RuntimeSettings.merged_vlm` | the assembly and `RuntimeSettings.validate_merged_vlm` (cross-field refusals) |
 

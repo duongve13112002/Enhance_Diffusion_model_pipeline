@@ -13,6 +13,7 @@ from image_correction.editor_contracts import (
     MaskTransport,
     RegionSupportKind,
     RequirementDisposition,
+    RewrittenIntent,
 )
 from image_correction.flux_correction_prompt import compile_flux_correction_instruction
 from image_correction.reference_pipeline import BoundReferenceContext
@@ -34,6 +35,7 @@ def compile_flux_plan_prompt(
     mask_transport: MaskTransport,
     references: BoundReferenceContext | None = None,
     reference_tag_style: str | None = None,
+    rewritten_intent: RewrittenIntent | None = None,
 ) -> str:
     """Run the final text compiler on support assembly's deterministic plan fields.
 
@@ -41,7 +43,8 @@ def compile_flux_plan_prompt(
     compiler. Reference transfer scope and subject nouns come from the frozen destination
     projection and the plan, the same inputs support assembly later uses.
     ``reference_tag_style`` is the Qwen route's configured tag style and must be None for
-    every other projection.
+    every other projection. ``rewritten_intent`` counts a bound edit rewrite in the same text
+    (R3-MERGED-VLM M3b); ``None`` leaves the text exactly as before.
     """
 
     repair_ids = {requirement_id for edit in plan.edits for requirement_id in edit.requirement_ids}
@@ -179,6 +182,7 @@ def compile_flux_plan_prompt(
                 else None
             ),
             prompt_revision="V06",
+            rewritten_intent=rewritten_intent,
         ),
     )
     # The same dispatch as the route compiler (``compile_images_edit_instruction``).
