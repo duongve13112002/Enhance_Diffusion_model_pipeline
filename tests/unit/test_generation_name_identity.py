@@ -284,6 +284,28 @@ def test_an_all_zero_run_is_never_in_name_position(text: str, named: bool) -> No
     assert digit_in_name_position("Landmark 00", 9, 11, entity=(0, 11), segment=(0, 11)) is False
 
 
+@pytest.mark.parametrize(
+    ("text", "named"),
+    [
+        ("「Landmark 81」", True),
+        ("（Landmark 81）", True),
+        ("Landmark 81’s", False),  # U+2019 is an apostrophe (Pf), not a closing bracket
+        ("Landmark 81。", False),  # a sentence mark is no bracket (the segmenter ends the clause)
+    ],
+)
+def test_f01_the_digit_veto_reads_closing_brackets_but_not_apostrophes(
+    text: str, named: bool
+) -> None:
+    start = text.index("81")
+    first = text.index("L")
+    assert (
+        digit_in_name_position(
+            text, start, start + 2, entity=(first, start + 2), segment=(0, len(text))
+        )
+        is named
+    )
+
+
 def test_refuse_mode_keeps_every_digit_a_numeral_refusal() -> None:
     keyword_set = _keyword_set(LANDMARK, source_settings=retrieval_settings(name_numerals="refuse"))
     assert [(item.status, item.name_key) for item in keyword_set.keywords] == [
@@ -361,6 +383,71 @@ def test_an_identity_naming_exactly_the_entity_confirms_the_name(text: str, item
     ]
     assert _p4(text, items) is True
     assert _p4(text, items, sent=("Landmark 81",)) is False
+
+
+_BRACKETED_NAMES = [
+    ("「Landmark 81」", "Landmark 81", "landmark 81", "landmark|81|"),
+    ("girl at 「Landmark 81」", "Landmark 81", "landmark 81", "landmark|81|"),
+    ("『Landmark 81』", "Landmark 81", "landmark 81", "landmark|81|"),
+    ("（Landmark 81）", "Landmark 81", "landmark 81", "landmark|81|"),
+    ("「Henry VIII」", "Henry VIII", "henry viii", "henry viii"),
+]
+
+
+def _bracketed_items(text: str, name: str) -> list[Any]:
+    if text.startswith("girl"):
+        return [
+            ("entity", "girl", None),
+            ("entity", name, None),
+            ("identity", name, [1]),
+            ("relation", f"at 「{name}」", [0, 1]),
+        ]
+    return [("entity", name, None), ("identity", name, [0])]
+
+
+@pytest.mark.parametrize(("text", "name", "query", "key"), _BRACKETED_NAMES)
+def test_f01_a_name_in_cjk_or_fullwidth_brackets_gets_the_name_waiver(
+    text: str, name: str, query: str, key: str
+) -> None:
+    # F-01: "」" and the other closing brackets close the name clause like ")" does; the
+    # opening "「" before the name is no counting position.
+    keyword_set = _prose_set(text, _bracketed_items(text, name))
+    assert query in [item.query for item in keyword_set.requested]
+    assert any(item.query == query and item.status == "request" for item in keyword_set.keywords)
+
+
+@pytest.mark.parametrize(
+    ("text", "items"),
+    [
+        # A count of the entity, a negation, a possessive or a following word keeps the refusal.
+        (
+            "「Landmark 81」",
+            [("entity", "Landmark 81", None), ("count", "81", [0])],
+        ),
+        (
+            "park without 「Landmark 81」",
+            [
+                ("entity", "park", None),
+                ("entity", "Landmark 81", None),
+                ("negative", "without 「Landmark 81」", [1]),
+            ],
+        ),
+        (
+            "「Landmark 81 towers」",
+            [
+                ("entity", "Landmark 81", None),
+                ("identity", "Landmark 81", [0]),
+                ("entity", "towers", None),
+            ],
+        ),
+    ],
+)
+def test_f01_a_count_negation_or_counting_position_beside_brackets_still_refuses(
+    text: str, items: Any
+) -> None:
+    keyword_set = _prose_set(text, items)
+    assert all(item.name_key is None for item in keyword_set.keywords)
+    assert not any(item.query == "landmark 81" for item in keyword_set.requested)
 
 
 def test_an_identity_over_the_digit_alone_still_vetoes_the_name() -> None:

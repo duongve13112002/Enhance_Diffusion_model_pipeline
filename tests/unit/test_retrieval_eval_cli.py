@@ -1299,6 +1299,7 @@ def _model_pool_profile(space: dict[str, Any], *, gpu: bool = False, **changes: 
         "idle_grace_seconds": 0.0,
         "allow_warm_pool": False,
         "teardown_seconds": 10.0,
+        "load_wait_seconds": 300.0,
         "warm_pool": None,
         **changes,
     }

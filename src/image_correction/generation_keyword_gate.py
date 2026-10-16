@@ -557,6 +557,11 @@ _SUBJECT_PUNCTUATION = frozenset(" -'\N{RIGHT SINGLE QUOTATION MARK}")
 # colon is not one: it introduces the enumeration of the counted things ("Dogs Two: a
 # retriever and a poodle", "ba con: mèo, chó"). One list serves the name and kinship forms.
 _CLAUSE_CLOSERS: Final = frozenset(',.;!?)]}"”»')
+# Safety-bound (F-01): the Unicode category of close punctuation also closes a clause, so a
+# name in CJK corner brackets ("「Landmark 81」") or fullwidth parentheses is waived like one in
+# ASCII ones. "Pf" is not in it (U+2019 is an apostrophe: "Landmark 81's"), nor is CJK
+# sentence punctuation (the ideographic full stop and comma), which is not a bracket.
+_CLAUSE_CLOSER_CATEGORY: Final = "Pe"
 # Safety-bound: the shortest name word a waived number word may follow ("x two" is not).
 _MIN_NAME_WORD = 2
 # Safety-bound (R-239 kinship form): the closed set of Vietnamese cardinals that are also a
@@ -2073,11 +2078,16 @@ def _veto_scope(words: Sequence[_Token], position: int) -> bool:
 
 
 def _closes_clause(raw: str, position: int, high: int) -> bool:
-    """Only spaces, then the end of the segment or one of ``_CLAUSE_CLOSERS``."""
+    """Only spaces, then the end of the segment or a clause closer (``_CLAUSE_CLOSERS`` or a
+    character of Unicode category ``_CLAUSE_CLOSER_CATEGORY``)."""
 
     while position < high and raw[position] == " ":
         position += 1
-    return position >= high or raw[position] in _CLAUSE_CLOSERS
+    return (
+        position >= high
+        or raw[position] in _CLAUSE_CLOSERS
+        or unicodedata.category(raw[position]) == _CLAUSE_CLOSER_CATEGORY
+    )
 
 
 def _spaces_only(raw: str, left: int, right: int) -> bool:
@@ -2183,7 +2193,8 @@ def number_position_form(
     Name form ("Henry VIII", "anh Ba"):
 
     N1. No counting position: after the token, only spaces and then the end of its
-        segment or one of ``_CLAUSE_CLOSERS``; any following word (an unlisted classifier
+        segment or a clause closer (``_CLAUSE_CLOSERS`` or Unicode close punctuation, so
+        "「Landmark 81」" closes like "(Landmark 81)"); any following word (an unlisted classifier
         such as "pho", a plural or partitive noun, an adjective) vetoes, unless K holds.
     N2. A name head: spaces only, then a plain word of at least two letters inside the
         ENTITY span; a number, ordinal, image noun, weak noun, index marker or deixis

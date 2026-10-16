@@ -25,4 +25,6 @@ concept_model_pool:
   idle_grace_seconds: 0.0
   allow_warm_pool: false
   teardown_seconds: 10.0
+  # Required by the schema; only a warm pool waits on another member's load.
+  load_wait_seconds: 300.0
   warm_pool: null

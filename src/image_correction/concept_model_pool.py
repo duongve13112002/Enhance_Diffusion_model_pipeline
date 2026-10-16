@@ -5,7 +5,10 @@ pool) under one host-lease profile with explicit RAM, VRAM and CPU budgets and a
 timeout; the 8 GB profile keeps load-on-demand. Each member is charged its own profile's cap
 (the loader refuses less), so the members that fit the budgets together stay resident. A load
 that would not fit unloads idle members, least recently used first, and is refused by name
-only when members in use (or a failed unload) still block it. The pool is a thin owner over the
+only when members in use (or a failed unload) still block it. Admission is two-phase: the
+budget is reserved under a short lock, the load itself runs outside it, so a resident member
+is served while another loads; a request blocked only by a load in flight waits for it for at
+most ``load_wait_seconds``, then is refused by name. The pool is a thin owner over the
 project's ``resources.AsyncResourceManager`` (CLAUDE.md section 8 lifecycle):
 
 * ``unload_when_idle``: each member loads on first use under its own host GPU lease and
@@ -54,6 +57,7 @@ from .config import (
 from .gpu_lease import cuda_index_of
 from .resource_settings import ResourceSettings
 from .resources import (
+    AsyncResourceLease,
     AsyncResourceManager,
     ResourceFootprint,
     ResourceState,
@@ -74,6 +78,19 @@ Loader = Callable[[], Awaitable[Any]]
 
 class ConceptModelPoolError(ValueError):
     """An invalid pool profile or a refused pool operation (fixed, input-free message)."""
+
+
+@dataclass(frozen=True)
+class _Wait:
+    """A load blocked only by loads in flight; ``message`` is the refusal if none settles."""
+
+    message: str
+
+
+def _blocker_label(state: ResourceState, loading: bool) -> str:
+    if loading:
+        return "loading"
+    return "in use" if state is ResourceState.RUNNING else str(state)
 
 
 class PoolMember(BaseModel):
@@ -107,6 +124,9 @@ class ConceptModelPoolSettings(BaseModel):
     warm_pool: WarmPoolSettings | None
     # Upper bound on unloading one member; a stop that takes longer fails (keeps its lease).
     teardown_seconds: StrictFloat = Field(gt=0)
+    # Upper bound on how long a warm-pool request waits for another member's in-flight load
+    # before it is refused by name; set to the longest member load timeout.
+    load_wait_seconds: StrictFloat = Field(gt=0)
 
     @property
     def warm(self) -> bool:
@@ -123,6 +143,8 @@ class ConceptModelPoolSettings(BaseModel):
     def validate_pool(self) -> ConceptModelPoolSettings:
         if not math.isfinite(self.teardown_seconds):
             raise ValueError("teardown_seconds must be finite")
+        if not math.isfinite(self.load_wait_seconds):
+            raise ValueError("load_wait_seconds must be finite")
         index = self.gpu_index
         if self.device_id != "cpu" and (index is None or not self.device_id.startswith("cuda:")):
             raise ValueError("device_id must be cpu or cuda:<index>")
@@ -362,17 +384,28 @@ class ConceptModelPool:
         unknown = set(loaders) - set(MEMBERS)
         if unknown:
             raise ConceptModelPoolError("a loader names an unknown pool member")
+        # One root serves the host file, the member profiles and the peer labels. A pool with
+        # no root (a CPU pool built without paths) has no profile files to check.
+        root: Path | None = code_root or (None if project_paths is None else project_paths.root)
         if settings.gpu_index is not None:
             if project_paths is None:
                 raise ConceptModelPoolError("a GPU pool needs the project paths")
-            _check_host(code_root or project_paths.root, settings)
+            assert root is not None
+            _check_host(root, settings)
+        if root is not None:
+            _check_members(root, settings)
         self._settings = settings
         self._loaders = dict(loaders)
         self._backends: dict[str, Any] = {}
         self._held: dict[str, Any] = {}
         self._registered = False
-        # Serializes admission so two concurrent loads cannot both pass the budget check.
+        # Serializes the admission decision (budget check, eviction, reservation); a load runs
+        # outside it so a resident member is never queued behind another member's load.
         self._admission = asyncio.Lock()
+        # Members whose load was admitted and has not settled, counted per request: charged to
+        # the budget and never evicted until the load ends (success, failure or cancellation).
+        self._reserved: dict[str, int] = {}
+        self._reservation_released = asyncio.Event()
         # Least-recently-used order of the members (a counter, not a clock) and the eviction log.
         self._clock = 0
         self._used: dict[str, int] = {}
@@ -392,6 +425,7 @@ class ConceptModelPool:
             if settings.warm:
                 assert settings.warm_pool is not None
                 assert settings.warm_pool.contention_poll_seconds is not None
+                assert root is not None
                 if shared_leases is None:
                     manager = manager_from_settings()
                     manager.publish_protocol()
@@ -399,7 +433,7 @@ class ConceptModelPool:
                         manager,
                         (index,),
                         peer_lease_labels(
-                            project_paths.root,
+                            root,
                             settings.gpu_sharing,
                             own_label=CONCEPT_POOL_LEASE_LABEL,
                         ),
@@ -484,16 +518,61 @@ class ConceptModelPool:
         if name not in MEMBERS or name not in self._loaders:
             raise ConceptModelPoolError(f"pool member {name!r} has no loader")
         await self._register()
-        async with self._admission:
-            if self._settings.warm:
-                await self._make_room(name)
-            lease = await self._manager.acquire(name)
-            self._touch(name)
+        lease = await self._lease(name)
+        self._touch(name)
         try:
             yield self._backends[name]
         finally:
             await lease.release()
             self._touch(name)
+
+    async def _lease(self, name: str) -> AsyncResourceLease:
+        """Lease ``name``; a load is admitted under the lock but runs outside it.
+
+        A resident member is leased at once. A cold one reserves its budget (evicting idle
+        members as needed) and then loads while other requests proceed; the reservation ends
+        when the load settles, however it ends.
+        """
+
+        if not self._settings.warm:
+            return await self._manager.acquire(name)
+        lease = await self._manager.acquire_running(name)
+        if lease is not None:
+            return lease
+        await self._admit(name)
+        try:
+            return await self._manager.acquire(name)
+        finally:
+            self._unreserve(name)
+
+    async def _admit(self, name: str) -> None:
+        """Reserve ``name``'s budget, waiting (outside the lock) while loads in flight block it."""
+
+        loop = asyncio.get_running_loop()
+        deadline: float | None = None
+        while True:
+            async with self._admission:
+                blocked = await self._make_room(name)
+                if blocked is None:
+                    self._reserved[name] = self._reserved.get(name, 0) + 1
+                    return
+                released = self._reservation_released
+            if deadline is None:
+                deadline = loop.time() + self._settings.load_wait_seconds
+            try:
+                async with asyncio.timeout_at(deadline):
+                    await released.wait()
+            except TimeoutError:
+                raise ConceptModelPoolError(blocked.message) from None
+
+    def _unreserve(self, name: str) -> None:
+        remaining = self._reserved[name] - 1
+        if remaining:
+            self._reserved[name] = remaining
+        else:
+            del self._reserved[name]
+        released, self._reservation_released = self._reservation_released, asyncio.Event()
+        released.set()
 
     def _touch(self, name: str) -> None:
         self._clock += 1
@@ -505,11 +584,14 @@ class ConceptModelPool:
 
         return tuple(self._events)
 
-    async def _make_room(self, name: str) -> None:
+    async def _make_room(self, name: str) -> _Wait | None:
         """Unload idle members, least recently used first, until loading ``name`` fits.
 
-        Members in use are never touched. A load that still does not fit, or an eviction whose
-        stop fails (the member then keeps its lease, see ``_stopper``), is refused by name.
+        Returns None once it fits. Members in use are never touched. A load that cannot fit even
+        after every idle member goes, or an eviction whose stop fails (the member then keeps its
+        lease, see ``_stopper``), is refused by name. A load that would fit only if the loads in
+        flight (``STARTING`` or reserved members) turned out idle returns a ``_Wait`` and evicts
+        nothing; the caller waits for a load to settle and asks again.
         """
 
         while True:
@@ -517,43 +599,54 @@ class ConceptModelPool:
             held = {
                 other: (state, leases)
                 for other, (state, leases) in states.items()
-                if other != name and state is not ResourceState.STOPPED
+                if other != name and (state is not ResourceState.STOPPED or other in self._reserved)
+            }
+            loading = {
+                member
+                for member, (state, _) in held.items()
+                if state is ResourceState.STARTING or member in self._reserved
             }
             resident = [member for member in MEMBERS if member in held or member == name]
             shortfall = self._settings.resident_shortfall(resident)
             if shortfall is None:
-                return
+                return None
             idle = sorted(
                 (
                     member
                     for member, (state, leases) in held.items()
-                    if state is ResourceState.RUNNING and not leases
+                    if state is ResourceState.RUNNING and not leases and member not in loading
                 ),
                 key=lambda member: self._used.get(member, 0),
             )
-            settling = [
+            stopping = [
                 member
                 for member, (state, _) in held.items()
-                if state in (ResourceState.STARTING, ResourceState.STOPPING)
+                if state is ResourceState.STOPPING and member not in loading
             ]
-            if not idle and settling:
-                # A transition in flight (an idle stop) frees or fails the member: wait for it.
-                await self._manager.stop_idle(settling[0])
-                continue
-            # Evict only when it can succeed: unloading every idle (and settling) member must
+            # Evict only when it can succeed: unloading every idle (and stopping) member must
             # make the load fit, otherwise nothing is unloaded for a load that is refused anyway.
-            freeable = {*idle, *settling}
+            freeable = {*idle, *stopping}
             keep = [member for member in resident if member not in freeable]
             if self._settings.resident_shortfall(keep) is not None:
                 blockers = ", ".join(
-                    f"{member} ({'in use' if state is ResourceState.RUNNING else state})"
+                    f"{member} ({_blocker_label(state, member in loading)})"
                     for member, (state, _) in sorted(held.items())
                     if member not in freeable
                 )
-                raise ConceptModelPoolError(
+                message = (
                     f"loading pool member {name!r} would exceed the warm pool {shortfall}; "
                     f"still loaded and not evictable: {blockers}"
                 )
+                after_loads = [member for member in keep if member not in loading]
+                if loading and self._settings.resident_shortfall(after_loads) is None:
+                    return _Wait(message)
+                raise ConceptModelPoolError(message)
+            stopped_fit = [member for member in resident if member not in stopping]
+            if stopping and (not idle or self._settings.resident_shortfall(stopped_fit) is None):
+                # An unload in flight frees the room (or fails): wait for it before evicting a
+                # running member that may not need to go.
+                await self._manager.stop_idle(stopping[0])
+                continue
             victim = idle[0]
             try:
                 stopped = await self._manager.stop_idle(victim)
