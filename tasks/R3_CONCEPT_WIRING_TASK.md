@@ -621,3 +621,37 @@ Merge of `r3-batch-20261011` (head `7ce94ce0`: M3b, M3c) into `r3-concept-wiring
 **`git add` denied**: the tool guard allows `git add` only for a merge job (`cli_worker.py start --git-guard merge`), so the resolved files are NOT staged by me. The PM must run `git add` on the 33 conflicted files plus the files I changed beyond them: `src/image_correction/gemini_reference_smoke.py`, `flux2_private_http.py`, `qwen21_qualification.py`, `images_edit_served_evidence.py`, `tests/unit/test_merged_vlm_config.py`, `tests/support/config_effect_allowlist.py`, `tasks/R3_CONCEPT_WIRING_TASK.md`.
 
 **Handoff labels**: Current status: all 33 conflicts resolved in the working tree, nothing staged, nothing committed. Already done: the sections above. Next: the PM reviews decisions 1-4, stages and commits the merge. Not to repeat: do not re-resolve the conflicts; do not move the concept call in or out of a budget (R3-CONCEPT-BUDGET).
+
+## Merge resolution review (Sonnet)
+
+Sonnet 5.5 `claude-sonnet-5-5`, 2026-10-17, read-only, delta only (`git show --remerge-diff 0ef24054`). Step 0: the unknowns were why the closure grew and whether the H200 test change hides a budget problem; no question needed.
+
+**Verdict: READY.** No P0-P2. Three P3 notes (none blocks).
+
+**Coverage**
+
+| Dimension | Result |
+|---|---|
+| Both features whole | Clean. `MergedVlmSettings` keeps `edit_check_timeout_seconds` (`gt=0`, no nan) and `concepts` (mode on needs it, off refuses it). Probe over `SETTINGS`: each of the 11 keys missing is refused (`concepts` by the mode rule, the others by `require_explicit_profile`); `mode off` plus `concepts`, `edit_check_timeout_seconds` 0 and nan are refused. M3c `check_rewrite` with the `gate_remaining_seconds` withdrawal is wired in `correction_gate.py:665`; `concepts_unbound` leads to `planner_incomplete` (edit, `correction_gate.py:430-452`) and `ledger_untrusted` (generation, `generation_pipeline.py:3052`). Imports in `merged_vlm_edit.py` and `merged_vlm_generation.py` hold both sets. |
+| Planning bound (`config.py:10449`) | Correct. `merged.concepts` is non-None here (mode on; `assert` at 10438). The worst case is retrieval, then stage, then check cap plus one reserve, all inside the one gate deadline, and `check_rewrite` withdraws unless `cap + reserve` is left, so the bound is exact, not slack. Both mutants killed (below). |
+| Committed profiles vs the bound | No committed profile fails or fits by accident: all 24 are `mode: off`, so the validator returns before the sum. Only the overlay `merged-concepts.example.yaml` turns it on (retrieval 150 s, an 8 GB copy). |
+| Evidence manifests | Real growth, wrong explanation (P3-1). |
+| Test fixtures | No assertion weakened (P3-2); the H200 change hides no committed-value problem (P3-3). |
+
+**P3-1: closure growth was not caused by the merge (record correction).** At the concept head `8a879475` the closure of the same four roots already contained all 17 modules and the manifests lacked them. Path: `cli` imports `knowledge_server`, which imports `concept_retrieval_service`, `concept_model_pool` and `concept_pool_loaders` (added in `7e352767`, C2+C3). Probe (AST import graph read with `git show`, no checkout): root `gemini_reference_smoke` at `8a879475` has closure 271 modules, declared 258, missing exactly the 17; at the merge closure 274, missing none. The batch head `7ce94ce0` has none of the 17 (355 modules), so it never needed them. So the concept head carried a red `test_evidence_hash_scopes` that its own runs did not execute (the task file lists it only in the merge run). The resolver's decision 2 and the merge commit message ("now reached through `merged_vlm_edit`") name the wrong path; the manifests are right, the explanation is not. Fix: correct that sentence in decision 2 (documentation only). The probe's closure omits subprocess "-m" entry edges, so it shows 4 extra declared modules (`editor_worker`, `process_memory`, `qwen_condition_diagnostic`, `sam3_worker`) that the real test counts; they are identical on both sides.
+
+**Committed evidence bound to the old hashes** (not changed). `runs/` is gitignored; no tracked file or golden pins a scope hash (`git grep` for the recorded digests finds only an old `tasks/reports/r3-merge2-sqlite/supplement.xml`). Committed profiles bind untracked reports through `*_evidence_path` and `*_evidence_sha256`, for example `runs/r3-gpu/20261012-132720/flux-http/flux2-http-qualification.json` (`implementation_sha256` `03b6b991...`), `runs/r3-gpu/20261011-200332/qwen-http/qwen21-http-qualification.json` (`8e383e1d...`) and the `images-edit-capability.json` reports under `runs/r3-gpu/`. Those hashes cover file bytes, and both parents already changed scoped files after the reports were written (`git log --since=2026-10-12T13:30 -- config.py correction_gate.py`: 78 commits on the concept head, 81 on the batch head). The reports were stale before the merge; the new modules add no new staleness class. The next GPU round re-qualifies them. I did not recompute the hashes at the parents (language-data binding needs a full package tree), so "stale before the merge" rests on the git history, not on a hash comparison.
+
+**P3-2: fixtures.** Each edit adds `concepts: CONCEPTS_CLIENT` where mode on needs it, or subtracts `CONCEPTS_CLIENT["retrieval_seconds"]` in the exact-fit arithmetic (`test_merged_vlm_config.py:362`); the `ok`/`over`/`ignored` probes keep their tight `exact` and `exact + 0.5` pairs. The `_settings` helper in the generation wiring test now builds from `SETTINGS`, whose values equal the dropped inline base (1 attempt, 6.0, 9.0, 8, 600, 160, 24, `structured_only`, 15.0), so nothing the batch asserted changed. The allowlist entry is a wire record beside its siblings. Nonblocking.
+
+**P3-3: H200 test change (for R3-CONCEPT-BUDGET, not a fix here).** The `BASE` of `test_merged_vlm_config.py` carries test values (local 60 s, escalation 30 s), not the committed ones (6 s, 9 s). With retrieval 20 s and the H200 planner cleanup 25 s the sum is 60 + 30 + 25 + 20 = 135 s, over `planning_seconds: 120`, hence `local_timeout_seconds=30.0` (105 s). It hides no problem in the committed H200 values: 6 + 9 + 25 + 20 = 60 s fits 120 s, and the edit side (60 + 15 + 25 = 100 s) fits `planning_timeout_seconds: 600`. Notes for the budget task: (a) the 8 GB overlay's retrieval 150 s is refused on H200 by design (150 + 40 = 190 s over 120 s; the overlay already proposes 20 s for H200); (b) 20 s of retrieval is half of the H200 40 s full-flow target (decision 386) while `planning_seconds` stays 120 s, so the budget task must measure the real retrieval time and not rely on this fit.
+
+**Checks run** (project `.venv`, `test_slot`, `-n 2`, scratch under `.tmp/r3-merge-review/`)
+
+- `test_merged_vlm_config.py` on the merged bytes: 92 passed.
+- Mutants on `config.py:10449-10452`, each on a scratch copy of `src`:
+  - M1, retrieval term removed (`0.0 + edit_stage_seconds`): killed by `test_a_runtime_profile_bounds_the_rewrite_check_by_the_correction_planning_deadline` (DID NOT RAISE, line 367).
+  - M2, `>` changed to `>=`: killed by the same test (the exact-fit `ok` probe is refused, line 365).
+- Probes: import closure per commit and the missing-key refusal probe above.
+- `not_run`: the full suite and `test_evidence_hash_scopes` (the author ran it on the same bytes; my graph probe agrees: nothing missing); GPU, network and paid runs; Linux pytest.
+- Scratch removed after the run; nothing left running.
