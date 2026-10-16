@@ -358,6 +358,30 @@
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
   },
   {
+    "file": "claude_arm_manifest.py",
+    "function": "parse_arm_job_manifest",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(data, max_depth=MAX_STORED_JSON_DEPTH, object_pairs_hook=_reject_duplicates, parse_constant=_reject_constant)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "The arm job manifest (decision 412) is parsed with the shared bounded JSON guard after its digest matched the profile pin; a depth refusal is a ValueError that becomes a closed setup refusal before any job runs.",
+    "upstream": "Project json_depth guard; the bytes are a project-contained configs/ file whose SHA-256 the profile pins, read whole after the size check.",
+    "byte_cap": "parse_arm_job_manifest refuses more than 1 MiB before hashing or parsing"
+  },
+  {
+    "file": "claude_call_ledger.py",
+    "function": "_check_arm_witness",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(raw, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "The arm window witness (decision 412) is read with the shared bounded JSON guard; any refusal, wrong shape or unreadable file refuses the arm admission (fail closed).",
+    "upstream": "Project json_depth guard; the file is the ledger own witness, written by _write_arm_witness() inside the reservation transaction.",
+    "byte_cap": "_check_arm_witness refuses a file larger than 4096 bytes before reading it"
+  },
+  {
     "file": "claude_call_ledger.py",
     "function": "_receipt_record",
     "parser": "loads_bounded",
@@ -2832,6 +2856,18 @@
     "bounded": true,
     "class": "BOUNDED",
     "reason": "Vast host helper output over ssh is wire data: request depth ceiling; a refused line is treated like a malformed one."
+  },
+  {
+    "file": "vlm_arm.py",
+    "function": "_read_run_json",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(text, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "The run arm record and run summary (decision 412) are read back with the shared bounded JSON guard; a depth refusal is a ValueError that becomes a RunArmError, so the blind page or the unblinder refuses the case.",
+    "upstream": "Project json_depth guard; the files are project-contained run artifacts written by run_generation_e2e.py.",
+    "byte_cap": "_read_run_json refuses a link or more than 16 MiB before reading"
   },
   {
     "file": "vlm_diagnostic.py",

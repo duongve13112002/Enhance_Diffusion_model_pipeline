@@ -17,7 +17,11 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, TypeVar
 
-from image_correction.claude_call_ledger import ClaudeCallLedger, ClaudeLedgerError
+from image_correction.claude_call_ledger import (
+    ClaudeArmAdmission,
+    ClaudeCallLedger,
+    ClaudeLedgerError,
+)
 from image_correction.claude_capabilities import ClaudeSetupError
 from image_correction.claude_client import (
     ClaudeClientFactory,
@@ -29,6 +33,8 @@ from image_correction.claude_client import (
 from image_correction.claude_settings import (
     CLAUDE_COUNT_ROLE,
     CLAUDE_ESCALATION_CALL_ROLES,
+    CLAUDE_PRIMARY_VLM_ROLE,
+    CLAUDE_PRIMARY_VLM_TRIGGER,
     CLAUDE_PROVIDER_ID,
     CLAUDE_RUNTIME_REVISION,
     ClaudeCallRole,
@@ -93,18 +99,41 @@ class ClaudeEscalationController:
         return self._settings.allows(role)
 
     def per_request(self, role: str) -> bool:
-        """Trigger (a) applies to this role (never to the count role, which is primary)."""
+        """Trigger (a) applies to this role (never to a primary role: count or the VLM arm)."""
 
         return (
-            role != CLAUDE_COUNT_ROLE
+            role not in {CLAUDE_COUNT_ROLE, CLAUDE_PRIMARY_VLM_ROLE}
             and self.allows(role)
             and self._settings.triggers.per_request.enabled
         )
 
     def repair_attempts(self, role: str) -> int:
-        """Strict Claude repairs the per-request trigger allows for this role (0 or 1)."""
+        """Strict Claude repairs the profile allows for this role (0 or 1).
 
+        The fallback roles take the per-request trigger's value; the primary VLM arm has no
+        trigger and carries its own (``primary_vlm_arm.repair_attempts``).
+        """
+
+        if role == CLAUDE_PRIMARY_VLM_ROLE:
+            repairs = self._settings.primary_vlm_arm.repair_attempts
+            return repairs if self.allows(role) and repairs is not None else 0
         return self._settings.triggers.per_request.repair_attempts if self.per_request(role) else 0
+
+    def arm_admission(self) -> ClaudeArmAdmission:
+        """The window of the primary VLM arm, from the validated profile (decision 412)."""
+
+        arm = self._settings.primary_vlm_arm
+        if (
+            not self.allows(CLAUDE_PRIMARY_VLM_ROLE)
+            or arm.authorizing_decision is None
+            or arm.arm_id is None
+            or arm.max_window_calls is None
+        ):
+            raise ClaudeSetupError("the primary VLM arm is not enabled by the profile")
+        try:
+            return ClaudeArmAdmission(arm.authorizing_decision, arm.arm_id, arm.max_window_calls)
+        except ClaudeLedgerError:
+            raise ClaudeSetupError("the primary VLM arm window is not authorized") from None
 
     async def window_route(self, job_id: str, role: ClaudeCallRole) -> ClaudeFallbackTrigger | None:
         """Trigger (b): ``failure_rate_window`` when the persisted window routes this job.
@@ -113,7 +142,11 @@ class ClaudeEscalationController:
         """
 
         window = self._settings.triggers.failure_rate_window
-        if role == CLAUDE_COUNT_ROLE or not self.allows(role) or not window.enabled:
+        if (
+            role in {CLAUDE_COUNT_ROLE, CLAUDE_PRIMARY_VLM_ROLE}
+            or not self.allows(role)
+            or not window.enabled
+        ):
             return None
         try:
             routed = await self._ledger.aroute_escalation_job(job_id, window)
@@ -157,7 +190,8 @@ class ClaudeEscalationController:
             raise ClaudeSetupError("Claude escalation role is not admitted by the profile")
         if not escalation_label_admitted(request.role, trigger):
             raise ClaudeSetupError("Claude escalation label does not admit the call role")
-        ticket = ClaudeEscalationTicket(job_id, trigger, role_cap)
+        arm = self.arm_admission() if trigger == CLAUDE_PRIMARY_VLM_TRIGGER else None
+        ticket = ClaudeEscalationTicket(job_id, trigger, role_cap, arm)
         return await self._client.complete(request, validator, deadline=deadline, escalation=ticket)
 
 

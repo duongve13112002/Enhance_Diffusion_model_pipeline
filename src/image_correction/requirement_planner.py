@@ -1715,7 +1715,8 @@ def bind_merged_plan(
     max_atomic_excerpt_units: int,
     min_blocking_uncovered_run_units: int,
     max_uncovered_unit_fraction: float,
-    escalation_trigger: Literal["per_request", "failure_rate_window"] | None = None,
+    escalation_trigger: Literal["per_request", "failure_rate_window", "primary_vlm_route"]
+    | None = None,
 ) -> MergedPlanBinding:
     """Bind the plan of a merged reply through the planner's authority, nothing else.
 

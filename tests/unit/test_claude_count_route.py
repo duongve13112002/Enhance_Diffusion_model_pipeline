@@ -194,13 +194,26 @@ def test_the_label_pairing_admits_exactly_count_with_its_primary_route(
     role: str, trigger: str
 ) -> None:
     # Decision 130: the pairing as a property against an independent oracle.
-    roles = {"planner", "prompt_enhancement", "verification", "count", "concept_card", "merged_vlm"}
+    roles = {
+        "planner",
+        "prompt_enhancement",
+        "verification",
+        "count",
+        "concept_card",
+        "merged_vlm",
+        "merged_vlm_primary",
+    }
     known = role in roles and trigger in {
         "per_request",
         "failure_rate_window",
         "primary_count_route",
+        "primary_vlm_route",
     }
-    expected = known and (role == "count") == (trigger == "primary_count_route")
+    # Each primary role takes only its own label; every other role only the two fallbacks.
+    own = {"count": "primary_count_route", "merged_vlm_primary": "primary_vlm_route"}
+    expected = known and (
+        trigger == own[role] if role in own else trigger in {"per_request", "failure_rate_window"}
+    )
     assert escalation_label_admitted(role, trigger) is expected
 
 
