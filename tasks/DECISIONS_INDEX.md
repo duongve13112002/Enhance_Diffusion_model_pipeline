@@ -71,3 +71,6 @@ Older story details (C2 nine attempts, agy safety trial, Claude-scarce mode, dri
 | 401 | 2026-10-16 | "Ok nha" (to two PM proposals):
 (1) The concept reranker (now float16) and the diacritics restorer (now float32) move to bf16, in line with decision 222's bf16 rule for non-GGUF models. The switch happens only after a fit-set measurement shows the same results: restorations identical character for character and no reranker rank change. Any difference goes back to the user first.
 (2) On L40S the concept warm pool counts inside the 45 GB host VRAM cap (218). Idle pool members are evicted when the VLM, diffusion or SAM 3 needs room. | applied: pending | Remainder: bf16 measurement task after the part B merge; Vast kit VRAM accounting |
+| 402 | 2026-10-16 | "Ok nha":
+(1) For a masked edit on a route whose profile dilates the support mask (`mask_dilation_px > 0`), the dilated support is clipped to the user mask. The job is not refused (375), and no pixel outside the user mask changes. This confirms the PM choice made in the B3b-1 fix.
+(2) "tui muốn pipeline hoàn chỉnh mới chạy full flow": there is no interim e2e smoke. The full-flow e2e of both flows runs only after the pipeline is complete (all approved features merged and CI green). | applied: pending | Remainder: R3-ALWAYS-IMAGE B3b-1 fix; GPU round |
