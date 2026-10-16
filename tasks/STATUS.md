@@ -44,7 +44,7 @@ None open. Next: Vast rental timing (408), asked when the build is complete. Use
 - **R3-MERGED-VLM M4:** only the main merged call escalates (the M3c check and enhancer check stay local); repair with its own prompt `merged-vlm-repair.md`, verdicts never loosen; a prompt rejected by later checks is not a window failure; the Haiku primary arm (412) is a separate follow-up; a new example overlay enables the role.
 - **R3-CONCEPT-WIRING fix round:** `identity_unbound` -> `ledger_untrusted` (generation) and `planner_incomplete` (edit); H200 caller 20.0 s and service 19.0 s (unmeasured), 8 GB 150.0 s.
 - **R3-CONCEPT-BUDGET:** no H200 startup warm-up (cold request after each 900 s idle is capped; GPU round sends one labelled warm-up first); load detached only in warm pools; deadline enforced in the source; service queue wait inside `retrieval_seconds`; two tracked H200 overlays.
-- **R3-HAIKU-ARM (412):** a strict repair counts toward the 40 (only SDK retries excluded; conservative reading of "ko tính retry"); only the merged call is replaced; day caps stay (40 calls take >= 3 days); the PM pre-registers the 40 jobs in a sealed manifest; no local fallback; the window is keyed on the authorizing decision in a source registry `{"412": 40}` (safety-bound), so a new `arm_id` grants nothing; fix round: the arm ledger path is pinned in that registry, and a witness file refuses a deleted or rolled-back ledger (deleting both together is a residual).
+- **R3-HAIKU-ARM (412):** only the merged call is replaced; day caps stay (40 calls take >= 3 days); the PM pre-registers the 40 jobs in a sealed manifest; no local fallback; the window is keyed on the authorizing decision in a source registry `{"412": 40}` (safety-bound), so a new `arm_id` grants nothing; fix round: the arm ledger path is pinned in that registry, and a witness file refuses a deleted or rolled-back ledger (deleting both together is a residual).
 - **R3-SKIP-CAPPED (decision 410, merged `56f22ea6`):** skip only when the verdict is `completed_unverified`, there is at least one cap, and every cap is on the closed 23-cap allowlist and every reason is a `count_route_*` or `capped_<cap>` reason; `needs_review` still corrects; `count_route_claude_budget_refused` stays off until it reaches a verdict; `deadline_exceeded` listed; no new key, record gains `capped_by`. R3-CLOSE-DEADLINE merged `f9583371` (the exact-deadline close counts as late; monotonic deadlines converted to the loop clock).
 - **R3-CONCEPT-SRC-FIX (q-405):** every unmarked Vietnamese negator skeleton stays a cue in marked prompts (+13/1142 tune plans, +4/70 requirement prompts lose a clause); `hong` and `deo` never cleared by the restorer; marked slang, removal and replacement markers also exclude plain windows ((d) off, 403); unmarked `tranh` in a marked prompt stays a non-cue.
 - **R3-GATE-SPACED-VI (`bfd222de`):** accepted over-refusals in `docs/` (9,110 to 9,115 sentences, e.g. `s in`, `N or`); a comma between pieces stays admitted; `re`+`moving/moved` and `s`+`kipping` excluded from clitic runs, so `you're moving the car` is admitted.
@@ -52,26 +52,7 @@ None open. Next: Vast rental timing (408), asked when the build is complete. Use
 - **R3-NAME-IDENTITY (`implementation-notes.md`):** `name_numerals: refuse` keeps pre-380 behaviour; plain-ENTITY name numeral record-gated; unkeyable name form refused and capped; literal `|` is a separator; consecutive numeral pieces (`Audi A8 L`) get no key; query punctuation ends a word. Ignored local profiles still need the 3 new keys.
 - **R3-RESIDUAL-P3:** required pool key `load_wait_seconds` is 300.0. **Warm pool (399):** H200 24 GiB RAM, 6 CPU, 12 GiB VRAM; a committed warm pool needs an approving decision and explicit budgets.
 - **R3-SERVICE-RESOURCES:** H200 VRAM total from the datasheet (unmeasured); waiter marker stays `gpu-lease/2`; release writes nothing to the ledger; host-file caps removed; OCR H200 20 GiB per worker; `reranker` kind refused until B4; `gpu_vram_budget_bytes` and `gpu_reserve_bytes` are per worker process (`workers_per_gpu x (budget + reserve)` per GPU). OCR O4: 8 GB OCR examples use 5 GiB + 1 GiB reserve. Approved in 373, listed until merged.
-- **SERVICE-RESOURCES S1 Step 0:**
-  - a new `signals` key on service-info;
-  - uvicorn `limit_concurrency` dropped, with the in-app cap keeping the limit (editor capacity-one requalified in the window);
-  - OCR adopts the shared front;
-  - `ready_public: true` only in a standalone service profile;
-  - old routes kept;
-  - `retry_after_seconds: 5`;
-  - embedding `server_workers > 1` refused under signals if every committed profile uses 1, otherwise labelled per-process.
-- **B3 Step 0:**
-  - heavy models may be `exclusive` or `time_shared`, never `budgeted`;
-  - budgets come from `runs/` evidence, else are marked unmeasured, and never refuse today's working 8 GB set;
-  - SDXL budget = old WeeLLM budget minus the reserve;
-  - `cap: watcher` refused until B5;
-  - residency moves to `resources.lifecycle` plus `warm_pool`.
-- **CONFIG Batch 6 Step 0:**
-  - the dead legacy `retrieval:` block is retired after a no-reader sweep;
-  - index keys stay schema-pinned;
-  - `failed_import_blob_policy` is removed (safety-bound);
-  - embedding `transport_retries` is unpinned (profiles 0, deadline refusal);
-  - the reranker and restorer validator-only keys become a separate task.
+- S1, B3 and CONFIG Batch 6 Step 0 choices, and the Haiku-arm repair counting: approved in decision 413.
 - **R3-REQUEST-V2 (355/373):** per-request geometry = `aspect_ratio` (key of `output_geometry.aspect_sizes`) or `size`, never both, default `1:1`, Gemini aspect only; user references = bytes plus optional label, request-scoped, counted against a profile cap (refuse, never trim), still REF-VERIFY'd; `text_check` = `lenient|strict|off|null`, may tighten never switch off; automatic references above `max_reference_images` keep the R-225 trim with a visible record (375 supersedes 369(3)); v1 requests refused by name. Config Batch 5: Gemini `max_tokens_per_reference_image` 2240 (sources disagree; loader refuses below 1120); the 369(3) auto-reference refusal lands after Phase A. A0 label page position-match threshold 0.6.
 - **Budgets and policy:** Claude `max_output_tokens` 8192 on 8 GB profiles, `MAX_PLANNER_ATTEMPTS` 4, a month without a credit row refuses escalation (from 2026-11-01), USD credit 8 GB = 100, H200 = 0 until split. 287/288a: automatic ADD has no fallback (`fallback_not_applicable_to_placement`), human mode reaches `NEEDS_REVIEW`; R3-ADD-FALLBACK-REPLAN optional. 283-285: H200 fallback FLUX.2, Qwen-Image-2.1, SDXL; latency 40 s p95 warm on the H200 (L40S first); R3-REF-VERIFY on by default; dev job budget not raised. 289-291a: pass policy `unverified` default, `visual` optional.
 - **Standing provisional (273):** PRES-REPORT metric N066 rank 1 report-only, `gate` needs a hash-bound manifest (Clopper-Pearson <= 0.05), profiles `off`/`report`; AUTO-ADD un-hosted area 0.002-0.25, aspect 0.25-4.0, static offline review page (stale list in `R3_AUTO_ADD_TASK.md`); advisor (266) off by default; Vast kit (262, 265, 271, 274, 275): never calls the Vast API, per-session keys over SSH stdin, host key pinned, one diffusion service under 45 GB, idle 10 min, session 6 h / 8 h max.
