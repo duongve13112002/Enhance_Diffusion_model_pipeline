@@ -54,7 +54,18 @@ Closed quantity-cap (278), R3-FIX-282-B, R3-COUNT-FIX, editor-placed (300, 302a)
   - only the seven real words `nô nốt nơ nó nở nổ nợ` are freed (NFC + casefold of the raw token);
   - single-letter runs that spell any English cue refuse (accepted over-refusal: `U R B A N`, `N.O.A.A.`).
 
-  R3-GATE-COMPOUNDS is running.
+  R3-GATE-COMPOUNDS MERGED 2026-10-16 (`ca9b3738`, Sonnet review 2 ACCEPT, PM D1 test kills M8, 423 merge tests). PM decisions under 385/389, pending user review:
+  - seven-entry closed compound table, bound by position;
+  - marked `chân dung` is head-initial;
+  - accepted over-refusal: `trên không trung`;
+  - residuals: `không khí hậu` and `thiếu nữ trang` are admitted.
+- R3-CI-FIX6 MERGED 2026-10-16 (`27c0461b`, Gemini review READY):
+  - the pytest safety guard is scoped to win32;
+  - Ubuntu shards run with `faulthandler_timeout=900` so a stalled test is named;
+  - test pipe and child-process reads are bounded;
+  - the enhancer double-deadline label is fixed.
+
+  The next CI run checks the shard-4 hang.
 - Always deliver the image (375-378, 382, 384): R3-ALWAYS-IMAGE Step 0 approved (`a18e75f9`); B3a accepted (`48ce0ee6`); B5 fix round 1 under delta review (`3451815e`); B1/B2 come next on the merged head. Decided in 384: an optional user `mask` part, failed-with-candidate jobs delivered as `unverified`, and the label-ranked deliverable for generate-then-correct.
 
 
