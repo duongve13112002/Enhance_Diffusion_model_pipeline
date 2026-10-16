@@ -473,3 +473,48 @@ No profile key, default or committed value changed; no literal classified `defec
 - **What was already done:** all of the above; files changed: `src/image_correction/{concept_model_pool,resources}.py`, `tests/unit/{test_concept_pool_owned_load,test_resources,test_concept_retrieval_service}.py`, `docs/note/R3-concept-wiring.md`, `implementation-notes.md`, `tasks/R3_CONCEPT_WIRING_TASK.md`, this file.
 - **What the next agent must do:** review the delta only (the `_close` refactor in `resources.py`, the stuck branch in `aclose`, the `use` guard); run the Ubuntu CI on push.
 - **What must not be repeated:** the mutant runs above; the `use`-guard-after-release form (breaks on-demand pools).
+
+## P3 fix round delta review (Sonnet)
+
+Reviewer: Sonnet 5.5 (`claude-sonnet-5-5`), single pass (decision 112 step 4), delta `b7d74853..e2963f13`, read-only on the worktree; probes and mutants ran on a scratch copy under `.tmp/r3-delta-sonnet/`, removed afterwards. Python 3.12 on the Windows Proactor loop; Linux `not_run`. No GPU, network or paid call.
+
+**Verdict: READY.** No P0-P2 defect and no regression in the changed lines. Two P3 notes, none blocking.
+
+### Findings
+
+| # | Sev | Where | Finding | Evidence |
+|---|---|---|---|---|
+| 1 | P3 | `concept_model_pool.py:817-848` (`aclose` docstring and stuck branch) | The docstring says a member that fails to close "reopens the pool". The stuck branch does not: if `close_settled()` raises, the error is chained into the `ConceptModelPoolError` and `_closed` stays True (only the `manager.aclose()` branch resets it). A retry `aclose()` still works, because `aclose` does not require an open pool, so the effect is only that the pool refuses `use` after a failed stuck close, which is the safer side. Minimal fix: reword the docstring to name the non-stuck path, or reopen consistently. | reasoned (path read: the stuck branch raises without `_closed = False`) |
+| 2 | P3 | `concept_model_pool.py:559-568` (`use` guard) | The guard tests identity (`_backends.get(name) is not backend`). If `aclose` stops a leased member and the backend's own `aclose()` fails, `stopper` keeps `_backends[name]`, so the guard passes and the body's result is returned although `aclose` raised. The caller of `aclose` still gets the error and `_closed` reopens. Narrow (a failing backend close under a live lease during shutdown); no fix needed. | reasoned |
+
+### The questions in the brief
+
+- **Do existing callers of `AsyncResourceManager.aclose` change?** No. `aclose` is `_close(wait_for_transitions=True)`. With the flag True, `not busy or not wait_for_transitions` equals the old `not any(... in _TRANSITIONS)`, the new `continue` never fires (no record is in a transition at that point) and the extra return value is dropped. `src` has one other manager user, `ConceptModelPool` (grep `AsyncResourceManager`). Unmutated focused runs: `test_warm_resources.py`, `_transitions`, `_shared_gpu`, `test_concept_retrieval_service/stack`, `test_concept_pool_loaders`: 145 passed; `test_concept_pool_owned_load`, `test_resources`, `test_concept_model_pool`: 151 passed, 2 skipped (this OS refused a symlink, `WinError 1314`).
+- **Can `close_settled` stop a member that is mid-transition?** No. Records in `STARTING` or `STOPPING` are skipped under `_lock`; the others are marked `STOPPING` in the same critical section. Probe: a member whose stop is in flight plus two concurrent `close_settled()` calls: both return `('a',)`, the stop runs once (`start, stop-begin, stop-end`), final `STOPPED`. A second caller sees `STOPPING` and skips, so a record is never stopped twice.
+- **Can a lease be released twice or leaked?** The host GPU lease is dropped only by `_drop_gpu_lease`, which requires every record `STOPPED`. Probe with a warm `AsyncResourceManager` and a counting `SharedGpu`: one member running, one `STARTING`: after `close_settled()` the host lease count is 1 (kept); after the start finishes and a second `close_settled()` it is 0 with `released == [1]`; a third `close_settled()` and `aclose()` release nothing more. A failing stop raises `ResourceLifecycleError`, leaves `STOP_FAILED`, and the retry `close_settled()` stops it (2 attempts), as `aclose` does. At pool level the member lease (`_held`) is popped in `stopper` and released once; a holder's later `lease.release()` finds `leases == 0` and state `STOPPED` and returns, so no double release. A holder that releases while the stop is still `STOPPING` gets `ResourceLifecycleError("no active lease")` in `finally`; that is the behaviour `aclose` already had, not new, and it fails closed.
+- **Use-after-close guard order.** Correct for both pools. On-demand: releasing the last lease runs `stop` and deletes the backend, so a check after the release would fail every normal use; the guard runs before it (the author's mutant `use-guard-after-release` is killed by `test_on_demand_members_load_on_use_and_unload_on_return`; not repeated). Warm: the release arms the idle timer and the backend stays, so the guard passes unless `aclose` stopped it. There is no await between `_lease` returning and `backend = self._backends[name]`, so the lookup cannot raise `KeyError`. A body that raises or is cancelled skips the guard and `finally` releases, so no lease is kept.
+- **Bounded tests.** Real: `run_checked` wraps the scenario in `wait_for(..., 20.0)`, every `aclose` goes through `close()` = `wait_for(..., 10.0)`, and `run_with` in the service test uses 30 s and 10 s. The stubborn-loader tests release their hold in `finally`, so a timed-out scenario cannot hang `asyncio.run`'s teardown. The author's hang mutants `m1` and `pool-close-keeps-loads` now fail within the bound (author's run, not repeated).
+- **`deque(maxlen=256)`.** Right classification (`safety-bound`: memory bound of an in-process diagnostic log; no code reads an old entry). All three appends (`load_failed`, `eviction_failed`, `evicted`) use the one deque; `events` copies it to a tuple and nothing slices or indexes `_events`. No profile key is needed.
+- **Docs.** The stale "never warm" sentence at `implementation-notes.md:3566`, and the 30.0 rows at `tasks/R3_CONCEPT_WIRING_TASK.md:85` and `:536`, now carry a "superseded by R3-CONCEPT-BUDGET" mark with a link (grep).
+
+### Checks and mutants (scratch copy, `test_slot`, `-n 2`, `-x`, 240 s timeout each)
+
+| Mutant on `resources.py` | Focused tests | Verdict |
+|---|---|---|
+| `ret`: `close_settled` returns `()` instead of the busy names | `test_resources`, `test_concept_pool_owned_load`, `test_warm_resources*` | killed: `test_close_settled_stops_the_rest_without_waiting_for_a_start_in_flight` (1 failed, 31 passed) |
+| `flip`: `if not busy or wait_for_transitions` (aclose stops waiting, `close_settled` waits) | same | killed: the same test (1 failed, 96 passed) |
+| `lease0`: drop `record.leases = 0` | same | killed: the same test and `test_a_stuck_load_does_not_keep_another_resident_member_loaded[leased-resident]` (2 failed) |
+
+Probes (`probe_mgr.py`, scratch): stopping member skipped and never stopped twice; host lease kept while a member is `STARTING` and released exactly once; a failed stop is retried. All as expected. `not_run`: full suite, Linux pytest (CI), Hypothesis `explore`, ruff/mypy (the author ran them once), GPU, network. Scratch and the test temp directories I created are removed; no process left running.
+
+### Coverage
+
+| Dimension | Result |
+|---|---|
+| `close_settled` / `_close` (transitions, leases, host lease, other callers) | clean |
+| Pool `aclose` stuck branch | clean except finding 1 (wording) |
+| `use` guard order, on-demand and warm | clean except finding 2 (narrow) |
+| Bounded tests, A9, deque, docs marks | clean |
+| Configuration (one `safety-bound` literal, no key) | clean |
+
+READY
