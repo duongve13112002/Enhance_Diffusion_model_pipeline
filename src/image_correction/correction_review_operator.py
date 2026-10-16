@@ -3155,7 +3155,16 @@ def _verify_qwen_live_receipt(
     bundle: CorrectionReviewBundle,
     output_dir: str,
 ) -> None:
-    _verify_planner_receipt(resolved, bundle.qwen_live_receipt, output_dir)
+    # B4b: a bundle whose evidence ends in an accepted re-plan carries that re-plan's receipt,
+    # which lives in its own ``vlm/replan-region-<index>`` directory; any other bundle carries
+    # the first audit's receipt.
+    evidence = bundle.region_replan
+    _verify_planner_receipt(
+        resolved,
+        bundle.qwen_live_receipt,
+        output_dir,
+        region_attempt=None if evidence is None else evidence.accepted_attempt(),
+    )
 
 
 def _verify_automatic_placement_receipt(
@@ -3225,10 +3234,15 @@ def _verify_planner_receipt(
     output_dir: str,
     *,
     replan_route: int = 0,
+    region_attempt: int | None = None,
 ) -> None:
     vision = resolved.settings.require_vision()
     if receipt is None or receipt.model_id != configured_planner_identity(resolved)[1]:
         raise OperatorReviewError("a validated live Qwen audit receipt is unavailable")
+    if region_attempt is not None and (
+        replan_route != 0 or type(region_attempt) is not int or region_attempt < 1
+    ):
+        raise OperatorReviewError("Qwen audit artifact is outside the reviewed run")
     try:
         run_path = resolved.project_paths.resolve(
             output_dir,
@@ -3244,6 +3258,9 @@ def _verify_planner_receipt(
         response_directory = run_path / "vlm"
         if replan_route > 0:
             response_directory = response_directory / f"replan-{replan_route:02d}"
+        elif region_attempt is not None:
+            # Fail closed: only the accepted attempt's own directory, never the first audit's.
+            response_directory = response_directory / f"replan-region-{region_attempt:02d}"
         if artifact_path.parent != response_directory:
             raise OperatorReviewError("Qwen audit artifact is outside the reviewed run")
         with artifact_path.open("rb") as stream:

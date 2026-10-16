@@ -490,6 +490,85 @@ async def test_review_mode_shows_the_final_plan_and_the_attempt_records(tmp_path
     assert [item["sam_text"] for item in payload["audit_plan"]["regions"]] == ["dog"]
 
 
+@pytest.mark.parametrize(
+    ("verdict", "reason"),
+    [(False, "flux_prompt_budget_unsupported"), ("route_prompt_too_long", "route_prompt_too_long")],
+)
+async def test_a_refusal_of_an_accepted_replan_names_the_replanned_plan(
+    tmp_path: Path, verdict: bool | str, reason: str
+) -> None:
+    """G-F1/S-F3: the pre-review refusal binds the final plan and keeps the attempt records."""
+
+    seen: list[str] = []
+
+    def refuse(plan: Any, _invocation: Any) -> bool | str:
+        seen.append(plan.regions[0].sam_text)
+        return verdict
+
+    auditor = ReplanAuditor(("bird", "dog"))
+    outcome = await run_gate(tmp_path, auditor, FakeRegionCheck(), 2, pre_review_check=refuse)
+
+    assert seen == ["dog"]
+    assert outcome.status is PreEditorStatus.NEEDS_REVIEW and outcome.review_bundle is None
+    assert outcome.reason_codes == (reason,)
+    replanned = plan_with_text(
+        ScriptedAuditor.audit(ReplanAuditor(), auditor.invocations[0]).plan,
+        auditor.invocations[0],
+        "dog",
+    )
+    assert outcome.audit_plan_sha256 == canonical_plan_sha256(replanned)
+    assert outcome.region_replan is not None
+    assert _outcomes(outcome) == ["out_of_region", "out_of_region", "in_region"]
+    assert outcome.region_replan.final_plan_sha256() == outcome.audit_plan_sha256
+    assert "region_replan" in outcome.model_dump_json()
+
+
+async def test_a_refusal_after_exhausted_replans_names_the_first_plan_and_keeps_records(
+    tmp_path: Path,
+) -> None:
+    outcome = await run_gate(
+        tmp_path,
+        ReplanAuditor(("bird",)),
+        FakeRegionCheck(),
+        1,
+        pre_review_check=lambda _plan, _invocation: False,
+    )
+
+    assert outcome.status is PreEditorStatus.NEEDS_REVIEW
+    assert outcome.region_replan is not None
+    assert _outcomes(outcome) == ["out_of_region", "out_of_region"]
+    assert outcome.audit_plan_sha256 == outcome.region_replan.attempts[0].plan_sha256
+
+
+async def test_a_refusal_without_a_replan_carries_no_evidence(tmp_path: Path) -> None:
+    outcome = await run_gate(
+        tmp_path,
+        ReplanAuditor(("dog",)),
+        FakeRegionCheck(allowed=frozenset({"cat"})),
+        1,
+        pre_review_check=lambda _plan, _invocation: False,
+    )
+
+    assert outcome.status is PreEditorStatus.NEEDS_REVIEW and outcome.region_replan is None
+
+
+def test_an_outcome_cannot_carry_evidence_for_another_plan(tmp_path: Path) -> None:
+    """The relaxed validator still binds terminal evidence to the plan it ends at."""
+
+    from image_correction.correction_gate import _blocked
+
+    evidence = asyncio.run(
+        run_gate(tmp_path, ReplanAuditor(("bird",)), FakeRegionCheck(), 1)
+    ).region_replan
+    assert evidence is not None
+    ok = _blocked("r1", "x", audit_plan_sha256=evidence.final_plan_sha256(), region_replan=evidence)
+    assert ok.region_replan == evidence
+    with pytest.raises(ValueError, match="does not match the outcome plan"):
+        _blocked("r1", "x", audit_plan_sha256="0" * 64, region_replan=evidence)
+    with pytest.raises(ValueError, match="does not match the outcome plan"):
+        _blocked("r1", "x", region_replan=evidence)
+
+
 _CHOICES = st.sampled_from(["in", "out", "crash", "malformed", "none", "sam"])
 
 

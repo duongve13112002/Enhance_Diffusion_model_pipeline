@@ -205,8 +205,17 @@ class PreEditorOutcome(GateModel):
             raise ValueError("automatic reference evidence belongs to another ledger")
         if self.review_bundle is not None and self.review_bundle.auto_references != evidence:
             raise ValueError("review bundle automatic evidence differs from the outcome")
-        if self.region_replan is not None and self.review_bundle is None:
-            raise ValueError("region re-plan evidence belongs to a review bundle")
+        # A refusal after the loop (for example the route prompt budget) keeps the records, but
+        # only against the plan they end at.
+        if (
+            self.region_replan is not None
+            and self.review_bundle is None
+            and (
+                self.status is not PreEditorStatus.NEEDS_REVIEW
+                or self.audit_plan_sha256 != self.region_replan.final_plan_sha256()
+            )
+        ):
+            raise ValueError("region re-plan evidence does not match the outcome plan")
         if (
             self.review_bundle is not None
             and self.review_bundle.region_replan != self.region_replan
@@ -491,6 +500,10 @@ class RequirementAuditCoordinator:
         execution, reconciliation, region_replan = await self._replan_regions(
             invocation, bound_audit, ledger, execution, reconciliation
         )
+        # Every outcome from here names the plan that is now in hand (the accepted re-plan, else
+        # the first plan) and carries the attempt records, so a refusal of a re-planned plan is
+        # never reported against the first plan.
+        plan_sha256 = canonical_plan_sha256(execution.plan)
         if self._pre_review_check is not None:
             try:
                 fits = self._pre_review_check(execution.plan, invocation)
@@ -502,6 +515,7 @@ class RequirementAuditCoordinator:
                     fits if type(fits) is str else "flux_prompt_budget_unsupported",
                     ledger=ledger,
                     audit_plan_sha256=plan_sha256,
+                    region_replan=region_replan,
                 )
         auto = await self._run_auto_references(invocation, ledger, execution.plan)
         if isinstance(auto, PreEditorOutcome):
@@ -1160,6 +1174,7 @@ def _blocked(
     *reason_codes: str,
     ledger: RequirementLedger | None = None,
     audit_plan_sha256: str | None = None,
+    region_replan: RegionReplanEvidence | None = None,
 ) -> PreEditorOutcome:
     unique = tuple(dict.fromkeys(reason_codes)) or ("pre_editor_blocked",)
     return PreEditorOutcome(
@@ -1169,4 +1184,5 @@ def _blocked(
         ledger_sha256=None if ledger is None else ledger.sha256,
         ledger=ledger,
         audit_plan_sha256=audit_plan_sha256,
+        region_replan=region_replan,
     )

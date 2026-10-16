@@ -118,6 +118,16 @@ class RegionReplanEvidence(_EvidenceModel):
             raise ValueError("only the last region re-plan attempt may be accepted")
         return self
 
+    def accepted_attempt(self) -> int | None:
+        """The index of the accepted re-plan (always the last attempt), or ``None``.
+
+        The Qwen receipt of a bundle carrying this evidence names that attempt's reply, so the
+        receipt check reads the index here and nowhere else.
+        """
+
+        last = self.attempts[-1]
+        return last.index if last.outcome == "in_region" else None
+
     def final_plan_sha256(self) -> str:
         """The plan the bundle carries: the accepted re-plan, else the original plan."""
 

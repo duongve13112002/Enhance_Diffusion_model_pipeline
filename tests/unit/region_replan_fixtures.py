@@ -142,7 +142,9 @@ class FakeRegionCheck:
 
 
 def coordinator(
-    auditor: ScriptedAuditor, hook: RegionReplanHook | None
+    auditor: ScriptedAuditor,
+    hook: RegionReplanHook | None,
+    pre_review_check: Callable[[AuditPlan, CorrectionGateInvocation], bool | str] | None = None,
 ) -> RequirementAuditCoordinator:
     return RequirementAuditCoordinator(
         planner=make_requirement_planner_service(
@@ -156,6 +158,7 @@ def coordinator(
         ),
         auditor=auditor,
         region_replan=hook,
+        pre_review_check=pre_review_check,
     )
 
 
@@ -171,10 +174,13 @@ async def run_gate(
     *,
     deadline: float | None = None,
     clock: Callable[[], float] | None = None,
+    pre_review_check: Callable[[AuditPlan, CorrectionGateInvocation], bool | str] | None = None,
 ) -> PreEditorOutcome:
     hook = (
         RegionReplanHook(max_attempts=max_attempts, check=check)
         if clock is None
         else RegionReplanHook(max_attempts=max_attempts, check=check, clock=clock)
     )
-    return await coordinator(auditor, hook).run(invocation(tmp_path, deadline=deadline))
+    return await coordinator(auditor, hook, pre_review_check).run(
+        invocation(tmp_path, deadline=deadline)
+    )

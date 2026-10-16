@@ -2422,28 +2422,81 @@ Final (B4b report below). Test files: G = `test_region_replan_gate.py`, E = `...
 
 **not_run.** GPU/H200/8 GB runs, real SAM and VLM latency, real GPU lease release between the VLM and SAM phases (order only is tested), hint-following rate, SAM reuse measurement, the full test suite (rule 111), Windows plus Linux dispatch, Gemini review of the code (the PM routes it).
 
-**Named limits / deferred.** The loop is skipped under `full_audit_plan_v06`, for a gate with the automatic reference stage, for `ClaudeAuditService` (no `replan_region`), and for non-`existing` regions or `COUNT` selections (all pinned by tests). `max_attempts` has no source ceiling; the evidence size is bounded by the profile's `max_metadata_bytes` when the bundle is persisted. The four source-evidence module lists (`flux2_private_http.py`, `gemini_reference_smoke.py`, `images_edit_served_evidence.py`, `qwen21_qualification.py`) do not list `region_scope.py` (B4a) and no test enforces closure, so `region_replan.py` is not added there either (PM may decide otherwise).
+**Named limits / deferred.** The loop is skipped under `full_audit_plan_v06`, for a gate with the automatic reference stage, for `ClaudeAuditService` (no `replan_region`), and for non-`existing` regions or `COUNT` selections (all pinned by tests). `max_attempts` has no source ceiling; the evidence size is bounded only by `region_replan_max_attempts` and the planning deadline (corrected in fix round 1: `max_metadata_bytes` does not check `PLAN_REVIEW_BUNDLE` or `PLANNING_EVIDENCE`). The four source-evidence module lists (`flux2_private_http.py`, `gemini_reference_smoke.py`, `images_edit_served_evidence.py`, `qwen21_qualification.py`) do not list `region_scope.py` (B4a) and no test enforces closure, so `region_replan.py` is not added there either (PM may decide otherwise).
 
 **Handoff.** Current status: implemented, tested, linted, mutation-checked; not committed. Done: everything above. Next agent (reviewer): single-pass review per rule 112, focus on `correction_gate.py::_replan_regions`, `correction_review_operator.py::region_verdict_from_preview` and `audit_service.py::replan_region`; run no repeats of lint or the neighbour batches on the same bytes. Must not be repeated: the Step 0 reading, the golden re-pin (digests recomputed with the project procedure; pre-change digests are in the test comment).
 
-## AUTO PROGRESS 2026-10-16T18:24:45+07:00 (PreCompact, trigger=auto)
+## B4b review (fresh reviewer Sonnet 5.5, git diff a54d6dbf d653345f)
+
+Single pass (rule 112), CPU only, probes in `.tmp/b4b-rev/` (deleted). Ran the 7 changed test files once: 135 passed. No lint or neighbour batch rerun (rule 111). Authorization, pixel and label paths are sound; one P1 on the success path.
+
+**F1 (P1, reproduced): an accepted re-plan from the live `QwenAuditService` cannot be authorized.**
+- Bug class: new artifact namespace not taught to the reader that binds the receipt (sibling of the decision-287a `replan-NN` case, which has `replan_route`).
+- Code: `audit_service.py` `_persist_raw_responses` writes a re-plan's reply to `<run>/vlm/replan-region-NN/`. The bundle keeps `execution.qwen_live_receipt` (`correction_gate.py:859`) whose `response_artifact_relative_path` is that path. `_verify_planner_receipt` (`correction_review_operator.py:3243-3248`) requires `artifact_path.parent == <run>/vlm` for route 0. The mint reuses `register_human_reviewed_plan` (:2134) and that function verifies the receipt at :1437.
+- Probe: the `test_region_replan_audit` fixtures give a real `replan_region` receipt (`runs/observation-audit/vlm/replan-region-01/audit_plan-01-4bdaf2d51bbf7c31.txt`). `_verify_planner_receipt` accepts the first-audit receipt (control) and raises `OperatorReviewError: Qwen audit artifact is outside the reviewed run` for the re-plan receipt.
+- Expected: the accepted plan is authorized once and the editor runs (E6a). Observed: the mint raises, so E6a can never happen with the real service. It is fail-closed (nothing is widened or authorized). The gate tests do not see it because `ScriptedAuditor` is not a `QwenAuditService`, so their bundles carry `qwen_live_receipt=None`; this is why pre-mortem rows 1.1 and T1 are "covered" only against a double.
+- Minimal fix: let `_verify_planner_receipt` accept `vlm/replan-region-NN` only when the bundle's `region_replan` ends in an `in_region` attempt whose index is NN; refuse any other `replan-region-*`. Add a tracked test that takes the receipt from the real `replan_region` through `_verify_qwen_live_receipt`/the mint, plus a mismatch refusal (NN differs, evidence absent).
+
+**F2 (P3, reasoned): the gate pixel test does not mirror execution.** `region_verdict_from_preview` (`correction_review_operator.py:~620`) unions every SAM candidate of a region and ignores the preview entry's `reason` (`sam_no_candidates`, `plural_candidate_limit_exceeded`, `layout_change_not_permitted`). Execution uses the single approved candidate for ONE/ROI (`support_assembly.py:1003-1007`). A first plan can look in region (loop skipped, B4a then answers the source), and an accepted re-plan can still end in the source or a review. Nothing widens (execution is the authority, U4). Record for the GPU round.
+
+**F3 (P3, reproduced): a budget refusal after a re-plan names the first plan.** With `pre_review_check` returning a reason, the NEEDS_REVIEW outcome keeps `audit_plan_sha256=plan_sha256` of the first plan (`correction_gate.py:500-505`) and drops `region_replan`, although the checked plan is the re-planned one. The recorded attempts are lost on that path. Fix: use `canonical_plan_sha256(execution.plan)` and pass the evidence.
+
+**F4 (P3, reasoned): the report's size bound is wrong.** "Bounded by `max_metadata_bytes` at persist" is true only for a placement proposal (`correction_runtime.py:1243-1246`); `PLAN_REVIEW_BUNDLE` (`_await_plan_review`) and `PLANNING_EVIDENCE` have no check. The count is bounded by `region_replan_max_attempts` and the planning deadline only. Correct the sentence at acceptance; no code change needed (decision 315 forbids a source ceiling).
+
+**F5 (P3, reasoned): no reserve between the loop and the planning timeout.** The loop deadline is the instant at which `asyncio.wait(timeout=...)` ends planning (`correction_runtime.py:1115-1131`), and a timeout settles the job as interrupted (`_settle_cancelled_planning`), not with the kept first plan. An attempt that runs into the limit therefore turns a source answer into a planning timeout. Each call is capped by the client timeout, so only a slow or hung endpoint reaches it. GPU-round input (decision 386).
+
+**Probes (adversarial, all outcomes as designed except F1/F3).**
+1. Forged or omitted evidence: dropping the middle attempt and re-indexing is a valid shape, but the bundle digest changes (the digest is the binding); evidence removed changes the digest; cap lowered below the made attempts, attempt 0 marked `in_region`, the accepted attempt's plan hash swapped, and the first plan put back into a bundle that keeps the re-plan evidence were all refused at construction.
+2. Stale mask: a mask digest that changes after an earlier crashed attempt ends the loop as `crashed/mask_changed`; the first plan stays. An identical plan that flips to `in_region` on a re-check keeps a valid record.
+3. Golden pins: for all 9 pinned profiles, removing `correction.region_replan_max_attempts` from the identity payload reproduces the old pin (`545f57b9`, `eed66105`, `b017392d`, `6f58cff1`, `ea1dcfc9`, `45ebde3a`, `892ac134`, `575e3569`, `d6bc318b`). The re-pins are for this key only.
+
+**Coverage.**
+
+| Dimension | Result |
+|---|---|
+| Authorization and binding | Sound: the gate never writes an authorization; one bundle; evidence is inside the stored bytes so any record change changes the digest; mid-loop crash settles ambiguous. F1 blocks the success path. |
+| Pixel integrity | Sound: the loop touches no pixel; skip conditions fail closed (non-`existing`, `COUNT`, auto-reference stage, no `replan_region`, no observation, empty/grey mask raises before any loop, no mask returns `None`); the geometry helper is shared with B4a; execution stays the authority. F2 is fidelity only. |
+| Intent and label | Requirement states and the edited-requirement set must equal the first plan's; `passed` needs the verifier with no violated requirement and no drop (`deliverable_label.py`), so a re-plan to another in-region object ends `not_met`/`unverified`, never `passed`. The hint and reply are never read for enforcement. |
+| Loop and lifecycle | Bound `N` exact, `N=0` makes no call, every failure counts, calls capped by the remaining time, cancel waits for the worker thread, VLM and SAM phases alternate; real lease release `not_run`. F5, F4. |
+| Configuration | Required `StrictInt ge=0`, no default or ceiling, in all 12 profiles, override and refusal tests present and green. |
+| Pre-mortem table | Rows are meaningfully tested against doubles; rows 1.1/T1 miss the live receipt (F1); deferrals (lease, SAM reuse, hint rate) are valid `not_run`. |
+
+**not_run.** GPU, real lease, live SAM/VLM, full suite, lint (the author ran them once).
+
+**Verdict: RETURN** — fix F1 (P1) with its test; F3 with it (same attempt, one line); F2, F4, F5 go to the GPU round or the acceptance docs.
+
+## B4b fix round 1 (Sonnet 5.5 implementer; the only round, decision 112)
+
+Result: both blocking findings fixed; the nonblocking ones are fixed or listed as residuals below. Configuration impact: None (no key, default or profile change; a receipt-path check, an outcome shape and the gate's digest binding only). The PM commits.
+
+**Fixes**
+
+| Finding | Class | Fix | Tests |
+|---|---|---|---|
+| S-F1 (P1) | Artifact-namespace reader not taught a new namespace | `RegionReplanEvidence.accepted_attempt()` (last attempt's index only when `in_region`); `_verify_qwen_live_receipt` passes it; `_verify_planner_receipt(region_attempt=)` accepts exactly `vlm/replan-region-NN` for that NN, refuses it together with a placement route or when not an int >= 1, and refuses every other directory | `test_region_replan_receipt.py` (17): real `QwenAuditService` receipts; first-audit receipt authorizes (no evidence, all re-plans failed); accepted receipt authorizes (NN 1 and 2); wrong NN, first-audit receipt after an accept, non-`in_region` last attempt (3 outcomes), no evidence, bad attempt values, route combination refused |
+| G-F1 (P2) + S-F3 (P3) | Digest and evidence bound before the loop | `run` recomputes `plan_sha256` after `_replan_regions`; `_blocked(region_replan=)`; `PreEditorOutcome` accepts evidence without a bundle only on NEEDS_REVIEW with `audit_plan_sha256 == final_plan_sha256()` | `test_a_refusal_of_an_accepted_replan_names_the_replanned_plan` (bool and reason-string refusals; status, reason, digest of the re-planned plan, attempt records); exhausted-replans refusal names the first plan with records; no-replan refusal carries none; validator refuses a foreign digest or a missing one (G-F2) |
+
+Sibling sweep, `run` after the loop: the `_pre_review_check` refusal (fixed), `_review_outcome` (already bound the final plan and the evidence), and the three auto-reference returns (`_run_auto_references` failures, `_automatic_placement_review`, `_synthesized_review`), which are unreachable with evidence because the loop is skipped whenever an auto-reference stage is configured (`test_an_auto_reference_stage_skips_the_loop`).
+
+**Checks.** `test_slot` on `test_region_replan_{config,gate,evidence,check,audit,runtime,routes,receipt}.py`, `test_correction_gate.py`, `test_correction_review_operator.py`: 197 passed (one run, `-n 2`). `ruff format`, `ruff check`, `flake8` on the six changed files: clean. `mypy` (project config) win32 and linux: no issues in 348 files. Mutants on the fixed lines (`.tmp/b4bfix/mutate.py`, focused file only, restored after each): M1 region directory ignored, M2 `accepted_attempt` ignores the outcome, M3 digest not recomputed, M4 evidence dropped from the refusal, M5 validator digest check removed: all KILLED. M6 (`region_attempt < 1` removed) SURVIVED as an equivalent mutant: attempt 0 or a negative index names a directory the service never writes, so the directory check refuses it anyway; the guard stays as defence in depth.
+
+**Residuals (not fixed, with reason)**
+- S-F2 (P3): the gate pixel test unions all SAM candidates while execution uses the one approved candidate. Mirroring needs the candidate approval that is minted after the gate, so it is not small. Effect: it can accept a re-plan whose approved candidate is outside the mask only if another candidate is inside; execution still checks the approved candidate against the mask and answers the source, so support is never widened; the cost is one wasted review, not a wrong edit.
+- S-F4: documentation corrected (B4b report; no other doc carried the claim). The evidence size is bounded only by `region_replan_max_attempts` and the planning deadline; `PLAN_REVIEW_BUNDLE` and `PLANNING_EVIDENCE` have no `max_metadata_bytes` check (decision 315: no source ceiling).
+- S-F5: no time reserve before the planning timeout. No existing configured value gives one and no new constant was added; the loop stops at the deadline and the first plan stays. PM input for the GPU round.
+- G-F3: `region_replan.py` and `region_scope.py` are missing from the four source-evidence module lists. Not changed (it would change evidence binding for qualified routes). PM records it for the GPU-round re-qualification.
+
+**Handoff labels.** Current status: B4b fix round 1 complete in the worktree, uncommitted. What was already done: B4b implementation and its report (above); this round's fixes, tests, lint and mutants. What the next agent must do: PM commits; re-review only the delta (the two blocking findings and their sweep); record G-F3 and S-F5 for the GPU round. What must not be repeated: the full suite (rule 111), the B4b mutants already replayed, the receipt-path sweep.
+
+Sweep (receipt and artifact paths): `_verify_planner_receipt` is the only reader of `vlm/`; its callers are the human mint and fork-parent paths (`_verify_qwen_live_receipt`) and the placement route-k path (unaffected); `reviewed_plan_lineage` and `reviewed_authorizations` bind a receipt by hash and model only; `claude_audit` writes `vlm/` and has no `replan_region`.
+
+## AUTO PROGRESS 2026-10-16T19:21:54+07:00 (PreCompact, trigger=auto)
 Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
 - git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image):
   - `## r3-always-image-20261015`
-  - `M configs/dev.yaml`
-  - `M configs/evaluation/r3-gen-8gb-correction.example.yaml`
-  - `M configs/evaluation/r3-gen-8gb.example.yaml`
-  - `M configs/external-sglang-qwen-image-2-1.example.yaml`
-  - `M configs/external-vllm-omni-flux2-klein-9b.example.yaml`
-  - `M configs/external-vllm-omni-flux2-klein.example.yaml`
-  - `M configs/linux-h200.yaml`
-  - `M configs/r1-c06-three-route-evaluation.example.yaml`
-  - `M configs/r1-gemini-planner-e2e.example.yaml`
-  - `M configs/r1-private-flux-evaluation.example.yaml`
-  - `M configs/r1-white-mug-e2e.example.yaml`
-  - `M configs/services/correction.example.yaml`
-  - `M src/image_correction/audit_service.py`
-  - `M src/image_correction/config.py`
-  - `... 10 more lines`
-- last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/tasks/R3_ALWAYS_IMAGE_TASK.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/src/image_correction/correction_production.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/configs/services/correction.example.yaml`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/configs/r1-white-mug-e2e.example.yaml`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/configs/r1-private-flux-evaluation.example.yaml`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/configs/r1-gemini-planner-e2e.example.yaml`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/configs/r1-c06-three-route-evaluation.example.yaml`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/configs/linux-h200.yaml`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/configs/external-vllm-omni-flux2-klein.example.yaml`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/configs/external-vllm-omni-flux2-klein-9b.example.yaml`
-- last assistant text: Applying the same three-line addition to all 12 profiles.
+  - `M src/image_correction/correction_gate.py`
+  - `M src/image_correction/correction_review_operator.py`
+  - `M src/image_correction/region_replan.py`
+  - `M tasks/R3_ALWAYS_IMAGE_TASK.md`
+- last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/src/image_correction/correction_gate.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/tasks/R3_ALWAYS_IMAGE_TASK.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/src/image_correction/correction_review_operator.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/src/image_correction/region_replan.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/tests/unit/test_region_replan_audit.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/tests/unit/test_region_replan_gate.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/tests/unit/test_region_replan_runtime.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/docs/note/README.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/docs/note/N075-automatic-mode-gate-map.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/.tmp/b4b/mutants.py`
+- last assistant text: Now the gate changes.
