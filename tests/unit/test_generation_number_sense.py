@@ -527,7 +527,8 @@ def test_the_kinship_form_admits_only_a_closed_pronoun_at_the_clause_end(
     # word after the pronoun refuses. "nó" stays refused as deixis (flaw 2).
     keyword_set = _keyword_set(tags)
     if not admitted:
-        # "ba nó" is excluded earlier: the skeleton of "nó" is the English cue "no".
+        # "ba nó" is excluded earlier: "nó" is Vietnamese deixis (R3-GATE-NOFAMILY, old reason:
+        # its skeleton was the English cue "no"; it is no denial cue now).
         assert _requested(keyword_set) == [], tags
         assert all(item.waived_numbers == frozenset() for item in keyword_set.keywords)
         return

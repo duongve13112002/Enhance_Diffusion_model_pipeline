@@ -152,8 +152,11 @@ def test_marked_vietnamese_syllables_match_exactly_and_plain_ones_by_skeleton() 
     assert denial_cue_spans("chớ") == ((0, 3),)
     # Unaccented Vietnamese is ambiguous and fails closed (documented over-refusal).
     assert denial_cue_spans("con cho") == ((4, 7),)
-    # A marked English cue refuses even when it is a Vietnamese syllable shape.
-    assert refusal("nơ đỏ") == NEGATION_CUE
+    # R3-GATE-NOFAMILY (decision 385), old: "nơ đỏ" refused. Now the closed list of real
+    # words ("nơ", "nô", "nốt", "nó", "nở", "nổ", "nợ") is no "no" cue; any other marked
+    # spelling of the core negators ("nỗ") still refuses.
+    assert refusal("nơ đỏ") is None
+    assert refusal("nỗ lực") == NEGATION_CUE
 
 
 def test_invisible_characters_cannot_hide_or_split_a_cue() -> None:
