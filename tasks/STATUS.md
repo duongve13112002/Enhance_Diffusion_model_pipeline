@@ -90,7 +90,14 @@ Closed quantity-cap (278), R3-FIX-282-B, R3-COUNT-FIX, editor-placed (300, 302a)
   - Root cause: the spaced-letter scan knows only the English cue tables. The NOFAMILY handoff raised this as an open question and the PM did not turn it into a task.
   - The fix covers the whole class and derives the spaced table from all the cue tables.
   - Fix 1 `9166546e`: split cues of any piece length. Review 2 came back RETURN from Sonnet (D1 P2, Unicode dash separators) and from Gemini (F1-F5: dashes, slash, spaced apostrophe, clitic `you're move`, middle dot).
-  - Fix round 2, the last one, is running. **PM decision pending user review:** 8 `docs/` sentences (`s in`, `N or`) are accepted over-refusals. A comma between pieces stays admitted (a clause boundary; P3).
+  - MERGED 2026-10-16 (`bfd222de`) after fix 2 `a7f30b1d`: one NFKC joinable-gap class and English-cue clitic runs.
+    - PM probe: 25/25 split cues refused, 10/10 ordinary prompts admitted.
+    - 2294 gate merge tests passed.
+    - Experiment prompts: 0 new refusals (70 items, 90 lines; `scripts/gate_overrefusal_measure.py`).
+  - **PM decisions pending user review:**
+    - accepted over-refusals in `docs/`: 9,110 to 9,115 sentences (e.g. `s in`, `N or`, backtick-`n` + `on`);
+    - a comma between pieces stays admitted (a clause boundary; P3);
+    - the participles `re`+`moving/moved` and `s`+`kipping` are excluded from clitic runs (P3), so `you're moving the car` is admitted.
 - Always deliver the image (375-378, 382, 384): R3-ALWAYS-IMAGE Step 0 approved (`a18e75f9`); B3a accepted (`48ce0ee6`); B5 fix round 1 under delta review (`3451815e`); B1/B2 come next on the merged head. Decided in 384: an optional user `mask` part, failed-with-candidate jobs delivered as `unverified`, and the label-ranked deliverable for generate-then-correct.
   - B2 is MERGED.
   - B3b is split into two sessions:
