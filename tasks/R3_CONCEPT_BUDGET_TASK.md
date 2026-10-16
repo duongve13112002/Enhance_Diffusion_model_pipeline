@@ -293,3 +293,65 @@ No literal classified `defect`. No committed profile value changed.
 - **What was already done:** steps 1-6, pre-mortem mapping, mutants, checks above.
 - **What the next agent must do:** review the delta; run the Ubuntu CI on push; in the GPU round measure retrieval cold and warm (plan (d)) so the PM can set the caps.
 - **What must not be repeated:** the Step 0 fact reading; the separate summed sub-budget decision; the mutant runs on unchanged code; the `+1000` and early-fast-path-only mutant forms (hang / equivalent).
+
+## Review (Sonnet)
+
+Reviewer: Sonnet 5.5 (`claude-sonnet-5-5`), single pass (decision 112), diff `7c67dca4..a77170dc`, read-only on the worktree; probes and mutants ran on a scratch copy under `.tmp/r3-review-sonnet/`, removed afterwards. Python 3.12.10 on the Windows Proactor loop; Linux `not_run`. No GPU, network or paid call.
+
+**Verdict: READY.** No P0-P2 defect. Six P3 findings, none blocking. Gemini reviews separately.
+
+### Findings (most severe first)
+
+| # | Sev | Where | Finding | Evidence |
+|---|---|---|---|---|
+| 1 | P3 | `tests/unit/test_concept_pool_owned_load.py:74-92` (`run_checked`), tests A5, A6, A7 | A regression in the close path hangs the test instead of failing it. Probe: mutant `m1` drops `self._closed or` in `_owned_load` (`concept_model_pool.py`, post-admission check); `test_a6_...` then never ends (killed at the 40 s timeout, whole file 150 s) while the unmutated file passes 15 tests in 14.4 s. The same shape as the reported `pool-close-keeps-loads` (killed by hang only). Impact: a lifecycle regression stalls the CI job to its global limit with no assertion text. Minimal fix: make `run_checked` run `await asyncio.wait_for(scenario(), 30.0)` (one line), and wrap the `pool.aclose()` calls of A5/A6/A7 the same way; then both mutants fail with `TimeoutError`. | reproduced |
+| 2 | P3 | `concept_model_pool.py:802-825` (`aclose`, stuck branch) | When a loader ignores cancellation, `aclose` raises before `manager.aclose()`, so a different member that is already resident stays loaded and leased, and `_closed` stays True. Probe (reranker resident and idle, restorer loader stuck, `teardown_seconds=0.1`): after the raise the snapshot is `{'restorer': ('starting', 0), 'reranker': ('running', 0)}` and `pool._closed` is True; a second `aclose()` after the loader ends stops both and balances the leases. Observed vs expected: the report (A7 row) says `_closed` reopened so a retry works; the code reopens it only when `manager.aclose()` fails, and a retry works without reopening. Impact: after a failed shutdown the process keeps the resident member's VRAM until the caller retries; it fails loudly, never silently. Minimal fix: correct the report wording, and optionally stop idle resident members (`manager.stop_idle`) before raising. | reproduced |
+| 3 | P3 | `concept_model_pool.py` `_load_done` (`self._events.append(PoolEvent("load_failed", ...))`) and `_events` | `events` has no bound. Every failed load appends one entry, and a persistent failure (missing artifact) retried by each request grows it for the life of the process. Probe: 5 failing requests gave 5 loads and 5 events. Eviction events already behaved this way, but a failure storm now feeds it. Minimal fix: keep a bounded deque with a classified retention constant. | reproduced |
+| 4 | P3 | `concept_model_pool.py:572-596` (`_lease`) | A caller that joins a load whose task is in its final release step, when that release unloads the member at once (a peer waits for the GPU, or the budget does not let it stay), gets `ConceptModelPoolError("was unloaded before it was used")`, so its request answers `restorer_failed` / `reranker_failed` instead of reloading. Deliberate (the comment says it does not take the GPU from the peer) and closed, but the window is a transient failure under contention; I could not hit it with the doubles (waiters woken in one loop pass take their lease before the first holder's release task runs). No fix needed; record it in the GPU round if contended failures show up. | reasoned (path: `_load` finally releases, `release()` sets STOPPING under contention, a new `_owned_load` call returns the not-yet-done task, `acquire_running` returns None) |
+| 5 | P3 | `implementation-notes.md:3566` and `tasks/R3_CONCEPT_WIRING_TASK.md:85` | The older R3-CONCEPT-WIRING entry still says "A deadline shorter than a cold model load aborts the load, so the pool would never warm" with no superseded mark, and the old deadline row still gives H200 30.0 while the overlays and the new text use 20.0 / 19.0. The new entry at the end of the file and the line-463 mark correct it, but a reader of the old entry gets the wrong rule. Minimal fix: add "(superseded by R3-CONCEPT-BUDGET)" to the old sentence. | reproduced (grep) |
+| 6 | P3 | `configs/linux-h200.yaml` (planning deadlines), `config.py:10439-10459` | Nothing enforces the R-261 60 s hard limit or the 40 s target. The validator proves `20.0 + 40.0 <= 120` and `<= 600`, so a planning phase may legally take 120 s without a `planning_timeout`. The task, the overlays, the config README and `wire::test_the_h200_sum_equals_the_hard_limit...` all say so honestly (a measured gate). Recorded so the PM does not read the 60.0 sum as a cap on the full flow. Not a defect of this change. | reasoned |
+
+### The questions in the brief
+
+- **A9 (idle unload racing an in-flight load or a lease): not a defect.** `_idle_stop` re-checks state, leases and generation under `_lock`; `acquire_running` and `acquire` cancel the idle task and take the lease under the same lock; an idle task never runs against a `STARTING` record. Probe: idle grace 0.03 s, one request at each of nine offsets (0 to 0.04 s) around expiry, 0 errors, 5 loads, final states stopped and leases balanced. A test is optional.
+- **Zero margin, H200 20.0 + 40.0 = 60.0 s.** Measured, not enforced (finding 6). The caps do bound the planning phase's worst case at 60.0 s: the source cuts at 20.0 (the client's own 20.0 is the same instant; both give `knowledge_timeout`), the merged stage cuts at 40.0.
+- **Single-flight, racing first load, cancelled waiter.** Correct. Waiters use `asyncio.wait` on the task and the `loaded` future, so a timeout or cancel never cancels the load; `waiters` is counted atomically with the `_owned_load` return (no await between); the load re-evaluates `waiters` after each wake, so a waiter that arrives while another leaves is not orphaned; a task cancelled before its first step still runs `_load_done`, which frees the reservation.
+- **Reservation counts.** One reservation per owned task, freed once in `_load_done` (unconditional `_unreserve` is right when a finished task is replaced before its callback runs: the counts are per request, not per name). The duplicate branch in `_owned_load` frees its own.
+- **Load failure.** One error per waiter with `__cause__`, member `STOPPED`, no lease, no background retry; the next request starts one load.
+- **`aclose` during a load.** Cancels and awaits the tasks inside `teardown_seconds`, then the manager; a `use` blocked in `_admit` is refused afterwards by the `_closed` re-check (mutant `m1` shows the test notices it, by hang: finding 1). A stuck loader: finding 2.
+- **8 GB pool.** `_lease` returns `manager.acquire` in the caller's task and `warm` returns early, so the load still dies with its request. One behaviour change to note: after `aclose` the pool refuses `use` for good (`_closed`), which the old pool did not; the only production caller closes the pool at shutdown.
+- **Source deadline.** Covers factory, credential read, exchange and `rehydrate`; sync work cannot be interrupted, so the late check after the `async with` drops a reply that finished late (mutant `src-late-check` killed in the worker's run). `CancelledError` is not turned into a deadline (`_retrieve` re-raises it).
+- **Service deadline.** The queue wait is inside the cap; `_waiting` and `_running` are restored by `finally` on timeout and cancel; the inner `except TimeoutError` in `_answer` is now only reachable by a stack-level timeout and still correct. Mutant `m4` (outer catch removed) killed.
+- **Fail closed.** Every new timeout, load-failure and closed-pool path ends in `_none(...)`, a `failed(...)` code or a `StackFailureError`; `_prefetch` swallows only non-cancellation exceptions, and the `use` that follows raises them to its own caller. No route or model fallback was added.
+- **Do the tests fail on the old code?** The new file needs `warm`, `_loads` and `_closed`, which do not exist on the old pool; the rewritten old test now asserts the reservation stays after a cancelled caller, which the old code could not satisfy. The service cold-pool test asserts a load count of one.
+- **Pre-mortem mapping.** All items A1-A15, B1-B3, C1-C5, D1-D3, E1-E3 are mapped; A9 has no test and needs none.
+- **Configuration audit.** `deadline_seconds` has no default, is validated (bool, non-number, non-finite, non-positive), is wired from `merged_vlm.concepts.retrieval_seconds` (the only construction site in `src`), and both overlays hold the values the tests assert (20.0 / 19.0 / 150.0). No literal hidden; `DEADLINE_EXCEEDED` and the event kind are protocol-bound.
+
+### Coverage
+
+| Dimension | Result |
+|---|---|
+| Lifecycle (owned task, close, leases, reservations) | clean except findings 2 and 4 |
+| Concurrency (single flight, cancel interleavings, Hypothesis `explore` on A3/A10 and the source tests: 64 passed) | clean |
+| Deadlines (source, service, nested timeouts, clock) | clean |
+| Fail closed / no fallback | clean |
+| Tests | finding 1 |
+| Configuration (decision 315, overlays) | clean |
+| Docs | finding 5 |
+| Security / secrets | clean (no credential read added; the factory call is inside the deadline) |
+| Platform | Windows Proactor only; Linux `not_run` (CI) |
+
+### Checks run
+
+| Check | Result |
+|---|---|
+| `test_concept_pool_owned_load.py` (scratch copy, unmutated) | 15 passed in 14.4 s |
+| Hypothesis `explore`: A3/A10 and `test_merged_concept_source.py` | 64 passed |
+| Probes in `test_probe_review.py` (scratch) | 3 passed; output cited in findings 2, 3 and A9 |
+| `m1` drop `self._closed or` in `_owned_load` | killed by hang only (finding 1) |
+| `m2` skip the unclaimed-lease release in `_load` | killed (`test_a2_...`, lease count 1 vs 0) |
+| `m3` prefetch the restorer without `needs_restorer` | killed (`test_a_prompt_without_a_restorer_lever_never_prefetches_the_restorer`) |
+| `m4` service outer `except TimeoutError` removed | killed (`test_the_deadline_stops_a_slow_stage_and_releases_the_pool`) |
+| Not run | full suite, Linux pytest, ruff/mypy (the author ran them once), GPU, network |
+
+Scratch removed; no process left running.
