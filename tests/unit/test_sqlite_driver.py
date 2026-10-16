@@ -294,14 +294,18 @@ def test_profile_policy_and_override(project_tmp):
         capture_output=True,
         text=True,
     ).stdout.splitlines()
-    for profile in (ROOT / name for name in tracked if name.endswith(".yaml")):
+    # Overlays are partial by design (key fragments applied to a profile, never loaded alone), so
+    # their blocks carry no store settings; every other tracked YAML is still checked.
+    overlays = ROOT / "configs" / "overlays"
+    inventory = [ROOT / name for name in tracked if name.endswith(".yaml")]
+    assert inventory and any(overlays in path.parents for path in inventory)
+    for profile in (path for path in inventory if overlays not in path.parents):
         data = yaml.safe_load(profile.read_text(encoding="utf-8"))
         if not isinstance(data, dict):
             continue
         for section in ("knowledge", "correction", "requirement_planner", "vlm_diagnostic"):
             block = data.get(section)
-            # An overlay such as the escalation chain carries no store settings.
-            if isinstance(block, dict) and set(block) != {"chain"}:
+            if isinstance(block, dict):
                 owner = block["store"] if section in ("knowledge", "correction") else block
                 assert owner["sqlite_driver"] == "pysqlite3", profile
                 assert owner["sqlite_minimum_version"] == "3.51.3", profile

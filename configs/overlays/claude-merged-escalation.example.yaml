@@ -4,6 +4,10 @@
 # Copy configs/dev.yaml (8 GB) or configs/linux-h200.yaml (Vast/H200) to an untracked
 # local profile and apply these keys to it. Committed profiles keep escalation off.
 #
+# Apply it together with configs/overlays/merged-concepts.example.yaml: this overlay turns the
+# merged step on but carries no merged_vlm.concepts block (the concept endpoint, key file and
+# deadlines belong to that overlay), and a profile with mode on and no concepts block is refused.
+#
 # The merged step replaces the planner call, the prompt-rewrite call and the keyword negation
 # judge, so its escalation replaces the planner and prompt_enhancement escalation roles (a
 # profile that enables both is refused). Verification escalation stays independent and shares

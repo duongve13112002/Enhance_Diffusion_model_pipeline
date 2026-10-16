@@ -59,6 +59,10 @@ GATE_EXPECTED = Counter(
         ("auto_reference_access.py", "verify_material", "_read"): 1,
         ("auto_reference_access.py", "_encode", "_read"): 1,
         ("auto_reference_access.py", "transformed_reference", "_read"): 2,
+        # Name collision, not a reader: the concept-retrieval client's own ``_read`` (an HTTP
+        # response -> bounded bytes); the module imports no reference access and its request
+        # carries concept text only (R3-CONCEPT-WIRING).
+        ("concept_retrieval_client.py", "retrieve", "_read"): 1,
         ("openai_images_editor.py", "_invoke_transport", "release_to_transport_async"): 1,
         ("openai_images_editor.py", "_admitted_edit", "release_to_transport"): 1,
         ("gemini_editor.py", "_admitted_edit", "release_to_transport_async"): 1,
@@ -152,6 +156,10 @@ PRODUCER_EXPECTED = Counter(
         # source and candidate payloads -> counts, run in a worker thread); the module
         # imports no reference access (R3-COUNT-ROUTES, 37f84502).
         ("count_route_reading.py", "read", "_read"): 1,
+        # Name collision, not a reader: the concept-retrieval client's own ``_read`` (HTTP
+        # response status and body checks); the module imports no reference access
+        # (R3-CONCEPT-WIRING).
+        ("concept_retrieval_client.py", "retrieve", "_read"): 1,
     }
 )
 RELEASE_METHODS = {"__init__", "_resolve", "hand_off", "clear", "retry_delays"}

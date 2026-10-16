@@ -35,10 +35,19 @@ from tests.unit.test_requirement_runtime import _unused_async_qwen_context, _unu
 pytestmark = pytest.mark.usefixtures("no_network")
 
 OVERLAY = ROOT / "configs/overlays/claude-merged-escalation.example.yaml"
+# Mode on needs the concept client block (R3-CONCEPT-WIRING), which only this overlay carries.
+CONCEPTS_OVERLAY = ROOT / "configs/overlays/merged-concepts.example.yaml"
+H200_RETRIEVAL_SECONDS = 20.0
 
 
-def overlaid(profile_name: str) -> dict[str, Any]:
+def overlaid(profile_name: str, *, with_concepts: bool = True) -> dict[str, Any]:
     base = yaml.safe_load((ROOT / f"configs/{profile_name}.yaml").read_text(encoding="utf-8"))
+    if with_concepts:
+        base = merged(base, yaml.safe_load(CONCEPTS_OVERLAY.read_text(encoding="utf-8")))
+        if profile_name == "linux-h200":
+            # The overlay carries the 8 GB retrieval deadline (150 s); the H200 profile's planning
+            # deadline is tighter, so its operator applies the H200 proposal named in the overlay.
+            base["merged_vlm"]["concepts"]["retrieval_seconds"] = H200_RETRIEVAL_SECONDS
     return merged(base, yaml.safe_load(OVERLAY.read_text(encoding="utf-8")))
 
 
@@ -85,6 +94,17 @@ def test_the_overlay_is_a_fragment_not_a_profile() -> None:
     assert set(raw) == {"policy", "merged_vlm", "claude"}
 
 
+@pytest.mark.parametrize("name", ["dev", "linux-h200"])
+def test_the_overlay_alone_is_refused_without_the_concepts_block(name: str) -> None:
+    # The overlay turns the merged step on but owns no concept endpoint: it is applied together
+    # with merged-concepts.example.yaml, and the concept-side rule pins that pairing.
+    raw = overlaid(name, with_concepts=False)
+    assert raw["merged_vlm"]["mode"] == "on" and raw["merged_vlm"]["concepts"] is None
+
+    with pytest.raises(ValidationError, match=r"merged_vlm\.concepts is required when mode is on"):
+        RuntimeSettings.model_validate(raw)
+
+
 # ----------------------------------------------------------------------------- refusals
 
 
@@ -92,6 +112,8 @@ def test_the_role_without_the_merged_step_is_refused_at_load() -> None:
     # Catalogue 6.1: the switch would otherwise be silently ignored.
     raw = overlaid("dev")
     raw["merged_vlm"]["mode"] = "off"
+    # The concept rule demands a null block when the step is off; it must not mask this refusal.
+    raw["merged_vlm"]["concepts"] = None
 
     with pytest.raises(ValidationError, match=r"merged_vlm requires merged_vlm\.mode on"):
         RuntimeSettings.model_validate(raw)
@@ -251,6 +273,9 @@ def test_the_role_switch_decides_whether_the_merged_service_has_a_route(
 def test_a_committed_profile_with_the_merged_step_on_composes_no_route(project_tmp: Path) -> None:
     raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
     raw["merged_vlm"]["mode"] = "on"
+    raw["merged_vlm"]["concepts"] = yaml.safe_load(CONCEPTS_OVERLAY.read_text(encoding="utf-8"))[
+        "merged_vlm"
+    ]["concepts"]
     runtime = compose(project_tmp / "committed", raw)
     try:
         assert runtime.merged_service is not None and runtime.merged_service.escalation is None

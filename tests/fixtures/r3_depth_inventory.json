@@ -448,6 +448,26 @@
     "reason": "Operator-owned concept model pool profile read through UniqueKeySafeLoader (duplicates refused, container depth capped at 64, cycles refused); the file must lie under configs/ and is refused empty or above _MAX_PROFILE_BYTES (65536) before decoding. R3-CONCEPT-RETRIEVAL tool document, no served path."
   },
   {
+    "file": "concept_retrieval_client.py",
+    "function": "_error_code",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(await _read_bounded(response, _MAX_ERROR_BYTES), max_depth=MAX_REQUEST_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Knowledge-service error body: capped at _MAX_ERROR_BYTES (16384) while streaming, then decoded at the request-wire depth; any failure maps to a closed knowledge_http_<status> code. R3-CONCEPT-WIRING."
+  },
+  {
+    "file": "concept_retrieval_client.py",
+    "function": "_parse",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(data, max_depth=MAX_REQUEST_JSON_DEPTH, object_pairs_hook=unique, parse_constant=reject_constant)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Knowledge-service reply: capped at the validated max_response_bytes while streaming, then decoded at the request-wire depth with duplicate keys and non-finite constants refused before model validation. R3-CONCEPT-WIRING."
+  },
+  {
     "file": "config.py",
     "function": "<module>",
     "parser": "class-base:yaml.SafeLoader",
@@ -1748,6 +1768,17 @@
     "bounded": true,
     "class": "BOUNDED",
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "merged_vlm_repair.py",
+    "function": "render_merged_repair",
+    "parser": "json.loads",
+    "ordinal": 1,
+    "call": "json.loads(base.user_text)",
+    "bounded": false,
+    "class": "GENERATED-from-bounded-source",
+    "reason": "Re-reads the user text this process rendered for the same call (the repair embeds it as the request object); no wire or stored JSON enters this decode.",
+    "upstream": "render_merged_request builds base.user_text with _canonical(payload) from typed fields and the code-owned projected output schema (a fixed shape whose nesting does not depend on the caller; caller text appears only as string values, concept ids only as a flat list); render_merged_repair has the one caller merged_vlm_service, which passes that rendered request."
   },
   {
     "file": "method_comparison.py",
