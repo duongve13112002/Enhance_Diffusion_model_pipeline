@@ -136,9 +136,19 @@ class MergedGenerationStep:
         return self._candidate_check == "structured_only"
 
     async def plan(
-        self, *, job_id: str, original: PromptEnvelope, target: MergedTarget
+        self,
+        *,
+        job_id: str,
+        original: PromptEnvelope,
+        target: MergedTarget,
+        allow_cloud: bool,
+        escalation_job_id: str | None,
     ) -> MergedGenerationPlan:
-        """Run the merged call for one job; raises the contract's closed ``ValueError``."""
+        """Run the merged call for one job; raises the contract's closed ``ValueError``.
+
+        ``allow_cloud`` is the request's own permission for the decision-236 Claude route and
+        ``escalation_job_id`` the job whose caps and failure window every Claude role shares.
+        """
 
         retrieved = tuple(await self._concepts.concepts(original=original, job_id=job_id))
         outcome = await self._service.run(
@@ -150,6 +160,8 @@ class MergedGenerationStep:
                 source_image=None,
                 concepts=retrieved,
                 target=target,
+                allow_cloud=allow_cloud,
+                escalation_job_id=escalation_job_id,
             )
         )
         return MergedGenerationPlan(

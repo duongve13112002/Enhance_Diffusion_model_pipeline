@@ -485,6 +485,8 @@ class ProductionGenerationStages:
             job_id=context.job_id,
             original=original,
             target=MergedTarget(family=binding.family, max_prompt_tokens=binding.prompt_limit),
+            allow_cloud=submission.allow_cloud,
+            escalation_job_id=context.job_id,
         )
         ledger = merged.outcome.ledger
         # A self-consistent ledger is not authority: it must name this exact prompt.

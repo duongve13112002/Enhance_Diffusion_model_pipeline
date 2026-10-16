@@ -8831,6 +8831,19 @@ class RuntimeSettings(FrozenConfigModel):
                 )
         if escalation.allows("verification") and self.verification.provider_id != "qwen":
             raise ValueError("Claude verification escalation requires the local Qwen verifier")
+        if escalation.allows("merged_vlm"):
+            # R3-MERGED-VLM M4: the role escalates the merged call, which exists only with the
+            # merged step on; otherwise the switch would be silently ignored.
+            if self.merged_vlm is None or self.merged_vlm.mode != "on":
+                raise ValueError(
+                    "claude.escalation.roles.merged_vlm requires merged_vlm.mode on "
+                    "(the role would otherwise be silently ignored)"
+                )
+            if planner is None or claude.roles.allows("planner") or planner.gemini_fallback.enabled:
+                raise ValueError(
+                    "Claude merged_vlm escalation excludes the Claude planner roles and "
+                    "the Gemini planner fallback"
+                )
         gemini_paths = []
         if planner is not None:
             gemini_paths.append(planner.gemini_call_ledger_path)
@@ -10210,7 +10223,17 @@ class RuntimeSettings(FrozenConfigModel):
         if planner.chain_kinds != ("local_vlm",):
             raise ValueError(
                 "merged_vlm.mode on replaces the planner chain: it must be exactly local_vlm "
-                "(the cloud escalation is a separate batch)"
+                "(the cloud step is the claude.escalation.roles.merged_vlm role, not a chain "
+                "member)"
+            )
+        claude = self.claude
+        if claude is not None and (
+            claude.escalation.allows("planner") or claude.escalation.allows("prompt_enhancement")
+        ):
+            raise ValueError(
+                "merged_vlm.mode on replaces the planner and prompt-enhancement calls: "
+                "claude.escalation.roles.planner and prompt_enhancement must be off "
+                "(merged_vlm is the escalation role of the merged call)"
             )
         stage = merged.stage_seconds(planner.cleanup_timeout_seconds)
         pipeline = self.generation_pipeline

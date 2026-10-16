@@ -1,0 +1,280 @@
+"""Configuration of the merged VLM Claude escalation role (R3-MERGED-VLM M4).
+
+Pre-mortem catalogue ``.tmp/agy-work/m4-pm/REVIEW.md`` (decision 130), class 6 (configuration)
+and 1.2/1.3 (composition). The role key ``claude.escalation.roles.merged_vlm`` is a required
+profile value: every committed profile carries it off, the new overlay turns it on, and each
+cross-field rule has a refusal test. Composition builds the runtime with labelled doubles; no key
+is read and no socket is opened (``no_network``).
+"""
+
+from __future__ import annotations
+
+import shutil
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+from pydantic import ValidationError
+
+from image_correction.claude_merged_escalation import ClaudeMergedEscalation
+from image_correction.claude_settings import ClaudeSettings
+from image_correction.config import RuntimeSettings, resolve_runtime_settings
+from image_correction.requirement_runtime import requirement_audit_runtime_from_settings
+from tests.support.network_guard import no_network  # noqa: F401
+from tests.unit.claude_fixtures import ROOT, DummySecretLoader, FakeClient, FakeFactory, paths
+from tests.unit.merged_vlm_service_doubles import (
+    TARGET,
+    ConceptSourceDouble,
+    TransportDouble,
+    oracle,
+)
+from tests.unit.test_claude_escalation import escalation_raw, merged
+from tests.unit.test_requirement_runtime import _unused_async_qwen_context, _unused_qwen_context
+
+pytestmark = pytest.mark.usefixtures("no_network")
+
+OVERLAY = ROOT / "configs/overlays/claude-merged-escalation.example.yaml"
+
+
+def overlaid(profile_name: str) -> dict[str, Any]:
+    base = yaml.safe_load((ROOT / f"configs/{profile_name}.yaml").read_text(encoding="utf-8"))
+    return merged(base, yaml.safe_load(OVERLAY.read_text(encoding="utf-8")))
+
+
+def roles(raw: dict[str, Any]) -> dict[str, Any]:
+    return raw["claude"]["escalation"]["roles"]
+
+
+# ----------------------------------------------------------------------------- the profiles
+
+
+@pytest.mark.parametrize("name", ["dev", "linux-h200"])
+def test_the_overlay_applies_to_each_committed_profile(name: str) -> None:
+    settings = RuntimeSettings.model_validate(overlaid(name))
+
+    claude = settings.claude
+    assert claude is not None and claude.enabled and settings.policy.allow_cloud
+    escalation = claude.escalation
+    assert escalation.allows("merged_vlm") and escalation.allows("verification")
+    assert not escalation.allows("planner") and not escalation.allows("prompt_enhancement")
+    assert not escalation.allows("audit") and not escalation.allows("count")
+    assert escalation.triggers.per_request.repair_attempts == 1
+    assert settings.merged_vlm is not None and settings.merged_vlm.mode == "on"
+
+
+def test_every_committed_profile_with_a_claude_block_declares_the_role_off() -> None:
+    seen = 0
+    for path in sorted((ROOT / "configs").rglob("*.yaml")):
+        if "overlays" in path.parts and path.name == OVERLAY.name:
+            continue
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+        block = raw.get("claude") if isinstance(raw, dict) else None
+        if not isinstance(block, dict) or "escalation" not in block:
+            continue
+        seen += 1
+        switch = block["escalation"]["roles"].get("merged_vlm")
+        assert switch == {"enabled": False}, path.name
+    assert seen >= 6
+
+
+def test_the_overlay_is_a_fragment_not_a_profile() -> None:
+    raw = yaml.safe_load(OVERLAY.read_text(encoding="utf-8"))
+
+    assert "schema_version" not in raw and "profile" not in raw
+    assert set(raw) == {"policy", "merged_vlm", "claude"}
+
+
+# ----------------------------------------------------------------------------- refusals
+
+
+def test_the_role_without_the_merged_step_is_refused_at_load() -> None:
+    # Catalogue 6.1: the switch would otherwise be silently ignored.
+    raw = overlaid("dev")
+    raw["merged_vlm"]["mode"] = "off"
+
+    with pytest.raises(ValidationError, match=r"merged_vlm requires merged_vlm\.mode on"):
+        RuntimeSettings.model_validate(raw)
+
+
+def test_the_role_without_a_merged_block_is_refused_at_load() -> None:
+    raw = overlaid("dev")
+    raw["merged_vlm"] = None
+
+    with pytest.raises(ValidationError, match=r"merged_vlm requires merged_vlm\.mode on"):
+        RuntimeSettings.model_validate(raw)
+
+
+@pytest.mark.parametrize("role", ["planner", "prompt_enhancement"])
+def test_the_merged_step_refuses_the_roles_it_replaces(role: str) -> None:
+    # Catalogue 6.2.
+    raw = overlaid("dev")
+    roles(raw)[role]["enabled"] = True
+
+    with pytest.raises(ValidationError, match="must be off"):
+        RuntimeSettings.model_validate(raw)
+
+
+def test_the_role_refuses_a_cloud_planner_beside_it() -> None:
+    raw = overlaid("dev")
+    raw["claude"]["roles"]["planner_primary"]["enabled"] = True
+
+    with pytest.raises(ValidationError):
+        RuntimeSettings.model_validate(raw)
+
+
+def test_the_role_needs_cloud_policy() -> None:
+    raw = overlaid("dev")
+    raw["policy"]["allow_cloud"] = False
+
+    with pytest.raises(ValidationError):
+        RuntimeSettings.model_validate(raw)
+
+
+def test_a_profile_omitting_the_role_key_is_refused() -> None:
+    # Catalogue 6.3: no hidden default; the key is declared explicitly.
+    raw = escalation_raw(roles=("merged_vlm",))
+    del raw["escalation"]["roles"]["merged_vlm"]
+
+    with pytest.raises(ValidationError, match="declare every setting explicitly"):
+        ClaudeSettings.model_validate(raw)
+
+
+@pytest.mark.parametrize("value", ["true", 1, None, {"enabled": "yes"}, {}])
+def test_the_role_switch_must_be_a_strict_boolean(value: Any) -> None:
+    raw = escalation_raw(roles=("merged_vlm",))
+    raw["escalation"]["roles"]["merged_vlm"] = (
+        value if isinstance(value, dict) else {"enabled": value}
+    )
+
+    with pytest.raises(ValidationError):
+        ClaudeSettings.model_validate(raw)
+
+
+def test_a_repair_without_the_per_request_trigger_is_refused() -> None:
+    # Catalogue 6.4.
+    raw = escalation_raw(roles=("merged_vlm",), per_request=False)
+    raw["escalation"]["triggers"]["per_request"]["repair_attempts"] = 1
+
+    with pytest.raises(ValidationError, match="repair"):
+        ClaudeSettings.model_validate(raw)
+
+
+def test_a_job_cap_that_cannot_hold_the_call_and_its_repair_is_refused() -> None:
+    # Catalogue 2.3: one call reserves 1 + sdk_max_retries attempts.
+    raw = escalation_raw(roles=("merged_vlm",), max_calls_per_job=3)
+    raw["escalation"]["triggers"]["per_request"]["repair_attempts"] = 1
+    raw["sdk_max_retries"] = 1
+
+    with pytest.raises(ValidationError, match="cannot hold the merged_vlm call and its repair"):
+        ClaudeSettings.model_validate(raw)
+
+
+@pytest.mark.parametrize(
+    ("repair", "retries", "per_job", "ok"),
+    [
+        (1, 0, 2, True),
+        (1, 0, 1, False),
+        (0, 0, 1, True),
+        (1, 1, 4, True),
+        (1, 1, 3, False),
+        (0, 1, 2, True),
+        (0, 2, 3, True),
+        (1, 2, 5, False),
+        (1, 2, 6, True),
+    ],
+)
+def test_the_job_cap_must_hold_the_call_and_its_allowed_repair(
+    repair: int, retries: int, per_job: int, ok: bool
+) -> None:
+    raw = escalation_raw(roles=("merged_vlm",), max_calls_per_job=per_job)
+    raw["escalation"]["triggers"]["per_request"]["repair_attempts"] = repair
+    raw["sdk_max_retries"] = retries
+
+    if ok:
+        assert ClaudeSettings.model_validate(raw).escalation.allows("merged_vlm")
+    else:
+        with pytest.raises(ValidationError, match="cannot hold"):
+            ClaudeSettings.model_validate(raw)
+
+
+def test_the_role_off_keeps_the_job_cap_unconstrained_by_the_repair() -> None:
+    raw = escalation_raw(roles=("verification",), max_calls_per_job=1)
+    raw["escalation"]["triggers"]["per_request"]["repair_attempts"] = 0
+
+    assert not ClaudeSettings.model_validate(raw).escalation.allows("merged_vlm")
+
+
+# ----------------------------------------------------------------------------- composition
+
+
+def compose(root: Path, raw: dict[str, Any]) -> Any:
+    paths(root)
+    shutil.copytree(ROOT / "prompts", root / "prompts")
+    raw["correction"] = None
+    loader, factory = DummySecretLoader(), FakeFactory(FakeClient())
+    resolved = resolve_runtime_settings(RuntimeSettings.model_validate(raw), root)
+    runtime = requirement_audit_runtime_from_settings(
+        resolved,
+        qwen_client_context=_unused_qwen_context,
+        qwen_planner_client_context=_unused_async_qwen_context,
+        merged_concept_source=ConceptSourceDouble(),
+        merged_target=TARGET,
+        merged_transport=TransportDouble(default=oracle({})),
+        claude_client_factory=factory,
+        secret_loader=loader,
+    )
+    # Composition is inert: no credential is read and nothing is sent.
+    assert loader.calls == 0 and factory.calls == []
+    return runtime
+
+
+def test_the_role_switch_decides_whether_the_merged_service_has_a_route(
+    project_tmp: Path,
+) -> None:
+    # Catalogue 6.5 (dispatch toggle): on -> a ClaudeMergedEscalation, off -> none.
+    on = compose(project_tmp / "on", overlaid("dev"))
+    try:
+        assert isinstance(on.merged_service.escalation, ClaudeMergedEscalation)
+        assert on.merged_service.escalation.repair_attempts == 1
+    finally:
+        on.close()
+    raw = overlaid("dev")
+    roles(raw)["merged_vlm"]["enabled"] = False
+    off = compose(project_tmp / "off", raw)
+    try:
+        assert off.merged_service is not None and off.merged_service.escalation is None
+    finally:
+        off.close()
+
+
+def test_a_committed_profile_with_the_merged_step_on_composes_no_route(project_tmp: Path) -> None:
+    raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
+    raw["merged_vlm"]["mode"] = "on"
+    runtime = compose(project_tmp / "committed", raw)
+    try:
+        assert runtime.merged_service is not None and runtime.merged_service.escalation is None
+    finally:
+        runtime.close()
+
+
+def test_the_repair_allowance_reaches_the_route(project_tmp: Path) -> None:
+    raw = overlaid("dev")
+    raw["claude"]["escalation"]["triggers"]["per_request"]["repair_attempts"] = 0
+    runtime = compose(project_tmp / "norepair", raw)
+    try:
+        assert runtime.merged_service.escalation.repair_attempts == 0
+    finally:
+        runtime.close()
+
+
+def test_the_per_request_switch_reaches_the_route(project_tmp: Path) -> None:
+    raw = overlaid("dev")
+    triggers = raw["claude"]["escalation"]["triggers"]
+    triggers["per_request"] = {"enabled": False, "repair_attempts": 0}
+    runtime = compose(project_tmp / "window-only", raw)
+    try:
+        route = runtime.merged_service.escalation
+        assert route is not None and route.per_request is False
+    finally:
+        runtime.close()

@@ -38,6 +38,12 @@ RowDropCode = Literal[
 ]
 MergedStatus = Literal["applied", "unavailable"]
 MergedRoute = Literal["local", "claude"]
+# The decision-236 labels of an escalated merged call (the count route's label is not one).
+EscalationTrigger = Literal["per_request", "failure_rate_window"]
+_CODE_PATTERN: Final = r"^[a-z][a-z0-9_]{0,63}$"
+# Protocol-bound: the merged call and its one strict repair are the most Claude calls a job may
+# spend on it (the repair count is 0 or 1, ``triggers.per_request.repair_attempts``).
+MAX_ESCALATION_CALLS: Final = 2
 # The fate of one governed reference (a requirement id on the edit side, a record on the
 # generation side): ``keep`` or one of the closed drop outcomes.
 TargetOutcome = Literal["keep", "excluded", "unclear", "unavailable", "unbound", "ambiguous"]
@@ -99,6 +105,63 @@ def _reason_text_is_safe(text: str) -> bool:
     return all(
         unicodedata.category(character) not in {"Cc", "Cf", "Zl", "Zp"} for character in text
     )
+
+
+class MergedEscalation(_Model):
+    """The decision-236 label of a merged call that went to Claude (R3-MERGED-VLM M4).
+
+    ``trigger`` says why (``per_request`` after the bounded local attempts failed with
+    ``local_failure``; ``failure_rate_window`` routed the job, so no local failure belongs to it).
+    ``claude_calls`` counts the calls actually sent (the first and at most one repair; a call the
+    ledger refused is not a call) and ``claude_failure`` is the closed code of the Claude side
+    when it did not produce the accepted reply. The label adds nothing to the verdicts: it only
+    names the route.
+    """
+
+    trigger: EscalationTrigger
+    local_failure: str | None = Field(pattern=_CODE_PATTERN)
+    claude_calls: StrictInt = Field(ge=0, le=MAX_ESCALATION_CALLS)
+    repaired: StrictBool
+    claude_failure: str | None = Field(pattern=_CODE_PATTERN)
+
+    @model_validator(mode="after")
+    def validate_label(self) -> Self:
+        if (self.trigger == "per_request") != (self.local_failure is not None):
+            raise ValueError("only a per-request escalation names the local failure it follows")
+        if self.repaired and self.claude_calls < MAX_ESCALATION_CALLS:
+            raise ValueError("a repair is the second Claude call")
+        return self
+
+
+def check_escalation_label(
+    escalation: MergedEscalation | None,
+    *,
+    route: str | None,
+    applied: bool,
+    calls: int,
+) -> None:
+    """The route and label of one call agree (shared by the call result and the record).
+
+    ``route`` is the route of the accepted reply. A Claude reply carries a label with no Claude
+    failure; a label with a Claude failure belongs to a call the Claude side did not settle
+    (unavailable, or accepted from the local route after a window-routed Claude failure); a
+    local reply with no label was never escalated; and the label never counts more calls than
+    the call made.
+    """
+
+    if escalation is None:
+        if route == "claude":
+            raise ValueError("a Claude reply carries its escalation label")
+        return
+    if escalation.claude_calls > calls:
+        raise ValueError("the escalation label counts more calls than the call made")
+    claude_settled = applied and route == "claude"
+    if claude_settled != (escalation.claude_failure is None):
+        raise ValueError("a label names a Claude failure exactly when Claude did not settle it")
+    if route == "claude" and not applied:
+        raise ValueError("an unavailable call has no accepted route")
+    if claude_settled and escalation.claude_calls < 1:
+        raise ValueError("a Claude reply follows at least one Claude call")
 
 
 class MergedConceptRow(_Model):
@@ -167,9 +230,20 @@ class MergedConceptEvidence(_Model):
     # Generation: the digest of the bundle before the drops (None on the edit side).
     retrieved_bundle_sha256: Sha256Digest | None
     rows: tuple[MergedConceptRow, ...]
+    # R3-MERGED-VLM M4: omitted while the call never went to Claude, so every local-route record
+    # keeps its bytes and digest.
+    escalation: MergedEscalation | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def validate_record(self) -> Self:
+        check_escalation_label(
+            self.escalation,
+            route=self.route,
+            applied=self.status == "applied",
+            calls=self.calls,
+        )
         ids = [row.concept_id for row in self.rows]
         if len(set(ids)) != len(ids):
             raise ValueError("each concept has one row")
@@ -268,8 +342,10 @@ __all__ = [
     "MERGED_CONCEPT_CONTRACT_VERSION",
     "RULE_REASONS",
     "TARGET_DROP_OUTCOMES",
+    "EscalationTrigger",
     "MergedConceptEvidence",
     "MergedConceptRow",
+    "MergedEscalation",
     "MergedRoute",
     "MergedStatus",
     "RowDropCode",
@@ -277,6 +353,7 @@ __all__ = [
     "RuleReason",
     "RuleVerdict",
     "TargetOutcome",
+    "check_escalation_label",
     "edit_reason_for",
     "expected_drop_code",
     "owners_of",

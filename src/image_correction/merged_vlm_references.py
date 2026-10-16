@@ -37,6 +37,8 @@ from image_correction.merged_concept_evidence import (
     RULE_REASONS,
     MergedConceptEvidence,
     MergedConceptRow,
+    MergedEscalation,
+    check_escalation_label,
     reference_outcome,
     sorted_targets,
     target_outcome,
@@ -116,6 +118,8 @@ class MergedCallResult:
     route: str | None
     calls: int
     replies: tuple[StoredReply, ...]
+    # R3-MERGED-VLM M4: the decision-236 label of a call that went to Claude; None when it did not.
+    escalation: MergedEscalation | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.rendered, RenderedMergedRequest):
@@ -143,6 +147,11 @@ class MergedCallResult:
             or self.route is None
         ):
             raise ValueError("an accepted reply is the last received reply and names model, route")
+        if self.escalation is not None and not isinstance(self.escalation, MergedEscalation):
+            raise TypeError("escalation must be a MergedEscalation label")
+        check_escalation_label(
+            self.escalation, route=self.route, applied=self.reply is not None, calls=self.calls
+        )
         if self.reply is not None:
             self._require_reply_matches_stored_text(self.reply)
 
@@ -299,6 +308,7 @@ def build_merged_evidence(
         max_concepts_per_call=request.limits.max_concepts_per_call,
         retrieved_bundle_sha256=retrieved_bundle_sha256,
         rows=tuple(rows),
+        escalation=result.escalation,
     )
     return record
 

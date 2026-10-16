@@ -80,6 +80,8 @@ def _step(count: int = 1, text: str = "a red cat") -> MergedStep:
             RetrievedConcept(f"c{index}", f"Concept {index}", "d" * 40) for index in range(count)
         ),
         target=TARGET,
+        allow_cloud=False,
+        escalation_job_id=None,
     )
 
 

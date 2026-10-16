@@ -1697,6 +1697,10 @@ claude:
       # Haiku cards for failed local concept cards (R3-CONCEPT-RETRIEVAL evaluation runner).
       concept_card:
         enabled: false
+      # R3-MERGED-VLM M4: Haiku escalation of the merged VLM step; needs merged_vlm.mode "on"
+      # (and then the planner and prompt_enhancement roles off). Off here.
+      merged_vlm:
+        enabled: false
       audit:
         enabled: false
     triggers:
