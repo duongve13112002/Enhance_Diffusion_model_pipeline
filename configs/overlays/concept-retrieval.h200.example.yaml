@@ -1,0 +1,75 @@
+# R3-CONCEPT-BUDGET overlay example, knowledge-service side, H200: the concept-retrieval route
+# over the warm model pool.
+#
+# Not a runtime profile (no schema_version or profile key) and never loaded by itself. Apply
+# these keys to an untracked copy of configs/services/knowledge.example.yaml (the knowledge
+# service profile; its embedding provider is the external embed-serve, decision 364(3)).
+# Committed profiles keep knowledge.concept_retrieval null, so no route exists until an operator
+# applies this fragment. The caller side is configs/overlays/merged-concepts.h200.example.yaml.
+#
+# Same route and A0 numbers as concept-retrieval.example.yaml (decisions 387 and 403). The deadline
+# differs: retrieval_seconds 19.0 is an unmeasured proposal that the GPU round replaces. It covers
+# the wait for a service slot and the answer, and sits one second below the caller's 20.0 so the
+# service's own closed answer arrives first; it stays below knowledge.api.request_timeout_seconds
+# (60.0 in the knowledge profile). The model pool is the H200 warm pool (decisions 388 and 399):
+# a cold member loads in the pool's own task bounded by the member profile's load timeout (300.0)
+# and the host lease wait (60.0), so a request that meets a cold pool is answered
+# retrieval_timeout (no concepts, the job is capped, never passed) while the load finishes, and the
+# next request is served warm. After 900.0 s without a request the members unload and the next
+# request is cold again. The budget table is in tasks/R3_CONCEPT_BUDGET_TASK.md.
+knowledge:
+  concept_retrieval:
+    windows:
+      max_words: 4
+      max_unspaced_characters: 6
+      max_windows: 256
+      include_whole_prompt: true
+      negation_scope: phrase_v1
+      unaccented_cue_spans: keep_flagged
+      uncovered_script_negation: keep_flagged
+    channels:
+      lexical_input: prompt_and_segments
+      per_channel_limit: 50
+      rrf_k: 60
+      dense_weight: 1.0
+      lexical_weight: 0.5
+    pool:
+      fused_pool_size: 50
+      flagged_pool_size: 10
+      whole_prompt_pool_size: 5
+      restored_pool_size: 10
+      restored_prompt_scoring: max_of_original_and_restored
+      flagged_check: restored_check_v1
+      whole_check: structural_check_v1
+      restored_check: restored_check_v1
+    # How many concepts one call hands to the merged VLM (rank order; failed checks count).
+    sent_concepts: 5
+    # The reranker and the diacritics restorer are members of this pool profile.
+    model_pool_profile: configs/services/concept-models.h200.example.yaml
+    # Under data/ like the knowledge store and index; resolve_runtime_settings refuses any other
+    # top-level directory.
+    catalogue_directory: data/knowledge/concept-catalogue
+    # At most the reranker profile's max_query_characters (2000) and one embedding input.
+    max_prompt_characters: 2000
+    retrieval_seconds: 19.0
+    catalogue_build_seconds: 900.0
+    max_concurrent_requests: 2
+    max_queue_requests: 8
+  # The concept route opens only to a key holding concepts:retrieve; both principals need a key
+  # of their own under .secrets/ once the auto-bundle service is enabled.
+  auto_bundle:
+    enabled: true
+    principals:
+      correction_retrieval:
+        api_key_file: .secrets/knowledge-correction.api-key
+        scopes:
+          - auto_bundles:create
+          - auto_bundles:read
+          - auto_bundles:blobs:read
+          - concepts:retrieve
+      generation_retrieval:
+        api_key_file: .secrets/knowledge-generation.api-key
+        scopes:
+          - auto_bundles:create
+          - auto_bundles:read
+          - auto_bundles:blobs:read

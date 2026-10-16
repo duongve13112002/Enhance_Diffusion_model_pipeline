@@ -6,7 +6,9 @@ The knowledge route is a labelled ``httpx.MockTransport`` double; nothing here i
 from __future__ import annotations
 
 import asyncio
+import gc
 import json
+import time
 import unicodedata
 from collections.abc import Callable
 from types import SimpleNamespace
@@ -27,6 +29,7 @@ from image_correction.concept_retrieval_contracts import (
 from image_correction.config import MergedConceptClientSettings
 from image_correction.merged_concept_source import (
     CLIENT_UNAVAILABLE,
+    DEADLINE_EXCEEDED,
     REQUEST_REFUSED,
     RESPONSE_REFUSED,
     STRUCTURAL_FAILED,
@@ -40,6 +43,8 @@ from image_correction.merged_vlm_contract import MergedVlmLimits, RetrievedConce
 from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
 
 SHA = "c" * 64
+# A profile value in production (merged_vlm.concepts.retrieval_seconds); the tests state theirs.
+DEADLINE = 5.0
 LIMITS = MergedVlmLimits(
     max_concepts_per_call=3, description_max_characters=80, max_reason_characters=60
 )
@@ -130,7 +135,7 @@ def serving(
             headers={"content-type": "application/json"},
         )
 
-    return KnowledgeConceptSource(client_with(handler), LIMITS)
+    return KnowledgeConceptSource(client_with(handler), LIMITS, deadline_seconds=DEADLINE)
 
 
 def fetch(source: KnowledgeConceptSource, text: str, job: str = "job-1") -> RetrievedConcepts:
@@ -210,7 +215,9 @@ def test_a_transport_failure_returns_no_concepts_and_never_raises() -> None:
     def broken(received: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("down", request=received)
 
-    found = fetch(KnowledgeConceptSource(client_with(broken), LIMITS), "pho bo")
+    found = fetch(
+        KnowledgeConceptSource(client_with(broken), LIMITS, deadline_seconds=DEADLINE), "pho bo"
+    )
     assert found == ()
     assert found.retrieval is not None
     assert found.retrieval.failure == "knowledge_transport_failed"
@@ -362,7 +369,7 @@ def test_an_ok_answer_without_a_complete_identity_is_no_concepts_and_marked_unbo
             200, content=build(request), headers={"content-type": "application/json"}
         )
 
-    source = KnowledgeConceptSource(client_with(handler), LIMITS)
+    source = KnowledgeConceptSource(client_with(handler), LIMITS, deadline_seconds=DEADLINE)
     found = fetch(source, "pho bo")
     assert found == () and found.identity_unbound
     assert found.retrieval is not None and found.retrieval.failure == "identity_unbound"
@@ -506,10 +513,11 @@ def test_overlapping_jobs_share_nothing() -> None:
 
 def test_the_constructor_refuses_a_wrong_client_or_limits() -> None:
     client = client_with(lambda received: httpx.Response(500))
+    wrong: Any = object()
     with pytest.raises(TypeError):
-        KnowledgeConceptSource(object(), LIMITS)  # type: ignore[arg-type]
+        KnowledgeConceptSource(wrong, LIMITS, deadline_seconds=DEADLINE)
     with pytest.raises(TypeError):
-        KnowledgeConceptSource(client, object())  # type: ignore[arg-type]
+        KnowledgeConceptSource(client, wrong, deadline_seconds=DEADLINE)
 
 
 def _ok_handler(received: httpx.Request) -> httpx.Response:
@@ -528,7 +536,7 @@ def test_a_client_factory_is_called_once_per_retrieval() -> None:
         built.append(client_with(_ok_handler))
         return built[-1]
 
-    source = KnowledgeConceptSource(factory, LIMITS)
+    source = KnowledgeConceptSource(factory, LIMITS, deadline_seconds=DEADLINE)
 
     assert built == []  # construction is inert: no key is read before a retrieval
     assert [item.concept_id for item in fetch(source, "pho bo")] == ["c-1"]
@@ -546,12 +554,179 @@ def test_a_client_factory_is_called_once_per_retrieval() -> None:
 def test_a_client_factory_that_fails_yields_no_concepts_and_the_closed_code(
     factory: Callable[[], Any],
 ) -> None:
-    found = fetch(KnowledgeConceptSource(factory, LIMITS), "pho bo")
+    found = fetch(KnowledgeConceptSource(factory, LIMITS, deadline_seconds=DEADLINE), "pho bo")
 
     assert found == ()
     assert found.retrieval is not None
     assert (found.retrieval.status, found.retrieval.failure) == ("failed", CLIENT_UNAVAILABLE)
     assert found.retrieval.identity is None
+
+
+@pytest.mark.parametrize(
+    ("value", "error"),
+    [
+        (None, TypeError),
+        (True, TypeError),
+        (False, TypeError),
+        ("20.0", TypeError),
+        (0, ValueError),
+        (0.0, ValueError),
+        (-1.0, ValueError),
+        (float("nan"), ValueError),
+        (float("inf"), ValueError),
+        (float("-inf"), ValueError),
+    ],
+)
+def test_the_source_refuses_a_missing_or_invalid_deadline(value: Any, error: type) -> None:
+    client = client_with(_ok_handler)
+    with pytest.raises(error):
+        KnowledgeConceptSource(client, LIMITS, deadline_seconds=value)
+    with pytest.raises(TypeError):
+        KnowledgeConceptSource(client, LIMITS)  # type: ignore[call-arg]
+
+
+@settings(max_examples=60, deadline=None)
+@given(
+    value=st.one_of(
+        st.floats(max_value=0.0),
+        st.just(float("nan")),
+        st.just(float("inf")),
+    )
+)
+def test_any_non_positive_or_non_finite_deadline_is_refused(value: float) -> None:
+    with pytest.raises(ValueError):
+        KnowledgeConceptSource(client_with(_ok_handler), LIMITS, deadline_seconds=value)
+
+
+@settings(max_examples=60, deadline=None)
+@given(value=st.floats(min_value=1e-6, max_value=1e6, allow_nan=False, allow_infinity=False))
+def test_any_positive_finite_deadline_is_accepted(value: float) -> None:
+    KnowledgeConceptSource(client_with(_ok_handler), LIMITS, deadline_seconds=value)
+
+
+def _sleeping_client(seconds: float) -> KnowledgeConceptClient:
+    async def handler(received: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(seconds)
+        return _ok_handler(received)
+
+    return client_with(handler)  # type: ignore[arg-type]
+
+
+def test_a_non_default_deadline_cuts_a_slow_exchange_at_that_value() -> None:
+    # The client's own cap is 2.0 s, so only the source deadline can end this at 0.25 s.
+    source = KnowledgeConceptSource(_sleeping_client(1.5), LIMITS, deadline_seconds=0.25)
+
+    started = time.monotonic()
+    found = fetch(source, "pho bo")
+    elapsed = time.monotonic() - started
+
+    assert found == ()
+    assert found.retrieval is not None
+    assert (found.retrieval.status, found.retrieval.failure) == ("failed", DEADLINE_EXCEEDED)
+    assert 0.2 <= elapsed < 1.0
+
+
+def test_a_reply_inside_the_deadline_is_kept() -> None:
+    source = KnowledgeConceptSource(_sleeping_client(0.02), LIMITS, deadline_seconds=1.0)
+    assert [item.concept_id for item in fetch(source, "pho bo")] == ["c-1"]
+
+
+def test_a_slow_reply_check_after_the_exchange_is_late_not_concepts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """C5: the synchronous reply checks cannot be interrupted, so a late finish is dropped."""
+
+    import image_correction.merged_concept_source as module
+
+    real = module.rehydrate
+
+    def slow(*args: Any, **kwargs: Any) -> RetrievedConcepts:
+        time.sleep(0.15)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(module, "rehydrate", slow)
+    source = KnowledgeConceptSource(client_with(_ok_handler), LIMITS, deadline_seconds=0.1)
+
+    found = fetch(source, "pho bo")
+
+    assert found == ()
+    assert found.retrieval is not None and found.retrieval.failure == DEADLINE_EXCEEDED
+
+
+def test_a_slow_client_factory_is_inside_the_deadline() -> None:
+    def factory() -> KnowledgeConceptClient:
+        time.sleep(0.15)
+        return client_with(_ok_handler)
+
+    found = fetch(KnowledgeConceptSource(factory, LIMITS, deadline_seconds=0.1), "pho bo")
+
+    assert found == ()
+    assert found.retrieval is not None and found.retrieval.failure == DEADLINE_EXCEEDED
+
+
+def test_the_deadline_code_is_the_clients_own_timeout_code() -> None:
+    short = MergedConceptClientSettings.model_validate(
+        {
+            "base_url": "http://127.0.0.1:8090",
+            "allow_remote_endpoint": False,
+            "api_key_file": ".secrets/knowledge-concepts.key",
+            "tls_ca_bundle_file": None,
+            "connect_timeout_seconds": 0.05,
+            "retrieval_seconds": 0.1,
+            "max_response_bytes": 65_536,
+        }
+    )
+
+    async def handler(received: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(1.0)
+        return _ok_handler(received)
+
+    client = KnowledgeConceptClient(
+        short,
+        authorization=b"Bearer test-key-0123456789",
+        ca_bundle=None,
+        transport=httpx.MockTransport(handler),  # type: ignore[arg-type]
+    )
+    from_client = fetch(KnowledgeConceptSource(client, LIMITS, deadline_seconds=5.0), "pho bo")
+    assert from_client.retrieval is not None
+    assert from_client.retrieval.failure == DEADLINE_EXCEEDED
+
+
+def test_cancelling_the_caller_is_a_cancellation_not_a_deadline() -> None:
+    """B1: only the source's own deadline becomes ``knowledge_timeout``."""
+
+    async def scenario() -> tuple[str, int]:
+        source = KnowledgeConceptSource(_sleeping_client(5.0), LIMITS, deadline_seconds=30.0)
+        task = asyncio.create_task(source.concepts(original=envelope("pho bo"), job_id="job-1"))
+        await asyncio.sleep(0.05)
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            outcome = "cancelled"
+        else:
+            outcome = "returned"
+        await asyncio.sleep(0)
+        return outcome, len(asyncio.all_tasks()) - 1
+
+    assert asyncio.run(scenario()) == ("cancelled", 0)
+
+
+def test_a_timed_out_retrieval_leaves_no_task_and_no_unretrieved_exception() -> None:
+    errors: list[str] = []
+
+    async def scenario() -> int:
+        asyncio.get_running_loop().set_exception_handler(
+            lambda _loop, context: errors.append(context["message"])
+        )
+        source = KnowledgeConceptSource(_sleeping_client(1.5), LIMITS, deadline_seconds=0.1)
+        await source.concepts(original=envelope("pho bo"), job_id="job-1")
+        await asyncio.sleep(0.05)
+        gc.collect()
+        return len(asyncio.all_tasks()) - 1
+
+    assert asyncio.run(scenario()) == 0
+    assert errors == []
 
 
 def test_the_retrieval_summary_record_is_payload_free() -> None:

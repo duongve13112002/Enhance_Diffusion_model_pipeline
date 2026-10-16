@@ -505,7 +505,11 @@ def merged_concept_source_from_settings(
             ),
         )
 
-    return KnowledgeConceptSource(configured_client, MergedVlmLimits.from_settings(merged))
+    return KnowledgeConceptSource(
+        configured_client,
+        MergedVlmLimits.from_settings(merged),
+        deadline_seconds=concepts.retrieval_seconds,
+    )
 
 
 def require_merged_inputs(

@@ -7,6 +7,10 @@ from the ``concepts`` the planner kept, so overlapping jobs share nothing.
 
 Fail-closed rules (decision 407, M2 survival rule):
 
+* the whole call (the client factory, the exchange and the reply checks) runs under
+  ``deadline_seconds``, the profile's ``merged_vlm.concepts.retrieval_seconds``: this is the
+  concept sub-budget that the profile validator adds to the merged stage budget, so a late reply
+  is never concepts (``knowledge_timeout``);
 * any failure of the route (transport, timeout, refusal, a response the contract or this module
   refuses) returns no concepts; every reference of the job then has no concept bound and drops,
   so the job is capped, never passed, and nothing falls back to another model or the cloud;
@@ -29,6 +33,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -70,6 +75,8 @@ RESPONSE_REFUSED: Final = "response_refused"
 REQUEST_REFUSED: Final = "request_refused"
 UNEXPECTED_FAILURE: Final = "unexpected_failure"
 CLIENT_UNAVAILABLE: Final = "client_unavailable"
+# Protocol-bound: the client's closed code of a retrieval that outlived its deadline.
+DEADLINE_EXCEEDED: Final = "knowledge_timeout"
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -147,19 +154,27 @@ class KnowledgeConceptSource:
         self,
         client: KnowledgeConceptClient | Callable[[], KnowledgeConceptClient],
         limits: MergedVlmLimits,
+        *,
+        deadline_seconds: float,
     ) -> None:
         """``client`` is the client itself or a factory called once per retrieval.
 
         The production assembly passes a factory, so construction reads no credential and a
-        rotated key is picked up by the next job.
+        rotated key is picked up by the next job. ``deadline_seconds`` is a profile value (no
+        default): the cap on one whole ``concepts`` call.
         """
 
         if not isinstance(client, KnowledgeConceptClient) and not callable(client):
             raise TypeError("the concept source needs a KnowledgeConceptClient or its factory")
         if not isinstance(limits, MergedVlmLimits):
             raise TypeError("the concept source needs the merged VLM limits")
+        if isinstance(deadline_seconds, bool) or not isinstance(deadline_seconds, (int, float)):
+            raise TypeError("the concept source deadline must be a number of seconds")
+        if not math.isfinite(deadline_seconds) or deadline_seconds <= 0:
+            raise ValueError("the concept source deadline must be a positive finite number")
         self._client = client
         self._limits = limits
+        self._deadline = float(deadline_seconds)
 
     def _open_client(self) -> KnowledgeConceptClient:
         if isinstance(self._client, KnowledgeConceptClient):
@@ -170,8 +185,22 @@ class KnowledgeConceptSource:
         return client
 
     async def concepts(self, *, original: PromptEnvelope, job_id: str) -> RetrievedConcepts:
-        """The concepts of ``original``; no concepts (and the closed code) on any failure."""
+        """The concepts of ``original``; no concepts (and the closed code) on any failure.
 
+        The whole call is bounded by ``deadline_seconds`` on the loop's monotonic clock. A reply
+        whose synchronous checks finish after the deadline is late and dropped like a timeout.
+        """
+
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self._deadline
+        try:
+            async with asyncio.timeout_at(deadline):
+                found = await self._retrieve(original, job_id)
+        except TimeoutError:
+            return _none(DEADLINE_EXCEEDED)
+        return found if loop.time() <= deadline else _none(DEADLINE_EXCEEDED)
+
+    async def _retrieve(self, original: PromptEnvelope, job_id: str) -> RetrievedConcepts:
         try:
             request = ConceptRetrievalRequest.model_validate(
                 {

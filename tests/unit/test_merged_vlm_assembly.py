@@ -115,6 +115,25 @@ def test_mode_on_composes_the_product_source_when_none_is_injected(project_tmp: 
     runtime.close()
 
 
+def test_the_product_source_deadline_is_the_profile_retrieval_seconds(project_tmp: Path) -> None:
+    resolved = _on(_resolved(project_tmp))
+    block = resolved.settings.merged_vlm
+    assert block is not None and block.concepts is not None
+    for seconds in (block.concepts.retrieval_seconds, 7.5):
+        changed = block.model_copy(
+            update={"concepts": block.concepts.model_copy(update={"retrieval_seconds": seconds})}
+        )
+        runtime = _assemble(
+            replace(
+                resolved, settings=resolved.settings.model_copy(update={"merged_vlm": changed})
+            ),
+            source=None,
+        )
+        assert isinstance(runtime.merged_concept_source, KnowledgeConceptSource)
+        assert runtime.merged_concept_source._deadline == seconds
+        runtime.close()
+
+
 def test_mode_on_without_the_prompt_target_is_refused_at_assembly(project_tmp: Path) -> None:
     with pytest.raises(ValueError, match="needs the edit prompt target"):
         _assemble(_on(_resolved(project_tmp)), target=None)

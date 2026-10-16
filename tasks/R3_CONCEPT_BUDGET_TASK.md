@@ -1,0 +1,295 @@
+# R3-CONCEPT-BUDGET: concept-source call inside the planning budget; H200 warm-up path
+
+## Brief header (decision 336)
+
+- **Goal:** the concept-source call has one enforced, validated deadline that the profile validator sums with the merged stage; a cold model load that outlives a request keeps loading in the pool's own lifecycle, so the warm pool warms.
+- **Done check:** see "Finish line" at the end of Step 0.
+- **Scope:** `src/image_correction/{merged_concept_source,concept_model_pool,concept_pool_loaders,concept_retrieval_stack,concept_retrieval_service}.py`, the wiring that builds the source (`generation_pipeline_runtime.py`, `requirement_runtime.py`), new overlays under `configs/overlays/`, tests, `tasks/R3_CONCEPT_WIRING_TASK.md` (wording and P3-1 record), `docs/note/R3-concept-wiring.md`, `configs/README.md`. Not `merged_vlm_service.py`, the escalation hooks or `claude_*` (M4).
+- **Run limit:** CPU and doubles only; no GPU, network, download, paid call or full suite.
+- **Trivial:** no.
+
+## Task brief
+
+- **Task name:** R3-CONCEPT-BUDGET (R-258, R-261; decisions 315, 336, 386, 387, 388/399, 411, 130).
+- **Responsible role:** implementer (Step 0 now; code after the PM's GO).
+- **Assigned model:** Sonnet 5.5 (`claude-sonnet-5-5`).
+- **Current status:** Step 0 written; no runtime edit made.
+- **What was already done:** nothing changed in `src`, `tests` or `configs`. Read: the call sites, the stage arithmetic, the concept client, source, service, route and pool, the resource manager, both committed profiles and the three overlays.
+- **What must not be repeated:** no GPU, network, download, paid call or full suite; no change to the merged-VLM escalation (M4); no re-opening of decisions 403, 406, 407 or 411.
+- **Ignored evidence paths:** None. Every claim below is from tracked files at `7c67dca4`.
+
+### Research required before code
+
+1. Does cancelling a `ConceptModelPool` caller cancel the member load? (`resources.py`, `concept_model_pool.py`.) Answered below.
+2. Does `AsyncResourceManager` support a second caller waiting for a load another task started? Answered below.
+3. Which deadline bounds the lease and the load of a detached load? Answered below.
+4. Python 3.12 `asyncio.timeout`, `asyncio.wait`, `asyncio.shield` semantics (a cancelled waiter does not cancel a task it only waits on). Check against the installed interpreter before the first code change.
+
+### Configuration impact
+
+| Value | Schema and profile source | Change |
+|---|---|---|
+| `merged_vlm.concepts.retrieval_seconds` | `MergedConceptClientSettings`; committed `concepts: null`; overlay `merged-concepts*.example.yaml` | No new key. Now enforced as the deadline of the whole source call, not only of the HTTP exchange. |
+| `knowledge.concept_retrieval.retrieval_seconds` | `KnowledgeConceptRetrievalSettings`; overlay `concept-retrieval*.example.yaml` | No new key. Now also covers the wait for a service slot. |
+| Owned model-load bound | member profiles' `load_timeout_seconds` (restorer, reranker: 300.0) and `gpu_sharing.lease_timeout_seconds` (60.0) | No new key (Q2). |
+| `concept_model_pool.warm_on_start` | pool profile | Only if the PM answers Q1 yes. |
+| H200 values 20.0 / 19.0 | today comments in the 8 GB overlays | Move into two tracked H200 overlay files (Q5), so a test validates them. |
+
+## Step 0
+
+### Facts read (code, not assumption)
+
+| # | Fact | Where |
+|---|---|---|
+| 1 | The concept call is awaited before `MergedVlmService.run`, whose `asyncio.timeout(stage_seconds)` starts inside `run`. Generation and edit both do this. | `merged_vlm_generation.py:153`, `merged_vlm_edit.py:293`, `merged_vlm_service.py:608` |
+| 2 | The validator already sums a separate sub-budget: `concepts.retrieval_seconds + stage_seconds(cleanup)` against `generation_pipeline.deadlines.planning_seconds`; `retrieval_seconds + edit_stage_seconds(cleanup)` against `correction.service.planning_timeout_seconds`. It returns early when `mode` is off, so **no committed profile ever reaches the sum**. | `config.py:10439-10459` |
+| 3 | Only the HTTP client enforces `retrieval_seconds` (`asyncio.timeout` around connect, request and body). The source's own steps (the client factory reads the key and CA bundle; `rehydrate` validates the reply) run outside it. | `concept_retrieval_client.py:110`, `merged_concept_source.py:187-192` |
+| 4 | If the planning deadline is exceeded, the generation job **fails** (`planning_timeout`, "nothing can be generated"), it is not capped. So an unbounded concept call would turn a degraded retrieval into a failed job. | `generation_pipeline.py:3031-3043` |
+| 5 | The service's `retrieval_seconds` starts after the slot is won: the wait for `max_concurrent_requests` slots (and the queue of `max_queue_requests`) is outside it. | `concept_retrieval_service.py:299-306`, `:318` |
+| 6 | Models load inside the request. `ConceptModelPool.use` calls `AsyncResourceManager.acquire`, which runs `_start` in the caller's task; a cancelled `_start` stops the resource and re-raises. So the service's timeout cancels the load. | `concept_model_pool.py:532-549`, `resources.py:714-785` |
+| 7 | `acquire` already lets a second caller wait for a `STARTING` record (`await settled.wait()`), and `acquire_running` serves a resident member without waiting. | `resources.py:731-733`, `:747` |
+| 8 | A load is bounded: `asyncio.wait_for(factory, load_timeout_seconds)` per member (300.0 in both member profiles) and the host lease wait is bounded by `lease_timeout_seconds` (60.0, `gpu_lease.py:507-513`). | `concept_pool_loaders.py:135-147`, `configs/services/concept-models.*.yaml` |
+| 9 | Warm residency (idle grace 900.0, budgets, peer yield) lives in `release()` and `_idle_stop`; `aclose` waits for records in `STARTING`/`STOPPING` to settle, so it would wait out a load of up to 300 s. | `resources.py:839-875`, `:936-957` |
+| 10 | The service's catalogue build is already an owned background task (`_kick`, bounded by `catalogue_build_seconds`, cancelled by `close`). It is the precedent for (b). | `concept_retrieval_service.py:358-362`, `:455-471` |
+| 11 | The embedder is not a pool member (external `embed-serve`, decision 364(3)); its cold start is that service's lifecycle and out of scope. The pool has restorer and reranker loaders only. | `concept_pool_loaders.py:9-14` |
+| 12 | `knowledge.api.request_timeout_seconds` is 60.0 in `linux-h200.yaml` and `dev.yaml`; the 8 GB overlay raises it to 180.0 so its 150.0 fits. | `config.py:5864`, `configs/overlays/concept-retrieval.example.yaml:18` |
+
+### Unknowns and failure modes
+
+1. **The F5 finding is half-resolved by design.** The sum exists (fact 2), but nothing proves it for a profile that turns the merge on, and nothing enforces it at the seam (fact 3). Failure if left: a slow factory or reply check eats planning time (fact 4).
+2. **D2 cold load is a real defect, not wording** (fact 6): any cold load over the service cap aborts, so the H200 pool never warms and every job loses its concepts.
+3. **A detached load can leak:** a task nobody awaits, a reservation never released, a lease held after shutdown, an unretrieved exception, or the 8 GB board holding a heavy model for a request that left (decision 383).
+4. **Warm-up needs sequential requests:** restorer then reranker are first needed one after the other, so detaching alone warms the pool in two cold requests, not one.
+5. **Head-of-line blocking:** requests whose client left after 20 s still hold or wait for service slots (fact 5).
+6. **Hidden:** the blocking-import cost of a cold factory (lessons: about 100 s of cold import) could ignore asyncio timeouts if the factory does not yield; not changed here, listed for the GPU round.
+
+### (a) Budget: a separate sub-budget, summed and enforced
+
+**Decision (reversible): keep the concept call as its own sub-budget that the validator sums with the stage; enforce it at the source; do not move it inside the stage.**
+
+Reasons: a shared bound needs `MergedVlmService.run` to take the already-spent share, an API change that collides with M4's escalation spend (M3a F5 said so); and under a shared bound a slow retrieval would squeeze the 25.0 s cleanup reserve out of the stage. The sum is the simpler contract: each part has its own cap, the validator adds them.
+
+Changes:
+
+- `KnowledgeConceptSource.__init__` takes `deadline_seconds` (the wiring passes `merged_vlm.concepts.retrieval_seconds`); `concepts()` runs its whole body, factory and reply check included, under `asyncio.timeout(deadline_seconds)`; a timeout returns no concepts with the existing closed code `knowledge_timeout`. A missing, non-finite or non-positive value is refused at construction. The merged steps and `merged_vlm_service.py` are untouched.
+- The service's `retrieve` puts the slot wait inside `retrieval_seconds` (one `asyncio.timeout` around acquire and answer). A queued request whose caller has gone returns `retrieval_timeout` instead of running late. `_waiting`/`_running` counters stay exact on every exit.
+- A test loads each tracked overlay on each committed profile and asserts the validator's verdict and the exact slack (below). This closes fact 2.
+
+| Profile (tracked file) | Caller `retrieval_seconds` | Stage (local x timeout + escalation + cleanup) | Generation: sum vs `planning_seconds` | Edit: sum vs `planning_timeout_seconds` | Service `retrieval_seconds` vs `knowledge.api.request_timeout_seconds` |
+|---|---|---|---|---|---|
+| H200 `linux-h200.yaml` + new H200 overlay | 20.0 | 1 x 6.0 + 9.0 + 25.0 = 40.0 | 60.0 <= 120 (slack 60.0) | 60.0 <= 600 (slack 540.0); with `structured_then_vlm` 20.0 + 40.0 + 15.0 + 25.0 = 100.0 <= 600 | 19.0 < 60.0 |
+| 8 GB `dev.yaml` + existing overlay | 150.0 | 1 x 60.0 + 30.0 + 25.0 = 115.0 | 265.0 <= 300 (slack 35.0) | 265.0 <= 720 (slack 455.0) | 150.0 < 180.0 (overlay raises the API deadline from 60.0) |
+| 8 GB overlay on the H200 profile | 150.0 | 40.0 | 190.0 > 120: **refused** | 190.0 <= 600 | n/a (refusal is by design) |
+
+The numbers are worst-case failure deadlines. The service is 1.0 s below the caller so its closed answer arrives first. No number changes in this task (unmeasured, section (d)).
+
+### (b) Warm-up path
+
+**Rule:** in a `warm_pool` profile (H200) a model load is owned by the pool, not by the request that triggered it. The request that cannot wait gets no concepts and the closed code `retrieval_timeout`; the load finishes; later requests use the warm member. In an `unload_when_idle` profile (8 GB) nothing changes: the load stays with its request and is cancelled with it (decision 383, one heavy model at a time; a detached load there would load a model for nobody and unload it at once).
+
+Mechanism (`concept_model_pool.py` only, plus one port call):
+
+- `_loads: dict[str, asyncio.Task]`, one task per member (single flight). `_lease` in warm mode: `acquire_running` first; else `_admit`; then start the owned task if none is running and wait for it with `asyncio.wait({task})` (a cancelled waiter does not cancel the task), then `manager.acquire(name)` (a resident member returns at once; if a peer evicted it meanwhile it is loaded again under this caller's own deadline).
+- The owned task takes its own budget reservation and ends by `acquire` then `release` of a lease, so the existing `release` logic arms the 900 s idle stop, or unloads at once if a peer waits for the GPU. Its done-callback releases the reservation and retrieves the exception (no "never retrieved" log).
+- `warm(names)` public, non-blocking: starts the owned tasks. The stack calls it at the top of `run` through an optional `ModelLender.prefetch(restorer=..., reranker=...)` (restorer only when `needs_restorer and restoration_eligible(text)`), so a cold start loads both members at the same time (unknown 4). `PoolModelLender.prefetch` is a no-op on a non-warm pool.
+- **Bound:** the owned task cannot outlive lease wait (60.0) + member `load_timeout_seconds` (300.0) + teardown on failure (`teardown_seconds` 10.0). A hung loader double is cut by the loader's own `wait_for`.
+- **Failure:** a failed load leaves the member `STOPPED` (the manager's cleanup), releases the reservation and the lease, and re-raises to current waiters, which answer `restorer_failed`/`reranker_failed`. No background retry; the next request starts one new load (single flight caps the rate at one load per member at a time).
+- **Cancellation:** a waiter that times out or is cancelled leaves; the task runs on. Request cancellation never leaks a reservation or a lease (the task owns them).
+- **Idle unload:** unchanged (`idle_grace_seconds` 900.0, `warm_pool` budgets, peer yield in `release`).
+- **Shutdown:** `ConceptModelPool` gets a `_closed` flag (new `use`/`warm` refused with `ConceptModelPoolError`); `aclose` cancels the owned tasks and awaits them (their cancellation runs the manager's shielded stop and settles the record), then `manager.aclose()`. `ConceptRetrievalService.close` already calls it. No task survives `aclose`.
+- **Concurrency:** one load per member in flight; the other member loads in parallel (existing two-phase admission); a resident member is never queued behind a load; waiters are bounded by their own deadlines (`asyncio.wait` is inside the request's `asyncio.timeout`, and `_admit` keeps `load_wait_seconds`).
+
+**Startup warm-up (Q1): not recommended now.** After the owned load it only helps the first request after a deploy; the 900 s idle unload brings the cold request back after any quiet period, which startup warm-up does not prevent. It would also reverse the reviewed "zero startup model loading" behaviour of the knowledge service and take the shared H200 at boot. If the PM wants it: key `concept_model_pool.warm_on_start` (`StrictBool`, required in both pool profiles, false in the 8 GB profile and refused with `unload_when_idle`), and `ConceptRetrievalService.start()` calls `warm(...)` without awaiting it. It reuses the same primitive, so it can be added later without redesign.
+
+### (c) D1, wording and the record
+
+- **D1:** one new test in `tests/unit/test_concept_catalog.py`: three assets, one admitted by a policy expiring at `T+5h`, one by a source-evidence policy expiring at `T+1h`, one by a policy with no expiry; assert `rights_horizon == T+1h`, then replace the earliest by `T+7h` and assert `T+5h`. Mutant `min` to `max` in `concept_catalog.py:248` must fail it (run it).
+- **D2 wording** (`tasks/R3_CONCEPT_WIRING_TASK.md` deadline table lines 459-466, `configs/overlays/*.example.yaml` comments, `configs/README.md`, `docs/note/R3-concept-wiring.md`): replace "the planning phase alone can never exceed the hard limit" with "the sum of the two caps (20.0 + 40.0 = 60.0 s) equals the 60 s hard limit with zero margin and exceeds the 40 s target; the limit is a measured gate, not a cap-enforced one". Replace the cold-load statement by the new rule: a cold load over the cap no longer aborts in a warm pool; that request gets no concepts and is capped, never a pass.
+- **P3-1 record:** in `tasks/R3_CONCEPT_WIRING_TASK.md` semantic composition decision 2 (line 605), replace the closure explanation and the sentence "I did not establish why the concept side alone did not need it" with: the closure grew at `7e352767` (C2+C3), when `knowledge_server` began importing `concept_retrieval_service`, `concept_model_pool` and `concept_pool_loaders`, reached from `cli`; the concept head `8a879475` already had a closure of 271 modules against 258 declared (17 missing) and its own runs did not execute `test_evidence_hash_scopes`; the merge did not cause it. The merge commit message `0ef24054` is history and stays; the correction is recorded here and in the task file only. Documentation only.
+
+### (d) GPU-round measurement plan: retrieval latency, cold and warm
+
+Nothing is measured now (no GPU). The plan is for the GPU round; thresholds are PM decisions after the numbers exist, not set here.
+
+| Item | Method |
+|---|---|
+| Hosts | 8 GB (reported, not gated) and H200 (gated against R-261 T8: full flow <= 40 s target, 60 s hard limit). Separate runs, never mixed. |
+| Prompts | the pre-registered requirement-experiment set (R-261), at least one prompt per window class (plain, flagged, whole, restored), plus one restorer-eligible Vietnamese prompt with missing diacritics. Same prompts both hosts. |
+| Cold sample | restart the knowledge service and the pool (fresh process), wait until the catalogue is `usable`, send one request with a long client cap so the load finishes inside it; then record the same prompt with the **production** cap to show the closed `retrieval_timeout` and the load finishing in the background (H200). 8 GB: every request is cold by design. |
+| Warm sample | after the cold sample, N sequential requests (N >= 30 so a p95 exists), then K concurrent requests up to `max_concurrent_requests`, and one request after `idle_grace_seconds` + margin to record the idle-unload re-cold. |
+| Evidence fields per request | `host`, `profile` file sha256, `pool` residency, `phase` (cold, warm, post-idle), `prompt_id`, caller wall seconds, service `seconds` (`RetrievalSummary.seconds`), status/failure code, `catalogue` revision, per-member `load_seconds` (from the loader double-timing in the harness), `embed_seconds` (embed-serve, reported apart), `rerank_seconds`, `restore_seconds`, queue wait, GPU memory before and after, member state from `pool.snapshot()`, `events` (evictions). |
+| Derived | p50, p95, p99 and max per phase and host; retrieval share = `retrieval_p95 / 40 s` on H200; cold-load seconds per member; first-warm-request count (expected 1 with prefetch; 2 without). |
+| Decision rule (PM) | the caller and service caps and the 40 s split are set from these p95 values by the PM; this task changes no number. |
+| Preconditions | `gpu-live-run` skill, GPU lease preflight, teardown and the cleanup of every process the harness starts. |
+
+### Per-profile values (decision 315)
+
+No committed profile changes. New tracked example files only: `configs/overlays/merged-concepts.h200.example.yaml` (caller `retrieval_seconds` 20.0) and `configs/overlays/concept-retrieval.h200.example.yaml` (service 19.0, pool profile `concept-models.h200.example.yaml`), both marked unmeasured proposals. New source parameter `KnowledgeConceptSource(deadline_seconds=...)` has no default (a profile value). Override and refusal tests: the source refuses a missing, zero, negative, NaN, infinite or boolean deadline and a non-numeric one; a non-default deadline cuts a slow double at that value; the service cuts a queued request at `retrieval_seconds`; the validator refuses each overlay on each profile exactly as the table says.
+
+### Input to result examples
+
+| Input | Result |
+|---|---|
+| H200, warm pool, first request after restart, restorer and reranker cold (each loads in about 40 s, caps 20.0/19.0) | request 1: no concepts, `retrieval_timeout` after 19.0 s, job capped (never a pass); both loads continue in parallel; request 2 at 45 s: warm, concepts returned |
+| H200, load fails (missing artifact) | waiters get `reranker_failed`, the member is `STOPPED`, no lease held; the next request starts one new load |
+| H200, service closes during a load | the owned task is cancelled and awaited, the record settles `STOPPED`, the lease is released, `aclose` returns |
+| H200, 900 s idle, then a request | member unloaded at 900 s; the request is cold again (same as the first row) |
+| 8 GB, any request | load stays with the request; a timeout cancels it and releases the lease; nothing loads for a departed caller |
+| Two queued requests, client gone after 20.0 s, service cap 19.0 | each returns `retrieval_timeout` at 19.0 s including its queue wait; no slot is held past the cap |
+| Source `deadline_seconds` 0.2 and a client double that sleeps | `concepts()` returns no concepts with `knowledge_timeout` at about 0.2 s; the step proceeds to the merged call |
+| 8 GB overlay on the H200 profile | refused at load (190.0 > 120) |
+
+### Pre-mortem request (decision 130)
+
+Ask a fresh other-family reviewer (Gemini first, per decision 377) to catalogue before code, for lifecycle, concurrency, deadline and fail-closed classes: a waiter cancelled between `asyncio.wait` and `manager.acquire`; a task cancelled while `_admit` holds `_admission`; shutdown during `_make_room`; a loader that ignores cancellation; the owned task outliving `ConceptRetrievalService.close`; reservation counting with two waiters and one owned task; a peer GPU request arriving mid-load; a failed load storm from many requests; exceptions swallowed in the done-callback; `prefetch` on a pool that is closing; the source deadline racing with a client that has already read the reply; cancellation versus `TimeoutError` confusion in `asyncio.timeout`. The fail-closed invariant to state in tests: **no code path turns a missing, late or failed retrieval into concepts, and no path leaves a model, task, reservation or lease alive after `aclose`.** Attempt-1 tracked tests cover the catalogue; Hypothesis is not needed (no grammar or parser), but a state-machine style test of the pool (random cancel/timeout/close interleavings against a gated loader double, invariants: no live task after `aclose`, reservations zero, states settled) is planned.
+
+### Questions (at most 5, ranked)
+
+1. **Startup warm-up for the H200 profile?** Proposed answer: no, for the reasons in (b). Impact if yes: one required pool key and a startup load.
+2. **Detach the load only in `warm_pool` profiles; keep cancel-with-request on 8 GB?** Proposed: yes (decision 383). No new load-bound key: the bound is the member `load_timeout_seconds` plus the lease timeout. If you want a pool-level key (`concept_model_pool.owned_load_seconds`), it adds one required key to both pool profiles and two tests.
+3. **Enforce the sub-budget in `KnowledgeConceptSource` (new `deadline_seconds`)** rather than add a property to `MergedVlmService`? Proposed: the source, so M4's file is not touched.
+4. **Count the service's queue wait inside `knowledge.concept_retrieval.retrieval_seconds`?** It changes a reviewed behaviour of the service (today the cap starts after the slot is won). Proposed: yes; the caller's cap already includes the wait, so the service cannot answer in time otherwise.
+5. **Track two H200 overlay files with the 20.0 / 19.0 proposals** so a test can prove the arithmetic on real files? Proposed: yes, marked unmeasured; no committed profile changes.
+
+Decided without a question (reversible, listed for the record): no wire change, so the closed reason of a request that outlived its deadline stays `retrieval_timeout` (a new `models_loading` code would change the versioned `concept-retrieval-v1` vocabulary; cold versus slow is told apart by the GPU-round fields above).
+
+### Plan and finish line
+
+Steps (two task-file lines each, after GO):
+
+1. D1 test, mutant `min` to `max` (fails), then wording and P3-1 record fixes.
+2. `KnowledgeConceptSource.deadline_seconds` plus wiring plus tests.
+3. Service: queue wait inside the cap plus tests.
+4. Pool: owned loads, `warm`, closed flag, `aclose`, plus tests with a gated loader double; stack `prefetch`; lender port.
+5. H200 overlays, overlay-on-profile arithmetic test, docs (`configs/README.md`, note, implementation notes).
+6. Checks, 3 to 8 mutants, `## Report` with the Configuration audit and the four labels.
+
+**Finish line (all checkable without the user):**
+
+- The new D1 test fails on the `max` mutant and passes on `min`.
+- Tests prove, with doubles and CPU only: the source cuts at `deadline_seconds`; the service cuts a queued request at `retrieval_seconds`; on a warm pool a request that times out during a cold load leaves the member loading, a later request is served warm and the load count is one; on a non-warm pool a timeout cancels the load; a failed load leaves no lease; `aclose` leaves no task, reservation or lease; the validator's verdict and slack on each overlay and profile match the table.
+- `ruff check`, `ruff format --check`, `flake8` and `mypy` clean once on win32 and once on linux; `test_slot` runs of the changed and new tests green (not the full suite); `test_evidence_hash_scopes` green if a scoped module changed (no new import module expected).
+- No file outside Scope changed; `merged_vlm_service.py` and `claude_*` untouched; the scratch directory removed; nothing left running.
+
+## Research evidence (filled before the first code change)
+
+| Question | Source | Read raw or summary | Finding | Class |
+|---|---|---|---|---|
+| Cancelled caller cancels the load | `resources.py:762-785`, `concept_model_pool.py:532-549` | raw | `_start` runs in the caller's task; cancellation stops the resource and re-raises | source-verified |
+| A second caller can wait for a load | `resources.py:714-745` | raw | `acquire` waits on `settled` for a `STARTING` record | source-verified |
+| Load and lease are bounded | `concept_pool_loaders.py:135-147`, `gpu_lease.py:507-513` | raw | `wait_for(load_timeout_seconds)`, lease wait limited by `policy.timeout_seconds` | source-verified |
+| `asyncio.wait`/`shield`/`timeout` semantics | Python 3.12 docs and the installed interpreter | to do | to be confirmed with a probe before code | assumption until probed |
+
+## PM GO (2026-10-17) and progress log
+
+PM accepted Q1-Q5 as proposed (PM decisions pending user review). Q1 adds: plan (d) reports the cold first request and warm requests separately, the GPU-round protocol sends one labelled warm-up request before the measured set, and the capped cold request after each 900 s idle unload is a known cost of decision 388. Gemini pre-mortem catalogue: `.tmp/agy-work/concept-budget-pm/REVIEW.md` (mapped below once the tests exist).
+
+**Fail-closed invariant (first):** no code path turns a missing, late or failed retrieval into concepts, and no path leaves a model, task, reservation or lease alive after `aclose`.
+
+**asyncio probe (project interpreter 3.12.10, `.tmp/r3-concept-budget/probe_asyncio.py`):** `asyncio.wait({task})` cancelled or wrapped in `asyncio.timeout` leaves the task running (done, not cancelled); awaiting the task directly under `asyncio.timeout` cancels it; a failed task nobody reads logs "Task exception was never retrieved", a done-callback that calls `exception()` prevents it; an outer cancel of a task inside `asyncio.timeout` propagates `CancelledError` (not `TimeoutError`).
+
+**Progress:**
+
+1. D1 test added (`test_concept_catalog.py`); mutant `min`->`max` killed.
+2. `KnowledgeConceptSource(deadline_seconds=...)` (required, validated), whole call under `asyncio.timeout_at`, late reply dropped; wired in `requirement_runtime.py`; tests in `test_merged_concept_source.py` (63 pass).
+3. Service: slot wait inside `retrieval_seconds` (`concept_retrieval_service.py`); two tests added (38 pass).
+4. Pool: `_OwnedLoad`, `warm`, `_closed`, `aclose` cancels loads; the load's lease passes to the first waiter (so a contended warm pool still serves the request that triggered the load); stack `_prefetch`; `PoolModelLender.prefetch`. Old tests `test_a_load_that_does_not_complete_releases_its_reservation[cancelled|failed]` rewritten for the new rule; new file `tests/unit/test_concept_pool_owned_load.py` (15 pass). Existing pool tests 103 pass.
+5. Stack/lender prefetch tests, service-level cold-pool test, two H200 overlays + committed-sum tests (`test_concept_wiring_config.py`), assembly test of the source deadline, D2 wording and P3-1 record (`R3_CONCEPT_WIRING_TASK.md`), docs (`docs/note/R3-concept-wiring.md`, `docs/note/README.md`, `configs/README.md`, overlay comments, `implementation-notes.md`) all done.
+6. Checks, mutants, pre-mortem mapping and report: below.
+
+## Pre-mortem mapping (Gemini catalogue, `.tmp/agy-work/concept-budget-pm/REVIEW.md`)
+
+Gemini agreed with Q1-Q5; no disagreement to record. Adopted from it: the `_loads` dict, `asyncio.wait` for waiters, `teardown_seconds`-bounded `aclose`. File names: `own` = `test_concept_pool_owned_load.py`, `pool` = `test_concept_model_pool.py`, `svc` = `test_concept_retrieval_service.py`, `src` = `test_merged_concept_source.py`, `wire` = `test_concept_wiring_config.py`.
+
+| ID | Status | Where |
+|---|---|---|
+| A1 single flight | covered | `own::test_a1_ten_simultaneous_callers_share_one_load`; mutant `pool-no-single-flight` killed |
+| A2 waiter leaves, load continues | covered | `own::test_a2_...`; `svc::test_a_cold_warm_pool_fails_the_first_request_closed_and_serves_the_next` |
+| A3, A4, A10 cancel anywhere in `_lease` / `_admit`, reservation count | covered | `own::test_a3_a10_any_interleaving...` (Hypothesis; asserts reservations 0, no live task, states settled); `_admit` uses `async with`, so cancellation frees `_admission` |
+| A5 close during load | covered | `own::test_a5_...`; mutant `pool-close-keeps-loads` killed (hangs the stubborn-load tests, so by timeout) |
+| A6 close during `_make_room` | covered | `own::test_a6_...` |
+| A7 loader ignores cancellation | covered | `own::test_a7_...`: `aclose` raises `ConceptModelPoolError` after `teardown_seconds`, lease kept, `_closed` reopened so a retry works |
+| A8 failure storm | covered | `own::test_a8_...`: one load, one error per waiter, no new storm |
+| A9 idle unload racing a lease | not newly tested | manager behaviour unchanged here; existing `test_warm_resources*.py` idle tests; the pool takes the lease before the idle policy runs (hand-over) |
+| A11 peer GPU contention mid-load | covered | `own::test_the_first_waiter_is_served_even_while_a_peer_waits_for_the_gpu`, `own::test_a_prefetch_that_nobody_waits_for_unloads_at_once_when_a_peer_waits` |
+| A12 prefetch on a closed pool | covered | `own::test_a5_...` (closed pool refuses `use`/`warm`) |
+| A13 service close | covered | `svc::test_close_*`, cold-pool test (pool `aclose` runs in `close`) |
+| A14 unretrieved exception | covered | `own::test_a14_...`; every test in `own` runs with a loop exception handler that fails on any logged error, and asserts no leftover task |
+| A15 lease on load failure | covered | `own::test_a8_...`, `pool::test_a_load_that_does_not_complete_releases_its_reservation[failed]`, `[cancelled]`; `_load` finally releases an unclaimed lease |
+| B1 timeout vs cancel | covered | `src::test_cancelling_the_caller_is_a_cancellation_not_a_deadline`, `svc::test_cancelling_a_queued_retrieval_frees_its_place_and_leaks_nothing` |
+| B2 no raw shield | covered by design | tasks in `_loads`, waiters use `asyncio.wait`; probe in the progress log |
+| B3 one failed prefetch | covered | `own::test_b3_...` (no TaskGroup; independent tasks) |
+| B4 Proactor, F1, F2 | partly | tests ran on the Windows Proactor loop here; Linux pytest is `not_run` (CI); no path or signal code added |
+| C1 queue wait in the cap | covered | `svc::test_the_wait_for_a_slot_counts_inside_the_retrieval_deadline`; mutant `svc-wait-outside-deadline` killed |
+| C2 clock | covered | `loop.time()` / `asyncio.timeout_at`; no wall clock |
+| C3 ladder 19 < 20 < 60 | covered | `wire::test_the_h200_knowledge_overlay_sits_one_second_below_the_caller_and_loads_the_warm_pool` |
+| C4 60 s sum | covered | `wire::test_the_h200_sum_equals_the_hard_limit_and_exceeds_the_target_by_design`, `wire::test_the_committed_sum_of_retrieval_and_stage_fits_both_planning_deadlines` (parametrized) |
+| C5 deadline vs reply | covered | `src::test_a_slow_reply_check_after_the_exchange_is_late_not_concepts`, `test_a_slow_client_factory_is_inside_the_deadline`; mutant `src-late-check` killed |
+| D1-D3 never concepts / no fallback / identity | pre-existing tests unchanged; the new late and timeout paths return `_none(...)` (`src` tests assert empty concepts) |
+| E1-E3 required key, override, overlay refusal | covered | `src::test_the_source_refuses_...`, Hypothesis refusals, `test_a_non_default_deadline_cuts_...`; `wire::test_the_8gb_caller_overlay_is_refused_on_the_h200_profile`, `test_the_h200_caller_overlay_fits_to_the_second_and_one_more_is_refused` |
+
+## Report
+
+**Result.** All six steps done; the PM commits. Fail-closed invariant held by the tests above.
+
+**Behaviour.** (1) `KnowledgeConceptSource(deadline_seconds=...)`, required, bounds the whole call (client, rehydration, checks); a reply that finishes after the deadline is dropped with closed code `knowledge_timeout`. (2) The concept service counts slot wait inside `retrieval_seconds`. (3) In a `warm_pool` profile the pool owns each cold load (single flight); a request that times out leaves the load running and the next request is served warm; the lease passes to the first waiter; `aclose` cancels loads and raises if one will not stop. The 8 GB on-demand pool keeps the load with its request (decision 383). (4) The stack prefetches the restorer (only if `needs_restorer and restoration_eligible`) and the reranker once the mention plan is accepted. (5) The validator sums `merged_vlm.concepts.retrieval_seconds` with the stage budget; two new H200 example overlays (20.0 / 19.0, unmeasured proposals). H200: 20.0 + 40.0 = 60.0 s, equal to the hard limit with zero margin and above the 40 s target; this is a measured gate, not cap-enforced. 8 GB: 150.0 + 115 = 265 of 300 and of 720; the 8 GB overlay on H200 is refused (190 > 120). D1 test, D2 wording, P3-1 record done (`R3_CONCEPT_WIRING_TASK.md`).
+
+**Commands and results (project `.venv`, `test_slot`, `-n` <= 2).**
+
+| Check | Result |
+|---|---|
+| `ruff check src tests scripts` | `All checks passed!` |
+| `ruff format --check src tests scripts` | `1202 files already formatted` |
+| `flake8` on changed files | clean (2 E501 fixed earlier) |
+| `mypy --platform win32` | `Success: no issues found in 365 source files` |
+| `mypy --platform linux` | `Success: no issues found in 365 source files` |
+| combined run of all changed and new tests + `test_evidence_hash_scopes` | 627 passed, 2 warnings (132 s) |
+| `test_merged_concept_source.py` alone | 63 passed |
+
+**Mutants (changed lines only, focused tests, scratch copies):**
+
+| Mutant | Verdict |
+|---|---|
+| D1 `min` -> `max` in `rights_horizon` | killed (new D1 test) |
+| `src-late-check` (drop the post-deadline check) | killed (1 failed, 57 passed) |
+| `src-deadline-unbounded` (`deadline + 1000`) | killed (1 failed, 59 passed) |
+| `svc-slot-leak` (no slot release) | killed (2 failed) |
+| `svc-wait-outside-deadline` (cap + 3 s) | killed (1 failed, 35 passed); the first try (+1000 s) hung the tests, not counted |
+| `pool-no-handover` | killed (1 failed, 3 passed) |
+| `pool-no-single-flight` | first try (only the early fast path removed) SURVIVED: equivalent, the post-admission check still gives single flight; second try (both checks removed) killed (1 failed, 6 passed) |
+| `pool-reservation-leak` | killed (1 failed, 26 passed) |
+| `pool-close-keeps-loads` | killed by hang: tests did not finish within 150 s (stubborn-load tests wait on the uncancelled load); no assertion verdict |
+| `stack-no-reranker-prefetch` | killed (1 failed, 15 passed) |
+
+**Measurement plan (d), with the PM's Q1 additions.** Cold first request and warm requests reported separately; one labelled warm-up request before the measured set; after each 900 s idle unload the capped cold request is a known cost of decision 388. Table in Step 0 (d) stands; no number is set here.
+
+**Input to result (checked by tests):** see the Step 0 examples; the cold-pool row (request 1 `retrieval_timeout`, request 2 warm, load count 1) is `svc::test_a_cold_warm_pool_fails_the_first_request_closed_and_serves_the_next`; the 0.2/0.25 s source cut is `src::test_a_non_default_deadline_cuts_a_slow_exchange_at_that_value`; the 8 GB overlay refusal is `wire::test_the_8gb_caller_overlay_is_refused_on_the_h200_profile`.
+
+### Configuration audit
+
+| Item | Class | Validated config | Example / profile | Non-default override test | Refusal test |
+|---|---|---|---|---|---|
+| `KnowledgeConceptSource(deadline_seconds)` | configurable | required keyword, bool / non-number TypeError, non-finite or <= 0 ValueError; no default | wired from `merged_vlm.concepts.retrieval_seconds` (`requirement_runtime.py`); `merged-concepts.example.yaml` 150.0, `merged-concepts.h200.example.yaml` 20.0 | `src::test_a_non_default_deadline_cuts_...`; `merged_vlm_assembly` equality test | `src::test_the_source_refuses_a_missing_or_invalid_deadline`, Hypothesis refusals |
+| Caller sub-budget summed with stage budget | configurable | `validate_merged_vlm` (existing code, now on real files) | both merged-concepts overlays | `wire` exact-fit 80.0 / 80.5 test | `wire` 8 GB overlay on H200, 80.5 refusal |
+| `knowledge.concept_retrieval.retrieval_seconds` (now includes queue wait) | configurable | existing key | `concept-retrieval.example.yaml` (8 GB), `concept-retrieval.h200.example.yaml` 19.0 | `svc` queue-wait test | existing service settings refusal tests |
+| Owned-load bound | configurable, no new key | member `load_timeout_seconds` 300.0 + `gpu_sharing.lease_timeout_seconds` 60.0 + `teardown_seconds` 10.0 (existing keys) | `concept-models.h200.example.yaml` | `own::test_a7_...` (small `teardown_seconds`) | existing pool settings refusals |
+| Warm vs on-demand load ownership | configurable | existing `warm_pool` profile choice, not a new key | H200 pool profile warm, 8 GB not | `own` warm tests | `own::test_an_on_demand_pool_keeps_...`, `test_the_committed_8gb_profile_is_not_a_warm_pool` |
+| Prefetch | configurable | follows the same pool and `needs_restorer` settings; none for refused prompts | n/a | `test_concept_retrieval_stack.py` prefetch tests | loaderless / unknown member refused (`own`) |
+| `DEADLINE_EXCEEDED = "knowledge_timeout"` | protocol-bound | existing closed code vocabulary (equals the client's timeout code) | n/a | `src::test_the_deadline_code_is_the_clients_own_timeout_code` | n/a |
+| `PoolEvent.kind` `"load_failed"` | protocol-bound | internal event vocabulary | n/a | `own::test_a8_...` | n/a |
+| Test-only literals (deadlines 5.0, 0.25, gated doubles) | test-only | n/a | n/a | n/a | n/a |
+
+No literal classified `defect`. No committed profile value changed.
+
+**Open issues.** The 60 s sum has zero margin and the 40 s target is exceeded by design until the GPU round measures retrieval p95 (PM decision). Closed reason of a request outliving its deadline stays `retrieval_timeout` (no `models_loading` code). `pool-close-keeps-loads` is killed by hang rather than by an assertion. Gemini's A9 idle race has no new test.
+
+**`not_run`:** full suite (worktree rule); Linux pytest (CI Ubuntu); Hypothesis `explore` profile; any GPU or H200 measurement, live model load, network or paid call (no hardware or authorization).
+
+**Files changed:** the 25 entries of `git status` (src: `concept_model_pool`, `concept_pool_loaders`, `concept_retrieval_service`, `concept_retrieval_stack`, `merged_concept_source`, `requirement_runtime`; tests: 9 changed + `test_concept_pool_owned_load.py` new; configs: 2 changed overlays, 2 new H200 overlays, `configs/README.md`; docs: `R3_CONCEPT_WIRING_TASK.md`, `R3-concept-wiring.md`, `docs/note/README.md`, `implementation-notes.md`, this file). `merged_vlm_service.py` and `claude_*` untouched. Git: nothing staged or committed (PM commits).
+
+## Handoff
+
+- **Current status:** implementation, docs and checks done; waiting for PM review and commit.
+- **What was already done:** steps 1-6, pre-mortem mapping, mutants, checks above.
+- **What the next agent must do:** review the delta; run the Ubuntu CI on push; in the GPU round measure retrieval cold and warm (plan (d)) so the PM can set the caps.
+- **What must not be repeated:** the Step 0 fact reading; the separate summed sub-budget decision; the mutant runs on unchanged code; the `+1000` and early-fast-path-only mutant forms (hang / equivalent).

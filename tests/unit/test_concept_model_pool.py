@@ -1592,12 +1592,17 @@ def test_a_load_that_does_not_complete_releases_its_reservation(tmp_path: Path, 
         await asyncio.sleep(0.05)
         assert not second.done()
         if how == "cancelled":
+            # R3-CONCEPT-BUDGET: the load is the pool's, so its caller leaving does not end it
+            # and the reservation stays until the load settles.
             first.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await first
+            await asyncio.sleep(0.05)
+            assert not second.done() and pool._reserved == {"restorer": 1}
+            gate.set()
         else:
             gate.set()
-            with pytest.raises(RuntimeError, match="load failed"):
+            with pytest.raises(ConceptModelPoolError, match="failed to load"):
                 await first
         # The budget the load held is free again: the waiter loads beside nothing.
         await asyncio.wait_for(second, 5.0)
