@@ -27,8 +27,12 @@ from uuid import uuid4
 
 from image_correction import claude_usd_budget as usd_budget
 from image_correction.claude_settings import (
+    AUTHORIZED_ARM_CEILINGS,
+    CLAUDE_ARM_DECISION,
+    CLAUDE_ARM_ID,
     CLAUDE_ESCALATION_CALL_ROLES,
     CLAUDE_ESCALATION_TRIGGERS,
+    CLAUDE_PRIMARY_VLM_ROLE,
     CLAUDE_ROLES,
     ClaudeCallRole,
     ClaudeEscalationBudget,
@@ -95,6 +99,10 @@ class ClaudeBudgetExhaustedError(ClaudeLedgerError):
     """A spend, role or API-error ceiling cannot admit another dispatch."""
 
 
+class ClaudeArmWindowExhaustedError(ClaudeBudgetExhaustedError):
+    """The primary VLM arm's window has no call left (decision 412); nothing was reserved."""
+
+
 class ClaudeUsdBudgetExhaustedError(ClaudeBudgetExhaustedError):
     """The monthly USD credit or today's pacing allowance cannot admit the call (decision 297c).
 
@@ -104,6 +112,49 @@ class ClaudeUsdBudgetExhaustedError(ClaudeBudgetExhaustedError):
     def __init__(self, reason: UsdRefusal) -> None:
         super().__init__()
         self.reason: UsdRefusal = reason
+
+
+@dataclass(frozen=True, slots=True)
+class ClaudeArmAdmission:
+    """The window a primary-arm call is admitted under (decision 412).
+
+    The window is keyed on ``authorizing_decision``: the ledger holds one window per decision, so
+    a new ``arm_id`` or a larger ``ceiling`` never grants calls.
+    """
+
+    authorizing_decision: str
+    arm_id: str
+    ceiling: int
+
+    def __post_init__(self) -> None:
+        granted = (
+            AUTHORIZED_ARM_CEILINGS.get(self.authorizing_decision)
+            if isinstance(self.authorizing_decision, str)
+            else None
+        )
+        if (
+            granted is None
+            or not CLAUDE_ARM_DECISION.fullmatch(self.authorizing_decision)
+            or not isinstance(self.arm_id, str)
+            or not CLAUDE_ARM_ID.fullmatch(self.arm_id)
+            or type(self.ceiling) is not int
+            or not 1 <= self.ceiling <= granted
+        ):
+            raise ClaudeLedgerError()
+
+
+@dataclass(frozen=True, slots=True)
+class ArmWindowStatus:
+    """Read-only state of one decision's window: its id, ceiling and the calls it counts."""
+
+    authorizing_decision: str
+    arm_id: str
+    ceiling: int
+    used: int
+
+    @property
+    def remaining(self) -> int:
+        return max(0, self.ceiling - self.used)
 
 
 @dataclass(frozen=True, slots=True)
@@ -202,6 +253,13 @@ class ClaudeCallLedger:
             # Additive, idempotent, no schema-version change: the worst-case bound each call
             # (either purpose) was admitted under, so an un-settled call is priced from the
             # ledger alone (decisions 297c, 301b). The name predates evaluation pricing.
+            # Additive, idempotent (decision 412): one window per authorizing decision, and the
+            # calls charged to it. A call is one reservation whatever its SDK attempts.
+            connection.execute("""CREATE TABLE IF NOT EXISTS claude_arm_windows (
+                authorizing_decision TEXT PRIMARY KEY, arm_id TEXT NOT NULL UNIQUE,
+                ceiling INTEGER NOT NULL, opened_at REAL NOT NULL)""")
+            connection.execute("""CREATE TABLE IF NOT EXISTS claude_arm_calls (
+                call_id TEXT PRIMARY KEY, authorizing_decision TEXT NOT NULL)""")
             connection.execute("""CREATE TABLE IF NOT EXISTS claude_escalation_spend (
                 call_id TEXT PRIMARY KEY, model_id TEXT NOT NULL, input_tokens_upper INTEGER
                 NOT NULL, max_output_tokens INTEGER NOT NULL, us_inference INTEGER NOT NULL)""")
@@ -282,6 +340,16 @@ class ClaudeCallLedger:
                 valid = False
             if not valid:
                 raise ClaudeLedgerError()
+        # Decision 412: a primary-arm reservation and its window row exist together.
+        mismatched = connection.execute(
+            "SELECT 1 FROM claude_call_reservations r WHERE r.role=? AND r.call_id NOT IN "
+            "(SELECT call_id FROM claude_arm_calls) UNION ALL "
+            "SELECT 1 FROM claude_arm_calls c WHERE c.call_id NOT IN "
+            "(SELECT call_id FROM claude_call_reservations WHERE role=?) LIMIT 1",
+            (CLAUDE_PRIMARY_VLM_ROLE, CLAUDE_PRIMARY_VLM_ROLE),
+        ).fetchone()
+        if mismatched is not None:
+            raise ClaudeLedgerError()
         return [(str(a), str(b), str(c), None if d is None else str(d)) for a, b, c, d in rows]
 
     def __repr__(self) -> str:
@@ -408,8 +476,13 @@ class ClaudeCallLedger:
         budget: ClaudeEscalationBudget,
         usd_call: ClaudeUsdCall,
         role_cap: int | None = None,
+        arm: ClaudeArmAdmission | None = None,
     ) -> ClaudeReservation:
         """Reserve one escalation call against the call caps and the monthly USD guard.
+
+        A primary-arm call (decision 412) also needs its ``arm`` window: it is checked first, in
+        the same transaction as the insert, and counts calls (one reservation each, whatever its
+        SDK attempts) of every state but ``cancelled``; the day, job and USD caps still weigh it.
 
         In-flight and ambiguous rows count toward both caps and in-flight rows toward
         the API-error stop, so concurrent processes serialized by ``BEGIN IMMEDIATE``
@@ -429,6 +502,8 @@ class ClaudeCallLedger:
             or not isinstance(budget, ClaudeEscalationBudget)
             or not isinstance(usd_call, ClaudeUsdCall)
             or not (role_cap is None or (type(role_cap) is int and role_cap >= 1))
+            or (role == CLAUDE_PRIMARY_VLM_ROLE) != (arm is not None)
+            or not (arm is None or isinstance(arm, ClaudeArmAdmission))
         ):
             raise ClaudeLedgerError()
         now = self._now()
@@ -441,6 +516,8 @@ class ClaudeCallLedger:
             if existing is not None:
                 raise ClaudeLedgerError()
             self._check_rows(connection)
+            if arm is not None:
+                self._admit_arm(connection, arm, now)
             spend = ",".join("?" for _ in _SPEND_STATES)
             held = ",".join("?" for _ in _ERROR_HELD_STATES)
             # A call a crash left in flight and a resumed job then exempted is not charged to
@@ -478,7 +555,70 @@ class ClaudeCallLedger:
                 (call_id, request_sha256, role, reservation.commit_token, job_id, now),
             )
             self._record_admission(connection, call_id, usd_call)
+            if arm is not None:
+                connection.execute(
+                    "INSERT INTO claude_arm_calls (call_id, authorizing_decision) VALUES (?, ?)",
+                    (call_id, arm.authorizing_decision),
+                )
             return reservation
+
+    @staticmethod
+    def _arm_used(connection: SqliteConnection, authorizing_decision: str) -> int:
+        """Calls charged to the decision's window; no time clause, so a clock step is harmless."""
+
+        return int(
+            connection.execute(
+                "SELECT COUNT(*) FROM claude_arm_calls c JOIN claude_call_reservations r "
+                "ON r.call_id = c.call_id WHERE c.authorizing_decision=? "
+                "AND r.state != 'cancelled'",
+                (authorizing_decision,),
+            ).fetchone()[0]
+        )
+
+    def _admit_arm(self, connection: SqliteConnection, arm: ClaudeArmAdmission, now: float) -> None:
+        """Open the decision's window on first use, bind it, and refuse when it is spent."""
+
+        row = connection.execute(
+            "SELECT arm_id, ceiling FROM claude_arm_windows WHERE authorizing_decision=?",
+            (arm.authorizing_decision,),
+        ).fetchone()
+        if row is None:
+            if connection.execute(
+                "SELECT 1 FROM claude_arm_windows WHERE arm_id=?", (arm.arm_id,)
+            ).fetchone():
+                raise ClaudeLedgerError()
+            connection.execute(
+                "INSERT INTO claude_arm_windows (authorizing_decision, arm_id, ceiling, opened_at) "
+                "VALUES (?, ?, ?, ?)",
+                (arm.authorizing_decision, arm.arm_id, arm.ceiling, now),
+            )
+        elif row[0] != arm.arm_id or row[1] != arm.ceiling:
+            # A second window under one decision, or a changed ceiling, grants nothing.
+            raise ClaudeLedgerError()
+        if self._arm_used(connection, arm.authorizing_decision) >= arm.ceiling:
+            raise ClaudeArmWindowExhaustedError()
+
+    def arm_window_status(self, authorizing_decision: str) -> ArmWindowStatus | None:
+        """Read-only: the decision's window and the calls it counts, ``None`` before first use."""
+
+        if not isinstance(authorizing_decision, str) or not CLAUDE_ARM_DECISION.fullmatch(
+            authorizing_decision
+        ):
+            raise ClaudeLedgerError()
+        with self._transaction() as connection:
+            self._check_rows(connection)
+            row = connection.execute(
+                "SELECT arm_id, ceiling FROM claude_arm_windows WHERE authorizing_decision=?",
+                (authorizing_decision,),
+            ).fetchone()
+            if row is None:
+                return None
+            return ArmWindowStatus(
+                authorizing_decision,
+                str(row[0]),
+                int(row[1]),
+                self._arm_used(connection, authorizing_decision),
+            )
 
     @staticmethod
     def _job_role_spent(connection: SqliteConnection, job_id: str, role: str, spend: str) -> int:
@@ -974,10 +1114,23 @@ class ClaudeCallLedger:
         job_id: str,
         budget: ClaudeEscalationBudget,
         usd_call: ClaudeUsdCall,
+        role_cap: int | None = None,
+        arm: ClaudeArmAdmission | None = None,
     ) -> ClaudeReservation:
         return await run_non_abandonable_thread(
-            self.reserve_escalation, call_id, request_sha256, role, job_id, budget, usd_call
+            self.reserve_escalation,
+            call_id,
+            request_sha256,
+            role,
+            job_id,
+            budget,
+            usd_call,
+            role_cap,
+            arm,
         )
+
+    async def aarm_window_status(self, authorizing_decision: str) -> ArmWindowStatus | None:
+        return await run_non_abandonable_thread(self.arm_window_status, authorizing_decision)
 
     async def aresumed_escalation_call_id(self, call_id: str) -> str:
         return await run_non_abandonable_thread(self.resumed_escalation_call_id, call_id)

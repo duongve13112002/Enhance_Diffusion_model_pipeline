@@ -358,6 +358,18 @@
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
   },
   {
+    "file": "claude_arm_manifest.py",
+    "function": "parse_arm_job_manifest",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(data, max_depth=MAX_STORED_JSON_DEPTH, object_pairs_hook=_reject_duplicates, parse_constant=_reject_constant)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "The arm job manifest (decision 412) is parsed with the shared bounded JSON guard after its digest matched the profile pin; a depth refusal is a ValueError that becomes a closed setup refusal before any job runs.",
+    "upstream": "Project json_depth guard; the bytes are a project-contained configs/ file whose SHA-256 the profile pins, read whole after the size check.",
+    "byte_cap": "parse_arm_job_manifest refuses more than 1 MiB before hashing or parsing"
+  },
+  {
     "file": "claude_call_ledger.py",
     "function": "_receipt_record",
     "parser": "loads_bounded",

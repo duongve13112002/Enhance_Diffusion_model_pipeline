@@ -130,6 +130,8 @@ class PlannerEscalationFailureCode(StrEnum):
 
     BUDGET_EXHAUSTED = "budget_exhausted"
     USD_BUDGET_EXHAUSTED = "usd_budget_exhausted"
+    # Decision 412: the primary VLM arm's window has no call left.
+    ARM_WINDOW_EXHAUSTED = "arm_window_exhausted"
     OUTPUT_TRUNCATED = "output_truncated"
 
 
@@ -158,9 +160,9 @@ class PlannerAttemptEvidence(LedgerModel):
     uncovered_word_segment_count: StrictInt = Field(default=0, ge=0, le=MAX_LEDGER_REQUIREMENTS)
     # Decision 236 label of an escalated attempt; omitted otherwise so old evidence
     # serializes unchanged (the ledger digest excludes attempts in any case).
-    escalation_trigger: Literal["per_request", "failure_rate_window"] | None = Field(
-        default=None, exclude_if=lambda value: value is None
-    )
+    escalation_trigger: (
+        Literal["per_request", "failure_rate_window", "primary_vlm_route"] | None
+    ) = Field(default=None, exclude_if=lambda value: value is None)
     # Why a Claude call failed when the outcome alone cannot say (decision 296e).
     escalation_failure_code: PlannerEscalationFailureCode | None = Field(
         default=None, exclude_if=lambda value: value is None
@@ -206,6 +208,7 @@ def escalation_failure_code_matches_outcome(
     if code in {
         PlannerEscalationFailureCode.BUDGET_EXHAUSTED,
         PlannerEscalationFailureCode.USD_BUDGET_EXHAUSTED,
+        PlannerEscalationFailureCode.ARM_WINDOW_EXHAUSTED,
     }:
         return outcome is PlannerAttemptOutcome.RATE_LIMITED
     return outcome is PlannerAttemptOutcome.RESPONSE_FAILURE

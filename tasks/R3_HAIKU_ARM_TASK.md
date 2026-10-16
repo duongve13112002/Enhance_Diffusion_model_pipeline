@@ -1,0 +1,302 @@
+# R3-HAIKU-ARM: labelled Haiku 5.5 primary VLM arm for the 8 GB requalification window
+
+Requirements: R-258, R-261. Decisions: 236, 309, 315, 316, 321(2), 365, 382, 407, 412.
+Worktree `.tmp/worktrees/r3-haiku-arm`, branch `r3-haiku-arm-20261017`, base = batch head `e53b80df`.
+
+## Brief header (decision 336)
+
+- **Goal:** the merged VLM call can run on Claude Haiku 5.5 as the *primary* route (no local call first), under a hard 40-call window ceiling that is held in the ledger, with every result labelled as its own arm.
+- **Done check:** see "Finish line" below.
+- **Scope:** see "Plan, scope" below. One owner per file.
+- **Run limit:** doubles only. No paid call, key read, GPU, network, download, full suite (the Ubuntu CI of the push is the full suite).
+- **Trivial:** no.
+
+## Task brief
+
+- **Task name:** R3-HAIKU-ARM
+- **Responsible role:** implementer (Step 0 author = implementer)
+- **Task difficulty and assigned model:** high risk (cloud spend ceiling, evidence binding); Sonnet 5.5 (`claude-sonnet-5-5`) via Claude Code. Effort: not stated by the brief.
+- **Preloaded skills:** config-audit (Configuration impact below)
+- **Current status:** Step 0 written; waiting for the PM read.
+- **What was already done:** read M4 (`claude_merged_escalation.py`, `merged_vlm_service.py` `_run_stage`, `docs/note/R3-merged-vlm-escalation.md`), the count route (`claude_count_route.py`, CR6 in `claude_settings.py`), the ledger (`claude_call_ledger.py`), the controller (`claude_escalation.py`), `claude-vlm.example.yaml`, the M4 overlay, the e2e driver and unblinder entry points, and R-258/R-261, decision 412. Nothing else.
+- **Constraints:** no `.secrets/`, no git writes, no PM-owned file edits (`STATUS.md`, `IMPLEMENTATION_PLAN.md`, `DECISIONS_INDEX.md`). M4 escalation semantics stay as they are; the arm is a separate role and label.
+- **What must not be repeated:** a live Haiku call; Qwen 2B evidence relabelled; a silent local fallback.
+- **Ignored evidence paths:** None (no review depends on a Git-ignored file).
+
+### Research required before code
+
+None new. Every external fact is already in the repo, and the arm adds no API call shape: it reuses the M4 request and the shared controller. Answers the code must follow, all read from source above:
+
+- retries: `claude.sdk_max_retries` (profile, default 0) and decision 321(2): a ledger row weighs `1 + sdk_max_retries` attempts against the day and job caps; the user's "retry" is this SDK/transport retry.
+- ledger additions are additive and idempotent without a schema-version change (precedent: `claude_escalation_resumed`, `claude_escalation_spend.attempts`), and the budget hash excludes fields that are not budget (`_budget_hash`).
+- `escalation_label_admitted` (CR6) is the single label/role pairing function.
+
+## Step 0 (decision 336)
+
+### 1. Unknowns and failure modes
+
+| # | Risk | Where it bites | Mitigation planned |
+|---|---|---|---|
+| U1 | 40 is a hard cap but the existing ledger weighs *attempts* (321(2)), so a retry would use ceiling | window count | the window counts logical calls (one reservation row = one call, any attempts); the day and job caps keep their weights |
+| U2 | Window kept in memory or in the runner would reset on restart or a second process | count across runs and days | the count lives in the ledger, written in the same `BEGIN IMMEDIATE` transaction as the reservation, so two processes can never jointly exceed it |
+| U3 | A new `arm_id` gives a fresh 40 | window identity | ceiling stored on first use and immutable per `arm_id` (a profile with another ceiling for the same id is refused); a new window is a PM + user log entry that code cannot judge (residual risk, named in the report) |
+| U4 | Day caps (host share 15, key 25, decision 296a/312c) make 40 calls span at least 3 days on this host | schedule | caps stay (decision 412 says so); a refusal at the day cap has its own code, distinct from the window ceiling |
+| U5 | The arm is mixed into Qwen 2B evidence (summary, blind page, unblind metrics) | evidence | the arm label comes from the accepted reply's route (not from config alone); the unblinder computes each arm in its own section and never pools; unlabelled legacy rows form their own `unlabelled_legacy` section |
+| U6 | A failed Claude call silently falls back to the local VLM and the job is reported as Haiku | trust | no fallback in the primary route: the call ends in the existing mode-off failure outcome with a closed `claude_*` code |
+| U7 | Resumed jobs (`claude_escalation_resumed`) are exempt from the per-job cap and might be exempt from the window | double spend | the window counts them; only the job cap exempts |
+| U8 | `local_attempts` / `local_timeout_seconds` would be ignored settings under the primary route (a gate failure) | config audit | they become `null` exactly when `route: claude_primary` and are refused when set (same idiom as `merged_vlm.concepts`) |
+| U9 | The failure-rate window records local outcomes; the primary route has none | M4 trigger (b) | `record_local` and `window_route` are never called on the primary route (test) |
+| U10 | Stage deadline math (`stage_seconds`) assumes local attempts | deadlines | derived budget for the primary route = escalation share + cleanup (test) |
+| U11 | The evidence-manifest and inventory tests list every module and config | CI | add the new module to the four manifests that list `claude_merged_escalation.py`, and to the inventories (as the batch-merge fix did) |
+| U12 | CLAUDE.md section 10 lists the only cloud paths; a primary Haiku route is a third | rules | add a decision-412 clause to CLAUDE.md and AGENTS.md together (byte-identical), at acceptance, within `doc_budgets.json` |
+| U13 | 40 calls cannot cover the 64+ cases of R-258 plus the GPU-round set | R-261 intent | the arm is a pre-registered *sample* of at most 40 jobs; the report prints the Clopper-Pearson bound the unblinder already computes and claims no T1 pass from a small sample |
+
+### 2. Questions (at most 5, ranked; each has a default I will follow unless told otherwise)
+
+1. **Does a strict repair call count toward the 40?** Default: **yes.** A repair is a second paid request with new content; only SDK transport retries (`sdk_max_retries`) are outside the 40. The arm block carries its own `repair_attempts` (0 or 1); the overlay uses 1.
+2. **Which VLM calls does the arm replace?** Default: **the merged call and its repair only.** Verification, count, placement, the M3c rewrite check and the reference-image check keep their configured providers; the arm section prints a per-role provider table so the run can never read as pure Haiku or pure Qwen. Reason: every extra Haiku role halves the number of jobs the 40 buys, and `claude.roles.verification` / `count_verification.route: claude` already exist if you want them added later (a separate decision; they would spend from the same day caps).
+3. **Do the day caps stay (host 15, key 25) so the 40 runs over at least 3 days?** Default: **yes**, as decision 412 says. I raise nothing. (If you want it faster, that is your instruction to the PM, not a code change: only the profile values move.)
+4. **Which jobs are the 40?** Default: the PM pre-registers them before the window: the 13 generation + 14 edit prompts of `note.txt` (27 merged calls) and leaves 13 calls for repairs and a few extra cases. The runner refuses a case outside the registered list.
+5. **After a Haiku failure, may the job fall back to local Qwen?** Default: **no.** A failed arm job is a failed arm job (counted in the arm's denominator). If you want a fallback, it would be a separate, differently labelled route.
+
+### 3. Plan
+
+**What exists.** The M4 fallback role `merged_vlm` (trigger `per_request` or `failure_rate_window`, label `MergedEscalation`); the count route's primary label `primary_count_route` with the CR6 role/label pairing; the escalation ledger with the job, rolling-day, API-error and USD guards; `MergedVlmService._run_stage` (local first, then Claude); `claude-vlm.example.yaml` where every Claude role is off; a primary `planner_primary` / `verification` path on the *evaluation* lifetime budget (not the escalation caps, so it cannot meet decision 412's "day caps still apply").
+
+**What is missing.** A route that skips the local call, a label for it, a window ceiling held in the ledger, an arm section in the reports.
+
+**Which calls the arm replaces (answer to the brief).** The merged call (it replaces planner, enhancer and negation judge, M4) and its repair. R-261 intent is user-judged on the rendered result of the whole pipeline, so the Haiku-arm runs need only: the Haiku plan, concepts and prompt, then the *unchanged* 8 GB generation/edit pipeline, the unchanged verifier, the arm label on each case in the blind manifest (`hidden_arm_identity` in the blinding key already exists for this) and the per-arm unblind section. They need no extra Haiku role.
+
+**How the arm is selected (decision 315).** A labelled overlay `configs/overlays/claude-haiku-primary-arm.example.yaml`, applied beside `merged-concepts.example.yaml` like the M4 overlay. Required keys in every profile, off in every committed one:
+
+| Key | Committed value | Arm overlay | Rule |
+|---|---|---|---|
+| `merged_vlm.route` | `local_first` | `claude_primary` | closed set; missing refused |
+| `merged_vlm.local_attempts`, `local_timeout_seconds` | as today | `null` | null exactly when `claude_primary`; set under it is refused (it would be ignored) |
+| `claude.escalation.roles.merged_vlm_primary.enabled` | `false` | `true` | on exactly when `route: claude_primary` (both directions refused) |
+| `claude.escalation.primary_vlm_arm` | `{arm_id: null, max_window_calls: null, repair_attempts: null}` | `{arm_id: haiku-8gb-20261017, max_window_calls: 40, repair_attempts: 1}` | all null when the role is off, all set when on; `max_window_calls >= 1` with no source ceiling; `repair_attempts` 0 or 1 (capability-bound, as the M4 repair) |
+| fallback role `merged_vlm` and the planner / prompt_enhancement roles | off | off | refused beside the primary role (no local fallback exists) |
+
+Also validated: `merged_vlm.mode: on`, `policy.allow_cloud`, `claude.enabled`, `claude.escalation.enabled`, `max_calls_per_job >= (1 + repair_attempts) * attempts_per_call`, the Claude model approved and priced.
+
+**New role and label (CR6 for the arm).** Role `merged_vlm_primary` and trigger `primary_vlm_route`. `escalation_label_admitted` becomes a closed table: `count` only with `primary_count_route`, `merged_vlm_primary` only with `primary_vlm_route`, every other role only with the two fallback triggers, and no label is admitted for any other pairing. A separate role (not a new trigger on `merged_vlm`) keeps the per-role caps, the counts and the ledger rows of the arm apart from M4's fallback.
+
+**The window ceiling (answer to the brief).**
+- Two additive ledger tables, no schema-version change: `claude_arm_windows(arm_id PK, ceiling, opened_at)` and `claude_arm_calls(call_id PK, arm_id)`.
+- Inside `reserve_escalation`'s existing `BEGIN IMMEDIATE`, for a ticket carrying an arm: insert the window on first use (ceiling from the profile); refuse when a stored ceiling differs from the profile's; count the arm's calls with the *existing* spend states plus `api_error` and `no_response` (a dispatched call counts whatever its reply) and exclude only `cancelled`; refuse when `count >= ceiling`; else insert the arm row with the reservation. The count is rows, not weights, so SDK retries are outside the 40 while the day and job caps still weigh them.
+- Order of checks: arm ceiling, then job/day/error/role caps, then USD. A refusal reserves nothing, sends nothing.
+- A new failure code `arm_window_exhausted` (closed label, mapped to `claude_arm_window_exhausted`), distinct from `budget_exhausted` (day or job cap). A read-only `arm_window_status(arm_id)` gives the runner `(ceiling, used)`.
+- The runner checks `used + planned <= ceiling` for the registered case list before the first call (the count route's `batch_capacity` idiom) and stops the arm at any refusal. It never retries a refusal or switches route.
+
+**Primary route in the service.** A new `ClaudeMergedPrimary` module (next to, not inside, `claude_merged_escalation.py`; the M4 route is untouched). In `MergedVlmService._run_stage` one added branch before the existing logic: when the route is primary, send the Claude call (plus the one repair when allowed), never call `_local`, `window_route` or `record_local`, and never fall back. The reply goes through exactly the code that checks a local reply (`parse_merged_reply`, `bind_merged_plan`). The M4 label model gains the trigger `primary_vlm_route` with these invariants: it needs `route == "claude"`, no `local_failure`, at least one Claude call; a local reply under a primary service is refused; planner identity is the Claude route (as M4's `authoring_descriptor`).
+
+**Evidence.**
+- Each case's job document gets `vlm_arm = {arm: haiku_primary | qwen_local, arm_id, provider, model, window_used, window_ceiling}`, derived from the accepted route and label, or from the profile route when no reply was accepted (a failed Haiku job stays in the Haiku arm).
+- `run-summary.json` carries the arm; one run is one arm (a mixed run is refused at write).
+- `unblind_e2e_results.py` computes metrics per arm and never pools; rows without a label are `unlabelled_legacy`; the Haiku section has a fixed header: "Haiku 5.5 primary VLM arm (decision 412), not Qwen 2B evidence".
+
+**No-improvement rule.** A Haiku-arm job passes only through the same checks as any job: the same parse and binding of the reply, the same concept survival and leak rules, the same verifier, the same caps. A Claude-authored ledger is never judged independent of a Claude verifier (M4 rule, unchanged). Nothing is relaxed for the arm.
+
+**Scope (files this task may change).**
+- `src/image_correction/`: `claude_settings.py`, `claude_call_ledger.py`, `claude_client.py` (ticket), `claude_escalation.py`, `config.py` (route, nullable local keys, cross-validation, `stage_seconds`), `merged_vlm_service.py` (the branch), `merged_concept_evidence.py` (label), `requirement_runtime.py` (wiring), `requirement_ledger.py` (failure code), new `claude_merged_primary.py`, plus the four evidence-manifest lists.
+- `scripts/r3_e2e/run_generation_e2e.py`, `unblind_e2e_results.py`.
+- `configs/`: `dev.yaml`, `linux-h200.yaml`, `claude-vlm.example.yaml`, `evaluation/r3-gen-8gb*.example.yaml` (2), the two overlays, new `overlays/claude-haiku-primary-arm.example.yaml`.
+- `tests/`: new `test_claude_arm_*.py` and the existing config/inventory tests that must list the new key and module.
+- Docs at acceptance only: `docs/note/R3-haiku-primary-arm.md` and the notes index, `CLAUDE.md` + `AGENTS.md` section 10 (identical), `prompts/` none, `implementation-notes.md` entry. PM-owned files: I give the PM the text; I do not edit them.
+
+### Configuration impact
+
+| Value | Schema and profile source | Today | Override test | Refusal test |
+|---|---|---|---|---|
+| VLM route | `merged_vlm.route` in every profile | `local_first` | overlay loads and runs the primary path with doubles | missing key, unknown value, `claude_primary` with the fallback role or a planner role on |
+| Local attempts and timeout | `merged_vlm.local_*`, nullable | as today | `null` under the primary route | set under the primary route; null under `local_first` |
+| Primary role switch | `claude.escalation.roles.merged_vlm_primary` | `false` | `true` under the arm | on without the route; route without the role |
+| Window ceiling | `primary_vlm_arm.max_window_calls` | `null` | 40, and another number (3) in tests | 0, negative, bool, string, null when on, set when off |
+| Window id | `primary_vlm_arm.arm_id` | `null` | the overlay's id | empty, bad characters, null when on; the same id with another stored ceiling |
+| Arm repair | `primary_vlm_arm.repair_attempts` | `null` | 0 and 1 | 2, negative; 1 with `max_calls_per_job` too small |
+| Retries | `claude.sdk_max_retries` (existing) | 0 | 2: day weight 3, window +1 | negative (existing) |
+| Day, job, API-error, USD caps | `claude.escalation.budget` (existing) | 15 / 3 / 20 / 100 USD | unchanged; the arm meets them | existing tests plus one per cap under the arm |
+| Deadlines | `merged_vlm.escalation_timeout_seconds` (existing) | profile | stage = escalation + cleanup | existing |
+| Ledger path | `claude.ledger.path` (existing) | `runs/claude-provider/call-ledger.sqlite3` | tmp ledger in tests | outside `runs/` refused (existing) |
+| Model and price | `claude.model_id`, `approved_model_ids`, `usd.prices_usd_per_mtok` (existing) | Haiku 5.5 | none new | unapproved or unpriced model refused (existing) |
+
+Retained literals to classify: the role name, the trigger name, the arm vocabulary (`haiku_primary`, `qwen_local`, `unlabelled_legacy`) and the closed failure codes are protocol-bound; the two new table names are artifact-bound; `repair_attempts <= 1` is capability-bound. No number, model, path or deadline is added to source.
+
+### Examples (input to result, all with doubles)
+
+1. Overlay applied, window 0/40, an edit job: one Claude call labelled `merged_vlm_primary` / `primary_vlm_route`; the reply is parsed and bound as a local one; the plan identity is `claude-api` / `claude-haiku-5-5`; the case document says `haiku_primary`, window 1/40; no local call was made.
+2. Window 40/40, next job: no network, no reservation; failure outcome with `claude_arm_window_exhausted`; the job is a Haiku-arm failure; the runner stops the arm and prints "ceiling reached after N jobs".
+3. First reply unreadable, `repair_attempts: 1`: the repair is call 2 of the window; if it also fails the job fails with its closed `claude_*` code and no local fallback.
+4. A 429 retried inside one call with `sdk_max_retries: 2`: window +1, day cap +3.
+5. Day cap 15 reached with window at 12/40: refused as `budget_exhausted`, the window stays 12/40, the next day continues.
+6. Two processes admit in parallel at 39/40: exactly one wins.
+7. Blind page with 10 qwen_local and 10 haiku_primary cases: two report sections, no pooled rate, the legacy rows apart.
+8. Profile `claude_primary` with `local_attempts: 1`, or without `primary_vlm_arm`: refused at load.
+
+### Pre-mortem request (high-risk work, decision 130)
+
+Before code, a fresh other-family agent (Gemini first, decision 377) catalogs attack classes against this plan. Classes I expect and will turn into attempt-1 tracked tests, plus the fail-closed invariant "no Claude reservation exists unless the ledger counted it below the ceiling in the same transaction":
+
+- concurrency and crash: two processes at 39/40, a crash between reserve and dispatch, an interrupted call after resume, `no_response` and `api_error` rows;
+- ceiling bypass: another `arm_id`, a changed ceiling, a copied or reset ledger file, a clock step (the window has no time axis, so none applies; test that);
+- label forging: a local reply carrying the Haiku label, a Claude reply carrying a local label, a fallback label on a primary job, a fallback-role call under the primary role;
+- evidence mixing: unlabelled rows, mixed-arm runs, a failed arm job dropped from the denominator;
+- retry accounting: SDK retries versus repairs versus resumes;
+- config: ignored `local_*`, nulls and bools as numbers, YAML `off`/`on` booleans, Unicode and path characters in `arm_id`;
+- lifecycle: the transport closed and the ledger connection released after success, failure, timeout and cancellation.
+
+Hypothesis property tests: the label/role table (closed truth table over all role and trigger strings) and the ledger admission invariant (any interleaving of admissions leaves `admitted <= ceiling`).
+
+### Finish line (checkable without the user)
+
+1. All new tests pass under the limiter, `-n 2` at most, doubles only, `no_network` guard active: `tests/unit/test_claude_arm_ledger.py`, `test_claude_arm_labels.py`, `test_claude_arm_service.py`, `test_claude_arm_config.py`, `test_claude_arm_report.py` (names may be merged; counts reported).
+2. The existing config, inventory, M4 escalation and count-route tests that the change touches pass (focused run only; the full suite is the push CI).
+3. Every committed profile loads with the new keys; the arm overlay composed with `merged-concepts.example.yaml` loads; each refusal in "Configuration impact" is a test.
+4. A ledger test shows: 40 admissions then a refusal with zero extra rows; a retry-weighted call counts 1 in the window and its attempts in the day cap; a second ledger object on the same file sees the same count; a resumed call counts.
+5. A service test shows: no `_local`, `window_route`, `record_local` call and no fallback on the primary route; the M4 route tests are unchanged and still pass.
+6. A report test shows one section per arm and no pooled number.
+7. 3 to 10 mutants on changed lines, run on a scratch copy; survivors fixed or named.
+8. `ruff format --check`, `ruff check` and `mypy` once on the changed files, output quoted; the `## Report` has the Configuration audit table and the four labels; scratch removed; `CLAUDE.md` equals `AGENTS.md` byte for byte.
+
+## Steps
+
+PM GO received (Q1-Q5 = defaults, PM decisions pending user review). PM additions: window keyed on the authorizing decision id `"412"`; source registry `AUTHORIZED_ARM_CEILINGS = {"412": 40}` (`safety-bound`); hash-bound job manifest as a profile value; no committed profile can enable the arm; no pooling tested through the unblinder; Gemini pre-mortem `.tmp/agy-work/haiku-arm-pm/REVIEW.md` mapped below; one-line decision-412 clause in CLAUDE.md/AGENTS.md at acceptance.
+
+**Fail-closed invariant (first):** no Claude reservation of role `merged_vlm_primary` exists unless, in the same `BEGIN IMMEDIATE` transaction, the ledger found the decision's window bound to this arm id and ceiling and counted fewer than `ceiling` non-cancelled arm calls; no local call, window routing or local fallback exists on the primary route.
+
+Disagreements with the Gemini catalogue (PM answer kept): decision id is `"412"` not `"decision-412"` (PM); no `max_window_calls <= 1000` source cap (decision 315; the registry ceiling is the only bound); no `AssertionError` in `_local` (the primary branch returns before it, and `_local` raises `ValueError` when the local keys are null); the window row is keyed on the decision (PK), `arm_id` is UNIQUE and a second `arm_id` under a decision is refused instead of summed.
+
+Step log (two lines each):
+1. Settings (`claude_settings.py`): role `merged_vlm_primary`, label `primary_vlm_route`, closed `escalation_label_admitted` table, registry, `ClaudePrimaryVlmArm` (all-or-none, decision in registry, `1 <= max_window_calls <= registry`, `repair_attempts` 0/1, manifest path under `configs/`, digest), role on exactly when the block is declared, no fallback/planner roles beside it, per-job cap holds call + repair.
+2. Ledger: additive `claude_arm_windows` (PK decision, UNIQUE arm_id) and `claude_arm_calls`; `_admit_arm` first in `reserve_escalation` (count = rows of every state except `cancelled`, no time clause); `ClaudeArmWindowExhaustedError`; `arm_window_status`; `_check_rows` demands primary reservations and arm rows exist together.
+3. Client/controller: ticket carries `ClaudeArmAdmission` exactly for the arm label; failure code `arm_window_exhausted` (RATE_LIMITED outcome); controller `arm_admission()`, arm `repair_attempts`, no per-request/window route for the arm role.
+4. Manifest `claude_arm_manifest.py` (digest-pinned, jobs = mode + original prompt sha256, no repeats, at most `max_window_calls` jobs) and route `claude_merged_primary.py` (subclass of the M4 route with `_ROLE`/`_PREFIX` class attributes; M4 behaviour unchanged).
+5. Service: `MergedVlmService._primary` before any local/window logic; setup/manifest refusals end as closed Haiku-arm failures; `_escalate` repair allowed for the arm; `fallback_used` false for the arm; local keys null exactly for the primary route; `QwenMergedTransport` timeout optional (fails closed).
+6. Config: `MergedVlmSettings.local_*` nullable (both or neither); `stage_seconds` without local share; cross rules (primary needs mode on, allow_cloud, no Claude/Gemini planner, `candidate_check: structured_only`; local keys null exactly under the primary role). Wiring `_merged_claude_route` in `requirement_runtime.py` loads the manifest at composition.
+7. Profiles: 7 files got `merged_vlm_primary: enabled: false` and a null `primary_vlm_arm`; new overlay `configs/overlays/claude-haiku-primary-arm.example.yaml` and example manifest `configs/evaluation/haiku-arm-jobs.example.json`.
+8. Existing tests adapted (route double `primary`/`admits`, label-pairing oracle, escalation leaf inventory). 1026 focused tests passed except one depth-inventory row (added next).
+
+9. (done) Depth-inventory row for `claude_arm_manifest.py`; evidence: `src/image_correction/vlm_arm.py` (labels `haiku_primary` / `default_route` / `unlabelled_legacy`, banner, `arm_row_conflict`, `arm_of`); `run_generation_e2e.py` (`vlm_arm` param, `vlm-arm.json`, summary arm + `arm_conflicts`, mixed-arm refusal `run_mixed_arms`, counter reads the window); `unblind_e2e_results.py` (partition by `hidden_arm_identity.vlm_arm`, per-arm sections, no top-level `metrics` when labelled, Haiku banner + exploratory notice); `generate_label_page.py` validates the label; `scripts/r3_e2e/register_arm_jobs.py` writes the manifest. Focused regression runs (1026 + 1581 tests) pass.
+10. Naming note: the non-Haiku label is `default_route` (not `qwen_local`): a profile may use Gemini or Claude planner routes, so "Qwen" would mislabel it; Qwen 2B evidence is `default_route` or `unlabelled_legacy` only.
+11. `candidate_check` must be `structured_only` under the arm (no local VLM check call remains in the merged step); this is a PM-visible consequence of "arm replaces only the merged call": the M3c/enhancer VLM checks are off in the arm profile rather than silently local.
+
+12. Tests written (all pass, doubles only, `no_network`): `tests/unit/test_claude_arm_{ledger,labels,service,config,manifest,route,report}.py`. Defect found by them and fixed: manifest modes were `generation`, the merged step says `generate` (no generation job would have been admitted); the example manifest and the overlay digest were regenerated. Also fixed: `bind_merged_plan` trigger type widened (mypy), config-effect allowlist (role row + `vlm_arm` reviewed-unreachable row), three driver test namespaces got the settings fields the arm label reads.
+13. Checks run once on the changed files: ruff format/check, flake8, mypy (win32 and linux, 370 files) all clean. Focused regression: 2002 (claude/merged_vlm/json_depth/requirement_runtime) + 7368 (e2e, config, attribution) + 1127 (profiles, boundary) + 254 passes after fixes. Mutants: running on a scratch copy `.tmp/haiku-arm/mut` (results in `.tmp/haiku-arm/mutants.txt`).
+14. Docs done: `docs/note/R3-haiku-primary-arm.md` + index row, `implementation-notes.md` entry, CLAUDE.md = AGENTS.md (one new bullet after the VLM bullet, 26,265 chars, budget 27,000; the "Documentation release" header is left for the PM).
+15. Deviation from Step 0 to report: no `merged_vlm.route` key. The role switch `claude.escalation.roles.merged_vlm_primary` is the route key (every committed profile has it `false` + a null window; blast radius 7 files instead of 33). The PM text "route: local_first" maps to "role off".
+
+NEXT (resume point if context is lost): (a) add the role-to-provider table to the unblinder arm section (`hidden_arm_identity.vlm_roles`, validated in `vlm_arm.py`, identical within an arm, printed as a table; label page validates it) with tests; (b) read `.tmp/haiku-arm/mutants.txt`, fix survivors; (c) re-run the new tests + `test_e2e_label_tooling.py` + ruff/mypy on the delta; (d) write `## Report` (audit table, Gemini map, `not_run`, labels); (e) remove `.tmp/e*.py`, `.tmp/mutate.py`, `.tmp/digest.py`, `.tmp/mk_manifest.py`, `.tmp/runtests.sh`, `.tmp/haiku-arm/`. Runner: `bash .tmp/runtests.sh -q -n 2 <tests>` (test-slot limiter).
+
+## Report
+
+Implementation complete with doubles only. No paid call, key read, GPU, network, download or full suite; Haiku plan quality, cost and latency are `not_run`. The PM commits (no git write by me). Model: Sonnet 5.5 (`claude-sonnet-5-5`); effort not stated by the brief.
+
+### Work completed
+
+- The merged VLM call can run on Haiku 5.5 as the primary route: role `merged_vlm_primary`, label `primary_vlm_route`. No local call, no window routing, no fallback; any failure ends the job with its closed `claude_*` code (new: `claude_arm_window_exhausted`, `claude_job_not_registered`).
+- The 40 calls are a ledger window keyed on `authorizing_decision` `"412"` (registry `AUTHORIZED_ARM_CEILINGS = {"412": 40}`, `safety-bound`), checked in the same `BEGIN IMMEDIATE` as the reservation; a repair counts, SDK retries do not (they weigh the day and job caps, decision 321(2)); a new `arm_id` or a changed ceiling grants nothing.
+- Jobs are pre-registered: digest-pinned manifest under `configs/` (`claude_arm_manifest.py`, writer `scripts/r3_e2e/register_arm_jobs.py`); a job outside it is refused before the ledger is touched.
+- Evidence: `vlm_arm.py` labels (`haiku_primary`, `default_route`, `unlabelled_legacy`); `run_generation_e2e.py` writes `vlm-arm.json`, stamps rows, refuses mixed arms, fails the run on a planner-attribution conflict, reads the window in the Claude counter; `generate_label_page.py` validates label and role table; `unblind_e2e_results.py` reports each arm on its own (no pooled `metrics`), the Haiku banner, the exploratory notice and the role-to-provider table.
+- Files: 51 changed or new paths in `git status` (this task file, 7 new test files, the new source modules, the overlay and example manifest, the note and index row). 272 new tests in `tests/unit/test_claude_arm_*.py`.
+- Existing tests touched (arm fields only): `merged_vlm_escalation_doubles.py` (route double `primary`/`admits`), `test_claude_count_route.py` (label oracle), `test_claude_escalation.py` (leaf inventory), `test_r3_e2e_{generation,edit}_driver.py` (settings namespaces), `tests/support/config_effect_allowlist.py` (role row, `vlm_arm` reviewed-unreachable), `tests/fixtures/r3_depth_inventory.json` (manifest parser row).
+
+### Research evidence
+
+| Question | Source | Read | Finding | Class |
+|---|---|---|---|---|
+| What does "not counting retries" mean in code? | decision 412 text; `claude.sdk_max_retries`, decision 321(2); `claude_call_ledger.py` `_WEIGHT` | raw | SDK transport retries are invisible attempts that weigh the day and job caps; a strict repair is a distinct request and call id. PM reading: a repair counts toward 40 (pending user review). | source-verified + PM decision |
+| Can two processes both take the last slot? | `claude_call_ledger.py` `_transaction` (`BEGIN IMMEDIATE`), `reserve_escalation`; SQLite locking | raw | The count and the insert share one write transaction; `test_concurrent_admission_at_the_last_slot_admits_exactly_one` (6 threads, 6 ledger objects) | source-verified + experiment (CPU) |
+| Does a schema addition need a version change? | `claude_escalation_resumed`, `claude_escalation_spend.attempts` precedent; `_budget_hash` | raw | Additive `CREATE TABLE IF NOT EXISTS` (`claude_arm_windows`, `claude_arm_calls`); `_check_rows` ties primary rows to arm rows | source-verified |
+| Label/role pairing | `escalation_label_admitted` (CR6) | raw | One closed table; Hypothesis oracle over all role/trigger strings | source-verified + experiment |
+| `bool` as an int in profile values | pydantic `StrictInt` in the installed version | tests | `True`, `1.0`, `"40"` refused (config refusal rows) | experiment |
+| M4 route reuse | `claude_merged_escalation.py`, `docs/note/R3-merged-vlm-escalation.md` | raw | Subclass with `_ROLE`/`_PREFIX`/`primary` class attributes; M4 behaviour unchanged (the M4 test files pass; only the shared route double and the label oracle gained the arm) | source-verified |
+
+No external function, class or API shape is new; no web source was needed.
+
+### Configuration audit
+
+All rows have a validated path, an example/profile, an override test and a refusal test (`test_claude_arm_config.py` unless named).
+
+| Operational value or behavior | Validated configuration path | Validation | Example / profile | Override + refusal test | Literal class |
+|---|---|---|---|---|---|
+| Arm switch (route key) | `claude.escalation.roles.merged_vlm_primary.enabled` | strict bool, required; on exactly when the window block is declared; needs escalation enabled, `merged_vlm.mode on`, `policy.allow_cloud`, no fallback/planner roles, no Claude/Gemini planner, `candidate_check: structured_only` | `false` in the 7 profiles with a claude block; `true` only in `overlays/claude-haiku-primary-arm.example.yaml` | `test_the_overlay_applies_to_each_committed_profile`; `test_every_tracked_profile_but_the_labelled_overlay_keeps_the_arm_off`, `test_no_tracked_non_example_profile_enables_the_arm`, `test_a_profile_without_the_arm_keys_is_refused`, role/cloud/mode/planner refusals | configurable |
+| Authorizing decision | `primary_vlm_arm.authorizing_decision` | string in the registry, `[0-9]{1,6}` | `'412'` | `ARM_VALUE_ROWS` (411, 413, empty, `0412`, `decision-412`, Arabic digits, int, null) | configurable (value); registry `safety-bound` |
+| Window ceiling | `primary_vlm_arm.max_window_calls` | `StrictInt`, `1 <= n <= registry ceiling` of the decision | 40 | 7 override; 0, -1, 41, 1000, `True`, 1.5, `"40"`, null refused; `test_the_window_may_be_smaller_than_the_decision_but_never_larger` | configurable; `{"412": 40}` safety-bound |
+| Window id | `primary_vlm_arm.arm_id` | `[a-z0-9_-]{3,64}`; ledger: UNIQUE, one window per decision | `haiku-8gb-20261017` | override `haiku-other-arm`; refused: empty, short, upper case, space, `../`, NUL, 65 chars, int, null; `test_changing_the_arm_id_alone_grants_no_calls`, ledger identity tests | configurable |
+| Arm repair | `primary_vlm_arm.repair_attempts` | `StrictInt` in {0, 1} (capability) ; job cap holds call + repair x attempts | 1 | override 0; 2, -1, 1.0, `True`, `"1"`, null refused; `test_the_job_cap_must_hold_the_call_its_repair_and_their_sdk_attempts` | configurable; 0/1 protocol-bound |
+| Job manifest path | `primary_vlm_arm.job_manifest_path` | relative child of `configs/`, no `..`, no drive | `./configs/evaluation/haiku-arm-jobs.example.json` | override; refused: absolute, `..`, drive, `runs/`, bare name; missing file `ProjectPathError` | configurable |
+| Job manifest digest | `primary_vlm_arm.job_manifest_sha256` | 64 lowercase hex; file bytes must match | digest of the example manifest | override `0`x64; refused bad hex/length; `test_a_tampered_manifest_refuses_composition`, `test_claude_arm_manifest.py` (45) | configurable; schema name `artifact-bound` |
+| Local attempts / timeout | `merged_vlm.local_attempts`, `local_timeout_seconds` | both null exactly under the arm; both set otherwise | `null` in the overlay, unchanged elsewhere | `test_the_arm_refuses_local_attempt_settings`, `test_a_profile_without_the_arm_refuses_null_local_attempt_settings` | configurable |
+| Candidate check | `merged_vlm.candidate_check` | `structured_only` under the arm | overlay | `test_the_arm_refuses_a_candidate_check_that_would_call_the_local_vlm` | configurable |
+| Cloud permission | `policy.allow_cloud` | required true under the arm; request `allow_cloud` also checked per step | overlay | `test_the_arm_needs_the_cloud_policy`, service `claude_setup_refused` test | configurable |
+| SDK retries | `claude.sdk_max_retries` (existing) | not counted in the window, weigh day/job caps | 0 | `test_sdk_attempts_are_not_calls_of_the_window_but_weigh_the_day_cap`; existing negative refusal | configurable |
+| Day / key / job / API-error / USD caps | `claude.escalation.budget.*` (existing) | unchanged; arm meets them | 15 / 25 / 3 / 20 / USD guard | `test_a_refused_day_cap_leaves_the_window_unchanged`, `test_the_job_cap_still_binds_inside_the_window`; existing cap tests | configurable |
+| Deadlines | `merged_vlm.escalation_timeout_seconds` (existing); stage = escalation + cleanup | unchanged | 8 GB overlay values | `test_the_stage_budget_has_no_local_share_under_the_arm`, `test_a_hanging_claude_call_ends_inside_the_stage...` | configurable |
+| Ledger path, model, prices | `claude.ledger.path`, `model_id`, `approved_model_ids`, `usd.prices_usd_per_mtok` (existing) | unchanged | overlay | existing refusals; no new value | configurable |
+| Role / trigger / failure-code names, mode names | `claude_settings.py`, `merged_vlm_service.py`, `claude_arm_manifest.py` | closed vocabularies | n/a | `test_the_names_of_the_new_role_and_label_are_the_documented_ones`, `test_the_modes_are_the_merged_step_modes` | protocol-bound |
+| Ledger table names, manifest schema `r3-haiku-arm-manifest-v1`, manifest size bound (1 MiB), role-table cell shape | `claude_call_ledger.py`, `claude_arm_manifest.py`, `vlm_arm.py` | parser/artifact bounds | n/a | oversize and malformed tests | artifact-bound / protocol-bound |
+| Arm labels `haiku_primary`, `default_route`, `unlabelled_legacy`; banner text | `vlm_arm.py` | closed vocabulary | n/a | `test_the_arm_vocabulary_is_closed...`, unknown label refusals in page and unblinder | protocol-bound |
+| Test-only literals | `tests/unit/test_claude_arm_*.py` | n/a | n/a | n/a | test-only |
+
+Defects: none retained. Retained-literal check on the changed path: no model, path, deadline, count or provider literal added to runtime logic besides the registry.
+
+### Pre-mortem map (Gemini catalogue `.tmp/agy-work/haiku-arm-pm/REVIEW.md`)
+
+Invariant stated first (see Steps). Every class is a tracked test:
+
+| Item | Tests |
+|---|---|
+| 1.1 committed profile enables arm | `test_every_tracked_profile_but_the_labelled_overlay_keeps_the_arm_off`, `test_no_tracked_non_example_profile_enables_the_arm` |
+| 1.2 no `allow_cloud` | `test_a_request_without_cloud_permission_is_refused_and_never_run_locally`, `test_the_arm_needs_the_cloud_policy` |
+| 1.3 both roles | `test_the_arm_refuses_a_local_fallback_role_beside_it`, `test_a_claude_failure_ends_the_job_and_never_falls_back...` |
+| 1.4 new `arm_id` / reset | `test_changing_the_arm_id_alone_grants_no_calls`, ledger identity tests, `test_a_renamed_window_is_refused_and_never_sent` (a deleted ledger file is a project-path/ownership matter, not testable in code) |
+| 1.5 clock | `test_a_clock_that_jumps_changes_nothing_about_the_window` |
+| 1.6 race | `test_concurrent_admission_at_the_last_slot_admits_exactly_one`, `test_concurrent_first_use_opens_one_window`, Hypothesis `test_admissions_never_exceed_the_ceiling...` |
+| 1.7 SDK retry weight | `test_sdk_attempts_are_not_calls_of_the_window_but_weigh_the_day_cap` |
+| 2.1 pooling | `test_two_arms_are_evaluated_apart_and_never_pooled`, `test_a_row_of_another_arm_never_joins_a_summary` |
+| 2.2 unlabelled | `test_labelled_and_legacy_cases_stay_in_separate_sections`, `test_a_case_without_a_label_is_partitioned_as_legacy` |
+| 2.3 label forging | Hypothesis `test_property_a_label_is_admitted_exactly_by_the_closed_pairing_table`, `test_a_haiku_job_authored_by_the_local_planner_is_a_conflict_and_fails_the_run`, `test_the_arm_label_settles_only_the_primary_role` |
+| 3.1 ceiling | `test_forty_calls_are_admitted_and_the_forty_first_leaves_no_row`, `test_the_window_ends_the_arm_and_the_refused_call_is_never_sent`, service window test |
+| 3.2 budget refusal | `test_a_refused_day_cap_leaves_the_window_unchanged`, service budget parameter |
+| 3.3 timeout / api error | `test_a_failed_call_still_counts...`, `test_every_settled_state_but_cancelled_stays_charged_to_the_window`, hang and deadline service tests |
+| 3.4 never local | parametrised failure modes + Hypothesis `test_no_number_of_failed_jobs_ever_reaches_the_local_vlm` |
+| 4.1 required keys | `test_a_profile_without_the_arm_keys_is_refused` |
+| 4.2 null local keys | the two `local_attempt` refusal tests |
+| 4.3 primitives | `ARM_VALUE_ROWS` (bool, string, float, negative, NUL, traversal) |
+| 5.1 sample honesty | Haiku exploratory notice + "no R-261 qualification is asserted" in the report test |
+| 5.2 denominator | `test_a_failed_arm_job_stays_in_the_denominator` |
+| PM: role-to-provider table | `test_the_haiku_section_prints_the_role_to_provider_table` and role-table refusal tests |
+
+Disagreements with Gemini (PM answer kept): decision id `"412"`, not `"decision-412"`; no `max_window_calls <= 1000` source cap (decision 315); no `AssertionError` in `_local` (the branch returns before it; `_local` raises `ValueError` on null keys); one window per decision (second `arm_id` refused, not summed); no `merged_vlm.route` key (below); no `T1_PASS` token exists in the code, so the Haiku section states "no R-261 qualification is asserted" instead; the evidence tampering check is `arm_row_conflict` (planner attribution must be `claude_haiku` or `none`) rather than a new `EvidenceTamperingError`.
+
+### Adjustments and consequences for the PM to read
+
+1. **No `merged_vlm.route` key.** Step 0 listed one; the role switch is the route key (7 profile files changed instead of 33). "Every committed profile is `route: local_first`" means `merged_vlm_primary.enabled: false` plus a null window block.
+2. **`candidate_check` must be `structured_only` under the arm**, so the M3c and enhancer VLM checks make no local call in the arm profile. This is a behaviour difference of the arm profile, not a silent default.
+3. **Non-Haiku label is `default_route`**, not `qwen_local` (a profile may use Gemini or Claude planner routes). Qwen 2B evidence is `default_route` or `unlabelled_legacy` only. HTTP-mode runs do not hold the server profile and are `unlabelled_legacy`.
+4. **A renamed window under the same decision** surfaces as `claude_ledger_refused` with `sent` true (conservative; nothing reaches the client). It is not a distinct code.
+5. **The example manifest is a placeholder** (one job). The PM must run `register_arm_jobs.py` on the real plans, then put its path and digest in the local profile.
+6. **Defect found and fixed by the new tests:** manifest mode `generation` vs the step's `generate`.
+
+### Checks (each run once on the final bytes unless stated)
+
+- Focused tests via `test_slot.py`, `-n 2`: new arm tests 272 passed; claude/merged_vlm/json_depth/requirement_runtime 2002 passed; e2e + label tooling + config + attribution 7368 passed (8 failures fixed, then 254 re-run passed); profiles/boundary/encoding 1127 passed (35 skipped); final delta run (arm tests + label tooling + config key effect + json depth) 538 passed.
+- `ruff format --check`: `35 files already formatted`. `ruff check`: `All checks passed!`. `flake8`: clean. `mypy --platform win32` and `--platform linux`: `Success: no issues found in 370 source files` (both). `eol_check`: clean.
+- Mutants on a scratch copy (9, all KILLED by the focused arm tests): M1 ceiling `>=`→`>`; M2 cancelled rows counted; M3 window identity unchecked; M4 `route.primary` branch off; M5 manifest check off; M6 primary role accepts a fallback label; M7 profile ceiling above the decision; M8 mixed arms joined; M9 differing role tables accepted.
+
+### `not_run`
+
+Full suite and Ubuntu CI (the push CI is canonical); Windows+Ubuntu dispatch; any live Claude call, key read, GPU, network; the real PM-registered manifest; a multi-process (not thread) race; Haiku plan quality, latency and USD cost; Hypothesis `explore` profile (default `ci` profile only).
+
+### For the PM (PM-owned files, not edited by me)
+
+- `tasks/DECISIONS_INDEX.md`: row 412 exists; add "PM reading pending user review: a strict repair counts toward the 40; SDK transport retries do not (code: `claude_arm_windows`, registry `AUTHORIZED_ARM_CEILINGS`)". A second window needs a new decision id and a registry edit.
+- `tasks/STATUS.md`: R3-HAIKU-ARM implemented and self-checked with doubles; paid runs wait for the user's per-run go (decision 365); the 40 calls take at least three days under the day caps.
+- `CLAUDE.md` = `AGENTS.md` carry the new decision-412 bullet (26,265 chars of 27,000); the "Documentation release" header was not bumped.
+
+### Handoff
+
+- **Current status:** implemented and self-checked with doubles; uncommitted in worktree `r3-haiku-arm` (branch `r3-haiku-arm-20261017`); the PM commits.
+- **What was already done:** settings, ledger window, controller/client, manifest, primary route, service branch, config validation, runtime wiring, arm labels, driver/unblinder/label page/registration script, 7 profile edits + overlay + example manifest, 272 new tests, docs (note, index row, implementation-notes, CLAUDE.md = AGENTS.md), lint/type/mutant checks above.
+- **What the next agent must do:** review the delta (Gemini first for high risk, decision 377); the PM registers the real jobs (`register_arm_jobs.py`), builds an untracked local profile from `dev.yaml` + `merged-concepts.example.yaml` + the arm overlay, and asks the user for the per-run go before any paid run; run the Ubuntu CI.
+- **What must not be repeated:** a live Haiku call, key read, GPU or full-suite run from this worktree; relabelling Haiku results as Qwen 2B evidence; a second window under decision 412 without a new decision.

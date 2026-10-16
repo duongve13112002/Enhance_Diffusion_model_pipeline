@@ -3561,3 +3561,14 @@ Behaviour, format, protocol and keys: [docs/retrieval.md](docs/retrieval.md#nume
 - **Identity unbound (F4).** An `ok` reply without a complete identity is the client code `identity_unbound`; generation treats it as `ledger_untrusted`, the edit gate blocks `planner_incomplete`. Stricter than a plain failure on purpose (pre-mortem 3.3); reversible by deleting the two reads of `concepts_unbound`.
 - **Deadlines.** The caller's retrieval seconds run before the merged call, outside its timeout, so `validate_merged_vlm` adds them to both planning deadlines. Overlay values (8 GB 150.0 s; H200 proposal 20.0 s caller / 19.0 s service, see the budget table of the task) are unmeasured proposals. A deadline shorter than a cold model load aborts the load, so the pool would never warm (open point 5 of the note).
 - **Not run.** Live model, GPU, network, H200 and Linux runs; the full suite (CI is canonical). `AGENTS.md` and `CLAUDE.md` are unchanged.
+
+## R3-HAIKU-ARM (2026-10-17)
+
+Decision 412: Haiku 5.5 may answer the merged VLM call in the 8 GB window, at most 40 calls, retries excluded. Contract, ledger window, manifest and report rules: [note](docs/note/R3-haiku-primary-arm.md); steps, pre-mortem map and audit: [task file](tasks/R3_HAIKU_ARM_TASK.md).
+
+- **PM reading, pending user review.** "Not counting retries" means SDK transport retries only; a strict repair is a call and counts toward the 40. Rejected: excluding the repair (it is a billed, distinct request). Reversible: the user can widen the window only through a new decision id; the code never reads the reading from a profile.
+- **Window keyed on the decision, not on `arm_id`.** Rejected: summing per `arm_id` (a renamed profile would open a fresh 40), a time window (clock steps, rolling-day edge). The ceiling is the single `safety-bound` literal `AUTHORIZED_ARM_CEILINGS = {"412": 40}`; the profile value is a validated number no larger than it.
+- **Role switch is the route key.** `merged_vlm_primary` on means null local attempt settings (a value there would be ignored, a gate failure under decision 315) and `candidate_check: structured_only`. Rejected: a new `merged_vlm.route` key (blast radius over 26 profiles). Consequence: the arm profile makes no local VLM check call at all.
+- **Labels.** `default_route`, not `qwen_local`, is the non-Haiku arm: a profile may use Gemini or Claude planner routes, so "Qwen" would mislabel it. Missing label is `unlabelled_legacy`, never inferred.
+- **Defect caught by the new tests.** The manifest first named generation jobs `generation`; the merged step says `generate`, so no generation job would have been admitted. The manifest modes are the step's `MergedMode` values and a test registers a job through the step's own digest.
+- **Not run.** Live Claude call, key read, GPU, network, the full suite and the Ubuntu CI. Haiku plan quality and cost are unmeasured.

@@ -100,6 +100,12 @@ from image_correction.method_comparison import method_labels
 from image_correction.outbound_tls import OutboundTlsError
 from image_correction.paths import ProjectPathError, ProjectPaths
 from image_correction.planner_attribution import summarize_attributions
+from image_correction.vlm_arm import (
+    ARM_UNLABELLED,
+    VlmArm,
+    arm_row_conflict,
+    vlm_arm_from_settings,
+)
 
 # /2 adds each case's output geometry (``generation-jobs/2``); a /1 plan is refused by name.
 PLAN_SCHEMA: Final = "r3-e2e-generation-plan/2"
@@ -1319,8 +1325,14 @@ async def run_plan(
     clock: Clock = time.monotonic,
     sleep: Sleep = asyncio.sleep,
     now: Now = lambda: datetime.now(UTC),
+    vlm_arm: VlmArm | None = None,
 ) -> tuple[int, dict[str, Any]]:
-    """Run every case in order and write the evidence; return ``(exit_code, summary)``."""
+    """Run every case in order and write the evidence; return ``(exit_code, summary)``.
+
+    ``vlm_arm`` (decision 412) labels the whole run: one run is one arm, written beside the
+    environment before the first case, and a summary never mixes arms. A run without it (an HTTP
+    run, whose profile this process does not hold) is ``unlabelled_legacy``, never an arm.
+    """
 
     if _RUN_ID.fullmatch(run_id) is None:
         raise E2EError("run_id_invalid")
@@ -1345,6 +1357,8 @@ async def run_plan(
     started_at = now()
     run_started = clock()
     _write_json(run_dir / "environment.json", {**environment, "started_at": _iso(started_at)})
+    if vlm_arm is not None:
+        _write_json(run_dir / "vlm-arm.json", vlm_arm.as_record())
     _write_json(
         run_dir / "plan.json",
         {"plan_sha256": plan_sha256, "plan": _plan_document(plan)},
@@ -1380,6 +1394,7 @@ async def run_plan(
             rows=rows,
             claude_before=claude_before,
             claude_after={"status": "not_read_after_error"},
+            vlm_arm=vlm_arm,
         )
         partial["abort_code"] = "unexpected_error"
         partial["incomplete"] = {"error_class": type(error).__name__}
@@ -1395,10 +1410,17 @@ async def run_plan(
         rows=rows,
         claude_before=claude_before,
         claude_after=await _claude_snapshot(claude),
+        vlm_arm=vlm_arm,
     )
     _write_json(run_dir / "run-summary.json", summary)
     summary["run_directory"] = run_dir.relative_to(paths.root).as_posix()
-    exit_code = 0 if summary["cases_completed"] == len(rows) and totals.abort_code is None else 1
+    exit_code = (
+        0
+        if summary["cases_completed"] == len(rows)
+        and totals.abort_code is None
+        and summary["arm_conflicts"] == 0
+        else 1
+    )
     return exit_code, summary
 
 
@@ -1489,9 +1511,26 @@ def _summary(
     rows: list[dict[str, Any]],
     claude_before: dict[str, Any],
     claude_after: dict[str, Any],
+    vlm_arm: VlmArm | None = None,
 ) -> dict[str, Any]:
+    label = ARM_UNLABELLED if vlm_arm is None else vlm_arm.arm
+    stamped: list[dict[str, Any]] = []
+    conflicts = 0
+    for row in rows:
+        if row.get("vlm_arm", label) != label:
+            # One run is one arm: a row of another arm never joins this summary.
+            raise E2EError("run_mixed_arms")
+        conflict = None if vlm_arm is None else arm_row_conflict(vlm_arm, row)
+        conflicts += conflict is not None
+        stamped.append(
+            {**row, "vlm_arm": label, **({"vlm_arm_conflict": conflict} if conflict else {})}
+        )
+    rows = stamped
     return {
         "run_id": run_id,
+        "vlm_arm": {"arm": ARM_UNLABELLED} if vlm_arm is None else vlm_arm.as_record(),
+        # A failed job stays in its arm's denominator: cases_total counts every row.
+        "arm_conflicts": conflicts,
         "registered_set": plan.registered_set,
         "started_at": started,
         "finished_at": finished,
@@ -1617,11 +1656,16 @@ def environment_document(
 
 
 class ClaudeLedgerCounter:
-    """``CallCounter`` over the project's Claude call ledger (read-only queries)."""
+    """``CallCounter`` over the project's Claude call ledger (read-only queries).
 
-    def __init__(self, ledger: Any, budget: Any = None) -> None:
+    With ``arm_decision`` (decision 412) the snapshot also reads that window's ceiling and the
+    calls it counts, so a run's evidence shows how much of the 40 it spent.
+    """
+
+    def __init__(self, ledger: Any, budget: Any = None, arm_decision: str | None = None) -> None:
         self._ledger = ledger
         self._budget = budget
+        self._arm_decision = arm_decision
 
     def usd(self) -> Mapping[str, Any]:
         if self._budget is None:
@@ -1633,6 +1677,11 @@ class ClaudeLedgerCounter:
         merged.update(
             {f"escalation_{key}": value for key, value in self._ledger.escalation_counts().items()}
         )
+        if self._arm_decision is not None:
+            window = self._ledger.arm_window_status(self._arm_decision)
+            merged["arm_window_used"] = 0 if window is None else window.used
+            if window is not None:
+                merged["arm_window_ceiling"] = window.ceiling
         return merged
 
     def job(self, job_id: str) -> Mapping[str, int]:
@@ -1779,6 +1828,7 @@ def _claude_counter(resolved: ResolvedRuntimeSettings) -> CallCounter | None:
     return ClaudeLedgerCounter(
         ClaudeCallLedger(resolved.project_paths, claude_settings.ledger),
         claude_settings.escalation.budget,
+        claude_settings.escalation.primary_vlm_arm.authorizing_decision,
     )
 
 
@@ -1834,6 +1884,7 @@ async def _run_edit_live(
             run_id=run_id,
             environment=environment,
             plan_sha256=plan_sha256,
+            vlm_arm=vlm_arm_from_settings(resolved.settings),
         )
     finally:
         await service.aclose()
@@ -1944,6 +1995,7 @@ async def run_live(
                 run_id=run_id,
                 environment=environment,
                 plan_sha256=plan_sha256,
+                vlm_arm=vlm_arm_from_settings(resolved.settings),
             )
         finally:
             await service.aclose()

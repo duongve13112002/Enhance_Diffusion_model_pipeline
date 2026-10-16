@@ -49,6 +49,11 @@ claude:
         enabled: false
       merged_vlm:
         enabled: true
+      # Decision 412: the primary Haiku VLM arm of the merged step (no local call first);
+      # on exactly when primary_vlm_arm below is declared. Off here; see
+      # configs/overlays/claude-haiku-primary-arm.example.yaml.
+      merged_vlm_primary:
+        enabled: false
       # Refused at load until a provider-neutral audit receipt exists (R-093, 202j).
       audit:
         enabled: false
@@ -96,5 +101,13 @@ claude:
               cache_read: 0.05
               output: 2.5
             us_inference_multiplier: 1.1
+    # Decision 412: the arm window, all null while the role is off.
+    primary_vlm_arm:
+      authorizing_decision: null
+      arm_id: null
+      max_window_calls: null
+      repair_attempts: null
+      job_manifest_path: null
+      job_manifest_sha256: null
     # Decision 242: one JSON record per local/Claude verification disagreement, for review.
     disagreement_directory: ./runs/claude-provider/escalation-disagreements

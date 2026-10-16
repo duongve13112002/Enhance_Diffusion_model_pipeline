@@ -23,6 +23,8 @@ from typing import TYPE_CHECKING, Any
 
 from PIL import Image, ImageOps
 
+from image_correction.vlm_arm import arm_of, arm_roles_of
+
 if TYPE_CHECKING or __package__:
     from .display_binding import binding_destination, new_binding_id, persist_binding
     from .tool_config import reserved_component
@@ -1552,8 +1554,23 @@ def generate_label_page(
                 or not ref["attribution"].strip()
             ):
                 raise ValueError(f"Case {cid}: approved license and attribution required.")
-        if not isinstance(case.get("hidden_arm_identity", {}), dict):
+        identity = case.get("hidden_arm_identity", {})
+        if not isinstance(identity, dict):
             raise ValueError(f"Case {cid}: hidden_arm_identity must be an object.")
+        try:
+            # Decision 412: a case names its VLM arm from the closed vocabulary, or none.
+            arm_of(identity)
+        except ValueError:
+            raise ValueError(
+                f"Case {cid}: hidden_arm_identity.vlm_arm is not a known arm."
+            ) from None
+        try:
+            # The role-to-provider table the unblinder prints beside the arm's metrics.
+            arm_roles_of(identity)
+        except ValueError:
+            raise ValueError(
+                f"Case {cid}: hidden_arm_identity.vlm_roles is not a role table."
+            ) from None
 
     rng = random.Random(seed)
     cases = sorted(manifest_data, key=lambda case: case["case_id"])

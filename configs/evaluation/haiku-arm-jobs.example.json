@@ -1,0 +1,10 @@
+{
+  "authorizing_decision": "412",
+  "jobs": [
+    {
+      "mode": "generate",
+      "original_sha256": "9fa5c20e13f109139feb4aa9f3748ded4f5bf4ec63874a37e14833e21256e85b"
+    }
+  ],
+  "schema": "r3-haiku-arm-manifest-v1"
+}

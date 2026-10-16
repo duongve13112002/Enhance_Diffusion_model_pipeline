@@ -29,11 +29,13 @@ from image_correction.auto_reference_client import (
 from image_correction.auto_reference_negation_judge import qwen_negation_judge
 from image_correction.auto_reference_stage import AutoReferenceStage
 from image_correction.auto_reference_synthesis import qwen_placement_transport
+from image_correction.claude_arm_manifest import load_arm_job_manifest
 from image_correction.claude_audit import ClaudeAuditService
 from image_correction.claude_call_ledger import ClaudeCallLedger
-from image_correction.claude_client import ClaudeClientFactory
+from image_correction.claude_client import ClaudeClientFactory, ClaudeStageClient
 from image_correction.claude_escalation import ClaudeEscalationController
 from image_correction.claude_merged_escalation import ClaudeMergedEscalation
+from image_correction.claude_merged_primary import ClaudeMergedPrimary
 from image_correction.claude_requirement_provider import (
     ClaudePlannerEscalation,
     ClaudeRequirementPlannerProvider,
@@ -64,6 +66,7 @@ from image_correction.merged_vlm_contract import MergedVlmLimits
 from image_correction.merged_vlm_edit import MergedEditPlanner
 from image_correction.merged_vlm_service import (
     MergedConceptSource,
+    MergedEscalationRoute,
     MergedPlanningLimits,
     MergedTarget,
     MergedVlmService,
@@ -413,18 +416,8 @@ def requirement_audit_runtime_from_settings(
             planning=MergedPlanningLimits.from_settings(planner_settings),
             # Decision 236 for the merged role; the profile validator requires the key, the cloud
             # policy and mode "on", and refuses the planner roles beside it.
-            escalation=(
-                ClaudeMergedEscalation(
-                    ClaudeEscalationController(
-                        claude_client, claude_ledger, allow_cloud=settings.policy.allow_cloud
-                    )
-                )
-                if claude_settings is not None
-                and claude_settings.enabled
-                and claude_settings.escalation.allows("merged_vlm")
-                and claude_client is not None
-                and claude_ledger is not None
-                else None
+            escalation=_merged_claude_route(
+                resolved, claude_client=claude_client, claude_ledger=claude_ledger
             ),
         )
         merged_step = MergedEditPlanner(
@@ -736,6 +729,35 @@ def placement_limits_from_settings(
         max_schema_repairs=settings.max_schema_repairs,
         request_timeout_seconds=settings.request_timeout_seconds,
     )
+
+
+def _merged_claude_route(
+    resolved: ResolvedRuntimeSettings,
+    *,
+    claude_client: ClaudeStageClient | None,
+    claude_ledger: ClaudeCallLedger | None,
+) -> MergedEscalationRoute | None:
+    """The Claude route of the merged step the profile selects, or ``None`` (local only).
+
+    Decision 236's fallback route and decision 412's primary Haiku arm are exclusive roles (the
+    profile validator refuses both). The arm loads and checks its pinned job manifest here, so a
+    wrong or missing manifest fails the composition before any job runs.
+    """
+
+    settings = resolved.settings
+    claude = settings.claude
+    if claude is None or not claude.enabled or claude_client is None or claude_ledger is None:
+        return None
+    primary = claude.escalation.allows("merged_vlm_primary")
+    if not primary and not claude.escalation.allows("merged_vlm"):
+        return None
+    controller = ClaudeEscalationController(
+        claude_client, claude_ledger, allow_cloud=settings.policy.allow_cloud
+    )
+    if primary:
+        manifest = load_arm_job_manifest(resolved.project_paths, claude.escalation.primary_vlm_arm)
+        return ClaudeMergedPrimary(controller, manifest)
+    return ClaudeMergedEscalation(controller)
 
 
 def _qwen_descriptor(resolved: ResolvedRuntimeSettings) -> PlannerProviderDescriptor:
