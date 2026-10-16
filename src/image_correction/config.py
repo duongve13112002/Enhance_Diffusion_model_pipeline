@@ -8283,7 +8283,9 @@ class GenerationCorrectionSettings(FrozenConfigModel):
     ``after_generation`` runs one correction job on the selected candidate after selection,
     reusing the generation job's ledger and frozen bundle (no second plan, no second
     retrieval). ``correct_when`` ``not_passed`` corrects only a candidate whose verdict is
-    not a pass; ``always`` corrects every selected candidate. The generation-only result is
+    not a pass, except when the verdict is ``completed_unverified`` and every limit on it is
+    one a correction cannot lift (record reason ``correction_skipped_capped``, decision 410);
+    ``always`` corrects every selected candidate. The generation-only result is
     always kept beside the correction result. ``timeout_seconds`` bounds the whole stage
     (it starts after selection and is independent of the generation stage deadlines).
     The policy fields feed the correction request; ``permissions`` states which widening

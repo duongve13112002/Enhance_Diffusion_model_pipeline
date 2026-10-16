@@ -48,7 +48,7 @@ Header size (protocol-bound): one list header value is at most `MAX_HEADER_VALUE
 
 Caps never yield `completed`. Any job cap (`CAP_*`, including `identity_unreferenced`) ends `completed_unverified` and the label is `unverified`; a correction pass cannot lift a cap. With `correction.mode: after_generation` the correction image replaces the generation candidate only when its own label ranks strictly higher (`passed` > `unverified` > `not_met`); on a tie the generation candidate stays and `tie_generation_wins` is recorded beside the deliverable (decision 384(3)).
 
-Open point (PM, undecided): with a capped job and `correct_when: not_passed` the correction still runs and costs time but cannot complete the job. Say so if the profile should skip the correction when the generation already carries a cap.
+Decision 410 (closes the former open point): with `correct_when: not_passed` the correction is skipped, record `{"status": "skipped", "reason": "correction_skipped_capped", "capped_by": [...]}`, when the verdict is `completed_unverified`, the job has at least one limit, and every cap and verdict reason is on the closed allowlists of `generation_correction_skip.py` (job caps that describe the batch, deadline, budget or frozen reference material; `count_route_*` absent reasons). A violated requirement, a soft reason (`needs_review`), an unknown reason or `claude_escalation_*` / identity-not-judged reasons run the correction. The label stays `unverified`; `correct_when: always` still corrects every candidate. `count_route_claude_budget_refused` is not on the list (no path into a verdict reason shown).
 
 ## Reference trim record (E12, R-225)
 

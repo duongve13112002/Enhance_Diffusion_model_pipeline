@@ -1767,6 +1767,7 @@ generation_pipeline:
   # retrieval). mode off runs generation alone (Q-3: run it alone first); after_generation also
   # needs provider_profile_id (the correction request's provider profile). correct_when
   # not_passed corrects only a candidate that did not pass; always corrects every selected one.
+  # not_passed also skips it when only unliftable caps remain (docs/note/R3-always-image.md).
   # timeout_seconds bounds the whole stage; the generation result is always kept beside it.
   correction:
     mode: "off"  # off | after_generation; quote off (YAML reads bare off as false)

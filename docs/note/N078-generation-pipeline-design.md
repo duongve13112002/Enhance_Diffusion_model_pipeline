@@ -164,7 +164,7 @@ Changes:
 
 ### 3.7 Generate-then-correct (R-008, R-165)
 
-- `correction.mode: off | after_generation` (profile), request override allowed; `correct_when: not_passed | always` (default `not_passed`, PM proposal pending user review). Q-3 "chạy thử alone trước ... sau khi thêm edititing nó có ok ko nha (có option chọn nha)": the generation-only output is always retained and returned beside the corrected one.
+- `correction.mode: off | after_generation` (profile), request override allowed; `correct_when: not_passed | always` (default `not_passed`, PM proposal pending user review). Q-3 "chạy thử alone trước ... sau khi thêm edititing nó có ok ko nha (có option chọn nha)": the generation-only output is always retained and returned beside the corrected one. Since decision 410, `not_passed` also skips a correction that only unliftable caps would leave pointless (`correction_skipped_capped`; `always` never skips): see [R3-always-image](R3-always-image.md).
 - The orchestrator submits an in-process correction job (`correction_jobs_api.py:293` `submit(envelope, source, actor_id)`) with the chosen candidate bytes, the prior trusted ledger (no second planner call) and a pre-frozen bundle: `auto_reference_stage.py` gains a path that accepts `parse_stored_bundle` output verified by `_verify_binding` against the stored generation request; it never calls `retrieve`. Expired bundle -> affected keywords `bundle_expired`, text-only, capped.
 
 ### 3.8 Orchestrator and API
