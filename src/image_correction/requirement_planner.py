@@ -1686,6 +1686,110 @@ def render_requirement_planner_prompt_for_envelopes(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class MergedPlanBinding:
+    """A merged reply's plan after the planner's own binding (R3-MERGED-VLM F5a).
+
+    ``ledger`` is None when the payload could not be bound at all. ``trusted`` is the consumers'
+    trust test (complete status, trusted coverage, no upgrade): only then may the ledger be used.
+    ``attempt`` is the evidence record of this reply, outcome included.
+    """
+
+    ledger: RequirementLedger | None
+    trusted: bool
+    attempt: PlannerAttemptEvidence
+
+
+def bind_merged_plan(
+    *,
+    original: PromptEnvelope,
+    enhanced: PromptEnvelope | None,
+    payload: RequirementPlannerPayload,
+    extraction_method: ExtractionMethod,
+    descriptor: PlannerProviderDescriptor,
+    attempt: PlannerAttemptKind,
+    response_sha256: str,
+    previous_attempts: tuple[PlannerAttemptEvidence, ...],
+    max_atomic_excerpt_units: int,
+    min_blocking_uncovered_run_units: int,
+    max_uncovered_unit_fraction: float,
+) -> MergedPlanBinding:
+    """Bind the plan of a merged reply through the planner's authority, nothing else.
+
+    The same calls as a planner reply: ``resolve_planner_payload`` finds the source spans and
+    the blocking issues, ``ledger_from_planner_payload`` mints the ledger and assesses coverage,
+    and ``_trusted`` decides. A schema-valid plan with a wrong segment, an excerpt that is not in
+    its segment or uncovered words is never trusted.
+    """
+
+    _bound, issues = resolve_planner_payload(
+        original, payload, max_atomic_excerpt_units=max_atomic_excerpt_units
+    )
+    outcome = (
+        PlannerAttemptOutcome.INCOMPLETE_COVERAGE
+        if any(item.blocking for item in issues)
+        else PlannerAttemptOutcome.SUCCEEDED
+    )
+    evidence = PlannerAttemptEvidence(
+        provider_id=descriptor.provider_id,
+        model_id=descriptor.model_id,
+        runtime_revision=descriptor.runtime_revision,
+        attempt=attempt,
+        outcome=outcome,
+        response_sha256=response_sha256,
+        unmatched_excerpt_count=sum(
+            item.code in {"excerpt_not_found", "segment_invalid"} for item in issues
+        ),
+        uncovered_word_segment_count=sum(item.code == "words_uncovered" for item in issues),
+    )
+    try:
+        ledger = ledger_from_planner_payload(
+            original=original,
+            enhanced=enhanced,
+            payload=payload,
+            extraction_method=extraction_method,
+            provider_id=descriptor.provider_id,
+            attempts=(*previous_attempts, evidence),
+            max_atomic_excerpt_units=max_atomic_excerpt_units,
+            min_blocking_uncovered_run_units=min_blocking_uncovered_run_units,
+            max_uncovered_unit_fraction=max_uncovered_unit_fraction,
+        )
+    except (ValueError, ValidationError):
+        return MergedPlanBinding(
+            ledger=None,
+            trusted=False,
+            attempt=evidence.model_copy(update={"outcome": PlannerAttemptOutcome.DOMAIN_FAILURE}),
+        )
+    trusted = _trusted(ledger) and outcome is PlannerAttemptOutcome.SUCCEEDED
+    return MergedPlanBinding(ledger=ledger, trusted=trusted, attempt=evidence)
+
+
+def merged_review_ledger(
+    original: PromptEnvelope,
+    enhanced: PromptEnvelope | None,
+    *,
+    attempts: tuple[PlannerAttemptEvidence, ...],
+    code: str,
+    max_atomic_excerpt_units: int,
+    standing: RequirementLedger | None = None,
+) -> RequirementLedger:
+    """The needs-review ledger of a merged step that produced no trusted plan.
+
+    The base is the structured ledger of the prompt (or the untrusted ledger a reply built); the
+    result is never complete, so every consumer refuses it.
+    """
+
+    base = standing or build_structured_requirement_ledger(
+        original, enhanced, max_atomic_excerpt_units=max_atomic_excerpt_units
+    )
+    return _review_ledger(
+        base,
+        attempts=attempts,
+        code=code,
+        message="The merged VLM step did not establish a trusted requirement plan.",
+    )
+
+
 def _review_ledger(
     base: RequirementLedger,
     *,

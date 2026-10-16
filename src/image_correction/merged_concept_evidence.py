@@ -16,8 +16,8 @@ forged row cannot keep a reference.
 from __future__ import annotations
 
 import unicodedata
-from collections.abc import Sequence
-from typing import Annotated, Final, Literal, Self
+from collections.abc import Iterable, Sequence
+from typing import Annotated, Final, Literal, Self, cast
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_validator
 
@@ -62,8 +62,9 @@ EDIT_MERGED_REASONS: Final[frozenset[str]] = frozenset(EDIT_REASON_BY_OUTCOME.va
 _CONCEPT_ID_PATTERN: Final = r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
 _FAMILY_ID_PATTERN: Final = r"^[a-z][a-z0-9_]{0,63}$"
 BoundTarget = Annotated[str, Field(min_length=1, max_length=256)]
-# Protocol-bound container bounds of one stored record (the evidence keyword bound).
-MAX_MERGED_ROWS: Final = 1_024
+# Protocol-bound parser limit of the targets one stored row names (a stored-evidence bound that
+# keeps a hostile record small; far above any retrieval result). The row count has no source
+# limit: it is bounded by the record's own stored ``max_concepts_per_call`` profile value.
 MAX_BOUND_TARGETS: Final = 4_096
 
 
@@ -161,15 +162,19 @@ class MergedConceptEvidence(_Model):
     calls: StrictInt = Field(ge=0)
     reply_sha256s: tuple[Sha256Digest, ...]
     max_reason_characters: StrictInt = Field(ge=1)
+    # The profile's concept cap of the call (``merged_vlm.max_concepts_per_call``): the row bound.
+    max_concepts_per_call: StrictInt = Field(ge=1)
     # Generation: the digest of the bundle before the drops (None on the edit side).
     retrieved_bundle_sha256: Sha256Digest | None
-    rows: tuple[MergedConceptRow, ...] = Field(max_length=MAX_MERGED_ROWS)
+    rows: tuple[MergedConceptRow, ...]
 
     @model_validator(mode="after")
     def validate_record(self) -> Self:
         ids = [row.concept_id for row in self.rows]
         if len(set(ids)) != len(ids):
             raise ValueError("each concept has one row")
+        if len(self.rows) > self.max_concepts_per_call:
+            raise ValueError("more rows than the stored concept cap of the call")
         if len(self.reply_sha256s) > self.calls:
             raise ValueError("more reply digests than calls")
         if any(
@@ -194,6 +199,8 @@ class MergedConceptEvidence(_Model):
         else:
             if self.failure is None:
                 raise ValueError("an unavailable record names its failure")
+            if not self.rows:
+                raise ValueError("an unavailable record names every concept it could not judge")
             if any(row.vlm_verdict != "unavailable" for row in self.rows):
                 raise ValueError("an unavailable record has no verdict")
         return self
@@ -221,6 +228,28 @@ def target_outcome(target: str, record: MergedConceptEvidence) -> TargetOutcome:
     return "unclear" if row.drop_code == "vlm_unclear" else "excluded"
 
 
+# Safety-bound order of the outcomes of one reference that several records govern: a cap-bearing
+# outcome is never hidden behind a plain exclusion, and any drop beats a keep.
+_OUTCOME_SEVERITY: Final = ("unavailable", "ambiguous", "unbound", "excluded", "unclear")
+
+
+def reference_outcome(targets: Iterable[str], record: MergedConceptEvidence) -> TargetOutcome:
+    """The survival rule for one reference governed by several records (M2 F1).
+
+    A reference shared by two keywords survives only if every record that governs it is kept;
+    otherwise it takes the most severe drop outcome of its records, so both allocations record
+    the same drop.
+    """
+
+    outcomes = {target_outcome(target, record) for target in targets}
+    if not outcomes:
+        return "unbound"
+    for name in _OUTCOME_SEVERITY:
+        if name in outcomes:
+            return cast(TargetOutcome, name)
+    return "keep"
+
+
 def edit_reason_for(target: str, record: MergedConceptEvidence) -> str | None:
     """The keyword decision reason a requirement id gets, or None when its reference survives."""
 
@@ -236,7 +265,6 @@ __all__ = [
     "EDIT_MERGED_REASONS",
     "EDIT_REASON_BY_OUTCOME",
     "MAX_BOUND_TARGETS",
-    "MAX_MERGED_ROWS",
     "MERGED_CONCEPT_CONTRACT_VERSION",
     "RULE_REASONS",
     "TARGET_DROP_OUTCOMES",
@@ -252,6 +280,7 @@ __all__ = [
     "edit_reason_for",
     "expected_drop_code",
     "owners_of",
+    "reference_outcome",
     "sorted_targets",
     "target_outcome",
 ]

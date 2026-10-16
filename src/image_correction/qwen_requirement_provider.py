@@ -4,10 +4,16 @@ from __future__ import annotations
 
 import asyncio
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import AbstractAsyncContextManager, AsyncExitStack
+from typing import Any
 
-from image_correction.qwen_client import AsyncQwenClient, InlineImageAttachment, QwenClientError
+from image_correction.qwen_client import (
+    AsyncQwenClient,
+    InlineImageAttachment,
+    OwnedRawResponse,
+    QwenClientError,
+)
 from image_correction.qwen_service import QwenServiceError
 from image_correction.requirement_ledger import (
     PlannerAttemptKind,
@@ -15,6 +21,7 @@ from image_correction.requirement_ledger import (
     PlannerQwenFailureCode,
 )
 from image_correction.requirement_planner import (
+    PlannerImage,
     PlannerProviderCompletion,
     PlannerProviderDescriptor,
     PlannerProviderError,
@@ -27,6 +34,69 @@ AsyncQwenClientContext = Callable[
     [float, float],
     AbstractAsyncContextManager[AsyncQwenClient],
 ]
+
+
+async def run_qwen_inline_completion(
+    client_context: AsyncQwenClientContext,
+    *,
+    system_text: str,
+    user_text: str,
+    response_schema: Mapping[str, Any],
+    image: PlannerImage | None,
+    owner_run_id: str,
+    stage: str,
+    deadline: float,
+    work_deadline: float,
+    request_timeout_seconds: float,
+) -> OwnedRawResponse:
+    """One cancellation-aware planner-stage completion inside absolute deadlines.
+
+    Shared by the planner provider and the merged VLM transport so both lease the same client
+    the same way. A text-only call passes ``image=None``. Raises ``QwenClientError`` (including
+    ``deadline_exceeded`` for an expired work deadline), ``QwenServiceError`` or
+    ``asyncio.CancelledError``; the caller maps them to its own closed failure.
+    """
+
+    loop = asyncio.get_running_loop()
+    attachments = (
+        ()
+        if image is None
+        else (
+            InlineImageAttachment(
+                label=image.label,
+                image_id=image.image_id,
+                sha256=image.sha256,
+                media_type=image.media_type,
+                width=image.width,
+                height=image.height,
+                data=image.data,
+            ),
+        )
+    )
+    async with AsyncExitStack() as cleanup:
+        try:
+            async with asyncio.timeout_at(work_deadline):
+                client = await cleanup.enter_async_context(client_context(deadline, work_deadline))
+                remaining = work_deadline - loop.time()
+                if remaining <= 0:
+                    raise QwenClientError(
+                        "deadline_exceeded",
+                        "No planner deadline remains for the Qwen request.",
+                    )
+                return await client.request_inline_completion(
+                    system_text=system_text,
+                    user_text=user_text,
+                    images=attachments,
+                    owner_run_id=owner_run_id,
+                    stage=stage,
+                    response_schema=response_schema,
+                    timeout_seconds=min(request_timeout_seconds, remaining),
+                )
+        except TimeoutError as error:
+            raise QwenClientError(
+                "deadline_exceeded",
+                "The Qwen planner work deadline expired.",
+            ) from error
 
 
 class QwenRequirementPlannerProvider:
@@ -85,48 +155,19 @@ class QwenRequirementPlannerProvider:
         # A text-only prompt (generation, or include_source_image false) sends no image and
         # never dereferences the invocation image.
         image = require_prompt_source_image(invocation, prompt)
-        attachments = (
-            ()
-            if image is None
-            else (
-                InlineImageAttachment(
-                    label=image.label,
-                    image_id=image.image_id,
-                    sha256=image.sha256,
-                    media_type=image.media_type,
-                    width=image.width,
-                    height=image.height,
-                    data=image.data,
-                ),
-            )
-        )
         try:
-            async with AsyncExitStack() as cleanup:
-                try:
-                    async with asyncio.timeout_at(work_deadline):
-                        client = await cleanup.enter_async_context(
-                            self._client_context(deadline, work_deadline)
-                        )
-                        remaining = work_deadline - loop.time()
-                        if remaining <= 0:
-                            raise QwenClientError(
-                                "deadline_exceeded",
-                                "No planner deadline remains for the Qwen request.",
-                            )
-                        raw = await client.request_inline_completion(
-                            system_text=prompt.system_text,
-                            user_text=prompt.user_text,
-                            images=attachments,
-                            owner_run_id=invocation.request_id,
-                            stage=f"requirement_{attempt.value}",
-                            response_schema=prompt.response_schema,
-                            timeout_seconds=min(self._request_timeout_seconds, remaining),
-                        )
-                except TimeoutError as error:
-                    raise QwenClientError(
-                        "deadline_exceeded",
-                        "The Qwen planner work deadline expired.",
-                    ) from error
+            raw = await run_qwen_inline_completion(
+                self._client_context,
+                system_text=prompt.system_text,
+                user_text=prompt.user_text,
+                response_schema=prompt.response_schema,
+                image=image,
+                owner_run_id=invocation.request_id,
+                stage=f"requirement_{attempt.value}",
+                deadline=deadline,
+                work_deadline=work_deadline,
+                request_timeout_seconds=self._request_timeout_seconds,
+            )
         except asyncio.CancelledError:
             raise
         except TimeoutError as error:
@@ -179,3 +220,18 @@ def _redacted_failure_code(
         except (TypeError, ValueError):
             return PlannerQwenFailureCode.OTHER_QWEN_FAILURE
     return PlannerQwenFailureCode.OTHER_QWEN_FAILURE
+
+
+def planner_provider_error_from_qwen(error: QwenClientError) -> PlannerProviderError:
+    """The closed planner failure of a Qwen client error (shared with the merged transport)."""
+
+    response_sha256 = None
+    if error.raw_responses:
+        candidate = error.raw_responses[-1]
+        response_sha256 = getattr(candidate, "sha256", None)
+    outcome = _map_qwen_failure(error.code)
+    return PlannerProviderError(
+        outcome,
+        response_sha256=response_sha256,
+        qwen_failure_code=_redacted_failure_code(error.code, outcome),
+    )

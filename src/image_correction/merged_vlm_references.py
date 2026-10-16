@@ -30,12 +30,14 @@ from image_correction.generation_references import (
     GenerationReferenceBundle,
     GenerationReferenceError,
     build_generation_bundle,
+    reference_record_ids,
 )
 from image_correction.merged_concept_evidence import (
     MERGED_CONCEPT_CONTRACT_VERSION,
     RULE_REASONS,
     MergedConceptEvidence,
     MergedConceptRow,
+    reference_outcome,
     sorted_targets,
     target_outcome,
 )
@@ -43,9 +45,11 @@ from image_correction.merged_vlm_contract import (
     MERGED_VLM_TEMPLATE_ID,
     MERGED_VLM_TEMPLATE_SHA256,
     MergedReply,
+    MergedReplyError,
     MergedRequest,
     RenderedMergedRequest,
     apply_merged_verdicts,
+    parse_merged_reply,
 )
 
 if TYPE_CHECKING:
@@ -139,6 +143,28 @@ class MergedCallResult:
             or self.route is None
         ):
             raise ValueError("an accepted reply is the last received reply and names model, route")
+        if self.reply is not None:
+            self._require_reply_matches_stored_text(self.reply)
+
+    def _require_reply_matches_stored_text(self, reply: MergedReply) -> None:
+        """The judgements are the parse of the stored text, not a caller's claim (M2 F2)."""
+
+        content = self.replies[-1].content
+        try:
+            parsed = parse_merged_reply(
+                content,
+                self.rendered.request,
+                max_response_bytes=len(content.encode("utf-8")),
+            )
+        except MergedReplyError:
+            raise ValueError("the accepted reply does not parse from its stored text") from None
+        if (
+            parsed.plan != reply.plan
+            or parsed.judgements != reply.judgements
+            or parsed.prompt != reply.prompt
+            or parsed.sha256 != reply.sha256
+        ):
+            raise ValueError("the accepted reply differs from its stored text")
 
 
 @dataclass(frozen=True, slots=True)
@@ -270,6 +296,7 @@ def build_merged_evidence(
         calls=result.calls,
         reply_sha256s=tuple(item.sha256 for item in result.replies),
         max_reason_characters=request.limits.max_reason_characters,
+        max_concepts_per_call=request.limits.max_concepts_per_call,
         retrieved_bundle_sha256=retrieved_bundle_sha256,
         rows=tuple(rows),
     )
@@ -321,8 +348,12 @@ def apply_concepts_to_bundle(
     )
     if record.request_sha256 != bundle.original_prompt_sha256:
         raise GenerationReferenceError("the merged call answers another request")
+    # A reference shared by several keywords is governed by every record of its sent allocations;
+    # it survives only if all of them are kept (M2 F1).
     outcome_of = {
-        (item.reference_asset_id, item.blob_id): target_outcome(item.record_id, record)
+        (item.reference_asset_id, item.blob_id): reference_outcome(
+            reference_record_ids(bundle.allocations, item), record
+        )
         for item in bundle.references
     }
     dropped = {key: outcome for key, outcome in outcome_of.items() if outcome != "keep"}

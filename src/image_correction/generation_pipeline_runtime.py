@@ -35,7 +35,7 @@ import hashlib
 import threading
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
 
@@ -130,10 +130,13 @@ from image_correction.image_generation import (
 from image_correction.image_generation_client import AsyncImageGenerationClient
 from image_correction.image_headers import read_encoded_image_header
 from image_correction.knowledge_auto_bundles import AutoBundleRights
+from image_correction.merged_vlm_generation import MergedGenerationPlan, MergedGenerationStep
+from image_correction.merged_vlm_service import MergedTarget
 from image_correction.prompt_enhancement import (
     ENHANCEMENT_OVERRUN_REASONS,
     ENHANCEMENT_SKIPPED_REASONS,
     ENHANCEMENT_TIMING_SINK,
+    EnhancementResult,
     PromptEnhancer,
     prompt_budget_refusal,
 )
@@ -154,6 +157,11 @@ FAMILY_QWEN_IMAGE = "qwen_image"
 FAMILY_GEMINI = "gemini"
 # Protocol-bound: the cap reason of a job whose matched references were not sent to the cloud.
 CAP_CLOUD_REFERENCES_FORBIDDEN = "cloud_references_forbidden"
+# Protocol-bound: the enhancement modes in which the merged call's prompt replaces the enhancer's
+# own rewrite (a caller-supplied prompt, or the modes without a VLM rewrite, keep their path).
+_MERGED_REWRITE_MODES = frozenset({"vlm", "caller_or_vlm"})
+# Protocol-bound lineage reasons of a merged rewrite that produced no candidate.
+MERGED_STATE_NOT_RESTORED = "merged_state_not_restored"
 
 PromptBudget = GeneratorTokenizerBudget | GeminiCharacterBudget
 
@@ -264,8 +272,11 @@ class ProductionGenerationStages:
         resume_job: Callable[[str], Awaitable[None]] | None = None,
         reference_verifier: ReferenceVerifyCallable | None = None,
         count_gate: GenerationCountGate | None = None,
+        merged: MergedGenerationStep | None = None,
     ) -> None:
         self._settings = settings
+        # R3-MERGED-VLM: the merged call replaces the planner call and the enhancer rewrite.
+        self._merged = merged
         # R-256: the configured count route; absent fails closed (no COUNT row attests).
         self._count_gate = count_gate
         self._resume_job = resume_job
@@ -406,14 +417,19 @@ class ProductionGenerationStages:
 
     async def plan(self, context: StageContext) -> PlanOutcome:
         submission = context.submission
+        merged: MergedGenerationPlan | None = None
         try:
-            ledger = await plan_generation_prompt(
-                self._planner,
-                request_id=context.job_id,
-                original_prompt=submission.prompt,
-                allow_cloud=submission.allow_cloud,
-                escalation_job_id=context.job_id,
-            )
+            if self._merged is None:
+                ledger = await plan_generation_prompt(
+                    self._planner,
+                    request_id=context.job_id,
+                    original_prompt=submission.prompt,
+                    allow_cloud=submission.allow_cloud,
+                    escalation_job_id=context.job_id,
+                )
+            else:
+                merged = await self._plan_merged(context)
+                ledger = merged.outcome.ledger
         except GenerationPlanningError:
             raise StageFailureError("ledger_binding_mismatch") from None
         except PlannerSourceImageMissingError:
@@ -424,7 +440,11 @@ class ProductionGenerationStages:
             raise StageFailureError(PLANNER_UNAVAILABLE) from None
         except ValueError:
             raise StageFailureError("planner_request_invalid") from None
-        provider_id, model_id = _planner_identity(ledger)
+        if merged is None:
+            provider_id, model_id = _planner_identity(ledger)
+        else:
+            # The merged call is the one author of its ledger, trusted or not.
+            provider_id, model_id = merged.descriptor.provider_id, merged.descriptor.model_id
         retrieval = self._settings.retrieval
         keyword_set = None
         if retrieval.mode == "auto" and is_trusted_generation_ledger(ledger):
@@ -448,7 +468,33 @@ class ProductionGenerationStages:
                 settings=retrieval,
                 enhanced=enhanced,
             )
-        return PlanOutcome(ledger, keyword_set, provider_id, model_id, planner_evidence(ledger))
+        return PlanOutcome(
+            ledger, keyword_set, provider_id, model_id, planner_evidence(ledger), merged
+        )
+
+    async def _plan_merged(self, context: StageContext) -> MergedGenerationPlan:
+        """The merged call in place of the planner call, bound to this exact original prompt."""
+
+        assert self._merged is not None
+        submission = context.submission
+        binding = self._binding(submission.generator_id)
+        # The same envelope every generation stage builds (a lone surrogate is a closed
+        # ``ValueError`` here, before any model is touched).
+        original = original_prompt_envelope(context.job_id, submission.prompt)
+        merged = await self._merged.plan(
+            job_id=context.job_id,
+            original=original,
+            target=MergedTarget(family=binding.family, max_prompt_tokens=binding.prompt_limit),
+        )
+        ledger = merged.outcome.ledger
+        # A self-consistent ledger is not authority: it must name this exact prompt.
+        if (
+            ledger.original_prompt_id != original.prompt_id
+            or ledger.original_prompt_sha256 != original.sha256
+            or ledger.enhanced_prompt_id is not None
+        ):
+            raise GenerationPlanningError("merged ledger is not bound to the original prompt")
+        return merged
 
     def retrieve(
         self,
@@ -477,6 +523,10 @@ class ProductionGenerationStages:
             cloud_route=cloud_route,
             cancelled=context.cancelled,
         )
+        if self._merged is not None and plan.merged is not None:
+            # R3-MERGED-VLM: the concept verdicts first, then the image verification and every
+            # later stage see only the references whose concept was kept (M2 survival rule).
+            outcome = replace(outcome, bundle=self._merged.apply(plan.merged, outcome.bundle))
         if gemini is not None and not cloud_route:
             self._remember_rights(context.job_id, outcome)
         return outcome
@@ -697,6 +747,16 @@ class ProductionGenerationStages:
         saw: tuple[int, ...] = ()
         enhancer = self._enhancer
         if enhance and enhancer is not None and enhancer.mode != "off":
+            # R3-MERGED-VLM: in a rewriting mode the merged call replaces the enhancer's own
+            # rewrite call; a caller-supplied prompt keeps the enhancer path. A call that failed,
+            # or a resumed job (merged state is never restored), makes no second VLM call: the
+            # plain prompt is used and the job is capped, as for any enhancer failure.
+            merged_rewrite = (
+                self._merged is not None
+                and enhancer.mode in _MERGED_REWRITE_MODES
+                and submission.enhanced_prompt is None
+            )
+            merged_prompt = None if plan.merged is None else plan.merged.candidate_prompt
             attachments = tuple(
                 InlineImageAttachment(
                     label=item.subject,
@@ -714,19 +774,38 @@ class ProductionGenerationStages:
                 self._enhancement_timing[context.job_id] = sink
             token = ENHANCEMENT_TIMING_SINK.set(sink)
             try:
-                result = await enhancer.enhance(
-                    submission.prompt,
-                    supplied=submission.enhanced_prompt,
-                    ledger=plan.ledger,
-                    budget=budget,
-                    generator_identity=binding.identity,
-                    generator_limit=limit,
-                    request_id=f"{context.job_id}-enh",
-                    references=attachments,
-                    generator_family=binding.family,
-                    compose=compose if send else None,
-                    escalation_job_id=context.job_id,
-                )
+                if merged_rewrite and merged_prompt is None:
+                    result = EnhancementResult(
+                        None,
+                        {
+                            "mode": enhancer.mode,
+                            "origin": "merged_vlm",
+                            "enhancement_status": "fallback",
+                            "reason": (
+                                MERGED_STATE_NOT_RESTORED
+                                if plan.merged is None
+                                else plan.merged.fallback_reason
+                            ),
+                        },
+                    )
+                else:
+                    result = await enhancer.enhance(
+                        submission.prompt,
+                        supplied=submission.enhanced_prompt,
+                        ledger=plan.ledger,
+                        budget=budget,
+                        generator_identity=binding.identity,
+                        generator_limit=limit,
+                        request_id=f"{context.job_id}-enh",
+                        references=attachments,
+                        generator_family=binding.family,
+                        compose=compose if send else None,
+                        escalation_job_id=context.job_id,
+                        merged_candidate=merged_prompt if merged_rewrite else None,
+                        merged_structured_only=(
+                            True if self._merged is None else self._merged.structured_only
+                        ),
+                    )
             finally:
                 ENHANCEMENT_TIMING_SINK.reset(token)
             # Finished: the lineage carries the timing; only a cancelled call leaves the sink
@@ -994,6 +1073,40 @@ class ProductionGenerationStages:
             await self._enhancer.close()
 
 
+def merged_generation_step(
+    settings: Any, requirement_runtime: Any, enhancer: PromptEnhancer | None
+) -> MergedGenerationStep | None:
+    """The merged step of a ``merged_vlm.mode: on`` profile, else None (planner and enhancer).
+
+    The service and the concept source are the ones the correction host composed (one planner
+    lease, one concept source); a runtime that lacks either is refused, never replaced by an
+    empty source. ``structured_then_vlm`` needs an enhancer that can make its checking call.
+    """
+
+    merged = settings.merged_vlm
+    if merged is None or merged.mode != "on":
+        return None
+    service = getattr(requirement_runtime, "merged_service", None)
+    source = getattr(requirement_runtime, "merged_concept_source", None)
+    if service is None or source is None:
+        raise ValueError(
+            "merged_vlm.mode on needs the requirement runtime to compose the merged service "
+            "with an injected concept source"
+        )
+    if merged.candidate_check == "structured_then_vlm" and (
+        enhancer is None or not enhancer.can_check_with_vlm
+    ):
+        raise ValueError(
+            "merged_vlm.candidate_check structured_then_vlm needs a configured prompt enhancer"
+        )
+    return MergedGenerationStep(
+        service=service,
+        concepts=source,
+        candidate_check=merged.candidate_check,
+        leak_min_span_bytes=merged.reference_leak_min_span_bytes,
+    )
+
+
 def build_production_stages(
     resolved: ResolvedRuntimeSettings, *, requirement_runtime: Any
 ) -> ProductionGenerationStages:
@@ -1038,6 +1151,7 @@ def build_production_stages(
             resolved, managed_clients=managed, generation=pipeline.enhancement
         )
     )
+    merged_step = merged_generation_step(settings, requirement_runtime, enhancer)
     vision = settings.require_vision()
     qwen_settings = visual_verifier_settings_from_runtime(settings)
     if vision.deployment_mode == "managed_local":
@@ -1104,6 +1218,7 @@ def build_production_stages(
         planner_settings=planner_settings,
         planner=requirement_runtime.planner,
         enhancer=enhancer,
+        merged=merged_step,
         clients=clients,
         retrieval_client_factory=retrieval_client,
         verifier=verifier,

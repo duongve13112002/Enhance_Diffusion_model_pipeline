@@ -88,8 +88,12 @@ SUPPORT_TRIGGERS: Final[frozenset[str]] = frozenset(
         "sam_provenance_unavailable",
     }
 )
-# The redacted detail the gate adds to ``audit_execution_failed`` (``audit_error:<code>``).
-_AUDIT_DETAIL = re.compile(r"^audit_error:[A-Za-z0-9][A-Za-z0-9._-]{0,100}$")
+# The redacted detail the gate adds to ``audit_execution_failed`` (``audit_error:<code>``) and,
+# in merged VLM mode, to ``planner_incomplete`` / ``planner_execution_failed``
+# (``merged_vlm_unavailable:<code>``): a failed merged call is a failed planning step.
+_AUDIT_DETAIL = re.compile(
+    r"^(?:audit_error|merged_vlm_unavailable):[A-Za-z0-9][A-Za-z0-9._-]{0,100}$"
+)
 
 # Protocol-bound named reasons a refused best-effort run records beside the unchanged outcome.
 REFUSED_REFERENCES: Final = "best_effort_references_unsupported"

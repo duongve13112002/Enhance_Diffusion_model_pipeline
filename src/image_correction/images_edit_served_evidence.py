@@ -312,7 +312,9 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "generation_references.py",
     "merged_concept_evidence.py",
     "merged_vlm_contract.py",
+    "merged_vlm_edit.py",
     "merged_vlm_references.py",
+    "merged_vlm_service.py",
     "region_replan.py",
     "region_scope.py",
     # R3-A3: correction-side automatic reference retrieval.

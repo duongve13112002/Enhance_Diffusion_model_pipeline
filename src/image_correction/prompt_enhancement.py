@@ -609,6 +609,46 @@ def prompt_budget_refusal(
     return None
 
 
+def check_structured_edit_candidate(
+    candidate: str,
+    *,
+    original: str,
+    ledger: RequirementLedger,
+    max_atomic_excerpt_units: int,
+    original_format: PromptFormat = PromptFormat.NATURAL_LANGUAGE,
+) -> tuple[bool, str]:
+    """The edit-side candidate check of the merged step: structured ledger equivalence only.
+
+    No model is called. The candidate must be the original text, or its structured ledger must
+    be complete and equivalent to the trusted ledger of the original (strict, as the edit may
+    not gain or lose a requirement). Anything else returns the closed refusal reason.
+    """
+
+    refusal = original_ledger_refusal(original, ledger)
+    if refusal is not None:
+        return False, refusal
+    if candidate == original:
+        return True, "preservation_proven"
+    try:
+        envelope = build_prompt_envelope(
+            prompt_id="enhancement-candidate",
+            role=PromptRole.ORIGINAL,
+            raw_content=candidate,
+            declared_format=original_format,
+        )
+    except ValueError:
+        return False, "candidate_prompt_invalid"
+    structured = build_structured_requirement_ledger(
+        envelope, max_atomic_excerpt_units=max_atomic_excerpt_units
+    )
+    if structured.status is not LedgerStatus.COMPLETE:
+        return False, "candidate_ledger_structured_incomplete"
+    mismatch = ledger_mismatch(ledger, structured)
+    if mismatch is not None:
+        return False, mismatch
+    return True, "ledger_equivalence_verified"
+
+
 # Per-attempt lineage fields; an escalation keeps one attempt's copy beside the other.
 _ATTEMPT_KEYS: Final = (
     "calls",
@@ -701,6 +741,12 @@ class PromptEnhancer:
     def mode(self) -> str:
         """The configured mode: the generation setting when present, else the role setting."""
         return self.settings.mode if self._generation is None else self._generation.mode
+
+    @property
+    def can_check_with_vlm(self) -> bool:
+        """Whether a merged candidate may be checked by one VLM call (a lease and limits exist)."""
+
+        return self._context is not None and self._limits is not None
 
     @property
     def generation_pipeline(self) -> bool:
@@ -842,8 +888,18 @@ class PromptEnhancer:
         generator_family: str | None = None,
         compose: Callable[[str], str] | None = None,
         escalation_job_id: str | None = None,
+        merged_candidate: str | None = None,
+        merged_structured_only: bool = True,
     ) -> EnhancementResult:
         """Resolve the prompt to generate from; a failure is a recorded plain-prompt fallback.
+
+        ``merged_candidate`` (R3-MERGED-VLM) is the prompt the merged VLM step wrote: no rewrite
+        call is made and it goes through the same index, budget, ledger and composition checks.
+        With ``merged_structured_only`` the ledger check uses the structured ledger alone (no
+        lease, no second VLM call; an uncovered rewrite falls back); otherwise a candidate the
+        structured ledger cannot cover is checked by one planner-style call on this enhancer's
+        own lease. The caller decides whether the configured mode admits a merged candidate
+        (the pipeline stages do), and no Claude escalation applies (that is the merged role's).
 
         ``escalation_job_id`` names the job whose Claude escalation budget and failure
         window this call shares with every other role (decision 236). An enhancer with
@@ -923,7 +979,20 @@ class PromptEnhancer:
             return EnhancementResult(prompt, dict(lineage))
 
         caller_modes = _GENERATION_CALLER_MODES if generation is not None else {"caller_supplied"}
-        if supplied is not None:
+        merged = merged_candidate is not None
+        if merged:
+            if generation is None or supplied is not None:
+                raise ValueError(
+                    "a merged candidate needs generation settings and no caller prompt"
+                )
+            assert merged_candidate is not None
+            supplied = merged_candidate
+            lineage["origin"] = "merged_vlm"
+            lineage["candidate_prompt_sha256"] = hashlib.sha256(supplied.encode()).hexdigest()
+            lineage["merged_candidate_check"] = (
+                "structured_only" if merged_structured_only else "structured_then_vlm"
+            )
+        elif supplied is not None:
             if mode not in caller_modes:
                 raise ValueError(
                     "an enhanced prompt is accepted only in "
@@ -937,7 +1006,7 @@ class PromptEnhancer:
             return result("no_enhanced_prompt_supplied")
         else:
             lineage["origin"] = "vlm"
-        needs_check = lineage["origin"] == "vlm" or self._verify_caller
+        needs_check = lineage["origin"] in {"vlm", "merged_vlm"} or self._verify_caller
         if not needs_check:
             # R-188: a caller-supplied prompt is trusted unless the check is required.
             assert supplied is not None
@@ -969,7 +1038,7 @@ class PromptEnhancer:
         if budget.identity != generator_identity or budget.limit != generator_limit:
             return result("generator_token_budget_identity_mismatch")
         sent_references: tuple[InlineImageAttachment, ...] = ()
-        if generation is not None and lineage["origin"] == "vlm":
+        if generation is not None and lineage["origin"] in {"vlm", "merged_vlm"}:
             # A token already in the original names no reference of this roster (the code
             # owns the tags), and no rewrite could keep it, so the role is not called.
             refusal = image_index_refusal(
@@ -982,7 +1051,11 @@ class PromptEnhancer:
             refusal = _reference_refusal(supplied_references, sent_references)
             if refusal is not None:
                 return result(refusal)
-        if self._context is None:
+            if merged:
+                # The merged call showed no reference image: the candidate is checked as text.
+                sent_references = ()
+        # A structured-only check of a merged candidate needs no lease and no model.
+        if self._context is None and not (merged and merged_structured_only):
             return result(self._setup_reason)
         if self._limits is None:
             return result("enhancer_planner_not_configured")
@@ -1002,9 +1075,11 @@ class PromptEnhancer:
         }
         # Decision 236. Lineage top level always describes the attempt whose result is
         # returned (the local one when every attempt failed); ``escalation`` keeps the other.
-        escalation = self._escalation
+        escalation = None if merged else self._escalation
         # enhance() refused a missing id when escalation is composed; see its docstring.
         job_id = escalation_job_id or request_id
+        if merged and merged_structured_only:
+            return await self._check_merged_structured(call_kwargs, lineage, result)
         if escalation is not None and sent_references:
             lineage["escalation_unavailable"] = "claude_references_unsupported"
             escalation = None
@@ -1246,6 +1321,27 @@ class PromptEnhancer:
             raise TimeoutError
         return min(self.settings.call_timeout_seconds, remaining)
 
+    async def _check_merged_structured(
+        self,
+        call_kwargs: dict[str, Any],
+        lineage: dict[str, Any],
+        result: Callable[[str, str | None], EnhancementResult],
+    ) -> EnhancementResult:
+        """Check a merged candidate with the structured ledger alone: no lease, no model call."""
+
+        work_deadline = asyncio.get_running_loop().time() + self.settings.timeout_seconds
+        try:
+            prompt, reason = await self._calls(
+                None,
+                **call_kwargs,
+                work_deadline=work_deadline,
+                lineage=lineage,
+                structured_only=True,
+            )
+        except Exception as error:
+            return result(self._failure_reason(error), None)
+        return result(reason, prompt)
+
     async def _calls(
         self,
         client: Any,
@@ -1265,6 +1361,7 @@ class PromptEnhancer:
         reference_count: int,
         compose: Callable[[str], str] | None,
         timing: dict[str, Any] | None = None,
+        structured_only: bool = False,
     ) -> tuple[str | None, str]:
         generation = self._generation
         candidate = supplied
@@ -1325,6 +1422,7 @@ class PromptEnhancer:
             work_deadline=work_deadline,
             lineage=lineage,
             timing=timing,
+            structured_only=structured_only,
         )
         if extracted is None:
             return None, reason
@@ -1364,6 +1462,7 @@ class PromptEnhancer:
         work_deadline: float,
         lineage: dict[str, Any],
         timing: dict[str, Any] | None = None,
+        structured_only: bool = False,
     ) -> tuple[RequirementLedger | None, str]:
         from .qwen_client import parse_single_json_object
         from .requirement_planner import render_requirement_planner_prompt_for_envelopes
@@ -1384,6 +1483,9 @@ class PromptEnhancer:
         )
         if structured.status is LedgerStatus.COMPLETE:
             return structured, ""
+        if structured_only:
+            # The merged check makes no second VLM call: an uncovered rewrite falls back.
+            return None, "candidate_ledger_structured_incomplete"
         rendered = render_requirement_planner_prompt_for_envelopes(
             envelope,
             None,

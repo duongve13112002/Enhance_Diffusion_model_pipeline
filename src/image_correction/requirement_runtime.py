@@ -56,6 +56,15 @@ from image_correction.gemini_flash_lite_planner import (
     GeminiPlannerPosition,
 )
 from image_correction.gemini_requirement_provider import GeminiLedgerPlannerProvider
+from image_correction.merged_vlm_edit import MergedEditPlanner
+from image_correction.merged_vlm_service import (
+    MergedConceptSource,
+    MergedPlanningLimits,
+    MergedTarget,
+    MergedVlmService,
+    MergedVlmTransport,
+    QwenMergedTransport,
+)
 from image_correction.observation_audit import (
     EMPTY_SEMANTIC_VETOES,
     PlacementLimits,
@@ -106,6 +115,10 @@ class RequirementAuditRuntime:
     auditor: QwenAuditService | ClaudeAuditService
     gemini_call_ledger: GeminiCallLedger
     claude_call_ledger: ClaudeCallLedger | None = field(repr=False, default=None)
+    # R3-MERGED-VLM (mode on): the one merged service and the injected concept source, shared with
+    # the generation stages so both use one planner-stage lease and one concept source.
+    merged_service: MergedVlmService | None = field(repr=False, default=None)
+    merged_concept_source: MergedConceptSource | None = field(repr=False, default=None)
     _managed_clients: ManagedQwenClientPool | None = field(repr=False, default=None)
     _async_managed_clients: AsyncManagedQwenClientPool | None = field(repr=False, default=None)
     _closed: bool = field(init=False, repr=False, default=False)
@@ -196,6 +209,9 @@ def requirement_audit_runtime_from_settings(
     secret_loader: SecretLoader | None = None,
     pre_review_check: Callable[[AuditPlan, CorrectionGateInvocation], bool | str] | None = None,
     auto_reference_client_factory: Callable[[], AutoReferenceKnowledgeClient] | None = None,
+    merged_concept_source: MergedConceptSource | None = None,
+    merged_target: MergedTarget | None = None,
+    merged_transport: MergedVlmTransport | None = None,
     region_replan: RegionReplanHook | None = None,
 ) -> RequirementAuditRuntime:
     """Compose the non-executable planner/audit gate without starting a service.
@@ -203,6 +219,11 @@ def requirement_audit_runtime_from_settings(
     A supplied ``qwen_client_context`` is a test or embedding seam.  Production
     callers omit it: a managed profile owns an inert supervisor pool, while an
     external profile opens one configured HTTPS client per leased request.
+
+    ``merged_vlm.mode: on`` replaces the planner call by one merged call (R3-MERGED-VLM): it
+    needs an injected concept source and the edit prompt target, and is refused without them
+    (no empty source, no silent ``off``). ``merged_transport`` is a test seam; production leases
+    the planner-stage Qwen client.
     """
 
     if not isinstance(resolved, ResolvedRuntimeSettings):
@@ -215,6 +236,11 @@ def requirement_audit_runtime_from_settings(
         raise ValueError("requirement planning is not configured")
     if not planner_settings.enabled:
         raise ValueError("requirement planning is disabled")
+    merged_on = settings.merged_vlm is not None and settings.merged_vlm.mode == "on"
+    if merged_on:
+        require_merged_inputs(
+            planner_settings.chain_kinds, merged_concept_source, merged_target, "edit"
+        )
     # Decision 322: the planner fallback executes one reserved logical call, so a larger
     # configured count is refused before any effect (one-shot runs skip the correction service).
     if settings.correction is not None:
@@ -359,6 +385,24 @@ def requirement_audit_runtime_from_settings(
         local_attempts=max(1, planner_settings.local_attempts),
         max_attempts=planner_settings.max_attempts,
     )
+    merged_step: MergedEditPlanner | None = None
+    merged_service: MergedVlmService | None = None
+    if merged_on:
+        assert settings.merged_vlm is not None
+        assert merged_concept_source is not None and merged_target is not None
+        merged_service = MergedVlmService(
+            transport=merged_transport
+            or QwenMergedTransport(
+                descriptor=_qwen_descriptor(resolved),
+                client_context=planner_client_context,
+                request_timeout_seconds=settings.merged_vlm.local_timeout_seconds,
+            ),
+            settings=settings.merged_vlm,
+            planning=MergedPlanningLimits.from_settings(planner_settings),
+        )
+        merged_step = MergedEditPlanner(
+            service=merged_service, concepts=merged_concept_source, target=merged_target
+        )
     editor_placed = _editor_placed_enabled(resolved)
     auditor: QwenAuditService | ClaudeAuditService = QwenAuditService(
         paths=resolved.project_paths,
@@ -406,14 +450,46 @@ def requirement_audit_runtime_from_settings(
                 client_context=client_context,
                 client_factory=auto_reference_client_factory,
             ),
+            merged=merged_step,
         ),
         planner=planner,
         auditor=auditor,
         gemini_call_ledger=ledger,
         claude_call_ledger=claude_ledger,
+        merged_service=merged_service,
+        merged_concept_source=merged_concept_source if merged_on else None,
         _managed_clients=managed_clients,
         _async_managed_clients=async_managed_clients,
     )
+
+
+def require_merged_inputs(
+    chain: tuple[str, ...],
+    source: MergedConceptSource | None,
+    target: MergedTarget | None,
+    path: str,
+) -> None:
+    """Refuse a ``merged_vlm.mode: on`` assembly that lacks what the merged call needs.
+
+    The merged call replaces the planner chain, so any other chain member would be a setting that
+    is silently ignored; the cloud escalation belongs to batch M4. There is no empty concept
+    source and no silent fallback to ``off``.
+    """
+
+    if source is None:
+        raise ValueError(
+            f"merged_vlm.mode on needs an injected concept source on the {path} path "
+            "(R3-CONCEPT-RETRIEVAL); there is no empty-source fallback"
+        )
+    if target is None:
+        raise ValueError(
+            f"merged_vlm.mode on needs the {path} prompt target (family and prompt token budget)"
+        )
+    if tuple(chain) != ("local_vlm",):
+        raise ValueError(
+            "merged_vlm.mode on replaces the planner chain: it must be exactly local_vlm "
+            "(the cloud escalation is a separate batch)"
+        )
 
 
 def semantic_vetoes_from_settings(

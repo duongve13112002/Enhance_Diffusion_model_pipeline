@@ -1,0 +1,180 @@
+"""R3-MERGED-VLM M3a: the generation pipeline's merged step (plan, concept verdicts, prompt).
+
+The step replaces the planner call of the ``plan`` stage and the enhancer's rewrite call. It owns:
+
+* the call, through ``MergedVlmService`` (the plan is bound by the planner's own authority);
+* the application of the concept verdicts to the retrieved bundle (``apply_concepts_to_bundle``,
+  the M2 survival rule), after retrieval and before the image verification;
+* the in-process observation of the stage (status, closed failure, attempts, seconds) for the job
+  record. Nothing here is a ledger or a verdict by itself.
+
+The prompt the call wrote is only a candidate: the enhancer checks it (token budget, roster
+composition, image index tokens, ledger equivalence) before the generator may see it.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, Final, Literal
+
+from image_correction.generation_references import GenerationReferenceBundle
+from image_correction.merged_reference_leak import carries_reference_text
+from image_correction.merged_vlm_contract import RetrievedConcept
+from image_correction.merged_vlm_references import MergedCallResult, apply_concepts_to_bundle
+from image_correction.merged_vlm_service import (
+    MERGED_VLM_UNAVAILABLE,
+    MergedConceptSource,
+    MergedStep,
+    MergedStepOutcome,
+    MergedTarget,
+    MergedVlmService,
+)
+from image_correction.prompts import PromptEnvelope
+from image_correction.requirement_planner import PlannerProviderDescriptor
+
+CandidateCheck = Literal["structured_only", "structured_then_vlm"]
+# Protocol-bound: the job-record key of the merged stage observation.
+RECORD_KEY: Final = "merged_vlm"
+# Safety-bound closed reason: the model-written prompt carries reference text (R-261, zero leaks).
+REFERENCE_TEXT_LEAK: Final = "merged_reference_text_leak"
+
+
+@dataclass(frozen=True, slots=True)
+class MergedGenerationPlan:
+    """What the merged call established for one generation job (in process, never restored).
+
+    A job resumed from the store has no merged state: its stored bundle and prompt are the
+    already-applied results, so nothing is called or applied twice.
+    """
+
+    outcome: MergedStepOutcome
+    concepts: tuple[RetrievedConcept, ...]
+    descriptor: PlannerProviderDescriptor
+    # ``merged_vlm.reference_leak_min_span_bytes``: the shortest copied span that is a leak.
+    leak_min_span_bytes: int
+
+    @property
+    def call(self) -> MergedCallResult:
+        return self.outcome.call
+
+    @property
+    def candidate_prompt(self) -> str | None:
+        """The model-written prompt, or None when there is none or it carries reference text."""
+
+        prompt = self.outcome.prompt
+        return None if prompt is None or self.leaks_reference_text(prompt) else prompt
+
+    @property
+    def fallback_reason(self) -> str:
+        """Why no candidate reaches the enhancer: a leak is not an unavailable call."""
+
+        if self.outcome.prompt is not None and self.candidate_prompt is None:
+            return REFERENCE_TEXT_LEAK
+        return MERGED_VLM_UNAVAILABLE
+
+    def leaks_reference_text(self, prompt: str) -> bool:
+        """Whether ``prompt`` repeats a retrieved concept's internal id or description.
+
+        The comparison is against the concepts as the call showed them (the description cut by
+        ``description_max_characters``), script-neutral and without word boundaries
+        (``merged_reference_leak``). Only text the user's own prompt does not contain counts, so
+        a user who writes the same words is not refused.
+        """
+
+        request = self.call.rendered.request
+        return carries_reference_text(
+            prompt,
+            original=request.original.raw_content,
+            shown=request.concepts,
+            min_span_bytes=self.leak_min_span_bytes,
+        )
+
+    def record(self) -> dict[str, Any]:
+        """Payload-free job-record observation: closed codes, counts and the stage duration."""
+
+        call = self.outcome.call
+        return {
+            "status": "applied" if call.reply is not None else "unavailable",
+            "failure": call.failure,
+            "plan_requested": self.outcome.plan_requested,
+            "ledger_trusted": self.outcome.ledger_trusted,
+            "attempts": call.calls,
+            "route": call.route,
+            "model": call.model,
+            "concepts": len(self.concepts),
+            "reply_sha256s": [item.sha256 for item in call.replies],
+            "seconds": round(self.outcome.seconds, 6),
+        }
+
+
+class MergedGenerationStep:
+    """The stages' seam: one merged call per job, then the verdicts on the retrieved bundle."""
+
+    def __init__(
+        self,
+        *,
+        service: MergedVlmService,
+        concepts: MergedConceptSource,
+        candidate_check: CandidateCheck,
+        leak_min_span_bytes: int,
+    ) -> None:
+        if not isinstance(service, MergedVlmService):
+            raise TypeError("the merged generation step needs a MergedVlmService")
+        if candidate_check not in ("structured_only", "structured_then_vlm"):
+            raise ValueError("candidate_check must be structured_only or structured_then_vlm")
+        if type(leak_min_span_bytes) is not int or leak_min_span_bytes < 1:
+            raise ValueError("leak_min_span_bytes must be a positive integer")
+        self._service = service
+        self._concepts = concepts
+        self._candidate_check = candidate_check
+        self._leak_min_span_bytes = leak_min_span_bytes
+
+    @property
+    def service(self) -> MergedVlmService:
+        return self._service
+
+    @property
+    def structured_only(self) -> bool:
+        return self._candidate_check == "structured_only"
+
+    async def plan(
+        self, *, job_id: str, original: PromptEnvelope, target: MergedTarget
+    ) -> MergedGenerationPlan:
+        """Run the merged call for one job; raises the contract's closed ``ValueError``."""
+
+        retrieved = tuple(await self._concepts.concepts(original=original, job_id=job_id))
+        outcome = await self._service.run(
+            MergedStep(
+                mode="generate",
+                job_id=job_id,
+                original=original,
+                enhanced=None,
+                source_image=None,
+                concepts=retrieved,
+                target=target,
+            )
+        )
+        return MergedGenerationPlan(
+            outcome=outcome,
+            concepts=retrieved,
+            descriptor=self._service.descriptor,
+            leak_min_span_bytes=self._leak_min_span_bytes,
+        )
+
+    def apply(
+        self, plan: MergedGenerationPlan, bundle: GenerationReferenceBundle
+    ) -> GenerationReferenceBundle:
+        """Drop the references whose concept is not kept; a failed call drops every one."""
+
+        inputs = self._concepts.generation_inputs(bundle=bundle, concepts=plan.concepts)
+        return apply_concepts_to_bundle(
+            bundle, plan.outcome.call, rule_net=inputs.rule_net, binding=inputs.binding
+        )
+
+
+__all__ = [
+    "RECORD_KEY",
+    "REFERENCE_TEXT_LEAK",
+    "MergedGenerationPlan",
+    "MergedGenerationStep",
+]
