@@ -66,10 +66,31 @@ Closed quantity-cap (278), R3-FIX-282-B, R3-COUNT-FIX, editor-placed (300, 302a)
   - the enhancer double-deadline label is fixed.
 
   The next CI run checks the shard-4 hang.
+- R3-CI-FIX7 MERGED 2026-10-16 (`cc53c5b8`, PM-reviewed, diagnostics only). CI 38840579565 was cancelled: Ubuntu shard 4 hung at 95% for 1 h with no dump, and it had two `F`s at 31% and 56%. Windows could not reproduce it (9783 passed).
+  - On Ubuntu, CI now logs every test id (`-v`).
+  - `faulthandler_timeout=600` is set with exit on timeout.
+  - A heartbeat is printed every 120 s.
+  - The test step has its own time limit.
+
+  CI 38856663744 is running to name the tests.
+- R3-CONCEPT-RETRIEVAL B6 part B MERGED 2026-10-16 (`8e5f8e3b`; Sonnet ACCEPT, Gemini READY; 904 merge tests).
+  - (d) stays off (decision 403). Shortfall on fit: plain (d) recall 0.114 at <=1 false concept; A2 sibling contrast refused `weak_separation`. The experiment code is on `r3-concept-d-exp-20261016`, kept as evidence and not merged.
+  - Warm pool: H200 budget 24 GiB RAM, 6 CPU, 12 GiB VRAM (399); idle LRU eviction; the stopper keeps member and lease on a failed close.
+  - A committed warm pool needs an approving decision and explicit budgets.
+  - Open: the L40S profile (400) belongs to the Vast kit; bf16 measurement for the reranker and restorer (401).
+  - P3 residuals for a follow-up task:
+    - R1, one admission lock held across a slow load (latency; settle before a service uses the pool);
+    - R2/R3, untested settling-wait and LRU stamp;
+    - R4, the constructor skips the member-cap check;
+    - R5, the guard scans `*.yaml` only;
+    - R6, eviction of an idle member while an in-flight stop would suffice.
+- R3-NAME-IDENTITY Gemini supplementary review READY. One P3, F-01: `」` is missing from `_CLAUSE_CLOSERS` (`generation_keyword_gate.py:552`). It fails closed and over-refuses `「Landmark 81」`. It joins the follow-up task.
 - R3-GATE-SPACED-VI (P1, running): the Gemini supplementary review found that letter-spaced Vietnamese negation (`k h ô n g có mũ`, `c h ư a`, `đ ừ n g`, `k o`) is admitted.
   - The PM reproduced it on `950e9540`.
   - Root cause: the spaced-letter scan knows only the English cue tables. The NOFAMILY handoff raised this as an open question and the PM did not turn it into a task.
   - The fix covers the whole class and derives the spaced table from all the cue tables.
+  - Fix 1 `9166546e`: split cues of any piece length. Review 2 came back RETURN from Sonnet (D1 P2, Unicode dash separators) and from Gemini (F1-F5: dashes, slash, spaced apostrophe, clitic `you're move`, middle dot).
+  - Fix round 2, the last one, is running. **PM decision pending user review:** 8 `docs/` sentences (`s in`, `N or`) are accepted over-refusals. A comma between pieces stays admitted (a clause boundary; P3).
 - Always deliver the image (375-378, 382, 384): R3-ALWAYS-IMAGE Step 0 approved (`a18e75f9`); B3a accepted (`48ce0ee6`); B5 fix round 1 under delta review (`3451815e`); B1/B2 come next on the merged head. Decided in 384: an optional user `mask` part, failed-with-candidate jobs delivered as `unverified`, and the label-ranked deliverable for generate-then-correct.
   - B2 is MERGED.
   - B3b is split into two sessions:
