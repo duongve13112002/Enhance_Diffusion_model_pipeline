@@ -18,6 +18,7 @@ from image_correction.config import (
 )
 from image_correction.gemini_call_ledger import GEMINI_CALL_LIMIT_STORAGE_BOUND
 from tests.config_factories import make_execution_settings, verification_settings
+from tests.support.tracked_profiles import is_non_runtime
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -98,21 +99,27 @@ def test_every_tracked_runtime_profile_declares_the_key() -> None:
     }
     # Tool documents name their own schema (a runtime profile declares none): the SAM 3
     # dump/recount settings (R3-SAM-COUNT-SWEEP) and the live-run preflight profiles
-    # (R3-GPU-PREFLIGHT). Any other declared schema is still swept.
-    tool_schemas = {"sam-count-sweep-profile/1", "gpu-preflight-profile/1"}
+    # (R3-GPU-PREFLIGHT) and the negation-judgement spike profile (R3-NEGATION-VLM-SPIKE, which
+    # names its schema under ``schema_version``). Any other declared schema is still swept.
+    tool_schemas = {
+        "sam-count-sweep-profile/1",
+        "gpu-preflight-profile/1",
+        "negation-vlm-spike-profile/1",
+    }
     profiles = [
         path
         for path in sorted((ROOT / "configs").rglob("*.yaml"))
         # configs/overlays/ holds key fragments to apply to a profile, not profiles;
         # configs/hosts/ holds host resource profiles (host-resources/1), not runtime profiles.
         if path.name not in skipped
+        and not is_non_runtime(path.as_posix())
         and path.parent.name not in {"overlays", "hosts"}
         and not path.name.endswith(".local.yaml")
     ]
     swept = 0
     for path in profiles:
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
-        if raw.get("schema") in tool_schemas:
+        if raw.get("schema") in tool_schemas or raw.get("schema_version") in tool_schemas:
             continue
         swept += 1
         assert "vlm_diagnostic" in raw, path.name

@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import time
 import unicodedata
+from collections.abc import Callable
 
 import pytest
 from hypothesis import given
@@ -37,6 +38,11 @@ from image_correction.generation_keyword_gate import (
     skeleton_text,
 )
 from image_correction.knowledge_auto_bundles import normalize_ingress_text
+from tests.unit.test_generation_keyword_gate_nofamily import (
+    SCAN_GROWTH,
+    SCAN_RATIO_LIMIT,
+    _scan_cost_ratio,
+)
 
 LATIN = KeywordGate(max_characters=256, scripts=frozenset({"latin"}))
 
@@ -793,43 +799,51 @@ def test_the_prefix_table_covers_every_spaced_cue() -> None:
 # --- Linear time -------------------------------------------------------------------------
 
 
-def _best_of(text: str) -> float:
-    best = float("inf")
-    for _ in range(2):
-        started = time.monotonic()
-        assert denial_refusal(text) == NEGATION_CUE
-        best = min(best, time.monotonic() - started)
-    return best
+def _cpu_seconds(unit: str, expected: str | None) -> Callable[[int], float]:
+    # CPU time of this process, not wall time: a loaded or coverage-traced CI runner slows a
+    # linear scan by a constant factor that the ratio of two sizes cancels (R3-CI-FIX9). The
+    # scan result stays asserted, so a faster but wrong answer still fails.
+    def cost(units: int) -> float:
+        text = unit * units
+        started = time.process_time()
+        refusal = denial_refusal(text)
+        elapsed = time.process_time() - started
+        assert refusal == expected
+        return elapsed
+
+    return cost
+
+
+def _assert_linear_growth(unit: str, expected: str | None) -> None:
+    ratio = _scan_cost_ratio(_cpu_seconds(unit, expected), SCAN_UNITS)
+    assert ratio < SCAN_RATIO_LIMIT, f"a {SCAN_GROWTH}x input cost {ratio:.1f}x (linear: ~4x)"
+
+
+SCAN_UNITS = 2_500  # repetitions of the unit in the small input
 
 
 @pytest.mark.parametrize("unit", ["k h ô n g ", "đ-ừ-n-g ", "c h ư a "])
 def test_the_spaced_scan_is_linear_on_big_input(unit: str) -> None:
-    small = _best_of(unit * 20_000)
-    large = _best_of(unit * 40_000)
-    assert large < 3.5 * small + 1.0, (small, large)
-    assert large < 60
+    _assert_linear_growth(unit, NEGATION_CUE)
 
 
 def test_a_long_near_cue_run_is_linear() -> None:
     # Never completes a cue: every window stops at the first non-prefix letter.
-    unit = "k h ô x "
-    started = time.monotonic()
-    assert denial_refusal(unit * 40_000) is None
-    assert time.monotonic() - started < 60
+    _assert_linear_growth("k h ô x ", None)
 
 
-@pytest.mark.parametrize("unit", ["kh ôx ", "wi tho x ", "n' t ", "s h a n ' x ", "w / x "])
-def test_a_long_near_cue_run_of_pieces_is_linear(unit: str) -> None:
-    small = _timed(unit * 10_000)
-    large = _timed(unit * 20_000)
-    assert large < 3.5 * small + 1.0, (small, large)
-    assert large < 60
-
-
-def _timed(text: str) -> float:
-    started = time.monotonic()
-    denial_refusal(text)
-    return time.monotonic() - started
+@pytest.mark.parametrize(
+    ("unit", "expected"),
+    [
+        ("kh ôx ", None),
+        ("wi tho x ", None),
+        ("n' t ", NEGATION_CUE),
+        ("s h a n ' x ", None),
+        ("w / x ", None),
+    ],
+)
+def test_a_long_near_cue_run_of_pieces_is_linear(unit: str, expected: str | None) -> None:
+    _assert_linear_growth(unit, expected)
 
 
 # --- F2: the retrieval view strips U+0345 like the gate ----------------------------------

@@ -10,6 +10,7 @@ import subprocess
 import sys
 from dataclasses import replace
 from datetime import timedelta
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -300,9 +301,16 @@ def test_revocation_leaves_no_derived_candidate_bytes(
     if timing == "before":
         revoke(attempt.stored)
 
+    # The stand-in carries the real reason-code recorder (decisions 384, 397); this local route
+    # is not a soft-guide route, so the recorder never reads a user mask.
+    coordinator = SimpleNamespace(_store=store)
+    coordinator._recorded_reason_codes = partial(
+        CandidateCoordinator._recorded_reason_codes, coordinator
+    )
+
     def persist() -> None:
         CandidateCoordinator._persist_candidate(
-            SimpleNamespace(_store=store),
+            coordinator,
             route("local", lambda _: final, lambda: None),
             0,
             final,

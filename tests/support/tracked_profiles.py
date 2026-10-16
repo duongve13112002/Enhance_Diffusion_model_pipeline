@@ -24,6 +24,23 @@ NON_RUNTIME_TRACKED_PROFILES: dict[str, str] = {
     ),
 }
 
+# R3-CONCEPT-RETRIEVAL tool documents under configs/services/. Each holds one block that its own
+# loader validates (no schema_version, no policy block), so a runtime or service sweep skips
+# them. ``test_non_runtime_tool_profiles.py`` proves each still loads with the named loader and
+# is refused by the runtime loader, so an entry cannot hide a broken profile.
+NON_RUNTIME_TOOL_PROFILES: dict[str, str] = {
+    "configs/services/concept-models.dev-8gb.example.yaml": (
+        "concept_model_pool block (concept_model_pool.load_concept_model_pool), 8 GB board"
+    ),
+    "configs/services/concept-models.h200.example.yaml": (
+        "concept_model_pool block (concept_model_pool.load_concept_model_pool), H200 board"
+    ),
+    "configs/services/diacritics-restorer.example.yaml": (
+        "diacritics_restorer block (diacritics_restoration.load_restorer_profile)"
+    ),
+    "configs/services/reranker.example.yaml": "reranker block (reranker.load_reranker_profile)",
+}
+
 
 def is_non_runtime(path: str) -> bool:
     """Whether a project-relative or absolute path is a registered non-runtime profile."""
@@ -31,7 +48,7 @@ def is_non_runtime(path: str) -> bool:
     normalized = path.replace("\\", "/")
     return any(
         normalized == name or normalized.endswith("/" + name)
-        for name in NON_RUNTIME_TRACKED_PROFILES
+        for name in (*NON_RUNTIME_TRACKED_PROFILES, *NON_RUNTIME_TOOL_PROFILES)
     )
 
 
