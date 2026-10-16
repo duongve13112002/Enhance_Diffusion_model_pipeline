@@ -1250,6 +1250,32 @@ FLOOR_FIT = {
 }
 
 
+def _pool_members(
+    space: dict[str, Any], *, gpu: bool = False, reranker: str = "configs/services/reranker.yaml"
+) -> dict[str, Any]:
+    """The three pool members: the test reranker profile plus verbatim copies of the real
+    restorer and embedder examples. Each footprint is above that member's own caps (16 GiB
+    RAM, 4 threads, 4 GiB VRAM: the pool refuses anything below them)."""
+
+    root = space["root"]
+    profiles = {"restorer": "pool-restorer.yaml", "embedder": "pool-embedder.yaml"}
+    sources = {
+        "restorer": "diacritics-restorer.example.yaml",
+        "embedder": "embedding-gemma2.example.yaml",
+    }
+    for name, target_name in profiles.items():
+        target = root / "configs" / "services" / target_name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes((REPOSITORY / "configs/services" / sources[name]).read_bytes())
+    footprint = {"ram_bytes": 16 << 30, "vram_bytes": (4 << 30) if gpu else None, "cpu_threads": 4}
+    paths = {
+        "restorer": "configs/services/pool-restorer.yaml",
+        "reranker": reranker,
+        "embedder": "configs/services/pool-embedder.yaml",
+    }
+    return {name: {"profile": paths[name], "footprint": dict(footprint)} for name in paths}
+
+
 def _model_pool_profile(space: dict[str, Any], *, gpu: bool = False, **changes: Any) -> str:
     """A concept model pool over the test reranker profile: on demand, CPU or GPU."""
 
@@ -1258,13 +1284,9 @@ def _model_pool_profile(space: dict[str, Any], *, gpu: bool = False, **changes: 
         target = root / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes((REPOSITORY / relative).read_bytes())
-    member = {"ram_bytes": 1 << 30, "vram_bytes": (1 << 30) if gpu else None, "cpu_threads": 1}
     block = {
         "device_id": "cuda:0" if gpu else "cpu",
-        "members": {
-            name: {"profile": "configs/services/reranker.yaml", "footprint": dict(member)}
-            for name in ("restorer", "reranker", "embedder")
-        },
+        "members": _pool_members(space, gpu=gpu),
         "gpu_sharing": {
             "mode": "host_lease",
             "lease_directory": "./.tmp/gpu-leases",
@@ -3043,15 +3065,7 @@ def test_rerank_pool_refuses_a_pool_that_does_not_match_the_reranker(
     other.write_bytes((workspace["root"] / "configs/services/reranker.yaml").read_bytes())
     for changes, message in (
         (
-            {
-                "members": {
-                    name: {
-                        "profile": "configs/services/other.yaml",
-                        "footprint": {"ram_bytes": 1, "vram_bytes": None, "cpu_threads": 1},
-                    }
-                    for name in ("restorer", "reranker", "embedder")
-                }
-            },
+            {"members": _pool_members(workspace, reranker="configs/services/other.yaml")},
             "another reranker profile",
         ),
         ({"teardown_seconds": -1.0}, "teardown_seconds"),

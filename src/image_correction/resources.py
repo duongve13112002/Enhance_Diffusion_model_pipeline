@@ -888,6 +888,28 @@ class AsyncResourceManager:
                 logging.getLogger(__name__).exception("Idle resource stop failed: %s", name)
             return
 
+    async def stop_idle(self, name: str) -> bool:
+        """Stop ``name`` now if it is running with no lease; True when this call stopped it.
+
+        A resource in use, stopped or failed to stop is left alone (False); one that is
+        mid-transition is waited for first. The stop is the registered one, so a failure
+        leaves ``STOP_FAILED`` and is raised, keeping the host lease like any other stop.
+        """
+
+        while True:
+            async with self._lock:
+                record = self._record(name)
+                settled = self._settled
+                if record.state not in _TRANSITIONS:
+                    if record.state is not ResourceState.RUNNING or record.leases:
+                        return False
+                    self._cancel_idle(record)
+                    record.state = ResourceState.STOPPING
+                    break
+            await settled.wait()
+        await self._finish_stop(record)
+        return True
+
     @asynccontextmanager
     async def use(self, name: str) -> AsyncIterator[AsyncResourceLease]:
         lease = await self.acquire(name)

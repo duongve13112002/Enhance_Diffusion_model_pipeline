@@ -1933,27 +1933,6 @@ One model at a time; `nvidia-smi` sampler stopped by PID; board 0 MiB after; p95
 4. **Glued scan, profiles, checks (done):** `generation_keyword_gate.cue_skeletons()`; `_GLUED_SKELETONS` generated (23 → 246 skeletons); the five keys in both rerank profiles; red run, green run, Hypothesis, lint, mutants: see the report.
 5. **GPU (done; results in the report below):** `rs26-fit` exit 0. `g26` was refused twice before loading anything: the batch sync's schema (decision 371 `scaling.max_replicas`; svcres B1 `resources`/`gpu_lease`) rejects the `-wt` profile, and `--restorations` now needs `--restorer-profile` under the root `configs/`. Fixed with two ignored root files: `configs/evaluation/r3-concept-eval-gemma2-gpu-wt2.local.yaml` (the `-wt` profile migrated: `service_profile: knowledge`, `scaling`, `resources`/`gpu_lease` with the same values) and `configs/evaluation/diacritics-restorer-wt.local.yaml` (the worktree restorer block). **PM decision pending user review:** migrating an ignored evaluation profile to run on cached vectors; the vector identities are unchanged, and an uncached text is refused.
 
-## AUTO PROGRESS 2026-10-16T09:27:18+07:00 (PreCompact, trigger=auto)
-Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
-- git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-concept-retrieval):
-  - `## r3-concept-retrieval-20261015`
-  - `M scripts/retrieval_eval/evaluate_concept_retrieval.py`
-  - `M scripts/retrieval_eval/rerank_pool.py`
-  - `M src/image_correction/qwen_reranker_backend.py`
-  - `M tasks/R3_CONCEPT_RETRIEVAL_TASK.md`
-  - `M tests/unit/test_negation_checks.py`
-  - `M tests/unit/test_qwen_reranker_backend.py`
-  - `M tests/unit/test_retrieval_eval_cli.py`
-  - `?? configs/services/concept-models.dev-8gb.example.yaml`
-  - `?? configs/services/concept-models.h200.example.yaml`
-  - `?? scripts/retrieval_eval/entailment_fit.py`
-  - `?? src/image_correction/concept_model_pool.py`
-  - `?? src/image_correction/entailment_check.py`
-  - `?? tests/unit/test_concept_model_pool.py`
-  - `?? tests/unit/test_entailment_check.py`
-- last changed files: `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-concept-retrieval\tests\unit\test_negation_checks.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-concept-retrieval\tasks\R3_CONCEPT_RETRIEVAL_TASK.md`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-concept-retrieval\tests\unit\test_retrieval_eval_cli.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-concept-retrieval\src\image_correction\qwen_reranker_backend.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-concept-retrieval\scripts\retrieval_eval\evaluate_concept_retrieval.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-concept-retrieval\scripts\retrieval_eval\entailment_fit.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-concept-retrieval\scripts\retrieval_eval\rerank_pool.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-concept-retrieval\tests\unit\test_qwen_reranker_backend.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-concept-retrieval\tests\unit\test_concept_model_pool.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-concept-retrieval\configs\services\concept-models.dev-8gb.example.yaml`
-- last assistant text: Now the generated glued scan. Checking the negation test helpers.
-
 ## Batch 6 part B report (Opus 5.5 `claude-opus-5-5`, 2026-10-16; R-239, R-050, R-261)
 
 ### Result
@@ -2102,3 +2081,111 @@ Notes (nonblocking):
 - Mutants (4 runs, one over the limit of 3: M-a proved equivalent only after I probed the tables; scratch copies, import origin asserted; deleted): **M-a** `cue_skeletons` without `_FOREIGN_NEVER_LIFTED`: equivalent (0 unique); **M-b** without `_FOREIGN_PLAIN`: survived (F2); **M-c** `_folded` without Cf stripping: killed (`test_entailment_refuses_template_markers_and_special_tokens[...​...]`); **M-d** `entail` marker check without the special tokens: killed (2 failed). The probe for F1 was a labelled-double script (deleted).
 - `not_run`: lint and mypy (brief), GPU/H200 (brief), full suite (worktree rule).
 - Scratch `.tmp/b6b-rev/` removed; nothing left running; no Git writes.
+
+## Batch 6 part B fix 1 (Sonnet 5.5 `claude-sonnet-5-5`, 2026-10-16; progress notes, report follows)
+
+**Step 0 (the brief's fix list is the plan; part A fix 1 precedent, no stop).** Finish line: F1-F4 fixed, tests red first then green, `test_slot` on the pool, negation, retrieval-eval CLI and neighbours, Hypothesis `ci`/`explore` on the changed properties, 3-10 mutants, lint/mypy once, report below. Scratch `.tmp/b6b-fix/` (deleted at the end).
+
+- F1: the stopper closes first; the backend is forgotten and the lease released only after the close succeeds. A failed close raises a named `ConceptModelPoolError` and keeps both.
+- F2: one independent assertion per gate table.
+- F3: the loader refuses a footprint below the member profile's own caps (typed member profiles); the H200 profile gets the real embedder figures. The three then exceed the approved RAM and CPU budget, so each member must fit alone and `use()` refuses by name to load a member beside loaded members that exceed the budget.
+- F4: the constructor runs the host check for a GPU pool; `code_root` is an optional keyword.
+
+**Progress (ctx checkpoint 1).** Env: `.tmp/b6b-fix/env.sh` (source it; `$PY`, `$SLOT`). Done so far: pool tests written (F1 x7, F3 x~12, F4 x1, Hypothesis `exceeded_budget`). Still to do: F2 tests in `test_negation_checks.py`; fixture rework in `test_retrieval_eval_cli.py` (`_model_pool_profile`: real restorer/embedder profile copies, footprints at or above the caps; the `other.yaml` members test); then source: `concept_model_pool.py` (stopper order and named error, `exceeded_budget`, `resident_shortfall`, each-member-fits-alone validator, `_check_members` caps from typed member profiles, `use()` admission lock and refusal, constructor `_check_host` + `code_root`), `rerank_pool.py` passes `code_root`, H200 embedder footprint 8 GiB / 4 threads and comments. Sweep notes (F1): idle stop and `aclose` both go through `stop()`, so they share the fix; start failure releases its own lease and leaves nothing in `_held`; cancellation of a user is shielded by `AsyncResourceLease.release`.
+
+## Batch 6 part B fix 1 report (Sonnet 5.5 `claude-sonnet-5-5`, 2026-10-16; R-239, R-261; decisions 112, 130, 388, 393)
+
+**Result.** F1-F4 fixed in one attempt, then the idle-eviction add-on and decisions 399/400 (sections "Add-on" and "Decisions 399 and 400" below); no commit, no Git write, no GPU run, no network. The F3 question was answered by decision 399 (budget raised to 24 GiB RAM, 6 CPU, 12 GiB VRAM).
+
+**Changes.**
+- F1 (`concept_model_pool.py` stopper): close first, then forget the backend and release the lease. A close that fails or overruns raises `ConceptModelPoolError("pool member 'x' did not close and keeps its GPU lease")` (cause kept) and leaves the backend, the lease and the manager's `stop_failed` record in place, so the next `use` or `aclose` retries the same backend before any peer can take the GPU.
+  - **Sweep (bug class: forget or release before the close succeeded).** The idle stop, `release` with a waiting peer, `aclose`, and the reap on the next `acquire` all call the one `stop()`, so one fix covers them. The start-failure path releases only the lease it just took and nothing is in `_held` yet. A cancelled user is shielded by `AsyncResourceLease.release`, and a cancelled `wait_for(aclose)` leaves the backend in place. A `STOP_FAILED` record is never counted as free (the new budget check counts it as loaded). No other remove-then-close order exists in the file.
+- F2 (`test_negation_checks.py`): `test_the_glued_scan_holds_every_member_of_each_gate_table`, parametrized over the 7 gate tables, reads each table directly. M13 (`_FOREIGN_PLAIN` dropped from `cue_skeletons`) is now killed. `_FOREIGN_NEVER_LIFTED` has no skeleton of its own (equivalent mutant, not run).
+- F3: the loader (`_check_members`) refuses a footprint below the member profile's own cap (typed `load_restorer_profile`, `load_reranker_profile`, and the embedder's `ResourceSettings`), and a member profile of another kind is "unusable". The H200 embedder footprint is now 8 GiB RAM, 3 GiB VRAM, 4 threads (its own profile). The budget is NOT raised.
+- F4: the constructor refuses a GPU pool without project paths and runs `_check_host` (optional `code_root` keyword; `rerank_pool.py` passes it). `exceeded_budget` is exported.
+- Pool rule: the validator requires each member to fit the warm budgets alone. `use()` (warm mode, under an `asyncio.Lock`) refuses a load whose loaded set (any non-`stopped` member, so `stop_failed` too) plus the new member exceeds a budget, naming the member and the budget.
+- Profile text: the H200 comments no longer claim that all three stay resident, and the "2 CPU threads ... PM decision pending" note is removed.
+
+**F3 numbers for the PM (decision 388 budget: 12 GiB VRAM, 16 GiB RAM, 4 CPU threads, 3 resident, idle 900 s, poll 5 s).**
+
+| Member (own cap) | RAM | VRAM | CPU |
+|---|---|---|---|
+| restorer | 4 GiB | 2 GiB | 1 (pool value; its profile states none) |
+| reranker | 6 GiB | 3 GiB | 1 (pool value; its profile states none) |
+| embedder | 8 GiB | 3 GiB | 4 |
+| sum | **18 GiB (> 16)** | 8 GiB (<= 12) | **6 (> 4)** |
+
+- All three together: refused (RAM). Restorer plus reranker: fits (RAM 10, CPU 2). Embedder plus either: refused (CPU 5 > 4). Each fits alone.
+- So decision 388's "three resident" could not hold with the members' own caps. **Resolved by decision 399** (below): the budget is now 24 GiB RAM, 6 CPU, 12 GiB VRAM, all three fit (18 GiB, 6, 8 GiB).
+- The embedder's 1 GiB per-GPU reserve is a ledger margin and is not charged. (The earlier "an idle member blocks a refused load until the idle timeout" is superseded by the eviction add-on.)
+
+**Checks (run once on the final bytes unless noted).**
+- Red first: `test_concept_model_pool.py` failed at collection (`exceeded_budget` missing); the other collected tests passed.
+- `test_slot`, `-n 2`: pool, negation, retrieval-eval CLI, qwen reranker backend, reranker, entailment check, diacritics restoration, concept decision and mentions: 1244 passed. After the last pool-test edits: `test_concept_model_pool.py` 67 passed.
+- Hypothesis: `ci` (default) in the runs above; `--hypothesis-profile=explore` on the pool/negation properties (276 passed) and again on the strengthened `exceeded_budget` property (2 passed). The property now places budgets at the totals, one under and one over, where an off-by-one hides.
+- Mutants (scratch copy `.tmp/b6b-fix/mut`, `image_correction.__file__` asserted under the copy): M1 pop-before-close, M2 unnamed failure, M3 RAM `>=`, M4 CPU dimension dropped, M5 validator checks all three together, M6 footprint equal to cap refused, M7 embedder CPU cap ignored, M8 no room check in `use`, M9 no admission lock, M10 constructor skips the host check, M11 loaded peers ignored, M12 `stop_failed` not counted, M13 gate table dropped: 13 of 13 killed. First pass: M3, M9, M12 survived; fixed by a boundary property, a slow-acquire concurrency test and a `stop_failed` peer test, then killed.
+- `ruff check`: All checks passed! `ruff format --check` (5 changed files): `5 files already formatted`. `flake8`: no output. `mypy` (win32 and linux, `src/image_correction`): `Success: no issues found in 341 source files` for each.
+
+**Configuration audit.**
+
+| Item | Config / validation | Override test | Refusal test |
+|---|---|---|---|
+| Footprint vs member cap | profile footprints (H200, 8 GB) | `..._footprints_are_the_member_profiles_own_caps`; charging more than the cap is accepted | 7 below-cap cases; wrong-kind profile |
+| Member fits alone | `warm_pool` budgets | `max_resident_workers: 2` valid | RAM and VRAM budget below the largest member |
+| `use()` room check | `warm_pool` budgets and footprints | pair loads; refused member loads after the idle timeout | three-way RAM, embedder-then-restorer CPU, `stop_failed` peer, concurrent loads |
+| Host total at construction | `gpu_sharing.host_service_set` | `code_root` keyword | 8 GB host file; missing project paths; unreadable host file |
+| Teardown bound | `teardown_seconds` | 0.05 s and 0.1 s in tests | slow and failing close name the member |
+
+Retained literals in the changed path: member names, `PROFILE_KEY`, `CONCEPT_POOL_LEASE_LABEL` and the profile size cap are `protocol-bound`; the budget ordering inside `exceeded_budget` mirrors `WarmBudgets.admits` (`protocol-bound`, property-tested); the YAML key path `embedding.engine.resources` is `artifact-bound` (the embedder profile schema); the CPU 1 for the restorer and reranker is `configurable` (profile value). No `defect`.
+
+**not_run.** Any GPU or H200 run (no hardware, none authorized); the full suite and Ubuntu/Windows CI dispatch (worktrees do not run them); live restorer, reranker and embedder loaders (doubles only); the embedder `_member_caps` against a CPU embedder profile (no committed example).
+
+### Add-on: idle eviction before a refusal (PM follow-up; R-239, R-261)
+
+A load that does not fit no longer waits for the 900 s idle timeout while an idle member holds the budget.
+
+- `resources.AsyncResourceManager.stop_idle(name)` (additive): stops `name` through its registered stopper only when it is RUNNING with no lease; returns True when this call stopped it, False when in use, stopped or `stop_failed` (a failed record is reaped only by `acquire`/`aclose`); a record mid-transition is waited for first; a failing stop leaves `stop_failed` and is raised. The pool therefore evicts through the one F1 stopper (close first, then forget and release).
+- `ConceptModelPool._make_room(name)` runs under the admission lock before `acquire` (warm mode). While the loaded set plus `name` exceeds a budget: pick the idle member (RUNNING, no lease) with the lowest last-use stamp (an internal counter, bumped on acquire and on release), stop it, repeat. Before the first stop it checks that unloading every idle member would make the load fit; if not, nothing is evicted and the load is refused by name ("would exceed the warm pool <budget>; still loaded and not evictable: m (in use|stop_failed)"), so no member is unloaded for a load that is refused anyway.
+- A failed stop during eviction keeps the member (F1) and refuses by name ("idle member 'm' did not close; it keeps its GPU lease"); it keeps counting as loaded and blocks later loads as `m (stop_failed)`.
+- Events: `ConceptModelPool.events` returns `PoolEvent(kind="evicted"|"eviction_failed", member, for_member, reason)` where `reason` is the first short budget; the report/caller reads them from the pool.
+- A `use` racing an eviction waits on the admission lock, then re-evaluates: it either reloads a fresh backend (evicting idle peers) or is refused by name when the member that now holds the budget is in use.
+- Tradeoff (not changed): evicting the last loaded member releases the shared host GPU lease, and the next load takes it again, so a declared peer may take the GPU in between. That is the existing lease protocol, not new behaviour.
+
+Tests (all passing): eviction order restorer then reranker for the embedder; LRU choice for four use orders under a non-default budget (16 GiB RAM, 8 CPU threads); in-use never evicted (and a refusal with no eviction when evicting could not help); failed eviction keeps the member, refuses by name, records `eviction_failed`, never releases the lease, and blocks the next try as `stop_failed`; a `use` racing a gated eviction is refused by name while the new owner is in use and reloads once it is idle; one-slot budget evicts on every load; no eviction while waiting for the 900 s idle timeout; `stop_idle` units (stopped/in use/idle/already stopped; in-flight stop awaited once; failing stop raised, `stop_failed`, not re-stopped by `stop_idle`).
+
+Mutants (scratch copy `.tmp/b6b-fix/mut`, `image_correction.__file__` asserted under the copy, focused tests `test_concept_model_pool.py` + `test_warm_resources.py`): M1 most-recently-used first, M3 no feasibility pre-check, M4 no `evicted` event, M5 no `eviction_failed` event, M6 LRU stamp always 0, M7 `stop_idle` ignores leases: 6 of 6 killed. Not run: evicting an in-use member in `_make_room` alone (dropping the `not leases` filter): the mutant spins forever because `stop_idle` independently refuses an in-use member (defence in depth, covered by M7), so it was dropped after a hung first attempt.
+
+### Decisions 399 and 400
+
+- **Decision 399:** the H200 concept-retrieval warm pool budget is 24 GiB RAM (25769803776), 6 CPU threads and 12 GiB VRAM (unchanged), 3 resident; the 8 GB profile keeps load-on-demand. Set in `configs/services/concept-models.h200.example.yaml` (profile values, no source constant). The members at their own caps (18 GiB, 6 threads, 8 GiB) all fit. `approval_decision` still reads `'388'`: decision 399 is not in this worktree's `tasks/DECISIONS_INDEX.md` (PM-owned), so the PM relabels it once the row exists. Tests: `test_the_committed_h200_profile_is_the_approved_warm_pool` (new numbers), `test_the_approved_h200_budget_holds_the_three_members_at_their_own_caps`, `test_the_approved_budget_holds_all_three_members_loaded_together` (three loads, no event), and the refusal test for an over-budget profile stays (`test_a_budget_below_the_three_caps_still_refuses_the_full_set_by_name`, 16 GiB / 4 CPU); the eviction tests use that smaller budget on purpose.
+- **Decision 400:** no committed L40S/Vast concept-retrieval profile exists (`configs/vast/` holds only host and remote JSON for the L40S and RTX 5090; the only `concept_model_pool` profiles are `concept-models.dev-8gb.example.yaml` and `concept-models.h200.example.yaml`). None was invented; the PM decides where it belongs. When it is added it needs the same 24 GiB / 6 CPU / 12 GiB VRAM budget, the current (non-GGUF) formats and a `host_service_set` the F4 host check can read.
+
+**Checks for the add-on (once, final bytes).**
+- `test_slot`, `-n 2`, `--hypothesis-profile=explore`: pool, warm resources (3 files), negation, retrieval-eval CLI, warm-pool config: 894 passed, 1 failed (below). Before that `ci` profile: pool + warm resources 109 passed; with the neighbours (qwen/editor/sam3 warm pools, resources) 1021 passed, 2 skipped (symlink privilege on Windows), 1 failed (the same test).
+- **Pre-existing failure, not from this change:** `tests/unit/test_warm_pool_config.py::test_committed_profiles_keep_the_unload_choice` forbids `resource_residency: warm_pool` in every committed `configs/**/*.yaml`; `concept-models.h200.example.yaml` already had it at HEAD (batch 6 part A). It needs an explicit allow-list for the approved H200 concept pool; left for the PM (policy test, outside this fix).
+- `ruff check`: `All checks passed!`. `ruff format --check` (7 changed files): `7 files already formatted`. `flake8`: no output (exit 0). `mypy` (project config, `src/image_correction`): win32 `Success: no issues found in 341 source files`; linux: `Success: no issues found in 341 source files`.
+
+**Configuration audit (add-on).** Eviction needs no new setting: it applies the existing `warm_pool` budgets and footprints. Override test: non-default budgets (16 GiB/8 CPU; 16 GiB/4 CPU; one resident slot). Refusal tests: in-use blockers, failed eviction, `stop_failed` peer. New retained items: the LRU counter and `PoolEvent` kinds are `protocol-bound` (internal ordering and report vocabulary); the budget numbers are `configurable` (profile). No `defect`.
+
+**not_run (add-on).** GPU/H200 run, full suite and CI dispatch (as before); a live eviction of real backends (doubles only); the dropped M2 mutant (reason above).
+
+**Four labels.**
+- Current status: F1-F4, the idle-eviction add-on and decisions 399/400 are implemented and verified as above; one unrelated policy test fails (named above).
+- What was already done: source (`resources.py`, `concept_model_pool.py`, `rerank_pool.py`), H200 profile (budget and comments), tests, 6 add-on mutants killed.
+- What the next agent must do: PM decides the allow-list for `test_committed_profiles_keep_the_unload_choice`, the `approval_decision` label (399) and where an L40S concept profile belongs; docs at acceptance; re-review the delta only.
+- What must not be repeated: do not re-derive the footprints or re-run the 13 earlier or the 6 add-on mutants; no budget other than decision 399's is to be set.
+
+## AUTO PROGRESS 2026-10-16T11:26:46+07:00 (PreCompact, trigger=auto)
+Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
+- git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-concept-retrieval):
+  - `## r3-concept-retrieval-20261015`
+  - `M configs/services/concept-models.h200.example.yaml`
+  - `M scripts/retrieval_eval/rerank_pool.py`
+  - `M src/image_correction/concept_model_pool.py`
+  - `M src/image_correction/resources.py`
+  - `M tasks/R3_CONCEPT_RETRIEVAL_TASK.md`
+  - `M tests/unit/test_concept_model_pool.py`
+  - `M tests/unit/test_negation_checks.py`
+  - `M tests/unit/test_retrieval_eval_cli.py`
+- last changed files: `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-concept-retrieval\tests\unit\test_concept_model_pool.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-concept-retrieval\src\image_correction\concept_model_pool.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-concept-retrieval\tasks\R3_CONCEPT_RETRIEVAL_TASK.md`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-concept-retrieval\src\image_correction\resources.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-concept-retrieval\.tmp\b6b-fix\run_mutants.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-concept-retrieval\configs\services\concept-models.h200.example.yaml`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-concept-retrieval\scripts\retrieval_eval\rerank_pool.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-concept-retrieval\tests\unit\test_retrieval_eval_cli.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-concept-retrieval\tests\unit\test_negation_checks.py`
+- last assistant text: Saving progress to the task file before continuing.

@@ -1,26 +1,28 @@
 # Concept-retrieval model pool on the H200 (R3-CONCEPT-RETRIEVAL; R-261; user decision
 # 388(1)). Every key is required; validated by
-# image_correction.concept_model_pool.load_concept_model_pool. The restorer, reranker and
-# embedder stay resident under one host lease while used, within the approved budgets
-# (12 GiB VRAM, 16 GiB RAM, 4 CPU threads), and unload after 900 s without a request or at
-# once when a declared peer waits for the GPU. The pool is refused on a host whose GPU total
-# is below its VRAM budget (configs/hosts), so the 8 GB host cannot load it.
+# image_correction.concept_model_pool.load_concept_model_pool. Members stay resident under
+# one host lease while used, within the budgets of user decision 399 (12 GiB VRAM, 24 GiB
+# RAM, 6 CPU threads), and unload after 900 s without a request or at once when a declared
+# peer waits for the GPU. The pool is refused on a host whose GPU total is below its VRAM
+# budget (configs/hosts), so the 8 GB host cannot load it.
+# The members' own caps total 18 GiB RAM, 6 threads and 8 GiB VRAM, so all three stay
+# resident together. A budget too small for a load first unloads idle members, least
+# recently used first; the load is refused by name only when members in use (or a failed
+# unload) still block it.
 concept_model_pool:
   device_id: cuda:0
   members:
-    # Footprints are what the pool charges against the budgets: the VRAM and RAM budgets of
-    # each member's own profile (restorer measured 1.0 GiB reserved, reranker 1.84 GiB).
+    # Footprints equal each member's own profile caps (the loader refuses a smaller figure).
+    # The restorer and reranker profiles state no thread count; 1 thread each is a pool value.
     restorer:
       profile: configs/services/diacritics-restorer.example.yaml
       footprint: {ram_bytes: 4294967296, vram_bytes: 2147483648, cpu_threads: 1}
     reranker:
       profile: configs/services/reranker.example.yaml
       footprint: {ram_bytes: 6442450944, vram_bytes: 3221225472, cpu_threads: 1}
-    # The embedder is the EmbeddingGemma 2 service; 2 CPU threads fit the approved 4-thread
-    # budget (PM decision pending user review: its 8 GB example declares 4).
     embedder:
       profile: configs/services/embedding-gemma2.example.yaml
-      footprint: {ram_bytes: 6442450944, vram_bytes: 3221225472, cpu_threads: 2}
+      footprint: {ram_bytes: 8589934592, vram_bytes: 3221225472, cpu_threads: 4}
   gpu_sharing:
     mode: host_lease
     lease_directory: ./.tmp/gpu-leases
@@ -34,9 +36,9 @@ concept_model_pool:
     approval_decision: '388'
     profile_label: h200-concept-models
     max_resident_workers: 3
-    ram_budget_bytes: 17179869184
+    ram_budget_bytes: 25769803776
     vram_budget_bytes: 12884901888
-    cpu_threads_budget: 4
+    cpu_threads_budget: 6
     shared_gpu_residency: allow
     # PM decision pending user review (batch 6 part B Q1): a waiting peer is seen within 5 s.
     contention_poll_seconds: 5.0

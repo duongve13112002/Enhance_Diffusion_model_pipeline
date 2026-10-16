@@ -982,7 +982,9 @@ def run(
     async def execute() -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, Any]]:
         started = time.perf_counter()
         timing: dict[str, Any] = {}
-        pool = ConceptModelPool(model_pool, ProjectPaths(root), {RERANKER_MEMBER: load})
+        pool = ConceptModelPool(
+            model_pool, ProjectPaths(root), {RERANKER_MEMBER: load}, code_root=code_root
+        )
         # Returning the member unloads it on demand; closing the pool unloads a warm one.
         async with pool, pool.use(RERANKER_MEMBER) as bounded:
             backend = bounded.backend

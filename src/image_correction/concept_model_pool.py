@@ -1,8 +1,11 @@
 """Concept-retrieval model pool: restorer, reranker and embedder under one lifecycle.
 
-User decision 388(1): on the H200 the three concept-retrieval models may stay resident
-(a warm pool) under one host-lease profile with explicit RAM, VRAM and CPU budgets and an
-idle timeout; the 8 GB profile keeps load-on-demand. The pool is a thin owner over the
+User decision 388(1): on the H200 the concept-retrieval models may stay resident (a warm
+pool) under one host-lease profile with explicit RAM, VRAM and CPU budgets and an idle
+timeout; the 8 GB profile keeps load-on-demand. Each member is charged its own profile's cap
+(the loader refuses less), so the members that fit the budgets together stay resident. A load
+that would not fit unloads idle members, least recently used first, and is refused by name
+only when members in use (or a failed unload) still block it. The pool is a thin owner over the
 project's ``resources.AsyncResourceManager`` (CLAUDE.md section 8 lifecycle):
 
 * ``unload_when_idle``: each member loads on first use under its own host GPU lease and
@@ -22,8 +25,9 @@ from __future__ import annotations
 
 import asyncio
 import math
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterable, Mapping
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final, Literal
 
@@ -48,7 +52,14 @@ from .config import (
     _validate_worker_warm_pool,
 )
 from .gpu_lease import cuda_index_of
-from .resources import AsyncResourceManager, ResourceFootprint, SharedGpu, WarmBudgets
+from .resource_settings import ResourceSettings
+from .resources import (
+    AsyncResourceManager,
+    ResourceFootprint,
+    ResourceState,
+    SharedGpu,
+    WarmBudgets,
+)
 
 # Protocol-bound: the profile's single top-level key, the member names and the host-lease
 # label the pool writes into the lease markers (gpu_ledger label grammar).
@@ -146,8 +157,15 @@ class ConceptModelPoolSettings(BaseModel):
                 teardown_seconds=self.teardown_seconds,
                 sharing=self.gpu_sharing,
             )
-            if not self.budgets().admits([_footprint(item) for item in footprints.values()]):
-                raise ValueError("the pool members do not fit the warm pool budgets")
+            # Every member must fit alone; which members may be resident together is the
+            # run-time rule (``resident_shortfall``, enforced by ``ConceptModelPool.use``), because
+            # the members' own caps need not add up to the approved budget (decision 388).
+            for name in MEMBERS:
+                shortfall = self.resident_shortfall((name,))
+                if shortfall is not None:
+                    raise ValueError(
+                        f"member {name} does not fit the warm pool budgets ({shortfall})"
+                    )
         return self
 
     def budgets(self) -> WarmBudgets:
@@ -161,11 +179,36 @@ class ConceptModelPoolSettings(BaseModel):
             cpu_threads_budget=pool.cpu_threads_budget,
         )
 
+    def resident_shortfall(self, names: Iterable[str]) -> str | None:
+        """The first warm budget the members ``names`` exceed when loaded together, or None."""
+
+        footprints = self.footprints()
+        return exceeded_budget(self.budgets(), [_footprint(footprints[name]) for name in names])
+
 
 def _footprint(item: WarmFootprintSettings) -> ResourceFootprint:
     return ResourceFootprint(
         ram_bytes=item.ram_bytes, vram_bytes=item.vram_bytes, cpu_threads=item.cpu_threads
     )
+
+
+def exceeded_budget(budgets: WarmBudgets, resident: Collection[ResourceFootprint]) -> str | None:
+    """Name the first budget a resident set exceeds, or None when ``budgets.admits`` it.
+
+    Same arithmetic as ``WarmBudgets.admits`` (a property test keeps them equal), so a
+    refusal can say which budget is short.
+    """
+
+    if len(resident) > budgets.max_resident:
+        return "max_resident_workers"
+    if sum(item.ram_bytes for item in resident) > budgets.ram_budget_bytes:
+        return "ram_budget_bytes"
+    if sum(item.cpu_threads for item in resident) > budgets.cpu_threads_budget:
+        return "cpu_threads_budget"
+    gpu = [item.vram_bytes for item in resident if item.vram_bytes is not None]
+    if budgets.vram_budget_bytes is None:
+        return "vram_budget_bytes" if gpu else None
+    return "vram_budget_bytes" if sum(gpu) > budgets.vram_budget_bytes else None
 
 
 def _under_configs(code_root: Path, configured: str, label: str) -> Path:
@@ -204,6 +247,64 @@ def _check_host(code_root: Path, settings: ConceptModelPoolSettings) -> None:
         raise ConceptModelPoolError("the warm pool VRAM budget exceeds the host GPU total")
 
 
+@dataclass(frozen=True, slots=True)
+class _MemberCaps:
+    """What a member's own profile caps it at; None where the profile states no figure."""
+
+    ram_bytes: int
+    vram_bytes: int | None
+    cpu_threads: int | None
+
+
+def _member_caps(name: str, profile: Path, code_root: Path) -> _MemberCaps:
+    if name == "restorer":
+        from .diacritics_restoration import load_restorer_profile
+
+        restorer = load_restorer_profile(code_root, profile)
+        return _MemberCaps(restorer.max_ram_bytes, restorer.max_vram_bytes_per_worker or None, None)
+    if name == "reranker":
+        from .reranker import load_reranker_profile
+
+        service = load_reranker_profile(code_root, profile).service
+        return _MemberCaps(service.max_ram_bytes, service.max_vram_bytes_per_worker or None, None)
+    raw = yaml.load(profile.read_text(encoding="utf-8"), Loader=UniqueKeySafeLoader)
+    resources = ResourceSettings.model_validate(raw["embedding"]["engine"]["resources"])
+    # The per-GPU reserve is a ledger admission margin, not model residency: not charged here.
+    vram = (
+        sum(resources.gpu_vram_budget_bytes.values()) * resources.workers_per_gpu
+        if resources.device == "cuda"
+        else None
+    )
+    return _MemberCaps(resources.ram_budget_bytes, vram, resources.cpu_threads)
+
+
+def _check_members(code_root: Path, settings: ConceptModelPoolSettings) -> None:
+    """A member's declared footprint may not be below what its own profile lets it use.
+
+    The footprints are the budget arithmetic's input; a smaller figure than the member's
+    own cap would let the pool admit more than the member may occupy. Charging more is a
+    pool choice and stays allowed while the member fits the budgets alone.
+    """
+
+    for name in MEMBERS:
+        member = getattr(settings.members, name)
+        profile = _under_configs(code_root, member.profile, f"member {name}")
+        try:
+            caps = _member_caps(name, profile, code_root)
+        except (ValueError, OSError, KeyError, TypeError, yaml.YAMLError) as error:
+            raise ConceptModelPoolError(f"member {name} profile is unusable: {error}") from None
+        footprint = member.footprint
+        for field, declared, cap in (
+            ("ram_bytes", footprint.ram_bytes, caps.ram_bytes),
+            ("vram_bytes", footprint.vram_bytes, caps.vram_bytes),
+            ("cpu_threads", footprint.cpu_threads, caps.cpu_threads),
+        ):
+            if declared is not None and cap is not None and declared < cap:
+                raise ConceptModelPoolError(
+                    f"member {name} {field} {declared} is below the {cap} its member profile allows"
+                )
+
+
 def load_concept_model_pool(code_root: Path, path: Path) -> tuple[ConceptModelPoolSettings, Path]:
     """Load and validate one pool profile under ``code_root/configs``."""
 
@@ -218,10 +319,20 @@ def load_concept_model_pool(code_root: Path, path: Path) -> tuple[ConceptModelPo
         settings = ConceptModelPoolSettings.model_validate(raw[PROFILE_KEY])
     except (UnicodeError, yaml.YAMLError, ValidationError) as error:
         raise ConceptModelPoolError(f"{path} is not a valid concept model pool: {error}") from None
-    for name in MEMBERS:
-        _under_configs(code_root, getattr(settings.members, name).profile, f"member {name}")
+    _check_members(code_root, settings)
     _check_host(code_root, settings)
     return settings, resolved
+
+
+@dataclass(frozen=True, slots=True)
+class PoolEvent:
+    """One eviction decision: ``member`` was idle and unloaded (or failed to) for ``for_member``
+    because the warm budget ``reason`` was short."""
+
+    kind: Literal["evicted", "eviction_failed"]
+    member: str
+    for_member: str
+    reason: str
 
 
 class ConceptModelPool:
@@ -229,6 +340,13 @@ class ConceptModelPool:
 
     ``shared_leases`` replaces the host-lease view of a warm GPU pool (labelled test
     doubles); ``lease_manager`` replaces the per-load lease manager of an on-demand GPU pool.
+    A GPU pool needs ``project_paths`` and re-checks the host GPU total against its footprints
+    and budget (the loader does too); ``code_root`` names where ``configs/hosts`` lives when it
+    is not the project root. A warm pool admits a load only while the loaded members fit the
+    warm budgets together (decision 388 sets the budget, the members' own caps decide how many
+    fit): idle members are unloaded, least recently used first, until the load fits, and a load
+    that members in use (or a failed unload) still block is refused by name. Each unload is
+    recorded in ``events``.
     """
 
     def __init__(
@@ -239,15 +357,26 @@ class ConceptModelPool:
         *,
         shared_leases: Any | None = None,
         lease_manager: Any | None = None,
+        code_root: Path | None = None,
     ) -> None:
         unknown = set(loaders) - set(MEMBERS)
         if unknown:
             raise ConceptModelPoolError("a loader names an unknown pool member")
+        if settings.gpu_index is not None:
+            if project_paths is None:
+                raise ConceptModelPoolError("a GPU pool needs the project paths")
+            _check_host(code_root or project_paths.root, settings)
         self._settings = settings
         self._loaders = dict(loaders)
         self._backends: dict[str, Any] = {}
         self._held: dict[str, Any] = {}
         self._registered = False
+        # Serializes admission so two concurrent loads cannot both pass the budget check.
+        self._admission = asyncio.Lock()
+        # Least-recently-used order of the members (a counter, not a clock) and the eviction log.
+        self._clock = 0
+        self._used: dict[str, int] = {}
+        self._events: list[PoolEvent] = []
         index = settings.gpu_index
         self._lease_manager: Any | None = None
         shared: SharedGpu | None = None
@@ -328,10 +457,20 @@ class ConceptModelPool:
 
     def _stopper(self, name: str) -> Callable[[], Awaitable[None]]:
         async def stop() -> None:
-            backend = self._backends.pop(name, None)
+            # Forget the backend and free the GPU only after its close succeeded: a failed close
+            # leaves the member and its lease in place, so the retry (next use or ``aclose``)
+            # closes the same backend before any peer can take the GPU.
+            backend = self._backends.get(name)
             if backend is not None:
-                # A close that fails or overruns keeps the member's lease (fail closed).
-                await asyncio.wait_for(backend.aclose(), timeout=self._settings.teardown_seconds)
+                try:
+                    await asyncio.wait_for(
+                        backend.aclose(), timeout=self._settings.teardown_seconds
+                    )
+                except Exception as error:
+                    raise ConceptModelPoolError(
+                        f"pool member {name!r} did not close and keeps its GPU lease"
+                    ) from error
+                del self._backends[name]
             lease = self._held.pop(name, None)
             if lease is not None:
                 lease.release()
@@ -345,11 +484,87 @@ class ConceptModelPool:
         if name not in MEMBERS or name not in self._loaders:
             raise ConceptModelPoolError(f"pool member {name!r} has no loader")
         await self._register()
-        lease = await self._manager.acquire(name)
+        async with self._admission:
+            if self._settings.warm:
+                await self._make_room(name)
+            lease = await self._manager.acquire(name)
+            self._touch(name)
         try:
             yield self._backends[name]
         finally:
             await lease.release()
+            self._touch(name)
+
+    def _touch(self, name: str) -> None:
+        self._clock += 1
+        self._used[name] = self._clock
+
+    @property
+    def events(self) -> tuple[PoolEvent, ...]:
+        """Every eviction decision so far, oldest first (for reports)."""
+
+        return tuple(self._events)
+
+    async def _make_room(self, name: str) -> None:
+        """Unload idle members, least recently used first, until loading ``name`` fits.
+
+        Members in use are never touched. A load that still does not fit, or an eviction whose
+        stop fails (the member then keeps its lease, see ``_stopper``), is refused by name.
+        """
+
+        while True:
+            states = await self._manager.snapshot()
+            held = {
+                other: (state, leases)
+                for other, (state, leases) in states.items()
+                if other != name and state is not ResourceState.STOPPED
+            }
+            resident = [member for member in MEMBERS if member in held or member == name]
+            shortfall = self._settings.resident_shortfall(resident)
+            if shortfall is None:
+                return
+            idle = sorted(
+                (
+                    member
+                    for member, (state, leases) in held.items()
+                    if state is ResourceState.RUNNING and not leases
+                ),
+                key=lambda member: self._used.get(member, 0),
+            )
+            settling = [
+                member
+                for member, (state, _) in held.items()
+                if state in (ResourceState.STARTING, ResourceState.STOPPING)
+            ]
+            if not idle and settling:
+                # A transition in flight (an idle stop) frees or fails the member: wait for it.
+                await self._manager.stop_idle(settling[0])
+                continue
+            # Evict only when it can succeed: unloading every idle (and settling) member must
+            # make the load fit, otherwise nothing is unloaded for a load that is refused anyway.
+            freeable = {*idle, *settling}
+            keep = [member for member in resident if member not in freeable]
+            if self._settings.resident_shortfall(keep) is not None:
+                blockers = ", ".join(
+                    f"{member} ({'in use' if state is ResourceState.RUNNING else state})"
+                    for member, (state, _) in sorted(held.items())
+                    if member not in freeable
+                )
+                raise ConceptModelPoolError(
+                    f"loading pool member {name!r} would exceed the warm pool {shortfall}; "
+                    f"still loaded and not evictable: {blockers}"
+                )
+            victim = idle[0]
+            try:
+                stopped = await self._manager.stop_idle(victim)
+            except Exception as error:
+                self._events.append(PoolEvent("eviction_failed", victim, name, shortfall))
+                raise ConceptModelPoolError(
+                    f"loading pool member {name!r} would exceed the warm pool {shortfall} and "
+                    f"idle member {victim!r} did not close; it keeps its GPU lease"
+                ) from error
+            if stopped:
+                self._events.append(PoolEvent("evicted", victim, name, shortfall))
 
     async def snapshot(self) -> dict[str, str]:
         """Each registered member's lifecycle state (``running``, ``stopped``, ...)."""
@@ -376,5 +591,7 @@ __all__ = [
     "ConceptModelPool",
     "ConceptModelPoolError",
     "ConceptModelPoolSettings",
+    "PoolEvent",
+    "exceeded_budget",
     "load_concept_model_pool",
 ]

@@ -381,6 +381,80 @@ def test_async_over_the_budget_stops_at_once() -> None:
     assert _run(scenario()) == ["stop"]
 
 
+def test_async_stop_idle_stops_only_a_running_member_without_a_lease() -> None:
+    async def scenario() -> tuple[list[bool], list[str]]:
+        log: list[str] = []
+        manager = _async_warm(idle_grace_seconds=60)
+
+        async def stop() -> None:
+            log.append("stop")
+
+        await manager.register("model", start=lambda: None, stop=stop, footprint=_footprint())
+        answers = [await manager.stop_idle("model")]  # Stopped: nothing to do.
+        lease = await manager.acquire("model")
+        answers.append(await manager.stop_idle("model"))  # In use: left alone.
+        assert await manager.snapshot() == {"model": (ResourceState.RUNNING, 1)}
+        await lease.release()
+        answers.append(await manager.stop_idle("model"))
+        assert await manager.snapshot() == {"model": (ResourceState.STOPPED, 0)}
+        answers.append(await manager.stop_idle("model"))  # Already stopped by the first call.
+        await manager.aclose()
+        return answers, log
+
+    assert _run(scenario()) == ([False, False, True, False], ["stop"])
+
+
+def test_async_stop_idle_waits_for_a_stop_in_flight_and_does_not_repeat_it() -> None:
+    async def scenario() -> tuple[list[bool], list[str]]:
+        log: list[str] = []
+        manager = _async_warm(idle_grace_seconds=60)
+        entered, gate = asyncio.Event(), asyncio.Event()
+
+        async def stop() -> None:
+            entered.set()
+            await gate.wait()
+            log.append("stop")
+
+        await manager.register("model", start=lambda: None, stop=stop, footprint=_footprint())
+        await (await manager.acquire("model")).release()
+        first = asyncio.create_task(manager.stop_idle("model"))
+        await entered.wait()
+        second = asyncio.create_task(manager.stop_idle("model"))
+        await asyncio.sleep(0.05)
+        assert not second.done()
+        gate.set()
+        answers = [await first, await second]
+        await manager.aclose()
+        return answers, log
+
+    assert _run(scenario()) == ([True, False], ["stop"])
+
+
+def test_async_stop_idle_raises_a_failed_stop_and_keeps_the_member_failed() -> None:
+    async def scenario() -> list[str]:
+        log: list[str] = []
+        manager = _async_warm(idle_grace_seconds=60)
+        attempts: list[int] = []
+
+        async def stop() -> None:
+            attempts.append(1)
+            if len(attempts) == 1:
+                raise RuntimeError("stop failed")
+            log.append("stop")
+
+        await manager.register("model", start=lambda: None, stop=stop, footprint=_footprint())
+        await (await manager.acquire("model")).release()
+        with pytest.raises(RuntimeError, match="stop failed"):
+            await manager.stop_idle("model")
+        assert await manager.snapshot() == {"model": (ResourceState.STOP_FAILED, 0)}
+        # A failed member is not "idle": only acquire or aclose reap it.
+        assert await manager.stop_idle("model") is False
+        await manager.aclose()
+        return log
+
+    assert _run(scenario()) == ["stop"]
+
+
 def _execution(**overrides: Any) -> ExecutionSettings:
     pool = {
         "approval_decision": "320",

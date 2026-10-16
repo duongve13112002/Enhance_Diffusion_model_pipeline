@@ -14,6 +14,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
+import image_correction.generation_keyword_gate as gate_tables
 import image_correction.negation_checks as checks
 from image_correction.concept_mentions import (
     VIETNAMESE_MARKED_CUES,
@@ -684,6 +685,40 @@ def test_the_glued_scan_holds_every_cue_skeleton_of_four_or_more_letters() -> No
     assert {"except", "minus", "remove", "excluding", "missing", "instead", "replace"} <= set(
         checks._GLUED_SKELETONS
     )
+
+
+def _table_skeletons(name: str) -> set[str]:
+    """The ASCII-letter skeletons of four or more letters of one gate table, read from the
+    table itself (not from ``cue_skeletons``, which is the function under test)."""
+
+    table = getattr(gate_tables, name)
+    if name == "_ACCENTED_CUES":
+        words = {gate_tables.skeleton_text(cue).replace(" ", "") for cue in table}
+    elif name == "_CUE_BIGRAMS":
+        words = {"".join(bigram) for bigram in table}
+    else:
+        words = set(table)
+    return {word for word in words if len(word) >= 4 and word.isascii() and word.isalpha()}
+
+
+# Review F2: every gate table is named here, so dropping one from ``cue_skeletons`` fails.
+@pytest.mark.parametrize(
+    "table",
+    [
+        "_ENGLISH_NEGATION",
+        "_LIFTABLE_CUES",
+        "_ZERO_WORDS",
+        "_FOREIGN_PLAIN",
+        "_FOREIGN_NEVER_LIFTED",
+        "_ACCENTED_CUES",
+        "_CUE_BIGRAMS",
+    ],
+)
+def test_the_glued_scan_holds_every_member_of_each_gate_table(table: str) -> None:
+    members = _table_skeletons(table)
+    assert members, table
+    assert members <= checks._GLUED_SKELETONS, sorted(members - checks._GLUED_SKELETONS)
+    assert members <= cue_skeletons(), sorted(members - cue_skeletons())
 
 
 @pytest.mark.parametrize("skeleton", _GENERATED)
