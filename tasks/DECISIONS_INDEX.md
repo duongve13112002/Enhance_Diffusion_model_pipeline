@@ -74,3 +74,8 @@ Older story details (C2 nine attempts, agy safety trial, Claude-scarce mode, dri
 | 402 | 2026-10-16 | "Ok nha":
 (1) For a masked edit on a route whose profile dilates the support mask (`mask_dilation_px > 0`), the dilated support is clipped to the user mask. The job is not refused (375), and no pixel outside the user mask changes. This confirms the PM choice made in the B3b-1 fix.
 (2) "tui muốn pipeline hoàn chỉnh mới chạy full flow": there is no interim e2e smoke. The full-flow e2e of both flows runs only after the pipeline is complete (all approved features merged and CI green). | applied: pending | Remainder: R3-ALWAYS-IMAGE B3b-1 fix; GPU round |
+| 403 | 2026-10-16 | "Ok để như vậy nha" (to the PM recommendation A0 after the 396 experiment):
+- The concept (d) entailment check stays off (A0). It is report-only and filters no concept.
+- Fit numbers: A0 recall 0.934/0.954/0.842 (all/clean/messy). Plain (d) reaches 0.114 at <=1 false concept. A2 sibling contrast was refused `weak_separation` (0.020).
+- The (d) shortfall is recorded. False concepts are left to the VLM reference verification, which is on by default.
+- The A2 code stays on branch `r3-concept-d-exp-20261016` as evidence and is not merged into the product. | applied: yes | |
