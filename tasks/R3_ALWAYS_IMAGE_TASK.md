@@ -2465,6 +2465,10 @@ Single pass (rule 112), CPU only, probes in `.tmp/b4b-rev/` (deleted). Ran the 7
 
 **Verdict: RETURN** — fix F1 (P1) with its test; F3 with it (same attempt, one line); F2, F4, F5 go to the GPU round or the acceptance docs.
 
+## B4b delta review (Gemini, d653345f..a9676b85)
+
+READY. S-F1, G-F1 and S-F3 are fixed with no regression. The full review is in `.tmp/agy-work/always-image-b4b-gd/REVIEW.md`. Residuals S-F2, S-F5 and G-F3 are accepted (G-F3: the source-evidence lists change at GPU-round re-qualification; the user approved this on 2026-10-16).
+
 ## B4b fix round 1 (Sonnet 5.5 implementer; the only round, decision 112)
 
 Result: both blocking findings fixed; the nonblocking ones are fixed or listed as residuals below. Configuration impact: None (no key, default or profile change; a receipt-path check, an outcome shape and the gate's digest binding only). The PM commits.
