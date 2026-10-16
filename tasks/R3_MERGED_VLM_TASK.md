@@ -1646,6 +1646,52 @@ No `defect` rows remain. Pinned profile digests moved only for `dev` and `linux-
 - What the next agent must do: the PM reviews and commits; M5 decides whether a code-rejected prompt counts as a window failure (Q3), whether NFC excerpt grounding belongs in the planner (catalogue 5.3), and the Haiku primary arm (Q4, decision 412); a live smoke needs user authorization and a key.
 - What must not be repeated: the catalogue sweep, the mutant set and the check runs on these bytes; do not move `merged_vlm_v01` or its digest; do not add a role key without re-pinning `dev` and `linux-h200` digests with the golden test's own procedure.
 
+## M4 review (Sonnet) (fresh reviewer Sonnet 5.5 `claude-sonnet-5-5`, 2026-10-17, git diff `7ce94ce0..7af30395`, single pass, read-only)
+
+**Verdict: RETURN.** One P2 (the generation planner identity names the local Qwen even when Claude authored the accepted ledger, so downstream provenance and verifier independence read wrongly); four P3. Authorization, budget, call ids, response identity, labels, digests, deadlines, configuration and the no-improvement property are clean. The P2 fix is a few lines plus one test.
+
+**What I ran** (scratch copy `.tmp/m4-review`, removed afterwards; `test_slot`, at most 2 workers, no network, GPU, key or paid call): two attempt-sequence and identity probes through the real service and `ProductionGenerationStages.plan`; Hypothesis `--hypothesis-profile=explore` on the 6 property tests of the escalation route, service and repair modules (6 passed); 3 extra mutants (below).
+
+### Findings
+
+| # | Sev | Where | Input / probe | Observed vs expected | Impact | Minimal fix | Evidence |
+|---|---|---|---|---|---|---|---|
+| F1 | P2 | `generation_pipeline_runtime.py:445-447` (`merged.descriptor`); `merged_vlm_generation.py:170` (`descriptor=self._service.descriptor`) | Merged generation call whose local attempt fails with `provider_failure`, then Claude (`per_request`) is accepted. Probe `probe_identity_test.py` through `ProductionGenerationStages.plan` | The ledger's attempts are `[(qwen…, provider_failure), (claude-api, succeeded)]` and its producer set is `{claude-api}`, but `PlanOutcome.planner_provider_id/model_id` are `qwen-requirement-planner` / `qwen35-2b`. Expected: the identity of the route that authored the accepted reply (the comment at 446 says "the one author of its ledger") | The identity goes into the plan document, the job record `planner` and acceptance provenance (`verification_relation` then `verification_trust` with `independence_scope`). A Claude verifier (count route or escalation) of a Claude-authored ledger reads as `different_provider`, so independence is overstated where decision 309 says a Claude route never attests alone. Off mode and local replies are unaffected | Build the identity from the accepted reply's route: `claude` gives the route descriptor, `local` the service descriptor (or reuse `_planner_identity(ledger)`); carry it on `MergedGenerationPlan`. Test through `ProductionGenerationStages.plan` with a Claude-accepted reply asserting provider and model equal the Claude descriptor. The edit-side planner identity was not traced | reproduced |
+| F2 | P3 | `merged_concept_evidence.py:152-164` (`check_escalation_label`) | Label with trigger `per_request` and `claude_failure` set on an applied local reply | Accepted. The comment says a local reply may carry a Claude-failure label only after a window-routed failure, but the validator does not tie the trigger to `failure_rate_window` | A mislabelled record would validate; the service never produces it | Add: a local applied reply with a label requires `trigger == "failure_rate_window"` and `local_failure is None` | reasoned |
+| F3 | P3 | `tests/support/network_guard.py:52-57` | Reasoned: on the Windows Proactor loop `IocpProactor.connect` reaches `ConnectEx` for an IP-literal address without `socket.connect` or `getaddrinfo` | Not blocked. Hostnames are blocked through `getaddrinfo`; the Linux selector loop calls `socket.connect`, so Ubuntu CI is covered. No meta-test proves the guard fires | A future test that connects to an IP literal on Windows would pass the guard silently | Also patch `asyncio.base_events.BaseEventLoop.create_connection` and `sock_connect`; add a meta-test that a connect attempt under `no_network` is recorded | reasoned |
+| F4 | P3 | `merged_vlm_service.py:944-990` (`_escalate`), `merged_vlm_repair.py` `repair_verdict_refusal` (`first is None` returns None) | First Claude reply unreadable (parse failure), repair returns a readable reply with any verdicts | Accepted with no verdict baseline, so the "may only tighten" rule has nothing to compare | None beyond a local reply's trust: the repaired reply is validated like any reply and the call is still capped; this is the open point from the brief, and equal trust to a local reply is the stated invariant | Record the choice in the notes (no change); or refuse a repair of an unreadable first reply | reasoned |
+| F5 | P3 | `merged_vlm_service.py:950-990` | Repair attempt not sent (budget or setup refusal after a readable-but-contract-failed first reply) | The final failure code becomes the repair's `claude_*` refusal, replacing the first reply's code in `claude_failure` | Diagnostics only; the outcome is the same mode-off failure | Keep the first reply's code when the repair was not sent | reasoned |
+
+### Mutants (3 extra, scratch copy, focused tests, 2 workers; none replaces a test)
+
+| Mutant | Result |
+|---|---|
+| M1: `_accept` skips `repair_verdict_refusal` (a repair may loosen) | killed (`repair_loosened_verdict` tests) |
+| M2: `claude_calls` not decremented when `error.sent` is False | killed (budget-refusal label test) |
+| M3: window-routed Claude failure skips the local fallback (`_local` to `stage_end - cleanup`) | killed (window failure then local work test) |
+
+The implementer's M8 (`cap * 3`, M3c N1) was checked by reading `test_merged_vlm_edit_check_cap.py`: the transport's work deadline is bounded at the cap, and elapsed time at cap plus reserve, so `cap * 3` fails both asserts.
+
+### Coverage table
+
+| Dimension | Result |
+|---|---|
+| Authorization | clean: the route is `None` unless `step.allow_cloud`; a route with no job id raises `ValueError` before admission; the controller checks role and policy; refusal, `PlannerBusyError`, `ValueError` and cancellation never escalate (allowlist `ESCALATION_TRIGGER_OUTCOMES`); one routing decision per job across roles |
+| Budget | clean: per-job cap shared with generation verification, day cap, USD guard and retry weight `1 + sdk_max_retries` all go through the ledger's `BEGIN IMMEDIATE`; distinct call ids per trigger and repair; cancellation between reservation and dispatch settles non-abandonably; unsent calls are not counted in the label |
+| Evidence binding | F1 (planner identity), F2 (label rule). Otherwise clean: the response model must equal `settings.model_id` else `RESPONSE_FAILURE`; stored reply equals the accepted reply; no credential or prompt echo; off-mode bytes unchanged (golden test) |
+| Pinned digests | clean: only `dev` and `linux-h200` change, and only because the `claude:` block is among the pinned fields; `merged_vlm_v01` and its digest did not move |
+| No improvement from escalation | clean: a Claude reply is validated by the same code as a local reply, with the same downstream outcome; a code-rejected reply falls to the mode-off failure |
+| Repair | monotonic verdicts (`repair_loosened_verdict`); `response_too_large` unrepairable; prompt and concept text enter as JSON strings only; open point F4 |
+| Deadlines and lifecycle | clean: share arithmetic with 1 and 2 local attempts; `stage_end - escalation - cleanup` anchored before the semaphore wait; a window-routed Claude failure followed by local work; cancellation during the Claude call settles and releases the admission slot and the local semaphore |
+| Network guard | F3 |
+| M3c N1 | closed: judge-cap test bounds the transport deadline and elapsed time; `cap * 3` is killed |
+| Tests fail on the old code | yes: new modules, arguments and fields; pre-mortem items are mapped; deferring catalogue 5.3 (NFC excerpt grounding) is justified as a planner-wide change, and the brief records it as an M5 question |
+| Hypothesis strength | adequate; `explore` green on 6 properties |
+| Configuration audit (decision 315) | clean: the role key, caps and windows are profile values with cross-field refusals and override and refusal tests; no new `Literal` or ceiling; retained literals classified |
+| Docs | consistent with the code: `prompts/README.md`, `configs/README.md`, `docs/note/R3-merged-vlm-escalation.md` and its index row. AGENTS/CLAUDE, `implementation-notes.md` and PM-owned files are PM at acceptance (decision 113) |
+
+**Not run:** full suite, GPU, network, paid calls, Windows versus Ubuntu CI, an edit-side planner identity trace, the implementer's other mutants. Scratch `.tmp/m4-review` removed; no code, PM-owned file or Git state was changed.
+
 ## AUTO PROGRESS 2026-10-16T21:24:28+07:00 (PreCompact, trigger=auto)
 Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
 - git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-merged-vlm-m3b):
