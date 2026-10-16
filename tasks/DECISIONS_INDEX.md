@@ -82,7 +82,7 @@ Older story details (C2 nine attempts, agy safety trial, Claude-scarce mode, dri
 | 404 | 2026-10-16 | "A nha gemini/haiku là tui để test nếu vlm yếu thui nha tui vẫn predect model local tự deploy hơn" (board `q-404`):
 - A best-effort edit (E5/E7) runs only on production-eligible routes (FLUX.2, Qwen-Image, SDXL with a mask).
 - Gemini and third-party routes stay evaluation-only (N034). A Gemini-only chain keeps G01 and makes no paid call.
-- The user's intent: Gemini and Haiku are test aids for a weak VLM. Self-deployed local models are preferred. | applied: pending (B3b-2) | |
+- The user's intent: Gemini and Haiku are test aids for a weak VLM. Self-deployed local models are preferred. | applied: yes (B3b-2 `f3fb2f25`) | |
 | 406 | 2026-10-16 | Context: "Tại user dùng nhiều thứ tiếng có phải mỗi tiếng việt hay anh đâu", and "cách rule base của bạn chỉ giải quyết 1 số case cụ thể nhưng lại làm sai case khác". Decision: "Tui nghĩ option A nha tốt nhất bại chạy thử với haiku xem ok ko nha. Tui cho bạn gọi tối đa 6 lần ko tính fail nha".
 - Negation in concept retrieval is judged by the merged VLM step (358/359): it drops the retrieved references of any concept the prompt excludes, in any language.
 - The rule cue tables are frozen as a thin fail-closed safety net. No new per-language or spelling rules are added (board `q-405` is superseded; the Gemini `concept-src-g` F1-F3 are dropped, F4/F5 are fixed).
@@ -103,4 +103,4 @@ Older story details (C2 nine attempts, agy safety trial, Claude-scarce mode, dri
   - B (`Qwen/Qwen3.8-27B-FP8`) is only a backend call-and-parse check of the OpenAI-compatible SGLang/vLLM VLM service; no full flow on FP8.
   - The full flow runs on the GGUF, exactly once.
   - User approved ("Ok dùng theo suggest nha", q-410): B checks both SGLang and vLLM with a few requests; A+ first checks with 1 image whether SGLang+GGUF sees images. The single full flow runs on SGLang+GGUF if it does, else on llama.cpp+GGUF. | applied: pending (Vast GPU round) | |
-| 409 | 2026-10-16 | "Ok nha" (board `q-411`, PM proposal): a plan-less best-effort edit (E5/E7) honours the request's `allow_pose_change` and `allow_layout_change`: when either is false, the editor instruction says to keep the pose or layout, and the permission is recorded on the job; the label stays `unverified`. | applied: pending (B3b-2 P3 fix round) | |
+| 409 | 2026-10-16 | "Ok nha" (board `q-411`, PM proposal): a plan-less best-effort edit (E5/E7) honours the request's `allow_pose_change` and `allow_layout_change`: when either is false, the editor instruction says to keep the pose or layout, and the permission is recorded on the job; the label stays `unverified`. | applied: yes (B3b-2 P3 round `9ab96aea`) | |

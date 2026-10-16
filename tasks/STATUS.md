@@ -99,11 +99,12 @@ Closed quantity-cap (278), R3-FIX-282-B, R3-COUNT-FIX, editor-placed (300, 302a)
     - F2/F3 P3.
 
     These go into B3b-2. The docs for B3b-1 come with B6.
-- R3-ALWAYS-IMAGE B3b-2 IN PROGRESS (`sonnet-always-image-b3b2`). **PM decisions pending user review** (board `q-404`):
-  - Best-effort runs only on production-eligible routes. Gemini and third-party routes stay evaluation-only (N034). A Gemini-only chain keeps G01, with 0 paid calls.
-  - A request that carries references gets no best-effort.
-  - An editor failure ends `failed`, and the reason goes in the disposition record.
-  - New gate G39.
+- R3-ALWAYS-IMAGE B3b-2 MERGED (`f3fb2f25`, P3 round `1f597675`). Gemini READY, Sonnet ACCEPT (P3 only); P3 round PM delta check, tests passed (509 + 1197 neighbours), 6/6 mutants killed.
+  - E5/E7/E8 best-effort edits behind `correction.best_effort_edit` with gate G39, labelled `unverified` and never `passed`. Production-eligible routes only (404); no best-effort with references; editor failure ends `failed`.
+  - A best-effort record refuses any non-best-effort delivery transition.
+  - A plan-less edit keeps pose and layout when the request forbids changing them (409).
+  - E7 no-route refusals are named.
+  - Remaining: B4 (region re-plan) and B6 (docs).
 - R3-CONCEPT-SRC-FIX IN PROGRESS (`sonnet-concept-src-fix`; Gemini `concept-src-g` RETURN on `8e5f8e3b`).
   - Reproduced: F1 class, F2, F3 (36 spaced forms), F4 (synthetic only) and F5. F6 is not reproduced.
   - **PM decisions pending user review** (board `q-405`):
