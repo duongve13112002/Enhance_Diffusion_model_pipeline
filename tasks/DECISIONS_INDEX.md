@@ -83,4 +83,8 @@ Older story details (C2 nine attempts, agy safety trial, Claude-scarce mode, dri
 - A best-effort edit (E5/E7) runs only on production-eligible routes (FLUX.2, Qwen-Image, SDXL with a mask).
 - Gemini and third-party routes stay evaluation-only (N034). A Gemini-only chain keeps G01 and makes no paid call.
 - The user's intent: Gemini and Haiku are test aids for a weak VLM. Self-deployed local models are preferred. | applied: pending (B3b-2) | |
+| 406 | 2026-10-16 | Context: "Tại user dùng nhiều thứ tiếng có phải mỗi tiếng việt hay anh đâu", and "cách rule base của bạn chỉ giải quyết 1 số case cụ thể nhưng lại làm sai case khác". Decision: "Tui nghĩ option A nha tốt nhất bại chạy thử với haiku xem ok ko nha. Tui cho bạn gọi tối đa 6 lần ko tính fail nha".
+- Negation in concept retrieval is judged by the merged VLM step (358/359): it drops the retrieved references of any concept the prompt excludes, in any language.
+- The rule cue tables are frozen as a thin fail-closed safety net. No new per-language or spelling rules are added (board `q-405` is superseded; the Gemini `concept-src-g` F1-F3 are dropped, F4/F5 are fixed).
+- Paid go (365): a Haiku 5.5 feasibility run of at most 6 successful calls (failed calls are not counted) on a multilingual negation set. | applied: pending | |
 | 405 | 2026-10-16 | "Ok nha" (PM proposal): the concept pool load wait is its own required profile key, `load_wait_seconds`, committed as 300.0, and does not reuse `gpu_sharing.lease_timeout_seconds`. | applied: pending (R3-RESIDUAL-P3) | |
