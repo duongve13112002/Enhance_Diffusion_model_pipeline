@@ -43,6 +43,10 @@ REASON_OUT_OF_REGION_DROPPED: Final = "out_of_region_dropped"
 # Decision 384: a soft-guide editor only hinted at the user's mask; the planned support lies
 # wholly outside the user's mask (the source is returned).
 REASON_USER_MASK_SOFT_GUIDE: Final = "user_mask_soft_guide"
+# B3b-2: the plan-less best-effort edit ran on exactly the user's mask (no plan, no check).
+REASON_USER_MASK_BEST_EFFORT: Final = "user_mask_best_effort"
+# The tokens a retained candidate record carries when a plan-less edit produced it.
+BEST_EFFORT_TOKENS: Final = frozenset({REASON_MASK_FREE_BEST_EFFORT, REASON_USER_MASK_BEST_EFFORT})
 REASON_USER_MASK_EXCLUDES_PLAN: Final = "user_mask_excludes_plan"
 REASON_COMPLETED_WITH_DEFECTS: Final = "completed_with_defects"
 REASON_CANDIDATE_REPORT_UNREADABLE: Final = "candidate_report_unreadable"
@@ -212,8 +216,15 @@ def edit_label_for(
     if state == "awaiting_candidate_review":
         return DeliverableLabel(LABEL_AWAITING_REVIEW, reasons or (REASON_REASON_NOT_RECORDED,))
     if state == "completed":
+        # B3b-2: a plan-less best-effort result was never checked against a plan, so its token
+        # contradicts a pass wherever it appears (the store also never completes one).
+        best_effort = any(item in BEST_EFFORT_TOKENS for item in reasons)
         if not (
-            defect_reasons or violated_requirement_ids or source_unedited or soft_guide_mask
+            defect_reasons
+            or violated_requirement_ids
+            or source_unedited
+            or soft_guide_mask
+            or best_effort
         ) and (composite_certified and unmet_list_available and report_readable):
             return DeliverableLabel(LABEL_PASSED)
         contradicted = _unique((*reasons, REASON_COMPLETED_WITH_DEFECTS))
@@ -393,6 +404,7 @@ def demote_unbound(label: DeliverableLabel, reasons: tuple[str, ...]) -> Deliver
 
 
 __all__ = [
+    "BEST_EFFORT_TOKENS",
     "DELIVERABLE_LABELS",
     "HEADER_REASON_CODES",
     "HEADER_SHA256",
@@ -420,6 +432,7 @@ __all__ = [
     "REASON_TOKEN",
     "REASON_UNMET_LIST_TRUNCATED",
     "REASON_UNMET_LIST_UNAVAILABLE",
+    "REASON_USER_MASK_BEST_EFFORT",
     "REQUIREMENT_ID",
     "SELECTION_TIE_GENERATION_WINS",
     "SHA256_HEX",

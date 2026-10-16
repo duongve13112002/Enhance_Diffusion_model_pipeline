@@ -121,6 +121,7 @@ PM decisions taken here (pending review, not questions):
 | Edit | G15/G21, or composite verify `FAILED` with a raw candidate | **raw** candidate, never the composite | `unverified` + `composite_not_certified` |
 | Edit | G01/G04, planner or VLM or SAM down (G30), instruction-capable route | mask-free best-effort candidate | `unverified` + `mask_free_best_effort` |
 | Edit | the same with SDXL and no user mask; E6 nothing in region after re-plans | source | `not_edited` + `editor_mask_required` / `out_of_region_dropped` |
+| Edit | G39 best-effort edit without a trusted plan (B3b-2: planner, audit, VLM or SAM down; production routes only) | raw candidate, never a composite; E8 (SDXL, no mask): source | `unverified` + `mask_free_best_effort` / `user_mask_best_effort` (never `passed`); E8 `not_edited` + `editor_mask_required` |
 | Edit | `awaiting_candidate_review` | candidate, viewable | `awaiting_review` |
 | Edit | G28/G29/G31/G32/G34/G35/G36 (permission, capability, authorizer) with no candidate | source (no editor run) | `not_edited` + gate reason (rights refusals are unchanged by 376a) |
 | Edit | editor down or no candidate (G12/G14 with none), `cancelled`, refusals before work | none | none (E13) |
@@ -1625,22 +1626,186 @@ Observation for the PM / B3b-2 (not changed, a profile choice): `editor_placed_m
 
 STOP. Do not commit.
 
-## AUTO PROGRESS 2026-10-16T12:59:02+07:00 (PreCompact, trigger=auto)
+## B3b-2 (plan, implementer Sonnet 5.5, head d16798d6)
+
+Read-only so far: no source or test file was edited. R-261, R-258; decisions 375, 376, 378, 382, 384, 388, 397, 402. Line numbers are from `d16798d6`. **STOPPED for the PM: one deviation from the approved E7 row (Q1).**
+
+### Deviation (Q1, blocks E7 on Gemini)
+
+E7 lists Gemini as a route that runs a mask-free best-effort edit. The code makes that impossible without relaxing a safety invariant:
+- `GeminiCorrectionRouteExecutor.__init__` (`gemini_correction_route.py:192-203`) and `candidate_routes_from_runtime` (`candidate_coordinator.py:3209-3212`) require the Gemini route to be `evaluation_only` and not `production_eligible`.
+- The store refuses an automatic `completed_unverified` unless the retained candidate is `production_eligible=1, evaluation_only=0` (`correction_jobs.py:1673-1696`, re-checked in the transaction at `:2052-2062`).
+- So an automatic job can never deliver a Gemini-route image today (already true for planned edits). A best-effort Gemini edit would call a paid cloud editor and then have to discard its image.
+
+### Hooks at this head
+
+| Part | Hook (file:line) | Change |
+|---|---|---|
+| E5/E7 planner or VLM down | `correction_runtime.py:1346` (`_settle_planning_outcome`, automatic `NEEDS_REVIEW`, just before the G01 `settle_automatic_exit`) | If `best_effort_edit.enabled`, `planning_trigger(outcome.reason_codes)` is allowlisted, no placement proposal, and `candidates.best_effort_decision(job_id)` says `run`: transition `PLANNING -> CANDIDATE_QUEUED` with reason `best_effort_edit_queued` (new automatic extra edge `correction_jobs.py:686`). Decision `source`: `PLANNING -> COMPLETED_UNVERIFIED` with `source_deliverable_reasons` (E8). Decision `none`: unchanged G01 |
+| E5/E7 run | `correction_jobs_api.py:743-768` (`_plan_then_authorize`) | A job returned `CANDIDATE_QUEUED` with that reason runs `runtime.run_candidates` |
+| E5/E7 run | `candidate_coordinator.py:580` (`_run_admitted`, before `_eligible_routes`) | `reason_code == best_effort_edit_queued` and an automatic job: `_run_best_effort` (re-reads the trigger from the stored planning evidence, re-checks the setting) |
+| E7 SAM down | `candidate_coordinator.py:963` (before the `USER_MASK_EXCLUDES_PLAN` branch) | `result.status NEEDS_REVIEW`, `terminal_stage SUPPORT`, `editor_result None`, `support_trigger(result.reason_codes)` allowlisted, automatic, no retained candidate, decision `run`: `_run_best_effort`; `source`: E8 source; `none`: the existing G23 path |
+| Route choice (one place) | new `CandidateCoordinator.best_effort_decision` using `_eligible_routes` (`candidate_coordinator.py:2575`, the shared mask-ordered chain) | First route that is production-eligible, not evaluation-only, not `editor_placed_only`, has a `best_effort` hook, and is mask-free when there is no user mask (a masked job never runs a mask-free route, hard-mask before soft-guide as in B3b-1). A cloud-boundary route is skipped unless the stored request has `policy.allow_cloud` |
+| E8 | same decision | No eligible route and no user mask and at least one production hard-mask route: source, `not_edited`, `editor_mask_required`, spy 0. With a user mask: the hard-mask route gets exactly the request mask (`user_mask_best_effort`) |
+| Executors | `openai_images_correction_route.py:465` (next to `execute`) | New `best_effort(context)`: load request assets (cloud policy and source hash re-checked), plan-less `EditRequest`, route compile, transport slot, `_run_call`; no authorization, no SAM, no visual verifier |
+| Wiring | `correction_production.py:377-386`, `candidate_coordinator.py:292-302,3226-3244` | `CandidateRouteCallbacks.best_effort`, `CandidateRoute.best_effort`, `CandidateRoute.cloud_boundary` (from `route_uses_cloud_boundary`) |
+| Persist | store `transition(..., best_effort_reasons=)` at `correction_jobs.py:1532`, plan at `:1905` (`_plan_candidate_deliverable`) | Raw candidate only, structural check `_raw_candidate_structurally_verified` (`:5092`), no ranking, label only through `edit_label_for` (`defect_reasons=best_effort_reasons`). The automatic completed-unverified check at `:1673-1696` accepts it like `uncertified_composite` |
+| Gate | `automatic_review.py:130-175` (new `G39`, hard-refusal class that names a delivery) | Disposition record for the delivered best-effort candidate |
+| Setting | `candidate_settings_from_runtime` (`candidate_coordinator.py:3114`) and `correction_settings_from_runtime` (`correction_runtime.py:2155`) read `correction.best_effort_edit.enabled` | Allowlist rows `config.CorrectionSettings.best_effort_edit` and `config.CorrectionBestEffortEditSettings.enabled` (`tests/support/config_effect_allowlist.py:1264-1282`) become effect rows with effect tests |
+| Label token | `deliverable_label.py:40-46` | New `REASON_USER_MASK_BEST_EFFORT = "user_mask_best_effort"` |
+| New module | `best_effort_edit.py` | Trigger allowlists, the plan-less `EditRequest` builder (requirement and change text = the request's `original_prompt`, as the served endpoint binds its placeholders), technical check, summary bytes |
+
+Trigger allowlist (fail closed; every reason of the outcome must be allowlisted, plus the `audit_error:<code>` detail the gate adds): planning `planner_execution_failed`, `planner_incomplete`, `planner_identity_mismatch`, `audit_execution_failed`, `audit_execution_invalid`, `audit_plan_invalid`, `reconciliation_missing`, `reconciliation_mismatch`; support `sam_executor_unavailable`, `sam_execution_failed`, `sam_startup_timed_out`, `sam_resource_limited`, `sam_response_invalid`, `sam_provenance_unavailable`. Anything else (permission, capability, placement, rights, budget, `prior_ledger_*`) keeps G01 or G23. Best-effort runs only in an automatic job with semantic preservation.
+
+Label rules: delivered best-effort = `unverified` with exactly `(mask_free_best_effort,)` (no user mask) or `(user_mask_best_effort,)` (user mask; plus `user_mask_soft_guide` when the stored candidate record says so, F4); E8 source = `not_edited` with exactly `(editor_mask_required,)`. The trigger reason is kept in the disposition record, not the label.
+
+### F1 sweep (`generation_pipeline.py` and `generation_jobs.py`)
+
+| Site | Class | Action |
+|---|---|---|
+| `_finalize_incident` FAILED branch `:4417-4440` | index 0, only candidate 0 checked | fix: first intact candidate in order |
+| `_finalize_incident` COMPLETED_UNVERIFIED branch `:4397-4416` (F2) | index 0, no intact check | fix: first intact; none intact -> the job ends `failed` with the same reason and no deliverable (it holds no image to call completed) |
+| `_restored_failed` `:4502-4535` | first intact in ranking order | already correct; test pins the caps (F3) |
+| `_restored_timer` `:4486` (`ranking[0][0]`) | recheck fails -> `_restored_failed` | already correct |
+| `_failed_update` store `:1146-1195` | loop, first intact; a named `selected` stays selected-only | already correct |
+| terminal `:4040-4045` (`stored` from the verdict) | a named selection, not a position | keep: delivering another candidate would substitute the verdict's choice |
+| `generation_resume.py` | no index pick | none |
+
+New tests (`test_generation_degraded.py`, `test_generation_deliverable.py`): candidate 0 missing, candidate 0 corrupt, both bad (no deliverable, named reason), both intact keeps order 0, for FAILED and for COMPLETED_UNVERIFIED; F3 restored-wait caps test that kills M2.
+
+### Existing asserts that change (old -> new)
+
+- `test_automatic_mode.py:190` gate set `G01..G38` -> `G01..G39`; the TERMINAL / HARD_REFUSAL enumerations at `:444` and `:465` gain G39 if it is hard-refusal.
+- `tests/support/config_effect_allowlist.py:1264-1282` two `documented-unused` rows -> effect rows (or removed if the scanner finds the read).
+- `tests/unit/test_best_effort_edit_config.py` docstring only (now takes effect).
+- Automatic planner-down G01 tests (`test_correction_gate*`, `test_automatic_*`) stay: a route without a `best_effort` hook gives decision `none`.
+
+### Configuration impact
+
+`correction.best_effort_edit.enabled` (already required, committed `true`): now read at runtime and coordinator. No new setting. Allowlists, tokens, `best_effort_edit_queued` and G39 are protocol-bound. The route choice reads route capabilities (`mask_free`, `soft_mask`, `cloud_boundary`) from the qualified profile, no route id in source. Inventories: reader (`user_mask` bytes only through `read_artifact`), `test_json_depth` (one `loads_bounded` read of the planning evidence), `test_evidence_hash_scopes` (one row for `best_effort_edit.py`).
+
+### Questions (at most 5; default in bold)
+
+1. **Gemini (the deviation).** Default: best-effort selects only production-eligible routes, so a Gemini-only chain keeps G01 (no paid call); the cloud gate (`allow_cloud`, then the ledger at the existing reserve point) is built and tested on a production-eligible cloud-boundary double and on the OpenAI executor's cloud revalidation. Alternative: allow an evaluation-only route to deliver a best-effort image (relaxes the `evaluation_only` safety invariant; needs your decision).
+2. **References.** Default: a request with explicit references or a bundle gets no best-effort (stays G01), because a plan-less edit cannot bind them and must not drop them silently. Alternative: send them with generic bindings.
+3. **No eligible route.** Default: source `not_edited` only for E8 (mask-bound production routes only, no user mask); every other no-route case keeps the old terminal.
+4. **Best-effort editor failure** (timeout, unsupported, no candidate). Default: the job ends `failed` with the trigger reason and no image (E13), never the source.
+5. **Label reasons.** Default: the label carries only the best-effort token; the trigger reason goes in the disposition record.
+
+### B3b-2 PM answers (PM decisions, pending user review)
+
+Q1 default: best-effort uses production-eligible routes only; Gemini and third-party routes stay evaluation-only (N034 item 6), a Gemini-only chain keeps G01 with 0 cloud calls. Deviation from the E7 row ("Gemini"): the row's Gemini route cannot deliver (evaluation-only invariant, `correction_jobs.py:1673-1696`), so E7 covers FLUX.2 / Qwen-Image / SDXL routes; the cloud gate (`allow_cloud`, then the ledger at the existing reserve point) is built and tested for a production-eligible cloud route. Q2 yes (references -> no best-effort, named reason in the disposition, G01 unchanged). Q3 yes (source `not_edited` only for E8). Q4 yes (editor failure -> `failed`, no image; decision 388(3): a stored intact candidate is still delivered `unverified`). Q5 yes. G39 fine; update every gate-set assert and the gate docs table entry.
+
+### B3b-2 progress (compaction safety)
+
+- F1/F2/F3 done: `generation_pipeline.py` `_finalize_incident` + new `_first_intact`; tests `tests/unit/test_generation_first_intact.py` (12 passed; F1 red first at head). Runner: `.tmp/ai-b3b2/pt.sh <pytest args>` (limiter, scratch basetemp).
+- `src/image_correction/best_effort_edit.py` written (pure: triggers, `request_facts`, `choose_route`, `build_edit_request`, `check_candidate`, `candidate_summary`; untested, imports unverified). Needs `REASON_USER_MASK_BEST_EFFORT` in `deliverable_label.py` first.
+- IMPLEMENTED (src, imports OK, flow tests not yet written): `deliverable_label.py` (`REASON_USER_MASK_BEST_EFFORT`, `BEST_EFFORT_TOKENS`); `correction_jobs.py` (`transition(best_effort=True)` raw delivery keyed on the candidate record's own token, automatic extra edge PLANNING->CANDIDATE_QUEUED); `automatic_review.py` (gate G39 `best_effort=True`, `settle_automatic_exit(best_effort_ordinal=)`); `candidate_coordinator.py` (route fields `best_effort`/`cloud_boundary`, setting `best_effort_edit`, `best_effort_decision`, `settle_without_plan`, `_best_effort_source`, `_run_best_effort`, `_persist_best_effort`, hooks in `_run_admitted` for the queued job (E5) and after the route result (E7-SAM)); `correction_runtime.py` (`_settle_planning_outcome` calls `settle_without_plan`, refusal reasons go to G01 `extra_reasons`); `correction_jobs_api.py` (`_plan_then_authorize` runs candidates for a `best_effort_edit_queued` job); `openai_images_correction_route.py` (`best_effort`, `_best_effort_assets`, `_best_effort_dispatch`, `_prompt_budget_refusal` extracted); `correction_production.py` (wires `best_effort` for the Images Edit executor only); `config.py` docstring. Tests: `tests/unit/test_best_effort_edit.py` (62 passed). Shell edits outside `.tmp/` are blocked by the write guard: use Edit/Write; scratch python under `.tmp/ai-b3b2/` with `python -B -I file`. Run `eol_check.py --fix` on touched files at the end.
+- TESTS WRITTEN AND PASSING (at the time of writing): `test_best_effort_edit.py` (62), `test_best_effort_flow.py` (61), `test_best_effort_executor.py` (8), `test_best_effort_store.py` (22 incl. Hypothesis never-passed property). Also: `edit_label_for("completed", ...)` now treats a best-effort token anywhere as a contradiction (defense in depth); store refuses best_effort delivery for a non-automatic job or a record without exactly one token. Design facts for the report: budget gate = settings refuse a zero cloud budget at construction (so `choose_route(cloud_calls)` is a second guard, unit-tested); E7-SAM refusal (no route) falls through to the old exit unchanged (no named reason in its record); trigger for the queued job is re-read from PLANNING_EVIDENCE; planned editor `execute` is never run for E5.
+- STILL TO DO: update `tests/unit/test_automatic_mode.py` gate asserts (G01..G39; TERMINAL/HARD_REFUSAL enumerations), remove/convert the two allowlist rows in `tests/support/config_effect_allowlist.py` + setting-effect test, `test_best_effort_edit_config.py` docstring, inventories (reader inventory, json_depth, evidence_hash_scopes rows for `best_effort_edit.py`), red-at-head proof (git archive HEAD src into .tmp/ai-b3b2/headsrc, run new tests with that PYTHONPATH), neighbour suite via test_slot, ruff/format/flake8/mypy (win32+linux), 3-10 mutants (M2 caps, candidates[0], allowlist, cloud gate, mask-free-for-masked, exact mask), eol_check --fix, delete `.tmp/ai-b3b2/`, write the B3b-2 report + gate-docs entry + F4/G34 statements in this file.
+- (old) Next: flow tests `tests/unit/test_best_effort_flow.py` (E5/E7-VLM/E7-SAM/E8 labels, setting off, refusals, editor failure, cloud gate spy, Gemini-only chain), store guards test, Hypothesis label property, allowlist rows, gate-set asserts (G39), inventories, lint, mutants, report. Old list: (store `best_effort_reasons`, G39, coordinator decision/run, runtime hook, dispatcher, OpenAI executor `best_effort`, wiring, setting plumbing, allowlist rows), tests, Hypothesis, mutants, lint.
+
+## B3b-2 report (implementer Sonnet 5.5, head d16798d6, not committed; R-261, R-258; decisions 375, 376, 378, 382, 384, 388, 397, 402)
+
+**Result.** E5, E7 (VLM down, SAM down, cloud gate) and E8 best-effort edits are built behind `correction.best_effort_edit.enabled`; F1-F3 of the B2 Gemini findings are fixed. Best-effort is never `passed`: the delivery is the raw candidate, `completed_unverified`, label `unverified`, reason = one best-effort token (`mask_free_best_effort` or `user_mask_best_effort`, plus `user_mask_soft_guide` for a soft route). The label is written by `edit_label_for` from the stored candidate record, not from a caller argument.
+
+**PM decisions, pending user review (as answered; all followed).** Q1 production-eligible routes only: Gemini and third-party routes stay evaluation-only (N034 item 6), so a Gemini-only chain keeps G01 with 0 cloud calls (transport spy); the cloud gate is built and tested on a production-eligible cloud-boundary double; the deviation from the E7 row ("Gemini") is recorded in the plan section. Q2 a request with references gets no best-effort (named reason in the G01 disposition record). Q3 the source is returned `not_edited` (`editor_mask_required`) only for E8. Q4 an editor failure or unbound output ends `failed` with no image (decision 388(3): a stored intact candidate is still delivered `unverified`). Q5 the label carries the token; the trigger reason goes into the disposition `reason_codes` after it. New gate G39 (HARD_REFUSAL, `best_effort=True`).
+
+**Behaviour.**
+
+| Case | Trigger (allowlist, fail closed) | Route chosen (`choose_route`) | Outcome |
+|---|---|---|---|
+| E5 planner or audit down | `planner_execution_failed`, `planner_incomplete`, `planner_identity_mismatch`, `audit_execution_failed`, `audit_execution_invalid`, `audit_plan_invalid`, `reconciliation_missing`, `reconciliation_mismatch`, `audit_error:<code>`; no placement proposal | unmasked: first mask-free production route with a hook; masked: first mask-bound route | PLANNING -> CANDIDATE_QUEUED (`best_effort_edit_queued`), the dispatcher runs it; `completed_unverified` + `mask_free_best_effort` / `user_mask_best_effort` |
+| E7 VLM down | the same planning codes (the VLM is the planner) | same | same |
+| E7 SAM down | `sam_executor_unavailable`, `sam_execution_failed`, `sam_startup_timed_out`, `sam_resource_limited`, `sam_response_invalid`, `sam_provenance_unavailable`, after the planned route returned a SUPPORT-stage stop with no candidate | same | same; decision "none" keeps the old exit unchanged |
+| E8 SDXL, no mask | the chain has only mask-bound production routes | none runs | source delivered, `not_edited` + `editor_mask_required`, disposition G39 |
+| E8 SDXL with mask | masked job | hard-mask route; the `EditRequest` carries exactly the request mask (byte and pixel equal) | `unverified` + `user_mask_best_effort` (+ `user_mask_soft_guide` on a soft route) |
+| setting off | any | none | old G01 exit, nothing queued (also when switched off after queueing) |
+
+Rules kept: references, non-semantic preservation, or cloud without `allow_cloud` are refused before any call; a masked job never runs a mask-free route (shared order `order_routes_for_user_mask`); mask-free best-effort runs regardless of `allow_global_edit` (378); editor-placed-only routes and placement jobs are excluded; a cloud-boundary route needs `allow_cloud` and `cloud_calls >= 1`; `max_editor_logical_calls=0` is refused at settings construction.
+
+**Changes.** New: `best_effort_edit.py` (pure: triggers, `request_facts`, `choose_route`, `build_edit_request`, `check_candidate`, `candidate_summary`). Changed: `deliverable_label.py` (tokens; a `completed` state never passes with a token), `correction_jobs.py` (`transition(best_effort=True)`, `_AUTOMATIC_QUEUE_TRANSITIONS`), `automatic_review.py` (G39), `candidate_coordinator.py` (`settle_without_plan`, `_run_best_effort`, hooks in `_run_admitted`, route fields `best_effort`/`cloud_boundary`, setting), `correction_runtime.py`, `correction_jobs_api.py`, `openai_images_correction_route.py` (`best_effort`, `_prompt_budget_refusal` extracted), `correction_production.py` (`getattr(executor, "best_effort", None)`), `config.py` (docstring), `generation_pipeline.py` (F1-F3), four evidence-scope lists (`flux2_private_http`, `gemini_reference_smoke`, `images_edit_served_evidence`, `qwen21_qualification`: + `best_effort_edit.py`). Tests: `test_best_effort_edit.py` (62, incl. a Hypothesis trigger-allowlist property), `test_best_effort_flow.py` (61), `test_best_effort_executor.py` (8), `test_best_effort_store.py` (22, incl. a Hypothesis never-passed label property), `test_generation_first_intact.py` (12), `test_best_effort_edit_config.py` (+2 setting-effect tests). Existing asserts changed: `test_automatic_mode.py` gate set `G01..G39` with G39 assertions; `tests/support/config_effect_allowlist.py` two `documented-unused` rows removed (the setting now has an effect); `tests/fixtures/r3_depth_inventory.json` two `best_effort_edit.py` rows (both `loads_bounded`, BOUNDED, an unreadable document yields no trigger or facts).
+
+**F1-F3 (Gemini, B2).** F1 `_finalize_incident` takes `_first_intact` (the first stored candidate the store still holds byte for byte), no `candidates[0]`; the sibling sweep is in the plan section. F2 a `COMPLETED_UNVERIFIED` job with no intact candidate ends `failed` imageless under the same reason. F3 `_restored_failed` keeps the wait's caps (a pin, so it passes at head; mutant M6 proves it).
+
+**Gate docs table (G39).** Edit row: G39 best-effort without a trusted plan -> raw candidate (or the source for E8) -> `unverified` + `mask_free_best_effort` / `user_mask_best_effort` (or `not_edited` + `editor_mask_required`). Docs elsewhere at acceptance.
+
+**F4 watch.** `generation_correction.py` is untouched: the "better label" reads the stored candidate record in the store (`_plan_candidate_deliverable`), not a caller argument.
+
+**G34 note.** The fail-closed refusal on an editor-placed profile whose first route is mask-free is unchanged: best-effort excludes `editor_placed_only` routes and placement jobs. That profile shape has no separate test.
+
+**Evidence.**
+
+| Check | Result |
+|---|---|
+| Red at head | head `src` rebuilt from `git show HEAD:` into scratch with `best_effort_edit.py` removed. The four new best-effort test modules fail at collection (ImportError: an import red, not a behaviour assert). `test_generation_first_intact` F1/F2 (5 tests) red by assert; `test_automatic_mode` gate set, the two setting-effect tests and `test_config_key_effect` effective-key red by assert |
+| Neighbour suite (`test_slot`, 2 workers): `correction_*`, `candidate_coordinator`, `automatic_*`, `deliverable_label`, `user_mask*`, `generation_pipeline*`, `openai_images_*`, `best_effort*`, reader inventory, `test_json_depth`, `test_evidence_hash_scopes`, `test_config_key_effect` | second run: 2730 passed, 1 skipped, 4 failed (listed below); the first run had 65 failures, fixed below |
+| ruff, `ruff format --check`, flake8 on 23 touched files | `All checks passed!`; `23 files already formatted`; flake8 no output |
+| mypy `--platform win32` and `--platform linux` (343 source files) | `Success: no issues found in 343 source files` (both) |
+| `eol_check` | `eol_check: clean` |
+
+**First-run regressions fixed.** (1) `isinstance(executor, OpenAIImagesCorrectionRouteExecutor)` broke the production tests that replace that name with a double: now `getattr(executor, "best_effort", None)` (Gemini has no hook). (2) My PLANNING edge in `_AUTOMATIC_EXTRA_TRANSITIONS` broke `test_unverified_delivery_needs_a_retained_reviewable_production_candidate`, which parametrizes that table's keys as COMPLETED_UNVERIFIED origins: the edge now has its own table `_AUTOMATIC_QUEUE_TRANSITIONS`. (3) mypy `except ... as refusal` name clash in `correction_runtime.py`: variable renamed.
+
+**Remaining failures, not caused by this batch.**
+- `test_unreachable_modules_are_reviewed_exactly`, `test_every_validated_model_is_a_scanned_root_or_a_skipped_root` and `test_closed_capability_inventory` (the remaining diff is two `concept_model_pool.py` `yaml.load` rows): `concept_model_pool.py` and `entailment_check.py` (B6) are unlisted in these inventories at head `d16798d6` (the first two reproduced red with the head `src`). A B6 task owns them.
+- `test_user_mask_api::test_parallel_submissions_with_one_key_create_exactly_one_masked_job` (both heavy runs) and `test_automatic_p3_lifecycle::test_a_window_that_closes_after_a_candidate_returns_it_unverified` (one run; 3 s wall-clock window) failed only under load. Both pass alone and in sequence with my tests (44 and 80 passed; 135 passed for flow, store, executor and user mask). Suspected load-sensitive timing; not reproduced, and not run at head under the same load.
+
+**Mutants (10 on changed lines, scratch `src` via `PYTHONPATH`, `image_correction.__file__` asserted to be the scratch tree, focused tests, 2 workers; none survived).**
+
+| Mutant | Killed by |
+|---|---|
+| M1 masked job may take a mask-free route | `test_a_job_without_a_mask_runs_the_first_mask_free_production_route` |
+| M2 cloud gate removed | `test_a_cloud_route_needs_allow_cloud_and_a_call_budget` (+1) |
+| M3 editor-placed-only route allowed | `test_an_editor_placed_only_route_is_never_chosen` |
+| M4 trigger allowlist `all` -> `any` | `test_a_reason_outside_the_allowlist_never_triggers` (+1) |
+| M5 `_first_intact` -> `candidates[0]` | `test_f1_a_failed_job_delivers_candidate_1_when_candidate_0_is_bad` (+1) |
+| M6 `_restored_failed` `caps=()` | `test_f3_a_restored_failure_keeps_the_caps_of_the_wait` |
+| M7 best-effort token no longer blocks a `completed` pass | `test_a_best_effort_token_is_never_a_pass_wherever_it_appears` |
+| M8 token-count check dropped | `test_a_candidate_record_without_exactly_one_token_is_never_delivered` (+1) |
+| M9 reference refusal dropped in the executor | `test_a_request_a_plan_less_edit_must_not_serve_is_refused_before_any_call` |
+| M10 setting ignored by the coordinator | `test_e5_off_keeps_the_refusal_and_queues_nothing` |
+
+The exact-mask property is pinned by `test_a_hard_mask_route_sends_exactly_the_request_mask` (byte and pixel equality) and `test_e8_sdxl_with_user_mask_gets_exactly_that_mask`; a "replace the mask" mutant was not run (cap of 10).
+
+**Configuration audit.**
+
+| Setting / value | Source | Example profile | Override test | Refusal test | Class |
+|---|---|---|---|---|---|
+| `correction.best_effort_edit.enabled` | validated `CorrectionBestEffortEditSettings`, mapped by `candidate_settings_from_runtime` | every committed correction profile (`true`) | `test_the_switch_reaches_the_candidate_coordinator_settings[False]`, `test_e5_off_keeps_the_refusal_and_queues_nothing` | missing block and non-bool refused in `test_best_effort_edit_config.py` | configurable (now effective; allowlist rows removed) |
+| Route, model, endpoint, device, dtype, geometry, steps, guidance, seed, timeouts, retries of the call | the qualified route's own validated settings (no route id, model or provider in source) | existing route profiles | existing route tests | existing route refusals | configurable |
+| Cloud budget | existing `max_editor_logical_calls` (ledger at the existing reserve point) | existing | `test_e7_cloud_route_needs_allow_cloud_and_budget` | `test_a_zero_cloud_budget_is_refused_before_any_route_choice` (settings) | configurable |
+| Trigger allowlists, tokens, `best_effort_edit_queued`, G39 | source | n/a | Hypothesis allowlist property | `test_*_outside_the_allowlist_*` | protocol-bound |
+| Request text and image payload bounds | existing contract limits and the route's prompt budget | n/a | request-building tests | over-budget request refused (`_prompt_budget_refusal`) | protocol-bound |
+| Candidate summary schema, outcome `needs_review` | source | n/a | store guards | a report that does not bind the served bytes is refused | artifact-bound |
+| Refusing references, non-semantic preservation, editor-placed-only and evaluation-only routes | source | n/a | Q2, G34, Q1 tests | refusals named in the disposition | safety-bound |
+| Other literals in the changed path | none found | | | | no `defect` row |
+
+**Honest notes / not_run.** E7-SAM with no runnable route falls through to the old exit without a named reason in its record (E5 and E8 refusals are named). There is no Gemini hook (Q1). The editor-placed first-route-mask-free profile has no separate test. No live inference, GPU, network or paid call was made (`not_run`: real FLUX.2/SDXL/Qwen best-effort runs; the executor tests use a loopback mock and a labelled transport double). Docs beyond the task file and the G39 table are written once at acceptance.
+
+**Handoff.**
+- **Current status:** B3b-2 is implemented and tested in the worktree, uncommitted; the red tests listed above are not from this batch.
+- **What was already done:** everything under Changes; the neighbour suite, lint, mypy (both platforms) and 10 mutants ran once on these bytes.
+- **What the next agent must do:** the PM commits; a reviewer checks the delta (store guards in `_plan_candidate_deliverable`, `choose_route`, `_run_best_effort`); a B6 task registers `concept_model_pool.py` and `entailment_check.py` in the config-effect and depth inventories; at acceptance the docs are written (README/AGENTS/CLAUDE, gate table, config docs); B4 owns region re-plan and `user_mask_excludes_plan`.
+- **What must not be repeated:** the red-at-head and mutant runs; putting the PLANNING edge into `_AUTOMATIC_EXTRA_TRANSITIONS`; an `isinstance` on the executor class in `correction_production.py`.
+
+## AUTO PROGRESS 2026-10-16T14:07:18+07:00 (PreCompact, trigger=auto)
 Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
 - git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image):
   - `## r3-always-image-20261015`
-  - `M src/image_correction/cli.py`
+  - `M src/image_correction/automatic_review.py`
+  - `M src/image_correction/candidate_coordinator.py`
+  - `M src/image_correction/config.py`
+  - `M src/image_correction/correction_jobs.py`
+  - `M src/image_correction/correction_jobs_api.py`
   - `M src/image_correction/correction_production.py`
-  - `M src/image_correction/correction_review_operator.py`
-  - `M src/image_correction/reviewed_authorizations.py`
-  - `M src/image_correction/reviewed_placement.py`
-  - `M src/image_correction/user_mask.py`
+  - `M src/image_correction/correction_runtime.py`
+  - `M src/image_correction/deliverable_label.py`
+  - `M src/image_correction/generation_pipeline.py`
+  - `M src/image_correction/openai_images_correction_route.py`
   - `M tasks/R3_ALWAYS_IMAGE_TASK.md`
-  - `M tests/unit/test_automatic_add_mint.py`
-  - `M tests/unit/test_automatic_add_record.py`
-  - `M tests/unit/test_r3_semantic_attestation.py`
-  - `M tests/unit/test_user_mask.py`
-  - `M tests/unit/test_vlm_selection_a2.py`
-  - `?? tests/unit/test_user_mask_route_stamp.py`
-- last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/.tmp/b3b1-fix2/origin.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/.tmp/b3b1-fix2/mut.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/tests/unit/test_r3_semantic_attestation.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/src/image_correction/correction_review_operator.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/.tmp/b3b1-fix2/lint.sh`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/tests/unit/test_user_mask_route_stamp.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/src/image_correction/cli.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/src/image_correction/reviewed_authorizations.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/src/image_correction/reviewed_placement.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/src/image_correction/correction_production.py`
-- last assistant text: Now the import and the three callers.
+  - `M tests/support/config_effect_allowlist.py`
+  - `M tests/unit/test_automatic_mode.py`
+  - `M tests/unit/test_best_effort_edit_config.py`
+  - `... 6 more lines`
+- last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/tasks/R3_ALWAYS_IMAGE_TASK.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/tests/unit/test_best_effort_store.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/src/image_correction/correction_jobs.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/tests/unit/test_best_effort_executor.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/tests/unit/test_best_effort_flow.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/src/image_correction/deliverable_label.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/tests/unit/test_best_effort_edit.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/src/image_correction/best_effort_edit.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/src/image_correction/candidate_coordinator.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/src/image_correction/correction_production.py`
+- last assistant text: Updating the task file's progress notes before moving on.

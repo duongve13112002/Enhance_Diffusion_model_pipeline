@@ -4394,16 +4394,24 @@ class GenerationPipelineService:
             "timeline": run.timeline,
             "failure": reason,
         }
-        if state is GenerationJobState.COMPLETED_UNVERIFIED and run.candidates:
+        # No verdict exists: the first candidate the store still holds intact is delivered
+        # (never position 0 blindly), labelled unverified.
+        first = (
+            await self._first_intact(run)
+            if state in (GenerationJobState.COMPLETED_UNVERIFIED, GenerationJobState.FAILED)
+            else None
+        )
+        if state is GenerationJobState.COMPLETED_UNVERIFIED and run.candidates and first is None:
+            # It holds no image to call completed: the job ends failed under the same reason.
+            state = GenerationJobState.FAILED
+        if state is GenerationJobState.COMPLETED_UNVERIFIED and first is not None:
             update["result"] = {
-                "selected_candidate": run.candidates[0].index,
+                "selected_candidate": first.index,
                 "selection_status": "unverified_default",
                 "status": FinalResultStatus.COMPLETED_UNVERIFIED.value,
                 "passed": False,
                 "reason_codes": [reason],
             }
-            # No verdict exists: the first stored candidate is delivered, labelled unverified.
-            first = run.candidates[0]
             label = generation_label_for(
                 "completed_unverified",
                 gate_passed=False,
@@ -4414,20 +4422,15 @@ class GenerationPipelineService:
             update["deliverable"] = _Delivery(
                 "generation", first.index, first.sha256, label, first.sha256
             ).document(state)
-        elif state is GenerationJobState.FAILED and run.candidates:
-            # Q2: the run failed after it stored a candidate. Deliver the first one, labelled
-            # unverified with the failure reason, only if the store still holds it intact.
-            first = run.candidates[0]
-            delivery = (
-                _choose_deliverable(
-                    _Decision(state, reason),
-                    verdict=None,
-                    candidate_index=first.index,
-                    candidate_sha256=first.sha256,
-                    caps=tuple(sorted(run.caps)),
-                )
-                if await self._candidate_intact(run.job_id, first.index, first.sha256)
-                else None
+        elif state is GenerationJobState.FAILED and first is not None:
+            # Q2: the run failed after it stored a candidate. Deliver the first intact one,
+            # labelled unverified with the failure reason.
+            delivery = _choose_deliverable(
+                _Decision(state, reason),
+                verdict=None,
+                candidate_index=first.index,
+                candidate_sha256=first.sha256,
+                caps=tuple(sorted(run.caps)),
             )
             if delivery is not None:
                 update["result"] = {
@@ -4439,6 +4442,14 @@ class GenerationPipelineService:
                 }
                 update["deliverable"] = delivery.document(state)
         await self._finalize(run.job_id, state, reason, update)
+
+    async def _first_intact(self, run: _Run) -> _Stored | None:
+        """The first stored candidate, in order, the store still holds byte for byte."""
+
+        for stored in run.candidates:
+            if await self._candidate_intact(run.job_id, stored.index, stored.sha256):
+                return stored
+        return None
 
     async def _candidate_intact(self, job_id: str, index: int, sha256: str) -> bool:
         """True when the store still holds the candidate byte for byte (fail closed on error)."""

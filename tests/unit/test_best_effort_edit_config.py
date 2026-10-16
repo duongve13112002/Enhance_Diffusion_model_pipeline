@@ -1,16 +1,19 @@
 """``correction.best_effort_edit.enabled``: declared, overridable, refused if absent or bad.
 
-R3-ALWAYS-IMAGE B3b-1 declares the setting; it takes effect only once the plan-less
-best-effort request exists (B3b-2), so these tests prove the profile contract, not behaviour.
+R3-ALWAYS-IMAGE B3b-1 declares the setting; B3b-2 reads it (``candidate_settings_from_runtime``).
+These tests prove the profile contract; the behaviour is proved in ``test_best_effort_flow.py``
+and the runtime mapping is the last test of this module.
 """
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 import yaml
 
+from image_correction.candidate_coordinator import candidate_settings_from_runtime
 from image_correction.config import (
     CorrectionBestEffortEditSettings,
     RuntimeSettings,
@@ -84,3 +87,16 @@ def test_the_block_model_is_strict_and_frozen() -> None:
         CorrectionBestEffortEditSettings(enabled="yes")  # type: ignore[arg-type]
     with pytest.raises(ValueError):
         CorrectionBestEffortEditSettings(enabled=True).enabled = False  # type: ignore[misc]
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_the_switch_reaches_the_candidate_coordinator_settings(enabled: bool) -> None:
+    """The setting has an effect: the coordinator reads exactly the profile's value."""
+
+    payload = dev_payload()
+    payload["correction"]["best_effort_edit"]["enabled"] = enabled
+    resolved = replace(
+        load_runtime_settings("configs/dev.yaml", ROOT),
+        settings=RuntimeSettings.model_validate(payload),
+    )
+    assert candidate_settings_from_runtime(resolved).best_effort_edit is enabled

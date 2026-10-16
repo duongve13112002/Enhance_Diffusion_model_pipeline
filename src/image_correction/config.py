@@ -7163,9 +7163,9 @@ class CorrectionBestEffortEditSettings(FrozenConfigModel):
     Decisions 375, 376, 378 and 384: a job that cannot be planned or supported delivers an
     image whenever one can be made, labelled ``unverified`` (never ``passed``). ``enabled``
     is the deployment's choice; every tracked profile declares it and a missing or
-    non-boolean value is refused. R3-ALWAYS-IMAGE B3b-1 only declares and validates it;
-    the best-effort request itself is built in B3b-2, and until then this value changes no
-    runtime behaviour (see ``tests/support/config_effect_allowlist.py``).
+    non-boolean value is refused. ``candidate_settings_from_runtime`` maps it to the
+    coordinator, which builds the plan-less request (``best_effort_edit``, R3-ALWAYS-IMAGE
+    B3b-2); off keeps every refusal exactly as before.
     """
 
     enabled: StrictBool
