@@ -8479,7 +8479,9 @@ class MergedVlmSettings(FrozenConfigModel):
     whether a rewrite that the structured ledger cannot cover costs further VLM calls: for
     generation one ledger-extraction call (the enhancer), for the edit rewrite the candidate-ledger
     extraction plus the per-requirement equivalence judgement (``merged_vlm_equivalence``), both
-    capped together by ``edit_check_timeout_seconds``. The stage deadline is derived
+    capped together by ``edit_check_timeout_seconds`` (the check starts only when that cap plus
+    the planner cleanup reserve fits in what is left of the gate's planning deadline, else the
+    rewrite is withdrawn and the plan's own text stands). The stage deadline is derived
     from ``local_attempts``, ``local_timeout_seconds`` and ``escalation_timeout_seconds``
     (:meth:`stage_seconds`); ``mode: on`` needs an injected concept source
     at assembly and the cross-field rules of ``RuntimeSettings.validate_merged_vlm``.

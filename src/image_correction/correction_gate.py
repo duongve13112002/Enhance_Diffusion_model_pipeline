@@ -14,6 +14,7 @@ import hashlib
 import math
 import re
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from enum import StrEnum
@@ -642,9 +643,17 @@ class RequirementAuditCoordinator:
                     None if check is None else (lambda intent: check(plan, invocation, intent)),
                 )
                 if trace.result.pending is not None and self._merged is not None:
-                    # Last, so that no model call is spent on a rewrite that will not be sent.
+                    # Last, so that no model call is spent on a rewrite that will not be sent. The
+                    # runtime awaits this whole gate under its planning deadline, so the check
+                    # gets only what is left of it: a check that cannot finish inside it is
+                    # withdrawn, never allowed to cost the job.
                     trace.result = await self._merged.check_rewrite(
-                        trace.result, ledger, job_id=invocation.planning.request_id
+                        trace.result,
+                        ledger,
+                        job_id=invocation.planning.request_id,
+                        gate_remaining_seconds=remaining_seconds(
+                            invocation.deadline_monotonic, time.monotonic()
+                        ),
                     )
         if auto is not None and auto.plan is not execution.plan:
             return self._synthesized_review(invocation, ledger, execution, auto)

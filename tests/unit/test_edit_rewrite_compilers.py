@@ -280,10 +280,52 @@ def test_the_compilers_render_the_same_bytes_under_concurrent_use() -> None:
 
 # ----------------------------------------------------------------------------- properties
 
+# M3c F6 and fix round 1 F2, written from the whole Unicode 16.0 ``Default_Ignorable_Code_Point``
+# list (DerivedCoreProperties.txt), not from the source table, and including its unassigned
+# members (U+2065, U+FFF0..U+FFF8, the tag block gaps): the soft hyphen, the combining grapheme
+# joiner (a Mn mark, so the format-category rule alone never saw it), the Arabic letter mark, the
+# Hangul and Khmer fillers, the Mongolian selectors, the zero-width and directional formatting
+# characters, the invisible operators, the variation selectors, the halfwidth filler, the
+# specials and the whole tag block. The zero-width joiner and non-joiner are the two a script
+# needs and stay allowed. Beyond the list: the Braille blank and the object replacement character.
+DEFAULT_IGNORABLE_RANGES = (
+    (0x00AD, 0x00AD),
+    (0x034F, 0x034F),
+    (0x061C, 0x061C),
+    (0x115F, 0x1160),
+    (0x17B4, 0x17B5),
+    (0x180B, 0x180F),
+    (0x200B, 0x200F),
+    (0x202A, 0x202E),
+    (0x2060, 0x206F),
+    (0x3164, 0x3164),
+    (0xFE00, 0xFE0F),
+    (0xFEFF, 0xFEFF),
+    (0xFFA0, 0xFFA0),
+    (0xFFF0, 0xFFF8),
+    (0x1BCA0, 0x1BCA3),
+    (0x1D173, 0x1D17A),
+    (0xE0000, 0xE0FFF),
+)
+IGNORABLE_RANGES = (*DEFAULT_IGNORABLE_RANGES, (0x2800, 0x2800), (0xFFFC, 0xFFFC))
+HIDDEN_CODE_POINTS = [
+    code
+    for low, high in IGNORABLE_RANGES
+    for code in range(low, high + 1)
+    if code not in (0x200C, 0x200D)
+]
+IGNORABLES = [
+    chr(code)
+    for low, high in IGNORABLE_RANGES
+    for code in sorted({low, (low + high) // 2, high} - {0x200C, 0x200D})
+]
+
+# Fix round 1 F3: the alphabet leaves out every character the rewrite normaliser refuses on
+# purpose (the default-ignorable set above), so "only blank text normalizes to nothing" holds.
 SAFE_TEXT = st.text(
     alphabet=st.characters(
         blacklist_categories=("Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"),
-        blacklist_characters="{}",
+        blacklist_characters="{}" + "".join(chr(code) for code in HIDDEN_CODE_POINTS),
     ),
     min_size=1,
     max_size=80,
@@ -352,30 +394,7 @@ def test_property_the_section_is_additive_for_any_safe_text(
 
 # ----------------------------------------------------------------------------- F6 ignorables
 
-# M3c F6, written from the Unicode default-ignorable list, not from the source table: the
-# combining grapheme joiner (a Mn mark, so the format-category rule alone never saw it), the
-# Hangul and Khmer fillers, the Mongolian selectors, the Braille blank, the variation selectors,
-# the halfwidth filler, the specials, the object replacement character, the shorthand and
-# musical formatting characters and the whole tag block.
-IGNORABLE_RANGES = (
-    (0x034F, 0x034F),
-    (0x115F, 0x1160),
-    (0x17B4, 0x17B5),
-    (0x180B, 0x180F),
-    (0x2800, 0x2800),
-    (0x3164, 0x3164),
-    (0xFE00, 0xFE0F),
-    (0xFFA0, 0xFFA0),
-    (0xFFF0, 0xFFF8),
-    (0xFFFC, 0xFFFC),
-    (0x1BCA0, 0x1BCA3),
-    (0x1D173, 0x1D17A),
-    (0xE0000, 0xE0FFF),
-)
-IGNORABLES = [
-    chr(code) for low, high in IGNORABLE_RANGES for code in sorted({low, (low + high) // 2, high})
-]
-IMAGE_TOKENS = ["image 2", "<image2>", "picture 3", "[Image 1]"]
+IMAGE_TOKENS = ["image 2", "<image2>", "picture 3", "[Image 1]"]  # the sets are defined above
 
 
 @pytest.mark.parametrize("hidden", IGNORABLES, ids=[f"U+{ord(item):04X}" for item in IGNORABLES])
@@ -385,17 +404,39 @@ def test_every_listed_ignorable_character_refuses_the_whole_text(hidden: str) ->
         assert normalize_rewrite_text(text) == expected
 
 
+def test_no_default_ignorable_code_point_survives_not_even_an_unassigned_one() -> None:
+    """Fix round 1 F2: U+2065 (category ``Cn``) escaped a table that listed only assigned ones."""
+
+    import unicodedata
+
+    assert unicodedata.category(chr(0x2065)) == "Cn"
+    survivors = [
+        f"U+{code:04X}"
+        for code in HIDDEN_CODE_POINTS
+        if normalize_rewrite_text(f"a{chr(code)}b") is not None
+    ]
+    assert survivors == []
+    assert len(HIDDEN_CODE_POINTS) > 4_000  # the tag block alone is 4096 code points
+    # The two joiners a script needs are the only members of the list that stay.
+    assert [normalize_rewrite_text(f"a{chr(code)}b") for code in (0x200C, 0x200D)] == [
+        f"a{chr(0x200C)}b",
+        f"a{chr(0x200D)}b",
+    ]
+
+
 @given(
-    st.sampled_from(IGNORABLES),
+    st.sampled_from(HIDDEN_CODE_POINTS),
     st.sampled_from(IMAGE_TOKENS),
     st.integers(min_value=0, max_value=20),
 )
 def test_property_f6_ignorable_codepoints_and_cgj_always_refused(
-    hidden: str, token: str, position: int
+    code: int, token: str, position: int
 ) -> None:
     # An image token split by an invisible character is refused outright, wherever it is cut, so
-    # the index detector never has to read through it.
+    # the index detector never has to read through it. The characters are the whole
+    # default-ignorable set, assigned or not.
     cut = position % (len(token) + 1)
+    hidden = chr(code)
     assert normalize_rewrite_text(f"put it by {token[:cut]}{hidden}{token[cut:]} please") is None
 
 

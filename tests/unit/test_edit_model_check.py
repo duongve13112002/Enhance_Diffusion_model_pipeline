@@ -25,7 +25,7 @@ import json
 import re
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -46,6 +46,7 @@ from image_correction.editor_contracts import (
 )
 from image_correction.merged_vlm_contract import RetrievedConcept
 from image_correction.merged_vlm_edit import (
+    ADMITTED,
     BOUND,
     CANDIDATE_CHECK_NOT_REACHED,
     NOT_ADMITTED,
@@ -263,6 +264,51 @@ def test_an_equivalent_cross_language_rewrite_is_admitted_after_two_calls_and_bo
         check.equivalence.reply_sha256
         == hashlib.sha256(run.judge(run.transport.text_calls[1]).encode()).hexdigest()
     )
+
+
+def test_the_bound_candidate_ledger_digest_is_the_candidate_ledgers_not_the_plan_ledgers(
+    tmp_path: Path,
+) -> None:
+    """Fix round 1 F4: the record names the digest of the ledger read from the rewrite."""
+
+    from image_correction.prompt_enhancement import candidate_ledger_from_reply
+    from image_correction.prompts import PromptRole, build_prompt_envelope
+
+    run = Run(tmp_path)
+
+    outcome = run.run()
+
+    bundle = outcome.review_bundle
+    assert bundle is not None and bundle.edit_rewrite is not None
+    check = bundle.edit_rewrite.model_check
+    assert check is not None
+    # Independently re-derived: the same reply read by the same single path, on the rewrite text.
+    service = run.step.service
+    limits = service.planning_limits
+    envelope = build_prompt_envelope(
+        prompt_id="enhancement-candidate",
+        role=PromptRole.ORIGINAL,
+        raw_content=PHO.rewrite,
+        declared_format=PromptFormat.NATURAL_LANGUAGE,
+    )
+    candidate, reason = candidate_ledger_from_reply(
+        envelope,
+        extraction(PHO),
+        response_sha256=check.extraction.reply_sha256,
+        max_response_bytes=limits.max_response_bytes,
+        max_atomic_excerpt_units=limits.max_atomic_excerpt_units,
+        min_blocking_uncovered_run_units=1,
+        max_uncovered_unit_fraction=0.0,
+        provider_id=service.descriptor.provider_id,
+        model_id=service.descriptor.model_id,
+        runtime_revision=service.descriptor.runtime_revision,
+        method=service.extraction_method,
+    )
+    assert candidate is not None, reason
+    assert check.candidate_ledger_sha256 == candidate.sha256
+    # Never the plan ledger's digest (the bundle's, and the binding's own).
+    assert check.candidate_ledger_sha256 != bundle.ledger_sha256
+    assert check.candidate_ledger_sha256 != bundle.edit_rewrite.ledger_sha256
 
 
 def test_the_two_calls_carry_no_image_and_no_other_route(tmp_path: Path) -> None:
@@ -911,6 +957,118 @@ def test_a_cancelled_check_propagates_and_returns_the_slot(tmp_path: Path) -> No
         async with asyncio.timeout(2.0):
             async with run.step.service.text_session(job_id="after", timeout_seconds=1.0):
                 pass
+
+    asyncio.run(scenario())
+
+    assert run.transport.open_calls == 0
+    snapshot = run.step.service.snapshot()
+    assert snapshot.active == 0 and snapshot.admitted == snapshot.completed
+
+
+def within_gate_deadline(run: Run, seconds: float) -> float:
+    """Give the run's gate invocation a planning deadline ``seconds`` from now; return it."""
+
+    deadline = time.monotonic() + seconds
+    run.invocation = replace(run.invocation, deadline_monotonic=deadline)
+    return deadline
+
+
+@pytest.mark.parametrize("seconds", [-1.0, 0.0, 0.2, 0.4])
+def test_a_gate_deadline_too_short_for_the_check_withdraws_it_without_a_call(
+    tmp_path: Path, seconds: float
+) -> None:
+    """F1: the check needs its cap plus the reserve (0.4 + 0.05) inside the gate deadline."""
+
+    baseline = Run(tmp_path, check="structured_only").run().review_bundle
+    assert baseline is not None
+    run = Run(tmp_path, edit_check_timeout_seconds=0.4)
+    within_gate_deadline(run, seconds)
+
+    outcome = run.run()
+
+    assert refusal(outcome) == ("candidate_check_deadline", 0)
+    assert run.transport.text_calls == []
+    assert outcome.review_bundle is not None
+    assert outcome.review_bundle.model_dump_json() == baseline.model_dump_json()
+    snapshot = run.step.service.snapshot()
+    assert snapshot.active == 0 and snapshot.admitted == snapshot.completed
+
+
+def test_a_gate_deadline_that_holds_the_cap_and_the_reserve_lets_the_check_run(
+    tmp_path: Path,
+) -> None:
+    run = Run(tmp_path, edit_check_timeout_seconds=0.4)
+    within_gate_deadline(run, 30.0)
+
+    outcome = run.run()
+
+    evidence = outcome.merged_edit_rewrite
+    assert evidence is not None and evidence.status == BOUND and evidence.check_calls == 2
+
+
+@pytest.mark.parametrize(
+    ("remaining", "admitted"), [(0.449, False), (0.45, True), (0.451, True), (None, True)]
+)
+def test_the_gate_time_left_is_compared_with_the_cap_plus_the_reserve_exactly(
+    tmp_path: Path, remaining: float | None, admitted: bool
+) -> None:
+    run = Run(tmp_path, edit_check_timeout_seconds=0.4)  # the doubles' reserve is 0.05
+
+    async def scenario() -> Any:
+        rewrite, ledger = await _pending_rewrite(run)
+        return await run.step.check_rewrite(
+            rewrite, ledger, job_id="gate-job", gate_remaining_seconds=remaining
+        )
+
+    checked = asyncio.run(scenario())
+
+    if admitted:
+        assert checked.evidence.status == ADMITTED and checked.evidence.check_calls == 2
+        assert checked.binding is not None
+    else:
+        assert checked.binding is None and checked.evidence.reason == "candidate_check_deadline"
+        assert checked.evidence.check_calls == 0 and run.transport.text_calls == []
+
+
+def test_the_check_ends_inside_the_gate_deadline_when_the_second_call_runs_out_of_time(
+    tmp_path: Path,
+) -> None:
+    """F1: the second call times out on the cap; the check is refused before the gate ends."""
+
+    run = Run(
+        tmp_path,
+        steps=[good(), "hang"],
+        text_delays=(0.25, 0.0),
+        edit_check_timeout_seconds=0.4,
+    )
+    deadline = within_gate_deadline(run, 1.5)
+
+    outcome = run.run()
+    finished = time.monotonic()
+
+    assert refusal(outcome) == ("candidate_check_deadline", 2)
+    assert finished < deadline  # the runtime's wait on the gate would not have expired
+    assert run.transport.open_calls == 0
+    snapshot = run.step.service.snapshot()
+    assert snapshot.active == 0 and snapshot.admitted == snapshot.completed
+
+
+def test_a_cancelled_gate_with_a_deadline_propagates_and_returns_the_slot(
+    tmp_path: Path,
+) -> None:
+    run = Run(tmp_path, steps=[good(), "hang"], planning=fast_planning(max_concurrent_requests=1))
+    within_gate_deadline(run, 30.0)
+
+    async def scenario() -> None:
+        task = asyncio.create_task(run.gate.run(run.invocation))
+        for _ in range(300):
+            if len(run.transport.text_calls) >= 2:
+                break
+            await asyncio.sleep(0.01)
+        assert len(run.transport.text_calls) == 2
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
 
     asyncio.run(scenario())
 

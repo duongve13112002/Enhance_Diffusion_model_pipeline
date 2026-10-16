@@ -576,6 +576,7 @@ INJECTED = (
     chr(0xE0041),
     chr(0x034F),
     chr(0xFE0F),
+    chr(0x2065),
     "{{",
     "}}",
     " image 2",

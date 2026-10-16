@@ -414,12 +414,21 @@ class MergedEditPlanner:
         )
 
     async def check_rewrite(
-        self, rewrite: MergedEditRewrite, ledger: RequirementLedger, *, job_id: str
+        self,
+        rewrite: MergedEditRewrite,
+        ledger: RequirementLedger,
+        *,
+        job_id: str,
+        gate_remaining_seconds: float | None = None,
     ) -> MergedEditRewrite:
         """Resolve a pending candidate with the model check; any other result is returned as is.
 
         One deadline (``edit_check_timeout_seconds``) covers the wait for the service's slot and
-        both calls. Cancellation propagates; every other failure is a closed refusal and the
+        both calls, and the planner cleanup reserve sits on top of it. ``gate_remaining_seconds``
+        is what is left of the gate's own planning deadline (``None``: no deadline). The check
+        starts only when the whole cap plus the reserve fits in it, so no call can outlive the
+        gate; otherwise the rewrite is withdrawn with no call and the job goes on with the plan's
+        own text. Cancellation propagates; every other failure is a closed refusal and the
         compiled instruction stands.
         """
 
@@ -427,6 +436,7 @@ class MergedEditPlanner:
         if pending is None:
             return rewrite
         calls = [0]
+        cap = self._service.edit_check_timeout_seconds
 
         def refused(reason: str) -> MergedEditRewrite:
             return MergedEditRewrite(
@@ -439,10 +449,11 @@ class MergedEditPlanner:
                 None,
             )
 
+        reserve = self._service.planning_limits.cleanup_timeout_seconds
+        if gate_remaining_seconds is not None and gate_remaining_seconds < cap + reserve:
+            return refused(CANDIDATE_CHECK_DEADLINE)
         try:
-            async with self._service.text_session(
-                job_id=job_id, timeout_seconds=self._service.edit_check_timeout_seconds
-            ) as session:
+            async with self._service.text_session(job_id=job_id, timeout_seconds=cap) as session:
                 outcome = await self._judge(session, pending, ledger, calls)
         except PlannerBusyError:
             return refused(CANDIDATE_CHECK_BUSY)

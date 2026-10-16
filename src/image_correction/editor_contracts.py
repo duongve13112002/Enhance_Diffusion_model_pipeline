@@ -69,13 +69,16 @@ _REWRITE_NEWLINES = frozenset("\n\r\t")
 # Safety-bound (M3b review F6): the Unicode ``Default_Ignorable_Code_Point`` members that are not
 # format characters (``Cf`` is refused above), so a combining grapheme joiner, a filler or a
 # variation selector cannot split an image-index token or hide text, plus two visible blanks
-# (braille blank, object replacement). Pinned from DerivedCoreProperties.txt of Unicode 16.0;
+# (braille blank, object replacement). Pinned from DerivedCoreProperties.txt of Unicode 16.0
+# (``unicodedata`` has no such property, so the list is written out; it includes the unassigned
+# members, U+2065, U+FFF0..U+FFF8 and the gaps of the tag block, which have category ``Cn``);
 # ``Mn`` in general stays allowed (Vietnamese tone marks, Arabic vowel signs).
 _REWRITE_HIDDEN_RANGES: Final = (
     (0x034F, 0x034F),
     (0x115F, 0x1160),
     (0x17B4, 0x17B5),
     (0x180B, 0x180F),
+    (0x2065, 0x2065),
     (0x2800, 0x2800),
     (0x3164, 0x3164),
     (0xFE00, 0xFE0F),
