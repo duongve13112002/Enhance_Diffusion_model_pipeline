@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import io
 import warnings
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Final
 
@@ -22,6 +23,7 @@ from image_correction.deliverable_label import (
 )
 from image_correction.image_headers import (
     ImageFrameError,
+    read_exif_orientation,
     read_png_structure,
     require_single_frame_image,
 )
@@ -36,6 +38,9 @@ _EDITABLE: Final = 255
 _PRESERVED: Final = 0
 # Protocol-bound: the colour count that admits only the two mask values.
 _MAX_MASK_COLORS: Final = 2
+# Protocol-bound: EXIF orientation 1 is the identity. The source is read EXIF-corrected, so a
+# mask carrying any other orientation would not line up with the pixels it was drawn on.
+_IDENTITY_ORIENTATION: Final = 1
 
 # Protocol-bound refusal tokens (HTTP 422 error codes); the set is closed.
 MASK_GEOMETRY_MISMATCH: Final = "mask_geometry_mismatch"
@@ -43,6 +48,7 @@ MASK_MULTI_FRAME: Final = "mask_multi_frame"
 MASK_NOT_AN_IMAGE: Final = "mask_not_an_image"
 MASK_MEDIA_TYPE_INVALID: Final = "mask_media_type_invalid"
 MASK_NOT_BINARY: Final = "mask_not_binary"
+MASK_ORIENTATION_NOT_IDENTITY: Final = "mask_orientation_not_identity"
 MASK_EMPTY: Final = "mask_empty"
 MASK_IN_REFERENCE_SLOT: Final = "mask_in_reference_slot"
 REFERENCE_PART_NOT_ACCEPTED: Final = "reference_part_not_accepted"
@@ -66,6 +72,7 @@ USER_MASK_REFUSAL_CODES: Final = frozenset(
         MASK_NOT_AN_IMAGE,
         MASK_MEDIA_TYPE_INVALID,
         MASK_NOT_BINARY,
+        MASK_ORIENTATION_NOT_IDENTITY,
         MASK_EMPTY,
         MASK_IN_REFERENCE_SLOT,
         REFERENCE_PART_NOT_ACCEPTED,
@@ -77,6 +84,25 @@ USER_MASK_REFUSAL_CODES: Final = frozenset(
         USER_MASK_EDITOR_UNSUPPORTED,
     }
 )
+
+
+def order_routes_for_user_mask[Route](
+    routes: Sequence[Route],
+    *,
+    mask_free: Callable[[Route], bool],
+    soft_mask: Callable[[Route], bool],
+) -> tuple[Route, ...]:
+    """The routes a masked job may run, in order: hard-mask first, soft-guide second.
+
+    Decision 384: a mask-free route would drop the mask, so it never serves a masked job;
+    the order inside each group is the configured one. The coordinator, the operator and the
+    registry all read this one function, so a route cursor names the same route in each.
+    """
+
+    return (
+        *(item for item in routes if not mask_free(item) and not soft_mask(item)),
+        *(item for item in routes if soft_mask(item)),
+    )
 
 
 class UserMaskError(ValueError):
@@ -145,6 +171,9 @@ def validate_user_mask(
             decoded.load()
             if decoded.mode != "L":
                 raise UserMaskError(MASK_NOT_BINARY)
+            # After ``load()``, so an eXIf chunk placed after the pixel data is seen too.
+            if read_exif_orientation(decoded.info.get("exif")) != _IDENTITY_ORIENTATION:
+                raise UserMaskError(MASK_ORIENTATION_NOT_IDENTITY)
             colors = decoded.getcolors(maxcolors=_MAX_MASK_COLORS)
     except UserMaskError:
         raise

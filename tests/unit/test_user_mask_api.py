@@ -32,6 +32,7 @@ from image_correction.correction_jobs_api import (
     CorrectionJobSubmissionEnvelope,
     CorrectionUserMaskPart,
     _mask_equals_reference,
+    _validate_submission_parts,
     create_correction_jobs_app,
 )
 from image_correction.correction_runtime import CorrectionRuntimeError
@@ -49,6 +50,7 @@ from image_correction.user_mask import (
     REFERENCE_SENT_AS_MASK,
     USER_MASK_FORK_UNSUPPORTED,
     USER_MASK_INTEGRITY,
+    UserMaskError,
 )
 
 SIZE = (8, 8)
@@ -668,3 +670,96 @@ def test_a_masked_parent_is_never_forked_by_the_reviewed_fork_path(
         )
     assert USER_MASK_FORK_UNSUPPORTED in str(caught.value)
     assert runtime.store.get_job("child-x") is None
+
+
+@pytest.mark.parametrize(
+    ("slots", "expected"),
+    [
+        ((("reference-0", b"junk"), ("reference-1", "mask")), MASK_IN_REFERENCE_SLOT),
+        ((("reference-0", "mask"), ("reference-1", b"junk")), MASK_IN_REFERENCE_SLOT),
+        ((("reference-0", b"junk"), ("reference-1", b"more")), REFERENCE_PART_NOT_ACCEPTED),
+        ((("reference-1", b"junk"), ("guide", "mask")), REFERENCE_PART_NOT_ACCEPTED),
+    ],
+)
+def test_every_reference_slot_part_is_classified_before_a_refusal_is_chosen(
+    slots: tuple[tuple[str, bytes | str], ...], expected: str
+) -> None:
+    """Precedence: a valid mask in any reference slot wins, wherever it sits (decision 384).
+
+    Called directly: the part-count bound of a deployment would hide the order otherwise.
+    """
+
+    source, mask = png_bytes(), mask_png()
+    binary = {"source": source}
+    media = {"metadata": "application/json", "source": "image/png"}
+    for name, body in slots:
+        binary[name] = mask if body == "mask" else body  # type: ignore[assignment]
+        media[name] = "image/png"
+    metadata = metadata_for(source, "slot-order", None, None)
+    with pytest.raises(UserMaskError) as caught:
+        _validate_submission_parts(metadata, binary, media, 1_000)
+    assert caught.value.code == expected
+
+
+@pytest.mark.asyncio
+async def test_an_unknown_part_alone_is_a_generic_invalid_submission(mask_app) -> None:
+    _, app = mask_app
+    files = [
+        *parts(png_bytes(), "unknown-part", None),
+        ("guide", ("g.png", mask_png(), "image/png")),
+    ]
+    async with client_for(app) as client:
+        response = await client.post("/v1/correction/jobs", files=files, headers=OWNER)
+    assert (response.status_code, response.json()) == (
+        422,
+        {"error": "correction_submission_invalid"},
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("declared_without_bytes", [True, False])
+async def test_the_dispatcher_refuses_a_mask_declaration_that_disagrees_with_the_bytes(
+    mask_app, declared_without_bytes: bool
+) -> None:
+    runtime, app = mask_app
+    source, mask = png_bytes(), mask_png()
+    envelope = CorrectionJobSubmissionEnvelope.model_validate_json(
+        metadata_for(
+            source, "dispatch-x", None, declaration(mask) if declared_without_bytes else None
+        )
+    )
+    before = runtime.store._max_seen_generation
+    with pytest.raises(UserMaskError) as caught:
+        await app.state.correction_dispatcher.submit(
+            envelope, source, "actor-1", None if declared_without_bytes else mask
+        )
+    assert caught.value.code == MASK_METADATA_MISMATCH
+    assert runtime.store._max_seen_generation == before
+    assert runtime.store.get_job("dispatch-x") is None
+
+
+def test_every_bundle_projection_is_contained_in_the_entries_the_mask_check_reads() -> None:
+    """``_mask_equals_reference`` reads ``selected_entries`` only; that is the full set."""
+
+    from test_reference_bundles import NOW, bundle_settings, ledger, result, retrieved
+
+    from image_correction.reference_bundles import build_frozen_reference_bundle
+
+    requirement_ledger = ledger("identity:blue insignia")
+    first = requirement_ledger.requirements[0]
+    bundle = build_frozen_reference_bundle(
+        bundle_settings(max_entries_per_requirement=3),
+        requirement_ledger,
+        (result(first.id, retrieved(first.id, "one"), retrieved(first.id, "two")),),
+        evaluated_at=NOW,
+        rights_class_uses={},
+    )
+    selected = {item.reference_sha256 for item in bundle.selected_entries}
+    assert selected
+    for projection in (
+        bundle.editor_projection,
+        bundle.cloud_editor_projection,
+        bundle.verifier_projection,
+        bundle.cloud_verifier_projection,
+    ):
+        assert {item.reference_sha256 for item in projection} <= selected

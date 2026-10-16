@@ -1318,28 +1318,6 @@ R-261, R-258; decisions 375, 376, 378, 382, 384. Scope: user mask part end to en
 - **What the next agent must do:** PM review and commit; B3b-2 (E5/E7/E8, plan-less best-effort, reads `best_effort_edit.enabled`, first caller of `source_deliverable_reasons` outside the empty clip) in a fresh session; B4 replaces `user_mask_excludes_plan` by a re-plan; docs at acceptance (API/contract docs, `configs/README.md`).
 - **What must not be repeated:** the neighbour run, ruff, mypy and the ten mutants on these bytes; do not add a mask route name or threshold to source; do not let best-effort reuse `user_mask_excludes_plan`.
 
-## AUTO PROGRESS 2026-10-16T10:24:05+07:00 (PreCompact, trigger=auto)
-Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
-- git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image):
-  - `## r3-always-image-20261015`
-  - `M configs/dev.yaml`
-  - `M configs/evaluation/r3-gen-8gb-correction.example.yaml`
-  - `M configs/evaluation/r3-gen-8gb.example.yaml`
-  - `M configs/external-sglang-qwen-image-2-1.example.yaml`
-  - `M configs/external-vllm-omni-flux2-klein-9b.example.yaml`
-  - `M configs/external-vllm-omni-flux2-klein.example.yaml`
-  - `M configs/linux-h200.yaml`
-  - `M configs/r1-c06-three-route-evaluation.example.yaml`
-  - `M configs/r1-gemini-planner-e2e.example.yaml`
-  - `M configs/r1-private-flux-evaluation.example.yaml`
-  - `M configs/r1-white-mug-e2e.example.yaml`
-  - `M configs/services/correction.example.yaml`
-  - `M src/image_correction/candidate_coordinator.py`
-  - `M src/image_correction/config.py`
-  - `... 23 more lines`
-- last changed files: `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image\.tmp\ai-b3b\test_where.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image\.tmp\ai-b3b\mutate.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image\.tmp\ai-b3b\append_api_t.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image\tests\unit\test_gemini_correction_route.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image\tests\unit\test_user_mask_routes.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image\tests\unit\test_user_mask_editor_spy.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image\tests\unit\test_user_mask_api.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image\tests\unit\test_user_mask.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image\.tmp\ai-b3b\fix_lint.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image\tasks\R3_ALWAYS_IMAGE_TASK.md`
-- last assistant text: Writing the mutation runner while the test run finishes.
-
 ## B3b-1 review (fresh reviewer Sonnet 5.5, `git diff c15bf6c8 6386af00`; R-261, R-258, decisions 112, 130, 375, 384)
 
 Read-only review, single pass. Step 0 skipped by the read-only rule (the brief fixes scope and checks). Model: Sonnet 5.5 as set by the brief; no effort level was set.
@@ -1420,3 +1398,117 @@ Read-only review, single pass. Step 0 skipped by the read-only rule (the brief f
 | Docs | not in scope (docs at acceptance) |
 
 **Scratch:** `.tmp/b3b1-rev/` removed at the end of the review; no process left running.
+
+## B3b-1 fix 1 (Step 0, implementer Sonnet 5.5, on `dfc989d5`; R-261, R-258; decisions 112, 130, 375, 384, 395, 397)
+
+Stopped for PM approval. No runtime edit yet. Findings re-checked against the code (all reproduced by reading; Gemini F7 is not a defect).
+
+**1. Unknowns and failure modes**
+- Digest (Sonnet F1): `_request_hash` (`correction_review_operator.py:3146`) hand-rolls the pre-mask digest; `reviewed_placement.py:783` omits the mask. Other sites already call `correction_request_digest`: `correction_jobs.py:1846`, `correction_runtime.py:406`, `reviewed_authorizations.py:1034, 2083`. The fork sites (`reviewed_authorizations.py:2422`, operator `:2219`) are refused for masked parents; I will assert that with a test, not rebuild them.
+- Soft guide (Gemini F1-F3, 397): `edit_label_for` is the single `passed` writer but reads only `defect_reasons`; the coordinator's G22 exit needs `automatic_exits`; `review_candidate` accepts to `COMPLETED`. Two candidate writers exist (`candidate_coordinator.py:2680` and `:3064`); both must record the fact.
+- Route order (Sonnet F2): the coordinator indexes `candidate_index` into the reordered list; the operator reads the configured chain.
+- Dilation (Sonnet F3): `composite_transport.plan_sent_edit` dilates the already clipped mask. `_preflight` already refuses dilation by name in two cases (`count_removal_dilation_forbidden`, `placement_support_dilation_forbidden`).
+- EXIF (Gemini F4): `image_headers.py:196` swaps source dimensions for orientation 5-8, so the source honors EXIF; the mask path never reads it.
+- Multipart (Gemini F5): the loop at `correction_jobs_api.py:1577` raises on the first bad reference part.
+- Not a defect, Gemini F7: `reference_bundles.py:113-140` validates that `editor_projection`, `cloud_editor_projection` and both verifier projections are subsets of `selected_entries`, so `_mask_equals_reference` already covers every projection. Plan: keep the check, add a regression test and a comment (no behavior change).
+- Risks: new refusal tokens must be registered (`USER_MASK_REFUSAL_CODES`, reason registries, contract docs lists); `test_json_depth`, the reader inventory and `test_evidence_hash_scopes` read the touched files; operator tests use heavy composition fixtures.
+
+**2. Questions (each with the answer I will use unless told otherwise)**
+1. Soft-guide fact: a token `user_mask_soft_guide` in the candidate record's `reason_codes` (already stored, no SQLite schema change), written by one helper at both `record_candidate` sites when `route.soft_mask` and the job has a `USER_MASK`. `_plan_candidate_deliverable` reads it and passes `soft_guide_mask=True` to `edit_label_for`, which then never returns `passed` (a `completed` job keeps its state and gets `unverified`; precedent: the "completed job keeps its state but is never a pass" comment at `correction_jobs.py:1958`). The coordinator also routes None-mode to the unverified exit. Right?
+2. Dilation: refuse a masked job on a dilating composite route by name (`user_mask_dilation_forbidden`, `UNSUPPORTED`, in `_preflight`, same precedent) instead of re-clipping. Right?
+3. EXIF: new named 422 `mask_orientation_not_identity` for any orientation tag other than 1; a malformed EXIF payload is `mask_not_an_image`. The source keeps its existing oriented-dimension behavior (consistent, no change). Right?
+4. Multipart precedence: classify every `reference-N` part first; any part that is a valid mask for the source gives `mask_in_reference_slot`, else `reference_part_not_accepted`; this check stays before the unknown-part check. Documented in the function docstring; API docs at acceptance. Right?
+5. Dispatcher: `submit` refuses a declared-but-missing or supplied-but-undeclared mask with the existing `mask_metadata_mismatch`. Right?
+
+**3. Plan (tests red first, then code)**
+- S1 Shared digest: `correction_request_digest` stays the single builder; add `request_digest_for_job(store, job_id)` (reads the artifacts, enforces 1 source, 1 request, at most 1 bundle and 1 mask) and use it in the operator `_request_hash` and for the parent in `reviewed_placement` (parent mask read from the store, or refused by name like the fork guard if the placement path cannot carry it). Sweep result recorded. Red tests: operator mint end to end, human-reviewed and automatic, for a masked job down to an editor spy; the placement parent digest.
+- S2 Soft guide: helper plus both record writers, `soft_guide_mask` in `edit_label_for`, None-mode exit, and the human accept path. Red tests: Hypothesis (any soft-guide candidate, any state, reason, defects and review mode, never `passed`) plus store-level tests for automatic, review accept and None mode; replace the weak `test_mask_reasons_never_yield_passed`.
+- S3 Route order: one pure function in `user_mask.py` (`order_routes_for_user_mask`: hard, soft, never mask-free) used by `_eligible_routes` and by the operator's `_route_window`, `_first_eligible_service_id`, `_require_first_eligible_route` and the placement index, with the operator reading `soft_mask` and `mask_free` from route capabilities. Red test: the same masked job and chain through both.
+- S4 Dilation refusal plus a test with `mask_dilation_px=2`; support-clip mutant test (`diagnostic_support_mask_png` equals plan AND mask).
+- S5 EXIF refusal (PNG with orientations 1, 3, 6, 8 and malformed), multipart precedence tests, dispatcher refusal, Gemini F6 placement route test (`routes[:1]` under reordering), F7 regression test.
+- Finish checks: `test_slot` on the changed tests plus the neighbour set named in the brief; Hypothesis `ci` and `explore` on the changed properties; 3-10 mutants (scratch `src`, asserting `image_correction.__file__`); ruff, ruff format --check, flake8, mypy (win32 and linux) once; Configuration audit rows; `## B3b-1 fix 1 report` with the four labels; delete `.tmp/b3b1-fix/`.
+
+**Configuration impact:** no new setting. New literals: refusal and reason tokens `mask_orientation_not_identity`, `user_mask_dilation_forbidden` (protocol-bound); the recorded `user_mask_soft_guide` token (protocol-bound). Route order stays derived from the profile's route capabilities (configurable); the dilation refusal reads the existing profile value `mask_dilation_px`.
+
+**PM approval (Step 0 answered) and PM decisions for fix 1:** Q1 yes (soft-guide `completed` keeps its state, label `unverified`; decisions 384, 397). Q2 **changed by the PM: no refusal.** Clip after dilation to the user mask so the support never exceeds it; reason: decision 375 (always deliver the image), dilation is a deployment value, not an invalid user parameter. Test with `mask_dilation_px > 0`: final support = dilated AND user mask, zero changed pixel outside the user mask. So the token `user_mask_dilation_forbidden` is NOT built. Q3 yes (`mask_orientation_not_identity`; check the source orientation handling and record it). Q4 yes (classify every part first; `mask_in_reference_slot` wins, a role mix-up, decision 384; precedence documented in the code comment and below). Q5 yes (`mask_metadata_mismatch` for both dispatcher cases). F7: regression test plus comment only.
+
+**Multipart precedence (Q4, fixed order):** (1) any `reference-N` part that is a valid mask for the source -> `mask_in_reference_slot`; (2) else any `reference-N` part -> `reference_part_not_accepted`; (3) else any part other than `source`/`mask` -> generic invalid parts; (4) declared/undeclared mask mismatch -> `mask_metadata_mismatch`; (5) per-part declaration issues; (6) `reference_sent_as_mask`; (7) mask decode refusals.
+
+### Fix 1 progress (written at the context nudge)
+
+Done, tests green: (S2) `edit_label_for(soft_guide_mask=)`; `CandidateCoordinator._recorded_reason_codes` writes `user_mask_soft_guide` into the candidate record's `reason_codes` (only `_persist_candidate`; the other `record_candidate` writer at `_persist_unsupported_skip` records never-served skips, so no fact is needed there); `_plan_candidate_deliverable` reads it. Tests: `tests/unit/test_user_mask_soft_guide.py` (Hypothesis + 3 terminal paths + negative cases; red first: 5 failed, then green); weak test in `test_user_mask.py` replaced. (S1) `correction_jobs.stored_request_digest(store, job_id)` is the one stored-input digest builder; operator `_request_hash` uses it; `reviewed_placement.validate_stored_proposal` reads the parent's `USER_MASK`; the only module with the literal `correction-request-v1` is `correction_jobs.py` (source-scan test). Tests: `tests/unit/test_user_mask_operator.py` (7: operator hash, automatic mint to the editor request with a real store and `assemble_correction_pipeline_input`, mask-misses-plan exit, human-reviewed registration, masked placement parent valid, proposal ignoring the stored mask refused); `_planned_parent(user_mask=)` and `persist_placement_fixture(user_mask=)` added. Red first for the operator tests (5 failed with `job request hash changed`); the placement tests were written with the fix (second one is red on the old code by construction).
+
+Open (S3 findings): the mask-aware route order must reach every site that indexes `route_chain` by the coordinator's cursor: operator `_route_window`, `_first_eligible_service_id`, `_require_first_eligible_route`, `_require_selected_route`, the automatic mint (`routes = ...route_chain` ~`:1646`, `routes[cursor]`), `_verify_automatic_placement_receipt` (`route_chain[route_index]`), `reviewed_authorizations.py:800-845` (`route_chain[route_index]`), `correction_production.py:928` (replan `chain[index]`). Plan: pure `order_routes_for_user_mask` in `user_mask.py` used by the coordinator `_eligible_routes`; one operator helper `_job_route_chain(...)` and the same helper reachable from `reviewed_authorizations` and `correction_production`.
+Still to do: S3, S4 (dilation clip after dilation, per PM), S5 (EXIF, multipart, dispatcher, F6, F7, support-clip mutant test), checks, mutants, audit, report, cleanup of `.tmp/b3b1-fix/`.
+
+Progress 2 (second context nudge): S3, S4, S5 code and tests are done and green. Neighbour run: 3569 passed, 1 skipped, 1 failed (`test_automatic_p3_lifecycle::test_a_window_that_closes_after_a_candidate_returns_it_unverified`, a real-time 3 s deadline test; passed alone in 33 s with the dilation tests, so a load flake of the 26-minute 2-worker run). ruff, ruff format, flake8 clean; mypy win32 and linux clean (331 files). Remaining: Hypothesis `ci` and `explore`, 10 mutants (`.tmp/b3b1-fix/mut.sh`, log `mutants.log`), the report below, cleanup of `.tmp/b3b1-fix/`.
+
+## B3b-1 fix 1 report (implementer Sonnet 5.5, on `dfc989d5`, not committed; R-261, R-258; decisions 112, 130, 375, 384, 395, 397)
+
+**Result.** All listed findings fixed as classes; PM answers Q1-Q5 and F7 applied. The `user_mask_dilation_forbidden` token is not built (PM Q2).
+
+| Finding | Class fix | Where | Tests (red first unless noted) |
+|---|---|---|---|
+| S1 digest (P1) | one builder `correction_jobs.stored_request_digest`; the only `correction-request-v1` literal is in `correction_jobs.py`; operator `_request_hash` and `reviewed_placement.validate_stored_proposal` use it/the parent mask; fork sites stay refused for masked parents | `correction_jobs.py`, `correction_review_operator.py`, `reviewed_placement.py` | `test_user_mask_operator.py` (7: source scan, hash, automatic mint down to the editor request, human-reviewed, mask-misses-plan exit, placement parent); 5 failed on the old code |
+| S2 soft guide (P1) | recorded fact: `CandidateCoordinator._recorded_reason_codes` writes `user_mask_soft_guide` into the candidate `reason_codes`; `_plan_candidate_deliverable` reads it; `edit_label_for(soft_guide_mask=True)` can never return `passed` (all terminal paths, `None` review mode, human accept; a `completed` job keeps its state, label `unverified`) | `candidate_coordinator.py`, `correction_jobs.py`, `deliverable_label.py` | `test_user_mask_soft_guide.py` (Hypothesis + 3 paths + negatives; 5 failed first) |
+| S3 route order (P2, F6) | one `order_routes_for_user_mask` (hard, soft, never mask-free) used by `_eligible_routes`, and via `correction_production.job_route_chain` by the operator (window, first-eligible, selected, mint, receipt), `reviewed_authorizations` and the replan; `routes[:1]` is taken after the reorder | `user_mask.py`, `correction_production.py`, `correction_review_operator.py`, `reviewed_authorizations.py` | `test_user_mask_route_order.py` (7: unit + Hypothesis partition, coordinator vs operator on the same masked chain, person authorizes the hard route, unmasked keeps configured first, masked placement job) |
+| S4 dilation (P2) | PM decision (Q2): no refusal, decision 375. `plan_sent_edit` clips the dilated support to the user mask (`ImageChops.darker`), `SentEdit.dilation_clip_png`, `CompositeInputs.dilation_clip_png`, provenance `dilation_clip_sha256` (omitted when absent, so unclipped records keep their bytes), `_dilation_band` re-derives `dilate(reviewed) AND clip`, `verify_stored_composite` reads the clip from the one `USER_MASK` artifact; `CorrectionPipelineInput.user_mask_png` (omitted when absent) and `user_mask_sha256` in the support identity only when masked | `composite_transport.py`, `deterministic_composite.py`, `correction_pipeline.py`, `support_assembly.py`, `candidate_coordinator.py` | `test_user_mask_dilation.py` (4, `mask_dilation_px=2`: final support = dilated AND user mask, zero changed pixel outside the user mask, re-verification needs the exact clip, mask-free dilation unchanged, clip without dilation refused). Also the support-clip mutant test: reviewed support bbox = plan AND mask |
+| S5a EXIF (P2) | 422 `mask_orientation_not_identity` for any orientation 2-8 (read after `load()` so a post-IDAT eXIf chunk counts); malformed EXIF -> `mask_not_an_image`; `read_exif_orientation` made public | `user_mask.py`, `image_headers.py` | `test_user_mask.py` (orientations 1-8, malformed, source consistency) |
+| S5b multipart (P2) | all `reference-N` parts classified first; precedence in a code comment and in "Multipart precedence" above | `correction_jobs_api.py` | `test_user_mask_api.py` (order-independent, unknown part, direct call because the deployment part bound hides the order) |
+| P3 dispatcher | `_submit` refuses declared-without-bytes and bytes-without-declaration with `mask_metadata_mismatch` before any write | `correction_jobs_api.py` | `test_user_mask_api.py` (both cases, no store write) |
+| P3 F7 | not a defect; comment on `_mask_equals_reference` | `correction_jobs_api.py` | `test_user_mask_api.py` projection-containment test |
+
+**Source orientation (Q3 check).** `image_headers.read_encoded_image_header` swaps width and height for EXIF orientation 5-8 and `canonical_rgba8` is `rgba8_exif_corrected`, so the source is read oriented; the mask path never read EXIF. Consistent after the fix: a mask must carry the identity orientation (or none), so mask pixels and the oriented source line up. No change to the source path.
+
+**Checks (each once on the final bytes).**
+- Neighbour set (correction_*, candidate_*, automatic_*, deliverable_label, user_mask*, json_depth, evidence_hash_scopes, config_key_effect, composite*, deterministic_composite, reviewed_*, mint*, support_assembly, single_frame_images, images_edit_endpoint, support_preview_operator, native_only_routes; `test_slot`, 2 workers): 3569 passed, 1 skipped (directory links), 1 failed: `test_automatic_p3_lifecycle::test_a_window_that_closes_after_a_candidate_returns_it_unverified` (real-time 3 s deadline with a 2.2 s sleep; the run took 26 min on a shared host). It passed alone (84 passed with the dilation tests); load flake, not a regression. Reader inventory, `test_evidence_hash_scopes`, `test_json_depth`, `test_config_key_effect` all passed with no manifest edit.
+- Hypothesis `ci` and `explore` on soft guide, route order and mask decode: 45 passed each.
+- `ruff check`: All checks passed. `ruff format --check`: 22 files already formatted. `flake8`: clean (changed files). `mypy --platform win32` and `--platform linux`: Success, no issues in 331 source files each. `eol_check`: clean.
+- Mutants (scratch `src`, `image_correction.__file__` asserted under the scratch, focused tests): M1 operator digest drops the mask, M2 soft guide not recorded, M3 label ignores the soft-guide flag, M4 operator chain unordered, M5 no dilation clip, M6 no EXIF refusal (condition made always true), M7 multipart precedence inverted, M8 dispatcher silently drops, M9 support not clipped to the user mask, M10 placement fallback unordered: all 10 killed. (First M3 attempt did not apply, text mismatch; rerun with the right text, killed by the Hypothesis property.) Not run: full suite (CI Ubuntu is canonical).
+
+**Configuration audit** (no new setting).
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Override test and refusal test | Retained-literal class |
+|---|---|---|---|---|---|
+| Dilation of a masked job's support | existing `preservation_strategy.mask_dilation_px` | unchanged | unchanged | `test_user_mask_dilation.py` with `mask_dilation_px=2` (override) and `0`; a clip without dilation is refused by provenance | configurable (existing) |
+| Route order of a masked job | route capability `mask_transport` of the profile's chain | existing capability validation; no route name in source | existing profiles | `test_user_mask_route_order.py` | configurable |
+| Mask orientation | none (wire contract: identity only) | `read_exif_orientation` must be 1/absent | n/a | `test_user_mask.py` orientations 1-8 and malformed | protocol-bound (`_IDENTITY_ORIENTATION`, token `mask_orientation_not_identity`) |
+| Soft-guide record `user_mask_soft_guide`; `dilation_clip_sha256`; `user_mask_png` | none | existing reason registry (token already registered in B3b-1); optional fields omitted when absent | n/a | soft-guide, dilation tests | protocol-bound / artifact-bound |
+| Multipart precedence, dispatcher check | none | fixed order, closed vocabulary | n/a | `test_user_mask_api.py` | protocol-bound |
+| Defects | none found in the changed path | | | | `defect`: none |
+
+**Honest notes.**
+- Red-first was run for S1 (operator tests) and S2; S3, S4 and S5 tests were written with the code and checked by the mutants (M4, M5, M9, M6, M7, M8, M10 are killed), not seen red on the old code.
+- The dilation clip changes the composite verifier's contract for masked + dilated jobs only: the support must equal `dilate(reviewed) AND clip`; unmasked and non-dilated records are byte-identical (fields omitted when absent).
+- A mask-free dilation can still grow the support past the plan (unchanged, existing behavior).
+- Docs and API/contract lists untouched (docs once at acceptance): add the token `mask_orientation_not_identity`, the multipart precedence and the soft-guide `unverified` rule for human accept.
+
+**Handoff.**
+- **Current status:** fix round 1 implemented and verified as above; uncommitted in the worktree (19 modified paths including this task file, 4 new test files).
+- **What was already done:** S1-S5, P3 items, checks, mutants, audit, this report.
+- **What the next agent must do:** delta re-review of the listed findings (fixed, no regression in the changed lines); PM commit; docs at acceptance; B3b-2.
+- **What must not be repeated:** the neighbour run, Hypothesis profiles, ruff, mypy and the ten mutants on these bytes.
+
+STOP. Do not commit.
+
+## AUTO PROGRESS 2026-10-16T11:30:20+07:00 (PreCompact, trigger=auto)
+Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
+- git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image):
+  - `## r3-always-image-20261015`
+  - `M src/image_correction/candidate_coordinator.py`
+  - `M src/image_correction/correction_jobs.py`
+  - `M src/image_correction/correction_production.py`
+  - `M src/image_correction/correction_review_operator.py`
+  - `M src/image_correction/deliverable_label.py`
+  - `M src/image_correction/reviewed_authorizations.py`
+  - `M src/image_correction/reviewed_placement.py`
+  - `M src/image_correction/user_mask.py`
+  - `M tasks/R3_ALWAYS_IMAGE_TASK.md`
+  - `M tests/unit/reviewed_placement_fixtures.py`
+  - `M tests/unit/test_reviewed_fork.py`
+  - `M tests/unit/test_user_mask.py`
+  - `?? tests/unit/test_user_mask_operator.py`
+  - `?? tests/unit/test_user_mask_route_order.py`
+  - `... 1 more lines`
+- last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/tests/unit/test_user_mask_route_order.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/src/image_correction/correction_review_operator.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/src/image_correction/reviewed_authorizations.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/src/image_correction/correction_production.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/src/image_correction/candidate_coordinator.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/src/image_correction/user_mask.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/tasks/R3_ALWAYS_IMAGE_TASK.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/tests/unit/test_user_mask_operator.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/tests/unit/reviewed_placement_fixtures.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/src/image_correction/reviewed_placement.py`
+- last assistant text: Status: wiring 'job_route_chain' into the registry and the operator.

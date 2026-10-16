@@ -26,6 +26,7 @@ from image_correction.user_mask import (
     MASK_MULTI_FRAME,
     MASK_NOT_AN_IMAGE,
     MASK_NOT_BINARY,
+    MASK_ORIENTATION_NOT_IDENTITY,
     REFERENCE_SENT_AS_MASK,
     USER_MASK_REFUSAL_CODES,
     UserMaskError,
@@ -144,6 +145,39 @@ def test_all_preserved_mask_is_empty_and_all_editable_is_accepted() -> None:
     assert full.editable_pixels == WIDTH * HEIGHT  # type: ignore[attr-defined]
 
 
+def oriented_png(orientation: int | None, *, exif: bytes | None = None) -> bytes:
+    image = Image.new("L", (WIDTH, HEIGHT), 0)
+    image.paste(255, (0, 0, 4, 3))
+    if exif is None and orientation is not None:
+        tags = Image.Exif()
+        tags[274] = orientation
+        exif = tags.tobytes()
+    output = io.BytesIO()
+    image.save(output, format="PNG", **({} if exif is None else {"exif": exif}))
+    return output.getvalue()
+
+
+def test_identity_orientation_is_accepted_and_any_other_is_named() -> None:
+    assert check(oriented_png(None)) and check(oriented_png(1))
+    for orientation in range(2, 9):
+        assert refused(oriented_png(orientation)) == MASK_ORIENTATION_NOT_IDENTITY, orientation
+
+
+def test_a_malformed_exif_orientation_is_not_an_image() -> None:
+    assert refused(oriented_png(None, exif=b"Exif\x00\x00garbage-not-tiff")) == MASK_NOT_AN_IMAGE
+
+
+def test_the_source_reads_the_same_exif_orientation_the_mask_refuses() -> None:
+    """The source swaps its dimensions for orientations 5-8; the mask must not diverge."""
+
+    from image_correction.image_headers import read_encoded_image_header
+
+    for orientation in (1, 3, 6, 8):
+        header = read_encoded_image_header(oriented_png(orientation), max_image_pixels=LIMIT)
+        swapped = orientation in {5, 6, 7, 8}
+        assert (header.width, header.height) == ((HEIGHT, WIDTH) if swapped else (WIDTH, HEIGHT))
+
+
 def test_decompression_bomb_header_is_a_geometry_refusal() -> None:
     def chunk(kind: bytes, body: bytes) -> bytes:
         crc = zlib.crc32(kind + body) & 0xFFFFFFFF
@@ -169,6 +203,7 @@ def test_refusal_vocabulary_is_closed() -> None:
         "mask_not_an_image",
         "mask_media_type_invalid",
         "mask_not_binary",
+        "mask_orientation_not_identity",
         "mask_empty",
         "mask_in_reference_slot",
         "reference_part_not_accepted",
@@ -308,9 +343,9 @@ def test_mask_reasons_never_yield_passed(source_unedited: bool, state: str) -> N
     assert soft.label in {LABEL_UNVERIFIED, LABEL_NOT_EDITED}
     assert "user_mask_soft_guide" in soft.reason_codes
     if state == "completed":
+        # The recorded fact, not a caller-supplied defect list, holds the pass back; the
+        # property over every input is in test_user_mask_soft_guide.py.
         contradicted = edit_label_for(
-            "completed",
-            reason_code="user_mask_soft_guide",
-            defect_reasons=("user_mask_soft_guide",),
+            "completed", reason_code="user_mask_soft_guide", soft_guide_mask=True
         )
-        assert contradicted.label != "passed"
+        assert contradicted.label == LABEL_UNVERIFIED

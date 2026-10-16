@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Final, Literal, NoReturn, SupportsIndex, cast
+from typing import TYPE_CHECKING, Any, Final, Literal, NoReturn, Protocol, SupportsIndex, cast
 from uuid import uuid4
 from weakref import ref
 
@@ -41,6 +41,7 @@ from image_correction.commit_identity import (
 from image_correction.deliverable_label import (
     MAX_UNMET_REQUIREMENTS,
     REASON_TOKEN,
+    REASON_USER_MASK_SOFT_GUIDE,
     SHA256_HEX,
     DeliverableLabel,
     EditLabelState,
@@ -297,6 +298,38 @@ def correction_request_digest(
     if mask_bytes:
         material += b"\0user-mask\0" + hashlib.sha256(mask_bytes).digest()
     return hashlib.sha256(material).hexdigest()
+
+
+class _ArtifactReader(Protocol):
+    def artifacts_for_job(self, job_id: str) -> tuple[CorrectionArtifactRecord, ...]: ...
+
+    def read_artifact(self, artifact_id: str) -> bytes: ...
+
+
+def stored_request_digest(store: _ArtifactReader, job_id: str) -> str:
+    """The request digest of the inputs a job stores (request, source, bundle, user mask).
+
+    The one caller-facing way to recompute a job's digest from its artifacts, so no site can
+    rebuild it without an input (the operator once omitted the mask). One request and one
+    source are required; a bundle and a mask are optional, at most one each.
+    """
+
+    records = store.artifacts_for_job(job_id)
+    grouped = {
+        kind: [item for item in records if item.kind is kind] for kind in _REQUEST_INPUT_KINDS
+    }
+    requests = grouped[CorrectionArtifactKind.REQUEST]
+    sources = grouped[CorrectionArtifactKind.SOURCE_IMAGE]
+    bundles = grouped[CorrectionArtifactKind.REFERENCE_BUNDLE]
+    masks = grouped[CorrectionArtifactKind.USER_MASK]
+    if len(requests) != 1 or len(sources) != 1 or len(bundles) > 1 or len(masks) > 1:
+        raise CorrectionJobConflictError("durable request evidence is ambiguous")
+    return correction_request_digest(
+        store.read_artifact(requests[0].artifact_id),
+        store.read_artifact(sources[0].artifact_id),
+        store.read_artifact(bundles[0].artifact_id) if bundles else b"",
+        store.read_artifact(masks[0].artifact_id) if masks else b"",
+    )
 
 
 # Safety-bound: outputs derived from revoked reference bytes cannot remain available.
@@ -1971,6 +2004,10 @@ class CorrectionJobStore:
             composite_certified=certified,
             report_readable=ranked
             or not (to_state is CorrectionJobState.COMPLETED and ranking_expected),
+            # Decisions 384, 397: provenance recorded with the candidate when it was stored,
+            # so no terminal path (automatic, review accept, legacy mode) can turn a soft
+            # guide into a pass.
+            soft_guide_mask=REASON_USER_MASK_SOFT_GUIDE in record.reason_codes,
         )
         return _DeliverablePlan(
             kind=kind,

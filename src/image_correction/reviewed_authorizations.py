@@ -797,7 +797,12 @@ class ReviewedExecutionRegistry:
         route_index = active_placement_route(
             job, kinds, replan=automatic_add.placement_fallback == "replan"
         )
-        route_chain = correction.candidate_policy.route_chain
+        # The chain the job's cursor indexes: reordered for a masked job (decision 384).
+        from image_correction.correction_production import job_route_chain
+
+        route_chain = job_route_chain(self._resolved, self._store, job_id)
+        if route_index >= len(route_chain):
+            raise ReviewedAuthorizationError("automatic placement route binding changed")
         if route_index == 0:
             record_bytes, record_media_type = self._artifact_bytes(
                 job_id, CorrectionArtifactKind.AUTOMATIC_PLACEMENT
@@ -805,7 +810,7 @@ class ReviewedExecutionRegistry:
             planning_bytes, _ = self._artifact_bytes(
                 job_id, CorrectionArtifactKind.PLANNING_EVIDENCE
             )
-        elif route_index < len(route_chain):
+        else:
             try:
                 planning_bytes, record_bytes = replan_artifacts(
                     self._store,
@@ -818,8 +823,6 @@ class ReviewedExecutionRegistry:
                     "automatic placement route binding changed"
                 ) from error
             record_media_type = AUTOMATIC_PLACEMENT_MEDIA_TYPE
-        else:
-            raise ReviewedAuthorizationError("automatic placement route binding changed")
         request = self._stored_request_without_references(job_id)
         if record_media_type != AUTOMATIC_PLACEMENT_MEDIA_TYPE or (
             job.request_sha256 != self._request_digest(job_id)

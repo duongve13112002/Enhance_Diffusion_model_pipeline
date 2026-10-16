@@ -85,14 +85,17 @@ from image_correction.correction_jobs import (
     CorrectionArtifactKind,
     CorrectionArtifactRecord,
     CorrectionAuthorizationRecord,
+    CorrectionJobConflictError,
     CorrectionJobState,
     CorrectionJobStoreError,
     DurableCorrectionJob,
+    stored_request_digest,
 )
 from image_correction.correction_pipeline import SupportStatus
 from image_correction.correction_production import (
     CorrectionProductionComposition,
     _load_route_capabilities,
+    job_route_chain,
 )
 from image_correction.correction_runtime import (
     CorrectionRequestAssets,
@@ -1223,6 +1226,8 @@ def register_human_reviewed_plan(
     replan_scope = placement is None and holds_automatic_placement and _replans_placement(resolved)
     if replan_scope and route_index != job.candidate_index:
         raise OperatorReviewError("re-planned placement binds only the cursor route")
+    # Decision 384: a masked job's cursor indexes the coordinator's reordered chain.
+    job_chain = _job_route_chain(composition, resolved, decision.job_id)
     capability = _require_selected_route(
         composition,
         resolved,
@@ -1231,6 +1236,7 @@ def register_human_reviewed_plan(
         candidate_index=route_index,
         placement=placement_scope,
         replan=replan_scope,
+        chain=job_chain,
     )
 
     assets = composition.runtime.load_request_assets(
@@ -1351,6 +1357,7 @@ def register_human_reviewed_plan(
         global_edit=any(item.kind is RegionKind.GLOBAL for item in replay.plan.regions),
         replan=replan_scope,
         editor_placed=any(item.kind is RegionKind.EDITOR_PLACED for item in replay.plan.regions),
+        chain=job_chain,
     )
     support_timeout = correction.service.support_timeout_seconds
     if support_timeout > 600:
@@ -1641,7 +1648,8 @@ def register_automatic_plan(
     # Decision 287a ``replan``: each route of the chain runs on its own re-planned boxes.
     replan = placement_job and _replans_placement(resolved)
     # The whole route chain (ordered, then the editor fallback list, decision 282c).
-    routes = correction.candidate_policy.route_chain
+    job_chain = _job_route_chain(composition, resolved, job_id)
+    routes = job_chain
     if placement_job and not replan:
         # A placement job only ever runs route 0 (the same window as an F4 child).
         routes = routes[:1]
@@ -1694,6 +1702,7 @@ def register_automatic_plan(
             global_edit=any(item.kind is RegionKind.GLOBAL for item in plan_regions),
             replan=replan,
             editor_placed=editor_placed,
+            chain=job_chain,
         )
         == routes[index]
     )
@@ -2292,19 +2301,40 @@ def _placement_route_index(
 
 
 def _route_window(
-    resolved: ResolvedRuntimeSettings, *, placement: bool, replan: bool = False
+    resolved: ResolvedRuntimeSettings,
+    *,
+    placement: bool,
+    replan: bool = False,
+    chain: tuple[str, ...] | None = None,
 ) -> tuple[str, ...]:
     """Routes the coordinator may run for this job (mirrors ``_eligible_routes``).
 
     ``replan`` (decision 287a) marks an automatic ADD job whose fallback routes each get
     their own re-planned selection; an F4 placement child always keeps route 0 only.
+    ``chain`` is the job's own ordered chain (``_job_route_chain``: reordered for a masked
+    job, decision 384); without it the configured chain applies.
     """
 
     correction = resolved.settings.correction
     if correction is None:
         raise OperatorReviewError("human-reviewed editor route is not selected")
-    window = correction.candidate_policy.route_chain
+    window = correction.candidate_policy.route_chain if chain is None else chain
     return window[:1] if placement and not replan else window
+
+
+def _job_route_chain(
+    composition: CorrectionProductionComposition,
+    resolved: ResolvedRuntimeSettings,
+    job_id: str,
+) -> tuple[str, ...]:
+    """The job's route chain in the order the coordinator runs it (decision 384)."""
+
+    return job_route_chain(
+        resolved,
+        composition.runtime.store,
+        job_id,
+        load_capabilities=_load_route_capabilities,
+    )
 
 
 def _first_eligible_service_id(
@@ -2318,6 +2348,7 @@ def _first_eligible_service_id(
     replan: bool = False,
     editor_placed: bool = False,
     mask_free: Callable[[str], bool] | None = None,
+    chain: tuple[str, ...] | None = None,
 ) -> str | None:
     """The route the coordinator will run first: same predicate, routes from the cursor.
 
@@ -2332,7 +2363,7 @@ def _first_eligible_service_id(
     correction = resolved.settings.correction
     if correction is None:
         raise OperatorReviewError("human-reviewed editor route is not selected")
-    window = _route_window(resolved, placement=placement, replan=replan)
+    window = _route_window(resolved, placement=placement, replan=replan, chain=chain)
     read_capability = supports_pixel_exact or (
         lambda sid: _load_route_capabilities(resolved, sid).supports_pixel_exact
     )
@@ -2379,6 +2410,7 @@ def _require_first_eligible_route(
     global_edit: bool,
     replan: bool = False,
     editor_placed: bool = False,
+    chain: tuple[str, ...] | None = None,
 ) -> None:
     """Authorize only the first route that can serve the job; none ends it unsupported."""
 
@@ -2390,6 +2422,7 @@ def _require_first_eligible_route(
         global_edit=global_edit,
         replan=replan,
         editor_placed=editor_placed,
+        chain=chain,
     )
     if first is None:
         if job is not None:
@@ -2414,9 +2447,10 @@ def _require_selected_route(
     candidate_index: int,
     placement: bool,
     replan: bool = False,
+    chain: tuple[str, ...] | None = None,
 ) -> EditorCapabilities:
     settings = resolved.settings
-    window = _route_window(resolved, placement=placement, replan=replan)
+    window = _route_window(resolved, placement=placement, replan=replan, chain=chain)
     if candidate_index < 0 or service_id not in window[candidate_index:]:
         raise OperatorReviewError("human-reviewed editor route is not selected")
     selected = settings.editor.services.get(service_id)
@@ -2999,7 +3033,7 @@ def _verify_automatic_placement_receipt(
                 store,
                 job_id,
                 route_index=route_index,
-                service_id=correction.candidate_policy.route_chain[route_index],
+                service_id=_job_route_chain(composition, resolved, job_id)[route_index],
             )
         except (AutomaticPlacementError, IndexError):
             raise OperatorReviewError(
@@ -3144,24 +3178,10 @@ def parse_reviewed_fork_packet(
 
 
 def _request_hash(composition: CorrectionProductionComposition, job_id: str) -> str:
-    records = composition.runtime.store.artifacts_for_job(job_id)
-    sources = [item for item in records if item.kind is CorrectionArtifactKind.SOURCE_IMAGE]
-    requests = [item for item in records if item.kind is CorrectionArtifactKind.REQUEST]
-    references = [item for item in records if item.kind is CorrectionArtifactKind.REFERENCE_BUNDLE]
-    if len(sources) != 1 or len(requests) != 1 or len(references) > 1:
-        raise OperatorReviewError("durable request evidence is ambiguous")
-    store = composition.runtime.store
-    request_bytes = store.read_artifact(requests[0].artifact_id)
-    source_bytes = store.read_artifact(sources[0].artifact_id)
-    bundle_bytes = b"" if not references else store.read_artifact(references[0].artifact_id)
-    return hashlib.sha256(
-        b"correction-request-v1\0"
-        + request_bytes
-        + b"\0"
-        + hashlib.sha256(source_bytes).digest()
-        + b"\0"
-        + hashlib.sha256(bundle_bytes).digest()
-    ).hexdigest()
+    try:
+        return stored_request_digest(composition.runtime.store, job_id)
+    except CorrectionJobConflictError as error:
+        raise OperatorReviewError("durable request evidence is ambiguous") from error
 
 
 def _verify_placement_lineage(

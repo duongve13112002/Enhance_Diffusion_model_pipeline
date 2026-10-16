@@ -79,7 +79,11 @@ from image_correction.technical_verifier import (
     TechnicalOutcome,
     is_editor_placed_shape,
 )
-from image_correction.user_mask import USER_MASK_EXCLUDES_PLAN, USER_MASK_SOFT_GUIDE
+from image_correction.user_mask import (
+    USER_MASK_EXCLUDES_PLAN,
+    USER_MASK_SOFT_GUIDE,
+    order_routes_for_user_mask,
+)
 
 if TYPE_CHECKING:
     from image_correction.count_observation import CountObservation
@@ -2571,11 +2575,9 @@ class CandidateCoordinator:
     def _eligible_routes(self, job_id: str) -> tuple[CandidateRoute, ...]:
         routes = self._routes
         if self._has_user_mask(job_id):
-            # Decision 384: hard-mask routes first, soft-guide routes second (stable order
-            # within each group); a mask-free route would drop the mask, so it never serves.
-            routes = (
-                *(item for item in routes if not item.mask_free and not item.soft_mask),
-                *(item for item in routes if item.soft_mask),
+            # Decision 384: the one shared order (hard-mask, soft-guide, never mask-free).
+            routes = order_routes_for_user_mask(
+                routes, mask_free=lambda item: item.mask_free, soft_mask=lambda item: item.soft_mask
             )
         if self._replans_placement(job_id):
             # Each route past the first runs only after its own re-plan has been minted.
@@ -2587,6 +2589,21 @@ class CandidateCoordinator:
         # Edit rounds are route-owned same-editor re-edits (282c), so every chained route
         # stays eligible; a route runs only after the earlier ones ended uncompleted.
         return routes
+
+    def _recorded_reason_codes(
+        self, route: CandidateRoute, result: CorrectionPipelineResult
+    ) -> tuple[str, ...]:
+        """The candidate's reason codes, with the soft-guide fact when its route only hints.
+
+        Decisions 384, 397: a masked job's result from a soft-guide route is recorded as such
+        on the candidate itself; the label writer reads this record, not a caller's list, so
+        no terminal path can name the result ``passed``.
+        """
+
+        if not (route.soft_mask and self._has_user_mask(result.job_id)):
+            return result.reason_codes
+        rest = tuple(item for item in result.reason_codes if item != USER_MASK_SOFT_GUIDE)
+        return (USER_MASK_SOFT_GUIDE, *rest[:31])
 
     def _persist_candidate(
         self,
@@ -2686,7 +2703,7 @@ class CandidateCoordinator:
                 result_sha256=digest,
                 result_artifact_id=result_artifact.artifact_id,
                 raw_candidate_artifact_id=raw_artifact_id,
-                reason_codes=result.reason_codes,
+                reason_codes=self._recorded_reason_codes(route, result),
                 production_eligible=route.production_eligible,
                 evaluation_only=route.evaluation_only,
                 reviewable=_is_reviewable(result),
@@ -3582,6 +3599,18 @@ def verify_stored_composite(
     final = store.read_artifact(final_id)
     # Decisions 30 and 35: the dilation and the resize are re-checked from provenance.
     reviewed = None if reviewed_id is None else store.read_artifact(reviewed_id)
+    # Decision 384: a dilated support clipped to the person's mask is re-derived from it.
+    clip = None
+    if provenance.dilation_clip_sha256 is not None:
+        masks = [
+            item
+            for item in artifacts
+            if item.kind is CorrectionArtifactKind.USER_MASK
+            and item.sha256 == provenance.dilation_clip_sha256
+        ]
+        if len(masks) != 1:
+            raise StoredCompositeError("stored composite dilation clip is not uniquely bound")
+        clip = store.read_artifact(masks[0].artifact_id)
     return verify_composite_outcome(
         CompositeInputs(
             source_bytes=source,
@@ -3591,6 +3620,7 @@ def verify_stored_composite(
             expected_raw_candidate_sha256=provenance.raw_candidate_sha256,
             expected_support_mask_sha256=provenance.support_mask_sha256,
             reviewed_support_mask_png=reviewed,
+            dilation_clip_png=clip,
         ),
         CompositeOutcome(final_png=final, provenance=provenance),
         max_image_pixels=max_image_pixels,

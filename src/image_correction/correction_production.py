@@ -129,6 +129,7 @@ from image_correction.support_assembly import (
     SamSupportExecutor,
     SupportAssemblyRequest,
 )
+from image_correction.user_mask import order_routes_for_user_mask
 from image_correction.vlm_prompts import ImageManifestEntry
 
 from .owned_service_events import LISTENER_SERVER_WORKERS, run_listener
@@ -925,7 +926,7 @@ def _replan_automatic_placement(
         or settings.placement_planning is None
     ):
         raise CorrectionProductionError("automatic placement settings are unavailable")
-    chain = correction.candidate_policy.route_chain
+    chain = job_route_chain(resolved, runtime.store, job.job_id)
     index = job.candidate_index
     if type(index) is not int or not 1 <= index < len(chain):
         raise AutomaticRefusal("G25", PLACEMENT_ROUTE_BINDING_MISMATCH)
@@ -1442,6 +1443,41 @@ def _planning_invocation(
         planning=planning,
         audit=AuditInvocation(request=request, source_image=attachment),
         curator_reference_bundle=curator_bundle,
+    )
+
+
+def job_route_chain(
+    resolved: ResolvedRuntimeSettings,
+    store: Any,
+    job_id: str,
+    *,
+    load_capabilities: Callable[[ResolvedRuntimeSettings, str], EditorCapabilities] | None = None,
+) -> tuple[str, ...]:
+    """The ordered route chain a job runs, the list its ``candidate_index`` indexes.
+
+    The configured chain, except for a masked job (decision 384): hard-mask routes first,
+    soft-guide second, mask-free never (the shared ``order_routes_for_user_mask``, the same
+    function the coordinator orders its routes with). Capabilities are read only for a masked
+    job, since only then do they decide the order.
+    """
+
+    correction = resolved.settings.correction
+    if correction is None:
+        raise CorrectionProductionError("correction settings are unavailable")
+    chain = correction.candidate_policy.route_chain
+    if not any(
+        item.kind is CorrectionArtifactKind.USER_MASK for item in store.artifacts_for_job(job_id)
+    ):
+        return chain
+    load = _load_route_capabilities if load_capabilities is None else load_capabilities
+
+    def transport(service_id: str) -> MaskTransport:
+        return load(resolved, service_id).mask_transport
+
+    return order_routes_for_user_mask(
+        chain,
+        mask_free=lambda item: transport(item) is MaskTransport.NONE,
+        soft_mask=lambda item: transport(item) is MaskTransport.VISUAL_HINT,
     )
 
 

@@ -410,6 +410,10 @@ class DurableCorrectionDispatcher:
         prior: PriorGenerationMaterial | None,
         user_mask: bytes | None = None,
     ) -> CorrectionSubmission:
+        # Decision 384: a declared mask without bytes, or bytes without a declaration, would
+        # otherwise run unmasked or silently ignore the mask; refuse it by name before any write.
+        if (envelope.user_mask is None) != (user_mask is None):
+            raise UserMaskError(MASK_METADATA_MISMATCH)
         async with self._lock:
             self._require_open_locked()
             existing = await run_non_abandonable_thread(
@@ -1574,11 +1578,21 @@ def _validate_submission_parts(
         raise ValueError("correction source metadata does not match its bytes")
     request = envelope.request
     size = (request.source_size.width, request.source_size.height)
+    # References travel as ids in the JSON, never as parts. Every reference-slot part is
+    # classified before any refusal is chosen, so the answer does not depend on part order.
+    # Precedence (first match wins): 1 a reference-slot part that is a valid mask for this
+    # source -> mask_in_reference_slot (a role mix-up, decision 384); 2 any other
+    # reference-slot part -> reference_part_not_accepted; 3 any other unknown part ->
+    # invalid submission; 4 a declared mask without a part or a part without a declaration
+    # -> mask_metadata_mismatch; 5 the declaration disagrees with the part (role, media
+    # type, size, digest); 6 the mask is a frozen reference -> reference_sent_as_mask;
+    # 7 the mask fails the strict decode.
+    slot_masks = 0
+    slot_parts = 0
     for name in sorted(binary):
         if _REFERENCE_PART.fullmatch(name) is None:
             continue
-        # References travel as ids in the JSON, never as parts; a part in a reference slot
-        # is refused by name, and one that is a valid mask for this source says so.
+        slot_parts += 1
         try:
             validate_user_mask(
                 binary[name],
@@ -1587,8 +1601,12 @@ def _validate_submission_parts(
                 max_image_pixels=max_image_pixels,
             )
         except UserMaskError:
-            raise UserMaskError(REFERENCE_PART_NOT_ACCEPTED) from None
+            continue
+        slot_masks += 1
+    if slot_masks:
         raise UserMaskError(MASK_IN_REFERENCE_SLOT)
+    if slot_parts:
+        raise UserMaskError(REFERENCE_PART_NOT_ACCEPTED)
     if set(binary) - {"source", "mask"}:
         raise ValueError("correction submission parts are invalid")
     declared = envelope.user_mask
@@ -1616,7 +1634,12 @@ def _validate_submission_parts(
 
 
 def _mask_equals_reference(envelope: CorrectionJobSubmissionEnvelope, mask: bytes) -> bool:
-    """A mask whose bytes are a frozen reference image is a reference sent as a mask."""
+    """A mask whose bytes are a frozen reference image is a reference sent as a mask.
+
+    ``selected_entries`` is the complete set: the bundle validator requires the editor,
+    cloud-editor and verifier projections to be subsets of it, so no frozen reference is
+    missed here.
+    """
 
     bundle = envelope.reference_bundle
     if bundle is None:

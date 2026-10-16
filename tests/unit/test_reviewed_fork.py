@@ -211,6 +211,7 @@ async def _planned_parent(
     monkeypatch: pytest.MonkeyPatch,
     *,
     mode: str = "qwen",
+    user_mask: bytes | None = None,
 ) -> _Harness:
     root = project_tmp / "fork-project"
     root.mkdir()
@@ -256,6 +257,7 @@ async def _planned_parent(
         source_bytes=source,
         source_media_type="image/png",
         reference_bundle=None,
+        user_mask=user_mask,
         idempotency_key="fork-parent-submit",
         evaluated_at=datetime.now(UTC),
     )

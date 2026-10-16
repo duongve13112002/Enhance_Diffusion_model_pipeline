@@ -185,12 +185,16 @@ def edit_label_for(
     source_unedited: bool = False,
     composite_certified: bool = True,
     report_readable: bool = True,
+    soft_guide_mask: bool = False,
 ) -> DeliverableLabel:
     """The single function that names ``passed`` for the edit flow (S0.4 state map).
 
     ``completed`` is a pass only when nothing contradicts it: a defect, a violated
-    requirement, an uncertified composite, an unreadable candidate report or an unedited
-    source each make it an unverified delivery instead. ``completed_unverified`` is
+    requirement, an uncertified composite, an unreadable candidate report, an unedited
+    source or a soft-guide mask each make it an unverified delivery instead.
+    ``soft_guide_mask`` is the recorded fact that the candidate came from a route that
+    only hints at the user's mask (decisions 384, 397): no automatic check and no person's
+    accept can attest the mask was kept, so it is never a pass. ``completed_unverified`` is
     ``not_edited`` for the unedited source, ``not_met`` when its report names violated
     requirements, else ``unverified``.
     """
@@ -199,6 +203,7 @@ def edit_label_for(
         (
             *((reason_code,) if reason_code else ()),
             *defect_reasons,
+            *((REASON_USER_MASK_SOFT_GUIDE,) if soft_guide_mask else ()),
             *(() if composite_certified else (REASON_COMPOSITE_NOT_CERTIFIED,)),
             *(() if unmet_list_available else (REASON_UNMET_LIST_UNAVAILABLE,)),
             *(() if report_readable else (REASON_CANDIDATE_REPORT_UNREADABLE,)),
@@ -207,9 +212,9 @@ def edit_label_for(
     if state == "awaiting_candidate_review":
         return DeliverableLabel(LABEL_AWAITING_REVIEW, reasons or (REASON_REASON_NOT_RECORDED,))
     if state == "completed":
-        if not (defect_reasons or violated_requirement_ids or source_unedited) and (
-            composite_certified and unmet_list_available and report_readable
-        ):
+        if not (
+            defect_reasons or violated_requirement_ids or source_unedited or soft_guide_mask
+        ) and (composite_certified and unmet_list_available and report_readable):
             return DeliverableLabel(LABEL_PASSED)
         contradicted = _unique((*reasons, REASON_COMPLETED_WITH_DEFECTS))
         if source_unedited:

@@ -227,6 +227,11 @@ class CorrectionPipelineInput(PipelineModel):
     support_reason_code: RegistryId | None = None
     edit_request: SkipValidation[EditRequest] | None = None
     diagnostic_support_mask_png: StrictBytes | None = Field(default=None, repr=False)
+    # Decision 384: the person's edit mask, kept so a dilated composite support is clipped
+    # back to it. Omitted from dumps when the job has none.
+    user_mask_png: StrictBytes | None = Field(
+        default=None, repr=False, exclude_if=lambda value: value is None
+    )
     requirements: Annotated[tuple[FrozenRequirement, ...], Field(min_length=1, max_length=512)]
     preservation_goals: Annotated[tuple[FrozenPreservationGoal, ...], Field(max_length=512)] = ()
     # The job policy's preservation mode and the route strategy that support assembly
@@ -2170,6 +2175,7 @@ class CorrectionPipeline:
                     expected_raw_candidate_sha256=candidate.descriptor.sha256,
                     expected_support_mask_sha256=hashlib.sha256(mask).hexdigest(),
                     reviewed_support_mask_png=sent.reviewed_support_mask_png,
+                    dilation_clip_png=sent.dilation_clip_png,
                     resize=sent.resize,
                 ),
                 self._preservation,
@@ -2252,6 +2258,7 @@ class CorrectionPipeline:
                 self._preservation,
                 size_multiple=self._size_multiple,
                 should_stop=lambda: self._composite_should_stop(work.deadline_monotonic),
+                user_mask_png=work.user_mask_png,
             )
         except AutoReferenceRevokedError as error:
             return _revoked(work, PipelineStage.PREFLIGHT, key, disposition, error=error)
@@ -2675,6 +2682,9 @@ def _support_identity_sha256(work: CorrectionPipelineInput) -> str:
         "canvas": None if request is None else request.canvas.model_dump(mode="json"),
         "preservation_mode": None if request is None else request.preservation_mode.value,
     }
+    if work.user_mask_png is not None:
+        # Only a masked job carries the key, so every mask-free identity stays unchanged.
+        document["user_mask_sha256"] = digest(work.user_mask_png)
     encoded = json.dumps(document, sort_keys=True, separators=(",", ":"), allow_nan=False)
     return hashlib.sha256(_SUPPORT_IDENTITY_DOMAIN + encoded.encode("utf-8")).hexdigest()
 
