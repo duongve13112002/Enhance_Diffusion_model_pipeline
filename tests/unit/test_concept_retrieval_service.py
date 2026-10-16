@@ -186,10 +186,11 @@ def run_with(project_tmp: Path, body: Any, **changes: Any) -> Any:
     harness = Harness(project_tmp, **changes)
 
     async def main() -> Any:
+        # Test-only bounds: a lifecycle regression fails with ``TimeoutError`` instead of hanging.
         try:
-            return await body(harness)
+            return await asyncio.wait_for(body(harness), 30.0)
         finally:
-            await harness.service.close()
+            await asyncio.wait_for(harness.service.close(), 10.0)
 
     return asyncio.run(main())
 

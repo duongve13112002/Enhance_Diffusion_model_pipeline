@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -81,6 +82,10 @@ MEMBERS: Final = ("restorer", "reranker", "embedder")
 CONCEPT_POOL_LEASE_LABEL: Final = "concept-models"
 # Wire-bound: the pool profile is a small YAML file.
 _MAX_PROFILE_BYTES: Final = 65_536
+# Safety-bound: ``events`` is an in-process diagnostic log kept for the life of the process, so
+# it keeps the newest entries only (a persistent load failure retried by every request must not
+# grow memory without limit). Not a deployment choice: no decision depends on an old entry.
+_EVENT_LOG_LIMIT: Final = 256
 
 Loader = Callable[[], Awaitable[Any]]
 
@@ -439,7 +444,7 @@ class ConceptModelPool:
         # Least-recently-used order of the members (a counter, not a clock) and the eviction log.
         self._clock = 0
         self._used: dict[str, int] = {}
-        self._events: list[PoolEvent] = []
+        self._events: deque[PoolEvent] = deque(maxlen=_EVENT_LOG_LIMIT)
         index = settings.gpu_index
         self._lease_manager: Any | None = None
         shared: SharedGpu | None = None
@@ -551,8 +556,13 @@ class ConceptModelPool:
         await self._register()
         lease = await self._lease(name)
         self._touch(name)
+        backend = self._backends[name]
         try:
-            yield self._backends[name]
+            yield backend
+            # ``aclose`` stops a member even under a lease; the use is then not a result to
+            # trust. Checked before the release, which itself unloads an on-demand member.
+            if self._backends.get(name) is not backend:
+                raise ConceptModelPoolError(f"pool member {name!r} was closed while it was in use")
         finally:
             await lease.release()
             self._touch(name)
@@ -589,7 +599,11 @@ class ConceptModelPool:
             if not load.waiters:
                 load.drained.set()
         # A member that was unloaded in the meantime is not loaded again here: the caller fails
-        # closed instead of taking the GPU back from the peer that asked for it.
+        # closed instead of taking the GPU back from the peer that asked for it (decision 383).
+        # Residual, deliberate: under GPU contention this window is a transient failure (the
+        # request answers with its closed code and the next request starts one new load); a
+        # reload here would take the GPU back from that peer, and no retry is bounded by a
+        # profile value.
         if lease is None:
             raise ConceptModelPoolError(f"pool member {name!r} was unloaded before it was used")
         return lease
@@ -714,7 +728,8 @@ class ConceptModelPool:
 
     @property
     def events(self) -> tuple[PoolEvent, ...]:
-        """Every eviction decision so far, oldest first (for reports)."""
+        """The latest eviction and load-failure decisions, oldest first (for reports); at most
+        ``_EVENT_LOG_LIMIT`` are kept, the oldest are dropped."""
 
         return tuple(self._events)
 
@@ -801,21 +816,37 @@ class ConceptModelPool:
 
     async def aclose(self) -> None:
         """Cancel the owned loads, then unload every member (also resident ones) and release
-        every lease. A load that does not end within ``teardown_seconds`` is reported by name and
-        its member keeps its lease (a loader that ignores cancellation is not released to a peer).
+        every lease. The pool stays closed.
+
+        A load that does not end within ``teardown_seconds`` (a loader that ignores
+        cancellation) is not waited for and its member keeps its host GPU lease, so it is never
+        released to a peer. Every other member is still stopped and its lease dropped, then the
+        error names the stuck member(s). A second ``aclose`` after the loader ended finishes the
+        rest and is a no-op once everything is stopped. A member that fails to close keeps its
+        lease and reopens the pool, so the close can be retried (the manager's own contract).
         """
 
         self._closed = True
-        loads = [load.task for load in self._loads.values() if not load.task.done()]
-        for task in loads:
+        owned = [(name, load.task) for name, load in self._loads.items() if not load.task.done()]
+        for _, task in owned:
             task.cancel()
-        if loads:
-            _, stuck = await asyncio.wait(loads, timeout=self._settings.teardown_seconds)
+        if owned:
+            _, stuck = await asyncio.wait(
+                [task for _, task in owned], timeout=self._settings.teardown_seconds
+            )
             if stuck:
-                raise ConceptModelPoolError(
-                    "a pool member load did not end within teardown_seconds; "
-                    "its member keeps its GPU lease"
+                names = ", ".join(repr(name) for name, task in owned if task in stuck)
+                message = (
+                    f"the load of pool member(s) {names} did not end within teardown_seconds; "
+                    "the member keeps its GPU lease"
                 )
+                try:
+                    await self._manager.close_settled()
+                except Exception as error:
+                    raise ConceptModelPoolError(
+                        f"{message}; another member also failed to close"
+                    ) from error
+                raise ConceptModelPoolError(message)
         try:
             await self._manager.aclose()
         except BaseException:

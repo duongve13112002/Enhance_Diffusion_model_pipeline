@@ -355,3 +355,121 @@ Reviewer: Sonnet 5.5 (`claude-sonnet-5-5`), single pass (decision 112), diff `7c
 | Not run | full suite, Linux pytest, ruff/mypy (the author ran them once), GPU, network |
 
 Scratch removed; no process left running.
+
+## P3 fix round: Step 0 (decision 336; no edit made yet)
+
+Requirements R-261; decisions 112, 130, 315, 388. Scope: `concept_model_pool.py`, `tests/unit/test_concept_pool_owned_load.py`, docs (`implementation-notes.md`, `tasks/R3_CONCEPT_WIRING_TASK.md`, this file, `docs/note/R3-concept-wiring.md` if it states the 60 s rule). Not `merged_vlm_service.py`, not `claude_*`.
+
+### Bug classes and sibling sweep (planned)
+
+| Item | Class | Sibling forms to sweep |
+|---|---|---|
+| 1 hang-only tests | unbounded await in a lifecycle test: a regression hangs instead of asserting | every `await` of `aclose()`, `use`, `warm`, `wait()`, `Event.wait` in `test_concept_pool_owned_load.py` and the pool tests in `test_concept_model_pool.py`, `test_concept_retrieval_service.py` (close tests) |
+| 2 stuck `aclose` | partial teardown on the failure branch | `_closed` handling, resident members, leases, second `aclose` |
+| 3 unbounded `events` | unbounded growth of a process-lifetime list | `_events` (load_failed, evicted, eviction_failed); any other append-only list on the pool |
+| 4 contended reload | transient fail-closed window | `_lease` `lease is None` branch only |
+| 5 A9 | missing direct test | idle expiry vs `use` at offsets around the grace |
+| 6 stale docs | superseded rule without a mark | grep "never warm", "30.0" across `implementation-notes.md`, `tasks/`, `docs/note/` |
+
+### Facts read
+
+- `ConceptModelPool.aclose` (`concept_model_pool.py:802-825`) sets `_closed`, cancels owned loads, waits `teardown_seconds`, **raises before `manager.aclose()`** when a task is stuck. The `_closed = False` reopen only follows a failed `manager.aclose()`. The docstring says "by name"; the message has no name (Sonnet 2, Gemini 3 confirmed).
+- `AsyncResourceManager.aclose` (`resources.py:936-975`) loops `await settled.wait()` **until no record is `STARTING` or `STOPPING`, with no timeout**. A stuck loader keeps its member `STARTING`, so calling `manager.aclose()` as brief item 2 asks would hang forever. This is the main risk of item 2.
+- `_events` is a plain list (`:442`) appended at `:656`, `:788`, `:794`; `events` returns a tuple copy (`:716`).
+- `_lease` raises "was unloaded before it was used" at `:593-594` when the joined load's release step unloaded the member.
+
+### Unknowns and failure modes
+
+1. Item 2 cannot simply call `manager.aclose()`: see fact 2. It needs a design that releases the non-stuck members without waiting for the stuck one.
+2. A bounded `wait_for` that is too small makes slow CI machines fail; 30 s is the brief's ceiling.
+3. A ring buffer drops the oldest events; a test asserting an old event must expect that.
+4. A retry in item 4 could take the GPU back from a peer that asked for it (decision 383, A11) and could not be reproduced with the doubles (Sonnet: reasoned only).
+
+### Questions (ranked, each with a proposed answer)
+
+1. **Item 2 design.** Proposed: on a stuck load, still stop every member that is not mid-transition (idle residents through the existing `stop_idle`; leased residents need a narrow new manager method that force-stops without waiting for `STARTING` records), drop their leases, leave only the stuck member `STARTING` with its lease, keep `_closed = True`, and raise one `ConceptModelPoolError` naming the stuck member(s). A second `aclose()` after the loader ends finishes the rest (idempotent). This adds one method to `resources.py` (outside the brief's file list) only if `stop_idle` cannot reach leased residents. OK?
+2. **Item 3 bound.** Proposed: `collections.deque(maxlen=N)` with `N = 256`, classified `safety-bound` (memory bound of an in-process diagnostic log, not a deployment choice), documented in the `events` docstring. Alternative: a profile key. OK as a constant?
+3. **Item 4.** Proposed: no reload; document as a fail-closed residual (a reload contradicts "do not take the GPU from the peer" and cannot be tested on the doubles; the request ends with its closed code and the next request starts one load). OK?
+4. Item 1 timeouts: proposed 20 s per scenario and 10 s per `aclose()` (both <= 30 s).
+5. Item 2 tests need a stuck loader plus a second resident member; the existing doubles suffice, no new fixture file.
+
+### Plan and finish line
+
+1. Item 1: bound every scenario and every `aclose`; run mutants `m1` and `pool-close-keeps-loads` on a scratch copy; both must fail by assertion within the bound.
+2. Item 2: implement per Q1; tests: resident reranker + stuck restorer, `aclose` raises naming `restorer`, reranker `stopped`, leases balanced, `_closed` True, second `aclose` after the loader ends is idempotent and clean.
+3. Item 3: deque + test (N+k failures keep the last N, in order).
+4. Item 4: comment in `_lease` and a doc note (Q3).
+5. Item 5: `test_a9_...` with idle grace and requests at offsets around expiry (the Sonnet probe), asserting zero errors and balanced leases.
+6. Item 6: add "(superseded by R3-CONCEPT-BUDGET, see ...)" at `implementation-notes.md:3566` and `tasks/R3_CONCEPT_WIRING_TASK.md:85`; state plainly in the docs that the 60 s limit is a measured gate (item 7).
+7. Checks once: `test_slot` focused tests (`-n` <= 2), ruff check and format, flake8, mypy win32 and linux, mutants on the fixed lines (each with a timeout).
+
+Finish line: items 1-7 each show a fix or a documented residual; the mutants are killed by assertion; checks clean; `## P3 fix round report` written with the sweep, `not_run` and the configuration audit delta (expected: one `safety-bound` literal N; no profile key).
+
+## P3 fix round report
+
+PM GO received (Q1-Q4 as proposed). Requirements R-261; decisions 112, 130, 315, 383, 388. Nothing staged or committed (PM commits). `merged_vlm_service.py` and `claude_*` untouched.
+
+### Items: fix, test, sweep
+
+| # | Fix | Test | Sweep (sibling forms) |
+|---|---|---|---|
+| 1 hang-only tests | `run_checked` runs `asyncio.wait_for(scenario(), 20.0)`; every `pool.aclose()` goes through `close(pool)` = `wait_for(..., 10.0)`; the stubborn-loader tests release their hold in `finally`, so a failing assertion cannot hang `asyncio.run`'s teardown | whole `test_concept_pool_owned_load.py` | Class: unbounded await in a lifecycle test. Swept the other tests this branch added: `test_concept_retrieval_service.py` `run_with` now bounds the body (30 s) and `service.close()` (10 s), which covers its 3 new gated tests. Not touched (before this branch, not new): the older gated tests in `test_concept_model_pool.py`; `test_concept_retrieval_stack.py` prefetch tests use no gate or `aclose` await |
+| 2 stuck `aclose` | `ConceptModelPool.aclose` on a stuck load calls the new `AsyncResourceManager.close_settled()`, then raises one error naming the stuck member(s); `_closed` stays True; a second `aclose` after the loader ended finishes the rest and is idempotent. `resources.py`: `aclose` and `close_settled` share `_close(wait_for_transitions=...)`; `aclose` keeps its behaviour (waits for transitions); `close_settled` skips records in `STARTING`/`STOPPING`, stops all others (also leased ones) and returns the names left. One method serves idle and leased members, so `stop_idle` is not needed. Docstring corrected. The earlier report claim "`_closed` is reopened" was wrong: it is reopened only when a member fails to close | `test_a_stuck_load_does_not_keep_another_resident_member_loaded[idle/leased-resident]` (reranker stopped, restorer `starting` with its host lease, error names `'restorer'` only, closed pool refuses `warm`, second and third `close` clean, leases balanced); `test_a7_...` asserts the name; `test_resources.py::test_close_settled_stops_the_rest_without_waiting_for_a_start_in_flight` | Class: partial teardown on a failure branch. Other early raises in `aclose`: none (only the stuck branch); manager errors in the stuck branch are chained into the same error; the manager's `aclose` callers are unchanged (66 + 379 focused tests pass) |
+| PM add: lease holder | `use` raises `ConceptModelPoolError("... closed while it was in use")` when its member was stopped under the lease. The check runs before the release (releasing the last lease unloads an on-demand member, so a check after it would fail every normal on-demand use; mutant `use-guard-after-release` shows the existing test notices) | `test_a_request_under_a_lease_that_aclose_stops_fails_closed`, and the leased-resident case above | This is the one behaviour change in `use`; it fires only when `aclose` stopped the member under a lease. Callers of `close_settled`: only `aclose`'s stuck branch |
+| 3 `events` | `deque(maxlen=_EVENT_LOG_LIMIT)`, `_EVENT_LOG_LIMIT = 256`, `safety-bound` (comment + docstring) | `test_a_failure_storm_keeps_only_the_newest_events` (261 failures keep the newest 256 in order) | All three append sites go through the one deque; no other append-only list on the pool (`_used`, `_reserved`, `_loads` are keyed by the 3 member names) |
+| 4 contended reload | No reload; documented as a fail-closed residual with the decision-383 reason (comment in `_lease`, `docs/note/R3-concept-wiring.md` point 7). A reload would take the GPU back from the peer that asked for it, and no profile value bounds a retry | none (the window cannot be hit with the doubles; reasoned only) | Only the `lease is None` branch of `_lease` |
+| 5 A9 | direct test | `test_a9_a_request_around_the_idle_expiry_is_served_and_leaks_nothing` (8 offsets 0 to 0.2 s around a 0.03 s grace: served, 1 or 2 loads, `close` count equals loads, leases balanced; offset 0 means 1 load, 0.2 means 2) | idle expiry only |
+| 6 stale docs | "superseded by R3-CONCEPT-BUDGET" with link at `implementation-notes.md:3566` and `tasks/R3_CONCEPT_WIRING_TASK.md:85` and (sibling) `:536` | n/a | grep "never warm" and "30.0" over `docs/note`, `implementation-notes.md`, `tasks`, `configs/README.md`: no other live claim |
+| 7 60 s limit | stated plainly: not enforced by any cap, a measured gate | n/a | `configs/README.md` already said so; added to `docs/note/R3-concept-wiring.md` point 7 and `implementation-notes.md` |
+
+### Checks (run once, project `.venv`, `test_slot`, `-n` <= 2, Python 3.12, Windows)
+
+| Check | Result |
+|---|---|
+| focused: `test_concept_pool_owned_load`, `test_concept_model_pool`, `test_resources`, `test_resource_admission`, `test_resource_envelope`, `test_concept_retrieval_service`, `test_concept_retrieval_stack`, `test_concept_pool_loaders` | `379 passed, 2 skipped` (the 2 skips: this OS refused a symlink, `WinError 1314`) |
+| `test_warm_resources*.py` (the other `AsyncResourceManager` users) | `66 passed` |
+| `ruff check` on the 5 changed py files | `All checks passed!` (one import-order fix applied) |
+| `ruff format --check` on the 5 files | `5 already formatted` (after one `ruff format` rewrite) |
+| `flake8` on the 5 files | no output (clean) |
+| `mypy --platform win32` / `--platform linux` (config: `src/image_correction`) | `Success: no issues found in 365 source files` (both) |
+
+### Mutants (scratch copy, focused tests, `-x`, 240 s timeout each)
+
+| Mutant | Verdict |
+|---|---|
+| `m1` drop `self._closed or` in `_owned_load` | killed: `test_a6_...` fails within the bound (1 failed, 8 passed, 31 s; before: hang to the 150 s limit) |
+| `pool-close-keeps-loads` (drop `task.cancel()` in `aclose`) | killed: `test_a5_...` (1 failed, 7 passed, 22 s) |
+| `stuck-skips-close-settled` | killed: `...[idle-resident]` |
+| `stuck-message-without-names` | killed: `test_a7_...` |
+| `close-settled-waits` (`wait_for_transitions=True`) | killed: `test_a7_...` (bounded timeout) |
+| `close-settled-stops-transitioning` (drop the `continue`) | killed: `test_close_settled_...` |
+| `events-unbounded` (`deque()`) | killed: `test_a_failure_storm_...` |
+| `use-guard-removed` | killed: `...[leased-resident]` |
+| `use-guard-after-release` | killed: `test_on_demand_members_load_on_use_and_unload_on_return` |
+
+Both original hang mutants (`m1`, `pool-close-keeps-loads`) now fail within the bound (31 s and 22 s for the file under `-x`) instead of hanging. The runner kept only the `FAILED` line, so the exception text was not captured; the bound is the only wait that can end those two scenarios, so it is `TimeoutError` by construction (reasoned, not read from output). No process was left running.
+
+### Configuration audit delta
+
+| Item | Class | Config | Example / profile | Override test | Refusal test |
+|---|---|---|---|---|---|
+| `_EVENT_LOG_LIMIT = 256` | `safety-bound` (memory bound of an in-process diagnostic log; no decision reads an old entry) | none | n/a | `test_a_failure_storm_...` | n/a |
+| Test bounds 20 s / 10 s / 30 s | `test-only` | n/a | n/a | n/a | n/a |
+| `close_settled` (new manager method) | no value | n/a | n/a | `test_close_settled_...` | n/a |
+
+No profile key, default or committed value changed; no literal classified `defect`.
+
+### Residuals and `not_run`
+
+- **Residual (fail-closed, decision 383):** a joiner of a load that unloads under GPU contention gets `restorer_failed` / `reranker_failed` once; the next request starts one load. To check in the GPU round if contended failures appear.
+- **Residual:** `aclose` with a stuck loader leaves that member `STARTING` with its host lease until the loader ends (by design: it is not released to a peer); the caller sees the named error and can call `aclose` again.
+- **Informational:** the 60 s limit is a measured gate, not cap-enforced (item 7).
+- `not_run`: full suite (worktree rule), Linux pytest (CI Ubuntu), Hypothesis `explore` profile, GPU/H200/network/paid calls (not authorized). The older gated tests in `test_concept_model_pool.py` were not bounded (outside this branch's new tests).
+- Scratch `.tmp/p3fix`, `.tmp/tests`, `.tmp/hypothesis` removed; no process left running.
+
+### Handoff
+
+- **Current status:** items 1-7 done, checks and mutants done; waiting for PM review and commit.
+- **What was already done:** all of the above; files changed: `src/image_correction/{concept_model_pool,resources}.py`, `tests/unit/{test_concept_pool_owned_load,test_resources,test_concept_retrieval_service}.py`, `docs/note/R3-concept-wiring.md`, `implementation-notes.md`, `tasks/R3_CONCEPT_WIRING_TASK.md`, this file.
+- **What the next agent must do:** review the delta only (the `_close` refactor in `resources.py`, the stuck branch in `aclose`, the `use` guard); run the Ubuntu CI on push.
+- **What must not be repeated:** the mutant runs above; the `use`-guard-after-release form (breaks on-demand pools).
