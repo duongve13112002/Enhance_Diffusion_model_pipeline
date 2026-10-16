@@ -73,6 +73,7 @@
 
 - D3 and D1 change modules inside qualified editor and generation hash scopes. Edit qualification evidence must be requalified in the GPU round.
 - Residual R-F1-CJK: compounds such as `不锈钢水壶` and `无线耳机` stay over-refused.
+- Residual R-F1-SPACED (R3-GATE-SPACED-VI): a run of single letters that joins to the skeleton of any cue word of any table (English, covered foreign, Vietnamese) refuses, whatever the separators, Unicode form and case (`k h ô n g`, `đ-ừ-n-g`, `K O`); the table is derived from the cue tables. Over-refusals of short capitals (`N E`, `K O`, `B O`, `S I N`, `C A M`, `P A S`, `N I L`, `T R U`, `G A`) are accepted. Not covered: a cue split into letters and a longer piece (`kh ô n g`, `n ot`) and the two-word bigram cues spelled out.
 - H200 `parallel_calls` multiplied by heavy jobs may meet service `overloaded`; the measurement sets the real value.
 - Rejected: per-script lexical negation lists for every allowed script (an English-centric keyword core, against R-050). Also rejected: admitting all scripts without coverage evidence.
 

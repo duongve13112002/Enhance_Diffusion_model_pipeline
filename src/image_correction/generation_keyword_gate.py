@@ -74,9 +74,10 @@ cue (``bàn``, ``nón``; ``_ACCENT_EXEMPT_SKELETONS``), while the core negators 
 refuse every spelling except a closed list of seven real words (``nơ``, ``nốt``;
 ``_NO_FAMILY_WORDS``, decision 385), matched on the raw token after NFC and case folding and
 only without a default-ignorable character inside it. A run of single letters is read joined,
-so ``n o`` and ``n-o-t`` are the cues ``no`` and ``not``; a lone combining mark between
-the letters does not break the run. Seven Vietnamese compounds that hold a cue word are no cue
-(``_COMPOUND_ENTRIES``, decisions 385 and 389): exact spellings, ASCII spaces only, one
+so ``n o`` and ``n-o-t`` are the cues ``no`` and ``not`` and ``k h ô n g`` is ``không`` (every
+cue table counts, ``_SPACED_CUES``; no exemption frees a spelled-out run); a lone combining mark
+between the letters does not break the run. Seven Vietnamese compounds that hold a cue word are
+no cue (``_COMPOUND_ENTRIES``, decisions 385 and 389): exact spellings, ASCII spaces only, one
 occurrence frees only its own cue word, and a ``clause_final`` entry counts only before a
 closer or at the true end of the whole text (a slice is read with ``following``).
 Over-refusals are recorded in ``tasks/R3_VOCAB_WIDEN_TASK.md``.
@@ -836,24 +837,31 @@ def _skeleton(folded: str) -> str:
 _YPOGEGRAMMENI: Final = "\N{COMBINING GREEK YPOGEGRAMMENI}"
 
 
-def _token_skeleton(raw: str, folded: str) -> str:
-    """The skeleton of a token; in a token with a Latin letter U+0345 is an accent, no letter.
+def _latin_without_ypogegrammeni(raw: str) -> str | None:
+    """The compatibility decomposition of a token with a Latin letter minus U+0345, else None.
 
     The mark is dropped from the compatibility decomposition of the token, so every encoding of
     it (see ``_YPOGEGRAMMENI``) reads alike. "Latin" is judged on that decomposition too, never
     on the raw character, so a math, circled or fullwidth letter next to the mark counts as the
-    Latin letter it renders as. Greek text keeps its skeleton: the iota subscript is part of the
-    word there.
+    Latin letter it renders as. Greek text returns None: the iota subscript is part of the word
+    there.
     """
 
     if raw.isascii():
-        return _skeleton(folded)
+        return None
     plain = unicodedata.normalize("NFKD", raw)
     if _YPOGEGRAMMENI in plain and any(
         character.isalpha() and letter_script_family(character) == "LATIN" for character in plain
     ):
-        return _skeleton(_fold(plain.replace(_YPOGEGRAMMENI, "")))
-    return _skeleton(folded)
+        return plain.replace(_YPOGEGRAMMENI, "")
+    return None
+
+
+def _token_skeleton(raw: str, folded: str) -> str:
+    """The skeleton of a token; in a token with a Latin letter U+0345 is an accent, no letter."""
+
+    plain = _latin_without_ypogegrammeni(raw)
+    return _skeleton(folded if plain is None else _fold(plain))
 
 
 def _unfoldable_latin(folded: str) -> bool:
@@ -871,11 +879,21 @@ def skeleton_text(text: str) -> str:
     """``text`` folded like the gate's cue matching: NFKC, case, marks, confusables.
 
     Words are the ASCII skeleton tokens; a run of single letters is joined ("d-o-g" reads
-    as "dog"). Used to compare a caller keyword with what the original prompt denies.
+    as "dog"). Used to compare a caller keyword with what the original prompt denies. U+0345
+    in a token with a Latin letter is an accent, no iota, exactly as ``_token_skeleton`` reads
+    it ("no<U+0345> hat" is "no hat").
     """
 
     if not isinstance(text, str):
         raise TypeError("text must be a string")
+    pieces: list[str] = []
+    cursor = 0
+    for token in _tokens(text):
+        plain = _latin_without_ypogegrammeni(token.raw)
+        if plain is not None:
+            pieces.extend((text[cursor : token.start], plain))
+            cursor = token.end
+    text = "".join((*pieces, text[cursor:]))
     words: list[str] = []
     run: list[str] = []
 
@@ -1029,9 +1047,24 @@ def _compound_at(
     return not after or after in _PHRASE_CLOSERS
 
 
-# Safety-bound: the English cue words a run of single letters may spell ("n o", "n-o-t",
-# "w.i.t.h.o.u.t"); every English table, because a spaced liftable cue is no ledger span either.
-_SPACED_CUES: Final = _ZERO_WORDS | _ENGLISH_NEGATION | _LIFTABLE_CUES
+# Safety-bound (R3-GATE-SPACED-VI): the cue words a run of single letters may spell ("n o",
+# "n-o-t", "w.i.t.h.o.u.t", "k h ô n g", "đ ừ n g"). The skeleton of every word of every cue
+# table that ``_word_cue`` reads (zero, English, liftable, covered foreign and Vietnamese,
+# marked and plain), derived and never copied, so a cue added to a table is caught spelled out at
+# once. A spaced cue is never lifted (no ledger span covers it), and no exemption applies to
+# it: ``_NO_FAMILY_WORDS`` and ``_COMPOUND_ENTRIES`` free a whole raw token only, so "n ô" and
+# "k h ô n g gian" refuse. An invariant, fail-closed: a window of single letters whose joined
+# skeleton is a cue skeleton is a cue.
+_SPACED_CUES: Final = frozenset(
+    skeleton
+    for skeleton in (
+        _skeleton(_fold(word))
+        for word in (
+            _ZERO_WORDS | _ENGLISH_NEGATION | _LIFTABLE_CUES | _FOREIGN_PLAIN | _ACCENTED_CUES
+        )
+    )
+    if len(skeleton) > 1
+)
 _SPACED_PREFIXES: Final = frozenset(
     cue[:length] for cue in _SPACED_CUES for length in range(1, len(cue) + 1)
 )
@@ -1061,7 +1094,8 @@ def _spaced_letter_cues(tokens: Sequence[_Token]) -> list[tuple[int, int, None]]
 
     Single letters are separate tokens, so ``_word_cue`` never sees the joined word. Every
     window of two or more consecutive single-letter tokens is joined on the ASCII skeleton and
-    looked up in the English cue tables, also inside a longer run ("a n o hat"). A token with an
+    looked up in ``_SPACED_CUES`` (every cue table), also inside a longer run ("a n o hat",
+    "k h ô n g"). A token with an
     empty skeleton or made only of combining marks (a foreign letter, a CJK run, a lone mark)
     is no letter and no break: it is foreign or renders almost invisibly, so it is skipped
     ("n <U+0300> o"). The cue

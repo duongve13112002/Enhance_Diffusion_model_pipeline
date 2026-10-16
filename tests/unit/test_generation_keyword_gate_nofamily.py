@@ -653,8 +653,10 @@ def test_a_failing_list_check_never_opens_the_gate(monkeypatch: pytest.MonkeyPat
         denial_refusal("no hat")
 
 
-def test_the_spaced_cue_table_is_the_english_cue_tables() -> None:
-    assert gate._SPACED_CUES == _ZERO_WORDS | _ENGLISH_NEGATION | _LIFTABLE_CUES
+def test_the_spaced_cue_table_holds_the_english_cue_tables() -> None:
+    # R3-GATE-SPACED-VI (F3): the table is the skeleton union of every cue table, pinned in
+    # test_generation_keyword_gate_spaced_vi.py; the English tables stay inside it.
+    assert gate._SPACED_CUES >= _ZERO_WORDS | _ENGLISH_NEGATION | _LIFTABLE_CUES
     assert all(cue.isascii() and cue.isalpha() for cue in gate._SPACED_CUES)
     assert min(len(cue) for cue in gate._SPACED_CUES) >= 2
 
@@ -858,7 +860,9 @@ def test_a_letter_run_refuses_iff_a_window_joins_to_an_english_cue_property(
     # looked up in the English cue words that these seven letters can spell; separators do
     # not matter, and a lone combining mark (empty skeleton, fix round 1 F1) is no letter and
     # no break, so the reference simply leaves it out.
-    cue_words = {"no", "not", "non", "ban", "aint"}
+    # R3-GATE-SPACED-VI: every cue table counts, so the covered foreign and Vietnamese cues that
+    # these seven letters can spell join the English ones ("bo", "nao", "ni", "nooit", "xoa").
+    cue_words = {"no", "not", "non", "ban", "aint", "bo", "nao", "ni", "nooit", "xoa"}
     joined = "".join(item for item in items if item.isascii()).lower()
     expected = any(
         joined[i:j] in cue_words for i in range(len(joined)) for j in range(i + 2, len(joined) + 1)
