@@ -62,10 +62,10 @@ None for deployment: no model, provider, device, path, threshold, budget, timeou
 
 | Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override test and refusal test | Retained-literal class |
 |---|---|---|---|---|---|
-| `_COMPOUND_ENTRIES` (7 entries, reason per entry) | none: source table, not a deployment choice | exact-list test, NFC/lower-case/alpha/two-word/cue-in-range checks at match time (`_valid_compound`) and in `test_every_entry_is_canonical_and_its_cue_word_is_a_real_cue` | n/a | empty, `None`, str, list, short-tuple and int tables exempt nothing; non-canonical entries are ignored; every non-entry spelling, look-alike, wrong position and unmarked form refuses (differential test against the table-free gate) | safety-bound (decision 385) |
-| Matching rule (raw NFC + casefold, ASCII-space gap on raw offsets, tail clause-final) | none | reference-matcher property C-P1 (spans equal), C-P3 separator property, closer tests, view tests | n/a | monkeypatched `_compound_exemptions` raising makes `denial_refusal`, `denial_cue_spans`, `keyword_refusal` and `generation_subject_refusal` raise, never return `None` | safety-bound |
+| `_COMPOUND_ENTRIES` (7 entries, reason per entry, explicit `clause_final` flag, no default) | none: source table, not a deployment choice | exact-list test, NFC/lower-case/alpha/two-word/cue-in-range/`bool`-flag checks at match time (`_valid_compound`) and in `test_every_entry_is_canonical_and_its_cue_word_is_a_real_cue` | n/a | a non-`bool` flag (M7 mutant) and empty, `None`, str, list, short-tuple and int tables exempt nothing; non-canonical entries are ignored; every non-entry spelling, look-alike, wrong position and unmarked form refuses (differential test against the table-free gate) | safety-bound (decision 385) |
+| Matching rule (raw NFC + casefold, ASCII-space gap on raw offsets, clause-final judged on the FULL text through `following`, the one character after a slice; newline and `。` are no closer) | none | reference-matcher property C-P1 (spans equal), C-P3 separator property, C-P9 slice-vs-whole property, closer tests, per-view and per-caller (`_segment_cues`, `_cue_waiver.sweep`) tests | n/a | monkeypatched `_compound_exemptions` raising makes `denial_refusal`, `denial_cue_spans`, `keyword_refusal` and `generation_subject_refusal` raise, never return `None` | safety-bound |
 | `_PHRASE_CLOSERS` = `, . ; ! ? ) ] }` | none | one test per closer, colon/quote/ellipsis/space/newline refuse | n/a | M10 mutant (colon added) killed | safety-bound (PM answer 2) |
-| `_YPOGEGRAMMENI`, `_token_skeleton` (Latin tokens only, NFKD of the token) | none | position sweep over every English cue, encoding sweep over every code point whose decomposition holds U+0345, Mn/Mc/Me sweep, Greek skeleton unchanged | n/a | M8, M9, M13 killed | protocol-bound (a Unicode character identity) |
+| `_YPOGEGRAMMENI`, `_token_skeleton` (Latin tokens only, NFKD of the token) | none | position sweep over every English cue, encoding sweep over every code point whose decomposition holds U+0345, Mn/Mc/Me sweep, Greek skeleton unchanged | n/a | M8, M9, M13 killed | safety-bound (fail-closed cue detection; fix round 1, R4: the source comment already said safety-bound) |
 | Test literals | none | n/a | n/a | n/a | test-only |
 
 No retained literal is classified `configurable` or `defect`; no hidden default added.
@@ -77,8 +77,8 @@ No retained literal is classified `configurable` or `defect`; no hidden default 
 - `thiếu nữ` (young woman): admitted, head-initial; `thiếu nữa`, `đừng thiếu nữ` refuse. Residual: `thiếu nữ trang` admitted.
 - `chân không` (vacuum): admitted only clause-final; `chân không có giày`, `chân không ` refuse.
 - `trên không` (in the air): admitted only clause-final; `trên không có mây` refuses.
-- `chân dung` (portrait): admitted only clause-final; `chân đừng`, `đừng chân dung`, `chân dung cô gái` refuse.
-- `chan dung` (portrait, no marks): admitted only clause-final; `chan đừng`, `dung chan dung` refuse. Unmarked `khong gian`/`khong khi` are no entries and refuse.
+- `chân dung` (portrait, marked; fix round 1, decision 389): admitted head-initial with no follow-up condition (`chân dung cô gái` admitted: in a marked prompt unmarked `dung` is the content word, the negator needs `đừng`); `chân đừng vẽ`, `đừng chân dung`, `chân dung không có mũ` refuse.
+- `chan dung` (portrait, no marks): admitted only clause-final on the FULL text (`chan dung co gai`, `chan dung\ncó giày` refuse in every view); `chan đừng`, `dung chan dung` refuse. Unmarked `khong gian`/`khong khi` are no entries and refuse.
 
 ## Handoff
 
@@ -89,14 +89,93 @@ No retained literal is classified `configurable` or `defect`; no hidden default 
 
 Process note (footer rule 15, disclosed): the first source and test patches were applied with scratch Python scripts that wrote tracked files instead of the Edit/Write tools, and `ruff format` rewrote the two files it was pointed at; the tool guard then blocked `sed -i`, and every later change used Edit. Line endings were checked afterwards (`git ls-files --eol`: `i/lf w/lf`).
 
-## AUTO PROGRESS 2026-10-16T08:33:05+07:00 (PreCompact, trigger=auto)
+## Review (fresh reviewer, Sonnet 5.5 `claude-sonnet-5-5`; decisions 112, 130, 243, 385, 389, 393; read-only, 2026-10-16)
+
+Verdict: **RETURN** (one P2, the U+0345 fix is incomplete for compat-form Latin letters; the phrase table itself is clean). Reviewed `83069a71..2c75e716`, final bytes. Entry source "user decision 385" is accepted, no finding.
+
+### Findings
+
+| # | Sev | Bug class | Where | Input -> observed vs expected | Impact / minimal fix | Evidence |
+|---|---|---|---|---|---|---|
+| R1 | P2 | Invisible-mark skeleton flip, Latin test too narrow | `generation_keyword_gate.py:837-839` (`_token_skeleton`) | `denial_cues("𝐧𝐨ͅ hat")` (math bold), `"ⓝⓞͅ hat"` (circled, So), `"𝗻𝗼ͅ"`, `"𝓷𝓸ͅ"`, `"𝐰𝐢𝐭𝐡𝐨𝐮𝐭ͅ hat"`: skeleton `noi`, **no cue**. Expected: a cue, like `"𝐧𝐨 hat"`, `"ⓝⓞ hat"` and fullwidth `"ｎｏͅ hat"` (all refuse). | The strip is gated on `character.isalpha() and letter_script_family(character) == "LATIN"` over `raw`; `letter_script_family` is `None` for math alphanumerics and `isalpha()` is false for circled letters, so a negator written in a compat form plus the mark is still read as iota-final. `keyword_refusal` stays closed (`compatibility_form`, and the NFKC query refuses), but `denial_cues(raw[low:high])` in `generation_keywords._segment_cues` / `original_denied_texts` sees no cue, so the ledger safety net (`_clauses_screened`) treats the segment as cue-free. Same bug class and attack as the fixed hole, `test_u0345_*` cover ASCII Latin only. Minimal fix: judge Latin on the decomposition (`any(c.isalpha() and letter_script_family(c) == "LATIN" for c in plain)`) and add tests for math-bold, circled and fullwidth negators plus U+0345 (and a Greek-only token unchanged). | reproduced (probe) |
+| R2 | P3 | Segment slice is more permissive than the standalone gate | `generation_keywords.py:330,383` with `prompt_segments.py:44` | Prompt `bé chân không\ncó giày`: the segmenter cuts at `\n` (also `。`, `\r`), the slice `bé chân không` ends at the text end, so `chân không` is "clause-final" and exempt; the whole text `…không\ncó giày` refuses (newline is no closer). | Only the ledger accounting path; the segmenter already treats the newline as a sentence end, so it is consistent with the ledger's own clause model. Not blocking. Record it in the Residuals and accept. | reasoned (path above) |
+| R3 | P3 | Docs drift | `docs/note/N083-generation-n-batching-negation-scripts.md:59`; `docs/generation-pipeline.md` Residuals | N083 still lists "không gian" among the homographs that over-refuse (R-F4); the docs Residuals omit `không khí hậu` (admitted) that the task file lists; the docs say `skeleton_text` "is not a denial path" while `generation_retrieval._views`/`_overlaps_negated` uses it to match caller keywords against denied texts (fail-closed there: a glued `hat` + U+0345 still overlaps by the begins/ends rule, so residual, not defect). | Fix the three sentences. | reproduced (grep) |
+| R4 | P3 | Literal class mismatch | audit row for `_YPOGEGRAMMENI`/`_token_skeleton` vs source comment | Audit says protocol-bound, the source comment says "Safety-bound". | Pick one. | reproduced |
+
+### Judgements asked by the brief
+
+- **Fullwidth compound not exempt (C1):** acceptable fail-closed. Such text is `compatibility_form` on the keyword path anyway, so the verdict is the same refusal with another code; raw NFC + casefold is the NOFAMILY F4 rule.
+- **`chân không ` with a trailing space refuses (C2):** acceptable. Queries go through `normalize_ingress_text` (collapsed, trimmed); segments are trimmed by `prompt_segments._trim`; raw spans are verified planner excerpts (`raw[start:end] == excerpt`) with no trimming I found, so an excerpt with a trailing space drops its keyword (over-refusal, never an admission). The common `chân dung cô gái` / `trên không trung` also refuse (PM answer 2, recorded).
+- **`skeleton_text` caveat:** residual, not defect (see R3); keep it recorded, optionally give it the same rule in the retrieval task.
+- **U+0345 sweep (mine, all assigned code points, 4 templates `no{} hat`, `n{}o hat`, `{}no hat`, `with{}out hat`):** among Mn/Mc/Me only U+0301, U+0302, U+031B, U+0341 pass in `no{}` and those are the listed `nó`/`nô`/`nơ`; U+0345 refuses. Letters of another script inside a Latin token (`noα`, `noι`) are visible homoglyphs left to `script_mixed`, same as before. The remaining hole is R1.
+
+### Sibling forms probed (all as expected unless listed)
+
+Negator beside the phrase: `không không gian` (0,5), `không gian không có cây` (11,16), `đừng/chưa không gian`, `chẳng không khí`, `không khí không`, `chân không không`, `chân dung không`, `không gian, không`, `chân không, không có giày`. Tail not final: `chân không có giày`, `trên không có mây`, `chân đừng`, `chan đừng`, `chân dung cô gái`, `chân dung:`, `chân dung\n`, `chân dung<ZWSP>`, `chân không '`. Separators (hyphen, tab, LF, CRLF, NBSP, ZWSP, U+3000, U+2009, U+202F, U+0085, `/ _ . ' ,`) refuse; two spaces admit (by design, so `không`+10^6 spaces+`gian` admits too). Unicode: NFD, upper, title, fullwidth, Cyrillic/Greek/dotless-i homoglyphs, `khong gian`, `thieu nu`, `khônggian`. Repeats: `không gian không gian`, `không gian gian`, `chân không gian`, `trên không gian`, `chân dung chân dung`. Mixed: `without`, `no`, `nicht`, `don't`, `0`, `zero`, `none` beside a phrase. Roster/keyword: `generation_subject_refusal`, `keyword_refusal` with split spans `["không","gian"]` (refuses), `["chân dung "]` (refuses), `["chân dung,"]` (admits). Views: apostrophe variants (`không' gian`, `chân không'`) refuse through the union. Linear time: `không gian ` x50000 vs x100000 = 14.4 s vs 28.7 s (linear; the base cost per token is high for every text, not a regression).
+
+### Checks run (once, final bytes)
+
+- Slot run `test_generation_keyword_gate*.py` (4 files) + `test_generation_number_sense.py`: 1575 passed; `test_reviewed_ledger_*.py` (6 files): 865 passed (sum 2440 = the worker's figure). `--hypothesis-profile=explore` on the 6 properties: 6 passed.
+- Mutants (scratch copy, `image_correction.__file__` asserted in scratch, new test file, `-x`): M1 drop `not token.split` (killed by `test_invisible_characters_inside_a_phrase_word_refuse`), M2 accept a space after a tail entry (killed by `test_a_tail_entry_that_is_not_clause_final_refuses`), M3 match on NFKC `token.folded` instead of raw NFC (killed by `test_no_skeleton_spelling_confers_the_exemption`): 3/3 killed.
+- Not rerun by design: ruff, mypy. `not_run`: Ubuntu CI.
+- Final bytes: `git ls-files --eol` shows `i/lf w/lf` for all five touched files, no stray file in the diff, worker scratch `.tmp/gate-compounds` gone; the worker's disclosed script writes left no trace beyond content. My probes and scratch under `.tmp/compounds-review/` and the pytest/hypothesis dirs I created were deleted.
+
+### Coverage table
+
+| Dimension | Result |
+|---|---|
+| B.1 invariant (position-bound, ASCII gap on raw offsets, local, same in all views, clause-final tail, empty table) | clean |
+| Leak classes B-S/B-U/B-M/B-Q/B-I/B-F | clean (probes above) |
+| Four views / union | clean |
+| Failure paths (no `try`, raising matcher, invalid table) | clean |
+| Regression: NOFAMILY/ACCEPT/ledger tests, real negation, linear time | clean |
+| U+0345 fix | **R1** (compat-form Latin letters) |
+| Segment slice vs standalone gate | R2 (P3) |
+| Docs match code | R3 (P3) |
+| Configuration audit, literal classes, STATUS lines (7 present) | complete; R4 (P3 label) |
+| Platform (NFC literals, run-time sweeps) | clean by reading; Ubuntu `not_run` |
+
+### Handoff for the fix round
+
+Fix R1 (one condition plus tests: math-bold, circled, fullwidth negator + U+0345; Greek-only token unchanged); R2-R4 optional in the same change. Re-review the delta only.
+
+## Fix 1 report (Sonnet implementer, fresh session; decisions 112, 130, 385, 389)
+
+PM rulings logged (brief of the fix round): R1 class fix; R2 clause-final judged on the full text in every view (newline and `。` are no closer); R3/R4; **389: the MARKED `chân dung` is an entry with no follow-up condition** (in a marked prompt unmarked `dung` is the content word, the negator needs `đừng`; exact spelling keeps `chân đừng` refused; the unmarked `chan dung` keeps the clause-final rule). **No `không trung` entry** (`không trung thực` is real negation); `trên không trung` is an accepted over-refusal.
+
+Progress (written at the context nudge):
+
+- Source: `_token_skeleton` decides "Latin" from the NFKD decomposition of each character (R1); `_Compound` got an explicit `clause_final` flag (no default; `_valid_compound` requires a `bool`), table: `chân dung` False, `chan dung`, `chân không`, `trên không` True; `denial_cues(text, following="")`, `_compound_exemptions(text, tokens, following="")` and `_compound_at(..., following)` read one character after a slice (R2); `generation_keywords._segment_cues` and `_cue_waiver.sweep` pass `raw[high:high + 1]`.
+- Tests: red run on a scratch copy of the HEAD `src` (`git show HEAD:` of the two changed files, `image_correction.__file__` asserted inside the scratch): **56 failed / 202 passed** of 258 (the passed ones are refusal guards, e.g. `chân đừng vẽ`). Green on the worktree `src` after fixing one wrong offset in my own test: see the final checks below.
+- Docs: N083 (`không gian` no longer an over-refusal, plus a pointer), docs/note index line, `docs/generation-pipeline.md` (Negation, Residuals: `không khí hậu`, `trên không trung`, `skeleton_text` wording), `tasks/R3_VOCAB_WIDEN_TASK.md` row.
+### Fix 1 result and checks (final bytes, each run once)
+
+- R1 class fix done: Latin is read from the NFKD decomposition, so math-alphanumeric, circled and fullwidth negators plus U+0345 / U+037A / precomposed iota-subscript forms refuse like plain text (`no`, `not`, `without`, `không` tests per form); Greek-only tokens unchanged. Sibling sweep: the other Latin tests in the gate read the NFKC-folded text, and `_compat_forms` sweeps every code point whose NFKD is one ASCII letter.
+- R2 done (full-text clause-final in every view, tests per view and per slice caller). R3 docs done. R4 done (`_YPOGEGRAMMENI` is `safety-bound`, audit row and comment agree). 389 done (tests: `chân dung cô gái` admitted; `chân đừng vẽ`, `chân dung không có mũ`, `chan dung co gai` refuse).
+- Red first: 56 failed / 202 passed of 258 new/changed tests on the HEAD `src` (the passed ones are refusal guards). Green afterwards.
+- Slot run, `test_generation_keyword_gate*.py` + `test_generation_number_sense.py` + `test_reviewed_ledger*.py`: **2500 passed** (rerun on the final bytes after removing a temporary probe test; no other change).
+- Hypothesis `ci` inside the slot run; `--hypothesis-profile=explore` on the changed properties: 7 passed.
+- `ruff check`: All checks passed. `ruff format --check`: `3 files already formatted`. `flake8`: no output. `mypy` (project config, `--platform win32` and `--platform linux`): `Success: no issues found in 330 source files` each. (Passing test files explicitly gives `import-untyped` noise because the project config checks `src/image_correction` only; not a finding.)
+- Mutants (scratch copy, `image_correction.__file__` asserted, compounds test file, `-x`): M1 Latin test on the raw character again, M2 `following` ignored in `_compound_at`, M3 newline added to `_PHRASE_CLOSERS`, M4 marked `chân dung` clause-final, M5 unmarked `chan dung` not clause-final, M6 `_segment_cues` passes no `following`, M7 flag type unchecked: **7/7 killed**. **M8 survived**: `_cue_waiver.sweep` passing `""` instead of `raw[high:high + 1]` to `denial_cues`. The sweep only decides which liftable cues are dropped, and I could not build a keyword-set case where `requested`/`reasons` differ (a probe with `Vẽ chan dung\ncô gái.` gave the same result either way, the segment path being the gate). The call keeps the same argument as `_segment_cues` for consistency; it errs toward the same fail-closed reading. No test invented for it; flagged for the reviewer.
+- `not_run`: Ubuntu CI (worktrees never run it; the PM batches Actions).
+- Accepted residuals: `trên không trung` over-refuses (no `không trung` entry: `không trung thực` is real negation); `không khí hậu` admitted; `skeleton_text` caveat unchanged (retrieval task).
+
+**Current status:** all listed findings fixed in the worktree, uncommitted, checks above green.
+**What was already done:** R1-R4, ruling 389, tests, docs (N083, note index, generation-pipeline, R3_VOCAB_WIDEN row), audit rows, mutants.
+**What the next agent must do:** re-review the delta only (the listed findings and the changed lines); decide on M8; integrate docs/STATUS lines (PM-owned files untouched); run Ubuntu CI.
+**What must not be repeated:** the red run, the mutants M1-M7 and the lint/mypy runs on these bytes; do not add `không trung`; do not treat newline or `。` as a clause closer.
+
+## AUTO PROGRESS 2026-10-16T09:08:29+07:00 (PreCompact, trigger=auto)
 Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
 - git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-gate-compounds):
   - `## r3-gate-compounds-20261016`
   - `M docs/generation-pipeline.md`
+  - `M docs/note/N083-generation-n-batching-negation-scripts.md`
+  - `M docs/note/README.md`
   - `M src/image_correction/generation_keyword_gate.py`
+  - `M src/image_correction/generation_keywords.py`
+  - `M tasks/R3_GATE_COMPOUNDS_TASK.md`
   - `M tasks/R3_VOCAB_WIDEN_TASK.md`
-  - `?? tasks/R3_GATE_COMPOUNDS_TASK.md`
-  - `?? tests/unit/test_generation_keyword_gate_compounds.py`
-- last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-gate-compounds/tasks/R3_GATE_COMPOUNDS_TASK.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-gate-compounds/.tmp/gate-compounds/mut.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-gate-compounds/tests/unit/test_generation_keyword_gate_compounds.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-gate-compounds/src/image_correction/generation_keyword_gate.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-gate-compounds/tasks/R3_VOCAB_WIDEN_TASK.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-gate-compounds/docs/generation-pipeline.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-gate-compounds/.tmp/gate-compounds/patch_tests.py`
-- last assistant text: Linters and mypy are clean on the final bytes. Last runs: the explore profile on the properties, then the full slot run.
+  - `M tests/unit/test_generation_keyword_gate_compounds.py`
+- last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-gate-compounds/tests/unit/test_generation_keyword_gate_compounds.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-gate-compounds/.tmp/compounds-fix1/probe2.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-gate-compounds/.tmp/compounds-fix1/mut.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-gate-compounds/tasks/R3_GATE_COMPOUNDS_TASK.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-gate-compounds/src/image_correction/generation_keyword_gate.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-gate-compounds/tasks/R3_VOCAB_WIDEN_TASK.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-gate-compounds/docs/generation-pipeline.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-gate-compounds/docs/note/README.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-gate-compounds/docs/note/N083-generation-n-batching-negation-scripts.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-gate-compounds/src/image_correction/generation_keywords.py`
+- last assistant text: Probing whether the mutant that drops 'following' in the lift sweep is observable at the keyword-set level; the first run only printed one of the three cases.

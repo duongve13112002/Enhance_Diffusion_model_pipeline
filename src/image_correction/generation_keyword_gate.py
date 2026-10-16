@@ -76,9 +76,10 @@ refuse every spelling except a closed list of seven real words (``nơ``, ``nốt
 only without a default-ignorable character inside it. A run of single letters is read joined,
 so ``n o`` and ``n-o-t`` are the cues ``no`` and ``not``; a lone combining mark between
 the letters does not break the run. Seven Vietnamese compounds that hold a cue word are no cue
-(``_COMPOUND_ENTRIES``, decision 385): exact spellings, ASCII spaces only, clause-final when
-the cue word is last, and one occurrence frees only its own cue word. Over-refusals are recorded in
-``tasks/R3_VOCAB_WIDEN_TASK.md``.
+(``_COMPOUND_ENTRIES``, decisions 385 and 389): exact spellings, ASCII spaces only, one
+occurrence frees only its own cue word, and a ``clause_final`` entry counts only before a
+closer or at the true end of the whole text (a slice is read with ``following``).
+Over-refusals are recorded in ``tasks/R3_VOCAB_WIDEN_TASK.md``.
 """
 
 from __future__ import annotations
@@ -265,10 +266,12 @@ _NO_FAMILY_WORDS: Final = _nfc(("nô", "nốt", "nơ", "nó", "nở", "nổ", "n
 
 
 class _Compound(NamedTuple):
-    """One phrase of ``_COMPOUND_ENTRIES``: exact words, the word whose cue it frees, why."""
+    """One phrase of ``_COMPOUND_ENTRIES``: exact words, the word whose cue it frees, whether the
+    phrase counts only at a clause end, why."""
 
     words: tuple[str, ...]
     cue: int
+    clause_final: bool
     reason: str
 
 
@@ -277,22 +280,30 @@ class _Compound(NamedTuple):
 # never-lifted core negator ("không"), hence a position-bound exact-spelling table and never a
 # skeleton rule: every word is the NFC case-folded spelling, the phrase counts only as
 # consecutive tokens separated by ASCII spaces on the raw offsets, and only the word at
-# ``cue`` loses its cue. A head-initial entry (``cue`` 0) has the cue first: the next word is
-# fixed, nothing after it matters. A tail-position entry ends in the cue ("chân không"): "<noun>
-# không <verb>" is ordinary negation, so it counts only when clause-final (``_PHRASE_CLOSERS``).
-# Unmarked spellings ("khong gian") are no entries: an unmarked cue stays a cue. Provenance: the
-# user named each entry in decision 385; a printed dictionary was not consulted (offline task,
-# assumption for the PM). Residual over-admissions: "thiếu nữ trang", "không gian bếp".
+# ``cue`` loses its cue. A phrase without ``clause_final`` has a fixed word that no follow-up
+# changes ("không gian", and the marked "chân dung": in a marked prompt the content word is
+# spelled "dung" and the negator needs "đừng", so "chân đừng" stays refused). A ``clause_final``
+# phrase ends in the cue ("chân không"): "<noun> không <verb>" is ordinary negation, so it
+# counts only when the clause ends right after it (``_PHRASE_CLOSERS`` or the true end of the
+# whole text, never a newline). Unmarked spellings ("khong gian") are no entries: an unmarked
+# cue stays a cue, except "chan dung" (clause-final). Provenance: the user named each entry in
+# decision 385 (the marked "chân dung" without a follow-up condition: decision 389); a printed
+# dictionary was not consulted (offline task, assumption for the PM). Residual over-admissions:
+# "thiếu nữ trang", "không gian bếp", "không khí hậu"; accepted over-refusal: "trên không trung".
 _COMPOUND_ENTRIES: Final = (
-    _Compound(("không", "gian"), 0, "space (a room, the cosmos); the cue is the first word"),
-    _Compound(("không", "khí"), 0, "air, atmosphere; the cue is the first word"),
-    _Compound(("thiếu", "nữ"), 0, "young woman; the cue is the first word"),
-    _Compound(("chân", "không"), 1, "vacuum; tail-position, clause-final only"),
-    _Compound(("trên", "không"), 1, "in the air; tail-position, clause-final only"),
-    _Compound(("chân", "dung"), 1, "portrait; unmarked dung is the cue, clause-final only"),
-    _Compound(("chan", "dung"), 1, "portrait written without marks, clause-final only"),
+    _Compound(("không", "gian"), 0, False, "space (a room, the cosmos); the cue is the first word"),
+    _Compound(("không", "khí"), 0, False, "air, atmosphere; the cue is the first word"),
+    _Compound(("thiếu", "nữ"), 0, False, "young woman; the cue is the first word"),
+    _Compound(("chân", "không"), 1, True, "vacuum; the cue is the last word, clause-final only"),
+    _Compound(
+        ("trên", "không"), 1, True, "in the air; the cue is the last word, clause-final only"
+    ),
+    _Compound(
+        ("chân", "dung"), 1, False, "portrait; marked dung is the content word, no follow-up"
+    ),
+    _Compound(("chan", "dung"), 1, True, "portrait written without marks, clause-final only"),
 )
-# Safety-bound: the characters that end a clause right after a tail-position entry.
+# Safety-bound: the characters that end a clause right after a clause-final entry.
 _PHRASE_CLOSERS: Final = frozenset(",.;!?)]}")
 # Safety-bound: zero-quantity words of English and the covered languages (skeleton forms),
 # never lifted: a zero count is the ledger's COUNT typing (``count_zero``), not an
@@ -820,6 +831,8 @@ def _skeleton(folded: str) -> str:
 # A sweep of every code point found the mark in three encodings: itself (the only Mn, Mc or Me
 # character that folds to a letter), the spacing U+037A (NFKC is a space plus U+0345) and the 63
 # precomposed Greek letters with iota subscript (NFKD holds it). Nothing else adds a letter.
+# The Latin test of the token reads the same decomposition (math, circled and fullwidth letters
+# are Latin there), so the strip cannot be dodged by a compatibility form of the cue word.
 _YPOGEGRAMMENI: Final = "\N{COMBINING GREEK YPOGEGRAMMENI}"
 
 
@@ -827,15 +840,17 @@ def _token_skeleton(raw: str, folded: str) -> str:
     """The skeleton of a token; in a token with a Latin letter U+0345 is an accent, no letter.
 
     The mark is dropped from the compatibility decomposition of the token, so every encoding of
-    it (see ``_YPOGEGRAMMENI``) reads alike. Greek text keeps its skeleton: the iota subscript
-    is part of the word there.
+    it (see ``_YPOGEGRAMMENI``) reads alike. "Latin" is judged on that decomposition too, never
+    on the raw character, so a math, circled or fullwidth letter next to the mark counts as the
+    Latin letter it renders as. Greek text keeps its skeleton: the iota subscript is part of the
+    word there.
     """
 
     if raw.isascii():
         return _skeleton(folded)
     plain = unicodedata.normalize("NFKD", raw)
     if _YPOGEGRAMMENI in plain and any(
-        character.isalpha() and letter_script_family(character) == "LATIN" for character in raw
+        character.isalpha() and letter_script_family(character) == "LATIN" for character in plain
     ):
         return _skeleton(_fold(plain.replace(_YPOGEGRAMMENI, "")))
     return _skeleton(folded)
@@ -917,13 +932,14 @@ def _no_family_exempt(token: _Token) -> bool:
 
 
 def _valid_compound(entry: object) -> bool:
-    """Whether ``entry`` is a well-formed phrase: two canonical words and a cue position."""
+    """Whether ``entry`` is a well-formed phrase: two canonical words, a cue position, a flag."""
 
     if not isinstance(entry, _Compound):
         return False
     words, cue = entry.words, entry.cue
     return (
-        isinstance(words, tuple)
+        isinstance(entry.clause_final, bool)
+        and isinstance(words, tuple)
         and len(words) == 2
         and all(
             isinstance(word, str) and word.isalpha() and word == _casefold(word) for word in words
@@ -943,7 +959,9 @@ def _compound_entries() -> tuple[_Compound, ...]:
     return tuple(entry for entry in table if _valid_compound(entry))
 
 
-def _compound_exemptions(text: str, tokens: Sequence[_Token]) -> frozenset[int]:
+def _compound_exemptions(
+    text: str, tokens: Sequence[_Token], following: str = ""
+) -> frozenset[int]:
     """Indices into ``tokens`` whose cue one occurrence of a listed phrase frees.
 
     The scan runs left to right and an occurrence is local: it frees the cue word of that
@@ -951,9 +969,12 @@ def _compound_exemptions(text: str, tokens: Sequence[_Token]) -> frozenset[int]:
     tokens after NFC and case folding (never NFKC or a skeleton, so ``chân đừng`` is no phrase
     and a token with a default-ignorable character inside matches nothing). Between two words
     the raw text holds U+0020 only, never punctuation, a hyphen, a no-break space or an invisible
-    character. A tail-position phrase must end the clause: the end of ``text`` or one of
-    ``_PHRASE_CLOSERS`` right after its last word. A head-initial one and a tail-position one
-    cannot overlap (the closer is not a space), so the scan order is moot. ``denial_cues``
+    character. A ``clause_final`` phrase must end the clause: one of ``_PHRASE_CLOSERS`` right
+    after its last word, or the true end of the whole text. ``text`` may be a slice of a longer
+    text (a ledger segment); ``following`` is then the character after the slice in that text
+    ("" at its true end), so a slice end is no clause end: a newline is no closer. Two matched
+    entries never share a word in one view (a clause-final one is followed by a closer, and a
+    second word that is no head cannot start another), so the scan order is moot. ``denial_cues``
     asks this for every token view, so a view that does not match keeps the cue.
     """
 
@@ -973,7 +994,7 @@ def _compound_exemptions(text: str, tokens: Sequence[_Token]) -> frozenset[int]:
     index = 0
     while index < len(tokens) - 1:
         for entry in heads.get(spellings[index] or "", ()):
-            if _compound_at(text, tokens, spellings, index, entry):
+            if _compound_at(text, tokens, spellings, index, entry, following):
                 exempt.add(index + entry.cue)
                 index += len(entry.words) - 1
                 break
@@ -987,6 +1008,7 @@ def _compound_at(
     spellings: Sequence[str | None],
     index: int,
     entry: _Compound,
+    following: str,
 ) -> bool:
     """Whether ``entry`` occurs at ``tokens[index]`` (see ``_compound_exemptions``)."""
 
@@ -1000,10 +1022,11 @@ def _compound_at(
             text, tokens[index + offset - 1].end, tokens[index + offset].start
         ):
             return False
-    if entry.cue < len(entry.words) - 1:
+    if not entry.clause_final:
         return True
     end = tokens[last].end
-    return end == len(text) or text[end] in _PHRASE_CLOSERS
+    after = text[end : end + 1] if end < len(text) else following[:1]
+    return not after or after in _PHRASE_CLOSERS
 
 
 # Safety-bound: the English cue words a run of single letters may spell ("n o", "n-o-t",
@@ -1125,18 +1148,20 @@ def _zero_numerals(text: str) -> list[tuple[int, int]]:
     return spans
 
 
-def denial_cues(text: str) -> tuple[tuple[int, int, str | None], ...]:
+def denial_cues(text: str, following: str = "") -> tuple[tuple[int, int, str | None], ...]:
     """Every negation, exclusion or zero-quantity cue of ``text`` in every view.
 
     Each cue is its offsets into ``text`` and, for a liftable word only, its skeleton;
-    ``None`` marks a cue that nothing may lift.
+    ``None`` marks a cue that nothing may lift. A caller that reads a slice of a longer
+    text passes the text right after the slice as ``following`` (one character is read), so
+    a clause-final phrase is judged against the whole text, not against the slice end.
     """
 
-    if not isinstance(text, str):
+    if not isinstance(text, str) or not isinstance(following, str):
         raise TypeError("text must be a string")
     cues: list[tuple[int, int, str | None]] = []
     for tokens in _views(text):
-        exempt = _compound_exemptions(text, tokens)
+        exempt = _compound_exemptions(text, tokens, following)
         for index, token in enumerate(tokens):
             if token.kind == "cjk":
                 # A CJK run has no word spaces: a cue anywhere in it reports the run.

@@ -10,9 +10,13 @@ Invariants under test (``generation_keyword_gate``), both fail-closed:
    when it is clause-final (end of text or followed at once by ``, . ; ! ? ) ] }``). The
    decision is local to the occurrence and made in every token view; a missing, empty or
    invalid table exempts nothing and a failing matcher raises.
+   A slice of a longer text (a ledger segment) is judged against the whole text: the end of
+   the slice is no clause end, so ``denial_cues(slice, following)`` reads the character after
+   the slice and a newline or ``。`` is no closer.
 2. U+0345 (COMBINING GREEK YPOGEGRAMMENI) folds to the letter iota under casefold; fused to
    a Latin letter it must not change the skeleton of the word (``noͅ`` stays ``no``), while
-   a token without a Latin letter keeps its skeleton.
+   a token without a Latin letter keeps its skeleton. "Latin" is judged on the compatibility
+   decomposition, so a math, circled or fullwidth letter beside the mark counts as Latin.
 
 The oracle (entry table, reference matcher) is written out below and not taken from the
 implementation. Vietnamese text is NFC in the source; NFD forms are derived at run time
@@ -22,6 +26,7 @@ implementation. Vietnamese text is NFC in the source; NFD forms are derived at r
 from __future__ import annotations
 
 import re
+import string
 import time
 import unicodedata
 
@@ -42,6 +47,7 @@ from image_correction.generation_keyword_gate import (
     generation_subject_refusal,
     keyword_refusal,
 )
+from image_correction.generation_keywords import _segment_cues
 from image_correction.generation_retrieval import GenerationKeywordSet
 from image_correction.knowledge_auto_bundles import normalize_ingress_text
 from tests.unit.test_generation_retrieval_attacks import Item, _prose, _reasons, _set
@@ -71,6 +77,9 @@ _ENTRIES = (
     (("chan", "dung"), 1),
 )
 _CLOSERS = ",.;!?)]}"
+# The entries that count only at a clause end (decision 385); the marked ``chân dung`` has no
+# follow-up condition (decision 389), like the head-initial entries.
+_FINAL = frozenset({(_CHAN, _KHONG), (_TREN, _KHONG), ("chan", "dung")})
 
 
 def _nfd(text: str) -> str:
@@ -91,6 +100,7 @@ def _requested(keyword_set: GenerationKeywordSet) -> list[str]:
 def test_the_entry_table_is_exactly_the_reviewed_list() -> None:
     table = gate._COMPOUND_ENTRIES
     assert [(entry.words, entry.cue) for entry in table] == list(_ENTRIES)
+    assert {entry.words for entry in table if entry.clause_final} == _FINAL
     assert all(entry.reason.strip() for entry in table)
 
 
@@ -135,11 +145,13 @@ def test_a_missing_empty_or_malformed_table_exempts_nothing(
 def test_an_entry_that_is_not_canonical_is_ignored(monkeypatch: pytest.MonkeyPatch) -> None:
     entry = gate._COMPOUND_ENTRIES[0]
     bad = (
-        type(entry)(("Không", "gian"), 0, "upper case"),
-        type(entry)((_nfd(_KHONG), "gian"), 0, "NFD"),
-        type(entry)((_KHONG, "gian"), 5, "cue index out of range"),
-        type(entry)((_KHONG, "gi an"), 0, "space inside a word"),
-        type(entry)((_KHONG, ""), 0, "empty word"),
+        type(entry)(("Không", "gian"), 0, False, "upper case"),
+        type(entry)((_nfd(_KHONG), "gian"), 0, False, "NFD"),
+        type(entry)((_KHONG, "gian"), 5, False, "cue index out of range"),
+        type(entry)((_KHONG, "gi an"), 0, False, "space inside a word"),
+        type(entry)((_KHONG, ""), 0, False, "empty word"),
+        type(entry)((_KHONG, "gian"), 0, 1, "flag is no bool"),
+        type(entry)((_KHONG, "gian"), 0, None, "flag is missing"),
     )
     monkeypatch.setattr(gate, "_COMPOUND_ENTRIES", bad)
     assert denial_refusal("không gian") == NEGATION_CUE
@@ -189,6 +201,12 @@ def test_a_failing_matcher_never_opens_the_gate(monkeypatch: pytest.MonkeyPatch)
         "Chân dung",
         "Chan dung",
         "CHÂN DUNG",
+        "chân dung cô gái",  # decision 389: marked, no follow-up condition
+        "Chân Dung cô gái",
+        "vẽ chân dung cô gái đội nón",
+        "chân dung ",
+        "chân  dung cô gái",
+        "chân dung và chân dung",
         "bay trên không",
         "bơm chân không",
         "bay trên không.",
@@ -340,9 +358,9 @@ def test_unmarked_negators_in_a_marked_prompt_still_refuse() -> None:
         "chân không\n",
         'chân không"',
         "chân không…",
-        "chân dung cô gái",
         "chan dung cô gái",
-        "chân dung ",
+        "chan dung co gai",  # unmarked: keeps the clause-final rule (decision 389)
+        "chan dung ",
         "chan dung và nón",
         "chân không' có giày",
         "chân không'",
@@ -360,9 +378,32 @@ def test_every_clause_closer_ends_a_tail_entry(closer: str) -> None:
         assert _admitted(entry + closer + " có nón"), (entry, closer)
 
 
+@pytest.mark.parametrize(
+    "text", ["chân đừng vẽ", "chân dung không có mũ", "chan dung co gai", "chân dung đừng vẽ mũ"]
+)
+def test_the_marked_portrait_needs_no_clause_end_but_keeps_every_other_cue(text: str) -> None:
+    # Decision 389: marked ``dung`` is the content word (the negator is ``đừng``), so the
+    # exact marked spelling is admitted with a follow-up; exact spelling, never a skeleton,
+    # keeps ``chân đừng`` refused, and the unmarked ``chan dung`` keeps the clause-final rule.
+    assert denial_refusal(text) == NEGATION_CUE, text
+    assert denial_refusal(_nfd(text)) == NEGATION_CUE, text
+
+
+def test_the_marked_portrait_exempts_only_its_own_dung() -> None:
+    assert denial_cue_spans("chân dung cô gái") == ()
+    assert denial_cue_spans("chân dung không có mũ") == ((10, 15),)
+    assert denial_cue_spans("chân dung dung vẽ") == ((10, 14),)
+    assert denial_cue_spans("chan dung co gai") == ((5, 9),)
+    assert generation_subject_refusal("chân dung cô gái") is None
+    assert generation_subject_refusal("chan dung co gai") is not None
+    query = normalize_ingress_text("chân dung cô gái", field="keyword")
+    assert keyword_refusal(("chân dung cô gái",), query, LATIN) is None
+
+
 def test_the_tail_cue_span_of_a_refused_occurrence_is_the_tail_word() -> None:
     assert denial_cue_spans("chân không có giày") == ((5, 10),)
-    assert denial_cue_spans("bé chân dung cô gái") == ((8, 12),)
+    assert denial_cue_spans("bé chan dung cô gái") == ((8, 12),)
+    assert denial_cue_spans("bé chân dung cô gái") == ()  # marked: no follow-up condition
 
 
 # --- 5: exact spelling, position-bound, never a skeleton --------------------------------------
@@ -573,6 +614,66 @@ def test_the_segment_slice_accounts_for_the_non_phrase_negator_only() -> None:
     assert ("original", "negation_scope_unproven") in _reasons(keyword_set)
 
 
+# --- 7b: a slice is judged against the whole text ---------------------------------------------
+
+# One text per way the four views differ: plain, an apostrophe inside another word (the joined
+# views), an invisible character inside another word (the skip views), both.
+_VIEW_TEXTS = (
+    "bé chân không",
+    "d'ao bé chân không",
+    "a" + ZWSP + "b bé chân không",
+    "d'a" + ZWSP + "o bé trên không",
+)
+_NOT_CLOSERS = ("\n", "\r", "\N{IDEOGRAPHIC FULL STOP}", " ", "x", ":", ZWSP, "…", '"', "-", "'")
+
+
+@pytest.mark.parametrize("text", _VIEW_TEXTS)
+def test_a_slice_end_is_no_clause_end_in_every_view(text: str) -> None:
+    views = gate._views(text)
+    assert len(views) == 4
+    for tokens in views:
+        assert gate._compound_exemptions(text, tokens, "") != frozenset(), text
+        for closer in _CLOSERS:
+            assert gate._compound_exemptions(text, tokens, closer) != frozenset(), closer
+            assert gate._compound_exemptions(text, tokens, closer + "x") != frozenset(), closer
+        for other in _NOT_CLOSERS:
+            assert gate._compound_exemptions(text, tokens, other) == frozenset(), other
+            assert gate._compound_exemptions(text, tokens, other + ",") == frozenset(), other
+
+
+@pytest.mark.parametrize("text", _VIEW_TEXTS)
+def test_the_public_cues_of_a_slice_follow_the_whole_text(text: str) -> None:
+    assert gate.denial_cues(text) == ()
+    assert gate.denial_cues(text, ",") == ()
+    for other in _NOT_CLOSERS:
+        cues = gate.denial_cues(text, other)
+        assert [(start, end) for start, end, _ in cues] == [(len(text) - 5, len(text))], other
+
+
+def test_a_slice_end_changes_nothing_for_a_phrase_that_needs_no_clause_end() -> None:
+    for text in ("không gian", "không khí", "thiếu nữ", "chân dung", "bé chân dung"):
+        for following in ("", "\n", "。", "x", " ", ","):
+            assert gate.denial_cues(text, following) == (), (text, following)
+    for text in ("chân không có", "chân dung không", "không gian không", "chan dung co"):
+        for following in ("", ",", "\n"):
+            assert gate.denial_cues(text, following) == gate.denial_cues(text), (text, following)
+
+
+def test_a_ledger_segment_slice_is_judged_against_the_whole_text() -> None:
+    whole = "bé chân không\ncó giày"
+    cut = len("bé chân không")
+    assert denial_cue_spans(whole) == ((8, 13),)
+    assert [(a, b) for a, b, _ in _segment_cues(whole, 0, cut)] == [(8, 13)]
+    for other in ("bé chân không。có giày", "bé chân không\r\ncó giày", "bé chân không có giày"):
+        assert [(a, b) for a, b, _ in _segment_cues(other, 0, cut)] == [(8, 13)], other
+    # the true end of the whole text, or a closer after the slice, closes the clause
+    assert _segment_cues("bé chân không", 0, cut) == ()
+    for closer in _CLOSERS:
+        assert _segment_cues("bé chân không" + closer + "\ncó giày", 0, cut) == (), closer
+    # a slice in the middle keeps its offsets
+    assert [(a, b) for a, b, _ in _segment_cues("x\n" + whole, 2, 2 + cut)] == [(10, 15)]
+
+
 # --- 8: size and time -------------------------------------------------------------------------
 
 
@@ -651,7 +752,7 @@ def _reference(text: str) -> set[tuple[int, int]]:
                     if (left, right) != words:
                         continue
                     final = right_end == len(text) or text[right_end] in _CLOSERS
-                    if cue == 0 or final:
+                    if words not in _FINAL or final:
                         exempt.add(index + cue)
                         matched = True
                         break
@@ -757,6 +858,25 @@ def test_adding_a_negator_to_an_admitted_text_refuses_property(
     assert denial_refusal(inserted) is not None, inserted
 
 
+@given(_texts(_ALL_WORDS), st.integers(min_value=0, max_value=1000))
+def test_a_slice_never_exempts_what_the_whole_text_refuses_property(text: str, where: int) -> None:
+    # C-P9: cut at a token boundary, the slice read with the character after it keeps every
+    # cue of the whole text that lies inside it (the slice only has less context to exempt).
+    cuts = [
+        position
+        for position in range(1, len(text))
+        if not text[position - 1].isalnum() or not text[position].isalnum()
+    ]
+    if not cuts:
+        return
+    cut = cuts[where % len(cuts)]
+    whole = set(denial_cue_spans(text))
+    head = {(a, b) for a, b, _ in gate.denial_cues(text[:cut], text[cut : cut + 1])}
+    assert {span for span in whole if span[1] <= cut} <= head, (text.encode("unicode_escape"), cut)
+    tail = {(a + cut, b + cut) for a, b, _ in gate.denial_cues(text[cut:])}
+    assert {span for span in whole if span[0] >= cut} <= tail, (text.encode("unicode_escape"), cut)
+
+
 def test_overlapping_entries_cannot_happen_in_one_view() -> None:
     # C-P7: a tail entry needs a closer right after its last word and a head entry a space
     # after its first word, so two entries never share a word and the scan order is moot.
@@ -810,6 +930,8 @@ def test_a_greek_token_keeps_its_skeleton() -> None:
         "\N{GREEK SMALL LETTER OMEGA WITH PERISPOMENI AND YPOGEGRAMMENI}",
         "\N{GREEK SMALL LETTER OMEGA WITH YPOGEGRAMMENI}",
         iota + YPOGEGRAMMENI,
+        "\N{MATHEMATICAL BOLD SMALL ALPHA}" + YPOGEGRAMMENI,  # Greek by decomposition: untouched
+        "\N{MATHEMATICAL BOLD SMALL ETA}" + YPOGEGRAMMENI + "\N{MATHEMATICAL BOLD SMALL IOTA}",
     ):
         token = gate._tokens(text)[0]
         assert token.skeleton == gate._skeleton(gate._fold(token.raw)), text.encode(
@@ -852,8 +974,15 @@ def test_every_encoding_of_the_iota_subscript_reads_as_no_letter_in_a_latin_toke
     # Encoding sweep (run time; Unicode data version in the message): every code point whose
     # compatibility decomposition holds U+0345 (itself, U+037A and the precomposed Greek letters
     # with iota subscript) leaves the skeleton of ``n<c>t`` equal to the skeleton of the same
-    # word with the mark removed from the decomposition.
+    # word with the mark removed from the decomposition; the letters may be compatibility
+    # forms (math bold, circled, fullwidth), which are Latin by their decomposition (review R1).
     version = unicodedata.unidata_version
+    letters = (
+        ("n", "t"),
+        ("\N{MATHEMATICAL BOLD SMALL N}", "\N{MATHEMATICAL BOLD SMALL T}"),
+        ("\N{CIRCLED LATIN SMALL LETTER N}", "\N{CIRCLED LATIN SMALL LETTER T}"),
+        ("\N{FULLWIDTH LATIN SMALL LETTER N}", "\N{FULLWIDTH LATIN SMALL LETTER T}"),
+    )
     marks = 0
     for code in range(0x110000):
         character = chr(code)
@@ -861,9 +990,10 @@ def test_every_encoding_of_the_iota_subscript_reads_as_no_letter_in_a_latin_toke
         if YPOGEGRAMMENI not in plain:
             continue
         marks += 1
-        expected = gate._skeleton(gate._fold("n" + plain.replace(YPOGEGRAMMENI, "") + "t"))
-        got = gate._tokens("n" + character + "t")[0].skeleton
-        assert got == expected, (version, hex(code), got, expected)
+        for left, right in letters:
+            expected = gate._skeleton(gate._fold(left + plain.replace(YPOGEGRAMMENI, "") + right))
+            got = gate._tokens(left + character + right)[0].skeleton
+            assert got == expected, (version, hex(code), left.encode("unicode_escape"), got)
     assert marks >= 2, version
 
 
@@ -877,3 +1007,127 @@ def test_no_other_character_adds_a_letter_to_a_latin_token_invisibly() -> None:
         and any(item.isalpha() for item in gate._fold(chr(code)))
     ]
     assert adders == [hex(0x345)], version
+
+
+# --- 11: the mark beside a compatibility-form Latin letter (review R1) ---------------------------
+
+_MARK_ENCODINGS = (YPOGEGRAMMENI, "\N{GREEK YPOGEGRAMMENI}")
+_NEGATORS = ("no", "not", "without", "không")
+_FAMILIES = {
+    "math bold": 0x1D41A,
+    "math bold script": 0x1D4EA,
+    "math fraktur": 0x1D51E,
+    "math double-struck": 0x1D552,
+    "math sans-serif": 0x1D5EE,
+    "math monospace": 0x1D68A,
+    "circled": 0x24D0,
+    "fullwidth": 0xFF41,
+}
+
+
+def _compat_forms() -> dict[str, list[str]]:
+    """Every character whose compatibility decomposition is one ASCII small letter, by letter."""
+
+    forms: dict[str, list[str]] = {letter: [] for letter in string.ascii_lowercase}
+    for code in range(0x80, 0x110000):
+        plain = unicodedata.normalize("NFKD", chr(code))
+        if len(plain) == 1 and plain in forms:
+            forms[plain].append(chr(code))
+    return forms
+
+
+def _spell(word: str, pick: int, forms: dict[str, list[str]]) -> str:
+    """``word`` with each letter drawn from its compatibility forms (``ô`` is ``o`` + U+0302)."""
+
+    return "".join(
+        forms[letter][pick % len(forms[letter])] if letter in forms else letter
+        for letter in unicodedata.normalize("NFD", word)
+    )
+
+
+def _in_family(base: int, word: str) -> str:
+    return "".join(
+        chr(base + ord(letter) - ord("a")) if letter in string.ascii_lowercase else letter
+        for letter in unicodedata.normalize("NFD", word)
+    )
+
+
+def _marked_variants(form: str) -> list[str]:
+    """The form with each encoding of the mark at its end and after its first letter."""
+
+    return [
+        form + mark if at_end else form[0] + mark + form[1:]
+        for mark in _MARK_ENCODINGS
+        for at_end in (True, False)
+    ]
+
+
+@pytest.mark.parametrize("negator", _NEGATORS)
+@pytest.mark.parametrize("family", sorted(_FAMILIES))
+def test_a_compatibility_form_negator_with_the_mark_refuses_like_the_plain_text(
+    family: str, negator: str
+) -> None:
+    base = _FAMILIES[family]
+    for offset, letter in enumerate(string.ascii_lowercase):  # the table is what its name says
+        assert unicodedata.normalize("NFKD", chr(base + offset)) == letter, family
+    form = _in_family(base, negator)
+    assert not form.isascii()
+    assert gate.denial_cues(form + " hat"), (family, negator)  # the plain form refuses
+    for marked in _marked_variants(form):
+        text = marked + " hat"
+        assert gate.denial_cues(text), (family, negator, text.encode("unicode_escape"))
+        assert denial_refusal(text) is not None, text.encode("unicode_escape")
+        assert keyword_refusal((text,), unicodedata.normalize("NFKC", text), LATIN) is not None
+
+
+def test_every_compatibility_letter_form_keeps_the_cue_when_the_mark_is_added() -> None:
+    # Class sweep (run time, Unicode data version in the message): each negator spelled with
+    # characters whose NFKD is one ASCII letter (math, circled, fullwidth, modifier,
+    # superscript, subscript and the other compatibility letters), mixed per letter. Whenever
+    # the plain spelling refuses, the spelling with the mark in any encoding does too.
+    version = unicodedata.unidata_version
+    forms = _compat_forms()
+    widest = max(len(found) for found in forms.values())
+    refusing = 0
+    for negator in _NEGATORS:
+        for pick in range(widest):
+            form = _spell(negator, pick, forms)
+            if not gate.denial_cues(form + " hat"):
+                continue
+            refusing += 1
+            for marked in _marked_variants(form):
+                assert gate.denial_cues(marked + " hat"), (
+                    version,
+                    negator,
+                    marked.encode("unicode_escape"),
+                )
+    assert refusing >= len(_NEGATORS) * 4, version
+
+
+@pytest.mark.parametrize("negator", _NEGATORS)
+def test_a_precomposed_iota_subscript_letter_beside_a_compatibility_negator_is_no_hole(
+    negator: str,
+) -> None:
+    # A precomposed letter holds the mark inside a Greek letter: the verdict equals that of the
+    # same text with the plain Greek letter, and the free-standing mark still refuses.
+    form = _in_family(0x1D41A, negator)
+    for composed in (
+        "\N{GREEK SMALL LETTER ALPHA WITH YPOGEGRAMMENI}",
+        "\N{GREEK SMALL LETTER ETA WITH YPOGEGRAMMENI}",
+        "\N{GREEK SMALL LETTER OMEGA WITH YPOGEGRAMMENI}",
+    ):
+        base = unicodedata.normalize("NFKD", composed).replace(YPOGEGRAMMENI, "")
+        assert len(base) == 1
+        assert gate.denial_cues(form + composed + " hat") == gate.denial_cues(
+            form + base + " hat"
+        ), composed.encode("unicode_escape")
+    assert gate.denial_cues(form + YPOGEGRAMMENI + " hat")
+
+
+def test_a_greek_only_token_with_the_mark_keeps_its_skeleton_beside_latin_text() -> None:
+    # Greek by decomposition (math bold alpha) stays untouched; the Latin word next to it is a
+    # separate token and keeps its own cue.
+    alpha = "\N{MATHEMATICAL BOLD SMALL ALPHA}"
+    first = gate._tokens(alpha + YPOGEGRAMMENI + " no")[0]
+    assert first.skeleton == gate._skeleton(gate._fold(first.raw))
+    assert gate.denial_cues(alpha + YPOGEGRAMMENI + " no hat")
