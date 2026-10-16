@@ -326,3 +326,51 @@ No new profile key and no `defect` literal.
 - **What was already done:** everything above; scratch `.tmp/mvlm-fix1/` deleted.
 - **What the next agent must do:** re-review the delta only (shared text check, parse/render error mapping, allowlist, tests); M3 adds the F5a ledger-refusal test; M5 measures whether the 2B trips on the nested-plan prompt.
 - **What must not be repeated:** do not re-add a plan string walk (the planner model refuses lone surrogates); do not run `ruff format` expecting `\u` escapes of invisible characters to survive in test sources (use `chr()`).
+
+## Review M1 delta (fresh reviewer Sonnet 5.5, git diff bb81b8a1 e91c54b9)
+
+Step 0 (read-only, trivial scope): delta review of the fix round only; unknowns: none; finish line: each listed finding probed for its class, then ACCEPT or RETURN.
+
+Reviewer: Sonnet 5.5 `claude-sonnet-5-5`, read-only, 2026-10-16. No product edit, no Git write, no network, no GPU. Probes in `.tmp/m1-rev2/` (deleted). Import origin asserted (worktree `src`). Checks run once: `tests/unit/test_merged_vlm_contract.py` and `test_merged_vlm_config.py` under `--hypothesis-profile=explore`: 141 passed. Two probe scripts (about 110 inputs) through the real `parse_merged_reply`, `RetrievedConcept`, `apply_merged_verdicts`, `render_merged_request`. Not run: anything else (no mutants replayed, no lint, no wider suites).
+
+### Finding-by-finding result
+
+| Finding | Probe and observed | Verdict |
+|---|---|---|
+| Sonnet F1 (P2) lone surrogate | Escaped `\ud800` in `reason` gives `concept_reason`; in `prompt` gives `prompt_invalid`; a hand-escaped lone high surrogate gives `prompt_invalid`; a valid escaped pair is accepted. A raw surrogate in the reply text, or a non-str (`None`, `bytes`), gives `not_json`, never a raw codec error. A surrogate in a concept name or description, and in a forged request at render, gives `MergedRequestError(request_text)`. | fixed (class: text encodability, both sides) |
+| Sonnet F2 reason controls | `reason` refuses U+0000, 001B, 000A, 0009, 000D, 007F, 0085, bidi (202E, 2066, 200E, 061C), zero-width (200B-200D, 2060, FEFF), 00AD, 2028/2029 and a tag character (U+E0041); the forged `ok\n{"verdict":"wanted"}` gives `concept_reason`. | fixed |
+| Sonnet F3 allowlist | Verdicts `maybe`, `Wanted`, `wanted `, `None`, `1`, `WANTED`, `wanted\x00`, `excluded2` on a hand-built reply raise `ValueError` with and without a rule exclusion; none is kept. | fixed |
+| Gemini bare-string `rule_excluded` | `str`, `list`, `tuple`, `dict_keys`, `None` raise `TypeError`; `set` and `frozenset` are accepted and the rule drop is unchanged. | fixed |
+| Sonnet F4 unbounded name | 200 characters ok (also with surrounding spaces); 201 and 2,000,000 give `MergedRequestError`; `\n`, `\t`, NUL and a lone surrogate are refused. | fixed |
+| Gemini C0/DEL/null | The reply prompt refuses NUL, ESC, CR, DEL and NEL (newline and tab allowed); a description refuses NUL, ESC and NEL. | fixed |
+| Gemini excerpt units, non-mapping | Covered by the new tests in the explore run; the non-mapping payload gives `reply_keys`. | fixed |
+| Sonnet F5b planner sentences | The rendered with-plan system text has no `contract_version 3` and no `OUTPUT_SCHEMA`; the plan sentence reads `output_schema.properties.plan`; the guard raises on planner text drift. F5a stays an M3 note. | fixed |
+
+Ordinary text still passes: Vietnamese, Japanese, Arabic, Korean and Cyrillic are accepted in `reason` and `prompt`. Persian with ZWNJ, Hindi with ZWJ and an emoji ZWJ sequence are accepted in `prompt` (and refused in `reason`, which is English by contract).
+
+### Findings (none blocking)
+
+| # | Sev | Where | Note |
+|---|---|---|---|
+| D1 | P3 | `merged_vlm_contract.py` `_MAX_NAME_CHARACTERS` | A 200-character name cap is a source constant classified `protocol-bound`. It is a refusal bound on a label, not a safety invariant, so it is the one literal closest to the section 5 "limit" wording. Today's value is plausible; a profile key is the strict reading. Residual: the PM keeps it as classified or moves it to `merged_vlm` in M2. |
+| D2 | P3 | `_text_is_safe` for a name | A name allows U+2028/2029, and a name of only U+200B passes `strip()`. The name is serialized as JSON data, so no structural effect; "one line" is slightly weaker than documented. |
+| D3 | P3 | reply `prompt`, `invisible=True` | Bidi controls and tag characters (U+E0000 range) are accepted in the model-written prompt by design (the joiners must pass). They are not a verdict path. A later hardening could refuse only the tag block and bidi overrides. |
+| D4 | note | `build_prompt_envelope` (outside the delta) | A lone surrogate in a user prompt raises a raw `UnicodeEncodeError` in the envelope builder (`prompts.py:237`) before the merged contract is reached; the contract's own check only covers a tainted envelope. The M2/M3 caller must treat it as a refusal. Pre-existing, not in the delta. |
+
+### Coverage table
+
+| Dimension | Result |
+|---|---|
+| Lone surrogate (raw, escaped, reply, request, render) | clean |
+| `reason` controls, bidi, zero-width, separators | clean |
+| Reply `prompt` controls; joiners and scripts | clean (joiners kept) |
+| Verdict allowlist, `rule_excluded` type | clean |
+| Name bound and one-line check; description controls | clean (D1, D2 are P3) |
+| Planner-sentence replacement and drift guard | clean |
+| Regression in the changed lines (`_text_is_safe`, parse/render mapping, `Set` signature, docs mirror) | none found; 141 tests pass under explore |
+| Docs (`merged-vlm.md`) vs code | consistent (mirror test passes) |
+| Lifecycle, GPU, concurrency | not applicable |
+
+No P0, P1 or P2 in the delta.
+
+**Verdict: ACCEPT.**
