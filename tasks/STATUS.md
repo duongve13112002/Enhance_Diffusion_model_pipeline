@@ -99,6 +99,11 @@ Closed quantity-cap (278), R3-FIX-282-B, R3-COUNT-FIX, editor-placed (300, 302a)
     - F2/F3 P3.
 
     These go into B3b-2. The docs for B3b-1 come with B6.
+- R3-ALWAYS-IMAGE B3b-2 IN PROGRESS (`sonnet-always-image-b3b2`). **PM decisions pending user review** (board `q-404`):
+  - Best-effort runs only on production-eligible routes. Gemini and third-party routes stay evaluation-only (N034). A Gemini-only chain keeps G01, with 0 paid calls.
+  - A request that carries references gets no best-effort.
+  - An editor failure ends `failed`, and the reason goes in the disposition record.
+  - New gate G39.
 - R3-NAME-IDENTITY Gemini supplementary review READY. One P3, F-01: `」` is missing from `_CLAUSE_CLOSERS` (`generation_keyword_gate.py:552`). It fails closed and over-refuses `「Landmark 81」`. It joins the follow-up task.
 - R3-GATE-SPACED-VI (P1, running): the Gemini supplementary review found that letter-spaced Vietnamese negation (`k h ô n g có mũ`, `c h ư a`, `đ ừ n g`, `k o`) is admitted.
   - The PM reproduced it on `950e9540`.
