@@ -271,6 +271,12 @@ SKIPPED_ROOTS: tuple[tuple[str, str], ...] = (
         "module and tests/unit/test_diacritics_restoration.py covers its override and refusal rows",
     ),
     (
+        "concept_model_pool.ConceptModelPoolSettings",
+        "R3-CONCEPT-RETRIEVAL concept model pool profile; only scripts/retrieval_eval/rerank_pool "
+        "loads it and no served path reaches the module; every key is read by ConceptModelPool "
+        "and tests/unit/test_concept_model_pool.py covers its override and refusal rows",
+    ),
+    (
         "evaluation case manifests (tests/evaluation, runs/)",
         "data fixtures consumed by evaluation tools, not profile settings",
     ),
@@ -305,6 +311,11 @@ REVIEWED_UNREACHABLE: tuple[tuple[str, str], ...] = (
     ("concept_cards", _RETRIEVAL),
     ("concept_decision", _RETRIEVAL),
     ("concept_mentions", _RETRIEVAL),
+    (
+        "concept_model_pool",
+        "R3-CONCEPT-RETRIEVAL warm/on-demand pool of the restorer, reranker and embedder; "
+        "imported only by scripts/retrieval_eval/rerank_pool, no served path",
+    ),
     ("diacritics_restoration", _RETRIEVAL),
     ("diacritics_restorer_backend", _RETRIEVAL),
     ("edit_e2e_service", "R3 end-to-end driver service, imported only by scripts/r3_e2e"),
@@ -315,6 +326,11 @@ REVIEWED_UNREACHABLE: tuple[tuple[str, str], ...] = (
     ),
     ("gpu_preflight", _PREFLIGHT),
     ("gpu_preflight_profile", _PREFLIGHT),
+    (
+        "entailment_check",
+        "R3-CONCEPT-RETRIEVAL entailment abstention (d) helpers and floor-fit settings, imported "
+        "only by scripts/retrieval_eval (rerank_pool, entailment_fit); no served path",
+    ),
     ("generation_http_client", "HTTP generation client, imported only by scripts/r3_e2e drivers"),
     ("negation_checks", _RETRIEVAL),
     ("preservation_label_kit", "driven by scripts/preservation_label_round.py (labelling kit)"),
